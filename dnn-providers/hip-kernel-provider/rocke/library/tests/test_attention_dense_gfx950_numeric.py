@@ -2286,6 +2286,28 @@ _BAND_CASES = [
     pytest.param(1050, 1000, 0, 64, False, True, id="lookahead-ragged-1050x1000"),
 ]
 
+# Right bounds that reach every key (R >= skv - 1, up to INT32_MAX). Dispatch serves
+# them on the non-causal body; the oracle still uses the requested band. Dispatch-only:
+# the spec itself rejects right_bound >= 2**30.
+_FOLDED_BAND_CASES = [
+    pytest.param(1024, 1024, 0, 1023, False, False, id="right-skv-minus-1-1024x1024"),
+    pytest.param(
+        512, 1024, 128, 1023, False, False, id="w128-right-skv-minus-1-512x1024"
+    ),
+    pytest.param(
+        1024,
+        1024,
+        128,
+        2**31 - 1,
+        True,
+        False,
+        id="persist-w128-right-intmax-1024x1024",
+    ),
+    pytest.param(
+        1000, 1050, 0, 2**31 - 1, False, True, id="ragged-right-intmax-1000x1050"
+    ),
+]
+
 
 # batch > 1 matters: a q-block that sits entirely past the keys must not read the next
 # batch's tokens, and with batch == 1 the over-read lands in zero-filled (out-of-range)
@@ -2344,7 +2366,9 @@ class TestDenseBandNumeric:
 
     @requires_gfx950_gpu
     @pytest.mark.gpu
-    @pytest.mark.parametrize("sq,skv,window,right,persistent,ragged", _BAND_CASES)
+    @pytest.mark.parametrize(
+        "sq,skv,window,right,persistent,ragged", _BAND_CASES + _FOLDED_BAND_CASES
+    )
     def test_dispatched_request_matches_band(
         self, sq, skv, window, right, persistent, ragged
     ):
@@ -2368,7 +2392,9 @@ class TestDenseBandNumeric:
         spec = attention_tuning_spec(
             req, "gfx950_dense_persist" if persistent else "gfx950_dense_grid"
         ).kernel_spec
-        assert spec.causal == (right >= 0) and spec.right_bound == max(right, 0)
+        folded = right >= skv - 1  # every key visible: served non-causally
+        causal = right >= 0 and not folded
+        assert spec.causal == causal and spec.right_bound == (right if causal else 0)
         assert spec.ragged == ragged and spec.persistent == persistent
         rng = np.random.default_rng(1)
         q = operand(rng, (_BAND_BATCH, sq, 4, 128), "bf16")
@@ -2538,6 +2564,281 @@ class TestDenseRowIndependence:
             f"{len(changed)} (row, head) pairs that mask key {S - 1} changed, rows "
             f"{sorted(set(changed[:, 1].tolist()))}"
         )
+
+
+def _operand_with_nan_tail(
+    rng, shape, dtype: str, *, tail_rows: int = 256
+) -> DeviceArray:
+    """Contiguous ``dtype`` device array of ``shape`` (4D ``[B, S, H, D]`` or
+    packed 3D ``[T, H, D]``) whose backing allocation has ``tail_rows`` extra
+    NaN-filled token rows immediately past its last element.
+
+    Any out-of-bounds DMA read past the logical buffer end (a ragged tail tile
+    or the one-tile-ahead prefetch) then reads NaN from HBM instead of zeroed
+    pages, which poisons ``O`` unless the hardware buffer bound clamps it.
+    """
+    shape = tuple(shape)
+    if len(shape) == 4:
+        b, s, h, d = shape
+        total_rows = b * s
+    elif len(shape) == 3:
+        total_rows, h, d = shape
+    else:
+        raise ValueError(f"expected 3D or 4D tensor shape, got {shape}")
+    buf = np.full((total_rows + tail_rows, h, d), float("nan"), dtype=np.float64)
+    buf[:total_rows] = rng.standard_normal((total_rows, h, d))
+    stored = DeviceArray(storage.encode(buf, dtype), dtype)
+    return stored.view(shape, offset=0)
+
+
+_SCALAR_KNOB_BIT_EQUALITY_CASES = [
+    # (label, d, persistent, dtype, batch, sq, skv, causal, window, right_bound, ragged)
+    ("grid-d64-causal", 64, False, "bf16", 1, 512, 512, True, 0, 0, False),
+    ("grid-d128-causal", 128, False, "fp16", 1, 512, 512, True, 0, 0, False),
+    ("persist-d64-causal", 64, True, "fp16", 1, 512, 512, True, 0, 0, False),
+    ("persist-d128-causal", 128, True, "bf16", 1, 512, 512, True, 0, 0, False),
+    ("grid-d64-swa-rb", 64, False, "bf16", 1, 512, 512, True, 128, 64, False),
+    ("grid-d128-swa-rb", 128, False, "bf16", 1, 512, 512, True, 128, 64, False),
+    ("persist-d64-swa-rb", 64, True, "bf16", 1, 512, 512, True, 128, 64, False),
+    ("persist-d128-swa-rb", 128, True, "bf16", 1, 512, 512, True, 128, 64, False),
+    ("grid-d64-ragged-kbound", 64, False, "bf16", 2, 260, 135, False, 0, 0, True),
+    ("grid-d128-ragged-kbound", 128, False, "fp16", 2, 260, 135, False, 0, 0, True),
+    ("persist-d64-ragged-kbound", 64, True, "fp16", 2, 260, 135, False, 0, 0, True),
+    ("persist-d128-ragged-kbound", 128, True, "bf16", 2, 260, 135, False, 0, 0, True),
+    ("grid-d128-ragged-causal", 128, False, "bf16", 2, 260, 135, True, 0, 0, True),
+    ("persist-d64-ragged-causal", 64, True, "bf16", 2, 260, 135, True, 0, 0, True),
+]
+
+
+class TestDenseScalarKnobsNumeric:
+    """On-silicon bit-identity and bounds-safety coverage for ``scalar_dma_offset``
+    and ``scalar_mask_key``.
+
+    Both knobs are exact codegen rewrites (same K/V addresses and bounds, same
+    mask predicates), so knob-on outputs must be bit-identical to knob-off. The
+    NaN-tail tests verify that per-wave rebased descriptors in
+    ``scalar_dma_offset`` still clamp ragged tail tiles, one-tile-ahead
+    prefetches, and varlen per-sequence bounds to zero on gfx950.
+    """
+
+    @requires_gfx950_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize(
+        "label,d,persistent,dtype,batch,sq,skv,causal,window,right_bound,ragged",
+        _SCALAR_KNOB_BIT_EQUALITY_CASES,
+        ids=[c[0] for c in _SCALAR_KNOB_BIT_EQUALITY_CASES],
+    )
+    def test_scalar_knobs_bit_identical(
+        self,
+        label,
+        d,
+        persistent,
+        dtype,
+        batch,
+        sq,
+        skv,
+        causal,
+        window,
+        right_bound,
+        ragged,
+    ):
+        hq, hkv = 8, 2
+        scale = 1.0 / math.sqrt(d)
+        tile = DENSE_TILE_GEOMETRIES["default"]
+        base = Gfx950AttentionDenseSpec(
+            batch=batch,
+            seqlen_q=sq,
+            seqlen_kv=skv,
+            num_query_heads=hq,
+            num_kv_heads=hkv,
+            head_size=d,
+            causal=causal,
+            dtype=dtype,
+            sliding_window=window,
+            right_bound=right_bound,
+            ragged=ragged,
+            block_m=int(tile["block_m"]),
+            block_n=int(tile["block_n"]),
+            persistent=persistent,
+            num_persistent=64 if persistent else 256,
+            wide_lds_dma=False,
+        )
+        assert not base.wide_lds_dma
+        rng = np.random.default_rng(7)
+        q = operand(rng, (batch, sq, hq, d), dtype)
+        k = operand(rng, (batch, skv, hkv, d), dtype)
+        v = operand(rng, (batch, skv, hkv, d), dtype)
+
+        off_out = filled((batch, sq, hq, d), dtype)
+        run_attention_dense_torch(spec=base, q=q, k=k, v=v, out=off_out, scale=scale)
+        assert np.isfinite(values(off_out)).all(), f"{label}: baseline non-finite"
+
+        for knob_tag, kwargs in (
+            ("scalar_dma_offset", {"scalar_dma_offset": True}),
+            ("scalar_mask_key", {"scalar_mask_key": True}),
+            ("both", {"scalar_dma_offset": True, "scalar_mask_key": True}),
+        ):
+            spec = replace(base, **kwargs)
+            out = filled((batch, sq, hq, d), dtype)
+            run_attention_dense_torch(spec=spec, q=q, k=k, v=v, out=out, scale=scale)
+            assert same_values(out, off_out), f"{label} ({knob_tag}): values diverged"
+            assert same_bits(
+                host_values(out), host_values(off_out)
+            ), f"{label} ({knob_tag}): output bits diverged from knob-off"
+
+    @requires_gfx950_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    @pytest.mark.parametrize("d", [64, 128], ids=["d64", "d128"])
+    @pytest.mark.parametrize("causal", [False, True], ids=["noncausal", "causal"])
+    def test_scalar_dma_offset_ragged_nan_tail(self, persistent, d, causal):
+        """Ragged last-batch tile with NaN-filled guard memory immediately past K/V.
+
+        ``Skv = 135`` is odd and not a multiple of ``block_n = 64``: the final
+        tile covers keys ``128..191`` (57 OOB rows on the last batch, plus the
+        one-tile-ahead prefetch at ``192..255``), and for D64 (2 rows per DMA)
+        row pair ``(134, 135)`` straddles the exact buffer end. Any bypassed
+        descriptor bound loads NaN into LDS and poisons ``O``.
+        """
+        dtype = "bf16" if (persistent ^ (d == 64)) else "fp16"
+        batch, sq, skv, hq, hkv = 2, 195, 135, 8, 2
+        scale = 1.0 / math.sqrt(d)
+        tile = DENSE_TILE_GEOMETRIES["default"]
+        base = Gfx950AttentionDenseSpec(
+            batch=batch,
+            seqlen_q=sq,
+            seqlen_kv=skv,
+            num_query_heads=hq,
+            num_kv_heads=hkv,
+            head_size=d,
+            causal=causal,
+            dtype=dtype,
+            ragged=True,
+            block_m=int(tile["block_m"]),
+            block_n=int(tile["block_n"]),
+            persistent=persistent,
+            num_persistent=64 if persistent else 256,
+            wide_lds_dma=False,
+        )
+        rng = np.random.default_rng(19)
+        q = operand(rng, (batch, sq, hq, d), dtype)
+        k = _operand_with_nan_tail(rng, (batch, skv, hkv, d), dtype, tail_rows=256)
+        v = _operand_with_nan_tail(rng, (batch, skv, hkv, d), dtype, tail_rows=256)
+
+        off_out = filled((batch, sq, hq, d), dtype)
+        run_attention_dense_torch(spec=base, q=q, k=k, v=v, out=off_out, scale=scale)
+
+        on_spec = replace(base, scalar_dma_offset=True)
+        on_out = filled((batch, sq, hq, d), dtype)
+        run_attention_dense_torch(spec=on_spec, q=q, k=k, v=v, out=on_out, scale=scale)
+
+        ref, _ = dense_reference(q, k, v, scale, causal=causal)
+        tol = attention_tolerance(dtype)
+        label = f"nan-tail {'persist' if persistent else 'grid'} D{d} causal={causal}"
+        assert_close(on_out, ref, tol, label)
+        assert same_values(on_out, off_out), f"{label}: diverged from knob-off"
+        assert same_bits(
+            host_values(on_out), host_values(off_out)
+        ), f"{label}: output bits diverged from knob-off"
+
+    @requires_gfx950_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize(
+        "shape",
+        [("bf16", 64, 1), ("fp16", 128, 2)],
+        ids=["bf16-d64-kv1", "fp16-d128-kv2"],
+    )
+    @pytest.mark.parametrize(
+        "window,q_lens,kv_lens,emit_lse,keyless",
+        [
+            (0, (256, 256), (192, 64), False, False),
+            (256, (512, 256), (512, 64), False, False),
+            (64, (512, 256), (64, 192), True, True),
+        ],
+        ids=["plain-short-last", "window-short-last", "window-keyless-lse"],
+    )
+    def test_scalar_dma_offset_varlen_nan_tail(
+        self, shape, window, q_lens, kv_lens, emit_lse, keyless
+    ):
+        """Packed varlen with NaN-filled guard memory immediately past K/V.
+
+        Exercises both the per-sequence ``cu_seqlens_kv[bt+1]`` cut (a keyless
+        window q-block on sequence 0 must not read sequence 1's rows) and the
+        last sequence's one-tile-ahead prefetch into the NaN tail past
+        ``total_kv``.
+        """
+        dtype, head_size, kv_heads = shape
+        q_offsets = [0, q_lens[0], q_lens[0] + q_lens[1]]
+        k_offsets = [0, kv_lens[0], kv_lens[0] + kv_lens[1]]
+        base = Gfx950AttentionDenseSpec(
+            batch=2,
+            seqlen_q=max(q_lens),
+            seqlen_kv=max(kv_lens),
+            num_query_heads=4,
+            num_kv_heads=kv_heads,
+            head_size=head_size,
+            dtype=dtype,
+            varlen=True,
+            emit_lse=emit_lse,
+            sliding_window=window,
+        )
+        rng = np.random.default_rng(37)
+        q = operand(rng, (q_offsets[-1], 4, head_size), dtype)
+        k = _operand_with_nan_tail(
+            rng, (k_offsets[-1], kv_heads, head_size), dtype, tail_rows=256
+        )
+        v = _operand_with_nan_tail(
+            rng, (k_offsets[-1], kv_heads, head_size), dtype, tail_rows=256
+        )
+        cu_q = DeviceArray(np.array(q_offsets, dtype=np.int32))
+        cu_k = DeviceArray(np.array(k_offsets, dtype=np.int32))
+        scale = 0.5
+
+        off_out = filled(q.shape, q.dtype)
+        off_lse = filled((q_offsets[-1], 4, 1), "fp32")
+        run_attention_dense_torch(
+            spec=base,
+            q=q,
+            k=k,
+            v=v,
+            out=off_out,
+            lse=off_lse if emit_lse else None,
+            scale=scale,
+            cu_seqlens_q=cu_q,
+            cu_seqlens_kv=cu_k,
+        )
+
+        on_spec = replace(base, scalar_dma_offset=True)
+        on_out = filled(q.shape, q.dtype)
+        on_lse = filled((q_offsets[-1], 4, 1), "fp32")
+        run_attention_dense_torch(
+            spec=on_spec,
+            q=q,
+            k=k,
+            v=v,
+            out=on_out,
+            lse=on_lse if emit_lse else None,
+            scale=scale,
+            cu_seqlens_q=cu_q,
+            cu_seqlens_kv=cu_k,
+        )
+
+        expected_out, expected_lse = dense_reference(
+            q, k, v, scale, window=window, q_offsets=q_offsets, kv_offsets=k_offsets
+        )
+        has_key = np.isfinite(expected_lse)
+        assert bool((~has_key).any()) == keyless
+        assert_close(on_out, expected_out, attention_tolerance(dtype))
+        assert same_values(on_out, off_out), "varlen scalar_dma_offset diverged"
+        assert same_bits(
+            host_values(on_out), host_values(off_out)
+        ), "varlen scalar_dma_offset output bits diverged from knob-off"
+        if emit_lse:
+            lse_got = values(on_lse)
+            assert np.array_equal(np.isfinite(lse_got), has_key)
+            assert_close(lse_got[has_key], expected_lse[has_key], LSE_TOLERANCE)
+            assert bool((lse_got[~has_key] == float("-inf")).all())
+            assert same_bits(host_values(on_lse), host_values(off_lse))
 
 
 if __name__ == "__main__":

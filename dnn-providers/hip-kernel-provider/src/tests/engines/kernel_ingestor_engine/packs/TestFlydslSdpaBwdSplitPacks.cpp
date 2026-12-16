@@ -45,8 +45,8 @@
  * (HIPDNN_TEST_EXPECTED_ARCH) and which selects the inventory below; the descriptors never
  * choose their own expectation.
  *
- * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 955 dq (369,
- *   368, 218) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
+ * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 954 dq (369,
+ *   368, 217) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
  *   of their own: the twin and the dSink reduce kernel as two launches). The 297
  *   dq rows that serve a dB-storing bias name the dBias reduce kernel by symbol, a second
  *   entry point of the same code object: the fp32 one for an fp32 query or an f32 bias. Every
@@ -103,12 +103,16 @@ constexpr const char* SHARED_WORKSPACE_TOKEN = "ws.bytes";
 constexpr const char* DQ_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq.dispatch";
 constexpr const char* DQ_REDUCE_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq_reduce.dispatch";
 constexpr const char* DQ_U2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch";
+constexpr const char* DQ_SPLIT_KV_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch";
 constexpr const char* DKDV_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch";
 constexpr const char* DKDV_U2_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch";
+constexpr const char* DKDV_SPLIT_Q_DISPATCH
+    = "hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch";
 constexpr const char* DQ_LAUNCH = "dq";
 constexpr const char* DKDV_LAUNCH = "dkdv";
 constexpr const char* DVONLY_LAUNCH = "dvonly";
 constexpr const char* REDUCE_LAUNCH = "dbias_reduce";
+constexpr const char* SPLIT_REDUCE_LAUNCH = "split_reduce";
 constexpr const char* TAILZERO_LAUNCH = "tailzero";
 constexpr const char* PREP_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.prep.dispatch";
 constexpr const char* PREP_SINK_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch";
@@ -183,11 +187,11 @@ struct SplitContent
 };
 
 const SplitContent GFX950_CONTENT{
-    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 955, 369, 368, 218}}},
+    {{{"prep", 108, 36, 36, 36}, {"dkdv", 1335, 561, 498, 276}, {"dq", 954, 369, 368, 217}}},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {"rt", "bk"},
-    32,
+    54,
     {-1, 1},
     {-1, 1},
     297,
@@ -203,12 +207,12 @@ const SplitContent GFX950_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX11_CONTENT{
-    {{{"prep", 33, 11, 11, 11}, {"dkdv", 234, 84, 84, 66}, {"dq", 242, 88, 88, 66}}},
+    {{{"prep", 66, 22, 22, 22}, {"dkdv", 258, 96, 96, 66}, {"dq", 244, 89, 89, 66}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {"bk"},
-    0,
-    {0},
+    33,
+    {0, 1},
     {0},
     78,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
@@ -226,12 +230,12 @@ const SplitContent GFX11_CONTENT{
 // dV-only rows (8 per 16-bit dtype, the `dvonly` launch of a dK-only row) not counted as for gfx11. The reduce and
 // tail-zero companions are the RDNA kernels' (the gfx11-named symbols), as the gfx12 tables share the gfx11 builder.
 const SplitContent GFX12_CONTENT{
-    {{{"prep", 42, 15, 15, 12}, {"dkdv", 312, 120, 120, 72}, {"dq", 296, 112, 112, 72}}},
+    {{{"prep", 84, 30, 30, 24}, {"dkdv", 340, 134, 134, 72}, {"dq", 298, 113, 113, 72}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
-    0,
-    {0},
+    42,
+    {0, 1},
     {0},
     96,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
@@ -249,14 +253,14 @@ const SplitContent GFX12_CONTENT{
 // dkdv's dV-only rows (16, the `dvonly` launch of a dK-only row) not counted since they carry no descriptor row of
 // their own. The tail-zero companions of the 16-bit rows are the gfx11 kernel's, those of the fp32 rows the gfx950 one.
 const SplitContent GFX90A_CONTENT{
-    {{{"prep", 33, 12, 12, 9}, {"dkdv", 222, 84, 84, 54}, {"dq", 230, 88, 88, 54}}},
+    {{{"prep", 66, 24, 24, 18}, {"dkdv", 262, 98, 98, 66}, {"dq", 241, 91, 90, 60}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{32, 64, 96, 128, 160, 192, 224, 256, 512}, false, false},
     {"bk"},
-    0,
+    33,
+    {-1, 0, 1},
     {-1, 0},
-    {-1, 0},
-    74,
+    76,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
@@ -271,12 +275,12 @@ const SplitContent GFX90A_CONTENT{
 // Row counts of the installed gfx942 content, counted as for gfx90a: the gfx90a inventory with every dkdv row
 // launched head-fastest.
 const SplitContent GFX942_CONTENT{
-    {{{"prep", 33, 12, 12, 9}, {"dkdv", 222, 84, 84, 54}, {"dq", 230, 88, 88, 54}}},
+    {{{"prep", 66, 24, 24, 18}, {"dkdv", 262, 98, 98, 66}, {"dq", 236, 91, 91, 54}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{32, 64, 96, 128, 160, 192, 224, 256, 512}, false, false},
     {"bk"},
-    0,
-    {-1, 0},
+    33,
+    {-1, 0, 1},
     {-1, 0},
     74,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
@@ -384,6 +388,20 @@ bool isU2Row(const KernelDescriptor& kernel)
     return role != nullptr && *role != "none";
 }
 
+template <typename Kernel>
+bool isSplitQRow(const Kernel& kernel)
+{
+    const auto* value = tryGetMetadataField<int64_t>(kernel.metadata, "split_q");
+    return value != nullptr && *value == 1;
+}
+
+template <typename Kernel>
+bool isSplitKvRow(const Kernel& kernel)
+{
+    const auto* value = tryGetMetadataField<int64_t>(kernel.metadata, "split_kv");
+    return value != nullptr && *value == 1;
+}
+
 size_t kernelCount(const SlotDescriptorSet& slot)
 {
     size_t kernels = 0;
@@ -436,12 +454,20 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, IsOneSlottedEngineWithANativeGraphMatchAndAK
         {
             expectedDispatches.insert(DKDV_U2_DISPATCH);
         }
+        if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isSplitQRow<KernelDescriptor>))
+        {
+            expectedDispatches.insert(DKDV_SPLIT_Q_DISPATCH);
+        }
     }
     for(const auto& pack : slotOf(set, "dq").packs)
     {
         if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isU2Row))
         {
             expectedDispatches.insert(DQ_U2_DISPATCH);
+        }
+        if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isSplitKvRow<KernelDescriptor>))
+        {
+            expectedDispatches.insert(DQ_SPLIT_KV_DISPATCH);
         }
     }
     std::set<std::string> dispatches;
@@ -561,15 +587,24 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     EXPECT_FALSE(role != "none" && (hasBias || dtype == "fp32")) << kernel.name;
                     if(slotName == "dkdv")
                     {
-                        EXPECT_EQ(packDispatch, role == "dk" ? DKDV_U2_DISPATCH : DKDV_DISPATCH)
+                        const bool splitQ = isSplitQRow(kernel);
+                        EXPECT_EQ(packDispatch,
+                                  splitQ ? DKDV_SPLIT_Q_DISPATCH
+                                         : (role == "dk" ? DKDV_U2_DISPATCH : DKDV_DISPATCH))
                             << kernel.name;
-                        // dK-only and dV-only launches exactly on a V-head row.
-                        EXPECT_EQ(!kernel.sources.empty(), role == "dk") << kernel.name;
+                        // dK-only + dV-only on a V-head row; dkdv + split_reduce on a split_q row.
+                        EXPECT_EQ(!kernel.sources.empty(), role == "dk" || splitQ) << kernel.name;
                         if(role == "dk")
                         {
                             EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
                             EXPECT_EQ(kernel.sources.count(DKDV_LAUNCH), 1U) << kernel.name;
                             EXPECT_EQ(kernel.sources.count(DVONLY_LAUNCH), 1U) << kernel.name;
+                        }
+                        else if(splitQ)
+                        {
+                            EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
+                            EXPECT_EQ(kernel.sources.count(DKDV_LAUNCH), 1U) << kernel.name;
+                            EXPECT_EQ(kernel.sources.count(SPLIT_REDUCE_LAUNCH), 1U) << kernel.name;
                         }
                     }
                     else
@@ -577,6 +612,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                         if(role == "dq")
                         {
                             EXPECT_EQ(packDispatch, DQ_U2_DISPATCH) << kernel.name;
+                        }
+                        else if(isSplitKvRow(kernel))
+                        {
+                            EXPECT_EQ(packDispatch, DQ_SPLIT_KV_DISPATCH) << kernel.name;
                         }
                         else
                         {
@@ -599,7 +638,6 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     EXPECT_EQ(!kernel.sources.empty(), twin) << kernel.name;
                     if(twin)
                     {
-                        EXPECT_NE(dtype, "fp32") << kernel.name << ": fp32 has no sink twin";
                         EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
                         EXPECT_EQ(kernel.sources.count(PREP_LAUNCH), 1U) << kernel.name;
                         ASSERT_EQ(kernel.sources.count(DSINK_REDUCE_LAUNCH), 1U) << kernel.name;
@@ -706,6 +744,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     {
                         launches.push_back(REDUCE_LAUNCH);
                     }
+                    if(isSplitKvRow(kernel))
+                    {
+                        launches.push_back(SPLIT_REDUCE_LAUNCH);
+                    }
                     ++sourcesRows;
                     EXPECT_EQ(kernel.sources.size(), launches.size()) << kernel.name;
                     EXPECT_EQ(kernel.source.kind, KernelSourceKind::EMBEDDED_SOURCE)
@@ -789,11 +831,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
     EXPECT_EQ(tailzeroByDtype.size(), content().tailzeroEntries);
     if(content().prepSinkRows > 0)
     {
-        // One dSink reduce object per 16-bit dtype, named by every twin of that dtype.
-        EXPECT_EQ(dsinkReduceByDtype.size(), 2U);
+        // One dSink reduce object per dtype (bf16, f16, fp32), named by every twin of that dtype.
+        EXPECT_EQ(dsinkReduceByDtype.size(), 3U);
         for(const auto& [dtype, objects] : dsinkReduceByDtype)
         {
-            EXPECT_NE(dtype, "fp32");
             EXPECT_EQ(objects.size(), 1U) << dtype << ": one dsink_reduce object per dtype";
             EXPECT_EQ(objects.count(std::string()), 0U) << dtype << ": the entry names no object";
         }
@@ -900,6 +941,17 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
         join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(4)), attentionTailU2));
     const auto dqU2 = expand(
         join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(3)), attentionTailU2));
+    // `_PARAMS["dkdv_split_q"]` appends (num_splits i32, stride_dk_split i64, stride_dv_split i64);
+    // `_PARAMS["dq_split_kv"]` appends (num_splits i32, stride_dq_split i64);
+    // `_PARAMS["dkdv_split_reduce"]`: 2 pointers, 5 i32 extents, 7 i64 strides.
+    const auto dkdvSplitQ = expand(
+        join(join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(4)), attentionTail),
+             {{"by_value", 4, 1}, {"by_value", 8, 2}}));
+    const auto dqSplitKv = expand(
+        join(join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(3)), attentionTail),
+             {{"by_value", 4, 1}, {"by_value", 8, 1}}));
+    const auto splitReduce
+        = expand({{"global_buffer", 8, 2}, {"by_value", 4, 5}, {"by_value", 8, 7}});
     // `_PARAMS["tailzero"]`: the dQ, dK and dV pointers, the two length pointers, seven i32
     // extents, nine i64 strides and the i32 mask. The V-head variant (`PARAMS_HV`) has eight
     // extents, `Hv` after `Hkv`.
@@ -953,10 +1005,20 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 sinkTwins += twin ? 1 : 0;
                 const auto* role = tryGetMetadataField<std::string>(kernel.metadata, "u2_role");
                 const bool u2 = role != nullptr && *role != "none";
+                const bool splitQ = slotName == "dkdv" && isSplitQRow(kernel);
+                const bool splitKv = slotName == "dq" && isSplitKvRow(kernel);
                 const Signature* expectedSlots = slotName == "dkdv" ? &dkdv : &dq;
                 if(u2)
                 {
                     expectedSlots = slotName == "dkdv" ? &dkdvU2 : &dqU2;
+                }
+                else if(splitQ)
+                {
+                    expectedSlots = &dkdvSplitQ;
+                }
+                else if(splitKv)
+                {
+                    expectedSlots = &dqSplitKv;
                 }
                 if(slotName == "prep")
                 {
@@ -978,6 +1040,15 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 }
                 if(slotName == "dkdv")
                 {
+                    if(splitQ)
+                    {
+                        expectSignature(
+                            kernel.name, kernel.sources.at(DKDV_LAUNCH), *expectedSlots);
+                        expectSignature(kernel.name + " split_reduce",
+                                        kernel.sources.at(SPLIT_REDUCE_LAUNCH),
+                                        splitReduce);
+                        continue;
+                    }
                     // A dkdv row of V heads of its own: the dK-only and dV-only launches take
                     // one list.
                     expectSignature(kernel.name, kernel.sources.at(DKDV_LAUNCH), *expectedSlots);
@@ -986,11 +1057,18 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                     continue;
                 }
                 // A multi-launch kernel: the dQ launch has the dq slot's argument list, the
-                // tail-zero launch the tail-zero kernel's (the V-head one for a dq_u2 row).
+                // tail-zero launch the tail-zero kernel's (the V-head one for a dq_u2 row), and
+                // split_kv rows also launch the split_reduce companion.
                 expectSignature(kernel.name, kernel.sources.at(DQ_LAUNCH), *expectedSlots);
                 expectSignature(kernel.name + " tailzero",
                                 kernel.sources.at(TAILZERO_LAUNCH),
                                 u2 ? tailzeroHv : tailzero);
+                if(splitKv)
+                {
+                    expectSignature(kernel.name + " split_reduce",
+                                    kernel.sources.at(SPLIT_REDUCE_LAUNCH),
+                                    splitReduce);
+                }
                 if(kernel.sources.count(REDUCE_LAUNCH) == 0)
                 {
                     continue;
@@ -1177,8 +1255,10 @@ const KernelDefinition* selectedOf(const std::vector<const KernelDefinition*>& m
 }
 
 /// Why the engine's verdict on @p row disagrees with the table, or nullopt when it agrees.
-std::optional<std::string>
-    verdictDisagreement(const VerdictRow& row, const RowMatch& match, const ManifestHashes& hashes)
+std::optional<std::string> verdictDisagreement(const VerdictRow& row,
+                                               const RowMatch& match,
+                                               const ManifestHashes& hashes,
+                                               const std::string& arch)
 {
     if(row.served)
     {
@@ -1196,8 +1276,85 @@ std::optional<std::string>
             {
                 return slotLabel + " hash " + *expected[slot] + " is not in the manifest";
             }
-            // The expected row must be the one the engine selects, not merely one that matches.
+            // The expected S1 baseline row must be selected among non-split rows; a split_q or
+            // split_kv row may outrank it on small-grid shapes, and must match the same head-dim
+            // rung (verified by FlydslSdpaBwdSplitNative's splitQRungFloor gate).
             const auto* selected = selectedOf(match.matched[slot]);
+            if(selected != nullptr && slotLabel == "dkdv" && isSplitQRow(*selected))
+            {
+                if(row.varlen != "none" || row.dropout != 0 || row.dbias != 0)
+                {
+                    return slotLabel + " selected split_q row " + selected->name
+                           + " despite violated split_q preconditions (varlen=" + row.varlen
+                           + ", dropout=" + std::to_string(row.dropout)
+                           + ", dbias=" + std::to_string(row.dbias) + ")";
+                }
+                const auto* tile = tryGetMetadataField<int64_t>(selected->metadata, "head_dim");
+                const int64_t maxDim = std::max(row.dqk, row.dv);
+                const bool isGfx950 = arch.rfind("gfx950", 0) == 0;
+                const bool isGfx12 = arch.rfind("gfx12", 0) == 0;
+                const int64_t rungFloor = [&]() -> int64_t {
+                    if(tile == nullptr)
+                    {
+                        return -1;
+                    }
+                    if(*tile >= 512)
+                    {
+                        return isGfx12 ? 448 : 256;
+                    }
+                    if(*tile >= 256)
+                    {
+                        return 128;
+                    }
+                    if(*tile >= 128)
+                    {
+                        return 64;
+                    }
+                    if(*tile >= 64)
+                    {
+                        return isGfx950 ? 32 : 16;
+                    }
+                    return 0;
+                }();
+                if(tile == nullptr || maxDim > *tile || maxDim <= rungFloor)
+                {
+                    return slotLabel + " selected split_q row " + selected->name + " with head_dim="
+                           + (tile == nullptr ? std::string("<missing>") : std::to_string(*tile))
+                           + " outside splitQRungFloor (" + std::to_string(rungFloor) + ", "
+                           + (tile == nullptr ? std::string("?") : std::to_string(*tile))
+                           + "] for max(dqk, dv)=" + std::to_string(maxDim);
+                }
+                std::vector<const KernelDefinition*> nonSplit;
+                for(const auto* candidate : match.matched[slot])
+                {
+                    if(!isSplitQRow(*candidate) && !isSplitKvRow(*candidate))
+                    {
+                        nonSplit.push_back(candidate);
+                    }
+                }
+                selected = selectedOf(nonSplit);
+            }
+            else if(selected != nullptr && slotLabel == "dq" && isSplitKvRow(*selected))
+            {
+                const int64_t maxDim = std::max(row.dqk, row.dv);
+                if(row.varlen != "none" || row.dropout != 0 || row.bias != "none"
+                   || row.mask != "none" || maxDim > 16)
+                {
+                    return slotLabel + " selected split_kv row " + selected->name
+                           + " despite violated split_kv preconditions (varlen=" + row.varlen
+                           + ", dropout=" + std::to_string(row.dropout) + ", bias=" + row.bias
+                           + ", mask=" + row.mask + ", max_dim=" + std::to_string(maxDim) + ")";
+                }
+                std::vector<const KernelDefinition*> nonSplit;
+                for(const auto* candidate : match.matched[slot])
+                {
+                    if(!isSplitQRow(*candidate) && !isSplitKvRow(*candidate))
+                    {
+                        nonSplit.push_back(candidate);
+                    }
+                }
+                selected = selectedOf(nonSplit);
+            }
             if(selected == nullptr || selected->name != name->second)
             {
                 return slotLabel + " " + *expected[slot] + " (" + name->second
@@ -1288,7 +1445,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryVerdictRowIsServedOrDeclinedAsTheTableS
         served += row.served ? 1 : 0;
         noRow += (!row.served && row.rule == NO_ROW_RULE) ? 1 : 0;
         declined += (!row.served && row.rule != NO_ROW_RULE) ? 1 : 0;
-        if(const auto why = verdictDisagreement(row, table.matches[index], table.hashes))
+        if(const auto why = verdictDisagreement(row, table.matches[index], table.hashes, arch()))
         {
             failures.push_back(row.id + ": " + *why);
         }

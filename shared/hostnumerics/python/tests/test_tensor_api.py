@@ -510,6 +510,27 @@ class TensorApiTests(unittest.TestCase):
         self.assertEqual(scalar[...].item(), 0)
         self.assertEqual(scalar[None, ..., None].shape, [1, 1])
 
+    # Tutorial: reshape a subspan and reorder its axes without copying values.
+    def test_reshape_and_permute_share_storage(self):
+        tensor = hv.Tensor.from_values(hv.ScalarType.Int32, [13], list(range(13)), CAST)
+        matrix = tensor[1:].reshape([2, 2, 3])
+        view = matrix[:, ::-1, :].permute(hv.Permutation([2, 0, 1]))
+        expected = np.arange(1, 13).reshape(2, 2, 3)[:, ::-1, :].transpose(2, 0, 1)
+        np.testing.assert_array_equal(hv.decode_to_numpy(view), expected)
+        view[1, 0, 0].copy_logical_elements_from(tensor[12])
+        self.assertEqual(tensor[5].item(), 12)
+
+        with self.assertRaisesRegex(RuntimeError, "contiguous"):
+            view.reshape([12])
+        with self.assertRaisesRegex(RuntimeError, "element count"):
+            matrix.reshape([13])
+        with self.assertRaisesRegex(RuntimeError, "rank"):
+            matrix.permute(hv.Permutation([1, 0]))
+        with self.assertRaises(TypeError):
+            matrix.permute([2, 0, 1])
+        self.assertEqual(tensor[:0].reshape([2, 0]).shape, [2, 0])
+        self.assertEqual(tensor[0].permute(hv.Permutation([])).shape, [])
+
     def test_expand_dims_normalizes_negative_axes(self):
         for shape in ((), (3,), (2, 3), (0, 3)):
             values = np.arange(np.prod(shape), dtype=np.int32).reshape(shape)

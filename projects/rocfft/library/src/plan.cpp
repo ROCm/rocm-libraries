@@ -396,24 +396,6 @@ catch(...)
     return rocfft_handle_exception();
 }
 
-std::string rocfft_brick_t::str() const
-{
-    return layout.str() + " " + location.str();
-}
-
-// internal brick-adding API
-void rocfft_field_t::add_brick_internal(rocfft_field_t& field, const rocfft_brick_t& brick)
-{
-    if(!field.empty() && !brick.layout.is_dimensionally_consistent_with(field.get_brick(0).layout))
-    {
-        // could motivate a new "rocfft_status_invalid_brick{_dimensions}" error code
-        throw std::runtime_error(
-            "Brick to be added is not dimensionally consistent with other brick(s) in field.");
-    }
-
-    field.bricks.emplace_back(brick);
-}
-
 // public brick-adding API that logs
 rocfft_status rocfft_field_add_brick(rocfft_field field, rocfft_brick brick)
 try
@@ -726,8 +708,8 @@ NodeMetaData
                 auto& root_plan_other_io_buffer = other(io) == io_data_label::INPUT
                                                       ? root_plan.input_buffer
                                                       : root_plan.output_buffer;
-                auto  tmp = root_plan_io_layout->get_other_inplace_data_set_for(
-                    other(io), transformType, desc.innermost_length_is_odd(other(io)));
+                auto  tmp                       = root_plan_io_layout->get_other_inplace_data_set(
+                    desc.innermost_length_is_odd(other(io)));
                 // If tmp has a value set, in-place operations can be done using that layout
                 // - if the plan was configured in-place by the user
                 // - or if the execution plan can operate entirely in the user's (undistributed)
@@ -942,140 +924,6 @@ size_t rocfft_plan_description_t::batch() const
     return ret;
 }
 
-rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t> field_bricks)
-    : bricks(std::move(field_bricks))
-{
-    if(bricks.empty())
-    {
-        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION + " cannot operate on empty fields.");
-    }
-    // compute field's global range: set global lengths and batch for the field based
-    // on the bricks's supremum
-    const auto          len_rank   = bricks[0].layout.get_len_rank();
-    const auto          batch_rank = bricks[0].layout.get_batch_rank();
-    std::vector<size_t> global_lengths(len_rank);
-    std::vector<size_t> global_batches(batch_rank);
-    for(const auto& brick : bricks)
-    {
-        if(brick.layout.get_len_rank() != len_rank || brick.layout.get_batch_rank() != batch_rank)
-        {
-            throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
-                                        + " requires dimensionally-consistent bricks");
-        }
-        const auto brick_upper = brick.layout.upper();
-        for(size_t idx = 0; idx < brick_upper.size(); idx++)
-        {
-            if(idx < len_rank)
-                global_lengths[idx] = std::max(global_lengths[idx], brick_upper[idx]);
-            else
-                global_batches[idx - len_rank]
-                    = std::max(global_batches[idx - len_rank], brick_upper[idx]);
-        }
-    }
-    // note: strides are irrelevant for the global data range.
-    // Default contiguous strides are used here for simplicity.
-    global_data_range = data_set_t::default_full_range(global_lengths, global_batches);
-
-    // verify consistency and validity of the bricks as a field tessellation
-    if(!has_valid_tessellation())
-    {
-        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
-                                    + " detected an invalid list of bricks (incomplete or "
-                                      "overlapping coverage of the field's global data range)");
-    }
-    for(size_t dim = 0; dim < global_data_range.get_len_rank(); dim++)
-    {
-        if(std::all_of(bricks.begin(), bricks.end(), [&dim, this](const rocfft_brick_t& b) {
-               return b.layout[dim].has_same_logical_range_as(global_data_range[dim]);
-           }))
-        {
-            undistributed_length_dimensions.insert(dim);
-        }
-    }
-
-    // make sure bricks are sorted by increasing ranks (without modifying
-    // brick ordering within ranks)
-    std::stable_sort(
-        bricks.begin(), bricks.end(), [](const rocfft_brick_t& a, const rocfft_brick_t& b) {
-            return a.location.comm_rank < b.location.comm_rank;
-        });
-}
-
-bool rocfft_field_t::has_valid_tessellation() const
-{
-    size_t total_brick_logical_count = 0;
-    for(auto brickI = bricks.begin(); brickI != bricks.end(); ++brickI)
-    {
-        for(auto brickJ = brickI + 1; brickJ != bricks.end(); ++brickJ)
-        {
-            const auto ij_intersection
-                = data_set_t::make_contiguous_intersection_of(brickI->layout, brickJ->layout);
-            if(!ij_intersection.is_empty())
-                return false;
-        }
-        // Add up the brick's logical count
-        total_brick_logical_count += brickI->layout.logical_count();
-    }
-
-    // The bricks cover the whole index space iff their total number of
-    // logical elements is the same as the full data layout
-    return global_data_range.logical_count() == total_brick_logical_count;
-}
-
-void rocfft_field_t::erase_unit_length_axis(size_t len_dim)
-{
-    if(len_dim >= global_data_range.get_len_rank())
-        throw std::out_of_range(ROCFFT_CURRENT_FUNCTION
-                                + " cannot erase a length dimension that is out of bounds");
-    if(global_data_range[len_dim].logical_span() != 1)
-        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
-                                    + " cannot erase a length dimension that is not of length 1");
-    if(!undistributed_length_dimensions.contains(len_dim))
-        throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
-                                    + " cannot erase a length dimension that is distributed");
-
-    for(auto& brick : bricks)
-    {
-        brick.layout.len_axes.erase(brick.layout.len_axes.begin() + len_dim);
-    }
-    global_data_range.len_axes.erase(global_data_range.len_axes.begin() + len_dim);
-    std::set<size_t> new_undistributed_length_dimensions;
-    for(auto& dim : undistributed_length_dimensions)
-    {
-        if(dim < len_dim)
-            new_undistributed_length_dimensions.insert(dim);
-        else if(dim > len_dim)
-            new_undistributed_length_dimensions.insert(dim - 1);
-    }
-    std::swap(undistributed_length_dimensions, new_undistributed_length_dimensions);
-}
-
-void rocfft_field_t::reorder_length_axes(const std::vector<size_t>& new_order)
-{
-    std::vector<size_t> current_order(global_data_range.get_len_rank());
-    std::iota(current_order.begin(), current_order.end(), 0);
-    if(!std::is_permutation(
-           new_order.begin(), new_order.end(), current_order.begin(), current_order.end()))
-    {
-        throw std::invalid_argument("Invalid re-ordering of length axes requested to "
-                                    + ROCFFT_CURRENT_FUNCTION);
-    }
-    // re-order lengths as requested across all members
-    for(auto& brick : bricks)
-    {
-        brick.layout.reorder_length_axes(new_order);
-    }
-    global_data_range.reorder_length_axes(new_order);
-    std::set<size_t> new_undistributed_length_dimensions;
-    for(auto len_dim : undistributed_length_dimensions)
-    {
-        auto new_len_dim = std::distance(new_order.begin(),
-                                         std::find(new_order.begin(), new_order.end(), len_dim));
-        new_undistributed_length_dimensions.insert(new_len_dim);
-    }
-    std::swap(undistributed_length_dimensions, new_undistributed_length_dimensions);
-}
-
 rocfft_status
     rocfft_plan_description_t::finalize_and_validate_for(rocfft_transform_type   dft_type,
                                                          rocfft_result_placement placement,
@@ -1134,14 +982,38 @@ rocfft_status
     if(rc_mpi != rocfft_status_success)
         return rc_mpi;
 #endif
+    // --------------------------------------------------------------------
+    //   Resolve unset I/O array types and finalize the fields with their types
+    //   and precision
+    // --------------------------------------------------------------------
     for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
     {
+        auto& io_layout = io == io_data_label::INPUT ? input_layout : output_layout;
+        if(io_layout.array_type == rocfft_array_type_unset)
+        {
+            switch(dft_type)
+            {
+            case rocfft_transform_type_complex_forward:
+            case rocfft_transform_type_complex_inverse:
+                io_layout.array_type = rocfft_array_type_complex_interleaved;
+                break;
+            case rocfft_transform_type_real_forward:
+            case rocfft_transform_type_real_inverse:
+                io_layout.array_type = is_real_domain(dft_type, io)
+                                           ? rocfft_array_type_real
+                                           : rocfft_array_type_hermitian_interleaved;
+                break;
+            default:
+                throw std::invalid_argument("Unexpected type of transform given to "
+                                            + ROCFFT_CURRENT_FUNCTION);
+            }
+        }
         const auto& expected_full_range = io == io_data_label::INPUT ? input_layout : output_layout;
         auto&       io_fields           = io == io_data_label::INPUT ? inFields : outFields;
         // Re-construct fields via the validating constructor (bricks were added
         // incrementally by the public C API without validation)
-        std::for_each(
-            io_fields.begin(), io_fields.end(), [](auto& io_field) { io_field.finalize(); });
+        for(auto& io_field : io_fields)
+            io_field.finalize(expected_full_range.get_array_type(), precision);
         if(std::any_of(
                io_fields.begin(), io_fields.end(), [&expected_full_range](const auto& io_field) {
                    return !expected_full_range.is_dimensionally_consistent_with(
@@ -1172,16 +1044,8 @@ rocfft_status
                 // single_dev_ifield and/or single_dev_ofield serve that purpose.
                 auto& single_dev_io_field
                     = io == io_data_label::INPUT ? single_dev_ifield : single_dev_ofield;
-                // Like user-defined bricks, this brick does not carry the array type nor the
-                // precision of expected_full_range (bricks get those in AIFFT-563).
-                // expected_full_range has no embedding (cleared by full_range_reset).
                 std::vector<rocfft_brick_t> single_dev_io_field_bricks(
-                    1,
-                    {data_set_t(expected_full_range.lower(),
-                                expected_full_range.upper(),
-                                expected_full_range.strides_and_distances(),
-                                expected_full_range.get_batch_rank()),
-                     get_current_location()});
+                    1, {expected_full_range, get_current_location()});
                 single_dev_io_field
                     = std::make_optional<rocfft_field_t>(std::move(single_dev_io_field_bricks));
             }
@@ -1246,33 +1110,30 @@ rocfft_status
         {
             // Sort qualifying dimensions by increasing strides, if that can be done
             // consistently across all relevant layouts at play
-            auto bricks_have_consistent_stride_ordering
-                = [this, is_real_dft](io_data_label io) -> bool {
+            auto bricks_have_consistent_stride_ordering = [this](io_data_label io) -> bool {
                 const auto& io_full_layout
                     = io == io_data_label::INPUT ? input_layout : output_layout;
                 const auto& io_fields = io == io_data_label::INPUT ? inFields : outFields;
                 return std::all_of(
                     io_fields.begin(),
                     io_fields.end(),
-                    [&io_full_layout, is_real_dft](const rocfft_field_t& field) {
+                    [&io_full_layout](const rocfft_field_t& field) {
                         return std::all_of(
                             field.get_bricks().begin(),
                             field.get_bricks().end(),
-                            [&io_full_layout, is_real_dft](const auto& brick) {
-                                return io_full_layout.length_axes_by_increasing_strides(is_real_dft)
-                                       == brick.layout.length_axes_by_increasing_strides(
-                                           is_real_dft);
+                            [&io_full_layout](const auto& brick) {
+                                return io_full_layout.length_axes_by_increasing_strides()
+                                       == brick.layout.length_axes_by_increasing_strides();
                             });
                     });
             };
 
-            if(input_layout.length_axes_by_increasing_strides(is_real_dft)
-                   == output_layout.length_axes_by_increasing_strides(is_real_dft)
+            if(input_layout.length_axes_by_increasing_strides()
+                   == output_layout.length_axes_by_increasing_strides()
                && bricks_have_consistent_stride_ordering(io_data_label::INPUT)
                && bricks_have_consistent_stride_ordering(io_data_label::OUTPUT))
             {
-                const auto new_len_order
-                    = input_layout.length_axes_by_increasing_strides(is_real_dft);
+                const auto new_len_order = input_layout.length_axes_by_increasing_strides();
                 for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
                 {
                     auto& io_layout = io == io_data_label::INPUT ? input_layout : output_layout;
@@ -1295,37 +1156,18 @@ rocfft_status
     }
 
     // -----------------------------------------
-    //   Finalize and validate I/O array types
+    //   Validate I/O array types
     // -----------------------------------------
     for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
     {
-        auto& io_array_type
-            = io == io_data_label::INPUT ? input_layout.array_type : output_layout.array_type;
+        const auto io_array_type = io == io_data_label::INPUT ? input_layout.get_array_type()
+                                                              : output_layout.get_array_type();
         const bool is_real_domain
             = (dft_type == rocfft_transform_type_real_forward && io == io_data_label::INPUT)
               || (dft_type == rocfft_transform_type_real_inverse && io == io_data_label::OUTPUT);
         const bool is_hermitian_domain
             = (dft_type == rocfft_transform_type_real_forward && io == io_data_label::OUTPUT)
               || (dft_type == rocfft_transform_type_real_inverse && io == io_data_label::INPUT);
-
-        if(io_array_type == rocfft_array_type_unset)
-        {
-            switch(dft_type)
-            {
-            case rocfft_transform_type_complex_forward:
-            case rocfft_transform_type_complex_inverse:
-                io_array_type = rocfft_array_type_complex_interleaved;
-                break;
-            case rocfft_transform_type_real_forward:
-            case rocfft_transform_type_real_inverse:
-                io_array_type = is_real_domain ? rocfft_array_type_real
-                                               : rocfft_array_type_hermitian_interleaved;
-                break;
-            default:
-                throw std::invalid_argument("Unexpected type of transform given to "
-                                            + ROCFFT_CURRENT_FUNCTION);
-            }
-        }
 
         // planar array types only supported if no field is set (on input or output)
         if(array_type_is_planar(io_array_type) && (!inFields.empty() || !outFields.empty()))
@@ -1463,15 +1305,12 @@ rocfft_status
             // Lone bricks' layouts take precedence, if used
             const auto& in_layout           = undistributed_layout_for(io_data_label::INPUT);
             const auto& out_layout          = undistributed_layout_for(io_data_label::OUTPUT);
-            const auto  expected_out_layout = in_layout.get_other_inplace_data_set_for(
-                io_data_label::OUTPUT, dft_type, innermost_length_is_odd(io_data_label::OUTPUT));
+            const auto  expected_out_layout = in_layout.get_other_inplace_data_set(
+                innermost_length_is_odd(io_data_label::OUTPUT));
             if(!expected_out_layout)
                 throw std::runtime_error(
                     "Undistributed input layout is incompatible with in-place operations.");
-            // Compare axes only: a lone brick's layout does not carry the array type and
-            // precision that description layouts carry (until AIFFT-563), and in-place
-            // array type consistency is validated above.
-            if(!expected_out_layout->has_same_axes_as(out_layout))
+            if(*expected_out_layout != out_layout)
                 throw std::runtime_error("Undistributed input and output layout are not compatible "
                                          "for single-device in-place transforms.");
             // Check offsets if they're not to be ignored
@@ -1521,7 +1360,7 @@ rocfft_status
         //    // -----------------------------------------------------------------------------------------------
         //    // data_set_t data_set_t::extract_full_length_axes_for(rocfft_transform_type dft_type);
         //    // -----------------------------------------------------------------------------------------------
-        //    // then continue if empty or query the returned object's get_other_inplace_data_set_for and throw if
+        //    // then continue if empty or query the returned object's get_other_inplace_data_set and throw if
         //    // the returned optional has no value...
         //    //
         //}
@@ -1759,7 +1598,7 @@ std::vector<size_t>
     const auto  input_buffers   = GatherUserBuffers(BufferPtr::user_input, input_bricks);
     const auto  input_elem_size = element_size(precision, desc.input_layout.get_array_type());
     // data layout to be observed by the final results of the data-gathering steps
-    const auto single_dev_input_layout = exec_plan_metadata.layout_for(io_data_label::INPUT);
+    const auto single_dev_input_layout = exec_plan_metadata.data_set_on(io_data_label::INPUT);
 
     // Load ops must execute in a kernel, so if they're present that
     // means we can't use a communication op as the first thing that
@@ -1801,10 +1640,9 @@ std::vector<size_t>
         // input buffer, or we have load ops. A temporary buffer is used to pack input buffers
         // locally before transposing it to match the data layout that's expected by the
         // execution plan.
-        const data_set_t packed_layout = data_set_t::default_full_range(
-            single_dev_input_layout.lengths(), single_dev_input_layout.batch());
-        const auto packing_temp_buffer = tempBuffers.emplace(
-            exec_plan_location, packed_layout.logical_count() * input_elem_size);
+        const auto packed_layout = single_dev_input_layout.get_packed_data_set();
+        const auto packing_temp_buffer
+            = tempBuffers.emplace(exec_plan_location, packed_layout.buffer_size_bytes());
         gather_node = std::make_unique<CommGather>(local_comm_rank,
                                                    precision,
                                                    desc.input_layout.get_array_type(),
@@ -1916,7 +1754,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
         output_bricks);
     const auto output_elem_size = element_size(precision, desc.output_layout.get_array_type());
     // data layout of the results to be scattered
-    const auto single_dev_output_layout = exec_plan_metadata.layout_for(io_data_label::OUTPUT);
+    const auto single_dev_output_layout = exec_plan_metadata.data_set_on(io_data_label::OUTPUT);
 
     // Store ops must execute in a kernel, so if they're present that
     // means we can't use a communication op as the last thing that
@@ -1958,10 +1796,9 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
         // output buffer, or we have store ops. A temporary buffer is used to pack the successive
         // output chunks contiguously. These (contiguous) chunks are then scattered and unpacked
         // into their respective destinations.
-        const data_set_t packed_layout = data_set_t::default_full_range(
-            single_dev_output_layout.lengths(), single_dev_output_layout.batch());
-        const auto packing_temp_buffer = tempBuffers.emplace(
-            exec_plan_location, packed_layout.logical_count() * output_elem_size);
+        const auto packed_layout = single_dev_output_layout.get_packed_data_set();
+        const auto packing_temp_buffer
+            = tempBuffers.emplace(exec_plan_location, packed_layout.buffer_size_bytes());
         scatter_node              = std::make_unique<CommScatter>(precision,
                                                      desc.output_layout.get_array_type(),
                                                      exec_plan_location,
@@ -2134,12 +1971,6 @@ rocfft_plan_t::embarrassingly_parallel_fft::embarrassingly_parallel_fft(
     , input(input_view_)
     , output(output_view_)
 {
-    // validate object:
-    if(input.field.empty())
-    {
-        throw std::invalid_argument("Empty input field view given to " + ROCFFT_CURRENT_FUNCTION);
-    }
-
     if(!input.field.get_global_data_range().is_dimensionally_consistent_with(
            output.field.get_global_data_range()))
     {
@@ -2163,7 +1994,7 @@ rocfft_plan_t::embarrassingly_parallel_fft::embarrassingly_parallel_fft(
                                     + ROCFFT_CURRENT_FUNCTION);
     }
 
-    if(input.precision != precision || output.precision != precision)
+    if(input.field.get_precision() != precision || output.field.get_precision() != precision)
     {
         throw std::invalid_argument(
             "Input and output field views' precisions must match the precision given to "
@@ -2184,8 +2015,8 @@ rocfft_plan_t::embarrassingly_parallel_fft::embarrassingly_parallel_fft(
                   ? rocfft_array_type_real
                   : (is_hermitian_domain(fft_type, io) ? rocfft_array_type_hermitian_interleaved
                                                        : rocfft_array_type_complex_interleaved);
-        const auto& actual_array_type
-            = io == io_data_label::INPUT ? input.array_type : output.array_type;
+        const auto actual_array_type = io == io_data_label::INPUT ? input.field.get_array_type()
+                                                                  : output.field.get_array_type();
         if(actual_array_type != expected_array_type)
         {
             throw std::invalid_argument("Invalid array type for " + to_str(io)
@@ -2226,8 +2057,8 @@ rocfft_plan_t::embarrassingly_parallel_fft::embarrassingly_parallel_fft(
         if(placement == rocfft_placement_inplace)
         {
             const bool innermost_output_length_is_odd = obrick.layout.lengths()[0] % 2 == 1;
-            const auto tmp = ibrick.layout.get_other_inplace_data_set_for(
-                io_data_label::OUTPUT, fft_type, innermost_output_length_is_odd);
+            const auto tmp
+                = ibrick.layout.get_other_inplace_data_set(innermost_output_length_is_odd);
             if(!tmp || *tmp != obrick.layout)
             {
                 throw std::invalid_argument("Inconsistent I/O layouts for in-place operation "
@@ -2319,8 +2150,8 @@ std::vector<size_t> rocfft_plan_t::create_plan_items_for(
         rootPlanData.rootTransformType = fft_operations.fft_type;
         rootPlanData.placement         = fft_operations.placement;
         rootPlanData.precision         = fft_operations.precision;
-        rootPlanData.inArrayType       = fft_operations.input.array_type;
-        rootPlanData.outArrayType      = fft_operations.output.array_type;
+        rootPlanData.inArrayType       = fft_operations.input.field.get_array_type();
+        rootPlanData.outArrayType      = fft_operations.output.field.get_array_type();
         // scoping device for device properties
         {
             rocfft_scoped_device dev(item_loc.device);
@@ -2512,21 +2343,13 @@ static rocfft_field_t MakeFieldDimContiguous(const rocfft_field_t&      field,
 
         out_bricks[i].layout = data_set_t{brick_lower, brick_upper, brick_strides};
     }
-    return rocfft_field_t{std::move(out_bricks)};
+    return rocfft_field_t{std::move(out_bricks), field.get_array_type(), field.get_precision()};
 }
 
 std::vector<size_t> rocfft_plan_t::GlobalTranspose(const field_view_t&        input,
                                                    const field_view_t&        output,
                                                    const std::vector<size_t>& antecedents)
 {
-    if(input.precision != output.precision)
-        throw std::invalid_argument(
-            "Inconsistent precisions between input and output field views given to "
-            + ROCFFT_CURRENT_FUNCTION);
-    if(array_type_is_complex(input.array_type) != array_type_is_complex(output.array_type))
-        throw std::invalid_argument(
-            "Inconsistent array types between input and output field views given to "
-            + ROCFFT_CURRENT_FUNCTION);
     if(input.field.get_global_data_range() != output.field.get_global_data_range())
         throw std::invalid_argument(
             "Inconsistent full data ranges between input and output field views given to "
@@ -2608,7 +2431,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
                                                        const field_view_t&        output,
                                                        const std::vector<size_t>& antecedents)
 {
-    const auto        elem_size       = element_size(precision, input.array_type);
+    const auto        elem_size       = element_size(precision, input.field.get_array_type());
     const auto        local_comm_rank = desc.get_local_comm_rank();
     const std::string itemGroup
         = "rccl_transpose_from_" + input.group_name + "_into_" + output.group_name;
@@ -2751,7 +2574,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
                                                inBrick.location,
                                                info.intersection.lengths_and_batches(),
                                                precision,
-                                               input.array_type,
+                                               input.field.get_array_type(),
                                                input.buffers[info.inBrickIdx],
                                                info.intersection.offset_in(inBrick.layout),
                                                inBrick.layout.strides_and_distances(),
@@ -2800,7 +2623,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
                                                    inBrick.location,
                                                    info.intersection.lengths_and_batches(),
                                                    precision,
-                                                   input.array_type,
+                                                   input.field.get_array_type(),
                                                    input.buffers[info.inBrickIdx],
                                                    info.intersection.offset_in(inBrick.layout),
                                                    inBrick.layout.strides_and_distances(),
@@ -2823,7 +2646,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
         }
 
         auto rcclAllToAll = std::make_unique<CommRCCLAllToAll>(
-            rccl, precision, input.array_type, uniform_count, std::move(agents));
+            rccl, precision, input.field.get_array_type(), uniform_count, std::move(agents));
         rcclAllToAll->group       = itemGroup;
         rcclAllToAll->description = "RCCL ncclAlltoAll";
 
@@ -2845,7 +2668,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
                                                    outBrick.location,
                                                    info.intersection.lengths_and_batches(),
                                                    precision,
-                                                   input.array_type,
+                                                   input.field.get_array_type(),
                                                    a2aRecvBufs[dst_rank],
                                                    src_rank * uniform_count,
                                                    info.intersection.strides_and_distances(),
@@ -2875,8 +2698,9 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
         for(const auto& brick : output.field.get_bricks())
             validate_brick_location(brick, "output");
 
-        auto rcclGrouped   = std::make_unique<CommRCCLGrouped>(rccl, precision, input.array_type);
-        rcclGrouped->group = itemGroup;
+        auto rcclGrouped
+            = std::make_unique<CommRCCLGrouped>(rccl, precision, input.field.get_array_type());
+        rcclGrouped->group       = itemGroup;
         rcclGrouped->description = "RCCL grouped send/recv";
 
         std::vector<size_t> packItems;
@@ -2901,7 +2725,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
                                                    inBrick.location,
                                                    info.intersection.lengths_and_batches(),
                                                    precision,
-                                                   input.array_type,
+                                                   input.field.get_array_type(),
                                                    input.buffers[info.inBrickIdx],
                                                    info.intersection.offset_in(inBrick.layout),
                                                    inBrick.layout.strides_and_distances(),
@@ -2926,7 +2750,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeRCCL(const field_view_t&      
                                                    outBrick.location,
                                                    info.intersection.lengths_and_batches(),
                                                    precision,
-                                                   input.array_type,
+                                                   input.field.get_array_type(),
                                                    recv,
                                                    0,
                                                    info.intersection.strides_and_distances(),
@@ -2968,16 +2792,10 @@ void rocfft_plan_t::GlobalTranspose(size_t                     elem_size,
     if(elem_size != element_size(precision, rocfft_array_type_complex_interleaved))
         throw std::invalid_argument("Invalid elem_size given to " + ROCFFT_CURRENT_FUNCTION);
     outputItems = GlobalTranspose(
-        field_view_t(inField,
-                     input,
-                     rocfft_array_type_complex_interleaved,
-                     precision,
-                     "input_field_for_transpose_" + std::to_string(transposeNumber)),
-        field_view_t(outField,
-                     output,
-                     rocfft_array_type_complex_interleaved,
-                     precision,
-                     "output_field_for_transpose_" + std::to_string(transposeNumber)),
+        field_view_t(
+            inField, input, "input_field_for_transpose_" + std::to_string(transposeNumber)),
+        field_view_t(
+            outField, output, "output_field_for_transpose_" + std::to_string(transposeNumber)),
         inputAntecedents);
 }
 
@@ -2985,7 +2803,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeP2P(const field_view_t&       
                                                       const field_view_t&        output,
                                                       const std::vector<size_t>& antecedents)
 {
-    const auto elem_size = element_size(precision, input.array_type);
+    const auto elem_size = element_size(precision, input.field.get_array_type());
 
     const auto        local_comm_rank = desc.get_local_comm_rank();
     const std::string itemGroup
@@ -3020,7 +2838,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeP2P(const field_view_t&       
                                                             inBrick.location,
                                                             intersection.lengths_and_batches(),
                                                             precision,
-                                                            input.array_type,
+                                                            input.field.get_array_type(),
                                                             input.buffers[inBrickIdx],
                                                             intersection.offset_in(inBrick.layout),
                                                             inBrick.layout.strides_and_distances(),
@@ -3036,7 +2854,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeP2P(const field_view_t&       
             // send packed data
             auto sendOp = std::make_unique<CommPointToPoint>(local_comm_rank,
                                                              precision,
-                                                             input.array_type,
+                                                             input.field.get_array_type(),
                                                              intersection.logical_count(),
                                                              inBrick.location,
                                                              pack,
@@ -3062,7 +2880,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeP2P(const field_view_t&       
                                                    outBrick.location,
                                                    intersection.lengths_and_batches(),
                                                    precision,
-                                                   output.array_type,
+                                                   output.field.get_array_type(),
                                                    recv,
                                                    0,
                                                    intersection.strides_and_distances(),
@@ -3143,7 +2961,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeA2A(const field_view_t&       
                                                       const field_view_t&        output,
                                                       const std::vector<size_t>& antecedents)
 {
-    const auto        elem_size       = element_size(precision, input.array_type);
+    const auto        elem_size       = element_size(precision, input.field.get_array_type());
     const auto        local_comm_rank = desc.get_local_comm_rank();
     const auto        local_comm_size = desc.get_local_comm_size();
     const std::string itemGroup
@@ -3261,7 +3079,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeA2A(const field_view_t&       
                                                        inBrick.location,
                                                        intersection.lengths_and_batches(),
                                                        precision,
-                                                       input.array_type,
+                                                       input.field.get_array_type(),
                                                        input.buffers[inBrickIdx],
                                                        intersection.offset_in(inBrick.layout),
                                                        inBrick.layout.strides_and_distances(),
@@ -3292,7 +3110,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeA2A(const field_view_t&       
                                                        outBrick.location,
                                                        intersection.lengths_and_batches(),
                                                        precision,
-                                                       output.array_type,
+                                                       output.field.get_array_type(),
                                                        recv_buf,
                                                        recv_offsets[inRank],
                                                        intersection.strides_and_distances(),
@@ -3341,7 +3159,7 @@ std::vector<size_t> rocfft_plan_t::GlobalTransposeA2A(const field_view_t&       
 
     // add the all-to-all op itself, which depends on pack ops
     auto alltoall_ptr = std::make_unique<CommAllToAll>(precision,
-                                                       input.array_type,
+                                                       input.field.get_array_type(),
                                                        send_offsets,
                                                        send_counts,
                                                        recv_offsets,
@@ -3448,7 +3266,8 @@ rocfft_field_t MakeFieldWithPencilSplit(const rocfft_field_t&      currentField,
         const auto& ref_brick = currentField.get_brick(i % currentField.num_bricks());
         out_bricks.emplace_back(brick_lower, brick_upper, brick_strides, ref_brick.location);
     }
-    return rocfft_field_t{std::move(out_bricks)};
+    return rocfft_field_t{
+        std::move(out_bricks), currentField.get_array_type(), currentField.get_precision()};
 }
 
 // get transpose plan structure
@@ -3577,38 +3396,27 @@ rocfft_plan_t::embarrassingly_parallel_fft
                   || user_field_io_label == io_data_label::OUTPUT);
 
     const auto embedded_io_field_view
-        = make_user_field_view<user_field_io_label>().get_view_for_lengths(fft_len_dims);
+        = make_user_field_view<user_field_io_label>().get_view_for_len_axes(fft_len_dims);
     // If one of the fft length dimensions is the plan's innermost length dimensions,
     // the type of transform must match the plan's. Otherwise, sub-dimensional transforms
     // are always complex.
-    const auto fft_type         = fft_len_dims.contains(0) ? transformType
-                                                           : (dft_is_forward(transformType)
-                                                                  ? rocfft_transform_type_complex_forward
-                                                                  : rocfft_transform_type_complex_inverse);
-    const auto other_array_type = dft_is_complex(fft_type)
-                                      ? rocfft_array_type_complex_interleaved
-                                      : (is_real_domain(fft_type, other(user_field_io_label))
-                                             ? rocfft_array_type_real
-                                             : rocfft_array_type_hermitian_interleaved);
+    const auto fft_type = fft_len_dims.contains(0) ? transformType
+                                                   : (dft_is_forward(transformType)
+                                                          ? rocfft_transform_type_complex_forward
+                                                          : rocfft_transform_type_complex_inverse);
 
     rocfft_result_placement placement_of_operations
         = prefer_in_place_if_possible ? rocfft_placement_inplace : rocfft_placement_notinplace;
     auto other_embedded_io_field
         = embedded_io_field_view.field.get_other_embarrassingly_parallel_io_field(
-            other(user_field_io_label),
-            fft_type,
-            placement_of_operations,
-            desc.innermost_length_is_odd(other(user_field_io_label)));
+            placement_of_operations, desc.innermost_length_is_odd(other(user_field_io_label)));
     if(!other_embedded_io_field && placement_of_operations == rocfft_placement_inplace)
     {
         // in-place cannot be done
         placement_of_operations = rocfft_placement_notinplace;
         other_embedded_io_field
             = embedded_io_field_view.field.get_other_embarrassingly_parallel_io_field(
-                other(user_field_io_label),
-                fft_type,
-                placement_of_operations,
-                desc.innermost_length_is_odd(other(user_field_io_label)));
+                placement_of_operations, desc.innermost_length_is_odd(other(user_field_io_label)));
     }
     if(!other_embedded_io_field)
     {
@@ -3624,9 +3432,8 @@ rocfft_plan_t::embarrassingly_parallel_fft
         other_buffers.reserve(other_embedded_io_field->num_bricks());
         for(const auto& brick : other_embedded_io_field->get_bricks())
         {
-            other_buffers.emplace_back(tempBuffers.emplace(
-                brick.location,
-                brick.layout.buffer_element_count() * element_size(precision, other_array_type)));
+            other_buffers.emplace_back(
+                tempBuffers.emplace(brick.location, brick.layout.buffer_size_bytes()));
         }
     }
     std::string group_name = to_str(other(user_field_io_label))
@@ -3636,8 +3443,7 @@ rocfft_plan_t::embarrassingly_parallel_fft
     for(auto dim : fft_len_dims)
         group_name += "_" + std::to_string(dim);
 
-    field_view_t other_embedded_io_field_view(
-        *other_embedded_io_field, other_buffers, other_array_type, precision, group_name);
+    field_view_t other_embedded_io_field_view(*other_embedded_io_field, other_buffers, group_name);
     if constexpr(user_field_io_label == io_data_label::INPUT)
         return embarrassingly_parallel_fft(fft_type,
                                            placement_of_operations,
@@ -3658,12 +3464,10 @@ rocfft_plan_t::field_view_t rocfft_plan_t::make_user_field_view() const
     static_assert(io == io_data_label::INPUT || io == io_data_label::OUTPUT);
     rocfft_field_t         field = desc.get_field_for(io);
     std::vector<BufferPtr> buffers;
-    rocfft_array_type      array_type;
     std::string            group_name = "user_" + to_str(io) + "_field";
     if constexpr(io == io_data_label::INPUT)
     {
-        buffers    = GatherUserBuffers(BufferPtr::user_input, field.get_bricks());
-        array_type = desc.input_layout.get_array_type();
+        buffers = GatherUserBuffers(BufferPtr::user_input, field.get_bricks());
     }
     else
     {
@@ -3677,20 +3481,15 @@ rocfft_plan_t::field_view_t rocfft_plan_t::make_user_field_view() const
         }
         else
             buffers = GatherUserBuffers(BufferPtr::user_output, field.get_bricks());
-        array_type = desc.output_layout.get_array_type();
     }
-    return field_view_t(field, buffers, array_type, this->precision, group_name);
+    return field_view_t(field, buffers, group_name);
 }
 
 rocfft_plan_t::field_view_t::field_view_t(const rocfft_field_t&         field_,
                                           const std::vector<BufferPtr>& buffers_,
-                                          rocfft_array_type             array_type_,
-                                          rocfft_precision              precision_,
                                           const std::string&            group_name_)
     : field(field_)
     , buffers(buffers_)
-    , array_type(array_type_)
-    , precision(precision_)
     , group_name(group_name_)
 {
     if(buffers.size() != field.num_bricks())
@@ -3704,7 +3503,7 @@ rocfft_plan_t::field_view_t::field_view_t(const rocfft_field_t&         field_,
                 + " supposedly corresponding to non-empty brick detected in "
                 + ROCFFT_CURRENT_FUNCTION);
     }
-    switch(array_type)
+    switch(field.get_array_type())
     {
     case rocfft_array_type_real:
         [[fallthrough]];
@@ -3718,60 +3517,17 @@ rocfft_plan_t::field_view_t::field_view_t(const rocfft_field_t&         field_,
                                     + ROCFFT_CURRENT_FUNCTION);
         break;
     }
-    switch(precision)
-    {
-    case rocfft_precision_half:
-        [[fallthrough]];
-    case rocfft_precision_single:
-        [[fallthrough]];
-    case rocfft_precision_double:
-        // supported
-        break;
-    default:
-        throw std::invalid_argument("Unsupported/Unknown precision given to "
-                                    + ROCFFT_CURRENT_FUNCTION);
-        break;
-    }
 }
 
 rocfft_plan_t::field_view_t
-    rocfft_plan_t::field_view_t::get_view_for_lengths(const std::set<size_t>& len_dims) const
+    rocfft_plan_t::field_view_t::get_view_for_len_axes(const std::set<size_t>& len_dims) const
 {
-    std::vector<rocfft_brick_t> embedded_field_bricks;
-    for(const auto& brick : field.get_bricks())
-        embedded_field_bricks.emplace_back(brick.layout.get_data_set_for_len_axes(len_dims),
-                                           brick.location);
-    rocfft_field_t embedded_field(std::move(embedded_field_bricks));
-    // Complex-conjugate symmetry relationships no longer hold upon re-interpretation into
-    // a lower-dimensional data set
-    const auto embedded_array_type
-        = array_type == rocfft_array_type_hermitian_interleaved
-                  && len_dims.size() < field.get_global_data_range().get_len_rank()
-              ? rocfft_array_type_complex_interleaved
-              : array_type;
-
-    return field_view_t(embedded_field, buffers, embedded_array_type, precision, group_name);
+    return field_view_t(field.get_field_for_len_axes(len_dims), buffers, group_name);
 }
 
 rocfft_plan_t::field_view_t rocfft_plan_t::field_view_t::get_embedding_view() const
 {
-    if(std::none_of(field.get_bricks().begin(),
-                    field.get_bricks().end(),
-                    [](const rocfft_brick_t& brick) { return brick.layout.is_embedded(); }))
-    {
-        return *this;
-    }
-    std::vector<rocfft_brick_t> embedding_field_bricks;
-    for(const auto& brick : field.get_bricks())
-        embedding_field_bricks.emplace_back(brick.layout.get_embedding_data_set(), brick.location);
-    // Complex-conjugate symmetry relationships no longer hold upon re-interpretation into
-    // a higher-dimensional data set
-    const auto embedding_array_type = array_type == rocfft_array_type_hermitian_interleaved
-                                          ? rocfft_array_type_complex_interleaved
-                                          : array_type;
-
-    rocfft_field_t embedding_field(std::move(embedding_field_bricks));
-    return field_view_t(embedding_field, buffers, embedding_array_type, precision, group_name);
+    return field_view_t(field.get_embedding_field(), buffers, group_name);
 }
 
 #ifdef ROCFFT_RCCL_ENABLE
@@ -4295,7 +4051,7 @@ try
     //              sequence_of_sub_ffts.front().output.get_embedding_view(),
     //              sequence_of_sub_ffts.back().input.get_embedding_view(),
     //              partial_axes)
-    //              .get_view_for_lengths(partial_axes);
+    //              .get_view_for_len_axes(partial_axes);
     //    // Intermediary view is always complex and internally-defined: in-place is always possible
     //    sequence_of_sub_ffts.insert(
     //        std::next(sequence_of_sub_ffts.begin()),
@@ -4398,8 +4154,6 @@ try
                                     input_view,
                                     field_view_t(rocfft_field_t(std::move(paired_bricks)),
                                                  paired_buffers,
-                                                 output_view.array_type,
-                                                 precision,
                                                  output_view.group_name));
     fft.set_load_ops(desc.loadOps);
     fft.set_store_ops(desc.storeOps);
@@ -4785,56 +4539,6 @@ rocfft_status rocfft_plan_description_t::allgather_brick_params_mpi()
     return rocfft_status_success;
 }
 #endif
-
-std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_io_field(
-    io_data_label           other_io,
-    rocfft_transform_type   fft_type,
-    rocfft_result_placement placement,
-    bool                    other_innermost_length_is_odd) const
-{
-    if(bricks.empty())
-    {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION + " cannot operate on empty fields");
-    }
-
-    if(!has_undistributed_length_axes())
-    {
-        throw std::logic_error(ROCFFT_CURRENT_FUNCTION
-                               + " requires all bricks in the field to have undistributed lengths");
-    }
-    // copy bricks
-    std::vector<rocfft_brick_t> ret_bricks = bricks;
-    // modify/set brick layouts as needed
-    for(size_t brick_idx = 0; brick_idx < bricks.size(); brick_idx++)
-    {
-        const auto& brick = bricks[brick_idx];
-        if(placement == rocfft_placement_inplace)
-        {
-            const auto tmp = brick.layout.get_other_inplace_data_set_for(
-                other_io, fft_type, other_innermost_length_is_odd);
-            if(!tmp)
-                return std::nullopt; // in-place cannot be done on that brick
-            ret_bricks[brick_idx].layout = *tmp;
-        }
-        else
-        {
-            // use default, packed contiguous layout for the other I/O
-            if(is_hermitian_domain(fft_type, other_io))
-                ret_bricks[brick_idx].layout[0].upper = brick.layout[0].upper / 2 + 1;
-            else if(is_real_domain(fft_type, other_io))
-                ret_bricks[brick_idx].layout[0].upper
-                    = 2 * (brick.layout[0].upper - 1) + (other_innermost_length_is_odd ? 1 : 0);
-            ret_bricks[brick_idx].layout[0].inbuffer_stride = 1;
-            for(size_t dim = 1; dim < brick.layout.get_full_rank(); dim++)
-            {
-                ret_bricks[brick_idx].layout[dim].inbuffer_stride
-                    = ret_bricks[brick_idx].layout[dim - 1].inbuffer_stride
-                      * ret_bricks[brick_idx].layout[dim - 1].logical_span();
-            }
-        }
-    }
-    return rocfft_field_t{std::move(ret_bricks)};
-}
 
 int rocfft_plan_description_t::get_local_comm_rank() const
 {

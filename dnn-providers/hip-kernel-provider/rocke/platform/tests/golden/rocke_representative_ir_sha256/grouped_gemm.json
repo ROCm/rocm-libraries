@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "a0afbe09d08423cad11152a394e5316e36de7d09e70616dbef2bab7c02933602",
+  "fingerprint": "7dee19477cfbe6116b813dbb355e8ac95941f9ff3e65e6b99803e5985bb8e489",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -45,10 +45,10 @@
       "cases": {
         "grouped_gemm/gfx950/m8192n1024k512e64": {
           "arch": "gfx950",
-          "bytes": 276949,
+          "bytes": 276939,
           "family": "grouped_gemm",
           "kernel_name": "irhash_grouped_gemm_950",
-          "sha256": "b4d62136b03d9905136437b350e5f72dd63fc86b3015ee305317032d62f5d0a4",
+          "sha256": "5939a174a07b45dceb17df4d1ea9c9497bd534a39a6713898c2866bffe3f5ee7",
           "status": "ok"
         }
       },
