@@ -24,6 +24,8 @@ struct GenIndexOp<POINTWISE_GEN_INDEX_OP, OutputType>
 
     __forceinline__ __device__ OutputType impl(const long long indices[5])
     {
+        // The axis is not checked here: the plan builder declines an axis outside [0, nDim) and
+        // GpuReferencePointwise throws for one.
         return static_cast<OutputType>(indices[_axis]);
     }
 };

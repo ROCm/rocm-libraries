@@ -6765,11 +6765,18 @@ public:
 
     /** @brief Gen index element-wise operation
      *
-     * Applies an element-wise function to indices. The operation
-     * is specified by PointwiseAttributes::set_mode().
+     * Fills the output with each element's index along an axis. The operation
+     * reads no input tensor, so only the attributes are passed: set the mode to
+     * PointwiseMode::GEN_INDEX with PointwiseAttributes::set_mode() and the axis
+     * with PointwiseAttributes::set_axis().
      *
-     * @param attributes Configuration specifying the pointwise mode and any
-     *        mode-specific parameters (e.g., axis)
+     * The axis is required and must lie in [0, rank - 1] of the output tensor. An
+     * unset axis is sent as -1, as in cudnn-frontend, and the backend rejects it,
+     * like any axis outside that range, when the operation graph is built.
+     * There is no input to infer the output from, so set its dims and its data
+     * type (INT32) on the returned tensor, and its strides unless it is virtual.
+     *
+     * @param attributes Configuration specifying the mode and the axis
      * @return out0: Output tensor
      *
      * @see hipdnn_frontend::graph::PointwiseAttributes, hipdnn_frontend::PointwiseMode

@@ -20,7 +20,8 @@
 namespace hipdnn_integration_tests::gpu_graph_executor::detail
 {
 
-// The modes the GPU kernels implement (GpuRefPointwiseUnary/Binary/Ternary/GenIndex.cpp). This is a capability limit of the
+// The modes the GPU kernels implement (GpuRefPointwiseUnary/Binary/Ternary/GenIndex.cpp): every
+// mode the CPU reference runs. A mode a reference lacked would be a capability limit of that
 // executor, not a data-type rule: the data types are the shared pointwise rule's.
 inline bool isGpuPointwiseMode(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
 {
@@ -151,7 +152,8 @@ struct GpuPointwiseParams
 
 // The tensor data types are read at run time and passed to HipRTC as kernel defines; the kernel
 // for a type combination is compiled the first time it is launched. A unary mode takes input 0,
-// a binary one inputs 0 and 1, and BINARY_SELECT inputs 0 and 1 and the mask.
+// a binary one inputs 0 and 1, BINARY_SELECT inputs 0 and 1 and the mask, and GEN_INDEX none: it
+// writes each element's index along the axis.
 class GpuPointwisePlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -283,7 +285,7 @@ public:
             return false;
         }
 
-        // The kernels implement a subset of the modes
+        // Only a mode the kernels implement
         const auto mode = nodeAttributes->operation();
         if(!isGpuPointwiseMode(mode))
         {

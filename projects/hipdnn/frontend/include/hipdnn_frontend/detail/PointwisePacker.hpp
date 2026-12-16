@@ -51,8 +51,6 @@ inline Error createPointwiseOperation(
                                                  "pointwise IN_2"));
     }
 
-    // Set pointwise parameters
-
     // Set pointwise mode
     const auto mode = attributes.get_mode();
     auto operation = hipdnn_frontend::toBackendPointwiseMode(mode);
@@ -68,7 +66,8 @@ inline Error createPointwiseOperation(
                                                *operation,
                                                "pointwise mode"));
 
-    // Only the parameters of the node's mode are sent, as cudnn-frontend does
+    // Set the pointwise parameters. Only those of the node's mode are sent, as cudnn-frontend does,
+    // so a parameter set on another mode is dropped here.
     if(mode == PointwiseMode::RELU_FWD || mode == PointwiseMode::RELU_BWD)
     {
         HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),

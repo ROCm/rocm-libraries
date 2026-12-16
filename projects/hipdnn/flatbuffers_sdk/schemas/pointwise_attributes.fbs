@@ -68,7 +68,8 @@ table PointwiseAttributes (matcher_opcode: "pointwise") {
     relu_lower_clip: float = null;
     relu_upper_clip: float = null;
     relu_lower_clip_slope: float = null;
-    // Plain axis index (not a tensor UID). Used by GEN_INDEX mode.
+    // Plain axis index (not a tensor UID). Required for GEN_INDEX, where it must be within 0..rank-1
+    // of out_0 (the backend rejects anything else when it finalizes the operation); absent otherwise.
     axis_tensor_uid: long = null;
     in_0_tensor_uid: long (cache_uid, matcher_input_tensor, matcher_name: "in_0");
     in_1_tensor_uid: long = null (cache_uid, matcher_input_tensor, matcher_name: "in_1");

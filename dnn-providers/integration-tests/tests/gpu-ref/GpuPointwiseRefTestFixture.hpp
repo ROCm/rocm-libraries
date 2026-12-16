@@ -38,8 +38,8 @@ float getDynamicTolerance(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode op
                                                                          errorClass);
 }
 
-// ComputeType defaults to float, the compute type of every registered unary tuple and of the
-// FP32 and mixed-precision binary tuples
+// ComputeType defaults to float, the compute type the unary cases and the FP32 and mixed-precision
+// binary cases run in
 template <typename DataType, typename ComputeType = float>
 void runGpuVsCpuPointwiseUnary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
                                const std::vector<int64_t>& ioDims,

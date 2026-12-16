@@ -26,6 +26,9 @@ void PointwiseOperationDescriptor::finalize()
     THROW_IF_TRUE(_data.operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::UNSET,
                   HIPDNN_STATUS_BAD_PARAM,
                   "PointwiseOperationDescriptor::finalize() failed: operation not set");
+
+    // Like cuDNN, GEN_INDEX needs an axis within the output's rank. It is checked here so that no
+    // engine has to; the frontend sends -1 for an axis the user did not set, which fails the check.
     if(_data.operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
     {
         THROW_IF_FALSE(_data.axis_tensor_uid.has_value(),

@@ -135,11 +135,10 @@ inline bool isInt32ArithmeticMode(hipdnn_flatbuffers_sdk::data_objects::Pointwis
            || mode == PointwiseMode::MAX_OP || mode == PointwiseMode::MIN_OP;
 }
 
-/// Whether an ARITHMETIC mode may compute in HALF or BFLOAT16. Every binary mode may. The GPU
-/// kernels only have _Float16 / __bf16 overloads of fabs, exp and tanh (GpuRefTypes.h): any other
-/// unary mode (erf, log, sqrt, rsqrt, sin, tan, ceil, floor, gelu, ...) does not compile for a
-/// 16-bit compute type there, so those unary modes compute in FLOAT or DOUBLE only. The CPU
-/// computes them in any compute type.
+/// Whether an ARITHMETIC mode may compute in HALF or BFLOAT16. Every binary mode may. The unary
+/// modes gelu, log, sqrt, rsqrt, sin, tan, erf, ceil and floor may not: they compute in FLOAT or
+/// DOUBLE only, in both references. Under the default compute policy a node that names a narrower
+/// compute type for one still runs, in FLOAT.
 inline bool acceptsNarrowCompute(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
 {
     using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
@@ -181,7 +180,7 @@ inline bool acceptsNarrowCompute(hipdnn_flatbuffers_sdk::data_objects::Pointwise
 ///    mask, with one of the four reference compute types (not used by the computation).
 ///
 /// Which modes a reference implements is not a data-type question and stays in each executor's
-/// builder (the GPU has no kernel for 16 of them).
+/// builder.
 inline bool acceptsPointwise(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode,
                              const PointwiseDataTypes& types)
 {

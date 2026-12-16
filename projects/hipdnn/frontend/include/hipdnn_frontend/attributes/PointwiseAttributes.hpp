@@ -54,6 +54,20 @@ namespace hipdnn_frontend::graph
  * slope of exactly 0 means no leaky slope, so equivalent encodings select the
  * same operation.
  *
+ * **Mode parameters:**
+ * Only the parameters of the node's mode reach the backend, as in cudnn-frontend:
+ * the ReLU clips and slope for RELU_FWD / RELU_BWD, swish_beta for SWISH_FWD /
+ * SWISH_BWD, elu_alpha for ELU_FWD / ELU_BWD, softplus_beta for SOFTPLUS_FWD /
+ * SOFTPLUS_BWD and axis for GEN_INDEX. A parameter set on any other mode is
+ * dropped when the graph is lowered.
+ *
+ * **GEN_INDEX:**
+ * Fills the output with each element's index along axis. The axis is required and
+ * must lie in [0, rank - 1] of the output tensor. An unset axis is sent as -1, as
+ * in cudnn-frontend, and the backend rejects it, like any axis outside that range,
+ * when the operation graph is built; validate() does not check it. A tensor passed
+ * as input only supplies the output's shape and is never read.
+ *
  * **Tensor Shapes:**
  * Pointwise operations are dimension-agnostic — input tensors can have any shape.
  * For binary and ternary operations, inputs are broadcast using NumPy-style rules
@@ -171,24 +185,28 @@ public:
         relu_lower_clip_slope = value;
         return *this;
     }
+    /// @brief Set the Swish beta (SWISH_FWD / SWISH_BWD only); leaving it unset is the same as 1
     // NOLINTNEXTLINE(readability-identifier-naming)
     PointwiseAttributes& set_swish_beta(float value)
     {
         swish_beta = value;
         return *this;
     }
+    /// @brief Set the ELU alpha (ELU_FWD / ELU_BWD only); leaving it unset is the same as 1
     // NOLINTNEXTLINE(readability-identifier-naming)
     PointwiseAttributes& set_elu_alpha(float value)
     {
         elu_alpha = value;
         return *this;
     }
+    /// @brief Set the Softplus beta (SOFTPLUS_FWD / SOFTPLUS_BWD only); unset is the same as 1
     // NOLINTNEXTLINE(readability-identifier-naming)
     PointwiseAttributes& set_softplus_beta(float value)
     {
         softplus_beta = value;
         return *this;
     }
+    /// @brief Set the GEN_INDEX axis, in [0, rank - 1] of the output tensor; required for GEN_INDEX
     // NOLINTNEXTLINE(readability-identifier-naming)
     PointwiseAttributes& set_axis(int64_t value)
     {

@@ -29,7 +29,7 @@ Parameters that are compile-time defines (each value is a new compile):
 | Batchnorm | dtypes, launch geometry (`LOCAL_SIZE_X/Y`), channel-last flag |
 | Reduction | dtypes, `MODE`, rank |
 | Resample | dtypes, `RESAMPLE_MODE`, `PADDING_MODE`, `HAS_INDEX`, spatial rank |
-| Pointwise | dtypes (including `bool` and `int32`), op; `elu_alpha` and `softplus_beta` are runtime arguments; BINARY_SELECT is a separate ternary kernel |
+| Pointwise | dtypes (including `bool`, `int32`, `double` and the fp8 types), op; the ReLU clips and slope, `swish_beta`, `elu_alpha`, `softplus_beta` and the GEN_INDEX axis are runtime arguments; unary, binary, BINARY_SELECT (ternary) and GEN_INDEX are separate kernels |
 | Matmul | dtypes, rank |
 | Conv | dtypes, spatial rank |
 

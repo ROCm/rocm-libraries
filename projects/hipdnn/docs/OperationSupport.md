@@ -55,27 +55,24 @@ hipDNN operations are implemented through plugins. Each plugin provides its own 
   - Not intended for performance or production use
 
 > [!NOTE]
-> The CPU and GPU references do not accept the same pointwise graphs:
+> The CPU and GPU references accept the same pointwise modes and data types: both implement every mode and ask one
+> shared rule (`PointwiseRules.hpp`) which data types a node may carry. What differs is what a node may look like:
 >
-> - **Modes.** The CPU reference takes every mode the GPU reference does, and many more: the math modes (`EXP`,
->   `LOG`, ...), `DIV`, `MAX_OP`, `MIN_OP`, the comparison and logical modes, `GEN_INDEX` and `BINARY_SELECT`.
->   The GPU document lists them all.
-> - **Datatypes.** Only the CPU reference takes `FP64`, `FP8`, `BOOLEAN` and `INT32` tensors, an FP32 operand
->   beside a 16-bit one, and FP16, BFP16 or FP64 compute types. Only the GPU reference takes unary conversions
->   that widen a 16-bit type or go between FP16 and BFP16, and binary ops that mix FP16 with BFP16.
-> - **Compute type.** Both references run the arithmetic in the node's compute type and decline a node whose
->   compute type no tuple has. The GPU reference registers FP32 compute only.
-> - **Parameters.** Both references ignore a parameter the mode does not use. The CPU reference reads the ReLU
->   parameters, `swish_beta`, `elu_alpha` and `softplus_beta` for the modes that use them. The GPU reference
->   reads the ReLU parameters and, for `SWISH_FWD`, `swish_beta`: it has no mode that uses the others.
-> - **Rank.** The GPU reference addresses at most 5 dimensions and declines a deeper pointwise node. The CPU
->   reference has no rank limit and runs it.
+> - **Datatypes.** Both take `FP64`, `FP8`, `BOOLEAN` and `INT32` tensors, mixed operand and output types (an FP32
+>   operand beside a 16-bit one, FP16 with BFP16) and the node's compute type.
+> - **Compute type.** By default both run a node whose compute type is narrower than FP32 (FP16, BFP16, FP8) in
+>   FP32. With `--reference-compute graph` they keep the node's FP16 or BFP16 compute, except for the unary modes
+>   `GELU_FWD`, `LOG`, `SQRT`, `RSQRT`, `SIN`, `TAN`, `ERF`, `CEIL` and `FLOOR`, which the rule keeps at FP32 or FP64.
+> - **Parameters.** Both ignore a parameter the mode does not use. The frontend sends only the parameters of the
+>   node's mode, and the backend rejects a `GEN_INDEX` node whose axis is unset or outside `0..rank-1`.
+> - **Rank and scalars.** The GPU reference addresses at most 5 dimensions and declines a node with a pass-by-value
+>   operand (a baked or runtime scalar). The CPU reference has no rank limit and runs such a node.
 >
-> The full datatype tuples, parameter behavior and shape rules are in the
+> The full data-type rules, parameter behavior and shape rules are in the
 > [CPU](./OperationSupport-ReferenceImpl.md#pointwise-restrictions) and
 > [GPU](../../../dnn-providers/integration-tests/docs/OperationSupport-GpuReferenceImpl.md#pointwise-modes)
-> documents. `TestPointwiseReferenceParity` (integration test project) fails when either reference gains or
-> loses a mode or datatype tuple without the difference being recorded there.
+> documents. `TestPointwiseReferenceParity` and `TestGpuPointwiseDataTypeParity` (integration test project) fail when
+> the two references stop accepting the same pointwise graphs apart from these limits.
 
 ## Roadmap
 

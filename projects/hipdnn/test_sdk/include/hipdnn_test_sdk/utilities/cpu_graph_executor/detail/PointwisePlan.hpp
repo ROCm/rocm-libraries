@@ -204,8 +204,9 @@ private:
         return _params.in1Tensor.value();
     }
 
-    // Parameters a mode does not consume are ignored, as cuDNN does: only the arithmetic modes
-    // read them, and only when the node sets one.
+    // Parameters a mode does not consume are ignored; the frontend does not send them, as
+    // cudnn-frontend does not. Only the arithmetic modes read them, and only when the node sets
+    // one.
     void executeArithmetic(const std::unordered_map<int64_t, void*>& variantPack)
     {
         const bool binary = hipdnn_flatbuffers_sdk::utilities::isBinaryPointwiseMode(_params.mode);

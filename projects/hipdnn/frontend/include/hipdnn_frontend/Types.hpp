@@ -86,9 +86,10 @@ typedef ConvolutionMode ConvolutionMode_t; ///< @brief Type alias for Convolutio
  * @brief Specifies the type of element-wise (pointwise) operation
  *
  * Pointwise operations are applied element-by-element to tensors.
- * They can be unary (1 input), binary (2 inputs), or ternary (3 inputs).
+ * They can be unary (1 input), binary (2 inputs), ternary (3 inputs), or gen index (no input).
  *
- * @see isUnaryPointwiseMode(), isBinaryPointwiseMode(), isTernaryPointwiseMode()
+ * @see isUnaryPointwiseMode(), isBinaryPointwiseMode(), isTernaryPointwiseMode(),
+ *      isGenIndexPointwiseMode()
  */
 enum class PointwiseMode
 {
@@ -116,7 +117,7 @@ enum class PointwiseMode
     IDENTITY = 21, ///< Identity: y = x
     GELU_APPROX_TANH_BWD = 22, ///< GELU (tanh approximation) backward
     GELU_APPROX_TANH_FWD = 23, ///< GELU (tanh approximation) forward
-    GEN_INDEX = 24, ///< Generate index tensor
+    GEN_INDEX = 24, ///< Index of each element along an axis (no input is read; INT32 output)
     BINARY_SELECT = 25, ///< Ternary select based on condition
     EXP = 26, ///< Exponential: e^x
     LOG = 27, ///< Natural logarithm
