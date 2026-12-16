@@ -10,7 +10,7 @@ There are two references, checked against each other and against PyTorch:
 |---|---|---|
 | Code | `projects/hipdnn/test_sdk/include/hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp` (dense), `CpuFpReferenceSdpaRagged.hpp` (packed) | `dnn-providers/integration-tests/gpu-ref/include/hipdnn-gpu-ref/GpuFpReferenceSdpa.hpp`, `src/GpuFpReferenceSdpa.cpp`, kernels `gpu-ref/kernels/sdpa/` |
 | Graph plans | `test_sdk/.../cpu_graph_executor/detail/SdpaFwdPlan.hpp`, `SdpaBwdPlan.hpp`, `SdpaRaggedFwdPlan.hpp` | `integration-tests/src/harness/gpu-graph-executor/detail/GpuSdpa*Plan.hpp` |
-| Executes | host C++, one parallel task per query row | hipRTC kernels, one 128-thread workgroup per output row with LDS-tiled score/probability sharing |
+| Executes | host C++, one parallel task per query row | hipRTC kernels: dense forward and backward (`dQ`/`dK`/`dV`) use one 128-thread workgroup per output row with LDS-tiled score/probability sharing (native ragged forward and auxiliary kernels remain one thread per element/row) |
 | Speed | small and medium shapes (the golden lane caps it at 4M-element Q/K, quick tier) | every shape the bundles use |
 
 The contract is cuDNN's. Where a use case disagrees with cuDNN, the decision is recorded in
@@ -38,9 +38,10 @@ The forward computes, for each query row `(b, h, sq)`:
 
 Everything is computed in FP32. The softmax runs as three passes over the row (max, sum, weighted sum)
 in exact sequence order without online rescaling, so no reference ever depends on a flash-attention
-rescaling trick an engine might use. The GPU forward and backward kernels share key/query scores across
-each 128-thread row workgroup in LDS to avoid redundant `Q · K^T` recomputation across `D`/`Dv` while
-preserving the exact three-pass FP32 accumulation order.
+rescaling trick an engine might use. The dense GPU forward and backward (`dQ`/`dK`/`dV`) kernels share
+key/query scores across each 128-thread row workgroup in LDS to avoid redundant `Q · K^T` recomputation
+across `D`/`Dv` while preserving the exact three-pass FP32 accumulation order (native ragged forward
+remains one thread per output element).
 
 ### 1.2 Features layered around the core
 
@@ -269,10 +270,11 @@ Why it is split this way:
 
 - The CPU reference is `O(B · H · Sq · Skv · D)` per pass, which is minutes for 4K-token GQA shapes.
   The golden lane skips such bundles on the CPU, with a recorded reason, rather than time out.
-- The GPU reference uses one 128-thread workgroup per output row with LDS-tiled score/probability
-  sharing, keeping three-pass FP32 softmax without online rescaling. It avoids `D`/`Dv`-way score
-  recomputation, though very long rows (`Sq, Skv >= 4096` with large `B * H`) are still bounded by
-  three full passes over the row.
+- The dense GPU forward and backward (`dQ`/`dK`/`dV`) reference kernels use one 128-thread workgroup
+  per output row with LDS-tiled score/probability sharing, keeping three-pass FP32 softmax without
+  online rescaling. This avoids `D`/`Dv`-way score recomputation for dense graphs (native ragged forward
+  still runs one thread per output element), though very long rows (`Sq, Skv >= 4096` with large
+  `B * H`) are still bounded by three full passes over the row.
 
 - Some bundles quantize with cuDNN's fp8 scaling and have more than 128 keys. There they match cuDNN
   up to the tiling artifact described in SEM-024.

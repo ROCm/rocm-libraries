@@ -345,6 +345,11 @@ TEST(TestConfigWithSettings, FindUnconditionalSkipMatchesLoadedTomlRules)
         EXPECT_EQ(config.findUnconditionalSkip(), std::optional<std::string>("always skip"));
     }
 
+    // Probe the active arch and platform on a standalone TestConfig instance rather than the
+    // process-wide singleton so this test passes standalone (--gtest_filter) and under
+    // --gtest_shuffle.
+    const TestConfig probe(hipdnn_integration_tests::TestConfigOptions{});
+
     // Non-matching arch must not trigger an unconditional skip; active arch must when present.
     {
         hipdnn_integration_tests::TestConfigOptions opts;
@@ -355,7 +360,7 @@ TEST(TestConfigWithSettings, FindUnconditionalSkipMatchesLoadedTomlRules)
         const TestConfig config(std::move(opts));
         EXPECT_EQ(config.findUnconditionalSkip(), std::nullopt);
     }
-    const std::string activeArch = TestConfig::get().getCurrentArch();
+    const std::string& activeArch = probe.getCurrentArch();
     if(!activeArch.empty())
     {
         hipdnn_integration_tests::TestConfigOptions opts;
@@ -368,7 +373,7 @@ TEST(TestConfigWithSettings, FindUnconditionalSkipMatchesLoadedTomlRules)
     }
 
     // Platform filtering proves _currentPlatform is forwarded to TestSettings.
-    const std::string activePlatform = TestConfig::get().getCurrentPlatform();
+    const std::string& activePlatform = probe.getCurrentPlatform();
     const std::string otherPlatform = (activePlatform == "windows") ? "linux" : "windows";
     {
         hipdnn_integration_tests::TestConfigOptions opts;
