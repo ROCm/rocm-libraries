@@ -740,6 +740,11 @@ def _feedsCell(em, cellSources) -> bool:
         for inst in em.instructions if _isDsRead(inst))
 
 
+def _isDataRead(em) -> bool:
+    """A local read of A or B (not of a scale tensor)."""
+    return em.opType == "lr" and getattr(em.source, "tensor", None) in ("A", "B")
+
+
 def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     """Sort a half-disjoint cell's paths into what each placement step takes.
 
@@ -789,6 +794,7 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
                             "(first MFMA of its cell: %s): %s" % (firstMfma(), str(inst).strip()))
                     dst, src0 = operands[:2]
                     cellSources.update((dst, src0))
+    fixesScales = any(emittedModules[mid].opType == "scale_fix" for order in preMfmaOrders for mid in order)
     syncItems, prefix, reads, requests, others = [], [], [], [], []
     for order, preMfma in ([(o, True) for o in preMfmaOrders]
                            + [(o, False) for o in pathOrders]):
@@ -810,6 +816,8 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
             if em.opType == "wait_gr" or inSync:
                 inSync = em.opType != "sync"
                 (prefix if i <= keepUntil else syncItems).extend(items)
+            elif fixesScales and i <= keepUntil and _isDataRead(em) and not _feedsCell(em, cellSources):
+                reads.extend(items)
             elif i <= keepUntil or (preMfma and em.opType in ("wait_lr", "scale_fix")):
                 prefix.extend(items)
             else:
