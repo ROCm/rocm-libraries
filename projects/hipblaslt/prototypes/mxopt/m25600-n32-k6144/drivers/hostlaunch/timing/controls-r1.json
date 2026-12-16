@@ -1,0 +1,621 @@
+{
+  "case": "m25600-n32-k6144",
+  "phase": "controls",
+  "order": 1,
+  "physical_gpu": "4",
+  "slots": 4,
+  "input_bytes_min": 649617408,
+  "medians_us": {
+    "row00-p0": 30.13240620493889,
+    "row01-p1": 30.18139973282814,
+    "row01-p0": 30.477911233901978,
+    "row19-p1": 25.032462179660797,
+    "row19-p0": 25.01313090324402,
+    "flydsl": 25.81588104367256,
+    "noise-copy": 29.667412489652634,
+    "row00-p1": 29.672405868768692
+  },
+  "pass_medians": {
+    "row00-p0": [
+      30.166149139404297,
+      30.118650197982788,
+      30.144649744033813,
+      30.120162665843964
+    ],
+    "row01-p1": [
+      30.195151269435883,
+      30.185136198997498,
+      30.177663266658783,
+      30.172649025917053
+    ],
+    "row01-p0": [
+      30.497649312019348,
+      30.482161045074463,
+      30.45564889907837,
+      30.473661422729492
+    ],
+    "row19-p1": [
+      24.999625235795975,
+      25.067125260829926,
+      25.045624375343323,
+      25.01929998397827
+    ],
+    "row19-p0": [
+      24.96412545442581,
+      25.014124810695648,
+      25.07062405347824,
+      25.01213699579239
+    ],
+    "flydsl": [
+      25.805126130580902,
+      25.814136862754822,
+      25.8176252245903,
+      25.819212198257446
+    ],
+    "noise-copy": [
+      29.675163328647614,
+      29.67514991760254,
+      29.65967506170273,
+      29.642648994922638
+    ],
+    "row00-p1": [
+      29.679661989212036,
+      29.687638580799103,
+      29.665149748325348,
+      29.662148654460907
+    ]
+  },
+  "noise_source": "row00-p1",
+  "noise_copy_gap_us": -0.00499337911605835,
+  "metadata": {
+    "row00-p1": {
+      "row": 0,
+      "mode": 1,
+      "solution_index": 0,
+      "sha256": "aa31f4746d63dac8562fc7d7f298e33e93e09ee3d3cd240a0544eab753637624",
+      "label": "n25600_tuned",
+      "code_object_file": "mxopt-aa31f4746d63dac8562fc7d7f298e33e93e09ee3d3cd240a0544eab753637624.co",
+      "code_object_sha256": "424702e7773151bb7e7a8431a5ebff912f7c71ca8d90d7ab32ccbcaa74c975aa",
+      "normal_source_sha256": "aa31f4746d63dac8562fc7d7f298e33e93e09ee3d3cd240a0544eab753637624"
+    },
+    "row00-p0": {
+      "row": 0,
+      "mode": 0,
+      "solution_index": 1,
+      "sha256": "abfb94c44721deb7daafa261dd475fb323483cd25298b0262374612bfb0b1ad7",
+      "label": "n25600_tuned",
+      "code_object_file": "mxopt-abfb94c44721deb7daafa261dd475fb323483cd25298b0262374612bfb0b1ad7.co",
+      "code_object_sha256": "03ad855defa9deb34d2fc5bac23a8349611aa6cca5723a0b74600beb1b049aa4",
+      "normal_source_sha256": "abfb94c44721deb7daafa261dd475fb323483cd25298b0262374612bfb0b1ad7"
+    },
+    "row01-p1": {
+      "row": 1,
+      "mode": 1,
+      "solution_index": 2,
+      "sha256": "92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859",
+      "label": "chain_base",
+      "code_object_file": "mxopt-92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859.co",
+      "code_object_sha256": "bf14601121122e327cdefdb5aef7ffc07be7180cd0c12f7b1f40ac053a70d337",
+      "normal_source_sha256": "92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859"
+    },
+    "row01-p0": {
+      "row": 1,
+      "mode": 0,
+      "solution_index": 3,
+      "sha256": "b23fc7eab2cc7656985f38e0aed7409b4db2ec0ec45f5017434515ca346074f0",
+      "label": "chain_base",
+      "code_object_file": "mxopt-b23fc7eab2cc7656985f38e0aed7409b4db2ec0ec45f5017434515ca346074f0.co",
+      "code_object_sha256": "be1ee19e22b1b88e0e1751bec1d9db8c2ca1ae4266389a2cb2cd97ee17d6c2d6",
+      "normal_source_sha256": "b23fc7eab2cc7656985f38e0aed7409b4db2ec0ec45f5017434515ca346074f0"
+    },
+    "row19-p1": {
+      "row": 19,
+      "mode": 1,
+      "solution_index": 38,
+      "sha256": "6341f3ce02b3b943382caa7cce22813c0c99cc72b119a79214fcb911a1bf3976",
+      "label": "accumulator_zero_init",
+      "code_object_file": "mxopt-6341f3ce02b3b943382caa7cce22813c0c99cc72b119a79214fcb911a1bf3976.co",
+      "code_object_sha256": "3b7c93a5c8501cf83f170040c689bae1722cb0de7f5d229f233b4fce55cafca1",
+      "normal_source_sha256": "6341f3ce02b3b943382caa7cce22813c0c99cc72b119a79214fcb911a1bf3976"
+    },
+    "row19-p0": {
+      "row": 19,
+      "mode": 0,
+      "solution_index": 39,
+      "sha256": "53e60f2a904cdb3aabab8b9497d1f593edf2d607a396ec519caa3128e81d0362",
+      "label": "accumulator_zero_init",
+      "code_object_file": "mxopt-53e60f2a904cdb3aabab8b9497d1f593edf2d607a396ec519caa3128e81d0362.co",
+      "code_object_sha256": "e98ac78da5b0b312c4876de8a8b75cbb35b30d013fe237f62c712a7766706892",
+      "normal_source_sha256": "53e60f2a904cdb3aabab8b9497d1f593edf2d607a396ec519caa3128e81d0362"
+    }
+  },
+  "nodes_per_call": {
+    "row00-p0": {
+      "kernel": 1.0
+    },
+    "row01-p1": {
+      "kernel": 1.0
+    },
+    "row01-p0": {
+      "kernel": 1.0
+    },
+    "row19-p1": {
+      "kernel": 1.0
+    },
+    "row19-p0": {
+      "kernel": 1.0
+    },
+    "flydsl": {
+      "kernel": 1.0
+    },
+    "noise-copy": {
+      "kernel": 1.0
+    },
+    "row00-p1": {
+      "kernel": 1.0
+    }
+  },
+  "checks": {
+    "row00-p0": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      }
+    ],
+    "row01-p1": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      }
+    ],
+    "row01-p0": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      }
+    ],
+    "row19-p1": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      }
+    ],
+    "row19-p0": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      }
+    ],
+    "flydsl": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      }
+    ],
+    "noise-copy": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      }
+    ],
+    "row00-p1": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016584348632022738,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4748937487602234
+      }
+    ]
+  },
+  "timer": "standard",
+  "power": {
+    "power_w": {
+      "n": 23,
+      "min": 307.0,
+      "median": 1135.0,
+      "max": 1180.0
+    },
+    "cap_w": {
+      "n": 23,
+      "min": 1400.0,
+      "median": 1400.0,
+      "max": 1400.0
+    },
+    "sclk_mhz": {
+      "n": 23,
+      "min": 2203.0,
+      "median": 2390.0,
+      "max": 2397.0
+    },
+    "mclk_mhz": {
+      "n": 23,
+      "min": 2000.0,
+      "median": 2000.0,
+      "max": 2000.0
+    },
+    "busy_pct": {
+      "n": 23,
+      "min": 10.0,
+      "median": 99.0,
+      "max": 100.0
+    },
+    "temp_c": null
+  },
+  "power_samples": [
+    {
+      "t": 1797440901.5659366,
+      "power_uw": 307000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2203000000,
+      "mclk_hz": 2000000000,
+      "busy": 10,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440901.6164238,
+      "power_uw": 621000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2266000000,
+      "mclk_hz": 2000000000,
+      "busy": 45,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440901.6671476,
+      "power_uw": 820000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2319000000,
+      "mclk_hz": 2000000000,
+      "busy": 67,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440901.7174184,
+      "power_uw": 970000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2350000000,
+      "mclk_hz": 2000000000,
+      "busy": 80,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440901.7681468,
+      "power_uw": 1070000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2370000000,
+      "mclk_hz": 2000000000,
+      "busy": 88,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440901.8185751,
+      "power_uw": 1095000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2380000000,
+      "mclk_hz": 2000000000,
+      "busy": 93,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440901.8693573,
+      "power_uw": 1101000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2387000000,
+      "mclk_hz": 2000000000,
+      "busy": 96,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440901.9202383,
+      "power_uw": 1103000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2390000000,
+      "mclk_hz": 2000000000,
+      "busy": 97,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440901.9708498,
+      "power_uw": 1149000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2393000000,
+      "mclk_hz": 2000000000,
+      "busy": 98,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.0211556,
+      "power_uw": 1156000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2377000000,
+      "mclk_hz": 2000000000,
+      "busy": 98,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.0714533,
+      "power_uw": 1144000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2385000000,
+      "mclk_hz": 2000000000,
+      "busy": 99,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.1221755,
+      "power_uw": 1135000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2390000000,
+      "mclk_hz": 2000000000,
+      "busy": 99,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.1725814,
+      "power_uw": 1129000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2393000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.223275,
+      "power_uw": 1130000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2394000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.2737963,
+      "power_uw": 1145000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2396000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.3241956,
+      "power_uw": 1153000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2378000000,
+      "mclk_hz": 2000000000,
+      "busy": 99,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.3745852,
+      "power_uw": 1156000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2387000000,
+      "mclk_hz": 2000000000,
+      "busy": 99,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.4252756,
+      "power_uw": 1143000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2391000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.4756932,
+      "power_uw": 1132000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2394000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.5262651,
+      "power_uw": 1157000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2395000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.5766864,
+      "power_uw": 1180000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2396000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.6273613,
+      "power_uw": 1168000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2397000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797440902.678314,
+      "power_uw": 1156000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2397000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    }
+  ],
+  "windows": [],
+  "mapped_libraries": [
+    "/dev/shm/rkayaith-m13env-20261215/shared/develop-rocm/lib/libamd_comgr.so.3.5.0",
+    "/dev/shm/rkayaith-m13env-20261215/shared/develop-rocm/lib/libamdhip64.so.7.19.26494-0000000",
+    "/dev/shm/rkayaith-m13env-20261215/shared/develop-rocm/lib/libhiprtc.so.7.19.26494-0000000",
+    "/dev/shm/rkayaith-m13env-20261215/shared/develop-rocm/lib/libhsa-runtime64.so.1.22.0",
+    "/dev/shm/rkayaith-m13env-20261215/shared/develop-rocm/lib/librocblas.so.5.10",
+    "/home/rkayaith/aiter-custom-hipblaslt-image/round8/hostlaunch/overlays/m25600-n32-k6144/lib/libhipblaslt.so.1.5",
+    "/home/rkayaith/aiter-custom-hipblaslt-image/round8/hostlaunch/overlays/m25600-n32-k6144/lib/libtensilelite-host.so.1.0"
+  ]
+}
