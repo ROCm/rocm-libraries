@@ -90,7 +90,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
   swizzleGeometry, isMxf4SubtilePath
 from .Common.GlobalParameters import globalParameters
-from .Common.Utilities import isSubtileSwizzledFp6Tensor
+from .Common.Utilities import fp6KStepsInSgpr, isSubtileSwizzledFp6Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
@@ -12085,15 +12085,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
         requiredUnalignedSgprVar.append("SwapA")
         requiredUnalignedSgprVar.append("SwapB")
-        # Pre-shuffled fp6: the bytes of one 16-row panel (Fp6PanelBytes<tc>,
-        # 12 * K), and the offset of each K step of a DepthU too far for a load's
-        # 12-bit immediate (Fp6KStepBytes<tc><s>, s * 1536).
+        # Pre-shuffled fp6: the bytes of one 16-row panel, and the far K steps' offsets.
         for tc in ("A", "B"):
           if isSubtileSwizzledFp6Tensor(kernel, tc):
             requiredUnalignedSgprVar.append("Fp6PanelBytes%s" % tc)
-            for step in range(1, kernel["DepthU"] // 128):
-              if step * 1536 > 4095:
-                requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
+            for step in fp6KStepsInSgpr(kernel["DepthU"]):
+              requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
         if kernel["ProblemType"]["MXBlockA"]:
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:

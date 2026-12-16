@@ -121,7 +121,7 @@ from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
-from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isSubtileSwizzledFp6Tensor
+from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, fp6KStepsInSgpr, isSubtileSwizzledFp6Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common import GroupedNativeArgs
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
@@ -6919,13 +6919,12 @@ class KernelWriterAssembly(KernelWriter):
           kSteps = kernel["DepthU"] // TILE16_K
           assert kernel["DepthU"] % TILE16_K == 0
           # strideF is K aligned to 128.
-          panelBytes = TILE16_ROWS * 3 // 4
+          panelBytes = TILE16_BYTES // TILE16_K
           module.add(SMulI32(dst=sgpr("Fp6PanelBytes%s"%tc), src0=strideF, src1=panelBytes,
                              comment="%s: bytes of a 16-row panel = K * %u" % (tc, panelBytes)))
-          for step in range(1, kSteps):
-            if step * TILE16_BYTES > 4095:
-              module.add(SMovB32(dst=sgpr("Fp6KStepBytes%s%u"%(tc, step)), src=step * TILE16_BYTES,
-                                 comment="%s: offset of K step %u" % (tc, step)))
+          for step in fp6KStepsInSgpr(kernel["DepthU"]):
+            module.add(SMovB32(dst=sgpr("Fp6KStepBytes%s%u"%(tc, step)), src=step * TILE16_BYTES,
+                               comment="%s: offset of K step %u" % (tc, step)))
           # The window one DepthU reads: one DepthU of each of the tile's panels
           # that exist.
           module.add(SSubU32(dst=sgpr(stmp+0), src0=self.sizeRef(freeIdx), src1=sgpr(tileStart+0),
