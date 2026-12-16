@@ -272,6 +272,12 @@ knob-off unless the knob axis sets it, and no production stack does: a tuned pin
 an explicit spec of a body the selector turns on keeps the guarded exponential and
 its id.
 
+**gfx942 and gfx950 2D `use_boundary_tile_mask`.** The same default-off treatment as
+`use_exp2_fast` above: the flag is in `DEFAULT_OFF_KERNEL_OPTIONS`, so no stored id
+changes while it is False. The spec-selection layer (`_enable_2d_boundary_tile_mask`)
+owns the on/off decision per measured kernel body, and its result is part of
+`_tiled_cache_key`; no body is adopted yet, so every launch resolves it off.
+
 **Tuning-id migration for gfx950 2D fp8 K and the zero-width KQ pad.** Two
 gfx950 2D changes touch stored ids; no such id is stored in this tree.
 

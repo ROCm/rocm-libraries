@@ -69,6 +69,7 @@ _GFX950_2D_AXES: Tuple[KnobAxis, ...] = (
     _flag("use_q_reread"),
     _flag("use_qblock_reverse"),
     _flag("use_exp2_fast"),
+    _flag("use_boundary_tile_mask"),
     _gated("use_kq_lds_pad", {"kq_lds_pad_halves": _KQ_LDS_PAD_HALVES}),
     _gated("use_sched_barrier", {"sched_barrier_mask": _SCHED_BARRIER_MASKS}),
     KnobAxis(
@@ -125,6 +126,7 @@ _GFX942_2D_AXES: Tuple[KnobAxis, ...] = (
     _flag("use_q_major_grid"),
     _flag("use_causal_mask_phase_split"),
     _flag("use_exp2_fast"),
+    _flag("use_boundary_tile_mask"),
 )
 
 # The K/V cache policy's base value follows the problem (``_kv_cache_policy_3d``).

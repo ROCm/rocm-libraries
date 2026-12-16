@@ -1892,6 +1892,8 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         # The spec's exponential lowering for P and alpha: a different kernel at
         # the same geometry, so a different cache slot.
         _enable_2d_exp2_fast(problem, arch),
+        # The spec's interior-tile mask branch: likewise a different kernel.
+        _enable_2d_boundary_tile_mask(problem, arch),
         _enable_i64_kv_addr(problem),
         _select_2d_compile_backend(problem, arch),
         _enable_gfx942_fp16_flash(problem, arch),
@@ -2930,6 +2932,17 @@ def _enable_register_pv(problem: UnifiedAttentionProblem, arch: str) -> bool:
     if _enable_mfma_32x32(problem, arch):
         return False
     return True
+
+
+def _enable_2d_boundary_tile_mask(problem: UnifiedAttentionProblem, arch: str) -> bool:
+    """Tiled 2D: whether the spec for ``problem`` takes ``use_boundary_tile_mask``.
+
+    The knob tests each KV tile once and masks only the boundary tiles of a
+    causal or windowed prefill. It is on only for the kernel bodies an A/B on
+    silicon puts ahead as a whole cohort; no body is adopted yet, so every
+    problem resolves off.
+    """
+    return False
 
 
 def _enable_2d_exp2_fast(problem: UnifiedAttentionProblem, arch: str) -> bool:
