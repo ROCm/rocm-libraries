@@ -476,7 +476,7 @@ namespace rocwmma
         struct wmma_f16_16x16x64_fp8_fp8_gfx125x
         {
             using Key       = wmma_key<float8_t, float8_t, float16_t, 16u, 16u, 64u>;
-            using PaddableK = wmma_k_list<16u, 32u>;
+            using PaddableK = wmma_k_list<8u, 16u, 32u>;
 
             using ARegsT = VRegF32x8;
             using BRegsT = VRegF32x8;
@@ -640,7 +640,7 @@ namespace rocwmma
         struct wmma_f16_16x16x64_bf8_bf8_gfx125x
         {
             using Key       = wmma_key<bfloat8_t, bfloat8_t, float16_t, 16u, 16u, 64u>;
-            using PaddableK = wmma_k_list<16u, 32u>;
+            using PaddableK = wmma_k_list<8u, 16u, 32u>;
 
             using ARegsT = VRegF32x8;
             using BRegsT = VRegF32x8;
@@ -804,7 +804,7 @@ namespace rocwmma
         struct wmma_f16_16x16x64_fp8_bf8_gfx125x
         {
             using Key       = wmma_key<float8_t, bfloat8_t, float16_t, 16u, 16u, 64u>;
-            using PaddableK = wmma_k_list<16u, 32u>;
+            using PaddableK = wmma_k_list<8u, 16u, 32u>;
 
             using ARegsT = VRegF32x8;
             using BRegsT = VRegF32x8;
@@ -968,7 +968,7 @@ namespace rocwmma
         struct wmma_f16_16x16x64_bf8_fp8_gfx125x
         {
             using Key       = wmma_key<bfloat8_t, float8_t, float16_t, 16u, 16u, 64u>;
-            using PaddableK = wmma_k_list<16u, 32u>;
+            using PaddableK = wmma_k_list<8u, 16u, 32u>;
 
             using ARegsT = VRegF32x8;
             using BRegsT = VRegF32x8;
