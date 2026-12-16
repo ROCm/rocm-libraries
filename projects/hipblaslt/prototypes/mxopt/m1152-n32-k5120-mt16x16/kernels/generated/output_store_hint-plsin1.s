@@ -4,13 +4,13 @@
 /******************************************/
 .amdgcn_target "amdgcn-amd-amdhsa--gfx950"
 .text
-.protected Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1
-.globl Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1
+.protected Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1
+.globl Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1
 .p2align 8
-.type Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1,@function
+.type Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1,@function
 .section .rodata,#alloc
 .p2align 6
-.amdhsa_kernel Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1
+.amdhsa_kernel Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1
   .amdhsa_user_sgpr_kernarg_segment_ptr 1
   .amdhsa_accum_offset 256 // accvgpr offset
   .amdhsa_next_free_vgpr 260 // vgprs
@@ -52,8 +52,8 @@ amdhsa.version:
   - 1
   - 1
 amdhsa.kernels:
-  - .name: Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1
-    .symbol: 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1.kd'
+  - .name: Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1
+    .symbol: 'Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1.kd'
     .language:                   OpenCL C
     .language_version:
       - 2
@@ -286,7 +286,7 @@ amdhsa.kernels:
     .wavefront_size:             64
 ...
 .end_amdgpu_metadata
-Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1:
+Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT16x16x1024_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT1_1_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGCS1_MGPE1_MGP1_MGRW1_MGSG1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WG16_4_1_WGMXCC1:
 label_ASM_Start:  /// Main body of the asm kernel
 .macro V_MAGIC_DIV vgprDstIdx:req, dividend:req, magicNumber:req, magicShift:req, magicA:req
     v_mul_hi_u32 v[\vgprDstIdx+1], \dividend, \magicNumber
@@ -1881,7 +1881,7 @@ s_min_u32 s78, s78, 1                              // min (numBlkToEnd, roundup(
 s_sub_u32 s78, s78, 1                              // numLine = min - 1 (0-based index)
 s_mul_hi_u32 s79, s78, s[sgprStrideMXSA0I]         // numLine * stride
 s_mul_i32 s78, s78, s[sgprStrideMXSA0I]            // numLine * stride
-s_add_u32 s[sgprSrdMXSA+2], s78, 1024              // buffer_load limit for MXSA
+s_add_u32 s[sgprSrdMXSA+2], s78, s[sgprStrideMXSA0I] // compact full-panel buffer_load limit
 s_mul_hi_u32 s81, s80, s[sgprStrideMXSA0I]         // tlu=0, scaled tile-offset by stride
 s_mul_i32 s80, s80, s[sgprStrideMXSA0I]            // tlu=0, scaled tile-offset by stride
 s_and_b32 s[sgprScaleStartParityMXSA], s[sgprWorkGroup0], 1 // MXSA: workgroup starts in the 2nd half of a swizzle group? (LR parity)
@@ -2348,6 +2348,27 @@ v_accvgpr_write_b32 acc0, 0
 v_accvgpr_write_b32 acc1, 0
 v_accvgpr_write_b32 acc2, 0
 v_accvgpr_write_b32 acc3, 0
+s_mul_i32 s30, s[sgprWorkGroup0], 160
+s_mov_b32 s30, s[sgprWorkGroup0]
+s_lshr_b32 s30, s30, 1
+s_mul_i32 s30, s30, 160
+s_add_u32 s68, s[sgprAddressMXSA], s30
+s_addc_u32 s69, s[sgprAddressMXSA+1], 0
+s_mov_b32 s70, 160
+s_mov_b32 s71, Srd127_96
+v_and_b32 v60, 63, v[vgprSerial]
+v_lshlrev_b32 v60, 2, v60
+v_cmpx_gt_u32 exec, 40, v[vgprSerial]
+s_mov_b32 m0, 69632
+s_nop 0
+buffer_load_dword v60, s[68:71], 0 offen offset:0 lds
+s_mov_b64 exec, -1
+v_mov_b32 v60, 69632
+v_and_b32 v62, 63, v[vgprSerial]
+v_lshrrev_b32 v62, 4, v62
+v_lshl_or_b32 v62, v62, 8, v62
+v_lshl_or_b32 v62, v62, 16, v62
+v_add_u32 v62, 67371008, v62
 buffer_load_dwordx4 v[64:67], v1, s[60:63], 0 offen offset:0 nt
 buffer_load_dwordx4 v[68:71], v1, s[60:63], 0 offen offset:1024 nt
 buffer_load_dwordx4 v[72:75], v1, s[60:63], 0 offen offset:2048 nt
@@ -2422,11 +2443,6 @@ s_nop 0
 buffer_load_dwordx4 v8, s[64:67], 0 offen offset:896 lds
 s_add_u32 s64, s64, 1024
 s_addc_u32 s65, s65, 0
-s_mov_b32 m0, 32768
-s_nop 0
-buffer_load_dwordx4 v13, s[68:71], 0 offen offset:0 lds
-s_add_u32 s68, s68, 1024
-s_addc_u32 s69, s69, 0
 s_mov_b32 m0, 33792
 s_nop 0
 buffer_load_dwordx4 v17, s[72:75], 0 offen offset:0 lds
@@ -2506,35 +2522,34 @@ s_nop 0
 buffer_load_dwordx4 v8, s[64:67], 0 offen offset:896 lds
 s_add_u32 s64, s64, 1024
 s_addc_u32 s65, s65, 0
-s_mov_b32 m0, 67584
-s_nop 0
-buffer_load_dwordx4 v13, s[68:71], 0 offen offset:0 lds
-s_add_u32 s68, s68, 1024
-s_addc_u32 s69, s69, 0
 s_mov_b32 m0, 68608
 s_nop 0
 buffer_load_dwordx4 v17, s[72:75], 0 offen offset:0 lds
 s_add_u32 s72, s72, 1024
 s_addc_u32 s73, s73, 0
 /* consume K tile 0 */
-s_waitcnt vmcnt(34)
+s_waitcnt vmcnt(33)
 s_barrier
-ds_read_b32 v24, v15 offset:0
+ds_read_b32 v24, v60 offset:0
+ds_read_b32 v56, v60 offset:4
+ds_read_b32 v25, v60 offset:8
+ds_read_b32 v57, v60 offset:12
+ds_read_b32 v26, v60 offset:16
+ds_read_b32 v58, v60 offset:20
+ds_read_b32 v27, v60 offset:24
+ds_read_b32 v59, v60 offset:28
 ds_read_b32 v28, v19 offset:0
-ds_read_b32 v25, v15 offset:256
 ds_read_b32 v29, v19 offset:256
-ds_read_b32 v26, v15 offset:512
 ds_read_b32 v30, v19 offset:512
-ds_read_b32 v27, v15 offset:768
 ds_read_b32 v31, v19 offset:768
 s_waitcnt lgkmcnt(0)
-v_perm_b32 v24, v24, v24, v14
+v_perm_b32 v24, v56, v24, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v28, v28, v28, v18
-v_perm_b32 v25, v25, v25, v14
+v_perm_b32 v25, v57, v25, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v29, v29, v29, v18
-v_perm_b32 v26, v26, v26, v14
+v_perm_b32 v26, v58, v26, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v30, v30, v30, v18
-v_perm_b32 v27, v27, v27, v14
+v_perm_b32 v27, v59, v27, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v31, v31, v31, v18
 ds_read_b128 v[192:195], v9 offset:0
 ds_read_b128 v[196:199], v11 offset:0
@@ -2609,9 +2624,6 @@ buffer_load_dwordx4 v8, s[64:67], 0 offen offset:512 lds
 s_mov_b32 m0, 25984
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:640 lds
-s_mov_b32 m0, 27008
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:640 lds
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[96:103], v[224:231], acc[0:3], v26, v30 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0
 ds_read_b128 v[240:243], v9 offset:12288
@@ -2620,12 +2632,12 @@ s_nop 7
 s_nop 7
 buffer_load_dwordx4 v[96:99], v1, s[60:63], 0 offen offset:0 nt
 buffer_load_dwordx4 v[100:103], v1, s[60:63], 0 offen offset:1024 nt
+s_mov_b32 m0, 27008
+s_nop 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:640 lds
 s_mov_b32 m0, 27904
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:768 lds
-s_mov_b32 m0, 28928
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:768 lds
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[104:111], v[232:239], acc[0:3], v26, v30 op_sel:[0,0] op_sel_hi:[1,1] cbsz:0 blgp:0
 ds_read_b128 v[248:251], v9 offset:14336
@@ -2636,25 +2648,23 @@ buffer_load_dwordx4 v[104:107], v1, s[60:63], 0 offen offset:2048 nt
 buffer_load_dwordx4 v[108:111], v1, s[60:63], 0 offen offset:3072 nt
 s_add_u32 s60, s60, 4096
 s_addc_u32 s61, s61, 0
+s_mov_b32 m0, 28928
+s_nop 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:768 lds
 s_mov_b32 m0, 29824
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:896 lds
-s_mov_b32 m0, 30848
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:896 lds
-s_add_u32 s64, s64, 1024
-s_addc_u32 s65, s65, 0
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[112:119], v[240:247], acc[0:3], v27, v31 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0
 s_nop 7
 s_nop 7
 buffer_load_dwordx4 v[112:115], v1, s[60:63], 0 offen offset:0 nt
 buffer_load_dwordx4 v[116:119], v1, s[60:63], 0 offen offset:1024 nt
-s_mov_b32 m0, 32768
+s_mov_b32 m0, 30848
 s_nop 0
-buffer_load_dwordx4 v13, s[68:71], 0 offen offset:0 lds
-s_add_u32 s68, s68, 1024
-s_addc_u32 s69, s69, 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:896 lds
+s_add_u32 s64, s64, 1024
+s_addc_u32 s65, s65, 0
 s_mov_b32 m0, 33792
 s_nop 0
 buffer_load_dwordx4 v17, s[72:75], 0 offen offset:0 lds
@@ -2671,24 +2681,28 @@ s_addc_u32 s61, s61, 0
 s_nop 7
 s_nop 7
 /* consume K tile 1 */
-s_waitcnt vmcnt(34)
+s_waitcnt vmcnt(33)
 s_barrier
-ds_read_b32 v24, v15 offset:34816
+ds_read_b32 v24, v60 offset:32
+ds_read_b32 v56, v60 offset:36
+ds_read_b32 v25, v60 offset:40
+ds_read_b32 v57, v60 offset:44
+ds_read_b32 v26, v60 offset:48
+ds_read_b32 v58, v60 offset:52
+ds_read_b32 v27, v60 offset:56
+ds_read_b32 v59, v60 offset:60
 ds_read_b32 v28, v19 offset:34816
-ds_read_b32 v25, v15 offset:35072
 ds_read_b32 v29, v19 offset:35072
-ds_read_b32 v26, v15 offset:35328
 ds_read_b32 v30, v19 offset:35328
-ds_read_b32 v27, v15 offset:35584
 ds_read_b32 v31, v19 offset:35584
 s_waitcnt lgkmcnt(0)
-v_perm_b32 v24, v24, v24, v14
+v_perm_b32 v24, v56, v24, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v28, v28, v28, v18
-v_perm_b32 v25, v25, v25, v14
+v_perm_b32 v25, v57, v25, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v29, v29, v29, v18
-v_perm_b32 v26, v26, v26, v14
+v_perm_b32 v26, v58, v26, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v30, v30, v30, v18
-v_perm_b32 v27, v27, v27, v14
+v_perm_b32 v27, v59, v27, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v31, v31, v31, v18
 ds_read_b128 v[192:195], v9 offset:34816
 ds_read_b128 v[196:199], v11 offset:34816
@@ -2763,9 +2777,6 @@ buffer_load_dwordx4 v8, s[64:67], 0 offen offset:512 lds
 s_mov_b32 m0, 60800
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:640 lds
-s_mov_b32 m0, 61824
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:640 lds
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[160:167], v[224:231], acc[0:3], v26, v30 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0
 ds_read_b128 v[240:243], v9 offset:47104
@@ -2774,12 +2785,12 @@ s_nop 7
 s_nop 7
 buffer_load_dwordx4 v[160:163], v1, s[60:63], 0 offen offset:0 nt
 buffer_load_dwordx4 v[164:167], v1, s[60:63], 0 offen offset:1024 nt
+s_mov_b32 m0, 61824
+s_nop 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:640 lds
 s_mov_b32 m0, 62720
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:768 lds
-s_mov_b32 m0, 63744
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:768 lds
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[168:175], v[232:239], acc[0:3], v26, v30 op_sel:[0,0] op_sel_hi:[1,1] cbsz:0 blgp:0
 ds_read_b128 v[248:251], v9 offset:49152
@@ -2790,25 +2801,23 @@ buffer_load_dwordx4 v[168:171], v1, s[60:63], 0 offen offset:2048 nt
 buffer_load_dwordx4 v[172:175], v1, s[60:63], 0 offen offset:3072 nt
 s_add_u32 s60, s60, 4096
 s_addc_u32 s61, s61, 0
+s_mov_b32 m0, 63744
+s_nop 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:768 lds
 s_mov_b32 m0, 64640
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:896 lds
-s_mov_b32 m0, 65664
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:896 lds
-s_add_u32 s64, s64, 1024
-s_addc_u32 s65, s65, 0
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[176:183], v[240:247], acc[0:3], v27, v31 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0
 s_nop 7
 s_nop 7
 buffer_load_dwordx4 v[176:179], v1, s[60:63], 0 offen offset:0 nt
 buffer_load_dwordx4 v[180:183], v1, s[60:63], 0 offen offset:1024 nt
-s_mov_b32 m0, 67584
+s_mov_b32 m0, 65664
 s_nop 0
-buffer_load_dwordx4 v13, s[68:71], 0 offen offset:0 lds
-s_add_u32 s68, s68, 1024
-s_addc_u32 s69, s69, 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:896 lds
+s_add_u32 s64, s64, 1024
+s_addc_u32 s65, s65, 0
 s_mov_b32 m0, 68608
 s_nop 0
 buffer_load_dwordx4 v17, s[72:75], 0 offen offset:0 lds
@@ -2825,24 +2834,28 @@ s_addc_u32 s61, s61, 0
 s_nop 7
 s_nop 7
 /* consume K tile 2 */
-s_waitcnt vmcnt(34)
+s_waitcnt vmcnt(33)
 s_barrier
-ds_read_b32 v24, v15 offset:0
+ds_read_b32 v24, v60 offset:64
+ds_read_b32 v56, v60 offset:68
+ds_read_b32 v25, v60 offset:72
+ds_read_b32 v57, v60 offset:76
+ds_read_b32 v26, v60 offset:80
+ds_read_b32 v58, v60 offset:84
+ds_read_b32 v27, v60 offset:88
+ds_read_b32 v59, v60 offset:92
 ds_read_b32 v28, v19 offset:0
-ds_read_b32 v25, v15 offset:256
 ds_read_b32 v29, v19 offset:256
-ds_read_b32 v26, v15 offset:512
 ds_read_b32 v30, v19 offset:512
-ds_read_b32 v27, v15 offset:768
 ds_read_b32 v31, v19 offset:768
 s_waitcnt lgkmcnt(0)
-v_perm_b32 v24, v24, v24, v14
+v_perm_b32 v24, v56, v24, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v28, v28, v28, v18
-v_perm_b32 v25, v25, v25, v14
+v_perm_b32 v25, v57, v25, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v29, v29, v29, v18
-v_perm_b32 v26, v26, v26, v14
+v_perm_b32 v26, v58, v26, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v30, v30, v30, v18
-v_perm_b32 v27, v27, v27, v14
+v_perm_b32 v27, v59, v27, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v31, v31, v31, v18
 ds_read_b128 v[192:195], v9 offset:0
 ds_read_b128 v[196:199], v11 offset:0
@@ -2917,9 +2930,6 @@ buffer_load_dwordx4 v8, s[64:67], 0 offen offset:512 lds
 s_mov_b32 m0, 25984
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:640 lds
-s_mov_b32 m0, 27008
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:640 lds
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[96:103], v[224:231], acc[0:3], v26, v30 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0
 ds_read_b128 v[240:243], v9 offset:12288
@@ -2928,12 +2938,12 @@ s_nop 7
 s_nop 7
 buffer_load_dwordx4 v[96:99], v1, s[60:63], 0 offen offset:0 nt
 buffer_load_dwordx4 v[100:103], v1, s[60:63], 0 offen offset:1024 nt
+s_mov_b32 m0, 27008
+s_nop 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:640 lds
 s_mov_b32 m0, 27904
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:768 lds
-s_mov_b32 m0, 28928
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:768 lds
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[104:111], v[232:239], acc[0:3], v26, v30 op_sel:[0,0] op_sel_hi:[1,1] cbsz:0 blgp:0
 ds_read_b128 v[248:251], v9 offset:14336
@@ -2944,25 +2954,23 @@ buffer_load_dwordx4 v[104:107], v1, s[60:63], 0 offen offset:2048 nt
 buffer_load_dwordx4 v[108:111], v1, s[60:63], 0 offen offset:3072 nt
 s_add_u32 s60, s60, 4096
 s_addc_u32 s61, s61, 0
+s_mov_b32 m0, 28928
+s_nop 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:768 lds
 s_mov_b32 m0, 29824
 s_nop 0
 buffer_load_dwordx4 v7, s[64:67], 0 offen offset:896 lds
-s_mov_b32 m0, 30848
-s_nop 0
-buffer_load_dwordx4 v8, s[64:67], 0 offen offset:896 lds
-s_add_u32 s64, s64, 1024
-s_addc_u32 s65, s65, 0
 s_waitcnt lgkmcnt(2)
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[112:119], v[240:247], acc[0:3], v27, v31 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0
 s_nop 7
 s_nop 7
 buffer_load_dwordx4 v[112:115], v1, s[60:63], 0 offen offset:0 nt
 buffer_load_dwordx4 v[116:119], v1, s[60:63], 0 offen offset:1024 nt
-s_mov_b32 m0, 32768
+s_mov_b32 m0, 30848
 s_nop 0
-buffer_load_dwordx4 v13, s[68:71], 0 offen offset:0 lds
-s_add_u32 s68, s68, 1024
-s_addc_u32 s69, s69, 0
+buffer_load_dwordx4 v8, s[64:67], 0 offen offset:896 lds
+s_add_u32 s64, s64, 1024
+s_addc_u32 s65, s65, 0
 s_mov_b32 m0, 33792
 s_nop 0
 buffer_load_dwordx4 v17, s[72:75], 0 offen offset:0 lds
@@ -2979,24 +2987,28 @@ s_addc_u32 s61, s61, 0
 s_nop 7
 s_nop 7
 /* consume K tile 3 */
-s_waitcnt vmcnt(34)
+s_waitcnt vmcnt(33)
 s_barrier
-ds_read_b32 v24, v15 offset:34816
+ds_read_b32 v24, v60 offset:96
+ds_read_b32 v56, v60 offset:100
+ds_read_b32 v25, v60 offset:104
+ds_read_b32 v57, v60 offset:108
+ds_read_b32 v26, v60 offset:112
+ds_read_b32 v58, v60 offset:116
+ds_read_b32 v27, v60 offset:120
+ds_read_b32 v59, v60 offset:124
 ds_read_b32 v28, v19 offset:34816
-ds_read_b32 v25, v15 offset:35072
 ds_read_b32 v29, v19 offset:35072
-ds_read_b32 v26, v15 offset:35328
 ds_read_b32 v30, v19 offset:35328
-ds_read_b32 v27, v15 offset:35584
 ds_read_b32 v31, v19 offset:35584
 s_waitcnt lgkmcnt(0)
-v_perm_b32 v24, v24, v24, v14
+v_perm_b32 v24, v56, v24, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v28, v28, v28, v18
-v_perm_b32 v25, v25, v25, v14
+v_perm_b32 v25, v57, v25, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v29, v29, v29, v18
-v_perm_b32 v26, v26, v26, v14
+v_perm_b32 v26, v58, v26, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v30, v30, v30, v18
-v_perm_b32 v27, v27, v27, v14
+v_perm_b32 v27, v59, v27, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v31, v31, v31, v18
 ds_read_b128 v[192:195], v9 offset:34816
 ds_read_b128 v[196:199], v11 offset:34816
@@ -3035,22 +3047,26 @@ s_nop 7
 /* consume K tile 4 */
 s_waitcnt vmcnt(0)
 s_barrier
-ds_read_b32 v24, v15 offset:0
+ds_read_b32 v24, v60 offset:128
+ds_read_b32 v56, v60 offset:132
+ds_read_b32 v25, v60 offset:136
+ds_read_b32 v57, v60 offset:140
+ds_read_b32 v26, v60 offset:144
+ds_read_b32 v58, v60 offset:148
+ds_read_b32 v27, v60 offset:152
+ds_read_b32 v59, v60 offset:156
 ds_read_b32 v28, v19 offset:0
-ds_read_b32 v25, v15 offset:256
 ds_read_b32 v29, v19 offset:256
-ds_read_b32 v26, v15 offset:512
 ds_read_b32 v30, v19 offset:512
-ds_read_b32 v27, v15 offset:768
 ds_read_b32 v31, v19 offset:768
 s_waitcnt lgkmcnt(0)
-v_perm_b32 v24, v24, v24, v14
+v_perm_b32 v24, v56, v24, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v28, v28, v28, v18
-v_perm_b32 v25, v25, v25, v14
+v_perm_b32 v25, v57, v25, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v29, v29, v29, v18
-v_perm_b32 v26, v26, v26, v14
+v_perm_b32 v26, v58, v26, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v30, v30, v30, v18
-v_perm_b32 v27, v27, v27, v14
+v_perm_b32 v27, v59, v27, v62                      // duplicate each compact K-half scale byte for native MFMA selectors
 v_perm_b32 v31, v31, v31, v18
 ds_read_b128 v[192:195], v9 offset:0
 ds_read_b128 v[196:199], v11 offset:0
@@ -3172,6 +3188,7 @@ s_xor_b32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], s[sgprSwapB]
 /* Scale SRD update: MXSA += 1024 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 1024     // MXSA: advance SRD by 1024 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 1024 // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 /* Scale SRD update: MXSB += 1024 */
@@ -3280,7 +3297,10 @@ label_LoopBeginL:
 /* MAINLOOP_C0 start */
 /* partition=0 subIterK=0 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v23, v23, v23, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v21, v23 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=0] * B[0,K=0]
@@ -3325,7 +3345,10 @@ s_add_u32 m0, s[sgprLocalWriteBaseAddrA], 2944
 buffer_load_dwordx4 v2, s[sgprSrdA:sgprSrdA+3], 0 offen offset:128 nt lds // grBaseId = 2, i= 1
 /* partition=0 subIterK=2 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v22, v22, v22, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
+v_lshrrev_b32 v23, v14, v23                        // compact scale lane-byte selector
 v_perm_b32 v56, v56, v56, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v22, v56 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=2] * B[0,K=2]
@@ -3366,7 +3389,10 @@ s_add_u32 m0, s[sgprLocalWriteBaseAddrA], 6784
 buffer_load_dwordx4 v2, s[sgprSrdA:sgprSrdA+3], 0 offen offset:384 nt lds // grBaseId = 6, i= 1
 /* partition=0 subIterK=4 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v23, v23, v23, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v21, v23 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=4] * B[0,K=4]
@@ -3382,6 +3408,7 @@ s_barrier                                          // Barrier
 /* Scale SRD update: MXSA += 1024 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 1024     // MXSA: advance SRD by 1024 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 1024 // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 /* Scale GR: MXSA (DTL: BufferLoadB128 -> LDS) */
@@ -3429,7 +3456,10 @@ s_add_u32 m0, s[sgprLocalWriteBaseAddrB], 10624
 buffer_load_dwordx4 v8, s[sgprSrdB:sgprSrdB+3], 0 offen offset:640 lds // grBaseId = 10, i= 1
 /* partition=0 subIterK=6 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v22, v22, v22, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
+v_lshrrev_b32 v23, v14, v23                        // compact scale lane-byte selector
 v_perm_b32 v56, v56, v56, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v22, v56 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=6] * B[0,K=6]
@@ -3487,7 +3517,10 @@ label_SkipToNGLL:
 /* NGLL_C0 start */
 /* partition=0 subIterK=0 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v23, v23, v23, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v21, v23 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=0] * B[0,K=0]
@@ -3520,7 +3553,10 @@ ds_read_b32 v56, v19 offset:256                    // scaleMXSB[group0,K=2]: loa
 s_barrier                                          // Barrier
 /* partition=0 subIterK=2 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v22, v22, v22, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
+v_lshrrev_b32 v23, v14, v23                        // compact scale lane-byte selector
 v_perm_b32 v56, v56, v56, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v22, v56 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=2] * B[0,K=2]
@@ -3545,7 +3581,10 @@ ds_read_b32 v23, v19 offset:512                    // scaleMXSB[group0,K=4]: loa
 s_barrier                                          // Barrier
 /* partition=0 subIterK=4 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v23, v23, v23, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v21, v23 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=4] * B[0,K=4]
@@ -3561,6 +3600,7 @@ s_barrier                                          // Barrier
 /* Scale SRD update: MXSA += 1024 */
 s_add_u32 s[sgprSrdMXSA], s[sgprSrdMXSA], 1024     // MXSA: advance SRD by 1024 bytes
 s_addc_u32 s[sgprSrdMXSA+1], s[sgprSrdMXSA+1], 0   // MXSA: carry
+s_sub_u32 s[sgprSrdMXSA+2], s[sgprSrdMXSA+2], 1024 // shrink num_records in lock-step with base advance
 /* Emit code to swap MXSA GR m0 offsets */
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprSwapMXSA]
 /* partition=0 subIterK=5 */
@@ -3582,7 +3622,10 @@ s_addc_u32 s[sgprSrdMXSB+1], s[sgprSrdMXSB+1], 0   // MXSB: carry
 s_xor_b32 s[sgprLocalWriteBaseAddrMXSB], s[sgprLocalWriteBaseAddrMXSB], s[sgprSwapMXSB]
 /* partition=0 subIterK=6 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v22, v22, v22, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
+v_lshrrev_b32 v23, v14, v23                        // compact scale lane-byte selector
 v_perm_b32 v56, v56, v56, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v22, v56 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=6] * B[0,K=6]
@@ -3620,7 +3663,10 @@ label_SkipToNLL:
 /* NLL_C0 start */
 /* partition=0 subIterK=0 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v23, v23, v23, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v21, v23 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=0] * B[0,K=0]
@@ -3645,7 +3691,10 @@ ds_read_b32 v56, v19 offset:256                    // scaleMXSB[group0,K=2]: loa
 s_barrier                                          // Barrier
 /* partition=0 subIterK=2 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v22, v22, v22, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
+v_lshrrev_b32 v23, v14, v23                        // compact scale lane-byte selector
 v_perm_b32 v56, v56, v56, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v22, v56 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=2] * B[0,K=2]
@@ -3668,7 +3717,10 @@ ds_read_b128 v[44:47], v11 offset:8192             // SubtileB[0, 4] subIterK=0 
 ds_read_b32 v23, v19 offset:512                    // scaleMXSB[group0,K=4]: load 4B from LDS
 /* partition=0 subIterK=4 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v23, v23, v23, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v21, v23 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=4] * B[0,K=4]
@@ -3695,7 +3747,10 @@ s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
 s_barrier                                          // Barrier
 /* partition=0 subIterK=6 */
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v22, v22, v22, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
+v_lshrrev_b32 v23, v14, v23                        // compact scale lane-byte selector
 v_perm_b32 v56, v56, v56, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_nop 1                                            // scale fix-up -> MFMA: VALU write to MFMA read distance
 v_mfma_scale_f32_16x16x128_f8f6f4 acc[0:3], v[24:31], v[40:47], acc[0:3], v22, v56 op_sel:[0,0] op_sel_hi:[0,0] cbsz:0 blgp:0 // MFMA C[0,0] += A[0,K=6] * B[0,K=6]
@@ -3869,7 +3924,10 @@ ds_read_b128 v[36:39], v11 offset:0                // SubtileB[0, 0] subIterK=0 
 ds_read_b32 v21, v15 offset:0                      // scaleMXSA[group0,K=0]: load 4B from LDS
 ds_read_b32 v22, v19 offset:0                      // scaleMXSB[group0,K=0]: load 4B from LDS
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v22, v22, v22, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 v_cmp_lt_i32 s[78:79], v41, 1                      // mask: diff < 1 (laneK_0 >= rem)
 v_cndmask_b32 v23, -1, 0, s[78:79]                 // mask = (diff < 1) ? 0 : -1
@@ -3904,7 +3962,10 @@ ds_read_b128 v[36:39], v11 offset:4096             // SubtileB[0, 2] subIterK=0 
 ds_read_b32 v21, v15 offset:256                    // scaleMXSA[group0,K=2]: load 4B from LDS
 ds_read_b32 v22, v19 offset:256                    // scaleMXSB[group0,K=2]: load 4B from LDS
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v22, v22, v22, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_mov_b32 s77, 0x101                               // stage literal 257 (non-inline)
 v_cmp_lt_i32 s[78:79], v41, s77                    // mask: diff < 257 (laneK_2 >= rem)
@@ -3940,7 +4001,10 @@ ds_read_b128 v[36:39], v11 offset:8192             // SubtileB[0, 4] subIterK=0 
 ds_read_b32 v21, v15 offset:512                    // scaleMXSA[group0,K=4]: load 4B from LDS
 ds_read_b32 v22, v19 offset:512                    // scaleMXSB[group0,K=4]: load 4B from LDS
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v22, v22, v22, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_mov_b32 s77, 0x201                               // stage literal 513 (non-inline)
 v_cmp_lt_i32 s[78:79], v41, s77                    // mask: diff < 513 (laneK_4 >= rem)
@@ -3976,7 +4040,10 @@ ds_read_b128 v[36:39], v11 offset:12288            // SubtileB[0, 6] subIterK=0 
 ds_read_b32 v21, v15 offset:768                    // scaleMXSA[group0,K=6]: load 4B from LDS
 ds_read_b32 v22, v19 offset:768                    // scaleMXSB[group0,K=6]: load 4B from LDS
 s_waitcnt lgkmcnt(0)                               // Wait for LR to complete
-v_perm_b32 v21, v21, v21, v14                      // scaleMXSA[group0]: start-parity byte fix-up
+v_and_b32 v14, 3, v15
+v_lshlrev_b32 v14, 3, v14
+v_lshrrev_b32 v21, v14, v21                        // compact scale lane-byte selector
+v_lshrrev_b32 v22, v14, v22                        // compact scale lane-byte selector
 v_perm_b32 v22, v22, v22, v18                      // scaleMXSB[group0]: start-parity byte fix-up
 s_mov_b32 s77, 0x301                               // stage literal 769 (non-inline)
 v_cmp_lt_i32 s[78:79], v41, s77                    // mask: diff < 769 (laneK_6 >= rem)

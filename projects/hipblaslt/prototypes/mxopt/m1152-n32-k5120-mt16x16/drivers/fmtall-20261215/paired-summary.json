@@ -1,0 +1,417 @@
+{
+  "shape": [
+    1152,
+    32,
+    5120
+  ],
+  "gpu": 6,
+  "slots": 70,
+  "mode": "standard",
+  "orders": 3,
+  "max_power_w": 603.0,
+  "duplicate_noise_us": 0.012799842017038543,
+  "variants": {
+    "prod": {
+      "median_us": 15.554747922079903,
+      "per_order_us": [
+        15.565345968518939,
+        15.546432903834752,
+        15.554747922079903
+      ]
+    },
+    "old--tuned_p1": {
+      "median_us": 15.881608213697161,
+      "per_order_us": [
+        15.877789088657924,
+        15.881608213697161,
+        15.950008460453578
+      ]
+    },
+    "old--tuned_p0": {
+      "median_us": 15.20158188683646,
+      "per_order_us": [
+        15.422136783599854,
+        15.150234018053329,
+        15.20158188683646
+      ]
+    },
+    "old--base_p1": {
+      "median_us": 7.619340760367257,
+      "per_order_us": [
+        7.615381479263306,
+        7.619340760367257,
+        7.619355235780988
+      ]
+    },
+    "old--base_p0": {
+      "median_us": 7.616410085133143,
+      "per_order_us": [
+        7.616410085133143,
+        7.604066984994072,
+        7.620069640023368
+      ]
+    },
+    "old--custom_store_epilogue_p1": {
+      "median_us": 7.049450363431658,
+      "per_order_us": [
+        7.049450363431658,
+        7.050278527396065,
+        7.0476952620915005
+      ]
+    },
+    "old--custom_store_epilogue_p0": {
+      "median_us": 7.053566660199847,
+      "per_order_us": [
+        7.0524355343409955,
+        7.058958326067243,
+        7.053566660199847
+      ]
+    },
+    "old--specialized_prologue_p1": {
+      "median_us": 6.5898191928863525,
+      "per_order_us": [
+        6.5898191928863525,
+        6.5803037370954245,
+        6.59669245992388
+      ]
+    },
+    "old--specialized_prologue_p0": {
+      "median_us": 6.589032752173288,
+      "per_order_us": [
+        6.587574141366141,
+        6.589032752173288,
+        6.595049926212855
+      ]
+    },
+    "old--aihpblas5998_preshuffle_p1": {
+      "median_us": 5.75489980833871,
+      "per_order_us": [
+        5.751490933554513,
+        5.75489980833871,
+        5.757190329687935
+      ]
+    },
+    "old--aihpblas5998_preshuffle_p0": {
+      "median_us": 5.754096848624093,
+      "per_order_us": [
+        5.761015074593681,
+        5.75351459639413,
+        5.754096848624093
+      ]
+    },
+    "old--preshuffle_to_registers_p1": {
+      "median_us": 5.710773127419608,
+      "per_order_us": [
+        5.715314490454538,
+        5.709168144634792,
+        5.710773127419608
+      ]
+    },
+    "old--preshuffle_to_registers_p0": {
+      "median_us": 5.710844312395368,
+      "per_order_us": [
+        5.713215214865548,
+        5.710844312395368,
+        5.7042014598846436
+      ]
+    },
+    "old--output_store_hint_p1": {
+      "median_us": 5.562000955854144,
+      "per_order_us": [
+        5.559785621506827,
+        5.572699223245893,
+        5.562000955854144
+      ]
+    },
+    "old--output_store_hint_p0": {
+      "median_us": 5.569530384881155,
+      "per_order_us": [
+        5.5638856547219415,
+        5.570027828216553,
+        5.569530384881155
+      ]
+    },
+    "old--kernarg_preload_loads_p1": {
+      "median_us": 5.6101432016917645,
+      "per_order_us": [
+        5.6101432016917645,
+        5.610828569957189,
+        5.603859254292079
+      ]
+    },
+    "old--kernarg_preload_loads_p0": {
+      "median_us": 5.608013953481402,
+      "per_order_us": [
+        5.6133145945412775,
+        5.608013953481402,
+        5.607472828456334
+      ]
+    },
+    "old--copy_issue_order_p1": {
+      "median_us": 5.513385023389544,
+      "per_order_us": [
+        5.5074281351906915,
+        5.513385023389544,
+        5.516972541809081
+      ]
+    },
+    "old--copy_issue_order_p0": {
+      "median_us": 5.512271438326155,
+      "per_order_us": [
+        5.511985336031232,
+        5.512271438326155,
+        5.518082209995815
+      ]
+    },
+    "early--preshuffle_to_registers_p1": {
+      "median_us": 5.711113980838231,
+      "per_order_us": [
+        5.707314951079232,
+        5.711113980838231,
+        5.711645228522164
+      ]
+    },
+    "early--output_store_hint_p1": {
+      "median_us": 5.5638996192387165,
+      "per_order_us": [
+        5.555728163037982,
+        5.564957090786526,
+        5.5638996192387165
+      ]
+    },
+    "early--kernarg_preload_loads_p1": {
+      "median_us": 5.602985790797642,
+      "per_order_us": [
+        5.600184968539646,
+        5.602985790797642,
+        5.607144662312098
+      ]
+    },
+    "early--copy_issue_order_p1": {
+      "median_us": 5.498172555650983,
+      "per_order_us": [
+        5.498856731823512,
+        5.49312778881618,
+        5.498172555650983
+      ]
+    },
+    "end--copy_issue_order_p1": {
+      "median_us": 5.502156785556249,
+      "per_order_us": [
+        5.502156785556249,
+        5.502470646585737,
+        5.496821062905449
+      ]
+    },
+    "early--preshuffle_to_registers_p0": {
+      "median_us": 5.704727854047503,
+      "per_order_us": [
+        5.701343502317156,
+        5.709999629429408,
+        5.704727854047503
+      ]
+    },
+    "early--output_store_hint_p0": {
+      "median_us": 5.557758212089539,
+      "per_order_us": [
+        5.556785379137311,
+        5.565136415617807,
+        5.557758212089539
+      ]
+    },
+    "early--kernarg_preload_loads_p0": {
+      "median_us": 5.605099967547826,
+      "per_order_us": [
+        5.605099967547826,
+        5.609970348221915,
+        5.60225886957986
+      ]
+    },
+    "early--copy_issue_order_p0": {
+      "median_us": 5.498325398990086,
+      "per_order_us": [
+        5.493785057749067,
+        5.4987416948590955,
+        5.498325398990086
+      ]
+    },
+    "end--copy_issue_order_p0": {
+      "median_us": 5.498523797307696,
+      "per_order_us": [
+        5.498523797307696,
+        5.499711462429591,
+        5.49032952104296
+      ]
+    },
+    "flydsl": {
+      "median_us": 5.36735543182918,
+      "per_order_us": [
+        5.36735543182918,
+        5.357112799371992,
+        5.377714293343679
+      ]
+    },
+    "sacL": {
+      "median_us": 7.620340245110648,
+      "per_order_us": [
+        7.620340245110648,
+        7.6227101257869165,
+        7.615098782948085
+      ]
+    },
+    "sacR": {
+      "median_us": 7.61989678655352,
+      "per_order_us": [
+        7.617753403527396,
+        7.61989678655352,
+        7.627898624965123
+      ]
+    }
+  },
+  "validation": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1152-n32-k5120-mt16x16-full.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--custom_store_epilogue_p1": true,
+        "old--custom_store_epilogue_p0": true,
+        "old--specialized_prologue_p1": true,
+        "old--specialized_prologue_p0": true,
+        "old--aihpblas5998_preshuffle_p1": true,
+        "old--aihpblas5998_preshuffle_p0": true,
+        "old--preshuffle_to_registers_p1": true,
+        "old--preshuffle_to_registers_p0": true,
+        "old--output_store_hint_p1": true,
+        "old--output_store_hint_p0": true,
+        "old--kernarg_preload_loads_p1": true,
+        "old--kernarg_preload_loads_p0": true,
+        "old--copy_issue_order_p1": true,
+        "old--copy_issue_order_p0": true,
+        "early--preshuffle_to_registers_p1": true,
+        "early--output_store_hint_p1": true,
+        "early--kernarg_preload_loads_p1": true,
+        "early--copy_issue_order_p1": true,
+        "end--copy_issue_order_p1": true,
+        "early--preshuffle_to_registers_p0": true,
+        "early--output_store_hint_p0": true,
+        "early--kernarg_preload_loads_p0": true,
+        "early--copy_issue_order_p0": true,
+        "end--copy_issue_order_p0": true,
+        "flydsl": true
+      }
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1152-n32-k5120-mt16x16-tail.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--custom_store_epilogue_p1": true,
+        "old--custom_store_epilogue_p0": true,
+        "old--specialized_prologue_p1": true,
+        "old--specialized_prologue_p0": true,
+        "old--aihpblas5998_preshuffle_p1": true,
+        "old--aihpblas5998_preshuffle_p0": true,
+        "old--preshuffle_to_registers_p1": true,
+        "old--preshuffle_to_registers_p0": true,
+        "old--output_store_hint_p1": true,
+        "old--output_store_hint_p0": true,
+        "old--kernarg_preload_loads_p1": true,
+        "old--kernarg_preload_loads_p0": true,
+        "old--copy_issue_order_p1": true,
+        "old--copy_issue_order_p0": true,
+        "early--preshuffle_to_registers_p1": true,
+        "early--output_store_hint_p1": true,
+        "early--kernarg_preload_loads_p1": true,
+        "early--copy_issue_order_p1": true,
+        "end--copy_issue_order_p1": true,
+        "early--preshuffle_to_registers_p0": true,
+        "early--output_store_hint_p0": true,
+        "early--kernarg_preload_loads_p0": true,
+        "early--copy_issue_order_p0": true,
+        "end--copy_issue_order_p0": true,
+        "flydsl": true
+      }
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1152-n32-k5120-mt16x16-head.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--custom_store_epilogue_p1": true,
+        "old--custom_store_epilogue_p0": true,
+        "old--specialized_prologue_p1": true,
+        "old--specialized_prologue_p0": true,
+        "old--aihpblas5998_preshuffle_p1": true,
+        "old--aihpblas5998_preshuffle_p0": true,
+        "old--preshuffle_to_registers_p1": true,
+        "old--preshuffle_to_registers_p0": true,
+        "old--output_store_hint_p1": true,
+        "old--output_store_hint_p0": true,
+        "old--kernarg_preload_loads_p1": true,
+        "old--kernarg_preload_loads_p0": true,
+        "old--copy_issue_order_p1": true,
+        "old--copy_issue_order_p0": true,
+        "early--preshuffle_to_registers_p1": true,
+        "early--output_store_hint_p1": true,
+        "early--kernarg_preload_loads_p1": true,
+        "early--copy_issue_order_p1": true,
+        "end--copy_issue_order_p1": true,
+        "early--preshuffle_to_registers_p0": true,
+        "early--output_store_hint_p0": true,
+        "early--kernarg_preload_loads_p0": true,
+        "early--copy_issue_order_p0": true,
+        "end--copy_issue_order_p0": true,
+        "flydsl": true
+      }
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1152-n32-k5120-mt16x16-negative.json",
+      "checks": {
+        "prod": false,
+        "old--tuned_p1": false,
+        "old--tuned_p0": false,
+        "old--base_p1": false,
+        "old--base_p0": false,
+        "old--custom_store_epilogue_p1": false,
+        "old--custom_store_epilogue_p0": false,
+        "old--specialized_prologue_p1": false,
+        "old--specialized_prologue_p0": false,
+        "old--aihpblas5998_preshuffle_p1": false,
+        "old--aihpblas5998_preshuffle_p0": false,
+        "old--preshuffle_to_registers_p1": false,
+        "old--preshuffle_to_registers_p0": false,
+        "old--output_store_hint_p1": false,
+        "old--output_store_hint_p0": false,
+        "old--kernarg_preload_loads_p1": false,
+        "old--kernarg_preload_loads_p0": false,
+        "old--copy_issue_order_p1": false,
+        "old--copy_issue_order_p0": false,
+        "early--preshuffle_to_registers_p1": false,
+        "early--output_store_hint_p1": false,
+        "early--kernarg_preload_loads_p1": false,
+        "early--copy_issue_order_p1": false,
+        "end--copy_issue_order_p1": false,
+        "early--preshuffle_to_registers_p0": false,
+        "early--output_store_hint_p0": false,
+        "early--kernarg_preload_loads_p0": false,
+        "early--copy_issue_order_p0": false,
+        "end--copy_issue_order_p0": false,
+        "flydsl": false
+      }
+    }
+  }
+}
