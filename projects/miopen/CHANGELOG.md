@@ -161,9 +161,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   instructions, so it also runs on targets without WMMA, and covers fp32, fp16 and bf16, NCDHW and
   NDHWC, and grouped convolutions with at least 16 output channels per group. On gfx1151 it is
   3.6x to 6.8x faster than `GemmFwdRest` on fp32 3x3x3 convolutions and is selected through Find
-  mode. In fp32, for 3D inputs with at least 3 input channels per group, it also ranks above
-  `GemmFwdRest` in immediate mode (Fast find mode without a find-db record), which used to pick
-  `GemmFwdRest` and its Im2Col workspace for dilated 3D convolutions.
+  mode. On gfx1151, the immediate-mode WTI fallback also prefers this solver over `GemmFwdRest`
+  for selected non-pointwise fp32 convolutions, avoiding the large Im2Col workspace for dilated
+  3D convolutions such as those in MindGrab.
 
 ### Changed
 * [DB] Refreshed the system find-db and perf-db for gfx942, gfx950, gfx1100, gfx1151 and gfx1201

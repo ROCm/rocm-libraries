@@ -32,9 +32,11 @@
 
 #include "find_db.hpp"
 #include "get_handle.hpp"
+#include "gtest_common.hpp"
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -133,9 +135,99 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                                           testing::Values(GetConvTestCases(miopenFloat,
                                                                            miopenTensorNCDHW)[0])));
 
-// Fast find mode with no find-db record takes the immediate-mode WTI fallback. For a dilated fp32
-// 3D convolution this solver must rank above GemmFwdRest there, which needs a large Im2Col
-// workspace and is several times slower (rocm-libraries#15511).
+#if MIOPEN_BACKEND_HIP
+using CPU_UnitTestConvSolverHipImplicitGemmFma3dFwdWti_NONE = ::testing::TestWithParam<int>;
+
+TEST_P(CPU_UnitTestConvSolverHipImplicitGemmFma3dFwdWti_NONE, OnlyPromoteGfx1151)
+{
+    const auto solver = miopen::solver::conv::ConvHipImplicitGemmFma3dFwd{};
+    // The same dilated layer must keep its old score even on other gfx115X devices.
+    for(const auto* arch :
+        {"gfx1010", "gfx1030", "gfx1100", "gfx1150", "gfx1151", "gfx1152", "gfx1170", "gfx1201"})
+    {
+        MockHandle handle{DevDescription{arch, 20, 32}, true};
+        const miopen::ExecutionContext ctx{&handle};
+        for(auto type : {miopenFloat, miopenHalf, miopenBFloat16})
+        {
+            const auto problem = miopen::unit_tests::ConvTestCase{{1, 15, 32, 32, 32},
+                                                                  {15, 15, 3, 3, 3},
+                                                                  {4, 4, 4},
+                                                                  {1, 1, 1},
+                                                                  {4, 4, 4},
+                                                                  type,
+                                                                  miopenTensorNCDHW}
+                                     .GetProblemDescription(miopen::conv::Direction::Forward);
+            const bool promote = std::string_view{arch} == "gfx1151" && type == miopenFloat;
+            EXPECT_FLOAT_EQ(solver.GetWti(ctx, problem), promote ? 0.5f : 0.02f)
+                << arch << ", data type " << type;
+        }
+    }
+}
+
+TEST_P(CPU_UnitTestConvSolverHipImplicitGemmFma3dFwdWti_NONE, Gfx1151Shapes)
+{
+    MockHandle handle{DevDescription{"gfx1151", 20, 32}, true};
+    const miopen::ExecutionContext ctx{&handle};
+    const auto solver = miopen::solver::conv::ConvHipImplicitGemmFma3dFwd{};
+    using TestCase    = miopen::unit_tests::ConvTestCase;
+    struct Case
+    {
+        TestCase problem;
+        bool promote;
+    };
+    // x, w, pad, stride, dilation, optional groups. Cover both sides of the measured
+    // crossovers without depending on the timing or installed GEMM backend of the test host.
+    const Case cases[] = {
+        // clang-format off
+        {TestCase{{1, 3, 8, 8, 8}, {15, 3, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, false},
+        {TestCase{{1, 3, 32, 32, 32}, {1, 3, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, false},
+        {TestCase{{1, 3, 32, 32, 32}, {160, 3, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, false},
+        {TestCase{{1, 15, 8, 8, 8}, {15, 15, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, true},
+        {TestCase{{1, 3, 11, 11, 11}, {1, 3, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, false},
+        {TestCase{{1, 4, 11, 11, 11}, {80, 4, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, false},
+        {TestCase{{1, 4, 32, 32, 32}, {128, 4, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, true},
+        {TestCase{{1, 4, 32, 32, 32}, {144, 4, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, false},
+        {TestCase{{1, 4, 32, 32, 32}, {256, 4, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, true},
+        {TestCase{{1, 4, 32, 32, 32}, {256, 4, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, true},
+        {TestCase{{4, 3, 8, 8, 8}, {144, 3, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, true},
+        {TestCase{{4, 3, 28, 28, 28}, {144, 3, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, false},
+        {TestCase{{2, 3, 28, 28, 28}, {144, 3, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, false},
+        {TestCase{{1, 15, 8, 8, 8}, {256, 15, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, true},
+        {TestCase{{1, 15, 9, 9, 8}, {160, 15, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, true},
+        {TestCase{{2, 3, 13, 14, 10}, {208, 3, 3, 3, 3}, {4, 4, 4}, {1, 1, 1}, {4, 4, 4}, miopenFloat, miopenTensorNDHWC}, false},
+        {TestCase{{1, 16, 14, 16, 14}, {640, 8, 3, 3, 3}, {3, 3, 3}, {2, 2, 2}, {3, 3, 3}, 2, miopenFloat, miopenTensorNCDHW}, false},
+        // Keep GEMM ahead for small dilated NDHWC volumes where FMA lost on gfx1151.
+        {TestCase{{1, 8, 9, 10, 10}, {128, 8, 3, 3, 3}, {2, 2, 2}, {1, 1, 1}, {2, 2, 2}, miopenFloat, miopenTensorNDHWC}, false},
+        {TestCase{{1, 16, 16, 12, 10}, {1, 16, 3, 3, 3}, {2, 2, 2}, {2, 2, 2}, {2, 2, 2}, miopenFloat, miopenTensorNDHWC}, false},
+        // Same 1x3x3 filter and output size, with predicted FMA/GEMM ratios of 0.808 and 0.784.
+        {TestCase{{1, 14, 7, 7, 7}, {16, 14, 1, 3, 3}, {0, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, false},
+        {TestCase{{1, 15, 7, 7, 7}, {16, 15, 1, 3, 3}, {0, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, true},
+        // Pointwise GEMM, temporal and planar filters, then large filters on small and large volumes.
+        {TestCase{{1, 15, 32, 32, 32}, {15, 15, 1, 1, 1}, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, false},
+        {TestCase{{1, 15, 32, 32, 32}, {15, 15, 3, 1, 1}, {1, 0, 0}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, true},
+        {TestCase{{1, 15, 32, 32, 32}, {15, 15, 1, 3, 3}, {0, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, true},
+        {TestCase{{1, 8, 8, 8, 8}, {15, 8, 1, 3, 3}, {0, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, false},
+        {TestCase{{1, 8, 8, 8, 8}, {15, 8, 3, 5, 5}, {1, 2, 2}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, false},
+        {TestCase{{1, 8, 8, 8, 8}, {64, 8, 5, 5, 5}, {2, 2, 2}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNDHWC}, false},
+        {TestCase{{1, 4, 14, 14, 14}, {64, 4, 5, 5, 5}, {2, 2, 2}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, false},
+        {TestCase{{1, 15, 32, 32, 32}, {15, 15, 5, 5, 5}, {2, 2, 2}, {1, 1, 1}, {1, 1, 1}, miopenFloat, miopenTensorNCDHW}, true},
+        // clang-format on
+    };
+    for(const auto& [tc, promote] : cases)
+    {
+        const auto problem = tc.GetProblemDescription(miopen::conv::Direction::Forward);
+        EXPECT_FLOAT_EQ(solver.GetWti(ctx, problem), promote ? 0.5f : 0.02f) << tc;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         CPU_UnitTestConvSolverHipImplicitGemmFma3dFwdWti_NONE,
+                         testing::Values(0));
+#endif
+
+MIOPEN_LIB_ENV_VAR(MIOPEN_DEBUG_ENABLE_AI_IMMED_MODE_FALLBACK)
+
+// Check the actual immediate-mode ordering for the dilated fp32 layer in #15511.
 namespace {
 
 // Solver names in the order the immediate-mode API ranks them, for a dilated 3x3x3 convolution with
@@ -143,6 +235,8 @@ namespace {
 std::vector<std::string> FastModeForwardSolutions(miopenDataType_t datatype,
                                                   std::size_t in_channels = 16)
 {
+    // With AI fallback enabled, the immediate API can bypass WTI entirely.
+    ScopedEnvironment<bool> no_ai(MIOPEN_DEBUG_ENABLE_AI_IMMED_MODE_FALLBACK, false);
     miopen::TensorDescriptor x{
         datatype, miopenTensorNCDHW, std::vector<std::size_t>{1, in_channels, 32, 32, 32}};
     miopen::TensorDescriptor w{
@@ -183,6 +277,8 @@ class GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_FP32
 
 TEST_P(GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_FP32, RanksFirstForDilatedConv)
 {
+    if(get_handle().GetDeviceName() != "gfx1151")
+        GTEST_SKIP() << "The fp32 ranking change is specific to gfx1151";
     miopen::ScopedFindDb no_find_db;
     const auto names = FastModeForwardSolutions(miopenFloat);
     if(!Contains(names, "ConvHipImplicitGemmFma3dFwd"))
@@ -191,11 +287,11 @@ TEST_P(GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_FP32, RanksFirstFor
     EXPECT_EQ(names.front(), "ConvHipImplicitGemmFma3dFwd");
 }
 
-// With 1 or 2 input channels most of each 16-channel kernel step is idle and GemmFwdRest is faster
-// (brainchop mindgrab layer 0 has 1), so this solver must not be the immediate-mode pick; from 3 on
-// it must be.
+// For this dilated layer on gfx1151, GEMM wins at Cin 1-2 and FMA wins at Cin 3.
 TEST_P(GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_FP32, InputChannelThreshold)
 {
+    if(get_handle().GetDeviceName() != "gfx1151")
+        GTEST_SKIP() << "The fp32 ranking change is specific to gfx1151";
     miopen::ScopedFindDb no_find_db;
     for(const std::size_t in_channels : {1, 2, 3})
     {

@@ -51,7 +51,7 @@ constexpr std::size_t kBlockSize = 256;
 // channel tile idle; on gfx1151 a depthwise 3x3x3 case ran 30x slower than ConvDirectNaiveConvFwd.
 // Ungrouped convolutions are kept at any channel count.
 constexpr std::size_t kMinOutChannelsPerGroup = 16;
-// Input channels per group from which fp32 ranks above GemmFwdRest in the immediate-mode fallback.
+// Minimum input channels per group to consider promoting fp32 in the immediate-mode fallback.
 // The kernel steps through 16 input channels per loop iteration, so with very few channels most of
 // each step is idle. On gfx1151 (K 15, 3x3x3, dilation 1-16, 128^3 and 256^3), at Cin 1-2
 // GemmFwdRest is faster (1.1-2.4x); from Cin 3 this solver is faster (0.84-0.88x of GemmFwdRest's
@@ -86,17 +86,48 @@ std::size_t GemmNBlocks(const miopen::conv::ProblemDescription& problem)
     return groups * ((k_per_g + tile_n - 1) / tile_n);
 }
 
-std::size_t FilterTaps(const miopen::conv::ProblemDescription& problem)
+std::size_t FilterVolume(const miopen::conv::ProblemDescription& problem)
 {
     return problem.GetWeightsDepth() * problem.GetWeightsHeight() * problem.GetWeightsWidth();
 }
 
-// The kernel reads the weights as K x taps x (C / groups). NCDHW weights are K x (C / groups) x
-// taps, which is the same thing only for a 1x1x1 filter; otherwise they are transposed into the
-// workspace first.
+// The kernel expects K x (Z * Y * X) x (C / groups). NCDHW weights store the
+// input channels before the spatial dimensions, so only 1x1x1 avoids a transpose.
 bool NeedsWeightTranspose(const miopen::conv::ProblemDescription& problem)
 {
-    return !problem.IsLayoutNHWC() && FilterTaps(problem) > 1;
+    return !problem.IsLayoutNHWC() && FilterVolume(problem) > 1;
+}
+
+// Relative costs fitted to paired FMA / GemmFwdRest timings on gfx1151.
+// Both estimates use Im2Col elements as the unit of work.
+bool IsFmaPreferredGfx1151(const miopen::conv::ProblemDescription& problem)
+{
+    const auto c = problem.GetInChannels() / problem.GetGroupCount();
+    if(c < kMinFastInChannels)
+        return false;
+
+    const auto m               = GemmM(problem);
+    const double k             = problem.GetOutChannels() / problem.GetGroupCount();
+    const double filter_volume = FilterVolume(problem);
+    const bool transpose       = NeedsWeightTranspose(problem);
+
+    // FMA executes full output tiles and steps through 16 input channels at a time.
+    // The fitted offset accounts for the cost of a partially occupied GPU.
+    const auto blocks        = ((m + kTileM - 1) / kTileM) * GemmNBlocks(problem);
+    const auto channel_steps = (c + 15) / 16;
+    const double tile_cost   = 160.0 + 3.0 * TileN(problem);
+    const double fma =
+        filter_volume * ((blocks + 20.0) * channel_steps * tile_cost + (transpose ? 4096.0 : 0.0));
+
+    // GemmFwdRest repeats Im2Col and GEMM per image. Layout matters most at small K.
+    const double im2col       = filter_volume * m * problem.GetInChannels();
+    const double element_cost = 1.0 + k / 128.0 - (transpose ? 0.5 / k : 0.0);
+    const double launches     = 64000.0 + 320000.0 * (problem.GetBatchSize() - 1);
+    const double gemm         = im2col * element_cost + launches;
+
+    // Leave GEMM ahead when the predicted saving is within the 20% margin.
+    constexpr double max_cost_ratio = 0.80;
+    return fma < max_cost_ratio * gemm;
 }
 
 } // namespace
@@ -190,7 +221,8 @@ ConvHipImplicitGemmFma3dFwd::GetSolution(const ExecutionContext& ctx,
     const int dw      = problem.GetDilationW();
     const int groups  = problem.GetGroupCount();
     const int c_per_g = c / groups;
-    const int taps    = z * y * x;
+
+    const int filter_volume = z * y * x;
 
     result.construction_params.push_back(kernel);
 
@@ -220,7 +252,7 @@ ConvHipImplicitGemmFma3dFwd::GetSolution(const ExecutionContext& ctx,
                 if(params.workSpace == nullptr || params.workSpaceSize < ws_size)
                     MIOPEN_THROW("Not enough workspace has been provided for "
                                  "ConvHipImplicitGemmFma3dFwd.");
-                handle.Run(kernels[1])(tensors.w, params.workSpace, k, c_per_g, taps);
+                handle.Run(kernels[1])(tensors.w, params.workSpace, k, c_per_g, filter_volume);
                 if(handle.IsProfilingEnabled())
                     elapsed += handle.GetKernelTime();
                 wei = params.workSpace;
@@ -270,19 +302,18 @@ ConvHipImplicitGemmFma3dFwd::GetWorkspaceSize(const ExecutionContext&,
     return NeedsWeightTranspose(problem) ? problem.GetWeightsSize() : 0;
 }
 
-float ConvHipImplicitGemmFma3dFwd::GetWti(const ExecutionContext&,
+float ConvHipImplicitGemmFma3dFwd::GetWti(const ExecutionContext& ctx,
                                           const miopen::conv::ProblemDescription& problem) const
 {
-    // The immediate-mode fallback (Fast find mode with no find-db record) ranks by WTI. GemmFwdRest
-    // reports 0.36 for a batch-1 3D problem (one Im2Col, one GEMM) and less for larger batches, so
-    // at 0.02 this solver ranked below it although it needs no Im2Col workspace and runs faster in
-    // fp32: on gfx1151, the dilated 3x3x3 Cin 15 layers of the brainchop mindgrab model at 256^3
-    // take ~97 ms here and 500-650 ms on GemmFwdRest, which also needs a ~25 GiB Im2Col workspace
-    // at that size. Below kMinFastInChannels input channels per group GemmFwdRest stays ahead.
-    // fp16 and bf16 keep 0.02, so ConvHipImplicitGemm3DGroupFwdXdlops (1.0 there) ranks first.
-    const auto c_per_g =
-        problem.GetInChannels() / static_cast<std::size_t>(problem.GetGroupCount());
-    return (problem.IsFp32() && c_per_g >= kMinFastInChannels) ? 0.5f : 0.02f;
+    // GemmFwdRest scores 0.36 for batch 1 in the immediate-mode WTI fallback.
+    // Keep the original score on unmeasured devices, for lower precision and
+    // for pointwise problems with a dedicated GEMM path.
+    constexpr float low = 0.02f;
+    if(!problem.IsFp32() || FilterVolume(problem) == 1 ||
+       ctx.GetStream().GetDeviceName() != "gfx1151")
+        return low;
+
+    return IsFmaPreferredGfx1151(problem) ? 0.5f : low;
 }
 
 #else
