@@ -74,7 +74,7 @@ def _gp_gfx950(gfx950_iim):
 
 
 def _derive(gfx950_iim, assembler, capsys, mi, dataType, dest, mxBlockA, mxBlockB, transposeA,
-            transposeB, swizzle):
+            transposeB, swizzle, overrides=None):
     """Derive a DepthU 256 subtile solution and return it with the rejection text printed."""
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
@@ -101,6 +101,7 @@ def _derive(gfx950_iim, assembler, capsys, mi, dataType, dest, mxBlockA, mxBlock
         "TransposeLDS": 1, "DirectToLds": 1, "StreamK": 0, "UseSubtileImpl": True,
         "AssertSummationElementMultiple": 256,
     }
+    params.update(overrides or {})
     # The MI parameters only read the 1D scale block size, so a 2D A scale is applied afterwards.
     miProblemType = dict(problemType, MXBlockA=mxBlockB) if mxBlockA else problemType
     params.update(matrixInstructionToMIParameters(
@@ -163,4 +164,22 @@ def test_in_gate_swizzled_subtile_is_accepted(_gp_gfx950, gfx950_iim, assembler,
     dataType, dest, mxA, swizzle = case
     sol, out = _derive(gfx950_iim, assembler, capsys, _MI16, dataType, dest, mxA, 32, True, False,
                        swizzle)
+    assert sol["Valid"], out
+
+
+@pytest.mark.parametrize("swizzle", ["A", "B", "AB"])
+def test_swizzled_subtile_rejects_global_split_u(_gp_gfx950, gfx950_iim, assembler, capsys, swizzle):
+    """Without StreamK, the subtile kernel has no GSU reduction, so GlobalSplitU 2 is rejected."""
+    sol, out = _derive(gfx950_iim, assembler, capsys, _MI16, "F8", "B", 32, 32, True, False, swizzle,
+                       overrides={"GlobalSplitU": 2})
+    assert not sol["Valid"]
+    assert "requires GlobalSplitU=1" in out
+
+
+@pytest.mark.parametrize("swizzle", ["A", "B", "AB"])
+def test_swizzled_subtile_streamk_resolves_global_split_u(_gp_gfx950, gfx950_iim, assembler, capsys,
+                                                         swizzle):
+    """StreamK 3 stays valid with GlobalSplitU 2 because it replaces the GlobalSplitU split."""
+    sol, out = _derive(gfx950_iim, assembler, capsys, _MI16, "F8", "B", 32, 32, True, False, swizzle,
+                       overrides={"GlobalSplitU": 2, "StreamK": 3})
     assert sol["Valid"], out

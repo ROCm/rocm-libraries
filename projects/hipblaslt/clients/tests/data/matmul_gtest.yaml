@@ -7418,7 +7418,8 @@ Tests:
 
 # Subtile MXFP8 (OCP E4M3) swizzle tests (gfx950)
 # Swizzled operand uses HIPBLASLT_ORDER_COL16_4R16, so its free dimension must be a multiple of 16
-# and K a multiple of 128. Scales are preswizzled (scaleA/B: 1001). Batch count 1 only.
+# and K a multiple of 128. Scales are preswizzled (scaleA/B: 1001). The swizzled-A epilogue and batch
+# cases follow the plain swizzled-A tests below. There is no shipped scale mode 1020 swizzled-A kernel.
 # Run: ./hipblaslt-test --gtest_filter="*mxfp8_swizzle*"
 
 # Swizzled A.
@@ -7509,6 +7510,67 @@ Tests:
   alpha: 1.0
   beta: 0.0
   batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A, batched (strided batch, one scale set per batch).
+- name: matmul_subtile_mxfp8_swizzle_a_batched
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 128, N: 128, K: 256 }
+    - { M: 256, N: 192, K: 512 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: [2, 3]
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A, K = 128 and K = 384 (K multiple of 128 but not of 256).
+- name: matmul_subtile_mxfp8_swizzle_a_k_tail
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 128, N: 128, K: 128 }
+    - { M: 256, N: 128, K: 128 }
+    - { M: 128, N: 128, K: 384 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: [1, 2]
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A with alpha, beta, bias and scaleAlpha vector epilogues.
+- name: matmul_subtile_mxfp8_swizzle_a_epilogue
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 128, N: 128, K: 256 }
+    - { M: 256, N: 192, K: 512 }
+  transA: T
+  transB: N
+  alpha: 2.0
+  beta: [0.0, 1.5]
+  batch_count: [1, 2]
+  bias_vector: [0, 1]
+  bias_type: [bf16_r, f32_r]
+  scaleAlpha_vector: [0, 1]
   initialization: integer_exact
   unit_check: 1
   norm_check: 1
