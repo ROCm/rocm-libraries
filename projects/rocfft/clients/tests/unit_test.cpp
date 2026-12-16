@@ -429,6 +429,68 @@ TEST(rocfft_UnitTest, planar_with_field_on_other_side)
     ROCFFT_CATCH_TEST_EXCEPTIONS;
 }
 
+TEST(rocfft_UnitTest, reuse_brick_across_plans)
+{
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        const size_t length   = 64;
+        const size_t lower[]  = {0, 0};
+        const size_t upper[]  = {length, 1};
+        const size_t stride[] = {1, length};
+        rocfft_brick brick    = nullptr;
+        LocalCleanup brick_cleanup([&brick]() { rocfft_brick_destroy(brick); });
+        ASSERT_EQ(rocfft_brick_create(
+                      &brick, lower, upper, stride, 2, rocfft_scoped_device::current_device()),
+                  rocfft_status_success);
+
+        const auto create_plan = [&](rocfft_field field, rocfft_precision precision, bool real) {
+            SCOPED_TRACE(testing::Message() << "precision " << precision << ", real " << real);
+            const auto itype
+                = real ? rocfft_array_type_real : rocfft_array_type_complex_interleaved;
+            const auto              otype = real ? rocfft_array_type_hermitian_interleaved : itype;
+            rocfft_plan_description desc  = nullptr;
+            LocalCleanup desc_cleanup([&desc]() { rocfft_plan_description_destroy(desc); });
+            ASSERT_EQ(rocfft_plan_description_create(&desc), rocfft_status_success);
+            ASSERT_EQ(rocfft_plan_description_set_data_layout(
+                          desc, itype, otype, nullptr, nullptr, 0, nullptr, 0, 0, nullptr, 0),
+                      rocfft_status_success);
+            ASSERT_EQ(rocfft_plan_description_add_infield(desc, field), rocfft_status_success);
+
+            rocfft_plan  plan = nullptr;
+            LocalCleanup plan_cleanup([&plan]() { rocfft_plan_destroy(plan); });
+            EXPECT_EQ(rocfft_plan_create(&plan,
+                                         rocfft_placement_notinplace,
+                                         real ? rocfft_transform_type_real_forward
+                                              : rocfft_transform_type_complex_forward,
+                                         precision,
+                                         1,
+                                         &length,
+                                         1,
+                                         desc),
+                      rocfft_status_success);
+        };
+
+        rocfft_field field = nullptr;
+        LocalCleanup field_cleanup([&field]() { rocfft_field_destroy(field); });
+        ASSERT_EQ(rocfft_field_create(&field), rocfft_status_success);
+        ASSERT_EQ(rocfft_field_add_brick(field, brick), rocfft_status_success);
+        for(const auto precision : {rocfft_precision_single, rocfft_precision_double})
+            for(const bool real : {false, true})
+                create_plan(field, precision, real);
+
+        // Add the original brick again after planning, not just its copy in the first field.
+        rocfft_field fresh_field = nullptr;
+        LocalCleanup fresh_field_cleanup([&fresh_field]() { rocfft_field_destroy(fresh_field); });
+        ASSERT_EQ(rocfft_field_create(&fresh_field), rocfft_status_success);
+        ASSERT_EQ(rocfft_field_add_brick(fresh_field, brick), rocfft_status_success);
+        create_plan(fresh_field, rocfft_precision_single, false);
+        create_plan(fresh_field, rocfft_precision_double, true);
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
 // run a transform with all log levels enabled
 TEST(rocfft_UnitTest, log_levels)
 {
@@ -730,8 +792,10 @@ TEST(rocfft_UnitTest, log_multithreading)
         // now verify that the trace log has one message per line, with nothing garbled
         std::ifstream trace_log(TRACE_FILE);
         std::string   line;
-        std::regex    validator("^rocfft_(setup,[0-9]+.[0-9]+.[0-9]+.([0-9a-fA-F]+)?|cleanup|plan_"
-                             "description_(create|destroy),description,[x0-9a-fA-F]+)$");
+        std::regex validator("^rocfft_(setup,[0-9]+\\.[0-9]+\\.[0-9]+\\.([0-9a-fA-F]+(-dirty)?)?|"
+                             "cleanup|plan_description_(create|destroy),description,"
+                             "[x0-9a-fA-F]+)$");
+
         while(std::getline(trace_log, line))
         {
             bool res = std::regex_match(line, validator);

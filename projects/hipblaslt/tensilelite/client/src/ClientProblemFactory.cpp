@@ -126,6 +126,8 @@ namespace TensileLite
             , m_fusedA2AExtents(args.count("fused-a2a-extent")
                                     ? args["fused-a2a-extent"].as<std::vector<int>>()
                                     : std::vector<int>())
+            , m_a2aStagingKeep(args.count("a2a-staging-keep")
+                               && args["a2a-staging-keep"].as<bool>())
             , m_metadataLayout(args["metadata-layout"].as<int>())
             , m_aOps(args["a-ops"].as<TensorOps>())
             , m_bOps(args["b-ops"].as<TensorOps>())
@@ -199,31 +201,18 @@ namespace TensileLite
                 m_padMXScaleTensorFreeDim = (archName.find("gfx950") != std::string::npos);
             }
 
-            std::vector<bool> isComplex;
-            if(args.count("problem-identifier"))
-            {
-                ContractionProblemGemm::IdentifierToIndices(
-                    args["problem-identifier"].as<std::string>(),
-                    m_freeIndices,
-                    m_batchIndices,
-                    m_boundIndices,
-                    m_aOps,
-                    m_bOps,
-                    m_cOps,
-                    m_dOps);
-
-                for(size_t i = 0; i < isComplex.size(); i++)
-                {
-                    if(isComplex[i])
-                    {
-                        std::runtime_error("Complex is not supported.");
-                    }
-                }
-            }
-            else
-            {
-                std::runtime_error("Currently only accepts identifier as input.");
-            }
+            // The problem layout comes only from the identifier; without it there are no
+            // free/batch/bound indices to build problems from.
+            if(!args.count("problem-identifier"))
+                throw std::runtime_error("Currently only accepts identifier as input.");
+            ContractionProblemGemm::IdentifierToIndices(args["problem-identifier"].as<std::string>(),
+                                                        m_freeIndices,
+                                                        m_batchIndices,
+                                                        m_boundIndices,
+                                                        m_aOps,
+                                                        m_bOps,
+                                                        m_cOps,
+                                                        m_dOps);
 
             // Slice factory of --split-devices N. --split-dim M: M becomes this device's share
             // (A split, B replicated). --split-dim N: N becomes its share (B split, A replicated).
@@ -763,6 +752,7 @@ namespace TensileLite
                                                         rv.back().freeSizeA(0)));
                                     rv.back().setWorld(m_worlds[i]);
                                     rv.back().setFusedA2AExtent(m_fusedA2AExtents[i]);
+                                    rv.back().setA2AStagingKeep(m_a2aStagingKeep);
                                     if(m_fusedA2A == FusedA2A::A2AGemm
                                        && rv.back().boundSize(0) % m_worlds[i] != 0)
                                         throw std::invalid_argument(
@@ -782,7 +772,7 @@ namespace TensileLite
                                             ? rv.back().d().sizes()[0]
                                             : rv.back().d().sizes()[factorDim];
                                     bool isBiasOutput = m_useGradient ? true : false;
-                                    auto biasStride   = biasStrides.size() < 2 ? 0 : biasStrides[2];
+                                    auto biasStride   = biasStrides.size() < 3 ? 0 : biasStrides[2];
                                     rv.back().setBias(
                                         m_biasTypeArgs[k],
                                         length,

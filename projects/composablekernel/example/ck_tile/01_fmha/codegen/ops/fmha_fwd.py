@@ -62,6 +62,14 @@ K0_MAX_SUBMAX_MAP = {
 # this; the generic qr fallback keeps the shared rounded map above (160 -> 256).
 TDM_K0_MAX_SUBMAX_MAP = {**K0_MAX_SUBMAX_MAP, 96: 96, 160: 160}
 
+
+def tdm_dv_submax(dtype: str, bk0max: int, bn1: int) -> int:
+    # fp8 qr_tdm checks hdim_v against V's own width (bn1); bk0max is the Q/K head dim and
+    # differs at d192/128. Other dtypes keep the bk0max divisor.
+    width = bn1 if dtype in ("fp8", "fp8bf16", "mxfp8", "mxfp8bf16") else bk0max
+    return TDM_K0_MAX_SUBMAX_MAP[width]
+
+
 # Same RDNA float->bf16 rounding as the CMake targets, for builds that only run generate.py.
 FMHA_FWD_BF16_ROUNDING = """#if !defined(CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT) && (defined(__GFX11__) || defined(__GFX12__))
 #define CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT 5 // CK_TILE_FLOAT_TO_BFLOAT16_STANDARD_CNAN
@@ -176,15 +184,15 @@ float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_a
         *a.selected_kernel_name = "{F_kname}";
     if(s.log_level_ > 0)
         std::cout << ", {F_kname}" << std::flush;
-    auto [kargs, grids] = {F_kargs_creator}<k_>(a);
-    if(!k_::IsSupportedArgument(kargs))
+    auto [kargs, grids] = {F_kargs_creator}<k_>(a, s);
+    if(!k_::IsSupportedArgument(kargs, grids))
     {{
         ck_tile::CK_TILE_ERROR("Arguments not supported! Skipping fmha_fwd!");
         return -1;
     }}
     const dim3 blocks                      = k_::BlockSize();
     constexpr ck_tile::index_t kBlockPerCu = k_::kBlockPerCu;
-    return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu, {F_arch.tag}>(k_{{}}, grids, blocks, 0, kargs));
+    return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu, {F_kattr}>(k_{{}}, grids, blocks, 0, kargs));
 }}
 
 #endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
@@ -215,22 +223,30 @@ FMHA_FWD_API_HEADER = """
 #include "fmha_fwd.hpp"
 
 namespace {
-bool get_num_cus(unsigned& num_cus) {
-    int device;
-    auto status = hipGetDevice(&device);
-    if(status != hipSuccess) {
-        fprintf(stderr, "failed to get device");
+struct ScopedStreamDevice {
+    int previous = -1;
+    bool changed = false;
+    explicit ScopedStreamDevice(hipStream_t stream) {
+        if(ck_tile::detail::is_default_stream(stream))
+            return;
+        const int target = ck_tile::detail::resolve_device_id(stream);
+        if(target >= 0 && hipGetDevice(&previous) == hipSuccess && previous != target)
+            changed = (hipSetDevice(target) == hipSuccess);
+    }
+    ~ScopedStreamDevice() {
+        if(changed)
+            (void)hipSetDevice(previous);
+    }
+};
+
+bool get_num_cus(const ck_tile::stream_config& s, unsigned& num_cus) {
+    const auto [cus, xccs] = ck_tile::GetFmhaFwdCuXccTopology(s.stream_id_);
+    (void)xccs;
+    if(cus == 0u) {
+        fprintf(stderr, "failed to query device multiprocessor count");
         return false;
     }
-
-    hipDeviceProp_t props{};
-    status = hipGetDeviceProperties(&props, device);
-    if(status != hipSuccess) {
-        fprintf(stderr, "failed to get device properties");
-        return false;
-    }
-
-    num_cus = props.multiProcessorCount;
+    num_cus = cus;
     return true;
 }
 
@@ -251,7 +267,7 @@ float {F_func_name}([[maybe_unused]] fmha_fwd_traits t, [[maybe_unused]] fmha_fw
     [[maybe_unused]] const float min_cu_util_rate = 0.8; // minimum CU utilization rate
 
     unsigned num_cus;
-    if(!get_num_cus(num_cus)) {{
+    if(!get_num_cus(s, num_cus)) {{
         return r;
     }}
 
@@ -259,7 +275,7 @@ float {F_func_name}([[maybe_unused]] fmha_fwd_traits t, [[maybe_unused]] fmha_fw
         return get_num_thread_blocks(a.batch, a.nhead_q, a.max_seqlen_q, kM0);
     }};
 
-    [[maybe_unused]] const std::string device_name = ck_tile::get_device_name();
+    [[maybe_unused]] const std::string device_name = ck_tile::get_device_name(s.stream_id_);
 
 {F_dispatch}
     return r;
@@ -268,6 +284,7 @@ float {F_func_name}([[maybe_unused]] fmha_fwd_traits t, [[maybe_unused]] fmha_fw
 """
 FMHA_FWD_API_FOOTER = """
 float fmha_fwd(fmha_fwd_traits traits, fmha_fwd_args args, const ck_tile::stream_config& config) {
+    ScopedStreamDevice stream_device_guard(config.stream_id_);
     // MX scales on FP8 inputs select the MX instances with the same output type.
     if (traits.qscale_type == quant_scale_enum::mx && (traits.data_type == "fp8" || traits.data_type == "fp8bf16"))
         traits.data_type = "mx" + traits.data_type;
@@ -378,6 +395,7 @@ class FmhaFwdApiTrait:
     constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     packgqa: str = "f"
     max_logits: str = "f"  # also store the max logits
+    has_tile_constraint: bool = False
 
     @property
     def name(self) -> str:
@@ -412,8 +430,16 @@ class FmhaFwdApiTrait:
             assert False
 
     def seqtune(self, max_bm0: int) -> str:
-        if self.bm0 == max_bm0 or self.bm0 == 64:
-            return "true/*fall back to largest tile*/"
+        if (
+            self.bm0 == max_bm0
+            or self.bm0 == 64
+            or (self.arch.name == "gfx125" and self.bm0 >= 128)
+        ):
+            return (
+                "true/*fall back to largest tile*/"
+                if self.bm0 == max_bm0
+                else "true/*unconstrained Q-length tile*/"
+            )
         else:
             if self.mode == "group":
                 return f"a.max_seqlen_q <= {self.bm0}"
@@ -515,7 +541,7 @@ class FmhaFwdApiTrait:
                     if self.pipeline_tag == "qr_tdm" and self.dtype in ("fp16", "bf16")
                     else "a.hdim_v % 8 == 0"
                 )
-            return f"a.hdim_v % {TDM_K0_MAX_SUBMAX_MAP[self.bk0max]} == 0"
+            return f"a.hdim_v % {tdm_dv_submax(self.dtype, self.bk0max, self.bn1)} == 0"
         elif self.pipeline_tag in [
             "qr",
             "qs",
@@ -771,10 +797,15 @@ class FmhaFwdApiPool:
                     item for item in pool_by_dtype.items() if has_traits(item[1])
                 ):
                     # First match wins: the sched pipelines go first; stable sort keeps tile order.
+                    # Within qr_tdm_sched, tile-constrained overrides (M64, M256, D192 N128/N96)
+                    # precede unconstrained fallbacks so universal fallbacks stay reachable last.
                     traits = sorted(
                         (trait for trait in pool_by_hdim if filter_fn(trait)),
-                        key=lambda trait: trait.pipeline_tag
-                        not in ("qr_tdm_sched", "qr_tdm_fp8_sched"),
+                        key=lambda trait: (
+                            trait.pipeline_tag not in ("qr_tdm_sched", "qr_tdm_fp8_sched"),
+                            trait.pipeline_tag == "qr_tdm_sched"
+                            and not trait.has_tile_constraint,
+                        ),
                     )
                     max_bm0 = max((trait.bm0 for trait in traits), default=0)
                     inners = str()
@@ -925,6 +956,18 @@ class FmhaFwdKernel:
         else:
             return "fmha_fwd_create_kargs_and_grids"
 
+    def _kernel_attr(self) -> str:
+        # Packed fp32 needs a scalar as a VGPR pair; fp8 qr_tdm kept up to 7 copies of
+        # scale_s that way and spilled at bm0=128. VOPD takes it straight from an SGPR.
+        if self.F_pipeline.tag == "qr_tdm" and self.F_dtype in (
+            "fp8",
+            "fp8bf16",
+            "mxfp8",
+            "mxfp8bf16",
+        ):
+            return f"ck_tile::kernel_attr_for<{self.F_arch.tag}, ck_tile::kernel_attr<true>>"
+        return self.F_arch.tag
+
     def _get_epilogue_decl(self) -> str:
         spad = BOOL_MAP[self.F_pipeline.F_spad]
         dvpad = BOOL_MAP[self.F_pipeline.F_dvpad]
@@ -955,6 +998,7 @@ class FmhaFwdKernel:
         )._KERNEL_BODY_TEMPLATE.format(
             F_kname=self.name,
             F_arch=self.F_arch,
+            F_kattr=self._kernel_attr(),
             F_hdim=self.F_hdim,
             F_dtype=FWD_DTYPE_MAP[self.F_dtype],
             F_bm0=self.F_tile.F_bm0,
@@ -1080,18 +1124,21 @@ class FmhaFwdKernel:
             constraint=self.F_tile.F_constraint & self._pipeline_constraint(),
             packgqa=self.F_pipeline.F_packgqa,
             max_logits=self.F_pipeline.F_max_logits,
+            has_tile_constraint=self.F_tile.F_constraint.bool_expr is not None,
         )
 
     def _pipeline_constraint(self) -> CppConstraint:
         constraint = self.F_pipeline.F_constraint
-        if (
-            self.F_pipeline.tag == "qr_tdm_sched"
-            and int(self.F_hdim) == 64
-            and self.F_tile.F_bn0 == 128
-        ):
-            constraint = constraint & GFX125_D64_N128_CONSTRAINT
-            if self.F_pipeline.F_mask == "causal":
-                constraint = constraint & GFX125_D64_N128_GENERIC_CAUSAL_CONSTRAINT
+        if self.F_pipeline.tag == "qr_tdm_sched":
+            if int(self.F_hdim) == 64 and self.F_tile.F_bn0 in (128, 256):
+                constraint = constraint & GFX125_D64_N128_CONSTRAINT
+                if self.F_pipeline.F_mask == "causal":
+                    constraint = constraint & GFX125_D64_N128_GENERIC_CAUSAL_CONSTRAINT
+            if int(self.F_hdim) in (128, 192):
+                max_row = self.F_tile.F_bm0 - 1
+                constraint = constraint & CppConstraint(
+                    f"{max_row} * static_cast<uint64_t>(a.stride_o) * 2 + 256 <= (uint64_t{{1}} << 32)"
+                )
 
         if self.F_pipeline.F_packgqa != "t":
             return constraint
@@ -2001,17 +2048,25 @@ GFX125_D192_N128_MIN_AVERAGE_K = 512
 # Batch mode passes one K length; group mode passes total packed K, so compare
 # its average against the same per-sequence threshold. Logical length pointers
 # indicate that physical padding may inflate the total, so those cases keep N64.
+# Measured on gfx1250 (256 CU, clang 24): unrestricted causal (including prefix
+# causal) wins within 1 CU wave, and non-ragged square causal >= 4096 rows wins
+# up to 2 CU waves before multi-wave N96/N64 occupancy overtakes N128.
 GFX125_D192_N128_CONSTRAINT = CppConstraint(
     f"a.seqlen_k >= {GFX125_D192_N128_MIN_AVERAGE_K}LL * "
     "(t.is_group_mode ? a.batch : 1)"
     " && a.seqlen_k_ptr == nullptr"
     " && a.cu_seqlen_k_ptr == nullptr"
-    " && get_num_blocks(128) <= num_cus"
-    " && (t.mask_type == mask_enum::no_mask ||"
+    " && ((t.mask_type == mask_enum::no_mask && get_num_blocks(128) <= num_cus) ||"
     " ((t.mask_type == mask_enum::mask_top_left ||"
     " t.mask_type == mask_enum::mask_bottom_right)"
     " && a.window_size_left < 0 && a.window_size_right == 0"
-    " && a.seqlen_q == a.seqlen_k))"
+    " && (get_num_blocks(128) <= num_cus"
+    " || (get_num_blocks(128) <= 2 * num_cus && a.max_seqlen_q >= 4096"
+    " && a.seqlen_q_ptr == nullptr"
+    " && a.cu_seqlen_q_ptr == nullptr"
+    " && (!t.is_group_mode"
+    " ? (a.seqlen_q == a.max_seqlen_q && a.seqlen_k == a.max_seqlen_q)"
+    " : (a.batch == 1 && a.seqlen_q == a.max_seqlen_q && a.seqlen_k == a.max_seqlen_q))))))"
 )
 
 # d128 fp16/bf16 queries that qr_tdm_pingpong serves instead of qr_tdm (below 128 rows,
@@ -2063,12 +2118,31 @@ GFX125_D64_N128_CONSTRAINT = CppConstraint(
 )
 
 # D64 scheduled M64 doubles the workgroup count of M128. Measured on D64 group-mode prefill (16
-# query heads, 2026-11-17): it wins when the M128 grid leaves CUs idle, or fills each CU once
-# with at least 2048 query rows; with fewer rows the per-workgroup prologue dominates. The M64
-# tiles are emitted for group mode only (see check_qr_tdm_sched_codegen_compatibility).
+# query heads, gfx1250, clang 24): it wins when the M128 grid leaves CUs idle, or fills each CU
+# once with at least 2048 query rows on dense, unrestricted causal, or sliding-window / short-K
+# launches where window_size_left <= 2 * max_seqlen_q or average K <= 2 * max_seqlen_q (wider
+# windows on long K equalize per-tile work, so M128 wins). Emitted for group mode only.
 GFX125_D64_SCHED_M64_CONSTRAINT = CppConstraint(
     "get_num_blocks(128) < num_cus"
-    " || (get_num_blocks(128) <= num_cus && a.max_seqlen_q >= 2048)"
+    " || (get_num_blocks(128) <= num_cus && a.max_seqlen_q >= 2048"
+    " && (t.mask_type == mask_enum::no_mask || a.window_size_left < 0"
+    f" || (a.window_size_right == 0 && {_LL}(a.window_size_left) <= {_LL}(2) * a.max_seqlen_q)"
+    " || (a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    f" && {_LL}(a.seqlen_k) <= {_LL}(2) * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1))))"
+)
+
+# D64 scheduled M64xN256: 152 KiB LDS fits at occupancy 2 (up to 2 * num_cus workgroups in one
+# co-resident wave), halving K/V TDM issues and barriers on long-K dense or unrestricted causal
+# prefills. Crossovers (average K >= 4096 and >= 3 * max_seqlen_q within 2 * num_cus M64 blocks)
+# measured on gfx1250 BF16 group prefill (clang 24, 2026-11-28).
+GFX125_D64_SCHED_M64_N256_CONSTRAINT = CppConstraint(
+    "(t.mask_type == mask_enum::no_mask ||"
+    " ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
+    " && a.window_size_left < 0 && a.window_size_right == 0))"
+    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    f" && {_LL}(get_num_blocks(64)) <= {_LL}(2) * num_cus"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(4096) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(3) * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1)"
 )
 
 # D128 scheduled M64: the D64 grid rule, except that the one-block-per-CU case with long queries
@@ -2079,7 +2153,106 @@ GFX125_D64_SCHED_M64_CONSTRAINT = CppConstraint(
 # 5-8 % slower on M64. Group mode only, like the D64 tile.
 GFX125_D128_SCHED_M64_CONSTRAINT = CppConstraint(
     "get_num_blocks(128) < num_cus"
-    " || (get_num_blocks(128) <= num_cus && a.max_seqlen_q >= 2048 && a.window_size_left < 0)"
+    " || (get_num_blocks(128) <= num_cus && a.max_seqlen_q >= 2048"
+    " && (t.mask_type == mask_enum::no_mask || a.window_size_left < 0))"
+)
+
+# D128 scheduled M64xN256: when the M64 grid itself fits in one wave across CUs (leaving the
+# second occupancy slot of M64xN128 empty), spend the full CU LDS arena (280 KiB, occupancy 1)
+# on N256 to halve K/V TDM issues and barriers on long-K dense or unrestricted causal prefills.
+# Crossovers (average K >= 4096 and >= 4 * max_seqlen_q within num_cus M64 blocks) measured on
+# gfx1250 BF16 group prefill (clang 24, 2026-11-28).
+GFX125_D128_SCHED_M64_N256_CONSTRAINT = CppConstraint(
+    "(t.mask_type == mask_enum::no_mask ||"
+    " ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
+    " && a.window_size_left < 0 && a.window_size_right == 0))"
+    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    " && get_num_blocks(64) <= num_cus"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(4096) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(4) * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1)"
+)
+
+# D128 scheduled 8-wave M256xN128: 3-slot (210 KiB LDS) 1-barrier PV(u-1)+QK(u) anti-phase LO/HI
+# specialization with split LO->K / HI->V 4-wave TDMs for launches with >= 1 M256 workgroup per CU
+# (without K length pointers). 2D (waves, seqlen) crossovers measured on gfx1250 256-CU / 8-XCC
+# and 96-CU / 3-XCC DPX BF16 batch & group prefill (ROCm 10.3 / clang 24, 2026-12-11..13):
+#   - unmasked Dense: >= 16384 average K at >= 1 wave, or >= 8192 average K at >= 2 waves
+#     (get_num_blocks(256) >= 2 * num_cus, +1.1%..+5.8% over M128xN128 at 8k-16k while keeping
+#     < 8k and 1-wave 8k tails on 2-WG/CU M128xN128);
+#   - top-left/bottom-right Causal (window_size_left < 0) or wide SWA (window_size_left >= 16384)
+#     with window_size_right == 0:
+#       (a) >= 32768 Q and average Q/K at >= 1 wave (+2.3%..+4.8% at 32k-128k),
+#       (b) >= 16384 Q and average Q/K on high-wave grids (get_num_blocks(256) >= 20 * num_cus,
+#           +1.1%..+4.0% on 96-CU 16k MHA/GQA/SWA16k and 256-CU 16k GQA while keeping < 20-wave
+#           8k/16k Causal & SWA16k and narrow SWA on 2-WG/CU M128xN128), or
+#       (c) long-prefix chunked Causal (window_size_left < 0, >= 2048 Q and average Q,
+#           average K - Q >= 24576, outside 256-CU <= 512-M256-WG GroupWgpL2/double_q_tiles
+#           grids, +3.0%..+4.8% on both 256-CU and 96-CU).
+GFX125_D128_SCHED_M256_N128_CONSTRAINT = CppConstraint(
+    "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    " && a.max_seqlen_q >= 256"
+    " && get_num_blocks(256) >= num_cus"
+    " && ((t.mask_type == mask_enum::no_mask"
+    f" && ({_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" || ({_LL}(a.seqlen_k) >= {_LL}(8192) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(2) * num_cus)))"
+    " || ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
+    " && a.window_size_right == 0"
+    " && (((a.window_size_left < 0 || a.window_size_left >= 16384)"
+    " && ((a.max_seqlen_q >= 32768"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1))"
+    " || (a.max_seqlen_q >= 16384"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(20) * num_cus)))"
+    " || (a.window_size_left < 0"
+    " && a.max_seqlen_q >= 2048"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(2048) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) - {_LL}(a.seqlen_q) >= {_LL}(24576) * (t.is_group_mode ? a.batch : 1)"
+    " && (num_cus != 256 || get_num_blocks(256) > 512)))))"
+)
+
+# D192 scheduled M128xN96: 129 KiB LDS fits at occupancy 2 on multi-wave group-mode dense or
+# unrestricted causal launches with >= 4096 average K prefix beyond Q (from 128 query rows).
+# Crossovers measured on gfx1250 256-CU and 96-CU BF16 group prefill (clang 24, 2026-11-29/30).
+GFX125_D192_SCHED_N96_CONSTRAINT = CppConstraint(
+    "(t.mask_type == mask_enum::no_mask ||"
+    " ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
+    " && a.window_size_left < 0 && a.window_size_right == 0))"
+    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    " && a.max_seqlen_q >= 128 && get_num_blocks(128) > num_cus"
+    f" && {_LL}(a.seqlen_k) - a.seqlen_q >= {_LL}(4096) * (t.is_group_mode ? a.batch : 1)"
+)
+
+# D192 scheduled M64xN128: when the M64 grid fits in one wave across CUs, double active CUs
+# over M128xN128 while preserving N128 K/V reuse on long-K dense or unrestricted causal prefills.
+# Crossovers (average K >= 4096 and >= 4 * max_seqlen_q within num_cus M64 blocks) measured on
+# gfx1250 BF16 group prefill (clang 24, 2026-11-28).
+GFX125_D192_SCHED_M64_N128_CONSTRAINT = CppConstraint(
+    "(t.mask_type == mask_enum::no_mask ||"
+    " ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
+    " && a.window_size_left < 0 && a.window_size_right == 0))"
+    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    " && get_num_blocks(64) <= num_cus"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(4096) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(4) * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1)"
+)
+
+# D192 scheduled M64xN64: group-mode sliding-window and short-K causal launches that leave CUs
+# idle on M128 (average K <= 6144), or fill one block per CU on short causal launches (max_q <=
+# 2048, average K <= 2 * max_q), measured on gfx1250 BF16 group prefill (clang 24, 2026-11-28).
+# Under -m generic, non-local CausalMask rejects finite windows in IsSupportedArgument.
+GFX125_D192_SCHED_M64_CONSTRAINT = CppConstraint(
+    "(t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
+    " && a.window_size_right == 0"
+    " && ((get_num_blocks(128) < num_cus && (a.window_size_left >= 0"
+    " || (a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    f" && {_LL}(a.seqlen_k) <= {_LL}(6144) * (t.is_group_mode ? a.batch : 1))))"
+    " || (get_num_blocks(128) <= num_cus && a.window_size_left < 0"
+    " && a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    " && a.max_seqlen_q <= 2048"
+    f" && {_LL}(a.seqlen_k) <= {_LL}(2) * a.max_seqlen_q * (t.is_group_mode ? a.batch : 1)))"
 )
 
 # GenericAttentionMask causal has a different measured crossover from the
@@ -2134,6 +2307,13 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         (64, 64): (
             FmhaFwdTileSize(128, 128, 32, 64, 32, 64, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 3),
             FmhaFwdTileSize(128, 64, 32, 64, 32, 64, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 3),
+            FmhaFwdTileSize(
+                64, 256, 32, 64, 32, 64,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                2,
+                F_constraint=GFX125_D64_SCHED_M64_N256_CONSTRAINT,
+            ),
             # M64: four waves of 16 query rows (one WMMA row tile per wave). N128 only:
             # with N64 the per-iteration K/V reads and barriers dominate 16-row waves.
             FmhaFwdTileSize(
@@ -2146,6 +2326,13 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         ),
         (128, 128): (
             FmhaFwdTileSize(128, 128, 32, 128, 32, 128, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 1),
+            FmhaFwdTileSize(
+                64, 256, 32, 128, 32, 128,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D128_SCHED_M64_N256_CONSTRAINT,
+            ),
             # M64: four waves of 16 query rows, N128 as for D64.
             FmhaFwdTileSize(
                 64, 128, 32, 128, 32, 128,
@@ -2154,14 +2341,42 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 1,
                 F_constraint=GFX125_D128_SCHED_M64_CONSTRAINT,
             ),
+            FmhaFwdTileSize(
+                256, 128, 32, 128, 32, 128,
+                8, 1, 1, 8, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D128_SCHED_M256_N128_CONSTRAINT,
+            ),
         ),
         (192, 128): (
+            FmhaFwdTileSize(
+                64, 128, 32, 128, 32, 192,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D192_SCHED_M64_N128_CONSTRAINT,
+            ),
+            FmhaFwdTileSize(
+                64, 64, 32, 128, 32, 192,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                2,
+                F_constraint=GFX125_D192_SCHED_M64_CONSTRAINT,
+            ),
             FmhaFwdTileSize(
                 128, 128, 32, 128, 32, 192,
                 4, 1, 1, 4, 1, 1,
                 16, 16, 32, 16, 16, 32,
                 1,
                 F_constraint=GFX125_D192_N128_CONSTRAINT,
+            ),
+            FmhaFwdTileSize(
+                128, 96, 32, 128, 32, 192,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                2,
+                F_constraint=GFX125_D192_SCHED_N96_CONSTRAINT,
             ),
             FmhaFwdTileSize(128, 64, 32, 128, 32, 192, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 2),
         ),
@@ -2226,6 +2441,34 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             and tile.F_page_shorter_than_tile == candidate.F_page_shorter_than_tile
             for candidate in cls._QR_TDM_SCHED_TILES.get((hdim, tile.F_bn1), ())
         )
+
+    @classmethod
+    def _qr_tdm_fp8_tiles(cls) -> dict:
+        # bk0max is the head dim each tile holds, rounded up to a whole gemm0 K step: fp8
+        # WMMA has K = 64 or 128 only, so d32 (-> 64), d96 (-> 128) and d160 (-> 192) take
+        # the padded (dpad/dvpad) path. Prefill only: one bm0=128 tile per head dim (d512's
+        # LDS arena fits bm0=64 only); short seqlen_q is left to another pipeline, except that
+        # fp8/fp8bf16 d64/d128 get a bm0=64 tile for BLOCKSCALE with block_scale_size_q not a
+        # multiple of 128 (see get_hdim_tile_size_dict). The last
+        # d32/d64/d96/d128 tile is qr-only (gemm0 needs >= 2 K loops) and catches head dims
+        # that are not a multiple of 8. Dispatch buckets by (hdim, bn1) and stops at the first
+        # bucket that fits, so d32 and d96 take the d64 and d128 qr tile at their own bn1,
+        # padded pipelines only (check_qr_d32_d96_padded).
+        return {
+                #                             bm0, bn0, bk0, bn1, bk1,
+                ( 32,  32) : [FmhaFwdTileSize(128, 128,  64,  32, 128,   64,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 128,  -1),
+                              FmhaFwdTileSize(128,  64,  64,  32,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1)],
+                ( 64,  64) : [FmhaFwdTileSize(128, 128,  64,  64, 128,   64,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 128,  -1),
+                              FmhaFwdTileSize(128,  64,  64,  64,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1)],
+                ( 96,  96) : [FmhaFwdTileSize(128, 128, 128,  96, 128,  128,  4, 1, 1,  4, 1, 1,  16, 16, 128,  16, 16, 128,  -1),
+                              FmhaFwdTileSize(128,  64,  64,  96,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1)],
+                (128, 128) : [FmhaFwdTileSize(128, 128, 128, 128, 128,  128,  4, 1, 1,  4, 1, 1,  16, 16, 128,  16, 16, 128,  -1),
+                              FmhaFwdTileSize(128,  64,  64, 128,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1)],
+                (160, 160) : [FmhaFwdTileSize(128, 128, 192, 160, 128,  192,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 128,  -1)],
+                (192, 128) : [FmhaFwdTileSize(128, 128, 192, 128, 128,  192,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 128,  -1)],
+                (256, 256) : [FmhaFwdTileSize(128, 128, 256, 256, 128,  256,  4, 1, 1,  4, 1, 1,  16, 16, 128,  16, 16, 128,  -1)],
+                (512, 512) : [FmhaFwdTileSize( 64, 128, 512, 512, 128,  512,  4, 1, 1,  4, 1, 1,  16, 16, 128,  16, 16, 128,  -1)],
+            }  # fmt: skip
 
     @classmethod
     def _with_qr_tdm_sched_fp8_tiles(cls, result: dict) -> dict:
@@ -2404,7 +2647,10 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
 
             # The M64 tiles were measured on group-mode prefill only. Batch mode keeps the
             # M128 tiles, including the batch-mode XCD causal tile order, which needs kM0 == 128.
-            if kernel_ctx.tile.F_bm0 == 64 and problem_ctx.mode != "group":
+            if (
+                kernel_ctx.tile.F_bm0 == 64
+                or (problem_ctx.hdim == 192 and kernel_ctx.tile.F_bn0 == 96)
+            ) and problem_ctx.mode != "group":
                 return False
 
             if problem_ctx.hdim == 64:
@@ -2414,7 +2660,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # Generic finite windows retain N64: the wider tile regresses
                 # those measured workloads despite supporting their geometry.
                 if (
-                    kernel_ctx.tile.F_bn0 == 128
+                    kernel_ctx.tile.F_bn0 in (128, 256)
                     and kernel_ctx.pipeline.F_mask == "generic"
                 ):
                     return False
@@ -2432,12 +2678,28 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
 
             if (
                 problem_ctx.hdim == 192
-                and kernel_ctx.tile.F_bn0 == 128
-                and kernel_ctx.pipeline.F_mask == "generic"
+                and kernel_ctx.tile.F_bm0 == 64
+                and kernel_ctx.tile.F_bn0 == 64
+                and kernel_ctx.pipeline.F_mask not in ("causal", "s_mask")
             ):
-                # N128's runtime constraint excludes finite windows, so a
-                # generic-window specialization cannot be selected.
+                # GFX125_D192_SCHED_M64_CONSTRAINT requires mask_top_left or mask_bottom_right,
+                # so no_mask (no/s_no) and window_generic (mg) traits can never be selected.
                 return False
+
+            if (
+                (problem_ctx.hdim == 192 and kernel_ctx.tile.F_bn0 in (96, 128))
+                or (problem_ctx.hdim == 128 and kernel_ctx.tile.F_bn0 == 256)
+            ) and kernel_ctx.pipeline.F_mask == "generic":
+                # D192 N96/N128 and D128 M64xN256 runtime constraints exclude finite
+                # windows, so generic-window specializations cannot be selected.
+                return False
+
+            if problem_ctx.hdim == 128 and kernel_ctx.tile.F_bm0 == 256:
+                # M256xN128 serves unmasked Dense and top-left/bottom-right Causal/wide-SWA
+                # (qr_tdm_sched is only emitted with F_sink == "f"); generic-window (mg) traits
+                # cannot match mask_top_left/bottom_right.
+                if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
+                    return False
 
             # Group lengths live in device memory, so dispatch cannot prove all
             # Q/K lengths are tile aligned. Batch D128 keeps its measured padded
@@ -2456,12 +2718,44 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         def check_gemm0_k(
             problem_ctx: ProblemContext, kernel_ctx: KernelContext
         ) -> bool:
-            if problem_ctx.dtype not in cls._DT_FP8_FP8BF16:
+            if problem_ctx.dtype not in cls._DT_FP8_FP8BF16 + cls._DT_MXFP8:
                 return True
             k0_loops = kernel_ctx.tile.F_bk0max // kernel_ctx.tile.F_bk0
             if kernel_ctx.pipeline.tag in ("qr_tdm", "qr_tdm_fp8_sched"):
                 return k0_loops == 1
             return k0_loops >= 2
+
+        def check_qr_tdm_unpadded_head_reachable(
+            problem_ctx: ProblemContext, kernel_ctx: KernelContext
+        ) -> bool:
+            # The unpadded dcheck/dvcheck need hdim % submax == 0, which no head dim in
+            # the bucket meets when submax exceeds the bucket bound (e.g. d32 stored as 64).
+            # fp16/bf16 are left to get_fwd_blobs' padded-twin replacement.
+            if problem_ctx.dtype not in cls._DT_FP8_FP8BF16 + cls._DT_MXFP8:
+                return True
+            pipeline, tile = kernel_ctx.pipeline, kernel_ctx.tile
+            if pipeline.tag != "qr_tdm":
+                return True
+            if pipeline.F_dpad == "f" and (
+                TDM_K0_MAX_SUBMAX_MAP[tile.F_bk0max] > problem_ctx.hdim
+            ):
+                return False
+            dv_submax = tdm_dv_submax(problem_ctx.dtype, tile.F_bk0max, tile.F_bn1)
+            if pipeline.F_dvpad == "f" and dv_submax > problem_ctx.hdim_v:
+                return False
+            return True
+
+        def check_qr_d32_d96_padded(
+            problem_ctx: ProblemContext, kernel_ctx: KernelContext
+        ) -> bool:
+            # The d32/d96 qr-only tiles run padded only: bn1 = 96 makes V's global load 12 fp8
+            # per thread, which has no buffer-load width, and the unpadded dcheck
+            # (hdim % 128 == 0) cannot hold in a bucket of hdim <= 32 / <= 96.
+            if problem_ctx.dtype not in cls._DT_FP8_FP8BF16:
+                return True
+            if kernel_ctx.pipeline.tag != "qr" or problem_ctx.hdim not in (32, 96):
+                return True
+            return kernel_ctx.pipeline.F_dpad == "t"
 
         def check_tile_owner(
             problem_ctx: ProblemContext, kernel_ctx: KernelContext
@@ -2489,6 +2783,8 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
         rules.extend(
             [
                 check_gemm0_k,
+                check_qr_tdm_unpadded_head_reachable,
+                check_qr_d32_d96_padded,
                 check_tile_owner,
                 check_causal_lse_tile,
                 check_qr_tdm_fp8_sched_codegen_compatibility,
@@ -2547,32 +2843,41 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 result[(64, 64)].extend(
                     copy.deepcopy(cls._QR_TDM_SCHED_TILES[(64, 64)])
                 )
-                # Dispatch order is ascending bm0; the stable sort keeps each pipeline's order.
+                # Tile list is sorted by ascending bm0 (preserving width priority within each bm0);
+                # FmhaFwdApiPool.render places tile-constrained qr_tdm_sched overrides ahead of
+                # unconstrained fallbacks:
+                #   D64:  64x256, 64x128, then 128x128, 128x64
+                #   D128: 64x256, 64x128, 256x128, then 128x128
+                #   D192: 64x128, 64x64, 128x128, 128x96, then 128x64
                 result[(64, 64)].sort(key=lambda tile: tile.F_bm0)
-                # Append the qr_tdm_sched tiles. The codegen compatibility rule pairs
-                # these tile variants with the scheduled pipeline: D128 uses N128,
-                # while D192 tries N128 first and then N64.
                 result[(128, 128)].extend(
                     copy.deepcopy(cls._QR_TDM_SCHED_TILES[(128, 128)])
                 )
-                # As for D64: ascending bm0, the stable sort keeps each pipeline's order.
                 result[(128, 128)].sort(key=lambda tile: tile.F_bm0)
                 result[(192, 128)].extend(
                     copy.deepcopy(cls._QR_TDM_SCHED_TILES[(192, 128)])
                 )
+                result[(192, 128)].sort(key=lambda tile: tile.F_bm0)
             return result
         elif dtype in cls._DT_FP8_FP8BF16:
-            result = {
-                #                             bm0, bn0, bk0, bn1, bk1,
-                ( 64,  64) : [FmhaFwdTileSize( 64, 128,  64,  64, 128,   64,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 128,  -1),
-                              FmhaFwdTileSize(128,  64,  64,  64,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1)],
-                (128, 128) : [FmhaFwdTileSize( 64, 128, 128, 128, 128,  128,  4, 1, 1,  4, 1, 1,  16, 16, 128,  16, 16, 128,  -1),
-                              FmhaFwdTileSize( 64,  64,  64, 128,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1)],
-                #(256, 256) : [FmhaFwdTileSize( 64,  32,  64, 256,  64,  256,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1)],
-            }  # fmt: skip
+            # bm0=64 tiles for block_scale_size_q not a multiple of 128 (sched needs %128, the
+            # bm0=128 qr_tdm tile rejects 64 % kM0); MX keeps the plain tiles.
+            q64 = CppConstraint(
+                "a.block_scale_size_q > 0 && a.block_scale_size_q % 128 != 0"
+            )
+            result = cls._qr_tdm_fp8_tiles()
+            result[(64, 64)].insert(0, FmhaFwdTileSize(64, 128, 64, 64, 128, 64, 4, 1, 1, 4, 1, 1, 16, 16, 64, 16, 16, 128, -1, q64))  # fmt: skip
+            result[(128, 128)].insert(0, FmhaFwdTileSize(64, 128, 128, 128, 128, 128, 4, 1, 1, 4, 1, 1, 16, 16, 128, 16, 16, 128, -1, q64))  # fmt: skip
             return cls._with_qr_tdm_sched_fp8_tiles(result)
         elif dtype in cls._DT_MXFP8:
-            return cls._with_qr_tdm_sched_fp8_tiles({})
+            # MX runs on the fp8 qr_tdm tiles (one gemm0 K slice: bk0 == bk0max). A K64 gemm0
+            # (d32, d64, d160, d192) pairs its K steps into the K128 scaled WMMA.
+            return cls._with_qr_tdm_sched_fp8_tiles(
+                {
+                    hdims: [tile for tile in tiles if tile.F_bk0 == tile.F_bk0max]
+                    for hdims, tiles in cls._qr_tdm_fp8_tiles().items()
+                }
+            )
         else:
             raise ValueError(f"unsupported dtype={dtype}")
 
@@ -2663,36 +2968,68 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     f"{sched_seqlen_q} && "
                     f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v}"
                 )
-                if hdim == 128:
-                    # O layouts the async O store (kUseAsyncLdsOStore) cannot address use qr_tdm.
+                if hdim in (128, 192):
+                    # O layouts the async O store (kUseAsyncLdsOStore) cannot address use qr_tdm;
+                    # per-tile row-span check ((F_bm0 - 1) * ...) is added in _pipeline_constraint().
                     sched_constraint &= CppConstraint(
                         "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
                         "a.stride_o % 8 == 0 && a.nhead_stride_o % 8 == 0 && "
-                        "(t.is_group_mode || a.batch_stride_o % 8 == 0) && "
-                        "127 * static_cast<uint64_t>(a.stride_o) * 2 + 256 <= (uint64_t{1} << 32)"
+                        "(t.is_group_mode || a.batch_stride_o % 8 == 0)"
                     )
                 for mask, lse in itertools.product(
                     get_mask_map(mask_impl).keys(), ["t", "f"]
                 ):
                     head_pad = "f" if hdim == 64 else "t"
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "f", "f", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=sched_constraint))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=sched_constraint))  # fmt: skip
+                    mask_sched_constraint = sched_constraint
+                    if mask == "causal":
+                        # Under -m generic, shifted-right causal (window_size_left < 0 &&
+                        # window_size_right != 0) keeps qr_tdm; finite lower-left windows
+                        # (window_size_left >= 0) are rejected across all fmha_fwd pipelines
+                        # (FmhaFwdKernel).
+                        mask_sched_constraint = sched_constraint & CppConstraint(
+                            "a.window_size_right == 0"
+                        )
+                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "f", "f", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=mask_sched_constraint))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", "f", F_constraint=mask_sched_constraint))  # fmt: skip
 
         elif dtype in cls._DT_FP8_FP8BF16:
             # Neither LSE nor dropout is supported. Alibi is held back: its near-one-hot P leaves a
             # slope-dependent quantization bias the OUT gain check reads as a systematic error.
-            if (hdim, hdim_v) in ((128, 128), (64, 64)):
+            if (hdim, hdim_v) in (
+                (32, 32),
+                (64, 64),
+                (96, 96),
+                (128, 128),
+                (160, 160),
+                (192, 128),
+                (256, 256),
+                (512, 512),
+            ):
+                # The simplified mask keeps both window bounds live in the mainloop, so plain
+                # causal gets the one-bound kernel. t:l,r and b:l,r also arrive as
+                # top-left/bottom-right; the constraint sends those windows to s_mask.
+                has_causal = mask_impl == "simplified"
+                causal_only = CppConstraint(
+                    "a.window_size_left < 0 && a.window_size_right == 0"
+                )
+                tdm_masks = (["causal"] if has_causal else []) + list(
+                    get_mask_map(mask_impl)
+                )
                 for logits, qscale, mask, bias, sink in itertools.product(
                     ["f"],
                     ["no", "pertensor", "perhead", "blockscale"],
-                    get_mask_map(mask_impl).keys(),
+                    tdm_masks,
                     ["no", "bias"],
                     ["f", "t"],
                 ):
-                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "f", "f", "f", "f", logits, bias, "f", "f", qscale, mask, "f", "f", sink))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "f", "f", "t", "t", logits, bias, "f", "f", qscale, mask, "f", "f", sink))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "t", "t", "f", "f", logits, bias, "f", "f", qscale, mask, "f", "f", sink))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "t", "t", "t", "t", logits, bias, "f", "f", qscale, mask, "f", "f", sink))  # fmt: skip
+                    is_causal = has_causal and mask == "causal"
+                    if is_causal and bias != "no":
+                        continue
+                    constraint = causal_only if is_causal else CppConstraint()
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "f", "f", "f", "f", logits, bias, "f", "f", qscale, mask, "f", "f", sink, F_constraint=constraint, F_use_double_kv_lds_buffer="t"))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "f", "f", "t", "t", logits, bias, "f", "f", qscale, mask, "f", "f", sink, F_constraint=constraint, F_use_double_kv_lds_buffer="t"))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "t", "t", "f", "f", logits, bias, "f", "f", qscale, mask, "f", "f", sink, F_constraint=constraint, F_use_double_kv_lds_buffer="t"))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", "t", "t", "t", "t", logits, bias, "f", "f", qscale, mask, "f", "f", sink, F_constraint=constraint, F_use_double_kv_lds_buffer="t"))  # fmt: skip
 
             if (
                 dtype in cls._DT_QR_TDM_SCHED_FP8
@@ -2716,13 +3053,17 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     sched_fp8_constraint = cls.qr_tdm_fp8_sched_constraint(hdim, hdim_v, qscale, sink)  # fmt: skip
                     pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", bias, "f", "f", qscale, mask, "f", "f", sink, F_constraint=sched_fp8_constraint))  # fmt: skip
 
-            for logits, qscale, mask, bias in itertools.product(
-                ["f"], ["no", "pertensor"], get_mask_map(mask_impl).keys(), ["no"]
-            ):
-                pipelines.append(FmhaFwdPipeline("qr", "row", "f", "f", "f", "f", logits, bias, "f", "f", qscale, mask, "f", "f", "f"))  # fmt: skip
-                pipelines.append(FmhaFwdPipeline("qr", "row", "t", "t", "t", "t", logits, bias, "f", "f", qscale, mask, "f", "f", "f"))  # fmt: skip
+            # qr: fallback for head dims qr_tdm's dcheck rejects. Capped at 256 like fp16/bf16:
+            # qr keeps its kSubQKHeaddim <= 256 assert.
+            if hdim <= 256 and hdim_v <= 256:
+                for logits, qscale, mask, bias in itertools.product(
+                    ["f"], ["no", "pertensor"], get_mask_map(mask_impl).keys(), ["no"]
+                ):
+                    pipelines.append(FmhaFwdPipeline("qr", "row", "f", "f", "f", "f", logits, bias, "f", "f", qscale, mask, "f", "f", "f"))  # fmt: skip
+                    pipelines.append(FmhaFwdPipeline("qr", "row", "t", "t", "t", "t", logits, bias, "f", "f", qscale, mask, "f", "f", "f"))  # fmt: skip
         elif dtype in cls._DT_MXFP8:
-            # MX only on the scheduled FP8 pipeline: no bias/dropout.
+            # qr_tdm_fp8_sched first (dispatched ahead), then qr_tdm on every fp8 tile, with
+            # row-major V and without bias.
             if (hdim, hdim_v) in cls._QR_TDM_SCHED_FP8_TILES:
                 # Packed GQA decode first, as for FP8.
                 for mask, sink in itertools.product(
@@ -2735,6 +3076,19 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 ):
                     sched_fp8_constraint = cls.qr_tdm_fp8_sched_constraint(hdim, hdim_v, "mx", sink)  # fmt: skip
                     pipelines.append(FmhaFwdPipeline("qr_tdm_fp8_sched", "row", "t", "t", "f", "f", "f", "no", "f", "f", "mx", mask, "f", "f", sink, F_constraint=sched_fp8_constraint))  # fmt: skip
+            has_causal = mask_impl == "simplified"
+            causal_only = CppConstraint(
+                "a.window_size_left < 0 && a.window_size_right == 0"
+            )
+            tdm_masks = (["causal"] if has_causal else []) + list(
+                get_mask_map(mask_impl)
+            )
+            for mask, sink in itertools.product(tdm_masks, ["f", "t"]):
+                constraint = (
+                    causal_only if has_causal and mask == "causal" else CppConstraint()
+                )
+                for spad, dpad in itertools.product(["f", "t"], ["f", "t"]):
+                    pipelines.append(FmhaFwdPipeline("qr_tdm", "row", spad, spad, dpad, dpad, "f", "no", "f", "f", "mx", mask, "f", "f", sink, F_constraint=constraint, F_use_double_kv_lds_buffer="t"))  # fmt: skip
         return pipelines
 
 

@@ -294,15 +294,13 @@ bool kernelMatches(const MatchContext& context,
     }
     const auto& attributes = *attributesPtr;
 
-    const auto* q = findTensor(context, attributes.q_tensor_uid());
-    const auto* k = findTensor(context, attributes.k_tensor_uid());
-    // problemFor reads dims without checking them, so a direct caller (not behind
-    // graph_match) must not reach it with a malformed operand.
-    if(q == nullptr || k == nullptr || !isWellFormedOperand(*q) || !isWellFormedOperand(*k))
+    // Checked, since a direct caller (not behind graph_match) may pass a malformed operand.
+    const auto read = readProblem(context, attributes.q_tensor_uid(), attributes.k_tensor_uid());
+    if(!read.has_value())
     {
         return false;
     }
-    const auto problem = problemFor(*q, *k);
+    const auto& problem = *read;
 
     // Before any comparison that could divide by it.
     const auto candidate = arch.candidateFor(kernel);
@@ -363,7 +361,9 @@ bool kernelMatches(const MatchContext& context,
 /// the recorded names out of the rocKE builder's own parameter list, so keep these spellings
 /// identical to the Python (kernels/<arch>/attention_tiled_2d.py,
 /// build_unified_attention_2d_tiled's `b.param` calls); a divergence here fails every
-/// dispatch rather than silently weakening the check.
+/// dispatch rather than silently weakening the check. The Unified2D signature tests check
+/// this list against the one rocKE declares, generated from rocKE at build time with the
+/// rocKE engine on or off (tests/.../packs/RockeKernelSignatures.hpp).
 ///
 /// Offsets mirror the packed kernarg layout. They are not compared; they exist so the
 /// mismatch diagnostic prints the real layout beside the recorded one. An LSE-on kernel
@@ -392,7 +392,7 @@ inline std::vector<KernelArgument> unified2DKernelSignature(bool emitLse = false
         KernelArgument{"by_value", F32, 96, "softcap"},
         KernelArgument{"by_value", I32, 100, "num_seqs"},
         KernelArgument{"by_value", I32, 104, "block_table_stride"},
-        KernelArgument{"by_value", I32, 108, "qq_bias_stride_0"},
+        KernelArgument{"by_value", I32, 108, "qq_bias_stride0"},
         KernelArgument{"by_value", I32, 112, "num_query_heads"},
         KernelArgument{"by_value", I32, 116, "num_kv_heads"},
         KernelArgument{"by_value", I32, 120, "sliding_window"}};
@@ -470,13 +470,12 @@ inline SdpaShape boundProblem(const MatchContext& context,
                               const UnifiedAttentionBinding& binding,
                               std::string_view label)
 {
-    const auto* q = findTensor(context, binding.q);
-    const auto* k = findTensor(context, binding.k);
-    if(q == nullptr || k == nullptr || !isWellFormedOperand(*q) || !isWellFormedOperand(*k))
+    const auto problem = readProblem(context, binding.q, binding.k);
+    if(!problem.has_value())
     {
         refuse(label, "the bound Q or K tensor is missing or malformed");
     }
-    return problemFor(*q, *k);
+    return *problem;
 }
 
 /// The layout for a candidate's @p blockSize over @p problem, or a refusal that says which rule

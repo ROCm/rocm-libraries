@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "54c993b2-ff9d-508f-afec-e24d435a17ce",
+  "id": "692d2b1e-2ab7-58b5-b07b-ed0e794e9b38",
   "name": "hipkernel:flydsl_sdpa_cdna",
   "sdk_version": "1.6.0",
   "graph_match": {
@@ -26,11 +26,17 @@
   },
   "metadata": "6638c9a9-4a0d-5704-95b9-db8774e663e4",
   "knobs": [
+    "head_dim",
     "block_m",
+    "block_n",
+    "kv_align",
     "waves_per_eu",
     "kv_gpfetch",
+    "head_dim_v",
+    "qk_mask",
     "dv_split",
-    "k_chunk"
+    "k_chunk",
+    "bias_kstrided"
   ],
   "behavior_notes": [
     "supports_graph_capture"
