@@ -16,6 +16,11 @@
 # holds or breaks depending on the compiler. The fix is to bind the arguments to
 # locals in the Python twin's order and make the call with plain values.
 #
+# A call through one of the SEQUENCED_CALLS macros is the other fix and is not a
+# site: it passes its operands through a braced-init-list, whose elements the
+# standard evaluates in the order they are written, so the ops are numbered
+# left to right as in Python.
+#
 # An argument "emits" when it calls a rocke_b_* builder function other than the
 # type and info helpers in NON_OP, or a function whose body emits. The second
 # set is derived from every function and member function defined in the scanned
@@ -92,6 +97,16 @@ NON_OP = frozenset(
 # (path as scan() reports it, callee) -> occurrences allowed. Burn down only.
 # Paths are relative to platform/, or to rocke/ for files outside it.
 KNOWN_SITES: dict[tuple[str, str], int] = {}
+
+# Macros that sequence their own operands, so a call through one is not a site.
+# DENSE_OP (library/cpp/instances/gfx950/attention_dense_internal.hpp) expands to
+# std::apply(rocke_b_<op>, std::tuple{b, ...}): the elements of a braced-init-list
+# are evaluated in the order they are written, so the operands emit left to right
+# as in Python. OP is that file family's shorter alias for it
+# (library/cpp/instances/gfx950/attention_dense_persistent.cpp). A macro added
+# here must sequence its operands the same way; add it with the expansion that
+# shows it, and keep the name out of the scanned trees for anything else.
+SEQUENCED_CALLS = frozenset({"DENSE_OP", "OP"})
 
 # Explicit template arguments after a callee's name: <4>, <A, 2 * N>, up to three
 # levels deep. The class leaves out '&', ';', '=' and parentheses so that a
@@ -598,7 +613,7 @@ def _sites(
     emitters = _with_local_lambdas(text, emitters, scopes)
     sites: list[Site] = []
     for m, active in _calls(text, scopes):
-        if m.group(1) in _NOT_CALLS:
+        if m.group(1) in _NOT_CALLS or m.group(1) in SEQUENCED_CALLS:
             continue
         params = frozenset().union(*(s.params for s in active))
         args = _arguments(text, m.end() - 1)

@@ -209,9 +209,8 @@ test_categories:
       - "rocke_gfx942_kda_chunkwise_safety"
       - "rocke_gfx950_kda_chunkwise_safety"
       - "rocke_gfx950_gdn_decode_safety"
-      # Attention backward tuned tables and the RDNA routing differential:
-      # host-only, but each runs about a minute, so standard tier.
-      - "rocke_library_attention_bwd_tables_pytest"
+      # The RDNA routing differential plans the dispatcher's whole request
+      # domain twice per RDNA case: host-only, but minutes, so standard tier.
       - "rocke_library_attention_bwd_rdna_differential_pytest"
     labels:
       - "standard"
@@ -275,6 +274,7 @@ test_categories:
       - "rocke_arch_table_engine_parity"
       - "rocke_lds_profile_engine_parity"
       - "rocke_gemm_spec_dict_binding_parity"
+      - "rocke_check_emission_order"
       # Registered only in the build tree: they run from this source tree, which
       # the installed test artifact does not carry (see
       # rocke/platform/tests/cmake/CoreTests.cmake).

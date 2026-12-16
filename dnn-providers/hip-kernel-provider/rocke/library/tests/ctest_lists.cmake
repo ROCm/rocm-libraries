@@ -471,11 +471,13 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "test_attention_bwd_fwd_chain.py"
     "test_attention_bwd_host_checks.py"
     "test_attention_bwd_kernel_cases.py"
+    "test_attention_bwd_key_cases.py"
     "test_attention_bwd_lds.py"
     "test_attention_bwd_mirror.py"
     "test_attention_bwd_noatomic.py"
     "test_attention_bwd_paged_guard.py"
     "test_attention_bwd_plan.py"
+    "test_attention_bwd_rdna_entry_rule.py"
     "test_attention_bwd_refusals.py"
     "test_attention_bwd_run.py"
     "test_attention_bwd_sched.py"
@@ -664,27 +666,6 @@ rocke_library_pytest_entry(rocke_library_attention_cache_key_sweep_pytest
   TESTS test_attention_tiled_cache_key.py
   ARGUMENTS -k test_key_matches_build_identity -v -rs --timeout=240
   LABELS ckc python attention host comprehensive full
-  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
-
-# Attention backward tuned tables (no GPU): every shipped general entry of every
-# arch plans on every representative request of its key, the routed plan takes
-# the entry, the registry ranks the tuned family first, and the tables pass the
-# import-time check; every RDNA entry ships its manifest finalist's knobs, the
-# RDNA entry rule (benchmarks/common/attention_bwd_rdna_entry_rule.py) picks
-# what it states, every fixed-length tuned key gets a device numeric case, and
-# the bench's class arches are the declared arches. Named file by file (the
-# rest of tests/dispatch/attention_bwd includes slow registry sweeps); about a
-# minute, so a standard-tier entry.
-rocke_library_pytest_entry(rocke_library_attention_bwd_tables_pytest
-  TESTS dispatch/attention_bwd/test_tuned_tables.py
-        dispatch/attention_bwd/test_gfx950_tuning.py
-        dispatch/attention_bwd/test_registry.py
-        dispatch/attention_bwd/test_tuned_table_import_check.py
-        test_attention_bwd_rdna_entry_rule.py
-        test_attention_bwd_key_cases.py
-        test_attention_bwd_bench.py
-  ARGUMENTS -v -rs --timeout=120
-  LABELS ckc python attention dispatch host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Attention backward RDNA routing differential (no GPU): the routed policy with

@@ -127,6 +127,18 @@ def test_find_sites(src, expected):
     assert _callees(src) == expected
 
 
+def test_a_call_through_a_sequenced_macro_is_not_a_site():
+    # DENSE_OP passes its operands through std::tuple{...}, whose elements are
+    # evaluated left to right, so two emitting operands are ordered. The plain
+    # call of the same shape is still a site.
+    src = "v = {}(add, rocke_b_mul(b, p, q), rocke_b_const_i32(b, 1));"
+    assert _callees(src.format("DENSE_OP")) == []
+    assert _callees(src.format("OP")) == []
+    assert _callees("v = rocke_b_add(b, rocke_b_mul(b, p, q), rocke_b_const_i32(b, 1));") == [
+        "rocke_b_add"
+    ]
+
+
 def test_a_wrapper_passed_in_emits():
     # Not given the builder or a build context, so nothing says it emits until
     # the tree's derivation does.
