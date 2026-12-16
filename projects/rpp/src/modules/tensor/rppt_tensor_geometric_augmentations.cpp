@@ -127,8 +127,7 @@ RppStatus rppt_crop_mirror_normalize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, Rp
             [&] {
                 return crop_mirror_normalize_host_tensor(
                     src, srcDescPtr, dst, dstDescPtr, offsetTensor, multiplierTensor, mirrorTensor,
-                    roiTensorPtrSrc, roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                    handle);
+                    roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_crop_mirror_normalize_tensor(

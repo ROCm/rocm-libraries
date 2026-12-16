@@ -877,41 +877,13 @@ RppStatus crop_and_patch_host_tensor(Rpp8s* srcPtr1, Rpp8s* srcPtr2, RpptDescPtr
 
 // -------------------- crop_mirror_normalize --------------------
 
-RppStatus crop_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+// (S, D) is (Rpp8u, Rpp8u/Rpp16f/Rpp32f), or S = D for Rpp16f, Rpp32f and Rpp8s.
+template <typename S, typename D>
+RppStatus crop_mirror_normalize_host_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr,
                                             RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
                                             Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_mirror_normalize_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
-                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_mirror_normalize_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
-                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_mirror_normalize_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
-                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
-                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus crop_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
-                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
+                                            rpp::Handle& handle);
 
 // -------------------- erode --------------------
 

@@ -83,9 +83,10 @@ RppStatus rppt_crop(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
  * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
  * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in]
  * offsetTensor offset values for normalization (1D tensor in pinned / HIP memory (for HIP backend)
- * or HOST memory (for HOST backend), of size batchSize, with offsetTensor[n] <= 0) \param [in]
- * multiplierTensor multiplier values for normalization (1D tensor in pinned / HIP memory (for HIP
- * backend) or HOST memory (for HOST backend), of size batchSize, with multiplierTensor[n] > 0)
+ * or HOST memory (for HOST backend), of size batchSize, with offsetTensor[n] <= 0, in 0-255
+ * intensity units for every data type: F16/F32 data in [0, 1] adds offsetTensor[n] / 255) \param
+ * [in] multiplierTensor multiplier values for normalization (1D tensor in pinned / HIP memory (for
+ * HIP backend) or HOST memory (for HOST backend), of size batchSize, with multiplierTensor[n] > 0)
  * \param [in] mirrorTensor mirror flag values to set mirroring on/off (1D tensor in pinned / HIP
  * memory (for HIP backend) or HOST memory (for HOST backend), of size batchSize, with
  * mirrorTensor[n] = 0/1) \param [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or
