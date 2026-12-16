@@ -848,9 +848,11 @@ def test_streamk_start_shrink_never_exceeds_the_limit_of_a_one_group_tile():
             assert span - start * inc == (epochs - start) * inc >= inc, (k, start)
 
 
-def test_prefetch_across_persistent_is_rejected_only_with_the_2d_a_scale(tmp_path):
+def test_prefetch_across_persistent_is_rejected_for_subtile(tmp_path):
     forks = {"PrefetchAcrossPersistent": [1], "PrefetchGlobalRead": [2],
              "TileProcessingStrategy": ["StreamK"], "GlobalSplitU": [0]}
+    offForks = dict(forks, PrefetchAcrossPersistent=[0])
     tile = [16, 16, 128, 1, 1, 2, 2, 1, 1]
-    assert _subtileStates(tmp_path, 32, tile, extraForks=forks), "the 1D twin must be valid"
-    assert not _subtileStates(tmp_path, [32, 32], tile, extraForks=forks, allowEmpty=True)
+    for scaleA in (32, [32, 32]):
+        assert not _subtileStates(tmp_path, scaleA, tile, extraForks=forks, allowEmpty=True), scaleA
+        assert _subtileStates(tmp_path, scaleA, tile, extraForks=offForks), scaleA

@@ -5,15 +5,15 @@
 #
 # The bias, ScaleAlphaVec and scalar ScaleA/ScaleB loads normally start after the main loop. A
 # persistent StreamK or DataParallel kernel with PGR >= 1 issues them in the prefetch
-# global-read shadow instead. Groups 0-4 are eligible, groups 5-10 are controls that must keep
+# global-read shadow instead. Groups 0-4 are eligible, groups 5-9 are controls that must keep
 # their loads in the epilogue:
 #
 #   0  all epilogue terms, StreamK and DataParallel, PGR 1 and 2 (4 forks)
 #   1  bias only                  2  ScaleAlphaVec only      3  scalar ScaleAB only
 #   4  a single BiasType (no run-time type tree)
 #   5  epilogue off               6  PGR0
-#   7  PrefetchAcrossPersistent   8  vector ScaleAB
-#   9  MXFP4 data type            10  bf16 (no MX)
+#   7  vector ScaleAB             8  MXFP4 data type
+#   9  bf16 (no MX)
 #
 # CPU-only. No GPU, no compile, no hardware access.
 
@@ -396,65 +396,7 @@ BenchmarkProblems:
 
 
   ########################################
-  # [7] control: PrefetchAcrossPersistent
-  ########################################
-  -
-    - # ProblemType
-      OperationType: GEMM
-      DataType: F8
-      DestDataType: b
-      ComputeDataType: s
-      HighPrecisionAccumulate: True
-      MXBlockA: 32
-      MXBlockB: 32
-      TransposeA: True
-      TransposeB: False
-      Batched: True
-      UseBeta: True
-      UseBias: 1
-      BiasDataTypeList: [s, b]
-      Activation: True
-      ActivationType: hipblaslt_all
-      UseScaleAB: Scalar
-      UseScaleAlphaVec: 1
-    - # BenchmarkProblemSizeGroup
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
-        - AssertSummationElementMultiple: [32]
-        - AssertFree0ElementMultiple: [1]
-        - GlobalReadVectorWidthA: [16]
-        - GlobalReadVectorWidthB: [16]
-        - GlobalSplitU: [0]
-        - MXLoadInst: [BufferLoad]
-        - StoreVectorWidth: [4]
-        - TileProcessingStrategy: [StreamK]
-        - TransposeLDS: [1]
-        - UseSubtileImpl: [True]
-        - VectorWidthA: [1]
-        - VectorWidthB: [1]
-        - WorkGroup: [[16, 4, 1]]
-        - WorkGroupMapping: [1]
-        - WorkAssignment: [StaticGrid]
-        - DepthU: [1024]
-        - PrefetchGlobalRead: [2]
-        - PrefetchLocalRead: [0]
-        - PostLoopStoreInNll: [False]
-        - PrefetchAcrossPersistent: [1]
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [1152, 64, 1, 5120]
-        - BiasTypeArgs: [b]
-        - ActivationArgs:
-          - - {Enum: none}
-
-
-  ########################################
-  # [8] control: vector ScaleAB
+  # [7] control: vector ScaleAB
   ########################################
   -
     - # ProblemType
@@ -506,7 +448,7 @@ BenchmarkProblems:
 
 
   ########################################
-  # [9] control: MXFP4 data type
+  # [8] control: MXFP4 data type
   ########################################
   -
     - # ProblemType
@@ -563,7 +505,7 @@ BenchmarkProblems:
 
 
   ########################################
-  # [10] control: bf16 without MX scaling
+  # [9] control: bf16 without MX scaling
   ########################################
   -
     - # ProblemType

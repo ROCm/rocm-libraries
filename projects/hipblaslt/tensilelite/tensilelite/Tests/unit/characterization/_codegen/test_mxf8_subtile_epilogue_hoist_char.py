@@ -42,10 +42,10 @@ _CONFIG = os.path.join(
 )
 
 (_ALL, _BIAS, _SAV, _SCALE_AB, _ONE_BIAS_TYPE,
- _EPILOGUE_OFF, _PGR0, _PAP, _VECTOR_SCALE_AB, _MXFP4, _BF16) = range(11)
+ _EPILOGUE_OFF, _PGR0, _VECTOR_SCALE_AB, _MXFP4, _BF16) = range(10)
 
 _HOISTED = (_ALL, _BIAS, _SAV, _SCALE_AB, _ONE_BIAS_TYPE)
-_CONTROLS = (_EPILOGUE_OFF, _PGR0, _PAP, _VECTOR_SCALE_AB, _MXFP4, _BF16)
+_CONTROLS = (_EPILOGUE_OFF, _PGR0, _VECTOR_SCALE_AB, _MXFP4, _BF16)
 
 # Which operands each group hoists: (bias, ScaleAlphaVec, scalar ScaleAB).
 _EXPECTED = {

@@ -2489,16 +2489,12 @@ class Solution(collections.abc.Mapping):
         state["InternalSupportParams"]["SupportUserGSU"] = False
       if state["DebugStreamK"] != 0:
         reject(state, printRejectionReason, "UseSubtileImpl=1 does not support DebugStreamK (must be 0)")
+      # The next-tile prefetch is emitted before the tail loop and overwrites the SRDs, the local write base
+      # and the LDS bank 0 that the tail loop and an odd last iteration still use. Unlike the classic
+      # setupPrefetchAcrossPersistentLoads it has no checkpoint/restore; a fix would start there.
       if state["PrefetchAcrossPersistent"]:
-        if state["ISA"] != (9, 5, 0):
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent is currently audited only for gfx950")
-        if state["PrefetchGlobalRead"] != 2:
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent requires PrefetchGlobalRead=2")
-        if state["DirectToVgprMXSA"] or state["DirectToVgprMXSB"]:
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent not supported with DirectToVgpr MX scale tensors")
-        # The next-tile scale SRD rebuild and its tracked Srd+2 limit are not validated for the 2D layout, and GPU runs miscompare.
-        if isMx2DSubtileScale(state, "MXSA"):
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent not supported with the 2D A scale")
+        reject(state, printRejectionReason,
+               "UseSubtileImpl=1 PrefetchAcrossPersistent is not supported: the next-tile prefetch overwrites the tail loop's SRDs and the LDS bank")
 
     if state["ClusterDim"] in ([16, 1], [1, 16]):
       reject(state, printRejectionReason,

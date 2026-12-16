@@ -23,7 +23,8 @@ GlobalParameters:
 
 BenchmarkProblems:
   ########################################
-  # FP4SS - known-good Subtile MX shape with PAP enabled
+  # FP4SS - known-good Subtile MX shape, persistent; PrefetchAcrossPersistent is rejected for subtile
+  # kernels, so it is pinned at 0 (the file name predates that).
   ########################################
   -
     - # ProblemType
@@ -56,7 +57,7 @@ BenchmarkProblems:
         - AssertFree1ElementMultiple: [1]
         - AssertSummationElementMultiple: [64]
         - LocalReadVectorWidth: [32]
-        - PrefetchAcrossPersistent: [1]
+        - PrefetchAcrossPersistent: [0]
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
         - PreloadKernArgs: [true]

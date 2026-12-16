@@ -24,7 +24,7 @@ _CONFIGS = [
     ("tensilelite/Tests/common/streamk/gfx1250/core/data_parallel_static_mxf8_halfplr_tdm_pap.yaml", "5561f832a587", "gfx1250", 4, {0: 4}),
     ("tensilelite/Tests/common/streamk/gfx950/sk_sgemm_pap.yaml", "4146780e2267", "gfx950", 192, {0: 8}),
     ("tensilelite/Tests/common/streamk/gfx1250/core/sk_bgemm_tdm_split.yaml", "4750bc69b2d4", "gfx1250", 12, {0: 6}),
-    ("tensilelite/Tests/common/streamk/gfx950/sk_mxf4gemm_pap.yaml", "f2f27dee45a5", "gfx950", 256, {0: 2}),
+    ("tensilelite/Tests/common/streamk/gfx950/sk_mxf4gemm_pap.yaml", "d0ac691eb9cc", "gfx950", 256, {0: 2}),
     ("tensilelite/Tests/common/streamk/gfx1250/core/sk_mxf4gemm_pap_prefetchgl2.yaml", "fdd3c5989126", "gfx1250", 64, {0: 8}),
     ("tensilelite/Tests/common/streamk/gfx1250/core/sk_mxf8gemm_tdm_split.yaml", "fcc5bf59b1ff", "gfx1250", 4, {0: 2}),
     ("tensilelite/Tests/common/streamk/gfx1250/core/sk_halfplr_f8gemm_tdm.yaml", "cbc02c6dda8a", "gfx1250", 18, {0: 8}),

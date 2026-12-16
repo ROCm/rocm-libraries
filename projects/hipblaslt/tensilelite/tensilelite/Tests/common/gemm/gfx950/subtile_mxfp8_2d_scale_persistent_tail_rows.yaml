@@ -6,8 +6,8 @@
 # limit and the K-loop state a tile leaves behind carry into the next one.  The M sizes are
 # 32 * k + 16 (or + 48), so the last M tile covers one 32-row scale group only partly, and the
 # grids hold 2 to 16 tiles per workgroup on a 256 CU device.  K covers one DepthU, below
-# DepthU, and tails (a multiple of 128) off DepthU.  PrefetchAcrossPersistent is rejected with the
-# 2D A scale and is not used.  BoundsCheck 1 pads every tensor, the scales included, with NaN.
+# DepthU, and tails (a multiple of 128) off DepthU.  PrefetchAcrossPersistent is rejected for every
+# subtile kernel and is not used.  BoundsCheck 1 pads every tensor, the scales included, with NaN.
 # The float32 destination is the strict one.
 
 TestParameters:
