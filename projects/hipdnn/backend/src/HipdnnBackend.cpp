@@ -1372,10 +1372,16 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetCacheConfig_ext(const hipdnnCacheC
                     }
                     if(scheme == "file")
                     {
-                        if(hipdnn_data_sdk::utilities::trim(next.storeUrl.substr(sep + 3)).empty())
+                        bool badAuthority = false;
+                        const auto parsed = hipdnn_backend::cache::parseFileStoreUrl(next.storeUrl,
+                                                                                     &badAuthority);
+                        if(!parsed || parsed->empty())
                         {
-                            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
-                                                  "Empty path in file:// cache store URL.");
+                            throw HipdnnException(
+                                HIPDNN_STATUS_BAD_PARAM,
+                                badAuthority
+                                    ? "Unsupported non-local authority in file:// cache store URL."
+                                    : "Empty or unexpandable path in file:// cache store URL.");
                         }
                     }
                     else if(!next.persistenceDisabled

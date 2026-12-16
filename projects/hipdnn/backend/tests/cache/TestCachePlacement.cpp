@@ -532,10 +532,25 @@ TEST_F(TestCachePlacement, ForeignRelocationDirectoryIsNotPrivate)
     {
         GTEST_SKIP() << "every directory checked as root may be owned by root";
     }
-    // A directory owned by another user cannot be made without root; "/" is owned by root (or,
-    // under a user namespace, the overflow uid), never by an unprivileged test user.
-    EXPECT_EQ(checkRelocatedDirectory("/"), DirectoryState::NOT_PRIVATE);
-    EXPECT_EQ(createRelocatedDirectory("/"), DirectoryState::NOT_PRIVATE);
+    const uid_t selfUid = ::geteuid();
+    std::filesystem::path foreignDir;
+    for(const char* candidate : {"/", "/proc", "/sys", "/dev"})
+    {
+        struct stat st
+        {
+        };
+        if(::lstat(candidate, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid != selfUid)
+        {
+            foreignDir = candidate;
+            break;
+        }
+    }
+    if(foreignDir.empty())
+    {
+        GTEST_SKIP() << "no directory owned by another uid is visible in this user namespace";
+    }
+    EXPECT_EQ(checkRelocatedDirectory(foreignDir), DirectoryState::NOT_PRIVATE);
+    EXPECT_EQ(createRelocatedDirectory(foreignDir), DirectoryState::NOT_PRIVATE);
 }
 
 TEST_F(TestCachePlacement, GroupWritableExplicitRootIsUsed)

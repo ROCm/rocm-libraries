@@ -82,6 +82,18 @@ FileError makeDirectory(const std::filesystem::path& directory) noexcept
     return classifyErrno(error);
 }
 
+bool isReparseOrSymlink(const std::filesystem::path& path) noexcept
+{
+    struct stat info
+    {
+    };
+    if(::lstat(path.c_str(), &info) != 0)
+    {
+        return false;
+    }
+    return S_ISLNK(info.st_mode);
+}
+
 FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept
 {
     int fd = -1;
@@ -138,7 +150,7 @@ FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexce
     int fd = -1;
     do
     {
-        fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+        fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK | O_NOFOLLOW);
     } while(fd < 0 && errno == EINTR);
     if(fd < 0)
     {

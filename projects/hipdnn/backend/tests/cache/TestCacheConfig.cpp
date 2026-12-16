@@ -183,6 +183,55 @@ TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedenc
         const ScopedEnvironmentVariableSetter salt("HIPDNN_CACHE_SALT", "tenant_a");
         EXPECT_TRUE(isCacheConfigOverriddenByEnv());
     }
+
+    // DESIGN-3 (RFC 0026 §11.2): HIPDNN_CACHE_DIR, HIPDNN_CACHE_STORE_URL, and
+    // HIPDNN_DISABLE_CACHE=0 override programmatic persistenceDisabled = true, whereas
+    // HIPDNN_DISABLE_CACHE=1 ranks above everything.
+    ProgrammaticCacheConfig disabledProg;
+    disabledProg.persistenceDisabled = true;
+    disabledProg.storeUrl = progFallback.u8string();
+    setProgrammaticCacheConfig(disabledProg, false);
+    EXPECT_TRUE(resolveCacheConfig().persistenceDisabled);
+    EXPECT_FALSE(isCacheConfigOverriddenByEnv());
+    {
+        const ScopedEnvironmentVariableSetter envDir("HIPDNN_CACHE_DIR", wsDir.u8string());
+        const auto cfg = resolveCacheConfig();
+        EXPECT_FALSE(cfg.persistenceDisabled);
+        EXPECT_EQ(cfg.root, wsDir);
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+    {
+        const ScopedEnvironmentVariableSetter envUrl("HIPDNN_CACHE_STORE_URL",
+                                                     "file://localhost" + wsDir.u8string());
+        const auto cfg = resolveCacheConfig();
+        EXPECT_FALSE(cfg.persistenceDisabled);
+        EXPECT_EQ(cfg.root, wsDir);
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+    {
+        const ScopedEnvironmentVariableSetter envForceOn("HIPDNN_DISABLE_CACHE", "0");
+        const auto cfg = resolveCacheConfig();
+        EXPECT_FALSE(cfg.persistenceDisabled);
+        EXPECT_EQ(cfg.root, progFallback);
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+    {
+        const ScopedEnvironmentVariableSetter envDir("HIPDNN_CACHE_DIR", wsDir.u8string());
+        const ScopedEnvironmentVariableSetter envKill("HIPDNN_DISABLE_CACHE", "1");
+        const auto cfg = resolveCacheConfig();
+        EXPECT_TRUE(cfg.persistenceDisabled);
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+
+#if !defined(_WIN32)
+    // Q-15: non-localhost authority in file:// URL is rejected rather than treated as relative.
+    bool badAuthority = false;
+    const auto remoteFile = parseFileStoreUrl("file://remotehost/tmp/cache", &badAuthority);
+    ASSERT_TRUE(remoteFile.has_value());
+    EXPECT_TRUE(remoteFile->empty());
+    EXPECT_TRUE(badAuthority);
+#endif
+    setProgrammaticCacheConfig(ProgrammaticCacheConfig{}, false);
 }
 
 TEST(TestCacheConfig, RedactStoreUrlPreservesQueryAtSignsAndRedactsComplexSecrets)

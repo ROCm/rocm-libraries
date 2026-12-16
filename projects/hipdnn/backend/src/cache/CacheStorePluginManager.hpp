@@ -59,7 +59,8 @@ public:
     /// handles remain process-lifetime in an internal pool so plugins are never unloaded early.
     explicit CacheStorePluginManager(std::vector<std::filesystem::path> searchPaths,
                                      ExitCheck exitCheck = {},
-                                     BackoffFactory backoffFactory = {});
+                                     BackoffFactory backoffFactory = {},
+                                     bool dynamicEnvPaths = false);
 
     /// Updates programmatic plugin search paths (`ADDITIVE` or `ABSOLUTE`). Throws
     /// `HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED)` when @p hasActiveHandles is true and the
@@ -102,7 +103,7 @@ private:
     PathSetRegistry& ensureLoaded(const std::vector<std::filesystem::path>& paths);
     std::vector<std::filesystem::path> effectiveSearchPathsLocked() const;
 
-    bool _dynamicEnvPaths = false;
+    const bool _dynamicEnvPaths = false;
     std::vector<std::filesystem::path> _fixedPaths;
     hipdnnPluginLoadingMode_ext_t _loadingMode = HIPDNN_PLUGIN_LOADING_ADDITIVE;
     std::set<std::filesystem::path> _customPaths;

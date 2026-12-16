@@ -180,6 +180,7 @@ inline Error setHeuristicPluginPaths(const Container& pluginPaths, PluginLoading
  * @param pluginPaths Container of paths to plugin directories or files
  * @param mode Loading mode for user-specified paths
  * @return `Error` indicating success or failure
+ * @since 0.7.0
  */
 template <typename Container>
 inline Error setCachePluginPaths(const Container& pluginPaths, PluginLoadingMode mode)
@@ -249,6 +250,7 @@ inline Error getLoadedEnginePluginPaths(hipdnnHandle_t handle,
  * @param[out] paths Populated with loaded cache-store plugin paths on success; cleared when none
  *                   are loaded
  * @return `Error` indicating success or failure
+ * @since 0.7.0
  */
 inline Error getLoadedCachePluginPaths(std::vector<std::filesystem::path>& paths)
 {

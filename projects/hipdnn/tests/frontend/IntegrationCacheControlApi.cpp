@@ -30,7 +30,18 @@ std::filesystem::path cacheFixturePluginDir()
 #if defined(_WIN32)
     return root / "bin" / "test_plugins" / "cache_store_fixture";
 #else
-    return root / "lib" / "test_plugins" / "cache_store_fixture";
+    std::error_code ec;
+    auto libPath = root / "lib" / "test_plugins" / "cache_store_fixture";
+    if(std::filesystem::is_directory(libPath, ec) && !ec)
+    {
+        return libPath;
+    }
+    auto lib64Path = root / "lib64" / "test_plugins" / "cache_store_fixture";
+    if(std::filesystem::is_directory(lib64Path, ec) && !ec)
+    {
+        return lib64Path;
+    }
+    return libPath;
 #endif
 }
 
@@ -244,6 +255,27 @@ TEST_F(IntegrationCacheControlApi, TildeExpansionTrimmedStoreUrlAndDisabledUnloa
     EXPECT_TRUE(pureDisEff.activeScheme.empty());
     EXPECT_TRUE(pureDisEff.storeUrl.empty());
     EXPECT_FALSE(pureDisEff.overriddenByEnv);
+    // DESIGN-3: HIPDNN_CACHE_DIR and HIPDNN_CACHE_STORE_URL (incl. RFC 8089 file://localhost/)
+    // override programmatic persistenceDisabled = true unless HIPDNN_DISABLE_CACHE=1 is set.
+    {
+        const ScopedEnvironmentVariableSetter envDir("HIPDNN_CACHE_DIR", paddedEnvDir.u8string());
+        const auto [envWinsEff, envWinsErr] = hipdnn_frontend::getCacheConfig();
+        ASSERT_TRUE(envWinsErr.is_good()) << envWinsErr.get_message();
+        EXPECT_FALSE(envWinsEff.persistenceDisabled);
+        EXPECT_TRUE(envWinsEff.overriddenByEnv);
+        EXPECT_EQ(envWinsEff.activeScheme, "file");
+        EXPECT_NE(envWinsEff.storeUrl.find("padded_env"), std::string::npos) << envWinsEff.storeUrl;
+    }
+    {
+        const ScopedEnvironmentVariableSetter envLocalhost(
+            "HIPDNN_CACHE_STORE_URL", "file://localhost" + paddedEnvDir.u8string());
+        const auto [lhEff, lhErr] = hipdnn_frontend::getCacheConfig();
+        ASSERT_TRUE(lhErr.is_good()) << lhErr.get_message();
+        EXPECT_FALSE(lhEff.persistenceDisabled);
+        EXPECT_TRUE(lhEff.overriddenByEnv);
+        EXPECT_EQ(lhEff.activeScheme, "file");
+        EXPECT_NE(lhEff.storeUrl.find("padded_env"), std::string::npos) << lhEff.storeUrl;
+    }
     ASSERT_TRUE(hipdnn_frontend::resetCacheConfig().is_good());
     const auto [resetEff, resetErr] = hipdnn_frontend::getCacheConfig();
     ASSERT_TRUE(resetErr.is_good()) << resetErr.get_message();

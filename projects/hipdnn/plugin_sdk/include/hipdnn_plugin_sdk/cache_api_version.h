@@ -16,6 +16,8 @@
  * - Major version mismatch: Plugin will be rejected at load time
  * - Minor version differences: Backward compatible (additive growth guarded by `struct_size`)
  * - Patch version differences: Always compatible
+ *
+ * @since 1.2.0
  */
 
 /**

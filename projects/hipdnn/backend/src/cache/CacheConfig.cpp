@@ -3,6 +3,7 @@
 
 #include "cache/CacheConfig.hpp"
 #include "HipdnnException.hpp"
+#include "logging/Logging.hpp"
 
 #include <hipdnn_data_sdk/utilities/CacheRoot.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
@@ -11,6 +12,7 @@
 #include <limits>
 #include <mutex>
 #include <regex>
+#include <unordered_set>
 
 namespace hipdnn_backend::cache
 {
@@ -28,10 +30,49 @@ bool isTruthy(const std::string& raw)
            || value == "enabled";
 }
 
-constexpr std::string_view FILE_SCHEME = "file://";
-
-std::optional<std::filesystem::path> parseFileUrlPath(std::string_view text)
+bool isExplicitFalsy(const std::string& raw)
 {
+    const auto value = toLower(trim(raw));
+    return value == "0" || value == "false" || value == "off" || value == "no" || value == "disable"
+           || value == "disabled";
+}
+
+#if defined(_WIN32)
+bool isAsciiAlpha(char c) noexcept
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+#endif
+
+void warnOnceForSetting(const char* tag, const std::string& key, const std::string& message)
+{
+    static auto* s_mutex = new std::mutex();
+    static auto* s_seen = new std::unordered_set<std::string>();
+    std::string composite(tag);
+    composite.push_back('\0');
+    composite.append(key);
+    {
+        const std::lock_guard<std::mutex> lock(*s_mutex);
+        if(!s_seen->insert(std::move(composite)).second)
+        {
+            return;
+        }
+    }
+    HIPDNN_BACKEND_LOG_WARN("unified cache: {}", message);
+}
+
+constexpr std::string_view FILE_SCHEME = "file://";
+constexpr std::string_view LOCALHOST_AUTHORITY = "localhost";
+
+} // namespace
+
+std::optional<std::filesystem::path> parseFileStoreUrl(std::string_view text,
+                                                       bool* unsupportedAuthority)
+{
+    if(unsupportedAuthority != nullptr)
+    {
+        *unsupportedAuthority = false;
+    }
     if(text.size() < FILE_SCHEME.size())
     {
         return std::nullopt;
@@ -40,13 +81,51 @@ std::optional<std::filesystem::path> parseFileUrlPath(std::string_view text)
     {
         return std::nullopt;
     }
-    const auto rawPath = trim(std::string(text.substr(FILE_SCHEME.size())));
+    auto rawPath = trim(std::string(text.substr(FILE_SCHEME.size())));
     if(rawPath.empty())
     {
         return std::filesystem::path{};
     }
+    // RFC 8089 §2: "file://localhost/<path>" is equivalent to "file:///<path>".
+    if(rawPath.size() > LOCALHOST_AUTHORITY.size()
+       && toLower(rawPath.substr(0, LOCALHOST_AUTHORITY.size())) == LOCALHOST_AUTHORITY
+       && (rawPath[LOCALHOST_AUTHORITY.size()] == '/'
+           || rawPath[LOCALHOST_AUTHORITY.size()] == '\\'))
+    {
+        rawPath.erase(0, LOCALHOST_AUTHORITY.size());
+    }
+#if defined(_WIN32)
+    // RFC 8089 §E.2: "file:///C:/path" -> "C:/path".
+    if(rawPath.size() >= 3 && (rawPath[0] == '/' || rawPath[0] == '\\') && isAsciiAlpha(rawPath[1])
+       && rawPath[2] == ':')
+    {
+        rawPath.erase(0, 1);
+    }
+    const bool isLocalWin
+        = rawPath[0] == '/' || rawPath[0] == '\\' || rawPath[0] == '~'
+          || (rawPath.size() >= 2 && isAsciiAlpha(rawPath[0]) && rawPath[1] == ':')
+          || toLower(rawPath.substr(0, 13)) == "%userprofile%";
+    if(!isLocalWin)
+    {
+        // Non-empty authority on Windows maps to UNC "\\server\share\...".
+        return std::filesystem::path("\\\\" + rawPath);
+    }
     return hipdnn_data_sdk::utilities::expandCacheRootPath(rawPath);
+#else
+    if(rawPath[0] != '/' && rawPath[0] != '~')
+    {
+        if(unsupportedAuthority != nullptr)
+        {
+            *unsupportedAuthority = true;
+        }
+        return std::filesystem::path{};
+    }
+    return hipdnn_data_sdk::utilities::expandCacheRootPath(rawPath);
+#endif
 }
+
+namespace
+{
 
 struct ProgrammaticState
 {
@@ -245,7 +324,8 @@ void setProgrammaticCacheConfig(const ProgrammaticCacheConfig& next, bool hasAct
 
 bool isCacheConfigOverriddenByEnv()
 {
-    if(hipdnn_data_sdk::utilities::cacheDisabledByEnv())
+    const auto rawDisable = getSecureEnv("HIPDNN_DISABLE_CACHE");
+    if(hipdnn_data_sdk::utilities::cacheDisabledByEnv() || isExplicitFalsy(rawDisable))
     {
         return true;
     }
@@ -280,58 +360,125 @@ CacheConfig resolveCacheConfig()
 {
     const auto prog = snapshotProgrammaticConfig();
     CacheConfig config;
-    config.persistenceDisabled
-        = hipdnn_data_sdk::utilities::cacheDisabledByEnv() || prog.persistenceDisabled;
-    if(!config.persistenceDisabled)
+
+    const auto rawDisable = getSecureEnv("HIPDNN_DISABLE_CACHE");
+    const bool envDisabled = hipdnn_data_sdk::utilities::cacheDisabledByEnv();
+    const bool envExplicitlyEnabled = isExplicitFalsy(rawDisable);
+    const auto envStoreUrl = trim(getSecureEnv("HIPDNN_CACHE_STORE_URL"));
+    auto resolved = hipdnn_data_sdk::utilities::resolveCacheRoot();
+
+    // RFC 0026 §11.2: HIPDNN_DISABLE_CACHE ranks above everything, and explicit environment
+    // variables (HIPDNN_CACHE_STORE_URL, HIPDNN_CACHE_DIR, HIPDNN_DISABLE_CACHE=0) rank above
+    // programmatic hipdnnSetCacheConfig_ext() settings, including persistenceDisabled = 1.
+    if(envDisabled)
     {
-        const auto envStoreUrl = trim(getSecureEnv("HIPDNN_CACHE_STORE_URL"));
-        auto resolved = hipdnn_data_sdk::utilities::resolveCacheRoot();
-        if(!envStoreUrl.empty())
+        config.persistenceDisabled = true;
+    }
+    else if(!envStoreUrl.empty())
+    {
+        bool badAuthority = false;
+        if(const auto filePath = parseFileStoreUrl(envStoreUrl, &badAuthority))
         {
-            if(const auto filePath = parseFileUrlPath(envStoreUrl))
+            if(filePath->empty())
             {
-                config.root = *filePath;
-                config.explicitRoot = true;
+                if(badAuthority)
+                {
+                    warnOnceForSetting("store_url_auth",
+                                       envStoreUrl,
+                                       "ignoring HIPDNN_CACHE_STORE_URL with unsupported file:// "
+                                       "authority '"
+                                           + redactStoreUrl(envStoreUrl)
+                                           + "'; persistent cache disabled");
+                }
+                else
+                {
+                    warnOnceForSetting(
+                        "store_url_empty",
+                        envStoreUrl,
+                        "HIPDNN_CACHE_STORE_URL '" + redactStoreUrl(envStoreUrl)
+                            + "' resolved to an empty path; persistent cache disabled");
+                }
+                config.persistenceDisabled = true;
             }
             else
             {
-                config.storeUrl = envStoreUrl;
-            }
-        }
-        else if(resolved.fromEnv)
-        {
-            config.root = std::move(resolved.path);
-            config.explicitRoot = true;
-        }
-        else if(!prog.storeUrl.empty())
-        {
-            if(const auto filePath = parseFileUrlPath(prog.storeUrl))
-            {
+                config.persistenceDisabled = false;
                 config.root = *filePath;
                 config.explicitRoot = true;
-            }
-            else if(prog.storeUrl.find("://") == std::string::npos)
-            {
-                config.root = hipdnn_data_sdk::utilities::expandCacheRootPath(prog.storeUrl);
-                config.explicitRoot = true;
-            }
-            else
-            {
-                config.storeUrl = prog.storeUrl;
             }
         }
         else
         {
-            config.root = std::move(resolved.path);
-            config.explicitRoot = false;
+            config.persistenceDisabled = false;
+            config.storeUrl = envStoreUrl;
         }
     }
+    else if(resolved.fromEnv)
+    {
+        if(resolved.path.empty())
+        {
+            config.persistenceDisabled = true;
+        }
+        else
+        {
+            config.persistenceDisabled = false;
+            config.root = std::move(resolved.path);
+            config.explicitRoot = true;
+        }
+    }
+    else
+    {
+        config.persistenceDisabled = envExplicitlyEnabled ? false : prog.persistenceDisabled;
+        if(!config.persistenceDisabled)
+        {
+            if(!prog.storeUrl.empty())
+            {
+                if(const auto filePath = parseFileStoreUrl(prog.storeUrl))
+                {
+                    config.root = *filePath;
+                    config.explicitRoot = true;
+                }
+                else if(prog.storeUrl.find("://") == std::string::npos)
+                {
+                    config.root = hipdnn_data_sdk::utilities::expandCacheRootPath(prog.storeUrl);
+                    config.explicitRoot = true;
+                }
+                else
+                {
+                    config.storeUrl = prog.storeUrl;
+                }
+            }
+            else
+            {
+                config.root = std::move(resolved.path);
+                config.explicitRoot = false;
+            }
+        }
+    }
+
     const auto envMaxBytes = parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_SIZE"));
     const auto envMaxEntries = parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_ENTRIES"));
     config.maxBytes = envMaxBytes ? envMaxBytes : prog.maxBytes;
     config.maxEntries = envMaxEntries ? envMaxEntries : prog.maxEntries;
+
+    const auto rawNamespaces = getSecureEnv("HIPDNN_CACHE_NAMESPACES");
     std::vector<std::string> rejected;
-    config.namespaceModes = parseNamespaceModes(getSecureEnv("HIPDNN_CACHE_NAMESPACES"), rejected);
+    config.namespaceModes = parseNamespaceModes(rawNamespaces, rejected);
+    if(!rejected.empty())
+    {
+        std::string joined;
+        for(size_t i = 0; i < rejected.size(); ++i)
+        {
+            if(i > 0)
+            {
+                joined += ", ";
+            }
+            joined += "'" + rejected[i] + "'";
+        }
+        warnOnceForSetting("namespaces",
+                           rawNamespaces,
+                           "ignoring malformed HIPDNN_CACHE_NAMESPACES item(s): " + joined);
+    }
     config.selectionDisabled = isTruthy(getSecureEnv("HIPDNN_DISABLE_EXACT_ENGINE_CACHE"));
     config.trace = isTruthy(getSecureEnv("HIPDNN_CACHE_TRACE"));
     config.verify = isTruthy(getSecureEnv("HIPDNN_CACHE_VERIFY"));

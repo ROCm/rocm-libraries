@@ -18,6 +18,7 @@
  * cfg.storeUrl = "postgresql://localhost:5432/hipdnn_cache";
  * auto setErr = hipdnn_frontend::setCacheConfig(cfg);
  * @endcode
+ * @since 0.7.0
  */
 
 #pragma once
@@ -40,6 +41,7 @@ namespace hipdnn_frontend
 /**
  * @struct CacheBackendInfo
  * @brief Metadata for an available hipDNN cache backend.
+ * @since 0.7.0
  */
 struct CacheBackendInfo
 {
@@ -67,6 +69,7 @@ struct CacheBackendInfo
  * `HIPDNN_CACHE_MAX_SIZE`, `HIPDNN_CACHE_MAX_ENTRIES`, `HIPDNN_CACHE_NAMESPACES`,
  * `HIPDNN_DISABLE_EXACT_ENGINE_CACHE`, `HIPDNN_CACHE_SHARED_L1`, `HIPDNN_CACHE_SALT`), when set,
  * override programmatic settings.
+ * @since 0.7.0
  */
 struct CacheConfig
 {
@@ -88,6 +91,7 @@ struct CacheConfig
 /**
  * @struct EffectiveCacheConfig
  * @brief Effective process-wide cache configuration returned by `getCacheConfig()`.
+ * @since 0.7.0
  */
 struct EffectiveCacheConfig
 {
@@ -148,6 +152,7 @@ inline Error formatCacheBackendFailure(const std::shared_ptr<IHipdnnBackend>& ba
  * @brief Enumerate all available cache backends (built-in `"file"` plus loaded cache-store plugins).
  *
  * @return Pair of (`CacheBackendInfo` vector, `Error`); vector is empty on failure.
+ * @since 0.7.0
  */
 inline std::pair<std::vector<CacheBackendInfo>, Error> getAvailableCacheBackends()
 {
@@ -239,6 +244,7 @@ inline std::pair<std::vector<CacheBackendInfo>, Error> getAvailableCacheBackends
  *
  * @param config Desired cache configuration (`storeUrl = ""` selects the shipped default).
  * @return `Error` indicating success or failure.
+ * @since 0.7.0
  */
 inline Error setCacheConfig(const CacheConfig& config)
 {
@@ -258,6 +264,7 @@ inline Error setCacheConfig(const CacheConfig& config)
  * @brief Reset programmatic cache configuration back to hipDNN's shipped defaults.
  *
  * @return `Error` indicating success or failure.
+ * @since 0.7.0
  */
 inline Error resetCacheConfig()
 {
@@ -271,6 +278,7 @@ inline Error resetCacheConfig()
  * credentials in URLs.
  *
  * @return Pair of (`EffectiveCacheConfig`, `Error`).
+ * @since 0.7.0
  */
 inline std::pair<EffectiveCacheConfig, Error> getCacheConfig()
 {

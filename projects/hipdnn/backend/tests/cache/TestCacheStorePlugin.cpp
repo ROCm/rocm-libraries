@@ -18,6 +18,7 @@
 #include <chrono>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 /// @file TestCacheStorePlugin.cpp
@@ -259,6 +260,35 @@ TEST(TestCacheStorePlugin, GlobalLogLevelUpdatesPropagateToLoadedCachePlugins)
     ASSERT_NE(store, nullptr);
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "opening fixture cache store"))
         << recorder.getRecordedLogsAsString();
+}
+
+TEST(TestCacheStorePlugin, ConcurrentDefaultInstanceAccessAndPathUpdatesAreRaceFree)
+{
+    const ScopedEnvironmentVariableSetter clearPluginDir("HIPDNN_CACHE_PLUGIN_DIR", "");
+    std::vector<std::thread> workers;
+    workers.reserve(4);
+    for(int t = 0; t < 4; ++t)
+    {
+        workers.emplace_back([t] {
+            for(int iter = 0; iter < 64; ++iter)
+            {
+                if(t % 2 == 0)
+                {
+                    const auto infos = CacheStorePluginManager::defaultInstance().getBackendInfos();
+                    EXPECT_FALSE(infos.empty());
+                }
+                else
+                {
+                    CacheStorePluginManager::defaultInstance().setPluginPaths(
+                        {}, HIPDNN_PLUGIN_LOADING_ADDITIVE, false);
+                }
+            }
+        });
+    }
+    for(auto& w : workers)
+    {
+        w.join();
+    }
 }
 } // namespace
 } // namespace hipdnn_backend::cache

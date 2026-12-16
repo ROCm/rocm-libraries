@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipdnn_backend.h>
+#include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
@@ -38,6 +39,8 @@ namespace hip_kernel_provider::code_cache_capture::test
 {
 namespace
 {
+constexpr const char* RMSNORM_SERVING_ENGINE_NAME = "hipkernel:RmsNormFwd";
+constexpr const char* LAYERNORM_SERVING_ENGINE_NAME = "hipkernel:LayernormFwd";
 
 struct BuiltRmsnormPlan
 {
@@ -60,6 +63,7 @@ bool buildRmsnormPlan(hipdnnHandle_t handle,
     out.graph.set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
         .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
         .set_io_data_type(hipdnn_frontend::DataType::FLOAT);
+    out.graph.set_preferred_engine_id_ext(RMSNORM_SERVING_ENGINE_NAME);
 
     const auto xAttr = std::make_shared<TensorAttributes>(
         makeTensorAttributes("X", dims, generateStrides(dims, TensorLayout::NCHW.strideOrder)));
@@ -85,6 +89,19 @@ bool buildRmsnormPlan(hipdnnHandle_t handle,
     if(built.code != ErrorCode::OK)
     {
         errOut = built.err_msg;
+        return false;
+    }
+    int64_t selectedEngineId = 0;
+    if(const auto queried = out.graph.get_execution_plan_engine_id(selectedEngineId);
+       queried.code != ErrorCode::OK)
+    {
+        errOut = queried.err_msg;
+        return false;
+    }
+    if(selectedEngineId != engineNameToId(RMSNORM_SERVING_ENGINE_NAME))
+    {
+        errOut = "Expected engine hipkernel:RmsNormFwd, got engineId="
+                 + std::to_string(selectedEngineId);
         return false;
     }
 
@@ -341,6 +358,7 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
                 .set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
                 .set_compute_data_type(hipdnn_frontend::DataType::FLOAT)
                 .set_io_data_type(hipdnn_frontend::DataType::FLOAT);
+            g.set_preferred_engine_id_ext(LAYERNORM_SERVING_ENGINE_NAME);
             const auto x = std::make_shared<TensorAttributes>(makeTensorAttributes(
                 "X", dims, generateStrides(dims, TensorLayout::NCHW.strideOrder)));
             const auto scale = std::make_shared<TensorAttributes>(makeTensorAttributes(
@@ -364,6 +382,15 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
             if(built.code != ErrorCode::OK)
             {
                 workerError = built.err_msg;
+                return;
+            }
+            int64_t selectedEngineId = 0;
+            if(const auto queried = g.get_execution_plan_engine_id(selectedEngineId);
+               queried.code != ErrorCode::OK
+               || selectedEngineId != engineNameToId(LAYERNORM_SERVING_ENGINE_NAME))
+            {
+                workerError = "Expected engine hipkernel:LayernormFwd, got engineId="
+                              + std::to_string(selectedEngineId);
                 return;
             }
         }

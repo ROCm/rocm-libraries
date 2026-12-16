@@ -111,8 +111,8 @@ namespace
 {
 
 constexpr DWORD WRITE_LIKE_ACCESS_MASK = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA
-                                         | FILE_WRITE_ATTRIBUTES | DELETE | WRITE_DAC | WRITE_OWNER
-                                         | GENERIC_WRITE | GENERIC_ALL;
+                                         | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD | DELETE
+                                         | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
 
 struct ProcessSids
 {

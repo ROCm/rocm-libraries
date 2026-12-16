@@ -728,6 +728,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetHeuristicPluginPaths_ext(
  *                                               requested paths or mode differ from the current
  *                                               configuration.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred.
+ *
+ * @since 0.6.0
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetCachePluginPaths_ext(
     size_t numPaths, const char* const* pluginPaths, hipdnnPluginLoadingMode_ext_t loadingMode);
@@ -795,6 +797,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetLoadedEnginePluginPaths_ext(hipdnn
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  `numPluginPaths` or `maxStringLen` is `nullptr`.
  * @retval HIPDNN_STATUS_BAD_PARAM               Insufficient buffer capacity or null buffer entry.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ *
+ * @since 0.6.0
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetLoadedCachePluginPaths_ext(size_t* numPluginPaths,
                                                                          char** pluginPaths,
@@ -1138,6 +1142,8 @@ HIPDNN_BACKEND_EXPORT const char* hipdnnVersionString_ext();
  * @retval HIPDNN_STATUS_SUCCESS                 Success.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  `numBackends` is `nullptr`.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ *
+ * @since 0.6.0
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheBackendCount_ext(size_t* numBackends);
 
@@ -1166,6 +1172,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheBackendCount_ext(size_t* numB
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  A required `*Len` pointer is `nullptr`.
  * @retval HIPDNN_STATUS_BAD_PARAM               `backendIndex` out of range or buffer too small.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ *
+ * @since 0.6.0
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheBackendInfo_ext(size_t backendIndex,
                                                                    char* schemes,
@@ -1201,6 +1209,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheBackendInfo_ext(size_t backen
  *                                               changing configuration, or `storeUrl` names a URL
  *                                               scheme no loaded cache-store plugin serves.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ *
+ * @since 0.6.0
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t
     hipdnnSetCacheConfig_ext(const hipdnnCacheConfig_ext_t* config);
@@ -1229,6 +1239,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
  * @retval HIPDNN_STATUS_BAD_PARAM               `config->structSize` or a string buffer is too
  *                                               small.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ *
+ * @since 0.6.0
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheConfig_ext(hipdnnCacheConfig_ext_t* config,
                                                               char* activeScheme,

@@ -386,6 +386,25 @@ FileError syncToStorage(const FileHandle& file) noexcept
     return FlushFileBuffers(file.get()) ? FileError::OK : lastError();
 }
 
+bool isReparseOrSymlink(const std::filesystem::path& path) noexcept
+{
+    std::wstring target;
+    try
+    {
+        target = extendedPath(path);
+    }
+    catch(...)
+    {
+        return false;
+    }
+    const DWORD attrs = ::GetFileAttributesW(target.c_str());
+    if(attrs == INVALID_FILE_ATTRIBUTES)
+    {
+        return false;
+    }
+    return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
 FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexcept
 {
     std::wstring target;
@@ -402,7 +421,8 @@ FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexce
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr,
                                 OPEN_EXISTING,
-                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN
+                                    | FILE_FLAG_OPEN_REPARSE_POINT,
                                 nullptr);
     if(handle == INVALID_HANDLE_VALUE)
     {
@@ -410,6 +430,12 @@ FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexce
     }
     FileHandle owned(handle);
     if(GetFileType(handle) != FILE_TYPE_DISK)
+    {
+        return FileError::OTHER;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(handle, &info)
+       || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0)
     {
         return FileError::OTHER;
     }

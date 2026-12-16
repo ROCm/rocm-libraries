@@ -758,13 +758,17 @@ std::vector<std::filesystem::path> resolveCacheStorePluginPaths()
         return {direct};
     }
 #if !defined(_WIN32)
-    // Static test/tool binaries in `<prefix>/bin/` sit beside `<prefix>/lib/hipdnn_plugins/cache/`.
+    // Static test/tool binaries in `<prefix>/bin/` sit beside `<prefix>/{lib,lib64}/hipdnn_plugins/cache/`.
     if(moduleDir.filename() == "bin")
     {
-        const auto siblingLib = moduleDir.parent_path() / "lib" / "hipdnn_plugins" / "cache";
-        if(std::filesystem::is_directory(siblingLib, ec) && !ec)
+        for(const char* libSubdir : {"lib", "lib64"})
         {
-            return {siblingLib};
+            const auto siblingLib
+                = moduleDir.parent_path() / libSubdir / "hipdnn_plugins" / "cache";
+            if(std::filesystem::is_directory(siblingLib, ec) && !ec)
+            {
+                return {siblingLib};
+            }
         }
     }
 #endif
@@ -779,16 +783,17 @@ void CacheStorePluginManager::setPluginLogLevel(hipdnnSeverity_t level)
 CacheStorePluginManager& CacheStorePluginManager::defaultInstance()
 {
     registerInitialProcessExitFlag();
-    static auto* s_instance
-        = new CacheStorePluginManager({}, defaultExitCheck, defaultBackoffOptions);
-    s_instance->_dynamicEnvPaths = true;
+    static auto* s_instance = new CacheStorePluginManager(
+        {}, defaultExitCheck, defaultBackoffOptions, /*dynamicEnvPaths=*/true);
     return *s_instance;
 }
 
 CacheStorePluginManager::CacheStorePluginManager(std::vector<std::filesystem::path> searchPaths,
                                                  ExitCheck exitCheck,
-                                                 BackoffFactory backoffFactory)
-    : _fixedPaths(std::move(searchPaths))
+                                                 BackoffFactory backoffFactory,
+                                                 bool dynamicEnvPaths)
+    : _dynamicEnvPaths(dynamicEnvPaths)
+    , _fixedPaths(std::move(searchPaths))
     , _exitCheck(exitCheck ? std::move(exitCheck) : ExitCheck{defaultExitCheck})
     , _backoffFactory(backoffFactory ? std::move(backoffFactory)
                                      : BackoffFactory{defaultBackoffOptions})

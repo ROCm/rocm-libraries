@@ -181,6 +181,14 @@ std::optional<CompilerInputs> compilerFiles()
             addCandidateDir(loadedComgr->parent_path());
         }
         addCandidateDir(hip->parent_path());
+        for(const wchar_t* sdkVar : {L"ROCM_PATH", L"HIP_PATH"})
+        {
+            const auto sdkRoot = hipdnn_data_sdk::utilities::getSecureEnvW(sdkVar);
+            if(!sdkRoot.empty())
+            {
+                addCandidateDir(fs::path(sdkRoot) / L"bin");
+            }
+        }
 
         CompilerInputs inputs;
         for(const std::wstring_view stem : {L"amd_comgr", L"hiprtc", L"hiprtc-builtins"})

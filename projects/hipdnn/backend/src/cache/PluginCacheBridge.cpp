@@ -122,10 +122,12 @@ PluginCacheContext::PluginCacheContext(UnifiedCache& cache,
     , _identitySources(std::move(identity))
     , _shuttingDown(std::move(shuttingDown))
 {
+    _scopeEpochs.push_back(0);
+    _activeScope.store(&_scopeEpochs.back(), std::memory_order_relaxed);
     _callbacks.struct_size = sizeof(hipdnnPluginCacheCallbacks_t);
     _callbacks.version = HIPDNN_PLUGIN_CACHE_CALLBACKS_VERSION;
     _callbacks.user_data = this;
-    _callbacks.process_scope = this;
+    _callbacks.process_scope = &_scopeEpochs.back();
     _callbacks.get = &PluginCacheContext::getCallback;
     _callbacks.release = &PluginCacheContext::releaseCallback;
     _callbacks.put = &PluginCacheContext::putCallback;
@@ -142,7 +144,7 @@ std::shared_ptr<PluginCacheContext> PluginCacheContext::create(std::string_view 
     // revives its context, so plugins that are loaded and unloaded repeatedly do not grow it.
     static auto* s_mutex = new std::mutex();
     static auto* s_contexts
-        = new std::unordered_map<std::string, std::shared_ptr<PluginCacheContext>>();
+        = new std::unordered_map<std::string, std::vector<std::shared_ptr<PluginCacheContext>>>();
 
     std::string registryKey(pluginName);
     registryKey.push_back('\0');
@@ -169,10 +171,16 @@ std::shared_ptr<PluginCacheContext> PluginCacheContext::create(std::string_view 
         registryKey.append("nolibrary");
     }
     const std::lock_guard<std::mutex> lock(*s_mutex);
-    if(const auto found = s_contexts->find(registryKey); found != s_contexts->end())
+    auto& pool = (*s_contexts)[registryKey];
+    for(const auto& slot : pool)
     {
-        found->second->markAlive();
-        return found->second;
+        // Reuse a slot only when it is dead AND no external owner still retains its shared_ptr,
+        // rotating its scope token so any unloaded copy holding a by-value callback table misses.
+        if(!slot->alive() && slot.use_count() == 1)
+        {
+            slot->reviveWithFreshScope();
+            return slot;
+        }
     }
 
     PluginCodeIdentitySources identity;
@@ -189,7 +197,7 @@ std::shared_ptr<PluginCacheContext> PluginCacheContext::create(std::string_view 
                                                         std::move(pluginVersion),
                                                         std::move(identity),
                                                         std::move(shuttingDown));
-    s_contexts->emplace(std::move(registryKey), context);
+    pool.push_back(context);
     return context;
 }
 
@@ -207,9 +215,29 @@ void PluginCacheContext::markDead()
     _alive.store(false, std::memory_order_release);
 }
 
-void PluginCacheContext::markAlive()
+void PluginCacheContext::reviveWithFreshScope()
 {
+    {
+        const std::lock_guard<std::mutex> lock(_scopeMutex);
+        _scopeEpochs.push_back(0);
+        auto* nextScope = &_scopeEpochs.back();
+        _callbacks.process_scope = nextScope;
+        _activeScope.store(nextScope, std::memory_order_release);
+    }
     _alive.store(true, std::memory_order_release);
+}
+
+bool PluginCacheContext::isRetiredScope(const void* scope)
+{
+    const std::lock_guard<std::mutex> lock(_scopeMutex);
+    for(const auto& token : _scopeEpochs)
+    {
+        if(&token == scope)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool PluginCacheContext::usable() const
@@ -231,7 +259,7 @@ void PluginCacheContext::logBadArgumentsOnce(const char* what)
 std::optional<NamespaceSpec> PluginCacheContext::specFor(
     void* scope, const char* nsSuffix, uint32_t schema, const void* key, size_t keySize)
 {
-    if(scope != _callbacks.process_scope)
+    if(scope != _activeScope.load(std::memory_order_acquire))
     {
         logBadArgumentsOnce("an unknown scope");
         return std::nullopt;
@@ -263,35 +291,44 @@ std::optional<NamespaceSpec> PluginCacheContext::specFor(
     return spec;
 }
 
-const std::optional<PluginCacheContext::CodeIdentity>& PluginCacheContext::codeIdentity()
+std::optional<PluginCacheContext::CodeIdentity> PluginCacheContext::codeIdentity()
 {
-    std::call_once(_identityOnce, [this] {
-        try
+    const std::lock_guard<std::mutex> lock(_identityMutex);
+    if(_identity.has_value())
+    {
+        return _identity;
+    }
+    try
+    {
+        const auto fingerprint = _identitySources.compilerFingerprint
+                                     ? _identitySources.compilerFingerprint()
+                                     : std::nullopt;
+        auto buildId
+            = _identitySources.libraryBuildId ? _identitySources.libraryBuildId() : std::nullopt;
+        if(fingerprint && buildId)
         {
-            const auto fingerprint = _identitySources.compilerFingerprint
-                                         ? _identitySources.compilerFingerprint()
-                                         : std::nullopt;
-            auto buildId = _identitySources.libraryBuildId ? _identitySources.libraryBuildId()
-                                                           : std::nullopt;
-            if(fingerprint && buildId)
-            {
-                _identity = CodeIdentity{*fingerprint, std::move(*buildId)};
-                return;
-            }
+            _identity = CodeIdentity{*fingerprint, std::move(*buildId)};
+            return _identity;
+        }
+        if(!_loggedMissingIdentity.exchange(true))
+        {
             HIPDNN_BACKEND_LOG_WARN(
                 "Plugin '{}': the {} cannot be computed, so its code cache namespace runs in "
-                "process memory (L0) only.",
+                "process memory (L0) only until available.",
                 _name,
                 fingerprint ? "plugin library build ID" : "compiler fingerprint");
         }
-        catch(...)
+    }
+    catch(...)
+    {
+        if(!_loggedMissingIdentity.exchange(true))
         {
             HIPDNN_BACKEND_LOG_WARN("Plugin '{}': computing the code cache identity failed, so "
                                     "its code cache namespace runs in process memory (L0) only.",
                                     _name);
         }
-    });
-    return _identity;
+    }
+    return std::nullopt;
 }
 
 std::vector<uint8_t>
@@ -302,7 +339,7 @@ std::vector<uint8_t>
     {
         return {pluginKey.data, pluginKey.data + pluginKey.size};
     }
-    const auto& identity = codeIdentity();
+    const auto identity = codeIdentity();
     if(!identity)
     {
         spec.memoryOnly = true;
@@ -332,6 +369,10 @@ hipdnnPluginCacheStatus_t PluginCacheContext::get(void* scope,
     {
         logBadArgumentsOnce("a null output value");
         return HIPDNN_PLUGIN_CACHE_ERROR;
+    }
+    if(scope != _activeScope.load(std::memory_order_acquire) && isRetiredScope(scope))
+    {
+        return HIPDNN_PLUGIN_CACHE_MISS;
     }
     auto spec = specFor(scope, nsSuffix, schema, key, keySize);
     if(!spec)
@@ -368,6 +409,10 @@ hipdnnPluginCacheStatus_t PluginCacheContext::put(void* scope,
                                                   size_t valueSize,
                                                   uint32_t flags)
 {
+    if(scope != _activeScope.load(std::memory_order_acquire) && isRetiredScope(scope))
+    {
+        return HIPDNN_PLUGIN_CACHE_MISS;
+    }
     auto spec = specFor(scope, nsSuffix, schema, key, keySize);
     if(!spec)
     {

@@ -189,8 +189,12 @@ private:
 /// Entries and directories that vanish during the walk are skipped. Returns false if any other
 /// error stopped part of the walk.
 template <typename Visit>
-bool walkFiles(const fs::path& directory, int depth, Visit& visit)
+bool walkFiles(const fs::path& directory, int depth, Visit& visit, bool allowRootSymlink = false)
 {
+    if(!allowRootSymlink && file_ops::isReparseOrSymlink(directory))
+    {
+        return true;
+    }
     std::error_code ec;
     fs::directory_iterator it(file_ops::filesystemPath(directory), ec);
     bool complete = true;
@@ -203,7 +207,7 @@ bool walkFiles(const fs::path& directory, int depth, Visit& visit)
         {
             complete = complete && isVanished(statusError);
         }
-        else if(fs::is_directory(status))
+        else if(fs::is_directory(status) && !file_ops::isReparseOrSymlink(entry.path()))
         {
             // At the depth limit a directory is skipped, not reported as an error.
             if(depth > 0)
@@ -893,7 +897,7 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
     };
 
     // Temp files directly in the root, left by a crashed writer of an earlier layout or tool.
-    bool complete = walkFiles(_options.root, 0, removeIfAbandoned);
+    bool complete = walkFiles(_options.root, 0, removeIfAbandoned, /*allowRootSymlink=*/true);
 
     std::vector<ScannedFile> pinnedEntries;
     std::vector<ScannedFile> rotatingEntries;
@@ -1006,6 +1010,19 @@ StoreStatus FileCacheStore::clear()
         for(const bool pinned : {false, true})
         {
             const auto directory = classDirectory(pinned);
+            if(file_ops::isReparseOrSymlink(directory))
+            {
+                // Never traverse a symlinked or NTFS-junctioned class directory; unlink only the
+                // link/reparse point itself so external target files cannot be deleted.
+                std::error_code removeLinkEc;
+                fs::remove(file_ops::filesystemPath(directory), removeLinkEc);
+                if(removeLinkEc && !isVanished(removeLinkEc))
+                {
+                    complete = false;
+                    denied = denied || isWriteDenied(removeLinkEc);
+                }
+                continue;
+            }
             auto unlinkVisit = [&](const fs::directory_entry& file) {
                 const auto err = file_ops::removeFile(file.path());
                 if(err != FileError::OK && err != FileError::NOT_FOUND)

@@ -871,6 +871,59 @@ TEST_F(TestFileCacheStore, SymlinkedRootWorks)
     EXPECT_TRUE(fs::is_symlink(link));
 }
 
+TEST_F(TestFileCacheStore, ClearAndGetRefuseClassDirectoryLinksAndEntrySymlinks)
+{
+    const auto outsideDir = _base / "outside_victim";
+    fs::create_directories(outsideDir);
+    const auto canary = outsideDir / "canary.bin";
+    {
+        std::ofstream out(canary, std::ios::binary);
+        out << "DO_NOT_DELETE";
+    }
+
+    fs::create_directories(_root);
+    const auto rotatingLink = _root / "rotating";
+    bool createdClassLink = false;
+    {
+        std::error_code ec;
+        fs::create_directory_symlink(outsideDir, rotatingLink, ec);
+        createdClassLink = !ec;
+    }
+#if defined(_WIN32)
+    if(!createdClassLink)
+    {
+        const std::wstring cmd = L"cmd.exe /c mklink /J \"" + rotatingLink.wstring() + L"\" \""
+                                 + outsideDir.wstring() + L"\" >nul 2>&1";
+        createdClassLink = (::_wsystem(cmd.c_str()) == 0) && fs::exists(rotatingLink);
+    }
+#endif
+    if(createdClassLink)
+    {
+        FileCacheStore store(options());
+        EXPECT_EQ(store.clear(), StoreStatus::OK);
+        EXPECT_TRUE(fs::is_regular_file(canary)) << "clear() deleted files outside the cache root!";
+        EXPECT_FALSE(file_ops::isReparseOrSymlink(rotatingLink));
+    }
+
+    // Replace a valid entry file with a file symlink to canary: openForRead/get must refuse it.
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "symlink_entry");
+    ASSERT_EQ(store.put(address, bytesOf("legit"), PutMode::REPLACE), StoreStatus::OK);
+    const auto entryPath = store.entryPath(address);
+    ASSERT_EQ(file_ops::removeFile(entryPath), file_ops::FileError::OK);
+    std::error_code fileLinkEc;
+    fs::create_symlink(canary, entryPath, fileLinkEc);
+    if(!fileLinkEc)
+    {
+        file_ops::FileHandle fh;
+        EXPECT_NE(file_ops::openForRead(entryPath, fh), file_ops::FileError::OK);
+        std::vector<uint8_t> out;
+        EXPECT_EQ(store.get(address, out), StoreStatus::FAILED);
+        EXPECT_TRUE(out.empty());
+        EXPECT_TRUE(fs::is_regular_file(canary));
+    }
+}
+
 #if defined(__linux__)
 
 namespace

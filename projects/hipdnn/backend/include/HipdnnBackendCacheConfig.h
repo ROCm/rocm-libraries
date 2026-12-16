@@ -4,6 +4,7 @@
 /**
  * @file HipdnnBackendCacheConfig.h
  * @brief Process-wide unified cache configuration payload (RFC 0026 §11.2).
+ * @since 0.6.0
  */
 
 #pragma once
@@ -27,6 +28,8 @@ extern "C" {
  * `HIPDNN_CACHE_MAX_SIZE`, `HIPDNN_CACHE_MAX_ENTRIES`, `HIPDNN_CACHE_NAMESPACES`,
  * `HIPDNN_DISABLE_EXACT_ENGINE_CACHE`, `HIPDNN_CACHE_SHARED_L1`, `HIPDNN_CACHE_SALT`), when set,
  * take precedence over values set through `hipdnnSetCacheConfig_ext()`.
+ *
+ * @since 0.6.0
  */
 typedef struct
 {

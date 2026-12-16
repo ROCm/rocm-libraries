@@ -85,7 +85,12 @@ TEST_F(IntegrationCacheControlExt, ValidatesPluginPathAndBackendInfoArguments)
 #if defined(_WIN32)
     const auto fixtureDir = root / "bin" / "test_plugins" / "cache_store_fixture";
 #else
-    const auto fixtureDir = root / "lib" / "test_plugins" / "cache_store_fixture";
+    std::error_code fixtureEc;
+    const auto libFixture = root / "lib" / "test_plugins" / "cache_store_fixture";
+    const auto lib64Fixture = root / "lib64" / "test_plugins" / "cache_store_fixture";
+    const auto fixtureDir = (std::filesystem::is_directory(libFixture, fixtureEc) && !fixtureEc)
+                                ? libFixture
+                                : lib64Fixture;
 #endif
     const auto fixtureStr = fixtureDir.u8string();
     const char* fixturePtr = fixtureStr.c_str();

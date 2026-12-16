@@ -138,6 +138,10 @@ FileError writeAll(const FileHandle& file,
 /// Flushes the file's data to stable storage (fsync; FlushFileBuffers).
 FileError syncToStorage(const FileHandle& file) noexcept;
 
+/// True if the final path component of @p path is a symbolic link or Windows reparse point
+/// (including NTFS directory junctions and mount points). False if missing or a plain file/dir.
+bool isReparseOrSymlink(const std::filesystem::path& path) noexcept;
+
 /// Opens an existing regular file for reading. On Windows the file is opened with read, write
 /// and delete sharing, so a concurrent replace succeeds. Creates nothing.
 FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexcept;

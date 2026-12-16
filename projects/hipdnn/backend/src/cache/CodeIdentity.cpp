@@ -802,16 +802,18 @@ std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
 
 std::optional<Sha256Digest> compilerFingerprint()
 {
-    static std::once_flag s_once;
-    static std::optional<Sha256Digest> s_fingerprint;
-    std::call_once(s_once, [] {
+    static auto* s_mutex = new std::mutex();
+    static auto* s_fingerprint = new std::optional<Sha256Digest>();
+    const std::lock_guard<std::mutex> lock(*s_mutex);
+    if(!s_fingerprint->has_value())
+    {
         if(const auto inputs = compilerFiles())
         {
-            s_fingerprint
+            *s_fingerprint
                 = compilerFingerprintOf(UnifiedCache::instance(), *inputs, compilerEnvironment());
         }
-    });
-    return s_fingerprint;
+    }
+    return *s_fingerprint;
 }
 
 } // namespace hipdnn_backend::cache

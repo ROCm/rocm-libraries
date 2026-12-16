@@ -26,6 +26,8 @@
  *
  * Every failure inside the cache is a miss or a dropped write: no callback blocks on a failing
  * store, and none throws across the boundary.
+ *
+ * @since 1.2.0
  */
 
 // NOLINTBEGIN
@@ -123,6 +125,7 @@ typedef struct
  * @param[in] callbacks The table. Never NULL.
  * @return HIPDNN_PLUGIN_STATUS_SUCCESS, or HIPDNN_PLUGIN_STATUS_BAD_PARAM if the table is
  *         too small for version 1; the plugin then runs without the cache.
+ * @since 1.2.0
  */
 HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnPluginSetCacheCallbacks(const hipdnnPluginCacheCallbacks_t* callbacks);

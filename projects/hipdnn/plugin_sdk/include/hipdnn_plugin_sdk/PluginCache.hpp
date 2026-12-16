@@ -25,6 +25,8 @@
  *     pc::put("code", K_SCHEMA, key, compile(), HIPDNN_PLUGIN_CACHE_FLAG_IF_ABSENT);
  * }
  * @endcode
+ *
+ * @since 1.2.0
  */
 
 #include <hipdnn_data_sdk/Visibility.hpp>

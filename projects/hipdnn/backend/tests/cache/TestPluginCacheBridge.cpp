@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
+#include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 
 #include <array>
 #include <atomic>
@@ -610,21 +611,87 @@ TEST(TestPluginCacheBridgeRegistry, AReloadOfTheSamePluginRevivesItsContext)
     // Plugins are loaded and unloaded repeatedly under eager unloading; contexts are never
     // freed, so a reload must reuse one instead of leaving a new one behind each time.
     const auto never = [] { return false; };
-    const auto first
-        = PluginCacheContext::create("registry_test_plugin", "1.0", "/a/lib.so", never);
+    auto first = PluginCacheContext::create("registry_test_plugin", "1.0", "/a/lib.so", never);
+    const auto* firstAddr = first.get();
+    const auto staleTable = first->callbacks();
     first->markDead();
+    first.reset();
+
     const auto again
         = PluginCacheContext::create("registry_test_plugin", "1.0", "/a/lib.so", never);
-    EXPECT_EQ(again.get(), first.get());
+    EXPECT_EQ(again.get(), firstAddr);
     EXPECT_TRUE(again->alive());
 
+    // A by-value callback table saved before unload carries the retired scope epoch and misses.
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter noPersistence(
+        "HIPDNN_DISABLE_CACHE", "1");
+    const auto& liveTable = again->callbacks();
+    EXPECT_EQ(liveTable.put(
+                  liveTable.user_data, liveTable.process_scope, "records", 1U, "k", 1, "v", 1, 0),
+              HIPDNN_PLUGIN_CACHE_HIT);
+    hipdnnPluginCacheValue_t staleOut{};
+    EXPECT_EQ(staleTable.get(
+                  staleTable.user_data, staleTable.process_scope, "records", 1U, "k", 1, &staleOut),
+              HIPDNN_PLUGIN_CACHE_MISS);
     // Another build of the plugin is another identity, so it gets its own context.
     const auto otherVersion
         = PluginCacheContext::create("registry_test_plugin", "2.0", "/a/lib.so", never);
     const auto otherLibrary
         = PluginCacheContext::create("registry_test_plugin", "1.0", "/b/lib.so", never);
-    EXPECT_NE(otherVersion.get(), first.get());
-    EXPECT_NE(otherLibrary.get(), first.get());
+    EXPECT_NE(otherVersion.get(), firstAddr);
+    EXPECT_NE(otherLibrary.get(), firstAddr);
+}
+
+TEST(TestPluginCacheBridgeRegistry,
+     OverlappingAndRetainedContextsDoNotClobberOrResurrectAndRetryIdentity)
+{
+    const auto never = [] { return false; };
+    const auto ctxA = PluginCacheContext::create("overlap_plugin", "1.0", "/overlap/lib.so", never);
+    const auto ctxB = PluginCacheContext::create("overlap_plugin", "1.0", "/overlap/lib.so", never);
+    EXPECT_NE(ctxA.get(), ctxB.get());
+
+    // Marking Manager #1's context dead must not clobber Manager #2's live context.
+    ctxA->markDead();
+    EXPECT_FALSE(ctxA->alive());
+    EXPECT_TRUE(ctxB->alive());
+
+    // While ctxA is still retained, a subsequent reload must not resurrect ctxA.
+    const auto ctxC = PluginCacheContext::create("overlap_plugin", "1.0", "/overlap/lib.so", never);
+    EXPECT_FALSE(ctxA->alive());
+    EXPECT_TRUE(ctxC->alive());
+
+    // Delayed compiler fingerprint availability upgrades a context from memory-only to L1.
+    Harness harness;
+    const auto cache = harness.makeCache();
+    bool fingerprintReady = false;
+    PluginCodeIdentitySources delayedIdentity;
+    delayedIdentity.compilerFingerprint = [&fingerprintReady]() -> std::optional<Sha256Digest> {
+        if(!fingerprintReady)
+        {
+            return std::nullopt;
+        }
+        Sha256Digest d{};
+        d.fill(0x42);
+        return d;
+    };
+    delayedIdentity.libraryBuildId
+        = []() -> std::optional<std::string> { return "build-id:delay"; };
+    const auto delayed = std::make_unique<PluginCacheContext>(
+        *cache, "delayed_plugin", "1.0", delayedIdentity, never);
+    const auto& delayedTable = delayed->callbacks();
+
+    EXPECT_EQ(
+        delayedTable.put(
+            delayedTable.user_data, delayedTable.process_scope, "code", 1U, "k1", 2, "v1", 2, 0),
+        HIPDNN_PLUGIN_CACHE_HIT);
+    EXPECT_EQ(harness.entriesIn("plugins/delayed_plugin/code"), 0U);
+
+    fingerprintReady = true;
+    EXPECT_EQ(
+        delayedTable.put(
+            delayedTable.user_data, delayedTable.process_scope, "code", 1U, "k2", 2, "v2", 2, 0),
+        HIPDNN_PLUGIN_CACHE_HIT);
+    EXPECT_EQ(harness.entriesIn("plugins/delayed_plugin/code"), 1U);
 }
 
 TEST(TestPluginCacheBridgeRegistry, RewrittenLibraryAtSamePathAndVersionGetsFreshContext)
@@ -648,12 +715,14 @@ TEST(TestPluginCacheBridgeRegistry, RewrittenLibraryAtSamePathAndVersionGetsFres
         out << "plugin_build_v1";
     }
     const auto never = [] { return false; };
-    const auto first = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
+    auto first = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
+    const auto* firstAddr = first.get();
     first->markDead();
+    first.reset();
 
-    // Unchanged file on disk revives the same context.
+    // Unchanged file on disk revives the same context once unreferenced.
     const auto sameBuild = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
-    EXPECT_EQ(sameBuild.get(), first.get());
+    EXPECT_EQ(sameBuild.get(), firstAddr);
 
     // Rewriting the binary at the same path changes its FileStamp (size), producing a new context.
     {
@@ -661,7 +730,7 @@ TEST(TestPluginCacheBridgeRegistry, RewrittenLibraryAtSamePathAndVersionGetsFres
         out << "plugin_build_v2_with_different_size";
     }
     const auto rebuilt = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
-    EXPECT_NE(rebuilt.get(), first.get());
+    EXPECT_NE(rebuilt.get(), firstAddr);
 }
 
 } // namespace

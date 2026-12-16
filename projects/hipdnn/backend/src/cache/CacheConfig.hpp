@@ -98,6 +98,12 @@ void setProgrammaticCacheConfig(const ProgrammaticCacheConfig& next, bool hasAct
 /// programmatic cache settings.
 bool isCacheConfigOverriddenByEnv();
 
+/// Parses a `"file://..."` store URL into a local filesystem path (handling RFC 8089
+/// `"file://localhost/..."`, leading `~`/`%USERPROFILE%`, and Windows drive URIs). Returns
+/// `std::nullopt` if @p text does not use the `"file://"` scheme; returns an empty path (setting
+/// `*unsupportedAuthority = true` when a non-local authority is given on POSIX) if malformed.
+std::optional<std::filesystem::path> parseFileStoreUrl(std::string_view text,
+                                                       bool* unsupportedAuthority = nullptr);
 /// Parses a size such as `512M`, `2G` or `1048576` (binary multiples K, M, G, T). Returns
 /// nothing for an empty, malformed or zero value.
 std::optional<uint64_t> parseCacheSize(std::string_view text);
