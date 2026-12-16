@@ -248,7 +248,7 @@ def test_fold_gate_gap_is_an_error(tmp_path, monkeypatch, capsys):
     assert "a K dim step cannot be derived" in out
 
 
-@pytest.mark.parametrize("extra", [[("PrefetchGlobalRead", 0)],
+@pytest.mark.parametrize("extra", [[("PrefetchGlobalRead", 0), ("ClusterDim", [1, 1])],
                                    [("PrefetchGlobalRead", 1), ("SuppressNoLoadLoop", True), ("GlobalSplitU", 1)]],
                          ids=["pgr0", "pgr1_suppress_nll"])
 def test_fold_off_when_illegal(tmp_path, extra):
@@ -507,7 +507,7 @@ def test_fold_step_from_inc_model(bpe):
 
 
 def test_rap_keeps_its_k_dim_shrink(tmp_path):
-    # ReuseAcrossPersistent folds on its own (StaggerU code present): its per-step K dim shrink stays.
+    # ReuseAcrossPersistent folds on its own: its per-step K dim shrink stays.
     import pathlib
     src = pathlib.Path(__file__).resolve().parents[1] / "common" / "gemm" / "gfx12" / "rap_gfx1250.yaml"
     config = yaml.safe_load(src.read_text())
@@ -693,6 +693,19 @@ def test_fold_step_not_derivable_keeps_tail_loop(tmp_path, monkeypatch, kind):
         assert CEIL not in assembly and "TailFolding:" not in assembly and "label_TailLoopBeginL" in assembly
 
 
+def test_mirrored_k_keeps_its_increment_sgpr(tmp_path):
+    # StreamK with buffer loads and PrefetchGL2 has no StaggerU code and takes the constant global-read
+    # increments: B's is an assembler symbol, A's, whose K is mirrored, stays in an SGPR.
+    config = _config([("TDMInst", 0), ("PrefetchGL2", 1), ("ClusterDim", [1, 1]), ("TileProcessingStrategy", "StreamK"),
+                      ("WorkAssignment", "StaticGrid")])
+    config["BenchmarkProblems"][0][0]["MirrorDimsA"] = [3]
+    asm = _emit_one(tmp_path, config, "mirror_k_gl2.yaml")
+    assert "sgprStaggerUIter" not in asm
+    assert re.search(r"^\.set GlobalReadIncsB,", asm, re.M) and not re.search(r"^\.set GlobalReadIncsA,", asm, re.M)
+    assert re.search(r"^s_mov_b32 s\[sgprGlobalReadIncsA\+0\], -\d+", asm, re.M)
+    _assemble(tmp_path, asm)
+
+
 def _mixed_bytes_config():
     config = _config()
     config["BenchmarkProblems"][0][0].update(DataTypeA="f8", DataTypeB="b")
@@ -872,8 +885,17 @@ _MX_DIM1_AUTO = [("TransposeLDS", -1), ("LdsPadA", -1), ("LdsPadB", -1), ("LdsBl
                  ("GlobalReadVectorWidthB", -1), ("LocalReadVectorWidth", -1)]
 
 
-@pytest.mark.parametrize("fuse", [0, 1, 2, 3])
-@pytest.mark.parametrize("side,transpose", [("A", "TT"), ("B", "NN")])
+# A block row seats both scales on ONE data tensor, so with a single live scale only the row whose
+# tensor owns it keeps a set any grouping names -- 2 ({A,MXSA,MXSB}) for a scale on A, 3 for B.
+# The other block row would seat a tensor with the peer's scale and is declined; rows 0 and 1 take
+# either side. See Solution.tdmOneSidedBlockFuse.
+_MX_DIM1_CELLS = [(side, transpose, fuse)
+                  for side, transpose, block in (("A", "TT", 2), ("B", "NN", 3))
+                  for fuse in (0, 1, block)]
+
+
+@pytest.mark.parametrize("side,transpose,fuse", _MX_DIM1_CELLS,
+                         ids=["%s-%s-%d" % cell for cell in _MX_DIM1_CELLS])
 @pytest.mark.parametrize("dtype", ["F4", "F6", "F8"])
 def test_fold_mx_k_in_dim1(tmp_path, dtype, side, transpose, fuse):
     # MX with the scale on the K-contiguous tensor and the other data tensor's K in dim1 (scale A + TT, scale B + NN;
@@ -972,8 +994,14 @@ def test_fold_mx_lone_scale_gl2(tmp_path):
                      asm, re.M)
 
 
-@pytest.mark.parametrize("side", ["AB", "A", "B"])
-@pytest.mark.parametrize("fuse", [1, 2, 3])
+# With both scales every row seats them; with one, only the block row whose data tensor owns it
+# (2 for a scale on A, 3 for B) survives -- the other names no set. See _MX_DIM1_CELLS.
+_MIXED_SET_CELLS = [(side, fuse) for side, block in (("AB", None), ("A", 2), ("B", 3))
+                    for fuse in (1, 2, 3) if block is None or fuse in (1, block)]
+
+
+@pytest.mark.parametrize("side,fuse", _MIXED_SET_CELLS,
+                         ids=["%s-%d" % cell for cell in _MIXED_SET_CELLS])
 def test_fold_mx_mixed_sets(tmp_path, fuse, side):
     # TDMFuse 1-3 seat a scale on a data tensor's descriptor set. Each wave carries one member, so at every address
     # step of such a set the data waves shrink dim0 (dwords 1-2) by their increment and the scale waves dim1
@@ -1105,3 +1133,74 @@ def test_fold_mx_scale_step_from_data_increment(tmp_path, dtype, lite):
         assert "TailFolding: k-tiles per step = GSUC ? 1 : GSU" not in asm.split("label_LoopBeginL:")[1]
     else:
         assert not lites and "TailFolding: k-tiles per step = GSUC ? 1 : GSU" in asm
+
+
+def _nll_ds_config(plr, tf):
+    # MT80x192 bf16 TN + bias + ScaleAlphaVec (15 WMMAs and 16 ds_loads per 32-deep k-step, PGR2). PLR1 takes
+    # DepthU 64: with one k-step per tile (DepthU 32) the local-read prefetch has nothing to prefetch and the
+    # kernel is PLR0. TF0 asserts K % DepthU == 0, so nothing is folded.
+    config = _mt32x128x32_bias_sav_config()
+    over = {"MatrixInstruction": [16, 16, 32, 1, 1, 5, 3, 1, 4], "VectorWidthA": 1, "VectorWidthB": 1, "StoreVectorWidth": 1,
+            "PrefetchLocalRead": plr, "DepthU": 64 if plr else 32}
+    if not tf:
+        over["AssertSummationElementMultiple"] = over["DepthU"]
+    fork = config["BenchmarkProblems"][0][1]["ForkParameters"]
+    fork[:] = [p for p in fork if next(iter(p)) not in over] + [{k: [v]} for k, v in over.items()]
+    return config
+
+
+def _wmmas_between_ds_loads(lines):
+    """WMMAs issued between a section's first and last ds_load."""
+    ds = [i for i, line in enumerate(lines) if line.startswith("ds_load")]
+    return sum(line.startswith("v_wmma") for line in lines[ds[0]:ds[-1]])
+
+
+@pytest.mark.parametrize("tf", [0, 1], ids=["tf0", "tf1"])
+@pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
+def test_nll_issues_ds_loads_before_first_wmma_wait(tmp_path, plr, tf):
+    # The no-load loop runs once and every ds_load feeds its own WMMAs. StinkyTofu's DsSpread paced them over the
+    # WMMAs in batches of DsBatchWmmas (4), which exposes an s_wait_dscnt 0 per batch (80x3616x16 b23009,
+    # MT80x192x32, runs only the NLL: +58k wait cycles). The NLL issues them as soon as a credit is free instead:
+    # all before its first WMMA with PLR0, as the NGLL of a PLR0 kernel, which consumes its own loads too. A kernel
+    # with local-read prefetch (PLR1) is left alone: its NGLL prefetches the NLL's data and both keep the spread.
+    asm = _emit_one(tmp_path, _nll_ds_config(plr, tf), "nll_ds_plr%u_tf%u.yaml" % (plr, tf))
+    assert (CEIL in asm) == bool(tf)
+    lines = [line.split("//")[0].strip() for line in asm.split("\n")]
+    def section(begin, end):
+        b = lines.index(begin)
+        return lines[b:lines.index(end, b)]
+    ngll = section("label_LoopEndL:", "label_toPGR1:")
+    for nll in (section("label_toPGR1:", "label_toPGR1end_OptNLL:"), section("label_OptNLL_End:", "label_toPGR1end_OrdNLL:")):
+        assert sum(line.startswith("ds_load") for line in nll) == 16
+        if plr:
+            assert _wmmas_between_ds_loads(nll) >= 4, nll
+        else:
+            first_wait = next(i for i, line in enumerate(nll) if line.startswith("s_wait_dscnt"))
+            assert not any(line.startswith("ds_load") for line in nll[first_wait:]), nll
+    if plr:
+        assert _wmmas_between_ds_loads(ngll) >= 4, ngll
+    else:
+        assert _wmmas_between_ds_loads(ngll) == 0, ngll
+
+
+@pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
+def test_plr0_unroll_loop_does_not_spread_ds_loads(tmp_path, plr):
+    # Without local-read prefetch (PLR0, DepthU 32) a trip of the unroll loop reads the k-tile it multiplies, so DsSpread
+    # pacing its ds_loads only delays the WMMAs that wait for them: the loop is not paced, as the NLL. Here (16 ds_loads,
+    # 15 WMMAs) DsSpread made the first WMMA wait for every load (s_wait_dscnt 0) and kept the barrier and the next
+    # k-tile's tensor_load behind the last WMMA. PLR1 (DepthU 64) prefetches the next k-step's reads under the WMMAs and
+    # keeps the spread.
+    asm = _emit_one(tmp_path, _nll_ds_config(plr, 0), "loop_ds_plr%u.yaml" % plr)
+    lines = [line.split("//")[0].strip() for line in asm.split("\n")]
+    b = lines.index("label_LoopBeginL:")
+    loop = lines[b:lines.index("label_LoopEndL:", b)]
+    assert sum(line.startswith("ds_load") for line in loop) == 16 * (2 if plr else 1)
+    if plr:
+        assert _wmmas_between_ds_loads(loop) >= 4, loop
+        return
+    assert _wmmas_between_ds_loads(loop) == 0, loop
+    first_wait = next(line for line in loop if line.startswith("s_wait_dscnt"))
+    assert first_wait != "s_wait_dscnt 0", loop
+    wmma = [i for i, line in enumerate(loop) if line.startswith("v_wmma")]
+    tdm = [i for i, line in enumerate(loop) if line.startswith("tensor_load_to_lds")]
+    assert tdm and max(tdm) < wmma[-1], loop

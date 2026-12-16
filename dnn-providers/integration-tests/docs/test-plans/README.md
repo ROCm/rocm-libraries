@@ -18,6 +18,7 @@ edit the plan and the generator, not the bundles.
 
 | Plan | Bundles |
 |---|---|
+| [Batchnorm inference](batchnorm-inference.md) | `BatchnormInference/{Default,Alignment}`, `BatchnormInferencePointwise/{Default,Residual}` (written by `reference-data-scripts/generate_batchnorm_inference_bundles.py`) |
 | [Convolution forward](convolution-fwd.md) | `ConvolutionFwd/Default`, `ConvolutionFwdPointwise/Default`, `ConvolutionFwdPointwise/Variant2` … `Variant6` (written by `reference-data-scripts/generate_conv_fwd_bundles.py`) |
 | [Convolution backward weights](convolution-wrw.md) | `ConvolutionWrw/Default` (written by `reference-data-scripts/generate_conv_wrw_bundles.py`) |
 | [SDPA backward](sdpa-bwd.md) | `SdpaBackward/<Topology>` (written by `reference-data-scripts/generate_sdpa_bwd_bundles.py`) |

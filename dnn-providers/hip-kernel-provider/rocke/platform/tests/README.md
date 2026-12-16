@@ -316,6 +316,7 @@ CTests. Legacy violations remain tracked as TESTING.md gap G9.
 | `rocke_library_worker_integration_pytest` | Real file-worker subprocess, timeout, signal, package-identity, and process-ownership lifecycle | comprehensive and full; excluded from quick/standard pre-merge and post-merge runs |
 | `rocke_library_counted_structural_gate` | Exhaustive counted-wait IR model, LDS hazards, step equivalence, lowering and mirror-edge refusal coverage | comprehensive and full; host-only structural gate |
 | `rocke_library_counted_compiler_gate` | Representative compile/final-ISA/resource subset and canonical full-barrier twins | comprehensive and full; compiler preflight required |
+| `rocke_library_scalar_reduce_compiler_gate` | Compiled gfx950 3D split-KV scalarized reduce HSACO resource and unrolling checks | comprehensive and full; compiler and HSACO-tool preflight required |
 
 Tests use the loaded compiler
 ([the test compiler rule](../dsl_docs/reference/env_flags.md#compiler-detection-and-provenance)).

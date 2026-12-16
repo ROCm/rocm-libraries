@@ -15,8 +15,8 @@
 from rocisa.code import Module
 from rocisa.container import RegisterContainer
 from rocisa.instruction import (
-    LocalReadInstruction, MFMAInstruction, MXMFMAInstruction, SWaitAlu,
-    SWaitCnt, VXorB32,
+    Instruction, LocalReadInstruction, MFMAInstruction, MXMFMAInstruction,
+    SNop, SWaitAlu, SWaitCnt, VPermB32, VXorB32,
 )
 
 # Number of WMMAs that must issue between a swap XOR and its dependent ds_read
@@ -139,3 +139,83 @@ def insertLRSwapWarWaitAlu(module, writer, kernel):
 
     result.add(inst)
   return result
+
+
+# A VALU write of a VGPR and an MFMA that reads it need this many other
+# instructions in between on gfx950 (CDNA4 ISA 7.6, "VOP3P-Matrix Opcodes
+# Required NOPs": non-DLops VALU write VGPR -> V_MFMA* read VGPR, 2 waits; there
+# is no forwarding path).  Kernel.py's initC keeps the same distance.
+VALU_WRITE_TO_MFMA_READ_SLOTS = 2
+
+SCALE_FIX_MFMA_WAIT_COMMENT = "scale fix-up -> MFMA: VALU write to MFMA read distance"
+
+
+def scaleFixRegisters(inst, selectorVgprs):
+  """(dst, src0, src1) vgpr indices of a scale fix-up, or None when inst is not one.
+
+  A scale fix-up (InstructionEmitter.emit_scale_fix) is a v_perm_b32 on vgprs
+  whose selector is one of selectorVgprs.  A v_perm_b32 of other code is not:
+  one with a literal selector (the MX 2D splat) has no register there, and an
+  sgpr selector (the packing of the classic local read) can carry the same
+  index as a selector vgpr.
+  """
+  if not isinstance(inst, VPermB32):
+    return None
+  params = inst.getParams()
+  if not all(isinstance(p, RegisterContainer) and p.regType == 'v' for p in params):
+    return None
+  dst, src0, src1, sel = (p.regIdx for p in params)
+  if sel not in selectorVgprs:
+    return None
+  return dst, src0, src1
+
+
+def _instructionSlots(inst):
+  """Slots an instruction contributes to a VALU-write -> MFMA-read distance."""
+  if isinstance(inst, SNop):
+    return int(inst.getParams()[0]) + 1
+  return 1
+
+
+def insertScaleFixMfmaWait(module, selectorVgprs):
+  """Keep a scale fix-up VALU_WRITE_TO_MFMA_READ_SLOTS instructions ahead of the MFMA that reads it.
+
+  The fix-up of an odd-tile scale register (v_perm_b32 with a selector of
+  selectorVgprs, InstructionEmitter.emit_scale_fix) is placed in front of the
+  register's first consumer, which can be the very next instruction.  Walking
+  the final order of one loop section, an MFMA whose scale operand was fixed
+  fewer than the required number of instructions earlier gets one s_nop for
+  the missing slots (s_nop K counts K+1).  The count carries across labels,
+  which is right for the fall-through and harmless otherwise.
+
+  Only fix-ups are tracked, so a section without one is returned as it is:
+  kernels with even wave tiles are not touched.  The caller runs it for
+  gfx950 only.  Returns a rebuilt Module when it inserts anything, else the
+  input.
+  """
+  items = list(module.flatitems())
+  def isFix(inst):
+    return scaleFixRegisters(inst, selectorVgprs) is not None
+  if not any(isFix(inst) for inst in items):
+    return module
+
+  since = {}          # fixed register -> instructions emitted since its fix-up
+  inserted = 0
+  result = Module(module.name)
+  for inst in items:
+    if not isinstance(inst, Instruction):
+      result.add(inst)
+      continue
+    if isinstance(inst, MXMFMAInstruction) and inst.mxsa is not None and inst.mxsb is not None:
+      gaps = [since[r] for r in (inst.mxsa.regIdx, inst.mxsb.regIdx) if r in since]
+      if gaps:
+        missing = VALU_WRITE_TO_MFMA_READ_SLOTS - min(gaps)
+        result.add(SNop(waitState=missing - 1, comment=SCALE_FIX_MFMA_WAIT_COMMENT))
+        inserted += 1
+        since = {}    # every tracked fix-up is now far enough from what follows
+    result.add(inst)
+    slots = _instructionSlots(inst)
+    since = {r: n + slots for r, n in since.items() if n + slots < VALU_WRITE_TO_MFMA_READ_SLOTS}
+    if isFix(inst):
+      since[scaleFixRegisters(inst, selectorVgprs)[0]] = 0
+  return result if inserted else module
