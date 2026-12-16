@@ -748,7 +748,7 @@ RppStatus coarse_dropout_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
                                      RpptDescPtr dstDescPtr, RpptRoiLtrb* anchorBoxInfoTensor,
                                      Rpp32u* numBoxesTensor, Rpp32u maxBoxesPerImage,
                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
+                                     rpp::Handle& handle);
 
 // -------------------- grid_dropout --------------------
 

@@ -126,8 +126,6 @@ TEST_P(CoarseDropoutTest, Correctness) {
         cfg.dtype, [&](auto tag) { run_coarse_dropout<Element<decltype(tag)>>(cfg); });
 }
 
-// HIP PartialRoi is red: the kernel leaves the erased region unwritten under a non-full ROI. Do not
-// weaken the golden to force green.
 INSTANTIATE_TEST_SUITE_P(
     Image_Effects, CoarseDropoutTest,
     ::testing::ValuesIn(concat_configs({

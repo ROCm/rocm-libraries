@@ -1003,8 +1003,7 @@ RppStatus rppt_coarse_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
             [&] {
                 return coarse_dropout_host_tensor(
                     src, srcDescPtr, dst, dstDescPtr, anchorBoxInfoTensor, numBoxesTensor,
-                    maxBoxesPerImage, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                    maxBoxesPerImage, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_coarse_dropout_tensor(
