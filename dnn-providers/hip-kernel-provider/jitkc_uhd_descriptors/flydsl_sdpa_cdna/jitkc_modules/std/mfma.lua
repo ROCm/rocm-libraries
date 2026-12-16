@@ -59,6 +59,12 @@
 -- MI355X); gfx942 fp8 and the other gfx950 6- / 4-bit pairs meet the f32 accumulation bound (worst 2^-21).
 -- Default shape (M.default_shape): "32x32x8"; bf16 on gfx908 (no .1k forms) "32x32x4"; xf32 "32x32x4"; f32
 -- "32x32x2". M.has(ab [, shape]) / M.has_sparse(): whether this target has the atom (never declines).
+-- Double-K atoms (gfx950 f16 / bf16): 32x32x16 and 16x16x32 take as many matrix-pipe cycles as 32x32x8 and
+-- 16x16x16 (CDNA4 ISA sec. 7.1.2, SOURCED) and do twice the K, so a tile needs half the MFMAs (a 32x32x8 GEMM
+-- kept the matrix pipe busy 1.94x as long as a double-K one for the same FLOPs, VERIFIED(counters, MI355X)). M.wide_shape(ab, shape) gives a 16-bit shape's double-K form on
+-- this target (nil where there is none). mfma.atom{ab, bk = BK} with no shape: the default shape, or its double-K
+-- form where BK >= 32 is a multiple of its K. An atom whose shape was not given carries auto_shape = true:
+-- std.block.gemm may widen it for its tile.
 -- xf32: A.ab = "f32" (the element type in memory and registers), A.math = "xf32". The instruction itself
 -- drops the low 13 mantissa bits; A:round(v) rounds f32 values to nearest-even TF32 first (NaN stays a
 -- quiet NaN, inf stays inf), once where a fragment is loaded, not at every MFMA that reuses it.
@@ -66,6 +72,27 @@
 -- opts.mods = "const" creates one i32 0 at atom() and passes it three times (one shared constant); "inline"
 -- (default) passes jkl 0s (a fresh constant per call, the FlyDSL ports' form). Same instruction; the BIR text
 -- (and so the byte-identity of a migration) depends on it.
+-- Accumulator register file (opts.acc_file): "vgpr" (default) leaves it to LLVM, which on gfx90a / gfx942 / gfx950
+-- selects the MFMAs' VGPR form and, past 256 registers, copies accumulators between VGPRs and AGPRs inside the K loop
+-- (a 128x128 wave tile of 32x32x8 f16 on gfx942: 280-336 v_accvgpr moves and 474-569 VALU per loop of 64 MFMAs; bf16
+-- also spills, VERIFIED(compiler); no LLVM attribute or option tried changes that, kb/gpu/gfx942.md). "agpr" keeps them
+-- in AGPRs on those unified-file targets: each MFMA is one inline-assembly instruction whose result and SrcC are one
+-- AGPR tuple ("=a" tied to C), so the accumulators never leave the AGPR file inside the loop (the same tile: no AGPR
+-- moves, 30 VALU). gfx908 has a separate AGPR file and MFMAs only in their AGPR form: "agpr" is the intrinsic there.
+-- 16- and 32-bit float atoms only (not the low-precision, 4x4x4 or modifier forms); A.acc_file says which applies.
+-- Hazards. LLVM's hazard pass does not see into inline assembly, so the atom keeps the waits the ISA tables require
+-- (CDNA2 ISA sec. 7.2 Tables 26-27, CDNA3 ISA sec. 7.5 Table 37, CDNA4 ISA sec. 7.6 Table 38; kb/gpu/cdna-common.md):
+--   VALU writes a VGPR / AGPR, an MFMA reads it (SrcA, SrcB or SrcC): 2 waits (gfx90a, gfx942, gfx950). VALU covers
+--     v_accvgpr_write / v_accvgpr_mov (zeroed or copied accumulators) and v_perm / v_mov / v_lshl_or (operands
+--     packed or concatenated in registers).
+--   An LDS or global load writes the operand: no wait beyond s_waitcnt, which LLVM inserts for the asm's inputs.
+--   The previous MFMA writes SrcC with the same opcode (the accumulation chain): 0 waits (SrcC forwarding).
+--   An MFMA result read by VALU, memory or LDS: up to 19 waits (gfx90a, gfx942: 16-pass atoms) or 20 (gfx950).
+-- So: A:mma(a, b, c, {direct = true}) is the bare MFMA, for operands that are each one load's result; without it
+-- (operands that may be built by VALU) the MFMA is preceded by s_nop 1 (2 waits). A:acc_in(values) puts 2 waits
+-- after accumulators were written by VALU (zero-initialised, folded): the first MFMA of the chain can then be
+-- direct. A:acc_out(values) puts 24 waits (s_nop 7 x 3) before the accumulators are read. std.block.gemm calls all
+-- three; tools/golden.py ISA rules count what is left (isa_stats hazard.valu_to_mfma, hazard.mfma_to_valu).
 -- Contract fields (std.mma): family = "mfma", wave = 64, m, n, k, k_per_lane, frag_type, operand_type,
 -- acc_type, acc_slots, intrinsic, k_lane_invariant, ab_replicated = false, c_layout = "mfma"; also
 -- math (ab, or "xf32"), b_math (B's type), bits, lowp, fp8_format, blocks (1, or 16 for 4x4x4: std.block.gemm
@@ -86,7 +113,7 @@
 -- Do not use when: the target is wave32 (gfx1250's WMMA is a different atom: std.mma).
 
 local M = {}
-M.VERSION = 3
+M.VERSION = 6
 
 local types = jitkc.import("std.types")
 
@@ -178,6 +205,15 @@ function M.default_shape(ab, name)
   return "32x32x8"
 end
 
+-- The double-K form of a 16-bit shape on this target (gfx950: 32x32x8 -> 32x32x16, 16x16x16 -> 16x16x32), else nil.
+local WIDE = {["32x32x8"] = "32x32x16", ["16x16x16"] = "16x16x32"}
+function M.wide_shape(ab, shape)
+  if ab ~= "f16" and ab ~= "bf16" then return nil end
+  local w = WIDE[shape]
+  if not w or not G950[jitkc.import("std.target").facts().name] then return nil end
+  return w
+end
+
 -- The SHAPES-style entry of (ab, shape, b): {suffix, operand type, targets, element type, acc}; nil if none.
 local function entry(ab, sh, b)
   if F8[ab] then
@@ -231,13 +267,19 @@ local function check_mods(mods, blocks)
   return cbsz, abid, blgp
 end
 
--- mfma.atom{ab, b, acc, shape, mods = "inline" | "const" | {cbsz, abid, blgp}} (or mfma.atom(ab, acc, shape)).
+-- mfma.atom{ab, b, acc, shape, bk, acc_file, mods = "inline" | "const" | {cbsz, abid, blgp}} (or mfma.atom(ab, acc, shape)).
+-- bk (no shape): the K tile the atom runs over; picks the double-K form of the default shape where it fits.
 function M.atom(p, acc, shape)
   if type(p) == "string" then p = {ab = p, acc = acc, shape = shape} end
   local ab = p.ab
   local base = jitkc.import("std.target").facts()
   jitkc.require(base.mma == "mfma", "std.mfma: no MFMA on " .. target.name)
   local sh = p.shape or M.default_shape(ab, base.name)
+  if not p.shape and p.bk then
+    local w = M.wide_shape(ab, sh)
+    local _, _, wk = w and shape_dims(w)
+    if w and p.bk >= 32 and p.bk % wk == 0 then sh = w end
+  end
   if not SHAPES[sh] and not I8[sh] then error("std.mfma.atom: unknown shape '" .. tostring(sh) .. "'") end
   local e = entry(ab, sh, p.b)
   if not e then
@@ -278,6 +320,7 @@ function M.atom(p, acc, shape)
     k_lane_invariant = groups == 1, ab_replicated = false, c_layout = "mfma",
     issue_cycles = issue_cycles(m, k, ab, false, base.name),
     lowp = lowp or nil,                -- 8-bit operands: no element type of their own (std.block.gemm declines)
+    auto_shape = not p.shape or nil,   -- the shape was not given: a block may widen it (M.wide_shape)
   }, Atom)
   if p.mods == "const" then a.mod0 = jitkc.const("i32", 0)
   elseif type(p.mods) == "table" then
@@ -286,7 +329,52 @@ function M.atom(p, acc, shape)
                   "std.mfma: blgp (B lane-group pattern) on a single-block shape is described for gfx908 / gfx90a only, "
                   .. "not " .. target.name)
   end
+  if p.acc_file and p.acc_file ~= "vgpr" then
+    if p.acc_file ~= "agpr" then error("std.mfma.atom: acc_file is \"vgpr\" or \"agpr\", got " .. tostring(p.acc_file)) end
+    if lowp or blocks > 1 or (p.mods and p.mods ~= "inline") then
+      error("std.mfma.atom: acc_file = \"agpr\" takes the 16- / 32-bit float atoms without modifiers")
+    end
+    a.acc_file = "agpr"
+    if target.agpr == "unified" then
+      -- the assembler's name: gfx90a the intrinsic's suffix (32x32x8f16, 32x32x8bf16_1k), gfx94x shape_type
+      local mn
+      if base.name == "gfx90a" then
+        local t = {}
+        for i = 1, #e[1] do local ch = e[1]:sub(i, i); t[i] = ch == "." and "_" or ch end
+        mn = "v_mfma_f32_" .. table.concat(t)
+      else mn = "v_mfma_f32_" .. sh .. "_" .. ab end
+      a.asm_text = mn .. " $0, $1, $2, $3"
+    end
+  end
   return a
+end
+
+-- Pass-through of AGPR values in one inline-assembly block of `text` (AGPR outputs tied to the inputs, up to 64 a
+-- block).
+local function agpr_pass(self, vals, text)
+  local out = {}
+  for base = 1, #vals, 64 do
+    local n = math.min(64, #vals - base + 1)
+    local cons, types_, args = {}, {}, {}
+    for i = 1, n do cons[#cons + 1] = "=a"; types_[i] = self.acc_type end
+    for i = 1, n do cons[#cons + 1] = tostring(i - 1); args[i] = vals[base + i - 1] end
+    local r = {jitkc.asm(text, table.concat(cons, ","), types_, table.unpack(args))}
+    for i = 1, n do out[base + i - 1] = r[i] end
+  end
+  return out
+end
+
+-- Accumulators written by VALU (zero-initialised, folded) made safe for a direct MFMA: 2 waits.
+function Atom:acc_in(vals)
+  if not self.asm_text then return vals end
+  return agpr_pass(self, vals, "s_nop 1")
+end
+
+-- The accumulator values `vals` (a jkl list) made safe to read outside the MFMA chain (24 waits); `vals` as they are
+-- without AGPR accumulators.
+function Atom:acc_out(vals)
+  if not self.asm_text then return vals end
+  return agpr_pass(self, vals, "s_nop 7\n\ts_nop 7\n\ts_nop 7")
 end
 
 -- This lane's coordinates from its lane id in the wave (0..63): idx = lane % m, grp = lane / m.
@@ -319,7 +407,11 @@ function Atom:operand(v)
 end
 
 -- D = A * B + C.
-function Atom:mma(a, b, c)
+function Atom:mma(a, b, c, opts)
+  if self.asm_text then
+    local text = (opts and opts.direct) and self.asm_text or ("s_nop 1\n\t" .. self.asm_text)
+    return jitkc.asm(text, "=a,v,v,0", {self.acc_type}, a, b, c)
+  end
   local z = self.mod0
   if z then return jitkc.intrinsic(self.intrinsic, self.acc_type, a, b, c, z, z, z) end
   return jitkc.intrinsic(self.intrinsic, self.acc_type, a, b, c, self.cbsz or 0, self.abid or 0, self.blgp or 0)

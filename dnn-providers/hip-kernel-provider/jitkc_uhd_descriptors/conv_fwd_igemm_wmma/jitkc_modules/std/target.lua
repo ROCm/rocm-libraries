@@ -13,11 +13,12 @@
 --
 -- Facts (a jkl table; every field is present on every target, false/0/"" when absent):
 --   name           base processor ("gfx942" for "gfx942:sramecc+")
---   arch           "cdna1" | "cdna2" | "cdna3" | "cdna4" | "rdna2" | "rdna3" | "rdna3.5" | "rdna4" | "gfx1250"
+--   arch           "gcn5" (gfx906) | "cdna1" | "cdna2" | "cdna3" | "cdna4" | "rdna2" | "rdna3" | "rdna3.5" | "rdna4" |
+--                  "gfx1250"
 --   wave           wave size (32 | 64)
 --   mma            matrix-core family: "mfma" (gfx9 CDNA), "wmma_gfx11" (RDNA3/3.5), "wmma_gfx12"
 --                  (RDNA4), "wmma_gfx1250" (gfx1250: its own 16x16x32 atoms), "dot" (no matrix core:
---                  VALU dot products, gfx1030)
+--                  VALU dot products, gfx906 and gfx1030)
 --   xcds           XCDs a dispatch is dealt across round-robin (8 on gfx942 / gfx950, else 1)
 --   lds_banks      LDS banks x 4 bytes as the ISA references give them (32; 64 on gfx950). On gfx950 only the b64 /
 --                  b128 / tr16 reads conflict on the 256-byte period that implies; b32 / b96 reads and every write
@@ -31,7 +32,7 @@
 --   has_bf16_cvt         hardware f32 -> bf16 conversion (v_cvt_pk_bf16_f32): gfx950 (kernels rely on it)
 --   has_fp8_cvt          fp8/bf8 conversions (cvt.pk.fp8.f32): gfx942 (FNUZ), gfx950 / gfx12 / gfx1250 (OCP)
 --   fp8_format           "fnuz" (gfx942) | "ocp" (gfx950, gfx12, gfx1250) | "" (none)
---   has_fdot2            v_dot2_f32_f16 (llvm.amdgcn.fdot2): gfx908/90a/942/950 and RDNA
+--   has_fdot2            v_dot2_f32_f16 (llvm.amdgcn.fdot2): gfx906/908/90a/942/950 and RDNA
 --   buffer_rsrc_word3    the compiler's default resource flags (target.buffer_rsrc_word3)
 --   buffer_whole_vector_range  a buffer load's range check covers its whole vector: one straddling num_records
 --                        reads all zeros (gfx1250, SOURCED kb/gpu/gfx1250.md); elsewhere each dword is checked
@@ -57,11 +58,18 @@
 -- that GPU; COMPILED = compiles there, never run; SOURCED = from documents only.
 -- Do not use for: facts the compiler already exposes (wave_size, lds_bytes, has_wmma, has_mfma,
 -- has_packed_fp32: v_pk_fma_f32 and the other packed f32 ops); read `target` for those.
--- Targets: the target table except gfx906 and gfx9-4-generic (no facts yet: an error, like an unknown target);
--- lds(): every table target.
+-- gfx906 (GCN5, Vega 20; no matrix cores, wave64): the facts above from the Vega 7nm ISA reference (SOURCED: 32 LDS
+-- banks; no DPP row masks or permlanex16, no transposing reads, no bf16 / fp8 conversions; v_dot2_f32_f16) and the
+-- compiler (VERIFIED(compiler): src/core/intrinsics.cpp admits fdot2 there; tests/std/check_std.py and
+-- check_cache_policy.py compile every std self-test and the cache policies on gfx906, the gfx9 glc / slc bits).
+-- has_buffer_load_lds false and no global -> LDS sizes: the ISA has the LDS bit on MUBUF / global loads, but
+-- std.buffer's DMA path is CDNA-only (never compiled or run on gfx906). No std module has run on gfx906 hardware
+-- (status COMPILED). The LDS model row is measured (block below).
+-- Targets: the target table except gfx9-4-generic (no facts yet: an error, like an unknown target); lds(): every
+-- table target.
 
 local M = {}
-M.VERSION = 5
+M.VERSION = 7
 
 local function base_name()
   local n = target.name
@@ -72,6 +80,7 @@ local function base_name()
 end
 
 local function arch_of(n, f)
+  if n == "gfx906" then return "gcn5" end
   if n == "gfx908" then return "cdna1" end
   if n == "gfx90a" then return "cdna2" end
   if n == "gfx942" then return "cdna3" end
@@ -99,7 +108,7 @@ local CACHE_POLICY = {
   gfx11  = {stream = {load = 6, store = 7}, coherent = {load = 1, store = 0}},   -- slc dlc, glc slc dlc | glc, -
   gfx12  = {stream = {load = 1, store = 1}, coherent = {load = 16, store = 16}}, -- th:NT | scope:SCOPE_DEV
 }
-local CACHE_GEN = {cdna1 = "gfx9", cdna2 = "gfx9", cdna3 = "gfx940", cdna4 = "gfx940", rdna2 = "gfx10",
+local CACHE_GEN = {gcn5 = "gfx9", cdna1 = "gfx9", cdna2 = "gfx9", cdna3 = "gfx940", cdna4 = "gfx940", rdna2 = "gfx10",
                    rdna3 = "gfx11", ["rdna3.5"] = "gfx11", rdna4 = "gfx12", gfx1250 = "gfx12"}
 
 local cache
@@ -136,7 +145,7 @@ function M.facts()
     has_bf16_cvt = n == "gfx950",
     has_fp8_cvt = n == "gfx942" or n == "gfx950" or g == 12,
     fp8_format = n == "gfx942" and "fnuz" or ((n == "gfx950" or g == 12) and "ocp" or ""),
-    has_fdot2 = n == "gfx908" or n == "gfx90a" or n == "gfx942" or n == "gfx950" or target.is_rdna,
+    has_fdot2 = n == "gfx906" or n == "gfx908" or n == "gfx90a" or n == "gfx942" or n == "gfx950" or target.is_rdna,
     buffer_rsrc_word3 = target.buffer_rsrc_word3,
     buffer_whole_vector_range = n == "gfx1250",
     sched_hotloop = mma == "mfma" and 1024 or false,
@@ -153,11 +162,17 @@ end
 --   read2_b64, write2_b64   ds_read2_b64 / ds_write2_b64 (two 8-byte offsets); read2st64_b64 ds_read2st64_b64 (offsets
 --                           in units of 512 bytes). A pair with other offsets: each offset one pass of the same rule
 --   read_tr16_b64, read_tr8_b64, read_tr4_b64, read_tr6_b96   ds_read_b64_tr_b16 / _b8 / _b4, ds_read_b96_tr_b6 (gfx950)
+--   read2st64_b32, write2st64_b32   ds_read2st64_b32 / ds_write2st64_b32 with offsets 0 and 1 (256 bytes apart)
+--   write2st64_b64          ds_write2st64_b64 with offsets 0 and 1 (512 bytes apart; CDNA)
+--   read_b8, read_b16, write_b8, write_b16   sub-dword ds_read_u8 / i8 / u16 / i16 (and _d16 / _d16_hi),
+--                           ds_write_b8 / b16 (one dword a lane: lanes on different bytes of one dword share it)
+--   (RDNA: read2_b64 / write2_b64 are ds_load_2addr_b64 / ds_store_2addr_b64)
 -- Entry: phase = lane masks (two lanes share a phase when parity(lane & m) agrees for every m; {} = the whole
 -- wave), period = bytes (in one phase, different dwords with equal (dword * 4) % period conflict; one dword read
 -- by several lanes is one access), passes (default 1; read2/write2: the two offsets are two passes), floor (default
--- 0: the fewest cycles one instruction takes). Cost of one instruction = sum over passes and phases of the largest
--- number of distinct dwords on one bank, at least floor.
+-- 0: the fewest cycles one instruction takes), pending (true: an assumed entry listed for the lds_banks probe, not
+-- measured yet; std.lds never forms a pair or split access from it). Cost of one instruction = sum over passes and
+-- phases of the largest number of distinct dwords on one bank, at least floor.
 -- `like` copies another row; a row's `label` replaces the copied labels it does not outrank (never an upgrade);
 -- entries in the row override. Labels: VERIFIED(probe ...) = measured (kb/tools/jitkc_lds_data.json), SOURCED(...)
 -- = a named source, UNVERIFIED(...) = assumed. kb/tools/jitkc_lds.py parses this block (literal tables, strings,
@@ -182,7 +197,17 @@ local LDS = {
     -- write2_b64's floor is write_b128's (13; 10 on gfx906 / gfx908)
     read2_b64 = {phase = {32, 16}, period = 128, passes = 2},
     read2st64_b64 = {phase = {32, 16}, period = 128, passes = 2},
-    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 13}},
+    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 13},
+    -- measured (lds_banks probe, every CDNA target): the st64 pairs follow their adjacent pairs' rule per offset (with
+    -- their floors), sub-dword accesses the b32 rule at dword granularity (lanes on different bytes of one dword
+    -- share it)
+    read2st64_b32 = {phase = {32}, period = 128, passes = 2},
+    write2st64_b32 = {phase = {32}, period = 128, passes = 2, floor = 6},
+    write2st64_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 13},
+    read_b8 = {phase = {32}, period = 128},
+    read_b16 = {phase = {32}, period = 128},
+    write_b8 = {phase = {32}, period = 128, floor = 4},
+    write_b16 = {phase = {32}, period = 128, floor = 4}},
   gfx90a = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI200 CDNA2 ISA sec. 11.1 p.86: 32 banks x 4 B)"},
   -- gfx950: the CDNA4 ISA (sec. 11.1 p.95) gives 64 banks x 4 B (a 256-byte period) for the whole LDS; the probe measures
   -- that period only on b64 / b128 / tr16 reads; b32 and b96 reads, read2 and every write conflict on a 128-byte
@@ -198,7 +223,8 @@ local LDS = {
     read_tr6_b96 = {phase = {32, 16}, period = 256}},
   gfx908 = {like = "gfx942", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(MI100 CDNA1 ISA sec. 11.1 p.85: 32 banks x 4 B)",
     write_b128 = {phase = {32, 16, 8}, period = 128, floor = 10},
-    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 10}},
+    write2_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 10},
+    write2st64_b64 = {phase = {32, 16}, period = 128, passes = 2, floor = 10}},
   gfx906 = {like = "gfx908", label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(Vega 7nm ISA sec. 10.1 p.82: 32 banks x 4 B)"},
   ["gfx9-4-generic"] = {like = "gfx942", label = "UNVERIFIED(generic: gfx942 rules; gfx950 wide reads differ)"},
   -- RDNA4: rocKE's gfx1201 profile, measured on gfx1200 and gfx1201.
@@ -212,7 +238,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128, label = "SOURCED(rocKE analysis/lds gfx1201 profile; this GPU's probe drifted up to 15%: gfx1200 measures the same rule)"},
     write_b96 = {phase = {16, 8}, period = 128, label = "SOURCED(rocKE analysis/lds gfx1201 profile; this GPU's probe drifted up to 15%: gfx1200 measures the same rule)"},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2, label = "UNVERIFIED(this GPU's probe fits within 17% only; gfx1200 measures two b32 passes)"}},
+    write2_b32 = {phase = {}, period = 128, passes = 2, label = "UNVERIFIED(this GPU's probe fits within 17% only; gfx1200 measures two b32 passes)"},
+    read2_b64 = {phase = {16}, period = 128, passes = 2},
+    write2_b64 = {phase = {16}, period = 128, passes = 2},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2},
+    read_b8 = {phase = {}, period = 128, label = "UNVERIFIED(probe: fits within 8.4%, drift 7.2%)"},
+    read_b16 = {phase = {}, period = 128},
+    write_b8 = {phase = {}, period = 128, label = "UNVERIFIED(probe: 2- and 4-way conflicts cost 1.6x / 2.0x the conflict-free write, not 2x / 4x; stride 4 dwords 17% under the rule)"},
+    write_b16 = {phase = {}, period = 128, label = "UNVERIFIED(probe: 2- and 4-way conflicts cost 1.6x / 2.1x the conflict-free write, not 2x / 4x; stride 4 dwords 16% under the rule)"}},
   gfx1200 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(RDNA4 ISA sec. 12.1 p.144: 64 banks, a set of 32 per SIMD pair)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
@@ -223,7 +257,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2},
+    write2_b64 = {phase = {16}, period = 128, passes = 2},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2},
+    read_b8 = {phase = {}, period = 128},
+    read_b16 = {phase = {}, period = 128},
+    write_b8 = {phase = {}, period = 128, label = "UNVERIFIED(probe: 2- and 4-way conflicts cost 1.5x / 2.1x the conflict-free write, not 2x / 4x; stride 4 dwords 17% under the rule)"},
+    write_b16 = {phase = {}, period = 128, label = "UNVERIFIED(probe: 2- and 4-way conflicts cost 1.5x / 2.1x the conflict-free write, not 2x / 4x; stride 4 dwords 18% under the rule)"}},
   ["gfx12-generic"] = {like = "gfx1201", label = "UNVERIFIED(generic: gfx1201 rules)"},
   gfx1250 = {like = "gfx1201", label = "UNVERIFIED(gfx12 heritage: gfx1201 rules; no hardware)"},
   -- RDNA2 / RDNA3 / RDNA3.5: measured on gfx1030, gfx1101, gfx1150 and gfx1151. b96 / b128 loads serve 8 lanes a
@@ -238,7 +280,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128, label = "UNVERIFIED(probe: fits within 5%, drift 6.7%)"},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2},
+    write2_b64 = {phase = {16}, period = 128, passes = 2},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2},
+    read_b8 = {phase = {}, period = 128},
+    read_b16 = {phase = {}, period = 128},
+    write_b8 = {phase = {}, period = 128},
+    write_b16 = {phase = {}, period = 128}},
   gfx1101 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json); SOURCED(RDNA3 ISA sec. 12.1 p.118: 64 banks, a set of 32 per SIMD pair)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
@@ -249,7 +299,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2},
+    write2_b64 = {phase = {16}, period = 128, passes = 2},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2},
+    read_b8 = {phase = {}, period = 128},
+    read_b16 = {phase = {}, period = 128},
+    write_b8 = {phase = {}, period = 128},
+    write_b16 = {phase = {}, period = 128}},
   gfx1150 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
@@ -260,7 +318,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2},
+    write2_b64 = {phase = {16}, period = 128, passes = 2},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2},
+    read_b8 = {phase = {}, period = 128},
+    read_b16 = {phase = {}, period = 128},
+    write_b8 = {phase = {}, period = 128},
+    write_b16 = {phase = {}, period = 128}},
   gfx1030 = {wave = 32, label = "VERIFIED(probe lds_probe: kb/tools/jitkc_lds_data.json)",
     read_b32 = {phase = {}, period = 128},
     read_b64 = {phase = {16}, period = 128},
@@ -271,7 +337,15 @@ local LDS = {
     write_b64 = {phase = {16}, period = 128},
     write_b96 = {phase = {16, 8}, period = 128},
     write_b128 = {phase = {16, 8}, period = 128},
-    write2_b32 = {phase = {}, period = 128, passes = 2}},
+    write2_b32 = {phase = {}, period = 128, passes = 2},
+    read2_b64 = {phase = {16}, period = 128, passes = 2},
+    write2_b64 = {phase = {16}, period = 128, passes = 2},
+    read2st64_b32 = {phase = {}, period = 128, passes = 2},
+    write2st64_b32 = {phase = {}, period = 128, passes = 2},
+    read_b8 = {phase = {}, period = 128},
+    read_b16 = {phase = {}, period = 128},
+    write_b8 = {phase = {}, period = 128},
+    write_b16 = {phase = {}, period = 128}},
   gfx1100 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
   gfx1102 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
   gfx1103 = {like = "gfx1101", label = "UNVERIFIED(family: measured on gfx1101 / gfx1150 / gfx1151)"},
@@ -289,7 +363,8 @@ local LDS = {
 
 local LDS_CLASSES = {"read_b32", "read_b64", "read_b96", "read_b128", "read2_b32", "read2_b64", "read2st64_b64",
                      "read_tr16_b64", "read_tr8_b64", "read_tr4_b64", "read_tr6_b96",
-                     "write_b32", "write_b64", "write_b96", "write_b128", "write2_b32", "write2_b64"}
+                     "write_b32", "write_b64", "write_b96", "write_b128", "write2_b32", "write2_b64",
+                     "read2st64_b32", "write2st64_b32", "write2st64_b64", "read_b8", "read_b16", "write_b8", "write_b16"}
 local LABEL_RANK = {UNVERIFIED = 0, SOURCED = 1, VERIFIED = 2}
 local function label_rank(l)
   for i = 1, #l do if l:sub(i, i) == "(" then return LABEL_RANK[l:sub(1, i - 1)] end end
@@ -310,22 +385,23 @@ local function lds_row(name, depth)
       if e then
         local lab = e.label
         if raw.label and label_rank(raw.label) <= label_rank(lab) then lab = raw.label end
-        row[c] = {phase = e.phase, period = e.period, passes = e.passes, floor = e.floor, label = lab}
+        row[c] = {phase = e.phase, period = e.period, passes = e.passes, floor = e.floor, label = lab, pending = e.pending}
       end
     end
   end
   for _, c in ipairs(LDS_CLASSES) do
     local e = raw[c]
     if e then
-      row[c] = {phase = e.phase, period = e.period, passes = e.passes or 1, floor = e.floor or 0, label = e.label or raw.label}
+      row[c] = {phase = e.phase, period = e.period, passes = e.passes or 1, floor = e.floor or 0, label = e.label or raw.label,
+                pending = e.pending or false}
     end
   end
   lds_rows[name] = row
   return row
 end
 
--- The LDS bank-conflict model of the target being compiled: {wave, label, <class> = {phase, period, passes,
--- label}} (the block above, `like` resolved). An error on a target without a row.
+-- The LDS bank-conflict model of the target being compiled: {wave, label, <class> = {phase, period, passes, floor,
+-- label, pending}} (the block above, `like` resolved). An error on a target without a row.
 function M.lds()
   local row = lds_row(base_name())
   if row.wave ~= target.wave_size then

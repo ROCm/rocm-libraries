@@ -209,7 +209,7 @@ end
 -- across 32 lanes on wave64).
 function M.reduce(x, op, lanes)
   lanes = lanes or target.wave_size
-  -- std.target's has_permlanex16 / has_dpp_row_xmask, computed here (std.target has no facts for gfx906)
+  -- std.target's has_permlanex16 / has_dpp_row_xmask, computed here from the same target fields
   local rows = target.is_rdna or target.wmma_layout == "gfx1250"
   local m = 1
   while m < lanes do
