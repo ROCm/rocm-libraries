@@ -293,7 +293,8 @@ namespace rocsparse
                         const bool finite = !std::isinf(ss) && !std::isnan(ss);
                         if(!finite)
                         {
-                            *rejected_ = 1;
+                            rocsparse::atomic_store(
+                                rejected_, J{1}, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
                         }
                         if(in_L)
                         {
