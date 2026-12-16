@@ -781,6 +781,40 @@ def test_a_mistyped_implicit_field_is_refused_not_raised(field, value):
     assert not ok and field in why, why
 
 
+_MISTYPED_DIRECT = (
+    (HELPER_VARIANT_FOLD, "wave_size", 64.0),
+    (HELPER_VARIANT_FOLD, "wave_size", True),
+    (HELPER_VARIANT_FOLD, "filter_h", False),
+    (HELPER_VARIANT_FOLD, "filter_h", 0.0),
+    (HELPER_VARIANT_WGRAD_REDUCE, "wave_size", 64.0),
+    (HELPER_VARIANT_WGRAD_REDUCE, "filter_h", 0.0),
+    (HELPER_VARIANT_WGRAD_REDUCE, "cpg", False),
+    ("direct_wgrad_tiled", "wave_size", 64.0),
+)
+
+
+@pytest.mark.parametrize(
+    ("variant", "field", "value"),
+    _MISTYPED_DIRECT,
+    ids=[f"{v}-{f}={x!r}" for v, f, x in _MISTYPED_DIRECT],
+)
+def test_a_mistyped_direct_or_helper_field_is_refused(variant, field, value):
+    """A bool or float that compares equal to the int the contract wants
+    (``wave_size=64.0``, a helper's ``filter_h=False`` or ``0.0``) is refused
+    by supports_gfx950_conv_wgrad_aot, as the C++ intField refuses it, on
+    direct instances and on both helpers."""
+    import dataclasses
+
+    spec = next(
+        s for s in _catalog() if s.is_direct and s.direct_variant == variant
+    )
+    assert supports_gfx950_conv_wgrad_aot(spec) == (True, "ok")
+    ok, why = supports_gfx950_conv_wgrad_aot(
+        dataclasses.replace(spec, **{field: value})
+    )
+    assert not ok and field in why, why
+
+
 @pytest.mark.parametrize(
     ("changes", "reason"),
     (

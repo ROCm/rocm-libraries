@@ -1140,7 +1140,7 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
         actual = getattr(spec, name)
         if actual != value or type(actual) is not type(value):
             return f"a direct instance must set {name} to {value!r}, got {actual!r}"
-    if spec.wave_size != _WAVE_SIZE:
+    if type(spec.wave_size) is not int or spec.wave_size != _WAVE_SIZE:
         return f"wave_size must be {_WAVE_SIZE} on {_ARCH}"
     expected = _DIRECT_VARIANTS if not spec.is_helper else _HELPER_VARIANTS
     if spec.direct_variant not in expected:
@@ -1159,7 +1159,10 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
         )
     if spec.is_helper:
         for name in _DIRECT_CAPABILITY_FIELDS:
-            if getattr(spec, name) != 0:
+            value = getattr(spec, name)
+            # type() too: False and 0.0 equal 0 but the pack's intField
+            # refuses a non-integer field.
+            if type(value) is not int or value != 0:
                 return f"a fold-helper instance records {name} as 0"
     else:
         for name in _DIRECT_CAPABILITY_FIELDS:
@@ -1349,7 +1352,7 @@ def supports_gfx950_conv_wgrad_aot(
         value = getattr(spec, name)
         if type(value) is not int or not 0 < value <= _INT32_MAX:
             return False, f"{name} must be a positive signed 32-bit integer"
-    if spec.wave_size != _WAVE_SIZE:
+    if type(spec.wave_size) is not int or spec.wave_size != _WAVE_SIZE:
         return False, f"wave_size must be {_WAVE_SIZE} on {_ARCH}"
     for name in (
         "lds_k_outer",
