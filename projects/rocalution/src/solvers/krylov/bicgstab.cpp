@@ -299,12 +299,17 @@ namespace rocalution
 
             // alpha = rho / <r0,q>
             const ValueType r0q = r0->Dot(*q);
-            if(r0q == static_cast<ValueType>(0))
+            if(r0q == static_cast<ValueType>(0) || !rocalution_is_finite(r0q))
             {
-                LOG_INFO("BiCGStab breakdown: (r0,q) is zero");
+                LOG_INFO("BiCGStab breakdown: (r0,q) is zero or non-finite");
                 break;
             }
             alpha = rho / r0q;
+            if(!rocalution_is_finite(alpha))
+            {
+                LOG_INFO("BiCGStab breakdown: non-finite alpha");
+                break;
+            }
 
             // r = r - alpha * q
             r->AddScale(*q, -alpha);
@@ -353,8 +358,8 @@ namespace rocalution
             rho_old = rho;
             rho     = r0->Dot(*r);
 
-            // Check rho for zero
-            if(rho == static_cast<ValueType>(0))
+            // The initial rho may have underflowed even if the omega step was valid.
+            if(rho == static_cast<ValueType>(0) || rho_old == static_cast<ValueType>(0))
             {
                 LOG_INFO("BiCGStab rho == 0 !!!");
                 break;
@@ -429,12 +434,17 @@ namespace rocalution
 
             // alpha = rho / <r0,q>
             const ValueType r0q = r0->Dot(*q);
-            if(r0q == static_cast<ValueType>(0))
+            if(r0q == static_cast<ValueType>(0) || !rocalution_is_finite(r0q))
             {
-                LOG_INFO("BiCGStab breakdown: (r0,q) is zero");
+                LOG_INFO("BiCGStab breakdown: (r0,q) is zero or non-finite");
                 break;
             }
             alpha = rho / r0q;
+            if(!rocalution_is_finite(alpha))
+            {
+                LOG_INFO("BiCGStab breakdown: non-finite alpha");
+                break;
+            }
 
             // r = r - alpha * q
             r->AddScale(*q, -alpha);
@@ -485,8 +495,8 @@ namespace rocalution
             rho_old = rho;
             rho     = r0->Dot(*r);
 
-            // Check rho for zero
-            if(rho == static_cast<ValueType>(0))
+            // The initial rho may have underflowed even if the omega step was valid.
+            if(rho == static_cast<ValueType>(0) || rho_old == static_cast<ValueType>(0))
             {
                 LOG_INFO("BiCGStab rho == 0 !!!");
                 break;

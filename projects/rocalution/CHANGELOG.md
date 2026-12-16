@@ -15,9 +15,12 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * Fixed `Amax()` truncating lengths and indices of real vectors with more than `INT_MAX` local entries on the accelerator.
 * Fixed `FixedPoint::SolveZeroSol()` and `VariablePreconditioner::SolveZeroSol()` passing the previous contents of the output vector to an iterative preconditioner as its initial guess.
 * Fixed `FixedPoint` smoothers and multigrid preconditioners reporting a residual of `1.0` without measuring one. Their residual history is now empty.
+* Fixed `FixedPoint::Solve()` and `SolveZeroSol()` omitting the last update from the iteration count, residual and maximum residual index at the iteration limit. Smoothing still skips residual checks.
 * Fixed Krylov solvers, Chebyshev, `MixedPrecisionDC` and multigrid solvers performing an iteration and changing the initial guess when the maximum number of iterations was zero. Krylov and Chebyshev smoothers now also skip smoothing when configured for zero steps.
 * Fixed `CG`, `CR`, `FCG`, `GMRES`, `FGMRES`, `BiCGStab` and `BiCGStab(l)` reporting false convergence or producing nonfinite solutions when a preconditioner returns a zero correction. `CG` also stops before dividing by a dot product that underflows to zero.
 * Fixed `QMRCGStab` discarding a valid half-step when the stabilization coefficient is zero.
+* Fixed `GMRES` and `FGMRES` overwriting the solution when back substitution produces a nonfinite coefficient. `BiCGStab` and `QMRCGStab` now stop if `alpha` is nonfinite, and `QMRCGStab` also stops before dividing by zero or applying a nonfinite direction scale.
+* Fixed `QMRCGStab` stopping early when its residual estimate meets the tolerance but the actual residual does not. `QMRCGStab` and `FixedPoint` no longer accept a recomputed infinity norm that skipped NaN entries.
 * Fixed `CR` advancing a `VariablePreconditioner` when stopping at the initial residual.
 * Fixed `RecordHistory()` aborting when a solve recorded only the initial residual and took no iterations.
 * Fixed `IterativeLinearSolver::Init()` rejecting a valid pair of iteration limits when the new minimum exceeded the previous maximum. A nonzero initial residual within absolute tolerance no longer bypasses a positive minimum.

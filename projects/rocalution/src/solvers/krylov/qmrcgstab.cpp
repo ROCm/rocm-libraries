@@ -245,6 +245,35 @@ namespace rocalution
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
+    bool QMRCGStab<OperatorType, VectorType, ValueType>::CheckIteration_(const VectorType& rhs,
+                                                                         const VectorType& x,
+                                                                         ValueType         tau)
+    {
+        const int    step     = this->iter_ctrl_.GetIterationCount() + 1;
+        const double estimate = sqrt(static_cast<double>(step)) * std::abs(tau);
+
+        // Confirm convergence in t, preserving the shadow residual r0 and the
+        // recurrence in r if another iteration is needed. A zero tau cannot
+        // be used as a divisor in the next iteration.
+        if(tau == ValueType(0) || step >= this->iter_ctrl_.GetMaximumIterations()
+           || (step >= this->iter_ctrl_.GetMinimumIterations()
+               && this->iter_ctrl_.ConvergenceStatus(estimate) != 0))
+        {
+            const double norm = this->ComputeResidual_(rhs, x, &this->t_);
+            return this->iter_ctrl_.CheckResidual(norm, this->index_) || tau == ValueType(0);
+        }
+
+        if(this->iter_ctrl_.CheckResidual(estimate, this->index_))
+        {
+            // Report the true residual also on divergence or a non-finite estimate.
+            const double norm = this->ComputeResidual_(rhs, x, &this->t_);
+            this->iter_ctrl_.CheckResidualNoCount(norm, this->index_);
+            return true;
+        }
+        return false;
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
     void QMRCGStab<OperatorType, VectorType, ValueType>::SolveNonPrecond_(const VectorType& rhs,
                                                                           VectorType*       x)
     {
@@ -306,8 +335,15 @@ namespace rocalution
             // rho = (r0,r)
             rho = r0->Dot(*r);
 
-            // beta = (rho * alpha) / (rho_old * omega)
-            beta = (rho * alpha) / (rho_old * omega);
+            // Both divisors are nonzero, but their product can underflow.
+            const ValueType denom = rho_old * omega;
+            beta
+                = denom == ValueType(0) ? (rho / rho_old) * (alpha / omega) : (rho * alpha) / denom;
+            if(!rocalution_is_finite(beta))
+            {
+                LOG_INFO("QMRCGStab breakdown: non-finite beta");
+                break;
+            }
 
             // p = r + beta * (p - omega * v)
             p->AddScale(*v, -omega);
@@ -328,6 +364,12 @@ namespace rocalution
 
             // alpha = (r0,r) / (r0,v)
             alpha = rho / rho_old;
+            // The first quasi-minimization divides the previous direction by alpha.
+            if(alpha == static_cast<ValueType>(0) || !rocalution_is_finite(alpha))
+            {
+                LOG_INFO("QMRCGStab alpha == 0 or non-finite !!!");
+                break;
+            }
 
             // r = r - alpha * v
             r->AddScale(*v, -alpha);
@@ -348,7 +390,13 @@ namespace rocalution
             eta1 = c * c * alpha;
 
             // d = p + theta2 * theta2 * eta2 / alpha * d
-            d->ScaleAdd(theta2sq * eta2 / alpha, *p);
+            const ValueType scale1 = theta2sq * eta2 / alpha;
+            if(!rocalution_is_finite(scale1) || !rocalution_is_finite(eta1))
+            {
+                LOG_INFO("QMRCGStab breakdown in the first direction update");
+                break;
+            }
+            d->ScaleAdd(scale1, *p);
 
             // x = x + eta1 * d
             x->AddScale(*d, eta1);
@@ -362,9 +410,11 @@ namespace rocalution
             const ValueType tt = t->Dot(*t);
             omega              = tt == static_cast<ValueType>(0) ? tt : r->Dot(*t) / tt;
 
-            if(omega == static_cast<ValueType>(0))
+            const ValueType scale2 = omega == ValueType(0) ? omega : theta1sq * eta1 / omega;
+            if(omega == ValueType(0) || !rocalution_is_finite(omega)
+               || !rocalution_is_finite(scale2) || tau1 == ValueType(0))
             {
-                LOG_INFO("QMRCGStab omega == 0 !!!");
+                LOG_INFO("QMRCGStab omega == 0 or invalid second direction");
 
                 // x has moved along d, so the first half step counts as an iteration
                 // residual <= sqrt(#iter+1) * |tau1|
@@ -375,7 +425,7 @@ namespace rocalution
             }
 
             // d = r + theta1 * theta1 * eta1 / omega * d
-            d->ScaleAdd(theta1sq * eta1 / omega, *r);
+            d->ScaleAdd(scale2, *r);
 
             // r = r - omega * t
             r->AddScale(*t, -omega);
@@ -398,22 +448,14 @@ namespace rocalution
             // x = x + eta2 * d
             x->AddScale(*d, eta2);
 
-            // residual <= sqrt(#iter+1) * |tau2|
-            res_norm = sqrt(static_cast<double>(this->iter_ctrl_.GetIterationCount() + 1))
-                       * std::abs(tau2);
-
-            if(this->iter_ctrl_.CheckResidual(res_norm, this->index_))
+            if(this->CheckIteration_(rhs, *x, tau2))
             {
-                break;
+                return;
             }
         }
 
-        // Compute final residual
-        op->Apply(*x, r0);
-        r0->ScaleAdd(static_cast<ValueType>(-1), rhs);
-
         // The last iteration is already counted
-        res_norm = std::abs(this->Norm_(*r0));
+        res_norm = this->ComputeResidual_(rhs, *x, t);
         this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
 
         log_debug(this, "QMRCGStab::SolveNonPrecond_()", " #*# end");
@@ -483,8 +525,15 @@ namespace rocalution
             // rho = (r0,r)
             rho = r0->Dot(*r);
 
-            // beta = (rho * alpha) / (rho_old * omega)
-            beta = (rho * alpha) / (rho_old * omega);
+            // Both divisors are nonzero, but their product can underflow.
+            const ValueType denom = rho_old * omega;
+            beta
+                = denom == ValueType(0) ? (rho / rho_old) * (alpha / omega) : (rho * alpha) / denom;
+            if(!rocalution_is_finite(beta))
+            {
+                LOG_INFO("QMRCGStab breakdown: non-finite beta");
+                break;
+            }
 
             // p = r + beta * (p - omega * v)
             p->AddScale(*v, -omega);
@@ -508,6 +557,12 @@ namespace rocalution
 
             // alpha = (r0,r) / (r0,v)
             alpha = rho / rho_old;
+            // The first quasi-minimization divides the previous direction by alpha.
+            if(alpha == static_cast<ValueType>(0) || !rocalution_is_finite(alpha))
+            {
+                LOG_INFO("QMRCGStab alpha == 0 or non-finite !!!");
+                break;
+            }
 
             // r = r - alpha * v
             r->AddScale(*v, -alpha);
@@ -528,7 +583,13 @@ namespace rocalution
             eta1 = c * c * alpha;
 
             // d = p + theta2 * theta2 * eta2 / alpha * d
-            d->ScaleAdd(theta2sq * eta2 / alpha, *z);
+            const ValueType scale1 = theta2sq * eta2 / alpha;
+            if(!rocalution_is_finite(scale1) || !rocalution_is_finite(eta1))
+            {
+                LOG_INFO("QMRCGStab breakdown in the first direction update");
+                break;
+            }
+            d->ScaleAdd(scale1, *z);
 
             // x = x + eta1 * d
             x->AddScale(*d, eta1);
@@ -545,9 +606,11 @@ namespace rocalution
             const ValueType tt = t->Dot(*t);
             omega              = tt == static_cast<ValueType>(0) ? tt : t->Dot(*r) / tt;
 
-            if(omega == static_cast<ValueType>(0))
+            const ValueType scale2 = omega == ValueType(0) ? omega : theta1sq * eta1 / omega;
+            if(omega == ValueType(0) || !rocalution_is_finite(omega)
+               || !rocalution_is_finite(scale2) || tau1 == ValueType(0))
             {
-                LOG_INFO("QMRCGStab omega == 0 !!!");
+                LOG_INFO("QMRCGStab omega == 0 or invalid second direction");
 
                 // x has moved along d, so the first half step counts as an iteration
                 // residual <= sqrt(#iter+1) * |tau1|
@@ -558,7 +621,7 @@ namespace rocalution
             }
 
             // d = r + theta1 * theta1 * eta1 / omega * d
-            d->ScaleAdd(theta1sq * eta1 / omega, *z);
+            d->ScaleAdd(scale2, *z);
 
             // r = r - omega * t
             r->AddScale(*t, -omega);
@@ -581,22 +644,14 @@ namespace rocalution
             // x = x + eta2 * d
             x->AddScale(*d, eta2);
 
-            // residual <= sqrt(#iter+1) * |tau2|
-            res_norm = sqrt(static_cast<double>(this->iter_ctrl_.GetIterationCount() + 1))
-                       * std::abs(tau2);
-
-            if(this->iter_ctrl_.CheckResidual(res_norm, this->index_))
+            if(this->CheckIteration_(rhs, *x, tau2))
             {
-                break;
+                return;
             }
         }
 
-        // Compute final residual
-        op->Apply(*x, r0);
-        r0->ScaleAdd(static_cast<ValueType>(-1), rhs);
-
         // The last iteration is already counted
-        res_norm = std::abs(this->Norm_(*r0));
+        res_norm = this->ComputeResidual_(rhs, *x, t);
         this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
 
         log_debug(this, "QMRCGStab::SolvePrecond_()", " #*# end");

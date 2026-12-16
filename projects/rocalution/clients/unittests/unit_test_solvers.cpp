@@ -2639,6 +2639,8 @@ TYPED_TEST(solvers, qmrcgstab_keeps_the_last_valid_step_at_breakdown)
     using T = typename TypeParam::value_type;
     // (r0, A p) = 0 at the start of the second iteration
     const Vec<T> shadow_breakdown = {1, 0, 0, 0, 1, -2, 0, -1, 1};
+    // r = (0,-1/2,1/2): (r0,r) = 0 but (r0,A p) = 1/2, so alpha = 0.
+    const Vec<T> zero_alpha = {1, 0, 1, 1, 1, 0, 0, 1, 1};
     // Singular: A s = 0 for the second half step residual s
     const Vec<T> step_breakdown = {1, 1, -1, 1, 1, -1, -1, 0, 1};
     // s = (0,-1,-1) is orthogonal to A s = (-2,0,0), so omega is zero.
@@ -2658,6 +2660,11 @@ TYPED_TEST(solvers, qmrcgstab_keeps_the_last_valid_step_at_breakdown)
             shadow_breakdown,
             {-1, 0, -1},
             qmrcgstab_iterate(shadow_breakdown, {-1, 0, -1}, Vec<T>(3, 0), 1, identity<T>),
+            1},
+           {"alpha == 0",
+            zero_alpha,
+            {1, 0, 0},
+            qmrcgstab_iterate(zero_alpha, {1, 0, 0}, Vec<T>(3, 0), 1, identity<T>),
             1},
            {"omega == 0",
             step_breakdown,
@@ -3242,6 +3249,241 @@ namespace
         void MoveToHostLocalData_(void) override {}
         void MoveToAcceleratorLocalData_(void) override {}
     };
+
+    template <typename P>
+    class solver_breakdown : public solvers<P>
+    {
+    };
+}
+
+TYPED_TEST_SUITE(solver_breakdown, WithBackends<FloatingTypes>, TypedName);
+
+TYPED_TEST(solver_breakdown, gmres_and_fgmres_keep_only_the_nonsingular_columns)
+{
+    using T = typename TypeParam::value_type;
+    for(const Method<T>& m : {with_basis<GMRES<T>>("GMRES", 3), with_basis<FGMRES<T>>("FGMRES", 3)})
+    {
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(m.name);
+            SCOPED_TRACE(precond);
+            // A e1 = 0: no usable column. For A e1 = (1,1) and A e2 = 0,
+            // the first column gives x = e1/2 before the second one breaks down.
+            for(bool first : {true, false})
+            {
+                SCOPED_TRACE(first);
+                const Vec<T>  D = first ? Vec<T>{0, 1, 0, 0} : Vec<T>{1, 0, 1, 0};
+                auto          A = this->make(from_dense(2, 2, D));
+                CopySolver<T> identity;
+                auto          solver = m.make();
+                solver->Init(0, 1e-6, 1e8, 60);
+                set_up(*solver, m, *A, precond ? &identity : nullptr);
+
+                const Outcome<T> out = solve(*solver, *A, {1, 0}, {0, 0});
+                EXPECT_EQ(out.status, 0);
+                EXPECT_EQ(out.iterations, first ? 0 : 1);
+                expect_near(out.x, Vec<T>{first ? T(0) : T(0.5), 0}, tol<T>());
+                EXPECT_NEAR(out.residual, first ? 1.0 : std::sqrt(0.5), tol<T>());
+            }
+        }
+    }
+}
+
+TYPED_TEST(solvers, gmres_and_fgmres_keep_a_finite_iterate_on_an_indefinite_diagonal)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(diagonal(Vec<T>{1, -1}));
+    for(const Method<T>& m : {method<GMRES<T>>("GMRES"), method<FGMRES<T>>("FGMRES")})
+    {
+        SCOPED_TRACE(m.name);
+        auto solver = m.make();
+        solver->Init(0, 1e-6, 1e8, 60);
+        set_up(*solver, m, *A, nullptr);
+        const Outcome<T> out = solve(*solver, *A, {1, 1}, {0, 0});
+        EXPECT_TRUE(out.status == 1 || out.status == 2);
+        expect_near(out.x, Vec<T>{1, -1}, 2e-6);
+        EXPECT_NEAR(out.residual, std::hypot(1 - out.x[0], 1 + out.x[1]), tol<T>());
+    }
+}
+
+TYPED_TEST(solvers, gmres_and_fgmres_reject_an_overflowing_back_substitution)
+{
+    using T = typename TypeParam::value_type;
+    // The projected pivot is nonzero, but 8 / min is not representable.
+    auto A = this->make(diagonal(Vec<T>{std::numeric_limits<T>::min(), 1}));
+    for(const Method<T>& m : {method<GMRES<T>>("GMRES"), method<FGMRES<T>>("FGMRES")})
+    {
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(m.name);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            auto          solver = m.make();
+            solver->Init(0, 1e-6, 1e8, 60);
+            set_up(*solver, m, *A, precond ? &identity : nullptr);
+            const Outcome<T> out = solve(*solver, *A, {8, 0}, {0, 0});
+            EXPECT_EQ(out.x, Vec<T>(2, 0));
+            EXPECT_EQ(out.status, 0);
+            EXPECT_EQ(out.residual, 8);
+        }
+    }
+}
+
+TYPED_TEST(solvers, bicgstab_and_qmrcgstab_reject_an_overflowing_alpha)
+{
+    using T = typename TypeParam::value_type;
+    // x = (0,8) solves the system, but alpha = 64 / (8 * min) overflows.
+    auto A = this->make(from_dense(2, 2, Vec<T>{std::numeric_limits<T>::min() / 8, 1, 1, 0}));
+    for(const Method<T>& m : {method<BiCGStab<T>>("BiCGStab"), method<QMRCGStab<T>>("QMRCGStab")})
+    {
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(m.name);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            auto          solver = m.make();
+            solver->Init(0, 1e-6, 1e8, 60);
+            set_up(*solver, m, *A, precond ? &identity : nullptr);
+            const Outcome<T> out = solve(*solver, *A, {8, 0}, {0, 0});
+            EXPECT_EQ(out.x, Vec<T>(2, 0));
+            EXPECT_EQ(out.iterations, 0);
+            EXPECT_EQ(out.status, 0);
+            EXPECT_EQ(out.residual, 8);
+        }
+    }
+}
+
+TYPED_TEST(solver_breakdown, bicgstab_keeps_the_initial_guess_when_the_alpha_denominator_is_zero)
+{
+    using T = typename TypeParam::value_type;
+    for(T sign : {T(1), T(-1)})
+    {
+        auto A = this->make(from_dense(2, 2, Vec<T>{0, 1, sign, 0}));
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(sign);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            BiCGStab<T>   solver;
+            solver.Init(0, 1e-10, 1e8, 100);
+            set_up(solver, method<BiCGStab<T>>("BiCGStab"), *A, precond ? &identity : nullptr);
+
+            // r0 = e1, so A p is orthogonal to r0 for either sign.
+            const Vec<T>     x0  = {1, 2};
+            const Outcome<T> out = solve(solver, *A, {3, sign}, x0);
+            EXPECT_EQ(out.x, x0);
+            EXPECT_EQ(out.iterations, 0);
+            EXPECT_EQ(out.status, 0);
+            EXPECT_EQ(out.residual, 1);
+        }
+    }
+}
+
+TYPED_TEST(solvers, bicgstab_can_complete_the_omega_step_after_rho_underflows)
+{
+    using T = typename TypeParam::value_type;
+    // rho = b^2 underflows, but b * A b, omega and x = b / A are representable.
+    const int   e = std::is_same_v<T, float> ? 40 : 300;
+    auto        A = this->make(diagonal(Vec<T>{std::ldexp(T(1), e)}));
+    BiCGStab<T> solver;
+    solver.Init(0, 1e-6, 1e8, 10);
+    solver.SetResidualNorm(1);
+    set_up(solver, method<BiCGStab<T>>("BiCGStab"), *A, nullptr);
+    const Outcome<T> out = solve(solver, *A, {std::ldexp(T(1), -2 * e)}, {0});
+    EXPECT_EQ(out.status, 1);
+    EXPECT_EQ(out.x, Vec<T>{std::ldexp(T(1), -3 * e)});
+}
+
+TYPED_TEST(solver_breakdown, qmrcgstab_keeps_the_first_half_step_when_omega_is_zero)
+{
+    using T = typename TypeParam::value_type;
+    // s = (0,-1), A s = (-1,0): the numerator of omega vanishes, not its denominator.
+    auto A = this->make(from_dense(2, 2, Vec<T>{1, 1, 1, 0}));
+    for(bool precond : {false, true})
+    {
+        SCOPED_TRACE(precond);
+        CopySolver<T> identity;
+        QMRCGStab<T>  solver;
+        solver.Init(0, 1e-6, 1e8, 60);
+        set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
+        const Outcome<T> out = solve(solver, *A, {1, 0}, {0, 0});
+        EXPECT_EQ(out.iterations, 1);
+        EXPECT_EQ(out.status, 0);
+        expect_near(out.x, Vec<T>{T(0.5), 0}, tol<T>());
+        EXPECT_NEAR(out.residual, std::sqrt(0.5), tol<T>());
+    }
+}
+
+TYPED_TEST(solvers, qmrcgstab_keeps_the_half_step_when_the_direction_scale_overflows)
+{
+    using T   = typename TypeParam::value_type;
+    const T a = std::ldexp(T(1), std::is_same_v<T, float> ? -100 : -800);
+    auto    A = this->make(from_dense(2, 2, Vec<T>{a, 1, a, a}));
+    for(bool precond : {false, true})
+    {
+        SCOPED_TRACE(precond);
+        CopySolver<T> identity;
+        QMRCGStab<T>  solver;
+        solver.Init(0, 1e-6, 1e8, 10);
+        set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
+        // omega = a is nonzero but eta1 / omega = 1 / (2 a^2) overflows.
+        const Outcome<T> out = solve(solver, *A, {1, 0}, {0, 0});
+        EXPECT_EQ(out.status, 0);
+        EXPECT_EQ(out.iterations, 1);
+        EXPECT_NEAR(a * out.x[0], 0.5, tol<T>());
+        EXPECT_EQ(out.x[1], 0);
+        EXPECT_NEAR(out.residual, std::sqrt(0.5), tol<T>());
+    }
+}
+
+TYPED_TEST(solvers, qmrcgstab_continues_when_the_true_residual_rejects_the_estimate)
+{
+    using T = typename TypeParam::value_type;
+    // Scaling A up and b down also makes rho_old * omega underflow on step two,
+    // even though both factors and beta are representable.
+    for(int e : {0, std::is_same_v<T, float> ? 40 : 300})
+    {
+        SCOPED_TRACE(e);
+        const T a = std::ldexp(T(1), e);
+        const T b = std::ldexp(T(1), -3 * e / 2);
+        auto    A = this->make(from_dense(2, 2, Vec<T>{a, a, a, 2 * a}));
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            QMRCGStab<T>  solver;
+            // After one step the relative estimate is 1/sqrt(7), but the true ratio is sqrt(13)/7.
+            solver.Init(0, 0.4, 1e8, 10);
+            set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
+            const Outcome<T> out = solve(solver, *A, {b, 0}, {0, 0});
+            EXPECT_TRUE(out.status == 1 || out.status == 2);
+            EXPECT_EQ(out.iterations, 2);
+            EXPECT_NEAR(out.x[0] * a / b, 2, tol<T>());
+            EXPECT_NEAR(out.x[1] * a / b, -1, tol<T>());
+            EXPECT_LE(out.residual / b, tol<T>());
+        }
+    }
+}
+
+TYPED_TEST(solvers, qmrcgstab_reports_convergence_only_for_a_small_true_residual)
+{
+    using T        = typename TypeParam::value_type;
+    const Vec<T> D = {-1, -1, -1, 2, 0, 0, 1, 0, -1};
+    const Vec<T> b = {0, 2, -1};
+    auto         A = this->make(from_dense(3, 3, D));
+    QMRCGStab<T> solver;
+    solver.Init(0, 1e-6, 1e8, 60);
+    set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, nullptr);
+
+    // Rounding can make omega zero in the third iteration, or the solve can finish.
+    const Outcome<T> out = solve(solver, *A, b, Vec<T>(3, 0));
+    const T          res = norm(residual(D, b, out.x));
+    ASSERT_TRUE(std::isfinite(res));
+    EXPECT_NEAR(out.residual, res, tol<T>());
+    if(out.status == 1 || out.status == 2)
+    {
+        EXPECT_LE(out.residual, 1e-6 * norm(b));
+    }
 }
 
 TYPED_TEST(solvers, the_defaults_of_solver_build_rebuild_and_clear_its_state)
@@ -3449,6 +3691,64 @@ TYPED_TEST(solvers, fixed_point_iterates_follow_the_relaxed_richardson_recurrenc
             }
         }
     }
+}
+
+TYPED_TEST(solvers, fixed_point_reports_the_last_update_at_the_iteration_limit)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(from_dense(2, 2, Vec<T>{2, 1, 1, 2}));
+    auto b  = make_local_vector(*A, Vec<T>{1, 0});
+    for(int k : {1, 2, 5})
+    {
+        SCOPED_TRACE(k);
+        Jacobi<T>     jacobi;
+        FixedPoint<T> solver;
+        solver.Init(0, 0, 1e8, k);
+        solver.SetResidualNorm(3);
+        set_up(solver, fixed_point<T>(), *A, &jacobi);
+
+        // Each Jacobi update swaps the residual components and halves their magnitude.
+        auto x = make_local_vector(*A, Vec<T>{2, -1});
+        solver.Solve(*b, x.get());
+        EXPECT_EQ(solver.GetSolverStatus(), 4);
+        EXPECT_EQ(solver.GetIterationCount(), k);
+        EXPECT_EQ(solver.GetCurrentResidual(), std::ldexp(2.0, -k));
+        EXPECT_EQ(solver.GetAmaxResidualIndex(), k % 2);
+
+        solver.SolveZeroSol(*b, x.get());
+        EXPECT_EQ(solver.GetSolverStatus(), 4);
+        EXPECT_EQ(solver.GetIterationCount(), k);
+        EXPECT_EQ(solver.GetCurrentResidual(), std::ldexp(1.0, -k));
+        EXPECT_EQ(solver.GetAmaxResidualIndex(), k % 2);
+
+        // Convergence on the final update takes precedence over the iteration limit.
+        solver.InitTol(std::ldexp(1.0, -k), 0, 1e8);
+        solver.SolveZeroSol(*b, x.get());
+        EXPECT_EQ(solver.GetIterationCount(), k);
+        EXPECT_EQ(solver.GetSolverStatus(), 1);
+    }
+}
+
+TYPED_TEST(solvers, fixed_point_does_not_accept_a_nan_residual_in_the_infinity_norm)
+{
+    using T         = typename TypeParam::value_type;
+    const T       d = std::numeric_limits<T>::min();
+    auto          A = this->make(from_dense(2, 2, Vec<T>{d, -1, -1, d}));
+    auto          b = make_local_vector(*A, Vec<T>{8, 8});
+    auto          x = make_local_vector(*A, Vec<T>{0, 0});
+    Jacobi<T>     jacobi;
+    FixedPoint<T> solver;
+    solver.Init(0, 0, 1e8, 1);
+    solver.SetResidualNorm(3);
+    set_up(solver, fixed_point<T>(), *A, &jacobi);
+
+    // Jacobi overflows both entries, so A x contains Inf - Inf.
+    solver.Solve(*b, x.get());
+    EXPECT_EQ(solver.GetSolverStatus(), 0);
+    EXPECT_FALSE(std::isfinite(solver.GetCurrentResidual()));
+    solver.SolveZeroSol(*b, x.get());
+    EXPECT_EQ(solver.GetSolverStatus(), 0);
+    EXPECT_FALSE(std::isfinite(solver.GetCurrentResidual()));
 }
 
 TYPED_TEST(solvers, fixed_point_solve_zero_sol_returns_zero_when_it_does_not_iterate)
@@ -4302,6 +4602,17 @@ TEST(iteration_control, a_recomputed_residual_supersedes_estimated_convergence)
     EXPECT_EQ(control.GetSolverStatus(), 0);
     EXPECT_EQ(control.GetIterationCount(), 1);
     EXPECT_EQ(control.GetCurrentResidual(), 0.125);
+
+    for(double res :
+        {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
+    {
+        ASSERT_TRUE(control.InitResidual(1));
+        ASSERT_TRUE(control.CheckResidual(1e-8));
+        ASSERT_EQ(control.GetSolverStatus(), 2);
+        EXPECT_TRUE(control.CheckResidualNoCount(res));
+        EXPECT_EQ(control.GetSolverStatus(), 0);
+        EXPECT_EQ(control.GetIterationCount(), 1);
+    }
 }
 
 TEST(iteration_control, non_finite_values_are_reported_and_stop_the_iteration)

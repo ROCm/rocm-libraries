@@ -251,6 +251,21 @@ namespace rocalution
         this->reached_       = 0;
     }
 
+    int IterationControl::ConvergenceStatus(double res) const
+    {
+        if(std::abs(res) <= this->absolute_tol_)
+        {
+            return 1;
+        }
+
+        if(this->relative_baseline_ != 0.0 && res / this->relative_baseline_ <= this->relative_tol_)
+        {
+            return 2;
+        }
+
+        return 0;
+    }
+
     bool IterationControl::CheckResidualNoCount(double res, int64_t index)
     {
         this->UpdateResidual(res, index);
@@ -263,18 +278,11 @@ namespace rocalution
             return true;
         }
 
-        const double baseline = this->relative_baseline_;
         if(this->iteration_ >= this->minimum_iter_)
         {
-            if(std::abs(res) <= this->absolute_tol_)
+            this->reached_ = this->ConvergenceStatus(res);
+            if(this->reached_ != 0)
             {
-                this->reached_ = 1;
-                return true;
-            }
-
-            if(baseline != 0.0 && res / baseline <= this->relative_tol_)
-            {
-                this->reached_ = 2;
                 return true;
             }
 
@@ -285,7 +293,8 @@ namespace rocalution
             }
         }
 
-        if(baseline != 0.0 && res / baseline >= this->divergence_tol_)
+        if(this->relative_baseline_ != 0.0
+           && res / this->relative_baseline_ >= this->divergence_tol_)
         {
             this->reached_ = 3;
             return true;

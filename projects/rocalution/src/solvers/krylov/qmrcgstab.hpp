@@ -70,6 +70,8 @@ namespace rocalution
         virtual void MoveToAcceleratorLocalData_(void);
 
     private:
+        bool CheckIteration_(const VectorType& rhs, const VectorType& x, ValueType tau);
+
         VectorType r0_, r_;
         VectorType t_, p_;
         VectorType v_, d_;

@@ -85,6 +85,9 @@ namespace rocalution
         // Finish with a norm that cannot be compared to the initial residual.
         bool FinalizeAbsoluteResidual(double res);
 
+        // Test the tolerances without committing an estimate or counting an iteration.
+        int ConvergenceStatus(double res) const;
+
         // Clear (reset)
         ROCALUTION_EXPORT
         void Clear(void);

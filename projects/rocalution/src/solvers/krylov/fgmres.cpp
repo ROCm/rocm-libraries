@@ -335,6 +335,7 @@ namespace rocalution
         while(true)
         {
             // Normalize v_0
+            const double cycle_residual = std::abs(r[0]);
             v[0]->Scale(one / r[0]);
 
             // Arnoldi iteration
@@ -387,9 +388,9 @@ namespace rocalution
 
                 // A zero pivot invalidates the residual estimate and the backsolve.
                 // Keep only the preceding nonsingular columns.
-                if(H[ii] == static_cast<ValueType>(0))
+                if(H[ii] == static_cast<ValueType>(0) || !rocalution_is_finite(H[ii]))
                 {
-                    LOG_INFO("FGMRES breakdown: zero Hessenberg pivot");
+                    LOG_INFO("FGMRES breakdown: zero or non-finite Hessenberg pivot");
                     if(i == 0)
                     {
                         return;
@@ -412,6 +413,13 @@ namespace rocalution
             for(int j = i - 1; j >= 0; --j)
             {
                 r[j] /= H[DENSE_IND(j, j, size + 1, size)];
+                if(!rocalution_is_finite(r[j]))
+                {
+                    // x is still the iterate from the start of this cycle.
+                    LOG_INFO("FGMRES breakdown: non-finite solution coefficient");
+                    this->iter_ctrl_.CheckResidualNoCount(cycle_residual);
+                    return;
+                }
 
                 for(int k = 0; k < j; ++k)
                 {
@@ -499,6 +507,7 @@ namespace rocalution
         while(true)
         {
             // Normalize v_0
+            const double cycle_residual = std::abs(r[0]);
             v[0]->Scale(one / r[0]);
 
             // Arnoldi iteration
@@ -553,9 +562,9 @@ namespace rocalution
                 this->ApplyGivensRotation_(c[i], s[i], H[ii], H[ip1i]);
 
                 // A zero correction gives a singular column, not convergence.
-                if(H[ii] == static_cast<ValueType>(0))
+                if(H[ii] == static_cast<ValueType>(0) || !rocalution_is_finite(H[ii]))
                 {
-                    LOG_INFO("FGMRES breakdown: zero Hessenberg pivot");
+                    LOG_INFO("FGMRES breakdown: zero or non-finite Hessenberg pivot");
                     if(i == 0)
                     {
                         return;
@@ -578,6 +587,13 @@ namespace rocalution
             for(int j = i - 1; j >= 0; --j)
             {
                 r[j] /= H[DENSE_IND(j, j, size + 1, size)];
+                if(!rocalution_is_finite(r[j]))
+                {
+                    // x is still the iterate from the start of this cycle.
+                    LOG_INFO("FGMRES breakdown: non-finite solution coefficient");
+                    this->iter_ctrl_.CheckResidualNoCount(cycle_residual);
+                    return;
+                }
 
                 for(int k = 0; k < j; ++k)
                 {
