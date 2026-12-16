@@ -23,6 +23,7 @@ category) and runs each one with validation off. The output directory gets:
   `skipped` on a GPU the entry does not support, or `not run`), written as the run goes.
   Runs into the same directory add their entries to it (an entry run again replaces its
   earlier record), and the GEMM baseline and the plots use the CSVs of these entries only;
+- `plan_cache.bin`: the kernels the contractions selected (see `--plan-cache-file`);
 - `gemm_baseline.csv`: the GEMM baseline (see below).
 
 Options:
@@ -33,6 +34,7 @@ Options:
 | `--binary NAME --config FILE` | run one test client with a config instead of the bench entries (entry `NAME custom <config name>`) |
 | `--hot-runs`, `--cold-runs`, `--min-bench-ms` | timed calls, untimed calls before them, and the minimum time of the timed calls (default 5, 1 and 100 ms) |
 | `--flush-mb MIB` / `--flush-batch-count N` | cache flushing: the timing loop cycles through copies of the operands. Set `--flush-mb` to about twice the L2 plus memory-side cache |
+| `--plan-cache-file FILE\|none` | plan cache file of the contraction clients (default `plan_cache.bin` in the output directory): the bench contractions select kernels with `HIPTENSOR_ALGO_DEFAULT`, which times every candidate with the Composable Kernel backend, and the file keeps the selections, so a run into the same directory selects only new problems. A cached kernel is used whatever the algorithm of a config, so run configs of other algorithms into another directory. Delete the file after a library or GPU change |
 | `--freq` / `--freq-all` | report the clocks of each result (`HIPTENSOR_BENCH_FREQ`, `_FREQ_ALL`); needs a build with AMD SMI |
 | `--backend auto\|ck\|rocke` | `HIPTENSOR_BACKEND` of the runs |
 | `--gemm-baseline auto\|hipblaslt\|rocblas\|hipblas\|none` | tool of the GEMM baseline (default `auto`) |

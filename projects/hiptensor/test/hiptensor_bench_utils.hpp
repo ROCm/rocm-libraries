@@ -105,6 +105,23 @@ namespace hiptensor
 
         PlanKernelInfo planKernelInfo(hiptensorPlan_t plan);
 
+        // Plan cache file (--plan_cache_file). Brute-force kernel selection
+        // (HIPTENSOR_ALGO_DEFAULT) times every candidate kernel, which can take much longer than
+        // the benchmark itself. A handle's plan cache keeps the kernel selected for a problem, and
+        // the file keeps it across handles and runs, so each problem is selected once per GPU and
+        // build. A kernel the build does not have is selected again.
+
+        // Plan cache lines of a handle with a plan cache file: room for every problem of a run.
+        constexpr uint32_t kBenchPlanCacheLines = 1u << 16;
+
+        // With a plan cache file, enlarges the plan cache of a new handle and reads the file into
+        // it, when the file exists. Warns when it cannot.
+        void readPlanCache(hiptensorHandle_t handle);
+
+        // With a plan cache file, writes the plan cache of the handle to it: the lines it read and
+        // the kernels selected since (a contraction's kernel is cached when it first runs).
+        void writePlanCache(hiptensorHandle_t handle);
+
         // Creates a plan and measures the host time hiptensorCreatePlan takes, kernel
         // selection included.
         hiptensorStatus_t createPlanTimed(hiptensorHandle_t                    handle,
