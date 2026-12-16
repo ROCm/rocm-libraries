@@ -615,8 +615,11 @@ namespace
                         int                        max_grid_x,
                         std::vector<double>&       y)
     {
-        const int64_t m   = A.m;
-        const int64_t nnz = static_cast<int64_t>(A.col_ind.size());
+        const int64_t             m     = A.m;
+        const int64_t             nnz   = static_cast<int64_t>(A.col_ind.size());
+        const rocsparse_indextype itype = sizeof(rocsparse_int) == sizeof(int64_t)
+                                              ? rocsparse_indextype_i64
+                                              : rocsparse_indextype_i32;
 
         std::vector<rocsparse_int> row_ptr;
         std::vector<rocsparse_int> col_ind;
@@ -655,8 +658,8 @@ namespace
                                              d_row_ptr.ptr,
                                              d_col_ind.ptr,
                                              d_val.ptr,
-                                             rocsparse_indextype_i32,
-                                             rocsparse_indextype_i32,
+                                             itype,
+                                             itype,
                                              rocsparse_index_base_zero,
                                              rocsparse_datatype_f64_r),
                   rocsparse_status_success);
@@ -781,7 +784,7 @@ TEST(internal_level2_csrsv_grid_x_chunk, sptrsv_batched_small_grids)
         }
     }
 
-    for(int grid : {2, row_blocks(A.m) - 1})
+    for(int grid : {2, static_cast<int>(row_blocks(A.m) - 1)})
     {
         std::vector<double> got;
         ASSERT_NO_FATAL_FAILURE(sptrsv_batched(A, batch_count, alpha, x, grid, got));
