@@ -40,11 +40,13 @@ def _packed_lengths(
     *,
     q_tokens: int,
     kv_tokens: int,
+    device: int | None,
 ) -> tuple[list[int], list[int]]:
     """Check both ``cu_seqlens`` arrays of a packed launch; return the lengths.
 
     Each array must be a contiguous int32 ``[batch + 1]`` array (anything
-    :func:`rocke.runtime.device_array.array_info` describes). Its first offset is
+    :func:`rocke.runtime.device_array.array_info` describes) on ``device``, the
+    launch's q device (the kernel dereferences the offsets). Its first offset is
     0, it never decreases, and its last offset is the packed tensor's token count
     (``q_tokens`` for ``cu_seqlens_q``, ``kv_tokens`` for ``cu_seqlens_kv``).
     Every sequence length is at most the spec's maximum (``seqlen_q`` /
@@ -64,6 +66,10 @@ def _packed_lengths(
         tile = getattr(spec, tile_name)
         maximum = getattr(spec, maximum_name)
         info = array_info(offsets_array)
+        if info.device != device:
+            raise _offsets_failure(
+                f"{name}.device={info.device}, expected q's device {device}"
+            )
         if info.dtype != "i32":
             raise _offsets_failure(f"{name}.dtype={info.dtype!r}, expected 'i32'")
         if info.shape != (spec.batch + 1,):
@@ -112,45 +118,55 @@ def validate_varlen_offsets(
     *,
     q_tokens: int,
     kv_tokens: int,
+    device: int | None,
 ) -> None:
     """Host check of a packed varlen launch's offsets, with or without LSE.
 
     ``q_tokens`` and ``kv_tokens`` are the packed q and K/V tensors' token
-    counts. The offsets must be contiguous int32 ``[batch + 1]`` arrays that
-    start at 0, never decrease and end at those counts, with every sequence
-    length at most the spec's ``seqlen_q`` / ``seqlen_kv`` and a multiple of its
-    ``block_m`` / ``block_n``; a malformed array raises ``ValueError``.
+    counts and ``device`` is q's device. The offsets must be contiguous int32
+    ``[batch + 1]`` arrays on that device that start at 0, never decrease and end
+    at those counts, with every sequence length at most the spec's ``seqlen_q`` /
+    ``seqlen_kv`` and a multiple of its ``block_m`` / ``block_n``; a malformed
+    array raises ``ValueError``.
 
-    Then the empty sequences. With LSE every KV sequence must be nonempty
-    (``ValueError``). Without LSE the packed body zeroes no keyless row and has
-    no empty-KV path, so reject what would come out wrong instead of returning
-    it: a sequence that has queries but a KV length of 0, and, with a sliding
-    window, a sequence whose last query rows see no key
-    (``q_len - kv_len >= window``). A slot with no queries exits before touching
-    KV, so it may have no keys. Both rejections are implementation shortcuts of
-    the packed body, not hardware limits, so they raise ``NotImplementedError``
-    with a NOT_YET_IMPLEMENTED detail. The spec has no sinks with varlen.
+    Then the empty sequences. The prologue always scores KV tile 0, which for a
+    sequence with queries and no keys is the next sequence's keys (or, for the
+    last one, K/V past the packed tensor): with LSE that is a ``ValueError``,
+    without it a ``NotImplementedError`` (``NOT_YET_IMPLEMENTED``). A slot with
+    no queries returns on the query-block bound before it loads K/V or writes a
+    row, so it may have no keys in every path. With a sliding window and neither
+    LSE nor an additive bias, a sequence whose last query rows see no key
+    (``q_len - kv_len >= window``) is a ``NotImplementedError`` too: only the
+    LSE and bias epilogues zero such a row; the plain one stores the mean of V.
+    Both ``NotImplementedError`` refusals are implementation shortcuts of the
+    packed body, not hardware limits. The spec has no sinks with varlen.
     Copies both offset arrays to the host (a device->host sync).
     """
     q_lengths, kv_lengths = _packed_lengths(
-        spec, cu_seqlens_q, cu_seqlens_kv, q_tokens=q_tokens, kv_tokens=kv_tokens
+        spec,
+        cu_seqlens_q,
+        cu_seqlens_kv,
+        q_tokens=q_tokens,
+        kv_tokens=kv_tokens,
+        device=device,
     )
-    if spec.emit_lse:
-        for index, kv_len in enumerate(kv_lengths):
-            if kv_len == 0:
+    window = spec.sliding_window
+    # The additive bias is a field of the arch specs (gfx942, gfx950), not of the
+    # shared AttentionDenseSpec.
+    biased = getattr(spec, "use_additive_bias", False)
+    check_window = window and not spec.emit_lse and not biased
+    for index, (q_len, kv_len) in enumerate(zip(q_lengths, kv_lengths)):
+        if q_len > 0 and kv_len == 0:
+            if spec.emit_lse:
                 raise _offsets_failure(
                     f"cu_seqlens_kv lengths[{index}]=0, expected a nonempty KV "
                     "sequence with emit_lse"
                 )
-        return
-    window = spec.sliding_window
-    for index, (q_len, kv_len) in enumerate(zip(q_lengths, kv_lengths)):
-        if q_len > 0 and kv_len == 0:
             raise NotImplementedError(
                 f"NOT_YET_IMPLEMENTED: packed KV sequence {index} must be nonempty "
                 "without LSE"
             )
-        if window and q_len - kv_len >= window:
+        if check_window and q_len - kv_len >= window:
             raise NotImplementedError(
                 f"NOT_YET_IMPLEMENTED: sequence {index}: sliding_window={window} over "
                 f"q_len={q_len}, kv_len={kv_len} leaves query rows with no key; "
