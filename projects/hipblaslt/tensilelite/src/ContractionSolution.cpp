@@ -2446,6 +2446,13 @@ namespace TensileLite
            && std::find(mxopts.begin(), mxopts.end(), "weight-sharing-xcd-map") != mxopts.end())
             rv.numWorkGroups.x = 192;
 
+        // five-way-split-k.host: the fifth partition records 240 physical workers.
+        const char* mxoptFiveWay = std::getenv("MXOPT_FIVE_WAY_SPLIT_K_HOST");
+        if(mxoptLastArrivalHost(*this, problem) && mxoptFiveWay
+           && std::string(mxoptFiveWay) == "1"
+           && std::find(mxopts.begin(), mxopts.end(), "five-way-split-k") != mxopts.end())
+            rv.numWorkGroups.x = 240;
+
         rv.numWorkItems.x = rv.workGroupSize.x * rv.numWorkGroups.x;
         rv.numWorkItems.y = rv.workGroupSize.y * rv.numWorkGroups.y;
         rv.numWorkItems.z = rv.workGroupSize.z * rv.numWorkGroups.z;
@@ -7619,6 +7626,10 @@ namespace TensileLite
         {
             // last-arrival-splitk.host: the accepted static scheduler uses 144 workers.
             // Applying this before workspace sizing keeps allocation and launch consistent.
+            const char* mxoptFiveWay = std::getenv("MXOPT_FIVE_WAY_SPLIT_K_HOST");
+            if(mxoptN32SplitKHost(self, problem) && mxoptFiveWay && std::string(mxoptFiveWay) == "1"
+               && std::find(self.mxopts.begin(), self.mxopts.end(), "five-way-split-k.n32") != self.mxopts.end())
+                return 200;
             const char* mxoptXcd = std::getenv("MXOPT_SPLITK_XCD_COLOCATION_HOST");
             if(mxoptN32SplitKHost(self, problem) && mxoptXcd && std::string(mxoptXcd) == "1"
                && std::find(self.mxopts.begin(), self.mxopts.end(), "splitk-xcd-colocation.n32") != self.mxopts.end())
