@@ -48,41 +48,38 @@ def fake_mode(request) -> bool:
     return is_fake_mode(request.config)
 
 
-@pytest.fixture(scope="session")
-def sdpa_device(request) -> torch.device:
-    """Return ``cpu`` under ``--fake always-decline``, else ``cuda``."""
-    if is_fake_mode(request.config):
-        return torch.device("cpu")
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA/HIP device not available")
-    try:
-        dev_idx = int(request.getfixturevalue("gpu_id"))
-    except pytest.FixtureLookupError:
-        dev_idx = torch.cuda.current_device()
-    torch.cuda.set_device(dev_idx)
-    return torch.device("cuda", dev_idx)
+_NO_CUDA_EXIT_CODE = 77
 
 
 @pytest.fixture(scope="session")
-def vmm_guard_canary(request, sdpa_device) -> None:
+def vmm_guard_canary(request) -> None:
     """Verify once per worker that HIP VMM guard pages deterministically fault on OOB reads.
 
-    Bypassed under ``--fake always-decline`` without touching ``libamdhip64.so``.
+    Runs in a child subprocess before ``sdpa_device`` or any test touches ``torch.cuda`` in the
+    parent pytest worker so a device-resetting GPU page fault cannot invalidate an open parent
+    HIP context. Bypassed under ``--fake always-decline`` without touching ``libamdhip64.so``.
     """
-    if is_fake_mode(request.config) or sdpa_device.type != "cuda":
+    if is_fake_mode(request.config):
         return
 
+    try:
+        dev_idx: int | None = int(request.getfixturevalue("gpu_id"))
+    except pytest.FixtureLookupError:
+        dev_idx = None
+
     env = _child_env()
-    dev_idx = (
-        sdpa_device.index
-        if sdpa_device.index is not None
-        else torch.cuda.current_device()
+    dev_setup = (
+        f"torch.cuda.set_device({dev_idx})"
+        if dev_idx is not None
+        else "torch.cuda.set_device(torch.cuda.current_device())"
     )
     cmd = [
         sys.executable,
         "-c",
         (
-            f"import torch; torch.cuda.set_device({dev_idx}); "
+            f"import sys, torch; "
+            f"sys.exit({_NO_CUDA_EXIT_CODE}) if not torch.cuda.is_available() else None; "
+            f"{dev_setup}; "
             "from adversarial import guard_page; guard_page.trigger_oob_read_canary()"
         ),
     ]
@@ -112,6 +109,9 @@ def vmm_guard_canary(request, sdpa_device) -> None:
             f"\nstdout tail:\n{stdout_tail}\nstderr tail:\n{stderr_tail}"
         ) from exc
 
+    if proc.returncode == _NO_CUDA_EXIT_CODE:
+        return
+
     stderr = proc.stderr or ""
     if not is_fault(proc.returncode, stderr):
         raise RuntimeError(
@@ -119,3 +119,19 @@ def vmm_guard_canary(request, sdpa_device) -> None:
             f"(rc={proc.returncode}, expected fault rc or any of {GPU_FAULT_MARKERS!r}):\n"
             f"{stderr[-1000:]}"
         )
+
+
+@pytest.fixture(scope="session")
+def sdpa_device(request, vmm_guard_canary) -> torch.device:
+    """Return ``cpu`` under ``--fake always-decline``, else ``cuda``."""
+    del vmm_guard_canary
+    if is_fake_mode(request.config):
+        return torch.device("cpu")
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA/HIP device not available")
+    try:
+        dev_idx = int(request.getfixturevalue("gpu_id"))
+    except pytest.FixtureLookupError:
+        dev_idx = torch.cuda.current_device()
+    torch.cuda.set_device(dev_idx)
+    return torch.device("cuda", dev_idx)

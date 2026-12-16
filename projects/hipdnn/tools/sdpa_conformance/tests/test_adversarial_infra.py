@@ -765,28 +765,33 @@ def test_conftest_sdpa_device(monkeypatch):
                 raise pytest.FixtureLookupError(name, self)
             return self._gpu_id_val
 
+    import inspect
+
     sdpa_device_fn = adv_conftest.sdpa_device.__wrapped__
+    # sdpa_device must depend on vmm_guard_canary so the canary faults in a child
+    # before the parent pytest worker ever opens a HIP context.
+    assert "vmm_guard_canary" in inspect.signature(sdpa_device_fn).parameters
 
     # Fake mode returns CPU regardless of CUDA availability.
-    assert sdpa_device_fn(FakeRequest("always-decline")) == torch.device("cpu")
+    assert sdpa_device_fn(FakeRequest("always-decline"), None) == torch.device("cpu")
 
     # Non-fake without CUDA skips.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(pytest.skip.Exception):
-        sdpa_device_fn(FakeRequest(None))
+        sdpa_device_fn(FakeRequest(None), None)
 
     # Non-fake with CUDA and explicit gpu_id fixture.
     set_calls = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "set_device", set_calls.append)
-    dev = sdpa_device_fn(FakeRequest(None, gpu_id_val=2))
+    dev = sdpa_device_fn(FakeRequest(None, gpu_id_val=2), None)
     assert dev == torch.device("cuda", 2)
     assert set_calls == [2]
 
     # Non-fake with CUDA and missing gpu_id falls back to current_device().
     set_calls.clear()
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 5)
-    dev_fallback = sdpa_device_fn(FakeRequest(None, lookup_error=True))
+    dev_fallback = sdpa_device_fn(FakeRequest(None, lookup_error=True), None)
     assert dev_fallback == torch.device("cuda", 5)
     assert set_calls == [5]
 
@@ -800,10 +805,29 @@ def test_conftest_vmm_guard_canary(monkeypatch):
             return self._fake_val
 
     class FakeRequest:
-        def __init__(self, fake_val):
+        def __init__(self, fake_val, gpu_id_val=None, lookup_error=False):
             self.config = FakeConfig(fake_val)
+            self._gpu_id_val = gpu_id_val
+            self._lookup_error = lookup_error
+
+        def _get_fixturestack(self):
+            return []
+
+        def getfixturevalue(self, name):
+            if self._lookup_error:
+                raise pytest.FixtureLookupError(name, self)
+            return self._gpu_id_val
 
     canary_fn = adv_conftest.vmm_guard_canary.__wrapped__
+
+    # Canary must never touch torch.cuda in the parent worker process.
+    def fail_parent_cuda(*args, **kwargs):
+        raise AssertionError("vmm_guard_canary must not call torch.cuda in parent")
+
+    monkeypatch.setattr(torch.cuda, "is_available", fail_parent_cuda)
+    monkeypatch.setattr(torch.cuda, "current_device", fail_parent_cuda)
+    monkeypatch.setattr(torch.cuda, "set_device", fail_parent_cuda)
+
     run_calls = []
 
     def fail_if_called(*args, **kwargs):
@@ -811,14 +835,12 @@ def test_conftest_vmm_guard_canary(monkeypatch):
         raise AssertionError("subprocess.run should not be called")
 
     monkeypatch.setattr(adv_conftest.subprocess, "run", fail_if_called)
-    canary_fn(FakeRequest("always-decline"), torch.device("cuda", 0))
-    canary_fn(FakeRequest(None), torch.device("cpu"))
+    canary_fn(FakeRequest("always-decline"))
     assert run_calls == []
 
-    # CUDA device with index=None falls back to current_device() and passes _child_env().
+    # With gpu_id fixture, passes set_device(gpu_id) and _child_env() without parent CUDA calls.
     seen_cmds = []
     seen_envs = []
-    monkeypatch.setattr(torch.cuda, "current_device", lambda: 3)
     monkeypatch.setattr(
         adv_conftest,
         "_child_env",
@@ -831,10 +853,26 @@ def test_conftest_vmm_guard_canary(monkeypatch):
         return subprocess.CompletedProcess(cmd, -11, "", "Memory access fault")
 
     monkeypatch.setattr(adv_conftest.subprocess, "run", fake_fault_run)
-    canary_fn(FakeRequest(None), torch.device("cuda"))
+    canary_fn(FakeRequest(None, gpu_id_val=3))
     assert len(seen_cmds) == 1
     assert "torch.cuda.set_device(3)" in seen_cmds[0][-1]
     assert seen_envs[0]["HIP_VISIBLE_DEVICES"] == "3"
+
+    # Without gpu_id fixture, resolves current_device() inside the child subprocess.
+    seen_cmds.clear()
+    canary_fn(FakeRequest(None, lookup_error=True))
+    assert len(seen_cmds) == 1
+    assert "torch.cuda.set_device(torch.cuda.current_device())" in seen_cmds[0][-1]
+
+    # Child exit _NO_CUDA_EXIT_CODE (no GPU) returns cleanly so sdpa_device can skip.
+    monkeypatch.setattr(
+        adv_conftest.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd, adv_conftest._NO_CUDA_EXIT_CODE, "", ""
+        ),
+    )
+    canary_fn(FakeRequest(None, lookup_error=True))
 
     # Non-fault exit raises RuntimeError with stderr diagnostic.
     monkeypatch.setattr(
@@ -843,7 +881,7 @@ def test_conftest_vmm_guard_canary(monkeypatch):
         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", "no fault triggered"),
     )
     with pytest.raises(RuntimeError, match="failed to fault") as exc_info:
-        canary_fn(FakeRequest(None), torch.device("cuda", 1))
+        canary_fn(FakeRequest(None, gpu_id_val=1))
     assert "no fault triggered" in str(exc_info.value)
 
     # TimeoutExpired with both bytes and str stdout/stderr raises RuntimeError cleanly.
@@ -857,7 +895,7 @@ def test_conftest_vmm_guard_canary(monkeypatch):
 
         monkeypatch.setattr(adv_conftest.subprocess, "run", fake_timeout)
         with pytest.raises(RuntimeError, match="timed out") as t_exc:
-            canary_fn(FakeRequest(None), torch.device("cuda", 1))
+            canary_fn(FakeRequest(None, gpu_id_val=1))
         msg = str(t_exc.value)
         want_out = out_val.decode() if isinstance(out_val, bytes) else out_val
         want_err = err_val.decode() if isinstance(err_val, bytes) else err_val
