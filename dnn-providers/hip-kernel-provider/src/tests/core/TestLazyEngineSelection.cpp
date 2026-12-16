@@ -93,11 +93,14 @@
  * The cases that walk the shipped tree or build its engines are TestLazyShippedEngineSelection
  * and the restore case is TestGpuLazyPlanRestore; HIP_KERNEL_PROVIDER_test_categories.yaml runs
  * both from the standard tier up. TestLazyEngineSelection keeps the census check over a
- * synthetic root, which runs in quick.
+ * synthetic root, which runs in quick and starts no runtime.
  *
  * Completion is memoized for the plugin-library load, so every case that observes it starts
- * from a fresh runtime (rediscoverSharedStatesForTesting()) and reads completionState(),
- * which completes nothing.
+ * from a fresh runtime and reads completionState(), which completes nothing.
+ * TestLazyShippedEngineSelection and TestGpuLazyPlanRestore start from
+ * rediscoverSharedStatesForTesting(), which re-validates every descriptor root.
+ * TestLazyDeclineEngineSelection observes the lazy runtime alone, so it starts from
+ * resetLazyRuntimeForTesting(), which reads only the UEDs.
  *
  * The TestLazyDecline* case needs the decline fixture root on the descriptor path from the
  * start of the process (LazyEngineTestSupport.hpp); every other run skips it.
@@ -562,7 +565,8 @@ ShippedSetup shippedSetup()
     return setup;
 }
 
-class TestLazyEngineSelection : public ::testing::Test
+/// A fresh runtime and fresh eager reference states for every case.
+class RediscoveredEngineSelection : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -575,12 +579,12 @@ protected:
 };
 
 /// The cases that walk the shipped tree or build its engines; standard tier.
-class TestLazyShippedEngineSelection : public TestLazyEngineSelection
+class TestLazyShippedEngineSelection : public RediscoveredEngineSelection
 {
 };
 
 /// The plan restore case, which needs a device; standard tier.
-class TestGpuLazyPlanRestore : public TestLazyEngineSelection
+class TestGpuLazyPlanRestore : public RediscoveredEngineSelection
 {
 };
 
@@ -639,7 +643,7 @@ TEST_F(TestLazyShippedEngineSelection, TheEnginesLoadedFromTheProductionRootAreE
 // its engines (a mismatch, an empty shard included, fails), a shard for an architecture the
 // answer does not name is returned as not cross-checked without failing, and a directory that
 // is not an architecture shard is no shard.
-TEST_F(TestLazyEngineSelection, TheCensusCrossChecksNamedShardsAndReportsTheOthers)
+TEST(TestLazyEngineSelection, TheCensusCrossChecksNamedShardsAndReportsTheOthers)
 {
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("lazycensus");
     const auto& root = scratch.path();
@@ -1231,7 +1235,7 @@ protected:
         {
             return;
         }
-        rediscoverSharedStatesForTesting();
+        resetLazyRuntimeForTesting();
     }
 
     Handle _handle;

@@ -42,6 +42,8 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
+#include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 #include "LazyEngineTestSupport.hpp"
 #include "TestDescriptorRoot.hpp"
@@ -81,7 +83,8 @@
  * the eager reference state they never read is not rebuilt per case.
  *
  * The TestLazyDecline* cases need the decline fixture root on the descriptor path from the
- * start of the process (LazyEngineTestSupport.hpp); every other run skips them.
+ * start of the process (LazyEngineTestSupport.hpp); every other run skips them. TestLazyDecline
+ * observes the lazy runtime alone, so it also starts over through resetLazyRuntimeForTesting().
  *
  * TestLazyShippedIngestorEngine holds the cases that load or complete engines across every
  * descriptor root the binary searches, the shipped tree included where the binary adds it:
@@ -994,6 +997,51 @@ TEST_F(TestLazyIngestorEngine, EachByIdCallCompletesAnEngineTheGateSkips)
     }
 }
 
+// RFC 0028 § 4.4: a reset whose fresh runtime advertises other engines than the current one
+// throws std::logic_error and replaces nothing: the current runtime stays, with what it
+// completed. A UED with no KMD in a root appended to HIPDNN_DESCRIPTOR_PATH gives the fresh
+// runtime one more record.
+TEST_F(TestLazyIngestorEngine, AResetThatFindsOtherEnginesThrowsAndKeepsTheRuntime)
+{
+    const auto pointwise = findRecord(POINTWISE_ENGINE);
+    ASSERT_TRUE(pointwise.has_value()) << "no UED record for '" << POINTWISE_ENGINE << "'";
+    const auto before = lazyRuntime();
+    ASSERT_NE(before->complete(pointwise->engineId, CompletionTrigger::BY_ID), nullptr);
+
+    const auto addedRoot = hipdnn_test_sdk::utilities::claimScratchDirectory("lazyreset");
+    std::ofstream(addedRoot.path() / "reset_probe.ued.json", std::ios::binary) << R"({
+  "version": "1.0",
+  "id": "4c1d8e72-5a39-4f06-b8e3-7d2a91c6f054",
+  "name": "hipkerneltest:LazyResetProbe",
+  "metadata": "9e3b7f15-2c84-4d6a-a1f9-6b5c08e4d372"
+}
+)";
+#ifdef _WIN32
+    constexpr char PATH_SEPARATOR = ';';
+#else
+    constexpr char PATH_SEPARATOR = ':';
+#endif
+    std::string searchPath = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_PATH");
+    if(!searchPath.empty())
+    {
+        searchPath += PATH_SEPARATOR;
+    }
+    searchPath += addedRoot.path().string();
+    {
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter descriptorPath(
+            "HIPDNN_DESCRIPTOR_PATH", searchPath);
+        EXPECT_THROW(resetLazyRuntimeForTesting(), std::logic_error);
+    }
+    EXPECT_EQ(lazyRuntime().get(), before.get()) << "a failed reset replaced the runtime";
+    EXPECT_EQ(stateOf(pointwise->engineId), CompletionState::COMPLETED)
+        << "a failed reset lost what the runtime completed";
+
+    // With the environment restored, the next reset replaces the runtime.
+    EXPECT_NO_THROW(resetLazyRuntimeForTesting());
+    EXPECT_NE(lazyRuntime().get(), before.get());
+    EXPECT_EQ(stateOf(pointwise->engineId), CompletionState::NOT_STARTED);
+}
+
 // RFC 0028 § 4.4: each completion logs one INFO line naming the engine, the trigger, and its
 // file and kernel counts, once its first engine object is built, however many Containers and
 // queries reach it.
@@ -1173,7 +1221,7 @@ protected:
         {
             return;
         }
-        rediscoverSharedStatesForTesting();
+        resetLazyRuntimeForTesting();
     }
 
     Handle _handle;

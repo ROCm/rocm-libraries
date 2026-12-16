@@ -430,7 +430,7 @@ TEST(TestContainer, EveryContainerSharesTheCompletedStateAndReleasesItOnDestruct
     using namespace hip_kernel_provider::kernel_ingestor_engine;
 
     // A fresh runtime, so the completions below are the first of this load.
-    rediscoverSharedStatesForTesting();
+    resetLazyRuntimeForTesting();
     // Two unit-root engines whose metadata schemas differ, so a Container serving one
     // engine's state for the other would show in the counts.
     std::vector<hipdnn_plugin_sdk::ingestor::UedRecord> records;
@@ -480,7 +480,7 @@ TEST(TestContainer, RediscoveryReplacesTheCompletedStateWithoutInvalidatingALive
 {
     using namespace hip_kernel_provider::kernel_ingestor_engine;
 
-    rediscoverSharedStatesForTesting();
+    resetLazyRuntimeForTesting();
     const auto record = recordNamed("hipkernel:Pointwise");
     ASSERT_FALSE(HasFailure());
 
@@ -1022,7 +1022,7 @@ struct RootWarnings
 /// Container while the environment is still set. HIPDNN_DESCRIPTOR_PATH entries are candidates
 /// that may be absent and are not checked when read, so the unusable value is
 /// HIPDNN_DESCRIPTOR_RUNTIME_DIR; the value it held moves to the head of HIPDNN_DESCRIPTOR_PATH,
-/// which keeps the root order and so the engine records a rediscovery must reproduce.
+/// which keeps the root order and so the engine records a fresh lazy runtime must reproduce.
 void expectTheDescriptorEnvironmentReadOnce(
     const std::function<void(Container& container, const RootWarnings& warnings)>& afterContainer)
 {
@@ -1030,9 +1030,11 @@ void expectTheDescriptorEnvironmentReadOnce(
     using hipdnn_data_sdk::utilities::getEnv;
     using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
 
-    // Discovery and the eager catalog read the environment once per process; settle them over
-    // the unchanged one, so the only read of the environment set below is the lazy runtime's.
-    ASSERT_NO_THROW(rediscoverSharedStatesForTesting());
+    // The eager catalog reads the environment once per process; settle it over the unchanged
+    // one, then start a fresh lazy runtime over it, so the only read of the environment set
+    // below is the lazy runtime's.
+    static_cast<void>(descriptorCatalog());
+    ASSERT_NO_THROW(resetLazyRuntimeForTesting());
 
     const auto usableRoot = hipdnn_test_sdk::utilities::claimScratchDirectory("asml1roots");
     const std::filesystem::path unusable = usableRoot.path() / "absent";
@@ -1073,7 +1075,7 @@ void expectTheDescriptorEnvironmentReadOnce(
                 },
                 [&recorder] { return recorder.getRecordedLogsAsString(); }};
 
-            ASSERT_NO_THROW(rediscoverSharedStatesForTesting());
+            ASSERT_NO_THROW(resetLazyRuntimeForTesting());
             const auto roots = lazyRuntime()->catalog().roots();
             ASSERT_NE(std::find(roots.begin(), roots.end(), usableRoot.path()), roots.end())
                 << "the lazy runtime did not read the environment set here";
@@ -1092,7 +1094,7 @@ void expectTheDescriptorEnvironmentReadOnce(
     }
 
     // The environment is restored; later Containers complete in a runtime that reads it.
-    EXPECT_NO_THROW(rediscoverSharedStatesForTesting());
+    EXPECT_NO_THROW(resetLazyRuntimeForTesting());
 }
 
 } // namespace

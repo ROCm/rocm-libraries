@@ -172,7 +172,7 @@ TEST(TestKernelIngestorEngine, ACommittedScopeKeepsItsSymbols)
 TEST(TestKernelIngestorEngine, MakePointwiseAddEngineIsReachableWithTheDescriptorEngineId)
 {
     // A fresh runtime, so the completion below is the first of this load.
-    rediscoverSharedStatesForTesting();
+    resetLazyRuntimeForTesting();
     const auto engineId = hipdnn_data_sdk::utilities::engineNameToId(POINTWISE_ADD.engineName);
 
     Container container;
