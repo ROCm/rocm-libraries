@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -242,25 +243,11 @@ TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
     // requires every implicit-GEMM placeholder (CorruptedFieldsAreRefused
     // covers those). This test names the fields each branch reads for its
     // own launch, not every KMD field.
-    const std::vector<std::string> implicitRequired{"dtype",
-                                                    "layout",
-                                                    "wave_size",
-                                                    "kernel_family",
-                                                    "direct_variant",
-                                                    "tile_m",
-                                                    "tile_n",
-                                                    "tile_k",
-                                                    "warp_m",
-                                                    "warp_n",
-                                                    "group_merge",
-                                                    "ws_replicas",
-                                                    "split_k",
-                                                    "two_stage",
-                                                    "vector_size_a",
-                                                    "vector_size_b",
-                                                    "vector_size_c",
-                                                    "grouped",
-                                                    "atomic_16bit_split_k"};
+    const std::vector<std::string> implicitRequired{
+        "dtype",         "layout",        "wave_size", "kernel_family", "direct_variant",
+        "tile_m",        "tile_n",        "tile_k",    "warp_m",        "warp_n",
+        "group_merge",   "ws_replicas",   "split_k",   "two_stage",     "vector_size_a",
+        "vector_size_b", "vector_size_c", "grouped",   "epilogue",      "atomic_16bit_split_k"};
     const std::vector<std::string> tiledRequired{
         "dtype",     "layout",   "wave_size",  "kernel_family", "direct_variant", "filter_h",
         "filter_w",  "stride_h", "stride_w",   "pad_h",         "pad_w",          "cpg",
@@ -323,7 +310,15 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
                                       {"prefetch_addr", int64_t{2}},
                                       {"prefetch_global_regs", int64_t{-1}},
                                       {"unroll_k", int64_t{2}},
-                                      {"async_dma", int64_t{1}}};
+                                      {"async_dma", int64_t{1}},
+                                      // _FAMILY_DEFAULTS: no direct capability or knob.
+                                      {"filter_h", int64_t{3}},
+                                      {"cpg", int64_t{8}},
+                                      {"dw16", int64_t{1}},
+                                      {"lanes_c", int64_t{4}},
+                                      {"swz", int64_t{1}},
+                                      {"taps", int64_t{9}},
+                                      {"reduce_ws_replicas", int64_t{8}}};
     const Mutations directMutations{{"tile_m", int64_t{64}},
                                     {"warp_tile_k", int64_t{32}},
                                     {"group_merge", int64_t{2}},
@@ -337,17 +332,30 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
                                     {"lds_layout", std::string("swizzled")},
                                     {"prefetch", PAST_I32},
                                     {"target_blocks", PAST_I32},
-                                    {"filter_h", PAST_I32}};
+                                    {"filter_h", PAST_I32},
+                                    // Knobs direct_wgrad_tiled does not read (_direct_error).
+                                    {"lanes_c", int64_t{4}},
+                                    {"swz", int64_t{1}},
+                                    {"q_tiles", int64_t{2}},
+                                    {"taps", int64_t{9}},
+                                    {"reduce_ws_replicas", int64_t{8}}};
     const Mutations helperMutations{{"direct_variant", std::string("none")},
                                     {"direct_variant", std::string("direct_wgrad_tiled")},
                                     {"filter_h", int64_t{3}},
                                     {"stride_w", int64_t{1}},
                                     {"cpg", int64_t{8}},
-                                    {"tile_m", int64_t{64}}};
+                                    {"tile_m", int64_t{64}},
+                                    {"prefetch", int64_t{1}},
+                                    {"dw16", int64_t{1}}};
+    // Each helper reads its own size knob only.
+    auto foldMutations = helperMutations;
+    foldMutations.emplace_back("reduce_ws_replicas", int64_t{8});
+    auto reduceMutations = helperMutations;
+    reduceMutations.emplace_back("taps", int64_t{9});
     for(const auto& [entry, mutations] : {std::pair{&implicit, implicitMutations},
                                           std::pair{&tiled, directMutations},
-                                          std::pair{&fold, helperMutations},
-                                          std::pair{&reduce, helperMutations}})
+                                          std::pair{&fold, foldMutations},
+                                          std::pair{&reduce, reduceMutations}})
     {
         ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{entry->fields}))
             << entry->text("direct_variant");
@@ -359,6 +367,58 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
                 << entry->text("direct_variant") << " " << field;
         }
     }
+}
+
+// DIRECT_KNOB_FIELDS is _KNOB_DEFAULTS: every KMD field the generator defaults that is neither
+// a family selector, a capability field nor the matcher-only atomic knob.
+TEST(TestGfx950ConvWgradGeometry, KnobFieldsAreTheKmdDefaultedKnobs)
+{
+    const auto defaults
+        = catalog::parseFields(std::string_view(vectors::DEFAULT_FIELDS), vectors::STRING_FIELDS);
+    std::set<std::string> expected;
+    for(const auto& [name, value] : defaults)
+    {
+        const bool capability = std::find(wgrad::DIRECT_CAPABILITY_FIELDS.begin(),
+                                          wgrad::DIRECT_CAPABILITY_FIELDS.end(),
+                                          name)
+                                != wgrad::DIRECT_CAPABILITY_FIELDS.end();
+        if(!capability && name != "kernel_family" && name != "direct_variant"
+           && name != "atomic_16bit_split_k")
+        {
+            expected.insert(name);
+        }
+    }
+    const std::set<std::string> knobs(wgrad::DIRECT_KNOB_FIELDS.begin(),
+                                      wgrad::DIRECT_KNOB_FIELDS.end());
+    EXPECT_EQ(knobs, expected);
+    EXPECT_EQ(knobs.size(), wgrad::DIRECT_KNOB_FIELDS.size());
+}
+
+// supports_gfx950_conv_wgrad_aot: the packed 16-bit atomic is emitted by the cshuffle epilogue
+// only, so a single-stage split-K instance naming another epilogue is refused (rocKE would
+// resolve it to degree 1); a two-stage one keeps its own epilogue.
+TEST(TestGfx950ConvWgradGeometry, SingleStageSplitKNeedsTheCshuffleEpilogue)
+{
+    const auto& single = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0
+               && e.integer("split_k") > 1;
+    });
+    const auto& twoStage = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 1;
+    });
+    ASSERT_EQ(single.text("epilogue"), "cshuffle");
+    ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{single.fields}));
+    for(const auto* epilogue : {"default", "direct"})
+    {
+        auto fields = single.fields;
+        fields["epilogue"] = std::string(epilogue);
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << epilogue;
+    }
+    auto fields = single.fields;
+    fields.erase("epilogue");
+    EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}));
+    ASSERT_NE(twoStage.text("epilogue"), "cshuffle");
+    EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{twoStage.fields}));
 }
 
 // _direct_error refuses a direct instance whose dilation is not 1; parseAotInstance reads the

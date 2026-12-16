@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -652,8 +653,10 @@ inline std::optional<std::vector<int32_t>>
 //
 // Narrowed from the general Python planner to what every call site here actually needs:
 // * only gfx950's fitted constants (this engine never ships on another arch);
-// * no epilogue-availability / workspace-size gating -- implicitAdmits already rejects any
-//   (instance, problem) pair the packed atomic cannot serve (the vector-parity check above),
+// * no epilogue-availability / workspace-size gating -- parseAotInstance refuses a
+//   single-stage split-K instance whose epilogue is not cshuffle (the only one that emits the
+//   packed atomic), and implicitAdmits rejects any (instance, problem) pair the packed atomic
+//   cannot serve (its vector-parity check),
 //   and no catalog instance combines a merged tile with the packed atomic (group_merge > 1
 //   wgrad instances are all two_stage), so the atomic reduction is always offered once
 //   admission has passed; the workspace reduction's size cap is not gated here: implicitPlan
@@ -1012,21 +1015,6 @@ inline std::optional<int64_t>
                               /*allowUnsplit=*/true);
 }
 
-/// identity_supports_problem for a wgrad implicit-GEMM binary: no filter/stride/dilation
-/// capability (that part really is a pure dtype/flavor/shape check, already covered by
-/// deriveGeometry + the spec's own dtype match, checked by the caller) but it DOES bake a
-/// vector-alignment contract (vector_size_a/b/c against kpg/cpg/cpg, cpg*Gm/kpg*Gm under
-/// group_merge), a grouped/ungrouped split (a kernel compiled ungrouped cannot serve a
-/// grouped problem), a group_merge fit (depthwise only, divides groups, the merged GEMM-M/N
-/// fits tile_m/tile_n -- _group_merge_fits), and, for a single-stage split_k>1 instance, the
-/// packed-atomic epilogue's even-row/even-store-vector parity
-/// (wgrad_atomic_epilogue_available). NOT ported: the vector_size_c==0 fallback that re-
-/// derives the epilogue's store width from WgradConvSpec.default_vector_sizes when the
-/// catalog leaves vector_size_c unstated. Two implicit-GEMM instances per dtype do (the
-/// third vector_size_c==0 row of each KDP is the reduce helper), and both are two-stage, so
-/// the packed-atomic gate never meets one today; a single-stage split-K instance with
-/// vector_size_c==0 is refused (fails closed) until the fallback is ported.
-///
 /// Whether an implicit-GEMM instance reduces through the packed 16-bit atomic into dW: a
 /// single-stage instance with a split-K epilogue (every catalog dtype is fp16 or bf16).
 /// rocKE's wgrad_uses_packed_16bit_atomic; the KMD field atomic_16bit_split_k states it per
@@ -1041,6 +1029,21 @@ inline bool usesPacked16BitAtomic(const ImplicitInstance& instance)
     return instance.splitK > 1 && !instance.twoStage;
 }
 
+/// identity_supports_problem for a wgrad implicit-GEMM binary: no filter/stride/dilation
+/// capability (that part really is a pure dtype/flavor/shape check, already covered by
+/// deriveGeometry + the spec's own dtype match, checked by the caller) but it DOES bake a
+/// vector-alignment contract (vector_size_a/b/c against kpg/cpg/cpg, cpg*Gm/kpg*Gm under
+/// group_merge), a grouped/ungrouped split (a kernel compiled ungrouped cannot serve a
+/// grouped problem), a group_merge fit (depthwise only, divides groups, the merged GEMM-M/N
+/// fits tile_m/tile_n -- _group_merge_fits), and, for a single-stage split_k>1 instance, the
+/// packed-atomic epilogue's even-row/even-store-vector parity
+/// (wgrad_atomic_epilogue_available). NOT ported: the vector_size_c==0 fallback that re-
+/// derives the epilogue's store width from WgradConvSpec.default_vector_sizes when the
+/// catalog leaves vector_size_c unstated. Two implicit-GEMM instances per dtype do (the
+/// third vector_size_c==0 row of each KDP is the reduce helper), and both are two-stage, so
+/// the packed-atomic gate never meets one today; a single-stage split-K instance with
+/// vector_size_c==0 is refused (fails closed; NOT YET IMPLEMENTED, and
+/// supports_gfx950_conv_wgrad_aot refuses such an instance too) until the fallback is ported.
 inline bool implicitAdmits(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
 {
     const auto gm = std::max<int64_t>(1, instance.groupMerge);
@@ -2107,6 +2110,88 @@ inline constexpr std::array<std::string_view, 10> DIRECT_CAPABILITY_FIELDS{"filt
                                                                            "cpg",
                                                                            "kpg"};
 
+/// _KNOB_DEFAULTS: every direct and helper knob field, each defaulting to 0. An implicit-GEMM
+/// instance leaves all of them at 0 (_FAMILY_DEFAULTS), a direct or helper one every knob its
+/// variant does not read (directVariantReadsKnob).
+inline constexpr std::array<std::string_view, 33> DIRECT_KNOB_FIELDS{
+    "ho_per_block", "mfma_k",     "waves_c",           "waves_k",       "waves_q",
+    "prefetch",     "row_unroll", "rows_per_seg",      "target_blocks", "unfold_n",
+    "wave_c16",     "wave_k16",   "pingpong",          "pp_tight",      "q_groups",
+    "row_tail",     "gpack",      "one_split",         "dw16",          "lanes_c",
+    "lanes_w",      "lane_ch",    "xcd_pair",          "channels",      "strip",
+    "threads",      "q_tiles",    "rows_per_chunk",    "swz",           "gather_grouped",
+    "wave_q4",      "taps",       "reduce_ws_replicas"};
+
+/// Whether @p variant reads the knob @p field (AOT_WGRAD_DIRECT_KNOBS[variant]).
+inline bool directVariantReadsKnob(DirectVariant variant, std::string_view field)
+{
+    const auto in = [field](std::initializer_list<std::string_view> names) {
+        return std::find(names.begin(), names.end(), field) != names.end();
+    };
+    switch(variant)
+    {
+    case DirectVariant::DIRECT_WGRAD:
+        return in({"ho_per_block", "mfma_k", "waves_c", "waves_k", "waves_q"});
+    case DirectVariant::DIRECT_WGRAD_TILED:
+        return in({"prefetch",
+                   "row_unroll",
+                   "rows_per_seg",
+                   "target_blocks",
+                   "unfold_n",
+                   "wave_c16",
+                   "wave_k16",
+                   "waves_c",
+                   "waves_k",
+                   "pingpong",
+                   "pp_tight",
+                   "q_groups",
+                   "row_tail",
+                   "gpack",
+                   "one_split",
+                   "dw16"});
+    case DirectVariant::DIRECT_WGRAD_DW:
+        return in({"lanes_c",
+                   "lanes_w",
+                   "prefetch",
+                   "rows_per_seg",
+                   "target_blocks",
+                   "lane_ch",
+                   "xcd_pair"});
+    case DirectVariant::DIRECT_WGRAD_DW_COLS:
+        return in({"channels", "strip", "target_blocks", "threads"});
+    case DirectVariant::DIRECT_WGRAD_DW_MFMA:
+        return in({"prefetch",
+                   "q_tiles",
+                   "rows_per_chunk",
+                   "target_blocks",
+                   "unfold_n",
+                   "swz",
+                   "xcd_pair"});
+    case DirectVariant::DIRECT_WGRAD_GATHER:
+        return in(
+            {"prefetch", "rows_per_seg", "target_blocks", "wave_k16", "waves_k", "gather_grouped"});
+    case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
+        return in({"prefetch", "rows_per_chunk", "target_blocks", "wave_q4", "waves_q"});
+    case DirectVariant::HELPER_FOLD:
+        return in({"taps"});
+    case DirectVariant::HELPER_REDUCE:
+        return in({"reduce_ws_replicas"});
+    default:
+        return false;
+    }
+}
+
+/// Whether every knob field @p variant does not read is at its default, 0 (_direct_error /
+/// _FAMILY_DEFAULTS): a KDP that states a stray knob describes a kernel the adapter refuses.
+template <typename Metadata>
+bool unusedKnobsAtDefault(const Metadata& metadata, DirectVariant variant)
+{
+    return std::all_of(DIRECT_KNOB_FIELDS.begin(), DIRECT_KNOB_FIELDS.end(), [&](auto field) {
+        return directVariantReadsKnob(variant, field)
+               || metadata.intField(field) == std::optional<int64_t>(0);
+    });
+}
+
 /// The instance a kernel's metadata describes, when it is a complete instance of one
 /// family with a reviewed launch contract (mirrors
 /// builders.common.convolution_backward_filter.supports_gfx950_conv_wgrad_aot's field-level
@@ -2115,9 +2200,13 @@ inline constexpr std::array<std::string_view, 10> DIRECT_CAPABILITY_FIELDS{"filt
 /// const std::string*. A missing or malformed field refuses the kernel: every integer the
 /// parser reads must fit signed 32 bits, every flag must be 0 or 1, a direct or helper
 /// instance must leave each implicit-GEMM field at its placeholder, and a helper must record
-/// every capability field as 0, as the adapter requires. async_dma must be 0 on an
-/// implicit-GEMM instance too: this engine's plan does not model the asynchronous global ->
-/// LDS path (the shipped catalog has none), so it fails closed rather than serve one.
+/// every capability field as 0, as the adapter requires; every knob field a variant does not
+/// read (all of them on an implicit-GEMM instance, with its capability fields) must sit at its
+/// default, 0 (_FAMILY_DEFAULTS, _direct_error). A single-stage split-K instance must name the
+/// cshuffle epilogue. async_dma must be 0 on an implicit-GEMM instance too: NOT YET
+/// IMPLEMENTED -- this engine's plan does not model the asynchronous global -> LDS path (the
+/// shipped catalog has none), so it fails closed rather than serve one, and the adapter
+/// refuses it as well.
 template <typename Metadata>
 std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
 {
@@ -2207,6 +2296,24 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         {
             return std::nullopt;
         }
+        // _FAMILY_DEFAULTS: an implicit-GEMM instance records no direct capability and no
+        // direct or helper knob (NONE reads none, so every knob must be 0).
+        for(const auto field : DIRECT_CAPABILITY_FIELDS)
+        {
+            if(metadata.intField(field) != std::optional<int64_t>(0))
+            {
+                return std::nullopt;
+            }
+        }
+        if(!unusedKnobsAtDefault(metadata, DirectVariant::NONE))
+        {
+            return std::nullopt;
+        }
+        const auto* epilogue = metadata.stringField("epilogue");
+        if(epilogue == nullptr)
+        {
+            return std::nullopt;
+        }
         if(!tileM || *tileM <= 0 || !tileN || *tileN <= 0 || !tileK || *tileK <= 0 || !warpM
            || *warpM <= 0 || !warpN || *warpN <= 0 || !groupMerge || *groupMerge < 1 || !wsReplicas
            || *wsReplicas < 0 || !splitK || *splitK == 0 || *splitK < -1 || !twoStage
@@ -2240,6 +2347,12 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         {
             // supports_gfx950_conv_wgrad_aot: a single-stage binary bakes a plain store or the
             // packed-atomic epilogue; auto would launch the atomic at degree 1 unzeroed.
+            return std::nullopt;
+        }
+        if(usesPacked16BitAtomic(instance) && *epilogue != "cshuffle")
+        {
+            // supports_gfx950_conv_wgrad_aot: the packed 16-bit atomic is emitted by the
+            // cshuffle epilogue only (rocKE resolves such an instance to degree 1).
             return std::nullopt;
         }
         // atomic_16bit_split_k is matcher-only (the opt-out's knob): a KDP that misstates it
@@ -2321,6 +2434,10 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
                 return std::nullopt;
             }
         }
+        if(!unusedKnobsAtDefault(metadata, *variant))
+        {
+            return std::nullopt;
+        }
         if(*variant == DirectVariant::HELPER_FOLD)
         {
             if(!readInt("taps", instance.taps) || instance.taps <= 0)
@@ -2338,6 +2455,10 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         }
         out.direct = instance;
         return out;
+    }
+    if(!unusedKnobsAtDefault(metadata, *variant))
+    {
+        return std::nullopt;
     }
     if(!readInt("filter_h", instance.filterH) || !readInt("filter_w", instance.filterW)
        || !readInt("stride_h", instance.strideH) || !readInt("stride_w", instance.strideW)
