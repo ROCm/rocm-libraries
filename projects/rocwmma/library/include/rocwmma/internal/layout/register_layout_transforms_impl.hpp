@@ -449,7 +449,8 @@ namespace rocwmma
         // - Invalid RegisterLayouts
         // - Non-orthogonal (no transform path)
         // Returning the input unchanged would silently scramble the data, so
-        // using this transform is an error.
+        // using this transform is an error, unless the user opts in with
+        // ROCWMMA_ALLOW_UNSUPPORTED_LAYOUT_TRANSFORM.
         template <typename RegisterLayoutLhs, typename RegisterLayoutRhs>
         struct register_layout_transform<
             RegisterLayoutLhs,
@@ -460,12 +461,18 @@ namespace rocwmma
                     RegisterLayoutRhs> && (!traits_lhs::is_register_layout || !traits_rhs::is_register_layout || !is_layout_orthogonal_v<RegisterLayoutLhs, RegisterLayoutRhs>)>>
         {
             template <typename VecT>
+#if ROCWMMA_UNSUPPORTED_LAYOUT_TRANSFORM_PASSTHROUGH
+            ROCWMMA_UNSUPPORTED_IMPL("Register layout transform is not supported")
+#endif // ROCWMMA_UNSUPPORTED_LAYOUT_TRANSFORM_PASSTHROUGH
             ROCWMMA_DEVICE constexpr static inline decltype(auto) exec(VecT&& v)
             {
-                static_assert(sizeof(VecT) == 0u,
+                static_assert(ROCWMMA_UNSUPPORTED_LAYOUT_TRANSFORM_PASSTHROUGH
+                                  || sizeof(VecT) == 0u,
                               "Register layout transform is not supported: the source and "
                               "destination register layouts are not the same, and there is "
-                              "no transform between them");
+                              "no transform between them. Define "
+                              "ROCWMMA_ALLOW_UNSUPPORTED_LAYOUT_TRANSFORM to compile it as a "
+                              "no-op that returns the input unchanged.");
                 return forward<VecT>(v);
             }
         };

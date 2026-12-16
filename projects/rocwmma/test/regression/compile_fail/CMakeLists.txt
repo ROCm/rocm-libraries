@@ -54,6 +54,18 @@ add_rocwmma_compile_fail_test(register_layout_transform_unsupported_fails
                               ${CMAKE_CURRENT_SOURCE_DIR}/register_layout_transform_unsupported.cpp
                               "Register layout transform is not supported")
 
+# The same source compiles when the user opts in to the previous pass-through behavior.
+add_library(register_layout_transform_unsupported_allowed OBJECT EXCLUDE_FROM_ALL
+            ${CMAKE_CURRENT_SOURCE_DIR}/register_layout_transform_unsupported.cpp)
+target_link_libraries(register_layout_transform_unsupported_allowed PRIVATE rocwmma)
+target_include_directories(register_layout_transform_unsupported_allowed PRIVATE ${ROCWMMA_TEST_INCLUDE_DIRS})
+target_compile_definitions(register_layout_transform_unsupported_allowed
+                           PRIVATE ROCWMMA_ALLOW_UNSUPPORTED_LAYOUT_TRANSFORM)
+add_test(NAME register_layout_transform_unsupported_allowed
+         COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target register_layout_transform_unsupported_allowed
+                 --config $<CONFIG>)
+set_tests_properties(register_layout_transform_unsupported_allowed PROPERTIES RESOURCE_LOCK rocwmma_build_tree)
+
 # A missing builtin is diagnosed in the device pass of a target that uses it.
 if(GPU_TARGETS MATCHES "gfx11|gfx12")
     add_rocwmma_compile_fail_test(wmma_builtin_unavailable_fails
