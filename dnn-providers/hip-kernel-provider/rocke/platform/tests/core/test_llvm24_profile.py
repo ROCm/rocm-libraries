@@ -1,7 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""LLVM24 is a qualified lane with a distinct named-barrier pointer ABI."""
+"""LLVM24 is a qualified lane with a distinct named-barrier pointer ABI and a
+datalayout that no longer sizes address space 12."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ def test_lane_order_and_llvm24_barrier_profile() -> None:
     llvm23 = lower_llvm._emission_profile("llvm23")
     llvm24 = lower_llvm._emission_profile("llvm24")
     assert llvm24 is not llvm23
-    assert lower_llvm._datalayout_for_flavor("llvm24") == (
+    assert lower_llvm._datalayout_for_flavor("llvm24") != (
         lower_llvm._datalayout_for_flavor("llvm23")
     )
     llvm23_decls = lower_llvm._decls_for_flavor("llvm23")

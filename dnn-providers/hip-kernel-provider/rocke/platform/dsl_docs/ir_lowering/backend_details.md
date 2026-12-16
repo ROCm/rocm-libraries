@@ -37,7 +37,7 @@ The default `compile_kernel` ISA is `amdgcn-amd-amdhsa--gfx950`, and gfx950 is t
 
 ## LLVM Intrinsic Flavor
 
-rocKE separates a **compiler lane** from an **emission profile**. A lane records a qualified compiler major; a profile records the structural LLVM IR that rocKE emits: datalayout generation, declaration ABI, call shapes, and admitted target operations. The qualified lanes are `llvm20`, `llvm22`, `llvm23`, and `llvm24`, enumerated by `LLVM_FLAVORS` in `core/llvm_profile.py` and mirrored by the neutral C++ profile registry in `cpp/core/llvm_profile.cpp`. LLVM24 retains LLVM23's datalayout and target-op surface, but qualification found one structural delta: named-barrier pointer declarations and calls use addrspace(15) instead of addrspace(3).
+rocKE separates a **compiler lane** from an **emission profile**. A lane records a qualified compiler major; a profile records the structural LLVM IR that rocKE emits: datalayout generation, declaration ABI, call shapes, and admitted target operations. The qualified lanes are `llvm20`, `llvm22`, `llvm23`, and `llvm24`, enumerated by `LLVM_FLAVORS` in `core/llvm_profile.py` and mirrored by the neutral C++ profile registry in `cpp/core/llvm_profile.cpp`. LLVM24 retains LLVM23's target-op surface but differs in two structural ways: named-barrier pointer declarations and calls use addrspace(15) instead of addrspace(3), and its datalayout no longer sizes address space 12 (upstream `b1d84248e1d8` reserves it).
 
 The profiles capture these differences:
 
