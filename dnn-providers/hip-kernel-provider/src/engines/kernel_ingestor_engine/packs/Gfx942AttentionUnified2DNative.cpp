@@ -284,10 +284,8 @@ void checkRatioAndWindow(const AttentionUnified2DCandidate& candidate,
 /// This engine's rules and records, for the shared graph match, kernel match and dispatch.
 ///
 /// The gfx942 tiled 2D body computes only the bottom-right causal band, so the catalog carries
-/// only that mask. Every GQA group from 1 to 16 is judged by the kernel, not by a list: a
-/// catalog cell is (dtype, head size, group), and kernel_match compares the group exactly.
-/// Decode (one query token per sequence) is hipkernel:Gfx942AttentionUnified3d's at every
-/// group it serves (gfx942Unified3dServesGqaGroup).
+/// only that mask. Decode (one query token per sequence) is hipkernel:Gfx942AttentionUnified3d's
+/// at every GQA ratio its split-KV catalog ships.
 constexpr unified_attention::Unified2DArch<AttentionUnified2DCandidate> ARCH{
     {"gfx942",
      GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME,
@@ -296,8 +294,8 @@ constexpr unified_attention::Unified2DArch<AttentionUnified2DCandidate> ARCH{
      &gfx942Unified3dServesGqaGroup,
      "Unified3d",
      /*bottomRightOnly=*/true,
-     /*shippedGqaRatios=*/nullptr,
-     /*numShippedGqaRatios=*/0},
+     GFX942_UNIFIED_2D_SHIPPED_RATIOS.data(),
+     GFX942_UNIFIED_2D_SHIPPED_RATIOS.size()},
     &candidateFor,
     &headsMatch,
     &checkRatioAndWindow};
