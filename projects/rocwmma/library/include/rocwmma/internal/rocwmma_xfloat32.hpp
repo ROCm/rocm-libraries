@@ -416,9 +416,7 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr bool has_infinity      = true;
         static constexpr bool has_quiet_NaN     = true;
         static constexpr bool has_signaling_NaN = true;
-        static constexpr auto has_denorm        = true;
-        static constexpr auto has_denorm_loss   = false;
-        static constexpr auto round_style       = round_toward_zero;
+        static constexpr bool has_denorm_loss   = false;
         static constexpr bool is_iec559         = false;
         static constexpr bool is_bounded        = true;
         static constexpr bool is_modulo         = false;
@@ -430,8 +428,12 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr int  min_exponent10    = -37;
         static constexpr int  max_exponent      = 128;
         static constexpr int  max_exponent10    = 38;
-        static constexpr auto traps             = false;
-        static constexpr auto tinyness_before   = false;
+        static constexpr bool traps             = false;
+        static constexpr bool tinyness_before   = false;
+        ROCWMMA_DENORM_STYLE_PUSH
+        static constexpr float_round_style  round_style = round_toward_zero;
+        static constexpr float_denorm_style has_denorm  = denorm_present;
+        ROCWMMA_DENORM_STYLE_POP
 
         ROCWMMA_HOST_DEVICE static constexpr rocwmma_xfloat32 min() noexcept
         {

@@ -530,9 +530,7 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr bool has_infinity      = false;
         static constexpr bool has_quiet_NaN     = true;
         static constexpr bool has_signaling_NaN = false;
-        static constexpr auto has_denorm        = true;
-        static constexpr auto has_denorm_loss   = true;
-        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool has_denorm_loss   = true;
         static constexpr bool is_iec559         = false;
         static constexpr bool is_bounded        = true;
         static constexpr bool is_modulo         = false;
@@ -544,8 +542,12 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr int  min_exponent10    = -1;
         static constexpr int  max_exponent      = 9;
         static constexpr int  max_exponent10    = 2;
-        static constexpr auto traps             = false;
-        static constexpr auto tinyness_before   = false;
+        static constexpr bool traps             = false;
+        static constexpr bool tinyness_before   = false;
+        ROCWMMA_DENORM_STYLE_PUSH
+        static constexpr float_round_style  round_style = round_to_nearest;
+        static constexpr float_denorm_style has_denorm  = denorm_present;
+        ROCWMMA_DENORM_STYLE_POP
 
         static constexpr hip_fp8_e4m3 min() noexcept
         {
@@ -598,9 +600,7 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr bool has_infinity      = true;
         static constexpr bool has_quiet_NaN     = true;
         static constexpr bool has_signaling_NaN = true;
-        static constexpr auto has_denorm        = true;
-        static constexpr auto has_denorm_loss   = true;
-        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool has_denorm_loss   = true;
         static constexpr bool is_iec559         = false;
         static constexpr bool is_bounded        = true;
         static constexpr bool is_modulo         = false;
@@ -612,8 +612,12 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr int  min_exponent10    = -4;
         static constexpr int  max_exponent      = 16;
         static constexpr int  max_exponent10    = 4;
-        static constexpr auto traps             = false;
-        static constexpr auto tinyness_before   = false;
+        static constexpr bool traps             = false;
+        static constexpr bool tinyness_before   = false;
+        ROCWMMA_DENORM_STYLE_PUSH
+        static constexpr float_round_style  round_style = round_to_nearest;
+        static constexpr float_denorm_style has_denorm  = denorm_present;
+        ROCWMMA_DENORM_STYLE_POP
 
         static constexpr hip_fp8_e5m2 min() noexcept
         {
@@ -1041,9 +1045,7 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr bool has_infinity      = false;
         static constexpr bool has_quiet_NaN     = true;
         static constexpr bool has_signaling_NaN = false;
-        static constexpr auto has_denorm        = true;
-        static constexpr auto has_denorm_loss   = true;
-        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool has_denorm_loss   = true;
         static constexpr bool is_iec559         = false;
         static constexpr bool is_bounded        = true;
         static constexpr bool is_modulo         = false;
@@ -1055,8 +1057,12 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr int  min_exponent10    = -2;
         static constexpr int  max_exponent      = 8;
         static constexpr int  max_exponent10    = 2;
-        static constexpr auto traps             = false;
-        static constexpr auto tinyness_before   = false;
+        static constexpr bool traps             = false;
+        static constexpr bool tinyness_before   = false;
+        ROCWMMA_DENORM_STYLE_PUSH
+        static constexpr float_round_style  round_style = round_to_nearest;
+        static constexpr float_denorm_style has_denorm  = denorm_present;
+        ROCWMMA_DENORM_STYLE_POP
 
         static constexpr hip_fp8_e4m3_fnuz min() noexcept
         {
@@ -1110,9 +1116,7 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr bool has_infinity      = false;
         static constexpr bool has_quiet_NaN     = true;
         static constexpr bool has_signaling_NaN = false;
-        static constexpr auto has_denorm        = true;
-        static constexpr auto has_denorm_loss   = true;
-        static constexpr auto round_style       = round_to_nearest;
+        static constexpr bool has_denorm_loss   = true;
         static constexpr bool is_iec559         = false;
         static constexpr bool is_bounded        = true;
         static constexpr bool is_modulo         = false;
@@ -1124,8 +1128,12 @@ namespace ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE
         static constexpr int  min_exponent10    = -4;
         static constexpr int  max_exponent      = 16;
         static constexpr int  max_exponent10    = 4;
-        static constexpr auto traps             = false;
-        static constexpr auto tinyness_before   = false;
+        static constexpr bool traps             = false;
+        static constexpr bool tinyness_before   = false;
+        ROCWMMA_DENORM_STYLE_PUSH
+        static constexpr float_round_style  round_style = round_to_nearest;
+        static constexpr float_denorm_style has_denorm  = denorm_present;
+        ROCWMMA_DENORM_STYLE_POP
 
         static constexpr hip_fp8_e5m2_fnuz min() noexcept
         {

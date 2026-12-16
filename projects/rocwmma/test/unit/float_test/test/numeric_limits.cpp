@@ -313,7 +313,8 @@ namespace
         EXPECT_EQ(NL::has_infinity, hasInf);
         EXPECT_EQ(NL::has_quiet_NaN, hasQNaN);
         EXPECT_EQ(NL::has_signaling_NaN, hasSNaN);
-        EXPECT_EQ(static_cast<int>(NL::has_denorm), 1); // denorm_present
+        EXPECT_FALSE(NL::tinyness_before);
+        EXPECT_EQ(NL::has_denorm, std::denorm_present);
         EXPECT_EQ(static_cast<int>(NL::round_style), f.roundStyle);
 
         EXPECT_EQ(NL::radix, 2);
@@ -373,6 +374,74 @@ namespace
 
         // rocwmma::numeric_limits is the same template on the host
         EXPECT_TRUE((std::is_same_v<rocwmma::numeric_limits<T>, NL>));
+    }
+
+    // Every member must be declared with the type the standard gives it, i.e.
+    // the type std::numeric_limits<float> uses. In particular has_denorm is a
+    // std::float_denorm_style (not bool), round_style a std::float_round_style,
+    // and the standard spelling of the member is tinyness_before.
+    TYPED_TEST(NumericLimitsTest, MemberTypes)
+    {
+        using T   = TypeParam;
+        using NL  = std::numeric_limits<T>;
+        using Ref = std::numeric_limits<float>;
+
+#define CHECK_MEMBER_TYPE(m) \
+    static_assert(std::is_same_v<decltype(NL::m), decltype(Ref::m)>, #m " has the wrong type")
+
+        CHECK_MEMBER_TYPE(is_specialized);
+        CHECK_MEMBER_TYPE(digits);
+        CHECK_MEMBER_TYPE(digits10);
+        CHECK_MEMBER_TYPE(max_digits10);
+        CHECK_MEMBER_TYPE(is_signed);
+        CHECK_MEMBER_TYPE(is_integer);
+        CHECK_MEMBER_TYPE(is_exact);
+        CHECK_MEMBER_TYPE(radix);
+        CHECK_MEMBER_TYPE(min_exponent);
+        CHECK_MEMBER_TYPE(min_exponent10);
+        CHECK_MEMBER_TYPE(max_exponent);
+        CHECK_MEMBER_TYPE(max_exponent10);
+        CHECK_MEMBER_TYPE(has_infinity);
+        CHECK_MEMBER_TYPE(has_quiet_NaN);
+        CHECK_MEMBER_TYPE(has_signaling_NaN);
+        CHECK_MEMBER_TYPE(has_denorm);
+        CHECK_MEMBER_TYPE(has_denorm_loss);
+        CHECK_MEMBER_TYPE(is_iec559);
+        CHECK_MEMBER_TYPE(is_bounded);
+        CHECK_MEMBER_TYPE(is_modulo);
+        CHECK_MEMBER_TYPE(traps);
+        CHECK_MEMBER_TYPE(tinyness_before);
+        CHECK_MEMBER_TYPE(round_style);
+
+#undef CHECK_MEMBER_TYPE
+
+        static_assert(std::is_same_v<decltype(NL::has_denorm), const std::float_denorm_style>);
+        static_assert(std::is_same_v<decltype(NL::round_style), const std::float_round_style>);
+        static_assert(std::is_same_v<decltype(NL::tinyness_before), const bool>);
+
+#define CHECK_FUNCTION(f)                                                            \
+    static_assert(std::is_same_v<decltype(NL::f()), T>, #f "() has the wrong type"); \
+    static_assert(noexcept(NL::f()), #f "() is not noexcept")
+
+        CHECK_FUNCTION(min);
+        CHECK_FUNCTION(max);
+        CHECK_FUNCTION(lowest);
+        CHECK_FUNCTION(epsilon);
+        CHECK_FUNCTION(round_error);
+        CHECK_FUNCTION(infinity);
+        CHECK_FUNCTION(quiet_NaN);
+        CHECK_FUNCTION(signaling_NaN);
+        CHECK_FUNCTION(denorm_min);
+
+#undef CHECK_FUNCTION
+
+        // Code written against the standard interface must compile
+        std::float_denorm_style denorm = NL::has_denorm;
+        std::float_round_style  round  = NL::round_style;
+        bool                    tiny   = NL::tinyness_before;
+        EXPECT_EQ(denorm, std::denorm_present);
+        EXPECT_EQ(round, NL::round_style);
+        EXPECT_FALSE(tiny);
     }
 
     TYPED_TEST(NumericLimitsTest, MaxExactInteger)

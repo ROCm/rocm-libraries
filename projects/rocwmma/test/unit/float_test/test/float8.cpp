@@ -1046,7 +1046,7 @@ TEST_F(Float8Test, NumericLimitsE4M3)
     EXPECT_FALSE(NL::has_infinity);
     EXPECT_TRUE(NL::has_quiet_NaN);
     EXPECT_FALSE(NL::has_signaling_NaN);
-    EXPECT_TRUE(NL::has_denorm);
+    EXPECT_EQ(NL::has_denorm, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::denorm_present);
     EXPECT_TRUE(NL::has_denorm_loss);
     EXPECT_EQ(NL::round_style, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::round_to_nearest);
     EXPECT_FALSE(NL::is_iec559);
@@ -1085,7 +1085,7 @@ TEST_F(Float8Test, NumericLimitsE5M2)
     EXPECT_TRUE(NL::has_infinity);
     EXPECT_TRUE(NL::has_quiet_NaN);
     EXPECT_TRUE(NL::has_signaling_NaN);
-    EXPECT_TRUE(NL::has_denorm);
+    EXPECT_EQ(NL::has_denorm, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::denorm_present);
     EXPECT_TRUE(NL::has_denorm_loss);
     EXPECT_EQ(NL::round_style, ROCWMMA_NUMERIC_LIMITS_IMPL_NAMESPACE::round_to_nearest);
     EXPECT_FALSE(NL::is_iec559);

@@ -40,6 +40,13 @@ namespace rocwmma
             round_toward_neg_infinity = 3
         };
 
+        enum float_denorm_style
+        {
+            denorm_indeterminate = -1,
+            denorm_absent        = 0,
+            denorm_present       = 1
+        };
+
         // Currently does not have implementation as there is no current
         // library needs for regular arithmetic types.
         // Specializations do exist for f8, bf8 and xf32 types where they
