@@ -1,13 +1,13 @@
 {
-  "gpu": 6,
-  "bdf": "0000:e5:00.0",
-  "uuid": "GPU-9077bc2e51b29402",
-  "container": "rkayaith-aiter-custom-hipblaslt-image-fmtall-gpu6",
-  "workspace": "/dev/shm/rkayaith-fmtall-20261215/gpu6/workspace",
+  "gpu": 5,
+  "bdf": "0000:95:00.0",
+  "uuid": "GPU-568a001cf259c0d8",
+  "container": "rkayaith-aiter-custom-hipblaslt-image-fmtall-gpu5",
+  "workspace": "/dev/shm/rkayaith-fmtall-20261215/gpu5/workspace",
   "preflight": {
     "processes": [
       {
-        "gpu": 6,
+        "gpu": 5,
         "process_list": [
           {
             "process_info": "No running processes detected"

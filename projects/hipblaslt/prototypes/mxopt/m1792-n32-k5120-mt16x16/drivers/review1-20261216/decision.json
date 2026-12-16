@@ -1,0 +1,338 @@
+{
+  "case": "m1792-n32-k5120-mt16x16",
+  "gpu": 5,
+  "changed": false,
+  "row_after": null,
+  "prefix": "early",
+  "final": {
+    "1": {
+      "delta_us": 0.180667373869154,
+      "spread_us": 0.03320124414231973,
+      "per_order_delta_us": [
+        0.17173382971021933,
+        0.180667373869154,
+        0.20493507385253906
+      ],
+      "delta_pct": 3.4283496259950423
+    },
+    "0": {
+      "delta_us": 0.18588953548007492,
+      "spread_us": 0.012933413187663945,
+      "per_order_delta_us": [
+        0.17364607916937835,
+        0.1865794923570423,
+        0.18588953548007492
+      ],
+      "delta_pct": 3.5333756473298656
+    }
+  },
+  "end_trial_final": {
+    "1": {
+      "delta_us": 0.18275618553161532,
+      "spread_us": 0.015423032972546658,
+      "per_order_delta_us": [
+        0.17873326937357614,
+        0.18275618553161532,
+        0.1941563023461228
+      ],
+      "delta_pct": 3.4679869801470975
+    },
+    "0": {
+      "delta_us": 0.18962290551927374,
+      "spread_us": 0.021155277887981327,
+      "per_order_delta_us": [
+        0.18766827053493884,
+        0.20882354842292017,
+        0.18962290551927374
+      ],
+      "delta_pct": 3.6043392911138374
+    }
+  },
+  "final_old_us": {
+    "1": 5.267028941048516,
+    "0": 5.258116059833103
+  },
+  "final_new_us": {
+    "1": 5.450473361545139,
+    "0": 5.438984367582533
+  },
+  "new_vs_flydsl": {
+    "1": {
+      "delta_us": -0.36739601029290014,
+      "spread_us": 0.033956633673772885,
+      "per_order_delta_us": [
+        -0.3856684101952439,
+        -0.36739601029290014,
+        -0.351711776521471
+      ],
+      "delta_pct": -6.3149580509888406
+    },
+    "0": {
+      "delta_us": -0.37888500425550653,
+      "spread_us": 0.02673400772942447,
+      "per_order_delta_us": [
+        -0.392669041951498,
+        -0.37888500425550653,
+        -0.3659350342220735
+      ],
+      "delta_pct": -6.512435739611758
+    }
+  },
+  "old_vs_flydsl": {
+    "1": {
+      "delta_us": -0.5566468503740101,
+      "spread_us": 0.009338855743409091,
+      "per_order_delta_us": [
+        -0.5574022399054632,
+        -0.5480633841620541,
+        -0.5566468503740101
+      ],
+      "delta_pct": -9.570071696068469
+    },
+    "0": {
+      "delta_us": -0.5654644966125488,
+      "spread_us": 0.014490551418727904,
+      "per_order_delta_us": [
+        -0.5663151211208763,
+        -0.5654644966125488,
+        -0.5518245697021484
+      ],
+      "delta_pct": -9.719442986288666
+    }
+  },
+  "flydsl_us": 5.817869371838039,
+  "duplicate_noise_us": 0.008125040266249606,
+  "slots": 45,
+  "orders": 3,
+  "max_cohort_median_drift": 0.0028380595338460823,
+  "max_power_w": 709.0,
+  "reason": "Corrected MT16 launch enables the accepted exact early-preload and trim gates; compact overhead exceeds paired noise in both modes, so retain v21 kernels.",
+  "insertion_pairs": {
+    "early--preshuffle_to_registers_p1": {
+      "delta_us": -0.007311635547213591,
+      "spread_us": 0.011467138926189335,
+      "per_order_delta_us": [
+        -0.007311635547213591,
+        -0.008376571867200866,
+        0.0030905670589884693
+      ],
+      "delta_pct": -0.12438167149398423
+    },
+    "early--output_store_hint_p1": {
+      "delta_us": -0.004954470528495847,
+      "spread_us": 0.0010910299089221809,
+      "per_order_delta_us": [
+        -0.004954470528495847,
+        -0.0045549869537353516,
+        -0.0056460168626575324
+      ],
+      "delta_pct": -0.08682734371674476
+    },
+    "early--kernarg_preload_loads_p1": {
+      "delta_us": 0.13353453742133148,
+      "spread_us": 0.005156331592135466,
+      "per_order_delta_us": [
+        0.13020051850212955,
+        0.13353453742133148,
+        0.135356850094265
+      ],
+      "delta_pct": 2.4698403364022736
+    },
+    "early--copy_issue_order_p1": {
+      "delta_us": 0.180667373869154,
+      "spread_us": 0.03320124414231973,
+      "per_order_delta_us": [
+        0.17173382971021933,
+        0.180667373869154,
+        0.20493507385253906
+      ],
+      "delta_pct": 3.4283496259950423
+    },
+    "early--preshuffle_to_registers_p0": {
+      "delta_us": -0.004595518112183505,
+      "spread_us": 0.0035113758511009507,
+      "per_order_delta_us": [
+        -0.0066884358723964255,
+        -0.0031770600212954747,
+        -0.004595518112183505
+      ],
+      "delta_pct": -0.07815736669845307
+    },
+    "early--output_store_hint_p0": {
+      "delta_us": -0.0030212932162809736,
+      "spread_us": 0.008239216274685823,
+      "per_order_delta_us": [
+        -0.0004006756676568912,
+        -0.0030212932162809736,
+        -0.008639891942342715
+      ],
+      "delta_pct": -0.05294295397868452
+    },
+    "early--kernarg_preload_loads_p0": {
+      "delta_us": 0.14180117183261487,
+      "spread_us": 0.002944469451905185,
+      "per_order_delta_us": [
+        0.14168898264566998,
+        0.14463345209757517,
+        0.14180117183261487
+      ],
+      "delta_pct": 2.6276081759076315
+    },
+    "early--copy_issue_order_p0": {
+      "delta_us": 0.18588953548007492,
+      "spread_us": 0.012933413187663945,
+      "per_order_delta_us": [
+        0.17364607916937835,
+        0.1865794923570423,
+        0.18588953548007492
+      ],
+      "delta_pct": 3.5333756473298656
+    }
+  },
+  "validation": {
+    "full": {
+      "pass_": true,
+      "file": "results/review1/validation/m1792-n32-k5120-mt16x16-full.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--custom_store_epilogue_p1": true,
+        "old--custom_store_epilogue_p0": true,
+        "old--specialized_prologue_p1": true,
+        "old--specialized_prologue_p0": true,
+        "old--aihpblas5998_preshuffle_p1": true,
+        "old--aihpblas5998_preshuffle_p0": true,
+        "old--preshuffle_to_registers_p1": true,
+        "old--preshuffle_to_registers_p0": true,
+        "old--output_store_hint_p1": true,
+        "old--output_store_hint_p0": true,
+        "old--kernarg_preload_loads_p1": true,
+        "old--kernarg_preload_loads_p0": true,
+        "old--copy_issue_order_p1": true,
+        "old--copy_issue_order_p0": true,
+        "early--preshuffle_to_registers_p1": true,
+        "early--output_store_hint_p1": true,
+        "early--kernarg_preload_loads_p1": true,
+        "early--copy_issue_order_p1": true,
+        "end--copy_issue_order_p1": true,
+        "early--preshuffle_to_registers_p0": true,
+        "early--output_store_hint_p0": true,
+        "early--kernarg_preload_loads_p0": true,
+        "early--copy_issue_order_p0": true,
+        "end--copy_issue_order_p0": true,
+        "flydsl": true
+      }
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/review1/validation/m1792-n32-k5120-mt16x16-tail.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--custom_store_epilogue_p1": true,
+        "old--custom_store_epilogue_p0": true,
+        "old--specialized_prologue_p1": true,
+        "old--specialized_prologue_p0": true,
+        "old--aihpblas5998_preshuffle_p1": true,
+        "old--aihpblas5998_preshuffle_p0": true,
+        "old--preshuffle_to_registers_p1": true,
+        "old--preshuffle_to_registers_p0": true,
+        "old--output_store_hint_p1": true,
+        "old--output_store_hint_p0": true,
+        "old--kernarg_preload_loads_p1": true,
+        "old--kernarg_preload_loads_p0": true,
+        "old--copy_issue_order_p1": true,
+        "old--copy_issue_order_p0": true,
+        "early--preshuffle_to_registers_p1": true,
+        "early--output_store_hint_p1": true,
+        "early--kernarg_preload_loads_p1": true,
+        "early--copy_issue_order_p1": true,
+        "end--copy_issue_order_p1": true,
+        "early--preshuffle_to_registers_p0": true,
+        "early--output_store_hint_p0": true,
+        "early--kernarg_preload_loads_p0": true,
+        "early--copy_issue_order_p0": true,
+        "end--copy_issue_order_p0": true,
+        "flydsl": true
+      }
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/review1/validation/m1792-n32-k5120-mt16x16-head.json",
+      "checks": {
+        "prod": true,
+        "old--tuned_p1": true,
+        "old--tuned_p0": true,
+        "old--base_p1": true,
+        "old--base_p0": true,
+        "old--custom_store_epilogue_p1": true,
+        "old--custom_store_epilogue_p0": true,
+        "old--specialized_prologue_p1": true,
+        "old--specialized_prologue_p0": true,
+        "old--aihpblas5998_preshuffle_p1": true,
+        "old--aihpblas5998_preshuffle_p0": true,
+        "old--preshuffle_to_registers_p1": true,
+        "old--preshuffle_to_registers_p0": true,
+        "old--output_store_hint_p1": true,
+        "old--output_store_hint_p0": true,
+        "old--kernarg_preload_loads_p1": true,
+        "old--kernarg_preload_loads_p0": true,
+        "old--copy_issue_order_p1": true,
+        "old--copy_issue_order_p0": true,
+        "early--preshuffle_to_registers_p1": true,
+        "early--output_store_hint_p1": true,
+        "early--kernarg_preload_loads_p1": true,
+        "early--copy_issue_order_p1": true,
+        "end--copy_issue_order_p1": true,
+        "early--preshuffle_to_registers_p0": true,
+        "early--output_store_hint_p0": true,
+        "early--kernarg_preload_loads_p0": true,
+        "early--copy_issue_order_p0": true,
+        "end--copy_issue_order_p0": true,
+        "flydsl": true
+      }
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/review1/validation/m1792-n32-k5120-mt16x16-negative.json",
+      "checks": {
+        "prod": false,
+        "old--tuned_p1": false,
+        "old--tuned_p0": false,
+        "old--base_p1": false,
+        "old--base_p0": false,
+        "old--custom_store_epilogue_p1": false,
+        "old--custom_store_epilogue_p0": false,
+        "old--specialized_prologue_p1": false,
+        "old--specialized_prologue_p0": false,
+        "old--aihpblas5998_preshuffle_p1": false,
+        "old--aihpblas5998_preshuffle_p0": false,
+        "old--preshuffle_to_registers_p1": false,
+        "old--preshuffle_to_registers_p0": false,
+        "old--output_store_hint_p1": false,
+        "old--output_store_hint_p0": false,
+        "old--kernarg_preload_loads_p1": false,
+        "old--kernarg_preload_loads_p0": false,
+        "old--copy_issue_order_p1": false,
+        "old--copy_issue_order_p0": false,
+        "early--preshuffle_to_registers_p1": false,
+        "early--output_store_hint_p1": false,
+        "early--kernarg_preload_loads_p1": false,
+        "early--copy_issue_order_p1": false,
+        "end--copy_issue_order_p1": false,
+        "early--preshuffle_to_registers_p0": false,
+        "early--output_store_hint_p0": false,
+        "early--kernarg_preload_loads_p0": false,
+        "early--copy_issue_order_p0": false,
+        "end--copy_issue_order_p0": false,
+        "flydsl": false
+      }
+    }
+  }
+}

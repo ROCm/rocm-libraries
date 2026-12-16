@@ -1,0 +1,182 @@
+[
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "tuned",
+    "mode": 1,
+    "config_sha256": "b1ffad9fb06b81bda8b913f4ce0dbbcab742f3b475e0e0f36c1a53965e12eff5",
+    "expected": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
+    "actual": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "tuned",
+    "mode": 0,
+    "config_sha256": "4498aa6960220adb9dc01e76002859e102f18168eabd371e89a12cc33ab074a0",
+    "expected": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
+    "actual": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "base",
+    "mode": 1,
+    "config_sha256": "7e6e8c2739fa83378ad7744439b76307dff1201f5334ed709791ff222cde1591",
+    "expected": "d1c1cd88fd300f3ba9113647798c8f4e3ddd306ccbae0c6ce6ccac35ae95d250",
+    "actual": "d1c1cd88fd300f3ba9113647798c8f4e3ddd306ccbae0c6ce6ccac35ae95d250",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "base",
+    "mode": 0,
+    "config_sha256": "7e6e8c2739fa83378ad7744439b76307dff1201f5334ed709791ff222cde1591",
+    "expected": "d1c1cd88fd300f3ba9113647798c8f4e3ddd306ccbae0c6ce6ccac35ae95d250",
+    "actual": "d1c1cd88fd300f3ba9113647798c8f4e3ddd306ccbae0c6ce6ccac35ae95d250",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "custom_store_epilogue",
+    "mode": 1,
+    "config_sha256": "45cbcf3e2f8c463643a9f8e2d9ed3de13a4f1992892518eb77ab5c339ff47ad7",
+    "expected": "853475cca0fa38023628eb9a1d0b2db20a92b8ef2fdc72dd55562f446c9c2448",
+    "actual": "853475cca0fa38023628eb9a1d0b2db20a92b8ef2fdc72dd55562f446c9c2448",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "custom_store_epilogue",
+    "mode": 0,
+    "config_sha256": "45cbcf3e2f8c463643a9f8e2d9ed3de13a4f1992892518eb77ab5c339ff47ad7",
+    "expected": "853475cca0fa38023628eb9a1d0b2db20a92b8ef2fdc72dd55562f446c9c2448",
+    "actual": "853475cca0fa38023628eb9a1d0b2db20a92b8ef2fdc72dd55562f446c9c2448",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "specialized_prologue",
+    "mode": 1,
+    "config_sha256": "c51c0649b22044e06892827bf2342f1a9b80620ef3c6a8e2e9689b9421b11ffc",
+    "expected": "d073e07ad683cce391fb7e117880a29928ec2b04dff6e088d725ca3d1c6865bb",
+    "actual": "d073e07ad683cce391fb7e117880a29928ec2b04dff6e088d725ca3d1c6865bb",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "specialized_prologue",
+    "mode": 0,
+    "config_sha256": "c51c0649b22044e06892827bf2342f1a9b80620ef3c6a8e2e9689b9421b11ffc",
+    "expected": "d073e07ad683cce391fb7e117880a29928ec2b04dff6e088d725ca3d1c6865bb",
+    "actual": "d073e07ad683cce391fb7e117880a29928ec2b04dff6e088d725ca3d1c6865bb",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "aihpblas5998_preshuffle",
+    "mode": 1,
+    "config_sha256": "18e99a1943951e33884e9a1eb42071c249331fd79cf6d6e6d36db7d0038eb2bc",
+    "expected": "8a0fc8581a07d3c49ca7e5b67ec1b2fe75ac79c0a0b1942cf5742bdf450ac8cb",
+    "actual": "8a0fc8581a07d3c49ca7e5b67ec1b2fe75ac79c0a0b1942cf5742bdf450ac8cb",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "aihpblas5998_preshuffle",
+    "mode": 0,
+    "config_sha256": "18e99a1943951e33884e9a1eb42071c249331fd79cf6d6e6d36db7d0038eb2bc",
+    "expected": "8a0fc8581a07d3c49ca7e5b67ec1b2fe75ac79c0a0b1942cf5742bdf450ac8cb",
+    "actual": "8a0fc8581a07d3c49ca7e5b67ec1b2fe75ac79c0a0b1942cf5742bdf450ac8cb",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "preshuffle_to_registers",
+    "mode": 1,
+    "config_sha256": "ba84248f81033e11f8f2406638b846b21818c4bc9032a00fbb3138d9aa77e928",
+    "expected": "0858790780d3be27bcdd2fe1b9a36ef7381aebf7e14d5d221b031c47e662481c",
+    "actual": "0858790780d3be27bcdd2fe1b9a36ef7381aebf7e14d5d221b031c47e662481c",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "preshuffle_to_registers",
+    "mode": 0,
+    "config_sha256": "ba84248f81033e11f8f2406638b846b21818c4bc9032a00fbb3138d9aa77e928",
+    "expected": "0858790780d3be27bcdd2fe1b9a36ef7381aebf7e14d5d221b031c47e662481c",
+    "actual": "0858790780d3be27bcdd2fe1b9a36ef7381aebf7e14d5d221b031c47e662481c",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "output_store_hint",
+    "mode": 1,
+    "config_sha256": "c5d792e79dd05e5e0cca62164fed18a1ad2e08b655c6c75b0835b7c438cef5ef",
+    "expected": "65e73526959b6aa721516cd8ccbe20e4b8411c2d1cbd813f5561be8c913e45dd",
+    "actual": "65e73526959b6aa721516cd8ccbe20e4b8411c2d1cbd813f5561be8c913e45dd",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "output_store_hint",
+    "mode": 0,
+    "config_sha256": "c5d792e79dd05e5e0cca62164fed18a1ad2e08b655c6c75b0835b7c438cef5ef",
+    "expected": "65e73526959b6aa721516cd8ccbe20e4b8411c2d1cbd813f5561be8c913e45dd",
+    "actual": "65e73526959b6aa721516cd8ccbe20e4b8411c2d1cbd813f5561be8c913e45dd",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "kernarg_preload_loads",
+    "mode": 1,
+    "config_sha256": "774bf1b4d37a134bc92ad11847431ed6b7a6a982ce955640616884c29fbb70ba",
+    "expected": "7e834cf03270dc674938304a78a7dcd7e1a7400b4b62242b04205c06f725beb5",
+    "actual": "7e834cf03270dc674938304a78a7dcd7e1a7400b4b62242b04205c06f725beb5",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "kernarg_preload_loads",
+    "mode": 0,
+    "config_sha256": "774bf1b4d37a134bc92ad11847431ed6b7a6a982ce955640616884c29fbb70ba",
+    "expected": "7e834cf03270dc674938304a78a7dcd7e1a7400b4b62242b04205c06f725beb5",
+    "actual": "7e834cf03270dc674938304a78a7dcd7e1a7400b4b62242b04205c06f725beb5",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "copy_issue_order",
+    "mode": 1,
+    "config_sha256": "825d152b45baa2a5508188f75770736273b2df450c4d8340bc8e62287ce0319c",
+    "expected": "c7dcfb4b5fbb2718b9deae820c46c0dcca97f0b7ef4f9610e5d94fe27a4402ba",
+    "actual": "c7dcfb4b5fbb2718b9deae820c46c0dcca97f0b7ef4f9610e5d94fe27a4402ba",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "label": "copy_issue_order",
+    "mode": 0,
+    "config_sha256": "825d152b45baa2a5508188f75770736273b2df450c4d8340bc8e62287ce0319c",
+    "expected": "c7dcfb4b5fbb2718b9deae820c46c0dcca97f0b7ef4f9610e5d94fe27a4402ba",
+    "actual": "c7dcfb4b5fbb2718b9deae820c46c0dcca97f0b7ef4f9610e5d94fe27a4402ba",
+    "assemble_ok": true,
+    "pass_": true
+  }
+]

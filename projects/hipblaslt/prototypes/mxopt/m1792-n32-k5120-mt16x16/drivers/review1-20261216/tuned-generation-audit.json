@@ -1,0 +1,20 @@
+[
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "mode": 1,
+    "config_sha256": "b1ffad9fb06b81bda8b913f4ce0dbbcab742f3b475e0e0f36c1a53965e12eff5",
+    "expected": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
+    "actual": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
+    "assemble_ok": true,
+    "pass_": true
+  },
+  {
+    "case": "m1792-n32-k5120-mt16x16",
+    "mode": 0,
+    "config_sha256": "4498aa6960220adb9dc01e76002859e102f18168eabd371e89a12cc33ab074a0",
+    "expected": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
+    "actual": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
+    "assemble_ok": true,
+    "pass_": true
+  }
+]
