@@ -86,3 +86,13 @@ def test_arguments_outside_the_record_keep_records(nativeState, feature):
     state["ProblemType"] = copy.deepcopy(nativeState["ProblemType"])
     state["ProblemType"][feature] = True
     assert not _supported(state)
+
+
+@needs_logic_corpus
+@pytest.mark.parametrize("feature, mode", [("UseBias", 3), ("UseScaleAlphaVec", 3), ("UseScaleAlphaVec", 7)])
+def test_a_record_with_factor_dim_keeps_records(nativeState, feature, mode):
+    # Mode 3 (7 with the device scalar bit) adds factorDim to the record.
+    state = copy.copy(nativeState)
+    state["ProblemType"] = copy.deepcopy(nativeState["ProblemType"])
+    state["ProblemType"][feature] = mode
+    assert not _supported(state)

@@ -698,7 +698,9 @@ def _supportGroupedNativeArgs(state):
   scale pointers with the record head (preloadScaleA/B in KernelWriter) are left
   out: those loads do not read the record tail. So are kernels with a gate, a peer
   D or an amax output, whose arguments are not in the record: the kernel reads them
-  from the regular arguments, which the block overwrites.
+  from the regular arguments, which the block overwrites. And so are kernels with a
+  bias or scale alpha vector along both M and N (mode 3), whose record also holds
+  factorDim, so it no longer has the layout hipBLASLt writes.
   """
   pt = state["ProblemType"]
   mt0, mt1 = state["MacroTile0"], state["MacroTile1"]
@@ -723,6 +725,7 @@ def _supportGroupedNativeArgs(state):
       and not pt["UseInitialStridesAB"] and not pt["UseInitialStridesCD"] \
       and not pt["Sparse"] and not pt["StochasticRounding"] and not isFusedA2A(pt) \
       and not pt.get("UseGateResidual") and not pt.get("OutputPeerD") and not pt["OutputAmaxD"] \
+      and pt["UseBias"] != 3 and scaleAlphaVectorMode(pt["UseScaleAlphaVec"]) != 3 \
       and not preloadScale \
       and bool(pt["MXBlockA"]) == bool(pt["MXBlockB"])
 

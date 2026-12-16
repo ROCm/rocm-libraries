@@ -466,9 +466,11 @@ These variables apply to ``hipblasLtMatmul`` calls with grouped layouts
           arrays that are not 4-byte aligned, or a uniform size or leading dimension above
           ``INT32_MAX``, are always packed.
         | A matrix multiplication descriptor reads the variable when it sets up the launch for a
-          grouped call: on its first call, and when a later call needs a different setup. A
-          launch the descriptor has already set up keeps its path, so set the variable before
-          the first grouped call.
+          grouped call: on its first call, and when a later call needs a different setup. The
+          launch keeps whether the kernel may read the arrays, not the path of each call: every
+          call that reuses the launch still checks its own arguments, and packs records if they
+          include arrays or sizes that are always packed. Changing the variable later does not
+          change a launch the descriptor has set up, so set it before the first grouped call.
       - | Unset, or any value other than 0: The kernel reads the arrays when it can (default)
         | 0: Records are packed for every call
 

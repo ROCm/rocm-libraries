@@ -79,7 +79,8 @@ namespace
         int64_t uniformLdD = 0;
         // On gfx942 and gfx950, run the first heuristic candidate that reads native
         // arguments, which must exist; on gfx950, where every grouped kernel reads them, the
-        // first candidate.
+        // first candidate. A device library built from all the logic files must have
+        // candidates; a filtered one may have none, and then the test skips.
         bool nativeCandidate = false;
         // Then capture three calls on the descriptor, stream and workspace, each with its own
         // D and alpha: one as above, one with misaligned arrays, which packs records, and
@@ -88,6 +89,13 @@ namespace
     };
 
     constexpr size_t kWorkspace = size_t{64} << 20;
+
+    // Built from all the logic files, not a filtered or custom set.
+#ifdef HIPBLASLT_TEST_FULL_DEVICE_LIBRARY
+    constexpr bool kFullDeviceLibrary = true;
+#else
+    constexpr bool kFullDeviceLibrary = false;
+#endif
 
     float toFloat(hipDataType type, uint16_t v)
     {
@@ -824,7 +832,11 @@ namespace
                                                       &count),
                       HIPBLAS_STATUS_SUCCESS);
             if(count == 0)
+            {
+                ASSERT_FALSE(nativeCandidate && kFullDeviceLibrary)
+                    << "the device library has no grouped solution for this problem";
                 GTEST_SKIP() << "No grouped solution in the loaded library";
+            }
             hipblasLtMatmulHeuristicResult_t result = results[0];
 
             void* ws = allocWorkspace();
