@@ -140,9 +140,9 @@ def test_instance_ids_are_unique_and_every_spec_is_packageable():
         assert seen.setdefault(spec.instance_id, path) == path, spec.instance_id
         ok, why = supports_gfx950_conv_wgrad_aot(spec)
         assert ok, (spec.direct_variant, spec.instance_id, why)
-    # 245 per dtype, less the held-back dw_cols pair and the fold helper only it
+    # 244 per dtype, less the held-back dw_cols pair and the fold helper only it
     # launches (unranked_direct_variants()).
-    assert len(seen) == 2 * 242
+    assert len(seen) == 2 * 241
 
 
 def test_knob_tuples_are_unique_within_every_dtype_family_and_capability():
