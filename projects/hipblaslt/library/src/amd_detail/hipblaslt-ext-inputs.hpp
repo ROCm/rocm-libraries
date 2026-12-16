@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 // The fields of hipblaslt_ext::GemmInputs, for the library's own code. `dPeer` (the second D of
-// a PartitionedGemm storePeerD slice) is set only by PartitionedGemm and has no public setter.
+// a PartitionedGemm storePeerD slice) is set only by PartitionedGemm, through GemmInputsAccess,
+// and has no public setter. GemmEpilogueAccess reads the fields of a GemmEpilogue.
 
 #pragma once
 
 #include "hipblaslt/hipblaslt-ext.hpp"
+
+#include <rocblaslt.h>
 
 namespace hipblaslt_ext
 {
@@ -33,4 +36,25 @@ namespace hipblaslt_ext
         // Keep this layout in sync with rocblaslt::RocGemmInputsV2.
         bool deviceScalarAlpha = false;
     };
+
+    namespace detail
+    {
+        struct GemmInputsAccess
+        {
+            static void setPeerD(GemmInputs& inputs, void* dPeer)
+            {
+                inputs.pimpl->dPeer = dPeer;
+            }
+        };
+
+        // The fields of a GemmEpilogue. GemmEpilogueImpl has the layout of RocGemmEpilogueV2,
+        // which Gemm::setProblem relies on too; the public scaling getters throw on None.
+        struct GemmEpilogueAccess
+        {
+            static const rocblaslt::RocGemmEpilogueV2& fields(const GemmEpilogue& epilogue)
+            {
+                return *reinterpret_cast<const rocblaslt::RocGemmEpilogueV2*>(epilogue.pimpl.get());
+            }
+        };
+    } // namespace detail
 } // namespace hipblaslt_ext

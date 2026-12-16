@@ -4,8 +4,8 @@
 
 :mod:`kernels.common.conv_direct_nchw_fwd` is AOT-buildable and C++-mirrored
 (see its module docstring) but not yet wired into runtime dispatch. This test
-checks that it compiles, launches and matches ``torch.nn.functional.conv2d``
-computed directly in NCHW
+checks that it compiles, launches and matches the float64 forward reference
+(:func:`rocke.numeric.conv.conv_fwd`) of the stored operands, in NCHW
 (X NCHW, W KCYX, Y NKHW -- no host transpose of the activations; the weights
 are repacked once on the host, as a plan-time step would). It also runs the
 native-NCHW dgrad family (:mod:`kernels.common.conv_direct_nchw_dgrad`) as a
@@ -14,33 +14,27 @@ mapping the forward benchmark uses.
 
 Tolerance: max |Y - ref| / max(|ref|, 1) below 5e-3 (fp16) / 1.5e-2 (bf16).
 
-Run as a script if pytest reports "No HIP GPUs are available"::
+Run as a module from ``library/`` if pytest reports "No HIP GPUs are available"::
 
-    python library/tests/test_conv_direct_nchw_fwd.py
+    python -m tests.test_conv_direct_nchw_fwd
 """
 
 from __future__ import annotations
 
 import ctypes
-import importlib.util
 import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-
+from rocke.numeric import storage
 from rocke.runtime.hip_module import get_device_arch
 from tests import _nchw_conv_ref as nref
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
-if _HAS_TORCH:
-    import torch
-
-    torch.cuda.is_available()
-
-from kernels.common.conv_direct_grouped import DirectConvProblem  # noqa: E402
-from kernels.common.conv_direct_nchw_fwd import (  # noqa: E402
+from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_common import check_nchw_launch
+from kernels.common.conv_direct_nchw_fwd import (
     DirectNchwFwdSpec,
     build_direct_conv_nchw_fwd,
     is_valid_direct_nchw_fwd_spec,
@@ -50,7 +44,17 @@ from kernels.common.conv_direct_nchw_fwd import (  # noqa: E402
     x_read_conflict_ways,
 )
 
-_ARCHES = ("gfx950", "gfx942")
+from ._direct_conv_numeric import launch_direct_conv
+from ._direct_nchw_numeric import (
+    nchw_fwd_reference,
+    peak_error,
+    poisoned,
+    stored_uniform,
+)
+
+# The default specs and the knob sweep use gfx950-only MFMA atoms
+# (32x32x16 and 16x16x32 f16/bf16), which gfx942 does not have.
+_ARCHES = ("gfx950",)
 TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
 
 GPU_ARCH = get_device_arch(0)
@@ -59,8 +63,6 @@ GPU_ARCH = get_device_arch(0)
 def _gpu_skip_reason() -> str:
     if not GPU_ARCH:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
     if GPU_ARCH not in _ARCHES:
         return f"unsupported arch {GPU_ARCH!r}"
     return ""
@@ -69,61 +71,31 @@ def _gpu_skip_reason() -> str:
 _GPU_SKIP = _gpu_skip_reason()
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
-
-
-def _launch(artifact, p, block, grid, A, B, D_shape, td):
-    """Launch a direct-ABI kernel on host tensors ``A``/``B``; returns D."""
-    from kernels.common.conv_abi import conv_direct_args_signature
-    from kernels.common.conv_args import ConvArgs
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
-
-    D = torch.full(D_shape, float("nan"), dtype=td)  # unwritten != 0
-    rt = Runtime()
-    bufs = [rt.alloc(t.nbytes) for t in (A, B, D)]
-    try:
-        rt.memcpy_h2d(bufs[0], _u8(A), A.nbytes)
-        rt.memcpy_h2d(bufs[1], _u8(B), B.nbytes)
-        rt.memcpy_h2d(bufs[2], _u8(D), D.nbytes)
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=conv_direct_args_signature(p.dtype),
-        )
-        launcher(
-            ConvArgs.from_problem(p).to_launch_values(
-                int(bufs[0]), int(bufs[1]), int(bufs[2]), A.nbytes, B.nbytes, D.nbytes
-            ),
-            config=LaunchConfig(grid=grid, block=(block, 1, 1), fence=True),
-        )
-        out = torch.empty_like(D)
-        rt.memcpy_d2h(_u8(out), bufs[2], D.nbytes)
-    finally:
-        for buf in bufs:
-            rt.free(buf)
-        synchronize_and_release(0)
-    return out
+def _launch(artifact, p, block, grid, A, B, D_shape):
+    """Launch a direct-ABI kernel on stored host arrays ``A``/``B``; returns
+    the stored ``D`` (NaN-poisoned before the launch: unwritten != 0)."""
+    return launch_direct_conv(
+        artifact,
+        p,
+        (A, B),
+        poisoned(D_shape, p.dtype),
+        grid=grid,
+        block=(block, 1, 1),
+    )
 
 
 def _data(p: DirectConvProblem):
-    td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    X = torch.empty(p.N, p.total_c, p.H, p.W, dtype=td).uniform_(-1.0, 1.0)
-    W = torch.empty(p.total_k, p.cpg, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
-    with torch.no_grad():
-        ref = torch.nn.functional.conv2d(
-            X.float(), W.float(), stride=p.stride, padding=p.PAD, groups=p.groups
-        )
-    return td, X, W, ref
+    """Stored U(-1, 1) ``X`` (NCHW) and ``W`` (KCYX, ``C / groups`` input
+    channels), and the float64 reference ``Y`` (NKHW) of their stored values."""
+    rng = np.random.default_rng(0)
+    X = stored_uniform(rng, (p.N, p.total_c, p.H, p.W), p.dtype)
+    W = stored_uniform(rng, (p.total_k, p.cpg, p.KH, p.KW), p.dtype)
+    ref = nchw_fwd_reference(p, storage.decode(X, p.dtype), storage.decode(W, p.dtype))
+    return X, W, ref
 
 
 def _rel(out, ref, dtype):
-    if not torch.isfinite(out.float()).all():
-        return False, float("inf")
-    rel = float((out.float() - ref).abs().max() / ref.abs().max().clamp(min=1.0))
+    rel = peak_error(out, ref, dtype)
     return rel < TOL[dtype], rel
 
 
@@ -139,7 +111,8 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
         artifact = compile_kernel(
             build_direct_conv_nchw_fwd(spec, arch=arch), arch=arch
         )
-    td, X, W, ref = _data(p)
+    X, W, ref = _data(p)
+    check_nchw_launch(spec, p)
     out = _launch(
         artifact,
         p,
@@ -148,13 +121,12 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
         X,
         repack_weights_krsc(W, spec.weight_c_align),
         (p.N, p.total_k, p.Ho, p.Wo),
-        td,
     )
     return _rel(out, ref, p.dtype)
 
 
 def dgrad_as_fwd_problem(p: DirectConvProblem) -> DirectConvProblem:
-    """The stride-1 forward ``p`` as the dgrad prototype's problem: the dgrad
+    """The stride-1 forward ``p`` as the native dgrad kernel's problem: the dgrad
     ``dX`` is ``Y`` (``K`` channels), ``dY`` is ``X`` (``C``), pad
     ``KH-1-PAD``."""
     return DirectConvProblem(
@@ -173,9 +145,9 @@ def dgrad_as_fwd_problem(p: DirectConvProblem) -> DirectConvProblem:
 
 
 def dgrad_as_fwd_weights(W_kcyx):
-    """Forward KCYX weights in the dgrad prototype's ``[C_d][KH][KW][K_d]`` order
+    """Forward KCYX weights in the native dgrad kernel's ``[C_d][KH][KW][K_d]`` order
     for :func:`dgrad_as_fwd_problem`: flipped taps, ``[K][KH][KW][C]``."""
-    return W_kcyx.flip(2, 3).permute(0, 2, 3, 1).contiguous()
+    return W_kcyx[:, :, ::-1, ::-1].transpose(0, 2, 3, 1).copy()
 
 
 def _problem(N, H, W, C, K, F=3, P=1, stride=1, dtype="fp16"):
@@ -202,7 +174,7 @@ def _spec(p, **kw):
     return DirectNchwFwdSpec(problem=p, **base)
 
 
-class TestFwdNchwProtoHost(unittest.TestCase):
+class TestFwdNchwHost(unittest.TestCase):
     def test_validation(self):
         ok, _ = is_valid_direct_nchw_fwd_spec(_spec(_problem(1, 16, 16, 64, 64)))
         self.assertTrue(ok)
@@ -584,6 +556,15 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             )
         }
         self.assertEqual(len(names), 6)
+        # num_xcds and num_cus change the IR only where they are read, and
+        # then they change the name; the default is not named.
+        self.assertNotIn("_nx", base)
+        self.assertNotIn("_nx", _spec(p, num_xcds=4).kernel_name())  # no swizzle
+        self.assertIn("_nx4", _spec(p, chiplet_swizzle=True, num_xcds=4).kernel_name())
+        self.assertNotIn("_nx", _spec(p, chiplet_swizzle=True).kernel_name())
+        self.assertNotRegex(_spec(p, persist=1).kernel_name(), r"_nc\d")
+        self.assertNotRegex(_spec(p, num_cus=64).kernel_name(), r"_nc\d")  # no persist
+        self.assertIn("_nc64", _spec(p, persist=1, num_cus=64).kernel_name())
 
     def test_workspace_bytes(self):
         p = _problem(2, 16, 16, 128, 64)
@@ -636,6 +617,176 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertIn("smallk", why)
+
+    def test_refusal_table(self):
+        """One bad spec per refusal, main and small-K path alike (mirrored by
+        test_nchw_fwd_refusals in cpp/tests/conv_direct_dw_dgrad_host.cpp)."""
+        sk = dict(next(iter(nchw_fwd_knobs(1, 3))))
+        main_p = _problem(1, 32, 32, 128, 64)
+        sk_p = _problem(1, 32, 32, 64, 3)
+        big = dict(N=4096, H=512, W=512)
+        # (label, problem, knobs, expected reason piece); knobs empty = main spec.
+        cases = [
+            # Refusals shared by both kernels.
+            ("main fp32", replace(main_p, dtype="fp32"), {}, "unsupported dtype"),
+            ("main groups", replace(main_p, groups=2), {}, "groups==1"),
+            (
+                "main dilation",
+                replace(main_p, dil_h=2, dil_w=2, stride=2),
+                {},
+                "dilated filter takes stride 1",
+            ),
+            ("main stride 3", _problem(1, 32, 32, 128, 64, stride=3), {}, "stride 3"),
+            ("main tile_i 0", main_p, dict(tile_i=0), "tile_i must be a positive"),
+            (
+                "main num_xcds 0",
+                main_p,
+                dict(num_xcds=0),
+                "num_xcds must be a positive",
+            ),
+            (
+                "main num_xcds -8",
+                main_p,
+                dict(chiplet_swizzle=True, num_xcds=-8),
+                "num_xcds must be a positive",
+            ),
+            (
+                "main chunk 0",
+                main_p,
+                dict(chiplet_swizzle=True, chiplet_chunk=0),
+                "chiplet_chunk must be a positive",
+            ),
+            ("main lds_wpad", main_p, dict(lds_wpad=-1), "lds_wpad"),
+            ("main waves_per_eu", main_p, dict(waves_per_eu=-1), "waves_per_eu"),
+            ("main swizzle_wgm 0", main_p, dict(swizzle_wgm=0), "swizzle_wgm"),
+            ("main commit_skew", main_p, dict(commit_skew=-1), "commit_skew"),
+            ("main load_spread", main_p, dict(load_spread=-1), "load_spread"),
+            ("main persist", main_p, dict(persist=-1), "persist >= 0"),
+            ("main num_cus 0", main_p, dict(persist=1, num_cus=0), "num_cus"),
+            ("main num_cus % xcds", main_p, dict(persist=1, num_cus=100), "num_cus"),
+            ("main oversize", replace(main_p, **big), {}, "masked-access offset"),
+            # waves_m * waves_n * wave_size is 2**33: an int product wraps to 0
+            # and would pass the thread checks; the LDS height wraps too.
+            (
+                "main threads overflow",
+                main_p,
+                dict(waves_n=2**26, tile_i=2**30),
+                "too many threads",
+            ),
+            # Main-path only.
+            ("main col_split s1", main_p, dict(col_split=True), "col_split needs"),
+            ("main C % ck", _problem(1, 32, 32, 48, 64), {}, "not divisible by ck"),
+            ("main W % 8", _problem(1, 32, 12, 128, 64), {}, "multiple of 8"),
+            ("main persist_ep", main_p, dict(persist_ep=1), "persist_ep"),
+            (
+                "main persist split",
+                main_p,
+                dict(persist=1, split_c=2),
+                "split_c 1 only",
+            ),
+            ("main split_c 3", main_p, dict(split_c=3), "split_c must be"),
+            ("main split_c 8", main_p, dict(split_c=8), "not divisible by split_c"),
+            (
+                "main split_c workspace",
+                _problem(64, 192, 192, 128, 64),
+                dict(split_c=4),
+                "split_c workspace must fit",
+            ),
+            # Small-K: the shared checks run before smallk_reason.
+            ("sk fp32", replace(sk_p, dtype="fp32"), sk, "unsupported dtype"),
+            ("sk groups", replace(sk_p, groups=2), sk, "groups==1"),
+            ("sk dilation", replace(sk_p, dil_h=2, dil_w=2), sk, "dilation"),
+            ("sk tile_i 0", sk_p, dict(sk, tile_i=0), "tile_i must be a positive"),
+            (
+                "sk num_xcds 0",
+                sk_p,
+                dict(sk, num_xcds=0),
+                "num_xcds must be a positive",
+            ),
+            (
+                "sk chunk 0",
+                sk_p,
+                dict(sk, chiplet_chunk=0),
+                "chiplet_chunk must be a positive",
+            ),
+            ("sk lds_wpad", sk_p, dict(sk, lds_wpad=-1), "lds_wpad"),
+            ("sk waves_per_eu", sk_p, dict(sk, waves_per_eu=-1), "waves_per_eu"),
+            ("sk swizzle_wgm 0", sk_p, dict(sk, swizzle_wgm=0), "swizzle_wgm"),
+            ("sk persist -1", sk_p, dict(sk, persist=-1), "persist >= 0"),
+            ("sk oversize", replace(sk_p, **big), sk, "masked-access offset"),
+            # Small-K only.
+            (
+                "sk stride 2",
+                _problem(1, 32, 32, 64, 3, stride=2),
+                sk,
+                "smallk: stride 1",
+            ),
+            ("sk K 9", _problem(1, 32, 32, 64, 9), sk, "smallk: K 9 > 8"),
+            ("sk atom", sk_p, dict(sk, atom="32x32x16"), "smallk: atom"),
+            ("sk waves_m", sk_p, dict(sk, waves_m=2), "smallk: atom"),
+            ("sk tile_k", sk_p, dict(sk, tile_k=32), "smallk: atom"),
+            ("sk waves_n", sk_p, dict(sk, waves_n=3), "smallk: waves_n"),
+            ("sk tile_j", sk_p, dict(sk, tile_j=24), "smallk: tile_j % 16"),
+            ("sk ck", sk_p, dict(sk, ck=16), "smallk: ck % 32"),
+            ("sk C % ck", _problem(1, 32, 32, 48, 3), sk, "smallk: C 48 not divisible"),
+            ("sk W % 8", _problem(1, 32, 12, 64, 3), sk, "smallk: W 12"),
+            ("sk Wo odd", _problem(1, 32, 32, 64, 3, F=4), sk, "smallk: Wo % 2"),
+            ("sk split_c", sk_p, dict(sk, split_c=2), "smallk: no split_c"),
+            ("sk col_split", sk_p, dict(sk, col_split=True), "smallk: no split_c"),
+            ("sk whole_halo", sk_p, dict(sk, whole_halo=True), "smallk: no split_c"),
+            ("sk skew", sk_p, dict(sk, commit_skew=2), "smallk: no commit_skew"),
+            ("sk persist", sk_p, dict(sk, persist=1), "smallk: no persist"),
+            (
+                "sk accumulators",
+                sk_p,
+                dict(sk, tile_i=11, waves_n=2),
+                "smallk: 264 accumulator registers",
+            ),
+            ("sk lds_pad", sk_p, dict(sk, lds_pad=8), "smallk: keep lds_pad"),
+        ]
+        for label, problem, knobs, piece in cases:
+            if label.startswith("sk"):
+                spec = DirectNchwFwdSpec(problem=problem, **knobs)
+            else:
+                spec = _spec(problem, **knobs)
+            ok, why = is_valid_direct_nchw_fwd_spec(spec)
+            self.assertFalse(ok, label)
+            self.assertIn(piece, why, label)
+        # The unmodified specs of both tables are accepted.
+        self.assertTrue(is_valid_direct_nchw_fwd_spec(_spec(main_p))[0])
+        self.assertTrue(
+            is_valid_direct_nchw_fwd_spec(DirectNchwFwdSpec(problem=sk_p, **sk))[0]
+        )
+
+    def test_launch_extents_must_match_the_spec(self):
+        p = _problem(2, 16, 16, 128, 64)
+        spec = _spec(p, split_c=2)
+        spec.check_launch_extents(p)
+        for over in (dict(N=4), dict(H=32), dict(W=24), dict(cpg=64), dict(kpg=32)):
+            with self.assertRaises(ValueError, msg=str(over)):
+                spec.check_launch_extents(replace(p, **over))
+        with self.assertRaises(ValueError):
+            spec.check_launch_extents(replace(p, stride=2))
+        sk = DirectNchwFwdSpec(
+            problem=_problem(1, 32, 32, 64, 3), **next(iter(nchw_fwd_knobs(1, 3)))
+        )
+        sk.check_launch_extents(sk.problem)
+        with self.assertRaises(ValueError):
+            sk.check_launch_extents(replace(sk.problem, W=40))
+
+    def test_split_c_workspace_binding(self):
+        p = _problem(2, 16, 16, 128, 64)
+        spec = _spec(p, split_c=2)
+        need = 4 * 2 * p.N * p.total_k * p.Ho * p.Wo
+        self.assertEqual(spec.workspace_bytes, need)
+        spec.check_split_c_workspace(p, need)
+        spec.check_split_c_workspace(p, need + 64)
+        with self.assertRaises(ValueError):
+            spec.check_split_c_workspace(p, need - 4)
+        # A launch with a larger batch needs more than the spec's own slabs.
+        with self.assertRaises(ValueError):
+            spec.check_split_c_workspace(replace(p, N=4), need)
+        _spec(p).check_split_c_workspace(replace(p, N=4), 0)  # split_c 1: no slabs
 
     def test_smallk_refuses_persist(self):
         knobs = dict(next(iter(nchw_fwd_knobs(1, 3))))
@@ -828,8 +979,8 @@ class TestFwdNchwPersistHost(unittest.TestCase):
 
 
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
-class TestFwdNchwProtoGpu(unittest.TestCase):
-    """On silicon: Y against torch's native-NCHW ``conv2d``."""
+class TestFwdNchwGpu(unittest.TestCase):
+    """On silicon: Y against the float64 reference in native NCHW."""
 
     def _check(self, p, **kw):
         spec = _spec(p, **kw)
@@ -1009,7 +1160,7 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
                     self.assertTrue(ok, f"rel_err {rel:.3e}")
 
     def test_dgrad_kernel_as_stride1_forward(self):
-        """The dgrad prototype computes a stride-1 forward conv given the
+        """The native dgrad kernel computes a stride-1 forward conv given the
         flipped, transposed weights and pad ``KH-1-PAD``."""
         from kernels.common.conv_direct_nchw_dgrad import (
             DirectNchwDgradSpec,
@@ -1031,7 +1182,8 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
                 art = compile_kernel(
                     build_direct_conv_nchw_dgrad(spec, GPU_ARCH), arch=GPU_ARCH
                 )
-                td, X, Wk, ref = _data(p)
+                X, Wk, ref = _data(p)
+                check_nchw_launch(spec, dp)
                 out = _launch(
                     art,
                     dp,
@@ -1040,7 +1192,6 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
                     X,
                     dgrad_as_fwd_weights(Wk),
                     (p.N, p.total_k, p.Ho, p.Wo),
-                    td,
                 )
                 ok, rel = _rel(out, ref, dtype)
                 with self.subTest(dtype=dtype, shape=(N, H, W, C, K, F, P)):
@@ -1128,18 +1279,7 @@ def run_fwd_nchw_np(arch: str, spec: DirectNchwFwdSpec):
     steps = [(build_direct_conv_nchw_fwd(spec, arch=arch), spec.grid(), None)]
     ws_bytes = spec.workspace_bytes if spec.split_c > 1 else 0
     if ws_bytes:
-        flat = DirectConvProblem(
-            N=1,
-            H=1,
-            W=1,
-            groups=1,
-            cpg=8,
-            KH=1,
-            KW=1,
-            PAD=0,
-            dtype=p.dtype,
-            kpg=p.N * p.total_k * p.Ho * p.Wo,
-        )
+        flat = spec.fold_problem()
         red = make_direct_spec(DIRECT_SPLIT_REDUCE, flat, {"split_c": spec.split_c})
         steps.append(
             (

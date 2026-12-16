@@ -16,6 +16,8 @@ import re
 import unittest
 from dataclasses import replace
 
+from rocke.tests.engines import skip_without_cpp_engine
+
 
 def _spec(dtype="fp16", **kw):
     from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
@@ -67,6 +69,21 @@ _WAIT_LGKM_ONLY = "s.waitcnt(i32 49279)"
 
 
 class TestWgradPrefetchGlobalRegsGate(unittest.TestCase):
+    def test_a_non_bool_flag_is_refused(self):
+        import numpy as np
+        from rocke.tests.bool_flags import bool_flag_refusal
+
+        for value in (1, 0, "false", None, np.bool_(True)):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as refusal:
+                    _spec(prefetch_global_regs=value)
+                self.assertEqual(
+                    str(refusal.exception),
+                    bool_flag_refusal(
+                        "prefetch_global_regs", value, what="WgradConvSpec"
+                    ),
+                )
+
     def test_default_is_off_and_untagged(self):
         spec = _spec()
         self.assertFalse(spec.prefetch_global_regs)
@@ -403,7 +420,7 @@ class TestPrefetchGlobalRegsCrossEngine(unittest.TestCase):
         try:
             self.eng = import_engine(ENGINE_MODULE)
         except BackendError as e:
-            self.skipTest(f"C++ engine not importable: {e}")
+            skip_without_cpp_engine(e, f"C++ engine not importable: {e}")
 
     def _dict(self, spec):
         d = {
@@ -476,6 +493,22 @@ class TestPrefetchGlobalRegsCrossEngine(unittest.TestCase):
                     self.eng.conv_wgrad_lower_llvm(self._dict(spec), "gfx950")
                 # Same reason text from both engines.
                 self.assertIn(str(py.exception), str(cc.exception))
+
+    def test_a_non_bool_flag_is_refused_with_the_python_text(self):
+        """The binding refuses a non-bool prefetch_global_regs with the spec's
+        own ValueError text instead of reading it by truthiness."""
+        import numpy as np
+
+        fields = self._dict(_spec())
+        for value in (1, 0, "false", None, np.bool_(True)):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as py:
+                    _spec(prefetch_global_regs=value)
+                with self.assertRaises(ValueError) as cc:
+                    self.eng.conv_wgrad_lower_llvm(
+                        {**fields, "prefetch_global_regs": value}, "gfx950"
+                    )
+                self.assertEqual(str(cc.exception), str(py.exception))
 
 
 if __name__ == "__main__":

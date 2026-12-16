@@ -299,7 +299,7 @@ def test_layout_and_per_axis_padding():
 def test_grid_probe_and_count():
     """The caps rows, their geometries, a depthwise probe that every knob
     validates on, identities that round-trip, and the instance count."""
-    direction, rows = daj.DIRECT_CAPABILITIES[DIRECT_NCHW_DW_FWD]
+    direction, rows = daj.DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_DW_FWD]
     assert direction == "fwd"
     keys = {(c.KH, c.KW, c.PAD, c.PAD_W, c.stride) for c in rows}
     assert keys == {
@@ -334,7 +334,7 @@ def test_ir_is_shape_invariant():
 
     from kernels.conv.direct_variants import select_direct_kernel_builder
 
-    for c in daj.DIRECT_CAPABILITIES[DIRECT_NCHW_DW_FWD][1][:2]:
+    for c in daj.DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_DW_FWD][1][:2]:
         knobs = next(daj._knob_grid(DIRECT_NCHW_DW_FWD, _ARCH, "fp16", c))
         probe = daj.probe_problem(c, "fp16", DIRECT_NCHW_DW_FWD, knobs)
         shas = set()
@@ -392,7 +392,7 @@ def test_read_conflict_model_picks_a_free_stride():
     """Conflict-free window reads at stride 1 up to 8 planes per workgroup;
     at most 2-way otherwise (stride 2: a 32-byte lane stride; 32 planes: two
     planes per 16-lane phase)."""
-    for c in daj.DIRECT_CAPABILITIES[DIRECT_NCHW_DW_FWD][1]:
+    for c in daj.DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_DW_FWD][1]:
         for knobs in daj._knob_grid(DIRECT_NCHW_DW_FWD, _ARCH, "fp16", c):
             probe = daj.probe_problem(c, "fp16", DIRECT_NCHW_DW_FWD, knobs)
             spec = make_direct_spec(DIRECT_NCHW_DW_FWD, probe, knobs, 64)

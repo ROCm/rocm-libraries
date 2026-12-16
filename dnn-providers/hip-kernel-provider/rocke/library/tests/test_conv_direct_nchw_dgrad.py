@@ -5,40 +5,33 @@ family.
 
 :mod:`kernels.common.conv_direct_nchw_dgrad` is AOT-buildable and C++-mirrored
 (see its module docstring) but not yet wired into runtime dispatch. This test
-checks that it compiles, launches and matches
-``torch.nn.grad.conv2d_input`` computed directly in NCHW (dY NKHW,
-W KCYX, dX NCHW -- no host transpose of the activations; the weights are
-repacked once on the host, as a plan-time step would).
+checks that it compiles, launches and matches the float64 data-gradient
+reference (:func:`rocke.numeric.conv.conv_dgrad`) of the stored operands, in
+NCHW (dY NKHW, W KCYX, dX NCHW -- no host transpose of the activations; the
+weights are repacked once on the host, as a plan-time step would).
 
 Tolerance: max |dX - ref| / max(|ref|, 1) below 5e-3 (fp16) / 1.5e-2 (bf16),
 the forward NCHW family's bound and stricter than the 2e-2
 relative-to-peak bound ``test_conv_dgrad_correctness.py`` applies to dgrad.
 
-Run as a script if pytest reports "No HIP GPUs are available"::
+Run as a module from ``library/`` if pytest reports "No HIP GPUs are available"::
 
-    python library/tests/test_conv_direct_nchw_dgrad.py
+    python -m tests.test_conv_direct_nchw_dgrad
 """
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
 import unittest
 from dataclasses import replace
 
 import numpy as np
-
+from rocke.numeric import storage
 from rocke.runtime.hip_module import get_device_arch
 from tests import _nchw_conv_ref as nref
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
-if _HAS_TORCH:
-    import torch
-
-    torch.cuda.is_available()
-
-from kernels.common.conv_direct_grouped import DirectConvProblem  # noqa: E402
-from kernels.common.conv_direct_nchw_dgrad import (  # noqa: E402
+from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_common import check_nchw_launch
+from kernels.common.conv_direct_nchw_dgrad import (
     DirectNchwDgradSpec,
     build_direct_conv_nchw_dgrad,
     is_valid_direct_nchw_dgrad_spec,
@@ -46,7 +39,17 @@ from kernels.common.conv_direct_nchw_dgrad import (  # noqa: E402
     repack_weights_cyxk,
 )
 
-_ARCHES = ("gfx950", "gfx942")
+from ._direct_conv_numeric import launch_direct_conv
+from ._direct_nchw_numeric import (
+    nchw_dgrad_reference,
+    peak_error,
+    poisoned,
+    stored_uniform,
+)
+
+# The default specs and the knob sweep use gfx950-only MFMA atoms
+# (32x32x16 and 16x16x32 f16/bf16), which gfx942 does not have.
+_ARCHES = ("gfx950",)
 TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
 
 GPU_ARCH = get_device_arch(0)
@@ -55,8 +58,6 @@ GPU_ARCH = get_device_arch(0)
 def _gpu_skip_reason() -> str:
     if not GPU_ARCH:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
     if GPU_ARCH not in _ARCHES:
         return f"unsupported arch {GPU_ARCH!r}"
     return ""
@@ -65,31 +66,9 @@ def _gpu_skip_reason() -> str:
 _GPU_SKIP = _gpu_skip_reason()
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
-
-
-def dgrad_reference(dY, W, p: DirectConvProblem):
-    """fp32 CPU ``conv2d_input`` in native NCHW."""
-    with torch.no_grad():
-        return torch.nn.grad.conv2d_input(
-            (p.N, p.total_c, p.H, p.W),
-            W.float(),
-            dY.float(),
-            stride=p.stride,
-            padding=(p.PAD, p.PAD_W),
-            groups=p.groups,
-        )
-
-
 def run_dgrad_nchw_spec(arch: str, spec: DirectNchwDgradSpec, artifact=None):
     """Compile, launch and check one spec; returns ``(ok, rel_err)``."""
     from rocke import compile_kernel
-    from kernels.common.conv_abi import conv_direct_args_signature
-    from kernels.common.conv_args import ConvArgs
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     p = spec.problem
     ok, why = is_valid_direct_nchw_dgrad_spec(spec, arch=arch)
@@ -100,48 +79,23 @@ def run_dgrad_nchw_spec(arch: str, spec: DirectNchwDgradSpec, artifact=None):
             build_direct_conv_nchw_dgrad(spec, arch=arch), arch=arch
         )
 
-    td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    dY = torch.empty(p.N, p.total_k, p.Ho, p.Wo, dtype=td).uniform_(-1.0, 1.0)
-    W = torch.empty(p.total_k, p.cpg, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
-    dX = torch.empty(p.N, p.total_c, p.H, p.W, dtype=td)
-    ref = dgrad_reference(dY, W, p)
-    W_dev = repack_weights_cyxk(W, spec.weight_k_align, groups=p.groups)
-
-    rt = Runtime()
-    bufs = [rt.alloc(t.nbytes) for t in (dY, W_dev, dX)]
-    try:
-        rt.memcpy_h2d(bufs[0], _u8(dY), dY.nbytes)
-        rt.memcpy_h2d(bufs[1], _u8(W_dev), W_dev.nbytes)
-        dX.fill_(float("nan"))  # an unwritten element cannot pass as 0
-        rt.memcpy_h2d(bufs[2], _u8(dX), dX.nbytes)
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=conv_direct_args_signature(p.dtype),
-        )
-        launcher(
-            ConvArgs.from_problem(p).to_launch_values(
-                int(bufs[0]),
-                int(bufs[1]),
-                int(bufs[2]),
-                dY.nbytes,
-                W_dev.nbytes,
-                dX.nbytes,
-            ),
-            config=LaunchConfig(
-                grid=spec.grid(), block=(spec.threads_per_block, 1, 1), fence=True
-            ),
-        )
-        out = torch.empty_like(dX)
-        rt.memcpy_d2h(_u8(out), bufs[2], dX.nbytes)
-    finally:
-        for buf in bufs:
-            rt.free(buf)
-        synchronize_and_release(0)
-    if not torch.isfinite(out.float()).all():
-        return False, float("inf")
-    rel = float((out.float() - ref).abs().max() / ref.abs().max().clamp(min=1.0))
+    rng = np.random.default_rng(0)
+    dY = stored_uniform(rng, (p.N, p.total_k, p.Ho, p.Wo), p.dtype)
+    W = stored_uniform(rng, (p.total_k, p.cpg, p.KH, p.KW), p.dtype)
+    ref = nchw_dgrad_reference(
+        p, storage.decode(dY, p.dtype), storage.decode(W, p.dtype)
+    )
+    # dX starts NaN-poisoned: an unwritten element cannot pass as 0.
+    check_nchw_launch(spec, p)
+    out = launch_direct_conv(
+        artifact,
+        p,
+        (dY, repack_weights_cyxk(W, spec.weight_k_align, groups=p.groups)),
+        poisoned((p.N, p.total_c, p.H, p.W), p.dtype),
+        grid=spec.grid(),
+        block=(spec.threads_per_block, 1, 1),
+    )
+    rel = peak_error(out, ref, p.dtype)
     return rel < TOL[p.dtype], rel
 
 
@@ -169,7 +123,7 @@ def _spec(p, **kw):
     return DirectNchwDgradSpec(problem=p, **base)
 
 
-class TestDgradNchwProtoHost(unittest.TestCase):
+class TestDgradNchwHost(unittest.TestCase):
     def test_phase_taps(self):
         # 3x3 pad 1: stride 1 is one phase with offsets +1/0/-1; stride 2 is
         # tap 1 on even rows and taps 0 (+1) / 2 (0) on odd rows.
@@ -432,8 +386,8 @@ class TestDgradNchwGroupedHost(unittest.TestCase):
 
 
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
-class TestDgradNchwProtoGpu(unittest.TestCase):
-    """On silicon: dX against torch's native-NCHW ``conv2d_input``."""
+class TestDgradNchwGpu(unittest.TestCase):
+    """On silicon: dX against the float64 reference in native NCHW."""
 
     def _check(self, p, **kw):
         spec = _spec(p, **kw)
@@ -454,11 +408,15 @@ class TestDgradNchwProtoGpu(unittest.TestCase):
                     self._check(_problem(N, H, W, C, K, stride=1, dtype=dtype))
 
     def test_3x3_stride2(self):
-        # Even and odd H; W gives Wo % 8 == 0.
+        # Even and odd H; W gives Wo % 8 == 0. W 47 (C != K): dX rows are
+        # not whole 8-element runs, so the last stride-2 run of each row
+        # takes the per-element masked stores instead of the dwordx4 (a
+        # store past the row would land in the next one, unflagged).
         for dtype in ("fp16", "bf16"):
             for N, H, W, C, K in [
                 (1, 16, 16, 64, 64),
                 (2, 23, 48, 64, 96),
+                (2, 23, 47, 64, 96),
                 (1, 32, 80, 128, 32),
             ]:
                 with self.subTest(dtype=dtype, shape=(N, H, W, C, K)):

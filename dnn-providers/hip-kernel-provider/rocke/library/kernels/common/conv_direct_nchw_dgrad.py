@@ -71,7 +71,7 @@ per ``ck``-deep chunk of the reduction channels ``k``:
   picks how: each staging thread loads ``G`` channels' runs and writes
   ``G``-channel vectors per position (``G=8``: an 8x8 register transpose and
   ``ds_write_b128``; ``G=1``: the per-element ``ds_write_b16`` scatter the
-  forward prototype's ``pos_c`` layout uses).
+  non-grouped NCHW forward's ``pos_c`` layout used).
 * **W staging**: weights repacked once at plan time to ``[C][KH][KW][K]``
   (``k`` contiguous). Each MFMA fragment is one contiguous vector load into
   the forward kernel's fragment-slot LDS layout.
@@ -85,9 +85,12 @@ per ``ck``-deep chunk of the reduction channels ``k``:
   along ``w`` (NCHW's vector axis) never reaches memory. Masked per-element
   stores only on tiles that cross the image edge.
 
-Runtime precondition (checked by :func:`is_valid_direct_nchw_dgrad_spec` on the
-spec's problem, *not* by the binary): ``Wo % 8 == 0`` so every 8-wide ``dY``
-run is entirely inside or outside a row. The ``w_tail`` binaries serve the
+Runtime preconditions (checked on the host, *not* by the binary:
+:func:`is_valid_direct_nchw_dgrad_spec` on the spec's problem, and
+:func:`~kernels.common.conv_direct_nchw_common.check_nchw_launch` on the problem
+a binary is launched with): ``Wo % 8 == 0`` so every 8-wide ``dY`` run is
+entirely inside or outside a row, and every operand ends below the
+masked-access offset. The ``w_tail`` binaries serve the
 other widths instead (and only those): the commit zeroes every staged element
 at or past column ``Wo`` (the next row's first columns); with ``Wo`` odd the
 run that ends ``dY`` reads its last element as zero, so the tiles that hold its
@@ -114,28 +117,24 @@ from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
-    _buf_load_vN,
     _buf_store_vN,
     _io_type,
     _trunc_f32,
     emit_direct_params,
 )
+from kernels.common.conv_direct_nchw_common import (
+    ALIGN as _ALIGN,
+    OOB_BASE as _OOB_BASE,
+    NchwMfmaTiling,
+    NchwStageEmitter,
+    check_nchw_problem,
+    is_valid_nchw_mfma_spec,
+    max_operand_bytes,
+)
 from kernels.common.conv_direct_nchw_fwd import tail_end_load, tail_in
 
-_DTYPES = ("fp16", "bf16")
-_OOB_BASE = 0x7F000000
-_I32_MAX = (1 << 31) - 1
-_ALIGN = 8  # elements in 16 bytes of a 16-bit dtype
 # Widest halo (columns per side) the multi-run halo staging takes.
 _MAX_HALO = 64
-
-# Atom name -> (tile, K, frag) -- same table as the forward prototype.
-_ATOMS = {
-    "32x32x16": (32, 16, 8),
-    "32x32x8": (32, 8, 4),
-    "16x16x32": (16, 32, 8),
-    "16x16x16": (16, 16, 4),
-}
 
 
 def phase_taps(
@@ -160,28 +159,30 @@ def phase_taps(
 
 
 def repack_weights_cyxk(W_kcyx, k_align: int = 1, groups: int = 1):
-    """Plan-time repack of torch KCYX weights into this kernel's ``[C][KH][KW][K]``,
-    ``K`` zero-padded to a multiple of ``k_align`` (the spec's
-    :attr:`DirectNchwDgradSpec.weight_k_align`). Grouped (torch
-    ``[groups * kpg, cpg, KH, KW]``): ``[groups * cpg][KH][KW][kpg]``, each
+    """Plan-time repack of numpy KCYX weights into this kernel's ``[C][KH][KW][K]``
+    (a C-contiguous copy), ``K`` zero-padded to a multiple of ``k_align`` (the
+    spec's :attr:`DirectNchwDgradSpec.weight_k_align`). Grouped
+    (``[groups * kpg, cpg, KH, KW]``): ``[groups * cpg][KH][KW][kpg]``, each
     group's ``kpg`` padded."""
     if groups > 1:
         kpg, cpg, kh, kw = W_kcyx.shape[0] // groups, *W_kcyx.shape[1:]
-        W = W_kcyx.reshape(groups, kpg, cpg, kh, kw).permute(0, 2, 3, 4, 1)
+        W = W_kcyx.reshape(groups, kpg, cpg, kh, kw).transpose(0, 2, 3, 4, 1)
         W = W.reshape(groups * cpg, kh, kw, kpg)
     else:
-        W = W_kcyx.permute(1, 2, 3, 0)
+        W = W_kcyx.transpose(1, 2, 3, 0)
     pad = -W.shape[3] % k_align
     if not pad:
-        return W.contiguous()
-    out = W.new_zeros(*W.shape[:3], W.shape[3] + pad)
+        return W.copy()
+    import numpy as np
+
+    out = np.zeros(W.shape[:3] + (W.shape[3] + pad,), dtype=W.dtype)
     out[..., : W.shape[3]] = W
     return out
 
 
 @dataclass(frozen=True)
-class DirectNchwDgradSpec:
-    """One native-NCHW dgrad prototype configuration.
+class DirectNchwDgradSpec(NchwMfmaTiling):
+    """One native-NCHW dgrad kernel configuration.
 
     ``problem`` is the *forward* problem (``H``/``W`` are ``dX``'s extents,
     ``Ho``/``Wo`` are ``dY``'s; ``cpg`` = C, ``kpg`` = K). Tile sizes are in
@@ -229,10 +230,6 @@ class DirectNchwDgradSpec:
     # ---- derived ----------------------------------------------------------
 
     @property
-    def S(self) -> int:
-        return self.problem.stride
-
-    @property
     def taps_h(self):
         p = self.problem
         return phase_taps(p.KH, p.PAD, self.S, p.dil_h)
@@ -257,44 +254,8 @@ class DirectNchwDgradSpec:
         return self._span(self.taps_w)
 
     @property
-    def atom_tile(self) -> int:
-        return _ATOMS[self.atom][0]
-
-    @property
-    def atom_k(self) -> int:
-        return _ATOMS[self.atom][1]
-
-    @property
-    def frag(self) -> int:
-        return _ATOMS[self.atom][2]
-
-    @property
-    def acc_per_lane(self) -> int:
-        return self.atom_tile * self.atom_tile // self.wave_size
-
-    @property
-    def n_col_blocks(self) -> int:
-        return self.tile_j // self.atom_tile
-
-    @property
     def m_tiles_total(self) -> int:
         return self.tile_c // self.atom_tile
-
-    @property
-    def m_tiles_per_wave(self) -> int:
-        return self.m_tiles_total // self.waves_m
-
-    @property
-    def rows_per_wave(self) -> int:
-        return self.tile_i // self.waves_n
-
-    @property
-    def k_atoms(self) -> int:
-        return self.ck // self.atom_k
-
-    @property
-    def threads_per_block(self) -> int:
-        return self.waves_m * self.waves_n * self.wave_size
 
     @property
     def lds_h(self) -> int:
@@ -332,17 +293,6 @@ class DirectNchwDgradSpec:
     @property
     def halo_r(self) -> int:
         return max(0, self.d_w[1])
-
-    @staticmethod
-    def _halo_vec(h: int) -> int:
-        v = 2  # at least one dword
-        while v < h:
-            v *= 2
-        return v
-
-    @property
-    def c_stride(self) -> int:
-        return self.ck + self.lds_pad
 
     @property
     def weight_k_align(self) -> int:
@@ -417,40 +367,12 @@ class DirectNchwDgradSpec:
 
     def validate(self) -> None:
         p = self.problem
-        if p.dtype not in _DTYPES:
-            raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
-        if self.grouped:
-            if p.groups < 2:
-                raise ValueError("grouped binaries serve groups > 1 only")
-            if p.cpg < 2 or p.kpg < 2:
-                raise ValueError("grouped: depthwise (1 channel per group) not served")
-        elif p.groups != 1:
-            raise ValueError("groups==1 only")
-        if p.stride not in (1, 2):
-            raise ValueError(f"stride {p.stride} not supported (1 or 2)")
-        if p.is_dilated and (p.stride != 1 or min(p.dil_h, p.dil_w) < 1):
-            raise ValueError("a dilated filter takes stride 1 only")
         if self.row_bands and (self.S != 1 or p.KH < 2 or p.dil_h < 2):
             raise ValueError(
                 "row_bands: a dilated filter (dil_h > 1, KH > 1), stride 1"
             )
-        if self.atom not in _ATOMS:
-            raise ValueError(f"unknown atom {self.atom!r}")
-        t = self.atom_tile
-        if self.tile_j % t or self.tile_j % _ALIGN:
-            raise ValueError(f"tile_j must be a multiple of {t} and {_ALIGN}")
-        if self.tile_c % t:
-            raise ValueError(f"tile_c must be a multiple of {t}")
-        if self.m_tiles_total % self.waves_m:
-            raise ValueError("tile_c / atom not divisible by waves_m")
-        if self.tile_i % self.waves_n:
-            raise ValueError("tile_i not divisible by waves_n")
-        if self.ck % self.atom_k or self.ck % _ALIGN:
-            raise ValueError(f"ck must be a multiple of {self.atom_k} and {_ALIGN}")
-        if self.stage_group not in (1, 2, 4, 8) or self.ck % self.stage_group:
-            raise ValueError("stage_group must be 1/2/4/8 and divide ck")
-        if self.lds_pad < 0 or self.lds_pad % _ALIGN:
-            raise ValueError(f"lds_pad must be a non-negative multiple of {_ALIGN}")
+        check_nchw_problem(p, grouped=self.grouped)
+        self.check_tiling("tile_c", self.tile_c)
         if self.c_mask:
             if self.c_tail:
                 raise ValueError("c_mask and c_tail are exclusive")
@@ -486,46 +408,18 @@ class DirectNchwDgradSpec:
         if self.acc_vgprs > 256:
             raise ValueError(f"accumulators need {self.acc_vgprs} registers per lane")
         eb = 2
-        big = max(
-            eb * p.N * p.total_k * p.Ho * p.Wo,
-            eb * p.total_c * p.total_k * p.KH * p.KW,
-            eb * p.N * p.total_c * p.H * p.W,
-        )
-        if big + eb * self.ck * p.Ho * p.Wo > _OOB_BASE:
+        if max_operand_bytes(p, eb) + eb * self.ck * p.Ho * p.Wo > _OOB_BASE:
             raise ValueError("tensors must fit below the masked-access offset")
 
 
 def is_valid_direct_nchw_dgrad_spec(spec: DirectNchwDgradSpec, arch: str = "gfx950"):
-    from rocke.core.arch import ArchTarget
-
-    try:
-        target = ArchTarget.from_gfx(arch)
-        spec.validate()
-        p = spec.problem
-        t, k = spec.atom_tile, spec.atom_k
-        ab = "bf16" if p.dtype == "bf16" else "f16"
-        if not target.mma.has_shape(
-            a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=t, n=t, k=k
-        ):
-            return False, f"missing mfma {spec.atom} {ab} on {arch}"
-        if spec.wave_size != target.wave_size:
-            return False, "wave size mismatch"
-        if spec.threads_per_block > target.max_threads_per_block:
-            return False, "too many threads for arch"
-        if not target.fits_lds(spec.lds_bytes):
-            return (
-                False,
-                f"LDS {spec.lds_bytes} B exceeds {target.lds_capacity_bytes} B",
-            )
-    except (ValueError, KeyError) as e:
-        return False, str(e)
-    return True, "ok"
+    return is_valid_nchw_mfma_spec(spec, arch)
 
 
 def build_direct_conv_nchw_dgrad(
     spec: DirectNchwDgradSpec, arch: str = "gfx950"
 ) -> KernelDef:
-    """Build the IR of one native-NCHW dgrad prototype kernel.
+    """Build the IR of one native-NCHW dgrad kernel.
 
     Kernargs: the direct-conv forward ABI (:func:`emit_direct_params`) with
     ``A`` = dY (NKHW), ``B`` = W repacked to ``[C][KH][KW][K]``, ``D`` = dX
@@ -539,7 +433,7 @@ def build_direct_conv_nchw_dgrad(
     dtype = p.dtype
     io = _io_type(dtype)
     EB = 2
-    KH, KW, S = p.KH, p.KW, spec.S
+    KW, S = p.KW, spec.S
     TI, TJ, TC, CK = spec.tile_i, spec.tile_j, spec.tile_c, spec.ck
     THREADS = spec.threads_per_block
     WAVE = spec.wave_size
@@ -547,7 +441,6 @@ def build_direct_conv_nchw_dgrad(
     ACC = spec.acc_per_lane
     QUADS = ACC // 4
     NCB = spec.n_col_blocks
-    M_TILES = spec.m_tiles_total
     MT_W = spec.m_tiles_per_wave
     ROWS_W = spec.rows_per_wave
     KATOMS = spec.k_atoms
@@ -560,6 +453,7 @@ def build_direct_conv_nchw_dgrad(
     HV_L = spec._halo_vec(HALO_L) if HALO_L else 0
     HV_R = spec._halo_vec(HALO_R) if HALO_R else 0
     TAPS_H, TAPS_W = spec.taps_h, spec.taps_w
+    KH = p.KH
     N_TAPS = KH * KW
     WT = spec.w_tail
     # c_mask runs the c_tail chunking with per-channel dY masks.
@@ -610,7 +504,6 @@ def build_direct_conv_nchw_dgrad(
     X_smem = b.smem_alloc(io, [1, x_stage], name_hint="lds_dy")
     W_smem = b.smem_alloc(io, [1, w_stage], name_hint="lds_w")
     x_dump = b.const_i32(spec.lds_x_elems)
-    w_dump = spec.lds_w_elems
 
     tid = b.thread_id_x()
     lane = b.mod(tid, b.const_i32(WAVE))
@@ -663,32 +556,32 @@ def build_direct_conv_nchw_dgrad(
     n_kg = CK // G
     NV = TJ // _ALIGN
 
-    def _unit_passes(n_units: int):
-        out = []
-        for j in range(ceil_div(n_units, THREADS)):
-            u = b.add(tid, b.const_i32(j * THREADS)) if j else tid
-            in_tile = b.cmp_lt(u, b.const_i32(n_units)) if n_units % THREADS else None
-            out.append((u, in_tile))
-        return out
+    stage = NchwStageEmitter(
+        b,
+        spec,
+        tid=tid,
+        c0=c0,
+        c1=c1,
+        c_eb=c_eb,
+        oob=oob,
+        x_rsrc=dy_rsrc,
+        w_rsrc=w_rsrc,
+        X_smem=X_smem,
+        W_smem=W_smem,
+        x_stride=dy_k_stride,
+    )
 
     def _row_meta(u, n_inner):
         """Split ``u`` = (kg, row, inner) with inner fastest."""
-        inner = b.mod(u, b.const_i32(n_inner)) if n_inner > 1 else c0
-        rest = b.div(u, b.const_i32(n_inner)) if n_inner > 1 else u
-        row = b.mod(rest, b.const_i32(LDS_H))
-        kg = b.div(rest, b.const_i32(LDS_H))
-        if RB:
-            # Band row // TI (the taps at row offset d_h[0] + band*dil_h).
-            band = b.div(row, b.const_i32(TI)) if TI > 1 else row
-            ho = b.add(row0, b.mul(band, b.const_i32(DH)))
-            if TI > 1:
-                ho = b.add(ho, b.mod(row, b.const_i32(TI)))
-        else:
-            ho = b.add(row0, row)
-        ok_h = b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, p_Ho))
-        k0 = b.mul(kg, b.const_i32(G))
-        src = b.add(b.add(dy_img, b.mul(k0, dy_k_stride)), b.mul(ho, p_Wo))
-        return inner, row, kg, ok_h, src
+        return stage.row_meta(
+            u,
+            n_inner,
+            row0=row0,
+            h_bound=p_Ho,
+            img=dy_img,
+            row_w=p_Wo,
+            bands=(TI, DH) if RB else None,
+        )
 
     # w_tail: per x unit (in x_units order), Wo minus its first load column;
     # element e is kept only when e < that.
@@ -706,7 +599,7 @@ def build_direct_conv_nchw_dgrad(
     NL, NR = spec.halo_runs
     NVW = NV + NL + NR if WIDE else NV
     body = []
-    for u, in_tile in _unit_passes(n_kg * LDS_H * NVW):
+    for u, in_tile in stage.unit_passes(n_kg * LDS_H * NVW):
         v, row, kg, ok_h, src = _row_meta(u, NVW)
         wo0 = b.add(j0, b.mul(v, b.const_i32(_ALIGN)))
         if WIDE:
@@ -750,7 +643,7 @@ def build_direct_conv_nchw_dgrad(
     for side, h, hv in (("l", HALO_L, HV_L), ("r", HALO_R, HV_R)):
         if not h or WIDE:
             continue
-        for u, in_tile in _unit_passes(n_kg * LDS_H):
+        for u, in_tile in stage.unit_passes(n_kg * LDS_H):
             _, row, kg, ok_h, src = _row_meta(u, 1)
             if side == "l":
                 wo0 = b.sub(j0, b.const_i32(hv))
@@ -783,40 +676,27 @@ def build_direct_conv_nchw_dgrad(
                 dsts.append(d)
             halos.append((off, elems, dsts, hv))
 
-    x_units = body + halos
+    stage.x_units = body + halos
 
     # ---- W staging metadata: fragment-slot layout, [C][KH][KW][K] source --
-    W_SLOTS = N_TAPS * M_TILES * KATOMS * WAVE
-    w_meta = []
-    for j in range(ceil_div(W_SLOTS, THREADS)):
-        g = b.add(tid, b.const_i32(j * THREADS))
-        g_lane = b.mod(g, b.const_i32(WAVE))
-        rest = b.div(g, b.const_i32(WAVE))
-        katom = b.mod(rest, b.const_i32(KATOMS))
-        rest2 = b.div(rest, b.const_i32(KATOMS))
-        m_tile = b.mod(rest2, b.const_i32(M_TILES))
-        tap = b.div(rest2, b.const_i32(M_TILES))
-        c_out = b.add(
-            c_base,
-            b.add(b.mul(m_tile, b.const_i32(AT)), b.mod(g_lane, b.const_i32(AT))),
-        )
-        k_in = b.add(
-            b.mul(katom, b.const_i32(AK)),
-            b.mul(b.div(g_lane, b.const_i32(AT)), b.const_i32(FRAG)),
-        )
-        if CT:
-            w_kin.append(k_in)
-        valid = b.cmp_lt(c_out, C)
-        lds_idx = b.mul(g, b.const_i32(FRAG))
-        if W_SLOTS % THREADS:
-            in_tile = b.cmp_lt(g, b.const_i32(W_SLOTS))
-            valid = b.land(valid, in_tile)
-            lds_idx = b.select(in_tile, lds_idx, b.const_i32(w_dump))
-        c_row = b.add(g_c0, c_out) if GR else c_out
-        elems = b.add(b.mul(b.add(b.mul(c_row, b.const_i32(N_TAPS)), tap), K_W), k_in)
-        w_meta.append((b.select(valid, b.mul(elems, c_eb), oob), lds_idx))
-
-    x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), dy_k_stride), c_eb)
+    if WT:
+        stage.x_rem = x_rem
+    if CT:
+        stage.x_grp = x_kg
+        stage.c_mask = CM
+    stage.stage_w(
+        c_base,
+        C,
+        K_W,
+        m_row_off=g_c0 if GR else None,
+        red_in=w_kin if CT else None,
+    )
+    if CT:
+        stage.w_red_in = w_kin
+    assert not WT or len(x_rem) == len(stage.x_units)
+    assert not CT or (
+        len(x_kg) == len(stage.x_units) and len(w_kin) == len(stage.w_meta)
+    )
 
     def tail_end_fix() -> None:
         """``w_tail``, Wo odd: dY's last element read as zero (tail_end_load).
@@ -924,112 +804,13 @@ def build_direct_conv_nchw_dgrad(
                     else:
                         b.buffer_store_f16(dx_rsrc, o, c0, out)
 
-    w_chunk_bytes = b.const_i32(CK * EB)
-
-    def issue_loads(cx: Value, cw: Value, ch=None):
-        """Loads of chunk ``ch`` at byte offsets (cx, cw)."""
-        x_offs = [u[0] for u in x_units]
-        w_offs = [m[0] for m in w_meta]
-        x_keep = None
-        if CT:
-            # Channels left from this chunk's first one; groups / fragments
-            # at or past it read zero (out-of-bounds offset).
-            k_left = b.sub(K, b.mul(ch, b.const_i32(CK)))
-            if CM:
-                # Per channel load: channel kg*G + e of the chunk.
-                x_keep = []
-                for kg in x_kg:
-                    kk = b.mul(kg, b.const_i32(G)) if G > 1 else kg
-                    x_keep.append(
-                        [
-                            b.cmp_lt(b.add(kk, b.const_i32(e)) if e else kk, k_left)
-                            for e in range(G)
-                        ]
-                    )
-            else:
-                g_left = b.div(k_left, b.const_i32(G)) if G > 1 else k_left
-                x_offs = [
-                    b.select(b.cmp_lt(kg, g_left), o, oob)
-                    for o, kg in zip(x_offs, x_kg)
-                ]
-            w_offs = [
-                b.select(b.cmp_lt(ki, k_left), o, oob) for o, ki in zip(w_offs, w_kin)
-            ]
-        xs = []
-        for ui, (u_off, (_o, _elems, _dsts, width)) in enumerate(zip(x_offs, x_units)):
-            for e in range(G):
-                off = u_off
-                if x_keep is not None:
-                    off = b.select(x_keep[ui][e], u_off, oob)
-                a = (
-                    b.add(off, b.add(cx, b.mul(dy_k_stride, b.const_i32(e * EB))))
-                    if e
-                    else b.add(off, cx)
-                )
-                if width == 1:
-                    v = (
-                        b.buffer_load_bf16(dy_rsrc, a, c0)
-                        if dtype == "bf16"
-                        else b.buffer_load_f16(dy_rsrc, a, c0)
-                    )
-                    v = b.vec_pack([v], io)
-                else:
-                    v = _buf_load_vN(b, dtype, dy_rsrc, a, c0, width // 2)
-                xs.append(v)
-        ws = [
-            _buf_load_vN(b, dtype, w_rsrc, b.add(off, cw), c0, FRAG // 2)
-            for off in w_offs
-        ]
-        return xs, ws
-
-    def commit(xs, ws):
-        i = 0
-        if WT:
-            zero = b.vec_extract(b.zero_vec(io, 2), 0)
-        for ui, (_off, elems, dsts, _width) in enumerate(x_units):
-            runs = xs[i : i + G]
-            i += G
-            for e, d in zip(elems, dsts):
-                vals = [b.vec_extract(r, e) for r in runs]
-                if WT:
-                    # dY column (first load column + e) at or past Wo: zero.
-                    keep = b.cmp_lt(b.const_i32(e), x_rem[ui])
-                    vals = [b.select(keep, v, zero) for v in vals]
-                if G == 1:
-                    b.smem_store_vN(X_smem, [c0, d], vals[0], 1)
-                else:
-                    b.smem_store_vN(X_smem, [c0, d], b.vec_pack(vals, io), G)
-        for (_, lds_idx), v in zip(w_meta, ws):
-            b.smem_store_vN(W_smem, [c0, lds_idx], v, FRAG)
-
     # ---- LDS read bases ---------------------------------------------------
-    x_base = b.add(
-        b.mul(
-            b.add(b.mul(wave_n, b.const_i32(ROWS_W * LDS_W)), lane_lo),
-            b.const_i32(CSTRIDE),
-        ),
-        b.mul(lane_hi, b.const_i32(FRAG)),
-    )
-    w_base = b.add(
-        b.mul(wave_m, b.const_i32(MT_W * KATOMS * WAVE * FRAG)),
-        b.mul(lane, b.const_i32(FRAG)),
-    )
-
-    def read_w(tap: int, mt: int, katom: int) -> Value:
-        off = ((tap * M_TILES + mt) * KATOMS + katom) * WAVE * FRAG
-        return b.smem_load_vN(
-            W_smem, c0, b.add(w_base, b.const_i32(off)), dtype=io, n=FRAG
-        )
+    stage.read_bases(wave_m, wave_n, lane, lane_lo, lane_hi, ROWS_W * LDS_W)
 
     def read_x(lrow: int, lcol: int, katom: int) -> Value:
-        off = (lrow * LDS_W + lcol + spec.col_lead) * CSTRIDE + katom * AK
-        return b.smem_load_vN(
-            X_smem, c0, b.add(x_base, b.const_i32(off)), dtype=io, n=FRAG
+        return stage.read_x(
+            (lrow * LDS_W + lcol + spec.col_lead) * CSTRIDE + katom * AK
         )
-
-    def _mfma(a: Value, bv: Value, acc: Value) -> Value:
-        fn = getattr(b, f"mfma_f32_{spec.atom}_{'bf16' if dtype == 'bf16' else 'f16'}")
-        return fn(a, bv, acc)
 
     # Accumulator index: (ph, pw, row, cb, mt).
     acc_idx: Dict[Tuple[int, int, int, int, int], int] = {}
@@ -1059,7 +840,7 @@ def build_direct_conv_nchw_dgrad(
                             tap = r * KW + s
                             for mt in range(MT_W):
                                 if (tap, mt) not in wf:
-                                    wf[(tap, mt)] = read_w(tap, mt, katom)
+                                    wf[(tap, mt)] = stage.read_w(tap, mt, katom)
                             for row in range(ROWS_W):
                                 if RB:
                                     lrow = (dh - DH_LO) // DH * TI + row
@@ -1073,39 +854,11 @@ def build_direct_conv_nchw_dgrad(
                                         )
                                     for mt in range(MT_W):
                                         ix = acc_idx[(ph, pw, row, cb, mt)]
-                                        accs[ix] = _mfma(
+                                        accs[ix] = stage.mfma(
                                             xf[key], wf[(tap, mt)], accs[ix]
                                         )
 
-    xs0, ws0 = issue_loads(c0, c0, c0 if CT else None)
-    n_x = len(xs0)
-    zero = b.zero_vec_f32(ACC)
-    iter_args = [(f"acc{i}", zero) for i in range(n_acc)]
-    iter_args += [(f"xs{i}", v) for i, v in enumerate(xs0)]
-    iter_args += [(f"ws{i}", v) for i, v in enumerate(ws0)]
-    if CT:
-        n_chunks = b.div(b.add(K, b.const_i32(CK - 1)), b.const_i32(CK))
-    else:
-        n_chunks = b.smax(b.div(K, b.const_i32(CK)), c1)
-    loop = b.scf_for_iter(
-        c0, n_chunks, c1, iter_args, iv_name="k_iter", elide_trailing_barrier=False
-    )
-    with loop as (k_iv, carried):
-        accs = list(carried[:n_acc])
-        xs = list(carried[n_acc : n_acc + n_x])
-        ws = list(carried[n_acc + n_x :])
-        b.sync(fence="workgroup")
-        commit(xs, ws)
-        b.sync(fence="workgroup")
-        k_next = b.add(k_iv, c1)
-        xs_n, ws_n = issue_loads(
-            b.mul(k_next, x_chunk_bytes),
-            b.mul(k_next, w_chunk_bytes),
-            k_next if CT else None,
-        )
-        emit_mfmas(accs)
-        b.scf_yield(*accs, *xs_n, *ws_n)
-    accs_out = list(loop.results[:n_acc])
+    accs_out = stage.chunk_loop(n_acc, K, emit_mfmas, iv_name="k_iter", c_tail=CT)
 
     # ---- epilogue: NCHW, w-contiguous vector stores -----------------------
     c_wave = b.add(c_base, b.mul(wave_m, b.const_i32(MT_W * AT)))

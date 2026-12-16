@@ -21,9 +21,11 @@
 #ifndef TREE_NODE_H
 #define TREE_NODE_H
 
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -50,6 +52,7 @@
 #include "load_store_ops.h"
 #include "logging.h"
 #include "rocfft_current_function.h"
+#include "rocfft_location.h"
 #include "rocfft_mpi.h"
 #include "rtc_kernel.h"
 #include <hip/hip_runtime_api.h>
@@ -94,6 +97,27 @@ struct GridParam
     {
     }
 };
+
+// Number of rows (grid y) to split a Stockham launch of `blocks` thread blocks of
+// `wgs` threads into, so that no row exceeds 2^32 - 1 work items; 1 if no split is
+// needed.  Kernels generated for a split launch flatten blockIdx over x and y, so any
+// exact divisor of `blocks` is equivalent.
+static inline size_t
+    stockham_grid_y(size_t blocks, unsigned int wgs, const hipDeviceProp_t& deviceProp)
+{
+    constexpr size_t max_items = std::numeric_limits<uint32_t>::max();
+    const size_t     max_y     = deviceProp.maxGridSize[1];
+    const size_t     min_y     = DivRoundingUp<size_t>(blocks * wgs, max_items);
+    if(min_y <= 1)
+        return 1;
+    for(size_t y = min_y; y <= max_y; ++y)
+        if(blocks % y == 0)
+            return y;
+    throw std::runtime_error(
+        ROCFFT_CURRENT_FUNCTION + ": " + std::to_string(blocks) + " blocks x " + std::to_string(wgs)
+        + " threads exceed 2^32-1 work items in grid x and no divisor"
+        + " of the block count fits in grid y (max " + std::to_string(max_y) + ")");
+}
 
 // get the arch name, as a part of key of solution map
 static std::string get_arch_name(const hipDeviceProp_t& prop)
@@ -183,53 +207,6 @@ extern SchemeVec EmptySchemeVec;
 class TreeNode;
 class LeafNode;
 class function_pool;
-
-// Identifier for a location that a buffer lives on, or that a kernel
-// will execute on.  this specifies a multi-process rank as well as a
-// device ID.
-struct rocfft_location_t
-{
-    rocfft_location_t() = default;
-    rocfft_location_t(int _comm_rank, int _device)
-        : comm_rank(_comm_rank)
-        , device(_device)
-    {
-    }
-
-    // return a location for the current device on comm rank 0
-    static rocfft_location_t rank0_current_device()
-    {
-        rocfft_location_t id;
-        if(hipGetDevice(&id.device) != hipSuccess)
-            throw std::runtime_error("hipGetDevice failed");
-        return id;
-    }
-
-    // allow locations to be sorted
-    bool operator<(const rocfft_location_t& other) const
-    {
-        if(comm_rank != other.comm_rank)
-            return comm_rank < other.comm_rank;
-        return device < other.device;
-    }
-
-    bool operator==(const rocfft_location_t& other) const
-    {
-        return comm_rank == other.comm_rank && device == other.device;
-    }
-
-    std::string str() const
-    {
-        std::string ret = "comm rank ";
-        ret += std::to_string(comm_rank);
-        ret += " device ";
-        ret += std::to_string(device);
-        return ret;
-    }
-
-    int comm_rank = 0;
-    int device    = 0;
-};
 
 // Conceptual representation of temporary buffers, e.g., for
 // workspaces or communications.
@@ -483,25 +460,24 @@ struct NodeMetaData
     // TODO: `batch`, `dimension`, `length`, `outputLength` `inStride`,
     // `outStride`, `iDist`, and `oDist` could (and should) be replaced
     // by two data_set_t member objects instead.
-    inline data_set_t layout_for(io_data_label io) const
+    inline data_set_t data_set_on(io_data_label io) const
     {
-        switch(io)
-        {
-        case io_data_label::INPUT:
-            return data_set_t::full_range(length, inStride, batch, iDist);
-        case io_data_label::OUTPUT:
-            return data_set_t::full_range(outputLength, outStride, batch, oDist);
-        default:
+        if(io != io_data_label::INPUT && io != io_data_label::OUTPUT)
             throw std::invalid_argument("Unknown io data label given to "
                                         + ROCFFT_CURRENT_FUNCTION);
-        }
+
+        auto ret       = io == io_data_label::INPUT
+                             ? data_set_t::full_range(length, inStride, batch, iDist)
+                             : data_set_t::full_range(outputLength, outStride, batch, oDist);
+        ret.array_type = io == io_data_label::INPUT ? inArrayType : outArrayType;
+        ret.set_precision(precision);
+        return ret;
     };
 
     inline bool is_using_default_contiguous_layout_for(io_data_label io) const
     {
-        return layout_for(io)
-               == data_set_t::default_full_range(io == io_data_label::INPUT ? length : outputLength,
-                                                 batch);
+        const auto io_data_set = data_set_on(io);
+        return io_data_set == io_data_set.get_packed_data_set();
     };
 
     explicit NodeMetaData(TreeNode* refNode);
@@ -1229,6 +1205,31 @@ public:
     }
     virtual void SetupGridParam_internal(GridParam& gp) = 0;
 
+    // Thread blocks and threads per block of this node's Stockham launch, for nodes
+    // whose launch can exceed 2^32 work items in grid x; {0, 0} for all others.
+    // SetupGridParam and the kernel generator both go through StockhamGridY, so the
+    // launch grid and the generated kernel always agree on whether it is split.
+    virtual std::pair<size_t, unsigned int> StockhamLaunchSize() const
+    {
+        return {0, 0};
+    }
+
+    // Number of grid rows this node's Stockham launch is split into (1 = not split).
+    size_t StockhamGridY() const
+    {
+        const auto [blocks, threads] = StockhamLaunchSize();
+        return blocks ? stockham_grid_y(blocks, threads, deviceProp) : 1;
+    }
+
+    // Set gp's blocks and threads from StockhamLaunchSize, split over grid y if needed.
+    void SetStockhamGrid(GridParam& gp) const
+    {
+        const auto [blocks, threads] = StockhamLaunchSize();
+        gp.b_y                       = StockhamGridY();
+        gp.b_x                       = blocks / gp.b_y;
+        gp.wgs_x                     = threads;
+    }
+
 public:
     // leaf node would print additional informations about kernel setting
     void         Print(rocfft_ostream& os, int indent = 0) const override;
@@ -1529,10 +1530,11 @@ private:
 struct CommRCCLAllToAll : public MultiPlanItem
 {
     // per-rank state for one all-to-all participant. Caller fills
-    // sendBuffer/recvBuffer; the constructor allocates the completion
-    // event. The collective runs on the comm-owned stream; the event is
-    // recorded on it after ncclGroupEnd so Wait() can sync on events like
-    // every other MultiPlanItem.
+    // sendBuffer/recvBuffer for every NCCL rank; only local participants
+    // have real buffers and a completion event. The collective runs
+    // on the comm-owned stream; the event is recorded on it after
+    // ncclGroupEnd so Wait() can sync on events like every other
+    // MultiPlanItem.
     struct agent_t
     {
         BufferPtr          sendBuffer;
@@ -1540,11 +1542,9 @@ struct CommRCCLAllToAll : public MultiPlanItem
         hipEvent_wrapper_t event;
     };
 
-    // _agents must be indexed by RCCL rank. The rocfft_rccl_comm_t type
-    // assigns ranks in sorted device-id order (this holds even for non-contiguous
-    // device sets such as {1, 3, 6}), so building the vector in the same
-    // order as _rccl.get_devices(), or equivalently in ascending device-id
-    // order, satisfies the contract.
+    // _agents must be indexed by NCCL rank (rccl.get_locations() order).
+    // Remote ranks may have empty buffers; events are allocated only
+    // for local locations.
     CommRCCLAllToAll(const rocfft_rccl_comm_t& _rccl,
                      rocfft_precision          _precision,
                      rocfft_array_type         _arrayType,
@@ -1556,24 +1556,16 @@ struct CommRCCLAllToAll : public MultiPlanItem
         , count_per_rank(_count_per_rank)
         , agents(std::move(_agents))
     {
-        // single-process RCCL only, so the local rank is always 0;
-        // ExecutesOnRank() relies on this being set explicitly since
-        // the MultiPlanItem base does not default-initialize it
-        local_comm_rank = 0;
-
-        // validate caller-supplied agent count against the communicator
         const auto nranks = rccl.num_ranks();
         if(agents.size() != nranks)
             throw std::invalid_argument(
                 "CommRCCLAllToAll: agents.size() (" + std::to_string(agents.size())
                 + ") must match rccl.num_ranks() (" + std::to_string(nranks) + ")");
 
-        // one completion event per device, on that device, so recording
-        // it on the comm stream is valid. The stream is comm-owned.
-        const auto devices = rccl.get_devices();
-        for(size_t r = 0; r < devices.size(); ++r)
+        for(const auto& loc : rccl.get_local_locations())
         {
-            rocfft_scoped_device scoped(devices[r]);
+            const int            r = rccl.get_rank(loc);
+            rocfft_scoped_device scoped(loc.device);
             agents[r].event.alloc();
         }
     }
@@ -1591,28 +1583,27 @@ struct CommRCCLAllToAll : public MultiPlanItem
     {
         for(const auto& a : agents)
         {
-            if(ptr == a.recvBuffer)
+            if(a.recvBuffer && ptr == a.recvBuffer)
                 return true;
         }
         return false;
     }
 
-    // the collective consumes each per-agent send buffer.
     bool ReadsFromBuffer(const BufferPtr& ptr) const override
     {
         for(const auto& a : agents)
         {
-            if(ptr == a.sendBuffer)
+            if(a.sendBuffer && ptr == a.sendBuffer)
                 return true;
         }
         return false;
     }
 
-    // single-process RCCL: all participating devices belong to the local
-    // process, so the collective runs on local_comm_rank only.
-    bool ExecutesOnRank(int comm_rank) const override
+    // ncclAlltoAll is collective: every rank that owns a participating
+    // location must launch its local participant(s).
+    bool ExecutesOnRank(int) const override
     {
-        return comm_rank == local_comm_rank;
+        return true;
     }
 
 private:
@@ -1620,10 +1611,8 @@ private:
 
     const rocfft_precision  precision;
     const rocfft_array_type arrayType;
-    const size_t            count_per_rank; // elements per rank (uniform)
+    const size_t            count_per_rank;
 
-    // per-rank send/recv buffers, indexed by RCCL rank to
-    // match the ordering returned by rccl.get_devices().
     std::vector<agent_t> agents;
 };
 
@@ -1725,8 +1714,7 @@ private:
     struct Transfer
     {
         // peer and local endpoints, both as (comm_rank, device) pairs;
-        // the peer's RCCL rank is derived at execution time from
-        // peer_location.device via rccl.get_rank().
+        // the peer's NCCL rank is rccl.get_rank(peer_location).
         rocfft_location_t peer_location;
         rocfft_location_t local_location;
         BufferPtr         buffer;

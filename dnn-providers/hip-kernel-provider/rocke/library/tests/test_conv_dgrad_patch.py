@@ -4,20 +4,20 @@
 the width fold the grouped-convolution dispatcher runs dgrad problems through
 (``fold_width``).
 
-No GPU and no comgr: the fold's arithmetic (checked against torch on the CPU
-when torch is installed), the patch record, the validity gates, the lowered
-IR, the cache identity, the AOT job grid and admission. The two-engine
-counterpart is configs 34-35 of the dgrad parity emitters.
+No GPU and no comgr: the fold's arithmetic (checked against the float64
+references of ``builders.common.conv_reference``), the patch record, the
+validity gates, the lowered IR, the cache identity, the AOT job grid and
+admission. The two-engine counterpart is configs 34-35 of the dgrad parity
+emitters.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import re
 import unittest
 from dataclasses import replace
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
+import numpy as np
 
 
 def _problem(**kw):
@@ -113,24 +113,11 @@ class TestFoldWidth(unittest.TestCase):
         with self.assertRaises(ValueError):
             fold_width(_problem(Wi=30, X=4, sW=4), 4)
 
-    @unittest.skipUnless(_HAS_TORCH, "torch is optional")
     def test_folded_dgrad_is_the_same_numbers(self):
-        import torch
-
+        from builders.common.conv_reference import conv_dgrad_reference
         from kernels.common.conv_implicit_gemm_dgrad import fold_width
 
-        def dgrad(p, dy, w):
-            # NHWC dY / KYXC W -> NHWC dX, through torch's NCHW reference.
-            dx = torch.nn.grad.conv2d_input(
-                (p.N, p.C, p.Hi, p.Wi),
-                w.permute(0, 3, 1, 2),
-                dy.permute(0, 3, 1, 2),
-                stride=(p.sH, p.sW),
-                padding=(p.pH, p.pW),
-            )
-            return dx.permute(0, 2, 3, 1).contiguous()
-
-        torch.manual_seed(0)
+        rng = np.random.default_rng(0)
         for kw in (
             {
                 "N": 2,
@@ -171,33 +158,23 @@ class TestFoldWidth(unittest.TestCase):
             p = _problem(**kw)
             q = fold_width(p)
             self.assertNotEqual(q, p)
-            dy = torch.randn(p.N, p.Ho, p.Wo, p.K, dtype=torch.float64)
-            w = torch.randn(p.K, p.Y, p.X, p.C, dtype=torch.float64)
-            want = dgrad(p, dy, w)
-            got = dgrad(q, dy, w.reshape(q.K, q.Y, q.X, q.C))
-            torch.testing.assert_close(got.reshape(want.shape), want)
+            dy = rng.standard_normal((p.N, p.Ho, p.Wo, p.K))
+            w = rng.standard_normal((p.K, p.Y, p.X, p.C))
+            want = conv_dgrad_reference(dy, w, p)
+            got = conv_dgrad_reference(dy, w.reshape(q.K, q.Y, q.X, q.C), q)
+            np.testing.assert_allclose(
+                got.reshape(want.shape), want, rtol=1e-7, atol=1e-7
+            )
 
 
 class TestForwardWidthFold(unittest.TestCase):
     """The fold is direction-free: a forward runs folded on the same tensors."""
 
-    @unittest.skipUnless(_HAS_TORCH, "torch is optional")
     def test_folded_forward_is_the_same_numbers(self):
-        import torch
-
+        from builders.common.conv_reference import conv_fwd_reference
         from kernels.common.conv_implicit_gemm_dgrad import fold_width
 
-        def fwd(p, x, w):
-            # NHWC X / KYXC W -> NHWC Y, through torch's NCHW reference.
-            y = torch.nn.functional.conv2d(
-                x.permute(0, 3, 1, 2),
-                w.permute(0, 3, 1, 2),
-                stride=(p.sH, p.sW),
-                padding=(p.pH, p.pW),
-            )
-            return y.permute(0, 2, 3, 1).contiguous()
-
-        torch.manual_seed(0)
+        rng = np.random.default_rng(0)
         for kw in (
             # ViT patch embedding, ConvNeXt stem, a 2x2 stride-2 downsample,
             # and a padded strided case the fold still covers.
@@ -241,11 +218,13 @@ class TestForwardWidthFold(unittest.TestCase):
             p = _problem(**kw)
             q = fold_width(p)
             self.assertNotEqual(q, p)
-            x = torch.randn(p.N, p.Hi, p.Wi, p.C, dtype=torch.float64)
-            w = torch.randn(p.K, p.Y, p.X, p.C, dtype=torch.float64)
-            want = fwd(p, x, w)
-            got = fwd(q, x.reshape(q.N, q.Hi, q.Wi, q.C), w.reshape(q.K, q.Y, q.X, q.C))
-            torch.testing.assert_close(got, want)
+            x = rng.standard_normal((p.N, p.Hi, p.Wi, p.C))
+            w = rng.standard_normal((p.K, p.Y, p.X, p.C))
+            want = conv_fwd_reference(x, w, p)
+            got = conv_fwd_reference(
+                x.reshape(q.N, q.Hi, q.Wi, q.C), w.reshape(q.K, q.Y, q.X, q.C), q
+            )
+            np.testing.assert_allclose(got, want, rtol=1e-7, atol=1e-7)
 
     def test_benchmark_launches_forward_folded(self):
         from benchmarks.common.benchmark_implicit_gemm_conv import _launch_problem
@@ -282,6 +261,32 @@ class TestPatchRecord(unittest.TestCase):
         # The K tail (ydot = 1) must land outside the filter.
         self.assertEqual((sg.b_y_stride, sg.b_y_offset), (p.Y, 0))
 
+    def test_split_k_slices_are_whole_k_tiles(self):
+        # The kernel splits gemm_k_padded into split_k slices; a record padded
+        # to tile_k only made a K == tile_k slice half a tile (both slices read
+        # the same K rows).
+        from kernels.conv.kernel_identity import KernelIdentity, dgrad_sub_gemms
+
+        for k, tile_k, split_k in ((64, 64, 2), (192, 64, 2), (72, 32, 4)):
+            spec = _spec(
+                problem=_problem(N=2, Hi=16, Wi=16, C=64, K=k, Y=2, X=2, sH=2, sW=2),
+                tile_k=tile_k,
+                split_k=split_k,
+                patch=True,
+            )
+            (sg,) = spec.compute_sub_gemms()
+            self.assertEqual(sg.gemm_k_padded % (tile_k * split_k), 0, (k, tile_k))
+            self.assertGreaterEqual(sg.gemm_k_padded, k)
+            ident = replace(
+                KernelIdentity.from_label(TestPatchIdentity.LABEL),
+                tile_m=spec.tile_m,
+                tile_n=spec.tile_n,
+                tile_k=tile_k,
+                split_k=split_k,
+            )
+            (ident_sg,) = dgrad_sub_gemms(ident, spec.problem)
+            self.assertEqual(ident_sg, sg)
+
     def test_refuses_a_problem_that_is_not_a_patch_embedding(self):
         from kernels.common.conv_implicit_gemm_dgrad import patch_sub_gemms
 
@@ -312,6 +317,30 @@ class TestPatchSpec(unittest.TestCase):
                 self.assertFalse(ok)
                 with self.assertRaises(ValueError):
                     _spec(patch=True, **kw).validate()
+
+    def test_split_k_needs_the_cshuffle_epilogue(self):
+        # The cshuffle split-K epilogue stores through the tilde address
+        # function, patch columns included, and the record pads K to whole
+        # tile_k * split_k slices (test_split_k_slices_are_whole_k_tiles); the
+        # default epilogue's atomic store does not take the patch columns.
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+        ok, why = is_valid_dgrad_spec(
+            _spec(patch=True, problem=_problem(C=4), epilogue="cshuffle", split_k=2)
+        )
+        self.assertTrue(ok, why)
+        default = _spec(
+            patch=True,
+            problem=_problem(C=4),
+            epilogue="default",
+            vector_size_c=None,
+            split_k=2,
+        )
+        ok, why = is_valid_dgrad_spec(default)
+        self.assertFalse(ok)
+        self.assertIn("split_k", why)
+        with self.assertRaises(ValueError):
+            default.validate()
 
     def test_only_the_store_changes(self):
         off = _lower(_spec())
@@ -403,9 +432,45 @@ class TestPatchAotGrid(unittest.TestCase):
             for j in aj._dgrad_jobs("gfx950", "bf16", 64, "mma", target, 1024)
             if j.identity.patch
         ]
+        # The patch grid proper: the twins of the variant geometries (prefetch,
+        # K pad, XCD order, dtl, tile_k 128) are counted by the grid test of
+        # the gfx950 implicit-GEMM variants.
+        plain = [
+            j
+            for j in jobs
+            if not (
+                j.identity.prefetch_global_regs
+                or j.identity.lds_k_pad
+                or j.identity.chiplet_swizzle
+                or j.identity.dtl
+                or j.identity.tile_k == 128
+            )
+        ]
+
+        def key(i):
+            return (
+                i.tile_m,
+                i.tile_n,
+                i.tile_k,
+                i.warp_m,
+                i.warp_n,
+                i.warp_tile_m,
+                i.pipeline,
+            )
+
+        listed = [
+            j for j in plain if key(j.identity) in aj.CACHE_DGRAD_PATCH_GEOMETRIES
+        ]
         self.assertEqual(
-            len(jobs), len(aj.CACHE_DGRAD_PATCH_GEOMETRIES) * len(aj._VECS)
+            len(listed), len(aj.CACHE_DGRAD_PATCH_GEOMETRIES) * len(aj._VECS)
         )
+        # The variant geometries outside that list add the patch base at width 8.
+        extra = [j for j in plain if j not in listed]
+        self.assertTrue(extra)
+        for j in extra:
+            self.assertIn(key(j.identity), aj.CACHE_DGRAD_VARIANT_GEOMETRIES)
+            self.assertEqual(j.identity.vector_size_b, 8)
+        jobs = listed
         for j in jobs:
             i = j.identity
             self.assertFalse(i.grouped)

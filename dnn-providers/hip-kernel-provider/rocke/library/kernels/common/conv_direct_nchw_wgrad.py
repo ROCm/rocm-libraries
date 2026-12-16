@@ -3,7 +3,7 @@
 
 """Native-NCHW direct-style backward-weight (wgrad) convolution (gfx950).
 
-A productionized AOT-buildable kernel family: a C++ mirror lives at
+A C++-mirrored kernel family: the C++ twin lives at
 ``library/cpp/instances/common/conv_direct_nchw_wgrad.cpp`` and is gated by
 ``tools/check_byte_identity.py`` like every other family, with a ``.py``/``.c``
 parity pair under ``library/tests/parity/``. Runtime dispatch selection is
@@ -13,15 +13,14 @@ parity pair under ``library/tests/parity/``. Runtime dispatch selection is
 (directly via :func:`build_direct_conv_nchw_wgrad`, or through the AOT sweep
 in ``kernels/conv/direct_variants.py`` / ``kernels/conv/direct_aot_jobs.py``
 with variant ``"direct_nchw_wgrad"``), not via the request-level dispatcher.
-Sibling of :mod:`kernels.common.conv_wgrad_nchw_proto` (the implicit-GEMM-style
-NCHW wgrad spike, still a research spike). The filter, stride and padding
-are compiled in; the problem extents (``N``, ``C``, ``K``, ``H``, ``W``,
-``Ho``, ``Wo``) are kernargs, so one binary serves every shape its knobs fit
-(:func:`is_valid_direct_nchw_wgrad_spec` on the real problem). ``groups ==
-1`` (the ``grouped`` binaries: ``groups > 1``, not depthwise, every group's k
-tiles in the grid, one trailing ``groups`` kernarg), fp16 / bf16,
-``gfx950``. A dilated filter (``problem.dil_h`` / ``dil_w``, baked like the
-filter; stride 1 only) puts tap ``(y, x)`` at window offset ``(y*dil_h,
+The filter, stride and padding are compiled in; the problem extents (``N``,
+``C``, ``K``, ``H``, ``W``, ``Ho``, ``Wo``) are kernargs, so one binary serves
+every shape its knobs fit (:func:`is_valid_direct_nchw_wgrad_spec` on the real
+problem, :func:`check_direct_nchw_wgrad_launch` on its launch values).
+``groups == 1`` (the ``grouped`` binaries: ``groups > 1``, not depthwise,
+every group's k tiles in the grid, one trailing ``groups`` kernarg), fp16 /
+bf16, ``gfx950``. A dilated filter (``problem.dil_h`` / ``dil_w``, baked like
+the filter; stride 1 only) puts tap ``(y, x)`` at window offset ``(y*dil_h,
 x*dil_w)``: the window spans the dilated filter extent and only build-time
 LDS offsets change (a dilation-1 binary is emitted exactly as before). The
 column padding may differ from the row padding (``problem.PAD_W``, the 1 x R
@@ -71,12 +70,12 @@ MFMA feed (``v_mfma_f32_16x16x32_{f16,bf16}``, ``dY`` = A, ``X`` = B):
 Moving ``c`` innermost is a register transpose of the NCHW staging loads:
 each staging thread loads ``stage_group`` (``G``) channels' runs and writes
 ``G``-channel vectors per position (``G = 4``: ``ds_write_b64``; ``G = 8``:
-``ds_write_b128``), the ``stage_group`` lever of the NCHW dgrad spike.
+``ds_write_b128``), the ``stage_group`` lever of the native NCHW dgrad kernel.
 
 Parallelism: ``y_groups`` spreads filter rows over workgroups, ``split`` (a
 kernarg) splits the spatial-tile list, and the partials meet in a
 caller-zeroed KCYX ``dW`` through packed 16-bit atomics, the numerics of the
-implicit-GEMM NCHW spike. ``waves_t`` splits a workgroup's taps over waves
+NHWC implicit-GEMM wgrad. ``waves_t`` splits a workgroup's taps over waves
 that share the staged window. With ``xcd_remap`` (default) the grid is 1-D
 and renumbered so the workgroups of one spatial slice share an XCD's L2
 (:meth:`DirectNchwWgradSpec.launch_grid`).
@@ -126,9 +125,13 @@ from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_direct_nchw_fwd import tail_end_load, tail_has
 
-_DTYPES = ("fp16", "bf16")
 # Masked loads are redirected past every operand's num_records (reads zero).
-_OOB_BASE = 0x7F000000
+from kernels.common.conv_direct_nchw_common import I32_MAX as _I32_MAX
+from kernels.common.conv_direct_nchw_common import OOB_BASE as _OOB_BASE
+from kernels.common.conv_direct_nchw_common import check_nchw_problem, check_positive
+from kernels.common.conv_direct_nchw_common import halo_vec as _halo_vec
+from kernels.common.conv_direct_nchw_common import max_operand_bytes
+
 _ATOM = 16  # mfma 16x16x32
 _AK = 32  # reduction depth of one MFMA
 _RUN = 8  # 16-bit elements in one dwordx4
@@ -261,10 +264,7 @@ class DirectNchwWgradSpec:
 
     @staticmethod
     def halo_vec(h: int) -> int:
-        v = 2
-        while v < h:
-            v *= 2
-        return v
+        return _halo_vec(h)
 
     @property
     def lds_h(self) -> int:
@@ -428,21 +428,7 @@ class DirectNchwWgradSpec:
 
     def validate(self) -> None:
         p = self.problem
-        if p.dtype not in _DTYPES:
-            raise ValueError(
-                f"unsupported dtype {p.dtype!r}; expected one of {_DTYPES}"
-            )
-        if self.grouped:
-            if p.groups < 2:
-                raise ValueError("grouped binaries serve groups > 1 only")
-            if p.cpg < 2 or p.kpg < 2:
-                raise ValueError("grouped: depthwise (1 channel per group) not served")
-        elif p.groups != 1:
-            raise ValueError(f"groups must be 1 (got {p.groups})")
-        if p.stride not in (1, 2):
-            raise ValueError(f"stride must be 1 or 2 (got {p.stride})")
-        if p.is_dilated and (p.stride != 1 or min(p.dil_h, p.dil_w) < 1):
-            raise ValueError("a dilated filter takes stride 1 only")
+        check_nchw_problem(p, grouped=self.grouped)
         if p.PAD_W < 0:
             raise ValueError("negative column padding")
         if self.w_tail:
@@ -453,6 +439,17 @@ class DirectNchwWgradSpec:
                 )
         elif p.W % _RUN or p.Wo % _RUN:
             raise ValueError(f"W {p.W} and Wo {p.Wo} must be multiples of {_RUN}")
+        # Every one of these divides somewhere in the derived geometry.
+        check_positive(
+            tile_m=self.tile_m,
+            tile_c=self.tile_c,
+            tile_h=self.tile_h,
+            tile_w=self.tile_w,
+            waves_m=self.waves_m,
+            waves_c=self.waves_c,
+            waves_t=self.waves_t,
+            y_groups=self.y_groups,
+        )
         if self.halo_l > _MAX_HALO or self.halo_r > _MAX_HALO:
             raise ValueError(f"halo wider than {_MAX_HALO} columns")
         tw = self.tile_w
@@ -538,14 +535,12 @@ class DirectNchwWgradSpec:
         if self.mfma_order not in ("row", "ks"):
             raise ValueError(f"mfma_order {self.mfma_order!r} must be 'row' or 'ks'")
         eb = 2
-        big = max(
-            eb * p.N * p.total_c * p.H * p.W,
-            eb * p.N * p.total_k * p.Ho * p.Wo,
-            eb * p.total_k * p.total_c * p.KH * p.KW,
-        )
         # Masked loads add a per-channel soffset to the OOB base.
-        if big + eb * self.stage_group * p.H * p.W + 64 > _OOB_BASE:
-            raise ValueError("tensors must fit below the masked-load offset")
+        if (
+            max_operand_bytes(p, eb) + eb * self.stage_group * p.H * p.W + 64
+            > _OOB_BASE
+        ):
+            raise ValueError("tensors must fit below the masked-access offset")
 
 
 def kstep_origin(spec: DirectNchwWgradSpec, ks: int) -> Tuple[int, int]:
@@ -679,20 +674,116 @@ def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
     return sig.build()
 
 
+class _IntOps:
+    """Python-int twin of the IRBuilder ops :func:`xcd_remap` emits (every
+    operand is non-negative, so ``//`` matches the kernel's signed division)."""
+
+    @staticmethod
+    def const_i32(v: int) -> int:
+        return v
+
+    @staticmethod
+    def add(a: int, b: int) -> int:
+        return a + b
+
+    @staticmethod
+    def mul(a: int, b: int) -> int:
+        return a * b
+
+    @staticmethod
+    def div(a: int, b: int) -> int:
+        return a // b
+
+    @staticmethod
+    def mod(a: int, b: int) -> int:
+        return a % b
+
+    @staticmethod
+    def smin(a: int, b: int) -> int:
+        return min(a, b)
+
+
+def xcd_remap(ops, lin, n_blocks):
+    """The logical block id of dispatch id ``lin`` in an ``n_blocks`` grid.
+
+    Dispatch deals block ids round-robin over the :data:`_XCDS` XCDs; XCD
+    ``x`` gets ``n_blocks // XCDS`` ids plus one of the ``n_blocks % XCDS``
+    tail ids when ``x`` is below the tail, and the remap hands it the
+    contiguous logical run that starts after the runs of XCDs ``0..x-1``.
+    Those runs tile ``[0, n_blocks)`` exactly for any ``n_blocks``, tail
+    included: a bijection, so no tile is skipped or accumulated twice.
+
+    ``ops`` is the kernel's ``IRBuilder`` (the emitted IR) or :class:`_IntOps`
+    (the same arithmetic on host ints, which the tests enumerate)."""
+    xcd = ops.mod(lin, ops.const_i32(_XCDS))
+    pos = ops.div(lin, ops.const_i32(_XCDS))
+    per_x = ops.div(n_blocks, ops.const_i32(_XCDS))
+    rem = ops.mod(n_blocks, ops.const_i32(_XCDS))
+    return ops.add(ops.add(ops.mul(xcd, per_x), ops.smin(xcd, rem)), pos)
+
+
+def xcd_remap_host(lin: int, n_blocks: int) -> int:
+    """:func:`xcd_remap` on host ints."""
+    return xcd_remap(_IntOps, lin, n_blocks)
+
+
+def check_direct_nchw_wgrad_launch(
+    spec: DirectNchwWgradSpec, dY_bytes: int, X_bytes: int, split: int
+) -> None:
+    """Host-side launch guard of a binary built from ``spec``; ``ValueError``
+    with the reason when the launch is unsafe.
+
+    ``spec.problem`` is the launched problem (its extents are the N, C, K,
+    H, W, Ho, Wo kernargs), so the size kernargs must agree with it:
+    ``dY_bytes`` and ``X_bytes`` (each operand's buffer bound) are exactly
+    the bytes ``spec.problem`` implies -- larger defeats the hardware bounds
+    check, smaller silently reads zeros -- and ``split`` (the spatial-tile
+    partition) is at least 1, exactly 1 without atomics (plain stores have
+    one writer per dW element), keeps the launched grid within i32 block
+    ids, and keeps ``n_tiles + split - 1`` (the kernel's i32 tile-partition
+    numerator) within i32. dW has no size kernarg: its bound comes from the
+    C and K kernargs."""
+    p = spec.problem
+    eb = 2
+    for name, have, want in (
+        ("dY_bytes", dY_bytes, eb * p.N * p.total_k * p.Ho * p.Wo),
+        ("X_bytes", X_bytes, eb * p.N * p.total_c * p.H * p.W),
+    ):
+        if isinstance(have, bool) or not isinstance(have, int) or have != want:
+            raise ValueError(f"{name} {have!r} != {want} implied by the spec")
+    check_positive(split=split)
+    if not spec.atomic and split != 1:
+        raise ValueError(f"split {split} needs atomic=True (plain stores race)")
+    gx, gy, gz = spec.grid(split)
+    if gx * gy * gz > _I32_MAX:
+        raise ValueError(f"split {split} makes a grid past the i32 block ids")
+    # The kernel's i32 ``per = (n_tiles + split - 1) / split`` must not wrap.
+    # (Capping split at n_tiles would also do, but it refuses valid launches
+    # whose extra blocks are empty.)
+    if spec.n_tiles + split - 1 > _I32_MAX:
+        raise ValueError(
+            f"split {split} overflows the kernel's i32 tile partition "
+            f"({spec.n_tiles} spatial tiles)"
+        )
+
+
 def direct_nchw_wgrad_launch_values(
+    spec: DirectNchwWgradSpec,
     dY_ptr: int,
     X_ptr: int,
     dW_ptr: int,
     dY_bytes: int,
     X_bytes: int,
     split: int,
-    spec: DirectNchwWgradSpec,
 ) -> dict:
-    """Kernarg values; ``spec.problem`` supplies the runtime extents.
+    """The launch values of a binary built from ``spec``, after
+    :func:`check_direct_nchw_wgrad_launch`; ``spec.problem`` supplies the
+    runtime extents.
 
     The spatial-tile decode divides by the tile counts along ``Wo`` and
     ``Ho`` once per tile; their magic-division pairs come from the host.
     """
+    check_direct_nchw_wgrad_launch(spec, dY_bytes, X_bytes, split)
     p = spec.problem
     nht, nwt = spec.n_tiles_hw()
     nwt_m, nwt_s = calculate_magic_numbers(nwt)
@@ -725,7 +816,7 @@ def direct_nchw_wgrad_launch_values(
 def build_direct_conv_nchw_wgrad(
     spec: DirectNchwWgradSpec, arch: str = "gfx950"
 ) -> KernelDef:
-    """Build the IR of one direct-style native-NCHW wgrad prototype kernel.
+    """Build the IR of one direct-style native-NCHW wgrad kernel.
 
     Only the filter, stride, padding and dtype of ``spec.problem`` are baked;
     the extents are kernargs (:func:`direct_nchw_wgrad_signature`).
@@ -832,11 +923,7 @@ def build_direct_conv_nchw_wgrad(
         n_xy = b.mul(GX, GY)
         lin = b.block_id_x()
         n_blocks = b.mul(split, n_xy)
-        xcd = b.mod(lin, ci(_XCDS))
-        pos = b.div(lin, ci(_XCDS))
-        per_x = b.div(n_blocks, ci(_XCDS))
-        rem = b.mod(n_blocks, ci(_XCDS))
-        lin = b.add(b.add(b.mul(xcd, per_x), b.smin(xcd, rem)), pos)
+        lin = xcd_remap(b, lin, n_blocks)
         bx = b.mod(lin, GX)
         rest = b.div(lin, GX)
         by = b.mod(rest, GY)
@@ -1610,8 +1697,11 @@ __all__ = [
     "kstep_group_pos",
     "kstep_origin",
     "x_read_conflict_ways",
+    "xcd_remap",
+    "xcd_remap_host",
     "build_direct_conv_nchw_wgrad",
     "is_valid_direct_nchw_wgrad_spec",
+    "check_direct_nchw_wgrad_launch",
     "direct_nchw_wgrad_launch_values",
     "direct_nchw_wgrad_signature",
 ]

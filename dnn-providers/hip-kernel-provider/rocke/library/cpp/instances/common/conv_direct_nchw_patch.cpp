@@ -841,7 +841,7 @@ rocke_kernel_def_t* build_dgrad(rocke_ir_builder_t* b, const rocke_direct_nchw_p
     V n_iter = x.cdiv(K, STEP);
     for(size_t si = 0; si < shifts.size(); ++si)
     {
-        std::string pre = "acc" + std::to_string(si) + "_";
+        std::string pre = "acc" + std::to_string(si) + "x";
         std::string iv = "k_it" + std::to_string(si);
         accs = e.for_iter(c0,
                           n_iter,

@@ -378,7 +378,7 @@ _CORPUS = {
 
 
 def _caps(variant, key):
-    for c in daj.DIRECT_CAPABILITIES[variant][1]:
+    for c in daj.DIRECT_NCHW_CAPABILITIES[variant][1]:
         if (c.KH, c.KW, c.PAD, c.PAD_W, c.stride) == key and (c.dil_h, c.dil_w) == (
             1,
             1,
@@ -422,7 +422,7 @@ def test_names():
     keeps its name (the fix is in the IR only)."""
     for variant in (DIRECT_NCHW_DGRAD, DIRECT_NCHW_WGRAD):
         names = {}
-        for c in daj.DIRECT_CAPABILITIES[variant][1]:
+        for c in daj.DIRECT_NCHW_CAPABILITIES[variant][1]:
             for knobs in daj._knob_grid(variant, _ARCH, "fp16", c):
                 probe = daj.probe_problem(c, "fp16", variant, knobs)
                 name = make_direct_spec(variant, probe, knobs).kernel_name()
@@ -577,7 +577,7 @@ def _run(variant, spec, a, b_):
         kl = KernelLauncher(hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig)
         if variant == DIRECT_NCHW_WGRAD:
             vals = direct_nchw_wgrad_launch_values(
-                bufs[0], bufs[1], bufs[2], ins[0].nbytes, ins[1].nbytes, 1, spec
+                spec, bufs[0], bufs[1], bufs[2], ins[0].nbytes, ins[1].nbytes, 1
             )
             grid, block = spec.launch_grid(1), spec.threads
         else:
@@ -642,6 +642,7 @@ def test_gpu_inputs_build_on_cpu(dtype, case):
     assert not nz[:-1].any() and not nz[-1, :-1].any() and not nz[-1, -1, :-1].any()
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(bool(_gpu_skip()), reason=_gpu_skip() or "gpu")
 @pytest.mark.parametrize("dtype", ("fp16", "bf16"))
 @pytest.mark.parametrize("case", range(len(_GPU_CASES)))

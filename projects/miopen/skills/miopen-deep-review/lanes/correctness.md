@@ -5,6 +5,10 @@ Read every changed line of your owned files, and the outside code each change de
 ## Correctness
 
 - Trace each change from producer to consumer and from guard to caller to test. State the smallest input that breaks it.
+- When inserting a runtime call ahead of an existing operation, compare the values both accept at the pinned runtime
+  version. Trace caller-supplied handles through any normalization, including null and special values (for HIP streams,
+  `nullptr`, `hipStreamLegacy`, and `hipStreamPerThread`). Check the runtime implementation when the API docs do not
+  settle the case. If a previously valid value fails only when a new guard is reached, name a test that reaches that guard.
 - Implicit invariants of the old code: for each formula, size or limit the diff changes, write down what the old form guaranteed
   that no code states (divisibility by an element size, alignment, an upper bound, a minimum, monotonicity, "never zero") and
   check that the new form still guarantees it where a consumer depends on it. Then try the inputs on the other side of the
@@ -17,7 +21,7 @@ Read every changed line of your owned files, and the outside code each change de
   - `IsApplicable` accepts exactly what the kernel supports: data types, layouts (NCHW, NHWC, NCDHW, NDHWC), groups, strides,
     dilations, padding, tensor sizes and 32-bit index limits, and the architecture (`StartsWith(device_name, "gfx…")`, wave size,
     XNACK, LDS limit). A solver that returns true for a problem its kernel mis-computes is the worst outcome here: the find step
-    picks it silently.
+    picks it silently. When `APPL` runs, predicate gaps go to it under **Handoffs**.
   - `GetWorkspaceSize` covers what the invoker writes; the invoker uses the workspace it was given, not one it assumes.
   - Tunable solvers (declared in `projects/miopen/src/include/miopen/conv/solvers.hpp` and the other `*/solvers.hpp`): the
     perf config's `IsValid`, `SetNextValue`, `operator==` and serialization agree with `IsValidPerformanceConfig`;
@@ -46,6 +50,8 @@ Read every changed line of your owned files, and the outside code each change de
   out of `projects/miopen/include/miopen/miopen.h`.
 - Dead code, unused parameters, commented-out code, unexplained magic numbers, environment switches (`MIOPEN_DECLARE_ENV_VAR_*`)
   added without a default or a documented reason.
+- Conventions from `projects/miopen/AGENTS.md` *Code Conventions*: new headers use `#pragma once`, not `#ifndef` guards; no ticket
+  IDs in code or comments unless the comment marks a workaround (`SUGGESTION`).
 - Complexity that a simpler construct in the same codebase already solves.
 
 Missing or weak tests are not findings here: hand them off to `TESTQ` (weak tests) or `TESTB` (missing coverage). Test registration in

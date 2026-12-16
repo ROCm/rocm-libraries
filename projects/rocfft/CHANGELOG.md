@@ -3,8 +3,57 @@
 Documentation for rocFFT is available at
 [https://rocm.docs.amd.com/projects/rocFFT/en/latest/](https://rocm.docs.amd.com/projects/rocFFT/en/latest/).
 
-## (Unreleased) rocFFT 1.0.42
+## (Unreleased) rocFFT 1.0.43
 
+### Optimized
+
+* Improved performance on devices with at least 320KiB of LDS for some lengths of large 1D FFTs.
+
+  Double-precision only:
+  * 10752
+  * 11200
+  * 12288
+  * 16384
+  * 16807
+  * 18816
+  * 19200
+  * 20480
+
+  Single-precision only:
+  * 21504
+  * 21952
+  * 23232
+  * 24000
+  * 24576
+  * 28672
+  * 32768
+  * 36864
+  * 40000
+
+### Resolved issues
+
+* Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+* Fixed `rocfft_execute` to use stream-ordered allocation if possible when it allocates required work memory that was
+  not specified on the execution info.  This allows for `rocfft_execute` to work during HIP graph capture in this
+  situation, though performance will still be better if the required work memory is allocated and set on the
+  execution info.
+* Fixed `rocfft_execute` failures for very large batched transforms (for example, 512x512x512 with
+  batch 128) whose Stockham FFT kernel launch exceeded 2^32 work items in one grid dimension.
+
+### Known issues
+
+* Very large real-to-complex and complex-to-real transforms (for example, a 1D real transform of
+  length 49152 with batch 688297) can still fail in `rocfft_execute`, because some of their
+  internal kernels can exceed 2^32 work items in one grid dimension.
+
+## rocFFT 1.0.42 for ROCm 10.3
+
+### Added
+
+* Extended the optional RCCL backend to multi-process plans when built with both `ROCFFT_RCCL_ENABLE` and 
+  `ROCFFT_MPI_ENABLE`. RCCL is used for the transpose data plane when every MPI rank's bricks use exactly
+  one device; otherwise the existing MPI paths remain. Set the
+  `ROCFFT_RCCL_DISABLE` environment variable to `1` to force the MPI fallback.
 ### Changed
 
 * Multi-device plans are now built as independent per-brick transforms, without any data movement
@@ -24,6 +73,18 @@ Documentation for rocFFT is available at
 * Fixed a crash in `rocfft_execute` for in-place multi-device plans when `out_buffer` is null.
 * Fixed data races on work memory that could cause sporadic incorrect results for
   multi-device transforms requiring work memory.
+* Fixed hangs or incorrect results of multi-process transforms that redistribute data between
+  MPI ranks when a rank owns no brick or several bricks of an input or output field.
+* Fixed failures of single-process transforms without RCCL support when an input or output
+  field has several bricks on the same device.
+* Fixed `rocfft_setup` failing when a kernel cache file is corrupt or not a database.  The bad file is now skipped
+  and the next cache location is used; the skip is logged when RTC logging is enabled in `ROCFFT_LAYER`.
+
+### Known issues
+
+* Some multi-device plans may read their input before the work queued on the streams set with
+  `rocfft_execution_info_set_stream` is complete. Synchronize these streams before calling
+  `rocfft_execute`. This issue will be addressed in an upcoming release.
 
 ## rocFFT 1.0.41 for ROCm 10.2
 

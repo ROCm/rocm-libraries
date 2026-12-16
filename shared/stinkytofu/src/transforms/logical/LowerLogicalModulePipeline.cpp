@@ -73,7 +73,7 @@ GemmTileConfig configFromOptions(std::array<int, 3> arch,
     cfg.NumGRA = opts.NumGRA;
     cfg.NumGRB = opts.NumGRB;
     cfg.NumGRM = opts.NumGRM;
-    cfg.NumWaves = static_cast<uint32_t>(opts.WaveGroup0 * opts.WaveGroup1);
+    cfg.NumWaves = opts.numWaves();
     return cfg;
 }
 

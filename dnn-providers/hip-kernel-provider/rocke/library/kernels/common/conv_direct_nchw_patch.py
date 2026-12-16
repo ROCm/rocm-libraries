@@ -635,7 +635,7 @@ def build_direct_conv_nchw_patch_dgrad(
             c0,
             n_iter,
             c1,
-            [(f"acc{si}_{i}", a) for i, a in enumerate(accs)],
+            [(f"acc{si}x{i}", a) for i, a in enumerate(accs)],
             iv_name=f"k_it{si}",
             elide_trailing_barrier=False,
         )

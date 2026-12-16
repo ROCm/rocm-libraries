@@ -8,11 +8,14 @@
     python tools/sdpa_bwd_verdicts.py --import-bundle BUNDLE_DIR
                                                  # gfx11-generic: refresh tests/data/sdpa_bwd_gfx11_selection.csv from the bundle
     python tools/sdpa_bwd_verdicts.py --arch gfx90a --write-selection
-                                                 # gfx942, gfx90a: derive tests/data/sdpa_bwd_<arch>_selection.csv from the S1 reference
+                                                 # gfx942, gfx90a, gfx12-generic: derive tests/data/sdpa_bwd_<stem>_selection.csv from the S1 reference
 
-``ARCH`` is gfx11-generic (the default, ``tests/data/sdpa_bwd_gfx11_*``), gfx942 or gfx90a. The rung rule is per (arch, dtype): the
-smallest rung of the arch's ladder for the dtype (``_sdpa_bwd_spec.ladder``) that is at least the head dim; gfx942 and gfx90a have a
-12-rung 16-bit ladder (16..256, 512) and an fp32 ladder of 8 rungs and 512 (``ArchModel``).
+``ARCH`` is gfx11-generic (the default, ``tests/data/sdpa_bwd_gfx11_*``), gfx12-generic (``tests/data/sdpa_bwd_gfx12_*``), gfx942 or
+gfx90a. The rung rule is per (arch, dtype, kernel): the smallest rung of the arch's ladder for the dtype (``_sdpa_bwd_spec.ladder``)
+that is at least the head dim and that the kernel has objects at (prep: at least Dv); gfx942 and gfx90a have a 12-rung 16-bit ladder
+(16..256, 512) and an fp32 ladder of 8 rungs and 512; gfx12-generic a 15-rung 16-bit ladder (16..256, 320, 384, 448, 512) and a 12-rung
+fp32 ladder (16..256, 512). A kernel's rung is the smallest tile at least the head dim among the routing table's rows of that kernel
+and dtype (the table is membership, the ladder is validity): gfx12's 16-bit dQ has no 320 or 448 row.
 
 One row per graph spec (columns in ``COLUMNS``); the verdict is ``served`` with the 12-hex spec hash of each slot
 object, or ``declined`` with the rule ID of the matcher (``no_row`` when no matcher rule names the decline: the graph
@@ -206,6 +209,21 @@ class ArchModel:
     def ladders(self) -> dict[str, tuple]:
         return {d: ladder(self.arch, d) for d in SHIPPED_DTYPES}
 
+    def kernel_ladders(self, sel: dict, kernel: str) -> dict[str, tuple]:
+        """dtype -> the rungs at which @p kernel has rows: the tiles of the routing table @p sel (the table is membership), each a rung of
+        the arch's ladder (the ladder is validity)."""
+        out = {}
+        for d, rungs in self.ladders.items():
+            tiles = {k[2] for k in sel if k[:2] == (kernel, d)}
+            assert tiles <= set(rungs), (
+                self.arch,
+                kernel,
+                d,
+                sorted(tiles - set(rungs)),
+            )
+            out[d] = tuple(r for r in rungs if r in tiles)
+        return out
+
     @property
     def selection_csv(self) -> Path:
         return DATA / f"sdpa_bwd_{self.stem}_selection.csv"
@@ -221,6 +239,11 @@ class ArchModel:
 
 MODELS = {
     "gfx11-generic": ArchModel("gfx11-generic", "gfx11", True),
+    "gfx12-generic": ArchModel(
+        "gfx12-generic",
+        "gfx12",
+        False,
+    ),
     "gfx942": ArchModel("gfx942", "gfx942", False, ("fp32",)),
     "gfx90a": ArchModel("gfx90a", "gfx90a", False, ("fp32",)),
 }
@@ -244,7 +267,6 @@ RULE_CAUSE = {
     "MW-3": "mask",  # checkMask doc: a bound below -1 declines
     "MW-9": "mask",  # checkMask doc: every left_bound of 0 declines
     "MW-10": "mask",  # checkBias doc: bias with a mask declines
-    "MW-13": "mask",  # checkMask doc: a window with bottom-right alignment under padding_mask declines
     "PV-3": "varlen",  # checkVarlen doc: a ragged tensor without padding_mask and both seq_len tensors declines
     "PV-10": "varlen",  # checkBias doc: bias with padding_mask declines
     "BI-4": "dbias",  # checkBias doc: dBias with a row-broadcast bias declines
@@ -293,7 +315,7 @@ def ceil_to(x, v):
     return -(-x // v) * v
 
 
-INT32_LIMIT = 2147483647  # the 32-bit byte offset bound of slabFits (DT-9)
+UINT32_BYTES_LIMIT = 1 << 32  # 4 GiB data-slab byte offset bound of slabFits (DT-9)
 # The rows the kernels address past a sequence's end (FlydslSdpaBwdCommon.hpp, addressedQueryRows / addressedKeyRows).
 DKDV_QUERY_TILE = 64
 DKDV_QUERY_PAD_TILES = 3
@@ -330,7 +352,11 @@ def layout_rule(dtype, extents, stride, dim, query):
     elem = 4 if dtype == "fp32" else 2
     rows = addressed_query_rows(seq) if query else addressed_key_rows(seq)
     reach = (rows - 1) * stride
-    if reach > INT32_LIMIT or (reach + padded) * elem > INT32_LIMIT:
+    if (reach + padded) * elem >= UINT32_BYTES_LIMIT:
+        return "DT-9"
+    # Key-axis gfx950 dK/dV D-tail store-suppression sentinel (seqlen_kv * stride_seq) is a 32-bit
+    # byte offset and must stay below 2^32 bytes (FlydslSdpaBwdCommon.hpp, checkTensorLayout).
+    if not query and seq * stride * elem >= UINT32_BYTES_LIMIT:
         return "DT-9"
     return ""
 
@@ -359,12 +385,6 @@ def matcher_rule(r):
         return "MW-3"
     if left == 0:
         return "MW-9"
-    if (
-        r["varlen"] == "padded"
-        and r["mask"] == "causal_br"
-        and (left != -1 or right > 0)
-    ):
-        return "MW-13"
     if r["varlen"] == "packed":
         return "PV-3"
     if r["dbias"] and r["bias"] == "none":
@@ -404,57 +424,97 @@ def load_selection(path=SELECTION_CSV):
     return table
 
 
-def selection_from_reference(rows, model):
-    """The routing table (``load_selection``'s keys; both hashes the pinned object's) of the pins in @p rows, the rows of the arch's
-    reference CSV: a prep object serves every class and dropout of its rung; a dQ bias object serves both dBias requests unless a
-    ``store_db=0`` object of its rung serves the "null" one; the standalone reduce objects serve both dropouts. The routing is keyed
-    by the graph's class and dtype: a feature row (``bias_f32`` or ``u2``) is a different object family chosen by the graph's bias
-    dtype or head counts, so it holds no routing entry and is not read as the plain object of its slot.
-    """
-    table = {}
+# The largest query length a gfx11 small-Sq row serves per slot; mirrors SMALL_SQ_MAX_DQ and SMALL_SQ_MAX_DKDV in
+# src/engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSplitNative.cpp (``declinedBySmallSqGate``).
+SMALL_SQ_MAX = {"dq": 128, "dkdv": 128}
 
-    def put(key, hash_):
-        assert table.setdefault(key, (hash_, hash_)) == (hash_, hash_), (
-            key,
-            "two objects",
-        )
+
+def _small_sq(spec):
+    """Whether @p spec is a gfx11-generic small-Sq row: head-dim tile 16 with the 16-row query tile (``block_m`` of dQ,
+    ``block_q`` of dK/dV), which the engine selects only at short query lengths."""
+    if spec.arch != "gfx11-generic" or spec.tile != 16:
+        return False
+    return (spec.kernel == "dkdv" and spec.block_q == 16) or (
+        spec.kernel == "dq" and spec.block_m == 16
+    )
+
+
+def small_sq_from_reference(model):
+    """-> {(kernel, dtype, class, dropout): hash} of the small-Sq rows of @p model's reference CSV (empty off gfx11). Such a row
+    outranks the policy row of its slot while the graph's Sq is within ``SMALL_SQ_MAX``; a dQ bias row serves both dBias requests.
+    """
+    if model.arch != "gfx11-generic":
+        return {}
+    small = {}
+    with model.reference_csv.open(newline="") as fh:
+        for row in csv.DictReader(fh):
+            spec = Spec.parse(row["spec"])
+            if _small_sq(spec) and not (spec.bias_f32 or spec.u2):
+                key = (spec.kernel, spec.dtype, spec.cls, spec.dropout)
+                assert small.setdefault(key, row["hash"]) == row["hash"], (
+                    key,
+                    "two objects",
+                )
+    return small
+
+
+def selection_from_reference(rows, model):
+    """The routing table (``load_selection``'s keys) of the pins in @p rows, the rows of the arch's reference CSV: a prep object serves
+    every class and dropout of its rung; a dQ bias object serves both dBias requests unless a ``store_db=0`` object of its rung
+    serves the "null" one; the standalone reduce objects serve both dropouts. The routing is keyed by the graph's class and dtype: a
+    feature row (``bias_f32`` or ``u2``) is a different object family chosen by the graph's bias dtype or head counts, and a small-Sq
+    row (``_small_sq``) one chosen by the query length, so neither holds a routing entry nor is read as the plain object of its slot.
+
+    A key served by an exact row (``padded`` 0) and a padded row of the same rung has ``default_hash`` of the exact row (the graph
+    whose head dims equal the rung) and ``exact_false_hash`` of the padded row (every other graph); a key with one row has it in both.
+    A bias dQ "null" key reads the ``store_db=0`` row of the form when it has one, else its dB-storing row.
+    """
+    forms = {}  # key -> {padded: hash}
+
+    def put(key, padded, hash_):
+        by_form = forms.setdefault(key, {})
+        assert by_form.setdefault(padded, hash_) == hash_, (key, "two objects")
 
     nulls = set()
     for row in rows:
         spec = Spec.parse(row["spec"])
         assert spec.arch == model.arch, (row["spec"], model.arch)
-        if spec.bias_f32 or spec.u2:
+        if spec.bias_f32 or spec.u2 or _small_sq(spec):
             continue
         if spec.kernel == "dq" and spec.store_db == 0:
-            nulls.add((spec.dtype, spec.tile, spec.dropout))
+            nulls.add((spec.dtype, spec.tile, spec.dropout, spec.padded))
     for row in rows:
         spec, h = Spec.parse(row["spec"]), row["hash"]
-        if spec.bias_f32 or spec.u2:
+        if spec.bias_f32 or spec.u2 or _small_sq(spec):
             continue
+        pad = spec.padded
         if spec.kernel == "prep":
             for cls in ("plain", "causal", "bias"):
                 for drop in (0, 1):
-                    put(("prep", spec.dtype, spec.tile, cls, drop, ""), h)
+                    put(("prep", spec.dtype, spec.tile, cls, drop, ""), pad, h)
         elif spec.kernel == "dkdv":
-            put(("dkdv", spec.dtype, spec.tile, spec.cls, spec.dropout, ""), h)
+            put(("dkdv", spec.dtype, spec.tile, spec.cls, spec.dropout, ""), pad, h)
         elif spec.kernel == "dq" and spec.cls != "bias":
-            put(("dq", spec.dtype, spec.tile, spec.cls, spec.dropout, ""), h)
+            put(("dq", spec.dtype, spec.tile, spec.cls, spec.dropout, ""), pad, h)
         elif spec.kernel == "dq":
             args = (spec.dtype, spec.tile, "bias", spec.dropout)
             if spec.store_db == 0:
-                put(("dq", *args, "null"), h)
+                put(("dq", *args, "null"), pad, h)
             else:
-                put(("dq", *args, "requested"), h)
-                if (spec.dtype, spec.tile, spec.dropout) not in nulls:
-                    put(("dq", *args, "null"), h)
+                put(("dq", *args, "requested"), pad, h)
+                if (spec.dtype, spec.tile, spec.dropout, pad) not in nulls:
+                    put(("dq", *args, "null"), pad, h)
         elif spec.kernel == "dbias_reduce":
             for drop in (0, 1):
-                put(("dbias_reduce", spec.dtype, 0, "bias", drop, ""), h)
-    return table
+                put(("dbias_reduce", spec.dtype, 0, "bias", drop, ""), pad, h)
+    return {
+        key: (by_form.get(1, by_form.get(0)), by_form.get(0, by_form.get(1)))
+        for key, by_form in forms.items()
+    }
 
 
 def write_selection(model, reference=None, out=None):
-    """Derive the arch's routing CSV @p out from its reference CSV @p reference (gfx942, gfx90a; the arch's own files by default)."""
+    """Derive the arch's routing CSV @p out from its reference CSV @p reference (gfx942, gfx90a, gfx12-generic; the arch's own files by default)."""
     assert (
         not model.from_bundle
     ), f"{model.arch}'s routing is the bundle's: --import-bundle"
@@ -500,7 +560,7 @@ def needs_reduce(r):
     )
 
 
-def expect(r, sel, model=GFX11):
+def expect(r, sel, model=GFX11, small=None):
     """-> (verdict, prep, dkdv, dq, reduce, rule, basis) of one graph spec on the arch of @p model."""
     ladders = model.ladders
     try:
@@ -521,17 +581,29 @@ def expect(r, sel, model=GFX11):
         return ("declined", "", "", "", "", expected, basis)
     if rule:
         return ("declined", "", "", "", "", rule, f"contract:{rule}")
-    tile, _ = to_rung(max(r["dqk"], r["dv"]), None, r["dtype"], ladders)
+    tile, _ = to_rung(
+        max(r["dqk"], r["dv"]), None, r["dtype"], model.kernel_ladders(sel, "dkdv")
+    )
+    dq_tile, _ = to_rung(
+        max(r["dqk"], r["dv"]), None, r["dtype"], model.kernel_ladders(sel, "dq")
+    )
     cls, drop = row_class(r), r["dropout"]
     store_db = ("requested" if r["dbias"] else "null") if cls == "bias" else ""
-    # selection.json problem key: `tile` is the rung >= max(Dqk, Dv); for `prep` the rung >= Dv.
+    # selection.json problem key: `tile` is the rung >= max(Dqk, Dv) at which the kernel has objects; for `prep` the rung >= Dv.
     # Each routing entry is keyed (kernel, dtype, tile, class, dropout, store_db).
-    prep_tile, _ = to_rung(r["dv"], None, r["dtype"], ladders)
-    tiles = {"prep": prep_tile, "dkdv": tile, "dq": tile}
+    prep_tile, _ = to_rung(r["dv"], None, r["dtype"], model.kernel_ladders(sel, "prep"))
+    tiles = {"prep": prep_tile, "dkdv": tile, "dq": dq_tile}
+    # An exact row serves the graph whose head dims equal the rung (``default_hash``), a padded row every other (``exact_false_hash``).
     hashes = [
-        sel[(k, r["dtype"], tiles[k], cls, drop, store_db if k == "dq" else "")][1]
+        sel[(k, r["dtype"], tiles[k], cls, drop, store_db if k == "dq" else "")][
+            int((r["dqk"], r["dv"]) == (tiles[k], tiles[k]))
+        ]
         for k in ("prep", "dkdv", "dq")
     ]
+    if tile == 16:
+        for i, k in ((1, "dkdv"), (2, "dq")):
+            if r["sq"] <= SMALL_SQ_MAX[k]:
+                hashes[i] = (small or {}).get((k, r["dtype"], cls, drop), hashes[i])
     # A dtype whose reduce kernel is inside the dQ object has no standalone reduce slot.
     reduce = (
         sel[("dbias_reduce", r["dtype"], 0, "bias", drop, "")][1]
@@ -541,6 +613,7 @@ def expect(r, sel, model=GFX11):
     basis = (
         f"selection:{r['dtype']}/{cls}/{drop}/{store_db or '-'}/{tile}"
         + (f";prep_tile={prep_tile}(rung>=Dv)" if prep_tile != tile else "")
+        + (f";dq_tile={dq_tile}" if dq_tile != tile else "")
         + "".join(f";{c}" for c in contract_clauses(r))
     )
     return ("served", *hashes, reduce, "", basis)
@@ -652,6 +725,13 @@ def build_rows(model=GFX11):
             add(f"bnd-{dtype}-d{rung + 1}", "boundary", dtype=dtype, dqk=rung + 1)
         for d in (1, 255):
             add(f"bnd-{dtype}-d{d}", "boundary", dtype=dtype, dqk=d)
+        # gfx11 only (its small-Sq rows): head-dim tile 16 on both sides of the threshold SMALL_SQ_MAX; the default row sits at Sq 128, the selection rows at 256.
+        for sq in (
+            (SMALL_SQ_MAX["dq"] - 1, SMALL_SQ_MAX["dq"] + 1)
+            if model.arch == "gfx11-generic"
+            else ()
+        ):
+            add(f"bnd-{dtype}-d16-sq{sq}", "boundary", dtype=dtype, dqk=16, sq=sq)
     for dtype, (dqk, dv) in [(t, p) for t in ("f16", "fp32") for p in
                              ((64, 128), (128, 64), (16, 256), (256, 16), (80, 96), (33, 64), (100, 48), (192, 224), (64, 257), (300, 64))]:  # fmt: skip
         add(f"bnd-{dtype}-qk{dqk}-v{dv}", "boundary", dtype=dtype, dqk=dqk, dv=dv)
@@ -746,7 +826,7 @@ def build_rows(model=GFX11):
         b=1,
         hq=1,
         hk=1,
-        stride_qk=1024,
+        stride_qk=2048,
     )
 
     # (e) bias / dBias broadcast forms
@@ -820,10 +900,11 @@ def generate(model=GFX11, selection=None, content=CONTENT):
     sel = load_selection(model.selection_csv if selection is None else selection)
     rows = build_rows(model)
     dedupe_check(rows)
+    small = small_sq_from_reference(model)
     have = in_tree_hashes(content, model.arch) if content is not None else None
     out = []
     for r in rows:
-        verdict, prep, dkdv, dq, reduce, rule, basis = expect(r, sel, model)
+        verdict, prep, dkdv, dq, reduce, rule, basis = expect(r, sel, model, small)
         r.update(
             verdict=verdict,
             prep=prep,
@@ -961,7 +1042,7 @@ def main(argv=None):
     ap.add_argument(
         "--write-selection",
         action="store_true",
-        help="gfx942, gfx90a: derive the routing table from the arch's S1 reference CSV",
+        help="gfx942, gfx90a, gfx12-generic: derive the routing table from the arch's S1 reference CSV",
     )
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)

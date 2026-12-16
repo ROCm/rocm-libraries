@@ -29,6 +29,7 @@
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
@@ -36,17 +37,18 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDump.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaVarlen.hpp"
+#include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
 /**
  * @file FlydslSdpaCdnaCommon.hpp
@@ -159,27 +161,30 @@ inline constexpr std::string_view BIAS_VECTORIZED_TOKEN = "flydsl_sdpa_cdna.bias
 /// objects with a zero bias. BIAS_VECTORIZED_TOKEN then says whether the vectorized ones read
 /// it (servableVectorZeroBias). Else 0.
 inline constexpr std::string_view ZERO_BIAS_TOKEN = "flydsl_sdpa_cdna.bias.zero";
-/// The attention sink's uid (FLOAT), or NO_SINK, and its element stride across query heads
-/// (vendored-kernel modification 19).
+/// The attention sink's uid (FLOAT, or 16-bit in the query's dtype), or NO_SINK, its element
+/// stride across query heads (vendored-kernel modification 19), and 1 when it is FLOAT, 0 when
+/// it is 16-bit.
 inline constexpr std::string_view SINK_TOKEN = "flydsl_sdpa_cdna.sink.uid";
 inline constexpr std::string_view SINK_STRIDE_TOKEN = "flydsl_sdpa_cdna.sink.stride";
-/// The generic kernel's sink_on argument (vendored-kernel modification 36): no sink, or a FLOAT
-/// one. The kernel's other values (a 16-bit sink) are not used: hipDNN's sink is FLOAT.
+inline constexpr std::string_view SINK_FLOAT_TOKEN = "flydsl_sdpa_cdna.sink.float";
+/// The generic kernel's sink_on argument (vendored-kernel modifications 36 and 41): no sink, a
+/// sink in the query's dtype, or a FLOAT one. The kernel's fourth value, a 16-bit sink in the
+/// dtype the query is not, is not used: that sink declines.
 inline constexpr int32_t SINK_OFF = 0;
+inline constexpr int32_t SINK_QUERY_DTYPE = 1;
 inline constexpr int32_t SINK_FLOAT = 2;
 /// 1 for an object built to add an attention sink's logit to its softmax (modification 19).
 inline constexpr std::string_view HAS_SINK_FIELD = "has_sink";
-/// The uids of the per-batch query and key lengths under padding, or NO_SEQ_LEN for a dense
-/// graph (vendored-kernel modification 32).
-inline constexpr std::string_view SEQ_LEN_Q_TOKEN = "flydsl_sdpa_cdna.seq_len_q.uid";
-inline constexpr std::string_view SEQ_LEN_KV_TOKEN = "flydsl_sdpa_cdna.seq_len_kv.uid";
 /// 1 when the mask's diagonal is bottom-right aligned, which under padding moves with each
 /// batch's own lengths (modification 32); 0 for top-left or no mask.
 inline constexpr std::string_view DIAG_BOTTOM_RIGHT_TOKEN = "flydsl_sdpa_cdna.diag_bottom_right";
-/// The uids of the ragged-offset tables packed (THD) Q/O and K/V go through, or NO_SEQ_LEN
-/// for unpacked operands (FlydslSdpaVarlen.hpp servablePackedVarlen; modification 34).
-inline constexpr std::string_view RAGGED_OFFSET_Q_TOKEN = "flydsl_sdpa_cdna.ragged_offset_q.uid";
-inline constexpr std::string_view RAGGED_OFFSET_KV_TOKEN = "flydsl_sdpa_cdna.ragged_offset_kv.uid";
+/// Bound-token names for SdpaVarlen (padding lengths, ragged offset tables, multipliers, and
+/// cumulative flags; FlydslSdpaVarlen.hpp).
+inline const SdpaVarlenTokens& cdnaVarlenTokens()
+{
+    static const SdpaVarlenTokens s_tokens{"flydsl_sdpa_cdna."};
+    return s_tokens;
+}
 
 /// The generic kernel's `varlen_flags` bits (modification 32): per-batch lengths are passed,
 /// and a padded query row is stored as O = 0, LSE = -inf (hipDNN's reference contract);
@@ -193,6 +198,8 @@ inline constexpr int32_t VARLEN_PADDED = 1;
 inline constexpr int32_t VARLEN_BOTTOM_RIGHT = 2;
 inline constexpr int32_t VARLEN_PACKED = 4;
 inline constexpr int32_t VARLEN_QUERY_FROM_TABLE = 8;
+inline constexpr int32_t VARLEN_CU_SEQ_Q = 16;
+inline constexpr int32_t VARLEN_CU_SEQ_KV = 32;
 /// Dropout (vendored-kernel modification 33): the probability's f32 bits (0 for none), and
 /// the uids of the Philox seed and offset tensors, or NO_DROPOUT_TENSOR.
 inline constexpr std::string_view DROPOUT_P_TOKEN = "flydsl_sdpa_cdna.dropout_p";
@@ -480,16 +487,26 @@ struct BiasStrides
 inline constexpr std::string_view BIAS_KSTRIDED_FIELD = "bias_kstrided";
 
 /**
+ * @brief A bias the strided objects read but for the size test: its strides as they take
+ *        them, and the bytes of one (batch, head) view (nullopt when they overflow int64).
+ */
+struct StridedBiasView
+{
+    BiasStrides strides;
+    std::optional<int64_t> viewBytes;
+};
+
+/**
  * @brief The bias's strides as the strided bias objects read it, or nullopt for one no
- *        object can add.
+ *        object can add, whatever its size.
  *
  * The strided objects (vendored-kernel modification 31) read each key on its own: in the
  * query's dtype or f32, right-aligned to [B, H, Sq, Skv] with any axis broadcast (extent 1,
  * absent or stride 0; the keys too), the tensor declaring 16-byte alignment. Its
  * (batch, head) slice is one buffer view of (Sq - 1) * stride_q + (Skv - 1) * stride_k + 1
- * elements, every byte offset within it 32-bit, as each stride is.
+ * elements.
  */
-inline std::optional<BiasStrides> servableStridedBias(const data_objects::TensorAttributes& bias,
+inline std::optional<StridedBiasView> stridedBiasView(const data_objects::TensorAttributes& bias,
                                                       const SdpaProblem& problem)
 {
     const auto* dims = bias.dims();
@@ -529,14 +546,32 @@ inline std::optional<BiasStrides> servableStridedBias(const data_objects::Tensor
         }
         stride[static_cast<size_t>(axis)] = value;
     }
-    const auto lastRow = checkedProduct({problem.seqLenQ - 1, stride[2]});
+    StridedBiasView view{BiasStrides{stride[0], stride[1], stride[2], stride[3], f32, false},
+                         std::nullopt};
+    const int64_t tileRows = std::min<int64_t>(problem.seqLenQ, 256);
+    const auto lastRow = checkedProduct({tileRows - 1, stride[2]});
     const auto lastKey = checkedProduct({problem.seqLenKv - 1, stride[3]});
-    if(!lastRow.has_value() || !lastKey.has_value()
-       || (*lastRow + *lastKey + 1) * elementBytes > INT32_LIMIT)
+    if(lastRow.has_value() && lastKey.has_value())
+    {
+        view.viewBytes = (*lastRow + *lastKey + 1) * elementBytes;
+    }
+    return view;
+}
+
+/**
+ * @brief The bias's strides as the strided bias objects read it, or nullopt for one no
+ *        object can add: stridedBiasView()'s, its (batch, head) view's byte offsets within
+ *        32 bits, as each stride is.
+ */
+inline std::optional<BiasStrides> servableStridedBias(const data_objects::TensorAttributes& bias,
+                                                      const SdpaProblem& problem)
+{
+    const auto view = stridedBiasView(bias, problem);
+    if(!view.has_value() || !view->viewBytes.has_value() || *view->viewBytes > INT32_LIMIT)
     {
         return std::nullopt;
     }
-    return BiasStrides{stride[0], stride[1], stride[2], stride[3], f32, false};
+    return view->strides;
 }
 
 /**
@@ -614,7 +649,8 @@ inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
     {
         return false;
     }
-    const auto span = checkedProduct({problem.seqLenQ - 1, stride[2]});
+    const int64_t tileRows = std::min<int64_t>(problem.seqLenQ, 256);
+    const auto span = checkedProduct({tileRows - 1, stride[2]});
     return span.has_value() && (*span + problem.seqLenKv) * BYTES_PER_ELEMENT <= INT32_LIMIT;
 }
 
@@ -636,6 +672,53 @@ inline std::optional<BiasStrides> servableBias(const data_objects::TensorAttribu
         strided->vectorized = true;
     }
     return strided;
+}
+
+/**
+ * @brief Why the bias graph is declined, for the decline log: the (batch, head) view's bytes
+ *        against the 32-bit limit when that size test (servableStridedBias()) is what failed,
+ *        else the bias as the graph declares it. @p bias is null when the graph names no
+ *        such tensor.
+ */
+inline std::string describeBiasDecline(const data_objects::TensorAttributes* bias,
+                                       int64_t biasUid,
+                                       const SdpaProblem& problem)
+{
+    if(bias == nullptr)
+    {
+        return "bias tensor (uid " + std::to_string(biasUid) + ") is not in the graph";
+    }
+    const auto operand = sdpa_graph::describeOperand("bias", *bias);
+    const auto view = stridedBiasView(*bias, problem);
+    if(view.has_value() && (!view->viewBytes.has_value() || *view->viewBytes > INT32_LIMIT))
+    {
+        return operand + ": one query-tile view spans "
+               + (view->viewBytes.has_value() ? std::to_string(*view->viewBytes) + " bytes"
+                                              : std::string("more than 2^63 bytes"))
+               + ", past the 32-bit limit of " + std::to_string(INT32_LIMIT) + " bytes";
+    }
+    if(bias->dims() != nullptr && bias->strides() != nullptr
+       && bias->dims()->size() == bias->strides()->size() && !bias->dims()->empty()
+       && bias->dims()->size() <= SDPA_RANK)
+    {
+        const auto rank = static_cast<int64_t>(bias->dims()->size());
+        for(int64_t axis = 0; axis < 2; ++axis)
+        {
+            const int64_t declared = axis - (SDPA_RANK - rank);
+            if(declared >= 0
+               && bias->dims()->Get(static_cast<flatbuffers::uoffset_t>(declared)) > 1)
+            {
+                const int64_t stride
+                    = bias->strides()->Get(static_cast<flatbuffers::uoffset_t>(declared));
+                if(stride > INT32_LIMIT)
+                {
+                    return operand + ": batch or head stride " + std::to_string(stride)
+                           + " exceeds the 32-bit limit of " + std::to_string(INT32_LIMIT);
+                }
+            }
+        }
+    }
+    return operand + " is not one the kernels read (dtype, alignment, strides, or extents)";
 }
 
 /**
@@ -850,13 +933,19 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     {
         return std::nullopt;
     }
+    // An output sharing a UID with an input, a ragged table or another output would be bound to
+    // one buffer the kernels write and read at once.
+    if(hasAliasedOutputUid(context, attributes))
+    {
+        return std::nullopt;
+    }
     // Rows move as 16-byte vectors from each operand's base.
     const int64_t vectorBytes = VECTOR_ELEMENTS * BYTES_PER_ELEMENT;
     // O is written by many workgroups at once, so no two of its elements may share an
-    // address.
+    // address; a ragged O's batches are placed by its offsets, so its batch stride is not read.
     if(!declaresAlignment(*q, vectorBytes) || !declaresAlignment(*k, vectorBytes)
        || !declaresAlignment(*v, vectorBytes) || !declaresAlignment(*o, vectorBytes)
-       || !elementsDoNotOverlap(*o))
+       || !elementsDoNotOverlap(*o, isRaggedTensor(*o)))
     {
         return std::nullopt;
     }
@@ -913,13 +1002,6 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     // lengths, sequence b is its length's tokens from its table entry, wherever the table's next
     // entry lies (vendored-kernel modification 47): the kernel clamps the length to the launch's,
     // writes no token outside the sequence, and reads no key past its length.
-    // Cumulative lengths (cu_seq_len_*) are a different form from the per-batch lengths the
-    // varlen helpers read; the kernels do not implement them.
-    if(attributes.cu_seq_len_q_tensor_uid().has_value()
-       || attributes.cu_seq_len_kv_tensor_uid().has_value())
-    {
-        return std::nullopt;
-    }
     const auto varlen = hasRaggedOperand(context, attributes)
                             ? servablePackedVarlenWithLengths(context, attributes, problem.batch)
                             : servableVarlenAsReferenceReads(context, attributes, problem.batch);
@@ -928,10 +1010,20 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     {
         return std::nullopt;
     }
+    if(varlen->packed()
+       && (varlen->mulQ > INT32_LIMIT || varlen->mulK > INT32_LIMIT || varlen->mulV > INT32_LIMIT
+           || varlen->mulO > INT32_LIMIT || varlen->mulStats > INT32_LIMIT))
+    {
+        return std::nullopt;
+    }
     // Packed sequences with a bias decline, as on the RDNA engines: the bias is laid out by
     // batch, which a packed launch does not index.
     if(varlen->packed() && attributes.attn_mask_tensor_uid().has_value())
     {
+        const sdpa_graph::DeclinedBy declined{"flydsl_sdpa", "bias"};
+        HIPDNN_PLUGIN_LOG_INFO(declined << "packed sequences do not support an additive bias ("
+                                        << "attn_mask uid "
+                                        << attributes.attn_mask_tensor_uid().value() << ")");
         return std::nullopt;
     }
     // A probability above 0 runs on the dropout objects, which add no sink, so that
@@ -988,6 +1080,9 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
         const auto biasStrides = bias == nullptr ? std::nullopt : servableBias(*bias, problem);
         if(!biasStrides.has_value())
         {
+            const sdpa_graph::DeclinedBy declined{"flydsl_sdpa", "bias"};
+            HIPDNN_PLUGIN_LOG_INFO(declined << describeBiasDecline(
+                                       bias, attributes.attn_mask_tensor_uid().value(), problem));
             return std::nullopt;
         }
         biasUid = attributes.attn_mask_tensor_uid().value();
@@ -1007,15 +1102,15 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
             = stats == nullptr
                   ? std::nullopt
                   : servableStatsStrides(*stats, problem.batch, problem.numHeads, problem.seqLenQ);
-        // Under packed operands the LSE is packed through Q's own table, one row per query
-        // token (a dense one would need each sequence's batch base, which a packed launch
-        // does not index); otherwise it is dense.
+        // Under packed operands the LSE uses its own RowOffLse table and multiplier (lse_off_mul),
+        // one row per query token in token-major [T, H] or head-major (H, T) order; otherwise it
+        // is dense.
         const bool lseLayoutServed
             = stats != nullptr
-              && (varlen->packed() ? isPackedThrough(*stats, varlen->raggedOffsetQ)
+              && (varlen->packed() ? isPackedStatsThrough(*stats, varlen->raggedOffsetStats)
                                    : !stats->ragged_offset_tensor_uid().has_value());
         if(!lseStrides.has_value() || !lseLayoutServed || !declaresAlignment(*stats, sizeof(float))
-           || !elementsDoNotOverlap(*stats)
+           || !elementsDoNotOverlap(*stats, isRaggedTensor(*stats))
            || (attributes.generate_stats().has_value() && !attributes.generate_stats().value()))
         {
             return std::nullopt;
@@ -1100,20 +1195,23 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
         biasVectorized = servableVectorZeroBias(problem);
     }
 
-    // An attention sink: one FLOAT logit per query head (SEM-022), as a rank-1 [Hq] or rank-4
-    // [1, Hq, 1, 1] device tensor (vendored-kernel modifications 19 and 36).
+    // An attention sink: one logit per query head (SEM-022), FLOAT or 16-bit in the query's
+    // dtype, as a rank-1 [Hq] or rank-4 [1, Hq, 1, 1] device tensor (vendored-kernel
+    // modifications 19, 36 and 41).
     int64_t sinkUid = NO_SINK;
     int64_t sinkStride = 0;
+    bool sinkFloat = false;
     if(attributes.sink_token_tensor_uid().has_value())
     {
-        const auto stride
-            = servableSinkStride(context, *attributes.sink_token_tensor_uid(), problem.numHeads);
-        if(!stride.has_value())
+        const auto sink = servableSink(
+            context, *attributes.sink_token_tensor_uid(), problem.numHeads, problem.dataType);
+        if(!sink.has_value())
         {
             return std::nullopt;
         }
         sinkUid = *attributes.sink_token_tensor_uid();
-        sinkStride = *stride;
+        sinkStride = sink->stride;
+        sinkFloat = sink->floatSink;
     }
 
     BoundTokens bound;
@@ -1133,13 +1231,11 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     bound[std::string(ZERO_BIAS_TOKEN)] = zeroBias ? 1 : 0;
     bound[std::string(SINK_TOKEN)] = sinkUid;
     bound[std::string(SINK_STRIDE_TOKEN)] = sinkStride;
+    bound[std::string(SINK_FLOAT_TOKEN)] = sinkFloat ? 1 : 0;
     bound[std::string(SCALE_SOURCE_TOKEN)] = static_cast<int64_t>(scaleSource);
     bound[std::string(SCALE_TOKEN)] = scaleToken;
-    bound[std::string(SEQ_LEN_Q_TOKEN)] = varlen->seqLenQ;
-    bound[std::string(SEQ_LEN_KV_TOKEN)] = varlen->seqLenKv;
     bound[std::string(DIAG_BOTTOM_RIGHT_TOKEN)] = mask->bottomRight ? 1 : 0;
-    bound[std::string(RAGGED_OFFSET_Q_TOKEN)] = varlen->raggedOffsetQ;
-    bound[std::string(RAGGED_OFFSET_KV_TOKEN)] = varlen->raggedOffsetKv;
+    bindVarlenTokens(bound, cdnaVarlenTokens(), *varlen);
     int32_t probabilityBits = 0;
     static_assert(sizeof(probabilityBits) == sizeof(dropout->probability),
                   "float must be 32-bit to round-trip");
@@ -1152,7 +1248,7 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
 }
 
 /// The bindings a match established, re-read for dispatch.
-struct FlydslSdpaCdnaBinding
+struct FlydslSdpaCdnaBinding : SdpaVarlen
 {
     int64_t q = 0;
     int64_t k = 0;
@@ -1167,27 +1263,24 @@ struct FlydslSdpaCdnaBinding
     bool zeroBias = false;
     int64_t sink = NO_SINK;
     int64_t sinkStride = 0;
+    /// Whether the sink is FLOAT; else it is 16-bit, in the query's dtype.
+    bool sinkFloat = false;
     ScaleSource scaleSource = ScaleSource::VALUE;
     int64_t scale = 0;
-    int64_t seqLenQ = NO_SEQ_LEN;
-    int64_t seqLenKv = NO_SEQ_LEN;
     int64_t bottomRight = 0;
-    int64_t raggedOffsetQ = NO_SEQ_LEN;
-    int64_t raggedOffsetKv = NO_SEQ_LEN;
     float dropoutProbability = 0.0F;
     int64_t dropoutSeed = NO_DROPOUT_TENSOR;
     int64_t dropoutOffset = NO_DROPOUT_TENSOR;
     int64_t rngDump = NO_RNG_DUMP;
 
-    bool padded() const
+    /// The kernel's sink_on argument: the sink's dtype, or SINK_OFF for a graph without one.
+    int32_t sinkOn() const
     {
-        return seqLenQ != NO_SEQ_LEN;
-    }
-
-    /// Whether the graph packs its sequences (THD, through ragged-offset tables).
-    bool packed() const
-    {
-        return raggedOffsetQ != NO_SEQ_LEN;
+        if(sink == NO_SINK)
+        {
+            return SINK_OFF;
+        }
+        return sinkFloat ? SINK_FLOAT : SINK_QUERY_DTYPE;
     }
 
     /// Whether any probability is dropped: a probability of 0 runs the plain objects.
@@ -1224,13 +1317,11 @@ inline FlydslSdpaCdnaBinding flydslSdpaCdnaBinding(const BoundTokens& bound)
     binding.zeroBias = read(ZERO_BIAS_TOKEN) != 0;
     binding.sink = read(SINK_TOKEN);
     binding.sinkStride = read(SINK_STRIDE_TOKEN);
+    binding.sinkFloat = read(SINK_FLOAT_TOKEN) != 0;
     binding.scaleSource = static_cast<ScaleSource>(read(SCALE_SOURCE_TOKEN));
     binding.scale = read(SCALE_TOKEN);
-    binding.seqLenQ = read(SEQ_LEN_Q_TOKEN);
-    binding.seqLenKv = read(SEQ_LEN_KV_TOKEN);
     binding.bottomRight = read(DIAG_BOTTOM_RIGHT_TOKEN);
-    binding.raggedOffsetQ = read(RAGGED_OFFSET_Q_TOKEN);
-    binding.raggedOffsetKv = read(RAGGED_OFFSET_KV_TOKEN);
+    static_cast<SdpaVarlen&>(binding) = readVarlenBinding(cdnaVarlenTokens(), read);
     const auto probabilityBits = static_cast<int32_t>(read(DROPOUT_P_TOKEN));
     std::memcpy(&binding.dropoutProbability, &probabilityBits, sizeof(probabilityBits));
     binding.dropoutSeed = read(DROPOUT_SEED_TOKEN);
@@ -1345,7 +1436,14 @@ inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, Cdn
     return CdnaTile{false, *blockM, *splitKv == 1, *packGqa == 1, *dvSplit, dvTile};
 }
 
-/// The launch grid, or nullopt past int32: the dual-wave kernel one workgroup per (query
+/// Work-items per workgroup: blockM rows, each served by a fixed thread count per kernel family.
+inline int64_t candidateThreads(const CdnaTile& tile)
+{
+    return tile.blockM * (tile.dualwave ? DUALWAVE_THREADS_PER_ROW : GENERIC_THREADS_PER_ROW);
+}
+
+/// The launch grid, or nullopt past the launch limits (workgroups past int32 on any axis, or
+/// x-axis work-items past 32 bits): the dual-wave kernel one workgroup per (query
 /// head, query block, batch); the generic one per (batch, query tile, query head),
 /// flattened onto x.
 inline std::optional<std::array<int64_t, 3>> candidateGrid(const SdpaProblem& problem,
@@ -1354,7 +1452,8 @@ inline std::optional<std::array<int64_t, 3>> candidateGrid(const SdpaProblem& pr
     const auto queryBlocks = (problem.seqLenQ + tile.blockM - 1) / tile.blockM;
     if(tile.dualwave)
     {
-        if(queryBlocks > INT32_LIMIT || problem.numHeads > INT32_LIMIT)
+        if(queryBlocks > INT32_LIMIT || problem.numHeads > INT32_LIMIT
+           || !launchAxisFits(problem.numHeads, candidateThreads(tile)))
         {
             return std::nullopt;
         }
@@ -1373,7 +1472,8 @@ inline std::optional<std::array<int64_t, 3>> candidateGrid(const SdpaProblem& pr
               ? checkedProduct(
                     {problem.batch, (*rows + tile.blockM - 1) / tile.blockM, problem.numKvHeads})
               : checkedProduct({problem.batch, queryBlocks, problem.numHeads});
-    if(!gridX.has_value() || *gridX > INT32_LIMIT)
+    if(!gridX.has_value() || *gridX > INT32_LIMIT
+       || !launchAxisFits(*gridX, candidateThreads(tile)))
     {
         return std::nullopt;
     }
@@ -1610,7 +1710,8 @@ inline bool familyKernelMatches(const MatchContext& context,
     // keep the plain causal compare, so under padding they serve a bottom-right diagonal
     // only, held inside the keys above and so inside every batch's own; a top-left one
     // passes the keys of any batch with more queries than keys.
-    const auto seqLenQ = tryGetBoundInt(bound, SEQ_LEN_Q_TOKEN);
+    const auto& varlenTokens = cdnaVarlenTokens();
+    const auto seqLenQ = tryGetBoundInt(bound, varlenTokens.seqLenQ);
     const auto bottomRight = tryGetBoundInt(bound, DIAG_BOTTOM_RIGHT_TOKEN);
     if(!seqLenQ.has_value() || !bottomRight.has_value())
     {
@@ -1624,9 +1725,17 @@ inline bool familyKernelMatches(const MatchContext& context,
     // Packed (THD) sequences run on the generic prefill objects, which read the row-offset
     // tables (vendored-kernel modification 34); the dual-wave, split and packed-GQA (decode)
     // objects index every operand by batch.
-    const auto raggedOffsetQ = tryGetBoundInt(bound, RAGGED_OFFSET_Q_TOKEN);
+    const auto raggedOffsetQ = tryGetBoundInt(bound, varlenTokens.raggedOffsetQ);
     if(!raggedOffsetQ.has_value()
        || (*raggedOffsetQ != NO_SEQ_LEN && (tile->dualwave || tile->splitKv || tile->packGqa)))
+    {
+        return false;
+    }
+    const auto queryCumulative = tryGetBoundInt(bound, varlenTokens.queryCumulative);
+    const auto keyCumulative = tryGetBoundInt(bound, varlenTokens.keyCumulative);
+    if(!queryCumulative.has_value() || !keyCumulative.has_value()
+       || ((*queryCumulative != 0 || *keyCumulative != 0)
+           && (tile->dualwave || tile->splitKv || tile->packGqa)))
     {
         return false;
     }
@@ -1828,10 +1937,11 @@ inline FlydslLayout4 bshdLayout(int64_t batch, int64_t sequence, int64_t heads, 
  * and the same seven strides (i32), then the window, the bias and its strides, V's strides,
  * the Q/K head dim, the split workspace and count, the sink and its stride and switch,
  * the LSE's batch, head and token strides, and the bias's key stride and f32 switch
- * (vendored-kernel modification 31) (i32); then RowOffQ, RowOffKv, DropoutSeed and
+ * (vendored-kernel modification 31) (i32); then RowOffQ, RowOffK, DropoutSeed and
  * DropoutOffset, the dropout offset's two by-value words and idropout_p (i32) and
  * dropout_scale (f32), appended once for the varlen and dropout changes
- * (modification 32); then v_group (i32, Hq / Hv: V's own head count, modification 42). A
+ * (modification 32); then v_group (i32, Hq / Hv: V's own head count, modification 42);
+ * then RowOffV, RowOffO, RowOffLse, and mul_q, mul_k, mul_v, mul_o, mul_lse (i32). A
  * 4-byte scalar slot is the same to the
  * signature check whichever type it holds, so each list is written as runs of tensors
  * and scalars.
@@ -1886,6 +1996,8 @@ inline const std::vector<KernelArgument>& genericSignature()
                                                                         {2, false},
                                                                         {5, false},
                                                                         {4, true},
+                                                                        {5, false},
+                                                                        {3, true},
                                                                         {5, false}});
     return s_signature;
 }
@@ -2238,7 +2350,7 @@ public:
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "flydsl_sdpa_cdna: launch grid exceeds int32 for kernel '"
+                "flydsl_sdpa_cdna: launch grid exceeds the launch limits for kernel '"
                     + toString(kernel.kernelId) + "'");
         }
 
@@ -2250,8 +2362,7 @@ public:
                                       kernel,
                                       options,
                                       tile->dualwave ? dualwaveSignature() : genericSignature());
-        const int64_t threads
-            = tile->blockM * (tile->dualwave ? DUALWAVE_THREADS_PER_ROW : GENERIC_THREADS_PER_ROW);
+        const int64_t threads = candidateThreads(*tile);
         // A split object runs one grid row per split (vendored-kernel modification 14).
         const auto splits
             = candidateSplits(problem, *tile, context.deviceProperties.multiProcessorCount);
@@ -2267,7 +2378,7 @@ public:
             const auto mergeGrid
                 = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
             if(!mergeSymbol.has_value() || mergeSymbol->empty() || !mergeGrid.has_value()
-               || *mergeGrid > INT32_LIMIT)
+               || *mergeGrid > INT32_LIMIT || !launchAxisFits(*mergeGrid, MERGE_THREADS))
             {
                 throw hipdnn_plugin_sdk::HipdnnPluginException(
                     HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -2457,16 +2568,17 @@ public:
         const auto& strides = preparedSdpa.strides();
         const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
         const int32_t zero = 0;
-        auto& kernel = preparedSdpa.kernelForStream(handle.getStream());
+        const auto& kernel = preparedSdpa.kernelForStream(handle.getStream());
         // The attention sink, when one is bound; otherwise O stands in and sink_on is
-        // SINK_OFF. sink_on names the sink's dtype (vendored-kernel modifications 36, 41).
+        // SINK_OFF. sink_on names the sink's dtype: FLOAT, or the query's (vendored-kernel
+        // modifications 36, 41).
         const bool hasSink = binding.sink != NO_SINK;
         void* sink = hasSink ? hipdnn_plugin_sdk::findDeviceBuffer(
                                    binding.sink, deviceBuffers, numDeviceBuffers)
                                    .ptr
                              : o;
         const auto sinkStride = static_cast<int32_t>(binding.sinkStride);
-        const int32_t sinkOn = hasSink ? SINK_FLOAT : SINK_OFF;
+        const int32_t sinkOn = binding.sinkOn();
         // The split workspace: the partial O, then the partial LSEs. Unread with one split,
         // when O stands in.
         const auto splits = static_cast<int32_t>(preparedSdpa.splits());
@@ -2489,7 +2601,8 @@ public:
                                              binding.seqLenQ, deviceBuffers, numDeviceBuffers)
                                              .ptr,
                                          binding.seqLenQ,
-                                         binding.raggedOffsetQ)
+                                         binding.raggedOffsetQ,
+                                         binding.queryCumulative)
                   : o;
         void* seqLensKv = binding.padded() ? hipdnn_plugin_sdk::findDeviceBuffer(
                                                  binding.seqLenKv, deviceBuffers, numDeviceBuffers)
@@ -2503,18 +2616,37 @@ public:
                                       binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers)
                                       .ptr
                                 : o;
-        void* rowOffsetsKv = binding.packed()
-                                 ? hipdnn_plugin_sdk::findDeviceBuffer(
-                                       binding.raggedOffsetKv, deviceBuffers, numDeviceBuffers)
-                                       .ptr
-                                 : o;
+        void* rowOffsetsK = binding.packed()
+                                ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                      binding.raggedOffsetK, deviceBuffers, numDeviceBuffers)
+                                      .ptr
+                                : o;
+        void* rowOffsetsV = binding.packed()
+                                ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                      binding.raggedOffsetV, deviceBuffers, numDeviceBuffers)
+                                      .ptr
+                                : o;
+        void* rowOffsetsO = binding.packed()
+                                ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                      binding.raggedOffsetO, deviceBuffers, numDeviceBuffers)
+                                      .ptr
+                                : o;
+        void* rowOffsetsLse = (binding.packed() && lseOn)
+                                  ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                        binding.raggedOffsetStats, deviceBuffers, numDeviceBuffers)
+                                        .ptr
+                                  : rowOffsetsQ;
         const bool perSequence = binding.padded() || binding.packed();
         const int32_t varlenFlags
             = (binding.padded() ? VARLEN_PADDED : 0) | (binding.packed() ? VARLEN_PACKED : 0)
               | (perSequence && binding.bottomRight != 0 ? VARLEN_BOTTOM_RIGHT : 0)
-              | (binding.packed() && queryLengthsFromOffsets(binding.seqLenQ, binding.raggedOffsetQ)
+              | (binding.packed()
+                         && queryLengthsFromOffsets(
+                             binding.seqLenQ, binding.raggedOffsetQ, binding.queryCumulative)
                      ? VARLEN_QUERY_FROM_TABLE
-                     : 0);
+                     : 0)
+              | (binding.queryCumulative ? VARLEN_CU_SEQ_Q : 0)
+              | (binding.keyCumulative ? VARLEN_CU_SEQ_KV : 0);
         // Dropout (vendored-kernel modification 33): the seed and offset1 pointers, offset2's
         // two words, the keep threshold and the scale; read only by a dropout object.
         const auto dropout = cdnaDropoutArgs(binding,
@@ -2642,7 +2774,7 @@ public:
                       biasF32,
                       rowOffsetsQ,
                       qLayout, // read for its pointer only
-                      rowOffsetsKv,
+                      rowOffsetsK,
                       qLayout, // read for its pointer only
                       dropout.seed,
                       qLayout, // read for its pointer only
@@ -2652,7 +2784,18 @@ public:
                       offset2High,
                       dropout.threshold,
                       dropout.scale,
-                      vGroup);
+                      vGroup,
+                      rowOffsetsV,
+                      qLayout, // read for its pointer only
+                      rowOffsetsO,
+                      qLayout, // read for its pointer only
+                      rowOffsetsLse,
+                      qLayout, // read for its pointer only
+                      i32(binding.mulQ),
+                      i32(binding.mulK),
+                      i32(binding.mulV),
+                      i32(binding.mulO),
+                      i32(binding.mulStats));
         // The keep mask the launch above applied, on its stream after it (a dropout object is
         // never a split one).
         if(preparedSdpa.dropoutMask().has_value())

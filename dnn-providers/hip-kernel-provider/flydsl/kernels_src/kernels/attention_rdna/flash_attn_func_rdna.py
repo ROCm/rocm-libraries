@@ -373,81 +373,144 @@ def _clamp_i32(value, high):
     return fx.Int32((value > fx.Int32(high)).select(fx.Int32(high), value))
 
 
-def load_sequence(flags, batch, lengths, seq_len_pointers, row_off_pointers):
-    """This batch's sequence (modification 29): ``(len_q, len_kv, slot_q, row_q, row_kv)``.
+def load_sequence(
+    flags, batch, lengths, seq_len_pointers, row_off_pointers, muls, strides_n
+):
+    """This batch's sequence: ``(len_q, len_kv, slot_q, row_q, row_k, row_v, row_o, row_lse)``.
 
     ``len_*`` are the rows and keys the batch computes with, ``slot_q`` the query rows it
     owns in Q and O (rows in [len_q, slot_q) are padded rows), and ``row_*`` the first
-    token's index: each operand's batch base is ``row * batch_stride``. A dense launch
-    gets the launch's lengths, slot ``len_q`` and row ``batch``. Bit 1 of ``flags``: the
-    lengths come from the per-batch arrays (padding, modification 26). Bit 3: the
-    sequences are packed (THD): batch b's tokens are rows ``off[b] .. off[b + 1]`` of
-    the ragged-offset tables, the native passes each batch stride as the operand's sequence
-    stride, and the slot is the table's length. With both, batch b is the array's length
-    of tokens from ``off[b]`` and owns only those rows, whatever ``off[b + 1]`` holds
-    (cuDNN's per-batch origins, modification 37); bit 4 then keeps the query side's
-    table count (seqused_k). Every length is clamped to [0, the launch's] (modification
-    28). One branch on the flags word, so a dense launch loads nothing.
-    """
+    unit offset (multiplied by ``mul_*``). A dense launch gets the launch's lengths,
+    slot ``len_q`` and row ``batch``. Bit 0 of ``flags``: LSE enabled. Bit 1: per-batch
+    lengths (padding). Bit 3: packed (THD). Bit 4: query length from table (seqused_k).
+    Bits 5/6: ``SEQLEN_Q/KV`` are cumulative ``[B+1]``."""
     from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
 
     seq_len_q, seq_len_kv = lengths
     batch_i64 = fx.Int64(batch)
-    results = [T.i32, T.i32, T.i32, T.i64, T.i64]
+    results = [T.i32, T.i32, T.i32, T.i64, T.i64, T.i64, T.i64, T.i64]
     on = (fx.Int32(flags) & fx.Int32(10)) != fx.Int32(0)
     if_op = _scf.IfOp(fx.as_ir_value(on), results_=results, has_else=True)
     with ir.InsertionPoint(if_op.then_block):
         packed = (fx.Int32(flags) & fx.Int32(8)) != fx.Int32(0)
-        slot_op = _scf.IfOp(fx.as_ir_value(packed), results_=results[1:], has_else=True)
-        with ir.InsertionPoint(slot_op.then_block):
-            slot = []
-            rows = []
-            for ptr, high in zip(row_off_pointers, lengths):
-                first = _i32_at(ptr, batch_i64)
+        padded = (fx.Int32(flags) & fx.Int32(2)) != fx.Int32(0)
+        from_table_flag = (fx.Int32(flags) & fx.Int32(16)) != fx.Int32(0)
+        need_q_len = (~padded) | from_table_flag
+        need_kv_len = ~padded
+
+        def _derive_slot(ptr, first, mul, stride_n, high, need_len):
+            len_if = _scf.IfOp(
+                fx.as_ir_value(need_len), results_=[T.i32], has_else=True
+            )
+            with ir.InsertionPoint(len_if.then_block):
                 last = _i32_at(ptr, batch_i64 + fx.Int64(1))
-                slot.append(fx.as_ir_value(_clamp_i32(last - first, high)))
-                rows.append(fx.as_ir_value(fx.Int64(first)))
-            _scf.YieldOp(slot + rows)
+                diff = last - first
+                fast_if = _scf.IfOp(
+                    fx.as_ir_value(mul == stride_n),
+                    results_=[T.i32],
+                    has_else=True,
+                )
+                with ir.InsertionPoint(fast_if.then_block):
+                    _scf.YieldOp([fx.as_ir_value(_clamp_i32(diff, high))])
+                with ir.InsertionPoint(fast_if.else_block):
+                    scaled = (fx.Int64(diff) * mul) // stride_n
+                    zero64 = fx.Int64(0)
+                    high64 = fx.Int64(high)
+                    low64 = fx.Int64((scaled > zero64).select(scaled, zero64))
+                    clamped64 = fx.Int64((low64 < high64).select(low64, high64))
+                    _scf.YieldOp([fx.as_ir_value(fx.Int32(clamped64))])
+                _scf.YieldOp([fast_if.results[0]])
+            with ir.InsertionPoint(len_if.else_block):
+                _scf.YieldOp([fx.as_ir_value(fx.Int32(high))])
+            return fx.Int32(len_if.results[0])
+
+        slot_op = _scf.IfOp(
+            fx.as_ir_value(packed), results_=[T.i32] * 2 + [T.i64] * 5, has_else=True
+        )
+        with ir.InsertionPoint(slot_op.then_block):
+            row_q_ptr, row_k_ptr, row_v_ptr, row_o_ptr, row_lse_ptr = row_off_pointers
+            mul_q, mul_k, _, _, _ = muls
+            q_ss, k_ss = strides_n
+            first_q = _i32_at(row_q_ptr, batch_i64)
+            first_k = _i32_at(row_k_ptr, batch_i64)
+            first_v = _i32_at(row_v_ptr, batch_i64)
+            first_o = _i32_at(row_o_ptr, batch_i64)
+            lse_on = (fx.Int32(flags) & fx.Int32(1)) != fx.Int32(0)
+            lse_if = _scf.IfOp(fx.as_ir_value(lse_on), results_=[T.i64], has_else=True)
+            with ir.InsertionPoint(lse_if.then_block):
+                _scf.YieldOp(
+                    [fx.as_ir_value(fx.Int64(_i32_at(row_lse_ptr, batch_i64)))]
+                )
+            with ir.InsertionPoint(lse_if.else_block):
+                _scf.YieldOp([fx.as_ir_value(fx.Int64(0))])
+            row_lse = fx.Int64(lse_if.results[0])
+            slot_q = _derive_slot(
+                row_q_ptr, first_q, mul_q, q_ss, seq_len_q, need_q_len
+            )
+            slot_kv = _derive_slot(
+                row_k_ptr, first_k, mul_k, k_ss, seq_len_kv, need_kv_len
+            )
+            _scf.YieldOp(
+                [
+                    fx.as_ir_value(slot_q),
+                    fx.as_ir_value(slot_kv),
+                    fx.as_ir_value(fx.Int64(first_q)),
+                    fx.as_ir_value(fx.Int64(first_k)),
+                    fx.as_ir_value(fx.Int64(first_v)),
+                    fx.as_ir_value(fx.Int64(first_o)),
+                    fx.as_ir_value(row_lse),
+                ]
+            )
         with ir.InsertionPoint(slot_op.else_block):
             _scf.YieldOp(
                 [
                     fx.as_ir_value(fx.Int32(seq_len_q)),
                     fx.as_ir_value(fx.Int32(seq_len_kv)),
                 ]
-                + [fx.as_ir_value(batch_i64)] * 2
+                + [fx.as_ir_value(batch_i64)] * 5
             )
         slot_q, slot_kv = (fx.Int32(r) for r in slot_op.results[:2])
-        row_q, row_kv = (fx.Int64(r) for r in slot_op.results[2:])
-        padded = (fx.Int32(flags) & fx.Int32(2)) != fx.Int32(0)
+        row_q, row_k, row_v, row_o, row_lse = (fx.Int64(r) for r in slot_op.results[2:])
         len_op = _scf.IfOp(fx.as_ir_value(padded), results_=[T.i32] * 2, has_else=True)
         with ir.InsertionPoint(len_op.then_block):
-            # Clamped to the launch's lengths, not to a packed slot (modification 37).
-            _scf.YieldOp(
-                [
-                    fx.as_ir_value(_clamp_i32(_i32_at(ptr, batch_i64), high))
-                    for ptr, high in zip(seq_len_pointers, lengths)
-                ]
-            )
+            parsed = []
+            for ptr, high, cu_bit in (
+                (seq_len_pointers[0], seq_len_q, 32),
+                (seq_len_pointers[1], seq_len_kv, 64),
+            ):
+                is_cu = (fx.Int32(flags) & fx.Int32(cu_bit)) != fx.Int32(0)
+                cu_if = _scf.IfOp(
+                    fx.as_ir_value(is_cu), results_=[T.i32], has_else=True
+                )
+                with ir.InsertionPoint(cu_if.then_block):
+                    cur = _i32_at(ptr, batch_i64)
+                    nxt = _i32_at(ptr, batch_i64 + fx.Int64(1))
+                    _scf.YieldOp([fx.as_ir_value(_clamp_i32(nxt - cur, high))])
+                with ir.InsertionPoint(cu_if.else_block):
+                    _scf.YieldOp(
+                        [fx.as_ir_value(_clamp_i32(_i32_at(ptr, batch_i64), high))]
+                    )
+                parsed.append(fx.as_ir_value(cu_if.results[0]))
+            _scf.YieldOp(parsed)
         with ir.InsertionPoint(len_op.else_block):
             _scf.YieldOp([fx.as_ir_value(slot_q), fx.as_ir_value(slot_kv)])
         len_q, len_kv = (fx.Int32(r) for r in len_op.results)
-        # Packed with per-batch lengths (modification 37): each sequence is its length's
-        # tokens from its table entry, wherever the next entry lies (cuDNN's per-batch
-        # origins), so it owns only those rows. Bit 4: the query side keeps its table's
-        # count (seqused_k, where no query lengths are given).
         lengths_given = packed & padded
-        from_table = lengths_given & ((fx.Int32(flags) & fx.Int32(16)) != fx.Int32(0))
+        from_table = lengths_given & from_table_flag
         len_q = fx.Int32(from_table.select(slot_q, len_q))
         slot_q = fx.Int32(lengths_given.select(len_q, slot_q))
-        # Modification 38: an empty packed sequence reads at token 0, not at its table
-        # entry, which for a trailing one is the tensor's end (AOTriton's
-        # decode_addressing); nothing it reads is used, and it stores nothing.
         empty_q = packed & (slot_q == fx.Int32(0))
         empty_kv = packed & (len_kv == fx.Int32(0))
         row_q = fx.Int64(empty_q.select(fx.Int64(0), row_q))
-        row_kv = fx.Int64(empty_kv.select(fx.Int64(0), row_kv))
+        row_k = fx.Int64(empty_kv.select(fx.Int64(0), row_k))
+        row_v = fx.Int64(empty_kv.select(fx.Int64(0), row_v))
+        row_o = fx.Int64(empty_q.select(fx.Int64(0), row_o))
+        row_lse = fx.Int64(empty_q.select(fx.Int64(0), row_lse))
         _scf.YieldOp(
-            [fx.as_ir_value(v) for v in (len_q, len_kv, slot_q, row_q, row_kv)]
+            [
+                fx.as_ir_value(v)
+                for v in (len_q, len_kv, slot_q, row_q, row_k, row_v, row_o, row_lse)
+            ]
         )
     with ir.InsertionPoint(if_op.else_block):
         _scf.YieldOp(
@@ -455,6 +518,9 @@ def load_sequence(flags, batch, lengths, seq_len_pointers, row_off_pointers):
                 fx.as_ir_value(fx.Int32(seq_len_q)),
                 fx.as_ir_value(fx.Int32(seq_len_kv)),
                 fx.as_ir_value(fx.Int32(seq_len_q)),
+                fx.as_ir_value(batch_i64),
+                fx.as_ir_value(batch_i64),
+                fx.as_ir_value(batch_i64),
                 fx.as_ir_value(batch_i64),
                 fx.as_ir_value(batch_i64),
             ]
@@ -466,6 +532,9 @@ def load_sequence(flags, batch, lengths, seq_len_pointers, row_off_pointers):
         fx.Int32(r[2]),
         fx.Int64(r[3]),
         fx.Int64(r[4]),
+        fx.Int64(r[5]),
+        fx.Int64(r[6]),
+        fx.Int64(r[7]),
     )
 
 
@@ -813,12 +882,20 @@ def build_flash_attn_func_module(
         SEQLEN_Q: fx.Pointer,
         SEQLEN_KV: fx.Pointer,
         ROW_OFF_Q: fx.Pointer,
-        ROW_OFF_KV: fx.Pointer,
+        ROW_OFF_K: fx.Pointer,
         DROPOUT_SEED: fx.Pointer,
         DROPOUT_OFFSET1: fx.Pointer,
         dropout_offset2: fx.Int64,
         idropout_p: fx.Int32,
         dropout_scale: fx.Float32,
+        ROW_OFF_V: fx.Pointer,
+        ROW_OFF_O: fx.Pointer,
+        ROW_OFF_LSE: fx.Pointer,
+        mul_q: fx.Int64,
+        mul_k: fx.Int64,
+        mul_v: fx.Int64,
+        mul_o: fx.Int64,
+        mul_lse: fx.Int64,
     ):
         elem_dtype = elem_numeric_cls
 
@@ -950,12 +1027,16 @@ def build_flash_attn_func_module(
         # it owns slot_q query rows (the launch's when not packed).
         seq_q_max = seq_q_v
         seq_kv_max = seq_kv_v
-        seq_q_b_i32, seq_kv_b_i32, slot_q_i32, row_q, row_kv = load_sequence(
-            flags,
-            batch_idx,
-            (seq_len_q, seq_len_kv),
-            (SEQLEN_Q, SEQLEN_KV),
-            (ROW_OFF_Q, ROW_OFF_KV),
+        seq_q_b_i32, seq_kv_b_i32, slot_q_i32, row_q, row_k, row_v, row_o, row_lse = (
+            load_sequence(
+                flags,
+                batch_idx,
+                (seq_len_q, seq_len_kv),
+                (SEQLEN_Q, SEQLEN_KV),
+                (ROW_OFF_Q, ROW_OFF_K, ROW_OFF_V, ROW_OFF_O, ROW_OFF_LSE),
+                (mul_q, mul_k, mul_v, mul_o, mul_lse),
+                (q_ss, k_ss),
+            )
         )
         seq_q_v = fx.Int64(seq_q_b_i32)
         seq_kv_v = fx.Int64(seq_kv_b_i32)
@@ -967,8 +1048,8 @@ def build_flash_attn_func_module(
         load_lane_in_row = tid % THREADS_PER_ROW_LOAD
         load_col_base = load_lane_in_row * VEC_WIDTH
 
-        q_base = row_q * q_sb + head_idx * q_sh
-        o_base = row_q * o_sb + head_idx * o_sh
+        q_base = row_q * mul_q + head_idx * q_sh
+        o_base = row_o * mul_o + head_idx * o_sh
 
         # The runtime widths a generic build reads: Q/K's, and V's and O's -- the same
         # argument, or its two halves on a v_mask build (modification 32).
@@ -989,8 +1070,8 @@ def build_flash_attn_func_module(
         # (batch, kv head) slice, so a row at or past seq_len_kv -- including a
         # tail prefetch -- reads zero instead of a neighbouring head or past the
         # allocation. The slice must fit the descriptor's 32-bit num_records.
-        def _kv_buf_ptr(elem_ptr, sb, ss, sh, slice_head, row_elems, rt_width):
-            slice_base = row_kv * sb + slice_head * sh
+        def _kv_buf_ptr(elem_ptr, row, mul, ss, sh, slice_head, row_elems, rt_width):
+            slice_base = row * mul + slice_head * sh
             # A batch with no key still gets one row's extent: its scores are all
             # masked, and the extent must not go negative.
             _last_row = fx.Int64(
@@ -1006,7 +1087,7 @@ def build_flash_attn_func_module(
             )
 
         k_buf_ptr = _kv_buf_ptr(
-            k_elem_ptr, k_sb, k_ss, k_sh, kv_head_idx, HEAD_DIM, hd_qk_rt
+            k_elem_ptr, row_k, mul_k, k_ss, k_sh, kv_head_idx, HEAD_DIM, hd_qk_rt
         )
 
         def k_idx(token_idx, col):
@@ -1226,7 +1307,7 @@ def build_flash_attn_func_module(
         v_buf_ptr = _bounds_checked_buf_ptr(
             fx.add_offset(
                 v_elem_ptr,
-                fx.Int64(row_kv * v_sb + v_head_idx * v_sh + v_first * v_ss),
+                fx.Int64(row_v * mul_v + v_head_idx * v_sh + v_first * v_ss),
             ),
             fx.Int64((v_end > v_first).select(_v_elems, fx.Int64(0)))
             * fx.Int64(ELEM_BYTES),
@@ -1990,7 +2071,7 @@ def build_flash_attn_func_module(
                 )
                 _store_global_half(
                     pad_lse_ptr,
-                    row_q * lse_sb + head_idx * lse_sh + q_row * lse_ss,
+                    row_lse * mul_lse + head_idx * lse_sh + q_row * lse_ss,
                     Vec.from_elements([c_neg_inf], fx.Float32),
                 )
 
@@ -1999,7 +2080,7 @@ def build_flash_attn_func_module(
             lse_ptr = fx.recast_iter(
                 fx.PointerType.get(fx.Float32.ir_type, LSE.address_space), LSE
             )
-            lse_index = row_q * lse_sb + head_idx * lse_sh + q_row * lse_ss
+            lse_index = row_lse * mul_lse + head_idx * lse_sh + q_row * lse_ss
             _store_global_half(
                 lse_ptr, lse_index, Vec.from_elements([lse_val], fx.Float32)
             )
@@ -2048,12 +2129,20 @@ def build_flash_attn_func_module(
         SEQLEN_Q: fx.Pointer,
         SEQLEN_KV: fx.Pointer,
         ROW_OFF_Q: fx.Pointer,
-        ROW_OFF_KV: fx.Pointer,
+        ROW_OFF_K: fx.Pointer,
         DROPOUT_SEED: fx.Pointer,
         DROPOUT_OFFSET1: fx.Pointer,
         dropout_offset2: fx.Int64,
         idropout_p: fx.Int32,
         dropout_scale: fx.Float32,
+        ROW_OFF_V: fx.Pointer,
+        ROW_OFF_O: fx.Pointer,
+        ROW_OFF_LSE: fx.Pointer,
+        mul_q: fx.Int64,
+        mul_k: fx.Int64,
+        mul_v: fx.Int64,
+        mul_o: fx.Int64,
+        mul_lse: fx.Int64,
         stream: fx.Stream = fx.Stream(  # noqa: B008  framework idiom: default is evaluated once at import on purpose
             None
         ),
@@ -2108,12 +2197,20 @@ def build_flash_attn_func_module(
             SEQLEN_Q,
             SEQLEN_KV,
             ROW_OFF_Q,
-            ROW_OFF_KV,
+            ROW_OFF_K,
             DROPOUT_SEED,
             DROPOUT_OFFSET1,
             dropout_offset2,
             idropout_p,
             dropout_scale,
+            ROW_OFF_V,
+            ROW_OFF_O,
+            ROW_OFF_LSE,
+            mul_q,
+            mul_k,
+            mul_v,
+            mul_o,
+            mul_lse,
         )
 
         if const_expr(waves_per_eu is not None):

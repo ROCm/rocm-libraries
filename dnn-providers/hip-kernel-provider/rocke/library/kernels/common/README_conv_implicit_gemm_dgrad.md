@@ -298,16 +298,56 @@ filter tap, so every element's `k_out` is the tile's base `k_out` plus its
 column. The loop carries the tile's `(k_out, xdot, ydot)` as uniform iteration
 arguments, advances them with a compare-and-wrap, and splits each offset into a
 loop-invariant per-element part and a uniform per-tile part; the `dY` bounds
-compare the invariant `(ho, wo)` base against shifted uniform limits. It issues
-all of the tile's reads before its LDS writes. The plain loop is emitted as
-well and runs for every other `kpg`, so the binary serves the same problems.
-Both loops visit the same k values in the same order: with `split_k == 1`, `dX`
-is bit-identical to the plain loop's.
+compare the invariant `(ho, wo)` base against shifted uniform limits. By
+default (`stage_ab_sequential=False`), it issues all of the tile's reads before
+its LDS writes; setting `stage_ab_sequential=True` (`_seqab`) completes A's LDS
+store and emits `sched_barrier(0)` before issuing B's global loads to cap
+simultaneous staging registers. Optional `lds_frag_window > 0` (`_lfw<N>`,
+wave64 MFMA only, `< k_atoms_per_tile_k`) inserts `sched_barrier(0)` every `N`
+`kk`-steps in the MFMA phase. The plain loop is emitted as well and runs for
+every other `kpg`, so the binary serves the same problems. Both loops visit the
+same k values in the same order: with `split_k == 1`, `dX` is bit-identical to
+the plain loop's.
 
 Rejected with `pipeline="wavelet"`, which has its own K loop. **Not a knob**:
 the field defaults `False`, and the sweep driver and the AOT job generator take
 the value from `DgradConvSpec.default_uniform_k_decode(*, arch, wave_size,
 pipeline)` (on for gfx950 wave64 outside the wavelet pipeline).
+
+### Single-tap tail peel and register prefetch of the uniform loop
+
+When `kpg % tile_k != 0` but the problem has one filter tap
+(`y_dot_slice == x_dot_slice == 1`, e.g. 1x1), every full K tile still lies
+inside the tap, so the uniform loop runs on the `floor((k_hi - k_lo) / tile_k)`
+full tiles and the plain loop peels the tail. A padded split-K slice may end
+past the real reduction, so `k_hi` is capped at `kpg` first: no full tile reads
+past it. Multi-tap problems with a ragged `kpg` keep the plain loop alone.
+
+`prefetch_global_regs=True` (tag `pgr`) is the register-prefetch form of the
+uniform loop: tile k+1's global reads are issued into VGPRs right after tile k
+is published to LDS and stay in flight under tile k's MFMAs, behind LDS-only
+barriers (the forward knob of the same name). It needs `uniform_k_decode` and is
+rejected with `async_dma`, `unroll_k`, `tap_outer_k`, `dy_halo` and the wavelet
+pipeline, and when a tile needs more than 32 global loads per thread per
+operand (each is a carried loop value; both engines share the limit, as in the
+forward knob). Default False.
+
+### Patch-embedding dgrad (`patch`, `dtl`, split-K)
+
+`patch=True` serves patch embeddings (stride >= filter, no padding or dilation,
+ungrouped, tilde path, one record). `split_k > 1` is admitted with the cshuffle
+epilogue, whose atomic store takes the tilde address function; the record's
+padded K is `roundup(dg_K, tile_k * split_k)` and each slice is whole K tiles
+(a slice wholly past K reads only the tail). `chiplet_swizzle` on a patch record
+remaps its `(m, n)` tiles in XCD groups. `dtl=True` (tag `dtl`, gfx950) is the
+two-stage DRAM-to-LDS DMA K loop on the K-outer patch GEMM (16-bit operands,
+wave64, 16-byte-chunk MFMA fragments, no split-K / `async_dma` / `unroll_k` /
+`pgr` / `uniform_k_decode` / `tap_outer_k` / `dy_halo`, `K` and `Y*X*C` divisible
+by 8, and an arch whose DMA moves 16 bytes per lane); it double-buffers both
+tiles. The AOT grid builds these on the `CACHE_DGRAD_VARIANT_GEOMETRIES`,
+`CACHE_DGRAD_PATCH_*` and `CACHE_DGRAD_A_PADS` (A row pad 16) covers on gfx950
+fp16 / bf16, cache-served only. Tests: `test_conv_dgrad_patch.py`,
+`test_conv_implicit_gemm_gfx950_variants.py`.
 
 ## Stride-1 record from kernargs
 
@@ -409,7 +449,7 @@ kernel for an A/B comparison; the AOT grid does not sweep it.
 |------|---------|
 | `conv_implicit_gemm_dgrad.py` | Python builder (this instance) |
 | `../../benchmarks/common/benchmark_implicit_gemm_conv.py` | `--direction dgrad` sweep |
-| `../../builders/common/conv_reference.py` | `dgrad_reference()` via `torch.nn.grad.conv2d_input` |
+| `../../builders/common/conv_reference.py` | `conv_dgrad_reference()`: the float64 dX the sweep verifies against (`rocke.numeric.conv`) |
 | `../../cpp/instances/common/conv_implicit_gemm_dgrad.cpp` | C++ port (byte-identical) |
 | `../../cpp/include/rocke/instance_conv_implicit_gemm_dgrad.h` | C99 header |
 | `../../tests/parity/conv_implicit_gemm_dgrad_emit.{c,py}` | C-vs-Python parity emitters |

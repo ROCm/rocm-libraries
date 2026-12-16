@@ -212,7 +212,7 @@ class _FakeBuilder:
             rsrc.written[idx] = True
             rsrc.buf[idx] = vals[ok, e]
 
-    def buffer_store_vN_f16(self, rsrc, voff, soff, val, dwords):
+    def buffer_store_vN_f16(self, rsrc, voff, soff, val, dwords, cachepolicy=0):
         assert np.shape(val)[-1] == 2 * dwords
         self._st(rsrc, voff, soff, val, 2)
 
@@ -553,8 +553,8 @@ def test_layout_per_axis_padding_and_fold():
 
 def test_grid_probe_and_count():
     """Caps rows, knobs, probes every knob validates on, identities that
-    round-trip, the wgrad's fold jobs, and the instance count (+24 per dtype:
-    6 fwd, 6 dgrad, 8 wgrad, 4 folds)."""
+    round-trip, the wgrad's fold jobs, and the instance count (+28 per dtype:
+    6 fwd, 6 dgrad, 8 wgrad, 8 folds: fp32 and 16-bit dW)."""
     want = {
         DIRECT_NCHW_PATCH_FWD: (
             "fwd",
@@ -576,7 +576,7 @@ def test_grid_probe_and_count():
     }
     seen = set()
     for v, (want_dir, want_keys) in want.items():
-        direction, rows = daj.DIRECT_CAPABILITIES[v]
+        direction, rows = daj.DIRECT_NCHW_CAPABILITIES[v]
         assert direction == want_dir
         assert {
             (c.KH, c.KW, c.PAD, c.PAD_W, c.stride, c.cpg) for c in rows
@@ -588,8 +588,11 @@ def test_grid_probe_and_count():
             assert len(mains) == len(grid) == 2
             folds = [j for _, j in jobs if j.identity.algorithm == DIRECT_WGRAD_FOLD]
             if v == DIRECT_NCHW_PATCH_WGRAD:
+                # The fp32 fold and the one that writes the 16-bit dW itself.
+                taps = c.cpg * c.KH * c.KW
                 assert {json.dumps(j.spec_kwargs) for j in folds} == {
-                    json.dumps({"taps": c.cpg * c.KH * c.KW})
+                    json.dumps({"taps": taps}),
+                    json.dumps({"taps": taps, "out": "fp16"}),
                 }
             else:
                 assert not folds
@@ -604,7 +607,7 @@ def test_grid_probe_and_count():
                     == job.spec_kwargs
                 )
             seen.update(key for key, _ in jobs)
-    assert len(seen) == 24
+    assert len(seen) == 28
 
 
 def test_ir_is_shape_invariant():
@@ -614,7 +617,7 @@ def test_ir_is_shape_invariant():
     from kernels.conv.direct_variants import select_direct_kernel_builder
 
     for v in _VARIANTS:
-        for c in daj.DIRECT_CAPABILITIES[v][1]:
+        for c in daj.DIRECT_NCHW_CAPABILITIES[v][1]:
             knobs = next(daj._knob_grid(v, _ARCH, "fp16", c))
             probe = daj.probe_problem(c, "fp16", v, knobs)
             shas = set()
@@ -662,7 +665,7 @@ def test_corpus_rows_select_the_family(cmd):
         p, _dt, _ = parse_miopen_cmd_direct(cmd.format(d=d) + tail)
         rows = [
             c
-            for c in daj.DIRECT_CAPABILITIES[v][1]
+            for c in daj.DIRECT_NCHW_CAPABILITIES[v][1]
             if (c.KH, c.KW, c.stride, c.PAD, c.PAD_W)
             == (p.KH, p.KW, p.stride, p.PAD, p.PAD_W)
             and c.cpg in (0, p.cpg)
@@ -688,10 +691,16 @@ def test_plans_bind_the_direct_abi_and_the_fold():
 
     p = _prob(N=4, H=224, W=224, kpg=128, dtype="bf16")
     for v in _VARIANTS:
-        caps = daj.DIRECT_CAPABILITIES[v][1][0]
+        caps = daj.DIRECT_NCHW_CAPABILITIES[v][1][0]
         knobs = next(daj._knob_grid(v, _ARCH, "bf16", caps))
         ident = daj._identity(
-            _ARCH, 64, v, f"direct_{daj.DIRECT_CAPABILITIES[v][0]}", caps, knobs, "bf16"
+            _ARCH,
+            64,
+            v,
+            f"direct_{daj.DIRECT_NCHW_CAPABILITIES[v][0]}",
+            caps,
+            knobs,
+            "bf16",
         )
         plan, why = dks.plan_for(
             _Cache(), ident, "/cache/x.hsaco", {"kernel_name": "k"}, p, _ARCH

@@ -107,6 +107,15 @@ void rocke_dconv_emit_params(rocke_ir_builder_t* b,
                              rocke_dconv_params_t* params,
                              const char* direction,
                              const rocke_type_t* io_type);
+/* emit_direct_params(..., d16=, d16_atomic=) (WIP): under wgrad, d16 makes D
+ * the io_type dW a kernel stores whole (writeonly, 2-byte aligned) and
+ * d16_atomic the io_type dW it adds packed pairs into (4-byte aligned). */
+void rocke_dconv_emit_params_ex(rocke_ir_builder_t* b,
+                                rocke_dconv_params_t* params,
+                                const char* direction,
+                                const rocke_type_t* io_type,
+                                bool d16,
+                                bool d16_atomic);
 
 /* A[N,H,W,total_c] with runtime extents + the two conv-spatial embeds.
  * w_upper_0 / w_upper_1 name the column pair ("q_pos"/"W_lds_pos" for the
@@ -1208,11 +1217,15 @@ rocke_kernel_def_t* rocke_dconv_dwcol_col_loop(rocke_dconv_dwcol_ctx_t* ctx);
  *    _dw_mfma_lds_bytes(...)                rocke_dw_mfma_lds_bytes
  *    DW_DGRAD_MFMA_W_FOLDS                  rocke_dw_mfma_w_fold_ok
  *    _dw_win_byte_strides(b, params, ...)   rocke_dw_win_byte_strides
- *    _dw_win_tile(b, p_Hi, rows)            rocke_dw_win_tile
+ *    _dw_win_tile(b, p_Hi, rows, bz)        rocke_dw_win_tile
  *    _buf_load_vN(b, dtype, ...)            rocke_dconv_buf_load_vN
  *    _buf_store_vN(b, dtype, ...)           rocke_dconv_buf_store_vN
+ *    _buf_store_vN(..., cachepolicy=c)      rocke_dconv_buf_store_vN_ex
  *    _trunc_f32(b, dtype, val)              rocke_dconv_trunc_f32
  *    _trunc_f32_elem(b, dtype, val)         rocke_dconv_trunc_f32_elem
+ *    _pack_dot2_weights(b, dtype, ...)      rocke_dconv_pack_dot2_weights
+ *    _dot2_tail_pair(b, io_type, val)       rocke_dconv_dot2_tail_pair
+ *    _dot2_pair_order(kw)                   rocke_dconv_dot2_pair_order
  *    _buf_load_half(b, dtype, ...)          rocke_dconv_buf_load_half
  *    the one-trip guarded scf.for_iter      rocke_dw_win_guarded (C++ only)
  *
@@ -1247,12 +1260,14 @@ void rocke_dw_win_byte_strides(rocke_ir_builder_t* b,
                                rocke_value_t* out[6]);
 
 /* (image_tile, h0) of this block: block z is image_tile * h_tiles + h_tile
- * with h_tiles = ceil(p_Hi / rows). */
+ * with h_tiles = ceil(p_Hi / rows). bz: the block z to decode (NULL: the
+ * block's own, read here). */
 void rocke_dw_win_tile(rocke_ir_builder_t* b,
                        rocke_value_t* p_Hi,
                        int rows,
                        rocke_value_t** n_tile,
-                       rocke_value_t** h0);
+                       rocke_value_t** h0,
+                       rocke_value_t* bz = NULL);
 
 rocke_value_t* rocke_dconv_buf_load_half(rocke_ir_builder_t* b,
                                          bool bf16,
@@ -1272,10 +1287,43 @@ void rocke_dconv_buf_store_vN(rocke_ir_builder_t* b,
                               rocke_value_t* soff,
                               rocke_value_t* val,
                               int dwords);
+/* The same store with the intrinsic's aux immediate `cachepolicy` (0 records
+ * no attribute: rocke_dconv_buf_store_vN is this with 0). */
+void rocke_dconv_buf_store_vN_ex(rocke_ir_builder_t* b,
+                                 bool bf16,
+                                 rocke_value_t* rsrc,
+                                 rocke_value_t* voff,
+                                 rocke_value_t* soff,
+                                 rocke_value_t* val,
+                                 int dwords,
+                                 int cachepolicy);
 /* Truncate a vector of f32 accumulators to the output dtype. */
 rocke_value_t* rocke_dconv_trunc_f32(rocke_ir_builder_t* b, bool bf16, rocke_value_t* val);
 /* Truncate one f32 value to the output dtype. */
 rocke_value_t* rocke_dconv_trunc_f32_elem(rocke_ir_builder_t* b, bool bf16, rocke_value_t* val);
+/* Pack KH x KW unwidened 16-bit weights into (s, s + 1) fdot2 tap pairs.
+ * `raw_w` has row stride `raw_stride` (>= KW); `out_pk` has row stride
+ * `out_stride` (>= (KW + 1) / 2). An odd KW pads every row's last pair with
+ * one shared 16-bit zero. */
+void rocke_dconv_pack_dot2_weights(rocke_ir_builder_t* b,
+                                   bool bf16,
+                                   const rocke_type_t* io_type,
+                                   rocke_value_t* const* raw_w,
+                                   int raw_stride,
+                                   int KH,
+                                   int KW,
+                                   rocke_value_t* zero_f32,
+                                   rocke_value_t** out_pk,
+                                   int out_stride);
+/* Pack an odd-KW tail element as (val, 0) via 16-to-32-bit zext so the zero
+ * weight only ever multiplies +0.0 without emitting an explicit pack. */
+rocke_value_t* rocke_dconv_dot2_tail_pair(rocke_ir_builder_t* b,
+                                          const rocke_type_t* io_type,
+                                          rocke_value_t* val);
+/* Fill `out_order` with the ceil(KW / 2) fdot2 pair indices, putting an odd-KW
+ * tail pair first so the raw column it reads dies before the full pairs run.
+ * Returns the number of pairs written. */
+int rocke_dconv_dot2_pair_order(int KW, int* out_order);
 
 /* ===================================================================== *
  *  The rest of the fp32 / TF32 storage helpers (conv_direct_grouped_common.cpp;
@@ -1344,6 +1392,10 @@ rocke_value_t* rocke_dconv_mma_f32_chain(rocke_ir_builder_t* b,
  * channel pairs; fp32 / tf32 storage runs one channel per lane. */
 #define ROCKE_DCONV_CPL_16BIT_ONLY "cpl > 1 packs 16-bit channel pairs; fp32 and tf32 need cpl=1"
 
+/* _grid_z_reason: true (and `reason`) when a launch grid Z of `grid_z` blocks
+ * exceeds ROCKE_DCONV_MAX_GRID_DIM. */
+bool rocke_dconv_grid_z_reason(long long grid_z, char* reason, size_t reason_cap);
+
 /* _scalar_dtype_reason: true (and `why`) when `kernel` cannot take `dtype`. */
 bool rocke_dconv_scalar_dtype_reason(const char* kernel,
                                      const char* dtype,
@@ -1389,7 +1441,7 @@ typedef struct rocke_dw_win_plan
 
 /* A one-trip (or zero-trip) scf.for_iter guarding `body` on the block-uniform
  * `ok`, carrying `accs` (updated in place to the loop results). The iter args
- * are named `<prefix>_y<y>_<i>`, the induction variable `<prefix>_y<y>`.
+ * are named `<prefix>_y<y>_i<i>`, the induction variable `<prefix>_y<y>`.
  * `body` maps the carried values to the yielded ones; it is a template
  * parameter so each caller's lambda is called directly. */
 template <typename Body>
@@ -1408,7 +1460,7 @@ inline void rocke_dw_win_guarded(rocke_ir_builder_t* b,
     std::vector<rocke_iter_arg_t> iargs(accs.size());
     for(size_t i = 0; i < accs.size(); ++i)
     {
-        names[i] = std::string(prefix) + "_y" + std::to_string(y) + "_" + std::to_string(i);
+        names[i] = std::string(prefix) + "_y" + std::to_string(y) + "_i" + std::to_string(i);
         iargs[i].name = names[i].c_str();
         iargs[i].init = accs[i];
     }

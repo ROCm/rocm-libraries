@@ -6,9 +6,10 @@
 
 # CI ownership
 /.github/                                           @ROCm/rocm-libraries-reviewers
-/.github/workflows/clang-tidy.yml                   @ROCm/rocm-math-lib-build-infra
+/.github/workflows/clang-tidy.yml                   @ROCm/rocm-math-lib-build-infra @ROCm/therock-infra-write
 /.github/workflows/pre-commit.yml                   @ROCm/rocm-math-lib-build-infra
 /.github/workflows/shared-ctest-ci.yml              @ROCm/rocm-math-lib-build-infra
+/.github/actions/ci-env/action.yml                  @ROCm/therock-infra-write
 
 # Team specific CI ownership
 /.github/workflows/*docs*.yml                       @ROCm/rocm-documentation
@@ -22,7 +23,6 @@
 # Scripts and other supporting files
 /.github/docs-config.json                           @ROCm/rocm-documentation
 /.github/requirements-hipdnn-superbuild-ci.txt      @ROCm/hipdnn-reviewers
-/.github/scripts/run_rocjitsu_hipblaslt_race_check.sh      @ROCm/hipblaslt-reviewers
 
 # Component CI ownership
 /.github/workflows/*component-ci*.yml               @ROCm/rocm-math-lib-build-infra
@@ -298,3 +298,7 @@
 /projects/hipthreads/**/*.rst                       @ROCm/hipthreads-reviewers @ROCm/hipthreads-doc-reviewers
 /projects/hipthreads/**/.readthedocs.yaml           @ROCm/hipthreads-reviewers @ROCm/hipthreads-doc-reviewers
 /projects/hipthreads/docs/                          @ROCm/hipthreads-reviewers @ROCm/hipthreads-doc-reviewers
+
+# Custom Origami Python bindings share component ownership.
+/bindings/python/rocm-origami/ @ROCm/origami-reviewers
+/bindings/python/rocm-origami/CMakeLists.txt @ROCm/origami-reviewers @ROCm/rocm-math-lib-build-infra

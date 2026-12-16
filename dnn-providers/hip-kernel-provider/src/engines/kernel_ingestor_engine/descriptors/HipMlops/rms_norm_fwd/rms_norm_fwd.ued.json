@@ -1,0 +1,21 @@
+{
+  "version": "1.0",
+  "id": "0529eade-1762-45e9-9100-73d9ba71c6e4",
+  "name": "hipkernel:RmsNormFwd",
+  "sdk_version": "1.4.0",
+  "graph_match": {
+    "native": "hipkernel.rms_norm_fwd.graph_match"
+  },
+  "metadata": "48aebc14-a5e6-425f-8c38-55e431b794a7",
+  "sort_kernel_catalog": {
+    "default": "37eb5dfc-9f6b-45ef-95aa-e2efce9b73ca"
+  },
+  "knobs": [
+    "local_size"
+  ],
+  "behavior_notes": [
+    "runtime_compilation",
+    "supports_graph_capture"
+  ],
+  "numerical_notes": []
+}

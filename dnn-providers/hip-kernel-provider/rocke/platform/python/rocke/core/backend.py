@@ -11,13 +11,15 @@ interchangeable engines:
                   behaviour; selectable via ``ROCKE_BACKEND=python`` and
                   used as the differential oracle.
 
-  - ``"cpp"``     the C++ engine, reached through the ``rocke_engine``
-                  Python extension. This is now the DEFAULT lowerer for
+  - ``"cpp"``     the C++ engine. This is now the DEFAULT lowerer for
                   Python-authored kernels: the family-agnostic
-                  ``lower_serialized_ir`` endpoint lowers any kernel from
-                  its serialized IR, byte-identically to the native
-                  lowerer across every family. Per-family spec endpoints
-                  (``gemm_lower_llvm`` / ...) remain available.
+                  serialized-IR entry of the shared ``librocke``, reached
+                  through its C ABI (:mod:`rocke.core.native_engine`),
+                  lowers any kernel from its serialized IR,
+                  byte-identically to the native lowerer across every
+                  family. Per-family spec endpoints (``gemm_lower_llvm`` /
+                  ...) remain available through the ``rocke_engine``
+                  Python extension.
 
   - ``"both"``    run both engines and assert they agree, returning the
                   Python result on success and raising a precise diff on
@@ -39,13 +41,14 @@ The active backend is chosen, in order of precedence:
   3. ``_DEFAULT_BACKEND`` — currently the **C++** engine (flipped from Python).
      The Python engine stays available via ``backend="python"`` /
      ``ROCKE_BACKEND=python``; the cpp path auto-falls back to Python when the
-     binding is unavailable, unless ``ROCKE_CPP_STRICT=1`` is set.
+     engine is unavailable, unless ``ROCKE_CPP_STRICT=1`` is set.
 
 Engine coverage
 ---------------
 
 The default cpp path lowers Python-authored IR through
-``lower_serialized_ir`` (the serialized-IR seam), which is family-agnostic:
+``native_engine.lower_serialized_ir`` (the serialized-IR seam), which is
+family-agnostic:
 any kernel the Python frontend builds can be lowered by the C++ engine. The
 standalone C++ instance emitters (used by the hipDNN provider / C-JIT, no
 Python) cover the broad instance set exercised by the byte-identity gate —
@@ -81,13 +84,17 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from . import native_engine
+
 # Public backend identifiers.
 BACKEND_PYTHON = "python"
 BACKEND_CPP = "cpp"
 BACKEND_BOTH = "both"
 _VALID_BACKENDS = (BACKEND_PYTHON, BACKEND_CPP, BACKEND_BOTH)
 
-_ENV_VAR = "ROCKE_BACKEND"
+# The environment variable that selects a process's backend; public so that
+# every module that sets it names the one resolve_backend reads.
+BACKEND_ENV = "ROCKE_BACKEND"
 
 # Package default backend for Python-authored kernel lowering. Flipped from
 # ``python`` to ``cpp`` after the full guarantee sweep proved the C++ engine
@@ -156,14 +163,14 @@ def resolve_backend(backend: Optional[str] = None) -> str:
     """
     chosen = backend
     if chosen is None:
-        chosen = os.environ.get(_ENV_VAR)
+        chosen = os.environ.get(BACKEND_ENV)
     if chosen is None or chosen == "":
         chosen = _DEFAULT_BACKEND
     chosen = chosen.strip().lower()
     if chosen not in _VALID_BACKENDS:
         raise BackendError(
             f"unknown backend {chosen!r}; expected one of {_VALID_BACKENDS} "
-            f"(via backend= argument or {_ENV_VAR} environment variable)"
+            f"(via backend= argument or {BACKEND_ENV} environment variable)"
         )
     return chosen
 
@@ -240,11 +247,14 @@ def _record_fallback(kernel_name: str, reason: str) -> None:
 # When set, the cpp path does NOT silently fall back to Python: an engine
 # error is raised. The guarantee sweep sets this so a regression surfaces
 # loudly instead of being masked by a fallback.
-_ENV_STRICT = "ROCKE_CPP_STRICT"
+CPP_STRICT_ENV = "ROCKE_CPP_STRICT"
 
 
-def _cpp_strict() -> bool:
-    return os.environ.get(_ENV_STRICT, "").strip() not in ("", "0")
+def cpp_strict() -> bool:
+    """Whether ``ROCKE_CPP_STRICT`` is set: the cpp backend then raises when
+    the C++ engine cannot lower a kernel (including when it is missing) instead
+    of falling back to the Python engine."""
+    return os.environ.get(CPP_STRICT_ENV, "").strip() not in ("", "0")
 
 
 def _lower_via_cpp_engine(
@@ -252,28 +262,33 @@ def _lower_via_cpp_engine(
 ) -> str:
     """Lower serialized ``ck.dsl.ir/v1`` text through the C++ engine.
 
-    Wraps ``rocke_engine.lower_serialized_ir`` (the family-agnostic
-    parse+lower endpoint). ``llvm_flavor`` pins the intrinsic-declaration
-    shape, matching the Python lowerer's ``llvm_flavor`` parameter.
+    The engine is the shared ``librocke``, reached through its C ABI
+    (:func:`rocke.core.native_engine.lower_serialized_ir`, the family-agnostic
+    parse+lower entry), so no compiled Python extension is needed.
+    ``llvm_flavor`` pins the intrinsic-declaration shape, matching the Python
+    lowerer's ``llvm_flavor`` parameter.
 
-    Flavor auto-resolution parity: when ``llvm_flavor is None`` we resolve
-    the flavor in *Python* (via :func:`lower_llvm._resolve_llvm_flavor`)
-    before handing it to the engine, rather than passing ``""`` (engine
-    AUTO). Python queries the COMGR handle retained by its runtime, while
-    standalone native AUTO discovers and queries its own retained candidate.
-    Passing the Python-resolved flavor keeps ``backend="cpp"`` and
-    ``backend="python"`` aligned with the compiler selected by the Python
-    runtime, including a torch-bundled COMGR. An explicit ``llvm_flavor``
-    argument still overrides automatic selection and supports offline emission.
-    Both core resolvers reject automatic selection when compiler evidence is
-    unavailable; offline emission requires an explicit flavor.
-    A native caller that owns a separate compilation stage must
-    pass a flavor matching its compiler; native AUTO does not share its private
-    handle with that stage.
+    Flavor auto-resolution parity: when ``llvm_flavor is None`` the flavor is
+    resolved in *Python* (via :func:`lower_llvm._resolve_llvm_flavor`) and
+    handed to the engine, rather than left to the engine's own AUTO. Python
+    queries the COMGR handle retained by its runtime, while standalone native
+    AUTO discovers and queries its own retained candidate. Passing the
+    Python-resolved flavor keeps ``backend="cpp"`` and ``backend="python"``
+    aligned with the compiler selected by the Python runtime, including a
+    torch-bundled COMGR. An explicit ``llvm_flavor`` argument still overrides
+    automatic selection and supports offline emission. Both core resolvers
+    reject automatic selection when compiler evidence is unavailable; offline
+    emission requires an explicit flavor. A native caller that owns a separate
+    compilation stage must pass a flavor matching its compiler; native AUTO does
+    not share its private handle with that stage.
 
-    Raises :class:`BackendError` if the engine extension is unavailable.
+    Raises :class:`BackendError` if there is no shared engine, before any
+    compiler is queried.
     """
-    engine = import_engine()
+    try:
+        native_engine.require_native_lowering()
+    except native_engine.SharedEngineNotFound as error:
+        raise BackendError(f"the C++ engine is not available: {error}") from error
     flavor = llvm_flavor
     if flavor is None:
         from .lower_llvm import _resolve_llvm_flavor
@@ -282,29 +297,15 @@ def _lower_via_cpp_engine(
     # Validate an explicit flavor in Python, mirroring the native lowerer
     # (lower_llvm raises ``ValueError("unknown LLVM flavor ...")``), so the error
     # contract is backend-INDEPENDENT: backend="cpp" must reject a bad flavor with
-    # the same ValueError as backend="python"/"both", not the engine's RuntimeError
-    # (which only surfaces once the rocke_engine .so is on the path).
+    # the same ValueError as backend="python"/"both".
     from .lower_llvm import LLVM_FLAVORS
 
     if flavor not in LLVM_FLAVORS:
         raise ValueError(f"unknown LLVM flavor {flavor!r}")
-    refused = getattr(engine, "ArchDomainError", None)
     try:
-        return engine.lower_serialized_ir(ir_text, arch=arch, flavor=flavor or "")
-    except (
-        Exception
-    ) as e:  # noqa: BLE001 -- augment a stale-binary footgun, then re-raise
-        if refused is not None and isinstance(e, refused):
-            raise _arch_domain_refusal(str(e)) from None
-        msg = str(e)
-        if "unknown opcode" in msg:
-            so = getattr(engine, "__file__", "<unknown>")
-            raise type(e)(
-                f"{msg}\n[rocke] hint: if this opcode exists in the current "
-                f"rocke source, the loaded rocke_engine binary is STALE — rebuild "
-                f"it (the .so predates the opcode). Loaded from: {so}"
-            ) from e
-        raise
+        return native_engine.lower_serialized_ir(ir_text, arch, flavor)
+    except native_engine.ArchDomainRefusal as refusal:
+        raise _arch_domain_refusal(str(refusal)) from None
 
 
 def _arch_domain_refusal(message: str) -> Exception:
@@ -330,8 +331,8 @@ def _arch_domain_refusal(message: str) -> Exception:
     ):
         return BackendMismatch(
             "the C++ engine refused a lowering that this checkout's arch-domain "
-            f"table does not refuse ({message!r}); the rocke_engine extension "
-            "was built from other columns or waivers -- rebuild it"
+            f"table does not refuse ({message!r}); the engine library was built "
+            "from other columns or waivers -- rebuild it"
         )
     key, arch, flavor, _ = parsed
     return ArchDomainError(key, arch, flavor, cell.status, cell.evidence)
@@ -402,10 +403,7 @@ def lower_kernel_via_backend(
         return python_lower(kernel, llvm_flavor=llvm_flavor, arch=arch)
 
     if arch is None:
-        raise ValueError(
-            "lowering requires an explicit gfx target; "
-            "pass arch=... (there is no default)"
-        )
+        raise ValueError(native_engine.NO_TARGET_MESSAGE)
     _arch = arch
     name = getattr(kernel, "name", "?")
 
@@ -424,7 +422,7 @@ def lower_kernel_via_backend(
             # falling back would only print a misleading "fell back" line first.
             raise
         except BaseException as e:  # noqa: BLE001 -- includes BackendError
-            if _cpp_strict():
+            if cpp_strict():
                 raise
             _record_fallback(name, f"{type(e).__name__}: {e}")
             # No post-pass: the fallback runs the Python lowerer, whose `_need`
@@ -657,19 +655,43 @@ def lower_universal_gemm(
     return GemmLowerResult(BACKEND_BOTH, py_ll, py_ir if want_ir else "")
 
 
-def _lower_python(spec: Any, arch: str, want_ir: bool) -> Tuple[str, str]:
-    """Native Python lowering of a universal-GEMM spec."""
-    from ..instances.common.gemm_universal import build_universal_gemm
-    from .lower_llvm import lower_kernel_to_llvm
+def lower_kernel_python(
+    kernel: Any, *, arch: Optional[str] = None, llvm_flavor: Optional[str] = None
+) -> str:
+    """Lower a built kernel with the Python lowerer, never the C++ engine.
 
-    kernel = build_universal_gemm(spec, arch=arch)
-    ll = lower_kernel_to_llvm(kernel, arch=arch)
+    The ``py_fn`` of :func:`lower_family` (and :func:`lower_universal_gemm`'s
+    Python path) is the Python side of the ``python`` / ``both`` selection, so
+    it must not re-resolve the backend: the public ``lower_kernel_to_llvm``
+    dispatches on ``ROCKE_BACKEND`` and would run the C++ lowerer, labelling
+    its output ``python`` and making ``"both"`` compare C++ against C++.
+    Every family's Python path, here and in library bridges, lowers through
+    this function."""
+    from .lower_llvm import _lower_kernel_to_llvm_python
+
+    return _lower_kernel_to_llvm_python(kernel, arch=arch, llvm_flavor=llvm_flavor)
+
+
+def lower_kernel_python_ll_ir(kernel: Any, arch: str, want_ir: bool) -> Tuple[str, str]:
+    """``(ll, ir)`` of a built kernel from the Python engine alone: the whole
+    body of a ``py_fn`` once the kernel is built (``ir`` is ``""`` unless
+    ``want_ir``).  Shared by the universal GEMM path and the library bridges."""
+    ll = lower_kernel_python(kernel, arch=arch)
     ir = ""
     if want_ir:
         from .ir_serialize import serialize
 
         ir = serialize(kernel)
     return ll, ir
+
+
+def _lower_python(spec: Any, arch: str, want_ir: bool) -> Tuple[str, str]:
+    """Native Python lowering of a universal-GEMM spec."""
+    from ..instances.common.gemm_universal import build_universal_gemm
+
+    return lower_kernel_python_ll_ir(
+        build_universal_gemm(spec, arch=arch), arch, want_ir
+    )
 
 
 def _lower_cpp(spec: Any, arch: str, want_ir: bool) -> Tuple[str, str]:
@@ -900,8 +922,9 @@ def lower_family(
 ) -> "GemmLowerResult":
     """The family-agnostic python/cpp/both driver.
 
-    ``py_fn(want_ir) -> (ll, ir)`` runs the native Python engine.
-    ``cpp_ll_fn() -> ll`` / ``cpp_ir_fn() -> ir`` reach the C++ binding for
+    ``py_fn(want_ir) -> (ll, ir)`` runs the native Python engine; it lowers
+    with :func:`lower_kernel_python`, never the backend-resolving
+    ``lower_kernel_to_llvm``. ``cpp_ll_fn() -> ll`` / ``cpp_ir_fn() -> ir`` reach the C++ binding for
     this family. ``family`` and ``spec_name`` only label a mismatch report.
     The selection precedence and the differential comparison are identical to
     :func:`lower_universal_gemm`.
@@ -945,16 +968,8 @@ def lower_batched_gemm(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.batched_gemm import build_batched_gemm
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_batched_gemm(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(build_batched_gemm(spec, arch=arch), arch, wi)
 
     eng = import_engine()
     sd = batched_gemm_spec_to_dict(spec)
@@ -981,16 +996,8 @@ def lower_grouped_gemm(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.grouped_gemm import build_grouped_gemm
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_grouped_gemm(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(build_grouped_gemm(spec, arch=arch), arch, wi)
 
     eng = import_engine()
     sd = grouped_gemm_spec_to_dict(spec)
@@ -1017,16 +1024,8 @@ def lower_flatmm(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.flatmm import build_flatmm
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_flatmm(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(build_flatmm(spec, arch=arch), arch, wi)
 
     eng = import_engine()
     sd = flatmm_spec_to_dict(spec)
@@ -1053,16 +1052,8 @@ def lower_streamk_gemm(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.streamk_gemm import build_streamk_gemm
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_streamk_gemm(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(build_streamk_gemm(spec, arch=arch), arch, wi)
 
     eng = import_engine()
     sd = streamk_gemm_spec_to_dict(spec)
@@ -1089,16 +1080,10 @@ def lower_block_scale_gemm(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.block_scale_gemm import build_block_scale_gemm
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_block_scale_gemm(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(
+            build_block_scale_gemm(spec, arch=arch), arch, wi
+        )
 
     eng = import_engine()
     sd = block_scale_gemm_spec_to_dict(spec)
@@ -1125,16 +1110,8 @@ def lower_mx_gemm(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.mx_gemm import build_mx_gemm
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_mx_gemm(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(build_mx_gemm(spec, arch=arch), arch, wi)
 
     eng = import_engine()
     sd = mx_gemm_spec_to_dict(spec)
@@ -1161,16 +1138,8 @@ def lower_mfma_gemm(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.mfma_gemm import build_mfma_gemm
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_mfma_gemm(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(build_mfma_gemm(spec, arch=arch), arch, wi)
 
     eng = import_engine()
     sd = mfma_gemm_spec_to_dict(spec)
@@ -1198,16 +1167,8 @@ def lower_matmul_nbits(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.matmul_nbits import build_matmul_nbits
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_matmul_nbits(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(build_matmul_nbits(spec, arch=arch), arch, wi)
 
     eng = import_engine()
     sd = matmul_nbits_spec_to_dict(spec)
@@ -1234,16 +1195,8 @@ def lower_gemm_multi_d(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.gemm_multi_d import build_gemm_multi_d
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_gemm_multi_d(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(build_gemm_multi_d(spec, arch=arch), arch, wi)
 
     eng = import_engine()
     sd = gemm_multi_d_spec_to_dict(spec)
@@ -1270,16 +1223,10 @@ def lower_gemm_multi_abd(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from ..instances.common.gemm_multi_abd import build_gemm_multi_abd
-        from .lower_llvm import lower_kernel_to_llvm
 
-        k = build_gemm_multi_abd(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from .ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(
+            build_gemm_multi_abd(spec, arch=arch), arch, wi
+        )
 
     eng = import_engine()
     sd = gemm_multi_abd_spec_to_dict(spec)

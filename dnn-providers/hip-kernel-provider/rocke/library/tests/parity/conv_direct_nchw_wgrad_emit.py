@@ -17,12 +17,12 @@ from kernels.common.conv_direct_nchw_wgrad import (
 from _emit_common import run_emit
 
 
-def _p(KH, KW, stride, PAD, dtype="fp16"):
+def _p(KH, KW, stride, PAD, dtype="fp16", groups=1, dil=1, W=32, N=2):
     return DirectConvProblem(
-        N=2,
+        N=N,
         H=32,
-        W=32,
-        groups=1,
+        W=W,
+        groups=groups,
         cpg=64,
         kpg=64,
         KH=KH,
@@ -30,13 +30,16 @@ def _p(KH, KW, stride, PAD, dtype="fp16"):
         PAD=PAD,
         stride=stride,
         dtype=dtype,
+        dil_h=dil,
+        dil_w=dil,
     )
 
 
 # idx -> (problem kwargs, spec kwargs). Keep this table in lockstep with
 # make_cfg() in conv_direct_nchw_wgrad_emit.c (same numbering, same coverage:
 # fp16/bf16, 3x3/5x5, stride 1/2, every knob touched at least once).
-# Configs 17.. are AOT grid specs of the coverage knobs (w_tail, c_tail,
+# Configs 17..33 are refusals both engines must make. Configs 34.. are AOT
+# grid specs of the coverage knobs (w_tail, c_tail,
 # c_mask, grouped, dilation, per-axis padding), one per feature combination,
 # plus off-grid variants and two configs both engines reject: ``P`` is the
 # whole problem.
@@ -45,12 +48,14 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16"),
     # 1: bf16 3x3 s1 p1, default knobs.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="bf16"),
-    # 2: fp16 3x3 s2 p1.
-    dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16"),
-    # 3: fp16 5x5 s1 p2, default knobs (pad=2).
-    dict(KH=5, KW=5, stride=1, PAD=2, dtype="fp16"),
-    # 4: fp16 5x5 s2 p2.
-    dict(KH=5, KW=5, stride=2, PAD=2, dtype="fp16"),
+    # 2: fp16 3x3 s2 p1, tile_w=16 (the default 32-column tile spills at
+    # stride 2).
+    dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16", tile_w=16),
+    # 3: fp16 5x5 s1 p2 (pad=2), y_groups=5 + epilogue="direct" (the default
+    # tiles hold all 25 taps: 400 accumulator registers per lane).
+    dict(KH=5, KW=5, stride=1, PAD=2, dtype="fp16", y_groups=5, epilogue="direct"),
+    # 4: fp16 5x5 s2 p2, y_groups=5 + epilogue="direct".
+    dict(KH=5, KW=5, stride=2, PAD=2, dtype="fp16", y_groups=5, epilogue="direct"),
     # 5: fp16 3x3 s1 p1, lds_pad=0, stage_group=8.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", lds_pad=0, stage_group=8),
     # 6: fp16 3x3 s1 p1, mfma_order="ks".
@@ -59,8 +64,9 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", prefetch=False),
     # 8: fp16 3x3 s1 p1, xcd_remap=False.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", xcd_remap=False),
-    # 9: fp16 3x3 s1 p1, waves_per_eu=2.
-    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_per_eu=2),
+    # 9: fp16 3x3 s1 p1, waves_per_eu=2, tile_c=32 (two waves per EU cap a
+    # lane at 256 registers; the default 64x64 tile spills under that cap).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_per_eu=2, tile_c=32),
     # 10: fp16 3x3 s1 p1, epilogue="direct" + y_groups=3.
     dict(
         KH=3,
@@ -105,12 +111,13 @@ _CONFIGS = [
         waves_c=1,
         waves_t=5,
     ),
-    # 15: fp16 3x3 s1 p0 (pad=0), small tiles / wave split.
+    # 15: fp16 3x3 s1 p1, small tiles / wave split. (No pad-0 config: W and
+    # Wo = W - 2 cannot both be multiples of 8.)
     dict(
         KH=3,
         KW=3,
         stride=1,
-        PAD=0,
+        PAD=1,
         dtype="fp16",
         tile_m=32,
         tile_c=32,
@@ -129,7 +136,53 @@ _CONFIGS = [
         lds_pad=8,
         lds_buffers=2,
     ),
-    # 17: fp16 3x3 s1 p1 C256 K256 W65: w_tail + waves_t 3 (AOT grid row).
+    # 17: rejected by both engines: groups 2.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", groups=2),
+    # 18: rejected by both engines: fp32 storage.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp32"),
+    # 19: rejected by both engines: dilation 2 at stride 2 (a dilated
+    # filter takes stride 1 only).
+    dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16", dil=2),
+    # 20: rejected by both engines: stride 3.
+    dict(KH=3, KW=3, stride=3, PAD=1, dtype="fp16"),
+    # 21: rejected by both engines: W 12 (not a multiple of 8).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", W=12),
+    # 22: rejected by both engines: tile_m 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", tile_m=0),
+    # 23: rejected by both engines: tile_c 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", tile_c=0),
+    # 24: rejected by both engines: tile_h 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", tile_h=0),
+    # 25: rejected by both engines: tile_w 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", tile_w=0),
+    # 26: rejected by both engines: waves_m 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_m=0),
+    # 27: rejected by both engines: waves_c 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_c=0),
+    # 28: rejected by both engines: waves_t 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_t=0),
+    # 29: rejected by both engines: y_groups 0.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", y_groups=0),
+    # 30: rejected by both engines: waves_m -1.
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_m=-1),
+    # 31: rejected by both engines: N 16384 makes X 2 GiB, past the
+    # masked-access offset (the operand-size refusal).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", N=16384),
+    # 32: rejected by both engines: lds_pad 10527040 (the X window outgrows
+    # a C int; the LDS size is the refusal).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", lds_pad=10527040),
+    # 33: rejected by both engines: lds_pad 2147483640 and lds_wpad
+    # 2147483647 (the X window size outgrows a C long long).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="fp16",
+        lds_pad=2147483640,
+        lds_wpad=2147483647,
+    ),
+    # 34: fp16 3x3 s1 p1 C256 K256 W65: w_tail + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -156,7 +209,7 @@ _CONFIGS = [
         waves_t=3,
         w_tail=True,
     ),
-    # 18: fp16 3x3 s1 p1 C256 K256 W65: w_tail + prefetch False (AOT grid row).
+    # 35: fp16 3x3 s1 p1 C256 K256 W65: w_tail + prefetch False (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -177,7 +230,7 @@ _CONFIGS = [
         prefetch=False,
         w_tail=True,
     ),
-    # 19: fp16 3x3 s1 p1 C248 K248 W64: c_tail + waves_t 3 (AOT grid row).
+    # 36: fp16 3x3 s1 p1 C248 K248 W64: c_tail + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -204,7 +257,7 @@ _CONFIGS = [
         waves_t=3,
         c_tail=True,
     ),
-    # 20: fp16 3x3 s1 p1 C248 K248 W64: c_tail + prefetch False (AOT grid row).
+    # 37: fp16 3x3 s1 p1 C248 K248 W64: c_tail + prefetch False (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -225,7 +278,7 @@ _CONFIGS = [
         prefetch=False,
         c_tail=True,
     ),
-    # 21: fp16 3x3 s1 p1 C252 K252 W64: c_mask (AOT grid row).
+    # 38: fp16 3x3 s1 p1 C252 K252 W64: c_mask (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -247,7 +300,7 @@ _CONFIGS = [
         waves_m=1,
         c_mask=True,
     ),
-    # 22: fp16 3x3 s1 p1 C252 K252 W64: c_mask + direct epilogue (AOT grid row).
+    # 39: fp16 3x3 s1 p1 C252 K252 W64: c_mask + direct epilogue (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -270,7 +323,7 @@ _CONFIGS = [
         epilogue="direct",
         c_mask=True,
     ),
-    # 23: fp16 3x3 s1 p1 g4 C56 K56 W64: c_tail + grouped + waves_t 3 (AOT grid row).
+    # 40: fp16 3x3 s1 p1 g4 C56 K56 W64: c_tail + grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -298,7 +351,7 @@ _CONFIGS = [
         c_tail=True,
         grouped=True,
     ),
-    # 24: fp16 3x3 s1 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + waves_t 3 (AOT grid row).
+    # 41: fp16 3x3 s1 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -327,7 +380,7 @@ _CONFIGS = [
         c_tail=True,
         grouped=True,
     ),
-    # 25: fp16 3x3 s1 p1 g4 C64 K64 W64: grouped + waves_t 3 (AOT grid row).
+    # 42: fp16 3x3 s1 p1 g4 C64 K64 W64: grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -354,7 +407,7 @@ _CONFIGS = [
         waves_t=3,
         grouped=True,
     ),
-    # 26: fp16 3x3 s1 p1 g4 C64 K64 W65: w_tail + grouped + waves_t 3 (AOT grid row).
+    # 43: fp16 3x3 s1 p1 g4 C64 K64 W65: w_tail + grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -382,7 +435,7 @@ _CONFIGS = [
         w_tail=True,
         grouped=True,
     ),
-    # 27: fp16 3x3 s1 p1 g4 C4 K4 W64: c_mask + grouped + waves_t 3 (AOT grid row).
+    # 44: fp16 3x3 s1 p1 g4 C4 K4 W64: c_mask + grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -410,7 +463,7 @@ _CONFIGS = [
         c_mask=True,
         grouped=True,
     ),
-    # 28: fp16 3x3 s2 p1 C256 K256 W65: w_tail + waves_t 3 (AOT grid row).
+    # 45: fp16 3x3 s2 p1 C256 K256 W65: w_tail + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -437,7 +490,7 @@ _CONFIGS = [
         waves_t=3,
         w_tail=True,
     ),
-    # 29: fp16 3x3 s2 p1 C256 K256 W65: w_tail + kmap 2row (AOT grid row).
+    # 46: fp16 3x3 s2 p1 C256 K256 W65: w_tail + kmap 2row (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -461,7 +514,7 @@ _CONFIGS = [
         lds_wpad=2,
         w_tail=True,
     ),
-    # 30: fp16 3x3 s2 p1 C248 K248 W64: c_tail + waves_t 3 (AOT grid row).
+    # 47: fp16 3x3 s2 p1 C248 K248 W64: c_tail + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -488,7 +541,7 @@ _CONFIGS = [
         waves_t=3,
         c_tail=True,
     ),
-    # 31: fp16 3x3 s2 p1 C248 K248 W64: c_tail + kmap 2row (AOT grid row).
+    # 48: fp16 3x3 s2 p1 C248 K248 W64: c_tail + kmap 2row (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -512,7 +565,7 @@ _CONFIGS = [
         lds_wpad=2,
         c_tail=True,
     ),
-    # 32: fp16 3x3 s2 p1 C248 K248 W65: w_tail + c_tail + waves_t 3 (AOT grid row).
+    # 49: fp16 3x3 s2 p1 C248 K248 W65: w_tail + c_tail + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -540,7 +593,7 @@ _CONFIGS = [
         w_tail=True,
         c_tail=True,
     ),
-    # 33: fp16 3x3 s2 p1 C252 K252 W64: c_mask + direct epilogue (AOT grid row).
+    # 50: fp16 3x3 s2 p1 C252 K252 W64: c_mask + direct epilogue (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -563,7 +616,7 @@ _CONFIGS = [
         epilogue="direct",
         c_mask=True,
     ),
-    # 34: fp16 3x3 s2 p1 g4 C56 K56 W64: c_tail + grouped + waves_t 3 (AOT grid row).
+    # 51: fp16 3x3 s2 p1 g4 C56 K56 W64: c_tail + grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -591,7 +644,7 @@ _CONFIGS = [
         c_tail=True,
         grouped=True,
     ),
-    # 35: fp16 3x3 s2 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + waves_t 3 (AOT grid row).
+    # 52: fp16 3x3 s2 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -620,7 +673,7 @@ _CONFIGS = [
         c_tail=True,
         grouped=True,
     ),
-    # 36: fp16 3x3 s2 p1 g4 C64 K64 W64: grouped + waves_t 3 (AOT grid row).
+    # 53: fp16 3x3 s2 p1 g4 C64 K64 W64: grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -647,7 +700,7 @@ _CONFIGS = [
         waves_t=3,
         grouped=True,
     ),
-    # 37: fp16 3x3 s2 p1 g4 C64 K64 W65: w_tail + grouped + waves_t 3 (AOT grid row).
+    # 54: fp16 3x3 s2 p1 g4 C64 K64 W65: w_tail + grouped + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -675,7 +728,7 @@ _CONFIGS = [
         w_tail=True,
         grouped=True,
     ),
-    # 38: fp16 2x2 s2 p0 C256 K256 W65: w_tail + lds_buffers 2 (AOT grid row).
+    # 55: fp16 2x2 s2 p0 C256 K256 W65: w_tail + lds_buffers 2 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -697,7 +750,7 @@ _CONFIGS = [
         lds_buffers=2,
         w_tail=True,
     ),
-    # 39: fp16 3x3 s1 p0 C248 K248 W64: w_tail + c_tail + waves_t 3 (AOT grid row).
+    # 56: fp16 3x3 s1 p0 C248 K248 W64: w_tail + c_tail + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -725,7 +778,7 @@ _CONFIGS = [
         w_tail=True,
         c_tail=True,
     ),
-    # 40: fp16 3x3 s2 p0 C252 K252 W64: w_tail + c_mask + direct epilogue + waves_t 3 (AOT grid row).
+    # 57: fp16 3x3 s2 p0 C252 K252 W64: w_tail + c_mask + direct epilogue + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -754,7 +807,7 @@ _CONFIGS = [
         w_tail=True,
         c_mask=True,
     ),
-    # 41: fp16 7x7 s2 p3 C252 K252 W64: c_mask + direct epilogue + y_groups 7 (AOT grid row).
+    # 58: fp16 7x7 s2 p3 C252 K252 W64: c_mask + direct epilogue + y_groups 7 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -778,7 +831,7 @@ _CONFIGS = [
         epilogue="direct",
         c_mask=True,
     ),
-    # 42: fp16 3x3 s1 p2 d2x2 C256 K256 W64: prefetch False (AOT grid row).
+    # 59: fp16 3x3 s1 p2 d2x2 C256 K256 W64: prefetch False (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -798,7 +851,7 @@ _CONFIGS = [
         ),
         prefetch=False,
     ),
-    # 43: fp16 3x3 s1 p2 d2x2 C256 K256 W65: w_tail + prefetch False (AOT grid row).
+    # 60: fp16 3x3 s1 p2 d2x2 C256 K256 W65: w_tail + prefetch False (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -819,7 +872,7 @@ _CONFIGS = [
         prefetch=False,
         w_tail=True,
     ),
-    # 44: fp16 3x3 s1 p2 d2x2 C256 K256 W64: waves_t 3 (AOT grid row).
+    # 61: fp16 3x3 s1 p2 d2x2 C256 K256 W64: waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -845,7 +898,7 @@ _CONFIGS = [
         waves_c=1,
         waves_t=3,
     ),
-    # 45: fp16 3x3 s1 p2 d2x2 C256 K256 W65: w_tail + waves_t 3 (AOT grid row).
+    # 62: fp16 3x3 s1 p2 d2x2 C256 K256 W65: w_tail + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -872,7 +925,7 @@ _CONFIGS = [
         waves_t=3,
         w_tail=True,
     ),
-    # 46: fp16 3x3 s1 p12 d12x12 C256 K256 W64: direct epilogue + y_groups 3 (AOT grid row).
+    # 63: fp16 3x3 s1 p12 d12x12 C256 K256 W64: direct epilogue + y_groups 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -895,7 +948,7 @@ _CONFIGS = [
         y_groups=3,
         epilogue="direct",
     ),
-    # 47: fp16 3x3 s1 p12 d12x12 C256 K256 W65: w_tail + direct epilogue + y_groups 3 (AOT grid row).
+    # 64: fp16 3x3 s1 p12 d12x12 C256 K256 W65: w_tail + direct epilogue + y_groups 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -919,7 +972,7 @@ _CONFIGS = [
         epilogue="direct",
         w_tail=True,
     ),
-    # 48: fp16 1x3 s1 p0/3 d1x3 C256 K256 W64: default knobs (AOT grid row).
+    # 65: fp16 1x3 s1 p0/3 d1x3 C256 K256 W64: default knobs (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -942,7 +995,7 @@ _CONFIGS = [
         tile_h=1,
         tile_w=64,
     ),
-    # 49: fp16 1x7 s1 p0/9 d1x3 C256 K256 W64: default knobs (AOT grid row).
+    # 66: fp16 1x7 s1 p0/9 d1x3 C256 K256 W64: default knobs (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -965,7 +1018,7 @@ _CONFIGS = [
         tile_h=1,
         tile_w=64,
     ),
-    # 50: fp16 1x3 s1 p0/1 C256 K256 W64: default knobs (AOT grid row).
+    # 67: fp16 1x3 s1 p0/1 C256 K256 W64: default knobs (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -988,7 +1041,7 @@ _CONFIGS = [
         tile_h=1,
         tile_w=64,
     ),
-    # 51: fp16 1x4 s2 p0/1 C256 K256 W64: default knobs (AOT grid row).
+    # 68: fp16 1x4 s2 p0/1 C256 K256 W64: default knobs (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1011,7 +1064,7 @@ _CONFIGS = [
         tile_h=1,
         tile_w=64,
     ),
-    # 52: fp16 1x7 s1 p0/3 C248 K248 W64: c_tail (AOT grid row).
+    # 69: fp16 1x7 s1 p0/3 C248 K248 W64: c_tail (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1035,7 +1088,7 @@ _CONFIGS = [
         tile_w=64,
         c_tail=True,
     ),
-    # 53: fp16 1x7 s1 p0/3 C252 K252 W64: c_mask (AOT grid row).
+    # 70: fp16 1x7 s1 p0/3 C252 K252 W64: c_mask (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1060,7 +1113,7 @@ _CONFIGS = [
         waves_m=1,
         c_mask=True,
     ),
-    # 54: fp16 1x7 s1 p0/3 C256 K256 W65: w_tail (AOT grid row).
+    # 71: fp16 1x7 s1 p0/3 C256 K256 W65: w_tail (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1084,7 +1137,7 @@ _CONFIGS = [
         tile_w=16,
         w_tail=True,
     ),
-    # 55: bf16 3x3 s1 p1 C256 K256 W65: w_tail + waves_t 3 (AOT grid row).
+    # 72: bf16 3x3 s1 p1 C256 K256 W65: w_tail + waves_t 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1111,7 +1164,7 @@ _CONFIGS = [
         waves_t=3,
         w_tail=True,
     ),
-    # 56: bf16 3x3 s1 p1 C252 K252 W64: c_mask + direct epilogue (AOT grid row).
+    # 73: bf16 3x3 s1 p1 C252 K252 W64: c_mask + direct epilogue (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1134,7 +1187,7 @@ _CONFIGS = [
         epilogue="direct",
         c_mask=True,
     ),
-    # 57: bf16 3x3 s1 p12 d12x12 C256 K256 W65: w_tail + direct epilogue + y_groups 3 (AOT grid row).
+    # 74: bf16 3x3 s1 p12 d12x12 C256 K256 W65: w_tail + direct epilogue + y_groups 3 (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1158,7 +1211,7 @@ _CONFIGS = [
         epilogue="direct",
         w_tail=True,
     ),
-    # 58: bf16 1x7 s1 p0/9 d1x3 C256 K256 W64: default knobs (AOT grid row).
+    # 75: bf16 1x7 s1 p0/9 d1x3 C256 K256 W64: default knobs (AOT grid row).
     dict(
         P=dict(
             N=1,
@@ -1181,7 +1234,7 @@ _CONFIGS = [
         tile_h=1,
         tile_w=64,
     ),
-    # 59: fp16 3x3 s1 p1 C256 K256 W65: w_tail + atomic False + waves_t 3 (off-grid: atomic=0).
+    # 76: fp16 3x3 s1 p1 C256 K256 W65: w_tail + atomic False + waves_t 3 (off-grid: atomic=0).
     dict(
         P=dict(
             N=1,
@@ -1209,7 +1262,7 @@ _CONFIGS = [
         atomic=False,
         w_tail=True,
     ),
-    # 60: fp16 3x3 s1 p2 d2x2 C256 K256 W64: prefetch False (off-grid: mfma_order=ks).
+    # 77: fp16 3x3 s1 p2 d2x2 C256 K256 W64: prefetch False (off-grid: mfma_order=ks).
     dict(
         P=dict(
             N=1,
@@ -1230,7 +1283,7 @@ _CONFIGS = [
         mfma_order="ks",
         prefetch=False,
     ),
-    # 61: fp16 3x3 s1 p1 C256 K256 W64: w_tail + waves_t 3 (off-grid: p.W=64; rejected by both engines: no W / Wo tail).
+    # 78: fp16 3x3 s1 p1 C256 K256 W64: w_tail + waves_t 3 (off-grid: p.W=64; rejected by both engines: no W / Wo tail).
     dict(
         P=dict(
             N=1,
@@ -1257,7 +1310,7 @@ _CONFIGS = [
         waves_t=3,
         w_tail=True,
     ),
-    # 62: fp16 3x3 s1 p1 C248 K248 W64: c_tail + direct epilogue + waves_t 3 (off-grid: epilogue=direct; rejected by both engines: c_tail needs the lds epilogue).
+    # 79: fp16 3x3 s1 p1 C248 K248 W64: c_tail + direct epilogue + waves_t 3 (off-grid: epilogue=direct; rejected by both engines: c_tail needs the lds epilogue).
     dict(
         P=dict(
             N=1,
@@ -1300,7 +1353,8 @@ def _spec(idx: int):
     stride = cfg.pop("stride")
     PAD = cfg.pop("PAD")
     dtype = cfg.pop("dtype")
-    p = _p(KH, KW, stride, PAD, dtype)
+    over = {k: cfg.pop(k) for k in ("groups", "dil", "W", "N") if k in cfg}
+    p = _p(KH, KW, stride, PAD, dtype, **over)
     return DirectNchwWgradSpec(problem=p, **cfg), "gfx950"
 
 

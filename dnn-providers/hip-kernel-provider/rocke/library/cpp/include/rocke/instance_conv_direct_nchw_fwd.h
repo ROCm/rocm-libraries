@@ -8,7 +8,7 @@
  * A dense (groups == 1; the grouped binaries: groups > 1, not depthwise)
  * forward that consumes X in NCHW and produces Y in
  * NKHW directly (no host transpose of the activations), reusing the design of
- * the native dgrad prototype: a workgroup owns a tile_i x tile_j block of
+ * the native dgrad kernel: a workgroup owns a tile_i x tile_j block of
  * output positions and tile_k output channels, stages the input window in LDS
  * as [row][col][c] (c contiguous, padded by lds_pad; rows padded by
  * lds_wpad), and reads the window at column wo*S + s per filter tap s. At
@@ -152,10 +152,12 @@ rocke_direct_nchw_fwd_spec_t rocke_direct_nchw_fwd_spec_default(void);
  * "cs" (if col_split), f"wpe{waves_per_eu}" (if nonzero), "pin" (if
  * pin_prefetch), f"sc{split_c}" (if > 1), "wh" (if whole_halo), "sk" (if
  * smallk), f"xg{swizzle_wgm}" (if chiplet_swizzle), f"xc{chiplet_chunk}" (if
- * chiplet_swizzle and the chunk is not 64), f"ks{commit_skew}" (if nonzero),
+ * chiplet_swizzle and the chunk is not 64), f"nx{num_xcds}" (if
+ * chiplet_swizzle and num_xcds is not 8), f"ks{commit_skew}" (if nonzero),
  * f"ls{load_spread}" (if nonzero), f"ps{persist}" (if nonzero),
- * f"pe{persist_ep}" (if nonzero), "wt" (if w_tail), "ct" (if c_tail), "cm" (if
- * c_mask), "gr" (if grouped), "rb" (if row_bands), "bf16" (if bf16)). */
+ * f"pe{persist_ep}" (if nonzero), f"nc{num_cus}" (if persist and num_cus is
+ * not 256), "wt" (if w_tail), "ct" (if c_tail), "cm" (if c_mask), "gr" (if
+ * grouped), "rb" (if row_bands), "bf16" (if bf16)). */
 rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_nchw_fwd_spec_t* spec,
                                                  char* out,
                                                  size_t out_cap);

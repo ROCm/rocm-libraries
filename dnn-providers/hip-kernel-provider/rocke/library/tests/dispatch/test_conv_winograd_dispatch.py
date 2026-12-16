@@ -26,6 +26,7 @@ from kernels.common.conv_winograd_fused_1d_wmma import FusedWino1DSpec
 from kernels.common.conv_winograd_gemm_wmma import WinogradGemmProblem
 from kernels.common.conv_winograd_select import WinogradPlan
 from rocke.core.lower_llvm import lower_kernel_to_llvm
+from rocke.tests.engines import assert_engine_rejects, available_engines
 
 _ARCH = "gfx1250"
 _PTRS = {
@@ -110,9 +111,11 @@ def test_sweep_returns_the_opt_in_plans():
 
 
 def test_registered_instances_hold_no_winograd():
-    for spec in gc.registered_conv_grouped_instances(direction="fwd"):
-        assert spec.algorithm != "winograd"
-    assert gc.registered_conv_grouped_instances("gfx1250") == ()
+    """gfx1250's forward list registers instances; Winograd stays the opt-in
+    route, never one of them."""
+    for arch in ("gfx950", "gfx1250"):
+        specs = gc.registered_conv_grouped_instances(arch, direction="fwd")
+        assert specs and all(s.algorithm != "winograd" for s in specs), arch
 
 
 def _unfused2d_spec(req, tile):
@@ -249,8 +252,15 @@ def test_unfused_plans_need_llvm23(flavor):
         if st.kernel.name == "K3"
     )
     assert k3.kernel.llvm_flavors == ("llvm23",)
-    with pytest.raises(ValueError, match="requires LLVM flavor llvm23"):
-        lower_kernel_to_llvm(k3.kernel.build(_ARCH), llvm_flavor=flavor, arch=_ARCH)
+    for engine in available_engines():
+        assert_engine_rejects(
+            k3.kernel.build(_ARCH),
+            _ARCH,
+            engine=engine,
+            error_type=ValueError,
+            message=f"tensor_load_to_lds requires LLVM flavor llvm23, got {flavor}",
+            llvm_flavor=flavor,
+        )
 
 
 @pytest.mark.parametrize(

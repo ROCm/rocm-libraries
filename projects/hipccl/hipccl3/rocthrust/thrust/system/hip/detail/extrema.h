@@ -56,7 +56,7 @@
 
 #  include _THRUST_STD_INCLUDE(iterator)
 
-#  include <cstdint>
+#  include _THRUST_STD_INCLUDE(cstdint)
 
 THRUST_NAMESPACE_BEGIN
 namespace hip_rocprim
@@ -194,7 +194,7 @@ extrema(execution_policy<Derived>& policy, InputIt first, Size num_items, Binary
   size_t temp_storage_bytes = 0;
   hipStream_t stream        = hip_rocprim::stream(policy);
 
-  bool debug_sync           = THRUST_HIP_DEBUG_SYNC_FLAG;
+  bool debug_sync = THRUST_HIP_DEBUG_SYNC_FLAG;
 
   // Determine temporary device storage requirements.
   hip_rocprim::throw_on_error(
@@ -240,7 +240,7 @@ element(execution_policy<Derived>& policy, ItemsIt first, ItemsIt last, BinaryPr
   using InputType = thrust::detail::it_value_t<ItemsIt>;
   using IndexType = thrust::detail::it_difference_t<ItemsIt>;
 
-  IndexType num_items = static_cast<IndexType>(thrust::distance(first, last));
+  IndexType num_items = static_cast<IndexType>(_THRUST_STD::distance(first, last));
 
   using iterator_tuple = tuple<ItemsIt, counting_iterator<IndexType>>;
   using zip_iterator   = zip_iterator<iterator_tuple>;
@@ -250,7 +250,7 @@ element(execution_policy<Derived>& policy, ItemsIt first, ItemsIt last, BinaryPr
   using arg_min_t = ArgFunctor<InputType, IndexType, BinaryPred>;
   using T         = tuple<InputType, IndexType>;
 
-  zip_iterator begin = make_zip_iterator(iter_tuple);
+  zip_iterator begin = thrust::make_zip_iterator(iter_tuple);
 
   T result = extrema(policy, begin, num_items, arg_min_t(binary_pred), (T*) (nullptr));
   return first + thrust::get<1>(result);
@@ -332,7 +332,7 @@ minmax_element(execution_policy<Derived>& policy, ItemsIt first, ItemsIt last, B
     return ret;
   }
 
-  const auto num_items = static_cast<IndexType>(thrust::distance(first, last));
+  const auto num_items = static_cast<IndexType>(_THRUST_STD::distance(first, last));
 
   iterator_tuple iter_tuple = thrust::make_tuple(first, counting_iterator<IndexType>(0));
 

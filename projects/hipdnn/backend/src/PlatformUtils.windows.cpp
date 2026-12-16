@@ -57,7 +57,7 @@ void* getSymbol(PluginLibHandle handle, const char* symbolName)
     void* symbol = hipdnn_data_sdk::utilities::getSymbol(handle, symbolName);
     if(symbol == nullptr)
     {
-        auto errorCode = GetLastError();
+        const auto errorCode = GetLastError();
         throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR,
                               "Failed to get symbol: " + std::string(symbolName)
                                   + " (Error Code: " + std::to_string(errorCode) + ")");
@@ -149,6 +149,24 @@ std::array<uint8_t, 16> generateUuidV4()
     bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0fU) | 0x40U);
     bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3fU) | 0x80U);
     return bytes;
+}
+
+bool isProcessTerminating()
+{
+    // RtlDllShutdownInProgress, an undocumented ntdll export, reports whether the loader is
+    // detaching DLLs because the process is exiting (as opposed to a FreeLibrary). A missing
+    // ntdll or export deliberately reports false, which keeps the normal, waiting logger
+    // teardown.
+    typedef BOOLEAN(WINAPI * RtlDllShutdownInProgressPtr)();
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if(ntdll == nullptr)
+    {
+        return false;
+    }
+
+    auto rtlDllShutdownInProgress = reinterpret_cast<RtlDllShutdownInProgressPtr>(
+        GetProcAddress(ntdll, "RtlDllShutdownInProgress"));
+    return rtlDllShutdownInProgress != nullptr && rtlDllShutdownInProgress() != FALSE;
 }
 
 }

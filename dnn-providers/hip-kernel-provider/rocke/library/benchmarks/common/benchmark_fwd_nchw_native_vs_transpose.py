@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Research spike: native-NCHW forward conv vs. transpose + NHWC conv + transpose.
+"""Native-NCHW forward conv vs. transpose + NHWC conv + transpose.
 
 One apples-to-apples forward measurement. An NCHW caller's pipeline is
 
@@ -30,7 +30,7 @@ timed. Each arm is tuned with the same protocol:
 
 Every candidate is screened with back-to-back timing, then the ``--topk``
 fastest per arm are verified on-device (NaN-poisoned output) against
-``torch.nn.functional.conv2d`` in NCHW and timed with ``--timing`` (default:
+the float64 forward reference (:func:`rocke.numeric.conv.conv_fwd`) in NCHW and timed with ``--timing`` (default:
 staged, a median of stalled per-launch samples). The pipeline is verified end
 to end into NKHW. Output is ratios only.
 
@@ -58,17 +58,23 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from benchmarks.common.benchmark_dgrad_nchw_proto_vs_transpose import (
+from benchmarks.common.batched_timing import add_timing_arg
+from benchmarks.common.benchmark_dgrad_nchw_native_vs_transpose import (
     _NATIVE_GRID as _DGRAD_GRID,
 )
-from benchmarks.common.benchmark_dgrad_nchw_proto_vs_transpose import (
+from benchmarks.common.benchmark_dgrad_nchw_native_vs_transpose import (
     Cand,
     _fenced,
     _launcher,
     _screen,
     _verify_and_time,
 )
-from benchmarks.common.benchmark_nchw_proto_vs_transpose import (
+from benchmarks.common.nchw_transpose_common import (
+    decoded,
+    rel_err,
+    nchw_fwd_reference,
+    stored_nan,
+    stored_uniform,
     _TRANSPOSE_TILE,
     Shape,
     _bind_transpose,
@@ -124,7 +130,7 @@ def _problem(s: Shape, **kw) -> DirectConvProblem:
 
 
 def _dgrad_problem(s: Shape) -> DirectConvProblem:
-    """Stride-1 forward ``s`` as the dgrad prototype's problem (dX = Y)."""
+    """Stride-1 forward ``s`` as the native dgrad kernel's problem (dX = Y)."""
     p = _problem(s)
     return _problem(s, H=p.Ho, W=p.Wo, cpg=s.K, kpg=s.C, PAD=s.KH - 1 - s.PAD, stride=1)
 
@@ -386,7 +392,7 @@ def _top(cands: List[Cand], n: int) -> List[Cand]:
 
 
 def _run_case(s: Shape, args, cache_dir: Path) -> Optional[dict]:
-    import torch
+    import numpy as np
 
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
@@ -409,17 +415,15 @@ def _run_case(s: Shape, args, cache_dir: Path) -> Optional[dict]:
             print(f"  [skip] {s.label()}: {m} not a multiple of the transpose tile")
             return None
 
-    torch.manual_seed(0)
-    X = torch.empty(N, C, H, W, dtype=torch.float16).uniform_(-1.0, 1.0)
-    Wk = torch.empty(K, C, s.KH, s.KW, dtype=torch.float16).uniform_(-1.0, 1.0)
-    with torch.no_grad():
-        ref = torch.nn.functional.conv2d(
-            X.float(), Wk.float(), stride=s.stride, padding=s.PAD
-        )
-    ref_nhwc = ref.permute(0, 2, 3, 1).contiguous()
-    floor = float(ref.abs().max().clamp(min=1.0))
-    W_krsc = Wk.permute(0, 2, 3, 1).contiguous()  # NHWC conv + native fwd
-    W_flip = Wk.flip(2, 3).permute(0, 2, 3, 1).contiguous()  # dgrad-as-fwd
+    rng = np.random.default_rng(0)
+    X = stored_uniform(rng, (N, C, H, W))
+    Wk = stored_uniform(rng, (K, C, s.KH, s.KW))
+    ref = nchw_fwd_reference(decoded(X), decoded(Wk), s.stride, s.PAD)
+    ref_nhwc = np.ascontiguousarray(ref.transpose(0, 2, 3, 1))
+    # NHWC conv + native fwd
+    W_krsc = np.ascontiguousarray(Wk.transpose(0, 2, 3, 1))
+    # dgrad-as-fwd
+    W_flip = np.ascontiguousarray(Wk[:, :, ::-1, ::-1].transpose(0, 2, 3, 1))
 
     rt = Runtime()
     x_bytes, w_bytes, y_bytes = X.nbytes, Wk.nbytes, N * K * Ho * Wo * 2
@@ -431,18 +435,16 @@ def _run_case(s: Shape, args, cache_dir: Path) -> Optional[dict]:
     Yh_dev = rt.alloc(y_bytes)  # NHWK
     ws_bytes = 4 * 16 * N * Ho * Wo * K
     WS_dev = rt.alloc(ws_bytes)
-    out = torch.empty(N, K, Ho, Wo, dtype=torch.float16)
-    out_nhwc = torch.empty(N, Ho, Wo, K, dtype=torch.float16)
+    out = np.empty((N, K, Ho, Wo), dtype=np.float16)
+    out_nhwc = np.empty((N, Ho, Wo, K), dtype=np.float16)
 
     def check(dev, host, want):
         rt.memcpy_d2h(_u8(host), dev, host.nbytes)
-        if not torch.isfinite(host.float()).all():
-            return False, float("inf")
-        rel = float((host.float() - want).abs().max() / floor)
+        rel = rel_err(host, want)
         return rel < _TOL, rel
 
     def poison(dev):
-        host = torch.full((y_bytes // 2,), float("nan"), dtype=torch.float16)
+        host = stored_nan((y_bytes // 2,))
         rt.memcpy_h2d(dev, _u8(host), host.nbytes)
 
     def timed(c: Optional[Cand]) -> Optional[Cand]:
@@ -723,9 +725,9 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=0)
     ap.add_argument(
         "--cache-dir",
-        default=str(Path(tempfile.gettempdir()) / "rocke_fwd_nchw_spike"),
+        default=str(Path(tempfile.gettempdir()) / "rocke_fwd_nchw_bench"),
     )
-    ap.add_argument("--timing", choices=("staged", "block"), default="staged")
+    add_timing_arg(ap)
     ap.add_argument("--warmup", type=int, default=5)
     ap.add_argument("--iters", type=int, default=20)
     ap.add_argument("--screen-iters", type=int, default=3)
@@ -769,9 +771,6 @@ def main() -> int:
             )
         return 0
 
-    import torch
-
-    torch.cuda.is_available()  # claim the HIP context for torch first
     print(f"arch={_ARCH} timing={args.timing} warmup={args.warmup} iters={args.iters}")
     results = []
     for s in shapes:

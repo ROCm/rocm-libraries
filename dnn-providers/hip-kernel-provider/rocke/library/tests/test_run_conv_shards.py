@@ -833,8 +833,14 @@ def test_compare_succeeds_when_the_sweep_does(tmp_path, monkeypatch):
 
 def test_the_comparison_driver_needs_no_torch():
     """conv_compare is a launcher: it has to run where torch is not installed
-    (the benchmark scripts it spawns import it, it does not)."""
+    (the benchmark scripts it spawns import it, it does not). The child gets
+    the library root on its path whatever directory pytest runs from."""
     import subprocess
+
+    from rocke.tests.subprocess_launcher import (
+        rocke_python_command,
+        rocke_subprocess_env,
+    )
 
     probe = (
         "import sys; sys.argv=['x'];"
@@ -842,7 +848,13 @@ def test_the_comparison_driver_needs_no_torch():
         "print('torch' in sys.modules)"
     )
     out = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+        rocke_python_command("-c", probe),
+        env=rocke_subprocess_env(
+            python_paths=(pathlib.Path(__file__).resolve().parents[1],)
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
     )
     assert out.stdout.strip() == "False"
 
@@ -1104,7 +1116,7 @@ def test_compare_forwards_an_miopen_command_to_winograd(tmp_path, monkeypatch):
     "extra, why",
     [
         ([], "no Winograd cache"),
-        (["--direction", "wgrad"], "forward direction only"),
+        (["--direction", "wgrad"], "forward and dgrad directions only"),
         (["--skip-winograd"], None),
     ],
 )
@@ -1212,8 +1224,9 @@ def test_winograd_reads_the_directions_of_an_miopen_line():
         ("wgrad", "bf16"),
     ]
     reasons = [W.winograd_case_reason(p, dt, d) for p, dt, d in cases]
-    assert reasons[0] is None
-    assert all("forward direction only" in r for r in reasons[1:])
+    # fwd and dgrad both run; only wgrad is refused.
+    assert reasons[:2] == [None, None]
+    assert "forward and dgrad directions only" in reasons[2]
     # --dtype / --direction override the line, as in the other sweeps.
     over = W.cases_of(_wino_args("--miopen-cmd", line, "--dtype", "fp16",
                                  "--direction", "fwd"))  # fmt: skip

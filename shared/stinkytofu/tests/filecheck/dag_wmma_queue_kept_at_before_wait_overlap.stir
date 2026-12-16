@@ -1,0 +1,80 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --StinkyBuildImplicitDependencyPass --StinkyDAGSchedulerPass --wmma-queue-cover-cycles=16 --ds-spread --print-output
+#
+# An after barrier (token 0), the tensor_load it gates, and a before barrier (token 1) whose claim
+# windows overlap: the exclusive-overlap resolver places them with `gap` or `proportional` and
+# orders barrierAfter -> tensor_load -> barrierBefore.
+#
+# The after wait takes the WMMA queue as empty, so a WMMA refills it before the tensor_load (with
+# no reset the tensor_load would follow the wait directly).
+#
+# The order was kept: the after barrier and its tensor_load issued in front of the before barrier.
+# The overlap means the region is short of WMMAs, so the before stage's ds loads go first: the
+# before wait keeps the queue and the released ds_load goes straight after it. With a reset a WMMA
+# would go first.
+#
+# CHECK-LABEL: @before_wait_keeps_queue
+# CHECK:      LDS0 = "st.s_barrier_signal"(-1, LDS0)
+# CHECK-NEXT: LDS0 = "st.s_barrier_wait"(-1, LDS0)
+# CHECK-NEXT: v[1120:1127] = "st.v_wmma_f32_16x16x32_bf16"
+# CHECK-NEXT: LDS0 = "st.tensor_load_to_lds"
+# CHECK-NEXT: v[1128:1135] = "st.v_wmma_f32_16x16x32_bf16"
+# CHECK-NEXT: LDS1 = "st.s_barrier_signal"(-1, LDS1)
+# CHECK-NEXT: LDS1 = "st.s_barrier_wait"(-1, LDS1)
+# CHECK-NEXT: "st.ds_load_b128"(v13, LDS1)
+
+st.func @before_wait_keeps_queue() {
+^entry:
+  v[400:403] = "st.ds_load_b128"(v12) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 0, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[404:407] = "st.ds_load_b128"(v12) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 32, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[408:411] = "st.ds_load_b128"(v12) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 64, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[412:415] = "st.ds_load_b128"(v12) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 96, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[416:419] = "st.ds_load_b128"(v12) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 128, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[420:423] = "st.ds_load_b128"(v12) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 160, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[424:427] = "st.ds_load_b128"(v12) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 192, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[428:431] = "st.ds_load_b128"(v12) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 224, gds = false }, mod.memtoken = { tokens = [0] } }
+  v[1000:1007] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1000:1007]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1008:1015] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1008:1015]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1016:1023] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1016:1023]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1024:1031] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1024:1031]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1032:1039] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1032:1039]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1040:1047] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1040:1047]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1048:1055] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1048:1055]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1056:1063] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1056:1063]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1064:1071] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1064:1071]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1072:1079] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1072:1079]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1080:1087] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1080:1087]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1088:1095] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1088:1095]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1096:1103] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1096:1103]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1104:1111] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1104:1111]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1112:1119] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1112:1119]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1120:1127] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1120:1127]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1128:1135] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1128:1135]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1136:1143] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1136:1143]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1144:1151] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1144:1151]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1152:1159] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1152:1159]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1160:1167] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1160:1167]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1168:1175] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1168:1175]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1176:1183] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1176:1183]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[1184:1191] = "st.v_wmma_f32_16x16x32_bf16"(v[200:207], v[208:215], v[1184:1191]) { mod.mfma = { reuseA = false, reuseB = false } }
+  "st.s_barrier_signal"(-1) { issueCycles = 1, latencyCycles = 11, mod.memtoken = { tokens = [0] } }
+  "st.s_barrier_wait"(-1) { issueCycles = 1, latencyCycles = 1, mod.memtoken = { tokens = [0] } }
+  "st.tensor_load_to_lds"(s[24:27], s[28:35]) { issueCycles = 1, latencyCycles = 1, mod.memtoken = { tokens = [0] } }
+  "st.s_barrier_signal"(-1) { issueCycles = 1, latencyCycles = 11, mod.memtoken = { tokens = [1] } }
+  "st.s_barrier_wait"(-1) { issueCycles = 1, latencyCycles = 1, mod.memtoken = { tokens = [1] } }
+  v[600:603] = "st.ds_load_b128"(v13) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 0, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[604:607] = "st.ds_load_b128"(v13) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 32, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[608:611] = "st.ds_load_b128"(v13) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 64, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[612:615] = "st.ds_load_b128"(v13) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 96, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[616:619] = "st.ds_load_b128"(v13) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 128, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[620:623] = "st.ds_load_b128"(v13) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 160, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[624:627] = "st.ds_load_b128"(v13) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 192, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[628:631] = "st.ds_load_b128"(v13) { issueCycles = 1, latencyCycles = 56, mod.ds = { na = 1, offset = 224, gds = false }, mod.memtoken = { tokens = [1] } }
+  v[2000:2007] = "st.v_wmma_f32_16x16x32_bf16"(v[600:607], v[208:215], v[2000:2007]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[2008:2015] = "st.v_wmma_f32_16x16x32_bf16"(v[608:615], v[208:215], v[2008:2015]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[2016:2023] = "st.v_wmma_f32_16x16x32_bf16"(v[616:623], v[208:215], v[2016:2023]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[2024:2031] = "st.v_wmma_f32_16x16x32_bf16"(v[624:631], v[208:215], v[2024:2031]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[2032:2039] = "st.v_wmma_f32_16x16x32_bf16"(v[600:607], v[208:215], v[2032:2039]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[2040:2047] = "st.v_wmma_f32_16x16x32_bf16"(v[608:615], v[208:215], v[2040:2047]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[2048:2055] = "st.v_wmma_f32_16x16x32_bf16"(v[616:623], v[208:215], v[2048:2055]) { mod.mfma = { reuseA = false, reuseB = false } }
+  v[2056:2063] = "st.v_wmma_f32_16x16x32_bf16"(v[624:631], v[208:215], v[2056:2063]) { mod.mfma = { reuseA = false, reuseB = false } }
+}

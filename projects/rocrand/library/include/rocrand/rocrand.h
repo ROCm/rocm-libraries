@@ -546,7 +546,7 @@ rocrand_status ROCRANDAPI rocrand_generate_log_normal_half(
  * \return
  * - ROCRAND_STATUS_NOT_CREATED if the generator wasn't created \n
  * - ROCRAND_STATUS_LAUNCH_FAILURE if a HIP kernel launch failed \n
- * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is non-positive \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is non-positive, infinite or NaN \n
  * - ROCRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
  * - ROCRAND_STATUS_SUCCESS if random numbers were successfully generated \n
@@ -580,6 +580,15 @@ rocrand_status ROCRANDAPI rocrand_initialize_generator(rocrand_generator generat
  *
  * Sets the current stream for all kernel launches of the generator.
  * All functions will use this stream.
+ *
+ * This function does not order the new stream after the old one. When switching from one
+ * stream to another, all work the generator previously queued on the old stream, including
+ * rocrand_initialize_generator(), must finish before the generator is used on the new
+ * stream. Either call hipStreamSynchronize() on the old stream before setting the new
+ * stream, or make the new stream wait for it with hipEventRecord() on the old stream and
+ * hipStreamWaitEvent() on the new stream. Otherwise, the results of the work on both
+ * streams are undefined. This is not needed for generators created with
+ * rocrand_create_generator_host_blocking().
  *
  * \param generator Generator to modify
  * \param stream Stream to use or NULL for default stream
@@ -740,7 +749,8 @@ rocrand_status ROCRANDAPI rocrand_get_version(int* version);
  * \return
  * - ROCRAND_STATUS_ALLOCATION_FAILED if memory could not be allocated \n
  * - ROCRAND_STATUS_OUT_OF_RANGE if \p discrete_distribution pointer was null \n
- * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is non-positive \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is non-positive, infinite or NaN \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if lambda is greater than 1e9 \n
  * - ROCRAND_STATUS_SUCCESS if the histogram was constructed successfully \n
  */
 rocrand_status ROCRANDAPI rocrand_create_poisson_distribution(
@@ -761,7 +771,10 @@ rocrand_status ROCRANDAPI rocrand_create_poisson_distribution(
  * \return
  * - ROCRAND_STATUS_ALLOCATION_FAILED if memory could not be allocated \n
  * - ROCRAND_STATUS_OUT_OF_RANGE if \p discrete_distribution pointer was null \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if \p probabilities pointer was null \n
  * - ROCRAND_STATUS_OUT_OF_RANGE if \p size was zero \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if any value in \p probabilities was negative, NaN or infinite \n
+ * - ROCRAND_STATUS_OUT_OF_RANGE if the sum of \p probabilities was zero or not finite \n
  * - ROCRAND_STATUS_SUCCESS if the histogram was constructed successfully \n
  */
 rocrand_status ROCRANDAPI

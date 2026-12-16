@@ -830,7 +830,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
             # visible to q row i iff i - wl <= c <= i + wr (top-left: wl = Sq, wr = 0; bottom-right: wl = Sq, wr = Sk - Sq). The
             # extents are clamped to [-Sk, Sq] and [-Sq, Sk], which never changes a visible set and keeps every sum below in i32.
             _wl, _wr = fmha.resolve_window(
-                window_left, window_right, seqlen_q_i32, seqlen_k_i32
+                window_left, window_right, seqlen_q_i32, seqlen_k_i32, varlen_bits
             )
             _wl = fmha.common_utils.smin(
                 fmha.common_utils.smax(fx.Int32(_wl), fx.Int32(0) - seqlen_k_i32),

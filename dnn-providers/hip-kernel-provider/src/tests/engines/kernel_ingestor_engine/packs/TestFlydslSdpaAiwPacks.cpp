@@ -191,14 +191,15 @@ TEST(TestFlydslSdpaAiwPacks, ShipsEveryVariantOnce)
     }
 }
 
-TEST(TestFlydslSdpaAiwPacks, EveryKernelDeclaresTheFiftySlotSignature)
+TEST(TestFlydslSdpaAiwPacks, EveryKernelDeclaresTheFiftyEightSlotSignature)
 {
     const auto& set = loadedSet(FLYDSL_SDPA_AIW.engineName);
 
     // Q, K, V, B, O, LSE and four varlen pointers; six i32; two dropout pointers, an i64 and
     // two more pointers; an i32, an f32, four i32, the f32 scale; fifteen i64 strides; SINK,
     // its i64 stride, the mask's i64 key stride, num_head_v (i32) and the LSE's three i64
-    // strides -- each at the next offset its size aligns to.
+    // strides; then V, O, LSE ragged-offset pointers and five i64 per-operand offset
+    // multipliers -- each at the next offset its size aligns to.
     std::vector<std::pair<std::string, uint32_t>> kinds;
     const auto add = [&kinds](const char* kind, uint32_t size, int count) {
         for(int i = 0; i < count; ++i)
@@ -217,7 +218,9 @@ TEST(TestFlydslSdpaAiwPacks, EveryKernelDeclaresTheFiftySlotSignature)
     add("by_value", 8, 2);
     add("by_value", 4, 1);
     add("by_value", 8, 3);
-    ASSERT_EQ(kinds.size(), 50U);
+    add("global_buffer", 8, 3);
+    add("by_value", 8, 5);
+    ASSERT_EQ(kinds.size(), 58U);
     std::vector<uint32_t> offsets;
     uint32_t offset = 0;
     for(const auto& [kind, size] : kinds)

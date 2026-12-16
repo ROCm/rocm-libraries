@@ -382,7 +382,7 @@ def test_corpus_rows_validate():
     for v in _VARIANTS:
         caps_rows = [
             c
-            for c in daj.DIRECT_CAPABILITIES[v][1]
+            for c in daj.DIRECT_NCHW_CAPABILITIES[v][1]
             if (c.dil_h, c.dil_w) != (1, 1) and c.PAD_W > 4
         ]
         for p in rows:
@@ -421,7 +421,7 @@ def test_names():
 
 def test_undilated_grids_take_no_new_knob():
     for v in _VARIANTS:
-        for c in daj.DIRECT_CAPABILITIES[v][1]:
+        for c in daj.DIRECT_NCHW_CAPABILITIES[v][1]:
             if (c.dil_h, c.dil_w) != (1, 1):
                 continue
             for knobs in daj._knob_grid(v, _ARCH, "fp16", c):
@@ -430,7 +430,9 @@ def test_undilated_grids_take_no_new_knob():
     # The wgrad caps rows with a column padding of their own: the dilated
     # 1 x R and the undilated per-axis rows.
     per_axis = [
-        c for c in daj.DIRECT_CAPABILITIES[DIRECT_NCHW_WGRAD][1] if c.PAD_W != c.PAD
+        c
+        for c in daj.DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_WGRAD][1]
+        if c.PAD_W != c.PAD
     ]
     assert per_axis and all(
         (c.KH == 1 and c.dil_w > 1) or c in daj._NCHW_WGRAD_PER_AXIS_CAPS
@@ -444,7 +446,7 @@ def test_aot_count_delta():
     for v in _VARIANTS:
         n[v] = sum(
             len(list(daj._knob_grid(v, _ARCH, "fp16", c)))
-            for c in daj.DIRECT_CAPABILITIES[v][1]
+            for c in daj.DIRECT_NCHW_CAPABILITIES[v][1]
             if (c.dil_h, c.dil_w) != (1, 1)
             and (c.PAD_W > 8 or v == DIRECT_NCHW_WGRAD)
             and not (v == DIRECT_NCHW_WGRAD and c.dil_h in (2, 4))

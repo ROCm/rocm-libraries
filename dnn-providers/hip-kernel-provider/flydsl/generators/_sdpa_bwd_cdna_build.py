@@ -129,7 +129,7 @@ from ._codeobject import (
     kernel_names,
     verify_arch,
 )
-from ._extract_hsaco import HsacoExtractionError, extract_bin_attr
+from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import SDPA_BWD_REDUCE_SYMBOL, instances_for
 from ._manifest import (
     FLYDSL_DIR,
@@ -167,7 +167,7 @@ _OP_ARCHES = {
     for kernel in KERNELS
 }
 
-# `_extract_hsaco.extract_bin_attr` words a dump with two different objects this way.
+# Error-message marker used to classify dual-object compilation failures.
 _DUAL_OBJECT_MARK = "embedded objects are not identical"
 
 _RESULT_COLUMNS = (
@@ -1264,18 +1264,21 @@ def _compile_one(task: _Task) -> Outcome:
         geometry = geometry_of(built) or None
         dump_dir = Path(tempfile.mkdtemp(prefix=f"sdpa_bwd_{spec.hash()}_"))
         try:
-            # Cache mode, as the sweep built the pins: FlyDSL's IR-dump mode runs the pass pipeline stage by stage and
-            # changes the code generated for some fp32 dQ objects. The object is read back from the one artifact this
-            # compile wrote to a fresh cache directory.
+            # Cache mode without IR dump (FlyDSL's IR-dump mode runs the pass pipeline stage by stage and
+            # changes the code generated for some fp32 dQ objects). Isolating FLYDSL_RUNTIME_CACHE_DIR per
+            # compile prevents cache hits from suppressing print-after=greedy.
             os.environ.pop("FLYDSL_DUMP_IR", None)
             os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = str(dump_dir / "cache")
             greedy = dump_dir / "greedy.txt"
+            import flydsl.compiler as flyc  # noqa: PLC0415
+
             with _stderr_to(greedy):
                 _print_after_greedy()
                 with hints_ctx(built):
-                    built.jf(*synth_compile_args(built.jf))
-            ((_, artifact),) = built.jf._mem_cache.items()
-            blob = extract_bin_attr(artifact._ir_text, f"{spec.key()} cache artifact")
+                    cf = flyc.compile(
+                        built.jf, *synth_compile_args(built.jf), compile_only=True
+                    )
+            blob = hsaco_from_compiled(cf, f"{spec.key()} compiled artifact")
             if blob[:4] != b"\x7fELF":
                 raise GeneratorError(
                     f"{spec.key()}: the extracted object is not an ELF"

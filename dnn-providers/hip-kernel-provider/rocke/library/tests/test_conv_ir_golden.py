@@ -46,6 +46,7 @@ fixture.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -57,11 +58,15 @@ _LIB_ROOT = str(Path(__file__).resolve().parent.parent)
 if sys.path and sys.path[0] != _LIB_ROOT:
     sys.path.insert(0, _LIB_ROOT)
 
+from rocke.core.golden_file import rerecord_hint
 from rocke.core.ir_golden import (  # noqa: E402 -- library root pinned above
     GOLDEN_FLAVORS,
     check_golden_flavors,
+    drift_hint,
     golden_document,
     golden_main,
+    golden_subdocument,
+    load_golden,
     lower_golden_case,
     run_golden_cases,
     write_golden_shards,
@@ -70,6 +75,8 @@ from rocke.core.ir_golden import check_golden as _check_golden  # noqa: E402
 from rocke.tests.arch_marks import arch_specific  # noqa: E402
 
 _GOLDEN = Path(__file__).resolve().parent / "golden" / "conv_representative_ir"
+# This corpus's name in the golden index, printed in its re-record command.
+_GOLDEN_NAME = "conv"
 
 
 # The platform harness's lowering, (record, llvm), so
@@ -108,6 +115,7 @@ def build_conv(
     split_k_cluster=0,
     dtype="fp16",
     tf32=False,
+    prefetch_global_regs=False,
 ):
     def _build():
         from kernels.common.conv_implicit_gemm import (
@@ -138,6 +146,7 @@ def build_conv(
             group_merge=group_merge,
             split_k=split_k,
             split_k_cluster=split_k_cluster,
+            prefetch_global_regs=prefetch_global_regs,
         )
         return build_implicit_gemm_conv(spec, arch=arch)
 
@@ -791,6 +800,48 @@ def build_direct_depthwise_dgrad_stream(
     return _build
 
 
+def build_direct_depthwise_spatial(
+    name,
+    arch,
+    N,
+    H,
+    W,
+    groups,
+    KH,
+    KW,
+    PAD,
+    stride=1,
+    dtype="bf16",
+    **spec_kw,
+):
+    """Small-group spatial depthwise conv (DirectDepthwiseSpatialSpec)."""
+
+    def _build():
+        from kernels.common.conv_direct_grouped import (
+            DirectConvProblem,
+            DirectDepthwiseSpatialSpec,
+            build_direct_depthwise_spatial as _build_sp,
+        )
+
+        p = DirectConvProblem(
+            N=N,
+            H=H,
+            W=W,
+            groups=groups,
+            cpg=1,
+            kpg=1,
+            KH=KH,
+            KW=KW,
+            PAD=PAD,
+            stride=stride,
+            dtype=dtype,
+        )
+        spec = DirectDepthwiseSpatialSpec(problem=p, name=name, **spec_kw)
+        return _build_sp(spec, arch=arch)
+
+    return _build
+
+
 def build_direct_depthwise_dgrad_win(
     name, arch, N, H, W, groups, KH, PAD, dtype, **knobs
 ):
@@ -1368,6 +1419,34 @@ def cases():
                 epilogue="cshuffle",
                 split_k=2,
                 dtype=dtype,
+            ),
+        )
+    # gfx950 register-prefetch K loop (prefetch_global_regs): tile k+1's reads
+    # held in VGPRs under tile k's MFMAs, behind LDS-only barriers. compv3 fp16
+    # with the 16x16x32 atom, compv4 bf16 with the 32x32x16 one.
+    for tag, pipeline, dtype, wt in (
+        ("pgr_compv3_fp16", "compv3", "fp16", (16, 16, 32)),
+        ("pgr_compv4_bf16", "compv4", "bf16", (32, 32, 16)),
+    ):
+        add(
+            "conv",
+            f"conv/gfx950/n1h7c256k64r3/{tag}",
+            "gfx950",
+            build_conv(
+                "irhash_conv_950_" + tag,
+                "gfx950",
+                conv_small_m,
+                wave_size=64,
+                wtm=wt[0],
+                wtn=wt[1],
+                wtk=wt[2],
+                tile_m=64,
+                tile_n=64,
+                tile_k=64,
+                pipeline=pipeline,
+                epilogue="cshuffle",
+                dtype=dtype,
+                prefetch_global_regs=True,
             ),
         )
     # Its Stage 2: the runtime slab loop and the degree-unrolled fold.
@@ -2140,6 +2219,57 @@ def cases():
             tile_k=64,
         ),
     )
+    # Register-reduction knobs (lds_frag_window + stage_ab_sequential) with
+    # uniform_k_decode on gfx950.
+    add(
+        "conv_dgrad",
+        "conv_dgrad/gfx950/n2h16c32k32r3_s2_ukd_lfw1_seqab",
+        "gfx950",
+        build_dgrad(
+            "irhash_dgrad_950_s2_ukd_lfw1_seqab",
+            "gfx950",
+            dgrad2,
+            wave_size=64,
+            wtm=32,
+            wtn=32,
+            wtk=16,
+            tile_m=64,
+            tile_n=64,
+            tile_k=64,
+            epilogue="cshuffle",
+            halo=dict(
+                pipeline="compv3",
+                lds_k_outer=True,
+                uniform_k_decode=True,
+                lds_frag_window=1,
+                stage_ab_sequential=True,
+            ),
+        ),
+    )
+    add(
+        "conv_dgrad",
+        "conv_dgrad/gfx942/n2h16c32k32r3_s2_ukd_lfw1_seqab",
+        "gfx942",
+        build_dgrad(
+            "irhash_dgrad_942_s2_ukd_lfw1_seqab",
+            "gfx942",
+            dgrad2,
+            wave_size=64,
+            wtm=32,
+            wtn=32,
+            wtk=8,
+            tile_m=64,
+            tile_n=64,
+            tile_k=32,
+            epilogue="cshuffle",
+            halo=dict(
+                pipeline="compv3",
+                uniform_k_decode=True,
+                lds_frag_window=1,
+                stage_ab_sequential=True,
+            ),
+        ),
+    )
     # The stride-1 tap-outer K loop (tap_outer_k) of the same kernel.
     add(
         "conv_dgrad",
@@ -2613,6 +2743,130 @@ def cases():
             PAD=1,
             block_w=16,
             block_waves=1,
+        ),
+    )
+    # --- small-group spatial depthwise dot2 + streaming dgrad pzs/waves_per_eu ---
+    add(
+        "conv_direct",
+        "conv_direct/gfx950/dw_spatial_k11_bf16_dot2",
+        "gfx950",
+        build_direct_depthwise_spatial(
+            "irhash_dw_spatial_950_k11_dot2",
+            "gfx950",
+            N=2,
+            H=16,
+            W=16,
+            groups=3,
+            KH=11,
+            KW=11,
+            PAD=5,
+            dtype="bf16",
+            block_waves=1,
+            dot2=True,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx950/dw_spatial_k5_fp16_dot2",
+        "gfx950",
+        build_direct_depthwise_spatial(
+            "irhash_dw_spatial_950_k5_dot2",
+            "gfx950",
+            N=2,
+            H=12,
+            W=12,
+            groups=8,
+            KH=5,
+            KW=5,
+            PAD=2,
+            dtype="fp16",
+            block_waves=2,
+            dot2=True,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx950/dw_dgrad_stream_k5_s2_bf16_pzs_we3",
+        "gfx950",
+        build_direct_depthwise_dgrad_stream(
+            "irhash_dw_dgrad_stream_950_k5_s2_pzs_we3",
+            "gfx950",
+            N=2,
+            H=16,
+            W=16,
+            groups=192,
+            KH=5,
+            PAD=2,
+            stride=2,
+            dtype="bf16",
+            block_w=16,
+            block_waves=1,
+            prune_zero_slots=True,
+            waves_per_eu=3,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx942/dw_dgrad_stream_k5_s2_bf16_pzs_we3",
+        "gfx942",
+        build_direct_depthwise_dgrad_stream(
+            "irhash_dw_dgrad_stream_942_k5_s2_pzs_we3",
+            "gfx942",
+            N=2,
+            H=16,
+            W=16,
+            groups=192,
+            KH=5,
+            PAD=2,
+            stride=2,
+            dtype="bf16",
+            block_w=16,
+            block_waves=1,
+            prune_zero_slots=True,
+            waves_per_eu=3,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx1250/dw_dgrad_stream_k3_s2_bf16_pzs_we3_w32",
+        "gfx1250",
+        build_direct_depthwise_dgrad_stream(
+            "irhash_dw_dgrad_stream_1250_k3_s2_pzs_we3",
+            "gfx1250",
+            N=2,
+            H=14,
+            W=14,
+            groups=64,
+            KH=3,
+            PAD=1,
+            stride=2,
+            dtype="bf16",
+            block_w=8,
+            block_waves=1,
+            wave_size=32,
+            prune_zero_slots=True,
+            waves_per_eu=3,
+        ),
+    )
+    add(
+        "conv_direct",
+        "conv_direct/gfx950/dw_dgrad_stream_k3_bf16_cpl2_we4",
+        "gfx950",
+        build_direct_depthwise_dgrad_stream(
+            "irhash_dw_dgrad_stream_950_k3_cpl2_we4",
+            "gfx950",
+            N=2,
+            H=14,
+            W=14,
+            groups=128,
+            KH=3,
+            PAD=1,
+            stride=1,
+            dtype="bf16",
+            block_w=8,
+            block_waves=1,
+            cpl=2,
+            waves_per_eu=4,
         ),
     )
 
@@ -3825,6 +4079,57 @@ def cases():
             build_dw_fwd_wmma_case(_dtype, _K, _PAD, **_over),
         )
 
+    # --- conv_direct_dw_wgrad_wmma: Toeplitz WMMA depthwise wgrad (gfx1250) ---
+    # One-hot dY operands, buffer loads staged in LDS, wave32 16x16x32 WMMA,
+    # cascade atomics into a replicated scratch. The C++ twin is gated by
+    # library/tests/parity/conv_direct_dw_wgrad_wmma_emit.*.
+    def build_dw_wgrad_wmma_case(dtype, KH, KW, PAD, pad_w, **spec_kw):
+        def _build():
+            from kernels.common.conv_direct_dw_wgrad_wmma import (
+                DwWgradWmmaSpec,
+                build_dw_wgrad_wmma,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            p = DirectConvProblem(
+                N=2,
+                H=20,
+                W=37,
+                groups=64,
+                cpg=1,
+                kpg=1,
+                KH=KH,
+                KW=KW,
+                PAD=PAD,
+                pad_w=pad_w,
+                stride=1,
+                dtype=dtype,
+            )
+            return build_dw_wgrad_wmma(
+                DwWgradWmmaSpec(problem=p, **spec_kw), arch="gfx1250"
+            )
+
+        return _build
+
+    for _case_id, _dtype, _KH, _KW, _PAD, _pad_w, _over in (
+        ("bf16_k7_default", "bf16", 7, 7, 3, -1, {}),
+        (
+            "fp16_1x31_pw15_wv2_q16_nopf",
+            "fp16",
+            1,
+            31,
+            0,
+            15,
+            dict(waves=2, tile_q=16, rows=2, target_blocks=512, prefetch=False),
+        ),
+    ):
+        add(
+            "conv_direct_dw_wgrad_wmma",
+            f"conv_direct_dw_wgrad_wmma/gfx1250/{_case_id}",
+            "gfx1250",
+            build_dw_wgrad_wmma_case(_dtype, _KH, _KW, _PAD, _pad_w, **_over),
+        )
+
     # --- conv_direct_dgrad_wmma: wave32 WMMA direct dgrad (gfx1250) ---
     # 3-D TDM halo and weight staging, transpose-on-read weights, TDM epilogue.
     # Every case needs llvm23 (TDM), so the other flavors record them as
@@ -3878,6 +4183,123 @@ def cases():
             f"conv_direct_dgrad_wmma/gfx1250/{_case_id}",
             "gfx1250",
             build_direct_dgrad_wmma_case(_dtype, **_over),
+        )
+
+    # --- conv_direct_grouped_wgrad_wmma: wave32 WMMA grouped wgrad (gfx1250) ---
+    # 4/8-channel groups packed block-diagonally into the 16x16x32 WMMA,
+    # [column][channel] rows staged by global_load_async_to_lds, read by
+    # ds_load_tr16_b128, a dY register ring, diagonal blocks stored into
+    # partial slots. The C++ twin is gated by
+    # library/tests/parity/conv_direct_grouped_wgrad_wmma_emit.*.
+    def build_grouped_wgrad_wmma_case(dtype, cpg, PAD, **spec_kw):
+        def _build():
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+            from kernels.common.conv_direct_grouped_wgrad_wmma import (
+                GroupedWgradWmmaSpec,
+                build_grouped_wgrad_wmma,
+            )
+
+            p = DirectConvProblem(
+                N=2,
+                H=19,
+                W=45,
+                groups=64 // cpg,
+                cpg=cpg,
+                kpg=cpg,
+                KH=3,
+                KW=3,
+                PAD=PAD,
+                stride=1,
+                dtype=dtype,
+            )
+            return build_grouped_wgrad_wmma(
+                GroupedWgradWmmaSpec(problem=p, **spec_kw), arch="gfx1250"
+            )
+
+        return _build
+
+    for _case_id, _dtype, _cpg, _pad, _over in (
+        ("bf16_c4_p1_default", "bf16", 4, 1, {}),
+        (
+            "fp16_c8_p0_wc8_st4",
+            "fp16",
+            8,
+            0,
+            dict(waves_c=8, q_steps=2, rows_per_chunk=16, stages=4),
+        ),
+        (
+            "bf16_c8_p1_qs1_st3",
+            "bf16",
+            8,
+            1,
+            dict(q_steps=1, rows_per_chunk=8, target_blocks=2048, stages=3),
+        ),
+    ):
+        add(
+            "conv_direct_grouped_wgrad_wmma",
+            f"conv_direct_grouped_wgrad_wmma/gfx1250/{_case_id}",
+            "gfx1250",
+            build_grouped_wgrad_wmma_case(_dtype, _cpg, _pad, **_over),
+        )
+
+    # --- conv_direct_wgrad_wmma: wave32 WMMA dense direct wgrad (gfx1250) ---
+    # Row-streamed X / dY rows in an LDS ring (per-lane async copies or TDM),
+    # transpose-on-read fragments, a dY register ring, cascade atomics into
+    # dW. The TDM case needs llvm23, so the older flavors record it as an
+    # expected failure. The C++ twin is gated (every knob) by
+    # library/tests/parity/conv_direct_wgrad_wmma_emit.*.
+    def build_direct_wgrad_wmma_case(dtype, **spec_kw):
+        def _build():
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+            from kernels.common.conv_direct_wgrad_wmma import (
+                DirectWgradWmmaSpec,
+                build_direct_wgrad_wmma,
+            )
+
+            p = DirectConvProblem(
+                N=2,
+                H=12,
+                W=40,
+                groups=1,
+                cpg=64,
+                kpg=96,
+                KH=3,
+                KW=3,
+                PAD=1,
+                stride=1,
+                dtype=dtype,
+            )
+            return build_direct_wgrad_wmma(
+                DirectWgradWmmaSpec(problem=p, **spec_kw), arch="gfx1250"
+            )
+
+        return _build
+
+    for _case_id, _dtype, _over in (
+        (
+            "bf16_aot_w4x2_tdm",
+            "bf16",
+            dict(
+                waves_k=4,
+                waves_c=2,
+                tiles_k=2,
+                tiles_c=2,
+                stages=4,
+                rows=2,
+                prefetch=True,
+                sched=True,
+                pad=16,
+                xcd=8,
+                tdm=True,
+            ),
+        ),
+        ("fp16_default_copies", "fp16", {}),
+    ):
+        add(
+            "conv_direct_wgrad_wmma",
+            f"conv_direct_wgrad_wmma/gfx1250/{_case_id}",
+            "gfx1250",
+            build_direct_wgrad_wmma_case(_dtype, **_over),
         )
 
     # --- conv_direct_dgrad_pp_mfma: LDS-DMA ping-pong MFMA dgrad (gfx950) ---
@@ -4438,6 +4860,12 @@ def cases():
         ),
         ("fold_t9", "fold", {}, dict(taps=9)),
         (
+            "fold_t36_c32s32u8",
+            "fold",
+            {},
+            dict(taps=36, cols=32, slices=32, unroll=8),
+        ),
+        (
             "dw_cols_c3_7x7_s2",
             "dw_cols",
             dict(groups=3, cpg=1, kpg=1, KH=7, KW=7, PAD=3, stride=2, H=20),
@@ -4921,10 +5349,26 @@ def cases():
     return out
 
 
+# The refusal this corpus pins: a TDM or cluster op the LLVM flavor lowers only
+# from llvm23 on (the lowerer's ValueError). Any other exception fails the
+# check and the bless; a ValueError with another message is caught by
+# test_conv_ir_golden_expected_failures_are_the_llvm23_refusal.
+EXPECTED_FAILURES = (ValueError,)
+# The one refusal the committed golden may hold, as the lowerer words it.
+_LLVM23_REFUSAL = re.compile(r"^\S+ requires LLVM flavor llvm23, got llvm2[0-2]$")
+
+
 def run(flavor: str, shards: set[str] | None = None):
     """One flavor's golden sub-document, computed as the platform harness
-    computes it: a case that raises is recorded as an expected failure."""
-    return run_golden_cases(cases(), flavor, lower=lower_case, shards=shards)
+    computes it: a case that raises one of ``EXPECTED_FAILURES`` is recorded
+    as an expected failure."""
+    return run_golden_cases(
+        cases(),
+        flavor,
+        expected_failures=EXPECTED_FAILURES,
+        lower=lower_case,
+        shards=shards,
+    )
 
 
 def build_golden(shards: set[str] | None = None) -> dict:
@@ -4972,8 +5416,35 @@ def pytest_generate_tests(metafunc):
     # One test per LLVM flavor, as the platform golden test does, so each
     # flavor gets its own timeout. A hook rather than a decorator keeps pytest
     # out of the --check / --write script path.
+    # Each flavor's check costs a few seconds; the cost mark lets the CI
+    # shards share them (rocke.tests.ctest_shard).
     if "flavor" in metafunc.fixturenames:
-        metafunc.parametrize("flavor", GOLDEN_FLAVORS)
+        import pytest
+
+        cost = pytest.mark.rocke_shard_cost(4)
+        metafunc.parametrize(
+            "flavor", [pytest.param(flavor, marks=cost) for flavor in GOLDEN_FLAVORS]
+        )
+
+
+def test_conv_ir_golden_expected_failures_are_the_llvm23_refusal():
+    """``ValueError`` is a broad type to pin: every expected failure the golden
+    holds must be the flavor refusal of a TDM or cluster op, below llvm23 only,
+    so a spec bug that raises a ``ValueError`` is never blessed as a record."""
+    import pytest
+
+    if not _GOLDEN.is_dir():
+        pytest.skip("conv golden fixture missing; generate with --write")
+    golden = load_golden(_GOLDEN)
+    found = 0
+    for flavor in GOLDEN_FLAVORS:
+        sub = golden_subdocument(golden, flavor)
+        for case_id, failure in sub.get("expected_failures", {}).items():
+            found += 1
+            assert failure["type"] == "ValueError", (flavor, case_id, failure)
+            assert _LLVM23_REFUSAL.match(failure["message"]), (flavor, case_id)
+            assert flavor in ("llvm20", "llvm22"), (flavor, case_id)
+    assert found, "the conv golden holds no expected failure to check"
 
 
 def test_conv_ir_golden_holds_every_llvm_flavor():
@@ -4984,7 +5455,12 @@ def test_conv_ir_golden_holds_every_llvm_flavor():
     if not _GOLDEN.is_dir():
         pytest.skip("conv golden fixture missing; generate with --write")
     errors = check_golden_flavors(_GOLDEN)
-    assert not errors, "conv golden flavor set is wrong:\n  " + "\n  ".join(errors)
+    assert not errors, (
+        "conv golden flavor set is wrong:\n  "
+        + "\n  ".join(errors)
+        + "\n"
+        + rerecord_hint(_GOLDEN_NAME)
+    )
 
 
 def test_conv_ir_matches_golden(flavor):
@@ -4993,11 +5469,17 @@ def test_conv_ir_matches_golden(flavor):
     if not _GOLDEN.is_dir():
         pytest.skip("conv golden fixture missing; generate with --write")
     drift = check_golden(_GOLDEN, flavor)
-    assert not drift, f"conv IR drift vs golden at {flavor}:\n  " + "\n  ".join(drift)
+    assert not drift, (
+        f"conv IR drift vs golden at {flavor}:\n  "
+        + "\n  ".join(drift)
+        + "\n"
+        + drift_hint(_GOLDEN_NAME, drift)
+    )
 
 
 def main():
     golden_main(
+        golden_name=_GOLDEN_NAME,
         cases=cases,
         write_golden=write_golden,
         check_golden=check_golden,

@@ -11,10 +11,9 @@
   ``np.float16``, bf16 as ``uint16`` bit patterns through ``rocke.numeric``).
 * ``launch_direct``: one launch of a direct-ABI kernel on numpy device
   arrays, the numpy twin of the forward test's tensor launcher.
-* ``tensor_like`` / ``import_parse_miopen_cmd_direct``: adapters that let
-  the plan-time weight repacks (written against a ``permute`` /
-  ``new_zeros`` / ``contiguous`` tensor API) and the MIOpen command parser
-  run on numpy arrays.
+* ``tensor_like``: an adapter that gives numpy arrays the ``permute`` /
+  ``new_zeros`` / ``contiguous`` tensor API; ``import_parse_miopen_cmd_direct``:
+  the MIOpen command parser.
 
 Nothing here imports torch; rocke imports are deferred to the helpers that
 launch, so the references import on a host with no GPU stack.
@@ -22,10 +21,7 @@ launch, so the references import on a host with no GPU stack.
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
-import sys
-import types
 
 import numpy as np
 
@@ -247,35 +243,9 @@ def tensor_like(a):
     return np.asarray(a).view(_Tensor)
 
 
-@contextlib.contextmanager
-def _no_torch_reference():
-    """``benchmark_direct_conv`` imports the conv reference module, which
-    imports torch at module level, for references the MIOpen command parser
-    never calls. Without torch, stand in an empty module for it while the
-    benchmark module is imported."""
-    name = "builders.common.conv_reference"
-    if name in sys.modules or _has_torch():
-        yield
-        return
-    stub = types.ModuleType(name)
-    stub.conv_reference = stub.dgrad_reference = stub.wgrad_reference = None
-    sys.modules[name] = stub
-    try:
-        yield
-    finally:
-        sys.modules.pop(name, None)
-
-
-def _has_torch() -> bool:
-    import importlib.util
-
-    return importlib.util.find_spec("torch") is not None
-
-
 def import_parse_miopen_cmd_direct():
-    """``benchmarks.common.benchmark_direct_conv.parse_miopen_cmd_direct``,
-    importable on a host without torch."""
-    with _no_torch_reference():
-        from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+    """``benchmarks.common.benchmark_direct_conv.parse_miopen_cmd_direct``
+    (its module imports no torch: the conv references are numpy)."""
+    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
     return parse_miopen_cmd_direct

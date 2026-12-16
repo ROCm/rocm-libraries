@@ -276,7 +276,7 @@ def _why(spec):
 def test_refusals():
     # The 1 x 16 column stride 8 (a Z3 row): one stride of 1 or 2 only.
     p = _p(N=16, C=128, K=256, W=1600, KW=16, PW=4, s=8)
-    assert "stride must be 1 or 2" in _why(DirectNchwWgradSpec(problem=p))
+    assert "not supported (1 or 2)" in _why(DirectNchwWgradSpec(problem=p))
     # 17-wide maps need the w_tail binaries; w_tail serves only them.
     p = _p(N=16, C=128, K=128, H=17, W=17, KH=7, KW=1, P=3, PW=0)
     assert "multiples of 8" in _why(
@@ -296,7 +296,7 @@ def test_names():
     of a caps row follows from its filter); no two binaries of the variant's
     grid share a name, and the rows of before keep theirs."""
     names = {}
-    for c in daj.DIRECT_CAPABILITIES[_V][1]:
+    for c in daj.DIRECT_NCHW_CAPABILITIES[_V][1]:
         for knobs in daj._knob_grid(_V, _ARCH, "fp16", c):
             probe = daj.probe_problem(c, "fp16", _V, knobs)
             name = make_direct_spec(_V, probe, knobs).kernel_name()
@@ -318,7 +318,7 @@ def test_names():
 
 
 def test_aot_rows_and_knobs():
-    rows = [c for c in daj.DIRECT_CAPABILITIES[_V][1] if c.PAD_W != c.PAD]
+    rows = [c for c in daj.DIRECT_NCHW_CAPABILITIES[_V][1] if c.PAD_W != c.PAD]
     und = [c for c in rows if (c.dil_h, c.dil_w) == (1, 1)]
     assert {_key(c) for c in und} == _ROWS
     assert und == list(daj._NCHW_WGRAD_PER_AXIS_CAPS)
@@ -348,7 +348,7 @@ def test_aot_count_delta():
     """18 knobs per dtype on the six rows; no other caps row changes."""
     total = sum(
         len(list(daj._knob_grid(_V, _ARCH, "fp16", c)))
-        for c in daj.DIRECT_CAPABILITIES[_V][1]
+        for c in daj.DIRECT_NCHW_CAPABILITIES[_V][1]
     )
     new = sum(
         len(list(daj._knob_grid(_V, _ARCH, "fp16", c)))
@@ -518,6 +518,7 @@ def test_gpu_inputs_build_on_cpu(dtype, case):
     assert X.shape == (p.N, p.cpg, p.H, p.W) and dY.shape[:2] == (p.N, p.kpg)
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(bool(_gpu_skip()), reason=_gpu_skip() or "gpu")
 @pytest.mark.parametrize("dtype", ("fp16", "bf16"))
 def test_gpu_per_axis_knobs(dtype):
@@ -553,7 +554,7 @@ def test_gpu_per_axis_knobs(dtype):
                     signature=direct_nchw_wgrad_signature(spec),
                 )
                 vals = direct_nchw_wgrad_launch_values(
-                    bufs[0], bufs[1], bufs[2], dY.nbytes, X.nbytes, 1, spec
+                    spec, bufs[0], bufs[1], bufs[2], dY.nbytes, X.nbytes, 1
                 )
                 cfg = LaunchConfig(
                     grid=spec.launch_grid(1), block=(spec.threads, 1, 1), fence=True

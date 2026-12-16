@@ -1,134 +1,151 @@
 {
   "aliases": {},
+  "fingerprint": "f1bc18ddbe2fcc4d6c34bc0943b004eefafb364e28b903c4b37628a8e5e68a9a",
   "flavors": {
     "llvm20": {
       "cases": {
         "conv_dgrad/gfx1151/n1h8c16k32r3_s1": {
           "arch": "gfx1151",
-          "bytes": 48574,
+          "bytes": 57085,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1151_s1_N1H8W8C16_K32Y3X3_t32x32x16_w2x1_a16x16x16_mem_default",
-          "sha256": "3ab0f5c634d08f462c45497d2d86c6cb344597cd016fd64da07de7f3d0e970f3",
+          "sha256": "aaf9d1b195b0be4780e74f51cd27b38523d15890f5e10570eaac9cb191691226",
           "status": "ok"
         },
         "conv_dgrad/gfx1151/n1h8c64k64r3_g4": {
           "arch": "gfx1151",
-          "bytes": 49468,
+          "bytes": 58123,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1151_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x16_w2x1_a16x16x16_mem_default",
-          "sha256": "b5d4d6e65fd47be84dde2c8b12b798d34ac5914958788eb6548bb8c5f2a4425b",
+          "sha256": "a8486a9fbcd0751b5262697c942018ccac74753f153830b9fb5f16b9d720ee22",
           "status": "ok"
         },
         "conv_dgrad/gfx1250/n1h8c64k64r3_g4": {
           "arch": "gfx1250",
-          "bytes": 57666,
+          "bytes": 66694,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1250_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x32_w2x1_a16x16x32_mem_default",
-          "sha256": "64e4551e37048f6ecc0dc55337d86590c60ae7f17bd04e478e5d56be17e3afe2",
+          "sha256": "2745c1b710f18a86071ddd1c79e8d9046a55e389bebff897f18341fce90ebae3",
           "status": "ok"
         },
         "conv_dgrad/gfx90a/n1h8c16k32r3_s1": {
           "arch": "gfx90a",
-          "bytes": 67716,
+          "bytes": 76779,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_90a_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "7d8e39d55f556b9eb7aaa261b6b380579b0956f047909689460810471f8ec7ab",
+          "sha256": "71d0c01c21a82f5d0b008f6afb8697dad4ade3ea01962499e03e21a0c0f59fd4",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c16k32r3_s1": {
           "arch": "gfx942",
-          "bytes": 67716,
+          "bytes": 76779,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "c2ebd95d864e9565b43da130a9cdd5431b24fbd1a37380f2c289a8c8359e9adb",
+          "sha256": "bd8619a2efd3317f9d0b1a626156c19ccf91554986575cdd5e182e300a8bd5dc",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx942",
-          "bytes": 56678,
+          "bytes": 58395,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a16x16x8_mem_default_tf32",
-          "sha256": "e8141bfa605078b696304e0395175f0f2f9247f7099aad00f08b21c6fcd3c10a",
+          "sha256": "3048a6b4009e5c3bd27e6f0594a2cd2f1b40544195ac7917651a983164592c83",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c64k64r3_g4": {
           "arch": "gfx942",
-          "bytes": 68788,
+          "bytes": 77991,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_g4_s1_N1H8W8C64_K64Y3X3G4_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "e8a4eeb0ab1eca357437ac2bb74c7bd15afcfc4e1163aa2b90cd274cc89d7e54",
+          "sha256": "9ea78ec91841ec1263e7d87536a7a7eff27f45b11571ebe010c3e46c19b69a17",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c64k64r3_g4_s2": {
           "arch": "gfx942",
-          "bytes": 65777,
+          "bytes": 73207,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_g4_s2_N1H8W8C64_K64Y3X3G4_t64x64x32_w2x2_a16x16x16_mem_default",
-          "sha256": "468a87a8d9cd99176a3108b2d8669745f6a569b1d3761849f400860d34229f00",
+          "sha256": "c26441ba94f1e6e5c45fa9114ecdf6fbda580b4268eff8f45e67dfb8916b1f3a",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n2h16c32k32r3_s2": {
           "arch": "gfx942",
-          "bytes": 64834,
+          "bytes": 72115,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s2_N2H16W16C32_K32Y3X3_t64x64x32_w2x2_a16x16x16_mem_default",
-          "sha256": "68149ecf2f41567ded5defd82a09ebd273b191607364f49ece3b5ca25233e7c3",
+          "sha256": "102ec3be593b54c9a4d9e56a13c1532612af63f7543c6c05ad69f11ef795274b",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx942/n2h16c32k32r3_s2_ukd_lfw1_seqab": {
+          "arch": "gfx942",
+          "bytes": 72850,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_942_s2_ukd_lfw1_seqab_N2H16W16C32_K32Y3X3_t64x64x32_w2x2_a32x32x8_compv3_cshuffle_ukd_lfw1_seqab",
+          "sha256": "41782f7b30fb36921822b7ad9b673a403d8a38a4ba947b02d0b5a0d0fe6dbfc2",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1": {
           "arch": "gfx950",
-          "bytes": 51264,
+          "bytes": 60123,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "458db650725321344eac08dfc4e3cb221566232d595c194b52a4f987d515455b",
+          "sha256": "785106bf04965fa673686460627ae770ad45658029b57f626a0617ba1a8c7599",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx950",
-          "bytes": 57564,
+          "bytes": 59150,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a32x32x16_mem_default_tf32",
-          "sha256": "95ff3ca2c87345ee4ff3e750d5f59ffa6fc0fd44935fb3764d1fcc66d360dead",
+          "sha256": "b7d8d857f874919403f397cd15f0b96f752a7e73c94eb2b47f392ed132bca75e",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4": {
           "arch": "gfx950",
-          "bytes": 53514,
+          "bytes": 62694,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_N1H8W8C64_K64Y3X3G4_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "5fd7c35e9dbebf1d649c4d9101a3ca24d2f1b04445a9b1fbd109efbf5aae6251",
+          "sha256": "44264eab519586a7dc82198b3485000e6d8baa71f785e7e37b8ca5aabcc3cb6c",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4_halo2": {
           "arch": "gfx950",
-          "bytes": 74077,
+          "bytes": 84058,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_halo2_N1H8W8C64_K64Y3X3G4_t64x64x16_w2x2_a32x32x16_mem_default_tapk_halo2_hwo8",
-          "sha256": "09190a4791d51b6c60a31d686eddd30655cef8ff1f77fad13ee66a98fe0461d1",
+          "sha256": "b3cbf1bb80da3f5ec425f7c68a900c754b487abd669f49a45bfca3ca321bd414",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4_tapk": {
           "arch": "gfx950",
-          "bytes": 41649,
+          "bytes": 50244,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_tapk_N1H8W8C64_K64Y3X3G4_t64x64x16_w2x2_a32x32x16_mem_default_tapk",
-          "sha256": "a967197e20e22ae613fd964eabea9949fd096dc0aa1e4099a5e078c893925942",
+          "sha256": "26a7050b04684ffce86d0184a095a4f2e09264a0b0f25eb75524cc93e717137f",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n2h16c32k32r3_s2": {
           "arch": "gfx950",
-          "bytes": 64563,
+          "bytes": 71982,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s2_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "90b531be0c062f718571f481969324f38edead86d63f0525ff909fa9bf0a0fbf",
+          "sha256": "b7b1bec94a37d9d9e257e32ad2b21a0f9a19b02aedf23357e67b4c4be5a08d05",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n2h16c32k32r3_s2_sk4_cshuffle": {
           "arch": "gfx950",
-          "bytes": 110572,
+          "bytes": 111184,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s2_sk4_cshuffle_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_cshuffle_spk4",
-          "sha256": "eb4f248ab6c65b937a4b29d12289ac4517ad6fd807a2fe555577f5157a4a7b5c",
+          "sha256": "8b74e78f12a1e89da7d7d4002d6a54eadf47be867046c0b852f99f9959ff3b9b",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx950/n2h16c32k32r3_s2_ukd_lfw1_seqab": {
+          "arch": "gfx950",
+          "bytes": 79591,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_950_s2_ukd_lfw1_seqab_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_compv3_cshuffle_kouter_ukd_lfw1_seqab",
+          "sha256": "060337ac8867eccb628a9a93101b7f9fa2e277f09597fc2792fa7c7166e7e9af",
           "status": "ok"
         }
       },
@@ -138,130 +155,146 @@
       "cases": {
         "conv_dgrad/gfx1151/n1h8c16k32r3_s1": {
           "arch": "gfx1151",
-          "bytes": 48713,
+          "bytes": 57224,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1151_s1_N1H8W8C16_K32Y3X3_t32x32x16_w2x1_a16x16x16_mem_default",
-          "sha256": "c2488b9be58e38bc1632df55a3c02c77920cd8e7617fa923a34391fec31c8380",
+          "sha256": "b0779ab3d64b567035b1c3a94f1107791d2a128467376be24121d977f2cb0c3e",
           "status": "ok"
         },
         "conv_dgrad/gfx1151/n1h8c64k64r3_g4": {
           "arch": "gfx1151",
-          "bytes": 49607,
+          "bytes": 58262,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1151_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x16_w2x1_a16x16x16_mem_default",
-          "sha256": "add73c3786bae68fc1f099fc97c9de33b3c27d987f5f9c9b121e3abf4e23299b",
+          "sha256": "a3583d8f29b14d19f33fc36141453f478a72a1678969ab278c103bdc9e77b3bd",
           "status": "ok"
         },
         "conv_dgrad/gfx1250/n1h8c64k64r3_g4": {
           "arch": "gfx1250",
-          "bytes": 57805,
+          "bytes": 66833,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1250_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x32_w2x1_a16x16x32_mem_default",
-          "sha256": "6f772a07842b18d69f60ddc7a2c573bb8a351845f410375183ce786f72b78a25",
+          "sha256": "1036a70023f285a9a8aff807384bcaea8e2788ceeb40d0855d66c80c2e2a3f53",
           "status": "ok"
         },
         "conv_dgrad/gfx90a/n1h8c16k32r3_s1": {
           "arch": "gfx90a",
-          "bytes": 67855,
+          "bytes": 76918,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_90a_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "a06b605a01830593a903482271c0043640b2fa8c68f4ca74e239996e671f90b1",
+          "sha256": "0a742d7cb2b4d1a3b3cdec704ba1c6e15c79b462e51c3b1280fb1b47bd25e35e",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c16k32r3_s1": {
           "arch": "gfx942",
-          "bytes": 67855,
+          "bytes": 76918,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "f905b52d58b9131da16e201f489e3f3a6ac8f26aeff536ceb9b012d227a74fa6",
+          "sha256": "992d594280f9bc2f5e566716f2bfc788d12aa6eb0f1cd4e110fa53679cc5f3c2",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx942",
-          "bytes": 56817,
+          "bytes": 58534,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a16x16x8_mem_default_tf32",
-          "sha256": "3e130c7499ac5547cd8779d188a49bedf5a82d89fb733251b199b1a6948d6b0a",
+          "sha256": "db4b96ea6a209ca78860b6405666f68e7f06e3a574b89ff8b2c32976d8a9b4f0",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c64k64r3_g4": {
           "arch": "gfx942",
-          "bytes": 68927,
+          "bytes": 78130,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_g4_s1_N1H8W8C64_K64Y3X3G4_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "62c6ecb2bca1f2e843e6a946d80e0fd45c603727140e00a5ab445d33846ee67f",
+          "sha256": "70d8cc86a2036f45951f6ea1792ac16ab70bcc41bd0e867b8e19d09c71b41f63",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c64k64r3_g4_s2": {
           "arch": "gfx942",
-          "bytes": 65916,
+          "bytes": 73346,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_g4_s2_N1H8W8C64_K64Y3X3G4_t64x64x32_w2x2_a16x16x16_mem_default",
-          "sha256": "ca2ae07b8e5d3b47de0eacc631772a07e5fe23fc7b9eef1d401c82b444589c6a",
+          "sha256": "897470905bd257994e600cdf354d489e20544dafde4e8bba07852a0c6e6141b6",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n2h16c32k32r3_s2": {
           "arch": "gfx942",
-          "bytes": 64973,
+          "bytes": 72254,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s2_N2H16W16C32_K32Y3X3_t64x64x32_w2x2_a16x16x16_mem_default",
-          "sha256": "92bc7e7777698c71e2ad4f8a42685062f1b04abfea2730c07668ed03a0cde534",
+          "sha256": "7c512695d841f214340c58a93864a8b798a7110bd5827e7c340ac0c3bbe060e2",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx942/n2h16c32k32r3_s2_ukd_lfw1_seqab": {
+          "arch": "gfx942",
+          "bytes": 72992,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_942_s2_ukd_lfw1_seqab_N2H16W16C32_K32Y3X3_t64x64x32_w2x2_a32x32x8_compv3_cshuffle_ukd_lfw1_seqab",
+          "sha256": "05d6ce396ae6b7d7621dc2f6ca1c998ca12ab83c843a593293d0ad4e5876629f",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1": {
           "arch": "gfx950",
-          "bytes": 51403,
+          "bytes": 60262,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "5baab207c5a31c4f59c0ca29d0238d44a5d955603ab0b17b5f4caa161aebbe3c",
+          "sha256": "f460f2232fc54f2e744d5c4b1a2d6e5f1f2974e083cab94384a4af0df9f1822c",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx950",
-          "bytes": 57703,
+          "bytes": 59289,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a32x32x16_mem_default_tf32",
-          "sha256": "1d04c89a84a9de4b5d145aa6934189d26a0df4c03061e461ed2a25452457d09d",
+          "sha256": "25ed50c339c4cafd086bb754d1b10d95b0d962759f371bded2f5b2d51be22d0d",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4": {
           "arch": "gfx950",
-          "bytes": 53653,
+          "bytes": 62833,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_N1H8W8C64_K64Y3X3G4_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "5d732e22252dd5a25454236dc05505d40d1a96eaf8314c3c5e3937fa957f757c",
+          "sha256": "ae54058ea30f2dcd57cd1420b8dbfa65bbaa1712bf07b6712225f7f8a428de15",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4_halo2": {
           "arch": "gfx950",
-          "bytes": 74216,
+          "bytes": 84197,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_halo2_N1H8W8C64_K64Y3X3G4_t64x64x16_w2x2_a32x32x16_mem_default_tapk_halo2_hwo8",
-          "sha256": "e7e797cb17f723739f99264bb0b19eb3542f558909a5a1176fb08fabead730d6",
+          "sha256": "95d9d3c37adc8807e7f99f34eebc980e9a4a380cfcf767ff45d14b283b781e01",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4_tapk": {
           "arch": "gfx950",
-          "bytes": 41788,
+          "bytes": 50383,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_tapk_N1H8W8C64_K64Y3X3G4_t64x64x16_w2x2_a32x32x16_mem_default_tapk",
-          "sha256": "f85f117e6ac965944b6d12dfe5b107db1b21c9bd34a8a6505798ca8570df283d",
+          "sha256": "b951b1a7117ab2054f041aed4555c4bc3562e21da585d00c761a6a0fca54ba2e",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n2h16c32k32r3_s2": {
           "arch": "gfx950",
-          "bytes": 64702,
+          "bytes": 72121,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s2_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "702447cee30ec90a6276773d44ebd4a260597f0fcf77c01b79b040e9eca8f054",
+          "sha256": "08ce9fcb5c5fdbb5f672c82086ee964431f2aa49b702a8dcfca1dc69139625cc",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n2h16c32k32r3_s2_sk4_cshuffle": {
           "arch": "gfx950",
-          "bytes": 110711,
+          "bytes": 111323,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s2_sk4_cshuffle_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_cshuffle_spk4",
-          "sha256": "1a97d4a467d64dbf18d1dc0f992764caaae2d19f75003f9451b613fbb0802e3c",
+          "sha256": "5d9e8dc13c00c6d581c7a74d8cfd608d903bf8b7bcc7f78d69cb5580d1993a6b",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx950/n2h16c32k32r3_s2_ukd_lfw1_seqab": {
+          "arch": "gfx950",
+          "bytes": 79730,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_950_s2_ukd_lfw1_seqab_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_compv3_cshuffle_kouter_ukd_lfw1_seqab",
+          "sha256": "b263954f9e958247d078599069b694e94e135d7a9d1074af396848c7aca5a646",
           "status": "ok"
         }
       },
@@ -271,130 +304,146 @@
       "cases": {
         "conv_dgrad/gfx1151/n1h8c16k32r3_s1": {
           "arch": "gfx1151",
-          "bytes": 48777,
+          "bytes": 57288,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1151_s1_N1H8W8C16_K32Y3X3_t32x32x16_w2x1_a16x16x16_mem_default",
-          "sha256": "617f6691ee8a626a798ff3ceb3d698df575ec8edbe0921591df22da78400c5d6",
+          "sha256": "d2fc619321f04f8ae17bedb61f9c69043434481593f9bcc6f68099931b941ffc",
           "status": "ok"
         },
         "conv_dgrad/gfx1151/n1h8c64k64r3_g4": {
           "arch": "gfx1151",
-          "bytes": 49671,
+          "bytes": 58326,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1151_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x16_w2x1_a16x16x16_mem_default",
-          "sha256": "e29cea4bb343c5f9be72508add70ed2db16b3b0f39840da192d57068152d41ec",
+          "sha256": "e5d21253a91765e6ae728d6472b8cd5a099ff1e2647f7bd955c1165faf397cdf",
           "status": "ok"
         },
         "conv_dgrad/gfx1250/n1h8c64k64r3_g4": {
           "arch": "gfx1250",
-          "bytes": 57869,
+          "bytes": 66897,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1250_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x32_w2x1_a16x16x32_mem_default",
-          "sha256": "df70c033e686cfeef1d38dd85b40835428d06c3b57776cf3aef8db5332422bcf",
+          "sha256": "6f60682f8718db065d6f74308e98e9ff90808175b3140f3f0fd18ce75d0cd8d4",
           "status": "ok"
         },
         "conv_dgrad/gfx90a/n1h8c16k32r3_s1": {
           "arch": "gfx90a",
-          "bytes": 67919,
+          "bytes": 76982,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_90a_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "d7ca9834ba8538fa3268d7dcb4e3985cee5a2f2464f0957abeaed24426f7813d",
+          "sha256": "929f38b5c7e79f13ab7f1a9051b9b8cd83296954f647dd3e04204ffd001f63be",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c16k32r3_s1": {
           "arch": "gfx942",
-          "bytes": 67919,
+          "bytes": 76982,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "6a9290abcfca47b14fc61834d10b79f821db091e1ec153b4343ea1b300efcf85",
+          "sha256": "a28bc8b2a21b8835b3e63a40ef3b29e151d8ffb6b3c4c15835c0da809a0250ae",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx942",
-          "bytes": 56881,
+          "bytes": 58598,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a16x16x8_mem_default_tf32",
-          "sha256": "a1dd5e78496b50efd538ca59357deaeb9cd424fb039713f4383f7d72144d4a5d",
+          "sha256": "9541cdfa0113c67e6c27e15a67b88b3788c4e6e052e07cade7d8c5021eb87800",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c64k64r3_g4": {
           "arch": "gfx942",
-          "bytes": 68991,
+          "bytes": 78194,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_g4_s1_N1H8W8C64_K64Y3X3G4_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "b1e43be7c0114f17f60f7510da6bdb9c92aa22d0fa8d671261a0e5f66cd4417f",
+          "sha256": "29b125927d7124adb5ef6cf9e969cceb5f15fc12cbbb0107c440cf82a09d095f",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c64k64r3_g4_s2": {
           "arch": "gfx942",
-          "bytes": 65980,
+          "bytes": 73410,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_g4_s2_N1H8W8C64_K64Y3X3G4_t64x64x32_w2x2_a16x16x16_mem_default",
-          "sha256": "ee97f53028c8c8dba381786dcc9b3e2b25cdbcd3464f50857f0477bc0b285bdb",
+          "sha256": "96d384b9e83a28767b3fabf8f619ac64eda0080ed4f0b31662af06f934de2123",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n2h16c32k32r3_s2": {
           "arch": "gfx942",
-          "bytes": 65037,
+          "bytes": 72318,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s2_N2H16W16C32_K32Y3X3_t64x64x32_w2x2_a16x16x16_mem_default",
-          "sha256": "4009e9c42d29a95596acb7ad22dc9c4e0acefd92b076e64698e944432ece0c73",
+          "sha256": "af7123321cf06498abba3a50f07999c28c5ead746ae22309830f4e2f3df4f0d5",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx942/n2h16c32k32r3_s2_ukd_lfw1_seqab": {
+          "arch": "gfx942",
+          "bytes": 73056,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_942_s2_ukd_lfw1_seqab_N2H16W16C32_K32Y3X3_t64x64x32_w2x2_a32x32x8_compv3_cshuffle_ukd_lfw1_seqab",
+          "sha256": "84b5349367d20166b6c54f48c0774f120b31f735ea71c860efb77aefbfde277c",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1": {
           "arch": "gfx950",
-          "bytes": 51467,
+          "bytes": 60326,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "b55723994ef4fe49f885865dc214eb97f6918fbaa561a554032defb96a688722",
+          "sha256": "7679836edb2a354e10d4b3ba06992829c4c4e5bef9e92cc777c1c93dcbbfa4d8",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx950",
-          "bytes": 57767,
+          "bytes": 59353,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a32x32x16_mem_default_tf32",
-          "sha256": "da3970173d5b8a0cbd5338264965e17ad1991edb84951f7bb4ffae445d53ccf0",
+          "sha256": "e1b6b21810270e71735ddbee496ed75093e5a8760b1898aedd9263a9518d7ea0",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4": {
           "arch": "gfx950",
-          "bytes": 53717,
+          "bytes": 62897,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_N1H8W8C64_K64Y3X3G4_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "a0ca8c9e2e62c4f4fa7344cc3488f19fdf10253adc2127e002224a555aa6cf4a",
+          "sha256": "3fc26b7ab1f06459de746002d0b607f9f17a079cdb4f185ba66556ce8f41927a",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4_halo2": {
           "arch": "gfx950",
-          "bytes": 74280,
+          "bytes": 84261,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_halo2_N1H8W8C64_K64Y3X3G4_t64x64x16_w2x2_a32x32x16_mem_default_tapk_halo2_hwo8",
-          "sha256": "a4ec84204b457513cab213ef62507aec94665dc6b09b9afc427ddceba88e95df",
+          "sha256": "46836c602e8b61d18e15b12f2a71abdea34bead5f8b27222aa74da9e701dd8c1",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4_tapk": {
           "arch": "gfx950",
-          "bytes": 41852,
+          "bytes": 50447,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_tapk_N1H8W8C64_K64Y3X3G4_t64x64x16_w2x2_a32x32x16_mem_default_tapk",
-          "sha256": "12b61948e4c2bdf63743f44edb0125e07b1a9742679dc941e5fb6de521a72c38",
+          "sha256": "42404b77a1aa72ddf270ff4a26b590e903c0d0d17d88a1912998f6e1664dc1b1",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n2h16c32k32r3_s2": {
           "arch": "gfx950",
-          "bytes": 64766,
+          "bytes": 72185,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s2_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "873d7313816660ef4b8b3eb3a3b6a370ca0d95b808d32e0c4a5b2408022d8491",
+          "sha256": "b170673711d8c9c644ab3c353bbeb48032b95b08d1bdb01642fc9078860df67d",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n2h16c32k32r3_s2_sk4_cshuffle": {
           "arch": "gfx950",
-          "bytes": 110775,
+          "bytes": 111387,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s2_sk4_cshuffle_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_cshuffle_spk4",
-          "sha256": "6f2052ffd8fca089d04ad6997fc0e08eb1e8210b8360ad37406c11187b25a97f",
+          "sha256": "558902b462329f58d66f90fbc0a95dae8b0c1ff7b7898949e7707a1ec75591b5",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx950/n2h16c32k32r3_s2_ukd_lfw1_seqab": {
+          "arch": "gfx950",
+          "bytes": 79794,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_950_s2_ukd_lfw1_seqab_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_compv3_cshuffle_kouter_ukd_lfw1_seqab",
+          "sha256": "2e0f0b66bef4c59e161cee01c7997a0149a4767d35e72b6d80a3a4627542979b",
           "status": "ok"
         }
       },
@@ -404,130 +453,146 @@
       "cases": {
         "conv_dgrad/gfx1151/n1h8c16k32r3_s1": {
           "arch": "gfx1151",
-          "bytes": 48777,
+          "bytes": 57278,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1151_s1_N1H8W8C16_K32Y3X3_t32x32x16_w2x1_a16x16x16_mem_default",
-          "sha256": "617f6691ee8a626a798ff3ceb3d698df575ec8edbe0921591df22da78400c5d6",
+          "sha256": "2523686b60d5bfc214534ca1881be7011d88eed492d6b97a1d327700c4e9d935",
           "status": "ok"
         },
         "conv_dgrad/gfx1151/n1h8c64k64r3_g4": {
           "arch": "gfx1151",
-          "bytes": 49671,
+          "bytes": 58316,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1151_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x16_w2x1_a16x16x16_mem_default",
-          "sha256": "e29cea4bb343c5f9be72508add70ed2db16b3b0f39840da192d57068152d41ec",
+          "sha256": "a99bcbd3082a6f0fccac152b4df63079774e9e8261886b2c4c555ccb56f4a133",
           "status": "ok"
         },
         "conv_dgrad/gfx1250/n1h8c64k64r3_g4": {
           "arch": "gfx1250",
-          "bytes": 57869,
+          "bytes": 66887,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_1250_g4_s1_N1H8W8C64_K64Y3X3G4_t32x32x32_w2x1_a16x16x32_mem_default",
-          "sha256": "df70c033e686cfeef1d38dd85b40835428d06c3b57776cf3aef8db5332422bcf",
+          "sha256": "fe9d4bcc49be1ce7a414386126384b7359589b40720f0d8eaab487bbd4f32727",
           "status": "ok"
         },
         "conv_dgrad/gfx90a/n1h8c16k32r3_s1": {
           "arch": "gfx90a",
-          "bytes": 67919,
+          "bytes": 76972,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_90a_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "d7ca9834ba8538fa3268d7dcb4e3985cee5a2f2464f0957abeaed24426f7813d",
+          "sha256": "a5697e0cea025c389cc20e3a77a4cea00be0471ad58877d720078b335a777f79",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c16k32r3_s1": {
           "arch": "gfx942",
-          "bytes": 67919,
+          "bytes": 76972,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "6a9290abcfca47b14fc61834d10b79f821db091e1ec153b4343ea1b300efcf85",
+          "sha256": "db6b47ebb2d42017eda095ecedab6d4d1450fa600cfcf3c25ac454e921560cf9",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx942",
-          "bytes": 56881,
+          "bytes": 58588,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a16x16x8_mem_default_tf32",
-          "sha256": "a1dd5e78496b50efd538ca59357deaeb9cd424fb039713f4383f7d72144d4a5d",
+          "sha256": "25d1a125865b15e9d0831a99f5cab03e8055f64e672074265fe0fafe53af3e77",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c64k64r3_g4": {
           "arch": "gfx942",
-          "bytes": 68991,
+          "bytes": 78184,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_g4_s1_N1H8W8C64_K64Y3X3G4_t64x64x64_w2x2_a32x32x8_mem_default",
-          "sha256": "b1e43be7c0114f17f60f7510da6bdb9c92aa22d0fa8d671261a0e5f66cd4417f",
+          "sha256": "19061f259da5308db829622338eac88db12dc447f85d554f5069644c3742152b",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n1h8c64k64r3_g4_s2": {
           "arch": "gfx942",
-          "bytes": 65980,
+          "bytes": 73400,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_g4_s2_N1H8W8C64_K64Y3X3G4_t64x64x32_w2x2_a16x16x16_mem_default",
-          "sha256": "ee97f53028c8c8dba381786dcc9b3e2b25cdbcd3464f50857f0477bc0b285bdb",
+          "sha256": "2741c92037c7e1680a7740187a4701da27cefc5b32046cf8e6c385a33ab8df1f",
           "status": "ok"
         },
         "conv_dgrad/gfx942/n2h16c32k32r3_s2": {
           "arch": "gfx942",
-          "bytes": 65037,
+          "bytes": 72308,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_942_s2_N2H16W16C32_K32Y3X3_t64x64x32_w2x2_a16x16x16_mem_default",
-          "sha256": "4009e9c42d29a95596acb7ad22dc9c4e0acefd92b076e64698e944432ece0c73",
+          "sha256": "2db81fa6de31f521ce8c23c239202ba8014f62f101a9a5ea7376983666707151",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx942/n2h16c32k32r3_s2_ukd_lfw1_seqab": {
+          "arch": "gfx942",
+          "bytes": 73046,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_942_s2_ukd_lfw1_seqab_N2H16W16C32_K32Y3X3_t64x64x32_w2x2_a32x32x8_compv3_cshuffle_ukd_lfw1_seqab",
+          "sha256": "654fd9e40c316775b2f08b68c9c04302dfacafe404ab8e61cfe485bc4f232657",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1": {
           "arch": "gfx950",
-          "bytes": 51467,
+          "bytes": 60316,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_N1H8W8C16_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "b55723994ef4fe49f885865dc214eb97f6918fbaa561a554032defb96a688722",
+          "sha256": "e58b74f17a1bf5efc5d35fff328265679a0f642df4e6375c919c91204cb58362",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c16k32r3_s1_tf32": {
           "arch": "gfx950",
-          "bytes": 57767,
+          "bytes": 59343,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s1_tf32_N1H8W8C16_K32Y3X3_t64x64x32_w2x2_a32x32x16_mem_default_tf32",
-          "sha256": "da3970173d5b8a0cbd5338264965e17ad1991edb84951f7bb4ffae445d53ccf0",
+          "sha256": "b6ac67efe8493b8c61262c5d515b651397658652850c2c817a5eb4b275493062",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4": {
           "arch": "gfx950",
-          "bytes": 53717,
+          "bytes": 62887,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_N1H8W8C64_K64Y3X3G4_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "a0ca8c9e2e62c4f4fa7344cc3488f19fdf10253adc2127e002224a555aa6cf4a",
+          "sha256": "71d1ce19e718b9697d6cd7decdbc7942bebaf79bb839c831d0d7bf3bd2ccd9af",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4_halo2": {
           "arch": "gfx950",
-          "bytes": 74280,
+          "bytes": 84251,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_halo2_N1H8W8C64_K64Y3X3G4_t64x64x16_w2x2_a32x32x16_mem_default_tapk_halo2_hwo8",
-          "sha256": "a4ec84204b457513cab213ef62507aec94665dc6b09b9afc427ddceba88e95df",
+          "sha256": "2d06b82a69c0914abe7d6cb988a9f923e75c2730613804a65bf224735da4040c",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n1h8c64k64r3_g4_tapk": {
           "arch": "gfx950",
-          "bytes": 41852,
+          "bytes": 50437,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_g4_s1_tapk_N1H8W8C64_K64Y3X3G4_t64x64x16_w2x2_a32x32x16_mem_default_tapk",
-          "sha256": "12b61948e4c2bdf63743f44edb0125e07b1a9742679dc941e5fb6de521a72c38",
+          "sha256": "2650799d818b6e481a26f5e50b621cb84aef9bbdb78a89f333ed607ff44c792f",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n2h16c32k32r3_s2": {
           "arch": "gfx950",
-          "bytes": 64766,
+          "bytes": 72175,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s2_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_default",
-          "sha256": "873d7313816660ef4b8b3eb3a3b6a370ca0d95b808d32e0c4a5b2408022d8491",
+          "sha256": "e7fc6a767413f6831d992286d498500d8faf1a4432e73d5fd120be8743162e12",
           "status": "ok"
         },
         "conv_dgrad/gfx950/n2h16c32k32r3_s2_sk4_cshuffle": {
           "arch": "gfx950",
-          "bytes": 110775,
+          "bytes": 111377,
           "family": "conv_dgrad",
           "kernel_name": "irhash_dgrad_950_s2_sk4_cshuffle_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_mem_cshuffle_spk4",
-          "sha256": "6f2052ffd8fca089d04ad6997fc0e08eb1e8210b8360ad37406c11187b25a97f",
+          "sha256": "c6435ed8734806006da3083d061cd92e86eb9eb1cb4cea1eb19e5ea7afca2f6e",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx950/n2h16c32k32r3_s2_ukd_lfw1_seqab": {
+          "arch": "gfx950",
+          "bytes": 79784,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_950_s2_ukd_lfw1_seqab_N2H16W16C32_K32Y3X3_t64x64x64_w2x2_a32x32x16_compv3_cshuffle_kouter_ukd_lfw1_seqab",
+          "sha256": "7b34a256f99f48a96cb8f87871a3200d6ae0d084efafe558e5e4ca106ab4486c",
           "status": "ok"
         }
       },

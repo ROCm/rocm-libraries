@@ -197,7 +197,6 @@ inline const std::map<std::string, std::string>& ruleCauses()
                                                              {"MW-3", "mask"},
                                                              {"MW-9", "mask"},
                                                              {"MW-10", "mask"},
-                                                             {"MW-13", "mask"},
                                                              {"PV-3", "varlen"},
                                                              {"PV-10", "varlen"},
                                                              {"BI-4", "dbias"},

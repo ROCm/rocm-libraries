@@ -83,7 +83,9 @@ def _p(N=2, C=64, K=64, H=32, W=32, KH=3, KW=3, P=2, PW=-1, d=(2, 2), s=1, **kw)
 
 def _dilated_caps(variant):
     return [
-        c for c in daj.DIRECT_CAPABILITIES[variant][1] if (c.dil_h, c.dil_w) != (1, 1)
+        c
+        for c in daj.DIRECT_NCHW_CAPABILITIES[variant][1]
+        if (c.dil_h, c.dil_w) != (1, 1)
     ]
 
 
@@ -363,7 +365,7 @@ def test_aot_rows_and_knobs(variant):
         grid = list(daj._knob_grid(variant, _ARCH, "fp16", c))
         assert 2 <= len(grid) <= 4
         _, jobs = daj._caps_jobs(
-            _ARCH, 64, variant, daj.DIRECT_CAPABILITIES[variant][0], c, "fp16"
+            _ARCH, 64, variant, daj.DIRECT_NCHW_CAPABILITIES[variant][0], c, "fp16"
         )
         mains = [j for _, j in jobs if j.identity.algorithm == variant]
         assert len(mains) == len(grid)
@@ -396,7 +398,7 @@ def test_undilated_rows_keep_their_knobs():
         one_d = [c for c in _dilated_caps(variant) if c.KH == 1][0]
         table = list(daj._nchw_dilated_knobs(variant, one_d))
         assert list(daj._knob_grid(variant, _ARCH, "fp16", one_d)) == table
-        for c in daj.DIRECT_CAPABILITIES[variant][1]:
+        for c in daj.DIRECT_NCHW_CAPABILITIES[variant][1]:
             if (c.dil_h, c.dil_w) == (1, 1):
                 for knobs in daj._knob_grid(variant, _ARCH, "fp16", c):
                     assert knobs not in table
@@ -452,11 +454,11 @@ def test_selection():
     p = _p(N=16, C=256, K=256, H=128, W=128, P=2, d=(2, 2))
     plain = _p(N=16, C=256, K=256, H=128, W=128, P=1, d=(1, 1))
     for variant in _VARIANTS:
-        direction = daj.DIRECT_CAPABILITIES[variant][0]
+        direction = daj.DIRECT_NCHW_CAPABILITIES[variant][0]
         dil = [c for c in _dilated_caps(variant) if c.dil_h == 2][0]
         und = [
             c
-            for c in daj.DIRECT_CAPABILITIES[variant][1]
+            for c in daj.DIRECT_NCHW_CAPABILITIES[variant][1]
             if (c.KH, c.KW, c.PAD, c.PAD_W, c.stride, c.dil_h) == (3, 3, 1, 1, 1, 1)
         ][0]
         for caps, prob, other in ((dil, p, plain), (und, plain, p)):
@@ -563,6 +565,7 @@ def test_gpu_inputs_build_on_cpu(variant, dtype):
     )
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(bool(_gpu_skip()), reason=_gpu_skip() or "gpu")
 @pytest.mark.parametrize("variant", _VARIANTS)
 @pytest.mark.parametrize("dtype", ("fp16", "bf16"))
@@ -626,7 +629,7 @@ def test_gpu_dilated_knobs(variant, dtype):
                 )
                 if variant == DIRECT_NCHW_WGRAD:
                     vals = direct_nchw_wgrad_launch_values(
-                        bufs[0], bufs[1], bufs[2], ins[0].nbytes, ins[1].nbytes, 1, spec
+                        spec, bufs[0], bufs[1], bufs[2], ins[0].nbytes, ins[1].nbytes, 1
                     )
                     cfg = LaunchConfig(
                         grid=spec.launch_grid(1), block=(spec.threads, 1, 1), fence=True

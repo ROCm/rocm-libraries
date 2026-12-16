@@ -48,6 +48,7 @@
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 #include <atomic>
+#include <cstdint>
 
 // Return the value category for a value, as a double precision value, such
 // such as whether it's 0, 1, -1 or some other value. Tensile uses a double
@@ -70,6 +71,13 @@ void initTensileGemmData(rocblaslt_handle       handle,
                          rocblaslt_compute_type typeCompute,
                          size_t                 maxWorkspaceBytes,
                          std::shared_ptr<void>& gemmData);
+
+// Acquire fresh or reset descriptor problem data. Returns the key for release, or -1
+// when the thread cache has already been destroyed.
+int  acquireTensileGemmData(hipDataType            dataType,
+                            rocblaslt_compute_type typeCompute,
+                            std::shared_ptr<void>& gemmData);
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData);
 
 /*******************************************************************************
  * runContractionProblem() solves a RocblasltContractionProblem *
@@ -138,6 +146,8 @@ std::string getKernelNameFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_
 
 std::string getSolutionNameFromAlgoIndex(rocblaslt_handle             handle,
                                          const rocblaslt_matmul_algo& algo);
+
+uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo);
 
 // In-device MX scale layout the algo's kernel expects (0 = canonical, 1 = gfx950 host
 // pre-swizzled, 2 = in-memory swizzled), or -1 if the algo is not a Tensile solution.
@@ -255,21 +265,42 @@ std::vector<std::shared_ptr<TensileLite::ContractionSolution>>
                         int                                requestedAlgoCount,
                         size_t                             maxWorkSpaceBytes);
 
+namespace TensileLite
+{
+    class ProblemOverride;
+    struct TunedEntry;
+}
+
+/**
+ * How the caller uses the answer. Online tuning serves and explores only
+ * PerDispatch lookups (hipblasLtMatmul with algo == nullptr); a Heuristic
+ * lookup's caller keeps the algo, so it never reaches the tuner.
+ */
+enum class SolutionLookup
+{
+    PerDispatch,
+    Heuristic,
+};
+
 /*******************************************************************************
  * getBestSolutions() calls finTopSolutions from Tensile and converts to       *
- * rocblaslt_matmul_heuristic_result                                           *
+ * rocblaslt_matmul_heuristic_result. With online tuning on, a PerDispatch     *
+ * lookup with tuningKey, prob's tuning-cache key, may be served a measured    *
+ * winner or explore; tuningKey is null if the caller has not built it.        *
  *******************************************************************************/
 // In both getBestSolutions overloads, layoutRuledOut, if given, is set when no
 // solution is returned and the MX scale layout rule refused a candidate, or the
 // scale modes accept no layout.
-rocblaslt_status getBestSolutions(RocblasltContractionProblem const& prob,
-                                  rocblaslt_handle                   handle,
-                                  std::shared_ptr<void>              gemmData,
-                                  int                                requestedAlgoCount,
-                                  rocblaslt_matmul_heuristic_result  heuristicResultsArray[],
-                                  int*                               returnAlgoCount,
-                                  size_t                             maxWorkSpaceBytes,
-                                  bool*                              layoutRuledOut = nullptr);
+rocblaslt_status getBestSolutions(RocblasltContractionProblem const&  prob,
+                                  rocblaslt_handle                    handle,
+                                  std::shared_ptr<void>               gemmData,
+                                  int                                 requestedAlgoCount,
+                                  rocblaslt_matmul_heuristic_result   heuristicResultsArray[],
+                                  int*                                returnAlgoCount,
+                                  size_t                              maxWorkSpaceBytes,
+                                  SolutionLookup                      lookup,
+                                  const TensileLite::ProblemOverride* tuningKey,
+                                  bool*                               layoutRuledOut = nullptr);
 
 rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
                                   rocblaslt::RocGemmType gemmType,
@@ -278,6 +309,16 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
                                   const int              requestedAlgoCount,
                                   std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
                                   bool* layoutRuledOut = nullptr);
+
+// Whether this problem is served by rocRoller. Declared here so callers do not
+// put the declaration inside an extern "C" block.
+bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob);
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+// Object-API counterpart: the gemm object was created from a problem useRocRoller
+// would route. False when gemmData holds no such problem.
+bool rocblaslt_routed_to_rocroller(rocblaslt_handle handle, const std::shared_ptr<void>& gemmData);
+#endif
 
 /**
  * Tops heuristicResultsArray up to requestedAlgoCount from the size-independent
@@ -292,12 +333,6 @@ bool topUpWithSizeIndependentSolutions(rocblaslt_handle                  handle,
                                        int*                              returnAlgoCount,
                                        int                               requestedAlgoCount,
                                        size_t                            maxWorkSpaceBytes);
-
-namespace TensileLite
-{
-    class ProblemOverride;
-    struct TunedEntry;
-}
 
 TensileLite::ProblemOverride
     RocblasltContractionProblem2ProblemOverride(const RocblasltContractionProblem&);
@@ -357,7 +392,9 @@ int tuningLastLaunchedIndexForTest();
  * Make later tuning attempts go wrong at one stage: 1 fails setup, 2 fails
  * enumeration, 3 throws after the first measured candidate, 4 stops the search
  * after the first measured candidate the way an expiring budget does, 5 makes
- * a configured budget read as already spent; 0 restores normal behaviour.
+ * a configured budget read as already spent, 6 makes the device refuse the
+ * scratch allocation, 7 fails seeding the rotation blocks, 8 fails timing the
+ * instruction cache flush; 0 restores normal behaviour.
  */
 void tuningInjectFailureForTest(int stage);
 
@@ -399,10 +436,8 @@ size_t adaptiveReselectionCount(std::shared_ptr<void> gemmData);
 
 TensileLite::ContractionProblemGemm* ExtractProblemGemm(std::shared_ptr<void>);
 
-// Push the GemmPreference-supplied StreamK tile scheduling mode onto every
-// contraction problem currently carried by gemmData. Defined in
-// tensile_host.cpp because gemmData's concrete type
-// (TensileDataGemm / TensileDataGroupedGemm) only exists there.
+// Apply a C++ instance or preference scheduling mode to every contraction problem.
+// A negative mode leaves the existing problem setting unchanged.
 void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                mode);

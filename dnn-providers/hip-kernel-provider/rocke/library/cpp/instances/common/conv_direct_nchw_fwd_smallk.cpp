@@ -113,6 +113,20 @@ bool smallk_ok(const rocke_direct_nchw_fwd_spec_t* s, char* reason, size_t reaso
         rocke_spec_set_reason(reason, reason_cap, "smallk: ck % 32");
         return false;
     }
+    /* Preconditions of the channel and column loads, which are not masked: a
+     * tail chunk would read the next image's planes, a ragged row the next
+     * row's columns. */
+    if(p->cpg % s->ck != 0)
+    {
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "smallk: C %d not divisible by ck %d", p->cpg, s->ck);
+        return false;
+    }
+    if(p->W % 8 != 0)
+    {
+        rocke_spec_set_reasonf(reason, reason_cap, "smallk: W %d must be a multiple of 8", p->W);
+        return false;
+    }
     if(s->split_c != 1 || s->col_split || s->whole_halo)
     {
         rocke_spec_set_reason(reason, reason_cap, "smallk: no split_c/col_split/whole_halo");

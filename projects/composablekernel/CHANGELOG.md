@@ -6,13 +6,32 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 
 ### Added
 
+* Added batched GEMM to CK Tile GEMM Stream-K: `StreamKHostArgs` takes a batch count and A, B and C batch strides, and the data-parallel and Stream-K work, persistent or not, is shared over the output tiles of all batches with every reduction strategy.
+* Added the gfx1250 comp_tdm_v3 pipeline to CK Tile batched GEMM, in the CK Tile dispatcher and the Tile Engine.
+* Added batched Stream-K to the CK Tile dispatcher batched GEMM bridge and its Tile Engine benchmark (`batched_gemm_full_benchmark.py`): Stream-K sweep configs for gfx9 and gfx1250 (compv3, compv4, mem, comp_tdm, comp_tdm_v2, comp_tdm_v3) and the `--reduction-strategy` and `--budget-pct` options.
+* Added `fmha_fwd_args::max_logits_ptr` to the CK Tile FMHA forward: on gfx9, the qr, qr_async, and qr_async_trload pipelines can store the exact per-row max logits next to the LSE.
+* Added FP6 (E2M3) operands to the gfx1250 CK Tile microscaling (MX) GEMM pipeline `comp_tdm_scheduled` (`MxGemmPipelineAgBgCrCompTDMScheduled`). FP6 must be used for both A and B, with the 16x16x128 WMMA and a K tile of 128, 256, or 512. K must be a multiple of 16 and may be smaller than the K tile. FP6 kernels that read ahead from LDS take at most 8 wave repeats along M and N.
+* Added three policy options to the `comp_tdm_scheduled` MX GEMM pipeline: a third LDS buffer (`LdsBuffers`), LDS reads issued in groups between chunks of a K step's WMMAs (`GroupLdsReads`), and E8M0 scales loaded into registers instead of LDS by kernels that read A and B directly (`RegisterScales`).
+* Added FP6 instances for small, memory-bound, medium, and large problems to the gfx1250 `comp_tdm_scheduled` MX GEMM example (`tile_example_gemm_comp_tdm_scheduled_mx_bench`), and bench options that check every output element after the timing (`-v=1`), time over rotating copies of the buffers (`-rotate_mb`), and print the corners of the inputs and the output (`-verbose`).
+* Added FP6 to the CK Tile dispatcher MX GEMM bridge and the Tile Engine MX GEMM benchmark (`mx_gemm_full_benchmark.py`) for the `comp_tdm_scheduled`, `comp_tdm`, and `comp_tdm_v2` pipelines, with FP6 sweep configs for `comp_tdm_scheduled` on compute-bound, memory-bound, and small problems. The bridge and benchmark also gained K tails on `comp_tdm` and `comp_tdm_v2` for every MX type, K padding up to each kernel's own K rule (`--pad-k`), a C type option (`--c-dtype`: fp16, bf16, or fp8 on `comp_tdm_scheduled`; fp16 or bf16 for FP6 on `comp_tdm` and `comp_tdm_v2`), and one sweep key per `comp_tdm_scheduled` shape trait (`edge_m`, `edge_n`, `wide_a`, `wide_b`, `wide_d`).
+
 ### Changed
 
 ### Removed
 
+* Removed the `CK_ENABLE_EXPERT_SCHEDULING` CMake option. Targets whose kernels need the AMDGPU expert scheduling mode set `-mllvm -amdgpu-expert-scheduling-mode` themselves.
+
 ### Optimized
 
+* Improved FMHA forward performance on gfx1250 for the FP16/BF16 qr_tdm_sched kernels by trying a 128-by-128 Q/K sequence tile for head dimension 64 and forming causal and sliding-window mask bounds once per row. Square top-left/bottom-right sliding windows with right window 0 now use the batch-local workgroup order of qr_tdm and scheduled head dimension 64/128 kernels, the gated global causal order of qr_tdm_fp8_sched (falling through to head-major XCD remap on large uniform multi-Q-tile grids), and the XCD grouping of eligible scheduled BF16 head dimension 128 MHA kernels.
+* Improved FMHA forward performance on gfx1250 for group-mode FP16/BF16 qr_tdm_sched kernels with head dimensions 64 and 128 on small grids, with a 64-by-128 Q/K tile that the dispatcher selects when the 128-row grid leaves CUs idle, or fills each CU once with at least 2048 query rows (for head dimension 128 only without a sliding window).
+* Changed the gfx1250 FMHA forward dispatcher to send eligible group-mode FP16/BF16 head dimension 128 queries of 128 to 639 rows on large grids to qr_tdm_sched instead of qr_tdm_pingpong, which is faster there (measured with BF16); batch mode, group-mode queries shorter than 128 rows, and group-mode calls that qr_tdm_sched does not support (such as bias, sink, unaligned output strides, or padded head dimensions) keep qr_tdm_pingpong.
+* Improved FMHA forward performance of the gfx1250 FP16/BF16 qr_tdm_sched kernels with newer compilers, by forming the row maxima pairwise and keeping the WMMA source registers alive until the next LDS loads may overwrite them.
+
 ### Resolved issues
+
+* Fixed the gfx1250 FMHA forward qr_tdm_sched kernels with head dimension 128 ending a wave before its asynchronous output stores from LDS completed, when built with newer compilers that do not wait for unmarked asynchronous stores.
+* Fixed the CK and CK Tile build for gfx1250-strict with compilers that reject the FP8/BF8 16x16x128 WMMA builtins on that target (`needs target feature wmma-16x16x128fp8-insts`). On gfx1250-strict the FP8/BF8 16x16x128 WMMA wrappers now use the scaled F8F6F4 16x16x128 WMMA instruction with an explicit scale of 1.0; the f16-output forms accumulate in f32 and round once. gfx1250 and gfx1251 keep the native instructions.
 
 ### Known issues
 
@@ -112,6 +131,11 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 ### Optimized
 
 * Improved FMHA backward performance on gfx1250 by moving the operand transfers to TDM and the transposed reads to ds_load_tr, keeping the dK and dV accumulators in registers, pairing mirrored tiles under a causal mask, and coalescing the dQ atomic onto a single cache line.
+* Improved CK Tile TDM GEMM performance on gfx1250 for tile shapes that lost their LDS padding to avoid wrong results, such as tiles whose LDS rows are not a power of two, by padding them at an interval that divides the LDS row.
+
+### Fixed
+
+* Fixed CK Tile TDM GEMM tile shapes on gfx1250 failing to build because their LDS padding exceeded the LDS size; the padding is now dropped for the operand that needs the most LDS.
 
 ## Composable Kernel 1.3.0 for ROCm 10.1.0
 

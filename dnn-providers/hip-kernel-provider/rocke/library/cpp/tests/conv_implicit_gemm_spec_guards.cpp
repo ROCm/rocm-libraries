@@ -5,13 +5,16 @@
  * around the gfx950 MFMA split-K forward: the split-K admission gate, the
  * NULL pipeline / epilogue refusals, the LDS budget that charges compv4 one
  * A/B tile, and the refusal of a split with fp32 output (TF32 on MFMA, plain
- * fp32 on gfx1250 WMMA, two-stage or cluster).
+ * fp32 on gfx1250 WMMA, two-stage or cluster); around the register-prefetch
+ * K loop (prefetch_global_regs): the K loops it does not rewrite, WMMA and the
+ * per-operand limit on carried loads; and around the patch GEMM (patch) and its
+ * DMA-staged K loop (dtl).
  *
  * CI checks the parity configs of conv_implicit_gemm_emit with the Python
  * engine only (the canonical golden), and the pybind tests that compare the
  * two engines skip where rocke_engine is not built, so without this test the
  * C++ verdicts on these specs run in no CI lane. It takes the specs from the
- * C parity emitter itself (configs 66..85), so the two cannot drift, and
+ * C parity emitter itself (configs 66..108), so the two cannot drift, and
  * checks that rocke_implicit_gemm_conv_is_valid_spec gives the verdict and
  * the reason text Python's is_valid_spec gives, that an accepted spec builds
  * and lowers, and that the builder refuses a rejected one.
@@ -24,6 +27,7 @@
 #define main conv_implicit_gemm_emit_main
 #include "conv_implicit_gemm_emit.c"
 #undef main
+#include "rocke/instance_conv_implicit_gemm_internal.h"
 
 namespace
 {
@@ -70,7 +74,7 @@ void run(const Case& c)
         char* ll = NULL;
         char err[512] = {0};
         const rocke_status_t st = rocke_conv_implicit_gemm_lower_to_llvm(
-            &spec, arch, ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+            &spec, arch, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
         if(st != ROCKE_OK || ll == NULL || ll[0] == '\0')
         {
             fprintf(stderr, "FAIL config %d: lowering failed (%d: %s)\n", c.idx, (int)st, err);
@@ -137,9 +141,76 @@ int main()
         {84, k_fp32_split},
         /* 85: config 84 in the cluster form, which folds with the same cast */
         {85, "split-K forward folds through the cluster: dtype_d must be fp16 or bf16 (got fp32)"},
+        /* 86..97: the register-prefetch K loop (prefetch_global_regs) */
+        {86, nullptr},
+        {87, nullptr},
+        {88, nullptr},
+        {89, nullptr},
+        {90, nullptr},
+        {91, nullptr},
+        {92, nullptr},
+        {93,
+         "prefetch_global_regs is not supported with async_dma: the direct global->LDS "
+         "ping-pong has its own K loop"},
+        {94,
+         "prefetch_global_regs is not supported with unroll_k: the double-buffered K loop "
+         "has its own prefetch"},
+        {95, "WMMA conv does not support prefetch_global_regs on gfx1250"},
+        {96,
+         "prefetch_global_regs carries at most 32 global loads per thread per operand; the A "
+         "tile needs 64 (use a wider vector or a smaller tile)"},
+        {97, nullptr},
+        /* 98..108: the patch GEMM, its DMA-staged K loop (dtl), chiplet_swizzle on
+         * it and the 16-element LDS K-row pad */
+        {98, nullptr},
+        {99, nullptr},
+        {100, nullptr},
+        {101, nullptr},
+        {102, nullptr},
+        {103, nullptr},
+        {104, nullptr},
+        {105, nullptr},
+        {106, "dtl is built on the patch GEMM only"},
+        {107, "dtl has its own K loop (no async_dma / unroll_k / pgr)"},
+        {108,
+         "patch serves width-folded patch embeddings only (2-D, ungrouped, X == 1, no padding "
+         "or dilation, sH >= Y)"},
     };
     for(const Case& c : cases)
         run(c);
+
+    /* dtl names the arch: no 16-byte DRAM->LDS DMA on gfx942 (config 100 is an
+     * accepted dtl spec; is_valid_spec itself refuses gfx942 earlier, on the
+     * MFMA atom, so the gate is checked directly). arch-free validate passes. */
+    {
+        rocke_implicit_gemm_conv_spec_t spec;
+        const char* arch = "gfx950";
+        char reason[512] = {0};
+        if(make_cfg(100, &spec, &arch) != 0 || !spec.dtl)
+        {
+            fprintf(stderr, "FAIL dtl arch gate: config 100 is not a dtl spec\n");
+            ++g_failures;
+        }
+        else if(rocke_conv_fwd_dtl_reason(&spec, NULL, reason, sizeof(reason))
+                || rocke_conv_fwd_dtl_reason(&spec, "gfx950", reason, sizeof(reason)))
+        {
+            fprintf(stderr, "FAIL dtl arch gate: refused on gfx950/arch-free: %s\n", reason);
+            ++g_failures;
+        }
+        else if(!rocke_conv_fwd_dtl_reason(&spec, "gfx942", reason, sizeof(reason))
+                || strcmp(reason,
+                          "dtl: gfx942 has no 16-byte DRAM->LDS DMA (the dtl K loop is "
+                          "buffer_load_dwordx4 ... lds)")
+                       != 0)
+        {
+            fprintf(stderr, "FAIL dtl arch gate: gfx942 gave \"%s\"\n", reason);
+            ++g_failures;
+        }
+        else
+        {
+            printf("ok   dtl on gfx942: %s\n", reason);
+        }
+    }
     if(g_failures != 0)
     {
         fprintf(stderr, "%d failure(s)\n", g_failures);

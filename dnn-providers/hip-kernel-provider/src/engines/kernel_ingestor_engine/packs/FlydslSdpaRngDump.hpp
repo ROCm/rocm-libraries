@@ -169,6 +169,7 @@ inline std::optional<int64_t> servableRngDump(const MatchContext& context,
     for(const auto& optional :
         {attributes.attn_mask_tensor_uid(),    attributes.scale_tensor_uid(),
          attributes.seq_len_q_tensor_uid(),    attributes.seq_len_kv_tensor_uid(),
+         attributes.cu_seq_len_q_tensor_uid(), attributes.cu_seq_len_kv_tensor_uid(),
          attributes.seed_tensor_uid(),         attributes.offset_tensor_uid(),
          attributes.dropout_mask_tensor_uid(), attributes.dropout_scale_tensor_uid(),
          attributes.page_table_k_tensor_uid(), attributes.page_table_v_tensor_uid(),
@@ -194,6 +195,14 @@ inline std::optional<int64_t> servableRngDump(const MatchContext& context,
         if(tensor != nullptr && tensor->ragged_offset_tensor_uid().has_value())
         {
             others.push_back(*tensor->ragged_offset_tensor_uid());
+        }
+    }
+    if(attributes.stats_tensor_uid().has_value())
+    {
+        const auto* stats = findTensor(context, *attributes.stats_tensor_uid());
+        if(stats != nullptr && stats->ragged_offset_tensor_uid().has_value())
+        {
+            others.push_back(*stats->ragged_offset_tensor_uid());
         }
     }
     if(std::find(others.begin(), others.end(), uid) != others.end())
@@ -407,7 +416,10 @@ inline std::optional<DropoutMaskLaunch>
     const int64_t threads = mask.getIntMetadata(std::string(DROPOUT_MASK_THREADS_FIELD));
     const auto draws = rngDumpDraws(batch, heads, seqLenQ, seqLenKv);
     const auto planes = checkedProduct({batch, heads});
-    if(threads <= 0 || !draws.has_value() || *draws > INT32_LIMIT || !planes.has_value())
+    const bool inRange
+        = threads > 0 && draws.has_value() && *draws <= INT32_LIMIT && planes.has_value();
+    const int64_t gridX = inRange ? (*draws + threads - 1) / threads : 0;
+    if(!inRange || !launchAxisFits(gridX, threads))
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -415,7 +427,7 @@ inline std::optional<DropoutMaskLaunch>
     }
     auto code = buildIngestorKernelCode(kpackLoader, context, mask, dropoutMaskSignature());
     code.setBlockSize(static_cast<unsigned int>(threads), 1, 1);
-    code.setGridSize(static_cast<unsigned int>((*draws + threads - 1) / threads), 1, 1);
+    code.setGridSize(static_cast<unsigned int>(gridX), 1, 1);
     return DropoutMaskLaunch(std::move(code), dump, *planes, seqLenQ, seqLenKv);
 }
 

@@ -1,7 +1,7 @@
 .. meta::
   :description: Programming guide for rocRAND
   :keywords: rocRAND, ROCm, API, documentation, programming, generator types
-  
+
 .. _programmers-guide:
 
 *******************************************************************
@@ -71,7 +71,7 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_PSEUDO_BEST``      The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
     ``ROCRAND_ORDERING_PSEUDO_DEFAULT``   The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
@@ -84,7 +84,7 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_PSEUDO_BEST``      The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
     ``ROCRAND_ORDERING_PSEUDO_DEFAULT``   The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
@@ -96,7 +96,7 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_PSEUDO_BEST``      The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
     ``ROCRAND_ORDERING_PSEUDO_DEFAULT``   The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
@@ -108,7 +108,7 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_PSEUDO_BEST``      The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
     ``ROCRAND_ORDERING_PSEUDO_DEFAULT``   The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
@@ -120,7 +120,7 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_PSEUDO_BEST``      The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
     ``ROCRAND_ORDERING_PSEUDO_DEFAULT``   The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
@@ -131,7 +131,7 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_PSEUDO_BEST``      The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
     ``ROCRAND_ORDERING_PSEUDO_DEFAULT``   The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
@@ -143,7 +143,7 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_PSEUDO_BEST``      The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
     ``ROCRAND_ORDERING_PSEUDO_DEFAULT``   The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
@@ -155,7 +155,7 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_PSEUDO_BEST``      The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
     ``ROCRAND_ORDERING_PSEUDO_DEFAULT``   The same as ``ROCRAND_ORDERING_PSEUDO_LEGACY``.
@@ -167,13 +167,74 @@ All supported orderings for all generators are listed below:
     :widths: auto
 
     ====================================  ====================================================================================================================
-    Ordering                            
+    Ordering
     ====================================  ====================================================================================================================
     ``ROCRAND_ORDERING_QUASI_DEFAULT``    The (scrambled) 32- and 64-bit sobol quasi-random number generators generated the result from :math:`d` dimensions by flattening them into the output. The result at offset :math:`n` in memory is generated from offset :math:`n\;\mathrm{mod}\; d` in dimension :math:`\lfloor n / d \rfloor`, where :math:`d` is the generator's number of dimensions.
     ====================================  ====================================================================================================================
 
-Using rocRAND in HIP Graphs
+.. _change-generator-stream:
+
+Change a generator's stream
 ===========================
+
+A stream is a HIP queue of GPU work that runs in order. For more information about streams, see
+:doc:`Asynchronous concurrent execution <hip:how-to/hip_runtime_api/asynchronous>` in the HIP
+documentation.
+
+A generator created with ``rocrand_create_generator`` or ``rocrand_create_generator_host`` queues all of
+its work, including ``rocrand_initialize_generator`` and every ``rocrand_generate*`` call, on the stream
+set with ``rocrand_set_stream``. These calls return once the work is queued, which is usually before it
+has finished. A host generator created with ``rocrand_create_generator_host_blocking`` instead runs each
+call synchronously on the calling thread and ignores the stream, so this section doesn't apply to it.
+
+When switching from one stream to another, you must complete all work previously queued by the generator
+on the old stream by calling ``hipStreamSynchronize(old_stream)`` before setting the new stream.
+
+.. code-block:: cpp
+
+    // Synchronize the old stream
+    if(hipStreamSynchronize(old_stream) != hipSuccess) return EXIT_FAILURE;
+
+    // Set the generator to use the new stream (must come after synchronization)
+    if(rocrand_set_stream(generator, new_stream) != ROCRAND_STATUS_SUCCESS) return EXIT_FAILURE;
+
+This call to ``hipStreamSynchronize`` is necessary because the generator contains an internal state,
+such as the engine states of a pseudo-random number generator and the Poisson distribution tables,
+that can't be worked on by more than one stream at the same time. ``rocrand_set_stream`` doesn't
+order the new stream after the old one. Without the synchronization, work on the two streams can run
+at the same time and give wrong results without returning an error. For example, a generate call on
+the new stream can repeat the values of the previous call, or return values that don't follow the
+requested distribution. Using a separate output buffer for each stream doesn't prevent this.
+
+If one of the streams is the default (``NULL``) stream and the other was created without the
+``hipStreamNonBlocking`` flag, HIP orders work on them implicitly and the synchronization isn't needed.
+This doesn't apply to streams created with ``hipStreamNonBlocking``, or when the default stream is
+per-thread (for example, when compiling with ``-fgpu-default-stream=per-thread``).
+
+.. note::
+
+   To avoid blocking the host, make the new stream wait for the work queued on the old stream:
+   call ``hipEventRecord(event, old_stream)`` and then ``hipStreamWaitEvent(new_stream, event, 0)``
+   before the next generator call on the new stream.
+
+The same applies to the ``stream()`` member function of the C++ wrapper engines in ``rocrand.hpp``.
+
+Use rocRAND with multiple GPUs
+==============================
+
+A generator belongs to the device that is current when it is created, because its state is
+allocated on that device. Use it only with streams that belong to that same device, including
+the stream passed to ``rocrand_set_stream``.
+
+To use several GPUs, call ``hipSetDevice`` for each device and create one generator per device.
+Distribution objects created with ``rocrand_create_poisson_distribution`` and
+``rocrand_create_discrete_distribution`` are allocated on the current device in the same way,
+so create one of those per device as well.
+
+.. _use-rocrand-hip-graphs:
+
+Use rocRAND in HIP Graphs
+=========================
 
 rocRAND supports capturing the random number generation with HIP Graphs.
 However, the construction, initialization, and cleanup of the generator objects must take place
@@ -181,3 +242,11 @@ outside of the recorded section. See the following example (error handling is om
 
 .. literalinclude:: ../../test/hipgraphs_doc_sample.hpp
     :language: c++
+
+A graph that contains generator calls uses the generator's internal state each time it's launched.
+Each launch runs on the stream passed to ``hipGraphLaunch``, which can differ from the stream set with
+``rocrand_set_stream``. For the same reason as described in :ref:`change-generator-stream`, order
+each launch with all other work that uses the same generator, including generator calls on the
+generator's current stream and other launches of this graph or of other graphs that use the generator.
+For example, launch them all on the same stream, or order the streams with ``hipStreamSynchronize``
+or an event.

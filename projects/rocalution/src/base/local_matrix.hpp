@@ -234,7 +234,9 @@ namespace rocalution
       * \details
       * \p LeaveDataPtr functions have direct access to the raw data via pointers. A
       * LocalMatrix object can leave its raw data to host pointers. This will leave the
-      * LocalMatrix empty.
+      * LocalMatrix empty. \p LeaveDataPtrBCSR returns the block dimension in \p blockdim,
+      * and the matrix keeps it. A matrix that is not BCSR yet is first converted to BCSR
+      * with the block dimension \p blockdim.
       *
       * \par Example
       * \code{.cpp}
@@ -273,7 +275,14 @@ namespace rocalution
         void LeaveDataPtrDENSE(ValueType** val);
         /**@}*/
 
-        /** \brief Clear (free) the matrix */
+        /** \brief Clear (free) the matrix
+      * \note
+      * \p Clear first waits for a pending asynchronous transfer. It cancels a pending
+      * \p MoveToAcceleratorAsync or \p MoveToHostAsync: the matrix stays on its current
+      * backend, and the next \p Sync does nothing. The destructor and the functions that
+      * clear the matrix first, such as the \p Allocate and \p SetDataPtr functions, do the
+      * same.
+      */
         ROCALUTION_EXPORT
         void Clear(void);
 
@@ -812,6 +821,7 @@ namespace rocalution
         /** \brief Move all data (i.e. move the matrix) to the accelerator asynchronously
       * \note
       * Until \p Sync is called, further calls do nothing, and the matrix must not be modified.
+      * \p Clear and the functions that clear the matrix first cancel the move instead.
       */
         ROCALUTION_EXPORT
         virtual void MoveToAcceleratorAsync(void);
@@ -821,6 +831,7 @@ namespace rocalution
         /** \brief Move all data (i.e. move the matrix) to the host asynchronously
       * \note
       * Until \p Sync is called, further calls do nothing, and the matrix must not be modified.
+      * \p Clear and the functions that clear the matrix first cancel the move instead.
       */
         ROCALUTION_EXPORT
         virtual void MoveToHostAsync(void);
@@ -967,7 +978,12 @@ namespace rocalution
         /** \brief Convert the matrix to MCSR structure */
         ROCALUTION_EXPORT
         void ConvertToMCSR(void);
-        /** \brief Convert the matrix to BCSR structure */
+        /** \brief Convert the matrix to BCSR structure
+      * \details
+      * For a matrix that is not BCSR yet, \p blockdim must be greater than 1. A BCSR
+      * matrix keeps its block dimension for a \p blockdim of 1 or less. A matrix whose
+      * sizes are not a multiple of the block dimension falls back to CSR.
+      */
         ROCALUTION_EXPORT
         void ConvertToBCSR(int blockdim);
         /** \brief Convert the matrix to COO structure */
@@ -985,7 +1001,13 @@ namespace rocalution
         /** \brief Convert the matrix to DENSE structure */
         ROCALUTION_EXPORT
         void ConvertToDENSE(void);
-        /** \brief Convert the matrix to specified matrix ID format */
+        /** \brief Convert the matrix to specified matrix ID format
+      * \details
+      * \p blockdim is the block dimension for BCSR. For a matrix that is not BCSR yet, it
+      * must be greater than 1. A BCSR matrix keeps its block dimension for a \p blockdim
+      * of 1 or less. A matrix whose sizes are not a multiple of the block dimension falls
+      * back to CSR.
+      */
         ROCALUTION_EXPORT
         void ConvertTo(unsigned int matrix_format, int blockdim = 1);
 
@@ -1360,6 +1382,10 @@ namespace rocalution
         virtual bool is_accel_(void) const;
 
     private:
+        // Waits for a pending async transfer, and frees the target object of a pending
+        // Move*Async(), so that the matrix stays on its current backend
+        void CancelAsync_(void);
+
         void RSMMExtInterpolation_(const LocalVector<int>&  CFmap,
                                    const LocalVector<bool>& S,
                                    bool                     ext_pe,

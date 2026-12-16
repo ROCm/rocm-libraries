@@ -34,12 +34,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaHeadPad.hpp"
@@ -111,12 +111,19 @@ std::optional<SdpaTile> candidateTile(const KernelDefinition& kernel)
     return SdpaTile{*blockM, *blockN, *dvSplit, *hdPair == 1 ? 2 : 1};
 }
 
-/// The workgroup count `batch_x_qtiles_x_heads_x_dv_split`, or nullopt past int32.
+/// Work-items per workgroup: block_m / WAVE_ROWS row groups of waves_per_row_tile waves.
+int64_t candidateThreads(const SdpaTile& tile)
+{
+    return tile.blockM / WAVE_ROWS * tile.wavesPerRowTile * WAVE_SIZE;
+}
+
+/// The workgroup count `batch_x_qtiles_x_heads_x_dv_split`, or nullopt past int32 workgroups
+/// or 32 bits of work-items.
 std::optional<int64_t> candidateGrid(const SdpaProblem& problem, const SdpaTile& tile)
 {
     const auto queryTiles = (problem.seqLenQ + tile.blockM - 1) / tile.blockM;
     const auto grid = checkedProduct({problem.batch, queryTiles, problem.numHeads, tile.dvSplit});
-    if(!grid.has_value() || *grid > INT32_LIMIT)
+    if(!grid.has_value() || *grid > INT32_LIMIT || !launchAxisFits(*grid, candidateThreads(tile)))
     {
         return std::nullopt;
     }
@@ -202,7 +209,8 @@ const std::vector<KernelArgument>& flydslSdpaRdnaKernelSignature()
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_pointer, s_i64,     s_i64,
         s_i64,     s_i64,     s_i32,     s_i32,     s_pointer, s_i64,     s_pointer, s_pointer,
-        s_pointer, s_pointer, s_pointer, s_pointer, s_i64,     s_i32,     s_f32};
+        s_pointer, s_pointer, s_pointer, s_pointer, s_i64,     s_i32,     s_f32,     s_pointer,
+        s_pointer, s_pointer, s_i64,     s_i64,     s_i64,     s_i64,     s_i64};
     return s_signature;
 }
 
@@ -399,13 +407,10 @@ public:
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "flydsl_sdpa_rdna: launch grid exceeds int32 for kernel '"
+                "flydsl_sdpa_rdna: launch grid exceeds the launch limits for kernel '"
                     + toString(kernel.kernelId) + "'");
         }
-        code.setBlockSize(
-            static_cast<unsigned int>(tile->blockM / WAVE_ROWS * tile->wavesPerRowTile * WAVE_SIZE),
-            1,
-            1);
+        code.setBlockSize(static_cast<unsigned int>(candidateThreads(*tile)), 1, 1);
         code.setGridSize(static_cast<unsigned int>(*gridX), 1, 1);
 
         std::optional<hipdnn_plugin_sdk::ScalarOperand> scaleOperand;
@@ -440,23 +445,15 @@ public:
             biasStrides = ZERO_BIAS_STRIDES;
         }
 
-        // Packed (THD) sequences (kernel modification 29): a batch's base is its first
-        // token's row times the batch stride, so each operand's batch stride is its sequence
-        // stride (the LSE is packed through Q's table alike, as the graph match requires).
-        std::array<OperandStrides, 5> strides{
+        // Each operand keeps its own strides; launch() passes explicit mul_* arguments
+        // (ragged_offset_multiplier when packed, strides[i].batch when dense).
+        const std::array<OperandStrides, 5> strides{
             stridesOf(q),
             stridesOf(k),
             stridesOf(v),
             stridesOf(o),
             binding.stats == NO_STATS ? OperandStrides{}
                                       : stridesOf(requireTensor(context, binding.stats))};
-        if(binding.packed())
-        {
-            for(auto& operand : strides)
-            {
-                operand.batch = operand.sequence;
-            }
-        }
 
         // The RNG dump's writer (FlydslSdpaRngDump.hpp), when the graph names a dump.
         auto dropoutMask = prepareDropoutMask(_kpackLoader,
@@ -521,20 +518,24 @@ public:
                                  "flydsl_sdpa_rdna");
         }
         void* sink = optionalBuffer(binding.sink, deviceBuffers, numDeviceBuffers);
-        // The head stride, with bit 32 set for the FLOAT sink (kernel modification 31).
-        const int64_t sinkStride
-            = rdnaSinkStrideArgument(binding.sinkStride, binding.sink != NO_SINK);
+        // The head stride, with bit 32 set for a FLOAT sink (kernel modification 31).
+        const int64_t sinkStride = rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat);
         // Each batch's lengths under padding; null (the launch's lengths) for a dense graph.
         // seq_len_kv alone over packed sequences: the query lengths are Q's table one entry on
         // (queryLengthsArgument).
         void* seqLenQ
             = queryLengthsArgument(optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers),
                                    binding.seqLenQ,
-                                   binding.raggedOffsetQ);
+                                   binding.raggedOffsetQ,
+                                   binding.queryCumulative);
         void* seqLenKv = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
-        // Each packed sequence's token range (kernel modification 29); null when not packed.
+        // Each packed sequence's token range; null when not packed.
         void* rowOffQ = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
-        void* rowOffKv = optionalBuffer(binding.raggedOffsetKv, deviceBuffers, numDeviceBuffers);
+        void* rowOffK = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        void* rowOffV = optionalBuffer(binding.raggedOffsetV, deviceBuffers, numDeviceBuffers);
+        void* rowOffO = optionalBuffer(binding.raggedOffsetO, deviceBuffers, numDeviceBuffers);
+        void* rowOffLse
+            = optionalBuffer(binding.raggedOffsetStats, deviceBuffers, numDeviceBuffers);
         // Read by a has_dropout object only (kernel modification 27).
         const auto dropout = philoxLaunchArgs(binding,
                                               preparedSdpa.philox(),
@@ -545,6 +546,11 @@ public:
 
         const auto& s = preparedSdpa.strides();
         const auto& b = preparedSdpa.biasStrides();
+        const int64_t mulQ = binding.packed() ? binding.mulQ : s[0].batch;
+        const int64_t mulK = binding.packed() ? binding.mulK : s[1].batch;
+        const int64_t mulV = binding.packed() ? binding.mulV : s[2].batch;
+        const int64_t mulO = binding.packed() ? binding.mulO : s[3].batch;
+        const int64_t mulLse = binding.packed() ? binding.mulStats : s[4].batch;
 
         // Changing this argument list means changing flydslSdpaRdnaKernelSignature() with it.
         preparedSdpa.kernelForStream(handle.getStream())
@@ -590,12 +596,20 @@ public:
                     seqLenQ,
                     seqLenKv,
                     rowOffQ,
-                    rowOffKv,
+                    rowOffK,
                     dropout.seed,
                     dropout.offset1,
                     dropout.offset2,
                     dropout.threshold,
-                    dropout.scale);
+                    dropout.scale,
+                    rowOffV,
+                    rowOffO,
+                    rowOffLse,
+                    mulQ,
+                    mulK,
+                    mulV,
+                    mulO,
+                    mulLse);
         // The keep mask the launch above applied, on its stream after it.
         if(preparedSdpa.dropoutMask().has_value())
         {
@@ -639,7 +653,7 @@ namespace
 /// graph reaches the engine's own handler unchanged.
 const flydsl_sdpa::HeadPadDispatchHandler& flydslSdpaRdnaDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(flydslSdpaRdnaKpackModuleCache());
     static const FlydslSdpaRdnaDispatchHandler s_engineHandler(s_kernelCompiler, s_kpackLoader);
     static const flydsl_sdpa::HeadPadDispatchHandler s_dispatchHandler(s_engineHandler,

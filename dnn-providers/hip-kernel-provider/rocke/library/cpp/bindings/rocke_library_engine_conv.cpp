@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "conv_glue.hpp"
 #include "family_glue.hpp"
 
 extern "C" {
@@ -38,13 +39,18 @@ extern "C" {
 #include "rocke/instance_conv_direct_dgrad_pp_mfma.h"
 #include "rocke/instance_conv_direct_dgrad_wmma.h"
 #include "rocke/instance_conv_direct_dw_fwd_wmma.h"
+#include "rocke/instance_conv_direct_dw_wgrad_wmma.h"
 #include "rocke/instance_conv_direct_fwd_flex_mfma.h"
 #include "rocke/instance_conv_direct_fwd_gstream_wmma.h"
 #include "rocke/instance_conv_direct_fwd_pp_mfma.h"
+#include "rocke/instance_conv_direct_fwd_rr_mfma.h"
+#include "rocke/instance_conv_direct_fwd_tap1d_mfma.h"
 #include "rocke/instance_conv_direct_fwd_tapouter_wmma.h"
 #include "rocke/instance_conv_direct_fwd_wmma.h"
 #include "rocke/instance_conv_direct_grouped.h"
+#include "rocke/instance_conv_direct_grouped_wgrad_wmma.h"
 #include "rocke/instance_conv_direct_nongrouped.h"
+#include "rocke/instance_conv_direct_wgrad_wmma.h"
 #include "rocke/instance_conv_fwd_small_mfma.h"
 #include "rocke/instance_conv_fwd_small_wmma.h"
 #include "rocke/instance_conv_fwd_split_k_reduce.h"
@@ -65,60 +71,34 @@ namespace
 
 using rocke_bind::dict_bool;
 using rocke_bind::dict_int;
+using rocke_bind::dict_spec_flag;
+using rocke_bind::dict_spec_optional_real;
+using rocke_bind::dict_spec_real;
 using rocke_bind::dict_str;
 using rocke_bind::serialize_kernel;
 using rocke_bind::take_lowered;
 using rocke_bind::verify_kernel;
-
-/* ======================= conv: shared problem ======================= */
-
-/* Fill a rocke_conv_problem_t from a "problem" sub-dict (used by
- * conv_implicit_gemm and img2col, which share the same field set). */
-void fill_conv_problem(rocke_conv_problem_t* p, const py::dict& d)
-{
-    p->N = dict_int(d, "N", p->N);
-    p->Hi = dict_int(d, "Hi", p->Hi);
-    p->Wi = dict_int(d, "Wi", p->Wi);
-    p->C = dict_int(d, "C", p->C);
-    p->K = dict_int(d, "K", p->K);
-    p->Y = dict_int(d, "Y", p->Y);
-    p->X = dict_int(d, "X", p->X);
-    p->sH = dict_int(d, "sH", p->sH);
-    p->sW = dict_int(d, "sW", p->sW);
-    p->pH = dict_int(d, "pH", p->pH);
-    p->pW = dict_int(d, "pW", p->pW);
-    p->dH = dict_int(d, "dH", p->dH);
-    p->dW = dict_int(d, "dW", p->dW);
-    p->groups = dict_int(d, "groups", p->groups);
-    p->is_3d = dict_bool(d, "is_3d", p->is_3d);
-    p->Di = dict_int(d, "Di", p->Di);
-    p->Z = dict_int(d, "Z", p->Z);
-    p->sD = dict_int(d, "sD", p->sD);
-    p->pD = dict_int(d, "pD", p->pD);
-    p->dD = dict_int(d, "dD", p->dD);
-}
+using rocke_conv_bind::fill_conv_problem;
 
 /* ========================= conv_implicit_gemm ======================= */
 
+/* The Python class whose fields fill_conv_acc_epilogue reads; a refusal names
+ * it, as its __post_init__ does. */
+constexpr const char* CONV_ACC_EPILOGUE_OWNER = "ConvAccumulatorEpilogue";
+
 /* ConvAccumulatorEpilogue dict {bias, scale, relu, clamp_min, clamp_max}
- * (clamp_* None => unset). Absent keys keep the identity default. */
+ * (clamp_* None => unset). Absent keys keep the identity default. Each field is
+ * refused as the Python epilogue refuses it: relu must be a bool, bias and scale
+ * real numbers, and the bounds real numbers or None. */
 void fill_conv_acc_epilogue(rocke_conv_acc_epilogue_t* e, const py::dict& d)
 {
-    if(d.contains("bias") && !d["bias"].is_none())
-        e->bias = d["bias"].cast<double>();
-    if(d.contains("scale") && !d["scale"].is_none())
-        e->scale = d["scale"].cast<double>();
-    e->relu = dict_bool(d, "relu", e->relu);
-    if(d.contains("clamp_min") && !d["clamp_min"].is_none())
-    {
-        e->has_clamp_min = true;
-        e->clamp_min = d["clamp_min"].cast<double>();
-    }
-    if(d.contains("clamp_max") && !d["clamp_max"].is_none())
-    {
-        e->has_clamp_max = true;
-        e->clamp_max = d["clamp_max"].cast<double>();
-    }
+    e->bias = dict_spec_real(d, CONV_ACC_EPILOGUE_OWNER, "bias", e->bias);
+    e->scale = dict_spec_real(d, CONV_ACC_EPILOGUE_OWNER, "scale", e->scale);
+    e->relu = dict_spec_flag(d, CONV_ACC_EPILOGUE_OWNER, "relu", e->relu);
+    e->has_clamp_min
+        = dict_spec_optional_real(d, CONV_ACC_EPILOGUE_OWNER, "clamp_min", e->clamp_min);
+    e->has_clamp_max
+        = dict_spec_optional_real(d, CONV_ACC_EPILOGUE_OWNER, "clamp_max", e->clamp_max);
 }
 
 rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
@@ -171,6 +151,12 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     s.async_dma = dict_bool(d, "async_dma", s.async_dma);
     s.unroll_k = dict_bool(d, "unroll_k", s.unroll_k);
+    /* The register-prefetch K loop; dropped, the engine would build the plain
+     * loop under the spec's name. */
+    s.prefetch_global_regs
+        = dict_spec_flag(d, "ImplicitGemmConvSpec", "prefetch_global_regs", s.prefetch_global_regs);
+    s.patch = dict_spec_flag(d, "ImplicitGemmConvSpec", "patch", s.patch);
+    s.dtl = dict_spec_flag(d, "ImplicitGemmConvSpec", "dtl", s.dtl);
     if(d.contains("lds_k_pad") && !d["lds_k_pad"].is_none())
     {
         s.has_lds_k_pad = true;
@@ -818,36 +804,8 @@ py::tuple conv_direct_fwd_smallk_mfma_describe(const py::dict& d, const std::str
  * FwdPpMfmaSpec with the problem nested. */
 rocke_fwd_pp_mfma_spec_t fpp_build_spec(const py::dict& d, std::deque<std::string>& store)
 {
-    auto keep = [&](const std::string& s) -> const char* {
-        store.push_back(s);
-        return store.back().c_str();
-    };
     rocke_fwd_pp_mfma_spec_t s = rocke_fwd_pp_mfma_spec_default();
-    if(!d.contains("problem") || !py::isinstance<py::dict>(d["problem"]))
-        throw py::value_error("FwdPpMfmaSpec requires a problem dictionary");
-    {
-        py::dict pd = d["problem"].cast<py::dict>();
-        const char* required[] = {"N", "H", "W", "groups", "cpg", "kpg"};
-        for(const char* key : required)
-        {
-            if(!pd.contains(key))
-                throw py::value_error(std::string("FwdPpMfmaSpec.problem requires ") + key);
-        }
-        std::string v;
-        fill_direct_conv_problem(&s.problem, pd);
-        /* dict_str reads None as absent. An explicit None dtype is rejected
-         * (Python's validator refuses it) rather than read as the fp16
-         * default; only an omitted dtype takes the default. */
-        if(pd.contains("dtype") && pd["dtype"].is_none())
-            throw py::value_error("FwdPpMfmaSpec.problem.dtype must be a string, not None");
-        if(dict_str(pd, "dtype", v))
-            s.problem.dtype = keep(v);
-    }
-    {
-        std::string v;
-        if(dict_str(d, "name", v))
-            s.name = keep(v);
-    }
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdPpMfmaSpec");
     s.block_k = dict_int(d, "block_k", s.block_k);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     return s;
@@ -912,38 +870,25 @@ py::tuple conv_direct_fwd_pp_mfma_describe(const py::dict& d, const std::string&
  * mirrors FwdFlexMfmaSpec with the problem nested. */
 rocke_fwd_flex_mfma_spec_t ffx_build_spec(const py::dict& d, std::deque<std::string>& store)
 {
-    auto keep = [&](const std::string& s) -> const char* {
-        store.push_back(s);
-        return store.back().c_str();
-    };
     rocke_fwd_flex_mfma_spec_t s = rocke_fwd_flex_mfma_spec_default();
-    if(!d.contains("problem") || !py::isinstance<py::dict>(d["problem"]))
-        throw py::value_error("FwdFlexMfmaSpec requires a problem dictionary");
-    {
-        py::dict pd = d["problem"].cast<py::dict>();
-        const char* required[] = {"N", "H", "W", "groups", "cpg", "kpg"};
-        for(const char* key : required)
-        {
-            if(!pd.contains(key))
-                throw py::value_error(std::string("FwdFlexMfmaSpec.problem requires ") + key);
-        }
-        std::string v;
-        fill_direct_conv_problem(&s.problem, pd);
-        /* dict_str reads None as absent. An explicit None dtype is rejected
-         * (Python's validator refuses it) rather than read as the fp16
-         * default; only an omitted dtype takes the default. */
-        if(pd.contains("dtype") && pd["dtype"].is_none())
-            throw py::value_error("FwdFlexMfmaSpec.problem.dtype must be a string, not None");
-        if(dict_str(pd, "dtype", v))
-            s.problem.dtype = keep(v);
-    }
-    {
-        std::string v;
-        if(dict_str(d, "name", v))
-            s.name = keep(v);
-    }
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdFlexMfmaSpec");
     s.bk = dict_int(d, "bk", s.bk);
     s.split_c = dict_int(d, "split_c", s.split_c);
+    s.xcd = dict_int(d, "xcd", s.xcd);
+    s.kmaj = dict_bool(d, "kmaj", s.kmaj);
+    s.c_tail = dict_bool(d, "c_tail", s.c_tail);
+    s.bx = dict_int(d, "bx", s.bx);
+    s.cs = dict_int(d, "cs", s.cs);
+    s.wt = dict_bool(d, "wt", s.wt);
+    s.ds = dict_bool(d, "ds", s.ds);
+    s.h1 = dict_bool(d, "h1", s.h1);
+    s.zf = dict_bool(d, "zf", s.zf);
+    s.zl = dict_int(d, "zl", s.zl);
+    s.k_tail = dict_bool(d, "k_tail", s.k_tail);
+    s.flat = dict_bool(d, "flat", s.flat);
+    s.xt8 = dict_bool(d, "xt8", s.xt8);
+    s.grp = dict_bool(d, "grp", s.grp);
+    s.sw = dict_bool(d, "sw", s.sw);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     return s;
 }
@@ -1001,6 +946,218 @@ py::tuple conv_direct_fwd_flex_mfma_describe(const py::dict& d, const std::strin
     }
     return py::make_tuple(
         ok, std::string(reason), std::string(name), py::make_tuple(grid[0], grid[1], grid[2]), ws);
+}
+
+/* ======================== conv_direct_fwd_rr_mfma ======================= */
+
+/* Rows-in-registers MFMA direct forward (gfx950). The dict mirrors
+ * FwdRrMfmaSpec with the problem nested. */
+rocke_fwd_rr_mfma_spec_t frr_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    rocke_fwd_rr_mfma_spec_t s = rocke_fwd_rr_mfma_spec_default();
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdRrMfmaSpec");
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.kw16 = dict_int(d, "kw16", s.kw16);
+    s.odd_c = dict_bool(d, "odd_c", s.odd_c);
+    s.c64 = dict_bool(d, "c64", s.c64);
+    s.unfold = dict_bool(d, "unfold", s.unfold);
+    s.k4w = dict_bool(d, "k4w", s.k4w);
+    s.c_tail = dict_bool(d, "c_tail", s.c_tail);
+    s.one_c = dict_bool(d, "one_c", s.one_c);
+    s.grp = dict_bool(d, "grp", s.grp);
+    s.xcd = dict_bool(d, "xcd", s.xcd);
+    s.chunk = dict_bool(d, "chunk", s.chunk);
+    return s;
+}
+
+std::string conv_direct_fwd_rr_mfma_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_fwd_rr_mfma_spec_t s = frr_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_fwd_rr_mfma_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_direct_fwd_rr_mfma_lower_llvm");
+}
+
+std::string conv_direct_fwd_rr_mfma_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_direct_fwd_rr_mfma_serialize_ir",
+                                rocke_fwd_rr_mfma_spec_t,
+                                frr_build_spec,
+                                rocke_build_fwd_rr_mfma_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_direct_fwd_rr_mfma_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_direct_fwd_rr_mfma_verify",
+                             rocke_fwd_rr_mfma_spec_t,
+                             frr_build_spec,
+                             rocke_build_fwd_rr_mfma_new(&b, &s, arch.c_str()));
+}
+
+/* fwd_rr_mfma_reason + kernel_name / grid / workspace_bytes in one call:
+ * -> (ok, reason, kernel_name, (gx, gy, gz), workspace_bytes). */
+py::tuple conv_direct_fwd_rr_mfma_describe(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_fwd_rr_mfma_spec_t s = frr_build_spec(d, store);
+    char reason[512];
+    char name[512];
+    int grid[3] = {0, 0, 0};
+    long long ws = 0;
+    bool ok = rocke_fwd_rr_mfma_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    if(rocke_fwd_rr_mfma_kernel_name(&s, name, sizeof name) != ROCKE_OK)
+        name[0] = '\0';
+    if(ok)
+    {
+        rocke_fwd_rr_mfma_grid(&s, grid);
+        ws = rocke_fwd_rr_mfma_workspace_bytes(&s);
+    }
+    return py::make_tuple(
+        ok, std::string(reason), std::string(name), py::make_tuple(grid[0], grid[1], grid[2]), ws);
+}
+
+/* The weight-format helper of the rr forward. The dict mirrors FwdRrWfmtSpec
+ * with the problem nested. */
+rocke_fwd_rr_wfmt_spec_t frw_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    rocke_fwd_rr_wfmt_spec_t s = rocke_fwd_rr_wfmt_spec_default();
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdRrWfmtSpec");
+    s.threads = dict_int(d, "threads", s.threads);
+    s.kw16 = dict_int(d, "kw16", s.kw16);
+    s.fw = dict_int(d, "fw", s.fw);
+    s.nwk = dict_int(d, "nwk", s.nwk);
+    s.dg = dict_bool(d, "dg", s.dg);
+    return s;
+}
+
+std::string conv_direct_fwd_rr_wfmt_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_fwd_rr_wfmt_spec_t s = frw_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_fwd_rr_wfmt_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_direct_fwd_rr_wfmt_lower_llvm");
+}
+
+std::string conv_direct_fwd_rr_wfmt_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_direct_fwd_rr_wfmt_serialize_ir",
+                                rocke_fwd_rr_wfmt_spec_t,
+                                frw_build_spec,
+                                rocke_build_fwd_rr_wfmt_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_direct_fwd_rr_wfmt_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_direct_fwd_rr_wfmt_verify",
+                             rocke_fwd_rr_wfmt_spec_t,
+                             frw_build_spec,
+                             rocke_build_fwd_rr_wfmt_new(&b, &s, arch.c_str()));
+}
+
+/* fwd_rr_wfmt_reason + kernel_name / grid in one call:
+ * -> (ok, reason, kernel_name, (gx, gy, gz)). */
+py::tuple conv_direct_fwd_rr_wfmt_describe(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_fwd_rr_wfmt_spec_t s = frw_build_spec(d, store);
+    char reason[512];
+    char name[512];
+    int grid[3] = {0, 0, 0};
+    bool ok = rocke_fwd_rr_wfmt_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    if(rocke_fwd_rr_wfmt_kernel_name(&s, name, sizeof name) != ROCKE_OK)
+        name[0] = '\0';
+    if(ok)
+        rocke_fwd_rr_wfmt_grid(&s, grid);
+    return py::make_tuple(
+        ok, std::string(reason), std::string(name), py::make_tuple(grid[0], grid[1], grid[2]));
+}
+
+/* ====================== conv_direct_fwd_tap1d_mfma ====================== */
+
+/* 1-D tap-reuse MFMA direct forward (gfx950). The dict mirrors
+ * FwdTap1dMfmaSpec with the problem nested. */
+rocke_fwd_tap1d_mfma_spec_t ftp_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    rocke_fwd_tap1d_mfma_spec_t s = rocke_fwd_tap1d_mfma_spec_default();
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdTap1dMfmaSpec");
+    s.bk = dict_int(d, "bk", s.bk);
+    s.nwv = dict_int(d, "nwv", s.nwv);
+    s.seg = dict_int(d, "seg", s.seg);
+    s.ck = dict_int(d, "ck", s.ck);
+    s.one = dict_bool(d, "one", s.one);
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    return s;
+}
+
+std::string conv_direct_fwd_tap1d_mfma_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_fwd_tap1d_mfma_spec_t s = ftp_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_fwd_tap1d_mfma_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_direct_fwd_tap1d_mfma_lower_llvm");
+}
+
+std::string conv_direct_fwd_tap1d_mfma_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_direct_fwd_tap1d_mfma_serialize_ir",
+                                rocke_fwd_tap1d_mfma_spec_t,
+                                ftp_build_spec,
+                                rocke_build_fwd_tap1d_mfma_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_direct_fwd_tap1d_mfma_verify(const py::dict& d,
+                                                           const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_direct_fwd_tap1d_mfma_verify",
+                             rocke_fwd_tap1d_mfma_spec_t,
+                             ftp_build_spec,
+                             rocke_build_fwd_tap1d_mfma_new(&b, &s, arch.c_str()));
+}
+
+/* fwd_tap1d_mfma_reason + kernel_name / grid / lds_bytes in one call:
+ * -> (ok, reason, kernel_name, (gx, gy, gz), lds_bytes). */
+py::tuple conv_direct_fwd_tap1d_mfma_describe(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_fwd_tap1d_mfma_spec_t s = ftp_build_spec(d, store);
+    char reason[512];
+    char name[512];
+    int grid[3] = {0, 0, 0};
+    long long lds = 0;
+    bool ok = rocke_fwd_tap1d_mfma_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    if(rocke_fwd_tap1d_mfma_kernel_name(&s, name, sizeof name) != ROCKE_OK)
+        name[0] = '\0';
+    if(ok)
+    {
+        rocke_fwd_tap1d_mfma_grid(&s, grid);
+        lds = rocke_fwd_tap1d_mfma_lds_bytes(&s);
+    }
+    return py::make_tuple(
+        ok, std::string(reason), std::string(name), py::make_tuple(grid[0], grid[1], grid[2]), lds);
 }
 
 /* ======================== conv_direct_dw_fwd_wmma ======================== */
@@ -1068,6 +1225,77 @@ py::tuple conv_direct_dw_fwd_wmma_describe(const py::dict& d, const std::string&
                           std::string(name),
                           py::make_tuple(grid[0], grid[1], grid[2]),
                           rocke_direct_dw_fwd_wmma_lds_bytes(&s));
+}
+
+/* ======================= conv_direct_dw_wgrad_wmma ======================= */
+
+/* Toeplitz WMMA depthwise wgrad (gfx1250). The dict mirrors DwWgradWmmaSpec
+ * with the problem nested (pad_w included). */
+rocke_direct_dw_wgrad_wmma_spec_t dww_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    rocke_direct_dw_wgrad_wmma_spec_t s = rocke_direct_dw_wgrad_wmma_spec_default();
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "DwWgradWmmaSpec");
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.waves = dict_int(d, "waves", s.waves);
+    s.tile_q = dict_int(d, "tile_q", s.tile_q);
+    s.rows = dict_int(d, "rows", s.rows);
+    s.target_blocks = dict_int(d, "target_blocks", s.target_blocks);
+    s.ws_replicas = dict_int(d, "ws_replicas", s.ws_replicas);
+    s.prefetch = dict_bool(d, "prefetch", s.prefetch);
+    return s;
+}
+
+std::string conv_direct_dw_wgrad_wmma_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_direct_dw_wgrad_wmma_spec_t s = dww_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_direct_dw_wgrad_wmma_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_direct_dw_wgrad_wmma_lower_llvm");
+}
+
+std::string conv_direct_dw_wgrad_wmma_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_direct_dw_wgrad_wmma_serialize_ir",
+                                rocke_direct_dw_wgrad_wmma_spec_t,
+                                dww_build_spec,
+                                rocke_build_direct_dw_wgrad_wmma_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_direct_dw_wgrad_wmma_verify(const py::dict& d,
+                                                          const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_direct_dw_wgrad_wmma_verify",
+                             rocke_direct_dw_wgrad_wmma_spec_t,
+                             dww_build_spec,
+                             rocke_build_direct_dw_wgrad_wmma_new(&b, &s, arch.c_str()));
+}
+
+/* -> (ok, reason, kernel_name, (gx, gy, gz), lds_bytes). */
+py::tuple conv_direct_dw_wgrad_wmma_describe(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_direct_dw_wgrad_wmma_spec_t s = dww_build_spec(d, store);
+    char reason[512];
+    char name[512];
+    int grid[3] = {0, 0, 0};
+    bool ok = rocke_direct_dw_wgrad_wmma_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    if(rocke_direct_dw_wgrad_wmma_kernel_name(&s, name, sizeof name) != ROCKE_OK)
+        name[0] = '\0';
+    if(ok)
+        rocke_direct_dw_wgrad_wmma_grid(&s, grid);
+    return py::make_tuple(ok,
+                          std::string(reason),
+                          std::string(name),
+                          py::make_tuple(grid[0], grid[1], grid[2]),
+                          rocke_direct_dw_wgrad_wmma_lds_bytes(&s));
 }
 
 /* ===================== conv_direct_fwd_gstream_wmma ====================== */
@@ -1481,6 +1709,10 @@ rocke_direct_dgrad_wmma_spec_t ddgw_build_spec(const py::dict& d, std::deque<std
     s.pack_groups = dict_int(d, "pack_groups", s.pack_groups);
     s.split_barrier = dict_bool(d, "split_barrier", s.split_barrier);
     s.wave_epilogue = dict_bool(d, "wave_epilogue", s.wave_epilogue);
+    s.pingpong = dict_bool(d, "pingpong", s.pingpong);
+    s.pp_group = dict_int(d, "pp_group", s.pp_group);
+    s.row_ring = dict_bool(d, "row_ring", s.row_ring);
+    s.tap_ring = dict_bool(d, "tap_ring", s.tap_ring);
     return s;
 }
 
@@ -1537,42 +1769,94 @@ py::tuple conv_direct_dgrad_wmma_describe(const py::dict& d, const std::string& 
                           rocke_direct_dgrad_wmma_lds_bytes(&s));
 }
 
+/* ======================== conv_direct_wgrad_wmma ========================== */
+
+/* Wave32 WMMA dense direct wgrad (gfx1250). The dict mirrors
+ * DirectWgradWmmaSpec with the problem nested. */
+rocke_direct_wgrad_wmma_spec_t dwgw_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    rocke_direct_wgrad_wmma_spec_t s = rocke_direct_wgrad_wmma_spec_default();
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "DirectWgradWmmaSpec");
+    s.waves_k = dict_int(d, "waves_k", s.waves_k);
+    s.waves_c = dict_int(d, "waves_c", s.waves_c);
+    s.tiles_k = dict_int(d, "tiles_k", s.tiles_k);
+    s.tiles_c = dict_int(d, "tiles_c", s.tiles_c);
+    s.q_steps = dict_int(d, "q_steps", s.q_steps);
+    s.stages = dict_int(d, "stages", s.stages);
+    s.target_blocks = dict_int(d, "target_blocks", s.target_blocks);
+    s.prefetch = dict_bool(d, "prefetch", s.prefetch);
+    s.pad = dict_int(d, "pad", s.pad);
+    s.sched = dict_bool(d, "sched", s.sched);
+    s.xcd = dict_int(d, "xcd", s.xcd);
+    s.tdm = dict_bool(d, "tdm", s.tdm);
+    s.rows = dict_int(d, "rows", s.rows);
+    return s;
+}
+
+std::string conv_direct_wgrad_wmma_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_direct_wgrad_wmma_spec_t s = dwgw_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_direct_wgrad_wmma_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_direct_wgrad_wmma_lower_llvm");
+}
+
+std::string conv_direct_wgrad_wmma_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_direct_wgrad_wmma_serialize_ir",
+                                rocke_direct_wgrad_wmma_spec_t,
+                                dwgw_build_spec,
+                                rocke_build_direct_wgrad_wmma_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_direct_wgrad_wmma_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_direct_wgrad_wmma_verify",
+                             rocke_direct_wgrad_wmma_spec_t,
+                             dwgw_build_spec,
+                             rocke_build_direct_wgrad_wmma_new(&b, &s, arch.c_str()));
+}
+
+/* is_valid_direct_wgrad_wmma_spec + kernel_name / launch geometry / lds_bytes
+ * in one call: -> (ok, reason, kernel_name, (gx, gy, gz), (bx, by, bz),
+ * lds_bytes). The geometry is (0, 0, 0) for a rejected spec. */
+py::tuple conv_direct_wgrad_wmma_describe(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_direct_wgrad_wmma_spec_t s = dwgw_build_spec(d, store);
+    char reason[512];
+    char name[512];
+    long long grid[3] = {0, 0, 0};
+    int block[3] = {0, 0, 0};
+    bool ok = rocke_direct_wgrad_wmma_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    if(rocke_direct_wgrad_wmma_kernel_name(&s, name, sizeof name) != ROCKE_OK)
+        name[0] = '\0';
+    if(ok)
+        rocke_direct_wgrad_wmma_launch_geometry(&s, grid, block);
+    return py::make_tuple(ok,
+                          std::string(reason),
+                          std::string(name),
+                          py::make_tuple(grid[0], grid[1], grid[2]),
+                          py::make_tuple(block[0], block[1], block[2]),
+                          rocke_direct_wgrad_wmma_lds_bytes(&s));
+}
+
 /* ======================== conv_direct_dgrad_pp_mfma ======================= */
 
 /* LDS-DMA ping-pong MFMA direct dgrad (gfx950). The dict mirrors
  * DgradPpMfmaSpec with the (transposed, forward-pass) problem nested. */
 rocke_dgrad_pp_mfma_spec_t ddpp_build_spec(const py::dict& d, std::deque<std::string>& store)
 {
-    auto keep = [&](const std::string& s) -> const char* {
-        store.push_back(s);
-        return store.back().c_str();
-    };
     rocke_dgrad_pp_mfma_spec_t s = rocke_dgrad_pp_mfma_spec_default();
-    if(!d.contains("problem") || !py::isinstance<py::dict>(d["problem"]))
-        throw py::value_error("DgradPpMfmaSpec requires a problem dictionary");
-    {
-        py::dict pd = d["problem"].cast<py::dict>();
-        const char* required[] = {"N", "H", "W", "groups", "cpg", "kpg"};
-        for(const char* key : required)
-        {
-            if(!pd.contains(key))
-                throw py::value_error(std::string("DgradPpMfmaSpec.problem requires ") + key);
-        }
-        std::string v;
-        fill_direct_conv_problem(&s.problem, pd);
-        /* dict_str reads None as absent. An explicit None dtype is rejected
-         * (Python's validator refuses it) rather than read as the fp16
-         * default; only an omitted dtype takes the default. */
-        if(pd.contains("dtype") && pd["dtype"].is_none())
-            throw py::value_error("DgradPpMfmaSpec.problem.dtype must be a string, not None");
-        if(dict_str(pd, "dtype", v))
-            s.problem.dtype = keep(v);
-    }
-    {
-        std::string v;
-        if(dict_str(d, "name", v))
-            s.name = keep(v);
-    }
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "DgradPpMfmaSpec");
     s.block_k = dict_int(d, "block_k", s.block_k);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     return s;
@@ -1951,7 +2235,8 @@ rocke_implicit_gemm_conv_wgrad_spec_t conv_wgrad_build_spec(const py::dict& d,
     s.ws_replicas = dict_int(d, "ws_replicas", s.ws_replicas);
     s.prefetch_addr = dict_bool(d, "prefetch_addr", s.prefetch_addr);
     s.register_prefetch = dict_bool(d, "register_prefetch", s.register_prefetch);
-    s.prefetch_global_regs = dict_bool(d, "prefetch_global_regs", s.prefetch_global_regs);
+    s.prefetch_global_regs
+        = dict_spec_flag(d, "WgradConvSpec", "prefetch_global_regs", s.prefetch_global_regs);
     s.streamk_ctas = dict_int(d, "streamk_ctas", s.streamk_ctas);
     s.group_merge = dict_int(d, "group_merge", s.group_merge);
     s.async_dma = dict_bool(d, "async_dma", s.async_dma);
@@ -2133,6 +2418,95 @@ std::vector<std::string> conv_wgrad_reduce_verify(const py::dict& d, const std::
                              rocke_build_wgrad_workspace_reduce_new(&b, &s, arch.c_str()));
 }
 
+/* ===================== conv_direct_grouped_wgrad_wmma ===================== */
+
+/* Wave32 WMMA grouped direct wgrad (gfx1250, cpg = kpg in {4, 8}) into
+ * partial slots. The dict mirrors GroupedWgradWmmaSpec with the problem
+ * nested. */
+rocke_grouped_wgrad_wmma_spec_t gwgw_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    rocke_grouped_wgrad_wmma_spec_t s = rocke_grouped_wgrad_wmma_spec_default();
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "GroupedWgradWmmaSpec");
+    s.waves_c = dict_int(d, "waves_c", s.waves_c);
+    s.q_steps = dict_int(d, "q_steps", s.q_steps);
+    s.rows_per_chunk = dict_int(d, "rows_per_chunk", s.rows_per_chunk);
+    s.target_blocks = dict_int(d, "target_blocks", s.target_blocks);
+    s.stages = dict_int(d, "stages", s.stages);
+    return s;
+}
+
+std::string conv_direct_grouped_wgrad_wmma_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_grouped_wgrad_wmma_spec_t s = gwgw_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_grouped_wgrad_wmma_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(
+        st, ll, err, "rocke_library_engine.conv_direct_grouped_wgrad_wmma_lower_llvm");
+}
+
+std::string conv_direct_grouped_wgrad_wmma_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_direct_grouped_wgrad_wmma_serialize_ir",
+                                rocke_grouped_wgrad_wmma_spec_t,
+                                gwgw_build_spec,
+                                rocke_build_grouped_wgrad_wmma_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_direct_grouped_wgrad_wmma_verify(const py::dict& d,
+                                                               const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_direct_grouped_wgrad_wmma_verify",
+                             rocke_grouped_wgrad_wmma_spec_t,
+                             gwgw_build_spec,
+                             rocke_build_grouped_wgrad_wmma_new(&b, &s, arch.c_str()));
+}
+
+/* is_valid_grouped_wgrad_wmma_spec + kernel_name / grid / lds_bytes and the
+ * fold contract in one call: -> (ok, reason, kernel_name, (gx, gy, gz),
+ * (bx, by, bz), lds_bytes, n_partitions, workspace_bytes, fold_taps,
+ * fold_channels). The grid, block and fold contract are zero for a rejected
+ * spec. */
+py::tuple conv_direct_grouped_wgrad_wmma_describe(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_grouped_wgrad_wmma_spec_t s = gwgw_build_spec(d, store);
+    char reason[512];
+    char name[512];
+    int grid[3] = {0, 0, 0};
+    int block[3] = {0, 0, 0};
+    long n_parts = 0;
+    long long ws_bytes = 0, taps = 0, chans = 0;
+    bool ok = rocke_grouped_wgrad_wmma_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
+    if(rocke_grouped_wgrad_wmma_kernel_name(&s, name, sizeof name) != ROCKE_OK)
+        name[0] = '\0';
+    if(ok) /* a rejected spec may have no channel tiles */
+    {
+        rocke_grouped_wgrad_wmma_launch_geometry(&s, grid, block);
+        n_parts = rocke_grouped_wgrad_wmma_n_partitions(&s);
+        ws_bytes = rocke_grouped_wgrad_wmma_workspace_bytes(&s);
+        taps = rocke_grouped_wgrad_wmma_fold_taps(&s);
+        chans = rocke_grouped_wgrad_wmma_fold_channels(&s);
+    }
+    return py::make_tuple(ok,
+                          std::string(reason),
+                          std::string(name),
+                          py::make_tuple(grid[0], grid[1], grid[2]),
+                          py::make_tuple(block[0], block[1], block[2]),
+                          rocke_grouped_wgrad_wmma_lds_bytes(&s),
+                          n_parts,
+                          ws_bytes,
+                          taps,
+                          chans);
+}
+
 /* ================= conv_fwd_split_k_reduce (fwd split-K Stage 2) =============== */
 
 rocke_fwd_split_k_reduce_spec_t conv_fwd_split_k_reduce_build_spec(const py::dict& d,
@@ -2286,12 +2660,44 @@ void register_conv(py::module_& m)
           &conv_direct_fwd_flex_mfma_describe,
           py::arg("spec"),
           py::arg("arch"));
+    reg3("conv_direct_fwd_rr_mfma",
+         &conv_direct_fwd_rr_mfma_lower_llvm,
+         &conv_direct_fwd_rr_mfma_serialize_ir,
+         &conv_direct_fwd_rr_mfma_verify);
+    m.def("conv_direct_fwd_rr_mfma_describe",
+          &conv_direct_fwd_rr_mfma_describe,
+          py::arg("spec"),
+          py::arg("arch"));
+    reg3("conv_direct_fwd_rr_wfmt",
+         &conv_direct_fwd_rr_wfmt_lower_llvm,
+         &conv_direct_fwd_rr_wfmt_serialize_ir,
+         &conv_direct_fwd_rr_wfmt_verify);
+    m.def("conv_direct_fwd_rr_wfmt_describe",
+          &conv_direct_fwd_rr_wfmt_describe,
+          py::arg("spec"),
+          py::arg("arch"));
+    reg3("conv_direct_fwd_tap1d_mfma",
+         &conv_direct_fwd_tap1d_mfma_lower_llvm,
+         &conv_direct_fwd_tap1d_mfma_serialize_ir,
+         &conv_direct_fwd_tap1d_mfma_verify);
+    m.def("conv_direct_fwd_tap1d_mfma_describe",
+          &conv_direct_fwd_tap1d_mfma_describe,
+          py::arg("spec"),
+          py::arg("arch"));
     reg3("conv_direct_dw_fwd_wmma",
          &conv_direct_dw_fwd_wmma_lower_llvm,
          &conv_direct_dw_fwd_wmma_serialize_ir,
          &conv_direct_dw_fwd_wmma_verify);
     m.def("conv_direct_dw_fwd_wmma_describe",
           &conv_direct_dw_fwd_wmma_describe,
+          py::arg("spec"),
+          py::arg("arch"));
+    reg3("conv_direct_dw_wgrad_wmma",
+         &conv_direct_dw_wgrad_wmma_lower_llvm,
+         &conv_direct_dw_wgrad_wmma_serialize_ir,
+         &conv_direct_dw_wgrad_wmma_verify);
+    m.def("conv_direct_dw_wgrad_wmma_describe",
+          &conv_direct_dw_wgrad_wmma_describe,
           py::arg("spec"),
           py::arg("arch"));
     reg3("conv_direct_fwd_gstream_wmma",
@@ -2316,6 +2722,14 @@ void register_conv(py::module_& m)
          &conv_direct_dgrad_wmma_verify);
     m.def("conv_direct_dgrad_wmma_describe",
           &conv_direct_dgrad_wmma_describe,
+          py::arg("spec"),
+          py::arg("arch"));
+    reg3("conv_direct_wgrad_wmma",
+         &conv_direct_wgrad_wmma_lower_llvm,
+         &conv_direct_wgrad_wmma_serialize_ir,
+         &conv_direct_wgrad_wmma_verify);
+    m.def("conv_direct_wgrad_wmma_describe",
+          &conv_direct_wgrad_wmma_describe,
           py::arg("spec"),
           py::arg("arch"));
     reg3("conv_direct_dgrad_pp_mfma",
@@ -2350,6 +2764,16 @@ void register_conv(py::module_& m)
          conv_wgrad_reduce_lower_llvm,
          conv_wgrad_reduce_serialize_ir,
          conv_wgrad_reduce_verify);
+    /* gfx1250 grouped direct wgrad into partial slots (folded by the
+     * DwWgradFoldSpec kernel). */
+    reg3("conv_direct_grouped_wgrad_wmma",
+         &conv_direct_grouped_wgrad_wmma_lower_llvm,
+         &conv_direct_grouped_wgrad_wmma_serialize_ir,
+         &conv_direct_grouped_wgrad_wmma_verify);
+    m.def("conv_direct_grouped_wgrad_wmma_describe",
+          &conv_direct_grouped_wgrad_wmma_describe,
+          py::arg("spec"),
+          py::arg("arch"));
     /* ---- fwd split-K Stage 2 (folds the [ks_count][M][K] fp32 slabs) ---- */
     reg3("conv_fwd_split_k_reduce",
          conv_fwd_split_k_reduce_lower_llvm,

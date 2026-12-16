@@ -5,8 +5,9 @@
 :mod:`kernels.common.conv_direct_nchw_wgrad` is a productionized,
 C++-mirrored, byte-identity-gated kernel family -- see its module docstring --
 so this test checks GPU correctness: the knob space compiles, launches, and
-matches ``torch.nn.grad.conv2d_weight`` computed directly in NCHW / NKHW / KCYX
-(torch's native layouts, no permute on either side), including image-edge
+matches the float64 weight-gradient reference
+(:func:`rocke.numeric.conv.conv_wgrad`) of the stored operands in NCHW / NKHW /
+KCYX (no permute on the kernel's side), including image-edge
 tiles, partial spatial tiles and split degrees past the tile count.
 
 Tolerance: max |dW - ref| / max(max |ref|, 1) below ``_TOL``, the metric and
@@ -17,32 +18,36 @@ The mutation check rebuilds the kernel with the image-edge masking of the X
 window removed (``_MUTATIONS``) and requires the edge cases to fail, so the
 shapes here do exercise the padding path.
 
-Run as a script if pytest reports "No HIP GPUs are available"::
+Run as a module from ``library/`` if pytest reports "No HIP GPUs are available"::
 
-    python library/tests/test_conv_direct_nchw_wgrad.py
+    python -m tests.test_conv_direct_nchw_wgrad
 """
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
 import unittest
 from dataclasses import replace
 
+import numpy as np
+from rocke.numeric import storage
+from rocke.runtime.device_array import DeviceArray
 from rocke.runtime.hip_module import get_device_arch
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
-if _HAS_TORCH:
-    import torch
-
-from kernels.common import conv_direct_nchw_wgrad as wgrad_mod  # noqa: E402
-from kernels.common.conv_direct_grouped import DirectConvProblem  # noqa: E402
-from kernels.common.conv_direct_nchw_wgrad import (  # noqa: E402
+from kernels.common import conv_direct_nchw_wgrad as wgrad_mod
+from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_wgrad import (
     DirectNchwWgradSpec,
     build_direct_conv_nchw_wgrad,
     is_valid_direct_nchw_wgrad_spec,
     direct_nchw_wgrad_launch_values,
     direct_nchw_wgrad_signature,
+)
+
+from ._direct_nchw_numeric import (
+    nchw_wgrad_reference,
+    peak_error,
+    poisoned,
+    stored_uniform,
 )
 
 _TOL = {"fp16": 5e-2, "bf16": 5e-2}  # test_conv_wgrad_correctness.py's _TOL
@@ -53,18 +58,12 @@ GPU_ARCH = get_device_arch(0)
 def _gpu_skip_reason() -> str:
     if not GPU_ARCH:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
     if GPU_ARCH != "gfx950":
         return f"this family targets gfx950 (got {GPU_ARCH!r})"
     return ""
 
 
 _GPU_SKIP = _gpu_skip_reason()
-
-
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
 
 
 def _problem(N, C, K, H, W, stride=1, k=3, dtype="fp16"):
@@ -98,8 +97,6 @@ def run_direct_nchw_wgrad(
     ``spec``.
     """
     from rocke import compile_kernel
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import Runtime
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     p = spec.problem
@@ -109,52 +106,55 @@ def run_direct_nchw_wgrad(
     if art is None:
         art = compile_kernel(build_direct_conv_nchw_wgrad(spec, arch=arch), arch=arch)
 
-    td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    X_t = torch.empty(p.N, p.total_c, p.H, p.W).uniform_(-1.0, 1.0).to(td)
-    dY_t = torch.empty(p.N, p.total_k, p.Ho, p.Wo).uniform_(-1.0, 1.0).to(td)
-    ref = torch.nn.grad.conv2d_weight(
-        X_t.float(),
-        (p.total_k, p.cpg, p.KH, p.KW),
-        dY_t.float(),
-        stride=p.stride,
-        padding=p.PAD,
-        groups=p.groups,
+    rng = np.random.default_rng(0)
+    X = stored_uniform(rng, (p.N, p.total_c, p.H, p.W), p.dtype)
+    dY = stored_uniform(rng, (p.N, p.total_k, p.Ho, p.Wo), p.dtype)
+    ref = nchw_wgrad_reference(
+        p, storage.decode(X, p.dtype), storage.decode(dY, p.dtype)
     )
-    dW_t = torch.zeros(p.total_k, p.cpg, p.KH, p.KW, dtype=td)
+    dW_shape = (p.total_k, p.cpg, p.KH, p.KW)
+    # The atomic epilogue accumulates into zero; the store one overwrites.
+    dW_init = poisoned(dW_shape, p.dtype, 0xFF if poison else 0x00)
 
-    rt = Runtime()
-    bufs = [rt.alloc(t.nbytes) for t in (dY_t, X_t, dW_t)]
-    try:
-        rt.memcpy_h2d(bufs[0], _u8(dY_t), dY_t.nbytes)
-        rt.memcpy_h2d(bufs[1], _u8(X_t), X_t.nbytes)
-        # The atomic epilogue accumulates into zero; the store one overwrites.
-        rt.memset(bufs[2], 0xFF if poison else 0, dW_t.nbytes)
-        launcher = KernelLauncher(
-            hsaco=art.hsaco,
-            kernel_name=art.kernel_name,
-            signature=direct_nchw_wgrad_signature(spec),
-        )
-        launcher(
-            direct_nchw_wgrad_launch_values(
-                bufs[0], bufs[1], bufs[2], dY_t.nbytes, X_t.nbytes, split, spec
-            ),
-            config=LaunchConfig(
-                grid=spec.launch_grid(split), block=(spec.threads, 1, 1), fence=True
-            ),
-        )
-        out = torch.empty_like(dW_t)
-        rt.memcpy_d2h(_u8(out), bufs[2], dW_t.nbytes)
-    finally:
-        for buf in bufs:
-            rt.free(buf)
-        synchronize_and_release(0)
-
-    out = out.float()
-    if not torch.isfinite(out).all():
-        return False, float("inf")
-    rel = float((out - ref).abs().max() / ref.abs().max().clamp(min=1.0))
+    dY_dev = DeviceArray(dY, p.dtype)
+    X_dev = DeviceArray(X, p.dtype)
+    dW_dev = DeviceArray(dW_init, p.dtype)
+    launcher = KernelLauncher(
+        hsaco=art.hsaco,
+        kernel_name=art.kernel_name,
+        signature=direct_nchw_wgrad_signature(spec),
+    )
+    launcher(
+        direct_nchw_wgrad_launch_values(
+            spec,
+            dY_dev.data_ptr(),
+            X_dev.data_ptr(),
+            dW_dev.data_ptr(),
+            dY_dev.nbytes,
+            X_dev.nbytes,
+            split,
+        ),
+        config=LaunchConfig(
+            grid=spec.launch_grid(split), block=(spec.threads, 1, 1), fence=True
+        ),
+    )
+    rel = peak_error(dW_dev.read(), ref, p.dtype)
     return rel < _TOL[p.dtype], rel
+
+
+def _launch_values(spec: DirectNchwWgradSpec, split: int = 1) -> dict:
+    """Launch values with stand-in pointers and the operand sizes the spec's
+    problem implies (the launch guard checks them)."""
+    p = spec.problem
+    return direct_nchw_wgrad_launch_values(
+        spec,
+        1,
+        2,
+        3,
+        2 * p.N * p.total_k * p.Ho * p.Wo,
+        2 * p.N * p.total_c * p.H * p.W,
+        split,
+    )
 
 
 def _lowered(spec: DirectNchwWgradSpec) -> str:
@@ -196,7 +196,7 @@ class TestDirectNchwWgradShapeInvariance(unittest.TestCase):
     def test_launch_values_carry_the_extents(self):
         p = _problem(3, 192, 64, 17, 48, stride=2)
         spec = DirectNchwWgradSpec(problem=p)
-        vals = direct_nchw_wgrad_launch_values(1, 2, 3, 4, 5, 6, spec)
+        vals = _launch_values(spec, 6)
         sig = direct_nchw_wgrad_signature(spec)
         self.assertEqual(list(vals), [a["name"] for a in sig])
         self.assertEqual(
@@ -210,7 +210,7 @@ class TestDirectNchwWgradShapeInvariance(unittest.TestCase):
         for N, C, K, H, W in _SHAPES:
             for stride in (1, 2):
                 spec = DirectNchwWgradSpec(problem=_problem(N, C, K, H, W, stride))
-                v = direct_nchw_wgrad_launch_values(0, 0, 0, 0, 0, 1, spec)
+                v = _launch_values(spec)
                 nht, nwt = spec.n_tiles_hw()
 
                 def div(x, m, sh):
@@ -435,7 +435,7 @@ class TestDirectNchwWgradGroupedHost(unittest.TestCase):
 
         g = _gproblem(1, 4, 32, 32, 16, 16)
         self.assertTrue(ok(g, **_GR)[0], ok(g, **_GR)[1])
-        self.assertIn("groups must be 1", ok(g, **dict(_GR, grouped=False))[1])
+        self.assertIn("groups==1", ok(g, **dict(_GR, grouped=False))[1])
         self.assertIn("groups > 1", ok(_problem(1, 32, 32, 16, 16), **_GR)[1])
         self.assertIn("depthwise", ok(_gproblem(1, 32, 1, 1, 16, 16), **_GR)[1])
         # Per-group channel tiles: 8 / 56 need c_tail, 4 c_mask, 16 / 32 none.
@@ -461,7 +461,7 @@ class TestDirectNchwWgradGroupedHost(unittest.TestCase):
         # 2 C tiles x (3 K tiles x 4 groups) x split.
         self.assertEqual(spec.grid(3), (2, 12, 3))
         sig = direct_nchw_wgrad_signature(spec)
-        vals = direct_nchw_wgrad_launch_values(1, 2, 3, 4, 5, 6, spec)
+        vals = _launch_values(spec, 6)
         self.assertEqual(list(vals), [a["name"] for a in sig])
         self.assertEqual(sig[-1]["name"], "groups")
         self.assertEqual([vals[n] for n in ("C", "K", "groups")], [128, 192, 4])
@@ -510,6 +510,49 @@ class TestDirectNchwWgradGroupedHost(unittest.TestCase):
                     )
                 },
             )
+
+
+class TestDirectNchwWgradHost(unittest.TestCase):
+    """Validator refusals; the full matrix over the three native-NCHW
+    families is test_conv_direct_nchw_validation.py (CPU lane)."""
+
+    def test_validation(self):
+        p = _problem(2, 64, 64, 32, 32)
+        ok, _ = is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p))
+        self.assertTrue(ok)
+        for change, needle in (
+            (dict(groups=2), "groups"),
+            (dict(dtype="fp32"), "dtype"),
+            (dict(dil_h=2, dil_w=2, stride=2), "dilated filter takes stride 1"),
+            (dict(stride=3), "stride"),
+            (dict(W=12), "W 12"),
+        ):
+            with self.subTest(change=change):
+                bad = replace(p, **change)
+                ok, why = is_valid_direct_nchw_wgrad_spec(
+                    DirectNchwWgradSpec(problem=bad)
+                )
+                self.assertFalse(ok)
+                self.assertIn(needle, why)
+        for knob in ("tile_m", "tile_c", "tile_h", "tile_w", "waves_m", "waves_c"):
+            for value in (0, -1):
+                with self.subTest(knob=knob, value=value):
+                    spec = DirectNchwWgradSpec(problem=p, **{knob: value})
+                    ok, why = is_valid_direct_nchw_wgrad_spec(spec)
+                    self.assertFalse(ok)
+                    self.assertEqual(
+                        why, f"{knob} must be a positive integer (got {value})"
+                    )
+        # The default tiles hold all 25 taps of a 5x5 filter (400 accumulator
+        # registers); spreading the filter rows over workgroups fits.
+        p5 = _problem(2, 64, 64, 32, 32, k=5)
+        ok, why = is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p5))
+        self.assertFalse(ok)
+        self.assertIn("accumulator", why)
+        ok, _ = is_valid_direct_nchw_wgrad_spec(
+            DirectNchwWgradSpec(problem=p5, y_groups=5, epilogue="direct")
+        )
+        self.assertTrue(ok)
 
 
 @unittest.skipIf(bool(_GPU_SKIP), _GPU_SKIP or "gpu ok")

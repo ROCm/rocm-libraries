@@ -48,7 +48,7 @@ static rocke_direct_conv_problem_t
     return p;
 }
 
-/* The whole problem (configs 40..: AOT grid specs). */
+/* The whole problem (configs 56..: AOT grid specs). */
 static rocke_direct_conv_problem_t make_problem_full(int N,
                                                      int H,
                                                      int W,
@@ -184,9 +184,11 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
     case 4: /* fp16 5x5 s1 p2, default knobs (pad=2) */
         spec->problem = make_problem(5, 5, 1, 2, "fp16");
         break;
-    case 5: /* fp16 5x5 s2 p2, col_split on */
+    case 5: /* fp16 5x5 s2 p2, col_split on, ck=16 (the 5x5 stride-2 window
+             * outgrows the LDS at the default ck=32) */
         spec->problem = make_problem(5, 5, 2, 2, "fp16");
         spec->col_split = true;
+        spec->ck = 16;
         break;
     case 6: /* fp16 3x3 s1 p0 (pad=0) */
         spec->problem = make_problem(3, 3, 1, 0, "fp16");
@@ -207,125 +209,195 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->pin_prefetch = true;
         break;
-    case 11: /* bf16 5x5 s2 p2, col_split + waves_per_eu + pin_prefetch combined */
+    case 11: /* bf16 5x5 s2 p2, col_split + waves_per_eu + pin_prefetch combined
+              * (ck=16, as config 5) */
         spec->problem = make_problem(5, 5, 2, 2, "bf16");
+        spec->ck = 16;
         spec->col_split = true;
         spec->waves_per_eu = 2;
         spec->pin_prefetch = true;
         break;
-    case 12: /* fp16 3x3 s1, whole_halo + chiplet_swizzle + commit_skew 5 + load_spread 4. */
+    case 12: /* rejected by both engines: groups 2 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.groups = 2;
+        break;
+    case 13: /* rejected by both engines: fp32 storage */
+        spec->problem = make_problem(3, 3, 1, 1, "fp32");
+        break;
+    case 14: /* rejected by both engines: dilation 2 at stride 2 (a dilated
+              * filter takes stride 1 only) */
+        spec->problem = make_problem(3, 3, 2, 1, "fp16");
+        spec->problem.dil_h = 2;
+        spec->problem.dil_w = 2;
+        break;
+    case 15: /* rejected by both engines: stride 3 */
+        spec->problem = make_problem(3, 3, 3, 1, "fp16");
+        break;
+    case 16: /* rejected by both engines: W 12 (not a multiple of 8) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.W = 12;
+        break;
+    case 17: /* rejected by both engines: ck 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->ck = 0;
+        break;
+    case 18: /* rejected by both engines: waves_m 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_m = 0;
+        break;
+    case 19: /* rejected by both engines: waves_n 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_n = 0;
+        break;
+    case 20: /* rejected by both engines: tile_i 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_i = 0;
+        break;
+    case 21: /* rejected by both engines: tile_j 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_j = 0;
+        break;
+    case 22: /* rejected by both engines: tile_k 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_k = 0;
+        break;
+    case 23: /* rejected by both engines: waves_m -1 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_m = -1;
+        break;
+    case 24: /* rejected by both engines: wave_size 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->wave_size = 0;
+        break;
+    case 25: /* rejected by both engines: N 16384 makes X 2 GiB, past the
+              * masked-access offset (the operand-size refusal) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.N = 16384;
+        break;
+    case 26: /* rejected by both engines: lds_pad 2147483640 (ck + lds_pad
+              * overflows an int; the LDS size is the refusal) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->lds_pad = 2147483640;
+        break;
+    case 27: /* rejected by both engines: lds_pad 2147483640 and lds_wpad
+              * 2147483647 (the X window size outgrows a long long) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->lds_pad = 2147483640;
+        spec->lds_wpad = 2147483647;
+        break;
+    case 28: /* fp16 3x3 s1, whole_halo + chiplet_swizzle + commit_skew 5 + load_spread 4. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
         set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh");
         break;
-    case 13: /* config 12 in bf16. */
+    case 29: /* config 28 in bf16. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 64);
         set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh");
         break;
-    case 14: /* fp16 3x3 s1, whole_halo alone (LDS lead, no skew), waves_per_eu 2. */
+    case 30: /* fp16 3x3 s1, whole_halo alone (LDS lead, no skew), waves_per_eu 2. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
         set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 0, "wh");
         break;
-    case 15: /* fp16 3x3 s1, load_spread 8 + whole_halo, no chiplet_swizzle. */
+    case 31: /* fp16 3x3 s1, load_spread 8 + whole_halo, no chiplet_swizzle. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
         set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 8, "wh");
         break;
-    case 16: /* fp16 3x3 s1, split_c 2 + whole_halo (split-major grid decode). */
+    case 32: /* fp16 3x3 s1, split_c 2 + whole_halo (split-major grid decode). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
         set_aot(spec, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 0, 0, 0, "wh");
         break;
-    case 17: /* fp16 3x3 s1, split_c 2 + chiplet_swizzle (split-major cell axis). */
+    case 33: /* fp16 3x3 s1, split_c 2 + chiplet_swizzle (split-major cell axis). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
         set_aot(spec, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 64, 0, 0, "wh");
         break;
-    case 18: /* fp16 3x3 s1, split_c 4, no other new knob (C 128). */
+    case 34: /* fp16 3x3 s1, split_c 4, no other new knob (C 128). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 128, 64);
         set_aot(spec, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 16, 4, 0, 0, 0, "");
         break;
-    case 19: /* bf16 3x3 s1, split_c 4 + chiplet_swizzle + commit_skew + load_spread without whole_halo (C 128). */
+    case 35: /* bf16 3x3 s1, split_c 4 + chiplet_swizzle + commit_skew + load_spread without whole_halo (C 128). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 128, 64);
         set_aot(spec, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 4, "");
         break;
-    case 20: /* fp16 3x3 s1, split_c 8 + whole_halo + commit_skew (C 256). */
+    case 36: /* fp16 3x3 s1, split_c 8 + whole_halo + commit_skew (C 256). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 256, 64);
         set_aot(spec, "16x16x32", 8, 16, 32, 32, 1, 4, 4, 2, 16, 8, 0, 5, 0, "wh");
         break;
-    case 21: /* bf16 3x3 s1, split_c 8 + chiplet_swizzle + commit_skew + load_spread 8 (C 256). */
+    case 37: /* bf16 3x3 s1, split_c 8 + chiplet_swizzle + commit_skew + load_spread 8 (C 256). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 256, 64);
         set_aot(spec, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, "");
         break;
-    case 22: /* fp16 3x3 s1, 32x32x16 atom, split_c 2 + whole_halo + chiplet + skew + spread. */
+    case 38: /* fp16 3x3 s1, 32x32x16 atom, split_c 2 + whole_halo + chiplet + skew + spread. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
         set_aot(spec, "32x32x16", 8, 32, 64, 32, 2, 2, 8, 2, 0, 2, 64, 1, 8, "wh");
         break;
-    case 23: /* fp16 3x3 s2, col_split + chiplet_swizzle + commit_skew. */
+    case 39: /* fp16 3x3 s2, col_split + chiplet_swizzle + commit_skew. */
         spec->problem = make_problem_ck(3, 3, 2, 1, "fp16", 64, 64);
         set_aot(spec, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 8, 1, 64, 5, 0, "cs");
         break;
-    case 24: /* fp16 3x3 s2, whole_halo (no right halo) + chiplet_swizzle + skew. */
+    case 40: /* fp16 3x3 s2, whole_halo (no right halo) + chiplet_swizzle + skew. */
         spec->problem = make_problem_ck(3, 3, 2, 1, "fp16", 64, 64);
         set_aot(spec, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh");
         break;
-    case 25: /* bf16 3x3 s2, split_c 4 + col_split + chiplet_swizzle + skew + load_spread (C 128). */
+    case 41: /* bf16 3x3 s2, split_c 4 + col_split + chiplet_swizzle + skew + load_spread (C 128). */
         spec->problem = make_problem_ck(3, 3, 2, 1, "bf16", 128, 64);
         set_aot(spec, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 8, 4, 64, 5, 8, "cs");
         break;
-    case 26: /* fp16 smallk K 3, chiplet_chunk 16. */
+    case 42: /* fp16 smallk K 3, chiplet_chunk 16. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 3);
         set_aot(spec, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 16, 0, 0, "sk");
         break;
-    case 27: /* bf16 smallk K 3, chiplet_chunk 128. */
+    case 43: /* bf16 smallk K 3, chiplet_chunk 128. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 3);
         set_aot(spec, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 128, 0, 0, "sk");
         break;
-    case 28: /* fp16 smallk K 3, 8 waves, tile_i 8. */
+    case 44: /* fp16 smallk K 3, 8 waves, tile_i 8. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 3);
         set_aot(spec, "16x16x32", 8, 64, 16, 32, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk");
         break;
-    case 29: /* fp16 smallk K 4, ck 64, no chiplet_swizzle. */
+    case 45: /* fp16 smallk K 4, ck 64, no chiplet_swizzle. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 4);
         set_aot(spec, "16x16x32", 2, 32, 16, 64, 1, 8, 4, 0, 0, 1, 0, 0, 0, "sk");
         break;
-    case 30: /* bf16 smallk K 4, chiplet_chunk 32. */
+    case 46: /* bf16 smallk K 4, chiplet_chunk 32. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 4);
         set_aot(spec, "16x16x32", 2, 64, 16, 32, 1, 4, 4, 0, 0, 1, 32, 0, 0, "sk");
         break;
-    case 31: /* fp16 smallk K 4, ck 64, 8 waves, chiplet_chunk 16. */
+    case 47: /* fp16 smallk K 4, ck 64, 8 waves, chiplet_chunk 16. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 4);
         set_aot(spec, "16x16x32", 4, 64, 16, 64, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk");
         break;
-    case 32: /* fp16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 2 + persist_ep (K 128). */
+    case 48: /* fp16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 2 + persist_ep (K 128). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
         set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh+ps2+pe");
         break;
-    case 33: /* bf16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 1, no load_spread (K 128). */
+    case 49: /* bf16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 1, no load_spread (K 128). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
         set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 0, "wh+ps1");
         break;
-    case 34: /* bf16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 2 + persist_ep (K 128). */
+    case 50: /* bf16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 2 + persist_ep (K 128). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
         set_aot(spec, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 8, "wh+ps2+pe");
         break;
-    case 35: /* fp16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 1 (K 128). */
+    case 51: /* fp16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 1 (K 128). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
         set_aot(spec, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 0, "wh+ps1");
         break;
-    case 36: /* fp16 3x3 s1, persist 2 with narrow halo loads, ck 64. */
+    case 52: /* fp16 3x3 s1, persist 2 with narrow halo loads, ck 64. */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 64);
         set_aot(spec, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 2, 8, 1, 64, 1, 4, "ps2");
         break;
-    case 37: /* bf16 3x3 s2, col_split + persist 2 + persist_ep (K 128). */
+    case 53: /* bf16 3x3 s2, col_split + persist 2 + persist_ep (K 128). */
         spec->problem = make_problem_ck(3, 3, 2, 1, "bf16", 64, 128);
         set_aot(spec, "16x16x32", 4, 64, 128, 32, 2, 2, 4, 0, 0, 1, 64, 3, 8, "cs+ps2+pe");
         break;
-    case 38: /* fp16 3x3 s1, whole_halo + persist 2, no chiplet_swizzle (K 128). */
+    case 54: /* fp16 3x3 s1, whole_halo + persist 2, no chiplet_swizzle (K 128). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "fp16", 64, 128);
         set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 0, 2, 0, "wh+ps2");
         break;
-    case 39: /* bf16 3x3 s1, whole_halo + persist 2 + persist_ep, no commit_skew (K 128). */
+    case 55: /* bf16 3x3 s1, whole_halo + persist 2 + persist_ep, no commit_skew (K 128). */
         spec->problem = make_problem_ck(3, 3, 1, 1, "bf16", 64, 128);
         set_aot(spec, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 16, 1, 64, 0, 0, "wh+ps2+pe");
         break;
-    case 40: /* fp16 3x3 s1 p1 C256 K256 W65: w_tail + split_c 4 + load_spread 8 + whole_halo + commit_skew 5 + chiplet_swizzle + stage_group 8 + waves_per_eu 2 (AOT grid row). */
+    case 56: /* fp16 3x3 s1 p1 C256 K256 W65: w_tail + split_c 4 + load_spread 8 + whole_halo + commit_skew 5 + chiplet_swizzle + stage_group 8 + waves_per_eu 2 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->tile_k = 32;
         spec->atom = "16x16x32";
@@ -339,7 +411,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 8;
         spec->w_tail = true;
         break;
-    case 41: /* fp16 3x3 s1 p1 C256 K256 W65: w_tail + split_c 8 + load_spread 8 + commit_skew 5 + chiplet_swizzle + waves_per_eu 2 (AOT grid row). */
+    case 57: /* fp16 3x3 s1 p1 C256 K256 W65: w_tail + split_c 8 + load_spread 8 + commit_skew 5 + chiplet_swizzle + waves_per_eu 2 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->tile_j = 16;
         spec->tile_k = 32;
@@ -352,7 +424,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 8;
         spec->w_tail = true;
         break;
-    case 42: /* fp16 3x3 s1 p1 C256 K256 W65: w_tail + load_spread 8 + whole_halo + commit_skew 2 + chiplet_swizzle + stage_group 8 (AOT grid row). */
+    case 58: /* fp16 3x3 s1 p1 C256 K256 W65: w_tail + load_spread 8 + whole_halo + commit_skew 2 + chiplet_swizzle + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->lds_pad = 0;
@@ -363,7 +435,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 8;
         spec->w_tail = true;
         break;
-    case 43: /* fp16 3x3 s1 p1 C248 K248 W64: c_tail + load_spread 8 + whole_halo + commit_skew 2 + chiplet_swizzle + stage_group 8 (AOT grid row). */
+    case 59: /* fp16 3x3 s1 p1 C248 K248 W64: c_tail + load_spread 8 + whole_halo + commit_skew 2 + chiplet_swizzle + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 248, 248, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->atom = "16x16x32";
         spec->lds_pad = 0;
@@ -374,14 +446,14 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 8;
         spec->c_tail = true;
         break;
-    case 44: /* fp16 3x3 s1 p1 C252 K252 W64: c_mask (AOT grid row). */
+    case 60: /* fp16 3x3 s1 p1 C252 K252 W64: c_mask (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 252, 252, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->ck = 8;
         spec->atom = "32x32x8";
         spec->lds_pad = 0;
         spec->c_mask = true;
         break;
-    case 45: /* fp16 3x3 s1 p1 g4 C56 K56 W64: c_tail + grouped + stage_group 8 (AOT grid row). */
+    case 61: /* fp16 3x3 s1 p1 g4 C56 K56 W64: c_tail + grouped + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 4, 56, 56, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->tile_k = 16;
         spec->waves_m = 1;
@@ -392,7 +464,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->c_tail = true;
         spec->grouped = true;
         break;
-    case 46: /* fp16 3x3 s1 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + stage_group 8 (AOT grid row). */
+    case 62: /* fp16 3x3 s1 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 4, 56, 56, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->tile_k = 16;
         spec->waves_m = 1;
@@ -404,7 +476,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->c_tail = true;
         spec->grouped = true;
         break;
-    case 47: /* fp16 3x3 s1 p1 g4 C64 K64 W64: grouped + stage_group 8 (AOT grid row). */
+    case 63: /* fp16 3x3 s1 p1 g4 C64 K64 W64: grouped + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 4, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->tile_k = 32;
         spec->waves_m = 1;
@@ -414,7 +486,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->stage_group = 8;
         spec->grouped = true;
         break;
-    case 48: /* fp16 3x3 s1 p1 g4 C64 K64 W65: w_tail + grouped + stage_group 8 (AOT grid row). */
+    case 64: /* fp16 3x3 s1 p1 g4 C64 K64 W65: w_tail + grouped + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 4, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->tile_k = 32;
         spec->waves_m = 1;
@@ -425,7 +497,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->w_tail = true;
         spec->grouped = true;
         break;
-    case 49: /* fp16 3x3 s1 p1 g4 C4 K4 W64: c_mask + grouped (AOT grid row). */
+    case 65: /* fp16 3x3 s1 p1 g4 C4 K4 W64: c_mask + grouped (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 4, 4, 4, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->tile_k = 32;
         spec->ck = 8;
@@ -436,7 +508,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->c_mask = true;
         spec->grouped = true;
         break;
-    case 50: /* fp16 3x3 s2 p1 C256 K256 W65: w_tail + split_c 4 + load_spread 8 + col_split + commit_skew 5 + chiplet_swizzle + waves_per_eu 2 (AOT grid row). */
+    case 66: /* fp16 3x3 s2 p1 C256 K256 W65: w_tail + split_c 4 + load_spread 8 + col_split + commit_skew 5 + chiplet_swizzle + waves_per_eu 2 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_j = 16;
         spec->tile_k = 32;
@@ -449,7 +521,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 8;
         spec->w_tail = true;
         break;
-    case 51: /* fp16 3x3 s2 p1 C256 K256 W65: w_tail + load_spread 4 + col_split + commit_skew 5 + chiplet_swizzle (AOT grid row). */
+    case 67: /* fp16 3x3 s2 p1 C256 K256 W65: w_tail + load_spread 4 + col_split + commit_skew 5 + chiplet_swizzle (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_j = 16;
         spec->waves_m = 1;
@@ -461,7 +533,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 4;
         spec->w_tail = true;
         break;
-    case 52: /* fp16 3x3 s2 p1 C256 K256 W65: w_tail + col_split + stage_group 8 (AOT grid row). */
+    case 68: /* fp16 3x3 s2 p1 C256 K256 W65: w_tail + col_split + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 16;
@@ -473,7 +545,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->col_split = true;
         spec->w_tail = true;
         break;
-    case 53: /* fp16 3x3 s2 p1 C248 K248 W64: c_tail + col_split + stage_group 8 (AOT grid row). */
+    case 69: /* fp16 3x3 s2 p1 C248 K248 W64: c_tail + col_split + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 248, 248, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 16;
@@ -485,7 +557,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->col_split = true;
         spec->c_tail = true;
         break;
-    case 54: /* fp16 3x3 s2 p1 C248 K248 W64: c_tail + load_spread 4 + col_split + commit_skew 5 + chiplet_swizzle (AOT grid row). */
+    case 70: /* fp16 3x3 s2 p1 C248 K248 W64: c_tail + load_spread 4 + col_split + commit_skew 5 + chiplet_swizzle (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 248, 248, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_j = 16;
         spec->waves_m = 1;
@@ -497,7 +569,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 4;
         spec->c_tail = true;
         break;
-    case 55: /* fp16 3x3 s2 p1 C248 K248 W64: c_tail + load_spread 4 + whole_halo + commit_skew 5 + chiplet_swizzle + waves_per_eu 2 (AOT grid row). */
+    case 71: /* fp16 3x3 s2 p1 C248 K248 W64: c_tail + load_spread 4 + whole_halo + commit_skew 5 + chiplet_swizzle + waves_per_eu 2 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 248, 248, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 16;
@@ -513,7 +585,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 4;
         spec->c_tail = true;
         break;
-    case 56: /* fp16 3x3 s2 p1 C252 K252 W64: c_mask + col_split (AOT grid row). */
+    case 72: /* fp16 3x3 s2 p1 C252 K252 W64: c_mask + col_split (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 252, 252, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->ck = 8;
         spec->atom = "32x32x8";
@@ -521,14 +593,14 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->col_split = true;
         spec->c_mask = true;
         break;
-    case 57: /* fp16 3x3 s2 p1 C252 K252 W64: c_mask (AOT grid row). */
+    case 73: /* fp16 3x3 s2 p1 C252 K252 W64: c_mask (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 252, 252, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->ck = 8;
         spec->atom = "32x32x8";
         spec->lds_pad = 0;
         spec->c_mask = true;
         break;
-    case 58: /* fp16 3x3 s2 p1 g4 C56 K56 W64: c_tail + grouped + col_split + stage_group 8 (AOT grid row). */
+    case 74: /* fp16 3x3 s2 p1 g4 C56 K56 W64: c_tail + grouped + col_split + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 4, 56, 56, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 16;
@@ -542,7 +614,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->c_tail = true;
         spec->grouped = true;
         break;
-    case 59: /* fp16 3x3 s2 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + col_split + stage_group 8 (AOT grid row). */
+    case 75: /* fp16 3x3 s2 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + col_split + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 4, 56, 56, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 16;
@@ -557,7 +629,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->c_tail = true;
         spec->grouped = true;
         break;
-    case 60: /* fp16 3x3 s2 p1 g4 C64 K64 W64: grouped + col_split + stage_group 8 (AOT grid row). */
+    case 76: /* fp16 3x3 s2 p1 g4 C64 K64 W64: grouped + col_split + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 4, 64, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 16;
@@ -570,7 +642,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->col_split = true;
         spec->grouped = true;
         break;
-    case 61: /* fp16 3x3 s2 p1 g4 C64 K64 W65: w_tail + grouped + col_split + stage_group 8 (AOT grid row). */
+    case 77: /* fp16 3x3 s2 p1 g4 C64 K64 W65: w_tail + grouped + col_split + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 4, 64, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 16;
@@ -584,34 +656,34 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->w_tail = true;
         spec->grouped = true;
         break;
-    case 62: /* fp16 5x5 s1 p2 C248 K248 W65: w_tail + c_tail + pin_prefetch (AOT grid row). */
+    case 78: /* fp16 5x5 s1 p2 C248 K248 W65: w_tail + c_tail + pin_prefetch (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 248, 248, 5, 5, 2, 1, "fp16", 1, 1, -1);
         spec->pin_prefetch = true;
         spec->w_tail = true;
         spec->c_tail = true;
         break;
-    case 63: /* fp16 1x1 s2 p0 C256 K256 W65: w_tail + col_split + pin_prefetch (AOT grid row). */
+    case 79: /* fp16 1x1 s2 p0 C256 K256 W65: w_tail + col_split + pin_prefetch (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 1, 1, 0, 2, "fp16", 1, 1, -1);
         spec->col_split = true;
         spec->pin_prefetch = true;
         spec->w_tail = true;
         break;
-    case 64: /* fp16 1x7 s1 p0/3 C256 K256 W65: w_tail + pin_prefetch (AOT grid row). */
+    case 80: /* fp16 1x7 s1 p0/3 C256 K256 W65: w_tail + pin_prefetch (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 1, 7, 0, 1, "fp16", 1, 1, 3);
         spec->pin_prefetch = true;
         spec->w_tail = true;
         break;
-    case 65: /* fp16 1x7 s1 p0/3 C248 K248 W64: c_tail + pin_prefetch (AOT grid row). */
+    case 81: /* fp16 1x7 s1 p0/3 C248 K248 W64: c_tail + pin_prefetch (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 248, 248, 1, 7, 0, 1, "fp16", 1, 1, 3);
         spec->pin_prefetch = true;
         spec->c_tail = true;
         break;
-    case 66: /* fp16 5x5 s1 p0 C256 K256 W65: w_tail + pin_prefetch (AOT grid row). */
+    case 82: /* fp16 5x5 s1 p0 C256 K256 W65: w_tail + pin_prefetch (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 5, 5, 0, 1, "fp16", 1, 1, -1);
         spec->pin_prefetch = true;
         spec->w_tail = true;
         break;
-    case 67: /* fp16 3x3 s2 p0 C252 K252 W65: w_tail + c_mask + col_split (AOT grid row). */
+    case 83: /* fp16 3x3 s2 p0 C252 K252 W65: w_tail + c_mask + col_split (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 252, 252, 3, 3, 0, 2, "fp16", 1, 1, -1);
         spec->ck = 8;
         spec->atom = "32x32x8";
@@ -620,7 +692,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->w_tail = true;
         spec->c_mask = true;
         break;
-    case 68: /* fp16 3x3 s2 p0 C252 K252 W65: w_tail + c_mask (AOT grid row). */
+    case 84: /* fp16 3x3 s2 p0 C252 K252 W65: w_tail + c_mask (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 252, 252, 3, 3, 0, 2, "fp16", 1, 1, -1);
         spec->ck = 8;
         spec->atom = "32x32x8";
@@ -628,7 +700,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->w_tail = true;
         spec->c_mask = true;
         break;
-    case 69: /* fp16 3x3 s1 p2 d2x2 C256 K256 W64: load_spread 8 + whole_halo + commit_skew 2 + chiplet_swizzle + stage_group 8 (AOT grid row). */
+    case 85: /* fp16 3x3 s1 p2 d2x2 C256 K256 W64: load_spread 8 + whole_halo + commit_skew 2 + chiplet_swizzle + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 256, 256, 3, 3, 2, 1, "fp16", 2, 2, -1);
         spec->tile_j = 64;
         spec->waves_n = 4;
@@ -640,7 +712,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->commit_skew = 2;
         spec->load_spread = 8;
         break;
-    case 70: /* fp16 3x3 s1 p2 d2x2 C256 K256 W64: load_spread 4 + whole_halo + commit_skew 3 + chiplet_swizzle (AOT grid row). */
+    case 86: /* fp16 3x3 s1 p2 d2x2 C256 K256 W64: load_spread 4 + whole_halo + commit_skew 3 + chiplet_swizzle (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 256, 256, 3, 3, 2, 1, "fp16", 2, 2, -1);
         spec->waves_m = 1;
         spec->waves_n = 8;
@@ -651,7 +723,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->commit_skew = 3;
         spec->load_spread = 4;
         break;
-    case 71: /* fp16 3x3 s1 p2 d2x2 C256 K256 W65: w_tail + load_spread 8 + whole_halo + commit_skew 2 + chiplet_swizzle + stage_group 8 (AOT grid row). */
+    case 87: /* fp16 3x3 s1 p2 d2x2 C256 K256 W65: w_tail + load_spread 8 + whole_halo + commit_skew 2 + chiplet_swizzle + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 2, 1, "fp16", 2, 2, -1);
         spec->tile_j = 64;
         spec->waves_n = 4;
@@ -664,7 +736,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 8;
         spec->w_tail = true;
         break;
-    case 72: /* fp16 3x3 s1 p2 d2x2 C256 K256 W65: w_tail + load_spread 4 + whole_halo + commit_skew 3 + chiplet_swizzle (AOT grid row). */
+    case 88: /* fp16 3x3 s1 p2 d2x2 C256 K256 W65: w_tail + load_spread 4 + whole_halo + commit_skew 3 + chiplet_swizzle (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 2, 1, "fp16", 2, 2, -1);
         spec->waves_m = 1;
         spec->waves_n = 8;
@@ -676,7 +748,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 4;
         spec->w_tail = true;
         break;
-    case 73: /* fp16 3x3 s1 p12 d12x12 C256 K256 W64: row_bands + whole_halo + stage_group 8 (AOT grid row). */
+    case 89: /* fp16 3x3 s1 p12 d12x12 C256 K256 W64: row_bands + whole_halo + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 256, 256, 3, 3, 12, 1, "fp16", 12, 12, -1);
         spec->tile_i = 2;
         spec->tile_j = 128;
@@ -686,7 +758,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->whole_halo = true;
         spec->row_bands = true;
         break;
-    case 74: /* fp16 3x3 s1 p12 d12x12 C256 K256 W65: w_tail + row_bands + whole_halo + stage_group 8 (AOT grid row). */
+    case 90: /* fp16 3x3 s1 p12 d12x12 C256 K256 W65: w_tail + row_bands + whole_halo + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 12, 1, "fp16", 12, 12, -1);
         spec->tile_i = 2;
         spec->tile_j = 128;
@@ -697,7 +769,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->w_tail = true;
         spec->row_bands = true;
         break;
-    case 75: /* fp16 1x3 s1 p0/3 d1x3 C256 K256 W64: stage_group 8 (AOT grid row). */
+    case 91: /* fp16 1x3 s1 p0/3 d1x3 C256 K256 W64: stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 256, 256, 1, 3, 0, 1, "fp16", 1, 3, 3);
         spec->tile_i = 1;
         spec->tile_j = 128;
@@ -707,7 +779,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->lds_pad = 16;
         spec->stage_group = 8;
         break;
-    case 76: /* fp16 1x7 s1 p0/9 d1x3 C256 K256 W64: whole_halo + stage_group 8 (AOT grid row). */
+    case 92: /* fp16 1x7 s1 p0/9 d1x3 C256 K256 W64: whole_halo + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 64, 1, 256, 256, 1, 7, 0, 1, "fp16", 1, 3, 9);
         spec->tile_i = 1;
         spec->tile_j = 128;
@@ -718,7 +790,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->stage_group = 8;
         spec->whole_halo = true;
         break;
-    case 77: /* bf16 3x3 s1 p1 C256 K256 W65: w_tail + split_c 4 + load_spread 8 + whole_halo + commit_skew 5 + chiplet_swizzle + stage_group 8 + waves_per_eu 2 (AOT grid row). */
+    case 93: /* bf16 3x3 s1 p1 C256 K256 W65: w_tail + split_c 4 + load_spread 8 + whole_halo + commit_skew 5 + chiplet_swizzle + stage_group 8 + waves_per_eu 2 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 1, "bf16", 1, 1, -1);
         spec->tile_k = 32;
         spec->atom = "16x16x32";
@@ -732,7 +804,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 8;
         spec->w_tail = true;
         break;
-    case 78: /* bf16 3x3 s2 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + col_split + stage_group 8 (AOT grid row). */
+    case 94: /* bf16 3x3 s2 p1 g4 C56 K56 W65: w_tail + c_tail + grouped + col_split + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 4, 56, 56, 3, 3, 1, 2, "bf16", 1, 1, -1);
         spec->tile_i = 4;
         spec->tile_j = 16;
@@ -747,7 +819,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->c_tail = true;
         spec->grouped = true;
         break;
-    case 79: /* bf16 3x3 s2 p0 C252 K252 W65: w_tail + c_mask (AOT grid row). */
+    case 95: /* bf16 3x3 s2 p0 C252 K252 W65: w_tail + c_mask (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 252, 252, 3, 3, 0, 2, "bf16", 1, 1, -1);
         spec->ck = 8;
         spec->atom = "32x32x8";
@@ -755,7 +827,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->w_tail = true;
         spec->c_mask = true;
         break;
-    case 80: /* bf16 3x3 s1 p12 d12x12 C256 K256 W65: w_tail + row_bands + whole_halo + stage_group 8 (AOT grid row). */
+    case 96: /* bf16 3x3 s1 p12 d12x12 C256 K256 W65: w_tail + row_bands + whole_halo + stage_group 8 (AOT grid row). */
         spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 12, 1, "bf16", 12, 12, -1);
         spec->tile_i = 2;
         spec->tile_j = 128;

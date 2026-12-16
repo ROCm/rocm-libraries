@@ -33,14 +33,27 @@ from pathlib import Path
 import pytest
 
 from kernels.common.conv_direct_grouped import (
+    DIRECT_MAX_GRID_DIM,
     DirectConvProblem,
     DirectDepthwiseColSpec,
+    DirectDepthwiseDgradSpec,
+    DirectDepthwiseDgradStreamSpec,
+    DirectDepthwiseDgradWindowedSpec,
+    DirectDepthwiseSpatialSpec,
     DirectDepthwiseSpec,
+    DirectDepthwiseTiledSpec,
     _DW_MAX_PRELOAD_TAPS,
     build_direct_depthwise,
     build_direct_depthwise_col,
+    direct_launch_geometry,
+    dw_win_fwd_problem,
     is_valid_depthwise_col_spec,
+    is_valid_depthwise_dgrad_spec,
+    is_valid_depthwise_dgrad_stream_spec,
+    is_valid_depthwise_dgrad_win_spec,
+    is_valid_depthwise_spatial_spec,
     is_valid_depthwise_spec,
+    is_valid_depthwise_tiled_spec,
 )
 
 _ARCH = "gfx950"
@@ -384,3 +397,110 @@ def test_tiled_spec_rejects_empty_output(pkw, wants):
     fits = _tiled_spec(**{**pkw, "H": 40, "W": 40})
     ok, reason = is_valid_depthwise_tiled_spec(fits, _ARCH)
     assert ok, reason
+
+
+# --- grid Z cap of the scalar depthwise forward and depthwise dgrad kernels --
+# Each launches a grid Z of N (row-streaming, spatial) or N * ceil(Ho / block_h)
+# (tiled, col); a problem past the hardware cap of 65535 is refused by the
+# validator itself, so the dispatcher never hands out a grid the hardware
+# cannot launch. Exactly the cap is admitted.
+
+
+def _dw_problem(N=1, H=4, W=4, groups=16):
+    return DirectConvProblem(
+        N=N, H=H, W=W, groups=groups, cpg=1, kpg=1, KH=3, KW=3, PAD=1, stride=1
+    )
+
+
+_GRID_Z_CASES = [
+    # (id, spec of the at-cap problem, spec of the over-cap one, validator)
+    (
+        "depthwise",
+        DirectDepthwiseSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM)),
+        DirectDepthwiseSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM + 1)),
+        is_valid_depthwise_spec,
+    ),
+    (
+        "spatial",
+        DirectDepthwiseSpatialSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM)),
+        DirectDepthwiseSpatialSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM + 1)),
+        is_valid_depthwise_spatial_spec,
+    ),
+    (
+        # Ho = H; block_h 4: ceil(4 * 65535 / 4) = 65535, one row more 65536.
+        "tiled",
+        DirectDepthwiseTiledSpec(
+            problem=_dw_problem(H=4 * DIRECT_MAX_GRID_DIM), block_h=4
+        ),
+        DirectDepthwiseTiledSpec(
+            problem=_dw_problem(H=4 * DIRECT_MAX_GRID_DIM + 1), block_h=4
+        ),
+        is_valid_depthwise_tiled_spec,
+    ),
+    (
+        # Both factors count: N 3, ceil(Ho / 16) 21845 -> 65535.
+        "col",
+        DirectDepthwiseColSpec(problem=_dw_problem(N=3, H=16 * 21845, W=8), block_h=16),
+        DirectDepthwiseColSpec(
+            problem=_dw_problem(N=3, H=16 * 21845 + 1, W=8), block_h=16
+        ),
+        is_valid_depthwise_col_spec,
+    ),
+    # The depthwise dgrad kernels launch a grid Z of N (scalar, streaming) or
+    # n_tiles * ceil(H / block_h) (windowed), and the gfx950 forward
+    # direct_depthwise_win runs the windowed MFMA form on the transposed problem.
+    (
+        "dgrad",
+        DirectDepthwiseDgradSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM)),
+        DirectDepthwiseDgradSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM + 1)),
+        is_valid_depthwise_dgrad_spec,
+    ),
+    (
+        "dgrad_stream",
+        DirectDepthwiseDgradStreamSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM)),
+        DirectDepthwiseDgradStreamSpec(problem=_dw_problem(N=DIRECT_MAX_GRID_DIM + 1)),
+        is_valid_depthwise_dgrad_stream_spec,
+    ),
+    (
+        # VALU form: N 3, ceil(H / 8) 21845 -> 65535.
+        "dgrad_win",
+        DirectDepthwiseDgradWindowedSpec(problem=_dw_problem(N=3, H=8 * 21845)),
+        DirectDepthwiseDgradWindowedSpec(problem=_dw_problem(N=3, H=8 * 21845 + 1)),
+        is_valid_depthwise_dgrad_win_spec,
+    ),
+    (
+        # gfx950 forward direct_depthwise_win, w_fold 2: ceil(N / 2) * ceil(Ho / 4)
+        # with Ho = 4 -> N / 2.
+        "depthwise_win_fwd",
+        DirectDepthwiseDgradWindowedSpec(
+            problem=dw_win_fwd_problem(_dw_problem(N=2 * DIRECT_MAX_GRID_DIM)),
+            mfma=True,
+            fwd=True,
+            w_fold=2,
+            block_h=4,
+        ),
+        DirectDepthwiseDgradWindowedSpec(
+            problem=dw_win_fwd_problem(_dw_problem(N=2 * DIRECT_MAX_GRID_DIM + 1)),
+            mfma=True,
+            fwd=True,
+            w_fold=2,
+            block_h=4,
+        ),
+        is_valid_depthwise_dgrad_win_spec,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "at_cap, over_cap, validate",
+    [case[1:] for case in _GRID_Z_CASES],
+    ids=[case[0] for case in _GRID_Z_CASES],
+)
+def test_scalar_depthwise_refuses_a_grid_z_past_the_cap(at_cap, over_cap, validate):
+    assert direct_launch_geometry(at_cap)[0][2] == DIRECT_MAX_GRID_DIM
+    assert direct_launch_geometry(over_cap)[0][2] > DIRECT_MAX_GRID_DIM
+    ok, why = validate(at_cap, _ARCH)
+    assert ok, why
+    ok, why = validate(over_cap, _ARCH)
+    assert not ok
+    assert "grid z" in why.lower() and str(DIRECT_MAX_GRID_DIM) in why, why

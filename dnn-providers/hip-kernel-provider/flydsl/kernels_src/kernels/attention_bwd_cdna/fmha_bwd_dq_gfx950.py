@@ -392,15 +392,22 @@ def _carried(values, count):
 
 _COMPILED = {}
 
-# The forward's, unchanged: this kernel is the same instruction mix on the same
-# schedule primitives, so a different set here would only make the two
-# incomparable at the ISA level.
+# The forward's, so the two stay comparable at the ISA level, plus a bound on
+# greedy RA's region-split search. Unbounded, this LLVM splits SGPR tuples
+# into partial-lane children that InlineSpiller mishandles, and on gfx950 the
+# element-exact tail store then loses valid dQ stores on some padded dropout
+# objects; with the bound, those objects pass on device. Exit: ALMIOPEN-3684
+# retires the option once FlyDSL's LLVM carries the fix for the SGPR-tuple spill
+# defect (llvm/llvm-project#226689); then rebuild the dq and merged rows and
+# require R-MIR clean and the padded-dropout repeat-launch suite green.
+# `test_bwd_cdna_source_contracts.py` pins which modules carry it.
 _COMPILE_HINTS = {
     "fast_fp_math": True,
     "unsafe_fp_math": True,
     "llvm_options": {
         "enable-post-misched": False,
         "lsr-drop-solution": True,
+        "grow-region-complexity-budget": 1,
     },
 }
 
@@ -593,16 +600,24 @@ class BwdDqKernelContext(ParityKernelContext):
         loses that column (`_add_bias_inplace` documents it and narrows to
         2-byte loads). An LDS-staged build reads in whole 8-element chunks
         instead and bounds the descriptor at `ceil8(seqlen_k)` of the last row,
-        the same 8xD contract Q/K/V/dQ already live under: the caller's bias row
+        the same 8xD contract Q/K/V already live under: the caller's bias row
         stride is a multiple of 8 and at least `ceil8(seqlen_k)`, so the bytes
         between `seqlen_k` and the ceiling are the row's own padding.
         `_args` enforces that. A row past `seqlen_q` is still out of bounds and
         reads zero; a column in `[seqlen_k, ceil8)` reads padding and is masked
         to `-inf` by the KV tail mask that follows the add.
         """
-        span = _slab_span_elems(self.seqlen_q_v, self.stride_b_seq_q, self.seqlen_kv_v)
+        q_rem = (self.seqlen_q_v > self.q_start).select(
+            self.seqlen_q_v - self.q_start, fx.Index(0)
+        )
+        tile_q_rows = (q_rem < fx.Index(self.traits.BLOCK_M)).select(
+            q_rem, fx.Index(self.traits.BLOCK_M)
+        )
+        span = _slab_span_elems(tile_q_rows, self.stride_b_seq_q, self.seqlen_kv_v)
         base_bytes = self._slab_byte_base(
             self.stride_b_head, self.bias_origin(self.stride_b_batch), self.q_head_idx
+        ) + self.q_start * fx.Index(self.stride_b_seq_q) * fx.Index(
+            self.bias_elem_bytes
         )
         self.bias_div = self._slab_view_at(self.Bias, base_bytes, span)
 
@@ -650,7 +665,7 @@ class BwdDqKernelContext(ParityKernelContext):
         )
         lane_row = fx.Int32(self.lane_in_warp) // fx.Int32(8)
         chunk = (fx.Int32(self.lane_in_warp) % fx.Int32(8)) ^ lane_row
-        row0 = self.q_start + self.wave_q_offset + fx.Index(lane_row)
+        row0 = self.wave_q_offset + fx.Index(lane_row)
         self.bias_dma_src = row0 * fx.Index(self.stride_b_seq_q) + fx.Index(
             chunk
         ) * fx.Index(8)
@@ -990,7 +1005,7 @@ class BwdDqSoftmaxHelper(ParitySoftmaxHelper):
                         values[elem0 + j] = self._fma_exponent(values[elem0 + j], b)
             return
         lane_n_off = 8 if traits.KV_VECTORIZED else 4
-        row_base = ctx.q_row * fx.Index(ctx.stride_b_seq_q)
+        row_base = (ctx.q_row - ctx.q_start) * fx.Index(ctx.stride_b_seq_q)
         col_base = fx.Index(tile_idx * traits.BLOCK_N) + self.lane_div_32 * fx.Index(
             lane_n_off
         )
@@ -1527,7 +1542,7 @@ class BwdDqStoreHelper(ParityStoreHelper):
     Upstream's `DualwaveStoreHelper` has exactly one output vocabulary and it
     is spelled `o_*`: `o_div` is the descriptor it writes through,
     `stride_o_seq_v` the row pitch it addresses with, `o_oob_off` the sentinel
-    it redirects suppressed chunks to, and `hdim_vo` the width it suppresses
+    it redirects suppressed stores to, and `hdim_vo` the width it suppresses
     past. This kernel's output is dQ, so those four names are bound to dQ's
     here -- in one block, at the boundary with the code that owns them. The
     context below spells the tensor `DQ`, its strides `stride_dq_*` and its
@@ -1539,9 +1554,11 @@ class BwdDqStoreHelper(ParityStoreHelper):
     the two sites where the qk and vo extents cross.
 
     Rebinding attributes rather than overriding methods: the store helper is a
-    dict copy of the context, and the suppression is one comparison inside a
-    method that also computes the address, so a copy of it would be a copy of
-    both.
+    dict copy of the context, and `ParityStoreHelper._store_final_o_128` reads
+    exactly those four names, so dQ gets its element-exact padded-head store
+    -- a chunk wholly inside `hdim_qk` is one 16-byte store, a straddling one
+    writes only its live elements, a chunk at or past it nothing, and no
+    column past `hdim_qk` is written on any row -- without a second copy of it.
     """
 
     def __init__(self, ctx):
@@ -1567,7 +1584,7 @@ class BwdDbStoreHelper(ParityStoreHelper):
 
     Suppression is by *address*, not by a branch -- pushing the offset past the
     descriptor's `num_records` makes the hardware drop the store -- which is
-    the same device `ParityStoreHelper._final_o_global` uses.
+    the same device `store_o_chunk_exact` uses for its 16-byte store.
 
     It costs 2-5.5x, measured across the ladder, and it is a *cost* rather than
     a ceiling: every rung including 512 builds and is correct with it on. A
@@ -3109,17 +3126,19 @@ def build_fmha_bwd_dq_gfx950_module_primary(
                 "DQ": _vl[5],
                 "K": _vl[6],
                 "V": _vl[6],
-                "bias": _vl[5],
                 "dB": _vl[5],
             }
             if varlen is not None
-            else None
+            else {}
         )
+        if bias is not None:
+            q_slab = int(_vl[5]) if varlen is not None else int(bias.shape[2])
+            slab_rows["bias"] = traits.BLOCK_M if q_slab > 1 else 1
         check_slab_limits(
             [("Q", Q), ("K", K), ("V", V), ("DO", DO), ("DQ", DQ)]
             + ([("bias", bias)] if bias is not None else [])
             + ([("dB", db)] if db is not None else []),
-            slab_rows,
+            slab_rows or None,
         )
         bias_t = bias if bias is not None else DQ
         # `_seq_q` is the *query* axis, matching `stride_db_seq_q` two lines

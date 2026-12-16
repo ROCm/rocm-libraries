@@ -207,6 +207,11 @@ class _ConvFpropOverride(OpOverride):
             self.note_native(key, reason)
             return _native()
 
+        reason = self._grad_stop(input, weight, bias)
+        if reason:
+            self.note_native(key, reason)
+            return _native()
+
         # A wrong-rank input or an unrecognised padding string cannot be turned
         # into conv tensors at all -- a construction failure, not a capability
         # judgement -- so it falls back cleanly.
@@ -263,6 +268,7 @@ class _ConvFpropOverride(OpOverride):
                     dil_t,
                 ),
                 f"[{n},{cin},{in_sp}]*[{k},{cpg},{list(ksp)}] {input.dtype}",
+                input.device,
             )
             self._execute(
                 entry,
@@ -278,7 +284,7 @@ class _ConvFpropOverride(OpOverride):
                 # native epilogue; reshape to [1,K,1,...] to broadcast over spatial.
                 y = y + bias.reshape(1, k, *([1] * sr))
                 extras["biased"] = 1
-            self.note_aot(key, **extras)
+            self.note_aot(key, entry["engine"], **extras)
             return y
         except NotApplicable as na:  # hipDNN could not serve this shape -> native
             self.note_native(key, str(na))

@@ -31,9 +31,7 @@ EXTRA_PASSES="${HIPBLASLT_COVERAGE_EXTRA_PASSES:-1}"
 # A crash discards the whole pass's profile, so tests that crash only under
 # coverage are excluded here, each with its tracking ticket.
 #   StreamKNullStream: segfaults in the coverage build only (AIHPBLAS-5137).
-#   *pointer_array*: HIPBLASLT_CHECK_NUMERICS faults the GPU on pointer-array
-#   batched matmuls (AIHPBLAS-5136).
-# Both still run in the unfiltered precheckin job; see TESTING.md, "Known Bugs
+# It still runs in the unfiltered precheckin job; see TESTING.md, "Known Bugs
 # and Expected Failures".
 UNTIERED_FILTER="*-"
 while IFS= read -r category; do
@@ -42,7 +40,6 @@ done <<< "${TIER_CATEGORIES//,/$'\n'}"
 UNTIERED_FILTER+="StreamKNullStream.*"
 
 SMOKE_MATMUL_FILTER="*matmul_test.matmul/smoke_*"
-CHECK_NUMERICS_FILTER="${SMOKE_MATMUL_FILTER}-*pointer_array*"
 
 export LLVM_PROFILE_FILE="${COVERAGE_DIR}/profraw/hipblaslt-coverage_%p.profraw"
 export GTEST_LISTENER=NO_PASS_LINE_IN_LOG
@@ -75,7 +72,7 @@ if [[ "${EXTRA_PASSES}" != "0" ]]; then
         -u HIPBLASLT_LOG_LEVEL \
         HIPBLASLT_LOG_MASK=255 \
         HIPBLASLT_LOG_FILE="${COVERAGE_DIR}/logs/hipblaslt-log.txt"
-    run_pass "check-numerics" gating "${CHECK_NUMERICS_FILTER}" \
+    run_pass "check-numerics" gating "${SMOKE_MATMUL_FILTER}" \
         HIPBLASLT_CHECK_NUMERICS=2
 fi
 

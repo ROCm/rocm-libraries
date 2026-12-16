@@ -36,8 +36,11 @@
 #include <valarray>
 #include <vector>
 
-#ifdef ROCFFT_MPI_ENABLE
+#if defined(ROCFFT_MPI_ENABLE) || defined(HIPFFT_MPI_ENABLE)
+#define FFT_PARAMS_WITH_MPI 1
 #include <mpi.h>
+#else
+#define FFT_PARAMS_WITH_MPI 0
 #endif
 
 #include "../shared/arithmetic.h"
@@ -557,10 +560,11 @@ public:
         fft_mp_lib_mpi,
     };
     fft_mp_lib mp_lib = fft_mp_lib_none;
-    // Pointer to a library-specific communicator type.  Note that this
-    // is a pointer, so whatever this points to must live as long as
-    // this pointer does.
-    void* mp_comm = nullptr;
+#if FFT_PARAMS_WITH_MPI
+    // Typed since MPI is the only supported communication library for now.
+    // Non-owned; must outlive plans created from this object.
+    MPI_Comm* mp_comm = nullptr;
+#endif
 
     struct fft_brick
     {
@@ -597,21 +601,14 @@ public:
         int rank   = 0;
         int device = 0;
 
-        bool operator==(const fft_brick& other) const
-        {
-            return this->lower == other.lower && this->upper == other.upper
-                   && this->stride == other.stride && this->rank == other.rank
-                   && this->device == other.device;
-        }
-        bool operator!=(const fft_brick& other) const
-        {
-            return !(*this == other);
-        }
+        bool operator==(const fft_brick&) const = default;
     };
 
     struct fft_field
     {
         std::vector<fft_brick> bricks;
+
+        bool operator==(const fft_field&) const = default;
 
         // Brick ordering is significant - a rank needs to pass
         // pointers to execute() in the order that the bricks were
@@ -792,11 +789,6 @@ public:
         if(nonnull && std::any_of(cb->begin(), cb->end(), [](void* p) { return p == nullptr; }))
             throw std::invalid_argument("null callback function");
     }
-
-    // simple "multi-GPU" count, meaning the library decides on the
-    // decomposition instead of it being explicit as bricks.  only
-    // has an effect if set to a number > 1.
-    size_t multiGPU = 0;
 
     // run testing load/store callbacks
     fft_callback_type       run_callbacks   = fft_callback_type_none;
@@ -1144,12 +1136,6 @@ public:
         if(scale_factor != 1.0)
             ret += "_scale";
 
-        if(multiGPU > 1)
-        {
-            ret += "_multigpu_";
-            ret += std::to_string(multiGPU);
-        }
-
         if(auto_allocate != fft_auto_allocation_default)
         {
             ret += "_autoallocation_";
@@ -1316,10 +1302,15 @@ public:
             ++pos;
         }
 
+        // legacy device count, standing for hipFFT's default layout on devices 0 to N-1
         if(pos < vals.size() && vals[pos] == "multigpu")
         {
             ++pos;
-            multiGPU = std::stoull(vals[pos++]);
+            if(!ifields.empty() || !ofields.empty())
+                throw std::runtime_error("token cannot have both fields and multigpu");
+            const size_t ndevices = std::stoull(vals[pos++]);
+            if(ndevices > 1)
+                set_legacy_multigpu_test_fields(ndevices);
         }
 
         auto_allocate = fft_auto_allocation_default; // default if unspecified
@@ -1950,11 +1941,8 @@ public:
             validate_field(ofield);
     }
 
-    virtual void validate_fields() const
-    {
-        if(multiGPU > 1)
-            throw std::runtime_error("library-decomposed multi-GPU is unsupported");
-    }
+    // backend-specific restrictions on fields; none for a backend-neutral description
+    virtual void validate_fields() const {}
 
     // Column-major getters:
     std::vector<size_t> length_cm() const
@@ -2350,26 +2338,46 @@ public:
         return fft_status_success;
     }
 
+    // Bytes of the execution-time buffer holding brick brick_idx of the io side's field field_idx.
+    // In-place transforms share that buffer between both sides' bricks brick_idx, so io is then
+    // irrelevant: the buffer fits the larger of them, and brick_idx only needs to be valid for
+    // whichever of the two fields field_idx has more bricks.
+    // Throws std::out_of_range if field_idx is invalid for a side considered, or brick_idx for all.
+    size_t buffer_bytes_for_brick(fft_io io, size_t brick_idx, size_t field_idx = 0) const
+    {
+        size_t bytes       = 0;
+        bool   brick_found = false;
+        for(const auto side : {fft_io::fft_io_in, fft_io::fft_io_out})
+        {
+            if(side != io && placement != fft_placement_inplace)
+                continue;
+            const auto& fields = side == fft_io::fft_io_in ? ifields : ofields;
+            if(field_idx >= fields.size())
+                throw std::out_of_range("buffer_bytes_for_brick: invalid field index "
+                                        + std::to_string(field_idx));
+            const auto& bricks = fields[field_idx].bricks;
+            if(brick_idx >= bricks.size())
+                continue;
+            const auto& brick = bricks[brick_idx];
+            const auto  type  = side == fft_io::fft_io_in ? itype : otype;
+            bytes             = std::max(bytes,
+                             compute_ptrdiff(brick.length(), brick.stride)
+                                 * var_size<size_t>(precision, type));
+            brick_found       = true;
+        }
+        if(!brick_found)
+            throw std::out_of_range("buffer_bytes_for_brick: invalid brick index "
+                                    + std::to_string(brick_idx));
+        return bytes;
+    }
+
     std::vector<size_t> footprint_on_devices_for(fft_io io) const
     {
         std::vector<size_t> sizes(rocfft_scoped_device::device_count());
         const auto&         iofields = io == fft_io::fft_io_in ? ifields : ofields;
         const auto          iobuffer_size
             = io == fft_io::fft_io_in ? sum(ibuffer_sizes()) : sum(obuffer_sizes());
-
-        // If this is library-decomposed multi-GPU, only the library
-        // can really say what the footprint will be.  Estimate it
-        // here by assuming the input/output size will be evenly
-        // divided across all of the devices.
-        if(multiGPU > 1)
-        {
-            // We will use the first N devices for library-decomposed
-            for(size_t device = 0; device < multiGPU; ++device)
-            {
-                sizes.at(device) += DivRoundingUp(iobuffer_size, multiGPU);
-            }
-            return sizes;
-        }
+        const auto elem_size = var_size<size_t>(precision, io == fft_io::fft_io_in ? itype : otype);
 
         int currentDevice = hipInvalidDeviceId;
         if(hipGetDevice(&currentDevice) != hipSuccess)
@@ -2388,7 +2396,8 @@ public:
             {
                 for(const auto& brick : field.bricks)
                 {
-                    sizes.at(brick.device) += compute_ptrdiff(brick.length(), brick.stride);
+                    sizes.at(brick.device)
+                        += elem_size * compute_ptrdiff(brick.length(), brick.stride);
                 }
             }
         }
@@ -2482,8 +2491,9 @@ public:
         ooffset       = params_forward.ioffset;
         auto_allocate = params_forward.auto_allocate;
 
+        ifields       = params_forward.ofields;
+        ofields       = params_forward.ifields;
         run_callbacks = params_forward.run_callbacks;
-        multiGPU      = params_forward.multiGPU;
 
         check_output_strides = params_forward.check_output_strides;
 
@@ -2514,9 +2524,8 @@ public:
      * needed for the multi-device transform that this object describes. The content
      * of these device allocations is initialized with the (transposed) content of
      * `input_data_host` (resp. `input_data_gpu`) by `rocfft_params` (resp. `hipfft_params`)
-     * objects. Upon return, the data layout in these device allocations is
-     * - as described by the corresponding input brick's for `rocfft_params` objects;
-     * - as implicitly-defined for `hipfft_params` objects.
+     * objects. Upon return, the data layout in these device allocations is as described by
+     * the corresponding input bricks.
      * @param[out] mgpu_obuffers vector of raw pointers to output device allocations as
      * needed for the multi-device transform that this object describes.
      */
@@ -2529,25 +2538,24 @@ public:
 
     /**
      * @brief gather the results of a multi-device transform to a unique host-residing
-     * buffer for `rocfft_params` objects (resp. device-residing buffer for
-     * `hipfft_params` objects).
+     * buffer, and also to a device-residing buffer for `hipfft_params` objects.
      * 
      * TODO: unify data-gathering logic across derived classes and make all arguments
      * relevant in all cases (remove ignore ones).
      * 
-     * @param[out] gathered_results_host vector of (at least) one host buffer (ignored by
-     * `hipfft_params` objects). If not ignored, `gathered_results_host[0]` contains the
-     * gathered output data of the multi-device transform upon return.
+     * @param[out] gathered_results_host vector of (at least) one host buffer.
+     * `gathered_results_host[0]` contains the gathered output data of the multi-device
+     * transform upon return.
      * @param[out] gathered_results_device vector of (at least) one device buffer (ignored
      * by `rocfft_params` objects). If not ignored, `gathered_results_device[0]` contains
-     * the gathered output data of the multi-device transform upon return.
-     * @param[in] mgpu_obuffers vector of raw pointers to output device allocations
+     * the gathered output data of the multi-device transform upon return, and
+     * `mgpu_obuffers` points to it.
+     * @param[in,out] mgpu_obuffers vector of raw pointers to output device allocations
      * considered by the (previously-executed) multi-device transform described by this
      * object.
      * 
-     * Note 1: whichever gathering buffer that is considered (`gathered_results_host[0]`
-     * or `gathered_results_device[0]`) must be large enough for containing the
-     * gathered results when passed to this function: this function does NOT resize it.
+     * Note 1: the gathering buffers must be large enough for containing the gathered
+     * results when passed to this function: this function does NOT resize them.
      * Note 2: the data layout in the considered gathered results is defined
      * by the calling object's output data layout parameter, i.e., defined by
      * `this->ostride`, `this->odist`, `this->otype`, etc.
@@ -2691,6 +2699,27 @@ public:
             iobrick.rank   = (start_global_dev_idx + b_idx) % num_ranks;
             iobrick.device = ((start_global_dev_idx + b_idx) / num_ranks) % gpusperrank;
         }
+    }
+
+    // set the input (resp. output) field to split dimension split_dim (0 for batch) evenly
+    // into slabs, one brick per device in the given order (length, nbatch, transform type,
+    // placement, itype and otype must be set)
+    template <fft_io io>
+    void set_slab_field(size_t split_dim, const std::vector<int>& devices)
+    {
+        auto iofield_length = io == fft_io::fft_io_in ? ilength() : olength();
+        iofield_length.insert(iofield_length.begin(), nbatch);
+        if(devices.size() < 2 || iofield_length.at(split_dim) < devices.size())
+            throw std::invalid_argument("fft_params::set_slab_field needs at least two devices, "
+                                        "and no more than the length of the split dimension");
+
+        std::vector<unsigned int> brick_count_along(iofield_length.size(), 1);
+        brick_count_along[split_dim] = static_cast<unsigned int>(devices.size());
+        distribute_field<io>(static_cast<int>(devices.size()), brick_count_along);
+
+        auto& bricks = (io == fft_io::fft_io_in ? ifields : ofields).front().bricks;
+        for(size_t b_idx = 0; b_idx < bricks.size(); ++b_idx)
+            bricks[b_idx].device = devices[b_idx];
     }
 
     // Apply load operations specified by this struct to the host-side
@@ -2885,10 +2914,10 @@ public:
         int process_rank = -1; // invalid initialization
         if(mp_lib == fft_mp_lib_mpi)
         {
-#ifdef ROCFFT_MPI_ENABLE
+#if FFT_PARAMS_WITH_MPI
             if(!mp_comm)
                 throw std::runtime_error("Multi-process communicator is not defined");
-            auto ret = MPI_Comm_rank(*static_cast<MPI_Comm*>(mp_comm), &process_rank);
+            auto ret = MPI_Comm_rank(*mp_comm, &process_rank);
             if(ret != MPI_SUCCESS || process_rank < 0)
                 throw std::runtime_error("Rank of current process couldn't be set");
 #else
@@ -2908,10 +2937,6 @@ public:
     // only applies to cbdata pointers.
     size_t expected_callback_count(const std::vector<fft_field>& fields) const
     {
-        // For library-decomposed multi-GPU, one entry per device
-        if(multiGPU > 1)
-            return multiGPU;
-
         // If fields are not specified, we consider the input or
         // output to have a single brick (and thus expect a single
         // callback entry)
@@ -2931,6 +2956,29 @@ public:
             }
         }
         return expected_callbacks;
+    }
+
+private:
+    // set the default Xt fields on devices 0 to ndevices - 1, as legacy "_multigpu_N" tokens used to
+    void set_legacy_multigpu_test_fields(size_t ndevices)
+    {
+        std::vector<int> devices(nbatch > 1 ? std::min(nbatch, ndevices) : ndevices);
+        std::iota(devices.begin(), devices.end(), 0);
+        // batched transforms are split along the batch dimension, with at most one device per batch
+        if(nbatch > 1)
+        {
+            set_slab_field<fft_io::fft_io_in>(0, devices);
+            set_slab_field<fft_io::fft_io_out>(0, devices);
+            return;
+        }
+
+        if(placement != fft_placement_inplace || dim() < 2)
+            throw std::invalid_argument("hipFFT has no multi-device layout for unbatched 1D or "
+                                        "out-of-place transforms");
+
+        // forward transforms go from INPLACE to INPLACE_SHUFFLED, inverse ones the other way
+        set_slab_field<fft_io::fft_io_in>(is_forward() ? 1 : 2, devices);
+        set_slab_field<fft_io::fft_io_out>(is_forward() ? 2 : 1, devices);
     }
 };
 

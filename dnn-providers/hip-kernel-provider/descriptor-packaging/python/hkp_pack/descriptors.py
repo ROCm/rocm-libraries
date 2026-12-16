@@ -8,6 +8,13 @@ from . import agreement
 from . import generic_targets as gtmod
 from . import sources as sourcesmod
 from .errors import HkpPackError
+from .graph_pattern import validate_graph_pattern
+from .json_rules import (
+    DuplicateKeyError,
+    NonStandardLiteralError,
+    UnrepresentableValueError,
+    loads_strict,
+)
 from .rocke_compile import ROCKE_TARGETS
 
 KDP_TYPE = "kdp"
@@ -45,6 +52,10 @@ def canonical_id(value):
     if isinstance(value, str) and _UUID_RE.fullmatch(value):
         return value.lower()
     return value
+
+
+# A UED's `graph_match` carries exactly one of these arms.
+GRAPH_MATCH_ARMS = ("nodes", "native")
 
 
 def type_from_filename(path):
@@ -139,7 +150,17 @@ def _read_json(path):
     except OSError as exc:
         raise HkpPackError(f"cannot read descriptor {path}: {exc}") from exc
     try:
-        return json.loads(text)
+        return loads_strict(text)
+    except DuplicateKeyError as exc:
+        raise HkpPackError(
+            f"descriptor JSON in {path.name} has duplicate key '{exc.key}'"
+        ) from exc
+    except NonStandardLiteralError as exc:
+        raise HkpPackError(
+            f"descriptor JSON in {path.name} has non-standard literal '{exc.literal}'"
+        ) from exc
+    except UnrepresentableValueError as exc:
+        raise HkpPackError(f"descriptor JSON in {path.name}: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise HkpPackError(f"malformed descriptor JSON in {path.name}: {exc}") from exc
 
@@ -399,6 +420,27 @@ def _validate_hsaco_source(ks, where):
         raise HkpPackError(f"{where} hsaco 'symbol' must be ASCII")
 
 
+def _validate_kpack_source(ks, where, version):
+    """A packed kernel_source's required keys and its optional `identity`, 64
+    lowercase hex like the loader requires, under a UKD `version` that reads it;
+    shared by a UKD's `kernel_source` and each packed `sources` entry."""
+    _require(ks, ["library", "toc_key", "symbol", "sha256", "signature"], where)
+    if "identity" not in ks:
+        return
+    if not (isinstance(ks["identity"], str) and _SHA256_RE.fullmatch(ks["identity"])):
+        raise HkpPackError(
+            f"{where} kpack 'identity' must be 64 lowercase hexadecimal digits, "
+            f"got {ks['identity']!r}"
+        )
+    if not isinstance(version, str) or not sourcesmod.reads(
+        version, sourcesmod.IDENTITY_VERSION
+    ):
+        raise HkpPackError(
+            f"{where} carries 'identity' under version '{version}' "
+            f"(needs {sourcesmod.IDENTITY_VERSION} or later)"
+        )
+
+
 def _require_hsaco_arch(ukd, where):
     """An hsaco UKD's non-empty `arch`, for one launch or a `sources` map. Its code
     objects are built for specific archs, so a wildcard would ship their bytes into
@@ -465,11 +507,7 @@ def _validate_sources(ukd, where):
             else:
                 _validate_hsaco_source(ks, f"{where} sources '{name}'")
         else:
-            _require(
-                ks,
-                ["library", "toc_key", "symbol", "sha256", "signature"],
-                f"{where} sources '{name}'",
-            )
+            _validate_kpack_source(ks, f"{where} sources '{name}'", ukd.get("version"))
             if "role" in ks:
                 raise HkpPackError(
                     f"{where} sources '{name}' carries 'role', which is authored-only"
@@ -479,7 +517,9 @@ def _validate_sources(ukd, where):
     kind = kinds.pop()
     if kind == "kpack":
         version = ukd.get("version")
-        if not isinstance(version, str) or not sourcesmod.reads_sources(version):
+        if not isinstance(version, str) or not sourcesmod.reads(
+            version, sourcesmod.SOURCES_VERSION
+        ):
             raise HkpPackError(
                 f"{where} carries sources under version '{version}' "
                 f"(needs {sourcesmod.SOURCES_VERSION} or later)"
@@ -543,7 +583,7 @@ def _validate_ukd_fields(ukd, where, log=print):
         _validate_hsaco_source(ks, where)
         _require_hsaco_arch(ukd, where)
     elif kind == "kpack":
-        _require(ks, ["library", "toc_key", "symbol", "sha256", "signature"], where)
+        _validate_kpack_source(ks, where, ukd.get("version"))
     else:
         _require(ks, ["source_file", "entry_point"], where)
         _validate_embedded_source_file(ks["source_file"], where)
@@ -650,9 +690,14 @@ def _validate_kdp(desc, log=print):
         _validate_inline_ukd(ukd, path, log)
 
 
-def _validate_ued(desc):
+def _validate_ued(desc, op_schema_registry=None):
     """Mirrors parseEngineDescriptor; knobs are checked against the KMD in
-    _validate_references, once every file is loaded."""
+    _validate_references, once every file is loaded.
+
+    A `nodes` pattern is resolved against the op-schema registry. See
+    graph_pattern.resolve_op_schema_registry for the default path. Only the
+    runtime checks that a native symbol is registered.
+    """
     doc = desc.doc
     where = f"UED {desc.path.name}"
     if "heuristic" in doc:
@@ -660,7 +705,7 @@ def _validate_ued(desc):
             f"{where}: a top-level 'heuristic' field is not supported; use role/arch maps"
         )
     # The loader's requireKnownKeys also admits an unprefixed `provenance`.
-    _known_keys(doc, (*_UED_KEYS, "provenance"), where)
+    _known_keys(doc, (*UED_KEYS, "provenance"), where)
     _validate_uuid(doc["id"], f"{where}.id")
     name = doc.get("name")
     if not isinstance(name, str) or not _UED_NAME_RE.fullmatch(name):
@@ -703,8 +748,22 @@ def _validate_ued(desc):
             )
     if "graph_match" in doc:
         graph_match = doc["graph_match"]
-        _known_keys(graph_match, ("native", "provenance"), f"{where}.graph_match")
-        _string(graph_match.get("native"), f"{where}.graph_match.native")
+        graph_where = f"{where} graph_match"
+        if not isinstance(graph_match, dict):
+            raise HkpPackError(f"{graph_where} must be a JSON object")
+        _known_keys(graph_match, (*GRAPH_MATCH_ARMS, "provenance"), graph_where)
+        if "nodes" in graph_match and "native" in graph_match:
+            raise HkpPackError(
+                f"{graph_where} carries both 'nodes' and 'native'; name exactly one"
+            )
+        if "nodes" not in graph_match and "native" not in graph_match:
+            raise HkpPackError(
+                f"{graph_where} carries neither 'nodes' nor 'native'; name exactly one"
+            )
+        if "native" in graph_match:
+            _string(graph_match["native"], f"{graph_where}.native")
+        else:
+            validate_graph_pattern(graph_match["nodes"], where, op_schema_registry)
     # RFC 0021 §6: the bound token holding the shared region's size. Only a native
     # graph match can publish it; the token's value is the runtime's to check.
     if "shared_workspace" in doc:
@@ -712,7 +771,7 @@ def _validate_ued(desc):
         if not slotted:
             raise HkpPackError(f"key 'shared_workspace' in {where} requires 'slots'")
         _string(doc["shared_workspace"], f"{where}.shared_workspace")
-        if "graph_match" not in doc:
+        if "native" not in doc.get("graph_match", {}):
             raise HkpPackError(
                 f"key 'shared_workspace' in {where} requires a native graph_match"
             )
@@ -782,20 +841,26 @@ def _validate_slots(slots, where):
         _validate_unique_strings(slot.get("knobs", []), "knobs", slot_where)
 
 
-# hipdnn_data_sdk::utilities::Version reads `sdk_version` with three `operator>>`
-# integer extractions separated by '.': whitespace may precede each integer or
-# dot, an integer may carry a sign, and text after the patch is ignored.
+# hipdnn_data_sdk::utilities::Version reads `sdk_version` as MAJOR.MINOR.PATCH:
+# three unsigned decimal integers separated by '.', with no sign or whitespace,
+# optionally followed by '.' and an alphanumeric tweak that it ignores.
 _SDK_VERSION_RE = re.compile(
-    r"\s*([+-]?[0-9]+)\s*\.\s*([+-]?[0-9]+)\s*\.\s*([+-]?[0-9]+)", re.ASCII
+    r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:\.[A-Za-z0-9]+)?", re.ASCII
 )
 
 
 def _sdk_version_fits(text):
-    """Whether Version(text) parses: the shape above, each part within int."""
-    parsed = _SDK_VERSION_RE.match(text)
-    return parsed is not None and all(
-        -(2**31) <= int(part) < 2**31 for part in parsed.groups()
-    )
+    """Whether Version(text) parses: the shape above, each part within int. A part
+    may carry any number of leading zeros, as std::from_chars reads it; the length
+    bound comes before int(), which refuses strings longer than 4300 digits."""
+    parsed = _SDK_VERSION_RE.fullmatch(text)
+    if parsed is None:
+        return False
+    for part in parsed.groups():
+        digits = part.lstrip("0") or "0"
+        if len(digits) > 10 or int(digits) >= 2**31:
+            return False
+    return True
 
 
 def _role_references(doc, role):
@@ -840,7 +905,10 @@ _NUMERICAL_NOTES = (
 # ScoreTransform.hpp SUPPORTED_TRANSFORMS, less the empty name `text()` refuses.
 _SCORE_TRANSFORMS = ("identity", "log1p", "log", "exp", "sqrt")
 _UHD_ROLES = ("sort_kernel_catalog", "predict_engine", "predict_applicable_kernels")
-_UED_KEYS = (
+# Every top-level UED key the runtime loader accepts, and the ones every UED
+# requires (an unslotted one also requires `metadata`). The JSON Schema in
+# projects/hipdnn/plugin_sdk/schemas declares the same sets.
+UED_KEYS = (
     "version",
     "revision",
     "id",
@@ -855,6 +923,7 @@ _UED_KEYS = (
     "numerical_notes",
     "graph_match",
 )
+UED_REQUIRED_KEYS = ("version", "id", "name")
 # RFC 0019 §4.4 ranking-metric registry (RankingMetrics.hpp): metric -> required
 # UHD `objective`.
 _RANKING_METRIC_OBJECTIVES = {"tflops": "max", "time": "min"}
@@ -913,21 +982,32 @@ def _string(value, where):
         raise HkpPackError(f"{where} must be a nonempty string")
 
 
-def _validate_trained_against(value, where, slot_forms):
+#: UHD file-format versions, and each `trained_against` member a version gates, in the order
+#: UhdParser.hpp checks them: the first version it may appear in and how a refusal names it
+#: (uhd_gen's provenance.py keeps the same table).
+_UHD_VERSIONS = ("1.0", "1.1", "1.2")
+_UHD_MEMBER_RULES = {
+    "slot": ("1.1", "uses slot provenance ('slot' or 'kmds')"),
+    "kmds": ("1.1", "uses slot provenance ('slot' or 'kmds')"),
+    "codegen_revision": ("1.2", "records codegen_revision"),
+}
+
+
+def _validate_trained_against(value, where, version):
     # RFC 0019 §4.1: names either the descriptor set (ued/kmd/umd, all or none) or,
     # for a model bound by provider-declared UUID, a selector_revision. Either may add
-    # feature_semantics_revision (integer >= 1). RFC 0021 §9 adds the slot forms,
-    # valid only in a 1.1 UHD (@p slot_forms): `slot` beside `kmd`, or `kmds` in place
-    # of `kmd`. Loader is authoritative: UhdParser.hpp.
-    if (
-        not slot_forms
-        and isinstance(value, dict)
-        and ("slot" in value or "kmds" in value)
-    ):
-        raise HkpPackError(
-            f"{where} uses slot provenance ('slot' or 'kmds'), which requires "
-            "UHD version 1.1"
-        )
+    # feature_semantics_revision (integer >= 1) and codegen_revision (nonempty string,
+    # from UHD 1.2); neither stands in for the descriptor set or selector_revision.
+    # RFC 0021 §9 adds the slot forms, valid from UHD 1.1: `slot` beside `kmd`, or
+    # `kmds` in place of `kmd`. @p version is the UHD's own. Loader is authoritative:
+    # UhdParser.hpp.
+    for member, (first, refusal) in _UHD_MEMBER_RULES.items():
+        if (
+            isinstance(value, dict)
+            and member in value
+            and _UHD_VERSIONS.index(version) < _UHD_VERSIONS.index(first)
+        ):
+            raise HkpPackError(f"{where} {refusal}, which requires UHD version {first}")
     _known_keys(
         value,
         (
@@ -938,6 +1018,7 @@ def _validate_trained_against(value, where, slot_forms):
             "umd",
             "selector_revision",
             "feature_semantics_revision",
+            "codegen_revision",
         ),
         where,
     )
@@ -951,6 +1032,8 @@ def _validate_trained_against(value, where, slot_forms):
             raise HkpPackError(
                 f"{where}.feature_semantics_revision must be an integer >= 1"
             )
+    if "codegen_revision" in value:
+        _string(value["codegen_revision"], f"{where}.codegen_revision")
     names_descriptor_set = _names_descriptor_set(value)
     if "selector_revision" in value:
         revision = value["selector_revision"]
@@ -1038,7 +1121,7 @@ def _validate_uhd(desc, source_root, require_dvc=False):
         where,
     )
     _require(doc, ("version", "id", "name", "adapter"), where)
-    if doc["version"] not in ("1.0", "1.1"):
+    if doc["version"] not in _UHD_VERSIONS:
         raise HkpPackError(
             f"{where}: unsupported file-format version {doc['version']!r}"
         )
@@ -1077,7 +1160,7 @@ def _validate_uhd(desc, source_root, require_dvc=False):
             raise HkpPackError(f"{where}.features_hash must be a sha256 digest")
     if "trained_against" in doc:
         _validate_trained_against(
-            doc["trained_against"], f"{where}.trained_against", doc["version"] == "1.1"
+            doc["trained_against"], f"{where}.trained_against", doc["version"]
         )
     if "categorical_encoding" in doc:
         encoding = doc["categorical_encoding"]
@@ -1283,7 +1366,9 @@ def _validate_kmd(desc):
         _require_enum(entry, "type", _METADATA_TYPES, entry_where)
 
 
-def _validate_shape(desc, source_root, log=print, *, require_dvc=False):
+def _validate_shape(
+    desc, source_root, log=print, op_schema_registry=None, *, require_dvc=False
+):
     doc = desc.doc
     path = desc.path
     if not isinstance(doc, dict):
@@ -1306,7 +1391,7 @@ def _validate_shape(desc, source_root, log=print, *, require_dvc=False):
     if dtype == KDP_TYPE:
         _validate_kdp(desc, log)
     if dtype == UED_TYPE:
-        _validate_ued(desc)
+        _validate_ued(desc, op_schema_registry)
     if dtype == "umd":
         _validate_umd(desc)
     if dtype == "udd":
@@ -1360,6 +1445,7 @@ def load_flat_input(
     *,
     exclude_folders=(),
     disabled_kinds=(),
+    op_schema_registry=None,
     require_dvc=False,
 ):
     """Load and structurally validate every *.json descriptor under a root.
@@ -1375,7 +1461,13 @@ def load_flat_input(
     dot-prefixed segment, or a dot-prefixed filename -- is warned and skipped
     the same way, so nothing the walk passes over is invisible. Raises
     HkpPackError on any malformed / missing-field / unknown-type /
-    dangling-reference descriptor that IS type-tagged.
+    dangling-reference descriptor that IS type-tagged. A duplicate JSON key at
+    any depth also raises, in every descriptor type. That is stricter than the
+    runtime loader, which keeps the last occurrence in a KDP.
+
+    `op_schema_registry` is the registry a UED's `graph_match.nodes` pattern
+    resolves against. graph_pattern.resolve_op_schema_registry supplies the
+    default. The registry is read only when a UED carries a pattern.
 
     `exclude_folders` names folders of the root that are not content in this
     build: nothing under one is read, validated or shipped. An entry is a
@@ -1463,7 +1555,7 @@ def load_flat_input(
             doc=_read_json(jp),
             rel_dir=rel_dir,
         )
-        _validate_shape(desc, root, log, require_dvc=require_dvc)
+        _validate_shape(desc, root, log, op_schema_registry, require_dvc=require_dvc)
         descriptors.append(desc)
 
     flat = FlatInput(descriptors=descriptors, generic_targets=generic_targets)

@@ -305,7 +305,7 @@ def test_wgrad_model_matches_reference(shape, knobs):
 def test_dgrad_model_grid_geometries(variant, caps_i):
     """Every cached dgrad geometry of a caps row on a shape that leaves a
     partial tile in both axes and a partial plane group."""
-    caps = daj.DIRECT_CAPABILITIES[variant][1][caps_i]
+    caps = daj.DIRECT_NCHW_CAPABILITIES[variant][1][caps_i]
     for knobs in daj._knob_grid(variant, _ARCH, "fp16", caps):
         th, tw, planes = knobs["tile_h"], knobs["tile_w"], knobs["planes"]
         p = _problem(
@@ -323,7 +323,7 @@ def test_dgrad_model_grid_geometries(variant, caps_i):
 
 @pytest.mark.parametrize("caps_i", range(8))
 def test_wgrad_model_grid_geometries(caps_i):
-    caps = daj.DIRECT_CAPABILITIES[DIRECT_NCHW_DW_WGRAD][1][caps_i]
+    caps = daj.DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_DW_WGRAD][1][caps_i]
     for knobs in daj._knob_grid(DIRECT_NCHW_DW_WGRAD, _ARCH, "fp16", caps):
         th, tw, planes = knobs["tile_h"], knobs["tile_w"], knobs["planes"]
         S = caps.stride
@@ -436,7 +436,7 @@ def test_grid_probe_and_count():
         ),
     }
     for v, (want_dir, want_keys, want_n) in want.items():
-        direction, rows = daj.DIRECT_CAPABILITIES[v]
+        direction, rows = daj.DIRECT_NCHW_CAPABILITIES[v]
         assert direction == want_dir
         assert {(c.KH, c.KW, c.PAD, c.PAD_W, c.stride) for c in rows} == want_keys
         n = 0
@@ -448,8 +448,10 @@ def test_grid_probe_and_count():
             assert len(mains) == len(grid)
             folds = [j for _, j in jobs if j.identity.algorithm == DIRECT_WGRAD_FOLD]
             if v == DIRECT_NCHW_DW_WGRAD:
+                # The fp32 fold and the one that writes the 16-bit dW itself.
                 assert {json.dumps(j.spec_kwargs) for j in folds} == {
-                    json.dumps({"taps": c.KH * c.KW})
+                    json.dumps({"taps": c.KH * c.KW}),
+                    json.dumps({"taps": c.KH * c.KW, "out": "fp16"}),
                 }
             else:
                 assert not folds
@@ -470,7 +472,7 @@ def test_ir_is_shape_invariant():
     from kernels.conv.direct_variants import select_direct_kernel_builder
 
     for v in (DIRECT_NCHW_DW_DGRAD, DIRECT_NCHW_DW_WGRAD):
-        for c in daj.DIRECT_CAPABILITIES[v][1][:2]:
+        for c in daj.DIRECT_NCHW_CAPABILITIES[v][1][:2]:
             knobs = next(daj._knob_grid(v, _ARCH, "fp16", c))
             probe = daj.probe_problem(c, "fp16", v, knobs)
             shas = set()
@@ -536,10 +538,10 @@ def test_plans_bind_the_direct_abi_and_the_fold():
 
     p = _problem(N=4, H=30, W=30, groups=96, dtype="fp16")
     for v in (DIRECT_NCHW_DW_DGRAD, DIRECT_NCHW_DW_WGRAD):
-        caps = daj.DIRECT_CAPABILITIES[v][1][0]
+        caps = daj.DIRECT_NCHW_CAPABILITIES[v][1][0]
         knobs = next(daj._knob_grid(v, _ARCH, "fp16", caps))
         ident = daj._identity(
-            _ARCH, 64, v, f"direct_{daj.DIRECT_CAPABILITIES[v][0]}", caps, knobs
+            _ARCH, 64, v, f"direct_{daj.DIRECT_NCHW_CAPABILITIES[v][0]}", caps, knobs
         )
         plan, why = dks.plan_for(
             _Cache(), ident, "/cache/x.hsaco", {"kernel_name": "k"}, p, _ARCH
