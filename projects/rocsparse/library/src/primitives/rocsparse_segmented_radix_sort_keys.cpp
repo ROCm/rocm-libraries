@@ -35,7 +35,8 @@ rocsparse_status
                                                                  size_t           segments,
                                                                  uint32_t         startbit,
                                                                  uint32_t         endbit,
-                                                                 size_t*          buffer_size)
+                                                                 size_t*          buffer_size,
+                                                                 bool using_double_buffers)
 {
     ROCSPARSE_ROUTINE_TRACE;
 
@@ -45,7 +46,10 @@ rocsparse_status
                                                rocprim::WarpSortConfig<8, 8, 256, 5, 16, 16, 256>,
                                                1>;
 
-    rocprim::double_buffer<K> rocprim_keys(nullptr, nullptr);
+    // rocPRIM reserves temporary keys when the double buffer holds null pointers.
+    K* ptr = using_double_buffers ? reinterpret_cast<K*>(0x4) : nullptr;
+
+    rocprim::double_buffer<K> rocprim_keys(ptr, ptr);
 
     RETURN_IF_HIP_ERROR(rocprim::segmented_radix_sort_keys<config>(nullptr,
                                                                    *buffer_size,
@@ -217,7 +221,8 @@ rocsparse_status rocsparse::primitives::sort_csr_column_indices(rocsparse_handle
             size_t           segments,                                              \
             uint32_t         startbit,                                              \
             uint32_t         endbit,                                                \
-            size_t * buffer_size);                                                  \
+            size_t * buffer_size,                                                   \
+            bool using_double_buffers);                                             \
     template rocsparse_status rocsparse::primitives::segmented_radix_sort_keys(     \
         rocsparse_handle      handle,                                               \
         double_buffer<KTYPE>& keys,                                                 \

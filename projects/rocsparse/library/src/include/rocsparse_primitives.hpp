@@ -205,13 +205,16 @@ namespace rocsparse
                                                     size_t            buffer_size,
                                                     void*             buffer);
 
+        // Set using_double_buffers when the sort is given a double buffer of two arrays, so
+        // the size leaves out the temporary keys that rocPRIM needs otherwise.
         template <typename K, typename I>
         rocsparse_status segmented_radix_sort_keys_buffer_size(rocsparse_handle handle,
                                                                size_t           length,
                                                                size_t           segments,
                                                                uint32_t         startbit,
                                                                uint32_t         endbit,
-                                                               size_t*          buffer_size);
+                                                               size_t*          buffer_size,
+                                                               bool using_double_buffers = false);
 
         template <typename K, typename I>
         rocsparse_status segmented_radix_sort_keys(rocsparse_handle  handle,

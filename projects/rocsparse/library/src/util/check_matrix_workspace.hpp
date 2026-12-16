@@ -209,7 +209,8 @@ namespace rocsparse
                     static_cast<size_t>(ws.batch_rows),
                     0,
                     ws.end_bit,
-                    &ws.rocprim_bytes)));
+                    &ws.rocprim_bytes,
+                    true)));
 
             const size_t keys_bytes = rocsparse::align_size<I>(static_cast<size_t>(batch_entries));
             ws.rocprim_offset       = check_matrix_workspace_append(
