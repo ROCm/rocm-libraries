@@ -168,6 +168,12 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(109, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
         ROW(110, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
             s->scalar_dma_offset = true);
+        /* 111: the hipDNN catalog's shipping bias tile, and the only config that
+         * reaches HOIST_BIAS_LOADS (bias + runtime shape + D128 + 128/64 + iglp
+         * off). Every other BIAS row keeps the default 256 block_m or drops to
+         * D64, so without this row the cross-engine gate cannot see the grouped
+         * bias loads at all. */
+        ROW(111, BIAS; b->block_m = 128; b->block_n = 64);
     default:
         return -1;
     }

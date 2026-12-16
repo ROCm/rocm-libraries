@@ -191,7 +191,8 @@ def test_the_gfx950_dense_enumeration_is_its_frozen_build_cost():
     does not enforce it. Nothing else does either along the tile axes: g2 never reads the
     enumeration and g3 is a subset check, so a new block_m or block_n in rocKE's geometry
     would grow this catalog silently. This pin is what refuses that. It reads the shipped
-    manifest rather than the narrowed fixture above, so it counts what actually ships."""
+    manifest rather than the narrowed fixture above, so it counts what actually ships.
+    """
     manifest = re_.load_manifest(str(_MANIFEST))
     if not _ROCKE_LIBRARY.is_dir():
         pytest.skip(f"rocKE library not in this checkout: {_ROCKE_LIBRARY}")

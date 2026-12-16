@@ -399,6 +399,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_bias_gfx942.py"
     "test_attention_dense_bias_gfx950.py"
     "test_attention_dense_bias_gfx950_load_grouping.py"
+    "test_mfma_c_row_offset_parity.py"
     "test_attention_additive_bias_routes.py"
     # The host tests of the next two files; their gpu-marked tests run in
     # rocke_library_attention_bias_gpu_pytest and
