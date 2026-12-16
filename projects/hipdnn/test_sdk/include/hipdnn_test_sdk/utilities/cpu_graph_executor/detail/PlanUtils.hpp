@@ -777,6 +777,22 @@ struct PhiloxDrawParams
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dump;
 };
 
+/// The draw parameters of an SDPA node (forward or backward attributes) with Philox dropout;
+/// @p unpack maps a tensor uid to its TensorAttributesT.
+template <typename Attrs, typename Unpack>
+PhiloxDrawParams makePhiloxDrawParams(const Attrs& attrs, const Unpack& unpack)
+{
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dump;
+    if(attrs.rng_dump_tensor_uid().has_value())
+    {
+        dump = unpack(attrs.rng_dump_tensor_uid().value());
+    }
+    return PhiloxDrawParams{unpack(attrs.seed_tensor_uid().value()),
+                            unpack(attrs.offset_tensor_uid().value()),
+                            attrs.dropout_probability().value(),
+                            std::move(dump)};
+}
+
 /// The keep mask FLOAT [B, H_q, Sq, Skv] of a Philox graph (SEM-015), drawn at the extents
 /// (dims[2]) of @p q and @p k. A graph with an rng_dump gets the mask written into the dump
 /// buffer, whatever it held; probability 0 drops nothing, so its mask is all ones.

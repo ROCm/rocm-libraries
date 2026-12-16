@@ -10,11 +10,15 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
+
+#include "harness/bundle/RaggedInputs.hpp"
 
 namespace hipdnn_integration_tests::bundle
 {
@@ -197,6 +201,51 @@ inline std::string compareRngDumps(hipdnn_data_sdk::utilities::ITensor& engineDu
         }
     }
     return {};
+}
+
+/// The live lengths of one SDPA operand per batch, from its seq_len tensor, else its cumulative
+/// seq_len tensor, else the ragged layout of @p operandUid; empty (every position live) when none
+/// applies or a needed tensor is not in @p inputs. Throws std::invalid_argument when a ragged
+/// layout is invalid.
+inline std::vector<int64_t> liveLengthsOf(
+    const TensorMap& inputs,
+    const detail::TensorAttributeMap& tensorAttributes,
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids,
+    std::optional<int64_t> seqLenUid,
+    std::optional<int64_t> cuSeqLenUid,
+    int64_t operandUid)
+{
+    if(seqLenUid.has_value())
+    {
+        const auto lengths = inputs.find(*seqLenUid);
+        return lengths != inputs.end() ? detail::readLengths(*lengths->second)
+                                       : std::vector<int64_t>{};
+    }
+    if(cuSeqLenUid.has_value())
+    {
+        const auto cumulative = inputs.find(*cuSeqLenUid);
+        if(cumulative == inputs.end())
+        {
+            return {};
+        }
+        const auto offsets = detail::readLengths(*cumulative->second);
+        std::vector<int64_t> lengths;
+        for(size_t b = 1; b < offsets.size(); ++b)
+        {
+            lengths.push_back(offsets[b] - offsets[b - 1]);
+        }
+        return lengths;
+    }
+    const auto* attrs = tensorAttributes.at(operandUid);
+    const auto operand = inputs.find(operandUid);
+    if(!attrs->ragged_offset_tensor_uid().has_value() || operand == inputs.end())
+    {
+        return {};
+    }
+    const auto view
+        = detail::makeRaggedView(operand->second->rawHostData(), *attrs, inputs, lengthUids);
+    const auto layout = view->raggedIterationInfo();
+    return layout.has_value() ? layout->lengths : std::vector<int64_t>{};
 }
 
 /// The output uids to compare: every output except a Philox rng_dump.

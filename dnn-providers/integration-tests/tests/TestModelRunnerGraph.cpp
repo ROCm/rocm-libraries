@@ -353,3 +353,55 @@ TEST(TestModelRunnerGraph, SdpaBwdRaggedGraphHasNineOffsetTablesAndTheTotals)
     flatbuffers::DetachedBuffer buffer;
     EXPECT_TRUE(hipdnn_integration_tests::bundle::detail::buildGraphBuffer(g.graph, buffer));
 }
+
+TEST(TestModelRunnerGraph, SdpaBwdSinkAndDSinkAreBoundOnlyWhenTheCaseCarriesThem)
+{
+    const auto nodeOf
+        = [](const SdpaFwdGraph& g) -> const nlohmann::json& { return g.graph["nodes"][0]; };
+    const SdpaFwdGraph absent = sdpaFwdGraph({{"attention_sinks", "absent"}}, "sdpa_bwd");
+    EXPECT_TRUE(nodeOf(absent)["inputs"]["sink_token_tensor_uid"].is_null());
+    EXPECT_TRUE(nodeOf(absent)["outputs"]["dsink_token_tensor_uid"].is_null());
+
+    const SdpaFwdGraph present = sdpaFwdGraph({{"attention_sinks", "present"}}, "sdpa_bwd");
+    EXPECT_EQ(nodeOf(present)["inputs"]["sink_token_tensor_uid"], 20);
+    EXPECT_TRUE(nodeOf(present)["outputs"]["dsink_token_tensor_uid"].is_null());
+
+    const SdpaFwdGraph withGradient
+        = sdpaFwdGraph({{"attention_sinks", "present_with_gradient"}}, "sdpa_bwd");
+    EXPECT_EQ(nodeOf(withGradient)["inputs"]["sink_token_tensor_uid"], 20);
+    EXPECT_EQ(nodeOf(withGradient)["outputs"]["dsink_token_tensor_uid"], 21);
+    EXPECT_EQ(tensorWithUid(withGradient.graph, 21)["dims"][1],
+              tensorWithUid(withGradient.graph, 20)["dims"][1]);
+    flatbuffers::DetachedBuffer buffer;
+    EXPECT_TRUE(
+        hipdnn_integration_tests::bundle::detail::buildGraphBuffer(withGradient.graph, buffer));
+}
+
+TEST(TestModelRunnerGraph, SdpaBwdDeterministicFlagFollowsTheAxis)
+{
+    const SdpaFwdGraph requested
+        = sdpaFwdGraph({{"deterministic_algorithm", "requested"}}, "sdpa_bwd");
+    EXPECT_EQ(requested.graph["nodes"][0]["parameters"]["is_deterministic_algorithm"], true);
+    const SdpaFwdGraph notRequested
+        = sdpaFwdGraph({{"deterministic_algorithm", "not_requested"}}, "sdpa_bwd");
+    EXPECT_EQ(notRequested.graph["nodes"][0]["parameters"]["is_deterministic_algorithm"], false);
+}
+
+TEST(TestModelRunnerGraph, SdpaBwdSeededDropoutBindsSeedOffsetAndProbability)
+{
+    const SdpaFwdGraph seeded = sdpaFwdGraph({{"dropout", "philox4x32_10_no_dump"}}, "sdpa_bwd");
+    const nlohmann::json& node = seeded.graph["nodes"][0];
+    EXPECT_EQ(node["inputs"]["seed_tensor_uid"], 34);
+    EXPECT_EQ(node["inputs"]["offset_tensor_uid"], 35);
+    EXPECT_EQ(node["parameters"]["dropout_probability"], 0.1);
+    EXPECT_EQ(tensorWithUid(seeded.graph, 34)["data_type"], "int64");
+    EXPECT_EQ(tensorWithUid(seeded.graph, 35)["data_type"], "int64");
+    EXPECT_EQ(seeded.extras.inputs.count(34), 1u);
+    EXPECT_EQ(seeded.extras.inputs.count(35), 1u);
+
+    const SdpaFwdGraph plain = sdpaFwdGraph({{"dropout", "absent"}}, "sdpa_bwd");
+    const nlohmann::json& plainNode = plain.graph["nodes"][0];
+    EXPECT_TRUE(plainNode["inputs"]["seed_tensor_uid"].is_null());
+    EXPECT_TRUE(plainNode["inputs"]["offset_tensor_uid"].is_null());
+    EXPECT_TRUE(plainNode["parameters"]["dropout_probability"].is_null());
+}

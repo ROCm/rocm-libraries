@@ -201,7 +201,7 @@ TEST(TestSdpaFwdPlanZeroDropout, Applicability)
 }
 
 // Each case changes one field of the accepted probability-0 graph.
-TEST(TestSdpaFwdPlanZeroDropout, DeclinesEveryOtherForm)
+TEST(TestSdpaFwdPlanZeroDropout, AcceptsWellFormedSeedAndProbabilityAndDeclinesTheRest)
 {
     // A seed or offset the graph names but does not hold.
     EXPECT_FALSE(applicable(zeroProbability(), {OFFSET}));

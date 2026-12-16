@@ -1932,47 +1932,20 @@ VerificationOutcome
             std::string problem;
             try
             {
-                std::vector<std::unique_ptr<hipdnn_data_sdk::utilities::ITensor>> dumpViews;
-                const auto lengthsOf = [&](std::optional<int64_t> seqLenUid,
-                                           std::optional<int64_t> cuSeqLenUid,
-                                           int64_t operandUid) -> std::vector<int64_t> {
-                    if(seqLenUid.has_value())
-                    {
-                        const auto lengths = _inputs.find(*seqLenUid);
-                        return lengths != _inputs.end()
-                                   ? bundle::detail::readLengths(*lengths->second)
-                                   : std::vector<int64_t>{};
-                    }
-                    if(cuSeqLenUid.has_value())
-                    {
-                        const auto cumulative = _inputs.find(*cuSeqLenUid);
-                        if(cumulative == _inputs.end())
-                        {
-                            return {};
-                        }
-                        const auto offsets = bundle::detail::readLengths(*cumulative->second);
-                        std::vector<int64_t> lengths;
-                        for(size_t b = 1; b < offsets.size(); ++b)
-                        {
-                            lengths.push_back(offsets[b] - offsets[b - 1]);
-                        }
-                        return lengths;
-                    }
-                    const auto* attrs = wrapper.getTensorMap().at(operandUid);
-                    const auto operand = _inputs.find(operandUid);
-                    if(!attrs->ragged_offset_tensor_uid().has_value() || operand == _inputs.end())
-                    {
-                        return {};
-                    }
-                    dumpViews.push_back(bundle::detail::makeRaggedView(
-                        operand->second->rawHostData(), *attrs, _inputs, cachedRaggedLengthUids()));
-                    const auto layout = dumpViews.back()->raggedIterationInfo();
-                    return layout.has_value() ? layout->lengths : std::vector<int64_t>{};
-                };
-                const auto qLengths = lengthsOf(
-                    dump.lengths.seqLenQUid, dump.lengths.cuSeqLenQUid, dump.lengths.qUid);
-                const auto kvLengths = lengthsOf(
-                    dump.lengths.seqLenKvUid, dump.lengths.cuSeqLenKvUid, dump.lengths.kUid);
+                const auto& tensorAttributes = wrapper.getTensorMap();
+                const auto& lengthUids = cachedRaggedLengthUids();
+                const auto qLengths = bundle::liveLengthsOf(_inputs,
+                                                            tensorAttributes,
+                                                            lengthUids,
+                                                            dump.lengths.seqLenQUid,
+                                                            dump.lengths.cuSeqLenQUid,
+                                                            dump.lengths.qUid);
+                const auto kvLengths = bundle::liveLengthsOf(_inputs,
+                                                             tensorAttributes,
+                                                             lengthUids,
+                                                             dump.lengths.seqLenKvUid,
+                                                             dump.lengths.cuSeqLenKvUid,
+                                                             dump.lengths.kUid);
                 problem = bundle::compareRngDumps(
                     *engineOutputs.at(dump.uid), expectedFor(dump.uid), qLengths, kvLengths);
             }

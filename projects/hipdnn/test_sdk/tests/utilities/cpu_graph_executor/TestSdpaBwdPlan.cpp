@@ -1548,7 +1548,7 @@ flatbuffers::FlatBufferBuilder philoxGraphWithScaleInv()
 // Philox dropout is served when the reference can draw the mask (INT64 single-element seed and
 // offset, p in (0, 1)), or, with an rng_dump (p in [0, 1), a [B, H, Sq, Skv] FLOAT dump), when it
 // draws the mask and writes it into the dump; never together with an explicit mask.
-TEST(TestSdpaBwdPlanDropout, PhiloxNeedsRngDump)
+TEST(TestSdpaBwdPlanDropout, PhiloxIsServedWithOrWithoutAnRngDump)
 {
     EXPECT_TRUE(isApplicableRaw(philoxGraph()));
     EXPECT_TRUE(isApplicableRaw(philoxGraph(true, 0.0F)));

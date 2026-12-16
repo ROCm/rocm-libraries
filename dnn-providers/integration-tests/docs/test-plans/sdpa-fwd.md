@@ -428,8 +428,8 @@ low-change rows, the size-sweep crossings and the coverage rows. Packed rows
 take any order.
 
 **Rows a bundle can hold.** Some rows need a harness capability before a
-bundle can hold them, for example an output written over an input, or random
-dropout without the dumped mask. Every tier builds bundle rows first: its
+bundle can hold them, for example an output written over an input, or inputs that
+share memory on a ragged row. Every tier builds bundle rows first: its
 low-change steps take only the pairs that a row with no such need can hold,
 and build only such rows. So each of those pairs is in a row that a bundle can
 hold. Then packed pairwise covers the tier's other pairs, for example a ragged

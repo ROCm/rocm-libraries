@@ -268,15 +268,7 @@ public:
            || isSdpaBwdPhiloxDropoutDrawn(*attrs, tensorMap))
         {
             const auto keep = 1.0F - attrs->dropout_probability().value();
-            std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dump;
-            if(attrs->rng_dump_tensor_uid().has_value())
-            {
-                dump = unpack(attrs->rng_dump_tensor_uid().value());
-            }
-            params.philoxDraw = PhiloxDrawParams{unpack(attrs->seed_tensor_uid().value()),
-                                                 unpack(attrs->offset_tensor_uid().value()),
-                                                 attrs->dropout_probability().value(),
-                                                 std::move(dump)};
+            params.philoxDraw = makePhiloxDrawParams(*attrs, unpack);
             params.philoxDropoutScale = 1.0F / keep;
             params.philoxDropoutScaleInv = keep;
         }

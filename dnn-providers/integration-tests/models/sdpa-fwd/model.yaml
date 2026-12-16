@@ -579,19 +579,6 @@ exclusions:
       - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_v: absent}
     category: reference_unsupported
     reason: "dense references need three FP8 descales and none otherwise; not all ragged cases do"
-  - id: MR-Q-O-FORMATS
-    forbid:
-      - {dtype_q: fp32, dtype_o: [fp16, bf16]}
-      - {dtype_q: fp16, dtype_o: bf16}
-      - {dtype_q: bf16, dtype_o: fp16}
-      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], dtype_o: [fp32, fp16]}
-      - {dtype_q: [fp32, fp16, bf16], dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz]}
-      - {dtype_q: fp8_e4m3, dtype_o: [fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz]}
-      - {dtype_q: fp8_e4m3_fnuz, dtype_o: [fp8_e4m3, fp8_e5m2, fp8_e5m2_fnuz]}
-      - {dtype_q: fp8_e5m2, dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2_fnuz]}
-      - {dtype_q: fp8_e5m2_fnuz, dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2]}
-    category: reference_unsupported
-    reason: "references register only same-type Q and O, fp32 O for 16-bit Q, bf16 O for FP8 Q"
   - id: MR-ALIBI-TOP-LEFT-CAUSAL
     forbid:
       - {alibi: present, causal_mask: absent, sliding_window: absent}

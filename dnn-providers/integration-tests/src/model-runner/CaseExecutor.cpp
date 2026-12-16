@@ -859,30 +859,11 @@ CaseOutcome CaseExecutor::run(const Case& c,
     // Comparison.
     try
     {
-        const auto liveLengthsOf = [&](std::optional<int64_t> seqLenUid,
-                                       std::optional<int64_t> cuSeqLenUid) -> std::vector<int64_t> {
-            if(seqLenUid.has_value())
-            {
-                const auto lengths = inputs.find(*seqLenUid);
-                return lengths != inputs.end() ? itd::readLengths(*lengths->second)
-                                               : std::vector<int64_t>{};
-            }
-            if(cuSeqLenUid.has_value())
-            {
-                const auto cumulative = inputs.find(*cuSeqLenUid);
-                if(cumulative == inputs.end())
-                {
-                    return {};
-                }
-                const auto offsets = itd::readLengths(*cumulative->second);
-                std::vector<int64_t> lengths;
-                for(size_t b = 1; b < offsets.size(); ++b)
-                {
-                    lengths.push_back(offsets[b] - offsets[b - 1]);
-                }
-                return lengths;
-            }
-            return {};
+        const auto liveLengths = [&](std::optional<int64_t> seqLenUid,
+                                     std::optional<int64_t> cuSeqLenUid,
+                                     int64_t operandUid) {
+            return itb::liveLengthsOf(
+                inputs, tensors, lengthUids, seqLenUid, cuSeqLenUid, operandUid);
         };
         for(const auto& dump : dumps)
         {
@@ -893,8 +874,10 @@ CaseOutcome CaseExecutor::run(const Case& c,
                 problem = itb::compareRngDumps(
                     engineDump,
                     *refOutputs.at(dump.uid),
-                    liveLengthsOf(dump.lengths.seqLenQUid, dump.lengths.cuSeqLenQUid),
-                    liveLengthsOf(dump.lengths.seqLenKvUid, dump.lengths.cuSeqLenKvUid));
+                    liveLengths(
+                        dump.lengths.seqLenQUid, dump.lengths.cuSeqLenQUid, dump.lengths.qUid),
+                    liveLengths(
+                        dump.lengths.seqLenKvUid, dump.lengths.cuSeqLenKvUid, dump.lengths.kUid));
             }
             if(!problem.empty())
             {

@@ -11,6 +11,11 @@ rules:
   - id: ENV-DENSE-DTYPE
     reason: "graphMatches: supportedDataTypeName takes BFLOAT16 and HALF, and O shares the input type"
     only: {dtype_q: [bf16, fp16], dtype_o: [bf16, fp16]}
+  - id: ENV-DENSE-DTYPE-O
+    reason: "graphMatches: Q, K, V and O must share one data type"
+    forbid:
+      - {dtype_q: bf16, dtype_o: fp16}
+      - {dtype_q: fp16, dtype_o: bf16}
   - id: ENV-DENSE-HEAD-SIZE
     reason: "graphMatches: isSupportedHeadSize takes 64 and 128, and V takes Q's head size"
     only: {head_dim_qk: [d64, d128], head_dim_v: [d64, d128]}

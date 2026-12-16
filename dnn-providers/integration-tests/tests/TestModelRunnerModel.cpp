@@ -4981,7 +4981,6 @@ TEST(TestModelRunnerModel, InstalledModelsDeclareTheirReferenceGaps)
         {"sdpa_fwd",
          {"MR-RAGGED-ONE-SIDE-NEEDS-LENGTHS",
           "MR-DESCALE-WITH-FP8",
-          "MR-Q-O-FORMATS",
           "MR-ALIBI-TOP-LEFT-CAUSAL",
           "MR-DROPOUT-NOT-PAGED",
           "MR-DESCALE-PER-HEAD-NOT-PAGED"}},

@@ -1566,7 +1566,7 @@ TEST(TestSdpaFwdPlanDropout, ExecuteMatchesDirectReference)
 // (SEM-015). With an rng_dump output FLOAT [B, H, Sq, Skv] the reference also writes the mask it
 // drew into the dump, whatever the dump held.
 // Raw graph [1, 2, 4, 8]; seed uid 23, offset uid 24, rng_dump uid 22.
-TEST(TestSdpaFwdPlanDropout, PhiloxNeedsRngDump)
+TEST(TestSdpaFwdPlanDropout, PhiloxIsServedWithOrWithoutAnRngDump)
 {
     const auto applicable = [](SdpaAttributesT attrs, const std::vector<RawExtraTensor>& extras) {
         const auto graphBuilder

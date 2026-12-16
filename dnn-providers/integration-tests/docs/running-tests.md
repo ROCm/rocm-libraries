@@ -714,7 +714,7 @@ host under `auto` and `cpu`. The
 
 **SDPA Philox dropout.** A forward or backward graph with `dropout_probability`, a seed and an
 offset needs no `rng_dump`: the CPU and GPU references draw the keep mask from the seed, the
-offset and the probability, and the runner compares every output of the engine against theirs
+offset and the probability, and the harness compares every output of the engine against theirs
 ([SEM-015](../../../projects/hipdnn/docs/SdpaSemanticsRegister.md)). A graph that has an `rng_dump`
 output is checked through it: an engine that writes its keep mask (FLOAT, 1 = keep, 0 = drop) to
 `rng_dump` is judged so. The harness checks that every value is 0 or 1 and that the keep rate is

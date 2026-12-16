@@ -491,17 +491,9 @@ public:
                 || isSdpaPhiloxDropoutDrawn(*nodeAttributes, tensorMap))
         {
             const auto p = nodeAttributes->dropout_probability().value();
-            std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dump;
-            if(nodeAttributes->rng_dump_tensor_uid().has_value())
-            {
-                dump = unpackTensorAttributes(
-                    *tensorMap.at(nodeAttributes->rng_dump_tensor_uid().value()));
-            }
-            params.philoxDraw = PhiloxDrawParams{
-                unpackTensorAttributes(*tensorMap.at(nodeAttributes->seed_tensor_uid().value())),
-                unpackTensorAttributes(*tensorMap.at(nodeAttributes->offset_tensor_uid().value())),
-                p,
-                std::move(dump)};
+            params.philoxDraw = makePhiloxDrawParams(*nodeAttributes, [&tensorMap](int64_t uid) {
+                return unpackTensorAttributes(*tensorMap.at(uid));
+            });
             params.philoxDropoutScale = 1.0F / (1.0F - p);
         }
         return std::make_unique<SdpaFwdPlan>(std::move(params));

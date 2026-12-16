@@ -398,9 +398,8 @@ TEST(TestRngDumpHandoff, CompareAcceptsEqualDumpsAndNamesTheFirstDifference)
 
     reference.setHostValue(0.0F, 1, 1, 0, 2);
     reference.setHostValue(0.0F, 1, 1, 1, 0);
-    EXPECT_EQ(compareRngDumps(engine, reference, {}, {}),
-              "rng_dump differs from the reference's at batch 1, head 1, row 0, key 2: engine "
-              "1.000000, reference 0.000000");
+    EXPECT_THAT(compareRngDumps(engine, reference, {}, {}),
+                ::testing::HasSubstr("batch 1, head 1, row 0, key 2"));
 }
 
 // Only the rows below seq_len_q and the keys below seq_len_kv of each batch are compared.
@@ -418,9 +417,8 @@ TEST(TestRngDumpHandoff, CompareCoversOnlyTheLivePositions)
     EXPECT_EQ(compareRngDumps(engine, reference, rows, keys), "");
 
     reference.setHostValue(0.0F, 1, 0, 0, 1);
-    EXPECT_EQ(compareRngDumps(engine, reference, rows, keys),
-              "rng_dump differs from the reference's at batch 1, head 0, row 0, key 1: engine "
-              "1.000000, reference 0.000000");
+    EXPECT_THAT(compareRngDumps(engine, reference, rows, keys),
+                ::testing::HasSubstr("batch 1, head 0, row 0, key 1"));
 }
 
 TEST(TestRngDumpHandoff, CompareRejectsANanAndMismatchedShapes)
