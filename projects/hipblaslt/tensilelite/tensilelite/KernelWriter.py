@@ -90,7 +90,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
   swizzleGeometry, isMxf4SubtilePath
 from .Common.GlobalParameters import globalParameters
-from .Common.Utilities import isSubtilePreShuffledFp6Tensor
+from .Common.Utilities import isSubtileSwizzledFp6Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
@@ -12089,7 +12089,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # 12 * K), and the offset of each K step of a DepthU too far for a load's
         # 12-bit immediate (Fp6KStepBytes<tc><s>, s * 1536).
         for tc in ("A", "B"):
-          if isSubtilePreShuffledFp6Tensor(kernel, tc):
+          if isSubtileSwizzledFp6Tensor(kernel, tc):
             requiredUnalignedSgprVar.append("Fp6PanelBytes%s" % tc)
             for step in range(1, kernel["DepthU"] // 128):
               if step * 1536 > 4095:

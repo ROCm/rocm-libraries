@@ -6,7 +6,7 @@ import pytest
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.Utilities import (
-    TILE16_BYTES, TILE16_LOW_PLANE_BYTES, TILE16_ROWS, isSubtilePreShuffledFp6Tensor,
+    TILE16_BYTES, TILE16_LOW_PLANE_BYTES, TILE16_ROWS, isSubtileSwizzledFp6Tensor,
 )
 
 pytestmark = pytest.mark.unit
@@ -57,4 +57,4 @@ def test_every_byte_lands_once():
 def test_pre_shuffled_fp6_operand(dtype, swizzle, subtile, expected):
     kernel = {"UseSubtileImpl": subtile,
               "ProblemType": {"SwizzleTensorA": swizzle, "DataTypeA": DataType(dtype)}}
-    assert isSubtilePreShuffledFp6Tensor(kernel, "A") is expected
+    assert isSubtileSwizzledFp6Tensor(kernel, "A") is expected

@@ -121,7 +121,7 @@ from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
-from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isSubtilePreShuffledFp6Tensor
+from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isSubtileSwizzledFp6Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common import GroupedNativeArgs
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
@@ -6836,7 +6836,7 @@ class KernelWriterAssembly(KernelWriter):
     isPreShuffledAB = tc in ("A", "B") and kernel["ProblemType"].get("SwizzleTensor%s" % tc, False)
     isSwizzledSubtile = (isMxSwizzledScaleLayout or isPreShuffledAB) and useSubtile
     # Pre-shuffled fp6: the SRD starts at the macro tile's first 16-row panel.
-    isPreShuffledFp6 = tc in ("A", "B") and isSubtilePreShuffledFp6Tensor(kernel, tc)
+    isPreShuffledFp6 = tc in ("A", "B") and isSubtileSwizzledFp6Tensor(kernel, tc)
     if isMxSwizzledScaleLayout:
       useFixedSrd2 = True
       tcab = "A" if tc == "MXSA" else "B"
@@ -7767,7 +7767,7 @@ class KernelWriterAssembly(KernelWriter):
       # not the per-wave swizzleK block.  They differ whenever swizzleK > one
       # operand -- 32 against 8 for gfx942 f16 -- so the classic path keeps
       # swizzleK, which is the granularity its own host layout pads to.
-      if isSubtilePreShuffledFp6Tensor(kernel, tc):
+      if isSubtileSwizzledFp6Tensor(kernel, tc):
         alignK = TILE16_K
       else:
         alignK = tP["swizzleLayoutK"] if isSubtileSwizzledTensor(kernel) else tP["swizzleK"]
