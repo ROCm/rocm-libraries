@@ -64,6 +64,18 @@ def test_uneven_last_round_starts_early(gp_gfx950, gfx950_iim, assembler):
     assert _ldsDests(src, "A") == [1024 * c for c in (0, 4, 8, 12, 14)]
 
 
+def test_no_pairing_without_a_saving(gp_gfx950, gfx950_iim, assembler):
+    # MT32x128 in 1x4 waves: A's 2 tiles are 6 chunks over 4 waves, 8 loads
+    # either way, so A keeps two overlapping loads per tile and K step, each
+    # wave copying its 1 KB of a K step (its share of the tiles is in
+    # LocalWriteBase), K steps 3 KB apart.  B's 8 tiles pair.
+    src = emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 2, 2, 1, 4],
+               PrefetchGlobalRead=0, PrefetchLocalRead=0)
+    assert not _paired(src, "A") and _paired(src, "B")
+    assert "A: fp6 packed-row GR offsets" in src
+    assert _ldsDests(src, "A") == [0, 3072]
+
+
 @pytest.mark.parametrize("mi", [_MT32x32, _MT64x64, _MT320x64])
 def test_prefetched_kernels_pair(gp_gfx950, gfx950_iim, assembler, mi):
     src = emit(gfx950_iim, assembler, mi)
