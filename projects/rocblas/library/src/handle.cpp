@@ -261,6 +261,7 @@ _rocblas_handle::~_rocblas_handle()
     }
 
 #ifdef BUILD_WITH_HIPBLASLT
+    hipblaslt_plan_cache.reset(); // before the hipBLASLt handle goes
     if(hipblasLtHandle.use_count() == 1)
     {
         hipblasStatus_t hipblas_status = hipblasLtDestroy(*hipblasLtHandle);

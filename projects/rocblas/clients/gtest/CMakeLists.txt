@@ -50,6 +50,7 @@ set(rocblas_no_tensile_test_source
     init_gtest.cpp
     host_alloc_gtest.cpp
     set_get_pointer_mode_gtest.cpp
+    hipblaslt_plan_cache_gtest.cpp
     set_get_atomics_mode_gtest.cpp
     set_get_alpha_beta_stride_gtest.cpp
     logging_mode_gtest.cpp
