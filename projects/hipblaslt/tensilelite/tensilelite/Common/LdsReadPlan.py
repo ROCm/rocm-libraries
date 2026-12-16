@@ -126,6 +126,19 @@ def wide_local_read_split(bpe: float,
   return max(1, coalesced // perMI)
 
 
+def iu4_bank_slot(logical: int, valuStart: int, accStart: int, isA: bool) -> int:
+  """Physical VGPR offset of logical register `logical` in an iu4 bank-slot Valu block.
+
+  Each 2-VGPR iu4 operand half gets its own 4-VGPR slot. With accumulators starting in
+  bank C (accStart % 4; accumulators are 8 VGPRs, so all share it), A halves start in bank
+  C+2 and B halves in bank C+3: the only gfx11 bank pattern that issues one iu4 WMMA every
+  16 cycles. valuStart is the absolute first VGPR of the Valu block.
+  """
+  want = (accStart + (2 if isA else 3)) % 4
+  off = (want - valuStart) % 4
+  return 4 * (logical // 2) + off + logical % 2
+
+
 def effective_lrvw_unroll(localReadVectorWidth: int,
                           unrollMajorLDS: bool) -> int:
   return localReadVectorWidth if unrollMajorLDS else 1

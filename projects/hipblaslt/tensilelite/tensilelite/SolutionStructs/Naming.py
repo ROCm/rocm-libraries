@@ -325,6 +325,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       if state.get(key, 0) != 0:
         requiredParametersTemp.add(key)
 
+    # Only PackedInt4AB kernels have an iu4 MAC layout to name.
+    if not state["ProblemType"].get("PackedInt4AB", False):
+      requiredParametersTemp.discard("PackedInt4MacLayout")
+
     # TDMFuse=0 is the arrangement every shipped kernel already has, so naming it
     # would rename all of them.
     if state.get("TDMFuse", 0):

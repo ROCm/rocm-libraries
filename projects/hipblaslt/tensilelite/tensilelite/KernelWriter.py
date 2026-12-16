@@ -9343,6 +9343,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
         self.states.a.numVgprValuPerBlock = int(kernel["MIWaveTileA"] * kernel["MIInputPerThreadA"] * tensorParametersA["bpe"] // self.states.bpr)
         self.states.b.numVgprValuPerBlock = int(kernel["MIWaveTileB"] * kernel["MIInputPerThreadB"] * tensorParametersB["bpe"] // self.states.bpr)
+        if self.iu4BankSlots(kernel):
+          # every 2-VGPR iu4 half occupies a 4-VGPR bank slot (see iu4RemapStr)
+          self.states.a.numVgprValuPerBlock *= 2
+          self.states.b.numVgprValuPerBlock *= 2
 
         #TODO: remove this if upcoming compiler changes applied
         if kernel["ProblemType"]["MacDataTypeA"].numBytes() == 0.75 or kernel["ProblemType"]["MacDataTypeB"].numBytes() == 0.75:
@@ -9365,10 +9369,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           self.states.b.numVgprValuPerBlock = 0
 
         self.states.a.numVgprValu = int(self.states.a.numVgprValuPerBlock * valuBlocksA)
+        if self.iu4BankSlots(kernel):
+          self.states.a.numVgprValu += 4  # bank offset of the last slot may run past the block
         if self.states.lrvwTileA > 1 and tensorParametersA["bpe"] < 4 and not (kernel["UsePLRPack"] and self.states.numItersPLR):
           self.states.a.numVgprValu = self.states.a.numVgprValuPerBlock * kernel["InnerUnroll"]
 
         self.states.b.numVgprValu = int(self.states.b.numVgprValuPerBlock * valuBlocksB)
+        if self.iu4BankSlots(kernel):
+          self.states.b.numVgprValu += 4  # bank offset of the last slot may run past the block
         if self.states.lrvwTileB > 1 and tensorParametersB["bpe"] < 4 and not (kernel["UsePLRPack"] and self.states.numItersPLR):
           self.states.b.numVgprValu = self.states.b.numVgprValuPerBlock * kernel["InnerUnroll"]
 

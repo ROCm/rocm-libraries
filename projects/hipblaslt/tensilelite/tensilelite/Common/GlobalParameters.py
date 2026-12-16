@@ -775,6 +775,7 @@ defaultBenchmarkCommonParameters = [
     # WorkGroupMapping orders clusters inside each half in bands of |WGM| clusters.
     {"ClusterAIDMapping": [-1]},
     {"HalfPLR": [0]},
+    {"PackedInt4MacLayout": [1]},
     {"TDMIterateMode": [0]}
 ]
 

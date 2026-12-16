@@ -1423,6 +1423,12 @@ validParameters = { # we need to make sure this matches develop
     # 2: Use PLR 0.5 for B
     # 3: Use PLR 0.5 for both A and B
     "HalfPLR": [0, 1, 2, 3],
+    # MAC operand layout of PackedInt4AB kernels (two iu4 WMMAs per int8 MI, gfx11)
+    # 0: both iu4 halves of an MI back to back, ds_load_b128 operands
+    # 1: all first halves of an inner-unroll step, then all second halves
+    # 2: as 1, plus each 8-byte operand half loaded by ds_load_b64 into its own
+    #    4-VGPR slot in a WMMA-friendly bank (2x operand VGPRs)
+    "PackedInt4MacLayout": [0, 1, 2],
     # Enable iterate-mode TDM
     # -1: Auto. Enable per-tensor when LBSPP > 1024 B (exceeds pad_interval encoding).
     # 0: Disabled

@@ -3,7 +3,7 @@
 
 import pytest
 
-from tensilelite.Common.LdsReadPlan import wide_local_read_split
+from tensilelite.Common.LdsReadPlan import iu4_bank_slot, wide_local_read_split
 
 
 @pytest.mark.parametrize("bpe,miInput,coalesced,blockWidth,umlds,iu,expected", [
@@ -22,3 +22,17 @@ from tensilelite.Common.LdsReadPlan import wide_local_read_split
 ])
 def test_wide_local_read_split(bpe, miInput, coalesced, blockWidth, umlds, iu, expected):
     assert wide_local_read_split(bpe, miInput, coalesced, blockWidth, umlds, iu) == expected
+
+
+@pytest.mark.parametrize("valuStart,accStart,isA", [
+    (102, 0, True), (139, 0, False), (138, 0, False), (103, 2, True), (100, 1, False)])
+def test_iu4_bank_slot(valuStart, accStart, isA):
+    want = (accStart + (2 if isA else 3)) % 4
+    phys = [iu4_bank_slot(l, valuStart, accStart, isA) for l in range(24)]
+    for l in range(0, 24, 2):
+        # every operand half starts in the wanted bank and stays contiguous
+        assert (valuStart + phys[l]) % 4 == want
+        assert phys[l + 1] == phys[l] + 1
+    # halves never overlap and fit in twice the logical size plus the bank offset
+    assert len(set(phys)) == len(phys)
+    assert max(phys) < 2 * 24 + 4

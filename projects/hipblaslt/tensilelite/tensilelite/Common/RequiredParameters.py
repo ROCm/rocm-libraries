@@ -158,6 +158,7 @@ def getRequiredParametersMin() -> set:
         'SwInstructionPrefetch',
         'StinkyTofuRegisterAllocation',
         'HalfPLR',
+        'PackedInt4MacLayout',
         'TemporalHint',
         'TemporalHintA',
         'TemporalHintB',

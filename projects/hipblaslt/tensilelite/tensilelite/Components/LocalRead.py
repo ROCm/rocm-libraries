@@ -1365,6 +1365,9 @@ class LocalReadMFMA(LocalRead):
                             valuiIdx = int(valufIdx)
                             baseValuiIdx = valuiIdx - (valuiIdx%8) # use multiple of 8
                             baseLRVgpr = vgpr("Valu%s_X%u_I%u+%u"%(tc, bufferIdx, iui, valuiIdx), numVgpr)
+                            if tc in ("A", "B") and writer.iu4BankSlots(kernel):
+                                assert numVgpr <= 2 and valuiIdx % 2 + numVgpr <= 2
+                                baseLRVgpr = vgpr(writer.iu4RemapStr(kernel, "Valu%s_X%u_I%u+%u"%(tc, bufferIdx, iui, valuiIdx)), numVgpr)
                             if halfPLR:
                                 valuStr = writer.getHalfPLRValuStr(writer.states.halfPLRGroups, valuiIdx, tc)
                                 destVgpr = vgpr(valuStr, numVgpr)

@@ -8780,6 +8780,7 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason, "HalfPLR only supports LoopIters > 1")
       return
 
+
     # Reject SIA3 + PLR>0 + PGR2 + BufferLoad=0 when LoopIters <= 1.
     # With flat addressing the prefetch scheduling duplicates a load.
     # BufferLoad=1 is unaffected because SRD-based offsets avoid the duplication.
@@ -8805,6 +8806,32 @@ class Solution(collections.abc.Mapping):
         state["PrefetchLocalRead"] = min(state["PrefetchLocalRead"], state["LoopIters"]-1)
         if state["LoopIters"] % (state["PrefetchLocalRead"]+1) != 0:
           reject(state, "dot2 kernel does not support LoopIters(%u) %% (PLR+1)(%u) != 0" % (state["LoopIters"], state["PrefetchLocalRead"]+1))
+
+    # PackedInt4AB restrictions; here because ClusterLocalRead above may reset PrefetchLocalRead.
+    if state["ProblemType"].get("PackedInt4AB", False):
+      if state["MIInputPerThreadA"] != 16 or state["MIInputPerThreadB"] != 16:
+        reject(state, printRejectionReason, "PackedInt4AB needs 16 K-bytes per lane (two 8-byte iu4 halves)")
+        return
+      wlr = max(state["LocalReadVectorWidthA"] // state["MIInputPerThreadA"], 1)
+      wlrB = max(state["LocalReadVectorWidthB"] // state["MIInputPerThreadB"], 1)
+      # A coalesced read of n MIs is only split into enough ds_reads when InnerUnroll covers them.
+      if max(wlr, wlrB) > 1 and state["InnerUnroll"] < max(wlr, wlrB):
+        reject(state, printRejectionReason, "PackedInt4AB needs InnerUnroll >= LocalReadVectorWidth / MIInputPerThread")
+        return
+      # SIA2/3 schedule one MFMA slot per MI, but PackedInt4AB issues two iu4 WMMAs per MI. Without
+      # an iteration of local-read prefetch (numItersPLR == 0, same formula as the KernelWriter) the
+      # dependent-read wait only covers the first half of the WMMAs.
+      if state["_ScheduleIterAlg"] in (2, 3) and state["PrefetchLocalRead"] % max(state["LoopIters"] // wlr, 1) == 0:
+        reject(state, printRejectionReason, "PackedInt4AB with ScheduleIterAlg 2/3 needs an iteration of local-read prefetch (numItersPLR > 0)")
+        return
+      # The bank-slot operand layout (KernelWriterAssembly.iu4BankSlots) reads one MI per local
+      # read into Valu registers; reject instead of emitting other code under a layout-2 name.
+      if state["PackedInt4MacLayout"] == 2 \
+          and not (state["UnrollMajorLDSA"] and state["UnrollMajorLDSB"] and wlr == 1 and wlrB == 1
+                   and not state["DirectToVgprA"] and not state["DirectToVgprB"] and not state["HalfPLR"]):
+        reject(state, printRejectionReason,
+               "PackedInt4MacLayout 2 needs UnrollMajorLDS A/B, LocalReadVectorWidth == MIInputPerThread, no DirectToVgpr or HalfPLR")
+        return
 
     if (state["EnableMatrixInstruction"] and not state["ClusterLocalRead"] and state["PrefetchLocalRead"] == 2
         and state["LoopIters"] >= 4 and state["ProblemType"]["MacDataTypeA"].numBytes() < 4

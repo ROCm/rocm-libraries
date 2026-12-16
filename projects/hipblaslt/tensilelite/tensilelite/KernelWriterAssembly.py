@@ -118,7 +118,7 @@ from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, D
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
-from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
+from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width, iu4_bank_slot
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
 from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
@@ -1320,6 +1320,34 @@ class KernelWriterAssembly(KernelWriter):
     tP["localWriteStrideUnroll"]   = localWriteStrideUnroll
     tP["localWriteInstruction"]    = instructions["LocalWrite"][localWriteInstructionIdx]
 
+  ##############################################################################
+  # PackedInt4AB on gfx11: each 8-byte iu4 operand half gets its own 4-VGPR slot
+  # so that, with the accumulator in bank C, the A half starts in bank C+2 and
+  # the B half in bank C+3. Only that bank pattern issues an iu4 WMMA every 16
+  # cycles; the ds_load_b128 layout puts the two halves 2 banks apart, so one of
+  # them always costs 17 (16.5 average). Halves are loaded with ds_load_b64.
+  ##############################################################################
+  def iu4BankSlots(self, kernel):
+    return bool((kernel.get("ProblemType") or {}).get("PackedInt4AB", False)
+                and kernel.get("PackedInt4MacLayout", 1) == 2
+                and kernel["EnableMatrixInstruction"]
+                and kernel["UnrollMajorLDSA"] and kernel["UnrollMajorLDSB"]
+                and not kernel["DirectToVgprA"] and not kernel["DirectToVgprB"]
+                and not kernel["HalfPLR"]
+                and self.states.asmCaps.get("HasWMMA_V1", False)
+                and not self.states.asmCaps.get("HasWMMA_V3", False))
+
+  def iu4RemapStr(self, kernel, regStr):
+    """Map a logical "Valu{A,B}_X*_I*+o1+o2..." operand to its bank slot."""
+    if not self.iu4BankSlots(kernel):
+      return regStr
+    parts = regStr.split("+")
+    tc = parts[0][len("Valu"):len("Valu") + 1]
+    assert parts[0].startswith("Valu") and tc in ("A", "B"), regStr
+    logical = sum(int(p) for p in parts[1:])
+    st = self.states.a if tc == "A" else self.states.b
+    return "%s+%u" % (parts[0], iu4_bank_slot(logical, st.startVgprValu, self.states.c.startVgprValu, tc == "A"))
+
   def initLocalReadMemoryInstruction(self, instructions, kernel, tP, bpr):
     tChar = tP["tensorChar"]
     if kernel["UnrollMajorLDS%s"%tChar]:
@@ -1354,6 +1382,9 @@ class KernelWriterAssembly(KernelWriter):
         localReadWidth = (self.states.lrvwTileMetadata * tP["bpeDS"]) / bpr
       else:
         raise Exception(f"unsupport tc %s{tChar}")
+
+    if tChar in ("A", "B") and self.iu4BankSlots(kernel):
+      localReadWidth = min(localReadWidth, 2)  # one 8-byte iu4 half per ds_load_b64
 
     #localReadStridePerpendicular = 0
     localRead2Perpendicular = False
@@ -13966,26 +13997,26 @@ class KernelWriterAssembly(KernelWriter):
           for it in range(int((kernel["MatrixInstK"] * numRegistersIn) // 2)): # handle 64 bit per iteration
             shiftK.add(VCmpEQI32(dst=sgpr(sgprMask), src0=sgpr(sgpr64bIdx), src1=it, comment='handle this 64bit group: part 1'))
             for a in range(0, kernel["MIWaveTileA"]):
-              aStr = vgpr("ValuA_X%u_I%u+%u+%u" % (m, iui, a*vgprPerInUnroll, it*2), 2)
+              aStr = vgpr(self.iu4RemapStr(kernel, "ValuA_X%u_I%u+%u+%u" % (m, iui, a*vgprPerInUnroll, it*2)), 2)
               shiftK.add(VLShiftLeftB64(dst=vgpr(abReg,2), shiftHex=sgpr(sgprShift), src=aStr, comment=f"shfit for ValuA[{it*2}:{it*2+1}]"))
               for bk in range(2):
-                aStr = vgpr("ValuA_X%u_I%u+%u+%u+%u" % (m, iui, a*vgprPerInUnroll, it*2, bk))
+                aStr = vgpr(self.iu4RemapStr(kernel, "ValuA_X%u_I%u+%u+%u+%u" % (m, iui, a*vgprPerInUnroll, it*2, bk)))
                 shiftK.add(VCndMaskB32(dst=aStr, src0=aStr, src1=vgpr(abReg+bk), src2=sgpr(sgprMask), comment="shift if in this 64b group"))
             for b in range(0, kernel["MIWaveTileB"]):
-              bStr = vgpr("ValuB_X%u_I%u+%u+%u" % (m, iui, b*vgprPerInUnroll, it*2), 2)
+              bStr = vgpr(self.iu4RemapStr(kernel, "ValuB_X%u_I%u+%u+%u" % (m, iui, b*vgprPerInUnroll, it*2)), 2)
               shiftK.add(VLShiftLeftB64(dst=vgpr(abReg,2), shiftHex=sgpr(sgprShift), src=bStr, comment=f"shfit for ValuB[{it*2}:{it*2+1}]"))
               for bk in range(2):
-                bStr = vgpr("ValuB_X%u_I%u+%u+%u+%u" % (m, iui, b*vgprPerInUnroll, it*2, bk))
+                bStr = vgpr(self.iu4RemapStr(kernel, "ValuB_X%u_I%u+%u+%u+%u" % (m, iui, b*vgprPerInUnroll, it*2, bk)))
                 shiftK.add(VCndMaskB32(dst=bStr, src0=bStr, src1=vgpr(abReg+bk), src2=sgpr(sgprMask), comment="shift if in this 64b group"))
             if it > 0:
               shiftK.add(VCmpLtI32(dst=sgpr(sgprMask), src0=sgpr(sgpr64bIdx), src1=it, comment='handle this 64bit group: part 2'))
               for a in range(0, kernel["MIWaveTileA"]):
                 for bk in range(2):
-                  aStr = vgpr("ValuA_X%u_I%u+%u+%u+%u" % (m, iui, a*vgprPerInUnroll, it*2, bk))
+                  aStr = vgpr(self.iu4RemapStr(kernel, "ValuA_X%u_I%u+%u+%u+%u" % (m, iui, a*vgprPerInUnroll, it*2, bk)))
                   shiftK.add(VCndMaskB32(dst=aStr, src0=aStr, src1=0, src2=sgpr(sgprMask), comment="shift if in this 64b group"))
               for b in range(0, kernel["MIWaveTileB"]):
                 for bk in range(2):
-                  bStr = vgpr("ValuB_X%u_I%u+%u+%u+%u" % (m, iui, b*vgprPerInUnroll, it*2, bk))
+                  bStr = vgpr(self.iu4RemapStr(kernel, "ValuB_X%u_I%u+%u+%u+%u" % (m, iui, b*vgprPerInUnroll, it*2, bk)))
                   shiftK.add(VCndMaskB32(dst=bStr, src0=bStr, src1=0, src2=sgpr(sgprMask), comment="shift if in this 64b group"))
 
       s_nop = 2
@@ -13995,6 +14026,7 @@ class KernelWriterAssembly(KernelWriter):
 
     prevAccIdx = -1
     for iui in range(0, innerUnroll):
+      iu4SecondHalves = []
       if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
         iuiM_new = (iui//self.states.numReadsIterCoalescedMetadata)*self.states.numReadsIterCoalescedMetadata
         iuiM_new_offset = iui%self.states.numReadsIterCoalescedMetadata*vgprPerInputM
@@ -14273,11 +14305,19 @@ class KernelWriterAssembly(KernelWriter):
                 base1 = bStr_base if tPB["tile01Idx"] else aStr_base
                 if kernel["SourceSwap"]:
                   base0, base1 = base1, base0
+                # Second halves go after all first halves of this iui: back-to-back WMMAs on
+                # one accumulator issue slower (measured 17.0 vs 16.5 cycles per iu4 on gfx1151).
+                # The tail loop shifts operands per MI, so it keeps the paired order.
                 for half in range(2):
-                  imod.add(MFMAInstruction(instType=InstType.INST_U4, accType=InstType.INST_I32, variant=variant, mfma1k=mfma_1k, \
+                  inst = MFMAInstruction(instType=InstType.INST_U4, accType=InstType.INST_I32, variant=variant, mfma1k=mfma_1k, \
                                         acc=self.accVgprReadWriteIndex(kernel, (accStart+accStoreCIdx), (accEnd-accStart+1)), \
-                                        a=vgpr(base0 + "+%u" % (2*half), 2), b=vgpr(base1 + "+%u" % (2*half), 2), **acc2_args, neg=True, \
-                                        comment="iu4 K-bytes %u-%u, left value = %s[%u+%u:%u+%u]" % (8*half, 8*half+7, accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
+                                        a=vgpr(self.iu4RemapStr(kernel, base0 + "+%u" % (2*half)), 2), \
+                                        b=vgpr(self.iu4RemapStr(kernel, base1 + "+%u" % (2*half)), 2), **acc2_args, neg=True, \
+                                        comment="iu4 K-bytes %u-%u, left value = %s[%u+%u:%u+%u]" % (8*half, 8*half+7, accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx))
+                  if half == 1 and not tail and kernel["PackedInt4MacLayout"] >= 1:
+                    iu4SecondHalves.append(inst)
+                  else:
+                    imod.add(inst)
               elif kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]:
                 if kernel["ProblemType"]["MXBlockA"]:
                   self._emitMxSplatBeforeWmma(kernel, tPA["MX"], mxsaIdx, innerUnroll, vregSetIdx,
@@ -14303,6 +14343,9 @@ class KernelWriterAssembly(KernelWriter):
                                       a=src0, b=src1, **acc2_args, neg=neg_flag,\
                                       comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
             prevAccIdx = accIdx
+
+      for inst in iu4SecondHalves:
+        imod.add(inst)
 
       if kernel["ExpertSchedulingMode"] > 0:
         imod.add(SWaitAlu(va_vdst=0, comment="wait for the current iter's writes to complete"))
