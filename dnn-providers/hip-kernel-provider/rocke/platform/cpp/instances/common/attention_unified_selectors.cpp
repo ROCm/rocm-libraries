@@ -1287,6 +1287,89 @@ static bool enable_gfx942_2d_exp2_fast(const rocke_unified_attention_problem_t* 
     return false;
 }
 
+/* Python: _GFX942_2D_BOUNDARY_TILE_MASK_BODIES. The gfx942 tiled 2D bodies whose
+ * use_boundary_tile_mask default is on, at the group sizes (query heads per KV head)
+ * they are on at: the wide transposed K-ring body without a window (bf16 and fp16 at
+ * head size 64, fp16 at head size 128) and the head size 256 fp16 sliding-window
+ * 16x16 body. */
+static const gfx942_2d_fast_body_t k_gfx942_2d_boundary_tile_mask_bodies[] = {
+    {{"bf16", 64, 16, 4, 64, 32, false, false, false, "ring"}, {8, 0, 0}},
+    {{"bf16", 64, 32, 4, 64, 32, false, false, false, "ring"}, {8, 0, 0}},
+    {{"fp16", 64, 16, 4, 64, 32, false, false, false, "ring"}, {8, 0, 0}},
+    {{"fp16", 64, 32, 4, 64, 32, false, false, false, "ring"}, {8, 0, 0}},
+    {{"fp16", 128, 16, 4, 64, 32, false, false, false, "ring"}, {1, 4, 0}},
+    {{"fp16", 256, 16, 1, 32, 16, false, false, true, ""}, {1, 8, 0}},
+};
+
+/* Python: _GFX942_2D_BOUNDARY_TILE_MASK_NARROW_WINDOW_MAX / _WIDE_WINDOW_MIN. The
+ * window widths the windowed body was measured at; a width in between keeps the
+ * always-masked softmax. */
+#define G942_BTM_NARROW_WINDOW_MAX 256
+#define G942_BTM_WIDE_WINDOW_MIN 512
+
+/* Python: _enable_gfx942_2d_boundary_tile_mask(problem). The same off-rules as the
+ * exp2_fast selector above: 64-bit KV addressing, FP8 K/V, non-default masks, LSE,
+ * softcap, bias terms, a waves-per-EU pin, an explicit hipcc pin and the 4-wave GQA
+ * cohorts (those builders refuse the knob). */
+static bool enable_gfx942_2d_boundary_tile_mask(const rocke_unified_attention_problem_t* p)
+{
+    const char* arch = "gfx942";
+    gfx942_2d_body_t body;
+    const int group = nqpk(p);
+    int wpe = 0;
+    size_t i;
+
+    if(p->softcap > 0 || has_score_bias(p) || p->use_fp8
+       || rocke_unified_attn_kv_storage_dtype(p) != NULL || p->emit_lse || p->causal_top_left
+       || p->right_bound != 0 || enable_i64_kv_addr(p)
+       || rocke_unified_attn_gfx942_4warp_fast(p, arch)
+       || !rocke_unified_attn_select_2d_waves_per_eu(p, arch, &wpe)
+       || wpe != G942_EXP2_FAST_WAVES_PER_EU
+       || (p->compile_backend != NULL && strcmp(p->compile_backend, "hipcc") == 0))
+    {
+        return false;
+    }
+    if(p->sliding_window > G942_BTM_NARROW_WINDOW_MAX
+       && p->sliding_window < G942_BTM_WIDE_WINDOW_MIN)
+    {
+        return false;
+    }
+    body = gfx942_2d_body(p, arch);
+    for(i = 0; i < sizeof(k_gfx942_2d_boundary_tile_mask_bodies)
+                       / sizeof(k_gfx942_2d_boundary_tile_mask_bodies[0]);
+        ++i)
+    {
+        const gfx942_2d_fast_body_t* e = &k_gfx942_2d_boundary_tile_mask_bodies[i];
+        if(strcmp(e->body.dtype, body.dtype) != 0 || e->body.head_size != body.head_size
+           || e->body.block_size != body.block_size || e->body.num_warps != body.num_warps
+           || e->body.tile_size != body.tile_size
+           || e->body.block_m_per_warp != body.block_m_per_warp
+           || e->body.register_pv != body.register_pv || e->body.sinks != body.sinks
+           || e->body.windowed != body.windowed || strcmp(e->body.flash, body.flash) != 0)
+        {
+            continue;
+        }
+        for(int g = 0; g < 3 && e->group[g] != 0; ++g)
+        {
+            if(e->group[g] == group)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+/* Python: _enable_2d_boundary_tile_mask(problem, arch). Tiled 2D: whether the spec
+ * for the problem takes use_boundary_tile_mask. Only gfx942 has adopted bodies; every
+ * gfx950 problem resolves off. */
+bool rocke_unified_attn_enable_2d_boundary_tile_mask(const rocke_unified_attention_problem_t* p,
+                                                     const char* arch)
+{
+    return arch_is(arch, "gfx942") && enable_gfx942_2d_boundary_tile_mask(p);
+}
+
 /* Python: _enable_2d_exp2_fast(problem, arch). gfx942 decides through
  * enable_gfx942_2d_exp2_fast; the rest of this comment is the gfx950 rule.
  * gfx950 tiled 2D takes P and alpha through the single-instruction exp2_fast,
@@ -1571,6 +1654,7 @@ static rocke_attention_tiled_2d_spec_t
 {
     rocke_attention_tiled_2d_spec_t s = spec_base_2d_generic(p, arch);
     s.use_exp2_fast = rocke_unified_attn_enable_2d_exp2_fast(p, arch);
+    s.use_boundary_tile_mask = rocke_unified_attn_enable_2d_boundary_tile_mask(p, arch);
     return s;
 }
 
@@ -1598,6 +1682,7 @@ static rocke_attention_tiled_2d_spec_t
     s.causal_top_left = p->causal_top_left;
     s.right_bound = p->right_bound;
     s.use_exp2_fast = rocke_unified_attn_enable_2d_exp2_fast(p, arch);
+    s.use_boundary_tile_mask = rocke_unified_attn_enable_2d_boundary_tile_mask(p, arch);
 
     /* D256 bf16 prefill fast route: pin the 32x32 transposed stack, the
      * direct-to-register Q gather, the mask phase split, the K-slab LDS pad and
@@ -1665,6 +1750,7 @@ static rocke_attention_tiled_2d_spec_t spec_gfx942_flash(const rocke_unified_att
     s.kv_cache_policy = rocke_unified_attn_gfx942_flash_kv_cache_policy(p);
     s.use_i64_kv_addr = enable_i64_kv_addr(p);
     s.use_exp2_fast = rocke_unified_attn_enable_2d_exp2_fast(p, arch);
+    s.use_boundary_tile_mask = rocke_unified_attn_enable_2d_boundary_tile_mask(p, arch);
     return s;
 }
 

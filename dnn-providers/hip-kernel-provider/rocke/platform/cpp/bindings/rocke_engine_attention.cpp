@@ -1805,6 +1805,7 @@ static py::dict tiled_2d_selectors(const py::dict& d, const std::string& arch)
         = rocke_unified_attn_enable_transposed_half_local_pv(pp, a);
     r["enable_register_pv"] = rocke_unified_attn_enable_register_pv(pp, a);
     r["enable_2d_exp2_fast"] = rocke_unified_attn_enable_2d_exp2_fast(pp, a);
+    r["enable_2d_boundary_tile_mask"] = rocke_unified_attn_enable_2d_boundary_tile_mask(pp, a);
     r["enable_single_batch_combo"] = rocke_unified_attn_enable_single_batch_combo(pp, a);
     r["enable_transposed_subflags"] = rocke_unified_attn_enable_transposed_subflags(pp, a);
     r["enable_d128_small_tile"] = rocke_unified_attn_enable_d128_small_tile(pp, a);

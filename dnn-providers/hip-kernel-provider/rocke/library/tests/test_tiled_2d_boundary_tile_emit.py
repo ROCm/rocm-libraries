@@ -517,6 +517,10 @@ def test_knob_splits_the_tiled_cache_key_and_the_kernel_name(arch, monkeypatch):
     """The resolved decision is part of the tiled cache key, so the two arms of an
     A/B never share a compiled kernel (a cache alias makes the comparison vacuous)."""
     problem = _problem(**_FLASH_D64)
+    # The knob-off arm is the selector's decision forced off: this body is one the
+    # gfx942 default turns the knob on for.
+    monkeypatch.setattr(au, "_enable_2d_boundary_tile_mask", lambda *_: False)
+    monkeypatch.setattr(asb, "_enable_2d_boundary_tile_mask", lambda *_: False)
     key_off = au._tiled_cache_key(problem, arch)
     spec_off = au._tiled_spec_from_problem(problem, arch)
     assert spec_off.use_boundary_tile_mask is False

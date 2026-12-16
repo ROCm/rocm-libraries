@@ -387,6 +387,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_gfx950_2d_exp2fast_select.py"
     "test_tiled_2d_boundary_tile_bounds.py"
     "test_tiled_2d_boundary_tile_emit.py"
+    "test_tiled_2d_boundary_tile_select.py"
     "test_gfx942_3d_d192_lds.py"
     "test_gfx942_tiled_2d_parity_rows.py"
     "test_attention_dense_gfx942_lds.py"

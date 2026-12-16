@@ -2939,9 +2939,11 @@ def _enable_2d_boundary_tile_mask(problem: UnifiedAttentionProblem, arch: str) -
 
     The knob tests each KV tile once and masks only the boundary tiles of a
     causal or windowed prefill. It is on only for the kernel bodies an A/B on
-    silicon puts ahead as a whole cohort; no body is adopted yet, so every
-    problem resolves off.
+    silicon puts ahead as a whole cohort. Only gfx942 has such a body
+    (``_enable_gfx942_2d_boundary_tile_mask``); every gfx950 problem resolves off.
     """
+    if arch == "gfx942":
+        return _enable_gfx942_2d_boundary_tile_mask(problem)
     return False
 
 
@@ -3221,6 +3223,75 @@ def _enable_gfx942_2d_exp2_fast(problem: UnifiedAttentionProblem) -> bool:
         return False
     groups = _GFX942_2D_EXP2_FAST_BODIES.get(_gfx942_2d_body(problem, arch), ())
     return groups is None or problem.num_queries_per_kv in groups
+
+
+# The gfx942 tiled 2D bodies whose ``use_boundary_tile_mask`` default is on, mapped to
+# the group sizes (query heads per KV head) they are on at. A body is keyed as
+# ``_gfx942_2d_body`` resolves it. Each is a body an on-silicon A/B on gfx942 (paired
+# and interleaved cycles, a numeric gate in every arm, the kernel's own PMC counters
+# checked first) put ahead as a whole cohort, at the block sizes and group sizes
+# named here. Bodies that were measured and did not qualify, and bodies that were
+# not measured, are absent and keep the always-masked softmax:
+#   * the wide transposed K-ring body without a window: bf16 and fp16 at head size
+#     64 (block sizes 16 and 32, group size 8), fp16 at head size 128 (block size 16,
+#     group sizes 1 and 4), each with its single-sequence and ragged-batch causal
+#     prefill;
+#   * the head size 256 fp16 sliding-window 16x16 body (block size 16, group sizes
+#     1 and 8), at the window widths named below.
+_GFX942_2D_BOUNDARY_TILE_MASK_BODIES = {
+    ("bf16", 64, 16, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("bf16", 64, 32, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("fp16", 64, 16, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("fp16", 64, 32, 4, 64, 32, False, False, False, "ring"): (8,),
+    ("fp16", 128, 16, 4, 64, 32, False, False, False, "ring"): (1, 4),
+    ("fp16", 256, 16, 1, 32, 16, False, False, True, ""): (1, 8),
+}
+
+# Sliding-window widths the windowed body of ``_GFX942_2D_BOUNDARY_TILE_MASK_BODIES``
+# was measured at: a narrow window (at most 256 keys) and a wide one (at least 512).
+# A width in between was not measured, so it keeps the always-masked softmax.
+_GFX942_2D_BOUNDARY_TILE_MASK_NARROW_WINDOW_MAX = 256
+_GFX942_2D_BOUNDARY_TILE_MASK_WIDE_WINDOW_MIN = 512
+
+
+def _enable_gfx942_2d_boundary_tile_mask(problem: UnifiedAttentionProblem) -> bool:
+    """gfx942 tiled 2D main builder: ``use_boundary_tile_mask`` for the measured bodies.
+
+    On only for a body in ``_GFX942_2D_BOUNDARY_TILE_MASK_BODIES`` at a group size it
+    was measured at, and for a windowed body only at a measured window width. A body
+    is a resolved spec family: the selectors the spec builders read decide it, never
+    a sequence length or batch size. Off for 64-bit KV addressing, FP8 K/V storage,
+    non-default masks, an LSE output and any spec with softcap, ALiBi, QQ bias or
+    additive bias (none of those was measured), for a waves-per-EU pin other than the
+    measured value, for an explicit ``hipcc`` backend (every measured shape ran the
+    LLVM backend), and for every cohort the 4-wave GQA builder takes: those builders
+    keep their own mask structure and refuse the knob.
+    """
+    arch = "gfx942"
+    if (
+        problem.softcap > 0
+        or _has_score_bias(problem)
+        or problem.use_fp8
+        or _kv_storage_dtype(problem) is not None
+        or problem.emit_lse
+        or not problem.default_mask
+        or _enable_i64_kv_addr(problem)
+        or _gfx942_4warp_fast(problem, arch)
+        or _select_2d_waves_per_eu(problem, arch) != _GFX942_2D_EXP2_FAST_WAVES_PER_EU
+        or _select_2d_compile_backend(problem, arch) != "llvm"
+    ):
+        return False
+    window = problem.sliding_window
+    if (
+        _GFX942_2D_BOUNDARY_TILE_MASK_NARROW_WINDOW_MAX
+        < window
+        < _GFX942_2D_BOUNDARY_TILE_MASK_WIDE_WINDOW_MIN
+    ):
+        return False
+    groups = _GFX942_2D_BOUNDARY_TILE_MASK_BODIES.get(
+        _gfx942_2d_body(problem, arch), ()
+    )
+    return problem.num_queries_per_kv in groups
 
 
 def _enable_combo_2d(problem: UnifiedAttentionProblem, arch: str) -> bool:

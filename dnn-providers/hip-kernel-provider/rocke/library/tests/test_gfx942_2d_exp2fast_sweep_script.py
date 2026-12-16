@@ -58,7 +58,11 @@ def test_every_shape_gets_a_knob_off_and_a_knob_on_arm(sweep, lists):
             problem = sweep.make_problem(au, sh, sweep.NUM_CUS_EXPECTED)
             arm_a, arm_b = sweep.arm_specs(au, problem)
             assert not arm_a.use_exp2_fast and arm_b.use_exp2_fast, sh["id"]
-            assert arm_b.kernel_name() == arm_a.kernel_name() + "_e2f", sh["id"]
+            # The boundary-tile-mask token, when the production default has it on,
+            # follows e2f in both arms.
+            assert (
+                arm_b.kernel_name().replace("_e2f", "", 1) == arm_a.kernel_name()
+            ), sh["id"]
             # The cohort comes from the knob-off arm, so an adopted body and its
             # unadopted group sizes land in one cohort.
             assert "e2f" not in sh["body"].split("_"), sh["id"]

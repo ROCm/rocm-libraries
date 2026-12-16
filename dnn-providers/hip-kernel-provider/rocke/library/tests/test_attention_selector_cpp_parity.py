@@ -662,6 +662,148 @@ def test_gfx942_spec_matches_python_on_exp2_fast_bodies(engine):
     assert knob_on, "no cell resolved the knob on"
 
 
+def _boundary_tile_mask_problems():
+    """Production-shaped problems over the bodies ``use_boundary_tile_mask`` decides on:
+    every head size, block size, group size, batch, window width and sinks cell the
+    adopted bodies sit in, plus the cells beside them (another group size, block size,
+    window width or feature), with and without softcap."""
+    for (
+        dtype,
+        hs,
+        bs,
+        (nq, nkv),
+        ns,
+        q,
+        sw,
+        sinks,
+        bias,
+    ) in itertools.product(
+        ("bf16", "fp16"),
+        (64, 128, 256),
+        (16, 32, 64),
+        (
+            (64, 8),
+            (32, 8),
+            (32, 4),
+            (16, 2),
+            (16, 16),
+            (32, 32),
+            (40, 40),
+            (8, 1),
+        ),
+        (1, 4),
+        (1024, 4096),
+        (0, 128, 256, 257, 384, 511, 512, 1024),
+        (False, True),
+        ("none", "softcap"),
+    ):
+        yield _problem(
+            dtype=dtype,
+            head_size=hs,
+            block_size=bs,
+            num_query_heads=nq,
+            num_kv_heads=nkv,
+            num_seqs=ns,
+            total_q=q * ns,
+            max_seqlen_q=q,
+            max_seqlen_k=q,
+            sliding_window=sw,
+            use_sinks=sinks,
+            num_cus=304,
+            num_kv_blocks=ns * -(-q // bs) + 8,
+            **_BIAS[bias],
+        )
+
+
+@pytest.mark.parametrize("arch", ("gfx942", "gfx950"))
+def test_boundary_tile_mask_selector_matches_python(engine, arch):
+    """The native selector takes the same decision as Python's on every cell of the
+    grid; the grid reaches every adopted body and both outcomes on gfx942, and gfx950
+    resolves off everywhere in both engines."""
+    bad = []
+    reached = set()
+    decisions = set()
+    for p in _boundary_tile_mask_problems():
+        got = engine.unified_attention_tiled_2d_selectors(asdict(p), arch)
+        want = au._enable_2d_boundary_tile_mask(p, arch)
+        decisions.add(want)
+        if got["enable_2d_boundary_tile_mask"] != want:
+            bad.append(f"cpp={got['enable_2d_boundary_tile_mask']!r} py={want!r} {p}")
+        if want and arch == "gfx942":
+            reached.add(au._gfx942_2d_body(p, arch))
+    assert not bad, f"{len(bad)} selector mismatches, first ones:\n" + "\n".join(
+        bad[:10]
+    )
+    if arch == "gfx942":
+        assert decisions == {False, True}
+        assert reached == set(au._GFX942_2D_BOUNDARY_TILE_MASK_BODIES)
+    else:
+        assert decisions == {False}
+
+
+@pytest.mark.parametrize("pin", (None, 1, 2, 3, 4))
+def test_boundary_tile_mask_wpe_pin_matches_python(engine, pin):
+    """A waves-per-EU pin other than the measured value keeps the knob off in both
+    engines (the selector and the built spec); a pin equal to it changes nothing."""
+    arch = "gfx942"
+    seen_on = 0
+    for dtype, hs, bs, heads, q, sw in (
+        ("bf16", 64, 16, (32, 4), 1024, 0),
+        ("fp16", 64, 32, (64, 8), 1024, 0),
+        ("fp16", 128, 16, (32, 8), 1024, 0),
+        ("fp16", 256, 16, (16, 2), 4096, 1024),
+    ):
+        p = _problem(
+            dtype=dtype,
+            head_size=hs,
+            block_size=bs,
+            num_query_heads=heads[0],
+            num_kv_heads=heads[1],
+            num_seqs=4 if hs == 128 else 1,
+            total_q=q * (4 if hs == 128 else 1),
+            max_seqlen_q=q,
+            max_seqlen_k=q,
+            sliding_window=sw,
+            num_cus=304,
+            num_kv_blocks=(4 if hs == 128 else 1) * q // bs + 8,
+            waves_per_eu=pin,
+        )
+        want = au._enable_2d_boundary_tile_mask(p, arch)
+        got = engine.unified_attention_tiled_2d_selectors(asdict(p), arch)
+        assert got["enable_2d_boundary_tile_mask"] == want, p
+        assert want == (pin in (None, 2)), p
+        spec = engine.gfx942_attn_tiled_spec_from_problem(asdict(p), arch)
+        assert spec["use_boundary_tile_mask"] == want, p
+        seen_on += want
+    assert seen_on == (4 if pin in (None, 2) else 0)
+
+
+def test_gfx942_spec_matches_python_on_boundary_tile_mask_bodies(engine):
+    """The native spec builder sets the knob exactly as Python's does, and every other
+    spec field agrees, on every grid cell that resolves a 2D spec."""
+    arch = "gfx942"
+    bad = []
+    knob_on = 0
+    for p in _boundary_tile_mask_problems():
+        if au._gfx942_4warp_fast(p, arch) or p.select_path(arch) != "2d":
+            continue  # the 4-wave GQA builder has its own spec; 3D is another spec
+        py, py_err = _outcome(au._tiled_spec_from_problem, p, arch)
+        cpp, cpp_err = _outcome(
+            engine.gfx942_attn_tiled_spec_from_problem, asdict(p), arch
+        )
+        if py_err or cpp_err:
+            if py_err != cpp_err:
+                bad.append(f"raises {py_err} in Python, {cpp_err} in C++: {p}")
+            continue
+        py = asdict(py)
+        knob_on += py["use_boundary_tile_mask"]
+        diff = _diff(py, cpp, set(py) & set(cpp))
+        if diff:
+            bad.append(f"{diff}: {p}")
+    assert not bad, f"{len(bad)} spec mismatches, first ones:\n" + "\n".join(bad[:10])
+    assert knob_on, "no cell resolved the knob on"
+
+
 # Python tiled-3D spec fields the C++ 3D spec has no slot for, per arch.
 _PY_ONLY_3D_SPEC_FIELDS: dict[str, dict[str, str]] = {"gfx942": {}, "gfx950": {}}
 
