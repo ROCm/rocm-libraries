@@ -37,13 +37,16 @@
 //      they are the register file geometry, so they still need a larger FragK.
 //
 // The compile-time checks run in every device pass. The device tests compare
-// mma_sync against a CPU reference and skip types the current device does not support.
+// mma_sync against a CPU reference and skip sizes the current device does not support.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <rocwmma/rocwmma.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <iostream>
 #include <vector>
 
 namespace
@@ -152,7 +155,7 @@ namespace
 
     // D = A x B + C with A row major (M x K), B col major (K x N) and C, D row major (M x N).
     // Leading dimensions are tight, so padded K must not read neighbouring rows or columns.
-    // Sets ran if the current target supports the case.
+    // One lane sets ran if the current target supports the case.
     template <typename InputT, typename ComputeT, uint32_t M, uint32_t N, uint32_t K>
     __global__ void mmaKernel(InputT const* a, InputT const* b, ComputeT* c, uint32_t* ran)
     {
@@ -166,88 +169,112 @@ namespace
             load_matrix_sync(fragC, c, N, mem_row_major);
             mma_sync(fragC, fragA, fragB, fragC);
             store_matrix_sync(c, fragC, N, mem_row_major);
-            *ran = 1u;
-        }
-    }
-
-    template <typename InputT, typename ComputeT, uint32_t M, uint32_t N, uint32_t K>
-    void runMma()
-    {
-        // Small integers are exact in all of the input types, including bfloat8_t.
-        std::vector<InputT>   a(M * K), b(K * N);
-        std::vector<ComputeT> c(M * N);
-        for(uint32_t i = 0; i < M; ++i)
-            for(uint32_t k = 0; k < K; ++k)
-                a[i * K + k] = static_cast<InputT>(float((i + 2u * k) % 5u) - 2.0f);
-        for(uint32_t j = 0; j < N; ++j)
-            for(uint32_t k = 0; k < K; ++k)
-                b[j * K + k] = static_cast<InputT>(float((2u * j + k) % 5u) - 2.0f);
-        for(uint32_t i = 0; i < M; ++i)
-            for(uint32_t j = 0; j < N; ++j)
-                c[i * N + j] = static_cast<ComputeT>(float((i + j) % 7u));
-
-        InputT*   devA = nullptr;
-        InputT*   devB = nullptr;
-        ComputeT* devC = nullptr;
-        uint32_t* ran  = nullptr;
-        ASSERT_EQ(hipMalloc(&devA, a.size() * sizeof(InputT)), hipSuccess);
-        ASSERT_EQ(hipMalloc(&devB, b.size() * sizeof(InputT)), hipSuccess);
-        ASSERT_EQ(hipMalloc(&devC, c.size() * sizeof(ComputeT)), hipSuccess);
-        ASSERT_EQ(hipMallocManaged(&ran, sizeof(uint32_t)), hipSuccess);
-        *ran = 0u;
-        ASSERT_EQ(hipMemcpy(devA, a.data(), a.size() * sizeof(InputT), hipMemcpyHostToDevice),
-                  hipSuccess);
-        ASSERT_EQ(hipMemcpy(devB, b.data(), b.size() * sizeof(InputT), hipMemcpyHostToDevice),
-                  hipSuccess);
-        ASSERT_EQ(hipMemcpy(devC, c.data(), c.size() * sizeof(ComputeT), hipMemcpyHostToDevice),
-                  hipSuccess);
-
-        int warpSize = 0;
-        ASSERT_EQ(hipDeviceGetAttribute(&warpSize, hipDeviceAttributeWarpSize, 0), hipSuccess);
-        hipLaunchKernelGGL((mmaKernel<InputT, ComputeT, M, N, K>),
-                           dim3(1),
-                           dim3(warpSize),
-                           0,
-                           0,
-                           devA,
-                           devB,
-                           devC,
-                           ran);
-        ASSERT_EQ(hipGetLastError(), hipSuccess);
-        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-
-        std::vector<ComputeT> d(M * N);
-        ASSERT_EQ(hipMemcpy(d.data(), devC, d.size() * sizeof(ComputeT), hipMemcpyDeviceToHost),
-                  hipSuccess);
-        bool const supported = *ran != 0u;
-        EXPECT_EQ(hipFree(devA), hipSuccess);
-        EXPECT_EQ(hipFree(devB), hipSuccess);
-        EXPECT_EQ(hipFree(devC), hipSuccess);
-        EXPECT_EQ(hipFree(ran), hipSuccess);
-        if(!supported)
-        {
-            GTEST_SKIP() << M << "x" << N << "x" << K << " is not supported on this device";
-        }
-
-        for(uint32_t i = 0; i < M; ++i)
-            for(uint32_t j = 0; j < N; ++j)
+            if(threadIdx.x == 0u)
             {
-                double expected = double(c[i * N + j]);
-                for(uint32_t k = 0; k < K; ++k)
-                    expected += double(a[i * K + k]) * double(b[j * K + k]);
-                ASSERT_EQ(double(d[i * N + j]), expected)
-                    << M << "x" << N << "x" << K << " row=" << i << ", col=" << j;
+                *ran = 1u;
             }
+        }
     }
 
     class Rocm36414PaddedK : public ::testing::Test
     {
+    protected:
         void SetUp() override
         {
             int count = 0;
             if(hipGetDeviceCount(&count) != hipSuccess || count == 0)
                 GTEST_SKIP() << "no ROCm-capable device";
         }
+
+        // Skip the test if the device supports none of its sizes.
+        void skipIfNoneRan()
+        {
+            if(mSizesRan == 0u)
+            {
+                GTEST_SKIP() << "no size of this test is supported on this device";
+            }
+        }
+
+        template <typename InputT, typename ComputeT, uint32_t M, uint32_t N, uint32_t K>
+        void runMma()
+        {
+            // Small integers are exact in all of the input types, including bfloat8_t.
+            std::vector<InputT>   a(M * K), b(K * N);
+            std::vector<ComputeT> c(M * N);
+            for(uint32_t i = 0; i < M; ++i)
+                for(uint32_t k = 0; k < K; ++k)
+                    a[i * K + k] = static_cast<InputT>(float((i + 2u * k) % 5u) - 2.0f);
+            for(uint32_t j = 0; j < N; ++j)
+                for(uint32_t k = 0; k < K; ++k)
+                    b[j * K + k] = static_cast<InputT>(float((2u * j + k) % 5u) - 2.0f);
+            for(uint32_t i = 0; i < M; ++i)
+                for(uint32_t j = 0; j < N; ++j)
+                    c[i * N + j] = static_cast<ComputeT>(float((i + j) % 7u));
+
+            InputT*   devA = nullptr;
+            InputT*   devB = nullptr;
+            ComputeT* devC = nullptr;
+            uint32_t* ran  = nullptr;
+            ASSERT_EQ(hipMalloc(&devA, a.size() * sizeof(InputT)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&devB, b.size() * sizeof(InputT)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&devC, c.size() * sizeof(ComputeT)), hipSuccess);
+            ASSERT_EQ(hipMallocManaged(&ran, sizeof(uint32_t)), hipSuccess);
+            *ran = 0u;
+            ASSERT_EQ(hipMemcpy(devA, a.data(), a.size() * sizeof(InputT), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMemcpy(devB, b.data(), b.size() * sizeof(InputT), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMemcpy(devC, c.data(), c.size() * sizeof(ComputeT), hipMemcpyHostToDevice),
+                      hipSuccess);
+
+            int warpSize = 0;
+            ASSERT_EQ(hipDeviceGetAttribute(&warpSize, hipDeviceAttributeWarpSize, 0), hipSuccess);
+            hipLaunchKernelGGL((mmaKernel<InputT, ComputeT, M, N, K>),
+                               dim3(1),
+                               dim3(warpSize),
+                               0,
+                               0,
+                               devA,
+                               devB,
+                               devC,
+                               ran);
+            ASSERT_EQ(hipGetLastError(), hipSuccess);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+            std::vector<ComputeT> d(M * N);
+            ASSERT_EQ(hipMemcpy(d.data(), devC, d.size() * sizeof(ComputeT), hipMemcpyDeviceToHost),
+                      hipSuccess);
+            bool const supported = *ran != 0u;
+            EXPECT_EQ(hipFree(devA), hipSuccess);
+            EXPECT_EQ(hipFree(devB), hipSuccess);
+            EXPECT_EQ(hipFree(devC), hipSuccess);
+            EXPECT_EQ(hipFree(ran), hipSuccess);
+            if(!supported)
+            {
+                // Skip only this size: the other sizes of the test still run and count.
+                std::cout << M << "x" << N << "x" << K << " is not supported on this device\n";
+                return;
+            }
+            ++mSizesRan;
+
+            for(uint32_t i = 0; i < M; ++i)
+                for(uint32_t j = 0; j < N; ++j)
+                {
+                    double expected = double(c[i * N + j]);
+                    for(uint32_t k = 0; k < K; ++k)
+                        expected += double(a[i * K + k]) * double(b[j * K + k]);
+                    // gfx11 f16 and bf16 WMMA results can differ from the exact sum by about one
+                    // f32 ulp when products have mixed signs, e.g., 2.9999998 instead of 3.
+                    // The bug left C unchanged, an error of the size of the result, so this
+                    // tolerance still catches it.
+                    double const tolerance = 1e-5 * std::max(1.0, std::abs(expected));
+                    ASSERT_NEAR(double(d[i * N + j]), expected, tolerance)
+                        << M << "x" << N << "x" << K << " row=" << i << ", col=" << j;
+                }
+        }
+
+    private:
+        uint32_t mSizesRan = 0u;
     };
 }
 
@@ -262,12 +289,14 @@ TEST_F(Rocm36414PaddedK, Float16)
     runMma<float16_t, float32_t, 16, 16, 4>();
     runMma<float16_t, float32_t, 32, 32, 8>();
     runMma<float16_t, float32_t, 64, 64, 8>();
+    skipIfNoneRan();
 }
 
 TEST_F(Rocm36414PaddedK, BFloat16)
 {
     runMma<bfloat16_t, float32_t, 32, 32, 4>();
     runMma<bfloat16_t, float32_t, 32, 64, 4>();
+    skipIfNoneRan();
 }
 
 TEST_F(Rocm36414PaddedK, Int8)
@@ -275,6 +304,7 @@ TEST_F(Rocm36414PaddedK, Int8)
     runMma<int8_t, int32_t, 32, 32, 8>();
     runMma<int8_t, int32_t, 32, 64, 8>();
     runMma<int8_t, int32_t, 32, 32, 4>();
+    skipIfNoneRan();
 }
 
 TEST_F(Rocm36414PaddedK, Float8)
@@ -282,6 +312,7 @@ TEST_F(Rocm36414PaddedK, Float8)
     runMma<float8_t, float32_t, 32, 32, 8>();
     runMma<bfloat8_t, float32_t, 32, 32, 8>();
     runMma<float8_t, float32_t, 64, 32, 8>();
+    skipIfNoneRan();
 }
 
 TEST_F(Rocm36414PaddedK, Float8Fnuz)
@@ -289,6 +320,7 @@ TEST_F(Rocm36414PaddedK, Float8Fnuz)
     runMma<float8_fnuz_t, float32_t, 32, 32, 8>();
     runMma<bfloat8_fnuz_t, float32_t, 32, 32, 8>();
     runMma<float8_fnuz_t, float32_t, 64, 32, 8>();
+    skipIfNoneRan();
 }
 
 TEST_F(Rocm36414PaddedK, Float32)
@@ -297,4 +329,5 @@ TEST_F(Rocm36414PaddedK, Float32)
     runMma<float32_t, float32_t, 32, 32, 2>();
     runMma<float32_t, float32_t, 32, 64, 2>();
     runMma<float32_t, float32_t, 64, 32, 1>();
+    skipIfNoneRan();
 }
