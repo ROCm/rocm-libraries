@@ -554,10 +554,13 @@ struct HashBwdOutputs : Base
             return;
         const auto& d = this->bn_bwd_test_data;
         hs::OutputHash hash;
-        hash.Add(d.output.data);
-        hash.Add(d.dScale.data);
-        hash.Add(d.dBias.data);
-        hs::RecordOutputHash(hash);
+        if(!d.bn_config.save)
+        {
+            hash.Add(d.output.data);
+            hash.Add(d.dScale.data);
+            hash.Add(d.dBias.data);
+            hs::RecordOutputHash(hash);
+        }
     }
 };
 
