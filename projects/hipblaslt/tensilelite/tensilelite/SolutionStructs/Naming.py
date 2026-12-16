@@ -275,6 +275,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     if not isMxf4SubtilePath(state) and not plsinReachable:
       requiredParametersTemp.discard("PostLoopStoreInNll")
 
+    # DirectStoreEpilogue False emits the assembly a kernel had before the parameter existed.
+    if not state.get("DirectStoreEpilogue", False):
+      requiredParametersTemp.discard("DirectStoreEpilogue")
+
     if ignoreInternalArgs:
       # In split mode, GSU>1 and auto GSU use the distinct GSUM kernel name.
       # Decide from the numeric value saved before GlobalSplitU was masked to "M".

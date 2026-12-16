@@ -3439,6 +3439,73 @@ class Solution(collections.abc.Mapping):
       state["PostLoopStoreInNll"] = False
 
   ########################################
+  # DirectStoreEpilogue adds a lean D store ahead of the generic epilogue. The limits below are what
+  # that store does not handle, so a solution asking for it must stay clear of them.
+  @staticmethod
+  def directStoreEpilogueUnmet(state):
+    """What DirectStoreEpilogue needs that `state` does not meet (empty when it is allowed).
+
+    Read defensively, like assignPostLoopStoreInNll: this also runs on pre-tuned solutions
+    loaded from logic files.
+    """
+    pt = state["ProblemType"]
+    isMxFp8 = (pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8()
+               and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB")))
+    # Only a runtime-selectable activation can be switched off by the guard.
+    fixedActivation = (state.get("ActivationFused", True)
+                       and pt["ActivationType"].value not in ("none", "all", "hipblaslt_all"))
+    # StreamK workspace and fix-up stores are not handled by the direct store.
+    streamK = isStreamK(state)
+    packed = len(state.get("PackedC0IndicesX", [])) > 1 or len(state.get("PackedC1IndicesX", [])) > 1
+    limits = (
+      (state.get("UseSubtileImpl", False), "UseSubtileImpl=True"),
+      (tuple(state["ISA"])[:2] == (9, 5), "gfx950"),
+      (isMxFp8, "MXFP8 inputs (F8 with MXBlockA and MXBlockB)"),
+      (pt["DestDataType"].isBFloat16(), "a bf16 D (DestDataType b)"),
+      (pt["HighPrecisionAccumulate"], "HighPrecisionAccumulate=True"),
+      (pt["ComputeDataType"].isSingle(), "a single ComputeDataType"),
+      (state["WavefrontSize"] == 64, "WavefrontSize=64"),
+      (not state.get("PostLoopStoreInNll", False),
+       "PostLoopStoreInNll resolved False (this kernel already has the fused store)"),
+      (state["GlobalSplitU"] == 0, "GlobalSplitU=0"),
+      (state.get("_GlobalAccumulation") is None, "no GlobalSplitU accumulation (_GlobalAccumulation None)"),
+      (not streamK, "TileProcessingStrategy None or DataParallel (StreamK stores are not handled)"),
+      (state["BufferStore"], "BufferStore=1"),
+      (state["LocalSplitU"] == 1, "LocalSplitU=1"),
+      (state["StoreRemapVectorWidth"] == 0, "StoreRemapVectorWidth=0"),
+      (not packed, "no packed C indices"),
+      (not pt.get("UseE", False), "UseE=False"),
+      (not pt.get("Gradient", False), "Gradient=False"),
+      (not pt.get("UseScaleCD", False), "UseScaleCD=False"),
+      (pt["UseScaleAB"] != "Vector", "UseScaleAB other than Vector"),
+      (not pt.get("OutputAmaxD", False), "OutputAmaxD=False"),
+      (not pt.get("OutputPeerD", False), "OutputPeerD=False"),
+      (not pt.get("Sparse", 0), "Sparse=0"),
+      (not pt.get("UseGateResidual", False), "UseGateResidual=False"),
+      (pt.get("FusedA2A", "Disabled") == "Disabled", "FusedA2A=Disabled"),
+      (not fixedActivation, "ActivationType none, all or hipblaslt_all (a fixed activation is always applied)"),
+      (not (pt["UseScaleAlphaVec"] and scaleAlphaSupportsDeviceScalar(pt["UseScaleAlphaVec"])),
+       "a UseScaleAlphaVec without device-scalar alpha"),
+      (not state.get("AdaptiveGemm", 0) and not state.get("AdaptiveGemmGSUA", 0)
+       and not state.get("AdaptiveGemmNTAB", 0), "AdaptiveGemm, AdaptiveGemmGSUA and AdaptiveGemmNTAB off"),
+    )
+    return [need for met, need in limits if not met]
+
+  ########################################
+  # Called from both assignDerivedParameters paths, after assignPostLoopStoreInNll, so a solution loaded
+  # from a logic file is held to the same limits. Returns False when it rejected the solution.
+  @staticmethod
+  def assignDirectStoreEpilogue(state, printRejectionReason):
+    if not state.get("DirectStoreEpilogue", False):
+      return True
+    unmet = Solution.directStoreEpilogueUnmet(state)
+    if not unmet:
+      return True
+    reject(state, printRejectionReason,
+           "DirectStoreEpilogue needs %s; set DirectStoreEpilogue=False or change the solution" % ", ".join(unmet))
+    return False
+
+  ########################################
   # Called from both assignDerivedParameters paths, like assignPostLoopStoreInNll:
   # StreamK codegen asserts these, so already-derived solutions need them too.
   @staticmethod
@@ -3583,6 +3650,8 @@ class Solution(collections.abc.Mapping):
         # store is enabled for eligible fp4 subtile kernels even though the rest
         # of the derivation is (correctly) skipped for already-derived solutions.
         Solution.assignPostLoopStoreInNll(state)
+        if not Solution.assignDirectStoreEpilogue(state, printRejectionReason):
+          return
         Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
         return
     state["AssignedDerivedParameters"] = False
@@ -8021,6 +8090,8 @@ class Solution(collections.abc.Mapping):
     # the exact same gate also runs for already-derived solutions on the
     # early-return path above (pre-tuned logic-file kernels that predate PLSIN).
     Solution.assignPostLoopStoreInNll(state)
+    if not Solution.assignDirectStoreEpilogue(state, printRejectionReason):
+      return
 
     # Determine if we can load directly-to-Vgpr
     # need to check after state["LocalReadVectorWidth"] = -1 is resolved

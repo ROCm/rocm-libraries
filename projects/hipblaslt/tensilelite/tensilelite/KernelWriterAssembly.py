@@ -22638,6 +22638,176 @@ class KernelWriterAssembly(KernelWriter):
     module.add(notPure)
     return module
 
+  def directStoreEpilogueActive(self, kernel):
+    """Whether the post-loop store gets the guarded direct arm ahead of the generic epilogue."""
+    return bool(kernel.get("DirectStoreEpilogue")) and not self.states.postLoopStoreInNll
+
+  def directStoreEpilogueTerms(self, kernel):
+    """Runtime pointer, beta and activation tests that must all say "feature off" for the direct arm.
+
+    Features the kernel was not built with add no term. Whether the tile is full is tested apart from
+    these (directStoreEpilogueGuard). The scalar scale pointers are terms because a null pointer is the
+    only launch whose alpha the scale does not change.
+    """
+    pt = kernel["ProblemType"]
+    terms = []
+    if pt["UseBeta"]:
+      terms.append("Beta")
+    if self.states.useBias == DataDirection.READ:
+      terms.append("AddressBias")
+    if pt["UseScaleAlphaVec"]:
+      terms.append("AddressScaleAlphaVec")
+    if pt["ActivationType"].value != "none" and kernel["ActivationFused"]:
+      terms.append("ActivationType")
+    if pt["UseScaleAB"] == "Scalar":
+      terms.extend(["AddressScaleA", "AddressScaleB"])
+    return terms
+
+  def directStoreFullTileFlag(self, kernel, flagSgpr, scratchSgpr):
+    """Clear *flagSgpr* unless this workgroup covers a complete MacroTile in M and N.
+
+    Tile wg spans [wg*MT, (wg+1)*MT), so it is full iff wg < Size / MT (floor), as in
+    computePostLoopFusedStore. PackedSize is not needed: validation rejects packed C indices.
+    """
+    module = Module("DirectStoreFullTile")
+    for isSize1 in (False, True):
+      dimName = "N" if isSize1 else "M"
+      divisor = kernel["MacroTile1"] if isSize1 else kernel["MacroTile0"]
+      wgSgpr = "WorkGroup1" if isSize1 else "WorkGroup0"
+      size = self.sizeRef(kernel["ProblemType"]["Index1" if isSize1 else "Index0"])
+      if (divisor & (divisor - 1)) == 0:
+        module.add(scalarStaticDivideAndRemainder(scratchSgpr, -1, size, divisor, None, 0))
+      else:
+        with self.allocTmpSgpr(4, tag="directStoreFullTileDiv") as divTmp:
+          module.add(scalarStaticDivideAndRemainder(scratchSgpr, -1, size, divisor,
+                                                    ContinuousRegister(divTmp.idx, 4), 0))
+      module.add(SCmpLtU32(src0=sgpr(wgSgpr), src1=sgpr(scratchSgpr), comment="full tile in %s ?" % dimName))
+      module.add(SCSelectB32(dst=sgpr(flagSgpr), src0=sgpr(flagSgpr), src1=0, comment="partial %s tile -> generic" % dimName))
+    return module
+
+  def directStoreEpilogueGuard(self, kernel, terms, genericLabel):
+    """Fall through to the direct arm when every term is off and the tile is full, else branch to *genericLabel*."""
+    module = Module("DirectStoreEpilogueGuard")
+    module.addComment1("DirectStoreEpilogue guard: %s off and full tile -> direct store" % ", ".join(terms))
+    if self.states.numStoreSgprToLoad or self.states.numStoreSgprToLoad2:
+      module.add(SWaitCnt(kmcnt=0, comment="wait for the epilogue kern args the guard reads"))
+    with self.allocTmpSgpr(2, tag="directStoreGuard") as flagTmp:
+      flag = flagTmp.idx
+      module.add(self.pureGemmEpilogueFlag(kernel, terms, flag))
+      module.add(self.directStoreFullTileFlag(kernel, flag, flagTmp.idx + 1))
+      module.add(SCmpEQU32(src0=sgpr(flag), src1=1, comment="direct store eligible ?"))
+      module.add(self.longBranchScc0(genericLabel, posNeg=1, comment="not eligible -> generic epilogue"))
+    return module
+
+  @contextlib.contextmanager
+  def directStoreCompiledOut(self, kernel):
+    """Compile bias, scaleAlphaVec, activation and scalar scale out of the store emitted inside.
+
+    The guard proved those pointers null and the activation none, so they are dead here. Same
+    technique as the pure-gemm pass in globalWriteElements, on a copy of the ProblemType so a
+    failed emission cannot leave the shared one altered.
+    """
+    restore = (kernel["ProblemType"], self.states.useBias, kernel["ActivationFuncCall"])
+    problemType = shallowCopy(kernel["ProblemType"])
+    problemType.state = dict(kernel["ProblemType"].state)
+    problemType["UseBias"] = 0
+    problemType["UseScaleAlphaVec"] = 0
+    problemType["UseScaleAB"] = ""
+    problemType["ActivationType"] = ActivationType("none")
+    kernel["ProblemType"] = problemType
+    self.states.useBias = DataDirection.NONE
+    kernel["ActivationFuncCall"] = False
+    try:
+      yield
+    finally:
+      kernel["ProblemType"], self.states.useBias, kernel["ActivationFuncCall"] = restore
+
+  def directStoreStateSnapshot(self):
+    """Writer state the direct arm must leave exactly as it found it, for the assertion after it."""
+    def snapshot(attributes):
+      # Containers are copied so an in-place append, such as to a deferred module list, shows up.
+      return {name: shallowCopy(value) if isinstance(value, (list, dict, set)) else value
+              for name, value in attributes.items()}
+
+    return dict(
+      sgprPool=[reg.status for reg in self.sgprPool.getPool()],
+      vgprPool=[reg.status for reg in self.vgprPool.getPool()],
+      sgprs=snapshot(self.sgprs),
+      vgprs=snapshot(vars(self.vgprs)),
+      states=snapshot(vars(self.states)),
+      accVgprRead=self.codes.accVgprRead,
+    )
+
+  # Store state the direct arm sets and the generic epilogue sets again before reading it.
+  _directStoreResetStates = ("subtileMBlockSize", "subtileDeferredSrdDIncs", "subtilePairPackSlot")
+
+  @staticmethod
+  def restoreAttributes(obj, saved, names):
+    """Put the *names* attributes of *obj* back to *saved*; one absent from it is removed again."""
+    for name in names:
+      if name in saved:
+        setattr(obj, name, saved[name])
+      elif name in vars(obj):
+        delattr(obj, name)
+
+  def assertDirectStoreStateRestored(self, before):
+    after = self.directStoreStateSnapshot()
+    for name in ("sgprPool", "vgprPool"):
+      # The pool may grow: a longer pool only appends registers the arm took and gave back.
+      assert after[name][:len(before[name])] == before[name] \
+        and all(status != RegisterPool.Status.InUse for status in after[name][len(before[name]):]), \
+        "direct store arm left the %s changed" % name
+    # subtileStoreArmId only counts store arms, so the generic arm taking the next id is the point.
+    after["states"].pop("subtileStoreArmId", None)
+    before["states"].pop("subtileStoreArmId", None)
+    for name in ("sgprs", "vgprs", "states"):
+      changed = sorted(key for key in set(before[name]) | set(after[name])
+                       if before[name].get(key) != after[name].get(key))
+      assert not changed, "direct store arm left %s changed: %s" % (name, ", ".join(changed))
+    assert before["accVgprRead"] is after["accVgprRead"], "direct store arm replaced codes.accVgprRead"
+
+  def buildDirectStoreArm(self, kernel, tPA, tPB):
+    """The lean D store: D SRD, write indices and the beta0 NonEdge store, no epilogue features.
+
+    Emitted ahead of the generic epilogue from the same writer state, so it must hand every pool,
+    symbol and flag back unchanged for that epilogue to be emitted as if this arm did not exist.
+    """
+    module = Module("DirectStoreArm")
+    module.addComment0("DirectStoreEpilogue: lean D store (beta 0, no bias, scaleAlphaVec, activation or scale)")
+    before = self.directStoreStateSnapshot()
+    # The generic epilogue takes SrdD out of the free pool the same way before it initializes it.
+    tookSrdD = not self.states.doShadowInit and "SrdD" in self.states.freeSgprVarPool
+    if tookSrdD:
+      self.removeSgprVarFromPool("SrdD")
+    with self.directStoreCompiledOut(kernel):
+      module.add(self.buildSubtileStoreInitModule(kernel, skipUndefine=True, channels=["D"],
+                                                  labelSuffix="Direct", noMultipleBuffer=True))
+      module.add(self.notLocalSplitUGlobalWriteIndices(kernel))
+      fullVws, elements, fullVws_1, elements_1 = self.notLocalFullTileElements(kernel)
+      storeModule, deferredGSU0 = self.globalWriteElements(
+        kernel, tPA, tPB, [fullVws[0]], [fullVws_1[0]], [elements[0]], [elements_1[0]],
+        noGSUBranch=True, applyAlpha=True, betas=[False], edge=False)
+      assert not deferredGSU0.items(), "direct store arm deferred a GSU0 block"
+      module.add(storeModule)
+      self.cleanupGlobalWrite(kernel)
+    if tookSrdD:
+      self.addSgprVarToPool("SrdD")
+    self.restoreAttributes(self.vgprs, before["vgprs"], set(vars(self.vgprs)))
+    self.restoreAttributes(self.states, before["states"], self._directStoreResetStates)
+    self.assertDirectStoreStateRestored(before)
+    return module
+
+  def directStoreEpilogue(self, kernel, tPA, tPB, endLabel):
+    """Guard, direct arm and the label the generic epilogue follows; *endLabel* is placed by the caller after it."""
+    genericLabel = Label("GenericEpilogue", "")
+    module = Module("DirectStoreEpilogue")
+    module.add(self.directStoreEpilogueGuard(kernel, self.directStoreEpilogueTerms(kernel), genericLabel))
+    module.add(self.buildDirectStoreArm(kernel, tPA, tPB))
+    with self.allocTmpSgpr(3, tag="directStoreEnd_tmpSgprInfo") as tmpSgprInfo:
+      module.add(SLongBranchPositive(endLabel, tmpSgprInfo, comment="direct store done, skip the generic epilogue"))
+    module.add(genericLabel)
+    return module
+
   # Bit of the first common kernarg dword (gemm count, ArgType in bits 30-31) that the host
   # sets for a pure-gemm call; mirrored by ContractionSolution's PureGemmArgBit.
   PureGemmArgBit = 29
@@ -25225,6 +25395,9 @@ class KernelWriterAssembly(KernelWriter):
     """
     pt = kernel["ProblemType"]
     if not (kernel.get("UseSubtileImpl") and isPersistent(kernel)):
+      return None
+    # The direct store compiles bias and scaleAlphaVec out, so a hoisted load would go unconsumed.
+    if kernel.get("DirectStoreEpilogue"):
       return None
     # Only the MXFP8 kernels are validated and timed with the hoist.
     if not (pt["MXBlockA"] and pt["MXBlockB"] and pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8()):
