@@ -3903,6 +3903,26 @@ namespace
 
 TYPED_TEST_SUITE(solvers_stencil, HostOnly<RealTypes>, TypedName);
 
+TYPED_TEST(solvers_stencil, default_idr_solves_a_one_point_laplace_stencil)
+{
+    using T       = typename TypeParam::value_type;
+    using Stencil = rocalution::LocalStencil<T>;
+    Stencil L(rocalution::Laplace2D);
+    L.SetGrid(1);
+    auto b = make_local_vector(L, Vec<T>{8});
+    auto x = make_local_vector(L, Vec<T>{1});
+
+    rocalution::IDR<Stencil, Vector<T>, T> solver;
+    solver.SetOperator(L);
+    solver.SetRandomSeed(12345ULL);
+    solver.Build();
+    solver.Solve(*b, x.get());
+    expect_near(values_of(*x), Vec<T>{2});
+
+    L.ApplyAdd(*b, T(-0.5), x.get());
+    expect_near(values_of(*x), Vec<T>{-14});
+}
+
 TYPED_TEST(solvers_stencil, krylov_solvers_and_chebyshev_solve_the_laplace_stencil)
 {
     using T             = typename TypeParam::value_type;

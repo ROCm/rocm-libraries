@@ -34,6 +34,7 @@
 
 #include <complex>
 #include <math.h>
+#include <type_traits>
 
 namespace rocalution
 {
@@ -102,9 +103,23 @@ namespace rocalution
         assert(this->p_ > 0);
         this->build_ = true;
 
-        ValueType q = (static_cast<ValueType>(1) - sqrt(this->lambda_min_ / this->lambda_max_))
-                      / (static_cast<ValueType>(1) + sqrt(this->lambda_min_ / this->lambda_max_));
-        ValueType c = static_cast<ValueType>(1) / sqrt(this->lambda_min_ * this->lambda_max_);
+        // Use the principal root of alpha / beta for both coefficients. Taking the
+        // roots before dividing avoids underflow or overflow of the ratio.
+        ValueType s;
+        if constexpr(std::is_floating_point_v<ValueType>)
+        {
+            s = std::sqrt(std::abs(this->lambda_min_)) / std::sqrt(std::abs(this->lambda_max_));
+        }
+        else
+        {
+            s = std::sqrt(this->lambda_min_) / std::sqrt(this->lambda_max_);
+            if(std::real(s) < 0)
+            {
+                s = -s;
+            }
+        }
+        const ValueType q = (static_cast<ValueType>(1) - s) / (static_cast<ValueType>(1) + s);
+        ValueType       c = static_cast<ValueType>(1) / (this->lambda_max_ * s);
 
         // Shifting
         // Z = 2/(beta-alpha) [A-(beta+alpha)/2]

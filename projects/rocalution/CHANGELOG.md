@@ -11,6 +11,9 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ### Resolved issues
 * Fixed `FGMRES::Build()` crashing without an operator. Like `GMRES::Build()`, it now asserts that a nonempty square operator is set.
 * Fixed `IDR::Build()` aborting on systems with fewer than four rows. The default shadow space dimension is now the smaller of four and the number of rows on each build.
+* Fixed `IDR` breaking down when MPI ranks used the same random seed and generated identical local parts of the shadow vectors.
+* Fixed `LocalStencil::Apply()` and `LocalStencil::ApplyAdd()` accessing nonexistent neighbors on a one-point Laplace grid.
+* Fixed `AIChebyshev` approximating the negative of the inverse for negative real bounds and some complex bounds.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 
 ## (Unreleased) rocALUTION 4.1.2

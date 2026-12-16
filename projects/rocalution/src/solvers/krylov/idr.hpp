@@ -65,7 +65,10 @@ namespace rocalution
           */
         ROCALUTION_EXPORT
         void SetShadowSpace(int s);
-        /** \brief Set random seed for ONB creation (seed must be greater than 0) */
+        /** \brief Set the positive random seed for the shadow space basis.
+          * \details For distributed operators, each MPI rank uses a different offset
+          * from the supplied seed.
+          */
         ROCALUTION_EXPORT
         void SetRandomSeed(unsigned long long seed);
 

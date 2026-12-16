@@ -2061,10 +2061,63 @@ TEST(preconditioners_DeathTest, aichebyshev_checks_the_segment_between_complex_b
     using T = std::complex<double>;
     rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
     p.Set(3, T(-1, 1), T(2, 1));
+    // Scaling the first bound by its largest component would lose the imaginary part.
+    p.Set(3, T(0x1p900, 0x1p-200), T(-1, 0));
+    // Equal rounded double products, but the exact determinant is one.
+    const double n = 0x1p27;
+    p.Set(3, T(n, n + 1), T(-n - 1, -n - 2));
     EXPECT_ASSERT_DEATH(p.Set(3, T(-1, 1), T(2, -2)), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, T(1, 3), T(-1.5, -4.5)), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, T(0, 2), T(0, -1)), "contains_zero");
+    EXPECT_ASSERT_DEATH(p.Set(3, T(0), T(1, 1)), "contains_zero");
     EXPECT_ASSERT_DEATH(p.Set(3, T(1, 1), T(1, 1)), "lambda_min != lambda_max");
+
+    using F = std::complex<float>;
+    rocalution::AIChebyshev<Matrix<F>, Vector<F>, F> pf;
+    // The cross products differ by one, but round to the same float.
+    pf.Set(3, F(4096, 4097), F(-4097, -4098));
+    EXPECT_ASSERT_DEATH(pf.Set(3, F(4097, 4097), F(-12291, -12291)), "contains_zero");
+}
+
+TEST(preconditioners_complex, aichebyshev_uses_the_inverse_on_the_left_half_plane)
+{
+    using T = std::complex<double>;
+    // The segment crosses the branch cut of the principal square root.
+    auto A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {T(-2, 0)}));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(12, T(-2, -1), T(-2, 1));
+    p.SetOperator(*A);
+    p.Build();
+    expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(-0.5)}, 1e-8);
+}
+
+TEST(preconditioners_complex, aichebyshev_does_not_need_the_ratio_of_bounds_to_be_representable)
+{
+    using T = std::complex<double>;
+    auto A  = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {T(0, 1)}));
+    rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+    p.Set(1, T(0, 0x1p-600), T(0, 0x1p600));
+    p.SetOperator(*A);
+    p.Build();
+    // At double precision q = 1 and Z = -1, so the degree-two series gives -i (1 + 2 + 2).
+    expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(0, -5)}, 1e-12);
 }
 #endif
+
+TYPED_TEST(preconditioners, aichebyshev_preserves_the_sign_of_a_negative_inverse)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(from_dense<T>(1, 1, {-2}));
+    for(bool reverse : {false, true})
+    {
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(3, reverse ? -1 : -4, reverse ? -4 : -1);
+        p.SetOperator(*A);
+        p.Build();
+        // |q| = 1/3, so the tail after degree 4 is at most (1/3)^5 / (1 - 1/3).
+        expect_near(apply(p, *A, {T(1)}), std::vector<T>{T(-0.5)}, 1.0 / 162);
+    }
+}
 
 // The series of degree p + 1 approximates 1 / x on [2, 6] to within
 // 2 / sqrt(12) q^(p + 2) / (1 - q) = 2.1e-5 for p = 6, with

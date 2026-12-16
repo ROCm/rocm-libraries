@@ -42,6 +42,7 @@
 #include <limits>
 #include <math.h>
 #include <time.h>
+#include <type_traits>
 
 namespace rocalution
 {
@@ -154,6 +155,14 @@ namespace rocalution
         this->U_ = new VectorType*[this->s_];
         this->P_ = new VectorType*[this->s_];
 
+        // Identical local random streams can make the global shadow vectors dependent.
+        // Use an odd stride so the rank also distinguishes seeds truncated to 32 bits on host.
+        unsigned long long rank_offset = 0;
+        if constexpr(std::is_same_v<OperatorType, GlobalMatrix<ValueType>>)
+        {
+            rank_offset = 0x9e3779b9ULL * this->op_->pm_->GetRank();
+        }
+
         for(int i = 0; i < this->s_; ++i)
         {
             this->G_[i] = new VectorType;
@@ -168,7 +177,7 @@ namespace rocalution
             this->U_[i]->Allocate("u", this->op_->GetM());
             this->P_[i]->Allocate("P", this->op_->GetM());
 
-            this->P_[i]->SetRandomNormal((i + 1) * this->seed_, 0.0, 1.0);
+            this->P_[i]->SetRandomNormal((i + 1) * this->seed_ + rank_offset, 0.0, 1.0);
         }
 
         if(this->precond_ != NULL)

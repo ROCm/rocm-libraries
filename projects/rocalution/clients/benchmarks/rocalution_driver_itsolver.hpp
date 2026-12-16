@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2022-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -391,9 +391,17 @@ struct rocalution_driver_itsolver_default : rocalution_driver_itsolver_base<ITSO
         }
         case rocalution_enum_preconditioner::MCGS:
         {
+            const T omega = static_cast<T>(parameters.Get(params_t::mcgs_relax));
+            if(!(omega > 0 && omega < 2))
+            {
+                rocalution_bench_errmsg << "--mcgs-relax must be strictly between 0 and 2."
+                                        << std::endl;
+                return false;
+            }
+
             auto* p = new rocalution::
                 MultiColoredGS<rocalution::LocalMatrix<T>, rocalution::LocalVector<T>, T>;
-            p->SetRelaxation(parameters.Get(params_t::mcgs_relax));
+            p->SetRelaxation(omega);
             this->m_preconditioner = p;
             break;
         }

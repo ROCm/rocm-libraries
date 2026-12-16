@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2022-2023 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -94,7 +94,7 @@ void rocalution_arguments_config::set_description(options_description& desc)
         }
         case rocalution_bench_solver_parameters::mcgs_relax:
         {
-            ADD_OPTION(double, e, 1.0, "relaxation coefficient");
+            ADD_OPTION(double, e, 1.0, "MCGS relaxation coefficient (strictly between 0 and 2)");
             break;
         }
         case rocalution_bench_solver_parameters::solver_over_interp:

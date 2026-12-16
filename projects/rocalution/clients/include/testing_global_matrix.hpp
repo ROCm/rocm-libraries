@@ -729,4 +729,82 @@ void testing_global_matrix_ghost_order(bool coo, bool use_acc, bool ghost_first)
     stop_rocalution();
 }
 
+// With one row per rank, identical random streams make every IDR shadow vector
+// orthogonal to the right-hand side (1, -1), so the first step breaks down.
+template <typename T>
+void testing_global_matrix_idr(bool use_acc)
+{
+    if(!testing_mpi_launched())
+    {
+        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+    }
+
+    const MPI_Comm* comm = testing_mpi_comm();
+    int             num_procs;
+    MPI_Comm_size(*comm, &num_procs);
+    if(num_procs != 2)
+    {
+        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+    }
+
+    disable_accelerator_rocalution(false);
+    set_device_rocalution(device);
+    init_rocalution();
+    {
+        ParallelManager pm;
+        pm.SetMPICommunicator(comm);
+        pm.SetGlobalNrow(2);
+        pm.SetGlobalNcol(2);
+        pm.SetLocalNrow(1);
+        pm.SetLocalNcol(1);
+        int neighbor  = 1 - pm.GetRank();
+        int boundary  = 0;
+        int offsets[] = {0, 1};
+        pm.SetBoundaryIndex(1, &boundary);
+        pm.SetReceivers(1, &neighbor, offsets);
+        pm.SetSenders(1, &neighbor, offsets);
+
+        // A = [2 -1; -1 2], one local and one ghost entry per row.
+        GlobalMatrix<T> A;
+        A.SetParallelManager(pm);
+        PtrType* row[2]{};
+        int*     col[2]{};
+        T*       val[2]{};
+        for(int i = 0; i < 2; ++i)
+        {
+            allocate_host(2, &row[i]);
+            allocate_host(1, &col[i]);
+            allocate_host(1, &val[i]);
+            row[i][0] = 0;
+            row[i][1] = 1;
+            col[i][0] = 0;
+            val[i][0] = i == 0 ? 2 : -1;
+        }
+        A.SetDataPtrCSR(&row[0], &col[0], &val[0], &row[1], &col[1], &val[1], "A", 1, 1);
+
+        GlobalVector<T> b(pm), x(pm);
+        if(use_acc)
+        {
+            A.MoveToAccelerator();
+            b.MoveToAccelerator();
+            x.MoveToAccelerator();
+        }
+        const T rhs = pm.GetRank() == 0 ? 1 : -1;
+        b.Allocate("b", 2);
+        x.Allocate("x", 2);
+        b.SetValues(rhs);
+        x.Zeros();
+
+        IDR<GlobalMatrix<T>, GlobalVector<T>, T> solver;
+        solver.SetOperator(A);
+        solver.SetRandomSeed(12345ULL);
+        solver.Build();
+        solver.Solve(b, &x);
+        T result;
+        x.GetInterior().CopyToHostData(&result);
+        EXPECT_NEAR(result, rhs / 3, 1e-12);
+    }
+    stop_rocalution();
+}
+
 #endif // TESTING_GLOBAL_MATRIX_HPP

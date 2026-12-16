@@ -191,7 +191,9 @@ IDR
 ---
 The Induced Dimension Reduction method is a Krylov subspace method for solving sparse (non) symmetric linear systems :math:`Ax=b`. IDR(s) generates residuals in a sequence of nested subspaces.
 
-The dimension of the shadow space can be set by :cpp:func:`rocalution::IDR::SetShadowSpace`. The default size of the shadow space is 4.
+By default, each ``Build()`` sets the shadow space dimension to the smaller of 4 and the number of rows in the operator.
+To keep a fixed dimension across builds, call :cpp:func:`rocalution::IDR::SetShadowSpace` after ``SetOperator()`` and before ``Build()``.
+The dimension must be positive and must not exceed the number of rows on any build.
 
 :cpp:class:`rocalution::IDR`
 
