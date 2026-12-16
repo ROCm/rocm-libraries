@@ -100,6 +100,40 @@ def test_paired_wave_assignment(tc, waves):
 
 
 @pytest.mark.parametrize(
+    "numWaves, depthU, tc, waves, expected",
+    [
+        # 8 waves, 2 K-groups: the even/odd wave runs have 4 components but only 2 K-groups, so
+        # two strided waves repeat each K-group (component = (WaveIdx - offset) >> 2).
+        (8, 256, "MXSA", (0, 2, 4, 6), (2, 2, 0)),
+        (8, 256, "MXSB", (1, 3, 5, 7), (2, 2, 1)),
+        # 16 waves, 2 and 4 K-groups.
+        (16, 256, "MXSA", tuple(range(0, 16, 2)), (2, 3, 0)),
+        (16, 512, "MXSB", tuple(range(1, 16, 2)), (4, 2, 1)),
+        # Enough K-groups for one component per wave: the K-group split needs no repeat.
+        (8, 512, "MXSA", (0, 2, 4, 6), (4, 1, 0)),
+        # One K-group has no K-group axis to misplace, so the row split stays.
+        (8, 128, "MXSA", (0, 2, 4, 6), (4, 1, 0)),
+        # Four waves: two components, two K-groups, unchanged.
+        (4, 256, "MXSA", (0, 2), (2, 1, 0)),
+    ],
+)
+def test_strided_scale_waves_repeat_k_groups(numWaves, depthU, tc, waves, expected):
+    """TDMFuse=0 puts MXSA on the even waves and MXSB on the odd ones. With more components than
+    K-groups the scale's K-groups must be repeated over the strided waves, not row-split: the
+    row split's per-component LDS blocks do not match the reader's K-group-major layout."""
+    ks = _ks(fuse=0, NumWaves=numWaves, DepthU=depthU, MatrixInstK=128)
+    assert tdmWavePartition(ks, tc)[1] == waves
+    assert tdmWaveComponents(ks, tc) == expected
+    _, shift, offset = tdmWaveComponents(ks, tc)
+    kGroups = depthU // 128
+    comps = [(w - offset) >> shift for w in waves]
+    if expected[0] == kGroups and len(waves) > kGroups:
+        # Every K-group is carried by the same number of waves.
+        assert sorted(set(comps)) == list(range(kGroups))
+        assert all(comps.count(c) == len(waves) // kGroups for c in range(kGroups))
+
+
+@pytest.mark.parametrize(
     "tc, numComp, waves, shift",
     [
         ("A", 2, (0, 1), 0),
