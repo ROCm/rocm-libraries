@@ -302,17 +302,31 @@ namespace
                                      + " total values compared.";
 
         bool failed = true;
-        auto out    = captureOut(
-            [&] { failed = v.checkResults(tensor, ref.data(), res.data(), n, false,
-                                          IndexRange::all(n), -1.0, BoundsCheckMode::Disable); });
+        auto out    = captureOut([&] {
+            failed = v.checkResults(tensor,
+                                    ref.data(),
+                                    res.data(),
+                                    n,
+                                    false,
+                                    IndexRange::all(n),
+                                    -1.0,
+                                    BoundsCheckMode::Disable);
+        });
         EXPECT_FALSE(failed);
         EXPECT_EQ(out.find("incorrect values"), std::string::npos) << out;
         EXPECT_EQ(out.find("Check failed in output tensor"), std::string::npos) << out;
 
         res[5] = static_cast<T>(static_cast<float>(7));
-        out    = captureOut(
-            [&] { failed = v.checkResults(tensor, ref.data(), res.data(), n, false,
-                                          IndexRange::all(n), -1.0, BoundsCheckMode::Disable); });
+        out    = captureOut([&] {
+            failed = v.checkResults(tensor,
+                                    ref.data(),
+                                    res.data(),
+                                    n,
+                                    false,
+                                    IndexRange::all(n),
+                                    -1.0,
+                                    BoundsCheckMode::Disable);
+        });
         EXPECT_TRUE(failed);
         EXPECT_NE(out.find("Check failed in output tensor"), std::string::npos) << out;
         EXPECT_EQ(countOccurrences(out, oneWrong), 1u) << out;
@@ -334,9 +348,16 @@ namespace
                                      + std::to_string(tensor.totalLogicalElements())
                                      + " total values compared.";
         bool failed = false;
-        auto out    = captureOut(
-            [&] { failed = v.checkResults(tensor, ref.data(), res.data(), n, false,
-                                          IndexRange::all(n), -1.0, BoundsCheckMode::Disable); });
+        auto out    = captureOut([&] {
+            failed = v.checkResults(tensor,
+                                    ref.data(),
+                                    res.data(),
+                                    n,
+                                    false,
+                                    IndexRange::all(n),
+                                    -1.0,
+                                    BoundsCheckMode::Disable);
+        });
         EXPECT_TRUE(failed);
         EXPECT_NE(out.find("Check failed in output tensor"), std::string::npos) << out;
         EXPECT_EQ(countOccurrences(out, oneWrong), 1u) << out;
@@ -408,10 +429,17 @@ TEST_F(ReferenceValidatorChecksTest, CheckResultsRejectsUnsupportedAndMissingDat
     auto& v = *h.validator;
 
     TensorDescriptor packed("D", rocisa::DataType::Int8x4, {4, 4});
-    auto check = [&](TensorDescriptor const& tensor, void const* reference,
-                     void const* result, size_t maxElements) {
-        return v.checkResults(tensor, reference, result, maxElements, false,
-                              IndexRange::all(tensor.totalLogicalElements()), -1.0,
+    auto             check = [&](TensorDescriptor const& tensor,
+                     void const*             reference,
+                     void const*             result,
+                     size_t                  maxElements) {
+        return v.checkResults(tensor,
+                              reference,
+                              result,
+                              maxElements,
+                              false,
+                              IndexRange::all(tensor.totalLogicalElements()),
+                              -1.0,
                               BoundsCheckMode::Disable);
     };
     expectRuntimeError([&] { check(packed, buf.data(), buf.data(), 16); },
@@ -422,14 +450,10 @@ TEST_F(ReferenceValidatorChecksTest, CheckResultsRejectsUnsupportedAndMissingDat
 
     TensorDescriptor  f("D", rocisa::DataType::Float, {4, 4});
     std::string const missing = "Unexpected null pointer or no data for tensor D";
-    expectRuntimeError([&] { check(f, nullptr, buf.data(), 16); },
-                       missing);
-    expectRuntimeError([&] { check(f, buf.data(), nullptr, 16); },
-                       missing);
-    expectRuntimeError([&] { check(f, buf.data(), buf.data(), 0); },
-                       missing);
-    expectRuntimeError([&] { check(f, buf.data(), buf.data(), 0); },
-                       "maxElements=0");
+    expectRuntimeError([&] { check(f, nullptr, buf.data(), 16); }, missing);
+    expectRuntimeError([&] { check(f, buf.data(), nullptr, 16); }, missing);
+    expectRuntimeError([&] { check(f, buf.data(), buf.data(), 0); }, missing);
+    expectRuntimeError([&] { check(f, buf.data(), buf.data(), 0); }, "maxElements=0");
 }
 
 TEST_F(ReferenceValidatorChecksTest, NaNBoundsCheckInspectsPaddingAndGaps)
@@ -458,9 +482,14 @@ TEST_F(ReferenceValidatorChecksTest, NaNBoundsCheckInspectsPaddingAndGaps)
     auto check = [&](std::string* out) {
         bool failed = false;
         auto text   = captureOut([&] {
-            failed = h.validator->checkResults(
-                tensor, ref.data(), buffer.data() + 4, maxElements, false,
-                IndexRange::all(tensor.totalLogicalElements()), -1.0, BoundsCheckMode::NaN);
+            failed = h.validator->checkResults(tensor,
+                                               ref.data(),
+                                               buffer.data() + 4,
+                                               maxElements,
+                                               false,
+                                               IndexRange::all(tensor.totalLogicalElements()),
+                                               -1.0,
+                                               BoundsCheckMode::NaN);
         });
         if(out)
             *out = text;
@@ -753,7 +782,10 @@ TEST_F(ReferenceValidatorChecksTest, ValidateChecksEveryKindOfOutputTensor)
     }
 
     auto validate = [&](ContractionProblemGemm const& gemm) {
-        return h.validator->validate(gemm, ref, res, IndexRange::all(problem.d().totalLogicalElements()),
+        return h.validator->validate(gemm,
+                                     ref,
+                                     res,
+                                     IndexRange::all(problem.d().totalLogicalElements()),
                                      BoundsCheckMode::Disable);
     };
 
@@ -769,7 +801,7 @@ TEST_F(ReferenceValidatorChecksTest, ValidateChecksEveryKindOfOutputTensor)
         SCOPED_TRACE(name);
         resBufs[idx][3] = -1.0f;
         mismatch        = false;
-        out = captureOut([&] { mismatch = validate(problem); });
+        out             = captureOut([&] { mismatch = validate(problem); });
         EXPECT_TRUE(mismatch);
         EXPECT_EQ(countOccurrences(out, "Check failed in output tensor"), 1u) << out;
         EXPECT_NE(out.find(std::string("Check failed in output tensor: [") + name + "]"),

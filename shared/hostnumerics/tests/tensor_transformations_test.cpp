@@ -17,7 +17,6 @@
 #include <roc/hostnumerics/tensor.hpp>
 
 #include "_tensor_core_test_support.hpp"
-
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;

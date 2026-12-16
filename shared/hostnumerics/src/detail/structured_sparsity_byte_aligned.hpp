@@ -20,6 +20,7 @@
 #include "generation_primitives.hpp"
 #include "index_iteration.hpp"
 #include "structured_sparsity_plan.hpp"
+#include "two_of_four_metadata.hpp"
 
 namespace roc::hostnumerics::detail {
 struct TwoOfFourPositionSet {
