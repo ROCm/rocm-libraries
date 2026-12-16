@@ -341,9 +341,7 @@ def test_problem_for_request_is_the_wgrad_graph_contract():
     ):
         with pytest.raises(ValueError):
             gfx950_conv_wgrad_aot_problem_for_request(bad)
-    volumetric = dataclasses.replace(
-        req, Di=8, Z=3, stride_d=1, pad_d=1, dilation_d=1
-    )
+    volumetric = dataclasses.replace(req, Di=8, Z=3, stride_d=1, pad_d=1, dilation_d=1)
     with pytest.raises(ValueError, match="supports 2D convolution only"):
         gfx950_conv_wgrad_aot_problem_for_request(volumetric)
     with pytest.raises(TypeError):
@@ -810,9 +808,7 @@ def test_a_mistyped_direct_or_helper_field_is_refused(variant, field, value):
     direct instances and on both helpers."""
     import dataclasses
 
-    spec = next(
-        s for s in _catalog() if s.is_direct and s.direct_variant == variant
-    )
+    spec = next(s for s in _catalog() if s.is_direct and s.direct_variant == variant)
     assert supports_gfx950_conv_wgrad_aot(spec) == (True, "ok")
     ok, why = supports_gfx950_conv_wgrad_aot(
         dataclasses.replace(spec, **{field: value})

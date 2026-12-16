@@ -544,9 +544,7 @@ def _refuse_split_helper_packs(specs: list) -> None:
     split = sorted(
         s.instance_id
         for s in specs
-        if not s.is_direct
-        and s.two_stage
-        and wgrad_ws_replicas(s.ws_replicas) == cast
+        if not s.is_direct and s.two_stage and wgrad_ws_replicas(s.ws_replicas) == cast
     )
     if split:
         raise ValueError(

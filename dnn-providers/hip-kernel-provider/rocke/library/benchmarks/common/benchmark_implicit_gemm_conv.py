@@ -6852,9 +6852,7 @@ def _grid_for(direction, problem, ident, split_k=None):
             )
         from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
 
-        return wgrad_launch_grid(
-            gx, gy, problem.groups, ident.group_merge, split_k
-        )
+        return wgrad_launch_grid(gx, gy, problem.groups, ident.group_merge, split_k)
     if direction == "dgrad":
         return ConvArgs.from_problem(
             problem, direction="dgrad", tile_m=tm, tile_n=tn

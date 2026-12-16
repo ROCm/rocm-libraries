@@ -1325,8 +1325,17 @@ def test_wgrad_two_stage_instance_whose_reduce_grid_overflows_is_not_admitted():
     75000, past 65535, while Stage 1 fits: no two-stage instance is admitted
     (each is refused naming the reduce grid), and every admitted plan builds."""
     req = _req(
-        direction="wgrad", N=256, C=1, K=300000, G=1, Hi=2, Wi=2, Y=1, X=1,
-        pad_h=0, pad_w=0,
+        direction="wgrad",
+        N=256,
+        C=1,
+        K=300000,
+        G=1,
+        Hi=2,
+        Wi=2,
+        Y=1,
+        X=1,
+        pad_h=0,
+        pad_w=0,
     )
     results = gc.dispatch_conv_grouped_all(req)
     assert not any(r.spec.identity.two_stage for r in results)

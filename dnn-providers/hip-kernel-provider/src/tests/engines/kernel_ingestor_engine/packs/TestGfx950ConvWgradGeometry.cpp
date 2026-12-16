@@ -937,18 +937,17 @@ TEST(TestGfx950ConvWgradGeometry, ProblemOperandsOutsideTheirBoundsAreRefused)
     // dilation of INT32_MAX itself is admitted (with a 1x1 filter for the dilations); an
     // extent of INT32_MAX is refused by the tensor byte counts, not this check.
     using Field = int64_t wgrad::Problem::*;
-    const std::vector<std::pair<const char*, Field>> fields{
-        {"N", &wgrad::Problem::n},
-        {"Hi", &wgrad::Problem::hi},
-        {"Wi", &wgrad::Problem::wi},
-        {"C", &wgrad::Problem::c},
-        {"K", &wgrad::Problem::k},
-        {"Y", &wgrad::Problem::y},
-        {"X", &wgrad::Problem::x},
-        {"sH", &wgrad::Problem::strideH},
-        {"sW", &wgrad::Problem::strideW},
-        {"dH", &wgrad::Problem::dilationH},
-        {"dW", &wgrad::Problem::dilationW}};
+    const std::vector<std::pair<const char*, Field>> fields{{"N", &wgrad::Problem::n},
+                                                            {"Hi", &wgrad::Problem::hi},
+                                                            {"Wi", &wgrad::Problem::wi},
+                                                            {"C", &wgrad::Problem::c},
+                                                            {"K", &wgrad::Problem::k},
+                                                            {"Y", &wgrad::Problem::y},
+                                                            {"X", &wgrad::Problem::x},
+                                                            {"sH", &wgrad::Problem::strideH},
+                                                            {"sW", &wgrad::Problem::strideW},
+                                                            {"dH", &wgrad::Problem::dilationH},
+                                                            {"dW", &wgrad::Problem::dilationW}};
     for(const auto& [name, field] : fields)
     {
         auto p = base;
