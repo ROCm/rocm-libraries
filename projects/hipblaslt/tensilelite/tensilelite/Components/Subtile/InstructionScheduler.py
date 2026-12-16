@@ -746,8 +746,8 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     Returns (syncItems, prefix, reads, requests, others) as lists of
     (moduleId, instruction). syncItems is the half's opening VMEM wait,
     drain and barrier. prefix stays ahead of MFMA 0: the cell's local-read
-    wait, the reads the cell's own MFMAs consume, and the opener when such
-    a read needs it. reads, requests and others are the paths that carry a
+    wait, the reads the cell's own MFMAs consume, the scale fix-ups of an
+    odd tile dimension, and the opener when such a read or fix-up needs it. reads, requests and others are the paths that carry a
     local read, a global read, or neither.
     """
     cellSources = set()
@@ -766,7 +766,9 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
             em = emittedModules[mid]
             if em.opType == "wait_gr" or inSync:
                 inSync = em.opType != "sync"
-            elif _feedsCell(em, cellSources):
+            elif _feedsCell(em, cellSources) or em.opType == "scale_fix":
+                # A scale fix-up must precede every MFMA of its cell: its MFMAs
+                # read the fixed register as their scale operand.
                 keepUntil = i
         inSync = False
         for i, mid in enumerate(order):
