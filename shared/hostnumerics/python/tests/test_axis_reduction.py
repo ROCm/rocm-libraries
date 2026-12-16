@@ -23,19 +23,21 @@ class AxisReductionTests(unittest.TestCase):
         np.testing.assert_array_equal(hn.decode_to_numpy(hn.mean(x, 0)), [-3, -2])
 
     def test_reversed_axes_and_broadcast(self):
-        a = np.arange(24, dtype=np.float32).reshape(2, 3, 4)[:, ::-1, ::-1]
-        x = hn.copy_from_numpy(a, layout="preserve")
-        for fn, oracle in ((hn.mean, np.mean), (hn.sum, np.sum), (hn.max, np.max)):
-            for axis in range(3):
-                for keep in (True, False):
-                    y = fn(x, axis, keepdims=keep)
-                    np.testing.assert_array_equal(
-                        hn.decode_to_numpy(y), oracle(a, axis, keepdims=keep)
-                    )
-        repeated = x[:, :1, :].broadcast_to([2, 3, 4])
-        np.testing.assert_array_equal(
-            hn.decode_to_numpy(hn.sum(repeated, 1)), 3 * a[:, 0, :]
-        )
+        for dtype in (np.float32, np.float64):
+            a = np.arange(24, dtype=dtype).reshape(2, 3, 4)[:, ::-1, ::-1]
+            x = hn.copy_from_numpy(a, layout="preserve")
+            for fn, oracle in ((hn.mean, np.mean), (hn.sum, np.sum), (hn.max, np.max)):
+                for axis in range(3):
+                    for keep in (True, False):
+                        y = fn(x, axis, keepdims=keep)
+                        self.assertEqual(y.type, x.type)
+                        np.testing.assert_array_equal(
+                            hn.decode_to_numpy(y), oracle(a, axis, keepdims=keep)
+                        )
+            repeated = x[:, :1, :].broadcast_to([2, 3, 4])
+            np.testing.assert_array_equal(
+                hn.decode_to_numpy(hn.sum(repeated, 1)), 3 * a[:, 0, :]
+            )
 
     def test_float32_accumulates_in_double(self):
         # Added to 1 in Float32, each 2**-24 would round away. In double they
