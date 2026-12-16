@@ -116,7 +116,7 @@ import functools
 import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 
 from rocke.core.arch import ArchTarget
@@ -488,9 +488,27 @@ def _direct_problem(req: ConvGroupedRequest) -> tuple[DirectConvProblem | None, 
     )
 
 
-@functools.lru_cache(maxsize=256)
 def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
-    """Why ``req`` is not a well-formed grouped convolution (empty if it is)."""
+    """Why ``req`` is not a well-formed grouped convolution (empty if it is).
+
+    Cached on the request *and* the type of each field: a frozen request
+    hashes and compares ``Hi=28.0`` equal to ``Hi=28`` (and ``True`` to
+    ``1``), so a verdict cached on the request alone would serve the strict
+    wgrad type check's answer for one to the other."""
+    field_types = (
+        tuple(type(getattr(req, f.name)) for f in fields(req))
+        if is_dataclass(req)
+        else ()
+    )
+    return _request_errors_typed(req, field_types)
+
+
+@functools.lru_cache(maxsize=256)
+def _request_errors_typed(
+    req: OperatorRequest, field_types: tuple[type, ...]
+) -> tuple[str, ...]:
+    """:func:`_request_errors`, keyed by ``field_types`` too."""
+    del field_types  # part of the cache key only
     if not isinstance(req, ConvGroupedRequest):
         return (f"expected ConvGroupedRequest, got {type(req).__name__}",)
     errors: list[str] = []
@@ -505,7 +523,9 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
         # A 2-D wgrad is held to the packaged kernels' signed 32-bit ABI, the
         # adapter's own rules (kernels.common.conv_wgrad_abi): every extent an
         # int -- 2.0, "1" or True are refused here, never coerced by the
-        # int() checks below into a shape the adapter would refuse.
+        # int() checks below into a shape the adapter would refuse. The cache
+        # is keyed by field type (_request_errors), so a refused 28.0 and an
+        # admitted 28 never share a verdict.
         abi = _wgrad_abi_errors(req)
         if abi:
             return tuple(errors + abi)

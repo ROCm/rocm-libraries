@@ -732,6 +732,24 @@ def test_both_wgrad_gates_refuse_a_non_int_extent(req_field, problem_field, valu
     assert not ok and why, why
 
 
+@pytest.mark.parametrize("field", ("Hi", "stride_h", "G"))
+@pytest.mark.parametrize("int_first", (True, False), ids=("int_first", "float_first"))
+def test_the_wgrad_type_gate_is_not_served_from_the_cache(field, int_first):
+    """A frozen request hashes and compares ``Hi=28.0`` equal to ``Hi=28``:
+    the cached request check is keyed by field type too, so whichever of the
+    two is checked first, the int one is admitted and the float one refused."""
+    import dataclasses
+
+    gc._request_errors_typed.cache_clear()
+    good = _request_for(_PROBLEMS[0], True)
+    bad = dataclasses.replace(good, **{field: float(getattr(good, field))})
+    assert bad == good and hash(bad) == hash(good)
+    order = (good, bad) if int_first else (bad, good)
+    verdicts = {id(req): gc._request_errors(req) for req in order}
+    assert verdicts[id(good)] == ()
+    assert any("int" in e for e in verdicts[id(bad)]), verdicts[id(bad)]
+
+
 def _admitted(problem, direct):
     req = _request_for(problem, True)
     for entry in gc.registered_conv_grouped_instances("gfx950", direction="wgrad"):
