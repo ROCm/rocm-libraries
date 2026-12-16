@@ -3,6 +3,7 @@
 #pragma once
 #include <algorithm>
 #include <memory>
+#include <numeric>
 #include <sstream>
 #include <vector>
 #include <gtest/gtest.h>
@@ -839,16 +840,27 @@ class TestCkTileGemmMultiD : public ::testing::Test
                                                CDElementWiseFn>(
                 a[i], b[i], {d0[i % num_d0], d1[i]}, e_ref);
 
-            const float max_accumulated_value =
-                *std::max_element(e_ref.mData.begin(), e_ref.mData.end());
+            const float max_accumulated_value = std::accumulate(
+                e_ref.mData.begin(), e_ref.mData.end(), 0.0f, [](float acc, auto v) {
+                    return std::max(acc, std::abs(ck_tile::type_convert<float>(v)));
+                });
             const auto rtol_atol =
                 calculate_rtol_atol<ADataType, BDataType, AccDataType, EDataType, DsDataType>(
                     K, k_batch, max_accumulated_value);
+            // CShuffleEpilogue rounds the accumulator to EDataType before it adds the Ds and
+            // rounds again after, one E rounding more than the reference (the TDM epilogue adds
+            // the Ds in fp32). With a bf16 E this is a 2-ULP difference on gfx12.
+            const double epilogue_rtol =
+                kIsTdm ? 0.0 : ck_tile::get_relative_threshold<EDataType, EDataType, EDataType>();
+            const double epilogue_atol =
+                kIsTdm ? 0.0
+                       : ck_tile::get_absolute_threshold<EDataType, EDataType, EDataType>(
+                             max_accumulated_value);
             pass = ck_tile::check_err(e_dev,
                                       e_ref,
                                       "Error: Incorrect results in batch " + std::to_string(i),
-                                      rtol_atol.at(ck_tile::number<0>{}),
-                                      rtol_atol.at(ck_tile::number<1>{})) &&
+                                      rtol_atol.at(ck_tile::number<0>{}) + epilogue_rtol,
+                                      rtol_atol.at(ck_tile::number<1>{}) + epilogue_atol) &&
                    pass;
         }
         return pass;
