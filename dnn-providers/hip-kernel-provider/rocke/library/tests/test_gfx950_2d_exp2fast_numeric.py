@@ -27,11 +27,18 @@ import kernels.common.attention_unified as au
 import numpy as np
 import pytest
 from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
+from rocke.helpers import compile as compile_helpers
 from rocke.numeric.compare import assert_within_tolerance
+from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch_in
 
 from . import _attention_paged_cases as paged_cases
-from ._attention_paged_cases import case_reference, make_inputs, run_case
+from ._attention_paged_cases import (
+    case_problem,
+    case_reference,
+    make_inputs,
+    run_case,
+)
 from ._attention_tolerance import attention_tolerance
 
 pytestmark = pytest.mark.gpu
@@ -289,8 +296,10 @@ def test_knob_on_matches_knob_off(monkeypatch, scenario):
 def test_knob_on_matches_knob_off_through_hipcc(monkeypatch):
     """The head size 64 combo with many sequences is compiled through hipcc in
     production: the knob-on kernel is the HIP lowering of ``exp2_fast``, so its
-    equality with knob-off is checked on that route too."""
-    monkeypatch.setattr(paged_cases, "_COMPILE_BACKEND", "hipcc")
+    equality with knob-off is checked on that route too. The test skips where
+    amdclang++ is absent, asserts the case is one the runner sends to hipcc and
+    that both arms really compiled through ``compile_kernel_via_hip``."""
+    require_hip_compiler()
     scenario = _scenario(
         "d64-combo-hipcc",
         hq=64,
@@ -298,7 +307,23 @@ def test_knob_on_matches_knob_off_through_hipcc(monkeypatch):
         bs=32,
         seq_lens=[(1024, 1024)] * 16,
     )
+    problem = dataclasses.replace(
+        case_problem(scenario, make_inputs(scenario)), compile_backend=None
+    )
+    assert au._select_2d_compile_backend(problem, _ARCH) == "hipcc"
+
+    monkeypatch.setattr(paged_cases, "_COMPILE_BACKEND", "hipcc")
+    compiled = []
+    real = compile_helpers.compile_kernel_via_hip
+
+    def via_hip(kernel, **kwargs):
+        compiled.append(kernel.name)
+        return real(kernel, **kwargs)
+
+    monkeypatch.setattr(compile_helpers, "compile_kernel_via_hip", via_hip)
     _check_on_equals_off(monkeypatch, scenario)
+    assert len(compiled) == 2, "an arm did not compile through compile_kernel_via_hip"
+    assert sum("e2f" in name.split("_") for name in compiled) == 1
 
 
 # Exponent arguments far below -126: ALiBi over a long range, logits scaled by a
