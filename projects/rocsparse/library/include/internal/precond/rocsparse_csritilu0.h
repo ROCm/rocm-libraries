@@ -260,11 +260,13 @@ rocsparse_status rocsparse_csritilu0_preprocess(rocsparse_handle     handle,
 *  \retval     rocsparse_status_internal_error an internal error occurred.
 *  \retval     rocsparse_status_zero_pivot \p m > 0 and \p nnz is zero, or the stopping criteria
 *              are set and the stopping norm breaks down: an infinite residual with the
-*              asynchronous algorithms, a non-finite correction or a NaN residual with
-*              \ref rocsparse_itilu0_alg_sync_split. With the stopping criteria,
-*              \ref rocsparse_itilu0_alg_sync_split also returns it when the last sweep still
-*              divided by a zero pivot. An infinite \ref rocsparse_itilu0_alg_sync_split
-*              residual is not a breakdown: the iteration goes on and its history entry is +inf.
+*              asynchronous algorithms, a non-finite correction or a NaN residual norm
+*              with \ref rocsparse_itilu0_alg_sync_split. A NaN or infinite residual entry
+*              makes the residual infinite, which \ref rocsparse_itilu0_alg_sync_split
+*              doesn't treat as a breakdown: the iteration goes on.
+*              With the stopping criteria, \ref rocsparse_itilu0_alg_sync_split also returns it
+*              when the last sweep still divided by a zero pivot, and an infinite residual is
+*              stored as +inf in the history.
 *
 *  \par Example
 *  \include example_rocsparse_csritilu0.cpp
@@ -429,11 +431,13 @@ ROCSPARSE_EXPORT rocsparse_status
 *  \retval     rocsparse_status_internal_error an internal error occurred.
 *  \retval     rocsparse_status_zero_pivot \p m > 0 and \p nnz is zero, or the stopping criteria
 *              are set and the stopping norm breaks down: an infinite residual with the
-*              asynchronous algorithms, a non-finite correction or a NaN residual with
-*              \ref rocsparse_itilu0_alg_sync_split. With the stopping criteria,
-*              \ref rocsparse_itilu0_alg_sync_split also returns it when the last sweep still
-*              divided by a zero pivot. An infinite \ref rocsparse_itilu0_alg_sync_split
-*              residual is not a breakdown: the iteration goes on and its history entry is +inf.
+*              asynchronous algorithms, a non-finite correction or a NaN residual norm
+*              with \ref rocsparse_itilu0_alg_sync_split. A NaN or infinite residual entry
+*              makes the residual infinite, which \ref rocsparse_itilu0_alg_sync_split
+*              doesn't treat as a breakdown: the iteration goes on.
+*              With the stopping criteria, \ref rocsparse_itilu0_alg_sync_split also returns it
+*              when the last sweep still divided by a zero pivot, and an infinite residual is
+*              stored as +inf in the history.
 *
 */
 /**@{*/
