@@ -369,7 +369,8 @@ __device__ inline __hip_fp8_e8m0 roundScaleUp<__hip_fp8_e8m0>(double value)
 template <typename TargetType, typename SourceType>
 __device__ inline TargetType safeConvert(SourceType value)
 {
-    if constexpr(__is_same(TargetType, GpuRefFp8E4M3) || __is_same(TargetType, GpuRefFp8E5M2)
+    if constexpr(__is_same(TargetType, GpuRefFp8E4M3) || __is_same(TargetType, GpuRefFp8E4M3Fnuz)
+                 || __is_same(TargetType, GpuRefFp8E5M2) || __is_same(TargetType, GpuRefFp8E5M2Fnuz)
                  || __is_same(TargetType, __bf16) || __is_same(TargetType, _Float16))
     {
         return static_cast<TargetType>(static_cast<float>(value));

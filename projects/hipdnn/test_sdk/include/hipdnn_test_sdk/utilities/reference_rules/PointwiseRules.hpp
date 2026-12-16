@@ -81,7 +81,7 @@ enum class PointwiseModeClass
     COMPARISON,
     /// LOGICAL_AND, LOGICAL_OR, LOGICAL_NOT: BOOLEAN throughout, no compute step.
     LOGICAL,
-    /// GEN_INDEX: an INT32 index tensor shaped like the input.
+    /// GEN_INDEX: an INT32 tensor of each element's index along an axis of the output.
     GEN_INDEX,
     /// BINARY_SELECT: output = mask ? in0 : in1, no compute step.
     SELECT,
@@ -174,8 +174,9 @@ inline bool acceptsNarrowCompute(hipdnn_flatbuffers_sdk::data_objects::Pointwise
 ///    compute stands in); the output is BOOLEAN.
 ///  - LOGICAL: BOOLEAN in, BOOLEAN out. The values are not converted, but the node still needs
 ///    one of the four reference compute types.
-///  - GEN_INDEX: a floating-point input (only its shape is read) and an INT32 output, with one of
-///    the four reference compute types (not used by the computation).
+///  - GEN_INDEX: an INT32 output and an input that is floating-point, INT32 or UNSET (the
+///    frontend's placeholder has no data type; it is not read), with a reference compute type or
+///    INT32 (not used by the computation).
 ///  - SELECT: in0, in1 and out one type (floating-point storage, INT32 or BOOLEAN), a BOOLEAN
 ///    mask, with one of the four reference compute types (not used by the computation).
 ///

@@ -54,7 +54,7 @@ inline Error createPointwiseOperation(
     // Set pointwise parameters
 
     // Set pointwise mode
-    auto mode = attributes.get_mode();
+    const auto mode = attributes.get_mode();
     auto operation = hipdnn_frontend::toBackendPointwiseMode(mode);
     if(!operation.has_value())
     {
@@ -116,7 +116,7 @@ inline Error createPointwiseOperation(
     {
         // As in cudnn-frontend, an unset axis is sent as -1, the default of
         // CUDNN_ATTR_POINTWISE_AXIS (valid: 0 to rank - 1), and the backend rejects it at finalize
-        int64_t axis = attributes.get_axis().value_or(-1);
+        const int64_t axis = attributes.get_axis().value_or(-1);
         HIPDNN_CHECK_ERROR(setDescriptorAttrScalar(
             opDesc.get(), HIPDNN_ATTR_POINTWISE_AXIS, HIPDNN_TYPE_INT64, axis, "pointwise AXIS"));
     }

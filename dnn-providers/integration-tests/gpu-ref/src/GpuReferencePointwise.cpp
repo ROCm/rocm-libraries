@@ -564,6 +564,12 @@ void GpuReferencePointwise::computeGenIndex(
     const std::vector<int64_t>& outputStrides,
     const int64_t axis)
 {
+    checkLaunch(outputDims, {});
+    if(axis < 0 || static_cast<size_t>(axis) >= outputDims.size())
+    {
+        throw std::runtime_error("Pointwise GEN_INDEX axis is out of range for the output tensor");
+    }
+
     auto defines = detail::buildGenIndexDefines(outputType, BLOCK_SIZE);
 
     launchGenIndex(operation, outputPtr, outputDims, outputStrides, defines, axis);

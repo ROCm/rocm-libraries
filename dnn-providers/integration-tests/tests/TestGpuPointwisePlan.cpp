@@ -346,35 +346,57 @@ TEST(TestGpuPointwiseBinaryPlanBuilder, IsNotApplicableForPassByValueOperands)
 {
     const GpuPointwisePlanBuilder patient;
 
+    expectDeclinesPassByValueOperand(patient, createUnaryGraph(), IN_0_UID);
     expectDeclinesPassByValueOperand(patient, createBinaryGraph(), IN_1_UID);
+    expectDeclinesPassByValueOperand(patient, createTernaryGraph(), IN_2_UID);
 }
 
 TEST(TestGpuPointwisePlanBuilder, GenIndexRequiresAnAxis)
 {
     const GpuPointwisePlanBuilder patient;
 
-    auto builder = createGenIndexGraph();
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
+    auto spec = PointwiseGraphSpec::genIndex(
+        PointwiseMode::GEN_INDEX, DIMS, generateStrides(DIMS), 0, DataType::INT32);
+    ASSERT_TRUE(isApplicable(patient, createPointwiseGraph(spec)));
 
-    // Missing axis tensor must make the plan inapplicable
-    // A GEN_INDEX graph cannot be built without an axis_tensor_uid (i.e. the axis; the parameter is misnamed and not actually a tensor UID)
-    // Remove axis_tensor_uid from attributes and repack attributes
-    auto& node = graph.getNode(0);
-    auto* nodeAttrs = node.attributes_as_PointwiseAttributes();
-    std::unique_ptr<PointwiseAttributesT> unpackedAttrs(nodeAttrs->UnPack());
-    unpackedAttrs->axis_tensor_uid = ::flatbuffers::nullopt;
-    flatbuffers::FlatBufferBuilder attrsBuilder;
-    attrsBuilder.Finish(CreatePointwiseAttributes(attrsBuilder, unpackedAttrs.get()));
-    auto repackedAttrs = attrsBuilder.Release();
+    // A GEN_INDEX graph without an axis_tensor_uid (i.e. the axis; the parameter is misnamed and
+    // not actually a tensor UID) must be inapplicable
+    spec.axis = std::nullopt;
+    EXPECT_FALSE(isApplicable(patient, createPointwiseGraph(spec)));
+}
 
-    // Set node attributes in graph to repacked attributes and repack graph
-    std::unique_ptr<GraphT> unpackedGraph(GetGraph(builder.GetBufferPointer())->UnPack());
-    unpackedGraph->nodes[0]->attributes.Set(std::move(repackedAttrs));
-    flatbuffers::FlatBufferBuilder graphBuilder;
-    graphBuilder.Finish(CreateGraph(graphBuilder, unpackedGraph.get()));
+TEST(TestGpuPointwisePlanBuilder, GenIndexIsApplicableOnlyForAxesWithinOutputRank)
+{
+    const GpuPointwisePlanBuilder patient;
+    const auto rank = static_cast<int64_t>(DIMS.size());
 
-    EXPECT_FALSE(isApplicable(patient, graphBuilder));
+    for(const auto& [axis, valid] :
+        {std::pair<int64_t, bool>{0, true}, {rank - 1, true}, {-1, false}, {rank, false}})
+    {
+        const auto builder = createPointwiseGraph(PointwiseGraphSpec::genIndex(
+            PointwiseMode::GEN_INDEX, DIMS, generateStrides(DIMS), axis, DataType::INT32));
+
+        EXPECT_EQ(isApplicable(patient, builder), valid) << "axis " << axis;
+    }
+}
+
+TEST(TestGpuPointwisePlanBuilder, GenIndexPlanThrowsForAxesOutsideOutputRank)
+{
+    const GpuPointwisePlanBuilder patient;
+    const auto rank = static_cast<int64_t>(DIMS.size());
+
+    for(const int64_t axis : {int64_t{-1}, rank})
+    {
+        const auto builder = createPointwiseGraph(PointwiseGraphSpec::genIndex(
+            PointwiseMode::GEN_INDEX, DIMS, generateStrides(DIMS), axis, DataType::INT32));
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+        // The axis is checked before anything is launched, so no device buffer is needed
+        const std::unordered_map<int64_t, void*> variantPack = {{OUT_UID, nullptr}};
+        EXPECT_THROW(plan->execute(variantPack), std::runtime_error) << "axis " << axis;
+    }
 }
 
 // =============================================================

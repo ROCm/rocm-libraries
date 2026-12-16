@@ -6786,7 +6786,7 @@ public:
         attributes.set_output_0(out0);
 
         // In_0 was set as required before and cannot be set to optional as that would be a breaking change. This dummy tensor fulfills that requirement, but is not used.
-        auto in0 = std::make_shared<TensorAttributes>();
+        const auto in0 = std::make_shared<TensorAttributes>();
         in0->set_name(attributes.get_name() + "::DUMMY_IN_0");
         const std::vector<int64_t> dims = {1};
         in0->set_dim(dims);

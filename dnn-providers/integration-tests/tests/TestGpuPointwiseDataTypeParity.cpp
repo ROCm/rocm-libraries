@@ -3,9 +3,9 @@
 
 // Pointwise data types are decided in one place, the shared rule (reference_rules/
 // PointwiseRules.hpp). Both executors accept a pointwise graph exactly when the rule accepts its
-// data types. Which modes a reference implements is the one other thing that decides: the CPU
-// reference runs every mode, the GPU reference has no kernel for sixteen of them
-// (isGpuPointwiseMode), so a GPU-side limit narrows the rule there and nowhere else.
+// data types. Which modes a reference implements is the one other thing that decides: both
+// references run every mode, but a mode one of them lacked would narrow the rule for that
+// reference alone (isGpuPointwiseMode lists the GPU's).
 //
 //   TestGpuPointwiseDataTypeParity         no device: the executors follow the rule and the limit
 //   TestGpuPointwiseDataTypeParityDevice   device: type combinations run on both executors and the
@@ -344,6 +344,7 @@ TEST(TestPointwiseReferenceParity, FiveDimensionCapDeclinesDeeperGraphsWhileTheC
         {PointwiseMode::ABS, {f, NONE, NONE, f, f}},
         {PointwiseMode::ADD, {f, f, NONE, f, f}},
         {PointwiseMode::BINARY_SELECT, {f, f, DataType::BOOLEAN, f, f}},
+        {PointwiseMode::GEN_INDEX, {NONE, NONE, NONE, DataType::INT32, f}},
     };
     const std::vector<int64_t> dimsAtCap = {2, 3, 2, 2, 2};
     const std::vector<int64_t> broadcastAtCap = {1, 3, 1, 1, 1};
@@ -389,6 +390,7 @@ constexpr DataType BF = DataType::BFLOAT16;
 constexpr DataType D = DataType::DOUBLE;
 constexpr DataType I = DataType::INT32;
 constexpr DataType E4 = DataType::FP8_E4M3;
+constexpr DataType E4F = DataType::FP8_E4M3_FNUZ;
 constexpr DataType B = DataType::BOOLEAN;
 
 // Each distinct type combination is one HipRTC compile, so the cases sample the families rather
@@ -424,6 +426,13 @@ const std::vector<AgreementCase>& comprehensiveAgreementCases()
         {"EluFwdHalfBfloatCompute", PointwiseMode::ELU_FWD, {H, NONE, NONE, H, BF}, 5e-2},
         {"SoftplusFwdHalfBfloatCompute", PointwiseMode::SOFTPLUS_FWD, {H, NONE, NONE, H, BF}, 5e-2},
         {"MulBfloatHalfCompute", PointwiseMode::MUL, {BF, H, NONE, BF, H}, 5e-2},
+        {"DivFp8HalfCompute", PointwiseMode::DIV, {E4, H, NONE, H, H}, 1e-2},
+        {"AddHalfToFp8E4m3FnuzHalfCompute", PointwiseMode::ADD, {H, H, NONE, E4F, H}, 0.25},
+        {"AddSquareHalfBfloatCompute", PointwiseMode::ADD_SQUARE, {H, BF, NONE, BF, BF}, 5e-2},
+        {"CmpEqFp8HalfCompute", PointwiseMode::CMP_EQ, {E4, H, NONE, B, H}, 0.0},
+        {"GeluBwdHalfBfloatCompute", PointwiseMode::GELU_BWD, {H, BF, NONE, BF, BF}, 1e-1},
+        {"LogicalAndBoolean", PointwiseMode::LOGICAL_AND, {B, B, NONE, B, F}, 0.0},
+        {"GenIndexInt32", PointwiseMode::GEN_INDEX, {F, NONE, NONE, I, F}, 0.0},
     };
     return s_cases;
 }

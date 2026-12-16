@@ -195,7 +195,7 @@ inline int32_t fmod(int32_t x, int32_t y)
 // Fused multiply-add
 inline int32_t fma(int32_t x, int32_t y, int32_t z)
 {
-    return x + y * z;
+    return x * y + z;
 }
 
 } // namespace hipdnn_data_sdk::types

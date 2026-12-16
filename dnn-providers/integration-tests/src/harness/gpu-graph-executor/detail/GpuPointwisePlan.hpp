@@ -332,6 +332,19 @@ public:
             return false;
         }
 
+        // GEN_INDEX needs its axis, and one inside the output's rank, as in the CPU reference.
+        // axis_tensor_uid is misnamed and not a tensor UID, it is the axis itself.
+        if(arity == 0)
+        {
+            const auto axis = nodeAttributes->axis_tensor_uid();
+            const auto* outDims = tensorMap.at(nodeAttributes->out_0_tensor_uid())->dims();
+            if(!axis.has_value() || outDims == nullptr || *axis < 0
+               || static_cast<size_t>(*axis) >= outDims->size())
+            {
+                return false;
+            }
+        }
+
         // Reject if any operand is pass-by-value, baked or runtime; the plan reads every operand
         // from a device buffer.
         return !anyOperandIsPassByValue(tensorMap, operandUids);
