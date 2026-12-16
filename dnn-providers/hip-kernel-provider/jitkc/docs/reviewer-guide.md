@@ -26,7 +26,7 @@ configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`, which is off by default.
 |---|---|---|
 | Compiler core | `src/` | The front end and its kernel-language interpreter (`src/jkl`), BIR (jitkc's intermediate representation), fusion, code generation through the LLVM C API, the final link through comgr |
 | C API | `include/jitkc/jitkc.h` | The public interface: load, check, compile, cache, pack arguments, launch. Links no LLVM |
-| Compile worker | `jitkc-worker` (`tools/jitkc_worker.cpp`) | A sandboxed, supervised process that runs every compile, so a compiler crash or hang never takes down the host |
+| Compile worker | `jitkc-worker` (`tools/jitkc_worker.cpp`) | A supervised process (time and memory limits, reduced environment) that runs every compile, so a compiler crash or hang never takes down the host. It runs with the host user's privileges; it is not a security sandbox |
 | Command line | `jitkc` (`tools/jitkc.cpp`) | Compiles to files, checks knobs, enumerates variants; `jitkc hipdnn` writes hipDNN descriptor files, for JIT or prebuilt (`--aot`) |
 | Standard library | `std/` | Layered kernel building blocks, written in the kernel language |
 | Operation library | `ops/` | One definition per operation (RMSNorm, convolution, attention, ...): roles, references, tolerances, smoke problems |
