@@ -284,6 +284,8 @@ table.insert({1, 2}, 5, 3)
 print(table.unpack({}, 1, 1e6))
 -- @@ table_unpack_nil
 print(table.unpack(nil))
+-- @@ table_unpack_full_range
+print(table.unpack({}, math.mininteger, math.maxinteger))
 -- @@ sort_basic
 local a = {5, 2, 8, 1, 9, 3, 7, 4, 6, 0}
 table.sort(a)

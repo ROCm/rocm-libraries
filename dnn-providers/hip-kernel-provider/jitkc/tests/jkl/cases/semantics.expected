@@ -200,6 +200,7 @@
 "cases/table_funcs": "[table_funcs.lua:4] 0,1,2,3,4\t4\t0\t1,2,3\t3\t3\t2\t2\t\t2.5-x\n[table_funcs.lua:6] 3\t1\tnil\t3\t3\n[table_funcs.lua:8] 1,1,2,3\nOK\n",
 "cases/table_insert_args": "ERROR kernel code: table_insert_args.lua:1: wrong number of arguments to 'insert'\nstack traceback:\n\t[C]: in function 'table.insert'\n\ttable_insert_args.lua:1: in main chunk\n",
 "cases/table_insert_pos": "ERROR kernel code: table_insert_pos.lua:1: bad argument #2 to 'insert' (position out of bounds)\nstack traceback:\n\t[C]: in function 'table.insert'\n\ttable_insert_pos.lua:1: in main chunk\n",
+"cases/table_unpack_full_range": "ERROR kernel code: table_unpack_full_range.lua:1: too many results to unpack\nstack traceback:\n\t[C]: in function 'table.unpack'\n\ttable_unpack_full_range.lua:1: in main chunk\n",
 "cases/table_unpack_many": "ERROR kernel code: table_unpack_many.lua:1: too many results to unpack\nstack traceback:\n\t[C]: in function 'table.unpack'\n\ttable_unpack_many.lua:1: in main chunk\n",
 "cases/table_unpack_nil": "ERROR kernel code: attempt to get length of a nil value\nstack traceback:\n\t[C]: in function 'table.unpack'\n\ttable_unpack_nil.lua:1: in main chunk\n",
 "cases/tail_call_c": "ERROR kernel code: tail_call_c.lua:1: attempt to concatenate a nil value\nstack traceback:\n\ttail_call_c.lua:1: in local 'f'\n\ttail_call_c.lua:2: in main chunk\n",
