@@ -533,8 +533,16 @@ TEST(TestGpuBlockScalePlanDevice, ExecuteRankSixQuantizeAndDequantizeMatchCpu)
     const std::vector<int64_t> scaleDims{1, 2, 2, 3, 2, 2};
     const auto scaleStrides = hipdnn_data_sdk::utilities::generateStrides(scaleDims);
 
-    const auto qBuilder
-        = createValidBlockScaleQuantizeGraph(xDims, xStrides, scaleDims, scaleStrides, 2);
+    const auto qBuilder = createValidBlockScaleQuantizeGraph(xDims,
+                                                             xStrides,
+                                                             scaleDims,
+                                                             scaleStrides,
+                                                             2,
+                                                             DataType::FLOAT,
+                                                             DataType::FLOAT,
+                                                             DataType::FLOAT,
+                                                             DataType::FLOAT,
+                                                             flatbuffers::Optional<int64_t>(5));
     GpuReferenceGraphExecutor gpuExecutor;
     hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
     ASSERT_TRUE(gpuExecutor.isApplicable(qBuilder.GetBufferPointer(), qBuilder.GetSize()));
@@ -655,6 +663,7 @@ TEST(TestGpuBlockScalePlanDevice, ExecuteQuantizeWithTransposeHintAndFrontendInf
     // Exercise frontend infer_properties_node() with transpose=true to verify stride contract.
     hipdnn_frontend::graph::Graph feGraph;
     feGraph.set_io_data_type(hipdnn_frontend::DataType::FLOAT)
+        .set_intermediate_data_type(hipdnn_frontend::DataType::FLOAT)
         .set_compute_data_type(hipdnn_frontend::DataType::FLOAT);
     auto feX = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     feX->set_uid(1).set_name("x").set_dim(xDims).set_stride(xStrides).set_data_type(
@@ -662,7 +671,10 @@ TEST(TestGpuBlockScalePlanDevice, ExecuteQuantizeWithTransposeHintAndFrontendInf
     hipdnn_frontend::graph::BlockScaleQuantizeAttributes feAttrs;
     feAttrs.set_block_size(2).set_axis(axis).set_transpose(true);
     auto [feY, feScale] = feGraph.block_scale_quantize(feX, feAttrs);
-    ASSERT_TRUE(feGraph.validate().is_good());
+    feY->set_output(true);
+    feScale->set_output(true);
+    const auto err = feGraph.validate();
+    ASSERT_TRUE(err.is_good()) << err.err_msg;
 
     const std::vector<int64_t> scaleDims = feScale->get_dim();
     const auto expectedYStrides

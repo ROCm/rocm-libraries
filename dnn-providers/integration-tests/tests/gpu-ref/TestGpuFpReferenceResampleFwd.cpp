@@ -670,7 +670,7 @@ TEST(TestGpuResampleFwdRefOneDim, MatchesCpuRefAllModesAndLayouts)
             for(const auto paddingMode : {PaddingMode::ZERO_PAD, PaddingMode::NEG_INF_PAD})
             {
                 runGpuVsCpuResampleFwd<float>(
-                    {2, 3, 9}, {2, 3, 4}, layout, {1}, {2}, {2}, {4}, mode, paddingMode);
+                    {2, 3, 9}, {2, 3, 5}, layout, {1}, {2}, {2}, {4}, mode, paddingMode);
             }
         }
     }

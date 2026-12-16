@@ -496,8 +496,8 @@ TEST(TestGpuFpReferenceBlockScale, ExhaustiveSubByteAndScaleCodecsMatchCpu)
         Tensor<float> gpuX({n});
         Tensor<SubByteT> cpuY({n});
         Tensor<SubByteT> gpuY({n});
-        Tensor<fp8_e8m0> cpuScale({n});
-        Tensor<fp8_e8m0> gpuScale({n});
+        Tensor<fp8_e8m0> cpuScale({n / 2});
+        Tensor<fp8_e8m0> gpuScale({n / 2});
 
         cpuX.fillWithData(encodeProbes.data(), encodeProbes.size() * sizeof(float));
         gpuX.fillWithData(encodeProbes.data(), encodeProbes.size() * sizeof(float));
@@ -601,7 +601,9 @@ TEST(TestGpuFpReferenceBlockScale, PackedSubByteQuantizeAndDequantizeMatchCpu)
 
         Tensor<float> cpuDeq(dims, strides);
         Tensor<float> gpuDeq(dims, strides);
-        CpuFpReferenceBlockScaleDequantize::dequantize(cpuQ, cpuScale, cpuDeq, {blockSize}, false);
+        std::vector<int32_t> deqBlockSize(dims.size(), 1);
+        deqBlockSize[static_cast<size_t>(axis)] = blockSize;
+        CpuFpReferenceBlockScaleDequantize::dequantize(cpuQ, cpuScale, cpuDeq, deqBlockSize, false);
         GpuFpReferenceBlockScale::dequantize(nativeTypeToDataType<SubByteT>(),
                                              nativeTypeToDataType<fp8_e8m0>(),
                                              nativeTypeToDataType<float>(),
@@ -615,7 +617,7 @@ TEST(TestGpuFpReferenceBlockScale, PackedSubByteQuantizeAndDequantizeMatchCpu)
                                              strides,
                                              scaleStrides,
                                              strides,
-                                             {blockSize},
+                                             deqBlockSize,
                                              false,
                                              /*packedSubByte=*/true);
         gpuDeq.markDeviceModified();
