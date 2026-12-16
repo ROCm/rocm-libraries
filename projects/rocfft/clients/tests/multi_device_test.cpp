@@ -517,6 +517,22 @@ static const auto multi_gpu_tokens = {
     "complex_forward_len_64_128_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_24_128_stride_3072_128_1_dev_0_brick_lower_0_24_0_upper_1_32_128_stride_1024_128_1_dev_0_brick_lower_0_32_0_upper_1_56_128_stride_3072_128_1_rank_1_dev_0_brick_lower_0_56_0_upper_1_64_128_stride_1024_128_1_rank_1_dev_0_ofield_brick_lower_0_0_0_upper_1_64_32_stride_2048_32_1_dev_0_brick_lower_0_0_32_upper_1_64_64_stride_2048_32_1_dev_0_brick_lower_0_0_64_upper_1_64_96_stride_2048_32_1_rank_1_dev_0_brick_lower_0_0_96_upper_1_64_128_stride_2048_32_1_rank_1_dev_0",
     // same, with each rank also using a second device
     "complex_forward_len_96_192_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_24_192_stride_4608_192_1_dev_0_brick_lower_0_24_0_upper_1_32_192_stride_1536_192_1_dev_0_brick_lower_0_32_0_upper_1_48_192_stride_3072_192_1_dev_1_brick_lower_0_48_0_upper_1_72_192_stride_4608_192_1_rank_1_dev_0_brick_lower_0_72_0_upper_1_80_192_stride_1536_192_1_rank_1_dev_0_brick_lower_0_80_0_upper_1_96_192_stride_3072_192_1_rank_1_dev_1_ofield_brick_lower_0_0_0_upper_1_96_32_stride_3072_32_1_dev_0_brick_lower_0_0_32_upper_1_96_64_stride_3072_32_1_dev_0_brick_lower_0_0_64_upper_1_96_96_stride_3072_32_1_dev_1_brick_lower_0_0_96_upper_1_96_128_stride_3072_32_1_rank_1_dev_0_brick_lower_0_0_128_upper_1_96_160_stride_3072_32_1_rank_1_dev_0_brick_lower_0_0_160_upper_1_96_192_stride_3072_32_1_rank_1_dev_1",
+    // in-place bricks sharing buffers (multi_gpu_invalid_tokens lists rejected ones):
+    // whole to slabs
+    "complex_forward_len_30_single_ip_batch_1_ifield_brick_lower_0_0_upper_1_30_stride_30_1_dev_0_ofield_brick_lower_0_0_upper_1_12_stride_12_1_dev_0_brick_lower_0_12_upper_1_30_stride_18_1_dev_0",
+    // batched whole to slabs spaced like it
+    "complex_forward_len_30_single_ip_batch_4_ifield_brick_lower_0_0_upper_4_30_stride_30_1_dev_0_ofield_brick_lower_0_0_upper_4_12_stride_30_1_dev_0_brick_lower_0_12_upper_4_30_stride_30_1_dev_0",
+    // batch chunks to whole
+    "complex_forward_len_30_single_ip_batch_4_ifield_brick_lower_0_0_upper_1_30_stride_30_1_dev_0_brick_lower_1_0_upper_4_30_stride_30_1_dev_0_ofield_brick_lower_0_0_upper_4_30_stride_30_1_dev_0",
+    // batch chunks to reversed batch chunks
+    "complex_forward_len_30_single_ip_batch_4_ifield_brick_lower_0_0_upper_1_30_stride_30_1_dev_0_brick_lower_1_0_upper_4_30_stride_30_1_dev_0_ofield_brick_lower_1_0_upper_4_30_stride_30_1_dev_0_brick_lower_0_0_upper_1_30_stride_30_1_dev_0",
+    // slabs to reversed slabs
+    "complex_forward_len_30_single_ip_batch_4_ifield_brick_lower_0_0_upper_4_12_stride_12_1_dev_0_brick_lower_0_12_upper_4_30_stride_18_1_dev_0_ofield_brick_lower_0_12_upper_4_30_stride_18_1_dev_0_brick_lower_0_0_upper_4_12_stride_12_1_dev_0",
+    // real chunks to Hermitian whole
+    "real_forward_len_8_single_ip_batch_2_ifield_brick_lower_0_0_upper_1_8_stride_10_1_dev_0_brick_lower_1_0_upper_2_8_stride_10_1_dev_0_ofield_brick_lower_0_0_upper_2_5_stride_5_1_dev_0",
+    // padded real slabs, forward and inverse
+    "real_forward_len_6_8_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_3_8_stride_30_10_1_dev_0_brick_lower_0_3_0_upper_1_6_8_stride_30_10_1_dev_0_ofield_brick_lower_0_0_0_upper_1_3_5_stride_15_5_1_dev_0_brick_lower_0_3_0_upper_1_6_5_stride_15_5_1_dev_0",
+    "real_inverse_len_6_8_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_3_5_stride_15_5_1_dev_0_brick_lower_0_3_0_upper_1_6_5_stride_15_5_1_dev_0_ofield_brick_lower_0_0_0_upper_1_3_8_stride_30_10_1_dev_0_brick_lower_0_3_0_upper_1_6_8_stride_30_10_1_dev_0",
     // clang-format on
 };
 
@@ -721,6 +737,58 @@ INSTANTIATE_TEST_SUITE_P(bluestein,
                                                                    multi_gpu_bluestein_tokens())),
                          multi_gpu_workbuf::TestName);
 
+// Configurations whose plan creation must fail.
+static const auto multi_gpu_invalid_tokens = {
+    // clang-format off
+
+    // In-place bricks sharing buffers (multi_gpu_tokens lists accepted ones): real bricks
+    // covering the innermost length axis need its unit stride and padding, and if either brick
+    // of a buffer covers all length axes, their common data must stay put in it.
+    // whole to reversed slabs
+    "complex_forward_len_30_single_ip_batch_1_ifield_brick_lower_0_0_upper_1_30_stride_30_1_dev_0_ofield_brick_lower_0_12_upper_1_30_stride_18_1_dev_0_brick_lower_0_0_upper_1_12_stride_12_1_dev_0",
+    // batched whole to slabs
+    "complex_forward_len_30_single_ip_batch_4_ifield_brick_lower_0_0_upper_4_30_stride_30_1_dev_0_ofield_brick_lower_0_0_upper_4_12_stride_12_1_dev_0_brick_lower_0_12_upper_4_30_stride_18_1_dev_0",
+    // batch chunks to slabs
+    "complex_forward_len_30_single_ip_batch_4_ifield_brick_lower_0_0_upper_1_30_stride_30_1_dev_0_brick_lower_1_0_upper_4_30_stride_30_1_dev_0_ofield_brick_lower_0_0_upper_4_12_stride_12_1_dev_0_brick_lower_0_12_upper_4_30_stride_18_1_dev_0",
+    // whole to reversed batch chunks
+    "complex_forward_len_30_single_ip_batch_4_ifield_brick_lower_0_0_upper_4_30_stride_30_1_dev_0_ofield_brick_lower_1_0_upper_4_30_stride_30_1_dev_0_brick_lower_0_0_upper_1_30_stride_30_1_dev_0",
+    // unpadded and strided real slabs, forward and inverse
+    "real_forward_len_6_8_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_3_8_stride_24_8_1_dev_0_brick_lower_0_3_0_upper_1_6_8_stride_24_8_1_dev_0_ofield_brick_lower_0_0_0_upper_1_3_5_stride_15_5_1_dev_0_brick_lower_0_3_0_upper_1_6_5_stride_15_5_1_dev_0",
+    "real_forward_len_6_8_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_3_8_stride_60_20_2_dev_0_brick_lower_0_3_0_upper_1_6_8_stride_60_20_2_dev_0_ofield_brick_lower_0_0_0_upper_1_3_5_stride_15_5_1_dev_0_brick_lower_0_3_0_upper_1_6_5_stride_15_5_1_dev_0",
+    "real_inverse_len_6_8_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_3_5_stride_15_5_1_dev_0_brick_lower_0_3_0_upper_1_6_5_stride_15_5_1_dev_0_ofield_brick_lower_0_0_0_upper_1_3_8_stride_24_8_1_dev_0_brick_lower_0_3_0_upper_1_6_8_stride_24_8_1_dev_0",
+    "real_inverse_len_6_8_single_ip_batch_1_ifield_brick_lower_0_0_0_upper_1_3_5_stride_15_5_1_dev_0_brick_lower_0_3_0_upper_1_6_5_stride_15_5_1_dev_0_ofield_brick_lower_0_0_0_upper_1_3_8_stride_60_20_2_dev_0_brick_lower_0_3_0_upper_1_6_8_stride_60_20_2_dev_0",
+    // real chunks to strided Hermitian whole
+    "real_forward_len_8_single_ip_batch_2_ifield_brick_lower_0_0_upper_1_8_stride_10_1_dev_0_brick_lower_1_0_upper_2_8_stride_10_1_dev_0_ofield_brick_lower_0_0_upper_2_5_stride_10_2_dev_0",
+    // clang-format on
+};
+
+class multi_gpu_invalid : public accuracy_test
+{
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(multi_gpu_invalid);
+
+TEST_P(multi_gpu_invalid, plan_creation_fails)
+{
+    rocfft_params rparam{GetParam()};
+    bool          created = false;
+    try
+    {
+        created = rparam.setup_structs() == fft_status_success;
+    }
+    catch(std::runtime_error&)
+    {
+    }
+    EXPECT_FALSE(created) << rparam.token();
+}
+
+INSTANTIATE_TEST_SUITE_P(tokens,
+                         multi_gpu_invalid,
+                         ::testing::ValuesIn(param_generator_token(test_prob,
+                                                                   multi_gpu_invalid_tokens)),
+                         multi_gpu_invalid::TestName);
+
+// Meant for corner cases of the gather/scatter fallback internal to rocFFT, which a few ad hoc
+// tokens would cover more effectively and cheaply (retirement planned under AIFFT-599).
 std::vector<fft_params> param_generator_some_continuous_brick()
 {
     if(mp_lib == fft_params::fft_mp_lib_none && mp_ranks != 1)
@@ -784,9 +852,15 @@ std::vector<fft_params> param_generator_some_continuous_brick()
             fields.resize(1);
             fields[0].bricks.clear();
         }
+        size_t const_brick_idx = 0;
+        // in-place bricks at the same position share a buffer: split both sides alike
+        std::vector<size_t> split_brick_idxs;
         // make slowest_axis_ncut bricks cutting the slowest axis in the layout
         for(auto io : {fft_io::fft_io_in, fft_io::fft_io_out})
         {
+            const bool replay = io == fft_io::fft_io_out && p->placement == fft_placement_inplace;
+            if(replay && p->ifields[0].bricks.size() != total_num_devices)
+                break;
             auto& bricks = io == fft_io::fft_io_in ? p->ifields[0].bricks : p->ofields[0].bricks;
             const auto full_range   = get_full_range(*p, io);
             const auto full_strides = get_full_strides(*p, io);
@@ -819,16 +893,28 @@ std::vector<fft_params> param_generator_some_continuous_brick()
                 }
                 bricks.emplace_back(brick);
             }
-            // randomly pick one of the bricks created so far as one that we won't divide anymore
-            std::uniform_int_distribution<size_t> dev_rng(0, slowest_axis_ncut - 1);
-            const auto                            const_brick_idx = dev_rng(gen);
+            if(!replay)
+            {
+                // randomly pick one of the bricks created so far as one that we won't divide anymore
+                std::uniform_int_distribution<size_t> dev_rng(0, slowest_axis_ncut - 1);
+                const_brick_idx = dev_rng(gen);
+            }
             while(bricks.size() < total_num_devices)
             {
-                std::uniform_int_distribution<size_t> rnd(0, bricks.size() - 1);
-
-                size_t split_brick_idx = rnd(gen);
-                while(split_brick_idx == const_brick_idx)
+                size_t split_brick_idx;
+                if(replay)
+                {
+                    // replay the split brick index used for the input side
+                    split_brick_idx = split_brick_idxs[bricks.size() - slowest_axis_ncut];
+                }
+                else
+                {
+                    std::uniform_int_distribution<size_t> rnd(0, bricks.size() - 1);
                     split_brick_idx = rnd(gen);
+                    while(split_brick_idx == const_brick_idx)
+                        split_brick_idx = rnd(gen);
+                    split_brick_idxs.push_back(split_brick_idx);
+                }
                 auto& split_brick = bricks[split_brick_idx];
                 if(split_brick.upper.back() - split_brick.lower.back() <= 1)
                 {

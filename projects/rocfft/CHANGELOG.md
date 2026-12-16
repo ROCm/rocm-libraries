@@ -33,6 +33,10 @@ Documentation for rocFFT is available at
 ### Resolved issues
 
 * Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+* Fixed in-place transforms that use fields silently producing incorrect results when bricks sharing
+  a data buffer do not place their common elements where an in-place transform reads or writes them,
+  or when a brick's layout is not suitable for in-place real transforms. `rocfft_plan_create` now
+  fails for such layouts.
 * Fixed `rocfft_execute` to use stream-ordered allocation if possible when it allocates required work memory that was
   not specified on the execution info.  This allows for `rocfft_execute` to work during HIP graph capture in this
   situation, though performance will still be better if the required work memory is allocated and set on the
