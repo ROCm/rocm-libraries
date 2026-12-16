@@ -98,12 +98,14 @@ def kernels(request, tmp_path_factory):
     return request.param, _kernels(tmp_path_factory, request.param)
 
 
-_READ = re.compile(r"^ds_read_(\w+) v\d+, v\d+ offset:(\d+) +// scale(MXS[AB])\[", re.M)
+# The dual-period schedule names a scale read "SA MT=n tile=0 K=0"; the others "scaleMXSA[group0,K=0]: ...".
+_SCALE_READ_COMMENT = r"(?:scaleMXS|S)([AB])(?:\[| MT=)"
+_READ = re.compile(r"^ds_read_(\w+) v\d+, v\d+ offset:(\d+) +// " + _SCALE_READ_COMMENT, re.M)
 _MFMA = re.compile(r"^v_mfma_scale\S* (\S+), \S+, \S+, \S+, v\d+, v\d+ op_sel:\[(\d),(\d)\] op_sel_hi:\[(\d),(\d)\]", re.M)
 
 
 def _reads(asm, tc):
-    return [(m.group(1), int(m.group(2))) for m in _READ.finditer(asm) if m.group(3) == tc]
+    return [(m.group(1), int(m.group(2))) for m in _READ.finditer(asm) if "MXS" + m.group(3) == tc]
 
 
 def test_the_a_scale_is_only_read_as_aligned_u16_and_b_is_unchanged(kernels):
@@ -292,9 +294,9 @@ def _tailPhaseShifts(asm):
     """Shift amounts of the tail phase advance, by the scale tensor whose read produced the register."""
     shifts = {"MXSA": set(), "MXSB": set()}
     for match in _TAIL_SHIFT.finditer(asm):
-        reads = re.findall(rf"^ds_read_\w+ {match.group(1)}, v\d+ offset:\d+ +// scale(MXS[AB])\[", asm[:match.start()], re.M)
+        reads = re.findall(rf"^ds_read_\w+ {match.group(1)}, v\d+ offset:\d+ +// {_SCALE_READ_COMMENT}", asm[:match.start()], re.M)
         assert reads, f"no scale read produces {match.group(1)}"
-        shifts[reads[-1]].add(int(match.group(2)))
+        shifts["MXS" + reads[-1]].add(int(match.group(2)))
     return shifts
 
 
