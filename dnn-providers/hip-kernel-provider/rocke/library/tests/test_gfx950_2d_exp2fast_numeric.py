@@ -5,7 +5,7 @@
 ``test_exp2_fast_contract`` pins what the knob relies on, on the compiler and
 device the test runs with: ``exp2_fast`` equals the guarded ``exp2`` bit for bit
 for every argument at or above -126 and returns zero below it, and arguments up
-to the lazy-rescale bound are legal.
+to the positive-argument margin are legal.
 
 The kernel tests launch the production tiled 2D spec of each case twice, once with
 the knob off and once with it on (the factory spec with only that field changed),
@@ -30,6 +30,7 @@ from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
 from rocke.numeric.compare import assert_within_tolerance
 from rocke.tests.gpu import current_device_arch_in
 
+from . import _attention_paged_cases as paged_cases
 from ._attention_paged_cases import case_reference, make_inputs, run_case
 from ._attention_tolerance import attention_tolerance
 
@@ -38,8 +39,8 @@ pytestmark = pytest.mark.gpu
 _ARCH = "gfx950"
 # The smallest normal f32: exp2_fast flushes every result below it to zero.
 _MIN_NORMAL = np.float32(2.0**-126)
-# The lazy-rescale threshold bounds how far above zero an argument can be.
-_LAZY_RESCALE_BOUND = 8.0
+# The positive-argument margin: how far above zero an exponent argument can be.
+_POSITIVE_MARGIN = 8.0
 
 
 @pytest.fixture(autouse=True)
@@ -54,8 +55,8 @@ def _gfx950():
 
 def _contract_inputs() -> np.ndarray:
     """Every 2^10-th bit pattern of the arguments in [-126, 0], a dense window of
-    +-4096 ULP around -126, -125, -1 and 0, the positives up to the lazy-rescale
-    bound, a sweep down to -150, and -inf."""
+    +-4096 ULP around -126, -125, -1 and 0, the positives up to the
+    positive-argument margin, a sweep down to -150, and -inf."""
     magnitude = np.arange(0, np.float32(126.0).view(np.uint32) + 1, 1 << 10, np.uint32)
     grid = -magnitude.view(np.float32)
     windows = []
@@ -65,7 +66,7 @@ def _contract_inputs() -> np.ndarray:
         # Negative floats sort by magnitude in reverse; stepping the int pattern
         # still walks adjacent representable values, and crossing zero is harmless.
         windows.append(near.astype(np.uint32).view(np.float32))
-    positives = np.linspace(0.0, _LAZY_RESCALE_BOUND, 2049, dtype=np.float32)
+    positives = np.linspace(0.0, _POSITIVE_MARGIN, 2049, dtype=np.float32)
     below = np.linspace(-126.0, -150.0, 4097, dtype=np.float32)
     values = np.concatenate(
         [grid, *windows, positives, below, np.array([-np.inf], np.float32)]
@@ -228,6 +229,20 @@ def _cases():
                 dtype=dtype,
             ),
         ]
+    # Register-P decode, one token per sequence, at each head size.
+    out += [
+        _scenario(
+            "decode-d64-bf16",
+            hq=64,
+            d=64,
+            bs=16,
+            seq_lens=[(1, 256)] * 64,
+        ),
+        _scenario("decode-d128-bf16", bs=64, seq_lens=[(1, 256)] * 64),
+        _scenario(
+            "decode-d256-bf16", hq=16, hkv=2, d=256, bs=64, seq_lens=[(1, 256)] * 64
+        ),
+    ]
     return out
 
 
@@ -253,8 +268,7 @@ def _launch_arm(monkeypatch, scenario, inputs, knob):
     return out
 
 
-@pytest.mark.parametrize("scenario", _cases(), ids=lambda s: s.name)
-def test_knob_on_matches_knob_off(monkeypatch, scenario):
+def _check_on_equals_off(monkeypatch, scenario):
     inputs = make_inputs(scenario)
     off = _launch_arm(monkeypatch, scenario, inputs, False)
     on = _launch_arm(monkeypatch, scenario, inputs, True)
@@ -265,6 +279,26 @@ def test_knob_on_matches_knob_off(monkeypatch, scenario):
         assert_within_tolerance(out, ref, tolerance, context=f"O knob {label}")
     # No exponent argument of these inputs is below -126: bitwise equal.
     np.testing.assert_array_equal(on, off, err_msg="the knob changed O")
+
+
+@pytest.mark.parametrize("scenario", _cases(), ids=lambda s: s.name)
+def test_knob_on_matches_knob_off(monkeypatch, scenario):
+    _check_on_equals_off(monkeypatch, scenario)
+
+
+def test_knob_on_matches_knob_off_through_hipcc(monkeypatch):
+    """The head size 64 combo with many sequences is compiled through hipcc in
+    production: the knob-on kernel is the HIP lowering of ``exp2_fast``, so its
+    equality with knob-off is checked on that route too."""
+    monkeypatch.setattr(paged_cases, "_COMPILE_BACKEND", "hipcc")
+    scenario = _scenario(
+        "d64-combo-hipcc",
+        hq=64,
+        d=64,
+        bs=32,
+        seq_lens=[(1024, 1024)] * 16,
+    )
+    _check_on_equals_off(monkeypatch, scenario)
 
 
 # Exponent arguments far below -126: ALiBi over a long range, logits scaled by a
@@ -313,8 +347,9 @@ def _stress_cases():
     return out
 
 
-# Machine epsilon of the output dtypes: the ULP floor of a value's own size.
-_EPSILON = {"fp16": 2.0**-10, "bf16": 2.0**-8}
+# Spacing of the output dtypes just above a power of two: one ULP at the value's
+# own size, the loosest bound the floor below needs.
+_EPSILON = {"fp16": 2.0**-10, "bf16": 2.0**-7}
 
 
 @pytest.mark.parametrize(
