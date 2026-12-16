@@ -158,8 +158,6 @@ endif()
 
 if(BUILD_SUPPORT_COMPLEX)
   target_compile_definitions(rocalution_objects PUBLIC SUPPORT_COMPLEX)
-  # Clients built separately must follow the library's explicit instantiations.
-  target_compile_definitions(rocalution INTERFACE ROCALUTION_WITH_COMPLEX)
 endif()
 
 if(SUPPORT_HIP)

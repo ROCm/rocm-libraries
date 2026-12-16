@@ -124,7 +124,7 @@ TEST_P(parameterized_global_matrix_fixed_point, zero_steps_double)
     testing_global_matrix_fixed_point_zero_steps(GetParam(), -5.0);
 }
 
-#ifdef ROCALUTION_WITH_COMPLEX
+#ifdef SUPPORT_COMPLEX
 TEST_P(parameterized_global_matrix_fixed_point, zero_steps_complex_double)
 {
     testing_global_matrix_fixed_point_zero_steps(GetParam(), std::complex<double>(-3, 4));

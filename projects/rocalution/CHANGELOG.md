@@ -4,9 +4,6 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 
 ## (Unreleased) rocALUTION 4.2.0
 
-### Added
-* The installed `roc::rocalution` CMake target now exports the `ROCALUTION_WITH_COMPLEX` compile definition when the library includes complex instantiations.
-
 ### Changed
 * `LocalMatrix::Apply()` and `LocalMatrix::ApplyAdd()` now require distinct input and output vectors. Using the same vector could produce incorrect results.
 * `LocalMatrix::ExtractSubMatrix()` now requires non-negative offsets and sizes that keep the entire sub-matrix within the matrix. Previously, an invalid range could read past the end of the matrix.

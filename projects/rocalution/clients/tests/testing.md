@@ -444,9 +444,10 @@ instrumented. `install.sh
 --codecoverage` selects `amdclang++` and requires a Debug or RelWithDebInfo build. Coverage
 needs the shared library: CMake stops with `BUILD_SHARED_LIBS=OFF`, and `install.sh` rejects
 `--static --codecoverage`. Complex support stays on, so the unit tests cover the complex
-instantiations. The `rocalution-test` invocation below covers real types. With MPI enabled and
-`ROCALUTION_WITH_COMPLEX` exported by `roc::rocalution`, the two-rank run above also tests
-complex double in `global_matrix/*fixed_point*`.
+instantiations. The `rocalution-test` invocation below covers real types. The two-rank MPI run
+above also tests complex double in `global_matrix/*fixed_point*` when the library supports it.
+In-tree builds use `BUILD_SUPPORT_COMPLEX`; clients-only builds check whether a complex double
+`GlobalVector` links against the installed library.
 
 **How to build and run:**
 

@@ -167,6 +167,33 @@ target_include_directories(rocalution-test PRIVATE $<BUILD_INTERFACE:${CMAKE_CUR
 # Link rocALUTION library
 target_link_libraries(rocalution-test PRIVATE roc::rocalution)
 
+if(SUPPORT_MPI)
+  if(TARGET rocalution_objects)
+    set(ROCALUTION_TEST_HAS_COMPLEX "${BUILD_SUPPORT_COMPLEX}")
+  else()
+    # The clients-only build option need not match the installed library. Link
+    # against its explicit instantiation without running the probe or starting MPI.
+    include(CheckCXXSourceCompiles)
+    function(rocalution_check_installed_complex)
+      set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+      set(CMAKE_REQUIRED_LIBRARIES roc::rocalution)
+      unset(ROCALUTION_TEST_HAS_COMPLEX CACHE)
+      check_cxx_source_compiles([[
+        #include <complex>
+        #include <rocalution/rocalution.hpp>
+        int main()
+        {
+            rocalution::GlobalVector<std::complex<double>> v;
+        }
+      ]] ROCALUTION_TEST_HAS_COMPLEX)
+    endfunction()
+    rocalution_check_installed_complex()
+  endif()
+  if(ROCALUTION_TEST_HAS_COMPLEX)
+    target_compile_definitions(rocalution-test PRIVATE SUPPORT_COMPLEX)
+  endif()
+endif()
+
 # The OpenMP state checks in test_backend.cpp and test_local_vector.cpp need the OpenMP
 # runtime of the library. Only these sources are compiled with OpenMP: the pragma in
 # gen_3d_laplacian() (utility.hpp) is not thread-safe, and neither source instantiates it.
