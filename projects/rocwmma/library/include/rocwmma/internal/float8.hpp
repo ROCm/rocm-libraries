@@ -117,6 +117,10 @@ namespace ROCWMMA_TYPE_TRAITS_IMPL_NAMESPACE
 #include "utility/numeric_limits.hpp"
 #include <hip/hip_fp8.h>
 
+#if !defined(__HIPCC_RTC__)
+#include <ostream>
+#endif // !defined(__HIPCC_RTC__)
+
 // From HIP, device visibility of fp8/bf8 is limited to certain devices.
 // Host has visibility of all fp8/bf8 types
 #if defined(HIP_FP8_TYPE_FNUZ) && HIP_FP8_TYPE_FNUZ
