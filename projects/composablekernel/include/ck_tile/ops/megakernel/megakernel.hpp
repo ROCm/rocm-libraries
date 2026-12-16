@@ -56,6 +56,20 @@ namespace ck_tile {
 /// consumes; between the two, the megakernel itself touches no LDS. Phases without the member are
 /// unaffected.
 ///
+/// Optional dry run, for short phases on the critical path whose code and constants would
+/// otherwise be fetched only once their input has landed:
+/// @code
+///   static constexpr bool kHasDryRun = true;
+///   CK_TILE_DEVICE static void Run(const Args&, index_t work, void* smem, Token barriers,
+///                                  megakernel_dry);
+/// @endcode
+/// The megakernel then runs every item twice over one copy of the phase's code: a dry pass before
+/// the item waits on its dependency, then the real one. In the dry pass the phase runs the same
+/// instructions and loads (on whatever its inputs hold at that time) but must write no memory
+/// other than its LDS; the megakernel neither waits, counts nor signals for it. The instructions
+/// and the weights the item reads are then in the workgroup's caches when the input lands. Not
+/// combinable with kHasPrefetch, kHasActiveWork or a launch context. NOT YET RUN ON A GPU.
+///
 /// Optional runtime work count, for phases whose real work is only known on the device (MoE
 /// items of experts nobody routed to):
 /// @code
@@ -110,6 +124,10 @@ namespace ck_tile {
 /// [1 + 3 s] the clock when it left stage s, [2 + 3 s] clock ticks spent waiting on dependencies
 /// in stage s, [3 + 3 s] items it ran in stage s. The clock is __builtin_readsteadycounter()
 /// (hipDeviceAttributeWallClockRate kHz).
+/// With Policy::kTraceItems (profiling builds) three more words per stage follow that block, at
+/// [1 + 3 S + 3 s + {0, 1, 2}] for S stages: the clock when the workgroup's first item of stage s
+/// left its dependency wait, when that item's Run returned, and when its last item's Run returned
+/// (all 0 when it ran no item). The stage's end minus the last mark is the cost of signalling.
 
 /// Name of a stage that was given none (megakernel_stage).
 struct megakernel_unnamed
@@ -191,6 +209,17 @@ struct megakernel_phase_is_null : std::false_type
 template <typename T>
 struct megakernel_phase_is_null<T, std::void_t<decltype(T::kIsNull)>>
     : std::bool_constant<T::kIsNull>
+{
+};
+
+/// True when phase @p T declares kHasDryRun = true (see the file comment).
+template <typename T, typename = void>
+struct megakernel_phase_has_dry_run : std::false_type
+{
+};
+template <typename T>
+struct megakernel_phase_has_dry_run<T, std::void_t<decltype(T::kHasDryRun)>>
+    : std::bool_constant<T::kHasDryRun>
 {
 };
 
@@ -277,6 +306,11 @@ struct megakernel_default_policy
     /// stage prefetches this many 4 KB pages of code (the dependency wait and the phase body that
     /// follow) into its WGP's instruction cache before it waits. 0: off. Needs megakernel_entry.
     static constexpr index_t kStageInstPrefetchPages = 16;
+
+    /// Item marks in the stage trace (see the file comment): where a stage's time goes between
+    /// the wait, the first item and the rest. One more clock read per item while a trace is
+    /// taken, so for profiling builds only. false: the trace has no marks and costs nothing more.
+    static constexpr bool kTraceItems = false;
 };
 
 // Every megakernel entry point of a code object goes into one section, so the device knows where
@@ -343,7 +377,10 @@ struct MegakernelWithPolicy
     };
 
     /// 64-bit words of the stage trace per workgroup.
-    CK_TILE_HOST_DEVICE static constexpr index_t TraceWords() { return 1 + 3 * kNumStages; }
+    CK_TILE_HOST_DEVICE static constexpr index_t TraceWords()
+    {
+        return 1 + (Policy::kTraceItems ? 6 : 3) * kNumStages;
+    }
 
     private:
     template <index_t I>
@@ -553,10 +590,12 @@ struct MegakernelWithPolicy
                            amd_wave_read_first_lane(kargs.wg_first[I]);
         const bool in_range = wg >= 0 && wg < stride;
         // First item of this workgroup; `num` when it has none.
-        const index_t first_w   = in_range ? wg : num;
-        const bool trace        = kargs.trace != nullptr;
-        uint64_t waited         = 0;
-        uint32_t items          = 0;
+        const index_t first_w = in_range ? wg : num;
+        const bool trace      = kargs.trace != nullptr;
+        uint64_t waited       = 0;
+        uint32_t items        = 0;
+        // Policy::kTraceItems: the first item's start and end, the last item's end.
+        uint64_t mark_start = 0, mark_first = 0, mark_last = 0;
         constexpr index_t kDeps = kNumDeps<I>;
         dep_cache seen[kDeps > 0 ? kDeps : 1]; // one per dependency
         const megakernel_context ctx{epoch, stride};
@@ -624,59 +663,125 @@ struct MegakernelWithPolicy
                     continue;
                 }
             }
-            // Orders the previous item's (or phase's) LDS reads before this item's writes.
-            s_waitcnt_barrier();
-            // Loads that need nothing from earlier phases start before the wait.
-            if constexpr(megakernel_phase_has_prefetch<Phase>::value)
+            if constexpr(megakernel_phase_has_dry_run<Phase>::value)
             {
-                Phase::Prefetch(args, w, smem);
-            }
-            if constexpr(kHasDependency<I>)
-            {
-                const uint64_t t0 = trace ? TraceClock() : 0;
-                // Poll every dependency, then join and acquire once for all of them.
-                bool looked = false;
-                static_for<0, kDeps, 1>{}([&](auto d) {
-                    if constexpr((kProducer<I, d.value>) >= 0)
-                        looked =
-                            PollDependency<I, d.value>(kargs, w, epoch, seen[d.value]) || looked;
-                });
-                if(looked)
-                    megakernel_counter::acquire();
-                if(trace)
-                    waited += TraceClock() - t0;
-            }
-            if constexpr(kActive)
-            {
-                if(!have_active)
+                static_assert(!kActive && !megakernel_phase_has_prefetch<Phase>::value,
+                              "kHasDryRun does not combine with kHasActiveWork or kHasPrefetch");
+                // One copy of Phase::Run, run twice: dry before the wait, then for real. `pass`
+                // is 0 at run time, which the compiler cannot know, and the loop must not be
+                // unrolled: with a copy of the code per pass the dry one would warm nothing.
+                index_t pass = static_cast<index_t>(gridDim.x == 0);
+#pragma clang loop unroll(disable)
+                for(;;)
                 {
-                    active      = amd_wave_read_first_lane(min(num, Phase::ActiveWork(args)));
-                    have_active = true;
-                    if(w >= active)
+                    const megakernel_dry dry{pass == 0};
+                    // Orders the earlier LDS reads (the previous item's, the dry pass's) before
+                    // this pass's writes.
+                    s_waitcnt_barrier();
+                    if(!dry.dry)
                     {
-                        skip(w);
-                        continue;
+                        if constexpr(kHasDependency<I>)
+                        {
+                            const uint64_t t0 = trace ? TraceClock() : 0;
+                            bool looked       = false;
+                            static_for<0, kDeps, 1>{}([&](auto d) {
+                                if constexpr((kProducer<I, d.value>) >= 0)
+                                    looked = PollDependency<I, d.value>(
+                                                 kargs, w, epoch, seen[d.value]) ||
+                                             looked;
+                            });
+                            if(looked)
+                                megakernel_counter::acquire();
+                            if(trace)
+                                waited += TraceClock() - t0;
+                        }
+                        if constexpr(Policy::kTraceItems)
+                        {
+                            if(trace && items == 0)
+                                mark_start = TraceClock();
+                        }
+                        ++items;
                     }
+                    if constexpr(has_barriers<Phase>)
+                        Phase::Run(args, w, smem, barriers, dry);
+                    else
+                        Phase::Run(args, w, smem, no_barriers{}, dry);
+                    if(!dry.dry)
+                        break;
+                    ++pass;
                 }
-            }
-            ++items;
-
-            const auto run_item = [&](const auto& token) {
-                if constexpr(megakernel_phase_takes_context<Phase,
-                                                            remove_cvref_t<decltype(token)>>::value)
-                    Phase::Run(args, w, smem, token, ctx);
-                else
-                    Phase::Run(args, w, smem, token);
-            };
-            if constexpr(has_barriers<Phase>)
-            {
-                static_assert(std::is_same_v<Token, decltype(Phase::InitBarriers())>,
-                              "phases arm different named barrier pipelines");
-                run_item(barriers);
             }
             else
             {
-                run_item(no_barriers{});
+                // Orders the previous item's (or phase's) LDS reads before this item's writes.
+                s_waitcnt_barrier();
+                // Loads that need nothing from earlier phases start before the wait.
+                if constexpr(megakernel_phase_has_prefetch<Phase>::value)
+                {
+                    Phase::Prefetch(args, w, smem);
+                }
+                if constexpr(kHasDependency<I>)
+                {
+                    const uint64_t t0 = trace ? TraceClock() : 0;
+                    // Poll every dependency, then join and acquire once for all of them.
+                    bool looked = false;
+                    static_for<0, kDeps, 1>{}([&](auto d) {
+                        if constexpr((kProducer<I, d.value>) >= 0)
+                            looked = PollDependency<I, d.value>(kargs, w, epoch, seen[d.value]) ||
+                                     looked;
+                    });
+                    if(looked)
+                        megakernel_counter::acquire();
+                    if(trace)
+                        waited += TraceClock() - t0;
+                }
+                if constexpr(kActive)
+                {
+                    if(!have_active)
+                    {
+                        active      = amd_wave_read_first_lane(min(num, Phase::ActiveWork(args)));
+                        have_active = true;
+                        if(w >= active)
+                        {
+                            skip(w);
+                            continue;
+                        }
+                    }
+                }
+                if constexpr(Policy::kTraceItems)
+                {
+                    if(trace && items == 0)
+                        mark_start = TraceClock();
+                }
+                ++items;
+
+                const auto run_item = [&](const auto& token) {
+                    if constexpr(megakernel_phase_takes_context<
+                                     Phase,
+                                     remove_cvref_t<decltype(token)>>::value)
+                        Phase::Run(args, w, smem, token, ctx);
+                    else
+                        Phase::Run(args, w, smem, token);
+                };
+                if constexpr(has_barriers<Phase>)
+                {
+                    static_assert(std::is_same_v<Token, decltype(Phase::InitBarriers())>,
+                                  "phases arm different named barrier pipelines");
+                    run_item(barriers);
+                }
+                else
+                {
+                    run_item(no_barriers{});
+                }
+            } // not a dry-run phase
+            if constexpr(Policy::kTraceItems)
+            {
+                if(trace)
+                {
+                    mark_last = TraceClock();
+                    if(items == 1)
+                        mark_first = mark_last;
+                }
             }
 
             if constexpr(kIsProducer<I> && !kDeferSignal<I>)
@@ -721,6 +826,13 @@ struct MegakernelWithPolicy
             t[1 + 3 * I] = TraceClock();
             t[2 + 3 * I] = waited;
             t[3 + 3 * I] = items;
+            if constexpr(Policy::kTraceItems)
+            {
+                uint64_t* m = t + 1 + 3 * kNumStages + 3 * I;
+                m[0]        = mark_start;
+                m[1]        = mark_first;
+                m[2]        = mark_last;
+            }
         }
     }
 

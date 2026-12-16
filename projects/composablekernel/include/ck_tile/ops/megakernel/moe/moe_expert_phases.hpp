@@ -501,42 +501,27 @@ struct MoeGateUpPhase
             index_t tok, f;
             if(Tile::EpilogueThread(tok, f))
             {
-                float g[8], u[8], z[8];
+                float g[8], u[8];
+                fp32x8_t z;
                 Tile::Reduce(red, 0, f, tok, g);
                 Tile::Reduce(red, 1, f, tok, u);
                 float amax = 0;
                 static_for<0, 8, 1>{}([&](auto i) {
-                    z[i] = g[i] / (1.0f + __expf(-g[i])) * u[i];
-                    amax = max(amax, abs(z[i]));
+                    z[i.value] = g[i] / (1.0f + __expf(-g[i])) * u[i];
+                    amax       = max(amax, abs(z[i.value]));
                 });
                 // The 4 lanes of one 32-feature block.
-                amax                 = max(amax, __shfl_xor(amax, 1));
-                amax                 = max(amax, __shfl_xor(amax, 2));
-                const uint32_t sbits = moe_mx::mx_scale_bits<ActType>(amax);
-                const float inv      = bit_cast<float>((254u << 23) - sbits);
+                amax = max(amax, __shfl_xor(amax, 1));
+                amax = max(amax, __shfl_xor(amax, 2));
 
-                uint32_t packed[2];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wuninitialized"
-                static_for<0, 2, 1>{}([&](auto h) {
-                    int old;
-                    if constexpr(std::is_same_v<ActType, fp8_t>)
-                    {
-                        old = __builtin_amdgcn_cvt_pk_fp8_f32(
-                            z[4 * h + 0] * inv, z[4 * h + 1] * inv, old, false);
-                        old = __builtin_amdgcn_cvt_pk_fp8_f32(
-                            z[4 * h + 2] * inv, z[4 * h + 3] * inv, old, true);
-                    }
-                    else
-                    {
-                        old = __builtin_amdgcn_cvt_pk_bf8_f32(
-                            z[4 * h + 0] * inv, z[4 * h + 1] * inv, old, false);
-                        old = __builtin_amdgcn_cvt_pk_bf8_f32(
-                            z[4 * h + 2] * inv, z[4 * h + 3] * inv, old, true);
-                    }
-                    packed[h] = static_cast<uint32_t>(old);
-                });
-#pragma clang diagnostic pop
+                // MX quantisation: z / scale as 8 fp8 (or bf8) bytes, and the scale as e8m0.
+                const float scale       = moe_mx::mx_scale<ActType>(amax);
+                const e8m0_t scale_e8m0 = type_convert<e8m0_t>(scale);
+                uint32x2_t packed;
+                if constexpr(std::is_same_v<ActType, fp8_t>)
+                    packed = bit_cast<uint32x2_t>(fp32x8_to_fp8x8(z, scale));
+                else
+                    packed = bit_cast<uint32x2_t>(fp32x8_to_bf8x8(z, scale));
 
                 const index_t t = g0 + tok;
                 if(t < cnt)
@@ -546,10 +531,10 @@ struct MoeGateUpPhase
                     {
                         const index_t col = a.rank * slice + n_tile + f;
                         uint8_t* zp       = reinterpret_cast<uint8_t*>(a.z) + r * a.N + col;
-                        *reinterpret_cast<uint32x2_t*>(zp) = uint32x2_t{packed[0], packed[1]};
+                        *reinterpret_cast<uint32x2_t*>(zp) = packed;
                         if(f % moe_mx::kScaleBlock == 0)
                             a.z_scale[r * (a.N / moe_mx::kScaleBlock) + col / moe_mx::kScaleBlock] =
-                                static_cast<uint8_t>(sbits >> 23);
+                                scale_e8m0.get();
                     }
                     else
                     {
@@ -558,8 +543,8 @@ struct MoeGateUpPhase
                                      ctx,
                                      static_cast<index_t>(r),
                                      n_tile + f,
-                                     uint32x2_t{packed[0], packed[1]},
-                                     sbits >> 23);
+                                     packed,
+                                     static_cast<uint32_t>(scale_e8m0.get()));
                     }
                 }
             }
@@ -695,20 +680,15 @@ struct MoeDownPhase
             {
                 float v[8];
                 Tile::Reduce(red, 0, f, tok, v);
-                uint32_t packed[4];
-                static_for<0, 4, 1>{}([&](auto i) {
-                    packed[i] = moe_mx::bf16_rne_bits(v[2 * i]) |
-                                (static_cast<uint32_t>(moe_mx::bf16_rne_bits(v[2 * i + 1])) << 16);
+                bf16x8_t packed;
+                static_for<0, 8, 1>{}([&](auto i) {
+                    packed[i.value] = float_to_bf16<moe_mx::kRounding>(v[i.value]);
                 });
                 const long_index_t r = route[g0 + tok];
                 if constexpr(YSink::kLocal)
                 {
                     bf16_t* yp = a.y + r * a.N + a.rank * slice + n_tile + f;
-                    *static_cast<int32x4_t*>(static_cast<void*>(yp)) =
-                        int32x4_t{static_cast<int32_t>(packed[0]),
-                                  static_cast<int32_t>(packed[1]),
-                                  static_cast<int32_t>(packed[2]),
-                                  static_cast<int32_t>(packed[3])};
+                    *c_style_pointer_cast<bf16x8_t*>(yp) = packed;
                 }
                 else
                 {
@@ -716,10 +696,7 @@ struct MoeDownPhase
                                  ctx,
                                  static_cast<index_t>(r),
                                  (n_tile + f) * static_cast<index_t>(sizeof(bf16_t)),
-                                 int32x4_t{static_cast<int32_t>(packed[0]),
-                                           static_cast<int32_t>(packed[1]),
-                                           static_cast<int32_t>(packed[2]),
-                                           static_cast<int32_t>(packed[3])});
+                                 bit_cast<int32x4_t>(packed)); // the sink moves 16 raw bytes
                 }
             }
         }
@@ -732,19 +709,29 @@ struct MoeDownPhase
 /// Accumulates in fp32 and rounds once (the HF reference index_adds bf16 per expert).
 /// Requires the full y rows (after the bf16 all-gather when world > 1).
 ///
+/// Expert parallelism (kLocalRoutes_): route.topk_ids holds -1 for the routes of another rank's
+/// experts (RouterFinalizePhase with kLocal: its Args::local.ids). The phase then reads only this
+/// rank's routes' y rows, and out is this rank's partial of the sum (float): all-reduce the
+/// ranks' partials for acc. The sum runs over a rank's slots in order, then over the ranks.
+///
 /// @tparam OutType_ bf16_t or float
 /// @tparam kN_     row width (4096); kN % (8 * kBlockSize_) == 0
 template <typename OutType_   = bf16_t,
           index_t kN_         = 4096,
           index_t kMaxTopK_   = 8,
-          index_t kBlockSize_ = 256>
+          index_t kBlockSize_ = 256,
+          bool kLocalRoutes_  = false,
+          bool kDryRun_       = false>
 struct MoeCombinePhase
 {
-    using OutType                     = OutType_;
-    static constexpr index_t kN       = kN_;
-    static constexpr index_t kMaxTopK = kMaxTopK_;
-    static constexpr index_t kThreads = kBlockSize_; // threads on the device (wave32)
-    static constexpr index_t kWaves   = kThreads / 32;
+    /// As a megakernel stage, run every row dry before its wait (megakernel.hpp, kHasDryRun).
+    static constexpr bool kHasDryRun   = kDryRun_;
+    static constexpr bool kLocalRoutes = kLocalRoutes_;
+    using OutType                      = OutType_;
+    static constexpr index_t kN        = kN_;
+    static constexpr index_t kMaxTopK  = kMaxTopK_;
+    static constexpr index_t kThreads  = kBlockSize_; // threads on the device (wave32)
+    static constexpr index_t kWaves    = kThreads / 32;
     /// Megakernel contract: waves * get_warp_size() of the compile pass. Device code uses
     /// kThreads.
     static constexpr index_t kBlockSize = kWaves * get_warp_size();
@@ -783,16 +770,29 @@ struct MoeCombinePhase
 
     CK_TILE_DEVICE static void Load(const bf16_t* src, index_t c, float (&v)[8])
     {
-        const int32x4_t raw = *static_cast<const int32x4_t*>(static_cast<const void*>(src + 8 * c));
-        static_for<0, 4, 1>{}([&](auto i) {
-            const uint32_t u = static_cast<uint32_t>(raw[i.value]);
-            v[2 * i]         = bit_cast<float>(u << 16);
-            v[2 * i + 1]     = bit_cast<float>(u & 0xFFFF0000u);
-        });
+        const bf16x8_t raw = *c_style_pointer_cast<const bf16x8_t*>(src + 8 * c);
+        static_for<0, 8, 1>{}([&](auto i) { v[i.value] = type_convert<float>(raw[i.value]); });
     }
 
     template <typename Token>
     CK_TILE_DEVICE static void Run(const Args& a, index_t row, void* smem, const Token&)
+    {
+        RunRow<false>(a, row, smem, false);
+    }
+
+    /// The megakernel's two passes over the row (kHasDryRun).
+    template <typename Token>
+    CK_TILE_DEVICE static void
+    Run(const Args& a, index_t row, void* smem, const Token&, megakernel_dry pass)
+    {
+        RunRow<true>(a, row, smem, pass.dry);
+    }
+
+    private:
+    /// The row. kCanBeDry: `dry` is a run-time value, and a dry pass does the same loads and math
+    /// and stores nothing. Else `dry` is unused and the code is that of a phase without dry runs.
+    template <bool kCanBeDry>
+    CK_TILE_DEVICE static void RunRow(const Args& a, index_t row, void* smem, bool dry)
     {
         const index_t top_k = a.route.top_k;
         const index_t tid   = static_cast<index_t>(threadIdx.x);
@@ -807,8 +807,18 @@ struct MoeCombinePhase
         // Pass 1: sum of squares of every slot, one block reduction for all of them.
         float ss[kMaxTopK];
         static_for<0, kMaxTopK, 1>{}([&](auto s) {
-            ss[s] = 0;
-            if(s < top_k)
+            ss[s]     = 0;
+            bool live = s < top_k;
+            // kLocalRoutes: another rank's route has no y row here.
+            if constexpr(kLocalRoutes)
+            {
+                if(live)
+                {
+                    const int32_t id = a.route.topk_ids[static_cast<long_index_t>(row) * top_k + s];
+                    live             = id >= 0 && id < a.route.num_experts;
+                }
+            }
+            if(live)
             {
                 const long_index_t r = static_cast<long_index_t>(row) * top_k + s;
                 static_for<0, kChunks, 1>{}([&](auto c) {
@@ -855,6 +865,11 @@ struct MoeCombinePhase
             }
         });
 
+        if constexpr(kCanBeDry)
+        {
+            if(dry)
+                return;
+        }
         static_for<0, kChunks, 1>{}([&](auto c) {
             OutType* dst = a.out + static_cast<long_index_t>(row) * kN + 8 * (tid + c * kThreads);
             if constexpr(std::is_same_v<OutType, float>)
@@ -863,13 +878,10 @@ struct MoeCombinePhase
             }
             else
             {
-                int32x4_t pk;
-                static_for<0, 4, 1>{}([&](auto i) {
-                    pk[i.value] = static_cast<int32_t>(
-                        moe_mx::bf16_rne_bits(acc[c][2 * i]) |
-                        (static_cast<uint32_t>(moe_mx::bf16_rne_bits(acc[c][2 * i + 1])) << 16));
-                });
-                *static_cast<int32x4_t*>(static_cast<void*>(dst)) = pk;
+                bf16x8_t pk;
+                static_for<0, 8, 1>{}(
+                    [&](auto i) { pk[i.value] = float_to_bf16<moe_mx::kRounding>(acc[c][i]); });
+                *c_style_pointer_cast<bf16x8_t*>(dst) = pk;
             }
         });
         // The next item's smem writes wait at the megakernel's per-item barrier.

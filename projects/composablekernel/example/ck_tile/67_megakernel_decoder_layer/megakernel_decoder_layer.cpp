@@ -39,6 +39,16 @@
 // (L67_ROUTER_BESIDE_POOLER, -router_wgs); gate/up then waits on both, so the pooled rows and the
 // route table are visible to the MoE stages.
 //
+// -DL67_EP_LAYOUT=1 builds the other layout of the MoE and of the two projections around it:
+// expert parallel, as SGLang serves the model on AMD. Rank r holds the experts
+// [r E / W, (r + 1) E / W) whole and runs the routes that picked them; the pooler (stage 10) and
+// the unpooler run whole on every rank; stages 11, 14-17 and 19 are empty, and the tail is
+//   20 moe_combine    this rank's routes -> fp32 partial of acc           after_all 18 its routes
+//   21 ar_acc         all-reduce of the partials -> acc (bf16)            after_rows 20 all-reduce
+//   22 unpooler       acc @ W_unpool^T -> fp32, whole                     after_all 21 replicated
+//   24 norm_ffn       post_feedforward norm + residual gate -> output     after_all 22 replicated
+// The tensor-parallel layout above is the default.
+//
 // Checks: every launch replays without a reset (counters, exchanges, tickets, KV cache) and must
 // reproduce launch 0 bit for bit; end-to-end host reference of the whole layer; with
 // -check_stages=1 every stage against a reference fed with the GPU's own input to that stage.
@@ -272,6 +282,13 @@ int main(int argc, char* argv[])
         .insert("check_stages", "0", "1: also check every stage from the GPU's own inputs")
         .insert("poison", "1", "NaN-fill activations before each validated launch")
         .insert("trace", "0", "N > 0: N extra launches with the stage trace, print the last")
+        .insert("trace_dump", "", "file for the raw stage trace of the last traced launch (JSON)")
+        .insert("qkvg_splits", "0", "K splits of the QKV GEMM; 0 = automatic")
+        .insert("o_splits", "0", "K splits of o_proj; 0 = automatic")
+        .insert("pool_splits", "0", "K splits of the pooler; 0 = automatic")
+        .insert("unpool_splits", "0", "K splits of the unpooler; 0 = automatic")
+        .insert("router_splits", "0", "K splits of the router GEMM; 0 = automatic")
+        .insert("attn_splits", "0", "KV splits of the attention; 0 = automatic")
         .insert("router_wgs",
                 "0",
                 "workgroups that run the router beside the pooler; 0 = a third of the grid")
@@ -335,13 +352,20 @@ int main(int argc, char* argv[])
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 
         RunOptions o;
-        o.launches   = std::max(1, arg.get_int("launches"));
-        o.repeat     = arg.get_int("repeat");
-        o.grid       = arg.get_int("grid");
-        o.router_wgs = arg.get_int("router_wgs");
-        o.spin       = arg.get_uint32("spin_limit");
-        o.poison     = arg.get_int("poison") != 0;
-        o.trace      = arg.get_int("trace");
+        o.launches      = std::max(1, arg.get_int("launches"));
+        o.repeat        = arg.get_int("repeat");
+        o.grid          = arg.get_int("grid");
+        o.router_wgs    = arg.get_int("router_wgs");
+        o.spin          = arg.get_uint32("spin_limit");
+        o.poison        = arg.get_int("poison") != 0;
+        o.trace         = arg.get_int("trace");
+        o.trace_dump    = arg.get_str("trace_dump");
+        o.qkvg_splits   = arg.get_int("qkvg_splits");
+        o.o_splits      = arg.get_int("o_splits");
+        o.pool_splits   = arg.get_int("pool_splits");
+        o.unpool_splits = arg.get_int("unpool_splits");
+        o.router_splits = arg.get_int("router_splits");
+        o.attn_splits   = arg.get_int("attn_splits");
         DeviceRun run;
         const int rc = fn(d, m, o, run);
         if(rc != 0)
@@ -361,6 +385,10 @@ int main(int argc, char* argv[])
                     in.unpool_splits,
                     in.router_splits,
                     in.attn_splits);
+        if(in.ep)
+            std::printf("layout: expert parallel (L67_EP_LAYOUT): %d experts whole on every rank, "
+                        "the pooler and the unpooler whole on every rank\n",
+                        d.s.E / d.world);
         if(in.router_wgs > 0)
             std::printf("router on workgroups [0, %d), pooler branch on [%d, %d)\n",
                         in.router_wgs,

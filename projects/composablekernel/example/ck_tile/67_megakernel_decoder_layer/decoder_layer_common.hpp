@@ -103,6 +103,11 @@ struct RankDump
     std::vector<uint8_t> kcache_init, vcache_init; // what the host uploaded
     std::vector<float> opart, upart, logits, topk_w;
     std::vector<int32_t> topk_ids, count, routes, active, num_active;
+    // L67_EP_LAYOUT only: the rank's partial of acc and its view of the routes' experts (-1:
+    // another rank's). With it z, zs and y hold the rank's own routes, upart the whole unpooler
+    // output, and active / num_active the rank's own active experts.
+    std::vector<float> accp;
+    std::vector<int32_t> ids_local;
 };
 
 struct RunOptions
@@ -116,6 +121,14 @@ struct RunOptions
     uint32_t spin  = 1u << 24;
     bool poison    = true; // NaN-fill the activations before each validated launch
     int trace      = 0;    // > 0: that many traced launches, print the per-stage trace of the last
+    // Split counts of the stages that split their work (0: the automatic choice), for
+    // measurements. A count a phase cannot run, or one that gives a stage more items than
+    // workgroups, is refused before anything is launched.
+    int qkvg_splits = 0, o_splits = 0, pool_splits = 0, unpool_splits = 0, router_splits = 0,
+        attn_splits = 0;
+    // File that receives the raw stage trace of the last traced launch (every rank, every
+    // workgroup) as JSON; empty: none. script/megakernel_stage_latency.py reads it.
+    std::string trace_dump;
 };
 
 struct RunInfo
@@ -124,6 +137,7 @@ struct RunInfo
     int qkvg_splits = 0, o_splits = 0, pool_splits = 0, unpool_splits = 0, router_splits = 0,
         attn_splits       = 0;
     int router_wgs        = 0; // workgroups of the router's range; 0: router and pooler in sequence
+    bool ep               = false; // L67_EP_LAYOUT: expert-parallel MoE, whole pooler and unpooler
     double us_per_launch  = 0;
     int replay_mismatches = 0;
     int epoch_errors      = 0;

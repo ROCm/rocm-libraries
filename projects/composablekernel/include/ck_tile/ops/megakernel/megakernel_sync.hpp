@@ -22,6 +22,13 @@ struct megakernel_context
     index_t grid;
 };
 
+/// @brief Which pass of a dry-run phase this is (megakernel.hpp, kHasDryRun): such a phase declares
+/// Run(args, work, smem, barriers, megakernel_dry) and writes no memory while dry is set.
+struct megakernel_dry
+{
+    bool dry;
+};
+
 /// @brief Completion counters that order work between workgroups of one launch (GPU scope).
 ///
 /// A producer workgroup publishes every global write it made, then adds to a counter. A consumer

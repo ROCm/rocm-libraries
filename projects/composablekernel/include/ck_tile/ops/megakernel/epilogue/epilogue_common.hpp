@@ -7,13 +7,16 @@
 #include <cmath>
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/reduce/block/block_reduce2d.hpp"
+#include "ck_tile/ops/reduce/block/block_reduce2d_problem.hpp"
 
 namespace ck_tile {
 
 /// @file
 /// Shared pieces of the target model's fused epilogues (row-wise elementwise math around the
 /// GEMMs at decode M): model constants, bf16 rounding, lane-group and workgroup reductions,
-/// 16-byte row-chunk loads and stores, and the fp8 / MXFP8 / MXFP4 encoders.
+/// 16-byte row-chunk loads and stores, and the MX block scale rule. The fp8 / MXFP8 / MXFP4
+/// encoders are ck_tile's (fp32x8_to_fp8x8, fp32x8_to_pk_fp4).
 ///
 /// Numerics: math is fp32 and every value is rounded to bf16 where the HF reference
 /// (the model's modeling file) produces a bf16 tensor, so a CPU emulation of the reference matches
@@ -156,49 +159,174 @@ CK_TILE_DEVICE void mk_store_bf16x8(bf16_t* p, const float (&x)[8])
 }
 
 // ---------------------------------------------------------------------------------------------
-// Encoders. fp8 is OCP e4m3fn (gfx1250's native fp8), saturating to +-448, round to nearest even.
+// Row tiles. A row phase handles one row of kN elements per work item with its whole workgroup.
+// The row is a ck_tile tile: X = [row, column], column = ((k kWarps + wave) 64 + lane) kVec + j,
+// so a thread holds Y = [1, k, j], kChunks chunks of kVec consecutive elements (8 bf16 = one
+// 16-byte access). Loads and stores are load_tile / store_tile on a tile_window of the tensor,
+// reductions are BlockReduce2d's: no address or lane index is computed by hand.
 
-/// Four fp32 -> four e4m3fn bytes, little endian (element 0 in bits [7:0]).
-CK_TILE_HOST_DEVICE uint32_t mk_pack_fp8x4(float a, float b, float c, float d)
+namespace impl {
+template <index_t kN, index_t kWarps, index_t kVec>
+CK_TILE_HOST_DEVICE constexpr auto mk_make_row_distribution()
 {
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
-    auto sat   = [](float x) { return __builtin_amdgcn_fmed3f(x, 448.f, -448.f); };
-    uint32_t r = __builtin_amdgcn_cvt_pk_fp8_f32(sat(a), sat(b), 0, false);
-    r          = __builtin_amdgcn_cvt_pk_fp8_f32(sat(c), sat(d), r, true);
-    return r;
-#else
-    auto enc = [](float x) { return static_cast<uint32_t>(bit_cast<uint8_t>(float_to_fp8(x))); };
-    return enc(a) | (enc(b) << 8) | (enc(c) << 16) | (enc(d) << 24);
-#endif
+    return make_static_tile_distribution(
+        tile_distribution_encoding<
+            sequence<>,
+            tuple<sequence<1>,
+                  sequence<kN / (kVec * kWarps * get_warp_size()), kWarps, get_warp_size(), kVec>>,
+            tuple<sequence<2>, sequence<2>>, // wave, lane: both along the columns
+            tuple<sequence<1>, sequence<2>>,
+            sequence<1, 2, 2>, // the row, the chunk, the element of the chunk
+            sequence<0, 0, 3>>{});
 }
 
-/// fp32 -> e2m1 nibble (sign in bit 3), saturating to +-6, round to nearest even.
-/// Grid 0, 0.5, 1, 1.5, 2, 3, 4, 6; ties go to the even code.
-CK_TILE_HOST_DEVICE uint32_t mk_e2m1_encode(float x)
+/// As above for a tensor with one element per kLanes consecutive lanes and chunk (the scale of
+/// an MX block): the kLanes lanes hold copies of it.
+template <index_t kN, index_t kWarps, index_t kLanes>
+CK_TILE_HOST_DEVICE constexpr auto mk_make_row_group_distribution()
 {
-    const float a = fabsf(x);
-    // Each threshold passed adds one code; <= at a tie keeps the even code below.
-    const uint32_t code = (a > 0.25f) + (a >= 0.75f) + (a > 1.25f) + (a >= 1.75f) + (a > 2.5f) +
-                          (a >= 3.5f) + (a > 5.f);
-    return code | (bit_cast<uint32_t>(x) >> 31 << 3);
+    return make_static_tile_distribution(
+        tile_distribution_encoding<sequence<kLanes>,
+                                   tuple<sequence<1>,
+                                         sequence<kN * kLanes / (kWarps * get_warp_size()),
+                                                  kWarps,
+                                                  get_warp_size() / kLanes>>,
+                                   tuple<sequence<2>, sequence<2, 0>>, // wave; lane = group *
+                                                                       // kLanes + copy
+                                   tuple<sequence<1>, sequence<2, 0>>,
+                                   sequence<1, 2>, // the row, the chunk
+                                   sequence<0, 0>>{});
 }
 
-/// Shared exponent of an MX block (e8m0, biased by 127) for elements whose largest power of two
-/// is 2^kEmaxElem (e4m3: 8, e2m1: 2). amax is first rounded at mantissa 1.75 (bits + 0x200000,
-/// as aiter's dynamic_mxfp4_quant), so the scaled amax stays below the element max: e4m3 never
-/// saturates, e2m1 saturates only in [6, 7).
+template <typename Distribution_, index_t kN, index_t kVec>
+struct mk_row_tile_base
+{
+    using Distribution = Distribution_;
+    template <typename T>
+    using Tensor = static_distributed_tensor<T, Distribution>;
+
+    /// The window on row @p row of a [rows, stride] tensor (stride in elements).
+    template <typename T>
+    CK_TILE_DEVICE static auto MakeWindow(T* p, index_t rows, index_t stride, index_t row)
+    {
+        // One access per chunk where 16 bytes hold it, else 16 bytes per access.
+        constexpr index_t kAccess = min(kVec, static_cast<index_t>(16 / sizeof(T)));
+        const auto view =
+            make_naive_tensor_view<address_space_enum::global>(p,
+                                                               make_tuple(rows, number<kN>{}),
+                                                               make_tuple(stride, number<1>{}),
+                                                               number<kAccess>{},
+                                                               number<1>{});
+        return make_tile_window(
+            view, make_tuple(number<1>{}, number<kN>{}), {row, 0}, Distribution{});
+    }
+
+    /// The window on a [kN] vector (a weight).
+    template <typename T>
+    CK_TILE_DEVICE static auto MakeWindow(T* p)
+    {
+        return MakeWindow(p, 1, kN, 0);
+    }
+};
+} // namespace impl
+
+template <index_t kN, index_t kWarps, index_t kVec = 8>
+struct mk_row_tile
+    : impl::mk_row_tile_base<decltype(impl::mk_make_row_distribution<kN, kWarps, kVec>()), kN, kVec>
+{
+    using Base = impl::
+        mk_row_tile_base<decltype(impl::mk_make_row_distribution<kN, kWarps, kVec>()), kN, kVec>;
+    using Base::MakeWindow;
+    template <typename T>
+    using Tensor = typename Base::template Tensor<T>;
+
+    static constexpr index_t kBlockSize = kWarps * get_warp_size();
+    static constexpr index_t kChunks    = kN / (kVec * kBlockSize);
+    static_assert(kN % (kVec * kBlockSize) == 0,
+                  "row width must be a multiple of kVec * kBlockSize");
+
+    /// What BlockReduce2d's cross-wave step needs to know of the workgroup.
+    struct BlockShape
+    {
+        static constexpr index_t BlockSize = kBlockSize;
+    };
+    using ReduceProblem = BlockReduce2dProblem<float, float, BlockShape>;
+
+    /// Row @p row of a [rows, stride] tensor of bf16 or fp32, as fp32.
+    template <typename T>
+    CK_TILE_DEVICE static auto Load(const T* p, index_t rows, index_t stride, index_t row)
+    {
+        return cast_tile<float>(load_tile(MakeWindow(p, rows, stride, row)));
+    }
+
+    /// A [kN] vector of bf16 or fp32, as fp32.
+    template <typename T>
+    CK_TILE_DEVICE static auto Load(const T* p)
+    {
+        return cast_tile<float>(load_tile(MakeWindow(p)));
+    }
+
+    /// Stores the row as bf16, rounded to nearest even.
+    CK_TILE_DEVICE static void
+    StoreBf16(bf16_t* p, index_t rows, index_t stride, index_t row, const Tensor<float>& x)
+    {
+        auto window = MakeWindow(p, rows, stride, row);
+        store_tile(window,
+                   tile_elementwise_in(
+                       [](float v) { return float_to_bf16<bf16_rounding_mode::standard>(v); }, x));
+    }
+
+    /// Reduction of the row over the workgroup: @p op folds a thread's elements into its
+    /// partial, @p merge joins the partials (the lanes of a wave by an xor tree of shuffles, then
+    /// the waves in order through kWarps words of LDS at @p smem). Collective; the result is in
+    /// every thread.
+    template <typename Op, typename Merge>
+    CK_TILE_DEVICE static float
+    Reduce(const Tensor<float>& x, void* smem, const Op& op, const Merge& merge)
+    {
+        BlockReduce2d<ReduceProblem> reduce;
+        auto acc = reduce(x, Op::template GetIdentityValue<float>(), op);
+        BlockReduce2dSync<ReduceProblem>{}(acc, merge);
+        BlockReduce2dLinearCrossWarpSync<ReduceProblem>{}(acc, smem, merge);
+        return acc.get_thread_buffer()[0];
+    }
+};
+
+/// A row with one element per kLanes consecutive lanes and chunk (see impl).
+template <index_t kN, index_t kWarps, index_t kLanes>
+struct mk_row_group_tile
+    : impl::mk_row_tile_base<decltype(impl::mk_make_row_group_distribution<kN, kWarps, kLanes>()),
+                             kN,
+                             1>
+{
+};
+
+// ---------------------------------------------------------------------------------------------
+// Encoders: ck_tile's 8-wide conversions, fp32x8_to_fp8x8 (core/numeric/float8_ext.hpp) and
+// fp32x8_to_pk_fp4 (core/numeric/pk_fp4.hpp), one native instruction per 8 values on gfx1250.
+// fp8 is OCP e4m3fn (gfx1250's native fp8); both round to nearest even. Their scale operand is a
+// power of two (an MX block's scale, or 1) and the result is x / scale.
+
+/// The 8 values of one lane's row chunk as ck_tile's fp32x8_t, each times @p mul.
+CK_TILE_DEVICE fp32x8_t mk_to_fp32x8(const float (&x)[8], float mul = 1.f)
+{
+    fp32x8_t v;
+    static_for<0, 8, 1>{}([&](auto i) { v[i.value] = x[i.value] * mul; });
+    return v;
+}
+
+/// Shared exponent of an MX block for elements whose largest power of two is 2^kEmaxElem
+/// (e4m3: 8, e2m1: 2). amax is first rounded at mantissa 1.75 (bits + 0x200000, as aiter's
+/// dynamic_mxfp4_quant), so the scaled amax stays below the element max: e4m3 never saturates,
+/// e2m1 saturates only in [6, 7). This rounding is the model's quantiser, not ck_tile's
+/// (cast_tile_mx_wmma rounds amax / max(T) up to a power of two), so the rule stays here; the
+/// result is ck_tile's e8m0_t, whose float value is the scale the encoders take.
 template <index_t kEmaxElem>
-CK_TILE_HOST_DEVICE uint32_t mk_mx_scale_e8m0(float amax)
+CK_TILE_HOST_DEVICE e8m0_t mk_mx_scale_e8m0(float amax)
 {
-    const uint32_t bits = (bit_cast<uint32_t>(amax) + 0x200000u) & 0x7F800000u;
-    const int32_t e     = static_cast<int32_t>(bits >> 23) - kEmaxElem; // biased
-    return static_cast<uint32_t>(e < 0 ? 0 : (e > 254 ? 254 : e));
-}
-
-/// 1 / 2^(e8m0 - 127), the multiplier that maps a block onto the element grid.
-CK_TILE_HOST_DEVICE float mk_mx_inv_scale(uint32_t e8m0)
-{
-    return ldexpf(1.f, 127 - static_cast<int32_t>(e8m0));
+    const uint32_t bits = (bit_cast<uint32_t>(amax) + 0x200000u) & numeric_traits<float>::nan_mask;
+    const int32_t e     = static_cast<int32_t>(bits >> numeric_traits<float>::mant) - kEmaxElem;
+    return e8m0_t{static_cast<e8m0_raw_t>(e < 0 ? 0 : (e > 254 ? 254 : e))};
 }
 
 } // namespace ck_tile

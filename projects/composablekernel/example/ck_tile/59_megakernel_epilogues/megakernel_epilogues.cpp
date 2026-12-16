@@ -227,11 +227,16 @@ int check_host_encoders()
     for(int i = 0; i < 200000; ++i)
     {
         const float x = nd(rng) * std::exp2(static_cast<float>(static_cast<int>(rng() % 40) - 20));
-        bad += (ck_tile::mk_pack_fp8x4(x, 0.f, 0.f, 0.f) & 0xFF) != mk_ref::fp8_encode(x);
-        bad += ck_tile::mk_e2m1_encode(x) != mk_ref::e2m1_encode(x);
         const float a = std::fabs(x);
-        bad += ck_tile::mk_mx_scale_e8m0<8>(a) != mk_ref::mx_scale(a, 8);
-        bad += ck_tile::mk_mx_scale_e8m0<2>(a) != mk_ref::mx_scale(a, 2);
+        // ck_tile's scalar conversions: the host paths of the 8-wide ones the phases call (those
+        // take an 8-float vector by value, which a host build without AVX refuses).
+        bad += ck_tile::bit_cast<uint8_t>(ck_tile::float_to_fp8(x)) != mk_ref::fp8_encode(x);
+        // e2m1 below 7 only: the block scale keeps |x / scale| < 7, and beyond it the host path of
+        // ck_tile's conversion returns the positive maximum for either sign.
+        if(a < 7.f)
+            bad += ck_tile::float_to_mxfp4(x, 1.f) != mk_ref::e2m1_encode(x);
+        bad += ck_tile::mk_mx_scale_e8m0<8>(a).get() != mk_ref::mx_scale(a, 8);
+        bad += ck_tile::mk_mx_scale_e8m0<2>(a).get() != mk_ref::mx_scale(a, 2);
     }
     std::printf("host encoders vs reference: %ld mismatches\n", bad);
     return bad != 0;

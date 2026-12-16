@@ -206,8 +206,9 @@ struct RouterGemmPhase
                             static_for<0, 4, 1>{}([&](auto i) {
                                 // bf16 pair (2i, 2i + 1) is dword i: low half first.
                                 const uint32_t d = hv[u][mt][i.value];
-                                const fp32x2_t av{bit_cast<float>(d << 16),
-                                                  bit_cast<float>(d & 0xffff0000u)};
+                                const fp32x2_t av{
+                                    bf16_to_float_raw(static_cast<uint16_t>(d)),
+                                    bf16_to_float_raw(static_cast<uint16_t>(d >> 16))};
                                 static_for<0, kNTiles, 1>{}([&](auto nt) {
                                     const fp32x4_t& wq = wv[u][nt][i.value / 2];
                                     const fp32x2_t bv{wq[(i.value % 2) * 2],

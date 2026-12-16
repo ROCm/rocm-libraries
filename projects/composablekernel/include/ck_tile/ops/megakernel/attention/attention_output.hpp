@@ -29,15 +29,11 @@ CK_TILE_DEVICE void attention_store_row(T* dst, const array<float, N>& v)
     static_assert(N % 8 == 0);
     // 8 bf16 per 16-byte store.
     static_for<0, N / 8, 1>{}([&](auto c) {
-        ext_vector_t<uint32_t, 4> pk;
-        static_for<0, 4, 1>{}([&](auto k) {
-            const uint32_t lo =
-                bit_cast<uint16_t>(float_to_bf16<bf16_rounding_mode::standard>(v[c * 8 + 2 * k]));
-            const uint32_t hi = bit_cast<uint16_t>(
-                float_to_bf16<bf16_rounding_mode::standard>(v[c * 8 + 2 * k + 1]));
-            pk[k.value] = lo | (hi << 16);
+        bf16x8_t pk;
+        static_for<0, 8, 1>{}([&](auto k) {
+            pk[k.value] = float_to_bf16<bf16_rounding_mode::standard>(v[c * 8 + k]);
         });
-        *static_cast<ext_vector_t<uint32_t, 4>*>(static_cast<void*>(dst + c * 8)) = pk;
+        *c_style_pointer_cast<bf16x8_t*>(dst + c * 8) = pk;
     });
 }
 
@@ -92,14 +88,12 @@ struct AttentionOutputNormGate
         const float r   = rsqrtf(ss / D + a.eps);
         const bf16_t* g = a.gate + static_cast<long_index_t>(token) * a.stride_gate + q_head * D;
         static_for<0, D / 8, 1>{}([&](auto c) {
-            const auto gv =
-                *static_cast<const ext_vector_t<uint32_t, 4>*>(static_cast<const void*>(g + c * 8));
+            const bf16x8_t gv = *c_style_pointer_cast<const bf16x8_t*>(g + c * 8);
             static_for<0, 8, 1>{}([&](auto k) {
-                const uint32_t bits = (gv[k.value / 2] >> (16 * (k.value % 2))) & 0xFFFFu;
-                const float gate    = bit_cast<float>(bits << 16);
-                const float sg      = detail::attention_round_bf16(1.f / (1.f + __expf(-gate)));
-                const index_t d     = c * 8 + k;
-                o[d]                = detail::attention_round_bf16(o[d] * r) * sg;
+                const float gate = type_convert<float>(gv[k.value]);
+                const float sg   = detail::attention_round_bf16(1.f / (1.f + __expf(-gate)));
+                const index_t d  = c * 8 + k;
+                o[d]             = detail::attention_round_bf16(o[d] * r) * sg;
             });
         });
         detail::attention_store_row(

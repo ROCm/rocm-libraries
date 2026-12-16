@@ -109,18 +109,9 @@ wave_windows(index_t w0, index_t w1, index_t wave, index_t waves)
     return w1 - w0 > wave ? (w1 - w0 - wave + waves - 1) / waves : 0;
 }
 
-/// Round to bf16, nearest even (ck_tile's default float -> bf16 conversion truncates); the host
-/// reference uses the same function. Returns the bits.
-CK_TILE_HOST_DEVICE constexpr uint16_t bf16_rne_bits(float f)
-{
-    const uint32_t u = bit_cast<uint32_t>(f);
-    return static_cast<uint16_t>((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
-}
-
-CK_TILE_HOST_DEVICE constexpr float bf16_bits_to_float(uint16_t b)
-{
-    return bit_cast<float>(static_cast<uint32_t>(b) << 16);
-}
+/// The bf16 a GEMM stores: round to nearest even, which is ck_tile's bf16_rounding_mode::standard
+/// (its default float -> bf16 conversion truncates). The host reference rounds the same way.
+inline constexpr bf16_rounding_mode kRounding = bf16_rounding_mode::standard;
 
 /// Epilogue: Apply(args, m, n, v) gets the final fp32 sums v[0..8) of Y[m, n .. n + 8) (after
 /// split-K) and may change them in place; the phase then converts to the output type and stores.
@@ -158,10 +149,9 @@ struct EpiResidualAdd
     };
     CK_TILE_HOST_DEVICE static void Apply(const Args& a, index_t m, index_t n, float (&v)[8])
     {
-        uint16_t r[8];
-        __builtin_memcpy(r, a.residual + static_cast<long_index_t>(m) * a.ld + n, sizeof(r));
+        const bf16_t* r = a.residual + static_cast<long_index_t>(m) * a.ld + n;
         for(index_t i = 0; i < 8; ++i)
-            v[i] = a.alpha * v[i] + bf16_bits_to_float(r[i]);
+            v[i] = a.alpha * v[i] + type_convert<float>(r[i]);
     }
 };
 
@@ -526,13 +516,10 @@ struct SmallMGemmPhase
         }
         else
         {
-            uint32x4_t o;
-            static_for<0, 4, 1>{}([&](auto i) {
-                o[i.value] =
-                    static_cast<uint32_t>(small_m::bf16_rne_bits(v[2 * i.value])) |
-                    (static_cast<uint32_t>(small_m::bf16_rne_bits(v[2 * i.value + 1])) << 16);
-            });
-            *static_cast<uint32x4_t*>(dst) = o;
+            bf16x8_t o;
+            static_for<0, 8, 1>{}(
+                [&](auto i) { o[i.value] = float_to_bf16<small_m::kRounding>(v[i.value]); });
+            *static_cast<bf16x8_t*>(dst) = o;
         }
     }
 

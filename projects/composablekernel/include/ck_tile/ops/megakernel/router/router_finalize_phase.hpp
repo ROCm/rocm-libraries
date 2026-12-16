@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <type_traits>
+
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/megakernel/moe/route_table.hpp"
 
@@ -29,6 +31,17 @@ CK_TILE_DEVICE uint32_t router_xor_shuffle(uint32_t v)
     else
         return bit_cast<uint32_t>(__builtin_amdgcn_update_dpp(x, x, 0x160 | Mask, 0xf, 0xf, false));
 }
+
+/// RouterFinalizePhase's extra arguments for expert parallelism (kLocal).
+struct router_local_args
+{
+    index_t expert_begin; ///< this rank holds the experts [expert_begin, expert_end)
+    index_t expert_end;
+    int32_t* ids; ///< [M * top_k]: topk_ids where the expert is this rank's, -1 elsewhere
+};
+struct router_no_local_args
+{
+};
 } // namespace impl
 
 /// @brief MoE router finalize as one megakernel phase: per row, sigmoid of the router logits,
@@ -47,12 +60,22 @@ CK_TILE_DEVICE uint32_t router_xor_shuffle(uint32_t v)
 /// and num_active. No reset between launches.
 ///
 /// Input: logits [M, ld_logits] fp32 (already scaled), written by RouterGemmPhase (after_all).
+///
+/// Expert parallelism (kLocal_): every rank routes all rows (the router is replicated) but runs
+/// only its own experts. The table then is the rank's view: active / num_active list the rank's
+/// experts that got a route (the idle ones and the other ranks' follow), so MoE phases that walk
+/// the active list (world 1 arguments, the experts whole) run exactly this rank's routes.
+/// topk_ids, topk_weights, expert_count and expert_routes stay those of every expert, and
+/// Args::local.ids holds topk_ids with -1 for another rank's expert: the ids a combine reads to
+/// sum this rank's routes only.
 template <index_t kBlockSize_  = 256,
           index_t kMaxM_       = 64,
           index_t kNumExperts_ = 256,
-          index_t kTopK_       = 8>
+          index_t kTopK_       = 8,
+          bool kLocal_         = false>
 struct RouterFinalizePhase
 {
+    static constexpr bool kLocal = kLocal_;
     /// Threads of the workgroup on the device (wave32). kBlockSize is the same wave count in
     /// the lanes of the compile pass (the host pass sees 64-lane waves), as Megakernel expects;
     /// it must not feed the device code, which uses kThreads.
@@ -84,6 +107,10 @@ struct RouterFinalizePhase
         float routed_scaling_factor;
         float eps; // 1e-15
         moe_route_table table;
+        /// kLocal: the rank's expert range and its ids (see the phase comment); else nothing, and
+        /// nothing in the layout.
+        [[no_unique_address]] std::
+            conditional_t<kLocal, impl::router_local_args, impl::router_no_local_args> local{};
     };
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
@@ -104,11 +131,15 @@ struct RouterFinalizePhase
     CK_TILE_HOST static bool IsSupportedArgument(const Args& a)
     {
         const auto& t = a.table;
-        return t.M >= 1 && t.M <= kMaxM && t.max_m >= t.M && t.top_k == kTopK &&
-               t.num_experts == kNumExperts && a.ld_logits >= kNumExperts && a.logits != nullptr &&
-               a.bias != nullptr && t.topk_ids != nullptr && t.topk_weights != nullptr &&
-               t.expert_count != nullptr && t.expert_routes != nullptr && t.active != nullptr &&
-               t.num_active != nullptr;
+        bool ok       = t.M >= 1 && t.M <= kMaxM && t.max_m >= t.M && t.top_k == kTopK &&
+                  t.num_experts == kNumExperts && a.ld_logits >= kNumExperts &&
+                  a.logits != nullptr && a.bias != nullptr && t.topk_ids != nullptr &&
+                  t.topk_weights != nullptr && t.expert_count != nullptr &&
+                  t.expert_routes != nullptr && t.active != nullptr && t.num_active != nullptr;
+        if constexpr(kLocal)
+            ok = ok && a.local.ids != nullptr && a.local.expert_begin >= 0 &&
+                 a.local.expert_begin <= a.local.expert_end && a.local.expert_end <= kNumExperts;
+        return ok;
     }
 
     CK_TILE_DEVICE static auto InitBarriers() { return 0; }
@@ -180,6 +211,9 @@ struct RouterFinalizePhase
                 t.topk_ids[route]         = my_id;
                 t.topk_weights[route]     = my_s / (sum + a.eps) * a.routed_scaling_factor;
                 slot[my_id * kMaxM + row] = static_cast<uint8_t>(lane);
+                if constexpr(kLocal)
+                    a.local.ids[route] =
+                        my_id >= a.local.expert_begin && my_id < a.local.expert_end ? my_id : -1;
             }
         }
         block_sync_lds();
@@ -200,7 +234,13 @@ struct RouterFinalizePhase
                 }
             }
             t.expert_count[e] = c;
-            cnt[j]            = c;
+            // kLocal: another rank's expert counts as idle in this rank's active list.
+            if constexpr(kLocal)
+            {
+                if(e < a.local.expert_begin || e >= a.local.expert_end)
+                    c = 0;
+            }
+            cnt[j] = c;
             local += c > 0 ? 1 : 0;
         });
 

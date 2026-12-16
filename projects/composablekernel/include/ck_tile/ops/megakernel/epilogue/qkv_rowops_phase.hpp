@@ -78,11 +78,13 @@ struct MkQkHeadOp
         // Partner lane holds element d +- 32; x is bf16-exact, so pack pairs for the shuffle.
         float p[kVec];
         static_for<0, kVec / 2, 1>{}([&](auto i) {
-            const uint32_t lo  = bit_cast<uint32_t>(x[2 * i.value]) >> 16;
-            const uint32_t hi  = bit_cast<uint32_t>(x[2 * i.value + 1]) & 0xFFFF0000u;
-            const uint32_t v   = warp_shuffle(lo | hi, static_cast<uint32_t>(get_lane_id() ^ 4));
-            p[2 * i.value]     = bit_cast<float>(v << 16);
-            p[2 * i.value + 1] = bit_cast<float>(v & 0xFFFF0000u);
+            // (x holds bf16 values, so the truncating conversion is exact)
+            const uint32_t lo = float_to_bf16_raw<bf16_rounding_mode::truncate>(x[2 * i.value]);
+            const uint32_t hi = float_to_bf16_raw<bf16_rounding_mode::truncate>(x[2 * i.value + 1]);
+            const uint32_t v =
+                warp_shuffle(lo | (hi << 16), static_cast<uint32_t>(get_lane_id() ^ 4));
+            p[2 * i.value]     = bf16_to_float_raw(static_cast<uint16_t>(v));
+            p[2 * i.value + 1] = bf16_to_float_raw(static_cast<uint16_t>(v >> 16));
         });
         const float sign = l < 4 ? -1.f : 1.f;
         float c[kVec], s[kVec];
@@ -203,12 +205,12 @@ struct MkQkvRowOpsPhase
         }
         else
         {
-            uint32x2_t v;
-            v[0] = mk_pack_fp8x4(
-                x[0] * inv_scale, x[1] * inv_scale, x[2] * inv_scale, x[3] * inv_scale);
-            v[1] = mk_pack_fp8x4(
-                x[4] * inv_scale, x[5] * inv_scale, x[6] * inv_scale, x[7] * inv_scale);
-            *c_style_pointer_cast<uint32x2_t*>(p) = v;
+            // The cache scale is not a power of two, so it is applied here and the conversion
+            // runs unscaled. k / k_scale may leave the fp8 range: clamp to +-448 (e4m3's largest
+            // value) first, so the store saturates whatever the conversion does on overflow.
+            fp32x8_t v = mk_to_fp32x8(x, inv_scale);
+            static_for<0, 8, 1>{}([&](auto i) { v[i.value] = clamp(v[i.value], -448.f, 448.f); });
+            *c_style_pointer_cast<fp8x8_t*>(p) = fp32x8_to_fp8x8(v, 1.f);
         }
     }
 
@@ -302,13 +304,10 @@ struct MkQkvRowOpsEpilogue
     CK_TILE_DEVICE static void Store(const Args& a, index_t m, index_t n, const float (&v)[8])
     {
         float x[8];
-        uint32x4_t packed;
-        static_for<0, 4, 1>{}([&](auto i) {
-            const uint16_t lo  = small_m::bf16_rne_bits(v[2 * i.value]);
-            const uint16_t hi  = small_m::bf16_rne_bits(v[2 * i.value + 1]);
-            packed[i.value]    = static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
-            x[2 * i.value]     = small_m::bf16_bits_to_float(lo);
-            x[2 * i.value + 1] = small_m::bf16_bits_to_float(hi);
+        bf16x8_t packed;
+        static_for<0, 8, 1>{}([&](auto i) {
+            packed[i.value] = float_to_bf16<small_m::kRounding>(v[i.value]);
+            x[i.value]      = type_convert<float>(packed[i.value]);
         });
         const index_t head = n / Ops::kHeadDim;
         const index_t lane = (n % Ops::kHeadDim) / MkQkHeadOp::kVec;
@@ -317,7 +316,7 @@ struct MkQkvRowOpsEpilogue
         {
             auto* dst = const_cast<bf16_t*>(a.ops.qkvg) +
                         static_cast<long_index_t>(m) * a.ops.qkvg_stride + n;
-            *c_style_pointer_cast<uint32x4_t*>(dst) = packed;
+            *c_style_pointer_cast<bf16x8_t*>(dst) = packed;
             if(head >= Ops::kHeadRowsPerToken)
                 return; // gate head: stays in qkvg
         }

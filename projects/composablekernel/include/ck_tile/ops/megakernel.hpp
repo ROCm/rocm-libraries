@@ -22,6 +22,7 @@
 #include "ck_tile/ops/megakernel/megakernel_xgpu.hpp"
 #include "ck_tile/ops/megakernel/moe/moe_expert_phases.hpp"
 #include "ck_tile/ops/megakernel/moe/moe_fanout.hpp"
+#include "ck_tile/ops/megakernel/moe/moe_spec_prefetch.hpp"
 #include "ck_tile/ops/megakernel/moe/mx_expert_gemv.hpp"
 #include "ck_tile/ops/megakernel/moe/route_table.hpp"
 #include "ck_tile/ops/megakernel/router/router.hpp"

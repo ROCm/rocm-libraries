@@ -417,7 +417,28 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
     const int M = d.M, H = d.s.H, P = d.s.P, I = d.s.I, E = d.s.E, W = d.world;
     const int QH = d.s.QH, KVH = d.s.KVH, QHr = d.QHr(), KVHr = d.KVHr(), NQ = d.NQkvg();
     const int NR = d.NQkvgR(), R = M * kTopK;
-    const RankDump& g0 = run.ranks[0];
+    // L67_EP_LAYOUT (run.info.ep): rank r holds the experts [r E / W, (r + 1) E / W) and only
+    // its own routes' rows of z and y. The checks below read the MoE's tensors of "rank 0": with
+    // that layout it is rank 0 with every route's z, zs and y row taken from the rank that holds
+    // the route's expert.
+    const bool ep = run.info.ep;
+    const int Er  = E / W;
+    RankDump merged;
+    if(ep)
+    {
+        merged = run.ranks[0];
+        for(int rt = 0; rt < R; ++rt)
+        {
+            const int e = merged.topk_ids[rt];
+            if(e < 0 || e >= E)
+                continue;
+            const RankDump& g = run.ranks[e / Er];
+            std::copy_n(&g.z[size_t(rt) * I], I, &merged.z[size_t(rt) * I]);
+            std::copy_n(&g.zs[size_t(rt) * (I / 32)], I / 32, &merged.zs[size_t(rt) * (I / 32)]);
+            std::copy_n(&g.y[size_t(rt) * P], P, &merged.y[size_t(rt) * P]);
+        }
+    }
+    const RankDump& g0 = ep ? merged : run.ranks[0];
     int fails          = 0;
 
     // ---- rank consistency: replicated tensors must be bit-identical on every rank
@@ -441,8 +462,16 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
             cmp("topk", g.topk_ids == g0.topk_ids && g.topk_w == g0.topk_w);
             cmp("p", g.p == g0.p);
             cmp("pq", g.pq == g0.pq && g.ps == g0.ps);
-            cmp("z", g.z == g0.z && g.zs == g0.zs);
-            cmp("y", g.y == g0.y);
+            if(ep)
+            {
+                // z and y are a rank's own routes; the whole unpooler runs on every rank.
+                cmp("unpooler output", g.upart == g0.upart);
+            }
+            else
+            {
+                cmp("z", g.z == g0.z && g.zs == g0.zs);
+                cmp("y", g.y == g0.y);
+            }
             cmp("acc", g.acc == g0.acc);
             cmp("out", g.out == g0.out);
         }
@@ -632,6 +661,9 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
             fails += c.report();
         }
         // 5 / 18: all-reduce + post norm + residual gate (+ next norm), 59's range check.
+        // Ranks whose partials a stage's all-reduce adds: all of them, or one where the stage's
+        // input is whole on every rank (L67_EP_LAYOUT: the unpooler's output).
+        int reduce_ranks    = W;
         auto residual_check = [&](const char* nx,
                                   const char* nh,
                                   bool scaled,
@@ -649,7 +681,7 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
                 for(int n = 0; n < H; ++n)
                 {
                     float s = 0.f; // fp32, rank order, as the all-reduce
-                    for(int r = 0; r < W; ++r)
+                    for(int r = 0; r < reduce_ranks; ++r)
                         s += (run.ranks[r].*part)[size_t(i) * H + n];
                     sum[n] = s;
                 }
@@ -713,18 +745,53 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
             const int bad =
                 router_ref::compare_topk(ref_route, g0.topk_ids, g0.topk_w, 1e-5, 1e-5, &ties);
             const auto t = router_ref::build_route_table(g0.topk_ids, M, kTopK, E, M);
-            bool tab =
-                g0.num_active[0] == t.num_active && g0.count == t.count && g0.active == t.active;
-            for(int e = 0; e < E && tab; ++e)
-                for(int j = 0; j < t.count[e]; ++j)
-                    tab = tab && g0.routes[size_t(e) * M + j] == t.routes[size_t(e) * M + j];
+            bool tab     = true;
+            if(!ep)
+            {
+                tab = g0.num_active[0] == t.num_active && g0.count == t.count &&
+                      g0.active == t.active;
+                for(int e = 0; e < E && tab; ++e)
+                    for(int j = 0; j < t.count[e]; ++j)
+                        tab = tab && g0.routes[size_t(e) * M + j] == t.routes[size_t(e) * M + j];
+            }
+            else
+            {
+                // Expert parallel: every rank holds its view. The counts and routes are those of
+                // every expert; the active list is the rank's experts that got a route, then the
+                // others, ascending; ids_local is the route's expert where it is the rank's.
+                for(int r = 0; r < W; ++r)
+                {
+                    const RankDump& g = run.ranks[r];
+                    const int lo = r * Er, hi = lo + Er;
+                    auto act = t.active;
+                    act.clear();
+                    auto idle = act;
+                    for(int e = 0; e < E; ++e)
+                        (t.count[e] > 0 && e >= lo && e < hi ? act : idle).push_back(e);
+                    const int n_act = int(act.size());
+                    act.insert(act.end(), idle.begin(), idle.end());
+                    bool ok = g.num_active[0] == n_act && g.count == t.count && g.active == act &&
+                              g.ids_local.size() == size_t(R);
+                    for(int e = 0; e < E && ok; ++e)
+                        for(int j = 0; j < t.count[e]; ++j)
+                            ok = ok && g.routes[size_t(e) * M + j] == t.routes[size_t(e) * M + j];
+                    for(int rt = 0; rt < R && ok; ++rt)
+                    {
+                        const int e = g0.topk_ids[rt];
+                        ok          = g.ids_local[rt] == (e >= lo && e < hi ? e : -1);
+                    }
+                    if(!ok)
+                        std::printf("  rank %d: its view of the route table is wrong\n", r);
+                    tab = tab && ok;
+                }
+            }
             std::printf("  %-26s %d rows bad, %d near-ties accepted; route table %s; %d active "
                         "experts  %s\n",
                         "7 router top-8",
                         bad,
                         ties,
                         tab ? "consistent" : "INCONSISTENT",
-                        g0.num_active[0],
+                        ep ? int(t.num_active) : int(g0.num_active[0]),
                         bad == 0 && tab ? "ok" : "FAIL");
             fails += bad != 0 || !tab;
         }
@@ -765,7 +832,7 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
                     for(int j = 0; j < 32; ++j)
                         amax = std::max(amax,
                                         std::fabs(bf16_float(g0.pn[size_t(i) * P + 32 * b + j])));
-                    const uint32_t e = ck_tile::mk_mx_scale_e8m0<8>(amax);
+                    const uint32_t e = ck_tile::mk_mx_scale_e8m0<8>(amax).get();
                     cs(g0.ps[size_t(i) * (P / 32) + b], double(e), 0, long(i) * (P / 32) + b);
                     const double sc = std::ldexp(1.0, int(g0.ps[size_t(i) * (P / 32) + b]) - 127);
                     for(int j = 0; j < 32; ++j)
@@ -851,12 +918,65 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
                        long(i) * P + n);
             }
             fails += cz.report() + cy.report() + ca.report();
+            if(ep)
+            {
+                // Expert parallel: a rank's partial is the sum over its own routes of the row, in
+                // slot order (combine_row with the other routes' weights 0); acc is the bf16 of
+                // the partials' fp32 sum in rank order, as the all-reduce adds them.
+                Check cp("16 combine partial (rank)"), cr("16 ar_acc acc (all-reduce)");
+                for(int i = 0; i < M; ++i)
+                {
+                    for(size_t e = 0; e < yg.size(); ++e)
+                        yg[e] = bf16_float(g0.y[size_t(i) * kTopK * P + e]);
+                    for(int r = 0; r < W; ++r)
+                    {
+                        for(int s = 0; s < kTopK; ++s)
+                        {
+                            const int e = g0.topk_ids[size_t(i) * kTopK + s];
+                            wts[s]      = e >= 0 && e < E && e / Er == r
+                                              ? g0.topk_w[size_t(i) * kTopK + s]
+                                              : 0.0;
+                        }
+                        combine_row(d, m, yg.data(), wts.data(), accr.data(), mag.data());
+                        for(int n = 0; n < P; ++n)
+                            cp(run.ranks[r].accp[size_t(i) * P + n],
+                               accr[n],
+                               mag[n] * std::ldexp(1.0, -7) +
+                                   std::fabs(accr[n]) * std::ldexp(1.0, -8),
+                               long(r) * M * P + long(i) * P + n);
+                    }
+                    for(int n = 0; n < P; ++n)
+                    {
+                        float s = 0.f;
+                        for(int r = 0; r < W; ++r)
+                            s += run.ranks[r].accp[size_t(i) * P + n];
+                        const float ref = round_bf16(s);
+                        cr(bf16_float(g0.acc[size_t(i) * P + n]),
+                           ref,
+                           std::fabs(ref) * std::ldexp(1.0, -7),
+                           long(i) * P + n);
+                    }
+                }
+                fails += cp.report() + cr.report();
+            }
         }
         {
             // 17: unpooler partial per rank (fp32 out, as stage 4).
             Check c("17 unpooler partial (fp32)");
             const auto acc = widen(g0.acc.data(), g0.acc.size());
-            for(int r = 0; r < W; ++r)
+            if(ep)
+            {
+                // Expert parallel: every rank runs the whole unpooler on the reduced acc.
+                const auto go_ = gemm_ref(acc, M, P, P, 0, m.w_unpool, H, P, 0, 0);
+                for(int r = 0; r < W; ++r)
+                    for(size_t e = 0; e < go_.y.size(); ++e)
+                        c(run.ranks[r].upart[e],
+                          go_.y[e],
+                          go_.mag[e] * std::ldexp(1.0, -14) +
+                              std::fabs(go_.y[e]) * std::ldexp(1.0, -22),
+                          long(r) * M * H + long(e));
+            }
+            for(int r = 0; r < W && !ep; ++r)
             {
                 std::vector<double> y, mag;
                 {
@@ -874,6 +994,7 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
             fails += c.report();
         }
         const auto gx1 = widen(g0.x1.data(), g0.x1.size());
+        reduce_ranks   = ep ? 1 : W;
         fails += residual_check("18 out (post_ff+gate)",
                                 nullptr,
                                 true,
@@ -1091,8 +1212,8 @@ int check_layer(const LayerDims& d, const HostModel& m, const DeviceRun& run, bo
                 float amax     = 0;
                 for(int j = 0; j < 32; ++j)
                     amax = std::max(amax, std::fabs(v[j]));
-                const uint32_t e = ck_tile::mk_mx_scale_e8m0<8>(amax);
-                const float inv  = ck_tile::mk_mx_inv_scale(e);
+                const uint32_t e = ck_tile::mk_mx_scale_e8m0<8>(amax).get();
+                const float inv  = std::ldexp(1.f, 127 - static_cast<int>(e));
                 const double sc  = std::ldexp(1.0, int(e) - 127);
                 for(int j = 0; j < 32; ++j)
                     pq_rows[i][32 * b + j] =

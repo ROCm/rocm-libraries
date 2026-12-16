@@ -39,7 +39,6 @@
 namespace {
 
 using index_t = ck_tile::index_t;
-using ck_tile::moe_mx::bf16_rne_bits;
 using ck_tile::moe_mx::bf16_round;
 
 constexpr index_t kDim = 4096; // P (moe_hidden) = I (expert intermediate) = 4096
@@ -212,7 +211,7 @@ int run(const ck_tile::ArgParser& arg)
     const moe_host::Mxfp4Matrix Wd = moe_host::random_mxfp4(size_t(E) * P, I, rng);
     std::vector<uint16_t> norm_w(P);
     for(auto& v : norm_w)
-        v = bf16_rne_bits(0.1f * nd(rng));
+        v = ck_tile::float_to_bf16_raw<ck_tile::moe_mx::kRounding>(0.1f * nd(rng));
 
     const index_t max_m = M;
     const HostRoutes hr = make_routes(M, top_k, E, pool, max_m, rng);

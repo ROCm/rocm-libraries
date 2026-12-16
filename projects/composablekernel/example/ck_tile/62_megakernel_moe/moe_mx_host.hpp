@@ -70,11 +70,10 @@ inline void quantize_row_mxfp8(const float* x, index_t K, uint8_t* q, uint8_t* s
         float amax = 0;
         for(index_t i = 0; i < 32; ++i)
             amax = std::max(amax, std::fabs(x[32 * b + i]));
-        const uint32_t sbits = ck_tile::moe_mx::mx_scale_bits<ck_tile::fp8_t>(amax);
-        const float inv      = ck_tile::bit_cast<float>((254u << 23) - sbits);
-        scale[b]             = static_cast<uint8_t>(sbits >> 23);
+        const float s = ck_tile::moe_mx::mx_scale<ck_tile::fp8_t>(amax);
+        scale[b]      = ck_tile::type_convert<ck_tile::e8m0_t>(s).get();
         for(index_t i = 0; i < 32; ++i)
-            q[32 * b + i] = double_to_e4m3(x[32 * b + i] * inv);
+            q[32 * b + i] = double_to_e4m3(x[32 * b + i] / s);
     }
 }
 

@@ -139,26 +139,29 @@ struct f8f6f4_format<pk_fp4_t>
     static constexpr int value = 4; // E2M1
 };
 
-/// e8m0 scale for an MX block whose largest magnitude is @p amax, as cast_tile_mx_wmma rounds it:
-/// the smallest power of two >= amax / max(T), at least 2^-126. Returns the float's bits.
+/// The scale of an MX block whose largest magnitude is @p amax, as ck_tile's cast_tile_mx_wmma
+/// computes it (ops/fmha/block/cast_tile_mx.hpp; it is not a separate function there): the
+/// smallest power of two >= amax / max(T), at least 2^-126 (an all-zero block would round to
+/// 0, which is not an e8m0 value). type_convert<e8m0_t> of it is the stored scale byte.
 template <typename T>
-CK_TILE_HOST_DEVICE uint32_t mx_scale_bits(float amax)
+CK_TILE_HOST_DEVICE float mx_scale(float amax)
 {
+    // A literal: type_convert<float>(numeric<T>::max()) is not constexpr.
     constexpr float rcp_max = 1.0f / (std::is_same_v<T, fp8_t> ? 448.0f : 57344.0f);
-    const uint32_t b        = (bit_cast<uint32_t>(amax * rcp_max) + 0x007FFFFFu) & 0x7F800000u;
-    return b < 0x00800000u ? 0x00800000u : b;
+    const float scale =
+        bit_cast<float>((bit_cast<uint32_t>(amax * rcp_max) + numeric_traits<float>::mant_mask) &
+                        numeric_traits<float>::head_mask);
+    return max(scale, numeric<float>::min());
 }
 
-/// Round to bf16, nearest even (ck_tile's default bf16 conversion truncates). Returns the bits.
-CK_TILE_HOST_DEVICE uint16_t bf16_rne_bits(float f)
-{
-    const uint32_t u = bit_cast<uint32_t>(f);
-    return static_cast<uint16_t>((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
-}
+/// The bf16 the MoE phases store and round through: round to nearest even, ck_tile's
+/// bf16_rounding_mode::standard (its default float -> bf16 conversion truncates).
+inline constexpr bf16_rounding_mode kRounding = bf16_rounding_mode::standard;
 
+/// fp32 -> bf16 (nearest even) -> fp32.
 CK_TILE_HOST_DEVICE float bf16_round(float f)
 {
-    return bit_cast<float>(static_cast<uint32_t>(bf16_rne_bits(f)) << 16);
+    return type_convert<float>(float_to_bf16<kRounding>(f));
 }
 
 /// One wave's share of an expert GEMV: kNumMats weight matrices (gate and up share the tokens)

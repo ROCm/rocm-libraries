@@ -23,7 +23,7 @@ namespace small_m_host {
 using index_t = ck_tile::index_t;
 namespace sm  = ck_tile::small_m;
 
-inline float bf(uint16_t b) { return sm::bf16_bits_to_float(b); }
+inline float bf(uint16_t b) { return ck_tile::bf16_to_float_raw(b); }
 
 inline std::vector<uint16_t> random_bf16(size_t n, float sigma, uint64_t seed)
 {
@@ -31,7 +31,7 @@ inline std::vector<uint16_t> random_bf16(size_t n, float sigma, uint64_t seed)
     std::normal_distribution<float> dist(0.f, sigma);
     std::vector<uint16_t> v(n);
     for(auto& x : v)
-        x = sm::bf16_rne_bits(dist(rng));
+        x = ck_tile::float_to_bf16_raw<sm::kRounding>(dist(rng));
     return v;
 }
 
@@ -320,7 +320,7 @@ bool selftest(const char* name, uint64_t seed)
                 const auto yf = emulate<Phase>(x, w, M, N, K, S, epi);
                 std::vector<uint16_t> y(yf.size());
                 for(size_t i = 0; i < y.size(); ++i)
-                    y[i] = sm::bf16_rne_bits(yf[i]);
+                    y[i] = ck_tile::float_to_bf16_raw<sm::kRounding>(yf[i]);
                 std::vector<index_t> rows(M);
                 for(index_t r = 0; r < M; ++r)
                     rows[r] = r;
