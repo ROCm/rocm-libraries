@@ -118,8 +118,9 @@ struct GemmPipelineAgBgCrCompTDMProducerConsumer
     static constexpr bool UsePersistentKernel = Problem::Traits::UsePersistentKernel;
     // Read by the kernels that host the TDM pipelines. The NumSlots ring always multi-buffers
     // LDS (Problem::DoubleSmemBuffer is not consulted), and cluster launch is rejected below.
-    static constexpr bool DoubleSmemBuffer = true;
-    static constexpr bool UseClusterLaunch = false;
+    static constexpr bool DoubleSmemBuffer         = true;
+    static constexpr bool UseClusterLaunch         = false;
+    static constexpr bool kSupportsGroupedCShuffle = true;
 
     // TDM vectorises internally and handles ragged extents, so launch checks do not apply.
     static constexpr bool skipCheckValidLaunchParams = true;

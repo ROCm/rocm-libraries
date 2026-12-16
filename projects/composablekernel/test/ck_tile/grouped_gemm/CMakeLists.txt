@@ -65,8 +65,8 @@ if(GPU_TARGETS MATCHES "gfx9|gfx11|gfx12|amdgcnspirv")
         endif()
     endif()
 
-    # TDM (tensor data mover) grouped GEMM pipelines (CompTDMV1 / CompTDMV2 with
-    # TdmEpilogue) are gfx1250-only. The kernel static_asserts non-persistent,
+    # TDM grouped GEMM with TDM or CShuffle stores is gfx1250-only.
+    # The kernel static_asserts non-persistent,
     # non-cluster launch and no D tensors; split-K is rejected at runtime.
     if(GPU_TARGETS MATCHES "gfx125")
         add_gtest_executable(test_ck_tile_grouped_gemm_tdm_wmma test_grouped_gemm_tdm_wmma.cpp)

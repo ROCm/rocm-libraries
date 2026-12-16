@@ -31,9 +31,18 @@ TYPED_TEST(TEST_CKTILE_GGEMM_TDM_SUITE_NAME, RaggedMN)
 {
     const int group_count     = 4;
     const std::vector<int> Ms = {8, 200, 72, 136};
-    const std::vector<int> Ns = {264, 40, 8, 1000};
+    std::vector<int> Ns       = {264, 40, 8, 1000};
     const std::vector<int> Ks = {128, 256, 384, 128};
 
+    if constexpr(TestFixture::UseCShuffle)
+    {
+        // One bad group must reject the complete launch, even when its N is vector-aligned.
+        using Args = typename TestFixture::grouped_gemm_kargs;
+        const Args aligned{nullptr, nullptr, {}, nullptr, 1, 8, 256, 128, 128, 128, {}, 256};
+        const Args ragged{nullptr, nullptr, {}, nullptr, 1, 8, 264, 128, 128, 128, {}, 264};
+        EXPECT_FALSE(this->IsTdmArgumentSupported({aligned, ragged, aligned}));
+        Ns = {256, 64, 64, 1024};
+    }
     this->RunOnDevice(Ms, Ns, Ks, group_count);
 }
 
@@ -105,7 +114,7 @@ TYPED_TEST(TEST_CKTILE_GGEMM_TDM_SUITE_NAME, NegativeKRejected)
     }
 }
 
-// TdmEpilogue has no atomic path, so split-K must be rejected on the host. The same
+// Grouped TDM rejects split-K even with a split-K-capable store. The same
 // descriptors with k_batch = 1 must be accepted on a gfx125 device, so the rejection is
 // attributable to k_batch. IsSupportedArgument checks k_batch before querying the device.
 TYPED_TEST(TEST_CKTILE_GGEMM_TDM_SUITE_NAME, SplitKRejected)
