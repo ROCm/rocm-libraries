@@ -171,10 +171,11 @@ if(SUPPORT_MPI)
   if(TARGET rocalution_objects)
     set(ROCALUTION_TEST_HAS_COMPLEX "${BUILD_SUPPORT_COMPLEX}")
   else()
-    # The clients-only build option need not match the installed library. Link
-    # against its explicit instantiation without running the probe or starting MPI.
     include(CheckCXXSourceCompiles)
     include(CMakePushCheckState)
+
+    # Check the installed library for complex support without starting MPI.
+    # The clients-only build option need not match the installed library.
     function(rocalution_check_installed_complex)
       cmake_reset_check_state()
       set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)

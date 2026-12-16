@@ -394,15 +394,16 @@ namespace rocalution
         if(this->relative_baseline_ == 0.0)
         {
             LOG_INFO("IterationControl " << criterion << " criteria has been reached: res norm="
-                                         << std::abs(this->current_res_) << "; iter="
-                                         << this->iteration_);
+                                         << std::abs(this->current_res_)
+                                         << "; iter=" << this->iteration_);
         }
         else
         {
-            LOG_INFO("IterationControl " << criterion << " criteria has been reached: res norm="
-                                         << std::abs(this->current_res_) << "; rel val="
-                                         << this->current_res_ / this->relative_baseline_
-                                         << "; iter=" << this->iteration_);
+            LOG_INFO("IterationControl "
+                     << criterion
+                     << " criteria has been reached: res norm=" << std::abs(this->current_res_)
+                     << "; rel val=" << this->current_res_ / this->relative_baseline_
+                     << "; iter=" << this->iteration_);
         }
     }
     // LCOV_EXCL_STOP
