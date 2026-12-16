@@ -11,10 +11,11 @@ runs only; the knob reference is in `library/builders/common/README.md`.
   gfx950 with 256 compute units, one node per architecture, one allocation each. LLVM 22
   flavor, Python engine, torch imported first; code objects were exported on a login
   node and loaded on the measuring node.
-- Code: baseline is the exp2_fast stack this branch sits on (9b6c9272b4b); the knob code
-  was exported at the branch's knob commit and the later commits before the flip touch
-  tests only. The harness and the raw per-attempt data are not in the repository; they
-  are attached to the ticket.
+- Code: baseline is the exp2_fast stack this branch sits on (9b6c9272b4b); the code
+  objects were exported at the commit that added the knob, its selection seam, tests and
+  docs. The commits between that export and the flip touch tests and the native engine
+  only; the Python builders are unchanged. The harness and the raw per-attempt data are
+  not in the repository; they are attached to AICK-2732.
 - Step 0 (the existing mask options `use_transposed_mask_once`, `use_transposed_invariant_hoist`
   and `use_transposed_mask_limit`, enumerated per representative shape): the only
   combination that was legal, off in the default and cheaper in static KV-loop VALU
@@ -43,7 +44,7 @@ runs only; the knob reference is in `library/builders/common/README.md`.
   bodies measured with at least 4 shapes, and a body whose knob-on code object gains
   scratch, VGPR or SGPR spill (lane spill included) is disqualified before timing.
 - Counting unit: a "body" is the resolved kernel family, named without its block size
-  (the D6 reading: shapes of a body count across the block sizes it was measured at).
+  (shapes of a body count across the block sizes it was measured at).
   The shipped table is finer than the count: it is keyed by block size and group size,
   so an adopted body is on only at the block sizes listed below. Shapes per adopted
   body and block size, in the order of the table rows below: D64 bf16 and fp16 ring
@@ -112,9 +113,10 @@ keep the single-shape D128 block-size-64 variant off.
   and the varlen cohort are losses; D64 causal is neutral or a loss. The knob ships on
   gfx950 default off.
 - Existing mask phase split (recorded, not flipped by this knob): on gfx942 bf16 D128 causal
-  (single sequence and varlen) it is ahead of both the default and the knob. On gfx950 it
-  is ahead of both for D64 bf16 causal, D64 fp16 varlen and D128 causal. These are
-  candidates for a split-default change, outside this knob.
+  (single sequence and varlen) it is ahead of both the default and the knob, and on gfx942
+  bf16 D64 causal it is within about half a percent of the knob (ahead on the point
+  estimate). On gfx950 it is ahead of both for D64 bf16 causal, D64 fp16 varlen and
+  D128 causal. These are candidates for a split-default change, outside this knob.
 
 ## Not covered
 
