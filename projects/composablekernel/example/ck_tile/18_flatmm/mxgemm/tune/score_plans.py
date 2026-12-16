@@ -46,7 +46,7 @@ def load(path):
 PARTIAL = []
 
 
-def make_rule(grid, split=294912, wave=8, e_ap=8, pairs_sp=2048, e_sp=8, i_sp=4096):
+def make_rule(grid, split=147456, wave=8, e_ap=8, pairs_sp=2048, e_sp=8, i_sp=4096):
     """The helper's rule with its thresholds as parameters; the defaults are the current helper's
     (choose_mx_moe_layer_plan). split: the atomic combine up to split / grid pairs."""
     def rule(s, t):
@@ -111,7 +111,7 @@ def main():
         tv = alld[(s, t)]
         print(f"  {s} {t:>4} tokens: picks {NAME[rule(s, t)]}, {v * 100:.1f}% slower than "
               f"{NAME[PLANS[tv.index(min(tv))]]}")
-    print("(Fitted: 96 CUs worst 14.0%, mean 0.88%, hold-out 10.5%; 256 CUs 6.2%, 0.54%, 1.4%.)")
+    print("(Fitted: 96 CUs worst 14.0%, mean 1.12%, hold-out 10.5%; 256 CUs worst 8.5%, mean 0.47%.)")
 
     # Refit: same rule family, thresholds free; rank by worst then mean regret on the fit shapes.
     res = []
@@ -126,7 +126,7 @@ def main():
     for w2, m2, p in res[:8]:
         hw, _ = summary(regrets(ho, make_rule(a.grid, *p)))
         print(f"  {p}: fit worst {w2 * 100:.1f}%, mean {m2 * 100:.2f}%; hold-out worst {hw * 100:.1f}%")
-    print("  current: (294912, 8, 8, 2048, 8, 4096)")
+    print("  current: (147456, 8, 8, 2048, 8, 4096)")
 
     if a.ref:
         ref = {**load(os.path.join(a.ref, "plan_sweep_fp4xfp4.log")),

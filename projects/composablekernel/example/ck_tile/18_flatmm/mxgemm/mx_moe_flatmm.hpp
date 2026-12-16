@@ -743,9 +743,9 @@ struct MxMoeLayerPlan
 
 // Picks the faster plan for a layer from crossovers measured on gfx1250 with 96 and 256 CUs (7
 // shapes: 8 to 256 experts, top-k 2 to 8, hidden 2048 to 7168, intermediate 768 to 7168; 1 to
-// 1024 tokens; worst pick 14% slower than the best plan with 96 CUs, 6.2% with 256; 0.9% and
+// 1024 tokens; worst pick 14% slower than the best plan with 96 CUs, 8.5% with 256; 1.1% and
 // 0.5% on average):
-// - Atomic combine up to 294912 / grid (token, slot) pairs (1024 with 96 CUs, 384 with 256);
+// - Atomic combine up to 147456 / grid (token, slot) pairs (512 with 96 CUs, 192 with 256);
 //   past that its atomics cost more than the per-slot store and the combine launch. With fewer
 //   CUs the atomics stay cheaper for longer.
 // - Persistent with the atomic combine when its tasks fit in an eighth of the resident grid (a
@@ -767,7 +767,7 @@ choose_mx_moe_layer_plan(int experts, int num_tokens, int topk, int hidden, int 
     using PKargs = decltype(P::MakeKargs(std::declval<Args>(), std::declval<Args>(), nullptr));
     const int pairs = num_tokens * topk;
     const int grid  = P::template MaxResidentWorkgroups<PKargs>();
-    if(std::int64_t(pairs) * grid <= 294912)
+    if(std::int64_t(pairs) * grid <= 147456)
     {
         const int row_tiles = std::min(experts, pairs) + pairs / MXMoeFlatmmConfig::M_Tile;
         const int tasks     = row_tiles * (2 * inter / MXMoeGateUpFlatmmConfig::N_Tile +
