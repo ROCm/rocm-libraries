@@ -79,13 +79,12 @@ bool ConvDirectDepthwiseFwd2D::IsApplicable(const ExecutionContext& ctx,
     if(!ctx.use_hip_kernels)
         return false;
 
-    // RDNA3, RDNA3.5 and RDNA4 only. The CDNA parts, gfx125X among them, reach
-    // this shape class through the XDLOPS grouped path, which is tuned for them.
-    // Hence the family prefixes rather than a bare "gfx12", which would also
-    // match gfx125X.
+    // Match RDNA families explicitly. A bare "gfx12" also matches gfx125X,
+    // which uses the CDNA grouped XDLOPS path.
     const std::string dev_name = ctx.GetStream().GetDeviceName();
-    if(!StartsWith(dev_name, "gfx110") && !StartsWith(dev_name, "gfx115") &&
-       !StartsWith(dev_name, "gfx120"))
+    if(!StartsWith(dev_name, "gfx101") && !StartsWith(dev_name, "gfx103") &&
+       !StartsWith(dev_name, "gfx110") && !StartsWith(dev_name, "gfx115") &&
+       !StartsWith(dev_name, "gfx117") && !StartsWith(dev_name, "gfx120"))
         return false;
 
     if(!problem.Is2d())

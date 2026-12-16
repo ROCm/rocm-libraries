@@ -55,8 +55,8 @@ auto GetConvTestCases(miopenDataType_t datatype)
 const auto& GetTestParams()
 {
     static const auto params = [] {
-        auto p = miopen::unit_tests::UnitTestConvSolverParams(Gpu::gfx110X | Gpu::gfx115X |
-                                                              Gpu::gfx120X);
+        auto p = miopen::unit_tests::UnitTestConvSolverParams(
+            Gpu::gfx103X | Gpu::gfx110X | Gpu::gfx115X | Gpu::gfx117X | Gpu::gfx120X);
         return p;
     }();
     return params;
@@ -91,7 +91,8 @@ using GPU_UnitTestConvSolverConvDirectDepthwiseFwd2D_FP32  = GPU_UnitTestConvSol
 
 using CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDevApplicabilityFwd_NONE =
     CPU_UnitTestConvSolverDevApplicabilityFwd_NONE;
-using CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DFilterBounds_NONE = testing::TestWithParam<int>;
+using CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DFilterBounds_NONE =
+    testing::TestWithParam<DevDescription>;
 
 TEST_P(GPU_UnitTestConvSolverConvDirectDepthwiseFwd2D_FP16, ConvDirectDepthwiseFwd2D)
 {
@@ -114,12 +115,11 @@ TEST_P(CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDevApplicabilityFwd_NONE,
     this->RunTest(miopen::solver::conv::ConvDirectDepthwiseFwd2D{});
 }
 
-// Both sides of each filter bound, on a mocked gfx1151 so the result does not depend
-// on the host GPU. Most rejected shapes are ones the kernel would spill on.
+// Exercise gfx1010 directly because the shared test device list has no gfx101X entry.
 TEST_P(CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DFilterBounds_NONE, ConvDirectDepthwiseFwd2D)
 {
-    auto gfx1151 = MockHandle{DevDescription{"gfx1151", 20, 32}, true};
-    auto ctx     = miopen::ExecutionContext{&gfx1151};
+    auto handle = MockHandle{GetParam(), true};
+    auto ctx    = miopen::ExecutionContext{&handle};
 
     // General bound: extent 7 within kMaxWindowRegs. 7x7 at stride 2 and dilation 2
     // needs 244 window slots.
@@ -167,4 +167,5 @@ INSTANTIATE_TEST_SUITE_P(Quick,
 
 INSTANTIATE_TEST_SUITE_P(Quick,
                          CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DFilterBounds_NONE,
-                         testing::Values(0));
+                         testing::Values(DevDescription{"gfx1010", 20, 32},
+                                         DevDescription{"gfx1151", 20, 32}));
