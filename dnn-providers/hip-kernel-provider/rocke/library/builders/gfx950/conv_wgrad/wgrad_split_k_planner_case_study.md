@@ -203,11 +203,14 @@ F_it = 2*tm*tn*tk                     B_it = (min(tm,M) + min(tn,N)) * tk * byte
 
 tau(a)  = 1 + max(a*F_it/F, a*B_it/B)                 a = resident CTAs per CU
 t(s,r)  = floor(C/P) * i * tau(P/num_CUs) + [C mod P > 0] * i * tau(ceil((C mod P)/num_CUs))
-        + c*C + C*min(tm,M)*min(tn,N)*4/A_r + setup_r
+        + c*C + C*min(tm,M)*min(tn,N)*4/A_r + setup_r          (s > 1)
+t(1)    = the same without the A_r and setup_r terms            (unsplit: no reduction)
 setup_atomic    = dW_bytes / Fill
 setup_workspace = (2 * R * G*M*N*4 + dW_bytes) / Fill        (R workspace copies)
-choice  = argmin over s in {1} U D(cap) and the buildable reductions r
-cap     = min(max_split_k, kt, 65535 // G_z, A_cap for the 16-bit atomic)
+cap     = min(max_split_k, kt, 65535 // G_z)
+cap_r   = min(cap, A_cap) for the 16-bit atomic;  cap_r = cap for the workspace
+choice  = argmin of t(s, r) over each buildable reduction r and s in D(cap_r),
+          and of t(1) when the instance may run unsplit
 ```
 
 `D(cap)` is `_degrees` in `kernels/conv/split_k_planner.py`: the powers of two
@@ -215,11 +218,16 @@ up to `cap` plus the off-ladder degrees of Finding 6 (divisors and multiples of
 the CU count, the smallest degree per K-iteration count, the degrees that end a
 dispatch round; XCD-aligned ones only on a grouped launch). An off-ladder
 degree wins only when it beats the best ladder degree by `ladder_margin` (5%).
-`max_split_k` is the model's largest fitted degree, 1024. `G_z` is the number
-of groups on the grid's z axis (`z_batch`: `groups / group_merge`), which the
-split multiplies into z. `A_cap` caps the 16-bit atomic alone (the workspace
-reduction has no such cap): `wgrad_atomic_16bit_max_split_k(arch)`, 64 on
-gfx950 wgrad and 128 for dgrad and every other arch.
+`max_split_k` is the model's largest fitted degree, 1024
+(`SplitKCostModel.max_split_k`). `G_z` is the number of groups on the grid's z
+axis (`z_batch`), which the split multiplies into z: `groups / group_merge`
+for wgrad, and 1 for dgrad, whose groups ride grid y. `A_cap` is the 16-bit
+atomic reduction's own cap, `SplitKReduction.max_split_k` (the workspace
+reduction has none): `wgrad_atomic_16bit_max_split_k(arch)`, 64 on gfx950
+wgrad and 128 for dgrad and every other arch. `A_r` is reduction `r`'s
+atomic-add throughput in bytes per `L` for its accumulation dtype
+(`SplitKCostModel.atomic_bytes_per_latency`: fp32 for the workspace, the
+16-bit dtype for the packed atomic), a fitted constant unrelated to `A_cap`.
 
 The letters above are the model's (`C` CTAs, `c` the per-CTA cost, `K` the GEMM
 reduction length, `R` workspace copies, `B` the load throughput). They are not
@@ -327,7 +335,10 @@ python -m benchmarks.common.split_k_cost_fit fit --logs sweep_logs --arch gfx950
 ```
 
 `fit` prints the held-out comparison against the CK formula and the fitted
-`SplitKCostModel(...)` literal for `_COST_MODELS`. For the ladder margin, sweep
+`SplitKCostModel(...)` literal for `_COST_MODELS`. `split_k_cost_fit` now caps
+16-bit atomic curves at 64 on gfx950 wgrad, so a refit reflects that cap and
+will not reproduce the Results table above, which was measured at 128 (see
+Caveats). For the ladder margin, sweep
 a shape subset off the ladder too and score it:
 
 ```bash
