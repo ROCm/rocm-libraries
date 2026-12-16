@@ -919,7 +919,7 @@ protected:
 
     static void TearDownTestSuite()
     {
-        requireLaunched(MERGED_ENGINE, MERGED_OPS, {"gfx950"});
+        requireLaunched(MERGED_ENGINE, MERGED_OPS, {"gfx950", "gfx942", "gfx90a"});
     }
 };
 

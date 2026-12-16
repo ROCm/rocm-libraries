@@ -253,12 +253,18 @@ inline DeviceProperties testDeviceProperties()
     DeviceProperties properties;
     properties.gcnArchName = "gfx000";
     properties.warpSize = 64;
-    // Non-zero memory facts, so corpus rows carry meaningful `device.*` columns.
+    // Non-zero memory, compute, cache and partition facts, so corpus rows carry meaningful
+    // `device.*` columns.
     properties.multiProcessorCount = 304;
     properties.totalGlobalMem = 192ULL * 1024 * 1024 * 1024;
     properties.memoryBusWidth = 8192;
     properties.memoryClockRate = 2600000;
     properties.sharedMemPerBlock = size_t{64} * 1024;
+    properties.clockRate = 2100000;
+    properties.l2CacheSize = 4 * 1024 * 1024;
+    properties.regsPerBlock = 65536;
+    properties.xcdCount = 8;
+    properties.physicalMultiProcessorCount = 304;
     return properties;
 }
 

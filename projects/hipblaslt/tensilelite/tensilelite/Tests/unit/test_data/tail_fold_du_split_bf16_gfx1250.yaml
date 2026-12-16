@@ -1,0 +1,63 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+GlobalParameters:
+  PrintSolutionRejectionReason: True
+  NumElementsToValidate: -1
+  KernelTime: False
+  BoundsCheck: 0
+  PruneSparseMode: 0
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  Architecture: gfx1250
+  KeepBuildTmp: False
+  PrintLevel: 0
+  CodeObjectVersion: "4"
+
+BenchmarkProblems:
+
+  -
+    -
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1,  1,  4, 4,  2, 2]
+        - DepthU: [128]
+        - WavefrontSize: [32]
+        - UseLoopModel: [true]
+        - UseSubtileImpl: [false]
+        - TDMInst: [3]
+        - LDSTrInst: [false]
+        - SourceSwap: [false]
+        - ExpandPointerSwap: [false]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalReadA: [1]
+        - PrefetchLocalReadB: [1]
+        - VectorWidthA: [2]
+        - VectorWidthB: [2]
+        - HalfPLR: [0]
+        - WmmaInnerOrder: [1]
+        - WmmaOuterOrder: [0]
+        - TDMSplitA: [2]
+        - TDMSplitB: [2]
+        - TDMFuse: [0]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 161]

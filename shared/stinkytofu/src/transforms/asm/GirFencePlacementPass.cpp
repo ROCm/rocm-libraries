@@ -84,6 +84,36 @@ using MarkerCoverage = std::map<const StinkyInstruction*, HazardClasses>;
 /// What each fence kills, per frame it executes in -- the token the barrier carries.
 using FenceDischarge = std::map<const StinkyInstruction*, std::map<GirFrame, GirFrameHazards>>;
 
+/// Cross-agent hazards by producer and by consumer instruction, in ascending hazard order, so a
+/// walk visits only the hazards of the instruction it stands at.
+class HazardIndex {
+   public:
+    explicit HazardIndex(const GirFrameHazardAnalysis::Result& hazards) {
+        for (size_t h = 0; h < hazards.hazards.size(); ++h) {
+            const GirFrameHazard& hazard = hazards.hazards[h];
+            if (!hazard.crossAgent) continue;
+            byProducer[hazard.producer].push_back(h);
+            byConsumer[hazard.consumer].push_back(h);
+        }
+    }
+    const std::vector<size_t>& producedAt(const StinkyInstruction* inst) const {
+        return find(byProducer, inst);
+    }
+    const std::vector<size_t>& consumedAt(const StinkyInstruction* inst) const {
+        return find(byConsumer, inst);
+    }
+
+   private:
+    using ByInst = std::unordered_map<const StinkyInstruction*, std::vector<size_t>>;
+    static const std::vector<size_t>& find(const ByInst& map, const StinkyInstruction* inst) {
+        static const std::vector<size_t> none;
+        auto found = map.find(inst);
+        return found == map.end() ? none : found->second;
+    }
+    ByInst byProducer;
+    ByInst byConsumer;
+};
+
 const char* hazardKindName(GirHazardKind kind) {
     switch (kind) {
         case GirHazardKind::RAW:
@@ -164,26 +194,19 @@ void publishOwned(const StinkyInstruction& inst, Live& live,
 /// consumer whose producer is still live -- an undischarged hazard.
 template <class Report, class OnPublish = decltype([](const StinkyInstruction*, size_t) {})>
 Live transfer(const Node& node, const std::vector<StinkyInstruction*>& body,
-              const GirFrameHazardAnalysis::Result& hazards, const Live& in, const Markers& markers,
-              const MarkerCoverage& markerCoverage, bool perFrame, Report report,
-              OnPublish onPublish = {}) {
+              const GirFrameHazardAnalysis::Result& hazards, const HazardIndex& index,
+              const Live& in, const Markers& markers, const MarkerCoverage& markerCoverage,
+              bool perFrame, Report report, OnPublish onPublish = {}) {
     Live live = in;
     for (size_t i = 0; i < body.size(); ++i) {
         StinkyInstruction* inst = body[i];
         // A marker names the instruction the fence is inserted BEFORE, so it kills here, exactly
         // where a materialized barrier at this slot would.
         publishOwned(*inst, live, hazards, markers, markerCoverage, perFrame, onPublish);
-        for (size_t h = 0; h < hazards.hazards.size(); ++h) {
-            const GirFrameHazard& hazard = hazards.hazards[h];
-            if (!hazard.crossAgent) continue;
-            if (hazard.consumer == inst && hazard.consumerFrame == node.frame && live.count(h))
-                report(i, h);
-        }
-        for (size_t h = 0; h < hazards.hazards.size(); ++h) {
-            const GirFrameHazard& hazard = hazards.hazards[h];
-            if (!hazard.crossAgent) continue;
-            if (hazard.producer == inst && hazard.producerFrame == node.frame) live.insert(h);
-        }
+        for (size_t h : index.consumedAt(inst))
+            if (hazards.hazards[h].consumerFrame == node.frame && live.count(h)) report(i, h);
+        for (size_t h : index.producedAt(inst))
+            if (hazards.hazards[h].producerFrame == node.frame) live.insert(h);
     }
     return live;
 }
@@ -251,8 +274,8 @@ FrameCFG buildFrameCFG(Function& function, const GirFrameAnalysis::Result& frame
 /// Least fixpoint of the may-reach set; meet is union, so a producer unfenced on ANY path in is
 /// unfenced here.  Finite frames plus a monotone transfer bound the iteration.
 std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
-                        const Markers& markers, const MarkerCoverage& markerCoverage,
-                        bool perFrame = false) {
+                        const HazardIndex& index, const Markers& markers,
+                        const MarkerCoverage& markerCoverage, bool perFrame = false) {
     std::vector<Live> in(cfg.nodes.size());
     std::vector<Live> out(cfg.nodes.size());
     std::deque<size_t> work;
@@ -265,8 +288,8 @@ std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Resul
         for (size_t p : cfg.preds[n]) merged.insert(out[p].begin(), out[p].end());
         if (merged == in[n] && !out[n].empty()) continue;
         in[n] = merged;
-        Live next = transfer(cfg.nodes[n], cfg.body[n], hazards, in[n], markers, markerCoverage,
-                             perFrame, [](size_t, size_t) {});
+        Live next = transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers,
+                             markerCoverage, perFrame, [](size_t, size_t) {});
         if (next == out[n]) continue;
         out[n] = std::move(next);
         for (size_t m = 0; m < cfg.nodes.size(); ++m)
@@ -278,13 +301,13 @@ std::vector<Live> solve(const FrameCFG& cfg, const GirFrameHazardAnalysis::Resul
 
 /// The earliest consumer still seeing its own producer, and every hazard violating there.
 bool firstViolation(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
-                    const std::vector<Live>& in, const Markers& markers,
+                    const HazardIndex& index, const std::vector<Live>& in, const Markers& markers,
                     const MarkerCoverage& markerCoverage, size_t& node, size_t& slot,
                     std::vector<size_t>& violating) {
     for (size_t n = 0; n < cfg.nodes.size(); ++n) {
         size_t found = cfg.body[n].size();
         std::vector<size_t> here;
-        transfer(cfg.nodes[n], cfg.body[n], hazards, in[n], markers, markerCoverage, false,
+        transfer(cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, markerCoverage, false,
                  [&](size_t i, size_t h) {
                      if (i < found) {
                          found = i;
@@ -439,24 +462,110 @@ GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis
 /// What is unfenced just before each instruction, so a candidate slot knows what it would
 /// discharge -- and therefore which residuals its one wait must be the minimum of.
 std::vector<Live> liveBefore(const Node& node, const std::vector<StinkyInstruction*>& body,
-                             const GirFrameHazardAnalysis::Result& hazards, const Live& in,
-                             const Markers& markers, const MarkerCoverage& markerCoverage) {
+                             const GirFrameHazardAnalysis::Result& hazards,
+                             const HazardIndex& index, const Live& in, const Markers& markers,
+                             const MarkerCoverage& markerCoverage) {
     std::vector<Live> out(body.size() + 1);
     Live live = in;
     for (size_t i = 0; i < body.size(); ++i) {
         publishOwned(*body[i], live, hazards, markers, markerCoverage, false,
                      [](const StinkyInstruction*, size_t) {});
         out[i] = live;
-        for (size_t h = 0; h < hazards.hazards.size(); ++h) {
-            const GirFrameHazard& hazard = hazards.hazards[h];
-            if (hazard.crossAgent && hazard.producer == body[i] &&
-                hazard.producerFrame == node.frame)
-                live.insert(h);
-        }
+        for (size_t h : index.producedAt(body[i]))
+            if (hazards.hazards[h].producerFrame == node.frame) live.insert(h);
     }
     out[body.size()] = live;
     return out;
 }
+
+/// Cross-agent hazards that share their consumer occurrence, kind, storage, gap and counter and
+/// whose producers sit in one producer node form one class, represented by its latest producer.
+/// Every path from an earlier member's producer runs through the latest one before it leaves the
+/// block, so a member is unfenced at the consumer exactly when the representative is and no
+/// publication lies between the two producers: "is anything still unfenced" is answered on the
+/// representatives, and what depends on where a member's producer stands (slot choice,
+/// ownership) is answered on the members, recovered by `expand`.
+class ProducerClasses {
+   public:
+    ProducerClasses(const GirFrameHazardAnalysis::Result& hazards, const FrameCFG& cfg)
+        : hazards(hazards) {
+        using Key = std::tuple<size_t, int, int, int, int, const BasicBlock*, GirFrame,
+                               const StinkyInstruction*, size_t, GirFrame>;
+        std::map<Key, std::vector<size_t>> grouped;
+        for (size_t h = 0; h < hazards.hazards.size(); ++h) {
+            const GirFrameHazard& hazard = hazards.hazards[h];
+            // A hazard the walks do not track stays its own class.
+            const size_t alone = hazard.crossAgent ? 0 : h + 1;
+            grouped[{alone, static_cast<int>(hazard.kind), hazard.gap, hazard.storage,
+                     static_cast<int>(counterOfProducer(*hazard.producer)),
+                     hazard.producer->getParent(), hazard.producerFrame, hazard.consumer,
+                     hazard.consumerOrder, hazard.consumerFrame}]
+                .push_back(h);
+        }
+        std::vector<std::pair<GirFrameHazard, std::vector<size_t>>> classes;
+        classes.reserve(grouped.size());
+        for (auto& [key, members] : grouped) {
+            size_t latest = members.front();
+            for (size_t h : members) {
+                const GirFrameHazard& member = hazards.hazards[h];
+                const GirFrameHazard& best = hazards.hazards[latest];
+                if (std::tie(member.producerIndex, member.producerOrder) >
+                    std::tie(best.producerIndex, best.producerOrder))
+                    latest = h;
+            }
+            classes.emplace_back(hazards.hazards[latest], std::move(members));
+        }
+        std::sort(classes.begin(), classes.end(), [](const auto& lhs, const auto& rhs) {
+            return GirFrameHazardLess{}(lhs.first, rhs.first);
+        });
+        for (auto& [representative, members] : classes) {
+            representatives.hazards.push_back(representative);
+            memberLists.push_back(std::move(members));
+        }
+        for (size_t n = 0; n < cfg.nodes.size(); ++n)
+            bodies.emplace(cfg.nodes[n].block, &cfg.body[n]);
+    }
+
+    const GirFrameHazardAnalysis::Result& reps() const {
+        return representatives;
+    }
+
+    /// The members of the representatives in \p reps still live where those are.
+    template <class Reps>
+    Reps expand(const Reps& reps, const Markers& markers,
+                const MarkerCoverage& markerCoverage) const {
+        std::set<size_t> live;
+        for (size_t r : reps)
+            for (size_t m : memberLists[r])
+                if (reachesRepresentative(m, r, markers, markerCoverage)) live.insert(m);
+        return Reps(live.begin(), live.end());
+    }
+
+   private:
+    /// Whether nothing between member \p m's producer and the representative's publishes \p m.
+    bool reachesRepresentative(size_t m, size_t r, const Markers& markers,
+                               const MarkerCoverage& markerCoverage) const {
+        const GirFrameHazard& member = hazards.hazards[m];
+        const GirFrameHazard& representative = representatives.hazards[r];
+        if (member.producerIndex == representative.producerIndex) return true;
+        const std::vector<StinkyInstruction*>& body = *bodies.at(member.producer->getParent());
+        for (size_t k = member.producerIndex + 1; k <= representative.producerIndex; ++k) {
+            const StinkyInstruction& inst = *body[k];
+            if (isBarrier(inst)) return false;
+            if (!markers.count(&inst)) continue;
+            auto owned = markerCoverage.find(&inst);
+            if (owned != markerCoverage.end() && coversHazard(owned->second, member)) return false;
+        }
+        return true;
+    }
+
+    const GirFrameHazardAnalysis::Result& hazards;
+    GirFrameHazardAnalysis::Result representatives;
+    std::vector<std::vector<size_t>> memberLists;
+    std::map<const BasicBlock*, const std::vector<StinkyInstruction*>*,
+             std::less<const BasicBlock*>>
+        bodies;
+};
 
 waitcnt::CounterKind kindOf(Counter counter) {
     return counter == Counter::Ds ? waitcnt::CK_DS : waitcnt::CK_Tensor;
@@ -642,6 +751,10 @@ class GirFencePlacementPass final : public StinkyInstPass {
         // stale under an insertion and an undo costs a set erase instead of a block rebuild.
         const FrameCFG cfg = buildFrameCFG(function, frames);
         if (cfg.nodes.empty()) return PreservedAnalyses::all();
+        const HazardIndex index(hazards);
+        const ProducerClasses classes(hazards, cfg);
+        const GirFrameHazardAnalysis::Result& reps = classes.reps();
+        const HazardIndex repIndex(reps);
         const int wmmaLead = std::max(0, hardwareWmmaQueueDepth(function));
         FenceDischarge finalOwnership;
         const GirRawPlacementPlan rawPlan = rawMarkers(cfg, hazards, wmmaLead, &finalOwnership);
@@ -688,14 +801,17 @@ class GirFencePlacementPass final : public StinkyInstPass {
             // Phase 1: cut every violating hazard, greedily, at the slot with the deepest
             // residual.
             for (;;) {
-                const std::vector<Live> in = solve(cfg, hazards, markers, markerCoverage);
+                const std::vector<Live> in = solve(cfg, reps, repIndex, markers, markerCoverage);
                 size_t node = 0, slot = 0;
-                std::vector<size_t> violating;
-                if (!firstViolation(cfg, hazards, in, markers, markerCoverage, node, slot,
-                                    violating))
+                std::vector<size_t> violatingReps;
+                if (!firstViolation(cfg, reps, repIndex, in, markers, markerCoverage, node, slot,
+                                    violatingReps))
                     break;
+                const std::vector<size_t> violating =
+                    classes.expand(violatingReps, markers, markerCoverage);
                 slot = chooseSlot(frames, byKey, cfg.nodes[node], cfg.body[node], hazards,
-                                  liveBefore(cfg.nodes[node], cfg.body[node], hazards, in[node],
+                                  liveBefore(cfg.nodes[node], cfg.body[node], hazards, index,
+                                             classes.expand(in[node], markers, markerCoverage),
                                              markers, markerCoverage),
                                   violating, slot, markers);
                 const StinkyInstruction* marker = cfg.body[node][slot];
@@ -752,7 +868,8 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     markers.erase(candidate);
                     size_t n = 0, sl = 0;
                     std::vector<size_t> v;
-                    if (!firstViolation(cfg, hazards, solve(cfg, hazards, markers, markerCoverage),
+                    if (!firstViolation(cfg, reps, repIndex,
+                                        solve(cfg, reps, repIndex, markers, markerCoverage),
                                         markers, markerCoverage, n, sl, v)) {
                         markerCoverage.erase(candidate);
                         finalOwnership.erase(candidate);
@@ -794,7 +911,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
 
             const int baselineDs = requireUnchangedDs
                                        ? dsCountAt(waitcnt::buildGirFrameWaitPlan(
-                                                       function, frames, hazards, covers, marked),
+                                                       function, frames, reps, covers, marked),
                                                    first)
                                        : waitcnt::WaitCountSpec::kUnused;
             markers.erase(candidate);
@@ -820,7 +937,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
             }
             if (legal && requireUnchangedDs) {
                 const waitcnt::WaitInsertionPlan trial =
-                    waitcnt::buildGirFrameWaitPlan(function, frames, hazards, covers, marked);
+                    waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked);
                 legal = dsCountAt(trial, first) == baselineDs;
             }
             if (!legal) {
@@ -888,7 +1005,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                 return true;
             };
             waitcnt::WaitInsertionPlan virtualWaits =
-                waitcnt::buildGirFrameWaitPlan(function, frames, hazards, covers, marked);
+                waitcnt::buildGirFrameWaitPlan(function, frames, reps, covers, marked);
 
             bool removed = false;
             for (const StinkyInstruction* candidate : inProgramOrder(markers)) {
@@ -1005,11 +1122,11 @@ class GirFencePlacementPass final : public StinkyInstPass {
             for (const auto& [fence, byFrame] : finalOwnership)
                 for (const auto& [frame, covered] : byFrame)
                     placedFor[fence].insert(covered.begin(), covered.end());
-            const std::vector<Live> in = solve(cfg, hazards, markers, placedFor, true);
+            const std::vector<Live> in = solve(cfg, hazards, index, markers, placedFor, true);
             finalOwnership.clear();
             for (size_t n = 0; n < cfg.nodes.size(); ++n)
                 transfer(
-                    cfg.nodes[n], cfg.body[n], hazards, in[n], markers, placedFor, true,
+                    cfg.nodes[n], cfg.body[n], hazards, index, in[n], markers, placedFor, true,
                     [](size_t, size_t) {},
                     [&](const StinkyInstruction* fence, size_t h) {
                         // Filed under the frame the CONSUMER reads in: that is the storage the

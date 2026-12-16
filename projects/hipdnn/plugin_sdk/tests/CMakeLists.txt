@@ -49,6 +49,7 @@ add_executable(hipdnn_plugin_sdk_tests
     TestKnobFactory.cpp
     TestEngineManager.cpp
     TestEnginePluginContainer.cpp
+    TestEnginePluginImpl.cpp
     TestKnobSettingFactory.cpp
     TestGlobalKnobDefines.cpp
     TestSdkLogging.cpp
