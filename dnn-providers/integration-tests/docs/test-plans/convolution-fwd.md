@@ -219,12 +219,13 @@ The sweep draws its shapes from six sets:
 A feature that only ever runs at toy size misses the bugs that appear when the
 engine switches to a different solver or tiling at realistic channel counts and
 spatial sizes. Each level therefore raises the size ceiling: PR retests every
-feature small, nightly retests it at medium size, and full adds stress.
+feature small, nightly retests it at medium size, and full adds stress (X4 fp16 runs at PR: its
+output varies from run to run and only the dynamic tolerance grades it).
 
 | Level | Per-case ceiling (fp32) | Shape sets of the level's own cases |
 |---|---|---|
 | quick | ≤ 20 MFLOP, ≤ 1 MB | S; 3D at 16×8×4, 16×8×8, 8×8×4 and 8×4×4 |
-| PR | ≤ 200 MFLOP, ≤ 16 MB | S, H, R, plus three M cases (M2, M9, M11); M2 and M9 exceed the ceiling by design |
+| PR | ≤ 200 MFLOP, ≤ 16 MB | S, H, R, plus three M cases (M2, M9, M11) and the two X4 fp16 cases; M2 and M9 exceed the ceiling by design, X4 exceeds the FLOP ceiling (0.46 GFLOP) |
 | nightly | ≤ 8 GFLOP, ≤ 64 MB | S, L, M, R, H, A |
 | full | none | S, L, R, X |
 
@@ -502,12 +503,12 @@ that holds its graph; the levels cascade.
 | F13 `conv_mode` | S3 | 1 per rank | × core (rank × layout × dtype) | — (T11) |
 | F15–F16 layout, strides | — | 1 case each | rank × dtype, 2 mixes and 3 stride kinds; E1–E14 × every core dtype (§3.6) | paired with every S shape |
 | F19–F20 types | fp8 e4m3, double | each extra type and mixed pair once | × rank × layout | F20 paired with every S shape; F19 — (T11) |
-| F21 values | uniform | + zero, const, large | + tiny, × rank × dtype; A1, A2 (long accumulation) | × core; paired with every S shape; X4 |
+| F21 values | uniform | + zero, const, large | + tiny, × rank × dtype; A1, A2 (long accumulation) | × core; paired with every S shape; X4 fp32 and bf16 |
 | F35 | — | 1 case | × rank × dtype | — (T11) |
 | H hazards | — | each H once (2D) | each H × every pair (2D); 1D, 3D × 2 pairs (H15–H18: batch 1, 32, 64 and C 4) | — |
 | Model (M) | — | M2, M9, M11 | M1–M12 × every pair of its rank | — |
 | Corpus (R) | — | 30 graphs (one per signature that fits) | 60 graphs (realistic size, every model) | 47 graphs (production size) |
-| Stress | — | — | — | X1–X4 (X3 fp16 and bf16) |
+| Stress | — | X4 fp16 (channels-first and channels-last) | — | X1, X2, X4 fp32 and bf16; X3 fp16 and bf16 |
 | Fusion core (6 topologies × 18) | 1 per cell; ReLU family rotated; core matrix: `act` and `bias_act` with plain `relu` on S3 × every 2-D and 3-D layout × dtype cell; sigmoid on `act` (S3, 2-D, fp16 channels-first, the form MIOpen executes) | `act`, `bias_act`: 2× core; the others 1×; all 13 activations over the cells | `act` and `bias_act`: every S shape × every pair, activation rotated; the other four topologies: from quick and PR (T9) | `act`: the executed activations × core and × every S and L shape (T8); `bias_act`: activation × core; the other four topologies: from quick and PR (T9) |
 | F26 zero lower clip, zero slope | — | `relu_clip0` and `relu_slope0` × `act`, `bias_act` × S2 2-D × (channels-first, fp32 and fp16) | — | — |
 | Fusion features F25–F31 | — | each variant once | each variant × rank (`bias_act`, `scale_bias_act`, `act`) | — |
@@ -519,12 +520,12 @@ Cases generated (own level / cumulative):
 | Level | Plain conv | Fused | Own | Cumulative | Claim | Probe | Regression |
 |---|---|---|---|---|---|---|---|
 | quick | 40 | 133 | **173** | 173 | 83 | 90 | 0 |
-| PR | 193 | 172 | **365** | 538 | 179 | 186 | 0 |
-| nightly | 1,376 | 1,020 | **2,396** | 2,934 | 1,260 | 1,134 | 2 |
-| full | 965 | 909 | **1,874** | 4,808 | 1,254 | 620 | 0 |
+| PR | 195 | 172 | **367** | 540 | 181 | 186 | 0 |
+| nightly | 1,376 | 1,020 | **2,396** | 2,936 | 1,260 | 1,134 | 2 |
+| full | 963 | 909 | **1,872** | 4,808 | 1,252 | 620 | 0 |
 
-By size class: quick S 173. PR S 314, H 18, M 3, R 30. Nightly S 1,613, L 385,
-M 122, H 162, A 12, E 42, R 60. Full S 976, L 831, R 47, X 20. 552 distinct conv
+By size class: quick S 173. PR S 314, H 18, M 3, R 30, X 2. Nightly S 1,613, L 385,
+M 122, H 162, A 12, E 42, R 60. Full S 976, L 831, R 47, X 18. 552 distinct conv
 geometries in all. The trims T8, T9, T11 and T12 (§4.3) remove 3,798 of the
 generated synthetic cases, 879 duplicate graphs are merged into the case that
 holds the same graph, and the R set adds 137. Counts are those of the generator;
@@ -663,7 +664,8 @@ match (the generator now types the bias node by its bias tensor);
 every fused graph. On both architectures F13, F19 and F35 never executed.
 
 **The current set.** All 4,766 cases at `e84e21ad0f`, serial, with the MIOpen
-plugin:
+plugin and the engine TOML of that commit, which still graded float forward (three fixed
+classes, 592 distinct float cases) and X4 fp16 with overrides:
 
 | Architecture | OK | Skipped | Failed | Crashed | Wall time |
 |---|---|---|---|---|---|
@@ -677,9 +679,15 @@ ones. The skips cover three fp16 F25 bias variants MIOpen accepts: full-size and
 scalar biases are read as per-channel (ALMIOPEN-3009 / 3014), and a bias as the
 add's first operand runs but no reference implements that order (ALMIOPEN-3227).
 X4 fp16 (accumulation length 18,432) varies run to run by up to 0.17 against the
-GPU reference, so it has an interim fp16 class at atol 0.2 until the dynamic
-tolerance of ALMIOPEN-3187. No claim case fails on either architecture. Claims are
-harvested from these runs: 2,448 on gfx942 and 1,698 on gfx90a.
+GPU reference; the dynamic fp16 tolerance (MIOpen's `lambda` of 12) covers it, so it has no
+override, and its two cases (channels-first and channels-last) run at the PR level. No claim case
+failed in these runs on either architecture. Claims are harvested from these runs: 2,448 on
+gfx942 and 1,698 on gfx90a.
+
+The overrides are removed. At `4eb07180` the MIOpen conv bundle tiers pass without them on gfx942
+(MI308X): quick 329 of 1,087, standard 1,251 of 5,708, comprehensive 3,270 of 10,806 and the full
+conv tier without X3 and F20 1,309 of 1,925, 0 failed; on gfx90a (MI250) the full conv tier without
+X3 and F20 passes 832 of 1,925, 0 failed.
 
 ---
 
@@ -754,7 +762,7 @@ live sweep case, so no level that runs without `dvc pull` will lose coverage.
 | Item | Rule |
 |---|---|
 | Verification | `auto`: golden → GPU reference → CPU reference. See [Verification modes](../running-tests.md#verification-modes). |
-| Tolerance | `hipdnn_test_sdk/utilities/TestTolerances.hpp` `conv::getToleranceFwd`. The maximum across graph nodes is used as atol and as rtol. Overrides go in the engine TOML. The fp32 default (1e-5, 1e-5) is below the numerical floor of a long reduction: the absolute error between two correct fp32 implementations grows with the accumulation length A = C/G × filter volume (observed on gfx942: 5e-5 at A ≤ 1,152; 1.9e-4 at A ≈ 4,600; 8e-3 at A ≈ 440,000). Every engine that runs L, M, H, A and X shapes in fp32 needs a tolerance class per A. Calibrate it from observed error; never loosen it to make a case pass. The MIOpen engine TOML carries such fp32 classes; they stay until the dynamic tolerance of #15481 merges, and are removed then. |
+| Tolerance | Fp32, fp16 and bf16 outputs take the convolution dynamic tolerance (see [tolerances.md](../tolerances.md)), which sizes the band from the accumulation length A = C/G × filter volume and the data. An output the model does not describe (both operands filled with one constant, such as the 12 float F21const cases; a pointwise mode with no known slope; the other exits listed in tolerances.md) takes `hipdnn_test_sdk/utilities/TestTolerances.hpp` `conv::getToleranceFwd`, whose maximum across graph nodes is used as atol and as rtol. Overrides go in the engine TOML. A fixed fp32 band (1e-5, 1e-5) is below the numerical floor of a long reduction: the absolute error between two correct fp32 implementations grows with A (observed on gfx942: 5e-5 at A ≤ 1,152; 1.9e-4 at A ≈ 4,600; 8e-3 at A ≈ 440,000). That is why the dynamic tolerance grades fp32 forward and the MIOpen engine TOML no longer carries fp32 classes per A. |
 | Support claims | Enforced. See [support-claim-enforcement.md](../support-claim-enforcement.md). The sidecars hold `claim` and `regression` cases; the harvest that keeps probes out is outside the repository (§4.2). |
 
 These features need reference or harness work before their cases can be judged

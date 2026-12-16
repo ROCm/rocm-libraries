@@ -34,6 +34,7 @@
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
@@ -611,25 +612,6 @@ size_t workspaceBytesOf(const SdpaBwdSpec& spec, const RowSpec& row)
     return dispatchHandler(MERGED).workspaceBytes(fixture.context(), *bound, makeRow(row));
 }
 
-/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
-/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
-SdpaBwdSpec
-    raggedOf(const SdpaBwdSpec& spec, const std::vector<std::string>& names, int64_t multiplier = 1)
-{
-    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
-}
-
 // ---------------------------------------------------------------------------
 // graph_match
 // ---------------------------------------------------------------------------
@@ -690,14 +672,17 @@ TEST(TestFlydslSdpaBwdMergedGraph, EN1DeclinesAHeadSizeNoMergedObjectCovers)
         shape.headDimV = v;
         return specOf(shape);
     };
-    // The shared matcher serves both; the merged table (tiles 32 to 256) covers neither.
-    for(const int64_t headDim : {100, 288})
+    // The shared matcher serves both; the merged engine declines >128 unless an exact 32-step
+    // tile in (128, 256], while accepting <=128 (including D=72/80 and unequal dims).
+    for(const int64_t headDim : {144, 288})
     {
         ASSERT_TRUE(
             std::holds_alternative<SdpaBwdProblem>(matchSdpaBwdSpec(atDim(headDim, headDim))));
         EXPECT_FALSE(graphMatch(atDim(headDim, headDim)).has_value()) << headDim;
     }
-    EXPECT_FALSE(graphMatch(atDim(64, 40)).has_value());
+    EXPECT_FALSE(graphMatch(atDim(160, 128)).has_value());
+    EXPECT_TRUE(graphMatch(atDim(80, 80)).has_value());
+    EXPECT_TRUE(graphMatch(atDim(100, 100)).has_value());
     EXPECT_TRUE(graphMatch(atDim(96, 96)).has_value());
     EXPECT_TRUE(graphMatch(atDim(224, 224)).has_value());
     EXPECT_TRUE(graphMatch(atDim(256, 256)).has_value());
@@ -1188,20 +1173,14 @@ TEST(TestFlydslSdpaBwdMergedKernel, BI8ServesARowBroadcastBiasAndLaunchesItWithA
 }
 
 TEST(TestFlydslSdpaBwdMergedKernel,
-     UnclampedBiasObjectDeclinesARowBroadcastBiasWithAPartialQueryTile)
+     RowBroadcastBiasWithAPartialQueryTileIsServedByMergedBiasDropoutObject)
 {
-    // The pinned bf16 d64 dropout bias object keeps its bytes from before the dK/dV exponent clamp,
-    // so a row-broadcast bias would let its padded query rows read the real bias beside an LSE of
-    // 0. Each accepting control differs from the declined graph in one field.
-    RowSpec unclamped = biasRow();
-    unclamped.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk";
-    unclamped.dtype = "bf16";
-    unclamped.dropout = 1;
-    // The shipped geometry: the query tile is block_q (64), not block_m (128).
-    unclamped.blockM = 128;
-    unclamped.blockQ = 64;
-    RowSpec clamped = unclamped;
-    clamped.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk_clamped";
+    RowSpec row = biasRow();
+    row.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk";
+    row.dtype = "bf16";
+    row.dropout = 1;
+    row.blockM = 128;
+    row.blockQ = 64;
 
     const auto graph = [](int64_t seqQ, const std::vector<int64_t>& biasDims) {
         Shape shape;
@@ -1213,17 +1192,36 @@ TEST(TestFlydslSdpaBwdMergedKernel,
         return withDropout(withBias(specOf(shape, DataType::BFLOAT16), false, biasDims));
     };
     const std::vector<int64_t> broadcast{2, 8, 1, 16};
-    EXPECT_FALSE(serves(graph(100, broadcast), unclamped));
-    EXPECT_FALSE(serves(graph(1, broadcast), unclamped));
-    // Half a query tile: a multiple of 32, not of block_q.
-    EXPECT_FALSE(serves(graph(96, broadcast), unclamped));
-    // A whole number of query tiles has no padded row, though 64 is not a multiple of block_m.
-    EXPECT_TRUE(serves(graph(64, broadcast), unclamped));
-    EXPECT_TRUE(serves(graph(128, broadcast), unclamped));
-    // A bias with a row for every query row reads zero in the padded rows.
-    EXPECT_TRUE(serves(graph(100, {2, 8, 100, 16}), unclamped));
-    // Another object of the same shape carries the clamp.
-    EXPECT_TRUE(serves(graph(100, broadcast), clamped));
+    EXPECT_TRUE(serves(graph(100, broadcast), row));
+    EXPECT_TRUE(serves(graph(1, broadcast), row));
+    EXPECT_TRUE(serves(graph(96, broadcast), row));
+    EXPECT_TRUE(serves(graph(64, broadcast), row));
+    EXPECT_TRUE(serves(graph(128, broadcast), row));
+    EXPECT_TRUE(serves(graph(100, {2, 8, 100, 16}), row));
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, BindsBiasRowBroadcastToken)
+{
+    constexpr std::string_view TOKEN = "flydsl_sdpa_bwd_merged.bias_row_broadcast";
+    const auto plain = graphMatch(baseSpec());
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{0}});
+
+    Shape shape;
+    shape.batch = 2;
+    shape.heads = 8;
+    shape.kvHeads = 8;
+    shape.seqQ = 100;
+    shape.seqKv = 16;
+    const auto denseBias
+        = graphMatch(withBias(specOf(shape, DataType::BFLOAT16), false, {2, 8, 100, 16}));
+    ASSERT_TRUE(denseBias.has_value());
+    EXPECT_EQ(denseBias->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{0}});
+
+    const auto rowBroadcast
+        = graphMatch(withBias(specOf(shape, DataType::BFLOAT16), false, {2, 8, 1, 16}));
+    ASSERT_TRUE(rowBroadcast.has_value());
+    EXPECT_EQ(rowBroadcast->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{1}});
 }
 
 TEST(TestFlydslSdpaBwdMergedGraph, BI8AppliesToABiasGraphNotAPlainOne)
@@ -1334,6 +1332,99 @@ TEST(TestFlydslSdpaBwdMergedKernel, ScoresAnObjectByItsPriority)
     second.priority = 4000;
     EXPECT_EQ(scoreKernel(MERGED, fixture.context(), makeRow(first), *bound), 7.0);
     EXPECT_EQ(scoreKernel(MERGED, fixture.context(), makeRow(second), *bound), 4000.0);
+}
+
+TEST(TestFlydslSdpaBwdMergedKernel, PrefersMfma16WaveCountBySeqLen)
+{
+    auto mfma16Row = [](int64_t nw) {
+        RowSpec r = plainRow();
+        r.blockThreads = 64 * nw;
+        r.blockKv = 16 * nw;
+        r.blockM = 16 * nw;
+        return makeRow(r);
+    };
+    const auto scoreAt = [&](int64_t sq, int64_t skv, int64_t nw, const char* arch = "gfx942") {
+        Shape shape;
+        shape.seqQ = sq;
+        shape.seqKv = skv;
+        auto props = testDeviceProperties();
+        props.gcnArchName = arch;
+        const GraphFixture fixture(buildSdpaBwdGraph(specOf(shape)), std::move(props));
+        const auto bound = matchesGraph(MERGED, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        return scoreKernel(MERGED, fixture.context(), mfma16Row(nw), *bound);
+    };
+    EXPECT_GT(scoreAt(8, 8, 1), scoreAt(8, 8, 2));
+    EXPECT_GT(scoreAt(8, 4096, 1), scoreAt(8, 4096, 4));
+    EXPECT_GT(scoreAt(64, 64, 2), scoreAt(64, 64, 4));
+    EXPECT_GT(scoreAt(77, 77, 2), scoreAt(77, 77, 4));
+    EXPECT_GT(scoreAt(128, 128, 4), scoreAt(128, 128, 2));
+    EXPECT_EQ(scoreAt(8, 8, 1, "gfx950"), scoreAt(8, 8, 2, "gfx950"));
+}
+
+TEST(TestFlydslSdpaBwdMergedKernel, PrefersGfx950SmallTileAndD80ForTinySeq)
+{
+    auto nw2Mr16 = [](int64_t tile, int64_t padded) {
+        RowSpec r = plainRow(tile);
+        r.padded = padded;
+        r.blockThreads = 128;
+        r.blockKv = 32;
+        r.blockM = 64;
+        auto k = makeRow(r);
+        k.metadata["mfma_rows"] = int64_t{16};
+        return k;
+    };
+    auto nw4Mr32 = [](int64_t tile, int64_t padded) {
+        RowSpec r = plainRow(tile);
+        r.padded = padded;
+        r.blockThreads = 256;
+        r.blockKv = 64;
+        r.blockM = 128;
+        auto k = makeRow(r);
+        k.metadata["mfma_rows"] = int64_t{32};
+        return k;
+    };
+    const auto scorePairForDims = [&](int64_t sq,
+                                      int64_t skv,
+                                      int64_t headDimQk,
+                                      int64_t headDimV,
+                                      int64_t tile,
+                                      int64_t padded) {
+        Shape shape;
+        shape.seqQ = sq;
+        shape.seqKv = skv;
+        shape.headDimQk = headDimQk;
+        shape.headDimV = headDimV;
+        const GraphFixture fixture(buildSdpaBwdGraph(specOf(shape)));
+        const auto bound = matchesGraph(MERGED, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        return std::pair{
+            scoreKernel(MERGED, fixture.context(), nw2Mr16(tile, padded), *bound),
+            scoreKernel(MERGED, fixture.context(), nw4Mr32(tile, padded), *bound),
+        };
+    };
+    const auto scorePair = [&](int64_t sq, int64_t skv, int64_t tile, int64_t padded) {
+        const int64_t dim = tile == 96 ? 80 : tile;
+        return scorePairForDims(sq, skv, dim, dim, tile, padded);
+    };
+    EXPECT_GT(scorePair(64, 64, 64, 0).first, scorePair(64, 64, 64, 0).second);
+    EXPECT_GT(scorePair(128, 128, 64, 0).first, scorePair(128, 128, 64, 0).second);
+    EXPECT_GT(scorePair(8, 4096, 32, 0).first, scorePair(8, 4096, 32, 0).second);
+    EXPECT_GT(scorePair(1024, 1024, 96, 1).first, scorePair(1024, 1024, 96, 1).second);
+    EXPECT_LT(scorePair(1024, 1024, 64, 0).first, scorePair(1024, 1024, 64, 0).second);
+
+    // Exact D=96 at long sequence: 4-wave mr=32 padded=0 (100.0) beats 2-wave mr=16 padded=1 (99.75),
+    // while D=80 (padded=1) still prefers 2-wave mr=16 (100.5 > 100.0).
+    const auto exact96Nw2 = scorePairForDims(1024, 1024, 96, 96, 96, 1).first;
+    const auto exact96Nw4 = scorePairForDims(1024, 1024, 96, 96, 96, 0).second;
+    EXPECT_DOUBLE_EQ(exact96Nw2, 99.75);
+    EXPECT_DOUBLE_EQ(exact96Nw4, 100.0);
+    EXPECT_LT(exact96Nw2, exact96Nw4);
+    const auto d80Nw2 = scorePairForDims(1024, 1024, 80, 80, 96, 1).first;
+    const auto d80Nw4 = scorePairForDims(1024, 1024, 80, 80, 96, 0).second;
+    EXPECT_DOUBLE_EQ(d80Nw2, 100.5);
+    EXPECT_DOUBLE_EQ(d80Nw4, 100.0);
+    EXPECT_GT(d80Nw2, d80Nw4);
 }
 
 // ---------------------------------------------------------------------------
@@ -2344,19 +2435,32 @@ std::vector<RepeatCell> repeatLaunchCells(DataType dtype, int64_t headDim)
     return cells;
 }
 
-/// Launches the cells REPEAT_LAUNCHES times on @p engine on NaN-poisoned outputs: each launch is
-/// bit-for-bit the first, and the first is within the engine tolerance of the reference. All
-/// cells, or with @p smoke the dense multi-tile one, the dropout one and the bias with dBias one:
-/// the dense, the Philox and the dBias-reduce paths.
+/// Launches the cells REPEAT_LAUNCHES times on @p engine on poisoned outputs (the poison byte
+/// alternates per launch): each launch is bit-for-bit the first, and the first is within the
+/// engine tolerance of the reference. All cells, or with @p smoke the dense multi-tile one, the
+/// dropout one and the bias with dBias one: the dense, the Philox and the dBias-reduce paths.
 void expectRepeatLaunches(std::string_view engine, DataType dtype, int64_t headDim, bool smoke)
 {
     constexpr std::array<std::string_view, 3> SMOKE_CELLS{
         "plain q288k480", "dropout", "bias and dBias"};
+    const bool merged = engine == bwd::MERGED_ENGINE;
+    const bool hasBias = !merged || bwd::flydslMergedShipsBias();
+    const bool hasDropout = !merged || bwd::flydslMergedShipsDropout();
     size_t launched = 0;
+    size_t expectedSmoke = 0;
     for(const auto& cell : repeatLaunchCells(dtype, headDim))
     {
-        if(smoke
-           && std::find(SMOKE_CELLS.begin(), SMOKE_CELLS.end(), cell.label) == SMOKE_CELLS.end())
+        const bool inSmoke
+            = std::find(SMOKE_CELLS.begin(), SMOKE_CELLS.end(), cell.label) != SMOKE_CELLS.end();
+        if((cell.graph.bias && !hasBias) || (cell.graph.dropout > 0.0F && !hasDropout))
+        {
+            continue;
+        }
+        if(inSmoke)
+        {
+            ++expectedSmoke;
+        }
+        if(smoke && !inSmoke)
         {
             continue;
         }
@@ -2367,7 +2471,8 @@ void expectRepeatLaunches(std::string_view engine, DataType dtype, int64_t headD
     // A renamed label would otherwise silently shrink the smoke subset.
     if(smoke)
     {
-        ASSERT_EQ(launched, SMOKE_CELLS.size());
+        ASSERT_GT(expectedSmoke, 0U);
+        ASSERT_EQ(launched, expectedSmoke);
     }
 }
 
@@ -2491,6 +2596,15 @@ protected:
         : FlydslSdpaBwdDevice(bwd::MERGED_OPS)
     {
     }
+
+    void SetUp() override
+    {
+        FlydslSdpaBwdDevice::SetUp();
+        if(!::testing::Test::IsSkipped() && !bwd::flydslMergedShipsBias())
+        {
+            GTEST_SKIP() << "this device's merged catalog ships no bias rows";
+        }
+    }
 };
 
 class TestGpuFlydslSdpaBwdSplitBroadcastDbias : public bwd::FlydslSdpaBwdDevice
@@ -2527,6 +2641,82 @@ TEST_F(TestGpuFlydslSdpaBwdSplitBroadcastDbiasFp16, SumsOverBatchAndHeadsOnTheRe
     bwd::expectCase(bwd::SPLIT_ENGINE, broadcastDbiasCase(DataType::HALF));
 }
 
+TEST(TestFlydslSdpaBwdNativeShared, VarlenBitsOfSetsBit18OnlyForPaddedBottomRightWindow)
+{
+    SdpaBwdProblem p;
+    p.seqLenQ = 16;
+    p.seqLenKv = 24;
+    p.masked = true;
+    p.alignBottomRight = true;
+    p.paddingMask = true;
+    p.windowLeft = 4;
+    p.windowRight = 2;
+    EXPECT_NE(flydsl_sdpa_bwd_native::varlenBitsOf(p)
+                  & flydsl_sdpa_bwd_native::VARLEN_BOTRIGHT_WINDOW_SHIFT,
+              0);
+
+    // Flash (0, 0) window (windowLeft = 1, windowRight = 0) sets bit 18.
+    p.windowLeft = 1;
+    p.windowRight = 0;
+    EXPECT_NE(flydsl_sdpa_bwd_native::varlenBitsOf(p)
+                  & flydsl_sdpa_bwd_native::VARLEN_BOTRIGHT_WINDOW_SHIFT,
+              0);
+
+    // Plain bottom-right causal (NO_WINDOW, 0) uses sentinel, not bit 18.
+    p.windowLeft = flydsl_sdpa_bwd::NO_WINDOW;
+    p.windowRight = 0;
+    EXPECT_EQ(flydsl_sdpa_bwd_native::varlenBitsOf(p)
+                  & flydsl_sdpa_bwd_native::VARLEN_BOTRIGHT_WINDOW_SHIFT,
+              0);
+
+    // Top-left window does not set bit 18.
+    p.windowLeft = 4;
+    p.windowRight = 2;
+    p.alignBottomRight = false;
+    EXPECT_EQ(flydsl_sdpa_bwd_native::varlenBitsOf(p)
+                  & flydsl_sdpa_bwd_native::VARLEN_BOTRIGHT_WINDOW_SHIFT,
+              0);
+
+    // Dense bottom-right window does not set bit 18.
+    p.alignBottomRight = true;
+    p.paddingMask = false;
+    EXPECT_EQ(flydsl_sdpa_bwd_native::varlenBitsOf(p), 0);
+}
+
+TEST(TestFlydslSdpaBwdNativeShared, WindowForUsesAlignmentRelativeBoundsAndWidensUnboundedClamps)
+{
+    SdpaBwdProblem p;
+    p.seqLenQ = 16;
+    p.seqLenKv = 24;
+    p.diagonalOffset = 8;
+    p.masked = true;
+    p.alignBottomRight = true;
+    p.paddingMask = true;
+    p.windowLeft = 5;
+    p.windowRight = flydsl_sdpa_bwd::NO_WINDOW;
+
+    const auto padded = flydsl_sdpa_bwd_native::windowFor(p);
+    EXPECT_EQ(padded.left, 4);
+    EXPECT_EQ(padded.right, 40);
+
+    p.windowLeft = 1;
+    p.windowRight = 0;
+    const auto flashZeroZero = flydsl_sdpa_bwd_native::windowFor(p);
+    EXPECT_EQ(flashZeroZero.left, 0);
+    EXPECT_EQ(flashZeroZero.right, 0);
+
+    p.windowLeft = flydsl_sdpa_bwd::NO_WINDOW;
+    p.windowRight = 3;
+    const auto paddedRight = flydsl_sdpa_bwd_native::windowFor(p);
+    EXPECT_EQ(paddedRight.left, 40);
+    EXPECT_EQ(paddedRight.right, 3);
+
+    // Dense bottom-right window keeps launch diagonalOffset and tight clamps.
+    p.paddingMask = false;
+    const auto dense = flydsl_sdpa_bwd_native::windowFor(p);
+    EXPECT_EQ(dense.left, 24);
+    EXPECT_EQ(dense.right, 11);
+}
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 

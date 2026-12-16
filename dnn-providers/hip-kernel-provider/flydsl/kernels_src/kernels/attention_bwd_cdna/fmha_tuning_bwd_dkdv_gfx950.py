@@ -620,6 +620,7 @@ class BwdDkDvKnobs:
     #                  plain or causal, with dropout, never with bias or `gqa_pack`
     bias_f32: int | None = None
     u2: str | None = None
+    split_q: bool | None = None
 
     daz: bool | None = None
     strides_constexpr: bool | None = None
@@ -901,6 +902,8 @@ class BwdDkDvKnobs:
                 raise ValueError(
                     "u2 walks the query heads of a group one at a time and cannot fold them with gqa_pack"
                 )
+        if self.split_q and (self.u2 or self.gqa_pack):
+            raise ValueError("split_q cannot be combined with u2 or gqa_pack")
 
     def build_traits(self, meta):
         """The traits this configuration implies. **The one knob->traits map.**
@@ -1055,16 +1058,17 @@ def check_launch_limits(
     strides,
     bias=None,
     bias_elem_bytes=None,
+    out_elem_bytes=None,
 ):
     """Refuse a launch whose addressing exceeds the kernel's 32-bit limits (the kernel itself carries no guard, and an AOT launcher never calls `_args`).
 
-    `strides` maps each of `Q`, `K`, `V`, `DO`, `DK`, `DV` to `(stride_head, stride_seq)` in elements; `bias` is `(stride_head, stride_seq_q)` or
+    `strides` maps each of `Q`, `K`, `V`, `DO`, `DK`, `DV` to `(stride_head, stride_seq)` in elements; `out_elem_bytes` is the element width of `DK` and `DV` (`elem_bytes` when unset); `bias` is `(stride_head, stride_seq_q)` or
     `None` (its element width is `bias_elem_bytes`, `elem_bytes` when unset); `seqlen_q` / `seqlen_k` are the longest sequence (the padded length for a ragged batch); `group` is `num_head_q // num_head_k`.
 
     - **Slab bytes.** Each `(batch, head)` slab is bounded at `rows * stride_seq` elements (its suppression sentinel; the descriptor itself ends at
       `(rows - 1) * stride_seq + ceil8(D)`, below it), and `gqa_pack` extends the Q and dO slabs by `group - 1` head steps. Reaching
       `SLAB_BYTES_LIMIT` bytes wraps the offsets, and a "suppressed" padded-row or padded-column store lands in bounds and overwrites real data.
-    - **Bias.** The slab is `(seqlen_q - 1) * stride_seq_q + seqlen_k` elements (plus the group extension under `gqa_pack`), bounded the same way.
+    - **Bias.** Non-`gqa_pack` kernels rebase per Q tile (`block_q` rows when `seqlen_q > 1`, else 1), so the tile span is `(tile_rows - 1) * stride_seq_q + seqlen_k` elements; `gqa_pack` keeps the full slab plus `group - 1` head steps.
     - **`gqa_pack`.** `pack_split` is exact for every packed row, pad to the tile count included, only while `Sq * (Sq * group + 2 * block_q) < 2^31`.
     """
     extra_heads = group - 1 if gqa_pack else 0
@@ -1077,25 +1081,33 @@ def check_launch_limits(
         "DV": seqlen_k,
     }
     for name, (stride_head, stride_seq) in strides.items():
+        width = (
+            out_elem_bytes
+            if (out_elem_bytes is not None and name in ("DK", "DV"))
+            else elem_bytes
+        )
         elems = rows[name] * stride_seq + (
             extra_heads * stride_head if name in ("Q", "DO") else 0
         )
-        if elems * elem_bytes >= SLAB_BYTES_LIMIT:
+        if elems * width >= SLAB_BYTES_LIMIT:
             raise ValueError(
                 f"{name}'s per-head slab of {rows[name]} rows at stride_seq {stride_seq}"
                 f"{f' plus {extra_heads} head steps of {stride_head}' if name in ('Q', 'DO') and extra_heads else ''} is "
-                f"{elems * elem_bytes} B, at or over the kernel's 32-bit limit of {SLAB_BYTES_LIMIT} B; the offsets wrap and a "
+                f"{elems * width} B, at or over the kernel's 32-bit limit of {SLAB_BYTES_LIMIT} B; the offsets wrap and a "
                 "suppressed store would land on real data"
             )
     if bias is not None:
         stride_head, stride_seq = bias
-        elems = max(seqlen_q - 1, 0) * stride_seq + seqlen_k + extra_heads * stride_head
+        tile_rows = (block_q if seqlen_q > 1 else 1) if not gqa_pack else seqlen_q
+        elems = (
+            max(tile_rows - 1, 0) * stride_seq + seqlen_k + extra_heads * stride_head
+        )
         if (
             elems * (elem_bytes if bias_elem_bytes is None else bias_elem_bytes)
             >= SLAB_BYTES_LIMIT
         ):
             raise ValueError(
-                f"the bias slab of {seqlen_q} rows at stride {stride_seq} by {seqlen_k} columns is {elems * (elem_bytes if bias_elem_bytes is None else bias_elem_bytes)} B, at or over "
+                f"the bias tile of {tile_rows} rows at stride {stride_seq} by {seqlen_k} columns is {elems * (elem_bytes if bias_elem_bytes is None else bias_elem_bytes)} B, at or over "
                 f"the kernel's 32-bit limit of {SLAB_BYTES_LIMIT} B"
             )
     if gqa_pack and seqlen_q * (seqlen_q * group + 2 * block_q) >= PACK_SPLIT_LIMIT:

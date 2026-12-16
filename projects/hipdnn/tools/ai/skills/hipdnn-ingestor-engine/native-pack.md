@@ -33,6 +33,12 @@ applicable virtual/pass-by-value restrictions before indexing. Keep independent 
 constraints; do not assume identical dimensions or copy a single-node gate into a
 fusion.
 
+This function is the UED's `native` arm. The `nodes` arm (RFC 0020 §4.3,
+`projects/hipdnn/docs/rfcs/0020_UniversalEngineDescriptor.md`) is also supported: the
+loader compiles the pattern and no function is registered. A pattern checks topology
+only, so with it the pack's criteria and dispatch must re-check every fact they rely on
+(`dnn-providers/hip-kernel-provider/README.md`, "Native kernel-ingestor bindings").
+
 Use [graph-contract.md](graph-contract.md)'s field dispositions and existing canonical
 semantic helpers. `field_audit.py` is a lexical accessor inventory, not proof of
 consumed/rejected semantics. Candidate matching uses KMD-typed values and defaults,
@@ -77,7 +83,7 @@ caught at load time or at plan time:
 - **Loader-time drop or decline — silent at plan time, indistinguishable from a decline
   there.** The provider reads only UEDs at plugin load (RFC 0028). A UED-stage failure
   drops the engine before its id is advertised, logging at ERROR: an unregistered
-  `graph_match` symbol, or an engine name that collides on engine id with an
+  `native` `graph_match` symbol, or an engine name that collides on engine id with an
   already-registered engine (both logged with `; dropping it`). The engine is then absent
   from the registry. Every other per-set check runs when the engine completes, on its first
   graph that passes its `operations` tag or its first by-id call: an unregistered graph or

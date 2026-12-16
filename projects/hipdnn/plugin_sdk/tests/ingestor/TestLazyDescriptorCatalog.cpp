@@ -306,7 +306,9 @@ std::string declineText(const std::string& name)
 }
 
 /// ERROR lines in which @p file fails to parse over its key @p key: the line the eager walk logs
-/// for a file that fails to parse, which a repeated-key disagreement makes a candidate log.
+/// for a file that fails to parse, which a repeated-key disagreement makes a candidate log. Only
+/// a KDP reaches the disagreement check; every other type fails on the repeated key first (see
+/// countDuplicateKeyFailures).
 size_t countRepeatedKeyFailures(const SharedLogRecorder& recorder,
                                 const std::string& file,
                                 const std::string& key)
@@ -318,6 +320,21 @@ size_t countRepeatedKeyFailures(const SharedLogRecorder& recorder,
                && log.message.find(file) != std::string::npos
                && log.message.find("key '" + key + "'") != std::string::npos
                && log.message.find("is repeated after the leading keys") != std::string::npos;
+    }));
+}
+
+/// ERROR lines in which @p file fails to parse because @p key repeats within one object: the
+/// line the eager walk logs for a non-KDP file with a repeated key.
+size_t countDuplicateKeyFailures(const SharedLogRecorder& recorder,
+                                 const std::string& file,
+                                 const std::string& key)
+{
+    const auto logs = recorder.getRecordedLogs();
+    return static_cast<size_t>(std::count_if(logs.begin(), logs.end(), [&](const auto& log) {
+        return log.severity == HIPDNN_SEV_ERROR
+               && log.message.find("failed to parse") != std::string::npos
+               && log.message.find(file) != std::string::npos
+               && log.message.find("duplicate key '" + key + "'") != std::string::npos;
     }));
 }
 
@@ -1067,9 +1084,9 @@ std::string packWithRepeatedKeyText(const nlohmann::json& pack,
 } // namespace
 
 /// A repeated `id`: a KMD whose `id` repeats after the prefix cut-off is indexed under its first
-/// `id`, but its full parse keeps the last. Completion fails the candidate with the eager
-/// parse-failure ERROR, so with no other candidate the engine declines, as the eager load (which
-/// keys the file by the other id) drops it.
+/// `id`, but its full parse refuses the repeated key. Completion fails the candidate with the
+/// eager parse-failure ERROR, so with no other candidate the engine declines, as the eager load
+/// (which refuses the file) drops it.
 TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFailsItsCandidate)
 {
     const ScopedSymbols symbols;
@@ -1087,7 +1104,7 @@ TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFailsItsCandidate)
     expectCompletionMatchesEager(catalog, {dir.path()});
     EXPECT_EQ(catalog.completionState(engineIdOf("lazytest:repeated_id_decline")),
               CompletionState::DECLINED);
-    EXPECT_EQ(countRepeatedKeyFailures(recorder, "repeated_id.kmd.json", "id"), 1u)
+    EXPECT_EQ(countDuplicateKeyFailures(recorder, "repeated_id.kmd.json", "id"), 1u)
         << recorder.getRecordedLogsAsString();
 }
 
@@ -1111,7 +1128,7 @@ TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFallsThroughWithinItsRo
     expectCompletionMatchesEager(catalog, {dir.path()});
     EXPECT_EQ(catalog.completionState(engineIdOf("lazytest:repeated_id_within")),
               CompletionState::COMPLETED);
-    EXPECT_EQ(countRepeatedKeyFailures(recorder, "a_repeated_id.kmd.json", "id"), 1u)
+    EXPECT_EQ(countDuplicateKeyFailures(recorder, "a_repeated_id.kmd.json", "id"), 1u)
         << recorder.getRecordedLogsAsString();
 }
 
@@ -1136,7 +1153,7 @@ TEST(TestLazyDescriptorCatalog, ARepeatedIdAfterThePrefixFallsThroughToTheNextRo
     expectCompletionMatchesEager(catalog, {first.path(), second.path()});
     EXPECT_EQ(catalog.completionState(engineIdOf("lazytest:repeated_id_roots")),
               CompletionState::COMPLETED);
-    EXPECT_EQ(countRepeatedKeyFailures(recorder, "repeated_id.kmd.json", "id"), 1u)
+    EXPECT_EQ(countDuplicateKeyFailures(recorder, "repeated_id.kmd.json", "id"), 1u)
         << recorder.getRecordedLogsAsString();
 }
 
@@ -1167,7 +1184,7 @@ TEST(TestLazyDescriptorCatalog, ARepeatedVersionAfterThePrefixFallsThroughWithin
 
     ASSERT_NE(completed, nullptr) << recorder.getRecordedLogsAsString();
     EXPECT_EQ(completed->set.schema.name, "variant fields");
-    EXPECT_EQ(countRepeatedKeyFailures(recorder, "a_repeated_version.kmd.json", "version"), 1u)
+    EXPECT_EQ(countDuplicateKeyFailures(recorder, "a_repeated_version.kmd.json", "version"), 1u)
         << recorder.getRecordedLogsAsString();
     expectCompletionMatchesEager(catalog, {dir.path()});
 }

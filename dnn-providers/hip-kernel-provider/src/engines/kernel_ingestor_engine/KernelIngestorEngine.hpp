@@ -218,9 +218,11 @@ const hipdnn_plugin_sdk::ingestor::IDeviceResolver<Handle>& deviceResolver();
 void setDeviceResolverForTesting(
     const hipdnn_plugin_sdk::ingestor::IDeviceResolver<Handle>* resolver);
 
-/// True when @p set has at least one kernel, every kernel has one launch (no `sources`)
-/// whose source kind `serialization::isSerializableSourceKind` accepts, and every pack's
-/// dispatch resolves to a handler whose supportsSaving() returns true.
+/// True when @p set has at least one kernel and every plan its engine can build saves: every
+/// launch of every kernel of every pack, and of every slot's packs, has a source kind that
+/// `serialization::isSerializableSourceKind` accepts, and every pack's dispatch resolves to a
+/// handler whose supportsSaving() returns true. A pack with a multi-launch kernel (`sources`)
+/// also needs a handler whose supportsSavingAllLaunches() returns true.
 bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set);
 
 /// Returns @p set's engine with the behavior notes this provider computes. Adds

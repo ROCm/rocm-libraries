@@ -492,10 +492,7 @@ inline nlohmann::json readWholeHeader(const std::filesystem::path& path, const F
     {
         fail("failed to open " + path.string());
     }
-    return nlohmann::json::parse(file,
-                                 nullptr,
-                                 /*allow_exceptions=*/true,
-                                 /*ignore_comments=*/true);
+    return parseDescriptorDocument(file, path.string());
 }
 
 /**
@@ -663,10 +660,11 @@ inline void indexDescriptorFile(DescriptorIndex& index,
  * the file by it.
  *
  * A key repeated after the prefix cut-off is the one way the two differ: the prefix read keeps
- * the first value and a DOM the last. The loader then fails the file as one that fails to
- * parse, so resolution falls through to the next candidate. The path's text is taken when the
- * check runs, inside the loader's parse guard, so a path that cannot be converted fails only
- * that file.
+ * the first value and a DOM the last. Only a KDP reaches this check with a repeated key; every
+ * other type fails its full parse on the repeated key first (parseDescriptorDocument). The
+ * loader then fails the file as one that fails to parse, so resolution falls through to the
+ * next candidate. The path's text is taken when the check runs, inside the loader's parse
+ * guard, so a path that cannot be converted fails only that file.
  */
 inline DocumentCheck prefixAgreement(const std::filesystem::path& path,
                                      std::string version,

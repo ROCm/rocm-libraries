@@ -95,6 +95,7 @@ ENGINE_OPERATIONS = {
     "hipkernel:RmsNormBwd": ["rmsnorm_bwd"],
     "hipkernel:RmsNormFwd": ["rmsnorm"],
     "hipkernel:StandalonePointwise": ["pointwise"],
+    "hipkernel:AttentionGeneralBwd": ["sdpa_bwd"],
     "hipkernel:Gfx1151WmmaAttention": ["sdpa"],
     "hipkernel:Gfx1151WmmaAttentionDecode": ["sdpa"],
     "hipkernel:Gfx1250ConvDgradAot": ["convolution_bwd_data"],
