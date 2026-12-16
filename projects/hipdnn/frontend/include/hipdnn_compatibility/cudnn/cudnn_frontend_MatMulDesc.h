@@ -53,7 +53,7 @@ public:
         return ss.str();
     }
 
-    MatMulDesc_v8(MatMulDesc_v8&& from) = default;
+    MatMulDesc_v8(MatMulDesc_v8&& from) noexcept = default;
     MatMulDesc_v8& operator=(MatMulDesc_v8&& from) = default;
 
     ~MatMulDesc_v8() = default;

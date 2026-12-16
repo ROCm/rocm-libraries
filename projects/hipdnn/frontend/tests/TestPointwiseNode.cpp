@@ -100,7 +100,7 @@ TEST_P(TestPointwiseNodeUnaryOps, InvalidWithZeroInputs)
     const GraphAttributes graphAttributes;
     const PointwiseNode node(std::move(attributes), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE)
         << "Unary operation " << static_cast<int>(_mode) << " should be invalid with zero inputs";
 }
@@ -189,7 +189,7 @@ TEST_P(TestPointwiseNodeBinaryOps, InvalidWithZeroInputs)
     const GraphAttributes graphAttributes;
     const PointwiseNode node(std::move(attributes), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE)
         << "Binary operation " << static_cast<int>(_mode) << " should be invalid with zero inputs";
 }
@@ -285,7 +285,7 @@ TEST_P(TestPointwiseNodeTernaryOps, InvalidWithZeroInputs)
     const GraphAttributes graphAttributes;
     const PointwiseNode node(std::move(attributes), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE)
         << "Ternary operation " << static_cast<int>(_mode) << " should be invalid with zero inputs";
 }
@@ -452,7 +452,7 @@ TEST_P(TestPointwiseNodeGenIndexOps, ValidWithZeroInputs)
     attributes.set_mode(_mode);
     attributes.set_axis(1);
 
-    auto outputTensor = attributes.get_output_0();
+    const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(1).set_name("OutputTensor").set_dim({2, 3, 4});
 
     const GraphAttributes graphAttributes;
@@ -469,7 +469,7 @@ TEST_P(TestPointwiseNodeGenIndexOps, ValidWithoutAxis)
     attributes.set_output_0(std::make_shared<TensorAttributes>());
     attributes.set_mode(_mode);
 
-    auto outputTensor = attributes.get_output_0();
+    const auto outputTensor = attributes.get_output_0();
     outputTensor->set_uid(1).set_name("OutputTensor").set_dim({2, 3, 4});
 
     const GraphAttributes graphAttributes;
@@ -1209,7 +1209,7 @@ protected:
         _mockBackend.reset();
     }
 
-    Error createOperation(const PointwiseNode& node) const
+    static Error createOperation(const PointwiseNode& node)
     {
         std::unordered_map<int64_t, hipdnn_frontend::detail::ScopedHipdnnBackendDescriptor>
             tensorDescs;

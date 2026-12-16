@@ -1209,7 +1209,7 @@ TEST(TestPointwisePlanBuilder, IsApplicableGenIndexWithoutAxisIsDeclined)
     flatbuffers::FlatBufferBuilder graphBuilder;
     graphBuilder.Finish(CreateGraph(graphBuilder, unpackedGraph.get()));
     auto repackedGraph = graphBuilder.Release();
-    auto repackedGraphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto repackedGraphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         repackedGraph.data(), repackedGraph.size());
 
     const PointwisePlanBuilder planBuilder;
@@ -2242,8 +2242,9 @@ TEST(TestPointwisePlanBuilder, IsApplicableGenIndexAxisOutsideOutputRankIsDeclin
         flatbuffers::FlatBufferBuilder graphBuilder;
         graphBuilder.Finish(CreateGraph(graphBuilder, unpackedGraph.get()));
         auto repackedGraph = graphBuilder.Release();
-        auto repackedGraphWrapper = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-            repackedGraph.data(), repackedGraph.size());
+        const auto repackedGraphWrapper
+            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(repackedGraph.data(),
+                                                                         repackedGraph.size());
 
         const PointwisePlanBuilder planBuilder;
 

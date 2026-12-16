@@ -80,8 +80,8 @@ public:
         return ss.str();
     }
 
-    Operation_v8(Operation_v8&& from) = default;
-    Operation_v8& operator=(Operation_v8&& from) = default;
+    Operation_v8(Operation_v8&& from) noexcept = default;
+    Operation_v8& operator=(Operation_v8&& from) noexcept = default;
 
     ManagedOpaqueDescriptor getOutputTensor()
     {

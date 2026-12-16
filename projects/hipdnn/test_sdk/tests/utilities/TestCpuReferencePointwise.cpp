@@ -3841,7 +3841,7 @@ TEST(TestCpuReferencePointwiseGenIndex, Int32OutputAndAxisValidation)
     Tensor<int32_t> output({2, 3, 4});
 
     CpuReferencePointwiseImpl<int32_t, double>::pointwiseCompute(
-        PointwiseMode::GEN_INDEX, output, static_cast<int>(1));
+        PointwiseMode::GEN_INDEX, output, static_cast<int64_t>(1));
     for(int64_t i = 0; i < 2; ++i)
     {
         for(int64_t j = 0; j < 3; ++j)

@@ -188,7 +188,7 @@ TEST(TestPointwiseValidation, ImplementedGenIndexModesAreSubset)
     for(int i = static_cast<int>(PointwiseMode::UNSET); i <= static_cast<int>(PointwiseMode::MAX);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         if(isImplementedGenIndexPointwiseMode(mode))
         {
@@ -335,7 +335,7 @@ TEST(TestPointwiseValidation, BitsetConsistencyTernary)
     for(int i = static_cast<int>(PointwiseMode::UNSET); i <= static_cast<int>(PointwiseMode::MAX);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         const bool isTernaryFromFunction = isTernaryPointwiseMode(mode);
         const bool isImplementedFromFunction = isImplementedTernaryPointwiseMode(mode);
@@ -355,7 +355,7 @@ TEST(TestPointwiseValidation, BitsetConsistencyGenIndex)
     for(int i = static_cast<int>(PointwiseMode::UNSET); i <= static_cast<int>(PointwiseMode::MAX);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         const bool isGenIndexFromFunction = isGenIndexPointwiseMode(mode);
         const bool isImplementedFromFunction = isImplementedGenIndexPointwiseMode(mode);

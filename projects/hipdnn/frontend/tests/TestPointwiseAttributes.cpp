@@ -279,7 +279,7 @@ TEST(TestPointwiseAttributes, CreatePointwiseAttributesWithZeroInputsAndAxis)
     pointwiseAttributes.set_mode(PointwiseMode::GEN_INDEX);
     pointwiseAttributes.set_axis(1);
 
-    auto outputTensor = pointwiseAttributes.get_output_0();
+    const auto outputTensor = pointwiseAttributes.get_output_0();
     outputTensor->set_uid(2).set_name("OutputTensor");
 
     EXPECT_EQ(outputTensor->get_uid(), 2);

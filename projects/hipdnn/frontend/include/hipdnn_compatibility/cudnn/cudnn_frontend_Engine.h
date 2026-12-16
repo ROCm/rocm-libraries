@@ -116,7 +116,7 @@ public:
         ss << " Has " << numKnobs << " knobs";
         return ss.str();
     }
-    Engine_v8(Engine_v8&& from) = default;
+    Engine_v8(Engine_v8&& from) noexcept = default;
 
     Engine_v8& operator=(Engine_v8&&) = default;
     ~Engine_v8() = default;

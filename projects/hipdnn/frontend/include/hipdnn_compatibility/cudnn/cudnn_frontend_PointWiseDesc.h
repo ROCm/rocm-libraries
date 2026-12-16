@@ -65,7 +65,7 @@ public:
         return mode;
     }
 
-    PointWiseDesc_v8(PointWiseDesc_v8&& from) = default;
+    PointWiseDesc_v8(PointWiseDesc_v8&& from) noexcept = default;
     PointWiseDesc_v8& operator=(PointWiseDesc_v8&& from) = default;
 
     ~PointWiseDesc_v8() = default;

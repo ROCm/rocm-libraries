@@ -699,7 +699,7 @@ TEST(TestGpuPointwise1DShapes, GenIndex)
     Tensor<float> outputCpuTensor({3});
     Tensor<float> outputGpuTensor({3});
 
-    auto operation = PointwiseMode::GEN_INDEX;
+    const auto operation = PointwiseMode::GEN_INDEX;
     CpuReferencePointwiseImpl<float, double>::pointwiseCompute(operation, outputCpuTensor, 0);
 
     GpuReferencePointwise::pointwiseCompute<float>(operation, outputGpuTensor, 0);
@@ -826,7 +826,7 @@ TEST(TestGpuPointwise2DShapes, GenIndex)
     Tensor<float> outputCpuTensor({3, 2});
     Tensor<float> outputGpuTensor({3, 2});
 
-    auto operation = PointwiseMode::GEN_INDEX;
+    const auto operation = PointwiseMode::GEN_INDEX;
     CpuReferencePointwiseImpl<float, double>::pointwiseCompute(operation, outputCpuTensor, 1);
 
     GpuReferencePointwise::pointwiseCompute<float>(operation, outputGpuTensor, 1);
@@ -953,7 +953,7 @@ TEST(TestGpuPointwise3DShapes, GenIndex)
     Tensor<float> outputCpuTensor({3, 2, 4});
     Tensor<float> outputGpuTensor({3, 2, 4});
 
-    auto operation = PointwiseMode::GEN_INDEX;
+    const auto operation = PointwiseMode::GEN_INDEX;
     CpuReferencePointwiseImpl<float, double>::pointwiseCompute(operation, outputCpuTensor, 2);
 
     GpuReferencePointwise::pointwiseCompute<float>(operation, outputGpuTensor, 2);
@@ -1826,7 +1826,7 @@ TEST(TestGpuPointwiseRefSwishBackward, WithBetaVal)
     input0Tensor.memory().hostData();
     input1Tensor.memory().hostData();
 
-    auto operation = PointwiseMode::SWISH_BWD;
+    const auto operation = PointwiseMode::SWISH_BWD;
     const float beta = 2.0f;
     CpuReferencePointwiseImpl<float, double>::pointwiseCompute(
         operation, outputCpuTensor, input0Tensor, input1Tensor, 0.f, 0.f, 0.f, beta);
@@ -1956,7 +1956,7 @@ TEST(TestGpuPointwiseRefEluBackward, WithAlphaVal)
     input0Tensor.memory().hostData();
     input1Tensor.memory().hostData();
 
-    auto operation = PointwiseMode::ELU_BWD;
+    const auto operation = PointwiseMode::ELU_BWD;
     const float alpha = 2.5f;
     CpuReferencePointwiseImpl<float, double>::pointwiseCompute(
         operation, outputCpuTensor, input0Tensor, input1Tensor, 0.f, 0.f, 0.f, 1.f, alpha);
@@ -2015,7 +2015,7 @@ TEST(TestGpuPointwiseRefSoftplusBackward, WithBetaVal)
     input0Tensor.memory().hostData();
     input1Tensor.memory().hostData();
 
-    auto operation = PointwiseMode::SOFTPLUS_BWD;
+    const auto operation = PointwiseMode::SOFTPLUS_BWD;
     const float beta = 2.0f;
     CpuReferencePointwiseImpl<float, double>::pointwiseCompute(
         operation, outputCpuTensor, input0Tensor, input1Tensor, 0.f, 0.f, 0.f, 1.f, 1.f, beta);

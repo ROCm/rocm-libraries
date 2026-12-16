@@ -2249,7 +2249,7 @@ TEST(TestGpuReferenceGraphExecutorDevice, PointwiseGenIndexExecutes)
     auto spec = hipdnn_test_sdk::utilities::PointwiseGraphSpec::genIndex(
         PointwiseMode::GEN_INDEX, dims, strides, AXIS);
     spec.computeDataType = hipdnn_flatbuffers_sdk::data_objects::DataType::INT32;
-    auto builder = hipdnn_test_sdk::utilities::createPointwiseGraph(spec);
+    const auto builder = hipdnn_test_sdk::utilities::createPointwiseGraph(spec);
 
     GpuReferenceGraphExecutor gpuExecutor;
     ASSERT_TRUE(gpuExecutor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));

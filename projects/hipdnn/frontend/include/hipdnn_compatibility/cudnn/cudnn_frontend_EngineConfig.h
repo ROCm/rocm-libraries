@@ -53,7 +53,7 @@ public:
 
     EngineConfig_v8& operator=(EngineConfig_v8&& from) = default;
 
-    EngineConfig_v8(EngineConfig_v8&& from) = default;
+    EngineConfig_v8(EngineConfig_v8&& from) noexcept = default;
 
     ~EngineConfig_v8() = default;
 

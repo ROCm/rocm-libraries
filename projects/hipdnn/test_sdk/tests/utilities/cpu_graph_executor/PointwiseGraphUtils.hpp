@@ -339,11 +339,11 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
     }
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
-    auto nodeWrap
+    const auto nodeWrap
         = hipdnn_flatbuffers_sdk::flatbuffer_utilities::NodeWrapper(&graphWrap.getNode(0));
 
     PointwiseTernaryTensorBundle tensorBundle(nodeWrap, graphWrap.getTensorMap(), seed);
-    auto variantPack = tensorBundle.toHostVariantPack();
+    const auto variantPack = tensorBundle.toHostVariantPack();
 
     return std::make_tuple(graph, std::move(tensorBundle), variantPack);
 }
@@ -359,7 +359,7 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
                                 = hipdnn_data_sdk::utilities::TensorLayout::NCHW,
                                 std::optional<int64_t> axis = std::nullopt)
 {
-    auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
+    const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name("PointwiseGenIndexTest");
     graph->set_compute_data_type(hipdnn_test_sdk::utilities::sdkToFrontendDataType(computeDataType))
         .set_io_data_type(hipdnn_test_sdk::utilities::sdkToFrontendDataType(outputDataType));
@@ -374,7 +374,7 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
         pointwiseAttrs.set_axis(axis.value());
     }
 
-    auto outputTensorAttr = graph->pointwise(pointwiseAttrs);
+    const auto outputTensorAttr = graph->pointwise(pointwiseAttrs);
 
     if(!outputTensorAttr->has_uid())
     {
@@ -388,7 +388,7 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
     outputTensorAttr->set_output(true);
 
     // Ensure properties are inferred
-    auto validateResult = graph->validate();
+    const auto validateResult = graph->validate();
     if(validateResult.is_bad())
     {
         throw std::runtime_error("Graph validation failed: " + validateResult.get_message());
@@ -400,7 +400,7 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
     {
         throw std::runtime_error("Graph serialization failed: " + serErr.get_message());
     }
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         serializedGraph.data(), serializedGraph.size());
 
     hipdnn_test_sdk::utilities::GraphTensorBundle tensorBundle(graphWrap.getTensorMap());

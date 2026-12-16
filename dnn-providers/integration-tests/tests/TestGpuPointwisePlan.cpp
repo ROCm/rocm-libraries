@@ -78,7 +78,7 @@ flatbuffers::FlatBufferBuilder createGenIndexGraph(PointwiseMode mode = Pointwis
                                                    DataType ioDataType = DataType::INT32)
 {
     const auto strides = generateStrides(DIMS);
-    auto spec = PointwiseGraphSpec::genIndex(mode, DIMS, strides, 0, ioDataType);
+    const auto spec = PointwiseGraphSpec::genIndex(mode, DIMS, strides, 0, ioDataType);
     return createPointwiseGraph(spec);
 }
 
@@ -720,8 +720,8 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpEq)
 {
     SKIP_IF_NO_DEVICES();
 
-    auto builder = createCompareGraph(PointwiseMode::CMP_EQ);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createCompareGraph(PointwiseMode::CMP_EQ);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;
@@ -759,8 +759,8 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpGe)
 {
     SKIP_IF_NO_DEVICES();
 
-    auto builder = createCompareGraph(PointwiseMode::CMP_GE);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createCompareGraph(PointwiseMode::CMP_GE);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;
@@ -798,8 +798,8 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpLe)
 {
     SKIP_IF_NO_DEVICES();
 
-    auto builder = createCompareGraph(PointwiseMode::CMP_LE);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createCompareGraph(PointwiseMode::CMP_LE);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;
@@ -837,8 +837,8 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpLt)
 {
     SKIP_IF_NO_DEVICES();
 
-    auto builder = createCompareGraph(PointwiseMode::CMP_LT);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createCompareGraph(PointwiseMode::CMP_LT);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;
@@ -876,8 +876,8 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpNeq)
 {
     SKIP_IF_NO_DEVICES();
 
-    auto builder = createCompareGraph(PointwiseMode::CMP_NEQ);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createCompareGraph(PointwiseMode::CMP_NEQ);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;
@@ -917,22 +917,22 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanBackwardEluWithAlpha)
 
     // The alpha attribute on the node must reach the kernel
     const float alpha = 2.5f;
-    auto builder = createPointwiseGraph(PointwiseGraphSpec::binary(PointwiseMode::ELU_BWD,
-                                                                   DIMS,
-                                                                   generateStrides(DIMS),
-                                                                   DIMS,
-                                                                   generateStrides(DIMS),
-                                                                   DIMS,
-                                                                   generateStrides(DIMS),
-                                                                   DataType::FLOAT,
-                                                                   DataType::FLOAT,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   alpha));
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createPointwiseGraph(PointwiseGraphSpec::binary(PointwiseMode::ELU_BWD,
+                                                                         DIMS,
+                                                                         generateStrides(DIMS),
+                                                                         DIMS,
+                                                                         generateStrides(DIMS),
+                                                                         DIMS,
+                                                                         generateStrides(DIMS),
+                                                                         DataType::FLOAT,
+                                                                         DataType::FLOAT,
+                                                                         std::nullopt,
+                                                                         std::nullopt,
+                                                                         std::nullopt,
+                                                                         std::nullopt,
+                                                                         std::nullopt,
+                                                                         alpha));
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;
@@ -974,23 +974,24 @@ TEST(TestGpuPointwiseUnaryPlanDeviceFp32, ExecutePlanBackwardSoftplusWithBeta)
 
     // The beta attribute on the node must reach the kernel
     const float beta = 2.0f;
-    auto builder = createPointwiseGraph(PointwiseGraphSpec::binary(PointwiseMode::SOFTPLUS_BWD,
-                                                                   DIMS,
-                                                                   generateStrides(DIMS),
-                                                                   DIMS,
-                                                                   generateStrides(DIMS),
-                                                                   DIMS,
-                                                                   generateStrides(DIMS),
-                                                                   DataType::FLOAT,
-                                                                   DataType::FLOAT,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   std::nullopt,
-                                                                   beta));
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder
+        = createPointwiseGraph(PointwiseGraphSpec::binary(PointwiseMode::SOFTPLUS_BWD,
+                                                          DIMS,
+                                                          generateStrides(DIMS),
+                                                          DIMS,
+                                                          generateStrides(DIMS),
+                                                          DIMS,
+                                                          generateStrides(DIMS),
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          std::nullopt,
+                                                          std::nullopt,
+                                                          std::nullopt,
+                                                          std::nullopt,
+                                                          std::nullopt,
+                                                          std::nullopt,
+                                                          beta));
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;
@@ -1032,8 +1033,8 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanBackwardSoftplusWithDefaul
 
     // Without a beta attribute on the node, the kernel uses the default of 1
     const float beta = 1.0f;
-    auto builder = createBinaryGraph(PointwiseMode::SOFTPLUS_BWD);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBinaryGraph(PointwiseMode::SOFTPLUS_BWD);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;
@@ -1075,8 +1076,8 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanEluBackwardWithDefaultAlph
 
     // Without an alpha attribute on the node, the kernel uses the default of 1
     const float alpha = 1.0f;
-    auto builder = createBinaryGraph(PointwiseMode::ELU_BWD);
-    auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = createBinaryGraph(PointwiseMode::ELU_BWD);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
     const GpuPointwisePlanBuilder patient;

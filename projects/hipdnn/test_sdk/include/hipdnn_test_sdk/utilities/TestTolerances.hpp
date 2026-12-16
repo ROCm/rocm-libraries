@@ -386,11 +386,7 @@ constexpr float getTolerance()
     {
         return 2.5e-1;
     }
-    else if constexpr(std::is_same_v<T, int>)
-    {
-        return 0.0f;
-    }
-    else if constexpr(std::is_same_v<T, int8_t>)
+    else if constexpr(std::is_same_v<T, int> || std::is_same_v<T, int8_t>)
     {
         return 0.0f;
     }

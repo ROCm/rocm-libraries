@@ -217,7 +217,7 @@ inline bool isTernaryPointwiseMode(data_objects::PointwiseMode mode)
 
 inline bool isGenIndexPointwiseMode(data_objects::PointwiseMode mode)
 {
-    auto position = toBitPosition(mode);
+    const auto position = toBitPosition(mode);
     return position < POINTWISE_MODE_COUNT && getGenIndexModesBitset().test(position);
 }
 
@@ -242,7 +242,7 @@ inline bool isImplementedTernaryPointwiseMode(data_objects::PointwiseMode mode)
 
 inline bool isImplementedGenIndexPointwiseMode(data_objects::PointwiseMode mode)
 {
-    auto position = toBitPosition(mode);
+    const auto position = toBitPosition(mode);
     return position < POINTWISE_MODE_COUNT && getImplementedGenIndexModesBitset().test(position);
 }
 
