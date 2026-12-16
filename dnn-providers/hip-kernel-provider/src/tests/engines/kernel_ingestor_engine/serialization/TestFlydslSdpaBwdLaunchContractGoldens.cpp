@@ -4921,8 +4921,8 @@ TEST(TestFlydslSdpaBwdLaunchContractGoldens, NewBwdSplitContractsRoundTrip)
         dkdvLaunch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
         dkdvLaunch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
         dkdvLaunch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
-        dkdvLaunch.scalars.seed = 0;
-        dkdvLaunch.scalars.offset = 0;
+        dkdvLaunch.scalars.seed.reset();
+        dkdvLaunch.scalars.offset.reset();
         dkdvLaunch.numSplits = 4;
         const auto encoded = serialization::encodeIngestorPlan(
             samplePayload(std::string(SPLIT_DKDV_SPLIT_Q_V2_SAMPLE_DISPATCH),
@@ -4968,8 +4968,8 @@ TEST(TestFlydslSdpaBwdLaunchContractGoldens, NewBwdSplitContractsRoundTrip)
         dqLaunch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
         dqLaunch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
         dqLaunch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
-        dqLaunch.scalars.seed = 0;
-        dqLaunch.scalars.offset = 0;
+        dqLaunch.scalars.seed.reset();
+        dqLaunch.scalars.offset.reset();
         dqLaunch.numSplits = 8;
         const auto encoded = serialization::encodeIngestorPlan(
             samplePayload(std::string(SPLIT_DQ_SPLIT_KV_V2_SAMPLE_DISPATCH),

@@ -2380,14 +2380,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(meta, knobs, runtime_axes=()):
             stride_dv_split: fx.Int64,
             stream: fx.Stream = fx.Stream(None),
         ):
-            _ = _cache_tag
             num_kv_tiles = (fx.Index(max_seqlen_k) + fx.Index(BLOCK_N - 1)) // fx.Index(
                 BLOCK_N
             )
             nseq_idx = fx.Index(
-                (num_seqlens != fx.Int32(0)).select(num_seqlens, batch_size)
+                num_seqlens if num_seqlens != fx.Int32(0) else batch_size
             )
-            _launch_grid(
+            _run(
                 bwd_dkdv_u2_splitq_kernel(
                     Q,
                     K,

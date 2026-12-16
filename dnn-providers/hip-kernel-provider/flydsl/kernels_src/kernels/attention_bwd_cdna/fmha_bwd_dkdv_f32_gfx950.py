@@ -88,6 +88,7 @@ from kernels.attention_bwd_cdna.fmha_tuning_bwd_dkdv_f32_gfx950 import (
 from kernels.attention_bwd_cdna.gfx950_standalone import dualwave  # noqa: E402
 
 import flydsl.compiler as flyc  # noqa: E402
+from flydsl.compiler.ast_rewriter import ASTRewriter  # noqa: E402
 import flydsl.expr as fx  # noqa: E402
 from flydsl.expr import const_expr, range_constexpr, rocdl  # noqa: E402
 from flydsl.expr import math as fmath  # noqa: E402
@@ -698,7 +699,7 @@ def build_fmha_bwd_dkdv_f32_gfx950_module_primary(meta, knobs, runtime_axes=()):
         init_args = [ops.zero(4) for _ in range_constexpr(2 * DSU)]
         if const_expr(SPLIT_Q):
             ntile_i32 = I32(ntile)
-            ntile_safe = fx.max(ntile, fx.Index(1))
+            ntile_safe = fx.Index(fmha.common_utils.smax(ntile_i32, I32(1)))
             total_i32 = I32(group) * ntile_i32
             base_q = total_i32 // num_splits
             rem_q = total_i32 - base_q * num_splits
@@ -774,6 +775,8 @@ def build_fmha_bwd_dkdv_f32_gfx950_module_primary(meta, knobs, runtime_axes=()):
             mq,
             mv,
         )
+
+    _body = ASTRewriter.transform(_body)
 
     if SPLIT_Q:
 

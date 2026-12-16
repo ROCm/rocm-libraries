@@ -3814,11 +3814,20 @@ def build_fmha_bwd_dkdv_gfx950_module_primary(meta, knobs, runtime_axes=()):
         ):
             _ = _cache_tag
             num_kv_blocks = (
-                fx.Index(max_seqlen_k) + fx.Index(traits.BLOCK_N - 1)
-            ) // fx.Index(traits.BLOCK_N)
+                fx.Index(max_seqlen_k) + fx.Index(traits.BLOCK_KV - 1)
+            ) // fx.Index(traits.BLOCK_KV)
             bs_idx = fx.Index(num_seqlens if num_seqlens != fx.Int32(0) else batch_size)
             grid_heads = (
                 num_head_v if const_expr(traits.KV_ROLE == "dv") else num_head_k
+            )
+            passthrough_entries = (
+                [
+                    ["denormal-fp-math-f32", "preserve-sign,preserve-sign"],
+                    ["no-nans-fp-math", "true"],
+                    ["unsafe-fp-math", "true"],
+                ]
+                if const_expr(traits.DAZ)
+                else None
             )
             fmha_bwd_dkdv_u2_splitq_gfx950_kernel(
                 Q,

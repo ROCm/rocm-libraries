@@ -2458,7 +2458,7 @@ LaunchArguments launchArguments(const SplitPlan& plan,
                 redDv.out = buffer(plan.uids.dV);
                 redDv.numSplits = plan.numSplits;
                 redDv.numBatch = toInt32(problem.batch, "batch");
-                redDv.numHead = toInt32(plan.numKvHeads, "num_head_k");
+                redDv.numHead = toInt32(problem.numKvHeads, "num_head_k");
                 redDv.seqlen = toInt32(problem.seqLenKv, "seqlen_k");
                 redDv.hdim = toInt32(problem.headDimV, "hdim_vo");
                 redDv.strideWsSplit = strideDvSplit;

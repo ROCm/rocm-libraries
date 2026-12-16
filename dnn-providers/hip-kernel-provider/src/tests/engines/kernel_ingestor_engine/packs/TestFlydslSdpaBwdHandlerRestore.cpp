@@ -903,8 +903,8 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDkdvSplitQV2WithoutSplitReduceLaunc
     launch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
     launch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
     launch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
-    launch.scalars.seed = 0;
-    launch.scalars.offset = 0;
+    launch.scalars.seed.reset();
+    launch.scalars.offset.reset();
     launch.numSplits = 4;
     const SavedLaunchInputs inputs{
         std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2),
@@ -962,8 +962,8 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RefusesDqSplitKvV2WithoutSplitReduceLaunch
     launch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
     launch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
     launch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
-    launch.scalars.seed = 0;
-    launch.scalars.offset = 0;
+    launch.scalars.seed.reset();
+    launch.scalars.offset.reset();
     launch.numSplits = 8;
     const SavedLaunchInputs inputs{
         std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2),

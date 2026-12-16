@@ -909,8 +909,12 @@ TEST(TestFlydslSdpaBwdMergedKernel, EN3ServesAGqaPackedObjectOnlyAGroupedQueryGr
     EXPECT_TRUE(serves(paddedVarlen, packed));
     const auto paddedDropout = paddedVarlen.withEdit(
         [](SdpaBwdGraph& g) { addDropout(g, 0.2F, DataType::INT64, false); });
-    EXPECT_FALSE(serves(paddedDropout, packed));
-    EXPECT_TRUE(serves(paddedDropout, plainRow()));
+    RowSpec dropoutUnpacked = plainRow();
+    dropoutUnpacked.dropout = 1;
+    RowSpec dropoutPacked = packed;
+    dropoutPacked.dropout = 1;
+    EXPECT_FALSE(serves(paddedDropout, dropoutPacked));
+    EXPECT_TRUE(serves(paddedDropout, dropoutUnpacked));
 }
 
 TEST(TestFlydslSdpaBwdMergedKernel, C2PackedRowServesOnlyATileWithinThePackBound)

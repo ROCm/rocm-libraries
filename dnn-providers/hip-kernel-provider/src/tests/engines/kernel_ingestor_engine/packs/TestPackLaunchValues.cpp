@@ -3788,8 +3788,8 @@ TEST(TestPackLaunchValues, SplitPrepSinkV3AndSplitReduceV2AndU2SplitQContracts)
     dkdvLaunch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
     dkdvLaunch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
     dkdvLaunch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
-    dkdvLaunch.scalars.seed = 0;
-    dkdvLaunch.scalars.offset = 0;
+    dkdvLaunch.scalars.seed.reset();
+    dkdvLaunch.scalars.offset.reset();
     dkdvLaunch.numSplits = 4;
     const MetadataValues dkdvV2 = flydslSdpaBwdDkdvSplitQV2LaunchValues(dkdvLaunch);
     const auto dkdvRead = readFlydslSdpaBwdDkdvSplitQV2LaunchInputs(
@@ -3844,8 +3844,8 @@ TEST(TestPackLaunchValues, SplitPrepSinkV3AndSplitReduceV2AndU2SplitQContracts)
     dqLaunch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
     dqLaunch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
     dqLaunch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
-    dqLaunch.scalars.seed = 0;
-    dqLaunch.scalars.offset = 0;
+    dqLaunch.scalars.seed.reset();
+    dqLaunch.scalars.offset.reset();
     dqLaunch.numSplits = 8;
     const MetadataValues dqV2 = flydslSdpaBwdDqSplitKvV2LaunchValues(dqLaunch);
     const auto dqRead = readFlydslSdpaBwdDqSplitKvV2LaunchInputs(

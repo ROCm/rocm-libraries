@@ -29,6 +29,8 @@ import os
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl._mlir import ir
+from flydsl._mlir.dialects import scf as _scf
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.expr import const_expr, gpu, range_constexpr, rocdl
 from flydsl.runtime.device import get_rocm_arch as get_hip_arch
@@ -576,7 +578,10 @@ def build_flash_attn_func_module_primary(
         ctx.init_kv_bounds()
         kv_upper = ctx.kv_upper
 
-        def _run_kv_loop():
+        _kv_if = _scf.IfOp(
+            as_mlir_value(kv_upper > ctx.kv_lower), results_=[], has_else=True
+        )
+        with ir.InsertionPoint(_kv_if.then_block):
             # ---- Preload Q^T B-operand packs once (register-resident) ----
             q_b_packs = q_loader.load_all(ctx.q_rsrc, ctx.q_row)
 
@@ -943,18 +948,13 @@ def build_flash_attn_func_module_primary(
 
             # ---- Normalize and store O (128-bit buffer_store_dwordx4) ----
             store_helper.finalize_o(loop_results)
-
-        @flyc.jit
-        def _maybe_run_kv_loop():
-            if kv_upper > ctx.kv_lower:
-                _run_kv_loop()
-            else:
-                empty_results = [ctx.c_neg_inf, ctx.c_zero_f]
-                for _ in range_constexpr(traits.D_CHUNKS):
-                    empty_results.append(ctx.c_zero_v16f32)
-                store_helper.finalize_o(empty_results)
-
-        _maybe_run_kv_loop()
+            _scf.YieldOp([])
+        with ir.InsertionPoint(_kv_if.else_block):
+            empty_results = [ctx.c_neg_inf, ctx.c_zero_f]
+            for _ in range_constexpr(traits.D_CHUNKS):
+                empty_results.append(ctx.c_zero_v16f32)
+            store_helper.finalize_o(empty_results)
+            _scf.YieldOp([])
 
     @flyc.kernel(known_block_size=[_MERGE_THREADS, 1, 1])
     def flash_attn_generic_merge_kernel(

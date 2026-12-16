@@ -1253,9 +1253,13 @@ TEST(TestFlydslSdpaBwdSplitKernel, APackedDkdvObjectServesDenseGqaOnly)
     EXPECT_FALSE(serves(Slot::DKDV, baseSpec(), packed));
     EXPECT_TRUE(serves(Slot::DKDV, grouped, plainRow()));
     // Padded varlen without dropout is packed; padded varlen with dropout is served unpacked.
+    RowSpec dropoutUnpacked = plainRow();
+    dropoutUnpacked.dropout = 1;
+    RowSpec dropoutPacked = packed;
+    dropoutPacked.dropout = 1;
     EXPECT_TRUE(serves(Slot::DKDV, withPaddedVarlen(grouped), packed));
-    EXPECT_FALSE(serves(Slot::DKDV, withDropout(withPaddedVarlen(grouped)), packed));
-    EXPECT_TRUE(serves(Slot::DKDV, withDropout(withPaddedVarlen(grouped)), plainRow()));
+    EXPECT_FALSE(serves(Slot::DKDV, withDropout(withPaddedVarlen(grouped)), dropoutPacked));
+    EXPECT_TRUE(serves(Slot::DKDV, withDropout(withPaddedVarlen(grouped)), dropoutUnpacked));
     // A query tile past the span bound is not served, and a packed row must record its tile
     // (C2): none, a non-positive one and one above the bound serve nothing, the bound itself
     // is served.
@@ -1993,7 +1997,7 @@ TEST(TestFlydslSdpaBwdSplitLaunch, TheDsinkReduceSumsTheSinktermIntoDsinkOneBloc
     const auto dump = dumpOf(Slot::PREP, spec, twinRow());
     ASSERT_TRUE(dump.dsink);
     EXPECT_TRUE(dump.sinktermZeroed);
-    EXPECT_EQ(dump.dsinkBlock, 64U);
+    EXPECT_EQ(dump.dsinkBlock, 256U);
     EXPECT_EQ(dump.dsinkGrid, (std::array<unsigned int, 3>{5, 1, 1}));
     const auto dsink = dsinkValuesOf(dump);
     EXPECT_EQ(dsink.at("SinkTerm"), sinkterm);

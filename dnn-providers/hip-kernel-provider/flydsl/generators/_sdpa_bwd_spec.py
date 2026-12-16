@@ -296,7 +296,11 @@ GENERIC_TABLE_KNOBS = {
                 for k in KNOBS_GENERIC[kernel]
                 if k not in (*FEATURE_KNOBS, "split_q", "split_kv")
             )
-            + KNOBS_GENERIC_F32[kernel]
+            + tuple(
+                k
+                for k in KNOBS_GENERIC_F32[kernel]
+                if k not in (*FEATURE_KNOBS, "split_q", "split_kv")
+            )
             + tuple(k for k in KNOBS_GENERIC[kernel] if k in FEATURE_KNOBS)
             + tuple(k for k in KNOBS_GENERIC[kernel] if k in ("split_q", "split_kv"))
         )

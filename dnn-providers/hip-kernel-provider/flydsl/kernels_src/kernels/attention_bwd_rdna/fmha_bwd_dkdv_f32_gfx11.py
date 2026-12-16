@@ -49,6 +49,7 @@ from kernels.attention_bwd_rdna.fmha_tuning_bwd_dkdv_f32_gfx11 import (
 import flydsl.compiler as flyc
 import flydsl.expr as fx
 from flydsl._mlir import ir
+from flydsl.compiler.ast_rewriter import ASTRewriter
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.expr import const_expr, gpu, range_constexpr, rocdl
 from flydsl.expr.typing import T
@@ -598,6 +599,8 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
             block=(T_, 1, 1),
             stream=stream,
         )
+
+    _body = ASTRewriter.transform(_body)
 
     if SPLIT_Q:
 
