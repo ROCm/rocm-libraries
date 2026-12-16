@@ -27,7 +27,7 @@ from rocisa.container import DPPModifiers, EXEC, MUBUFModifiers, VCC, vgpr, sgpr
 from rocisa.enum import RegisterType
 from rocisa.instruction import (
     BufferLoadB128,
-    SAddCU32, SAddU32, SAddU64, SAndB32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulI32,
+    SAddCU32, SAddU32, SAddU64, SAndB32, SBfeU32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulI32,
     SNop, SOrB32, SSubI32, SSubU32, SXorB32,
     SCBranchSCC1, SCmpGtI32, SCmpLtI32, SCmpLtU32, SCmpEQU32, SCmpGeU32, SCmpLeU32, SCSelectB32, SEndpgm,
     SLShiftLeftB64, SLShiftRightB32,
@@ -46,7 +46,7 @@ from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
 from .SubtileRlp import (
     emitRlpEpochToggle, rlpByEpoch, rlpEpochAdvance, rlpFinalCounter,
     rlpFirstBytes, rlpPeriod, rlpPreloopSteps, rlpTakePreloopGap,
-    rlpNoteLdsStep, rlpSliceBytes, rlpStepDelta)
+    rlpNoteLdsStep, rlpSliceBytes, rlpStepAdvance)
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
@@ -125,7 +125,7 @@ _stub = lambda *args, **kwargs: None
 def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
                    tightenLimit=False, rlpDelta=None, rlpFirst=None,
                    rlpFinal=None, rlpShortBy=None, rlpToggle=None,
-                   rlpPinLimit=False):
+                   rlpPinLimit=False, rlpUnpack=None):
   """Advance Srd{tc}'s base pointer by inc bytes.
 
   rlpDelta names an SGPR holding a per-step advance instead, for rotating-leader
@@ -133,6 +133,11 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
   pre-loop rather than the steady-state body. rlpFirst is the pre-loop's own
   phase-dependent advance, and does compose with the hold: holding still means
   advancing by nothing, it is only the not-held value that changes.
+
+  rlpUnpack supplies the same advance from the shared packed table instead of a
+  register of its own: (bfe operand, bytes per slice, bias in bytes). Rebuilding
+  it costs three scalar instructions on an MFMA-bound path and saves the 2P
+  registers the table used to hold.
 
   rlpShortBy is how much the final step gives back, one slice unless the
   permutation steps epochs. rlpToggle turns the advance register into the one
@@ -172,6 +177,23 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
   LoopCounterL <= (0 if the tail runs else 1). The tail test mirrors
   calculateLoopNumIter's own SizesSum % DepthU.
   """
+  unpacked = None
+  if rlpUnpack is not None:
+    # The packed table holds biased slice counts shared by every tensor, so
+    # the bytes come back as count * slice - bias * slice. Emitted here rather
+    # than by the caller to keep the live range to this one advance.
+    field, sliceBytes, biasBytes = rlpUnpack
+    unpacked = writer.sgprPool.checkOut(1, tag=f"rlpUnpack_{tc}",
+                                        preventOverflow=False)
+    module.add(SBfeU32(dst=sgpr(unpacked), src0=sgpr("RlpSteps"), src1=hex(field),
+                       comment=f"{tc}: this step's slice count, biased"))
+    module.add(SMulI32(dst=sgpr(unpacked), src0=sgpr(unpacked), src1=sliceBytes,
+                       comment=""))
+    module.add(SAddU32(dst=sgpr(unpacked), src0=sgpr(unpacked),
+                       src1=hex((-biasBytes) & 0xFFFFFFFF),
+                       comment=f"{tc}: unbias, giving the signed advance"))
+    rlpDelta = unpacked
+
   if rlpDelta is not None:
     # Rotating-leader prefetch: the advance is this phase's delta for this step
     # rather than one slice, so the register carries it. The deltas over a
@@ -226,6 +248,8 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     if rlpToggle:
       emitRlpEpochToggle(module, tc, rlpToggle)
     _emitSrdLimitShrink(module, tc, inc, tightenLimit)
+    if unpacked is not None:
+      writer.sgprPool.checkIn(unpacked)
     return
 
   if not holdOnLastIter or not isMxf4SubtilePath(kernel):
@@ -558,11 +582,12 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
                  final=None if extraPreloopGap else (
                      rlpFinalCounter(kernel) if steady else None))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit,
-                 rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
                  rlpFirst=(rlpFirstBytes(kernel, period, inc)
                            if period and rlpStep is None else None),
                  rlpFinal=None if extraPreloopGap else (
-                     rlpFinalCounter(kernel) if steady else None))
+                     rlpFinalCounter(kernel) if steady else None),
+                 **(rlpStepAdvance(kernel, tc, rlpStep, period, inc)
+                    if steady else {}))
   return module
 
 

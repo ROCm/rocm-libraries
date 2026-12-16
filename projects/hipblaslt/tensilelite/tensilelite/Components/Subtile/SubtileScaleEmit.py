@@ -97,7 +97,7 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
   from .SubtileRlp import (
       rlpByEpoch, rlpEpochAdvance, rlpFinalCounter, rlpFirstBytes,
       rlpNoteLdsStep, rlpPeriod, rlpPreloopSteps, rlpSliceBytes,
-      rlpTakePreloopGap, rlpStepDelta, rlpTensors)
+      rlpTakePreloopGap, rlpStepAdvance, rlpTensors)
 
   module = Module()
   tc = ti.tc
@@ -137,11 +137,12 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
                  final=None if extraPreloopGap else (
                      rlpFinalCounter(kernel) if steady else None))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter,
-                 rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
                  rlpFirst=(rlpFirstBytes(kernel, period, inc)
                            if period and rlpStep is None else None),
                  rlpFinal=None if extraPreloopGap else (
-                     rlpFinalCounter(kernel) if steady else None))
+                     rlpFinalCounter(kernel) if steady else None),
+                 **(rlpStepAdvance(kernel, tc, rlpStep, period, inc)
+                    if steady else {}))
   # Dual-period MXFP8 only: shrink num_records in lock-step with the base advance
   # so base+num_records stays pinned to the tile's scale-buffer end.  computeLoadSrd
   # sized Srd+2 one full ScaleGroupSpan high ((numLine+1)*span) precisely to absorb

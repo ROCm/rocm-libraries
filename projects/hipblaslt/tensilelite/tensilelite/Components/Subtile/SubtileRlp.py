@@ -347,11 +347,14 @@ def rlpSgprNames(kernel: dict, period: int):
   if not period:
     return []
   names = ["RlpPhase"]
-  for tc in rlpTensors(kernel):
-    if rlpDeltaOwner(tc, kernel) == tc:
-      # Under epoch granularity the two registers are not a table: index 0 is
-      # the advance in hand and index 1 the sum that produces the next one.
-      names.extend("RlpDelta%s%d" % (tc, step) for step in range(period))
+  if rlpPacksDeltas(kernel):
+    names.append("RlpSteps")
+  else:
+    for tc in rlpTensors(kernel):
+      if rlpDeltaOwner(tc, kernel) == tc:
+        # Under epoch granularity the two registers are not a table: index 0 is
+        # the advance in hand and index 1 the sum that produces the next one.
+        names.extend("RlpDelta%s%d" % (tc, step) for step in range(period))
   if rlpUso(kernel):
     # The same permutation again, in LDS stages instead of SRD bytes.  One
     # register serves every tensor and every step: they all stage into rings
@@ -656,7 +659,11 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
   byPhase = rlpPhaseDeltas(kernel, period)
   module.addComment1("RLP: %s per-step SRD deltas, chosen by the phase" % tc)
   module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
-  for step in range(period) if owner == tc else ():
+  # Packed, the table is shared and built once by ``initRlpStepWord``; only the
+  # start offset below is this tensor's own.  The comparison still has to be
+  # here, because that select reads it.
+  steps = () if rlpPacksDeltas(kernel) or owner != tc else range(period)
+  for step in steps:
     zero, one = byPhase[0][step], byPhase[1][step]
     dst = sgpr("RlpDelta%s%d" % (tc, step))
     module.add(SMovB32(dst=dst, src=hex((one * incBytes) & 0xFFFFFFFF), comment=""))
@@ -706,6 +713,64 @@ def rlpTakePreloopGap(writer, tc: str) -> int:
 def rlpStepDelta(tc: str, step: int, period: int) -> str:
   """SGPR holding the slice advance for one unrolled body copy."""
   return "RlpDelta%s%d" % (rlpDeltaOwner(tc), step % period)
+
+
+# A step delta is a signed count of slices, never more than a period away from
+# zero, so four bits with a bias hold it for any period worth running.  The
+# scalar bitfield extract is unsigned-only, hence a bias rather than a sign.
+_DELTA_FIELD_BITS = 4
+_DELTA_BIAS = 1 << (_DELTA_FIELD_BITS - 1)
+
+
+def rlpPacksDeltas(kernel: dict) -> bool:
+  """Whether the per-step SRD advances share one register instead of a table.
+
+  The table held ``period`` registers per group of tensors with equal slice
+  sizes, which is two groups and so ``2P`` registers.  But the entries are the
+  same small integers for every tensor -- only the byte scale differs -- so
+  packing the counts gives one register for all of them at any period, and the
+  scale is applied where it is used.  That is what makes four phases fit the
+  102-SGPR ceiling (4.2g).
+
+  Not the epoch-granular path: its registers are mutable state rather than a
+  table, flipped in place because no compile-time index names the step.
+  """
+  return bool(rlpPeriod(kernel)) and not rlpByEpoch(kernel)
+
+
+def rlpDeltaFieldOperand(step: int, period: int) -> int:
+  """``s_bfe_u32`` src1 selecting one step: width in 16:22, offset in 0:5."""
+  return (_DELTA_FIELD_BITS << 16) | ((step % period) * _DELTA_FIELD_BITS)
+
+
+def rlpStepAdvance(kernel, tc, step, period, incBytes):
+  """``emitSrdAdvance`` keywords for one steady body advance."""
+  if not rlpPacksDeltas(kernel):
+    return dict(rlpDelta=rlpStepDelta(tc, step, period))
+  return dict(rlpUnpack=(rlpDeltaFieldOperand(step, period), incBytes,
+                         _DELTA_BIAS * incBytes))
+
+
+def initRlpStepWord(writer, module, kernel, period):
+  """Build the shared table of biased step counts, once for every tensor."""
+  if not rlpPacksDeltas(kernel):
+    return
+  byPhase = rlpPhaseDeltas(kernel, period)
+
+  def word(phase):
+    bits = 0
+    for step in range(period):
+      bits |= (byPhase[phase][step] + _DELTA_BIAS) << (step * _DELTA_FIELD_BITS)
+    return bits
+
+  module.addComment1("RLP: every step's slice delta, %d biased bits each"
+                     % _DELTA_FIELD_BITS)
+  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
+  module.add(SMovB32(dst=sgpr("RlpSteps"), src=hex(word(1)), comment=""))
+  module.add(SCSelectB32(dst=sgpr("RlpSteps"), src0=hex(word(0)),
+             src1=sgpr("RlpSteps"),
+             comment="phase 0 %s, phase 1 %s"
+                     % (list(byPhase[0]), list(byPhase[1]))))
 
 
 def rlpEpochSizeFloor(state: dict) -> int:
