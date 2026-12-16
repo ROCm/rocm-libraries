@@ -2453,6 +2453,16 @@ namespace TensileLite
            && std::find(mxopts.begin(), mxopts.end(), "five-way-split-k") != mxopts.end())
             rv.numWorkGroups.x = 240;
 
+        // xcd-grouping.host: retain the accepted n512 padded DP grid.
+        const char* mxoptXcdGrouping = std::getenv("MXOPT_XCD_GROUPING_HOST");
+        if(mxoptXcdGrouping && std::string(mxoptXcdGrouping) == "1"
+           && problem.d().sizes()[0] == 1152 && problem.d().sizes()[1] == 512
+           && problem.a().sizes()[problem.boundIndices()[0].a] == 5120
+           && sizeMapping.macroTile.x == 64 && sizeMapping.macroTile.y == 48
+           && sizeMapping.depthU == 256
+           && std::find(mxopts.begin(), mxopts.end(), "xcd-grouping.n512") != mxopts.end())
+            rv.numWorkGroups.x = 240;
+
         rv.numWorkItems.x = rv.workGroupSize.x * rv.numWorkGroups.x;
         rv.numWorkItems.y = rv.workGroupSize.y * rv.numWorkGroups.y;
         rv.numWorkItems.z = rv.workGroupSize.z * rv.numWorkGroups.z;
