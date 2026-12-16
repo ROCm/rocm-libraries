@@ -14,7 +14,6 @@ namespace {
 
 using ck_tile::BlockAttentionBiasEnum;
 using ck_tile::BlockAttentionQuantScaleEnum;
-using Order = ck_tile::detail::FmhaFwdCausalTileOrder;
 
 template <ck_tile::index_t M,
           ck_tile::index_t N,
@@ -60,7 +59,7 @@ using Bf16Problem = ck_tile::BlockFmhaPipelineProblem<
     KvLdsBuffers>;
 
 // The generated FP8 qr_tdm_sched D128 batch-mode problem.
-template <typename DataTypeConfig, BlockAttentionQuantScaleEnum QScale>
+template <typename DataTypeConfig, BlockAttentionQuantScaleEnum QScale, bool KvLdsBuffers = false>
 using Fp8Problem = ck_tile::BlockFmhaPipelineProblem<
     typename FmhaFwdTypeConfig<DataTypeConfig>::QDataType,
     typename FmhaFwdTypeConfig<DataTypeConfig>::KDataType,
@@ -98,7 +97,7 @@ using Fp8Problem = ck_tile::BlockFmhaPipelineProblem<
                             false,
                             false,
                             false>,
-    false,
+    KvLdsBuffers,
     false>;
 
 template <typename Pipeline>
@@ -124,7 +123,9 @@ struct Markers
     bool split_output_store;
     bool async_lds_output_store;
     bool kargs_check;
-    Order causal_tile_order;
+    bool batch_local_causal_order;
+    bool xcd_causal_order;
+    bool global_causal_order;
 
     constexpr bool operator==(const Markers&) const = default;
 };
@@ -148,15 +149,18 @@ constexpr Markers MarkersOf()
         Kernel::kSplitsOutputStoreByAlignment,
         d::pipeline_marker_v<d::uses_async_lds_output_store_marker, Pipeline>,
         ck_tile::is_detected<d::has_kargs_check, Pipeline, Kargs>::value,
-        Kernel::kCausalTileOrder,
+        Kernel::kUseBatchLocalCausalOrder,
+        Kernel::kRequestsXcdCausalOrder,
+        d::uses_global_causal_order_v<Pipeline>,
     };
 }
 
-// One character per bool field of Markers, in order: '1' is true.
-constexpr Markers Expect(const char (&flags)[13], Order order)
+// One character per field of Markers, in order: '1' is true.
+constexpr Markers Expect(const char (&flags)[16])
 {
-    const auto f = [&](int i) { return flags[i] == '1'; };
-    return Markers{f(0), f(1), f(2), f(3), f(4), f(5), f(6), f(7), f(8), f(9), f(10), f(11), order};
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return Markers{flags[I] == '1' ...};
+    }(std::make_index_sequence<15>{});
 }
 
 // A pipeline that declares nothing takes no special path.
@@ -168,7 +172,8 @@ static_assert(!ck_tile::detail::uses_tdm_affine_dram_path_v<NoMarkers>);
 static_assert(!ck_tile::detail::uses_qr_tdm_lds_arena_v<NoMarkers>);
 static_assert(
     !ck_tile::detail::pipeline_marker_v<ck_tile::detail::takes_quant_descales_marker, NoMarkers>);
-static_assert(ck_tile::detail::causal_tile_order_v<NoMarkers> == Order::kDefault);
+static_assert(!ck_tile::detail::uses_batch_local_causal_order_v<NoMarkers>);
+static_assert(!ck_tile::detail::uses_global_causal_order_v<NoMarkers>);
 
 using QrTdm    = ck_tile::BlockFmhaPipelineQRKSVSTdm<Bf16Problem<64, 64, 128, -1>>;
 using PingPong = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong<Bf16Problem<128, 64, 128, -1, false>>;
@@ -180,12 +185,12 @@ using SchedFp8 = ck_tile::BlockFmhaPipelineQRKSVSTdmSchedFp8<
 using SchedMxFp8 = ck_tile::BlockFmhaPipelineQRKSVSTdmSchedFp8<
     Fp8Problem<FmhaFwdMxFp8Bf16, BlockAttentionQuantScaleEnum::MX>>;
 
-static_assert(MarkersOf<QrTdm>() == Expect("110110001100", Order::kBatchLocal));
-static_assert(MarkersOf<PingPong>() == Expect("110100000000", Order::kBatchLocal));
-static_assert(MarkersOf<Sched16D128>() == Expect("111000000011", Order::kBatchLocalXcd));
-static_assert(MarkersOf<Sched16D64>() == Expect("111000000001", Order::kBatchLocal));
-static_assert(MarkersOf<SchedFp8>() == Expect("111010110001", Order::kGlobalLongestFirst));
-static_assert(MarkersOf<SchedMxFp8>() == Expect("111011110001", Order::kGlobalLongestFirst));
+static_assert(MarkersOf<QrTdm>() == Expect("110110001100100"));
+static_assert(MarkersOf<PingPong>() == Expect("110100000000000"));
+static_assert(MarkersOf<Sched16D128>() == Expect("111000010011110"));
+static_assert(MarkersOf<Sched16D64>() == Expect("111000010001100"));
+static_assert(MarkersOf<SchedFp8>() == Expect("111010110001001"));
+static_assert(MarkersOf<SchedMxFp8>() == Expect("111011110001001"));
 
 // qr_tdm_sched picks the FP8 body for fp8 Q/K/V and inherits its markers.
 static_assert(

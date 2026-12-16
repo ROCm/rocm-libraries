@@ -90,12 +90,12 @@ that arch. Inside each directory,
 
 ## What ships
 
-For RDNA, four engines -- RMSNorm forward and backward, and SDPA prefill and decode, 581
-kernel objects on gfx11-generic and 461 on gfx12-generic (gfx11's prefill engine also carries
+For RDNA, four engines -- RMSNorm forward and backward, and SDPA prefill and decode, 621
+kernel objects on gfx11-generic and 487 on gfx12-generic (gfx11's prefill engine also carries
 the 16-bit dropout objects and the pair tiers' bias objects; gfx12 serves those graphs on the
 aiw objects) -- plus, on gfx12-generic only, AOTriton's gfx1201 attention kernel as a fifth
-(256 more), and on both two helper ops, the RNG dump's keep-mask writer and the head-dim padding
-copy (one object each; 583 and 719 in all; SDPA backward adds 525 to gfx11-generic and 666 to gfx12-generic, below: 1,108 and 1,385),
+(278 more), and on both two helper ops, the RNG dump's keep-mask writer and the head-dim padding
+copy (one object each; 623 and 767 in all; SDPA backward adds 587 manifest instances plus 12 companion `.hsaco` files to gfx11-generic and 741 plus 12 companions to gfx12-generic, below: 1,210 and 1,508 manifest instances),
 built once for each of two LLVM generic targets and shipped to every part each covers:
 
 - **`gfx11-generic`** -- RDNA3 / RDNA3.5: gfx1100, gfx1101, gfx1102, gfx1103,
@@ -129,8 +129,8 @@ bias and dbias, other dtypes, non-packed operands, fusion — are enumerated in
 [COVERAGE.md §3](COVERAGE.md), each with the reason the shipped objects cannot
 compute it.
 
-**SDPA forward on RDNA**: two engines, 308 objects (428 on gfx11-generic). The prefill kernel
-(`hipkernel:flydsl_sdpa_rdna`, 192 objects, 312 on gfx11-generic) and the split-KV decode kernel
+**SDPA forward on RDNA**: two engines, 334 objects (468 on gfx11-generic). The prefill kernel
+(`hipkernel:flydsl_sdpa_rdna`, 218 objects, 352 on gfx11-generic) and the split-KV decode kernel
 (`hipkernel:flydsl_sdpa_rdna_decode`, 116 objects), bf16 and f16 ×
 `head_dim` 64, 96, 128 and 256 × causal on and off × with and without an
 additive bias (`attn_mask`, f32 or the query's dtype, broadcast over any axis), plus a generic tier
@@ -152,7 +152,7 @@ multiples of 8 up to 256 (V narrower or wider than Q/K) runs on twelve prefill p
 requirements and every declined feature with its effort are in
 [COVERAGE.md §5](COVERAGE.md).
 
-**SDPA forward on RDNA4, AOTriton's kernel** (`hipkernel:flydsl_sdpa_aiw`, gfx12-generic, 256
+**SDPA forward on RDNA4, AOTriton's kernel** (`hipkernel:flydsl_sdpa_aiw`, gfx12-generic, 278
 objects): AOTriton's FlyDSL gfx1201 forward, vendored under
 [`kernels_src/kernels/attention_rdna4/`](kernels_src/kernels/attention_rdna4/README.md) with the
 modifications that bring it to the RDNA kernel's coverage (sinks, an additive mask with a
@@ -196,8 +196,8 @@ on gfx942, 76 on gfx950 and 72 on gfx90a (the exact dropout objects with and wit
 buckets' 36 dropout builds, and 12 f32); exact f32 on 26 generic prefill objects on gfx942 and
 gfx90a and 24 on gfx950 (every multiple of 8 up to 256, with and without a bias or dropout;
 [COVERAGE.md §7.11](COVERAGE.md)).
-298 objects on gfx950, 302 on gfx942 and 310 on gfx90a, plus the RNG dump's keep-mask writer and
-the head-dim padding copy on each (300, 304 and 312 in all). Each class ships a default
+424 objects on gfx950, 394 on gfx942 and 392 on gfx90a, plus the RNG dump's keep-mask writer and
+the head-dim padding copy on each (426, 396 and 394 in all). Each class ships a default
 object and measured companions -- other tiles for short queries and large problems --
 chosen by timing every candidate on the dnn-benchmarking attention graphs
 ([COVERAGE.md §7.6](COVERAGE.md)). It is the first set that carries
@@ -205,18 +205,18 @@ these kernels through the whole path -- generation, packing, selection and
 launch -- and is verified on all three arches; the order in which it widens is in
 [COVERAGE.md §7](COVERAGE.md). The RDNA SDPA kernels stay RDNA-only.
 
-**SDPA backward** (**gfx950**: split and merged, 2,700 object files; **gfx942**, **gfx90a** and
-**gfx11-generic**: split only, 509 object files each on gfx942 and gfx90a, 533 on gfx11-generic; **gfx12-generic**: split only, 674): two engines over one graph
-matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
+**SDPA backward** (**gfx950**: split and merged, 2,757 object files [2,423 split, 334 merged]; **gfx942**: split and merged, 643 object files [595 split, 48 merged]; **gfx90a**: split and merged, 648 object files [600 split, 48 merged]; **gfx11-generic**: split only, 599 object files; **gfx12-generic**: split only, 753 object files): two engines over one graph
+matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` (`sdpa_bwd_merged` on
+`gfx950`, `gfx942`, and `gfx90a`) is a single launch
 computing dK, dV, dQ and, on a bias graph, dBias. `hipkernel:flydsl_sdpa_bwd_split` is
 slotted, three launches in order -- prep, dK/dV, dQ. Plans of both engines can be saved
 and loaded (RFC 0009 multi-kernel plans). The
 split engine's slot ops are `sdpa_bwd_prep`, `sdpa_bwd_dkdv` and `sdpa_bwd_dq`;
 `sdpa_bwd_split` is descriptor-only (no objects): its UED, and its engine estimate, which is
 engine-level (it models the whole program); trained estimates install under
-`sdpa_bwd_split/heuristics/`, and the slots have no rankers. The dBias and dSink reduce kernels have no
-op of their own: on gfx950 they ride inside the objects that launch them (and in the fp32 combined bias rows of gfx942 and gfx90a); on
-gfx11-generic, gfx12-generic, gfx942 and gfx90a the three dBias reduce objects are companions of the dQ op. A graph with `padding_mask` also launches a
+`sdpa_bwd_split/heuristics/`, and the slots have no rankers. `sdpa_bwd_dbias_reduce` has no
+shipped content of its own: on gfx950 (and in the fp32 combined bias rows of gfx942 and gfx90a) it rides inside the objects that launch it; on
+gfx11-generic, gfx12-generic, and the 16-bit rows of gfx942 and gfx90a the three standalone dBias reduce objects are companions of the dQ op. `sdpa_bwd_dsink_reduce` is its own op across all 5 arches (3 objects each: bf16, f16, fp32) with no descriptors of its own, launched as the second stage (`dsink_reduce`) of the sink-twin prep pack (`<arch>.sink.kdp.json`). A graph with `padding_mask` also launches a
 tail-zero object (`sdpa_bwd_tailzero`, one per arch family and dtype) after the gradient launches: it
 zeroes the rows past `seq_len` of every dense gradient output, which the backward kernels leave unwritten.
 It is a companion of the dQ rows, shared with the merged rows (REGEN.md, *Companions*). bf16, f16 and f32 data;
@@ -333,12 +333,14 @@ provider tree; everything else is relative to this directory.
 | `generators/_flydsl_env.py` | the pins: wheel version, upstream commits, ROCm recording |
 | `generators/_codeobject.py` | reads and verifies a compiled object (target, ELF generic machine), shared by every generator |
 | `generators/arch_families.json`, `_arch_families.py` | the generic targets and their member arches; read by the generators and `CMakeLists.txt` |
-| `generators/_generic_targets.py` | the FlyDSL 0.3.4 shim that lets MLIR lower for a generic target |
+| `generators/_generic_targets.py` | the FlyDSL 0.6.0 shim that lets MLIR lower for a generic target |
 | `generators/gen_<op>.py` | compile one op's (one engine's) rows into objects + manifest + `<target>.SOURCE.md`: `gen_rmsnorm`, `gen_rmsnorm_bwd`, `gen_sdpa_rdna`, `gen_sdpa_rdna_decode`, `gen_sdpa_aiw`, `gen_sdpa_cdna`, `gen_sdpa_cdna_dualwave`, `gen_sdpa_cdna_decode`, `gen_sdpa_bwd_prep`, `gen_sdpa_bwd_dkdv`, `gen_sdpa_bwd_dq`, `gen_sdpa_bwd_merged`, `gen_sdpa_bwd_dbias_reduce`, `gen_sdpa_bwd_dsink_reduce`, `gen_sdpa_bwd_tailzero` |
 | `generators/_parallel.py` | compiles a generator's objects in a pool of worker processes (`FLYDSL_GEN_JOBS`) |
 | `generators/_sdpa_rdna_build.py`, `_sdpa_cdna_build.py`, `_sdpa_bwd_cdna_build.py`, `_sdpa_bwd_rdna_build.py` | what each architecture's SDPA generators share |
-| `generators/_sdpa_bwd_nondet.py`, `tests/data/sdpa_bwd_nondeterministic.csv` | the list of SDPA backward rows whose build is nondeterministic, its loader and its merge command; the policy is in the `_sdpa_bwd_cdna_build.py` docstring (REGEN.md) |
+| `generators/_sdpa_bwd_nondet.py`, `tests/data/sdpa_bwd_nondeterministic.csv` | nondeterministic SDPA backward row registry (0 rows under FlyDSL 0.6.0) and loader |
 | `gen_descriptors.py` | derives descriptors from the objects and binds the trained models installed under `heuristics/`; `--check` re-verifies |
+| `tools/sdpa_bwd_refresh_tables.py` | refreshes all 5 backward reference CSVs, `sdpa_bwd_pin_functions.csv`, `sdpa_bwd_nondeterministic.csv`, and `--reference-dir` from 2× `sdpa_bwd_pin_build.py` sweeps |
+| `tools/flydsl_binary_diff.py` | compares regenerated trees by `.text` machine code + `amdhsa` metadata and assigns T0/T1/T2 verification tiers |
 | `tools/diff_upstream.py` | vendored sources vs. their upstream checkouts, black-normalized |
 | `tools/check_shards.py` | after the pack: every member's shard ships exactly the checked-in objects |
 
@@ -406,8 +408,11 @@ Each link is checkable by a command, and [REGEN.md](REGEN.md) gives each command
 upstream FlyDSL @ 89ad52fbbb9e, AITER @ 8253efc40595
    │  tools/diff_upstream.py          — vendored copy == upstream, but for recorded modifications
 kernels_src/
-   │  gen_<op>.py (flydsl 0.3.4)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,150/3,150 gfx950,
-   │                                    958/958 gfx942, 966/966 gfx90a (SDPA backward rows that ship a pin: REGEN.md)
+   │  gen_<op>.py (flydsl 0.6.0,      — byte-reproducible: 8,410 shipped instances across 55 (op, arch) manifests
+   │  in-process LLD 24.0.0;            (1,210/1,210 gfx11-generic, 1,508/1,508 gfx12-generic, 3,329/3,329 gfx950,
+   │  40 manifests @ ROCm 10.2.0,       1,180/1,180 gfx942, 1,183/1,183 gfx90a) + 55 companion .hsaco files
+   │  15 baseline @ ROCm 10.3.0)       (12 each on gfx11-generic, gfx12-generic, gfx942, gfx90a; 7 on gfx950);
+   │                                    all 5,360 backward reference pins 100% deterministic
 <content>/<op>/<arch>/*.hsaco + manifest.json
    │  gen_descriptors.py --check      — objects match manifest SHA256 and target; descriptors agree
 <content>/<op>/**/*.json (KDPs of inline hsaco UKDs)

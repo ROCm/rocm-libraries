@@ -466,6 +466,15 @@ def getBuildClientLibraryArguments(buildPath, libraryLogicPath, cxxCompiler, tar
   if globalParameters["KeepBuildTmp"]:
     args.append("--keep-build-tmp")
 
+  if globalParameters.get("OutputLoopIR", False):
+    args.append("--output-loop-ir")
+
+  if globalParameters.get("GIRScheduleDumpPath"):
+    args.append("--dump-gir-schedule=" + globalParameters["GIRScheduleDumpPath"])
+
+  if globalParameters.get("GIRScheduleLoadPath"):
+    args.append("--load-gir-schedule=" + globalParameters["GIRScheduleLoadPath"])
+
   if globalParameters["DisableAsmComments"]:
     args.append("--disable-asm-comments")
 
@@ -994,6 +1003,8 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         if problemType.fusedA2A != 'Disabled':
             for world in globalParameters["WorldFilter"]:
                 param("world-filter", world)
+        if problemType.fusedA2A == 'A2AGemm' and globalParameters["A2AStagingKeep"]:
+            param("a2a-staging-keep", True)
         if globalParameters["RocProfCounter"]:
             for counter in globalParameters["RocProfCounter"]:
                 param("rocprof-counter", counter)

@@ -73,10 +73,9 @@ static hiptensorStatus_t checkElementwiseModes(char const*                     a
             {
                 snprintf(msg,
                          sizeof(msg),
-                         "Elementwise operation where mode '%c' (%d) is repeated within %s is not "
+                         "Elementwise operation where mode %s is repeated within %s is not "
                          "supported",
-                         mode,
-                         mode,
+                         hiptensor::modeName(mode).c_str(),
                          name);
                 logger.logError(apiFuncName, msg);
                 return HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -91,11 +90,10 @@ static hiptensorStatus_t checkElementwiseModes(char const*                     a
         {
             snprintf(msg,
                      sizeof(msg),
-                     "Elementwise operation where %s carries mode '%c' (%d) that %s does not carry "
+                     "Elementwise operation where %s carries mode %s that %s does not carry "
                      "is not supported",
                      inName,
-                     inModes[i],
-                     inModes[i],
+                     hiptensor::modeName(inModes[i]).c_str(),
                      outName);
             logger.logError(apiFuncName, msg);
             return HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -106,13 +104,95 @@ static hiptensorStatus_t checkElementwiseModes(char const*                     a
         {
             snprintf(msg,
                      sizeof(msg),
-                     "Mode '%c' (%d) has extent %zu in %s but extent %zu in %s",
-                     inModes[i],
-                     inModes[i],
+                     "Mode %s has extent %zu in %s but extent %zu in %s",
+                     hiptensor::modeName(inModes[i]).c_str(),
                      inLengths[i],
                      inName,
                      outExtent,
                      outName);
+            logger.logError(apiFuncName, msg);
+            return HIPTENSOR_STATUS_INVALID_VALUE;
+        }
+    }
+
+    return HIPTENSOR_STATUS_SUCCESS;
+}
+
+// A reduction computes D = alpha * reduce(opA(A)) + beta * opC(C), reducing the modes of A that C
+// does not carry. Rejected here:
+//  - D with a data type, extents, strides or modes other than C's
+//    (HIPTENSOR_STATUS_NOT_SUPPORTED);
+//  - a mode repeated within A or C, which leaves no unambiguous way to align C to A
+//    (HIPTENSOR_STATUS_NOT_SUPPORTED);
+//  - a mode of C that A does not carry, which would have to be broadcast rather than reduced
+//    (HIPTENSOR_STATUS_NOT_SUPPORTED);
+//  - a mode of C whose extent differs from its extent in A (HIPTENSOR_STATUS_INVALID_VALUE).
+static hiptensorStatus_t checkReductionModes(char const*                      apiFuncName,
+                                             hiptensorTensorDescriptor const& descA,
+                                             std::vector<int32_t> const&      modeA,
+                                             hiptensorTensorDescriptor const& descC,
+                                             std::vector<int32_t> const&      modeC,
+                                             hiptensorTensorDescriptor const& descD,
+                                             std::vector<int32_t> const&      modeD)
+{
+    auto& logger = *hiptensor::Logger::instance();
+    char  msg[256];
+
+    // The alignment requirements of C and D may differ.
+    auto const sameLayoutCD = descC.mType == descD.mType && descC.mLengths == descD.mLengths
+                              && descC.mStrides == descD.mStrides;
+    if(!sameLayoutCD || modeC != modeD)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Reduction where D has a data type, extents, strides or modes other than C's is "
+                 "not supported (%s)",
+                 hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
+        logger.logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+
+    for(auto const& [modes, name] : {std::pair{&modeA, "A"}, std::pair{&modeC, "C"}})
+    {
+        auto seen = std::set<int32_t>();
+        for(auto mode : *modes)
+        {
+            if(!seen.insert(mode).second)
+            {
+                snprintf(msg,
+                         sizeof(msg),
+                         "Reduction where mode %s is repeated within %s is not supported",
+                         hiptensor::modeName(mode).c_str(),
+                         name);
+                logger.logError(apiFuncName, msg);
+                return HIPTENSOR_STATUS_NOT_SUPPORTED;
+            }
+        }
+    }
+
+    for(std::size_t i = 0; i < modeC.size(); i++)
+    {
+        auto modeInA = std::find(modeA.cbegin(), modeA.cend(), modeC[i]);
+        if(modeInA == modeA.cend())
+        {
+            snprintf(msg,
+                     sizeof(msg),
+                     "Reduction where C and D carry mode %s that A does not carry is not "
+                     "supported",
+                     hiptensor::modeName(modeC[i]).c_str());
+            logger.logError(apiFuncName, msg);
+            return HIPTENSOR_STATUS_NOT_SUPPORTED;
+        }
+
+        auto const extentA = descA.mLengths[std::distance(modeA.cbegin(), modeInA)];
+        if(descC.mLengths[i] != extentA)
+        {
+            snprintf(msg,
+                     sizeof(msg),
+                     "Mode %s has extent %zu in A but extent %zu in C and D",
+                     hiptensor::modeName(modeC[i]).c_str(),
+                     extentA,
+                     descC.mLengths[i]);
             logger.logError(apiFuncName, msg);
             return HIPTENSOR_STATUS_INVALID_VALUE;
         }
@@ -1046,6 +1126,17 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
         return checkResult;
     }
 
+    auto modeAV = std::vector<int32_t>(modeA, modeA + descA->mLengths.size());
+    auto modeCV = std::vector<int32_t>(modeC, modeC + descC->mLengths.size());
+    auto modeDV = std::vector<int32_t>(modeD, modeD + descD->mLengths.size());
+
+    if(auto status = checkReductionModes(
+           "hiptensorCreateReduction", *descA, modeAV, *descC, modeCV, *descD, modeDV);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     if(auto status = hiptensor::checkComputeDescriptor("hiptensorCreateReduction", descCompute);
        status != HIPTENSOR_STATUS_SUCCESS)
     {
@@ -1081,16 +1172,16 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
     (*desc)->mContractionOpId = 0;
 
     (*desc)->mDescA       = descA;
-    (*desc)->mModeA       = std::vector<int32_t>(modeA, modeA + descA->mLengths.size());
+    (*desc)->mModeA       = std::move(modeAV);
     (*desc)->mOpA         = opA;
     (*desc)->mDescB       = nullptr;
     (*desc)->mModeB       = {};
     (*desc)->mOpB         = HIPTENSOR_OP_IDENTITY;
     (*desc)->mDescC       = descC;
-    (*desc)->mModeC       = std::vector<int32_t>(modeC, modeC + descC->mLengths.size());
+    (*desc)->mModeC       = std::move(modeCV);
     (*desc)->mOpC         = opC;
     (*desc)->mDescD       = descD;
-    (*desc)->mModeD       = std::vector<int32_t>(modeD, modeD + descD->mLengths.size());
+    (*desc)->mModeD       = std::move(modeDV);
     (*desc)->mOpD         = HIPTENSOR_OP_IDENTITY;
     (*desc)->mDescE       = nullptr;
     (*desc)->mModeE       = {};
@@ -1318,15 +1409,6 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
 
     newPlan->mOpDesc = newPlan->mOwnedOpDesc.get();
     newPlan->mPref   = newPlan->mOwnedPref.get();
-
-    // A reduction that keeps the rank reduces nothing: hiptensorReduce runs it as the
-    // elementwise binary operation D = alpha * A + beta * C. Set that operation here,
-    // while the plan is private to this call, so executions sharing the plan only read it.
-    if(desc->mOperationType == HIPTENSOR_REDUCTION && desc->mDescA != nullptr
-       && desc->mDescD != nullptr && desc->mDescA->mLengths.size() == desc->mDescD->mLengths.size())
-    {
-        newPlan->mOwnedOpDesc->mOpAC = HIPTENSOR_OP_ADD;
-    }
 
     // The backend is selected and prepared now, for every operation. The plan keeps its own copy
     // of the descriptors, so the problem the backend checks is the one every execution runs.

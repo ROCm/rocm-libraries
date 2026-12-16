@@ -23,7 +23,9 @@ template <int HeadDim,
 struct Model
 {
     // Copy of the qr_tdm_sched occupancy in _QR_TDM_SCHED_TILES (codegen/ops/fmha_fwd.py).
-    static constexpr int kBlockPerCu = HeadDim == 64 ? 3 : HeadDim == 192 && N == 64 ? 2 : 1;
+    static constexpr int kBlockPerCu = HeadDim == 64                            ? (N == 256 ? 2 : 3)
+                                       : HeadDim == 192 && (N == 64 || N == 96) ? 2
+                                                                                : 1;
     using Shape  = ck_tile::TileFmhaShape<ck_tile::sequence<M, N, 32, ValueDim, 32, HeadDim>,
                                           ck_tile::sequence<4, 1, 1>,
                                           ck_tile::sequence<16, 16, 32>,

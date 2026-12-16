@@ -296,6 +296,14 @@ nb::class_<Tensor> registerTensorBindings(nb::module_& module) {
                  return builtins.attr("map")(self.attr("__getitem__"),
                                              builtins.attr("range")(tensor.shape()[0]));
              })
+        .def("permute", &Tensor::permute, "axes"_a,
+             "Reorder axes as a shared view. Pass a Permutation of the full rank.")
+        .def(
+            "reshape",
+            [](const Tensor& tensor, std::vector<size_t> shape) {
+                return tensor.reshapeSharingStorage(Shape(std::move(shape)));
+            },
+            "shape"_a, "Reshape without copying. Requires contiguous values in C order.")
         .def(
             "broadcast_to",
             [](const Tensor& tensor, std::vector<size_t> shape) {
@@ -314,6 +322,8 @@ nb::class_<Tensor> registerTensorBindings(nb::module_& module) {
                 return tensor.expandDims(static_cast<size_t>(axis));
             },
             "axis"_a)
+        .def("copy_logical_elements_from", &Tensor::copyLogicalElementsFrom, "source"_a,
+             "Copy encodings from a tensor of the same shape and type, preserving padding.")
         .def("clone", [](const Tensor& tensor) { return tensor.deepCopy(); })
         .def("to",
              static_cast<Tensor (Tensor::*)(ScalarType, const ScalarConversionOptions&) const>(

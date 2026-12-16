@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 
@@ -254,6 +255,18 @@ NB_MODULE(_stinkytofu, m) {
             moduleOptions.DsReadOrder = -1;
             if (nb::isinstance<nb::dict>(options_obj)) {
                 nb::dict options = nb::cast<nb::dict>(options_obj);
+                if (options.contains("DsCatchUpMode")) {
+                    std::string token;
+                    if (nb::try_cast<std::string>(options["DsCatchUpMode"], token)) {
+                        if (const auto mode = stinkytofu::parseDsCatchUpModeToken(token)) {
+                            options["DsCatchUpMode"] = *mode;
+                        } else {
+                            std::cerr << "[StinkyTofu] WARNING: module option 'DsCatchUpMode' "
+                                         "expects Manual or Auto and is ignored\n";
+                            options.attr("pop")("DsCatchUpMode");
+                        }
+                    }
+                }
 #define SET_MODULE_OPTION_LLM(name, type) \
     if (options.contains(#name)) nb::try_cast<type>(options[#name], moduleOptions.name);
                 MODULE_OPTIONS_LIST(SET_MODULE_OPTION_LLM)

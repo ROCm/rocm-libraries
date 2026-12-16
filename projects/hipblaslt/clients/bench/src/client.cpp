@@ -730,6 +730,14 @@ try
         value<bool>(&arg.flush)->default_value(tuningEnv ? true : false),
         "Flush icache, only works for gemm.")
 
+        ("icache_rotate",
+         value<int32_t>(&hipblaslt_bench_options::icache_rotate())->default_value(0),
+         "Load every code object N more times and run each kernel launch from the next copy, "
+         "so that no launch finds its code in the instruction cache, as in a workload that runs "
+         "other kernels between GEMMs. Unlike --flush, no kernel runs between the GEMM launches. "
+         "Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 (default) leaves the value as it is. "
+         "Each copy takes device memory for every code object loaded.")
+
         ("dump_matrix",
         value<bool>(&arg.dump_matrix)->default_value(false),
         "Dump input and output matrices to a file.")
@@ -783,6 +791,11 @@ try
         hipblaslt_cout << desc << std::endl;
         return 0;
     }
+
+    // Before the first GEMM sets up the device, which is when the library reads it.
+    // The results carry the count in their icache_rotate column; HIPBLASLT_LOG_LEVEL=4
+    // also has the library log it.
+    hipblaslt_bench_options::apply_icache_rotate();
 
     // Reject misuse rather than silently ignore, so a misconfigured run never
     // reports mislabeled numbers. The --adaptive_* options require --adaptive;

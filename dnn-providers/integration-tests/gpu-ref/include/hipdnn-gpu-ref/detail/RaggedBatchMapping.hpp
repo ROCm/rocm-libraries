@@ -39,12 +39,25 @@ GPU_REF_RAGGED_HD inline RaggedBatchRows raggedBatchRows(const int* offsets,
                                                          long long b,
                                                          long long multiplier,
                                                          long long seqStride,
-                                                         long long sMax)
+                                                         long long sMax,
+                                                         int seqLenIsCumulative = 0)
 {
     const long long origin = static_cast<long long>(offsets[b * offsetStride]) * multiplier;
     if(seqLen != nullptr)
     {
-        return {origin, static_cast<long long>(seqLen[b * seqLenStride])};
+        long long length = seqLenIsCumulative != 0
+                               ? static_cast<long long>(seqLen[(b + 1) * seqLenStride])
+                                     - static_cast<long long>(seqLen[b * seqLenStride])
+                               : static_cast<long long>(seqLen[b * seqLenStride]);
+        if(length < 0) // NOLINT(readability-use-std-min-max)
+        {
+            length = 0;
+        }
+        if(length > sMax) // NOLINT(readability-use-std-min-max)
+        {
+            length = sMax;
+        }
+        return {origin, length};
     }
     const long long end = static_cast<long long>(offsets[(b + 1) * offsetStride]) * multiplier;
     long long length = (end - origin) / seqStride;

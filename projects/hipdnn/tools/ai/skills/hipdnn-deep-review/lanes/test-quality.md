@@ -16,7 +16,7 @@ Judge whether each added or changed test, and each change to test configuration,
   greening CI). In hipDNN most weakening happens outside test source, so diff these too:
   - Provider `--test-config` TOMLs (`dnn-providers/**/config/*.toml`): raised `[[tolerance_overrides]]`, new
     `[[validator_overrides]]` (allclose is the default; an `rms` override that buys slack is a loosening), new or wider
-    `[[test_skips]]` (`filters`, `archs`, `platforms`). See `dnn-providers/integration-tests/docs/file-formats.md` § "Per-engine test config".
+    `[[test_skips]]` (`filters`, `archs`, `platforms`). See `dnn-providers/integration-tests/docs/file-formats.md` § "Engine test config".
   - Support-claim sidecars removed or narrowed (`<bundle>.support.json` beside a single-graph bundle, `support.json` beside a
     sweep, under `dnn-providers/integration-tests/integration-test-bundles/`), and any `--enforce-support-claims=false`. `dnn-providers/integration-tests/docs/file-formats.md` § "Support-claim sidecars", `dnn-providers/integration-tests/docs/adding-tests.md` § "Updating support claims",
     `dnn-providers/integration-tests/docs/support-claim-enforcement.md`; the `verify-support-claims` pre-commit hook checks the sidecars.
@@ -40,6 +40,22 @@ Judge whether each added or changed test, and each change to test configuration,
 - **Conventions.** Names and tiers follow `projects/hipdnn/docs/TESTING.md`, `projects/hipdnn/test_categories.yaml` and the
   provider `test_categories*.yaml`. Graph correctness uses JSON bundles per `dnn-providers/integration-tests/docs/file-formats.md` unless
   there is a reason.
+
+## Capture harness
+
+Applies when the change touches a capture harness file (`dnn-providers/integration-tests/src/harness/Capture*`,
+`harness/GraphCapture*` or `harness/PlanWorkspace.hpp`) or a capture test-category YAML
+(`dnn-providers/hip-kernel-provider/GRAPH_CAPTURE_test_categories_integration.yaml`,
+`dnn-providers/hipblaslt-provider/test_categories_graph_capture.yaml`); the packet's **Capture harness** section lists those
+files. Check that:
+
+- Workspace is poisoned with non-zero bytes on the capture stream before capture and between replays, so a kernel that reads
+  workspace it did not write fails.
+- Every output is reset before each replay and verified after it, so a replay that writes nothing fails.
+- The category selects the engines it claims: each engine whose capture lane uses it serves at least one selected suite.
+- The first-execute and replay suite lists agree: a suite in one list and not the other is a gap.
+
+Each failed check is a `test-gap` at `IMPORTANT`. Give the mutation that shows it (drop the poison, drop the reset, drop a suite).
 
 ## Reconcile with `RUN` (`TESTQ-f1`)
 

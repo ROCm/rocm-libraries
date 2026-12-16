@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_tdm_sched_config.hpp"
 
 namespace ck_tile {
 
@@ -35,7 +36,7 @@ struct FmhaTdmSchedPipelineCommon
     // Natural-log LSE of a row from its log2-domain max, softmax scale and row sum.
     CK_TILE_HOST_DEVICE static float RowLse(float m, float scale, float l)
     {
-        return m * scale / C_LOG2E + log(l);
+        return m * scale * detail::kFmhaTdmInvLog2e + log(l);
     }
 
     // Reciprocal row sum; GuardEmpty maps an empty row (sum 0) to 0.
