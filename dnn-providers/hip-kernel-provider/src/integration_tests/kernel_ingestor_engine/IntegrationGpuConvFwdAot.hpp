@@ -426,10 +426,9 @@ protected:
             const auto& p = variant.problem;
             const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
             const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
-            if(nchwNeedsTranspose({{{p.n, p.c, p.hi, p.wi},
-                                    {p.k, p.c / p.groups, p.y, p.x},
-                                    {p.n, p.k, ho, wo}}},
-                                  nchw))
+            if(nchwNeedsTranspose(
+                   {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
+                   nchw))
             {
                 EXPECT_GT(_workspaceSize, 0);
             }

@@ -1100,10 +1100,9 @@ TEST_P(IntegrationGpuGfx1250ConvFwdAotNchw, OperandsMatchCpuReference)
         // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or NHWC,
         // so the plan copies nothing for it.
         const auto& p = graphCase.problem;
-        if(nchwNeedsTranspose({{{p.n, p.c, p.hi, p.wi},
-                                {p.k, p.cpg(), p.y, p.x},
-                                {p.n, p.k, p.ho(), p.wo()}}},
-                              nchw))
+        if(nchwNeedsTranspose(
+               {{{p.n, p.c, p.hi, p.wi}, {p.k, p.cpg(), p.y, p.x}, {p.n, p.k, p.ho(), p.wo()}}},
+               nchw))
         {
             EXPECT_GT(workspaceSize, 0);
         }
