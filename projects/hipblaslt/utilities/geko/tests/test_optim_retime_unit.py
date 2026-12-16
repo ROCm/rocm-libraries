@@ -725,3 +725,68 @@ def test_final_retime_is_a_forwarded_boolean_key() -> None:
 def test_final_retime_rejects_a_non_boolean() -> None:
     with pytest.raises(ValueError, match="FINAL_RETIME"):
         apply_input_config_defaults({"ARCH": "gfx950", "FINAL_RETIME": "yes"})
+
+
+# ---------------------------------------------------------------------------
+# DirectStoreEpilogue winners
+# ---------------------------------------------------------------------------
+
+DSE_REASON = "rejected by TensileLite: DirectStoreEpilogue needs TileProcessingStrategy None or DataParallel"
+
+
+def _direct_store_solution(lib: library.Library) -> dict:
+    solution = copy.deepcopy(lib.solutions[0])
+    solution["DirectStoreEpilogue"] = True
+    return solution
+
+
+def _check_direct_store_variants(solution: dict, variants: list[Variant]) -> None:
+    assert _pairs(variants) == list(RETIME_VARIANTS)
+    streamk = [v for v in variants if v.strategy == "StreamK"]
+    assert streamk
+    for variant in streamk:
+        assert variant.state is None and variant.baseline is False
+        assert variant.reason == DSE_REASON
+    for variant in variants:
+        if variant.strategy == "StreamK":
+            continue
+        assert variant.state is not None and variant.reason == ""
+        assert variant.state["DirectStoreEpilogue"] is True
+    baseline = next(v for v in variants if v.baseline)
+    assert (baseline.strategy, baseline.xcc) == DEFAULT_PAIR
+    assert baseline.state == solution
+
+
+def test_streamk_variants_of_a_direct_store_winner_are_dropped_with_a_fake_policy(fake_policy) -> None:
+    lib = _load()
+    solution = _direct_store_solution(lib)
+    before = copy.deepcopy(solution)
+    _check_direct_store_variants(solution, retime.make_variants(solution, lib.default_solution))
+    assert solution == before
+
+
+def test_streamk_variants_of_a_direct_store_winner_are_dropped_with_the_real_policy(tensilelite_sys_path) -> None:
+    lib = _load()
+    solution = _direct_store_solution(lib)
+    _check_direct_store_variants(solution, retime.make_variants(solution, lib.default_solution))
+
+
+def test_a_winner_without_direct_store_keeps_its_streamk_variants(fake_policy) -> None:
+    lib = _load()
+    variants = retime.make_variants(lib.solutions[0], lib.default_solution)
+    assert all(v.state is not None for v in variants)
+
+
+def test_a_switched_direct_store_winner_keeps_the_parameter(fake_policy) -> None:
+    lib = _load()
+    lib.solutions[0] = _direct_store_solution(lib)
+    chosen = _variant_measurement(("DataParallel", 2), lib)
+    assert retime.apply_choice(lib, 0, chosen, 0)
+    written = lib.solutions[lib.sizes[0][1][0]]
+    assert written["DirectStoreEpilogue"] is True
+    assert (written["TileProcessingStrategy"], written["WorkGroupMappingXCC"]) == ("DataParallel", 2)
+    assert lib.solutions[0]["DirectStoreEpilogue"] is True
+
+
+def test_a_direct_store_winner_is_still_retimable() -> None:
+    assert retime.is_retimable(_direct_store_solution(_load()))

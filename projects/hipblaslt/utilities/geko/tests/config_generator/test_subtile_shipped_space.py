@@ -4,7 +4,7 @@
 """The gfx950 MXFP8 subtile search space covers the shipped hipBLASLt subtile kernels."""
 
 from pathlib import Path
-from typing import Any, Dict, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 import pytest
 import yaml
@@ -59,9 +59,16 @@ def _load_shipped_solutions() -> list:
 
 
 def _subtile_space(
-    tmp_path: Path, size: Tuple[int, int, int, int], monkeypatch, swizzle_a: bool = False
+    tmp_path: Path,
+    size: Tuple[int, int, int, int],
+    monkeypatch,
+    swizzle_a: bool = False,
+    extra_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Fork parameters (with their Groups) of an MXFP8 TN gfx950 subtile config."""
+    """Fork parameters (with their Groups) of an MXFP8 TN gfx950 subtile config.
+
+    extra_config overrides or adds input-config keys, e.g. DIRECT_STORE_EPILOGUE or MX_A_2D.
+    """
     monkeypatch.setattr(base_optimization_param, "load_tensile_metadata", lambda: {})
     cfg = {
         "TRANSA": "T",
@@ -83,11 +90,14 @@ def _subtile_space(
     }
     if swizzle_a:
         cfg.update(SWIZZLE_A=True, MX=True, MX_BLOCK=32)
+    cfg.update(extra_config or {})
     validate_input_config(cfg)
     apply_input_config_defaults(cfg)
     get_gemm_problem(cfg)
     cfg["GemmProblem"] = cfg["GemmProblems"][0]
-    designer = MIDesign(str(tmp_path), cfg, mx_block_values=(32, 32), subtile_enabled=True)
+    designer = MIDesign(
+        str(tmp_path), cfg, mx_block_values=(32, 32), subtile_enabled=True, mx_a_2d=cfg["MX_A_2D"]
+    )
     fork_params, _, _ = generate_fork_params(
         designer, get_optimization_params(cfg), cfg, size, get_post_processor(cfg)
     )

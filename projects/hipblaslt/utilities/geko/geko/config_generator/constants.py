@@ -577,6 +577,9 @@ _CONFIG_OPTIONAL_COMMON = {
     # fills the CUs at this size), with or without StreamK. False leaves the gfx1250 generic
     # profile on its single GlobalSplitU -1, which Tensile resolves at run time.
     "GSU_PER_MI": False,
+    # Add a DirectStoreEpilogue twin of every eligible gfx950 MXFP8 subtile MI group. Only
+    # effective in the subtile search space; TensileLite still validates the other conditions.
+    "DIRECT_STORE_EPILOGUE": False,
     # Overrides for the DataInit* entries of the emitted GlobalParameters, e.g.
     # {"DataInitTypeD": 2} to initialise buffers like a hand-written Tensile config.
     # Keys must be Tensile DataInitType* names or DataInitSeed; values are integers.
@@ -612,6 +615,7 @@ LIST_FORWARDED_KEYS = (
     "EPILOGUES",
     "FINAL_RETIME",
     "GSU_PER_MI",
+    "DIRECT_STORE_EPILOGUE",
     "DATA_INIT",
     "ROTATING_BUFFER",
     "CLUSTER",

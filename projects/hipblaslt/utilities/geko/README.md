@@ -60,6 +60,7 @@ The margin is 2% because adaptive timing already targets a 0.5% relative standar
 Switch and outputs:
 
 - `FINAL_RETIME` (a `--list` YAML key, default `True`) turns the pass on or off. It is only effective in the subtile search space; other search spaces never run it.
+- A winner with `DirectStoreEpilogue` (see `DIRECT_STORE_EPILOGUE` in the config generator README) is re-timed only at the `DataParallel` pairs: TensileLite rejects the parameter with `StreamK`, so those variants are dropped with the reason recorded, and the winner keeps the parameter.
 - `workdir/retime.csv` has one row per (library file, size, variant) with the columns `build, lib, m, n, batch_count, k, strategy, xcc, solution_index, ga_winner, status, reason, us, rounds_us, gflops, error, ratio_vs_ga, chosen, decision`. `status` is `timed`, `dropped`, `failed_validation`, `no_solution` or `crashed`; `decision` is `kept`, `switched`, `switched_baseline_unusable` or `kept_nothing_usable` on the chosen row. A library file or size that is not re-timed gets one `skipped` row (hand-written kernel, no subtile solution) or `error` row.
 - `build_*/retime/<library>/` holds the per-file `retime.csv`, the TensileCreateLibrary log `tcl.log`, the variant `logic/` and `lib/`, and the benchmark files.
 - A re-run of `--tune` does not re-time a library file whose `retime/<library>/retime.csv` exists, so a winner is never re-timed from an already changed baseline. Delete that file to force it.

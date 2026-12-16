@@ -565,6 +565,33 @@ class MIDesign:
             and not self._is_multi_du(mfma_cand, depthu, dual_period)
             and PGR3_LDS_BUFFERS * (mfma_cand.MT0 + mfma_cand.MT1) * depthu <= LDS_BYTES)
 
+  def _has_direct_store_group(self, mfma_cand: MFMACandidate) -> bool:
+    """Whether this MI group also gets a DirectStoreEpilogue twin.
+
+    Necessary conditions of TL's directStoreEpilogueUnmet (Solution.py) that MIDesign can see: the subtile
+    path on gfx950 (any gfx950 variant) with MXFP8 inputs, a bf16 D, a single float32 compute type, no
+    LocalSplitU and no GlobalSplitU. The knob DIRECT_STORE_EPILOGUE turns the twins on.
+
+    PostLoopStoreInNll, the epilogue options and the strategy are left to TL, which rejects what does not fit.
+    That includes the TileProcessingStrategy StreamK entries of the execution_policy group: it is a separate
+    group dimension crossed with the MI groups, where a later group overrides an earlier one, so a twin crossed
+    with a StreamK policy is rejected by TL. The re-time pass only builds DataParallel variants for a twin winner.
+
+    Twins keep the cost weight of their base group, which depends on the tile geometry only.
+    """
+    if not self.config.get("DIRECT_STORE_EPILOGUE"):
+      return False
+    # GSU only reaches the group when it is emitted per MI group.
+    has_gsu = mfma_cand.GSU > 1 and self._per_mi_gsu
+    return (self._subtile_enabled
+            and self._mx_enabled
+            and self.config["ARCH"].startswith("gfx950")
+            and self._gt.data_type in F8_DATA_TYPES
+            and self._gt.dest_data_type == "B"
+            and self._gt.compute_data_type == "S"
+            and mfma_cand.LSU == 1
+            and not has_gsu)
+
   def _deep_plr_values(self, mfma_cand: MFMACandidate, depthu: int, dual_period: bool) -> Optional[List[int]]:
     """PrefetchLocalRead values this MI group keeps, or None to keep the global fork.
 
@@ -731,14 +758,20 @@ class MIDesign:
 
         # One group per pinned PrefetchLocalRead value: Ductile expands a list-valued group entry into
         # several group entries, which would no longer match the one cost weight per group.
-        # Likewise PrefetchGlobalRead 3 is a group of its own next to the one that keeps the global PGR values.
+        # Likewise PrefetchGlobalRead 3 is a group of its own next to the one that keeps the global PGR values,
+        # and a DirectStoreEpilogue twin follows each group it applies to.
+        direct_store_twin = self._has_direct_store_group(mfma_cand)
         pinned = []
         for depthu, pin_pgr in depthu_to_emit:
             plr_pins = (self._deep_plr_values(mfma_cand, depthu, pin_pgr) if depthu is not None else None) or [None]
-            pinned += [(depthu, pin_pgr, plr, False) for plr in plr_pins]
+            entries = [(depthu, pin_pgr, plr, False) for plr in plr_pins]
             if depthu is not None and self._has_pgr3_group(mfma_cand, depthu, pin_pgr):
-                pinned += [(depthu, pin_pgr, plr, True) for plr in plr_pins]
-        for depthu, pin_pgr, plr_value, pgr3 in pinned:
+                entries += [(depthu, pin_pgr, plr, True) for plr in plr_pins]
+            for entry in entries:
+                pinned.append(entry + (False,))
+                if direct_store_twin:
+                    pinned.append(entry + (True,))
+        for depthu, pin_pgr, plr_value, pgr3, direct_store in pinned:
             plr_values = None if plr_value is None else [plr_value]
             mfma_dict = dict(base_mfma_dict)  # Copy base dict
 
@@ -751,6 +784,8 @@ class MIDesign:
                 mfma_dict["PrefetchGlobalRead"] = [3]
             if plr_values is not None:
                 mfma_dict["PrefetchLocalRead"] = plr_values
+            if direct_store:
+                mfma_dict["DirectStoreEpilogue"] = [True]
 
             log_output += "# - MatrixInstruction: [{:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}] # {}\n".format(mfma_cand.mfma.M, mfma_cand.mfma.N, mfma_cand.mfma.K, mfma_cand.mfma.B, mfma_cand.mfma.MIBlockM, mfma_cand.mfma.waveTileM, mfma_cand.mfma.waveTileN, mfma_cand.mfma.waveM, mfma_cand.mfma.waveN, comment)
             if mfma_cand.LSU > 1:
@@ -765,6 +800,8 @@ class MIDesign:
                 log_output += "#   PrefetchGlobalRead: [3]\n"
             if plr_values is not None:
                 log_output += f"#   PrefetchLocalRead: {plr_values}\n"
+            if direct_store:
+                log_output += "#   DirectStoreEpilogue: [True]\n"
 
             if mfma_dict not in mi_groups: # This is to avoid duplicate MIs in StreamK.
                 mi_groups.append(mfma_dict)
@@ -783,6 +820,8 @@ class MIDesign:
                     meta["PrefetchGlobalRead"] = 3
                 if plr_values is not None:
                     meta["PrefetchLocalRead"] = plr_values
+                if direct_store:
+                    meta["DirectStoreEpilogue"] = True
                 metadata.append(meta)
 
     with open(mi_log_path,'w') as out:

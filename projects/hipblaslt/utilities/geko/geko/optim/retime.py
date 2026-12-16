@@ -21,6 +21,9 @@ winner is kept.
 The variants are timed with hipblaslt-bench on one library built by
 TensileCreateLibrary from all variants (geko's own ranking metric), not with a
 TensileLite client job, because a winner only exists as a library-logic solution.
+
+A winner with DirectStoreEpilogue is only re-timed at the DataParallel pairs: TensileLite rejects the
+parameter with StreamK, so those variants are dropped (reason recorded) and the parameter is kept.
 """
 
 from __future__ import annotations
@@ -194,6 +197,10 @@ def _selector_pair(solution: dict, default_solution: dict) -> tuple[Any, Any]:
 def _make_variant(solution: dict, strategy: str, xcc: int, baseline_pair: tuple[Any, Any]) -> Variant:
     if (strategy, xcc) == baseline_pair:
         return Variant(strategy, xcc, copy.deepcopy(solution), baseline=True)
+    # Mirrors TL's check, so the library build does not need a retry for each StreamK variant.
+    if strategy == "StreamK" and solution.get("DirectStoreEpilogue"):
+        reason = "rejected by TensileLite: DirectStoreEpilogue needs TileProcessingStrategy None or DataParallel"
+        return Variant(strategy, xcc, None, reason=reason)
     _, policy_error = _policy_tools()
     try:
         state = _apply_policy(solution, strategy, xcc)

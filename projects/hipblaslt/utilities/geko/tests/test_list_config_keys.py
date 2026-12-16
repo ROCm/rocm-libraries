@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from geko.cli import _rows_from_gemm_config_yaml
-from geko.config_generator.constants import LIST_FORWARDED_KEYS
+from geko.config_generator.constants import CONFIG_DEFAULTS_BY_ARCH, ENV_UPDATABLE_KEYS, LIST_FORWARDED_KEYS
 from geko.config_generator.load_input_config import (
     apply_input_config_defaults,
     gemm_configs_from_gemm_dataframe,
@@ -72,6 +72,7 @@ def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     assert overrides["EPILOGUES"] is False
     assert overrides["LIBRARY_TYPE"] == "OOB"
     assert overrides["GSU_PER_MI"] is False
+    assert overrides["DIRECT_STORE_EPILOGUE"] is False
     assert overrides["DATA_INIT"] is None
     assert overrides["ROTATING_BUFFER"] is None
 
@@ -134,6 +135,7 @@ def test_configure_applies_overrides_below_explicit_args(tmp_path: Path, monkeyp
         ("MX_A_2D", "1", False),
         ("EPILOGUES", "0", True),
         ("FINAL_RETIME", "0", True),
+        ("DIRECT_STORE_EPILOGUE", "1", False),
         ("LIBRARY_TYPE", "Equality", "OOB"),
     ],
 )
@@ -142,3 +144,21 @@ def test_environment_does_not_override_input_config_keys(key: str, value: str, d
     cfg = {"ARCH": "gfx1250-strict"}
     apply_input_config_defaults(cfg)
     assert cfg[key] == default
+
+
+def test_direct_store_epilogue_is_a_forwarded_key_off_by_default() -> None:
+    assert "DIRECT_STORE_EPILOGUE" in LIST_FORWARDED_KEYS
+    assert "DIRECT_STORE_EPILOGUE" not in ENV_UPDATABLE_KEYS
+    assert all(defaults["DIRECT_STORE_EPILOGUE"] is False for defaults in CONFIG_DEFAULTS_BY_ARCH.values())
+
+
+def test_direct_store_epilogue_is_forwarded_from_the_list_yaml(tmp_path: Path) -> None:
+    path = _write(tmp_path, {**_TN, "DataType": "F8", "MX_BLOCK": 32, "DIRECT_STORE_EPILOGUE": True})
+    _, overrides = _rows_from_gemm_config_yaml(path, "gfx1250-strict")
+    assert overrides["DIRECT_STORE_EPILOGUE"] is True
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_direct_store_epilogue_rejects_a_non_boolean(value) -> None:
+    with pytest.raises(ValueError, match="DIRECT_STORE_EPILOGUE"):
+        apply_input_config_defaults({"ARCH": "gfx950", "DIRECT_STORE_EPILOGUE": value})
