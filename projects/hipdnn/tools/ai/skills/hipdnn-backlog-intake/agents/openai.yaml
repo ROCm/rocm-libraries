@@ -1,0 +1,4 @@
+interface:
+  display_name: "hipDNN Backlog Intake"
+  short_description: "Defer non-blocking deep-review findings to the shared KB intake queue and run pre-flight collision checks"
+  default_prompt: "Use $hipdnn-backlog-intake to extract eligible non-blocking findings from the given deep-review round, check the shared knowledge base for collisions, present a single confirmation summary, and record approved deferrals."

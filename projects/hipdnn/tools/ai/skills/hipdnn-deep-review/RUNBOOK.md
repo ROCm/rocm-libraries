@@ -372,7 +372,7 @@ from Open questions into Decisions. Run `comments.py draft "$EVIDENCE" <N>` for 
 `## General` item; an `UNVERIFIED` one is marked `(UNVERIFIED: <verifier's Reason>)`. An `OPEN`
 `SUGGESTION` or `FUTURE WORK` finding is its own `## General` item, below a `**<tier>: <kind>**`
 line. Review and edit the
-drafts. To turn the findings into curated, posted PR comments after the user has discussed the round, hand off to [hipdnn-review-comments](../hipdnn-review-comments/SKILL.md) with `findings:ledger:$EVIDENCE:<N>`. Re-dispatch `LEAK` for
+drafts. To turn the findings into curated, posted PR comments after the user has discussed the round, hand off to [hipdnn-review-comments](../hipdnn-review-comments/SKILL.md) with `findings:ledger:$EVIDENCE:<N>`. To defer out-of-scope, non-blocking findings into the shared knowledge-base intake queue after the output sweep is clean, hand off to [hipdnn-backlog-intake](../hipdnn-backlog-intake/SKILL.md) with `$EVIDENCE` and `<N>`. Re-dispatch `LEAK` for
 its output sweep ([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the user sees either file; redact each hit it reports in the output and in the published `$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again. Evidence subdirectories are local-only and not swept.
 `comments.py check-sweep "$EVIDENCE" <N>` exits 0 only when the sweep says `Sweep: clean` and is newer than every file it read; a later edit makes it stale.
 
@@ -442,10 +442,11 @@ when its `PIN.md` has no `Reviewer:`, as in a published-only round. Then: record
 Close a finding only when its proof ([findings.md](findings.md) *Proof per kind*) no longer
 holds at the new head; author rationale alone closes it only as a human `ACCEPTED-RISK`. Record
 the closure with `ledger.py set "$EVIDENCE" <N> <ID> FIXED@<sha> --class rerun|text-read|not-exercised --note <proof>`,
-or `ledger.py set ... <ID> ACCEPTED-RISK --note <the human's decision>` (it also appends a
-Decisions row); both set `Round closed`. `verdicts` never touches a `FIXED` or `ACCEPTED-RISK`
-row, so when a later head breaks a closed finding, `ledger.py set ... <ID> OPEN` reopens it and
-`verdicts` re-verifies it. Record other decisions and open questions as rows of the ledger's
+`ledger.py set ... <ID> ACCEPTED-RISK --note <the human's decision>` (it also appends a
+Decisions row), or `ledger.py set ... <ID> DEFERRED:<ID>` (including `DEFERRED:UNFILED`;
+requires `--note` for `IMPORTANT` and rejects `BLOCKING`); each sets `Round closed`.
+`verdicts` never touches a `FIXED`, `ACCEPTED-RISK` or `DEFERRED:` row, so when a later head
+breaks a closed finding, `ledger.py set ... <ID> OPEN` reopens it and `verdicts` re-verifies it. Record other decisions and open questions as rows of the ledger's
 Decisions and Open questions tables, by hand; an answered question moves from Open questions
 into Decisions.
 

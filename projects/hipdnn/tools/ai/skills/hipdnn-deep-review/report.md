@@ -62,7 +62,7 @@ Lanes row per lane; copy each lane's read depth and tests in as it reports.
 
 A **candidate** is a reported finding with no verdict. A verdict sets the status:
 `REFUTED` and `UNVERIFIED` keep their name; any other verdict gives `OPEN`. Other statuses:
-`FIXED@<sha>`, `ACCEPTED-RISK` (human decision recorded), `SUPERSEDED-BY:<ID>`. `ledger.py set` records `FIXED`, `ACCEPTED-RISK` and reopening to `OPEN` ([RUNBOOK.md](RUNBOOK.md) *Iterate*). **Closed**
+`FIXED@<sha>`, `ACCEPTED-RISK` (human decision recorded), `DEFERRED:<ID>` (including `DEFERRED:UNFILED` when deferred offline/skipped), `SUPERSEDED-BY:<ID>`. `ledger.py set` records `FIXED`, `ACCEPTED-RISK`, `DEFERRED:<ID>` and reopening to `OPEN` ([RUNBOOK.md](RUNBOOK.md) *Iterate*). **Closed**
 is every status except `OPEN` and `UNVERIFIED`. Never delete a row. A row closed by a fix
 begins its Evidence cell with the evidence class ([findings.md](findings.md) *Verdicts*).
 
