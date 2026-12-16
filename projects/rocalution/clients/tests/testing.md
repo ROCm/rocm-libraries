@@ -387,6 +387,11 @@ whichever of those agents is free. The host build keeps OpenMP with `omp_get_max
 so its thread count depends on the agent it lands on, and a failure that depends on the thread count
 can look intermittent.
 
+The Jenkins precheckin host job also runs `ctest -R '^rocalution-bench-invalid-' --no-tests=error`
+in `build/release`. These build-tree tests check that `rocalution-bench` reports invalid Chebyshev
+bounds and MCGS relaxation parameters and exits with status 1 instead of aborting. They require
+both `BUILD_CLIENTS_TESTS` and `BUILD_CLIENTS_BENCHMARKS`.
+
 > **Important nuance:** the Jenkins `runTestCommand` GTest filter is commented out, so those
 > lanes run the **full** `rocalution-test` suite (no emulation subset), after
 > `rocalution-unit-test` and `rocalution-unit-test-lifecycle`, which run unfiltered. The intended

@@ -41,6 +41,17 @@ def runCI =
     {
         platform, project->
 
+        // The CLI exit-status checks use the benchmark from the build tree.
+        if (label == 'Host')
+        {
+            platform.runCommand(this, """#!/usr/bin/env bash
+                set -ex
+                cd "${project.paths.project_build_prefix}/build/release"
+                export LD_LIBRARY_PATH="\$PWD/src\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+                ctest -R '^rocalution-bench-invalid-' --no-tests=error --output-on-failure
+            """)
+        }
+
         def gfilter = "*checkin*"
         // Host and MPI builds are CPU-only, so the gfx90a XNACK runs add nothing there.
         commonGroovy.runTestCommand(platform, project, gfilter, !(label in ['Host', 'MPI']))

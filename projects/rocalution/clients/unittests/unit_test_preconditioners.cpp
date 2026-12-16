@@ -2068,6 +2068,26 @@ TEST(preconditioners_host, aichebyshev_keeps_the_linear_term_for_adjacent_bounds
     expect_near(apply(p, *A, {0, 1}), std::vector<T>{-1 / b, 1 / b}, 1e-14);
 }
 
+TEST(preconditioners_host, aichebyshev_does_not_double_the_inverse_before_weighting)
+{
+    auto check = [](auto m) {
+        using T   = decltype(m);
+        const T a = 9 * m / 32;
+        const T b = m / 2;
+        auto    A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {a, 0, 0, b}));
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        p.Set(1, a, b);
+        p.SetOperator(*A);
+        p.Build();
+        // c = 8/(3m) is finite but 2c is not. At b, Z = 1 and q = 1/7,
+        // so the degree-two result times m is (8/3)(1 - 2/7 + 2/49).
+        const auto x = apply(p, *A, {0, 1});
+        expect_near(m * x[1], T(296) / 147);
+    };
+    check(std::numeric_limits<float>::min());
+    check(std::numeric_limits<double>::min());
+}
+
 TEST(preconditioners_host, aichebyshev_handles_extreme_real_bounds_in_either_order)
 {
     using T   = float;
@@ -2139,6 +2159,19 @@ TEST(preconditioners_complex, aichebyshev_normalizes_subnormal_widths)
             p.SetOperator(*A);
             p.Build();
             expect_near(apply(p, *A, {1, 1}), std::vector<T>{T(1) / a, T(1) / b});
+        }
+
+        // For this triangular matrix Z(0,1) overflows and q rounds to zero,
+        // but qZ(0,1) is approximately 1/2 and the inverse entry is about -1.
+        const T b(1, m + u);
+        auto    A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {a, 1, 0, b}));
+        for(int order : {1, 3})
+        {
+            rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+            p.Set(order, a, b);
+            p.SetOperator(*A);
+            p.Build();
+            expect_near(apply(p, *A, {0, 1}), std::vector<T>{-T(1) / (a * b), T(1) / b});
         }
     };
     check(std::numeric_limits<float>::min());

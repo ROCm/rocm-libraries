@@ -37,11 +37,25 @@
 
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <math.h>
 #include <utility>
 
 namespace rocalution
 {
+    // Subtract first to preserve small differences, unless the full width could overflow.
+    template <typename T>
+    static T chebyshev_half_width(T a, T b)
+    {
+        const T half_max = std::numeric_limits<T>::max() / 2;
+        return std::abs(a) > half_max || std::abs(b) > half_max ? b / 2 - a / 2 : (b - a) / 2;
+    }
+
+    template <typename T>
+    static std::complex<T> chebyshev_half_width(std::complex<T> a, std::complex<T> b)
+    {
+        return {chebyshev_half_width(a.real(), b.real()), chebyshev_half_width(a.imag(), b.imag())};
+    }
 
     template <class OperatorType, class VectorType, typename ValueType>
     Chebyshev<OperatorType, VectorType, ValueType>::Chebyshev()
@@ -312,7 +326,7 @@ namespace rocalution
         ValueType two = static_cast<ValueType>(2);
         ValueType alpha, beta;
         ValueType d = (this->lambda_max_ + this->lambda_min_) / two;
-        ValueType c = (this->lambda_max_ - this->lambda_min_) / two;
+        ValueType c = chebyshev_half_width(this->lambda_min_, this->lambda_max_);
 
         // initial residual = b - Ax
         op->Apply(*x, r);
@@ -385,7 +399,7 @@ namespace rocalution
         ValueType two = static_cast<ValueType>(2);
         ValueType alpha, beta;
         ValueType d = (this->lambda_max_ + this->lambda_min_) / two;
-        ValueType c = (this->lambda_max_ - this->lambda_min_) / two;
+        ValueType c = chebyshev_half_width(this->lambda_min_, this->lambda_max_);
 
         // initial residual = b - Ax
         op->Apply(*x, r);

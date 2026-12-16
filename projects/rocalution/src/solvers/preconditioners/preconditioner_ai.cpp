@@ -31,11 +31,9 @@
 
 #include "../../utils/log.hpp"
 #include "../../utils/math_functions.hpp"
-#include "../../utils/type_traits.hpp"
 
 #include <cmath>
 #include <complex>
-#include <limits>
 
 namespace rocalution
 {
@@ -104,91 +102,61 @@ namespace rocalution
         assert(this->p_ > 0);
         this->build_ = true;
 
-        const ValueType a          = this->lambda_min_;
-        const ValueType b          = this->lambda_max_;
-        const ValueType half       = static_cast<ValueType>(0.5);
-        const ValueType midpoint   = half * b + half * a;
-        const ValueType half_width = half * b - half * a;
+        const ValueType a        = this->lambda_min_;
+        const ValueType b        = this->lambda_max_;
+        const ValueType half     = static_cast<ValueType>(0.5);
+        const ValueType two      = static_cast<ValueType>(2);
+        const ValueType midpoint = half * b + half * a;
 
         // Use one continuous square-root branch along the whole segment.
         const ValueType sign = static_cast<ValueType>(rocalution_segment_root_sign(a, b));
         const ValueType u    = std::sqrt(sign * a);
         const ValueType v    = std::sqrt(sign * b);
         const ValueType sum  = u + v;
+        const ValueType q    = (v - u) / sum;
+        const ValueType c    = (sign / u) / v;
 
-        // Z = 2/(beta-alpha) [A-(beta+alpha)/2]
-        OperatorType Z;
-        Z.CloneFrom(*this->op_);
-        Z.AddScalarDiagonal(-midpoint);
+        // Z = 2(A - midpoint I)/(b - a) can overflow even when q rounds to zero.
+        // Cancel b - a analytically in Y = -qZ using (v - u)(v + u) = sign (b - a).
+        OperatorType Y;
+        Y.CloneFrom(*this->op_);
+        Y.AddScalarDiagonal(-midpoint);
+        Y.Scale((-two * sign / sum) / sum);
 
-        // Rationalize q = (v - u) / (v + u) so adjacent bounds retain their difference.
-        using RealType            = numeric_traits_t<ValueType>;
-        const RealType min_normal = std::numeric_limits<RealType>::min();
-        ValueType      q;
-        if(std::abs(half_width) < min_normal)
-        {
-            // Halving can round away the width, and even 2 / (b - a) can overflow.
-            // Scale the shifted matrix and the full width by the same power of two.
-            const ValueType width = b - a;
-            const RealType  scale = 1 / min_normal;
-            Z.Scale(scale);
-            Z.Scale(static_cast<ValueType>(2) / (width * scale));
-            q = (sign * width / sum) / sum;
-        }
-        else
-        {
-            // Use the half-width so b - a need not be representable.
-            Z.Scale(static_cast<ValueType>(1) / half_width);
-            q = ((sign * half_width / sum) * static_cast<ValueType>(2)) / sum;
-        }
-        ValueType c = (sign / u) / v;
+        // S_k = (-q)^k T_k(Z), so S_0 = I, S_1 = Y and
+        // S_k = 2 Y S_{k-1} - q^2 S_{k-2}.
+        const ValueType q2 = q * q;
+        OperatorType    Skm2;
+        Skm2.CloneFrom(Y);
 
-        // Chebyshev formula/series of 1/x on [alpha, beta]
-        // ai = I c_0 / 2 + sum_{k = 1}^{p + 1} c_k T_k, with c_k = 2 c (-q)^k
-        // Tk = 2 Z T_k-1 - T_k-2
+        OperatorType Skm1;
+        Skm1.CloneBackend(*this->op_);
+        Skm1.MatrixMult(Y, Y);
+        Skm1.Scale(two);
+        Skm1.AddScalarDiagonal(-q2);
 
-        // 1st and 2nd term
-        // T_0 = I, T_1 = Z
-        // ai = I c_0 / 2 + c_1 Z
-        ValueType c0_half = c;
-        c                 = c * static_cast<ValueType>(-2) * q;
+        // Accumulate I + 2(S_1 + ... + S_{p+1}) before scaling by c:
+        // 2c can overflow even when the entire series is representable.
+        this->AIChebyshev_.CloneFrom(Y);
+        this->AIChebyshev_.AddScalarDiagonal(half);
+        this->AIChebyshev_.MatrixAdd(Skm1, two, two, true);
 
-        this->AIChebyshev_.CloneFrom(Z);
-        this->AIChebyshev_.Scale(c);
-        this->AIChebyshev_.AddScalarDiagonal(c0_half);
-
-        OperatorType Tkm2;
-        Tkm2.CloneFrom(Z);
-
-        // T_2 = 2*Z*Z - I
-        // + c (2*Z*Z - I)
-        OperatorType Tkm1;
-        Tkm1.CloneBackend(*this->op_);
-        Tkm1.MatrixMult(Z, Z);
-        Tkm1.Scale(static_cast<ValueType>(2));
-        Tkm1.AddScalarDiagonal(static_cast<ValueType>(-1));
-
-        c = c * static_cast<ValueType>(-1) * q;
-        this->AIChebyshev_.MatrixAdd(Tkm1, static_cast<ValueType>(1), c, true);
-
-        // T_k = 2 Z T_k-1 - T_k-2
-        OperatorType Tk;
-        Tk.CloneBackend(*this->op_);
+        OperatorType Sk;
+        Sk.CloneBackend(*this->op_);
 
         for(int i = 2; i <= this->p_; ++i)
         {
-            Tk.MatrixMult(Z, Tkm1);
-            Tk.MatrixAdd(Tkm2, static_cast<ValueType>(2), static_cast<ValueType>(-1), true);
-
-            c = c * static_cast<ValueType>(-1) * q;
-            this->AIChebyshev_.MatrixAdd(Tk, static_cast<ValueType>(1), c, true);
+            Sk.MatrixMult(Y, Skm1);
+            Sk.MatrixAdd(Skm2, two, -q2, true);
+            this->AIChebyshev_.MatrixAdd(Sk, static_cast<ValueType>(1), two, true);
 
             if(i + 1 <= this->p_)
             {
-                Tkm2.CloneFrom(Tkm1);
-                Tkm1.CloneFrom(Tk);
+                Skm2.CloneFrom(Skm1);
+                Skm1.CloneFrom(Sk);
             }
         }
+        this->AIChebyshev_.Scale(c);
 
         log_debug(this, "AIChebyshev::Build()", this->build_, " #*# end");
     }

@@ -15,6 +15,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * Fixed `IDR` breaking down when MPI ranks generated identical local parts of the shadow vectors. Ranks now use disjoint sets of seeds, even when callers supply different seeds per rank.
 * Fixed `LocalStencil::Apply()` and `LocalStencil::ApplyAdd()` accessing nonexistent neighbors on a one-point Laplace grid.
 * Fixed `AIChebyshev` using the wrong sign for negative real bounds and some complex bounds, losing the linear term for nearly equal bounds, or producing NaNs for subnormal interval widths or widely separated bounds.
+* Fixed overflow in both `Chebyshev` solve paths when the difference between complex bounds is too large to represent but the half-width is finite.
 * `rocalution-bench` now reports a configuration error for invalid Chebyshev bounds or MCGS relaxation parameters instead of triggering an assertion.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 

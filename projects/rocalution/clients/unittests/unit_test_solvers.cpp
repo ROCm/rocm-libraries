@@ -3363,8 +3363,8 @@ TEST(solvers_DeathTest, chebyshev_checks_the_midpoint_and_its_reciprocal)
     const double      large = std::numeric_limits<double>::max();
     const double      small = std::numeric_limits<double>::denorm_min();
     Chebyshev<double> solver;
-    EXPECT_FATAL_ERROR(solver.Set(large / 2, large), "chebyshev\\.cpp");
-    EXPECT_FATAL_ERROR(solver.Set(small, 3 * small), "chebyshev\\.cpp");
+    EXPECT_LOGGED_EXIT(solver.Set(large / 2, large), "cannot invert the midpoint");
+    EXPECT_LOGGED_EXIT(solver.Set(small, 3 * small), "cannot invert the midpoint");
 }
 
 TYPED_TEST(solvers, chebyshev_iterates_follow_the_chebyshev_recurrence)
@@ -4173,7 +4173,32 @@ TYPED_TEST(solvers_complex, chebyshev_rejects_an_unrepresentable_first_step)
     Chebyshev<T> solver;
     // Neither segment contains zero. The first midpoint rounds to zero;
     // the second is nonzero but its reciprocal overflows.
-    EXPECT_FATAL_ERROR(solver.Set(T(1, m), T(-1, -(m + u))), "chebyshev\\.cpp");
-    EXPECT_FATAL_ERROR(solver.Set(T(1, m), T(-1, -(m + 2 * u))), "chebyshev\\.cpp");
+    EXPECT_LOGGED_EXIT(solver.Set(T(1, m), T(-1, -(m + u))), "cannot invert the midpoint");
+    EXPECT_LOGGED_EXIT(solver.Set(T(1, m), T(-1, -(m + 2 * u))), "cannot invert the midpoint");
+}
+
+TYPED_TEST(solvers_complex, chebyshev_does_not_need_a_representable_full_width)
+{
+    using T   = typename TypeParam::value_type;
+    using R   = real_t<T>;
+    const R M = std::numeric_limits<R>::max();
+    const R m = std::numeric_limits<R>::min();
+    const T a(-R(0.75) * M, m), b(R(0.375) * M, m);
+    auto    A = make_local_matrix(Backend::Host, from_dense<T>(2, 2, {a, 0, 0, b}));
+    for(bool precond : {false, true})
+    {
+        SCOPED_TRACE(precond);
+        CopySolver<T> identity;
+        Chebyshev<T>  solver;
+        solver.Set(a, b);
+        solver.Init(0.0, 0.0, 1e8, 2);
+        set_up(solver, method<Chebyshev<T>>("Chebyshev"), *A, precond ? &identity : nullptr);
+        const auto out = solve(solver, *A, Vec<T>{1, 1}, Vec<T>{0, 0});
+        EXPECT_EQ(out.iterations, 2);
+        // In units of M the midpoint is -3/16 and the half-width is 9/16.
+        // beta = 9/2, and the two step sizes times M are -16/3 and 32/21.
+        expect_near(out.x[0] * M, T(-64) / R(21));
+        expect_near(out.x[1] * M, T(128) / R(21));
+    }
 }
 #endif
