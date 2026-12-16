@@ -79,6 +79,11 @@ def test_subprocess_json_relay_forwards_records(monkeypatch):
             "torch.AcceleratorError: CUDA error: an illegal memory access was encountered",
         ),
         (1, "Search for `hipErrorIllegalAddress' in docs"),
+        (
+            1,
+            "torch.AcceleratorError: CUDA error: unspecified launch failure",
+        ),
+        (1, "Search for `hipErrorLaunchFailure' in docs"),
     ],
 )
 def test_subprocess_fault_classification(monkeypatch, rc, stderr):

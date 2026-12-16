@@ -24,6 +24,8 @@ GPU_FAULT_MARKERS = (
     "Memory access fault by GPU",
     "hipErrorIllegalAddress",
     "illegal memory access was encountered",
+    "hipErrorLaunchFailure",
+    "unspecified launch failure",
     "HSA_STATUS_ERROR_MEMORY_FAULT",
     "HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION",
     "Page not present or supervisor privilege",

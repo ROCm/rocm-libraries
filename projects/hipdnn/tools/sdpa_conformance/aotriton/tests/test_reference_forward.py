@@ -264,3 +264,18 @@ def test_varlen_reference_forward_preserves_bias_broadcast_forms(bias_kind):
         if sq < max_sq:
             assert (o[z, :, sq:] == 0).all()
             assert (stats[z, :, sq:] == 0).all()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_work_dtype_and_out_dtype_overrides(dtype):
+    torch.manual_seed(11)
+    q = torch.randn(B, HQ, SQ, D, dtype=dtype)
+    k = torch.randn(B, HQ, SK, D, dtype=dtype)
+    v = torch.randn(B, HQ, SK, D, dtype=dtype)
+    out, lse = reference_attention(
+        q, k, v, 0.25, work_dtype=torch.float64, out_dtype=torch.float64
+    )
+    assert out.dtype == torch.float64
+    assert lse.dtype == torch.float32
+    want = aten(q.double(), k.double(), v.double(), scale=0.25)
+    assert torch.allclose(out, want, atol=1e-12)
