@@ -389,6 +389,8 @@ TEST(internal_level2_bsrsv_wide, zero_pivot_first_scalar_diagonal_lowers_seeded_
 TEST(internal_level2_bsrsv_wide, needs_wide_predicate_boundaries)
 {
     const int64_t i32max = std::numeric_limits<int32_t>::max();
+    // The narrow kernels take rocsparse_int, which is int64_t with rocsparse_ILP64.
+    const int64_t narrow_max = std::numeric_limits<rocsparse_int>::max();
 
     // Small sizes stay narrow. The launch grid does not decide: the narrow
     // kernels walk a clamped grid in chunks.
@@ -398,16 +400,23 @@ TEST(internal_level2_bsrsv_wide, needs_wide_predicate_boundaries)
 
     // mb at and past INT32_MAX.
     EXPECT_FALSE(rocsparse::bsrsv_solve_needs_wide(i32max, 1));
-    EXPECT_TRUE(rocsparse::bsrsv_solve_needs_wide(i32max + 1, 1));
+    EXPECT_EQ(rocsparse::bsrsv_solve_needs_wide(i32max + 1, 1), i32max + 1 > narrow_max);
 
     // mb * block_dim past INT32_MAX stays narrow: those kernels form the
     // vector offsets in 64 bits.
     EXPECT_FALSE(rocsparse::bsrsv_solve_needs_wide(1048576, 2047));
     EXPECT_FALSE(rocsparse::bsrsv_solve_needs_wide(1048576, 2048));
 
-    // block_dim * block_dim alone: 46340^2 fits, 46341^2 does not.
+    // block_dim * block_dim alone: 46340^2 fits in 32 bits, 46341^2 does not.
     EXPECT_FALSE(rocsparse::bsrsv_solve_needs_wide(1, 46340));
-    EXPECT_TRUE(rocsparse::bsrsv_solve_needs_wide(1, 46341));
+    EXPECT_EQ(rocsparse::bsrsv_solve_needs_wide(1, 46341), int64_t{46341} * 46341 > narrow_max);
+
+    if constexpr(sizeof(rocsparse_int) == sizeof(int64_t))
+    {
+        // 3037000499^2 fits in 64 bits, 3037000500^2 does not.
+        EXPECT_FALSE(rocsparse::bsrsv_solve_needs_wide(1, 3037000499));
+        EXPECT_TRUE(rocsparse::bsrsv_solve_needs_wide(1, 3037000500));
+    }
 }
 
 namespace

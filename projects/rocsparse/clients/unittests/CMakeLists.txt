@@ -37,6 +37,12 @@ if(BUILD_CLIENTS_ONLY)
   return()
 endif()
 
+# Both unit-test binaries compile library translation units and call the
+# library, so rocsparse_int must have the library's width, as in clients/tests.
+if(BUILD_ROCSPARSE_ILP64)
+  add_compile_options(-Drocsparse_ILP64)
+endif()
+
 # Unit-test sources (the tests themselves + a minimal gtest main).
 #
 # Per-area host-only tests are added from cmake/unit_tests_<area>.cmake; see the
