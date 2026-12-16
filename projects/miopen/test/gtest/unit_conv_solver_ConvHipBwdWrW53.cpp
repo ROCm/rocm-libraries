@@ -35,6 +35,9 @@ auto GetConvTestCases(miopenDataType_t datatype)
     return std::vector{
         // clang-format off
         TestCase{{16, 1, 7, 7}, {1, 1, 3, 3}, {0, 0}, {1, 1}, {1, 1}, datatype},
+        // the last span of a row goes past its end
+        TestCase{{1, 24, 16, 1127}, {24, 24, 3, 3}, {1, 1}, {1, 1}, {1, 1}, datatype},
+        TestCase{{8, 32, 1, 3200}, {32, 32, 1, 3}, {0, 1}, {1, 1}, {1, 1}, datatype},
         // clang-format on
     };
 }

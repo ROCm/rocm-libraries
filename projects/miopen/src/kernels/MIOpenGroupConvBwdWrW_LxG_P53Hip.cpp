@@ -216,7 +216,17 @@ using uint = unsigned int;
 #define MLO_IN_LCL_WIDTH (MLO_N_IN_HORIZ_READS * MLO_READ_UNIT + 2 * MLO_FILTER_PAD0)
 #define MLO_IN_LCL_HEIGHT MLO_IN_VERT_READS
 #define MLO_IN_LCL_SZ (MLO_IN_LCL_WIDTH * MLO_IN_LCL_HEIGHT)
-#define MLO_TOTAL_IN_LCL_SZ (MLO_N_LCL_BATCHS * MLO_N_LCL_IN_MAPS * MLO_IN_LCL_SZ)
+// The last span of a row can read past its end. Those values are multiplied by zero, so they
+// must be finite: reserve and zero them too.
+#define MLO_IN_LCL_ROW_READS (MLO_N_OUT_HORIZ_PIX_READS + MLO_FILTER_SIZE0 - 1)
+#if MLO_IN_LCL_ROW_READS > MLO_IN_LCL_WIDTH
+#define MLO_IN_LCL_TAIL (MLO_IN_LCL_ROW_READS - MLO_IN_LCL_WIDTH)
+#else
+#define MLO_IN_LCL_TAIL 0
+#endif
+
+#define MLO_TOTAL_IN_LCL_SZ \
+    (MLO_N_LCL_BATCHS * MLO_N_LCL_IN_MAPS * MLO_IN_LCL_SZ + MLO_IN_LCL_TAIL)
 
 #define MLO_WEI_LCL_SZ (MLO_GRP_SZ * MLO_FILTER_SIZE0)
 #if MLO_TOTAL_IN_LCL_SZ > MLO_WEI_LCL_SZ
