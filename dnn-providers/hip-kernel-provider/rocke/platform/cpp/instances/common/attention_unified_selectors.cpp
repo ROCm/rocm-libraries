@@ -1512,7 +1512,7 @@ bool rocke_unified_attn_enable_qblock_reverse(const rocke_unified_attention_prob
         main_2d_geometry(p, arch, &num_warps, &block_m_per_warp);
         block_m = num_warps * block_m_per_warp;
         q_per_kv = nqpk(p);
-        if(q_per_kv <= 0) /* Python raises on a non-divisible head count first */
+        if(q_per_kv <= 0) /* more KV heads than query heads: invalid, no order */
             return false;
         heads = p->num_kv_heads;
         block_q = (q_per_kv <= block_m) ? block_m / q_per_kv : 1;

@@ -171,7 +171,9 @@ The production selector (`_enable_qblock_reverse`) turns it on for the causal
 prefill cohorts whose grid is larger than one resident wave and whose query and
 KV lengths match (D128 bf16 and fp16 on the main builders, D256 bf16 on the
 D256-lean body); every other shape keeps the ascending order. The example's own
-`_build_spec` leaves it off.
+`_build_spec` leaves it off. A launch whose grid has more q-block rows than
+`cu_seqlens_q[num_seqs] // block_q + num_seqs` (padded tokens) keeps those extra
+rows at their own index, so they return early as they do in the ascending order.
 
 ---
 

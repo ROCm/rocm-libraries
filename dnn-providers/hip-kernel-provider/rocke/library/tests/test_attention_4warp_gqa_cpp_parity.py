@@ -86,6 +86,19 @@ def _prefill_problems():
             total_q=num_seqs * 2048,
             max_seqlen_q=2048,
         )
+    # q == kv prefill on a grid past one resident wave: the longest-first q-block
+    # order is on (D128 main builder in both dtypes, D256 lean 4-warp), so the
+    # support wrappers see specs that carry the knob.
+    yield _problem()
+    yield _problem(dtype="fp16")
+    yield _problem(
+        head_size=256,
+        num_query_heads=16,
+        num_kv_heads=2,
+        total_q=8192,
+        max_seqlen_q=8192,
+        max_seqlen_k=8192,
+    )
 
 
 def _routed_specs():
@@ -187,6 +200,7 @@ def test_launch_grid_matches_python(engine):
 def test_spec_wrappers_match_python(engine, arch):
     seen = set()
     compared = 0
+    reversed_order = 0
     for p in _prefill_problems():
         try:
             spec = _tiled_spec_from_problem(p, _ARCH)
@@ -197,6 +211,7 @@ def test_spec_wrappers_match_python(engine, arch):
             continue
         seen.add(key)
         d = asdict(spec)
+        reversed_order += spec.use_qblock_reverse
         for py_fn, cpp_fn in (
             (supports_tiled_2d_spec, engine.gfx942_attention_tiled_2d_supports_spec),
             (
@@ -207,6 +222,7 @@ def test_spec_wrappers_match_python(engine, arch):
             assert tuple(cpp_fn(d, arch)) == py_fn(spec, arch=arch), (arch, spec)
         compared += 1
     assert compared
+    assert reversed_order  # the wrappers were compared on knob-on specs too
 
 
 def test_spec_wrappers_see_spec_fields(engine):

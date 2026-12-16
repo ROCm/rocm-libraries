@@ -8,15 +8,15 @@ Reordering independent workgroups does not change per-workgroup arithmetic, so a
 tiled-2D launch with the knob toggled (and nothing else) must write exactly the
 bytes the other order writes. Each arm launches into its own NaN-filled output,
 so an element a remapped workgroup never stored (or stored twice with a
-different value) shows. The two launched code objects are asserted to differ: a
-cache alias would make the equality vacuous.
+different value) shows. The launcher-cache entries of the two arms (code object
+and kernel name) are asserted to differ: a cache alias would make the equality
+vacuous.
 
 No torch: runs on the CI GPU lane through the runtime's device arrays.
 """
 
 import dataclasses
 import math
-from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -108,8 +108,9 @@ _ROUTES = {
         ("fp16", "bf16"),
         cases=_DENSE_CASES + _WINDOW_CASES,
     ),
-    # gfx942 GQA builders (launch query heads x q-blocks, no folding): the D256
-    # lean body, the D128 sliding-window head fold (bf16), the D128 non-fold body.
+    # gfx942 GQA builders: the D256 lean body (one workgroup per query head and
+    # q-block), the D128 sliding-window head fold (one per KV head, 32-token
+    # q-blocks; bf16), the D128 non-fold body.
     "gfx942_gqa_d256": _Route(
         "gfx942", _GFX942_GQA, {}, ("bf16",), hq=16, hkv=2, d=256, cases=_DENSE_CASES
     ),
@@ -242,7 +243,7 @@ def test_order_knob_is_bitwise_identical(cdna3_or_4, route_name, dtype, case):
     control, control_binary = _launch(problem, data, control_spec)
     treatment, treatment_binary = _launch(problem, data, treatment_spec)
 
-    assert control_binary != treatment_binary, "both arms launched one code object"
+    assert control_binary != treatment_binary, "both arms launched one cache entry"
     assert (
         not np.isnan(control).any() and not np.isnan(treatment).any()
     ), "an output element was left unwritten"

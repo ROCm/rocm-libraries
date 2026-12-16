@@ -49,6 +49,7 @@ from rocke.helpers.attention_arch_caps import attn_arch_caps
 from rocke.helpers.compile import compile_kernel
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
 from rocke.helpers.spec import require_annotated_bool_fields
+from rocke.helpers.split_k import num_cus as arch_num_cus
 from rocke.helpers.transforms import (
     TensorDescriptor,
 )
@@ -1335,7 +1336,9 @@ def _main_2d_geometry(problem: "UnifiedAttentionProblem", arch: str) -> Tuple[in
     )
 
 
-# Workgroups of the adopted kernels resident per CU (every one of them fits two).
+# Resident workgroups per CU the grid bound assumes. Most adopted kernels fit two;
+# the gfx942 bf16 D128 small-q geometry fits one, so the bound leaves its grids
+# between one and two waves ascending (a gain given up, never a loss).
 _QREV_WGS_PER_CU = 2
 
 
@@ -1357,7 +1360,10 @@ def _enable_qblock_reverse(problem: "UnifiedAttentionProblem", arch: str) -> boo
 
     * ``max_seqlen_q == max_seqlen_k``: the diagonal is the full-sequence one. A
       chunked prefill (q shorter than kv) has flatter per-block work and was
-      checked for bitwise identity only, not timed.
+      checked for bitwise identity only, not timed. These are batch maxima: a
+      mixed batch (one sequence with q == kv beside shorter-q ones) passes the
+      test although its chunked part was never timed; the host has no
+      per-sequence lengths to tell them apart.
     * the grid is larger than one resident wave. A grid that fits in one wave
       cannot gain, and the extra scalar load per workgroup shows on the shortest
       kernels. The wave is sized from the arch's full-part CU count, not the live
@@ -1367,6 +1373,15 @@ def _enable_qblock_reverse(problem: "UnifiedAttentionProblem", arch: str) -> boo
     Sliding-window shapes keep the ascending order: the gain falls with the
     sequence length once the window caps the per-block work, and one 4-warp
     sliding-window kernel regresses at the longest sequence measured.
+
+    Only paged block size 16 was timed. The wave bound uses the full-part CU count,
+    so a larger block size (fewer, longer tiles) is an extrapolation of the same
+    causal imbalance.
+
+    The order is off (ascending) for: other dtypes, fp8, a sliding window, a
+    softcap, sinks, any additive score bias (ALiBi, QQ, additive), a non-causal
+    right bound (``right_bound != 0``), decode-like problems
+    (``max_seqlen_q <= 1``), and the two bounds above.
     """
     if arch not in ("gfx942", "gfx950"):
         return False
@@ -1397,10 +1412,8 @@ def _enable_qblock_reverse(problem: "UnifiedAttentionProblem", arch: str) -> boo
         heads, block_q = problem.num_kv_heads, (
             block_m // nqpk if nqpk <= block_m else 1
         )
-    from rocke.helpers.split_k import num_cus
-
     grid_workgroups = heads * (problem.total_q // block_q + problem.num_seqs)
-    return grid_workgroups > _QREV_WGS_PER_CU * num_cus(arch)
+    return grid_workgroups > _QREV_WGS_PER_CU * arch_num_cus(arch)
 
 
 def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
