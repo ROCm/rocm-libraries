@@ -447,9 +447,7 @@ RppStatus rppt_erase(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
             handle, executionBackend,
             [&] {
                 return erase_host_tensor(src, srcDescPtr, dst, dstDescPtr, anchorBoxInfoTensor,
-                                         colors, numBoxesTensor, roiTensorPtrSrc, roiType,
-                                         get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                                         handle);
+                                         colors, numBoxesTensor, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(
@@ -916,9 +914,7 @@ RppStatus rppt_cutout_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
             handle, executionBackend,
             [&] {
                 return erase_host_tensor(src, srcDescPtr, dst, dstDescPtr, anchorBoxInfoTensor,
-                                         colors, numBoxesTensor, roiTensorPtrSrc, roiType,
-                                         get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                                         handle);
+                                         colors, numBoxesTensor, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(

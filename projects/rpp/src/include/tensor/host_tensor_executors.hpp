@@ -648,7 +648,7 @@ template <typename T>
 RppStatus erase_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
                             RpptRoiLtrb* anchorBoxInfoTensor, T* colorsTensor,
                             Rpp32u* numBoxesTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
+                            rpp::Handle& handle);
 
 // -------------------- fog --------------------
 

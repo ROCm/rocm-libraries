@@ -76,6 +76,12 @@ constexpr float intensity_scale() {
 
 // Ops whose results are stored as they are, without the clamp to dst's value range (lut writes
 // its table entries unchanged). Specialize for the op type, HOST and HIP alike.
+// The stored value of 0 intensity: 0, or -128 for I8.
+template <typename T>
+RPP_HOST_DEVICE T zero_intensity() {
+    return static_cast<T>(-PixelTraits<T>::kOffset);
+}
+
 template <typename Op>
 struct NoClamp : std::false_type {};
 

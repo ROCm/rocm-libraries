@@ -373,10 +373,10 @@ RppStatus hip_exec_yuv_to_rgb_linear_v(T* srcYPtr, Rpp32u src_y_pitch, T* srcUVP
 
 // -------------------- erase --------------------
 
-template <typename T, typename U>
+template <typename T>
 RppStatus hip_exec_erase_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 RpptDescPtr dstDescPtr, RpptRoiLtrb* anchorBoxInfoTensor,
-                                U* colorsTensor, Rpp32u* numBoxesTensor, RpptROIPtr roiTensorPtrSrc,
+                                T* colorsTensor, Rpp32u* numBoxesTensor, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- fog --------------------

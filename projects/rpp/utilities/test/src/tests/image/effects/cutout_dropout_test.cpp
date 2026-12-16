@@ -42,8 +42,8 @@ using namespace rpptest;
 
 namespace {
 
-// The kernel infers the anchor/color stride as max(numBoxesTensor) and ragged packing is
-// undocumented, so every image uses count == stride.
+// The box and colour stride is max(numBoxesTensor); image 0 uses it and the rest alternate down to
+// 1.
 constexpr Rpp32u kMaxBoxesPerImage = 2;
 
 // Per-(box, channel) fill intensity in [0,255]. PLN1 uses index 0 only.
@@ -93,7 +93,7 @@ void run_cutout_dropout(const TestConfig& cfg) {
                 colors[(n * kMaxBoxesPerImage + k) * channels + c] =
                     from_double<T>(from_unit(kBoxIntensity[k][c] / 255.0, cfg.dtype));
     }
-    for (Rpp32u n = 0; n < shape.n; ++n) numBoxes[n] = kMaxBoxesPerImage;
+    for (Rpp32u n = 0; n < shape.n; ++n) numBoxes[n] = n % 2 ? 1 : kMaxBoxesPerImage;
 
     std::vector<T> input(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
@@ -130,8 +130,6 @@ TEST_P(CutoutDropoutTest, Correctness) {
         cfg.dtype, [&](auto tag) { run_cutout_dropout<Element<decltype(tag)>>(cfg); });
 }
 
-// PartialRoi is red on both backends: the kernel copies the ROI but does not apply the boxes. Do
-// not weaken the golden to force green.
 INSTANTIATE_TEST_SUITE_P(
     Image_Effects, CutoutDropoutTest,
     ::testing::ValuesIn(make_configs({DType::U8, DType::F16, DType::F32, DType::I8},

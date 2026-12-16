@@ -228,6 +228,73 @@ struct RicapCopyMap {
     }
 };
 
+// Source rectangle [x0, x1) x [y0, y1) as a fill of a window of the given size over ROI r, clipped
+// to the window; the fill is empty when none of it is shown.
+template <typename D>
+RPP_HOST_DEVICE FillRect<D> window_rect(const CopyRect& r, int width, int height, int x0, int y0,
+                                        int x1, int y1) {
+    FillRect<D> f{};
+    f.x = x0 - r.x > 0 ? x0 - r.x : 0;
+    f.y = y0 - r.y > 0 ? y0 - r.y : 0;
+    f.w = copy_min(x1 - r.x, width) - f.x;
+    f.h = copy_min(y1 - r.y, height) - f.y;
+    if (f.w <= 0 || f.h <= 0) f.w = f.h = 0;
+    return f;
+}
+
+// erase, cutout_dropout, coarse_dropout and grid_dropout: the ROI, with boxes in source
+// coordinates (LTRB, inclusive) filled with a colour per box or with black. Box k of image b is
+// boxes[b * stride + k], k < min(counts[b], stride), and its colour is
+// colors[(b * stride + k) * channels + c].
+template <typename D>
+struct BoxFillMap {
+    const RpptROI* roi;
+    RpptRoiType roiType;
+    const RpptRoiLtrb* boxes;
+    const Rpp32u* counts;  // null for stride boxes in every image
+    int stride;
+    const D* colors;  // null for black
+    int channels;
+    CopyDims dims;
+
+    struct Image : CopyImage {
+        CopyRect r;
+        int b, count, channels;
+        const RpptRoiLtrb* boxes;
+        const D* colors;
+        RPP_HOST_DEVICE CopyRow<1> row(int y) const {
+            return {{{0, width, 0, b, r.y + y, r.x, false}}};
+        }
+        RPP_HOST_DEVICE int fill_count() const {
+            return count;
+        }
+        // Last box first, so the first box wins where boxes overlap.
+        RPP_HOST_DEVICE FillRect<D> fill(int k) const {
+            k = count - 1 - k;
+            const RpptRoiLtrb box = boxes[k];
+            FillRect<D> f =
+                window_rect<D>(r, width, height, box.lt.x, box.lt.y, box.rb.x + 1, box.rb.y + 1);
+            // A fixed trip count keeps the colour in registers on the GPU.
+            for (int c = 0; c < 3; c++)
+                f.color[c] =
+                    colors && c < channels ? colors[k * channels + c] : zero_intensity<D>();
+            return f;
+        }
+    };
+    RPP_HOST_DEVICE Image operator()(int b) const {
+        Image m;
+        m.r = roi_rect(roi, b, roiType, dims.srcW, dims.srcH);
+        m.width = copy_min(m.r.w, dims.dstW);
+        m.height = copy_min(m.r.h, dims.dstH);
+        m.b = b;
+        m.count = counts ? copy_min(static_cast<int>(counts[b]), stride) : stride;
+        m.channels = channels;
+        m.boxes = boxes + b * stride;
+        m.colors = colors ? colors + b * stride * channels : nullptr;
+        return m;
+    }
+};
+
 // The value ops: each maps channel c of a pixel in the source's working range to what is stored.
 // Integer destinations round and saturate; float destinations store the value as it is.
 struct CopyValue {

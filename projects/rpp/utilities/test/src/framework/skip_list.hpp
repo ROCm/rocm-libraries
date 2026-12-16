@@ -68,8 +68,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_FullRoi_1x45x13",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_FullRoi_1x45x13",
     "Image_Effects/CoarseDropoutTest.Correctness/HIP_*_PartialRoi_*",
-    "Image_Effects/CutoutDropoutTest.Correctness/*_PartialRoi_*",
-    "Image_Effects/EraseTest.Correctness/*_PartialRoi_*",
     "Image_Effects/FogNegativeTest.Negative/*_U8toU8_PKD3_FullRoi_*",
     "Image_Effects/GaussianNoiseNegativeTest.Negative/*_U8toU8_PKD3_FullRoi_*",
     "Image_Effects/GaussianNoiseTest.Correctness/HIP_I8toI8_*",

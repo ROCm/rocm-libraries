@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -42,7 +43,7 @@ using namespace rpptest;
 
 namespace {
 
-// Every image uses count == stride so the anchor/color packing is unambiguous.
+// The box and colour stride is the largest count; image 0 uses it and the rest alternate down to 1.
 constexpr Rpp32u kMaxBoxesPerImage = 2;
 
 // Per-(box, channel) fill intensity in [0,255]. PLN1 uses index 0 only.
@@ -71,12 +72,12 @@ void run_erase(const TestConfig& cfg) {
 
     for (Rpp32u n = 0; n < cfg.size.n; ++n) {
         const RoiBounds rb = roi_bounds(roiVec[n], XYWH);
-        // box 0: quarter-size block in the upper-left region of the ROI.
+        // box 0: from up to 2 pixels above and left of the ROI into its upper-left region.
         RpptRoiLtrb b0{};
-        b0.lt.x = static_cast<int>(rb.x0 + rb.w / 8);
-        b0.lt.y = static_cast<int>(rb.y0 + rb.h / 8);
-        b0.rb.x = b0.lt.x + static_cast<int>(rb.w / 4) - 1;
-        b0.rb.y = b0.lt.y + static_cast<int>(rb.h / 4) - 1;
+        b0.lt.x = std::max(0, static_cast<int>(rb.x0) - 2);
+        b0.lt.y = std::max(0, static_cast<int>(rb.y0) - 2);
+        b0.rb.x = static_cast<int>(rb.x0 + rb.w / 8 + rb.w / 4) - 1;
+        b0.rb.y = static_cast<int>(rb.y0 + rb.h / 8 + rb.h / 4) - 1;
         // box 1: non-overlapping quarter-size block in the lower-right region of the ROI.
         RpptRoiLtrb b1{};
         b1.lt.x = static_cast<int>(rb.x0 + rb.w * 5 / 8);
@@ -92,7 +93,7 @@ void run_erase(const TestConfig& cfg) {
                 colors[(n * kMaxBoxesPerImage + k) * channels + c] =
                     from_double<T>(from_unit(kBoxIntensity[k][c] / 255.0, cfg.dtype));
     }
-    for (Rpp32u n = 0; n < cfg.size.n; ++n) numBoxes[n] = kMaxBoxesPerImage;
+    for (Rpp32u n = 0; n < cfg.size.n; ++n) numBoxes[n] = n % 2 ? 1 : kMaxBoxesPerImage;
 
     std::vector<T> input(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
@@ -104,10 +105,14 @@ void run_erase(const TestConfig& cfg) {
     src.write(input.data(), bytes);
     dst.write(input.data(), bytes);  // define outside-ROI dst to mirror the golden
 
+    // The counts go in device memory on HIP; cutout_dropout covers pinned counts.
+    DeviceTensor counts(cfg.backend, sizeof(Rpp32u) * cfg.size.n);
+    counts.write(numBoxes.data(), sizeof(Rpp32u) * cfg.size.n);
+
     RppHandle handle(cfg.backend, cfg.size.n);
     ASSERT_EQ(rppt_erase(src.ptr(), &srcDesc, dst.ptr(), &dstDesc, boxes.data(),
-                         static_cast<void*>(colors.data()), numBoxes.data(), roi.data(), XYWH,
-                         handle.get(), cfg.backend),
+                         static_cast<void*>(colors.data()), static_cast<Rpp32u*>(counts.ptr()),
+                         roi.data(), XYWH, handle.get(), cfg.backend),
               RPP_SUCCESS);
 
     handle.sync();  // drain the op's stream before copying results back
@@ -120,9 +125,6 @@ void run_erase(const TestConfig& cfg) {
 }  // namespace
 
 // Full name: Image_Effects/EraseTest.Correctness/<Backend>_<DType>to<DType>_<Layout>_<Roi>_<Size>
-//
-// PartialRoi is red: HOST does not apply the boxes and HIP leaves the ROI unwritten. Do not weaken
-// the golden to force green.
 class EraseTest : public SkipListTest<TestConfig> {};
 
 TEST_P(EraseTest, Correctness) {
