@@ -248,20 +248,19 @@ def test_parse_ctest_file(tmp_path):
     bench = tmp_path / 'bin' / 'hiptensor' / 'bench'
     bench.mkdir(parents=True)
     (bench / 'CTestTestfile.cmake').write_text(
-        'add_test("contraction_bench bench" "../../contraction_bench" -y '
-        '../configs/bench/01_contraction/contraction_bench_params.yaml -v OFF --hot_runs 5 '
+        'add_test("contraction_bench canonical bench" "../../contraction_bench" -y '
+        '../configs/bench/01_contraction/canonical.yaml -v OFF --hot_runs 5 '
         '--cold_runs 1)\n'
-        'set_tests_properties("contraction_bench bench" PROPERTIES SKIP_REGULAR_EXPRESSION "x")\n')
+        'set_tests_properties("contraction_bench canonical bench" PROPERTIES SKIP_REGULAR_EXPRESSION "x")\n')
     entries = hiptensor_bench.parse_ctest_file(bench / 'CTestTestfile.cmake')
     assert len(entries) == 1
     name, executable, arguments, skip = entries[0]
-    assert name == 'contraction_bench bench'
+    assert name == 'contraction_bench canonical bench'
     assert executable == str((tmp_path / 'bin' / 'contraction_bench').resolve())
     config = hiptensor_bench.config_of(arguments)
-    assert config.endswith('bin/hiptensor/configs/bench/01_contraction/'
-                           'contraction_bench_params.yaml')
+    assert config.endswith('bin/hiptensor/configs/bench/01_contraction/canonical.yaml')
     assert hiptensor_bench.output_name(name, arguments) == \
-        'contraction_bench__contraction_bench_params.csv'
+        'contraction_bench__canonical.csv'
 
     args = argparse.Namespace(hot_runs=7, cold_runs=2, min_bench_ms=50, flush_batch_count=1,
                               flush_mb=256, output_dir='/tmp/out', plan_cache_file=None)
@@ -277,6 +276,21 @@ def test_parse_ctest_file(tmp_path):
     args.plan_cache_file = 'none'
     command = hiptensor_bench.bench_command(executable, arguments, Path('/tmp/o.csv'), args)
     assert '--plan_cache_file' not in command
+
+
+def test_ctest_labels_select_entries(tmp_path, capsys):
+    bench = tmp_path / 'bin' / 'hiptensor' / 'bench'
+    bench.mkdir(parents=True)
+    write_ctest(bench, [('quick', str(tmp_path / 'a.yaml')), ('slow', str(tmp_path / 'b.yaml'))])
+    with open(bench / 'CTestTestfile.cmake', 'a') as handle:
+        handle.write('set_tests_properties("quick bench" PROPERTIES LABELS "bench;bench-quick")\n'
+                     'set_tests_properties("slow bench" PROPERTIES LABELS "bench")\n')
+    assert hiptensor_bench.ctest_labels(bench / 'CTestTestfile.cmake') == {
+        'quick bench': ['bench', 'bench-quick'], 'slow bench': ['bench']}
+    assert hiptensor_bench.main(['run', '--bench-dir', str(bench), '--output-dir',
+                                 str(tmp_path / 'out'), '--dry-run', '--label', 'bench-quick']) == 0
+    printed = capsys.readouterr().out
+    assert '[1/1] quick bench' in printed and 'slow' not in printed
 
 
 def test_bench_environment():

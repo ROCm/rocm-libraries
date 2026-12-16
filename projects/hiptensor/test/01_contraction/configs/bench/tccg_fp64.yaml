@@ -1,0 +1,175 @@
+---
+# The 48 contractions of the TCCG benchmark (Springer and Bientinesi, "Design of a
+# High-Performance GEMM-like Tensor-Tensor Multiplication", ACM TOMS 2018;
+# github.com/springer13/tccg, benchmark/benchmark.py): the 8 intensli, 3 ao2mo, 19 ccsd and
+# 18 ccsd_t cases, with TCCG's extents, every extent of a problem scaled down by one factor when the
+# problem is over a per-call cap, then stride-1 extents of 64 or more rounded down to a multiple of 16.
+# f64, cf32 and cf64. Sizes: TCCG's f64 sizes.
+# Each Lengths entry is paired with the Modes entry at the same position (A, B, C/D; first
+# mode stride-1). Comments give each problem as C-A-B index strings.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+  - [ HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F ]
+  - [ HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F ]
+Algorithm Types:
+  - HIPTENSOR_ALGO_DEFAULT
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY]
+Worksize Prefs:
+  - HIPTENSOR_WORKSPACE_DEFAULT
+Alphas:
+  - [1]
+Betas:
+  - [1]
+Lengths:
+  # tccg intensli 0: abc-bda-dc
+  - [[312, 312, 312], [312, 24], [312, 312, 24]]
+  # tccg intensli 1: abc-dca-bd
+  - [[312, 296, 312], [24, 312], [312, 24, 296]]
+  # tccg intensli 2: abcd-dbea-ec
+  - [[72, 72, 72, 72], [72, 24], [72, 72, 24, 72]]
+  # tccg intensli 3: abcd-deca-be
+  - [[72, 72, 72, 72], [24, 72], [72, 24, 72, 72]]
+  # tccg intensli 4: abcd-ebad-ce
+  - [[72, 72, 72, 72], [24, 72], [72, 72, 24, 72]]
+  # tccg intensli 5: abcde-efbad-cf
+  - [[41, 27, 27, 41, 27], [20, 27], [41, 27, 20, 27, 41]]
+  # tccg intensli 6: abcde-ecbfa-fd
+  - [[37, 25, 25, 37, 37], [37, 18], [37, 25, 25, 18, 37]]
+  # tccg intensli 7: abcde-efcad-bf
+  - [[41, 27, 27, 41, 27], [20, 27], [41, 20, 27, 27, 41]]
+  # tccg ao2mo 0: abcd-ea-ebcd
+  - [[72, 72], [72, 72, 72, 72], [72, 72, 72, 72]]
+  # tccg ao2mo 1: abcd-eb-aecd
+  - [[72, 72], [72, 72, 72, 72], [72, 72, 72, 72]]
+  # tccg ao2mo 2: abcd-ec-abed
+  - [[72, 72], [72, 72, 72, 72], [72, 72, 72, 72]]
+  # tccg ccsd 0: ab-ac-cb
+  - [[2000, 2000], [2000, 1996], [2000, 1996]]
+  # tccg ccsd 1: ab-acd-dbc
+  - [[304, 291, 304], [304, 291, 291], [304, 291]]
+  # tccg ccsd 2: ab-cad-dcb
+  - [[288, 288, 288], [288, 288, 287], [288, 287]]
+  # tccg ccsd 3: abc-acd-db
+  - [[304, 291, 304], [304, 291], [304, 291, 291]]
+  # tccg ccsd 4: abc-ad-bdc
+  - [[304, 291], [304, 291, 291], [304, 304, 291]]
+  # tccg ccsd 5: abc-adc-bd
+  - [[304, 291, 291], [304, 291], [304, 304, 291]]
+  # tccg ccsd 6: abc-adc-db
+  - [[304, 304, 291], [304, 291], [304, 291, 291]]
+  # tccg ccsd 7: abc-adec-ebd
+  - [[72, 72, 72, 72], [72, 72, 72], [72, 72, 72]]
+  # tccg ccsd 8: abcd-aebf-dfce
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 9: abcd-aebf-fdec
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 10: abcd-aecf-bfde
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 11: abcd-aecf-fbed
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 12: abcd-aedf-bfce
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 13: abcd-aedf-fbec
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 14: abcd-aefb-fdce
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 15: abcd-aefc-fbed
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 16: abcd-eafb-fdec
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 17: abcd-eafc-bfde
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd 18: abcd-eafd-fbec
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # tccg ccsd_t 0: abcdef-dega-gfbc
+  - [[23, 15, 23, 23], [23, 15, 15, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 1: abcdef-degb-gfac
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 2: abcdef-degc-gfab
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 3: abcdef-dfga-gebc
+  - [[23, 15, 23, 23], [23, 15, 15, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 4: abcdef-dfgb-geac
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 5: abcdef-dfgc-geab
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 6: abcdef-efga-gdbc
+  - [[23, 15, 23, 23], [23, 15, 15, 15], [23, 15, 15, 15, 23, 15]]
+  # tccg ccsd_t 7: abcdef-efgb-gdac
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 15, 23, 15]]
+  # tccg ccsd_t 8: abcdef-efgc-gdab
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 15, 23, 15]]
+  # tccg ccsd_t 9: abcdef-gdab-efgc
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 15, 23, 15]]
+  # tccg ccsd_t 10: abcdef-gdac-efgb
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 15, 23, 15]]
+  # tccg ccsd_t 11: abcdef-gdbc-efga
+  - [[23, 15, 15, 15], [23, 15, 23, 23], [23, 15, 15, 15, 23, 15]]
+  # tccg ccsd_t 12: abcdef-geab-dfgc
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 13: abcdef-geac-dfgb
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 14: abcdef-gebc-dfga
+  - [[23, 15, 15, 15], [23, 15, 23, 23], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 15: abcdef-gfab-degc
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 16: abcdef-gfac-degb
+  - [[23, 15, 23, 15], [23, 15, 23, 15], [23, 15, 15, 23, 15, 15]]
+  # tccg ccsd_t 17: abcdef-gfbc-dega
+  - [[23, 15, 15, 15], [23, 15, 23, 23], [23, 15, 15, 23, 15, 15]]
+Strides:
+  - []
+Modes:
+  - [[1, 3, 0], [3, 2], [0, 1, 2]]
+  - [[3, 2, 0], [1, 3], [0, 1, 2]]
+  - [[3, 1, 4, 0], [4, 2], [0, 1, 2, 3]]
+  - [[3, 4, 2, 0], [1, 4], [0, 1, 2, 3]]
+  - [[4, 1, 0, 3], [2, 4], [0, 1, 2, 3]]
+  - [[4, 5, 1, 0, 3], [2, 5], [0, 1, 2, 3, 4]]
+  - [[4, 2, 1, 5, 0], [5, 3], [0, 1, 2, 3, 4]]
+  - [[4, 5, 2, 0, 3], [1, 5], [0, 1, 2, 3, 4]]
+  - [[4, 0], [4, 1, 2, 3], [0, 1, 2, 3]]
+  - [[4, 1], [0, 4, 2, 3], [0, 1, 2, 3]]
+  - [[4, 2], [0, 1, 4, 3], [0, 1, 2, 3]]
+  - [[0, 2], [2, 1], [0, 1]]
+  - [[0, 2, 3], [3, 1, 2], [0, 1]]
+  - [[2, 0, 3], [3, 2, 1], [0, 1]]
+  - [[0, 2, 3], [3, 1], [0, 1, 2]]
+  - [[0, 3], [1, 3, 2], [0, 1, 2]]
+  - [[0, 3, 2], [1, 3], [0, 1, 2]]
+  - [[0, 3, 2], [3, 1], [0, 1, 2]]
+  - [[0, 3, 4, 2], [4, 1, 3], [0, 1, 2]]
+  - [[0, 4, 1, 5], [3, 5, 2, 4], [0, 1, 2, 3]]
+  - [[0, 4, 1, 5], [5, 3, 4, 2], [0, 1, 2, 3]]
+  - [[0, 4, 2, 5], [1, 5, 3, 4], [0, 1, 2, 3]]
+  - [[0, 4, 2, 5], [5, 1, 4, 3], [0, 1, 2, 3]]
+  - [[0, 4, 3, 5], [1, 5, 2, 4], [0, 1, 2, 3]]
+  - [[0, 4, 3, 5], [5, 1, 4, 2], [0, 1, 2, 3]]
+  - [[0, 4, 5, 1], [5, 3, 2, 4], [0, 1, 2, 3]]
+  - [[0, 4, 5, 2], [5, 1, 4, 3], [0, 1, 2, 3]]
+  - [[4, 0, 5, 1], [5, 3, 4, 2], [0, 1, 2, 3]]
+  - [[4, 0, 5, 2], [1, 5, 3, 4], [0, 1, 2, 3]]
+  - [[4, 0, 5, 3], [5, 1, 4, 2], [0, 1, 2, 3]]
+  - [[3, 4, 6, 0], [6, 5, 1, 2], [0, 1, 2, 3, 4, 5]]
+  - [[3, 4, 6, 1], [6, 5, 0, 2], [0, 1, 2, 3, 4, 5]]
+  - [[3, 4, 6, 2], [6, 5, 0, 1], [0, 1, 2, 3, 4, 5]]
+  - [[3, 5, 6, 0], [6, 4, 1, 2], [0, 1, 2, 3, 4, 5]]
+  - [[3, 5, 6, 1], [6, 4, 0, 2], [0, 1, 2, 3, 4, 5]]
+  - [[3, 5, 6, 2], [6, 4, 0, 1], [0, 1, 2, 3, 4, 5]]
+  - [[4, 5, 6, 0], [6, 3, 1, 2], [0, 1, 2, 3, 4, 5]]
+  - [[4, 5, 6, 1], [6, 3, 0, 2], [0, 1, 2, 3, 4, 5]]
+  - [[4, 5, 6, 2], [6, 3, 0, 1], [0, 1, 2, 3, 4, 5]]
+  - [[6, 3, 0, 1], [4, 5, 6, 2], [0, 1, 2, 3, 4, 5]]
+  - [[6, 3, 0, 2], [4, 5, 6, 1], [0, 1, 2, 3, 4, 5]]
+  - [[6, 3, 1, 2], [4, 5, 6, 0], [0, 1, 2, 3, 4, 5]]
+  - [[6, 4, 0, 1], [3, 5, 6, 2], [0, 1, 2, 3, 4, 5]]
+  - [[6, 4, 0, 2], [3, 5, 6, 1], [0, 1, 2, 3, 4, 5]]
+  - [[6, 4, 1, 2], [3, 5, 6, 0], [0, 1, 2, 3, 4, 5]]
+  - [[6, 5, 0, 1], [3, 4, 6, 2], [0, 1, 2, 3, 4, 5]]
+  - [[6, 5, 0, 2], [3, 4, 6, 1], [0, 1, 2, 3, 4, 5]]
+  - [[6, 5, 1, 2], [3, 4, 6, 0], [0, 1, 2, 3, 4, 5]]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...
