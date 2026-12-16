@@ -71,7 +71,6 @@ RppStatus rppt_crop(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
             handle, executionBackend,
             [&] {
                 return crop_host_tensor(src, srcDescPtr, dst, dstDescPtr, roiTensorPtrSrc, roiType,
-                                        get_layout_params(srcDescPtr->layout, srcDescPtr->c),
                                         handle);
             },
             [&] {

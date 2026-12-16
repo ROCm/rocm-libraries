@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <string>
 #include <vector>
 
 #include "framework/backend_memory.hpp"
@@ -40,15 +41,20 @@ using namespace rpptest;
 namespace {
 
 template <typename T>
-void run_crop(const TestConfig& cfg) {
+void run_crop(const TestConfig& cfg, RoiForm form = RoiForm::Xywh) {
     RpptDesc srcDesc = make_src_descriptor(cfg);  // RPP takes a non-const ptr
     RpptDesc dstDesc = make_dst_descriptor(cfg);
     const std::size_t count = element_count(srcDesc);
     const std::size_t bytes = byte_size(srcDesc, cfg.dtype);
 
     PinnedArray<RpptROI> roi(cfg.backend, cfg.size.n);
-    const std::vector<RpptROI> roiVec = make_roi(srcDesc, cfg.roi);
-    for (Rpp32u i = 0; i < cfg.size.n; ++i) roi[i] = roiVec[i];
+    const std::vector<RpptROI> roiVec =
+        make_roi(srcDesc, form == RoiForm::Null ? Roi::Full : cfg.roi);
+    std::vector<RpptROI> passed = roiVec;
+    if (form == RoiForm::Ltrb)
+        for (RpptROI& r : passed) r = to_ltrb(r);
+    for (Rpp32u i = 0; i < cfg.size.n; ++i) roi[i] = passed[i];
+    const RpptRoiType roiType = form == RoiForm::Ltrb ? LTRB : XYWH;
 
     std::vector<T> input(count), dstInit(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
@@ -62,14 +68,16 @@ void run_crop(const TestConfig& cfg) {
     dst.write(dstInit.data(), bytes);
 
     RppHandle handle(cfg.backend, cfg.size.n);
-    ASSERT_EQ(rppt_crop(src.ptr(), &srcDesc, dst.ptr(), &dstDesc, roi.data(), XYWH, handle.get(),
-                        cfg.backend),
-              RPP_SUCCESS);
+    ASSERT_EQ(
+        rppt_crop(src.ptr(), &srcDesc, dst.ptr(), &dstDesc,
+                  form == RoiForm::Null ? nullptr : roi.data(), roiType, handle.get(), cfg.backend),
+        RPP_SUCCESS);
 
     handle.sync();  // drain the op's stream before copying results back
     dst.read(actual.data(), bytes);
 
-    EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH, 0.0));
+    EXPECT_TRUE(rois_unchanged(roi.data(), passed));
+    EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roiVec.data(), XYWH, 0.0));
 }
 
 }  // namespace
@@ -93,3 +101,26 @@ INSTANTIATE_TEST_SUITE_P(
                      {Roi::Full, Roi::Partial}, {presets::kDefaultSize, presets::kSubVectorSize}),
     })),
     config_param_name);
+
+struct CropRoiForm {
+    RoiForm form;
+    std::string name() const {
+        return roi_form_name(form);
+    }
+};
+
+// A null ROI tensor crops the full image whatever the config's ROI.
+class CropRoiFormTest : public SkipListTest<WithParams<CropRoiForm>> {};
+
+TEST_P(CropRoiFormTest, Correctness) {
+    const auto& p = GetParam();
+    dispatch_dtype<DType::U8, DType::F32>(
+        p.cfg.dtype, [&](auto tag) { run_crop<Element<decltype(tag)>>(p.cfg, p.op.form); });
+}
+
+INSTANTIATE_TEST_SUITE_P(Image_Geometric, CropRoiFormTest,
+                         ::testing::ValuesIn(with_params<CropRoiForm>(
+                             make_configs({DType::U8, DType::F32}, presets::kLayoutsFull,
+                                          {Roi::Partial}, {presets::kTailWidthSize}),
+                             {CropRoiForm{RoiForm::Ltrb}, CropRoiForm{RoiForm::Null}})),
+                         op_config_name<CropRoiForm>);
