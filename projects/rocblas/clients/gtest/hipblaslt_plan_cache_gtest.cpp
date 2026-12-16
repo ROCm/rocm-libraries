@@ -298,7 +298,11 @@ namespace
         // clang-format off
 #define SOLUTION_ARGS handle, op, op, m, n, k, &alpha, nullptr, type, lda, nullptr, type, ldb, &beta, nullptr, type, ldc, nullptr, type, ldd, type, rocblas_gemm_algo_solution_index
         rocblas_int count = 0;
-        CHECK_ROCBLAS_ERROR(rocblas_gemm_ex_get_solutions(SOLUTION_ARGS, rocblas_gemm_flags_none, nullptr, &count));
+        rocblas_status status = rocblas_gemm_ex_get_solutions(SOLUTION_ARGS, rocblas_gemm_flags_none, nullptr, &count);
+        // Source-kernel-only builds (no Tensile, no hipBLASLt) do not have this entry point.
+        if(status == rocblas_status_excluded_from_build)
+            GTEST_SKIP() << "gemm_ex is not built in this configuration";
+        CHECK_ROCBLAS_ERROR(status);
         if(count == 0)
             GTEST_SKIP() << "no solutions for this problem on this backend";
         std::vector<rocblas_int> solutions(count);
