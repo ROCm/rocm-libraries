@@ -248,6 +248,49 @@ TEST(TestGpuRMSNormFwdRefValidation, ThrowsOnInvRmsDimsNotDerivedFromInputAndSca
                  std::invalid_argument);
 }
 
+TEST(TestGpuRMSNormFwdRefValidation, ThrowsOnNullOperandDims)
+{
+    const std::vector<int64_t> ioDims{2, 4, 8, 8};
+    const std::vector<int64_t> ioStrides{256, 64, 8, 1};
+    const std::vector<int64_t> scaleDims{1, 4, 8, 8};
+    const std::vector<int64_t> scaleStrides{256, 64, 8, 1};
+    const std::vector<int64_t> invRmsDims{2, 1, 1, 1};
+    const std::vector<int64_t> invRmsStrides{1, 1, 1, 1};
+
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using Operand = GpuFpReferenceRMSNorm::Operand;
+
+    const Operand validInput{DataType::FLOAT, nullptr, &ioDims, &ioStrides};
+    const Operand validScale{DataType::FLOAT, nullptr, &scaleDims, &scaleStrides};
+    const Operand validOutput{DataType::FLOAT, nullptr, &ioDims, &ioStrides};
+    const Operand nullDimsOutput{DataType::FLOAT, nullptr, nullptr, &ioStrides};
+    const Operand nullDimsScale{DataType::FLOAT, nullptr, nullptr, &scaleStrides};
+    const Operand nullDimsBias{DataType::FLOAT, nullptr, nullptr, &scaleStrides};
+    const Operand nullDimsInvRms{DataType::DOUBLE, nullptr, nullptr, &invRmsStrides};
+    const Operand validInvRms{DataType::DOUBLE, nullptr, &invRmsDims, &invRmsStrides};
+
+    EXPECT_THROW(
+        GpuFpReferenceRMSNorm::fprop(
+            validInput, validScale, nullDimsOutput, nullptr, nullptr, DataType::DOUBLE, 1e-5),
+        std::invalid_argument);
+    EXPECT_THROW(
+        GpuFpReferenceRMSNorm::fprop(
+            validInput, nullDimsScale, validOutput, nullptr, nullptr, DataType::DOUBLE, 1e-5),
+        std::invalid_argument);
+    EXPECT_THROW(GpuFpReferenceRMSNorm::fprop(validInput,
+                                              validScale,
+                                              validOutput,
+                                              &validInvRms,
+                                              &nullDimsBias,
+                                              DataType::DOUBLE,
+                                              1e-5),
+                 std::invalid_argument);
+    EXPECT_THROW(
+        GpuFpReferenceRMSNorm::fprop(
+            validInput, validScale, validOutput, &nullDimsInvRms, nullptr, DataType::DOUBLE, 1e-5),
+        std::invalid_argument);
+}
+
 // --- High-rank and non-packed/permuted stride parity tests ---
 
 TEST(TestGpuRMSNormFwdRefParity, MatchesCpuRef6DAnd9D)

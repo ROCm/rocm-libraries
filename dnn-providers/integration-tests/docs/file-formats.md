@@ -1003,17 +1003,12 @@ The two non-default validators:
   in both the reference and the engine output compares equal. NaN,
   opposite-signed infinities, and finite-versus-infinite still fail. Use it for
   outputs whose correct value is infinite on both sides, such as the log-sum-exp
-  of a fully masked SDPA row. In a bundle test, the `allclose` comparison of a
-  floating-point output also matches same-signed infinities on the host. On the
-  device, a float, half, bfloat16 or double output follows the same rule: a
-  tensor that fails the device check is graded again on the host -- including a
-  double output that fails the device check only on double-precision drift,
-  which the host's float arithmetic then re-grades. In a C++
-  graph test, this validator is **host-only**. A tensor that it selects fails
-  with `Validator override NOT APPLICABLE ON DEVICE` whenever its comparison
-  runs on the device. Under `auto`, this is every run where the GPU reference produced
-  the expected values. Run such a config with `--validator cpu`.
-  Alternatively, narrow the `tensors` glob.
+  of a fully masked SDPA row. Both host and device validators implement it
+  natively across all 12 floating-point and MX data types (`FLOAT`, `HALF`,
+  `BFLOAT16`, `DOUBLE`, all four FP8 formats, `FP8_E8M0`, `FP4_E2M1`,
+  `FP6_E2M3`, and `FP6_E3M2`) in both bundle tests and C++ graph tests. In a
+  bundle test, the `allclose` comparison of any floating-point or MX output also
+  matches same-signed infinities natively on both the host and the device.
 
 Neither validator is defined for integer outputs. If a glob selects an integer
 output, that tensor fails with a message that names the glob. Narrow the glob to

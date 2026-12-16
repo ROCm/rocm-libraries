@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -340,10 +341,12 @@ public:
         {
             affineTensorProps.emplace_back("bias", bias->dims, bias->strides);
         }
-        const TensorProps invRmsProp("invRms",
-                                     invRms != nullptr ? invRms->dims : nullptr,
-                                     invRms != nullptr ? invRms->strides : nullptr);
-        validateConsistentDimensions(ioTensorProps, affineTensorProps, invRmsProp);
+        const std::optional<TensorProps> invRmsProp
+            = invRms != nullptr
+                  ? std::make_optional<TensorProps>("invRms", invRms->dims, invRms->strides)
+                  : std::nullopt;
+        validateConsistentDimensions(
+            ioTensorProps, affineTensorProps, invRmsProp.has_value() ? &(*invRmsProp) : nullptr);
 
         const auto defines
             = detail::buildRMSNormFwdDefines(input.type,
@@ -398,7 +401,7 @@ public:
             affineTensorProps.emplace_back("gradBias", gradBias->dims, gradBias->strides);
         }
         const TensorProps invRmsProp("invRms", invRms.dims, invRms.strides);
-        validateConsistentDimensions(ioTensorProps, affineTensorProps, invRmsProp);
+        validateConsistentDimensions(ioTensorProps, affineTensorProps, &invRmsProp);
 
         const auto defines = detail::buildRMSNormBwdDefines(gradOutput.type,
                                                             input.type,
@@ -451,7 +454,7 @@ private:
 
     static void validateConsistentDimensions(const std::vector<TensorProps>& ioTensorProps,
                                              const std::vector<TensorProps>& affineTensorProps,
-                                             const TensorProps& invRmsProp)
+                                             const TensorProps* invRmsProp)
     {
         const TensorProps& inputProp = ioTensorProps.front();
         if(!detail::hasValidRMSNormDimsAndStrides(inputProp.dims, inputProp.strides))
@@ -471,10 +474,6 @@ private:
         for(size_t i = 1; i < ioTensorProps.size(); ++i)
         {
             const auto& [name, dims, strides] = ioTensorProps[i];
-            if(dims == nullptr)
-            {
-                continue;
-            }
             if(!detail::hasValidRMSNormDimsAndStrides(dims, strides))
             {
                 throw std::invalid_argument("RMSNorm requires " + name
@@ -496,24 +495,20 @@ private:
         const TensorProps* refAffineTensorProp = nullptr;
         for(const auto& prop : affineTensorProps)
         {
-            if(prop.dims != nullptr)
+            if(!detail::hasValidRMSNormDimsAndStrides(prop.dims, prop.strides))
             {
-                if(!detail::hasValidRMSNormDimsAndStrides(prop.dims, prop.strides))
-                {
-                    throw std::invalid_argument("RMSNorm requires " + prop.name
-                                                + " tensor to have positive dimensions and valid "
-                                                  "strides.");
-                }
-                if(prop.dims->size() != nDims)
-                {
-                    throw std::invalid_argument(
-                        "RMSNorm requires " + prop.name
-                        + " tensor rank to be equal to the input tensor rank.");
-                }
-                if(refAffineTensorProp == nullptr)
-                {
-                    refAffineTensorProp = &prop;
-                }
+                throw std::invalid_argument("RMSNorm requires " + prop.name
+                                            + " tensor to have positive dimensions and valid "
+                                              "strides.");
+            }
+            if(prop.dims->size() != nDims)
+            {
+                throw std::invalid_argument("RMSNorm requires " + prop.name
+                                            + " tensor rank to be equal to the input tensor rank.");
+            }
+            if(refAffineTensorProp == nullptr)
+            {
+                refAffineTensorProp = &prop;
             }
         }
 
@@ -521,7 +516,7 @@ private:
         {
             for(const auto& [name, dims, strides] : affineTensorProps)
             {
-                if(dims == nullptr || dims == refAffineTensorProp->dims)
+                if(dims == refAffineTensorProp->dims)
                 {
                     continue;
                 }
@@ -549,15 +544,15 @@ private:
                                             "in the leading dimensions.");
             }
 
-            if(invRmsProp.dims != nullptr)
+            if(invRmsProp != nullptr)
             {
-                if(!detail::hasValidRMSNormDimsAndStrides(invRmsProp.dims, invRmsProp.strides))
+                if(!detail::hasValidRMSNormDimsAndStrides(invRmsProp->dims, invRmsProp->strides))
                 {
                     throw std::invalid_argument(
                         "RMSNorm requires invRms tensor to have positive dimensions and valid "
                         "strides.");
                 }
-                if(invRmsProp.dims->size() != nDims)
+                if(invRmsProp->dims->size() != nDims)
                 {
                     throw std::invalid_argument("RMSNorm requires invRms tensor rank to be equal "
                                                 "to the input tensor rank.");
@@ -567,7 +562,7 @@ private:
                               + static_cast<std::vector<int64_t>::difference_type>(normalizeDim),
                           expectedInvRmsDims.end(),
                           1);
-                if(*invRmsProp.dims != expectedInvRmsDims)
+                if(*invRmsProp->dims != expectedInvRmsDims)
                 {
                     throw std::invalid_argument("RMSNorm requires invRms tensor dimensions to be "
                                                 "derived from the input and "
@@ -605,9 +600,12 @@ private:
             affineTensorProps.emplace_back("bias", biasDims, &bias->strides());
         }
 
-        const TensorProps invRmsProp(
-            "invRms", invRmsDims, invRms != nullptr ? &invRms->strides() : nullptr);
-        validateConsistentDimensions(ioTensorProps, affineTensorProps, invRmsProp);
+        const std::optional<TensorProps> invRmsProp
+            = invRms != nullptr
+                  ? std::make_optional<TensorProps>("invRms", invRmsDims, &invRms->strides())
+                  : std::nullopt;
+        validateConsistentDimensions(
+            ioTensorProps, affineTensorProps, invRmsProp.has_value() ? &(*invRmsProp) : nullptr);
 
         // Validate data types
         static_assert(
@@ -660,7 +658,7 @@ private:
         }
 
         const TensorProps invRmsProp("invRms", &invRmsDims, &invRms.strides());
-        validateConsistentDimensions(ioTensorProps, affineTensorProps, invRmsProp);
+        validateConsistentDimensions(ioTensorProps, affineTensorProps, &invRmsProp);
 
         // Validate data types
         static_assert(IS_SUPPORTED_DATA_TYPE<GradOutputDataType>,

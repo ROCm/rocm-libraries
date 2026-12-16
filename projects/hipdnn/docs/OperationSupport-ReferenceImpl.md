@@ -242,9 +242,9 @@ The data types a pointwise node may carry, by mode class, are in
 
 **Data types.** `acceptsPointwise(mode, types)` in `PointwiseRules.hpp` dispatches on the mode's class
 (`pointwiseModeClass`). It has no per-tuple list: `in0`, `in1`, `in2`, the output and the compute type are
-each checked against a family. Pointwise operands may be FP64 (the only operation that takes FP64 tensors),
-so the pointwise float storage types are FP32, FP16, BFP16, FP64 and the four FP8 formats. "Wide" compute
-is FP32 or FP64.
+each checked against a family. Pointwise operands may be FP64 (alongside Convolution storage and RMSNorm
+`inv_rms`), so the pointwise float storage types are FP32, FP16, BFP16, FP64 and the four FP8 formats.
+"Wide" compute is FP32 or FP64.
 
 | Mode class | Modes | Operand and output types | Compute type |
 |------------|-------|--------------------------|--------------|

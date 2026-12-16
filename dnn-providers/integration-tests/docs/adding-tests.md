@@ -635,14 +635,11 @@ Edit the engine's `config/<ENGINE_NAME>.toml`
   with `validator = "rms"` for those tensors only.
 - **An output is correctly infinite on both sides** (a fully masked SDPA row's
   log-sum-exp) → `[[validator_overrides]]` with
-  `validator = "allclose_matching_infinities"` for those tensors only. In a C++
-  graph test it runs on the host only. The comparison must run on the host
-  (`--validator cpu` or `HIPDNN_TEST_VALIDATOR=cpu`). If it does not, the tensor
-  fails. A bundle test grades it on the host; on the device this applies only
-  to `FLOAT`, `HALF`, `BFLOAT16` and `DOUBLE` (an FP8 output is graded
-  host-only, same as a C++ graph test), and a `DOUBLE` output that fails the
-  device check only on double-precision drift is re-graded by the host's
-  float arithmetic.
+  `validator = "allclose_matching_infinities"` for those tensors only. Both
+  bundle tests and C++ graph tests support it natively on both the host and the
+  device across all 12 floating-point and MX data types (`FLOAT`, `HALF`,
+  `BFLOAT16`, `DOUBLE`, all four FP8 formats, `FP8_E8M0`, `FP4_E2M1`,
+  `FP6_E2M3`, and `FP6_E3M2`).
 
 Do not use a skip to hide a regression on a claimed cell, unless you also
 retract the claim. The claim makes that regression visible.

@@ -12,6 +12,19 @@
 namespace hipdnn_test_sdk::utilities
 {
 
+/// Whether a comparison treats same-signed infinities in the reference and the
+/// implementation as equal.
+///
+/// REJECTED is the default: an unexpected infinity is normally a real defect, most often an
+/// output element the operation never wrote. ACCEPTED is for outputs whose correct value is
+/// infinite on both sides, such as an SDPA forward STATS (log-sum-exp) tensor holding -inf
+/// for every fully masked causal row.
+enum class MatchingInfinities
+{
+    REJECTED,
+    ACCEPTED
+};
+
 class IReferenceValidation
 {
 public:

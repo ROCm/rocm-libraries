@@ -352,6 +352,35 @@ inline bool isTensorPacked(const std::vector<int64_t>& dims, const std::vector<i
     return true;
 }
 
+// Returns true when every dimension and stride is positive, the tensor is tightly packed
+// without overlapping axes, and the element offsets span [0, elementCount).
+inline bool isDensePacked(const std::vector<int64_t>& dims,
+                          const std::vector<int64_t>& strides,
+                          size_t elementCount)
+{
+    if(dims.size() != strides.size() || dims.empty() || elementCount == 0)
+    {
+        return false;
+    }
+
+    size_t span = 1;
+    for(size_t i = 0; i < dims.size(); ++i)
+    {
+        if(dims[i] <= 0 || strides[i] <= 0)
+        {
+            return false;
+        }
+        const auto extent = static_cast<size_t>(dims[i] - 1);
+        const auto stride = static_cast<size_t>(strides[i]);
+        if(extent > 0 && stride > (std::numeric_limits<size_t>::max() - span) / extent)
+        {
+            return false;
+        }
+        span += extent * stride;
+    }
+    return span == elementCount && isTensorPacked(dims, strides);
+}
+
 // Gets the derived (per channel) shape from a full Tensor shape.
 // Ex. {1, 3, 224, 224} will return {1, 3, 1, 1}
 inline std::vector<int64_t> getDerivedShape(const std::vector<int64_t>& shape)

@@ -215,6 +215,21 @@ TEST(TestResolveGoldenDataDir, NulloptCliWithoutEnvReturnsNullopt)
     EXPECT_FALSE(result.has_value());
 }
 
+TEST(TestBundleReferenceExecutorWarning, CoversAllDecisionBranches)
+{
+    using hipdnn_integration_tests::bundleReferenceExecutorWarning;
+
+    const auto warning = bundleReferenceExecutorWarning(true, "gpu", false, "");
+    ASSERT_TRUE(warning.has_value());
+    EXPECT_NE(warning->find("HIPDNN_TEST_REFERENCE_EXECUTOR"), std::string::npos);
+    EXPECT_NE(warning->find("HIPDNN_TEST_VERIFICATION_MODE"), std::string::npos);
+
+    EXPECT_FALSE(bundleReferenceExecutorWarning(false, "gpu", false, "").has_value());
+    EXPECT_FALSE(bundleReferenceExecutorWarning(true, "", false, "").has_value());
+    EXPECT_FALSE(bundleReferenceExecutorWarning(true, "gpu", true, "").has_value());
+    EXPECT_FALSE(bundleReferenceExecutorWarning(true, "gpu", false, "cpu").has_value());
+}
+
 // ---------------------------------------------------------------------------
 // Suite 2 – initialized singleton (all args provided)
 // ---------------------------------------------------------------------------

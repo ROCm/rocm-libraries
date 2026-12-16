@@ -18,6 +18,7 @@
 
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
+#include "harness/gpu-graph-executor/detail/GpuScalarOperand.hpp"
 
 namespace hipdnn_integration_tests::gpu_graph_executor::detail
 {
@@ -215,9 +216,10 @@ public:
             operandUids.push_back(nodeAttributes->index_tensor_uid().value());
         }
 
-        // Reject if any operand is runtime pass-by-value. This plan has no scalar
-        // operands, but check anyway so the guard holds if the schema ever adds one.
-        if(anyOperandIsRuntimePassByValue(tensorMap, operandUids))
+        // Reject if any operand is pass-by-value (runtime or carrying a baked value).
+        // This plan has no scalar operands, but check anyway so the guard holds if
+        // the schema ever adds one.
+        if(anyNonScalarOperandIsPassByValue(tensorMap, operandUids))
         {
             return false;
         }
@@ -302,9 +304,10 @@ public:
             operandUids.push_back(nodeAttributes->index_tensor_uid().value());
         }
 
-        // Reject if any operand is runtime pass-by-value. This plan has no scalar
-        // operands, but check anyway so the guard holds if the schema ever adds one.
-        if(anyOperandIsRuntimePassByValue(tensorMap, operandUids))
+        // Reject if any operand is pass-by-value (runtime or carrying a baked value).
+        // This plan has no scalar operands, but check anyway so the guard holds if
+        // the schema ever adds one.
+        if(anyNonScalarOperandIsPassByValue(tensorMap, operandUids))
         {
             return false;
         }

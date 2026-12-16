@@ -1925,3 +1925,44 @@ TEST(TestCpuFpReferenceLayernormBackwardFp16, BpropLargeExtent2Pow24MixedStatsMa
 {
     runLargeExtentLayernormBwdTest<half>(int64_t{1} << 24, 5e-3, 5e-4);
 }
+
+TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropNearEqualLargeMeanUsesAccumulatedStats)
+{
+    Tensor<float> dy({1, 2});
+    Tensor<float> x({1, 2});
+    Tensor<float> scale({2});
+    Tensor<float> dx({1, 2});
+    Tensor<float> dscale({2});
+    Tensor<float> dbias({2});
+
+    dy.setHostValue(1.0f, 0, 0);
+    dy.setHostValue(2.0f, 0, 1);
+    x.setHostValue(100000.0f, 0, 0);
+    x.setHostValue(100000.0078125f, 0, 1);
+    scale.fillWithValue(1.0f);
+
+    constexpr double EPSILON = 1e-5;
+    const double x0 = static_cast<double>(x.getHostValue(0, 0));
+    const double x1 = static_cast<double>(x.getHostValue(0, 1));
+    const double dy0 = static_cast<double>(dy.getHostValue(0, 0));
+    const double dy1 = static_cast<double>(dy.getHostValue(0, 1));
+    const double truthMean = 0.5 * (x0 + x1);
+    const double xc0 = x0 - truthMean;
+    const double xc1 = x1 - truthMean;
+    const double truthVar = 0.5 * (xc0 * xc0 + xc1 * xc1);
+    const double truthRstd = 1.0 / std::sqrt(truthVar + EPSILON);
+    const double sumDyScaleXc = dy0 * xc0 + dy1 * xc1;
+    const double sumDyScale = dy0 + dy1;
+    const double a = truthRstd * truthRstd * truthRstd * sumDyScaleXc / 2.0;
+    const double b = truthRstd * sumDyScale / 2.0;
+
+    CpuFpReferenceLayernorm::bprop<float, float, float, float, float>(
+        dy, x, scale, dx, dscale, dbias, EPSILON, nullptr, nullptr, 1);
+
+    EXPECT_NEAR(dx.getHostValue(0, 0), static_cast<float>(truthRstd * dy0 - a * xc0 - b), 1e-4f);
+    EXPECT_NEAR(dx.getHostValue(0, 1), static_cast<float>(truthRstd * dy1 - a * xc1 - b), 1e-4f);
+    EXPECT_NEAR(dscale.getHostValue(0), static_cast<float>(dy0 * xc0 * truthRstd), 1e-4f);
+    EXPECT_NEAR(dscale.getHostValue(1), static_cast<float>(dy1 * xc1 * truthRstd), 1e-4f);
+    EXPECT_NEAR(dbias.getHostValue(0), static_cast<float>(dy0), 1e-4f);
+    EXPECT_NEAR(dbias.getHostValue(1), static_cast<float>(dy1), 1e-4f);
+}

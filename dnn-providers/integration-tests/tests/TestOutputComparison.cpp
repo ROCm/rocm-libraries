@@ -2072,4 +2072,26 @@ TEST(TestOutputComparison, LiveRowHostAllcloseMatchesOnlySameSignedInfinities)
         << "a NaN in a live position of the actual output fails";
 }
 
+TEST(TestGpuOutputComparisonDevice, DeviceValidationFailureReportReadsActualDeviceValues)
+{
+    SKIP_IF_NO_DEVICES();
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
+
+    const auto expected = floatTensor(attrs, 1.0f);
+    const auto actual = floatTensor(attrs, 1.0f);
+    overwriteOnDevice(*expected, 2.0f);
+    overwriteOnDevice(*actual, 9.5f);
+
+    const auto mismatch = compareTensor(
+        K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "Bundle: device_diff");
+    ASSERT_TRUE(mismatch.has_value());
+    EXPECT_NE(mismatch->report.find("Max abs diff:   7.500000e+00"), std::string::npos)
+        << mismatch->report;
+    EXPECT_NE(mismatch->report.find("ref=2.000000e+00, impl=9.500000e+00"), std::string::npos)
+        << mismatch->report;
+}
+
 // NOLINTEND(readability-identifier-naming)

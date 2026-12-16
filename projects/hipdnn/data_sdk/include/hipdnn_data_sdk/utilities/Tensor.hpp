@@ -645,13 +645,6 @@ public:
         return std::nullopt;
     }
 
-    /// Returns the number of bits per element when values are bit-packed (e.g. 4 for FP4,
-    /// 6 for FP6), or 0 for byte-addressable unpacked tensors.
-    virtual size_t packedBitsPerElement() const
-    {
-        return 0;
-    }
-
     virtual ITensorIterator<false> begin() = 0;
     virtual ITensorIterator<false> end() = 0;
     virtual ITensorIterator<true> cbegin() const = 0;
@@ -693,6 +686,14 @@ protected:
         }
 #endif
         return index;
+    }
+
+public:
+    /// Returns the number of bits per element when values are bit-packed (e.g. 4 for FP4,
+    /// 6 for FP6), or 0 for byte-addressable unpacked tensors.
+    virtual size_t packedBitsPerElement() const
+    {
+        return 0;
     }
 };
 

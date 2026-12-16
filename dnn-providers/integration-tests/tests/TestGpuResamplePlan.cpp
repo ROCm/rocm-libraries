@@ -50,6 +50,23 @@ flatbuffers::DetachedBuffer markTensorRuntimePassByValue(const void* graphBuffer
     return builder.Release();
 }
 
+flatbuffers::DetachedBuffer markTensorBakedPassByValue(const void* graphBuffer, int64_t uid)
+{
+    const auto graphT = std::unique_ptr<GraphT>(GetGraph(graphBuffer)->UnPack());
+    for(const auto& tensor : graphT->tensors)
+    {
+        if(tensor->uid == uid)
+        {
+            tensor->is_runtime_pass_by_value = false;
+            tensor->value.Set(Float32Value(1.0f));
+        }
+    }
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(CreateGraph(builder, graphT.get()));
+    return builder.Release();
+}
+
 // `source` with the first two tensors (uids 1 and 2: x and y, or dy and dx) of the given storage
 // types and the node of the given compute type.
 flatbuffers::FlatBufferBuilder withTypes(const flatbuffers::FlatBufferBuilder& source,
@@ -538,6 +555,167 @@ TEST(TestGpuResampleBwdPlanBuilder, IsNotApplicableForRuntimePassByValueOperand)
             marked.data(), marked.size());
         EXPECT_FALSE(patient.isApplicable(markedGraph.getNode(0), markedGraph.getTensorMap()));
     }
+}
+
+TEST(TestGpuResampleFwdPlanBuilder, IsNotApplicableForBakedPassByValueOperand)
+{
+    for(const bool hasIndex : {false, true})
+    {
+        const auto uidOf = [](const ResampleFwdAttributes& attributes, int operand) {
+            switch(operand)
+            {
+            case 0:
+                return attributes.x_tensor_uid();
+            case 1:
+                return attributes.y_tensor_uid();
+            default:
+                return attributes.index_tensor_uid().value();
+            }
+        };
+
+        for(int operand = 0; operand < (hasIndex ? 3 : 2); ++operand)
+        {
+            SCOPED_TRACE(testing::Message() << "operand=" << operand << ", hasIndex=" << hasIndex);
+            const auto builder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph(hasIndex);
+            const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+                builder.GetBufferPointer(), builder.GetSize());
+            const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleFwdAttributes();
+            ASSERT_NE(nodeAttributes, nullptr);
+
+            const GpuResampleFwdPlanBuilder patient;
+            ASSERT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+
+            const auto marked = markTensorBakedPassByValue(builder.GetBufferPointer(),
+                                                           uidOf(*nodeAttributes, operand));
+            const auto markedGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+                marked.data(), marked.size());
+            EXPECT_FALSE(patient.isApplicable(markedGraph.getNode(0), markedGraph.getTensorMap()));
+        }
+    }
+}
+
+TEST(TestGpuResampleBwdPlanBuilder, IsNotApplicableForBakedPassByValueOperand)
+{
+    const GpuResampleBwdPlanBuilder patient;
+
+    for(int operand = 0; operand < 3; ++operand)
+    {
+        SCOPED_TRACE(testing::Message() << "operand=" << operand);
+        const auto builder = hipdnn_test_sdk::utilities::createValidResampleBwdGraph();
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        const auto* nodeAttributes = graph.getNode(0).attributes_as_ResampleBwdAttributes();
+        ASSERT_NE(nodeAttributes, nullptr);
+        ASSERT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+
+        int64_t uid = nodeAttributes->dy_tensor_uid();
+        if(operand == 1)
+        {
+            uid = nodeAttributes->dx_tensor_uid();
+        }
+        else if(operand == 2)
+        {
+            uid = nodeAttributes->index_tensor_uid().value();
+        }
+        const auto marked = markTensorBakedPassByValue(builder.GetBufferPointer(), uid);
+        const auto markedGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            marked.data(), marked.size());
+        EXPECT_FALSE(patient.isApplicable(markedGraph.getNode(0), markedGraph.getTensorMap()));
+    }
+}
+
+TEST(TestGpuResampleFwdPlanBuilder, EnforcesSpatialElementLimitForMaxPoolingWithIndex)
+{
+    const GpuResampleFwdPlanBuilder patient;
+
+    const auto check = [&](const std::vector<int64_t>& xDims,
+                           const std::vector<int64_t>& window,
+                           const std::vector<int64_t>& yDims,
+                           ResampleMode mode,
+                           bool withIndex,
+                           bool expectedApplicable) {
+        auto spec = ResampleFwdGraphSpec::packed(
+            mode,
+            xDims,
+            window,
+            std::vector<int64_t>(window.size(), 1),
+            std::vector<int64_t>(window.size(), 0),
+            DataType::FLOAT,
+            withIndex ? std::optional<DataType>(DataType::INT32) : std::nullopt);
+        spec.y.dims = yDims;
+        spec.y.strides = generateStrides(yDims);
+        if(withIndex)
+        {
+            spec.index->dims = yDims;
+            spec.index->strides = spec.y.strides;
+        }
+        const auto builder = createResampleFwdGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_EQ(patient.isApplicable(graph.getNode(0), graph.getTensorMap()), expectedApplicable);
+    };
+
+    check({1, 1, 2147483647}, {2147483647}, {1, 1, 1}, ResampleMode::MAXPOOL, true, true);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 65536, 32768}, {65536, 32768}, {1, 1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, false, true);
+    check({1, 1, 65536, 32768},
+          {65536, 32768},
+          {1, 1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
+}
+
+TEST(TestGpuResampleBwdPlanBuilder, EnforcesSpatialElementLimitForMaxPoolingWithIndex)
+{
+    const GpuResampleBwdPlanBuilder patient;
+
+    const auto check = [&](const std::vector<int64_t>& dxDims,
+                           const std::vector<int64_t>& window,
+                           const std::vector<int64_t>& dyDims,
+                           ResampleMode mode,
+                           bool withIndex,
+                           bool expectedApplicable) {
+        const auto source = createValidResampleBwdGraph(withIndex, mode);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->tensors[0]->dims = dyDims;
+        graphT->tensors[0]->strides = generateStrides(dyDims);
+        graphT->tensors[1]->dims = dxDims;
+        graphT->tensors[1]->strides = generateStrides(dxDims);
+        if(withIndex)
+        {
+            graphT->tensors[2]->dims = dyDims;
+            graphT->tensors[2]->strides = graphT->tensors[0]->strides;
+        }
+        auto* attrs = graphT->nodes[0]->attributes.AsResampleBwdAttributes();
+        attrs->pre_padding = std::vector<int64_t>(window.size(), 0);
+        attrs->post_padding = std::vector<int64_t>(window.size(), 0);
+        attrs->stride = std::vector<int64_t>(window.size(), 1);
+        attrs->window = window;
+
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_EQ(patient.isApplicable(graph.getNode(0), graph.getTensorMap()), expectedApplicable);
+    };
+
+    check({1, 1, 2147483647}, {2147483647}, {1, 1, 1}, ResampleMode::MAXPOOL, true, true);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 65536, 32768}, {65536, 32768}, {1, 1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 2147483648},
+          {2147483648},
+          {1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
+    check({1, 1, 65536, 32768},
+          {65536, 32768},
+          {1, 1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
 }
 
 // The builder asks the shared rule; the rule's own contract is tested with the rule, and

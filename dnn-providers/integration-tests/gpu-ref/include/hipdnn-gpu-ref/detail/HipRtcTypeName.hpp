@@ -180,15 +180,6 @@ inline const char* hipRtcTypeName(hipdnn_flatbuffers_sdk::data_objects::DataType
     }
 }
 
-/// True for the types the HIP fp4/fp6/fp8-E8M0 (MX) headers define; a kernel compiled with any
-/// of them needs -DGPU_REF_USE_HIP_MX, which also puts the HIP include directory on the path.
-constexpr bool isHipMxType(hipdnn_flatbuffers_sdk::data_objects::DataType type)
-{
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    return type == DataType::FP4_E2M1 || type == DataType::FP6_E2M3 || type == DataType::FP6_E3M2
-           || type == DataType::FP8_E8M0;
-}
-
 /// "-D<role>=<HipRTC type name>", e.g. typeDefine("X_TYPE", DataType::HALF) is
 /// "-DX_TYPE=_Float16". Plans that read tensor types at run time build their defines with this.
 inline std::string typeDefine(const char* role, hipdnn_flatbuffers_sdk::data_objects::DataType type)

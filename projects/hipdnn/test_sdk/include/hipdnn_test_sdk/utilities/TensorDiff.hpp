@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -106,6 +107,22 @@ double toDouble(T value)
     }
 }
 
+// Strict weak ordering for mismatch severity: NaN > Inf > larger finite absDiff.
+inline bool isMoreSevere(double lhs, double rhs)
+{
+    const int lhsRank = std::isnan(lhs) ? 2 : (std::isinf(lhs) ? 1 : 0);
+    const int rhsRank = std::isnan(rhs) ? 2 : (std::isinf(rhs) ? 1 : 0);
+    if(lhsRank != rhsRank)
+    {
+        return lhsRank > rhsRank;
+    }
+    if(lhsRank == 0)
+    {
+        return lhs > rhs;
+    }
+    return false;
+}
+
 } // namespace tensor_diff_detail
 
 struct TensorDiffEntry
@@ -131,7 +148,9 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
                                     hipdnn_data_sdk::utilities::ITensor& implementation,
                                     float absoluteTolerance,
                                     float relativeTolerance,
-                                    size_t maxMismatches = 5)
+                                    size_t maxMismatches = 5,
+                                    MatchingInfinities matchingInfinities
+                                    = MatchingInfinities::REJECTED)
 {
     TensorDiffSummary summary{};
     summary.totalElements = 0;
@@ -152,6 +171,7 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
     const tensor_diff_detail::TensorValueAccessor<T> implAccessor(implementation);
 
     double sumAbsDiff = 0.0;
+    size_t finiteMismatchCount = 0;
     std::mutex mtx;
     std::atomic<size_t> comparedCount(0);
 
@@ -180,20 +200,95 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
 
         const double refDouble = tensor_diff_detail::toDouble(refValue);
         const double implDouble = tensor_diff_detail::toDouble(implValue);
-        const double absDiff = std::fabs(implDouble - refDouble);
-        const double threshold = static_cast<double>(absoluteTolerance)
-                                 + static_cast<double>(relativeTolerance) * std::fabs(refDouble);
+        bool isMismatch = false;
+        bool isFiniteMismatch = false;
+        double absDiff = 0.0;
 
-        if(absDiff > threshold)
+        if constexpr(std::is_same_v<T, int64_t>)
+        {
+            const uint64_t exactAbsDiff
+                = (implValue >= refValue)
+                      ? (static_cast<uint64_t>(implValue) - static_cast<uint64_t>(refValue))
+                      : (static_cast<uint64_t>(refValue) - static_cast<uint64_t>(implValue));
+            absDiff = static_cast<double>(exactAbsDiff);
+            const double threshold
+                = static_cast<double>(absoluteTolerance)
+                  + static_cast<double>(relativeTolerance) * std::fabs(refDouble);
+
+            if(std::isnan(threshold))
+            {
+                isMismatch = false;
+            }
+            else if(threshold < 0.0)
+            {
+                isMismatch = true;
+            }
+            else if(threshold >= std::ldexp(1.0, 64))
+            {
+                isMismatch = false;
+            }
+            else
+            {
+                isMismatch = exactAbsDiff > static_cast<uint64_t>(std::floor(threshold));
+            }
+            isFiniteMismatch = isMismatch;
+        }
+        else if constexpr(std::is_integral_v<T>)
+        {
+            absDiff = std::fabs(implDouble - refDouble);
+            const double threshold
+                = static_cast<double>(absoluteTolerance)
+                  + static_cast<double>(relativeTolerance) * std::fabs(refDouble);
+            isMismatch = (absDiff > threshold);
+            isFiniteMismatch = isMismatch;
+        }
+        else
+        {
+            const bool refNaN = std::isnan(refDouble);
+            const bool implNaN = std::isnan(implDouble);
+            const bool refInf = std::isinf(refDouble);
+            const bool implInf = std::isinf(implDouble);
+
+            if(refInf && implInf && (std::signbit(refDouble) == std::signbit(implDouble)))
+            {
+                if(matchingInfinities == MatchingInfinities::ACCEPTED)
+                {
+                    return;
+                }
+                isMismatch = true;
+                absDiff = std::fabs(implDouble - refDouble);
+            }
+            else if(refNaN || implNaN || refInf || implInf)
+            {
+                isMismatch = true;
+                absDiff = std::fabs(implDouble - refDouble);
+            }
+            else
+            {
+                absDiff = std::fabs(implDouble - refDouble);
+                const double threshold
+                    = static_cast<double>(absoluteTolerance)
+                      + static_cast<double>(relativeTolerance) * std::fabs(refDouble);
+                isMismatch = (absDiff > threshold);
+                isFiniteMismatch = isMismatch;
+            }
+        }
+
+        if(isMismatch)
         {
             const std::lock_guard<std::mutex> lock(mtx);
-            ++summary.mismatchCount;
-            sumAbsDiff += absDiff;
-
-            if(absDiff > summary.maxAbsDiff)
+            if(summary.mismatchCount == 0
+               || tensor_diff_detail::isMoreSevere(absDiff, summary.maxAbsDiff))
             {
                 summary.maxAbsDiff = absDiff;
                 summary.maxDiffIndices = indices;
+            }
+
+            ++summary.mismatchCount;
+            if(isFiniteMismatch)
+            {
+                ++finiteMismatchCount;
+                sumAbsDiff += absDiff;
             }
 
             if(maxMismatches > 0)
@@ -204,13 +299,13 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
                 }
                 else
                 {
-                    const auto minIt
-                        = std::min_element(summary.worstMismatches.begin(),
-                                           summary.worstMismatches.end(),
-                                           [](const TensorDiffEntry& a, const TensorDiffEntry& b) {
-                                               return a.absDiff < b.absDiff;
-                                           });
-                    if(absDiff > minIt->absDiff)
+                    const auto minIt = std::min_element(
+                        summary.worstMismatches.begin(),
+                        summary.worstMismatches.end(),
+                        [](const TensorDiffEntry& a, const TensorDiffEntry& b) {
+                            return tensor_diff_detail::isMoreSevere(b.absDiff, a.absDiff);
+                        });
+                    if(tensor_diff_detail::isMoreSevere(absDiff, minIt->absDiff))
                     {
                         *minIt = {indices, refDouble, implDouble, absDiff};
                     }
@@ -225,14 +320,17 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
 
     summary.totalElements = isRagged ? comparedCount.load() : reference.elementCount();
 
+    if(finiteMismatchCount > 0)
+    {
+        summary.meanAbsDiff = sumAbsDiff / static_cast<double>(finiteMismatchCount);
+    }
+
     if(summary.mismatchCount > 0)
     {
-        summary.meanAbsDiff = sumAbsDiff / static_cast<double>(summary.mismatchCount);
-
         std::sort(summary.worstMismatches.begin(),
                   summary.worstMismatches.end(),
                   [](const TensorDiffEntry& a, const TensorDiffEntry& b) {
-                      return a.absDiff > b.absDiff;
+                      return tensor_diff_detail::isMoreSevere(a.absDiff, b.absDiff);
                   });
     }
 
@@ -305,10 +403,15 @@ void printTensorDiff(std::ostream& os,
                      hipdnn_data_sdk::utilities::ITensor& implementation,
                      float absoluteTolerance,
                      float relativeTolerance,
-                     size_t maxMismatches = 5)
+                     size_t maxMismatches = 5,
+                     MatchingInfinities matchingInfinities = MatchingInfinities::REJECTED)
 {
-    const auto summary = computeTensorDiff<T>(
-        reference, implementation, absoluteTolerance, relativeTolerance, maxMismatches);
+    const auto summary = computeTensorDiff<T>(reference,
+                                              implementation,
+                                              absoluteTolerance,
+                                              relativeTolerance,
+                                              maxMismatches,
+                                              matchingInfinities);
     printTensorDiffSummary(os, tensorName, summary);
 }
 

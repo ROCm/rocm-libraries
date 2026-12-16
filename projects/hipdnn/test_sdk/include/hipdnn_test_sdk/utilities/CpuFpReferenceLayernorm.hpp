@@ -165,15 +165,13 @@ public:
             // Pass 1: Welford's online algorithm for mean and variance
             const auto [batchMean, invStd]
                 = welfordMeanAndRstd<ComputeDataType>(xBase + xBatchOffset, xNormOffsets, epsilon);
-            const auto batchMeanAccum = static_cast<AccumType>(batchMean);
-            const auto invStdAccum = static_cast<AccumType>(invStd);
 
             // Pass 2: normalize and apply scale/bias
             for(size_t element = 0; element < normElementCount; ++element)
             {
                 const auto xVal
                     = static_cast<AccumType>(xBase[xBatchOffset + xNormOffsets[element]]);
-                const auto xHat = (xVal - batchMeanAccum) * invStdAccum;
+                const auto xHat = (xVal - batchMean) * invStd;
 
                 AccumType yVal = xHat;
                 if(scaleBase != nullptr)
@@ -382,8 +380,8 @@ public:
             {
                 const auto [computedMean, computedRstd] = welfordMeanAndRstd<ComputeDataType>(
                     xBase + xBatchOffset, xNormOffsets, epsilon);
-                meanVal = static_cast<AccumType>(computedMean);
-                rstdVal = static_cast<AccumType>(computedRstd);
+                meanVal = computedMean;
+                rstdVal = computedRstd;
             }
             else
             {
@@ -545,10 +543,13 @@ private:
     }
 
     // Welford's online mean and variance over one batch position's normalized elements.
-    // Returns {mean, 1 / sqrt(variance + epsilon)}.
+    // Returns {mean, 1 / sqrt(variance + epsilon)} in AccumType precision.
     template <class ComputeDataType, class XDataType>
-    static std::pair<ComputeDataType, ComputeDataType> welfordMeanAndRstd(
-        const XDataType* xBatch, const std::vector<int64_t>& xNormOffsets, double epsilon)
+    static std::pair<typename AccumTypeSelector<ComputeDataType>::Type,
+                     typename AccumTypeSelector<ComputeDataType>::Type>
+        welfordMeanAndRstd(const XDataType* xBatch,
+                           const std::vector<int64_t>& xNormOffsets,
+                           double epsilon)
     {
         using AccumType = typename AccumTypeSelector<ComputeDataType>::Type;
 
@@ -571,7 +572,7 @@ private:
         const auto variance = m2 / static_cast<AccumType>(count);
         const auto rstd
             = static_cast<AccumType>(1.0) / hipdnn_data_sdk::types::sqrt(variance + epsilonAccum);
-        return {static_cast<ComputeDataType>(mean), static_cast<ComputeDataType>(rstd)};
+        return {mean, rstd};
     }
 };
 

@@ -211,10 +211,20 @@ std::string formatMismatchReport(int64_t uid,
         ctx.rmsThreshold = tolerance.rmsThreshold;
     }
 
+    // Copy device-resident data to the host once on the calling thread before
+    // computeTensorDiff reads elements from parallel worker threads.
+    expected.rawHostData();
+    actual.rawHostData();
+
     std::ostringstream report;
     report << hipdnn_test_sdk::utilities::formatComparisonHeader(ctx, expected);
     if(dataType != DataType::UNSET)
     {
+        const auto matchingInfinities
+            = tolerance.kind == ValidatorKind::ALLCLOSE_MATCHING_INFINITIES
+                  ? hipdnn_test_sdk::utilities::MatchingInfinities::ACCEPTED
+                  : hipdnn_test_sdk::utilities::MatchingInfinities::REJECTED;
+
         // Zero tolerances under RMS: the per-element budget is not what was checked, and a
         // full drift profile (max/mean abs diff, worst elements) is the useful diagnostic.
         hipdnn_test_sdk::utilities::appendComparisonDiffByDataType(report,
@@ -223,7 +233,8 @@ std::string formatMismatchReport(int64_t uid,
                                                                    expected,
                                                                    actual,
                                                                    useRms ? 0.0f : tolerance.atol,
-                                                                   useRms ? 0.0f : tolerance.rtol);
+                                                                   useRms ? 0.0f : tolerance.rtol,
+                                                                   matchingInfinities);
     }
     return report.str();
 }

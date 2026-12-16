@@ -607,3 +607,112 @@ TEST(TestComputeTensorDiff, EightBitAndScaleAndIntegralTypesDetectMismatches)
         EXPECT_DOUBLE_EQ(s.maxAbsDiff, 1.0);
     }
 }
+
+TEST(TestComputeTensorDiff, SixtyFourBitSignedExactDiffDetectsSingleUnitMismatch)
+{
+    {
+        Tensor<int64_t> ref({2});
+        Tensor<int64_t> actual({2});
+        ref.setHostValue(9007199254740992LL, 0);
+        actual.setHostValue(9007199254740992LL, 0);
+        ref.setHostValue(9007199254740992LL, 1);
+        actual.setHostValue(9007199254740993LL, 1);
+
+        const auto summary = computeTensorDiff<int64_t>(ref, actual, 0.0f, 0.0f);
+        EXPECT_EQ(summary.mismatchCount, 1u);
+        EXPECT_DOUBLE_EQ(summary.maxAbsDiff, 1.0);
+        EXPECT_EQ(summary.maxDiffIndices, (std::vector<int64_t>{1}));
+    }
+
+    {
+        Tensor<int64_t> ref({1});
+        Tensor<int64_t> actual({1});
+        ref.setHostValue(std::numeric_limits<int64_t>::min(), 0);
+        actual.setHostValue(std::numeric_limits<int64_t>::max(), 0);
+
+        const auto summary = computeTensorDiff<int64_t>(ref, actual, 0.0f, 0.0f);
+        EXPECT_EQ(summary.mismatchCount, 1u);
+        EXPECT_GT(summary.maxAbsDiff, 0.0);
+    }
+}
+
+TEST(TestComputeTensorDiff, NonFiniteValuesAndMatchingInfinitiesHandledCleanly)
+{
+    const float posInf = std::numeric_limits<float>::infinity();
+    const float negInf = -std::numeric_limits<float>::infinity();
+    const float qNan = std::numeric_limits<float>::quiet_NaN();
+
+    // NaN against finite or NaN is always a mismatch even with positive rtol.
+    {
+        Tensor<float> ref({2});
+        Tensor<float> actual({2});
+        ref.setHostValue(1.0f, 0);
+        actual.setHostValue(qNan, 0);
+        ref.setHostValue(qNan, 1);
+        actual.setHostValue(qNan, 1);
+
+        const auto summary
+            = computeTensorDiff<float>(ref, actual, 0.0f, 1.0f, 5, MatchingInfinities::ACCEPTED);
+        EXPECT_EQ(summary.mismatchCount, 2u);
+        EXPECT_TRUE(std::isnan(summary.maxAbsDiff));
+        EXPECT_DOUBLE_EQ(summary.meanAbsDiff, 0.0);
+    }
+
+    // Finite-vs-Inf and opposite-signed Inf fail regardless of rtol or MatchingInfinities.
+    {
+        Tensor<float> ref({2});
+        Tensor<float> actual({2});
+        ref.setHostValue(1.0f, 0);
+        actual.setHostValue(posInf, 0);
+        ref.setHostValue(posInf, 1);
+        actual.setHostValue(negInf, 1);
+
+        const auto summary
+            = computeTensorDiff<float>(ref, actual, 0.0f, 1.0f, 5, MatchingInfinities::ACCEPTED);
+        EXPECT_EQ(summary.mismatchCount, 2u);
+        EXPECT_TRUE(std::isinf(summary.maxAbsDiff));
+        EXPECT_DOUBLE_EQ(summary.meanAbsDiff, 0.0);
+    }
+
+    // Same-signed infinities fail under REJECTED and pass under ACCEPTED.
+    {
+        Tensor<float> ref({2});
+        Tensor<float> actual({2});
+        ref.setHostValue(posInf, 0);
+        actual.setHostValue(posInf, 0);
+        ref.setHostValue(negInf, 1);
+        actual.setHostValue(negInf, 1);
+
+        const auto rejected
+            = computeTensorDiff<float>(ref, actual, 0.0f, 0.0f, 5, MatchingInfinities::REJECTED);
+        EXPECT_EQ(rejected.mismatchCount, 2u);
+
+        const auto accepted
+            = computeTensorDiff<float>(ref, actual, 0.0f, 0.0f, 5, MatchingInfinities::ACCEPTED);
+        EXPECT_EQ(accepted.mismatchCount, 0u);
+    }
+
+    // Finite and non-finite mismatches coexisting: meanAbsDiff averages finite diffs only,
+    // and severity ranks NaN > +Inf > finite.
+    {
+        Tensor<float> ref({3});
+        Tensor<float> actual({3});
+        ref.setHostValue(0.0f, 0);
+        actual.setHostValue(2.0f, 0);
+        ref.setHostValue(1.0f, 1);
+        actual.setHostValue(posInf, 1);
+        ref.setHostValue(1.0f, 2);
+        actual.setHostValue(qNan, 2);
+
+        const auto summary
+            = computeTensorDiff<float>(ref, actual, 0.0f, 0.0f, 5, MatchingInfinities::REJECTED);
+        EXPECT_EQ(summary.mismatchCount, 3u);
+        EXPECT_TRUE(std::isnan(summary.maxAbsDiff));
+        EXPECT_TRUE(std::isfinite(summary.meanAbsDiff));
+        EXPECT_DOUBLE_EQ(summary.meanAbsDiff, 2.0);
+        ASSERT_EQ(summary.worstMismatches.size(), 3u);
+        EXPECT_TRUE(std::isnan(summary.worstMismatches[0].absDiff));
+        EXPECT_TRUE(std::isinf(summary.worstMismatches[1].absDiff));
+        EXPECT_DOUBLE_EQ(summary.worstMismatches[2].absDiff, 2.0);
+    }
+}

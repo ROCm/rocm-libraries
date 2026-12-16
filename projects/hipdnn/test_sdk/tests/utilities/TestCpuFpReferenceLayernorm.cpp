@@ -1534,3 +1534,31 @@ TEST(TestCpuFpReferenceLayernormFp16, FpropLargeExtent2Pow24MixedStatsMatchesDou
 {
     runLargeExtentLayernormFwdTest<half>(int64_t{1} << 24, 1e-4, 1e-2);
 }
+
+TEST(TestCpuFpReferenceLayernormFp32, FpropNearEqualLargeMeanUsesAccumulatedStats)
+{
+    Tensor<float> x({1, 2});
+    Tensor<float> y({1, 2});
+    Tensor<float> scale({2});
+    Tensor<float> bias({2});
+
+    x.setHostValue(100000.0f, 0, 0);
+    x.setHostValue(100000.0078125f, 0, 1);
+    scale.fillWithValue(1.0f);
+    bias.fillWithValue(0.0f);
+
+    constexpr double EPSILON = 1e-5;
+    const double x0 = static_cast<double>(x.getHostValue(0, 0));
+    const double x1 = static_cast<double>(x.getHostValue(0, 1));
+    const double truthMean = 0.5 * (x0 + x1);
+    const double d0 = x0 - truthMean;
+    const double d1 = x1 - truthMean;
+    const double truthVar = 0.5 * (d0 * d0 + d1 * d1);
+    const double truthRstd = 1.0 / std::sqrt(truthVar + EPSILON);
+
+    CpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+        x, &scale, &bias, y, EPSILON, 1);
+
+    EXPECT_NEAR(y.getHostValue(0, 0), static_cast<float>(d0 * truthRstd), 1e-4f);
+    EXPECT_NEAR(y.getHostValue(0, 1), static_cast<float>(d1 * truthRstd), 1e-4f);
+}

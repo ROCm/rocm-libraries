@@ -3,7 +3,11 @@
 
 #pragma once
 
+#include <limits>
+#include <vector>
+
 #include <hipdnn-gpu-ref/GpuFpReferenceBlockScale.hpp>
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/BlockScaleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
@@ -15,6 +19,47 @@
 
 namespace hipdnn_integration_tests::gpu_graph_executor::detail
 {
+
+inline bool
+    isValidSubByteTensorLayout(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensor)
+{
+    if(tensor == nullptr
+       || !hipdnn_test_sdk::utilities::reference_rules::isMxNarrowStorageType(tensor->data_type()))
+    {
+        return true;
+    }
+
+    if(tensor->dims() == nullptr || tensor->strides() == nullptr || tensor->dims()->empty()
+       || tensor->dims()->size() != tensor->strides()->size())
+    {
+        return false;
+    }
+
+    size_t elementCount = 1;
+    std::vector<int64_t> dims;
+    std::vector<int64_t> strides;
+    dims.reserve(tensor->dims()->size());
+    strides.reserve(tensor->strides()->size());
+    for(flatbuffers::uoffset_t i = 0; i < tensor->dims()->size(); ++i)
+    {
+        const int64_t dim = tensor->dims()->Get(i);
+        const int64_t stride = tensor->strides()->Get(i);
+        if(dim <= 0 || stride <= 0)
+        {
+            return false;
+        }
+        const auto dimU = static_cast<size_t>(dim);
+        if(elementCount > std::numeric_limits<size_t>::max() / dimU)
+        {
+            return false;
+        }
+        elementCount *= dimU;
+        dims.push_back(dim);
+        strides.push_back(stride);
+    }
+
+    return hipdnn_data_sdk::utilities::isDensePacked(dims, strides, elementCount);
+}
 
 struct GpuBlockScaleQuantizeParams
 {
@@ -150,6 +195,11 @@ public:
             }
         }
 
+        if(!isValidSubByteTensorLayout(yTensor))
+        {
+            return false;
+        }
+
         return hipdnn_test_sdk::utilities::checkBlockScaleQuantizeNodeParams(
             xTensor, yTensor, scaleTensor, *attributes);
     }
@@ -211,6 +261,11 @@ public:
             {
                 return false;
             }
+        }
+
+        if(!isValidSubByteTensorLayout(xTensor))
+        {
+            return false;
         }
 
         return hipdnn_test_sdk::utilities::checkBlockScaleDequantizeNodeParams(

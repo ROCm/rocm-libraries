@@ -45,6 +45,20 @@ enum class ValidationErrorKind
     INVALID_ARGUMENT
 };
 
+inline bool spatialElementCountFitsInInt32(const std::vector<int64_t>& dims)
+{
+    int64_t product = 1;
+    for(size_t i = 2; i < dims.size(); ++i)
+    {
+        if(dims[i] <= 0 || dims[i] > std::numeric_limits<int32_t>::max() / product)
+        {
+            return false;
+        }
+        product *= dims[i];
+    }
+    return true;
+}
+
 inline bool
     checkResampleCommonParamsImpl(const std::vector<int64_t>& inputDims,
                                   const std::vector<int64_t>& inputStrides,
@@ -256,6 +270,13 @@ inline bool
                         "Resample forward requires the index tensor dims to match the output "
                         "tensor.");
         }
+
+        if(!spatialElementCountFitsInInt32(xDims))
+        {
+            return fail(ValidationErrorKind::INVALID_ARGUMENT,
+                        "Resample max pooling with index tensor requires input spatial element "
+                        "count to fit within int32_t.");
+        }
     }
 
     if(generateIndex.has_value())
@@ -379,6 +400,13 @@ inline bool
             return fail(ValidationErrorKind::INVALID_ARGUMENT,
                         "Resample backward requires the index tensor dims to match the dy "
                         "tensor.");
+        }
+
+        if(!spatialElementCountFitsInInt32(dxDims))
+        {
+            return fail(ValidationErrorKind::INVALID_ARGUMENT,
+                        "Resample max pooling with index tensor requires input spatial element "
+                        "count to fit within int32_t.");
         }
     }
     else

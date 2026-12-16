@@ -478,6 +478,63 @@ TEST(TestGpuBlockScalePlan, RaggedTensorIsNotApplicable)
     EXPECT_FALSE(executor.isApplicable(ragged.data(), ragged.size()));
 }
 
+TEST(TestGpuBlockScalePlan, VirtualSubByteTensorRequiresPositiveDenseStrides)
+{
+    const std::vector<int64_t> dims{2, 32};
+    const std::vector<int64_t> scaleDims{2, 1};
+    const std::vector<int64_t> scaleStrides{1, 1};
+
+    for(const auto quantize : {true, false})
+    {
+        for(const auto& [strides, expectedApplicable] :
+            {std::make_pair(std::vector<int64_t>{32, 1}, true),
+             std::make_pair(std::vector<int64_t>{1, 2}, true),
+             std::make_pair(std::vector<int64_t>{64, 1}, false),
+             std::make_pair(std::vector<int64_t>{0, 1}, false)})
+        {
+            SCOPED_TRACE(::testing::Message() << "quantize=" << quantize << " strides={"
+                                              << strides[0] << ", " << strides[1] << "}");
+            flatbuffers::FlatBufferBuilder builder;
+            if(quantize)
+            {
+                builder = createValidBlockScaleQuantizeGraph(dims,
+                                                             {32, 1},
+                                                             scaleDims,
+                                                             scaleStrides,
+                                                             32,
+                                                             DataType::FLOAT,
+                                                             DataType::FP4_E2M1,
+                                                             DataType::FP8_E8M0,
+                                                             DataType::FLOAT);
+                const auto graph = UnPackGraph(builder.GetBufferPointer());
+                graph->tensors[1]->virtual_ = true;
+                graph->tensors[1]->strides = strides;
+                const auto packed = packGraph(*graph);
+                const GraphWrapper wrapper(packed.GetBufferPointer(), packed.GetSize());
+                EXPECT_EQ(builderIsApplicable(wrapper, true), expectedApplicable);
+            }
+            else
+            {
+                builder = createValidBlockScaleDequantizeGraph(strides,
+                                                               dims,
+                                                               DataType::FP4_E2M1,
+                                                               DataType::FLOAT,
+                                                               false,
+                                                               DataType::FP8_E8M0,
+                                                               DataType::FLOAT);
+                const auto graph = UnPackGraph(builder.GetBufferPointer());
+                graph->tensors[0]->virtual_ = true;
+                graph->tensors[1]->dims = scaleDims;
+                graph->tensors[1]->strides = scaleStrides;
+                graph->nodes[0]->attributes.AsBlockScaleDequantizeAttributes()->block_size = {32};
+                const auto packed = packGraph(*graph);
+                const GraphWrapper wrapper(packed.GetBufferPointer(), packed.GetSize());
+                EXPECT_EQ(builderIsApplicable(wrapper, false), expectedApplicable);
+            }
+        }
+    }
+}
+
 TEST(TestGpuBlockScalePlan, BuildersBuildTheirPlans)
 {
     for(const auto quantize : {true, false})

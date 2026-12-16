@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -34,19 +35,42 @@ namespace
 
 std::unordered_map<int64_t, void*> populateVariantPackWithMissingVirtualTensors(
     const std::unordered_map<int64_t, void*>& variantPack,
-    const std::unordered_map<int64_t,
-                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
-        tensorMap,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
     std::vector<std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>>& virtualTensors)
 {
+    using NodeAttrs = hipdnn_flatbuffers_sdk::data_objects::NodeAttributes;
+
+    std::unordered_set<int64_t> packedSubByteUids;
+    for(uint32_t i = 0; i < graph.nodeCount(); ++i)
+    {
+        const auto& node = graph.getNode(i);
+        if(node.attributes_type() == NodeAttrs::BlockScaleQuantizeAttributes)
+        {
+            const auto* attrs = node.attributes_as_BlockScaleQuantizeAttributes();
+            if(attrs != nullptr)
+            {
+                packedSubByteUids.insert(attrs->y_tensor_uid());
+            }
+        }
+        else if(node.attributes_type() == NodeAttrs::BlockScaleDequantizeAttributes)
+        {
+            const auto* attrs = node.attributes_as_BlockScaleDequantizeAttributes();
+            if(attrs != nullptr)
+            {
+                packedSubByteUids.insert(attrs->x_tensor_uid());
+            }
+        }
+    }
+
     auto updatedVariantPack = variantPack;
 
-    for(const auto& [id, attr] : tensorMap)
+    for(const auto& [id, attr] : graph.getTensorMap())
     {
         if(attr->virtual_() && updatedVariantPack.find(id) == updatedVariantPack.end())
         {
-            auto tensor = hipdnn_test_sdk::detail::createTensorFromAttribute(
-                *attr, /*packSubByteElements=*/true);
+            const bool packSubByteElements = packedSubByteUids.count(id) > 0;
+            auto tensor
+                = hipdnn_test_sdk::detail::createTensorFromAttribute(*attr, packSubByteElements);
             virtualTensors.push_back(std::move(tensor));
 
             updatedVariantPack[id] = virtualTensors.back()->rawDeviceData();
@@ -240,8 +264,8 @@ struct GpuReferenceGraphExecutor::Impl
         }
 
         std::vector<std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>> virtualTensors;
-        const auto variantPackWithVirtualTensors = populateVariantPackWithMissingVirtualTensors(
-            variantPack, graphWrap.getTensorMap(), virtualTensors);
+        const auto variantPackWithVirtualTensors
+            = populateVariantPackWithMissingVirtualTensors(variantPack, graphWrap, virtualTensors);
 
         for(const auto& executor : planExecutors)
         {

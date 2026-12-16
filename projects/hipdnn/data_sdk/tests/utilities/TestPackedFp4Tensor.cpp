@@ -169,3 +169,9 @@ TEST(TestPackedFp4Tensor, PerElementHostAccessThrows)
     EXPECT_THROW(tensor.hostDataOffsetFromIndex(0), std::logic_error);
     EXPECT_THROW(constTensor.hostDataOffsetFromIndex(0), std::logic_error);
 }
+
+TEST(TestPackedFp4Tensor, PackedBitsPerElementReturnsFour)
+{
+    const PackedFp4Tensor packed({2, 4}, {4, 1});
+    EXPECT_EQ(static_cast<const ITensor&>(packed).packedBitsPerElement(), 4u);
+}

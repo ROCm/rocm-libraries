@@ -455,6 +455,57 @@ TEST(TestResampleBwdPlanBuilder, RejectsRaggedAndPassByValueTensors)
     }
 }
 
+TEST(TestResampleBwdPlanBuilder, EnforcesSpatialElementLimitForMaxPoolingWithIndex)
+{
+    const ResampleBwdPlanBuilder planBuilder;
+
+    const auto check = [&](const std::vector<int64_t>& dxDims,
+                           const std::vector<int64_t>& window,
+                           const std::vector<int64_t>& dyDims,
+                           ResampleMode mode,
+                           bool withIndex,
+                           bool expectedApplicable) {
+        const auto source = createValidResampleBwdGraph(withIndex, mode);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->tensors[0]->dims = dyDims;
+        graphT->tensors[0]->strides = hipdnn_data_sdk::utilities::generateStrides(dyDims);
+        graphT->tensors[1]->dims = dxDims;
+        graphT->tensors[1]->strides = hipdnn_data_sdk::utilities::generateStrides(dxDims);
+        if(withIndex)
+        {
+            graphT->tensors[2]->dims = dyDims;
+            graphT->tensors[2]->strides = graphT->tensors[0]->strides;
+        }
+        auto* attrs = graphT->nodes[0]->attributes.AsResampleBwdAttributes();
+        attrs->pre_padding = std::vector<int64_t>(window.size(), 0);
+        attrs->post_padding = std::vector<int64_t>(window.size(), 0);
+        attrs->stride = std::vector<int64_t>(window.size(), 1);
+        attrs->window = window;
+
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_EQ(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()),
+                  expectedApplicable);
+    };
+
+    check({1, 1, 2147483647}, {2147483647}, {1, 1, 1}, ResampleMode::MAXPOOL, true, true);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 65536, 32768}, {65536, 32768}, {1, 1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 2147483648},
+          {2147483648},
+          {1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
+    check({1, 1, 65536, 32768},
+          {65536, 32768},
+          {1, 1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
+}
+
 TEST(TestResampleBwdPlan, ExecuteOneDimensionalSpatialWithAsymmetricPadding)
 {
     const ResampleBwdPlanBuilder planBuilder;

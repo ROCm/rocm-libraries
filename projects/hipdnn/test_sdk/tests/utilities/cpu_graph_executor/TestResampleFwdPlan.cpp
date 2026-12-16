@@ -539,6 +539,49 @@ TEST(TestResampleFwdPlanBuilder, RejectsRaggedAndPassByValueTensors)
     }
 }
 
+TEST(TestResampleFwdPlanBuilder, EnforcesSpatialElementLimitForMaxPoolingWithIndex)
+{
+    const ResampleFwdPlanBuilder planBuilder;
+
+    const auto check = [&](const std::vector<int64_t>& xDims,
+                           const std::vector<int64_t>& window,
+                           const std::vector<int64_t>& yDims,
+                           ResampleMode mode,
+                           bool withIndex,
+                           bool expectedApplicable) {
+        auto spec = ResampleFwdGraphSpec::packed(
+            mode,
+            xDims,
+            window,
+            std::vector<int64_t>(window.size(), 1),
+            std::vector<int64_t>(window.size(), 0),
+            DataType::FLOAT,
+            withIndex ? std::optional<DataType>(DataType::INT32) : std::nullopt);
+        spec.y.dims = yDims;
+        spec.y.strides = hipdnn_data_sdk::utilities::generateStrides(yDims);
+        if(withIndex)
+        {
+            spec.index->dims = yDims;
+            spec.index->strides = spec.y.strides;
+        }
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_EQ(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()),
+                  expectedApplicable);
+    };
+
+    check({1, 1, 2147483647}, {2147483647}, {1, 1, 1}, ResampleMode::MAXPOOL, true, true);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 65536, 32768}, {65536, 32768}, {1, 1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, false, true);
+    check({1, 1, 65536, 32768},
+          {65536, 32768},
+          {1, 1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
+}
+
 TEST(TestResampleFwdPlan, ExecuteOneDimensionalSpatialWithAsymmetricPadding)
 {
     const ResampleFwdPlanBuilder planBuilder;

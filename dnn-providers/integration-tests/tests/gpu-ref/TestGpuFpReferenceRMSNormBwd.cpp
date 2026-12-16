@@ -327,6 +327,81 @@ TEST(TestGpuRMSNormBwdRefValidation, ThrowsOnAffineLeadingDimsNotOne)
                  std::invalid_argument);
 }
 
+TEST(TestGpuRMSNormBwdRefValidation, ThrowsOnNullOperandDims)
+{
+    const std::vector<int64_t> ioDims{2, 4, 8, 8};
+    const std::vector<int64_t> ioStrides{256, 64, 8, 1};
+    const std::vector<int64_t> scaleDims{1, 4, 8, 8};
+    const std::vector<int64_t> scaleStrides{256, 64, 8, 1};
+    const std::vector<int64_t> invRmsDims{2, 1, 1, 1};
+    const std::vector<int64_t> invRmsStrides{1, 1, 1, 1};
+
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using Operand = GpuFpReferenceRMSNorm::Operand;
+
+    const Operand validIo{DataType::FLOAT, nullptr, &ioDims, &ioStrides};
+    const Operand validScale{DataType::FLOAT, nullptr, &scaleDims, &scaleStrides};
+    const Operand validInvRms{DataType::DOUBLE, nullptr, &invRmsDims, &invRmsStrides};
+    const Operand nullDimsIo{DataType::FLOAT, nullptr, nullptr, &ioStrides};
+    const Operand nullDimsScale{DataType::FLOAT, nullptr, nullptr, &scaleStrides};
+    const Operand nullDimsInvRms{DataType::DOUBLE, nullptr, nullptr, &invRmsStrides};
+
+    EXPECT_THROW(GpuFpReferenceRMSNorm::bprop(validIo,
+                                              validIo,
+                                              validScale,
+                                              validInvRms,
+                                              nullDimsIo,
+                                              validScale,
+                                              nullptr,
+                                              DataType::DOUBLE),
+                 std::invalid_argument);
+    EXPECT_THROW(GpuFpReferenceRMSNorm::bprop(nullDimsIo,
+                                              validIo,
+                                              validScale,
+                                              validInvRms,
+                                              validIo,
+                                              validScale,
+                                              nullptr,
+                                              DataType::DOUBLE),
+                 std::invalid_argument);
+    EXPECT_THROW(GpuFpReferenceRMSNorm::bprop(validIo,
+                                              validIo,
+                                              nullDimsScale,
+                                              validInvRms,
+                                              validIo,
+                                              validScale,
+                                              nullptr,
+                                              DataType::DOUBLE),
+                 std::invalid_argument);
+    EXPECT_THROW(GpuFpReferenceRMSNorm::bprop(validIo,
+                                              validIo,
+                                              validScale,
+                                              validInvRms,
+                                              validIo,
+                                              nullDimsScale,
+                                              nullptr,
+                                              DataType::DOUBLE),
+                 std::invalid_argument);
+    EXPECT_THROW(GpuFpReferenceRMSNorm::bprop(validIo,
+                                              validIo,
+                                              validScale,
+                                              validInvRms,
+                                              validIo,
+                                              validScale,
+                                              &nullDimsScale,
+                                              DataType::DOUBLE),
+                 std::invalid_argument);
+    EXPECT_THROW(GpuFpReferenceRMSNorm::bprop(validIo,
+                                              validIo,
+                                              validScale,
+                                              nullDimsInvRms,
+                                              validIo,
+                                              validScale,
+                                              nullptr,
+                                              DataType::DOUBLE),
+                 std::invalid_argument);
+}
+
 TEST(TestGpuRMSNormBwdRefValidation, ThrowsOnInvRmsDimsNotDerivedFromInputAndScale)
 {
     SKIP_IF_NO_DEVICES();
