@@ -82,6 +82,9 @@ logger = logging.getLogger(__name__)
 
 #: The graph list `hipdnn_corpus_gen` writes at a corpus root (CorpusManifest.hpp).
 MANIFEST = "manifest.json"
+#: Graphs one hipdnn_bench process measures in a collection when `--bench-batch` is not
+#: given: engine and provider setup is paid once per batch instead of once per graph.
+DEFAULT_BENCH_BATCH = 100
 
 
 def _positive_seconds(text: str) -> float:
@@ -158,14 +161,15 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--bench-batch",
         type=int,
-        default=1,
+        default=DEFAULT_BENCH_BATCH,
         metavar="N",
-        help=f"Engine-level ({ROLE}) collection: graphs one hipdnn_bench process measures "
-        "in turn (--graph-list), so engine and provider setup -- MIOpen loading its "
-        "kernel libraries, for one -- is paid once per N graphs instead of once per "
-        "graph. Each graph still gets its own plan and buffers. Graphs a batch leaves "
-        "unanswered (a crash or timeout) or fails are measured again one per process, so "
-        "a failure is still pinned to its graph (default: 1, one process per graph)",
+        help="Graphs one hipdnn_bench process measures in turn (--graph-list): an "
+        "engine-level measurement or a catalog sweep each, so engine and provider setup -- "
+        "MIOpen loading its kernel libraries, for one -- is paid once per N graphs instead "
+        "of once per graph. Each graph still gets its own plan and buffers. Graphs a batch "
+        "leaves unanswered (a crash or timeout) or fails, and sweeps whose every candidate "
+        "failed, are measured again one per process, so a failure is still pinned to its "
+        f"graph; 1 runs one process per graph (default: {DEFAULT_BENCH_BATCH})",
     )
     parser.add_argument(
         "--plugin-dir",
@@ -1022,9 +1026,6 @@ def collect_graph(
 
     RFC 0019 §13.2: one process amortises plugin load, graph build and kernel compilation.
     """
-    candidates: list[dict] = []
-    seen_ids: set[str] = set()
-    seen_tuples: set[tuple] = set()
     measured = _run_json(
         [*command, "--sweep", "--json"],
         environment,
@@ -1033,6 +1034,27 @@ def collect_graph(
         commands,
         timeout=timeout,
     )
+    return _sweep_rows(
+        measured,
+        command,
+        engine_descriptor_id=engine_descriptor_id,
+        addressing_table=addressing_table,
+    )
+
+
+def _sweep_rows(
+    measured: dict,
+    command: list[str],
+    *,
+    engine_descriptor_id: str,
+    addressing_table: dict | None,
+) -> tuple[list[dict], set[str]]:
+    """The training rows of one graph's `--sweep --json` response and the feature names it
+    publishes, once the sweep is shown to have timed exactly the catalog it enumerated.
+    """
+    candidates: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_tuples: set[tuple] = set()
     first = measured
     identity = _identity(measured)
     if str(identity[0]) != command[command.index("--engine-id") + 1]:
@@ -1238,36 +1260,15 @@ def collect_immediate_batch(
     """
     if "--knob" in command or "enumerate" in command or "--graph" in command:
         raise ValueError("L1 collection cannot pin knobs or enumerate candidates")
-    ordinal = len(commands)
-    log_dir.mkdir(parents=True, exist_ok=True)
-    graph_list = log_dir / f"{ordinal:06d}.graphs.txt"
-    graph_list.write_text("".join(f"{graph}\n" for graph in graphs), encoding="utf-8")
-    _, stdout, _ = _run_bench(
-        [
-            *command,
-            "--graph-list",
-            str(graph_list),
-            "--collect-immediate",
-            "--ranking-metric",
-            metric,
-            "--json",
-        ],
+    answered = _run_graph_list(
+        command,
+        graphs,
+        ["--collect-immediate", "--ranking-metric", metric, "--json"],
         environment,
         log_dir,
-        ordinal,
         commands,
         timeout=timeout,
-        record={"graphs": [str(graph) for graph in graphs]},
-        per_line=True,
     )
-    answered: dict[str, dict] = {}
-    for line in stdout.splitlines():
-        try:
-            response = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(response, dict) and isinstance(response.get("graph_path"), str):
-            answered.setdefault(response["graph_path"], response)
     engine_id = command[command.index("--engine-id") + 1]
     results: list[tuple[list[dict], set[str]] | ValueError] = []
     for graph in graphs:
@@ -1289,6 +1290,119 @@ def collect_immediate_batch(
         except ValueError as error:
             results.append(error)
     return results
+
+
+def collect_catalog_batch(
+    command: list[str],
+    graphs: list[Path],
+    environment: dict,
+    log_dir: Path,
+    commands: list,
+    *,
+    engine_descriptor_id: str,
+    addressing_table: dict | None = None,
+    timeout: float | None = None,
+) -> list[tuple[list[dict], set[str]] | ValueError]:
+    """`collect_graph` for each of `graphs`, through one hipdnn_bench process sweeping each
+    graph's catalog in turn.
+
+    As `collect_immediate_batch`: a graph the process leaves unanswered or answers with a
+    failure is swept again alone. So is one whose every candidate failed, since an earlier
+    graph may have left the device broken, and a sweep stores failed candidates as rows.
+    Returns, in order, each graph's rows and published names, or the error that failed it.
+    """
+    if "enumerate" in command or "--graph" in command:
+        raise ValueError("a catalog sweep cannot enumerate a page or name one graph")
+    answered = _run_graph_list(
+        command,
+        graphs,
+        ["--sweep", "--json"],
+        environment,
+        log_dir,
+        commands,
+        timeout=timeout,
+    )
+    results: list[tuple[list[dict], set[str]] | ValueError] = []
+    for graph in graphs:
+        response = answered.get(str(graph))
+        try:
+            if (
+                response is None
+                or response.get("skip_reason") is not None
+                or not _any_candidate_succeeded(response)
+            ):
+                results.append(
+                    collect_graph(
+                        [*command, "--graph", str(graph)],
+                        environment,
+                        log_dir,
+                        commands,
+                        engine_descriptor_id=engine_descriptor_id,
+                        addressing_table=addressing_table,
+                        timeout=timeout,
+                    )
+                )
+            else:
+                results.append(
+                    _sweep_rows(
+                        response,
+                        command,
+                        engine_descriptor_id=engine_descriptor_id,
+                        addressing_table=addressing_table,
+                    )
+                )
+        except ValueError as error:
+            results.append(error)
+    return results
+
+
+def _any_candidate_succeeded(response: dict) -> bool:
+    """Whether a sweep response timed at least one candidate."""
+    results = response.get("results")
+    return isinstance(results, list) and any(
+        isinstance(result, dict) and result.get("succeeded") for result in results
+    )
+
+
+def _run_graph_list(
+    command: list[str],
+    graphs: list[Path],
+    mode: list[str],
+    environment: dict,
+    log_dir: Path,
+    commands: list,
+    *,
+    timeout: float | None,
+) -> dict[str, dict]:
+    """Run one hipdnn_bench process over `graphs` as a `--graph-list` in `mode`, and return
+    each answered graph's JSON line by its `graph_path`.
+
+    `command` is the bench and its options without `--graph`. The process gets `timeout`
+    seconds per graph: it is killed once it goes that long without answering one.
+    """
+    ordinal = len(commands)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    graph_list = log_dir / f"{ordinal:06d}.graphs.txt"
+    graph_list.write_text("".join(f"{graph}\n" for graph in graphs), encoding="utf-8")
+    _, stdout, _ = _run_bench(
+        [*command, "--graph-list", str(graph_list), *mode],
+        environment,
+        log_dir,
+        ordinal,
+        commands,
+        timeout=timeout,
+        record={"graphs": [str(graph) for graph in graphs]},
+        per_line=True,
+    )
+    answered: dict[str, dict] = {}
+    for line in stdout.splitlines():
+        try:
+            response = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(response, dict) and isinstance(response.get("graph_path"), str):
+            answered.setdefault(response["graph_path"], response)
+    return answered
 
 
 def _catalog_label(
@@ -1504,9 +1618,13 @@ def _measure(
         except ValueError as error:
             return error
 
-    batch = args.bench_batch if immediate else 1
-    for start in range(0, len(prepared), batch):
-        chunk = prepared[start : start + batch]
+    batch = args.bench_batch
+    # A training L1 run checks the UHD id the engine reads on its first measured graph
+    # (below), so that graph is measured alone: a refusal costs one graph, not a batch.
+    first = 1 if immediate and not args.collect_only else 0
+    starts = [0] * bool(first and prepared) + list(range(first, len(prepared), batch))
+    for start in starts:
+        chunk = prepared[start : start + (first if start < first else batch)]
         graph_rows = [{source: [] for source in sources} for _ in chunk]
         graph_names = [set() for _ in chunk]
         errors: dict[int, ValueError] = {}
@@ -1518,14 +1636,28 @@ def _measure(
                 # A graph that failed once is not measured again on another device/metric.
                 live = [index for index in range(len(chunk)) if index not in errors]
                 if len(live) > 1:
-                    outcomes = collect_immediate_batch(
-                        command,
-                        [chunk[index][1] for index in live],
-                        run_env,
-                        stage / "commands",
-                        commands,
-                        metric=source,
-                        timeout=args.bench_timeout,
+                    graphs_live = [chunk[index][1] for index in live]
+                    outcomes = (
+                        collect_immediate_batch(
+                            command,
+                            graphs_live,
+                            run_env,
+                            stage / "commands",
+                            commands,
+                            metric=source,
+                            timeout=args.bench_timeout,
+                        )
+                        if immediate
+                        else collect_catalog_batch(
+                            command,
+                            graphs_live,
+                            run_env,
+                            stage / "commands",
+                            commands,
+                            engine_descriptor_id=ued["id"],
+                            addressing_table=ordinals,
+                            timeout=args.bench_timeout,
+                        )
                     )
                 else:
                     outcomes = [
@@ -2110,11 +2242,6 @@ def _check_generate_arguments(
         raise ValueError("--shard slices a collection; it needs --collect-only")
     if args.bench_batch < 1:
         raise ValueError("--bench-batch must be at least 1")
-    if args.bench_batch > 1 and not immediate:
-        raise ValueError(
-            f"--bench-batch batches engine-level ({ROLE}) collection; a catalog sweep "
-            "already measures every candidate of its graph in one hipdnn_bench run"
-        )
     if args.collect_only and args.dataset:
         raise ValueError(
             "--collect-only measures --graphs; it cannot also read --dataset"
