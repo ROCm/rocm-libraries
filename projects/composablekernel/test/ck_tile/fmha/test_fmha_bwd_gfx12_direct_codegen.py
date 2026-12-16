@@ -15,7 +15,9 @@ These instances write dQ directly, so the contract is two-sided:
    dropout or determinism use the direct kernels; every other instance of the
    same hdim keeps the generic pipeline.
 2. The API dispatch of those instances runs no convert_dq kernel, and every
-   other dispatch of the same hdim still does.
+   other dispatch of the same hdim still does. For hdim 32/64/128 it runs no
+   dot_do_o kernel either (void dot trait): the dQ kernel computes D and the
+   sink gradient.
 
 Other architectures must not pick the direct kernels up at all.
 
@@ -152,6 +154,9 @@ class TestFmhaBwdGfx12DirectCodegen(unittest.TestCase):
                     )
                     with self.subTest(trait=trait.group(1)):
                         self.assertEqual(convert.group(1) == "true", not eligible)
+                        self.assertEqual(
+                            block.startswith("void;"), eligible and hdim != 256
+                        )
                     if eligible:
                         eligible_traits.add(trait.group(1))
                 self.assertEqual(len(eligible_traits), 4, msg=f"{eligible_traits}")
@@ -160,13 +165,14 @@ class TestFmhaBwdGfx12DirectCodegen(unittest.TestCase):
         for target in ("gfx950", "gfx1100", "gfx1151", "gfx1250"):
             for hdim in _HDIMS:
                 with self.subTest(target=target, hdim=hdim):
-                    kernels, _ = self._blobs(target, hdim)
+                    kernels, api = self._blobs(target, hdim)
                     users = [
                         name
                         for name, text in kernels.items()
                         if any(t in text for t in _ANY_DIRECT)
                     ]
                     self.assertEqual(users, [])
+                    self.assertNotIn("using dot_do_o_trait_ = void;", api)
 
 
 if __name__ == "__main__":

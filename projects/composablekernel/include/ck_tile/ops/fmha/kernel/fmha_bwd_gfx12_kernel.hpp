@@ -14,11 +14,13 @@
 // Backward for hdim_q = hdim_v = 32, 64 or 128 on gfx12 (RDNA4, wave32 WMMA 16x16x16).
 //
 // Each wave owns 16 query rows (dQ) or 16 keys (dK/dV) over the whole head dimension and keeps its
-// accumulators in registers for the whole loop. Two kernels run after the regular dot(dO, O)
-// kernel, which fills D:
-//   DQKernel   : 16 query rows per wave. Per step, the work-group stages kQN keys of K and V
-//                (row-major) and of K^T in LDS, then each wave computes S^T = K Q^T and
-//                dP^T = V dO^T for its rows and accumulates dQ^T += K^T dS^T.
+// accumulators in registers for the whole loop. Two kernels run, in this order, and replace the
+// dot(dO, O) kernel as well:
+//   DQKernel   : 16 query rows per wave. It first computes D = rowsum(dO * O) for its rows, writes
+//                it for DKDVKernel and adds the rows' share of the sink gradient. Per step, the
+//                work-group stages kQN keys of K and V (row-major) and of K^T in LDS, then each
+//                wave computes S^T = K Q^T and dP^T = V dO^T for its rows and accumulates
+//                dQ^T += K^T dS^T.
 //   DKDVKernel : 16 keys per wave. Per step, the work-group stages kM query rows of Q and dO
 //                (row-major) and of Q^T and dO^T in LDS, then each wave computes S = Q K^T and
 //                dP = dO V^T for its keys and accumulates dV^T += dO^T P and dK^T += Q^T dS.
@@ -30,8 +32,8 @@
 // The transposed LDS copies are written with a two-lane DPP exchange, so each lane stores one
 // dword for two adjacent rows. P and dS are rounded to the 16-bit type with round to nearest even.
 //
-// Operands are read with plain 16-byte vector loads, so rows of Q, K, V, dO, dQ, dK and dV must be
-// 16-byte aligned (unpadded head dimension, strides a multiple of 8 elements), like the unpadded
+// Operands are read with plain 16-byte vector loads, so rows of Q, K, V, O, dO, dQ, dK and dV must
+// be 16-byte aligned (unpadded head dimension, strides a multiple of 8 elements), like the unpadded
 // generic instances. dK and dV are written per query head; GQA/MQA reduction is left to the caller
 // as for the generic kernels.
 namespace ck_tile {
@@ -41,9 +43,12 @@ struct FmhaBwdGfx12Kargs
     const void* q_ptr;
     const void* k_ptr;
     const void* v_ptr;
+    const void* o_ptr;
     const void* do_ptr;
     const void* lse_ptr;
-    const void* d_ptr;
+    void* d_ptr;          // D = rowsum(dO * O): written by DQKernel, read by DKDVKernel
+    const void* sink_ptr; // sink scores [nhead] (natural log); nullptr disables the sink
+    void* d_sink_ptr;     // sink gradient [nhead], accumulated atomically; nullptr skips it
     void* dq_ptr;
     void* dk_ptr;
     void* dv_ptr;
@@ -56,6 +61,7 @@ struct FmhaBwdGfx12Kargs
     index_t stride_q;
     index_t stride_k;
     index_t stride_v;
+    index_t stride_o;
     index_t stride_do;
     index_t stride_dq;
     index_t stride_dk;
@@ -64,6 +70,7 @@ struct FmhaBwdGfx12Kargs
     index_t nhead_stride_q;
     index_t nhead_stride_k;
     index_t nhead_stride_v;
+    index_t nhead_stride_o;
     index_t nhead_stride_do;
     index_t nhead_stride_lsed;
     index_t nhead_stride_dq;
@@ -73,6 +80,7 @@ struct FmhaBwdGfx12Kargs
     index_t batch_stride_q;
     index_t batch_stride_k;
     index_t batch_stride_v;
+    index_t batch_stride_o;
     index_t batch_stride_do;
     index_t batch_stride_lsed;
     index_t batch_stride_dq;
@@ -126,9 +134,12 @@ struct FmhaBwdGfx12
         return Kargs{a.q_ptr,
                      a.k_ptr,
                      a.v_ptr,
+                     a.o_ptr,
                      a.do_ptr,
                      a.lse_ptr,
                      a.d_ptr,
+                     a.sink_ptr,
+                     a.d_sink_ptr,
                      a.dq_ptr,
                      a.dk_ptr,
                      a.dv_ptr,
@@ -139,6 +150,7 @@ struct FmhaBwdGfx12
                      a.stride_q,
                      a.stride_k,
                      a.stride_v,
+                     a.stride_o,
                      a.stride_do,
                      a.stride_dq,
                      a.stride_dk,
@@ -146,6 +158,7 @@ struct FmhaBwdGfx12
                      a.nhead_stride_q,
                      a.nhead_stride_k,
                      a.nhead_stride_v,
+                     a.nhead_stride_o,
                      a.nhead_stride_do,
                      a.nhead_stride_lsed,
                      a.nhead_stride_dq,
@@ -154,6 +167,7 @@ struct FmhaBwdGfx12
                      a.batch_stride_q,
                      a.batch_stride_k,
                      a.batch_stride_v,
+                     a.batch_stride_o,
                      a.batch_stride_do,
                      a.batch_stride_lsed,
                      a.batch_stride_dq,
@@ -278,6 +292,14 @@ struct FmhaBwdGfx12
             });
             return r;
         }
+    }
+
+    CK_TILE_DEVICE static float ToFloat(uint16_t x)
+    {
+        if constexpr(std::is_same_v<DataType, bf16_t>)
+            return bit_cast<float>(static_cast<uint32_t>(x) << 16);
+        else
+            return static_cast<float>(bit_cast<_Float16>(x));
     }
 
     CK_TILE_DEVICE static CVec Scale(CVec x, float s)
@@ -435,11 +457,11 @@ struct FmhaBwdGfx12
                                       a.batch_stride_lsed,
                                       c.i_nhead,
                                       a.nhead_stride_lsed);
-            const float* dsum       = Offset(static_cast<const float*>(a.d_ptr),
-                                       c.i_batch,
-                                       a.batch_stride_lsed,
-                                       c.i_nhead,
-                                       a.nhead_stride_lsed);
+            const uint16_t* o_base  = Offset(static_cast<const uint16_t*>(a.o_ptr),
+                                            c.i_batch,
+                                            a.batch_stride_o,
+                                            c.i_nhead,
+                                            a.nhead_stride_o);
 
             // This lane's row of Q and dO as WMMA B fragments (n = row, k = head dim).
             RawVec qf[kNumChunk], dof[kNumChunk];
@@ -453,9 +475,48 @@ struct FmhaBwdGfx12
                     dof[t.value] = LoadVec(dr + 16 * t.value);
                 });
             }
-            const float lse2       = LseLog2(lse[row_ld]);
-            const float dval       = dsum[row_ld];
+            const float lse_row    = lse[row_ld];
+            const float lse2       = LseLog2(lse_row);
             const float scale_log2 = a.scale * log2e_v<float>;
+
+            // D = rowsum(dO * O). The lane holds half of its row (lane_hi selects the 8-column
+            // halves of each chunk), so the two halves meet across lanes l and l ^ 16.
+            float dval = 0.f;
+            {
+                const uint16_t* orow =
+                    o_base + static_cast<long_index_t>(row_ld) * a.stride_o + 8 * lane_hi;
+                static_for<0, kNumChunk, 1>{}([&](auto t) {
+                    const RawVec ov = LoadVec(orow + 16 * t.value);
+                    static_for<0, 8, 1>{}([&](auto i) {
+                        dval += ToFloat(ov[i.value]) * ToFloat(dof[t.value][i.value]);
+                    });
+                });
+                dval += warp_shuffle(dval, static_cast<uint32_t>(lane ^ 16));
+            }
+            const bool row_valid = !kTail || row < Sq;
+            if(lane_hi == 0 && row_valid)
+            {
+                Offset(static_cast<float*>(a.d_ptr),
+                       c.i_batch,
+                       a.batch_stride_lsed,
+                       c.i_nhead,
+                       a.nhead_stride_lsed)[row] = dval;
+            }
+            // Sink gradient: d_sink -= sum over rows of exp(sink - lse) * D, as in the dot kernel.
+            // Rows with lse = -inf (fully masked, no sink in the forward) contribute nothing.
+            if(a.sink_ptr != nullptr && a.d_sink_ptr != nullptr)
+            {
+                const float sink = static_cast<const float*>(a.sink_ptr)[c.i_nhead];
+                float part       = 0.f;
+                if(lane_hi == 0 && row_valid && sink != -numeric<float>::infinity() &&
+                   lse_row != -numeric<float>::infinity())
+                    part = -exp2f((sink - lse_row) * log2e_v<float>) * dval;
+                static_for<0, 4, 1>{}([&](auto i) {
+                    part += warp_shuffle(part, static_cast<uint32_t>(lane ^ (8 >> i.value)));
+                });
+                if(lane == 0)
+                    atomicAdd(static_cast<float*>(a.d_sink_ptr) + c.i_nhead, part);
+            }
 
             CVec dqt[kNumChunk];
             static_for<0, kNumChunk, 1>{}([&](auto u) { dqt[u.value] = CVec{0.f}; });
@@ -908,7 +969,9 @@ struct FmhaBwdGfx12
         p.dq_head_major = Sk <= 1024;
         p.dq_tail       = Sq % (16 * p.dq_waves) != 0 ||
                     Sk % (p.dq_waves == 8 ? DQKernel<8, false>::kQN : DQKernel<4, false>::kQN) != 0;
-        p.dkdv_waves      = PickWaves(Sk, batch, nhead, num_cus);
+        // hdim 32 with a mask: the dK/dV step is short, and 4-wave work-groups (twice as many)
+        // balance the uneven per-key work better (about 5% faster at causal 2K-4K).
+        p.dkdv_waves      = kHeadDim == 32 && kHasMask ? 4 : PickWaves(Sk, batch, nhead, num_cus);
         p.dkdv_head_major = Sk >= 2048;
         const index_t km  = p.dkdv_waves == 8 ? DKDVKernel<8, false>::kM : DKDVKernel<4, false>::kM;
         // The untailed instance reads 8 consecutive LSE/D values per lane as one 32-byte load.

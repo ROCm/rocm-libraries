@@ -378,8 +378,9 @@ std::string fmha_bwd_dq_dk_dv_get_name_<dq_dk_dv_trait_{F_idx}, {F_arch.tag}>()
 
 # hdim 32/64/128 on gfx12 (see is_direct_gfx12): separate dQ and dK/dV kernels in which each wave
 # owns 16 rows or keys over the whole head dimension. Both write their outputs directly, so the
-# instance has no dQ workspace and no convert_dq. The launch plan picks waves per work-group, the
-# tail instances and the grid order at run time.
+# instance has no dQ workspace and no convert_dq, and the dQ kernel computes D and the sink
+# gradient, so no dot_do_o kernel runs either (see fuses_dot_do_o). The launch plan picks waves
+# per work-group, the tail instances and the grid order at run time.
 FMHA_BWD_GFX12_KERNEL_BODY = """
 #include <iostream>
 
@@ -584,7 +585,7 @@ def FMHA_BWD_API_COND_STATEMENT(F_cond: str, F_body: str, *, if_i=0) -> str:
 
 FMHA_BWD_API_INNER_DISPATCH_COMMON = """{F_if}((t.is_group_mode == {F_mode}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_dbias == {F_dbias}) && ({F_dropout_check}) &&
         ({F_scheck}) && ({F_dcheck}) && ({F_dvcheck}) && ({F_deterministic_check}){F_max_seq_q_cond}{F_cond_extra}) {{
-    using dot_do_o_trait_ = fmha_bwd_dot_do_o_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_spad1d}, ({F_dvpad} > 0)>;
+    using dot_do_o_trait_ = {F_dot_do_o_trait};
     using dq_dk_dv_trait_ = fmha_bwd_dq_dk_dv_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_mask}, {F_dropout}, {F_bias}, {F_dbias}, {F_dpad}, {F_dvpad}, {F_deterministic}, {F_trload}, {F_tagq}, {F_bn0}>;
     using convert_dq_trait_ = fmha_bwd_convert_dq_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_spad1d}, ({F_dpad} > 0), {F_deterministic}, {F_pad_dq_acc_row}>;
 """
@@ -1326,6 +1327,11 @@ class FmhaBwdApiTrait:
         return self.tile.tdm_kr_ktr and self.dpad != 0
 
     @property
+    def fuses_dot_do_o(self) -> bool:
+        # The hdim 32/64/128 gfx12 direct kernels compute D and the sink gradient themselves.
+        return self.dq_dk_dv_kernel.direct_gfx12 and self.hdim != 256
+
+    @property
     def dot_do_o_kernel(self) -> FmhaBwdOGradDotOKernel:
         # TODO: we don't support tuning yet, so pick up one value for pad/occupancy
         #       support this in future
@@ -1455,6 +1461,12 @@ class FmhaBwdApiPool:
                 F_max_seq_q_cond=trait.max_seq_q_cond,
                 F_cond_extra=trait.extra_cond,
                 F_bn0=trait.tile.F_bn0,
+                F_dot_do_o_trait=(
+                    "void"
+                    if trait.fuses_dot_do_o
+                    else f"fmha_bwd_dot_do_o_traits_<{trait.hdim}, {BWD_DTYPE_MAP[trait.dtype]}, "
+                    f"{MODE_MAP[trait.mode]}, {BOOL_MAP[trait.spad1d]}, ({trait.dvpad} > 0)>"
+                ),
             )
             inners += inners_common + FMHA_BWD_API_INNER_DISPATCH_RUN.format(
                 F_arch=trait.arch,
@@ -1703,7 +1715,8 @@ def get_bwd_blobs(
                 if dtype == "fp32":
                     continue
 
-            gen_dot_do_o[t.dot_do_o_kernel] = True
+            if not t.fuses_dot_do_o:
+                gen_dot_do_o[t.dot_do_o_kernel] = True
             gen_dq_dk_dv[t.dq_dk_dv_kernel] = True
             if not t.convert_dq_kernel.disabled:
                 gen_convert_dq[t.convert_dq_kernel] = True
