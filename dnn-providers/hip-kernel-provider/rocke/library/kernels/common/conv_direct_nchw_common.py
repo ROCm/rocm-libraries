@@ -309,6 +309,8 @@ class NchwStageEmitter:
         self.x_stride = x_stride
         self.x_units: list[tuple] = []
         self.w_meta: list[tuple] = []
+        self.x_chunk_bytes: Optional[Value] = None
+        self.w_chunk_bytes: Optional[Value] = None
 
     # ---- staging metadata ---------------------------------------------------
     def unit_passes(self, n_units: int):
@@ -376,10 +378,13 @@ class NchwStageEmitter:
             self.w_meta.append(
                 (b.select(valid, b.mul(elems, self.c_eb), self.oob), lds_idx)
             )
-        # Byte step of one chunk along the reduction, in each operand.
-        CK = sp.ck
-        self.x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), self.x_stride), self.c_eb)
-        self.w_chunk_bytes = b.const_i32(CK * self.EB)
+        # Byte step of one chunk along the reduction, in each operand: emitted
+        # once, so a builder that stages a later tile from inside a branch
+        # reuses the values of the first call.
+        if self.x_chunk_bytes is None:
+            CK = sp.ck
+            self.x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), self.x_stride), self.c_eb)
+            self.w_chunk_bytes = b.const_i32(CK * self.EB)
 
     # ---- prefetch and commit ------------------------------------------------
     def issue_loads(self, cx: Value, cw: Value):
@@ -430,9 +435,12 @@ class NchwStageEmitter:
             b.smem_store_vN(self.W_smem, [c0, lds_idx], v, FRAG)
 
     # ---- LDS reads and MFMA -------------------------------------------------
-    def read_bases(self, wave_m, wave_n, lane, lane_col, lane_hi, x_row_elems: int):
+    def read_bases(
+        self, wave_m, wave_n, lane, lane_col, lane_hi, x_row_elems: int, x_lead: int = 0
+    ):
         """``(x_base, w_base)``: a lane's first X / W fragment element.
-        ``x_row_elems`` is the window positions one wave's rows span."""
+        ``x_row_elems`` is the window positions one wave's rows span;
+        ``x_lead`` the elements the X window starts into the LDS buffer."""
         b, sp = self.b, self.spec
         FRAG = sp.frag
         x_base = b.add(
@@ -442,6 +450,8 @@ class NchwStageEmitter:
             ),
             b.mul(lane_hi, b.const_i32(FRAG)),
         )
+        if x_lead:
+            x_base = b.add(x_base, b.const_i32(x_lead))
         w_base = b.add(
             b.mul(
                 wave_m,
