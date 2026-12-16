@@ -142,7 +142,6 @@ namespace TensileLite
             {
                 if(isPreShuffledFp6(desc.dataType()))
                     return desc.totalAllocatedElements();
-                // TODO: currently, if A then it means MiM = 16, if B then it means MiN = 16
                 size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
                 calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
                 return getSwizzledTensorNumAllocatedElements(desc, MiM_N, MiK, PackK, padTo64Bytes);
