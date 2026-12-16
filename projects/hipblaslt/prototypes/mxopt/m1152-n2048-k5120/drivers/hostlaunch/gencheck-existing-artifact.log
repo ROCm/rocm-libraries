@@ -1,0 +1,9 @@
+FAIL
+ X 1152_2048_5120 row1: changes 0 things (added [], removed [], params {})
+ ! hack byte-scale-reads: commit 80fcb7ce4d touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/preshuffle_to_registers.py'] (allowed only for gated hack interplay; review)
+ ! hack decoupled-weight-waits: commit a23fdc45aa touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/preshuffle_to_registers.py'] (allowed only for gated hack interplay; review)
+ ! hack early-weight-loads: commit 347571d259 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/preshuffle_to_registers.py'] (allowed only for gated hack interplay; review)
+ ! hack lds-ring: commit 283f01fca4 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/k_loop_unroll.py'] (allowed only for gated hack interplay; review)
+ ! hack prologue-trim: commit 81a5fb3420 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/specialized_prologue.py'] (allowed only for gated hack interplay; review)
+ ! PROPOSAL accumulator-zero-init: closest ['epilogue-trim'] -- review overlap
+ hack LOC: [('decoupled-weight-waits', 329), ('preshuffle-to-registers', 189), ('prologue-trim', 167), ('lds-ring', 118), ('scale-preload', 108), ('custom-store-epilogue', 102), ('whole-line-output-store', 67), ('wide-row-activation-copies', 65), ('early-weight-loads', 63), ('specialized-prologue', 61), ('cross-tile-lds-prefetch', 59), ('wide-output-store', 59), ('load-spread', 57), ('AIHPBLAS-5999-compact-scales', 54), ('byte-scale-reads', 47), ('prefetch-lookahead', 47), ('ring-barrier-removal', 28), ('accumulator-zero-init', 24), ('copy-issue-order', 22), ('direct-epilogue-entry', 20), ('epilogue-trim', 16), ('activation-lookahead', 15), ('AIHPBLAS-5998-preshuffle', 5)]
