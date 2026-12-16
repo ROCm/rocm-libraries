@@ -3,6 +3,7 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HKP_TEST_GFX942_CONV_FWD_AOT)
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -197,6 +198,32 @@ TEST_P(IntegrationGpuGfx942ConvFwdAotCatalog, EveryInstanceMatchesCpuReference)
 INSTANTIATE_TEST_SUITE_P(Dtype,
                          IntegrationGpuGfx942ConvFwdAotCatalog,
                          ::testing::ValuesIn(gfx942Dtypes()),
+                         [](const auto& info) { return info.param.name; });
+
+// The NCHW checks are device tests over every graph: an instantiation under the Standard
+// prefix keeps them out of the quick tier.
+class IntegrationGpuGfx942ConvFwdAotNchw : public IntegrationGpuGfx942ConvFwdAot
+{
+};
+
+// NCHW operands through NHWC copies in the workspace, checked against the reference
+// (IntegrationGpuConvFwdAotBase::nchwOperandsMatchCpuReference).
+TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsMatchCpuReference)
+{
+    nchwOperandsMatchCpuReference();
+}
+
+// A plan that copies an NCHW operand refuses a missing, misaligned or overlapping
+// workspace before any kernel runs
+// (IntegrationGpuConvFwdAotBase::nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace).
+TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOverlappingWorkspace)
+{
+    nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
+}
+
+INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
+                         IntegrationGpuGfx942ConvFwdAotNchw,
+                         ::testing::ValuesIn(gfx942Variants()),
                          [](const auto& info) { return info.param.name; });
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::integration

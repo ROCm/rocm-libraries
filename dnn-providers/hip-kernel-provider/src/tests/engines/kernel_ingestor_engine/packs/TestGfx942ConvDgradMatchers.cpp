@@ -203,26 +203,12 @@ TEST(TestGfx942ConvDgradGraphMatcher, AcceptsBothStorageTypesOnGfx942AndBindsIts
         ASSERT_NE(problem, bound->end());
         const auto* values = std::get_if<std::vector<int64_t>>(&problem->second);
         ASSERT_NE(values, nullptr);
-        // dY, W, dX, then N, C, K, Hi, Wi, Y, X, sH, sW, pH, pW, dH, dW, groups, dtype.
+        // dY, W, dX, then N, C, K, Hi, Wi, Y, X, sH, sW, pH, pW, dH, dW, groups, dtype, then
+        // the layouts of dY, W and dX (0 NHWC).
         EXPECT_EQ(*values,
-                  (std::vector<int64_t>{1,
-                                        2,
-                                        3,
-                                        2,
-                                        32,
-                                        32,
-                                        14,
-                                        14,
-                                        3,
-                                        3,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        static_cast<int64_t>(dtype)}));
+                  (std::vector<int64_t>{1, 2, 3, 2, 32, 32, 14, 14, 3,
+                                        3, 1, 1, 1, 1,  1,  1,  1,  static_cast<int64_t>(dtype),
+                                        0, 0, 0}));
         // The problem token is private: only the tensor bindings are features.
         EXPECT_TRUE(detail::isPrivateToken(std::string(PROBLEM_TOKEN)));
         EXPECT_EQ(bound->size(), 4U);
@@ -280,7 +266,7 @@ TEST(TestGfx942ConvDgradGraphMatcher, RefusesWhatTheSharedGraphContractRefuses)
                  tensor.dtype = data_objects::DataType::FLOAT;
              }
          }},
-        {"NCHW dX", [](auto& s) { s.tensors[2].strides = {6272, 196, 14, 1}; }},
+        {"padded NCHW dY row", [](auto& s) { s.tensors[0].strides = {7168, 224, 16, 1}; }},
         {"8-byte aligned dY", [](auto& s) { s.tensors[0].alignment = 8; }},
         {"asymmetric padding", [](auto& s) { s.postPadding = {1, 2}; }},
     };
@@ -743,6 +729,70 @@ TEST(TestGfx942ConvDgradDispatch, ImplicitGemmPreparationRequiresTheTableUploadK
     {
         EXPECT_NE(std::string(error.what()).find("table-upload kernel"), std::string::npos)
             << error.what();
+    }
+}
+
+/// An operand the graph holds NCHW (W as KCYX) runs through an NHWC copy in the caller's
+/// workspace, after the plan's own regions, each copy aligned to 256 bytes; a kernel serves
+/// such a graph only where the gfx942 engine ships the transposes in the kernel's archive
+/// (ConvNchwTranspose.hpp, shared with the gfx950 engine, which
+/// TestGfx950ConvDgradMatchers.cpp covers in full).
+TEST(TestGfx942ConvDgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace)
+{
+    // A process-wide registry files transposes by engine and archive: this test's own.
+    const std::string archive = "test_gfx942_conv_dgrad_nchw.kpack";
+    auto kernels = std::vector<KernelDefinition>{kernelOf(implicitEntry(), 147),
+                                                 tableUploadKernelOf(dgrad::GFX942, 147)};
+    for(auto& kernel : kernels)
+    {
+        kernel.source.library = archive;
+    }
+    prepare(kernels);
+    const auto& handler = dispatchHandler(GFX942_CONV_DGRAD_AOT);
+
+    // Implicit GEMM, strided, KCYX W and NCHW dX.
+    DgradShape strided;
+    strided.h = strided.w = 15;
+    strided.sH = strided.sW = 2;
+    auto spec = graphSpec(strided);
+    for(const size_t operand : {1U, 2U})
+    {
+        const auto& dims = spec.tensors[operand].dims;
+        spec.tensors[operand].strides = nchw(dims[0], dims[1], dims[2], dims[3]).strides;
+    }
+    const GraphFixture fixture(buildGraph(spec, "gfx942_conv_dgrad_test"), deviceProperties());
+    const auto bound = matchesGraph(GFX942_CONV_DGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    const auto& values = std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)));
+    ASSERT_EQ(values.size(), 21U);
+    EXPECT_EQ((std::vector<int64_t>(values.begin() + 18, values.end())),
+              (std::vector<int64_t>{0, 1, 1}));
+    // No transpose in the kernel's archive yet: not served.
+    EXPECT_FALSE(matchesKernel(GFX942_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+    EXPECT_THROW(handler.prepare(fixture.context(), *bound, kernels[0]),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+
+    std::vector<KernelDefinition> transposes;
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        transposes.push_back(nchwTransposeKernelOf(dgrad::GFX942, 147, width, archive));
+    }
+    prepare(transposes);
+    EXPECT_TRUE(matchesKernel(GFX942_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+    // The plan's 480 bytes of record tables, then W's copy (32x32x3x3, 18432 bytes) at 512,
+    // then dX's (2x32x15x15, 28800 bytes) at 18944.
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, kernels[0]), 18944U + 28800U);
+    try
+    {
+        handler.prepare(fixture.context(), *bound, kernels[0]);
+        ADD_FAILURE() << "preparation loaded a kernel from a missing archive";
+    }
+    catch(const std::exception& error)
+    {
+        // The lookups before the first load passed; the convolution kernel's own load is
+        // what fails, ahead of the transposes (TestConvNchwTranspose prepares those).
+        const std::string message = error.what();
+        EXPECT_EQ(message.find("table-upload kernel"), std::string::npos) << message;
     }
 }
 
