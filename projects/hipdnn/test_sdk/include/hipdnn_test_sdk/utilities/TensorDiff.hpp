@@ -107,11 +107,24 @@ double toDouble(T value)
     }
 }
 
+inline int severityRank(double value)
+{
+    if(std::isnan(value))
+    {
+        return 2;
+    }
+    if(std::isinf(value))
+    {
+        return 1;
+    }
+    return 0;
+}
+
 // Strict weak ordering for mismatch severity: NaN > Inf > larger finite absDiff.
 inline bool isMoreSevere(double lhs, double rhs)
 {
-    const int lhsRank = std::isnan(lhs) ? 2 : (std::isinf(lhs) ? 1 : 0);
-    const int rhsRank = std::isnan(rhs) ? 2 : (std::isinf(rhs) ? 1 : 0);
+    const int lhsRank = severityRank(lhs);
+    const int rhsRank = severityRank(rhs);
     if(lhsRank != rhsRank)
     {
         return lhsRank > rhsRank;
@@ -215,17 +228,13 @@ TensorDiffSummary computeTensorDiff(hipdnn_data_sdk::utilities::ITensor& referen
                 = static_cast<double>(absoluteTolerance)
                   + static_cast<double>(relativeTolerance) * std::fabs(refDouble);
 
-            if(std::isnan(threshold))
+            if(std::isnan(threshold) || threshold >= std::ldexp(1.0, 64))
             {
                 isMismatch = false;
             }
             else if(threshold < 0.0)
             {
                 isMismatch = true;
-            }
-            else if(threshold >= std::ldexp(1.0, 64))
-            {
-                isMismatch = false;
             }
             else
             {

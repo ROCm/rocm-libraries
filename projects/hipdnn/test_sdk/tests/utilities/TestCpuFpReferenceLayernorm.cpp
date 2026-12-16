@@ -1548,8 +1548,8 @@ TEST(TestCpuFpReferenceLayernormFp32, FpropNearEqualLargeMeanUsesAccumulatedStat
     bias.fillWithValue(0.0f);
 
     constexpr double EPSILON = 1e-5;
-    const double x0 = static_cast<double>(x.getHostValue(0, 0));
-    const double x1 = static_cast<double>(x.getHostValue(0, 1));
+    const auto x0 = static_cast<double>(x.getHostValue(0, 0));
+    const auto x1 = static_cast<double>(x.getHostValue(0, 1));
     const double truthMean = 0.5 * (x0 + x1);
     const double d0 = x0 - truthMean;
     const double d1 = x1 - truthMean;

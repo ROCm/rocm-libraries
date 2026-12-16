@@ -1942,10 +1942,10 @@ TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropNearEqualLargeMeanUsesAccumul
     scale.fillWithValue(1.0f);
 
     constexpr double EPSILON = 1e-5;
-    const double x0 = static_cast<double>(x.getHostValue(0, 0));
-    const double x1 = static_cast<double>(x.getHostValue(0, 1));
-    const double dy0 = static_cast<double>(dy.getHostValue(0, 0));
-    const double dy1 = static_cast<double>(dy.getHostValue(0, 1));
+    const auto x0 = static_cast<double>(x.getHostValue(0, 0));
+    const auto x1 = static_cast<double>(x.getHostValue(0, 1));
+    const auto dy0 = static_cast<double>(dy.getHostValue(0, 0));
+    const auto dy1 = static_cast<double>(dy.getHostValue(0, 1));
     const double truthMean = 0.5 * (x0 + x1);
     const double xc0 = x0 - truthMean;
     const double xc1 = x1 - truthMean;
