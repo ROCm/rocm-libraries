@@ -374,16 +374,24 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
         return mod
 
     def test_indices_below_the_reserved_block_resolve_and_the_block_is_refused(self):
-        """Every index from the small-K wgrad block to the dot2 block resolves;
-        every index of the reserved block is a ValueError, never the "unknown
-        config" exit that ends the family.
+        """Every index from the small-K wgrad block to the dot2 block and of the
+        pp_sched block resolves; every unassigned index (467..496, 506..526) is
+        a ValueError, never the "unknown config" exit that ends the family.
         """
         emit = self._emitter()
-        for idx in range(emit._WGRAD_SK_CFG_BASE, emit._RESERVED_END_CFG_BASE):
+        live = list(range(emit._WGRAD_SK_CFG_BASE, emit._RESERVED_END_CFG_BASE))
+        live += list(range(emit._WGRAD_PPS_CFG_BASE, emit._WGRAD_PPS_END))
+        for idx in live:
             with self.subTest(idx=idx):
                 kind, _spec, _arch = emit._spec(idx)
                 self.assertTrue(kind)
-        for idx in range(emit._RESERVED_END_CFG_BASE, emit._FLEX_HELPER_CFG_BASE):
+        unassigned = [
+            idx
+            for idx in range(emit._RESERVED_END_CFG_BASE, emit._FLEX_HELPER_CFG_BASE)
+            if idx not in live
+        ]
+        self.assertEqual(len(unassigned), 30 + 21)
+        for idx in unassigned:
             with self.subTest(idx=idx):
                 with self.assertRaisesRegex(ValueError, "reserved"):
                     emit._spec(idx)
@@ -403,6 +411,9 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
             ("RESERVED_END_CFG_BASE", emit._RESERVED_END_CFG_BASE),
             ("SPATIAL_DOT2_CFG_BASE", emit._SPATIAL_DOT2_CFG_BASE),
             ("DW_ADIR_CFG_BASE", emit._DW_ADIR_CFG_BASE),
+            ("WGRAD_PPS_CFG_BASE", emit._WGRAD_PPS_CFG_BASE),
+            ("WGRAD_PPS_END", emit._WGRAD_PPS_END),
+            ("FLEX_HELPER_CFG_BASE", emit._FLEX_HELPER_CFG_BASE),
         ):
             m = re.search(rf"#define {name} (\d+)", src)
             self.assertIsNotNone(m, name)
@@ -418,6 +429,8 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
             emit._ROWBLOCK_CFG_BASE,
             emit._DW_ADIR_CFG_BASE,
             emit._SPATIAL_DOT2_CFG_BASE,
+            emit._WGRAD_PPS_CFG_BASE,
+            emit._FLEX_HELPER_CFG_BASE,
         ):
             with self.subTest(idx=idx):
                 kind, _spec, _arch = emit._spec(idx)

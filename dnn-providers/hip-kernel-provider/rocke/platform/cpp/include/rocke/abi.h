@@ -223,10 +223,12 @@ extern "C" {
  * 30: rocke_direct_conv_wgrad_spec_t gained small_k after uniform_wave, in
  *     its old tail padding: size unchanged, but an old caller leaves that
  *     field unset.
- * 31: rocke_direct_depthwise_spec_t gained stride_skip (bool) and block_h (int)
+ * 31: rocke_direct_wgrad_tiled_spec_t gained pp_sched at its end (after l64),
+ *     which fills its old tail padding; an old caller leaves it unset.
+ * 32: rocke_direct_depthwise_spec_t gained stride_skip (bool) and block_h (int)
  *     at its end, and rocke_direct_depthwise_spatial_spec_t gained dgrad (int)
  *     and row_tile (int) at its end (after dot2), which changes both sizes. */
-#define ROCKE_ABI_VERSION 31
+#define ROCKE_ABI_VERSION 32
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
