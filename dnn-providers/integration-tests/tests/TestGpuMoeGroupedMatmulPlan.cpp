@@ -71,7 +71,6 @@ flatbuffers::FlatBufferBuilder buildFwdGraph(const std::vector<int64_t>& tokenDi
                                                    false,
                                                    TensorValue::NONE,
                                                    0,
-                                                   false,
                                                    tokenPassByValue));
     tensors.push_back(CreateTensorAttributesDirect(
         builder, 2, "weight", weightType, &weightStrides, &weightDims));
@@ -151,7 +150,6 @@ flatbuffers::FlatBufferBuilder buildBwdGraph(const std::vector<int64_t>& doutput
                                                    false,
                                                    TensorValue::NONE,
                                                    0,
-                                                   false,
                                                    tokenPassByValue));
     tensors.push_back(CreateTensorAttributesDirect(
         builder, 3, "first_token_offset", ftoType, &offsetStrides, &offsetDims));
@@ -593,7 +591,6 @@ TEST(TestGpuMoeGroupedMatmulPlan, ForwardIsApplicableRejectsInvalidShapesAndRout
                                                        TensorValue::NONE,
                                                        0,
                                                        false,
-                                                       false,
                                                        flatbuffers::Optional<int64_t>(99)));
         tensors.push_back(CreateTensorAttributesDirect(
             builder, 2, "weight", DataType::FLOAT, &weightStrides, &weightDims));
@@ -780,8 +777,8 @@ TEST(TestGpuMoeGroupedMatmulPlanDevice, ForwardNoneModeExecutes)
     Tensor<float> outputGpu({1, ROWS, N});
     Tensor<float> outputCpu({1, ROWS, N});
 
-    fillWithRandomValues(token, -1.0f, 1.0f, seed);
-    fillWithRandomValues(weight, -1.0f, 1.0f, seed + 1);
+    token.fillWithRandomValues(-1.0f, 1.0f, seed);
+    weight.fillWithRandomValues(-1.0f, 1.0f, seed + 1);
     setInt32Values(offsets, {0, 2});
 
     verifyFwdExecutionVsCpu(graph, token, weight, offsets, outputGpu, outputCpu);
@@ -822,8 +819,8 @@ TEST(TestGpuMoeGroupedMatmulPlanDevice, ForwardGatherModeExecutes)
     Tensor<float> outputGpu({1, ROUTED_ROWS, N});
     Tensor<float> outputCpu({1, ROUTED_ROWS, N});
 
-    fillWithRandomValues(token, -1.0f, 1.0f, seed);
-    fillWithRandomValues(weight, -1.0f, 1.0f, seed + 1);
+    token.fillWithRandomValues(-1.0f, 1.0f, seed);
+    weight.fillWithRandomValues(-1.0f, 1.0f, seed + 1);
     setInt32Values(offsets, {0, 3});
     setInt32Values(tokenIndex, {4, 1, 0, 3, 2, 1});
 
@@ -865,8 +862,8 @@ TEST(TestGpuMoeGroupedMatmulPlanDevice, ForwardScatterModeExecutes)
     Tensor<float> outputGpu({1, ROWS, N});
     Tensor<float> outputCpu({1, ROWS, N});
 
-    fillWithRandomValues(token, -1.0f, 1.0f, seed);
-    fillWithRandomValues(weight, -1.0f, 1.0f, seed + 1);
+    token.fillWithRandomValues(-1.0f, 1.0f, seed);
+    weight.fillWithRandomValues(-1.0f, 1.0f, seed + 1);
     setInt32Values(offsets, {0, 2});
     setInt32Values(tokenIndex, {1, 0, 0, 1});
     setInt32Values(tokenKs, {1, 0, 1, 0});
@@ -911,8 +908,8 @@ TEST(TestGpuMoeGroupedMatmulPlanDevice, ForwardMultiBatchAndUnroutedRowsZeroFill
     Tensor<float> outputGpu({1, ROWS, N});
     Tensor<float> outputCpu({1, ROWS, N});
 
-    fillWithRandomValues(token, -1.0f, 1.0f, seed);
-    fillWithRandomValues(weight, -1.0f, 1.0f, seed + 1);
+    token.fillWithRandomValues(-1.0f, 1.0f, seed);
+    weight.fillWithRandomValues(-1.0f, 1.0f, seed + 1);
     // Rows 0 and 1 unrouted; remaining rows scattered across [2, 6).
     setInt32Values(offsets, {2, 3, 4, 4});
     setInt32Values(tokenIndex, {0, 0, 2, 1, 2, 1});
@@ -961,8 +958,8 @@ TEST(TestGpuMoeGroupedMatmulPlanDevice, BackwardColumnMajorAndRowMajorExecute)
         Tensor<float> dweightGpu({E, K, N}, dweightStrides);
         Tensor<float> dweightCpu({E, K, N}, dweightStrides);
 
-        fillWithRandomValues(doutput, -1.0f, 1.0f, seed);
-        fillWithRandomValues(token, -1.0f, 1.0f, seed + 1);
+        doutput.fillWithRandomValues(-1.0f, 1.0f, seed);
+        token.fillWithRandomValues(-1.0f, 1.0f, seed + 1);
         setInt32Values(offsets, {0, 2});
 
         const std::unordered_map<int64_t, void*> gpuPack = {

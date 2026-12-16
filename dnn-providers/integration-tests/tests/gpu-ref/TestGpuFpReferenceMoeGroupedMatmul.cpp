@@ -22,11 +22,16 @@
 #include <vector>
 
 using namespace hipdnn_data_sdk::utilities;
-using namespace hipdnn_data_sdk::types;
 using namespace hipdnn_test_sdk::utilities;
 using namespace hipdnn_gpu_ref;
 using namespace hipdnn_gpu_ref::common::gpu_fp_reference_tensor;
 using gpu_conv_ref_test::assertAllClose;
+using HalfType = hipdnn_data_sdk::types::half;
+using hipdnn_data_sdk::types::bfloat16;
+using hipdnn_data_sdk::types::fp8_e4m3;
+using hipdnn_data_sdk::types::fp8_e4m3_fnuz;
+using hipdnn_data_sdk::types::fp8_e5m2;
+using hipdnn_data_sdk::types::fp8_e5m2_fnuz;
 using Mode = hipdnn_flatbuffers_sdk::data_objects::MoeGroupedMatmulMode;
 
 namespace
@@ -526,30 +531,31 @@ TEST(TestGpuMoeGroupedMatmulFwdRefFp16, MatchesCpuRef)
     constexpr int64_t TOKEN_ROWS = 4;
     const unsigned int seed = getGlobalTestSeed();
 
-    Tensor<half> token({1, TOKEN_ROWS, K});
-    Tensor<half> weight({EXPERTS, K, N});
+    Tensor<HalfType> token({1, TOKEN_ROWS, K});
+    Tensor<HalfType> weight({EXPERTS, K, N});
     Tensor<int32_t> offsets({EXPERTS, 1, 1});
     Tensor<int32_t> tokenIndex({1, TOKEN_ROWS, 1});
     Tensor<int32_t> tokenKs({1, TOKEN_ROWS, 1});
-    Tensor<half> outputGpu({1, TOKEN_ROWS, N});
-    Tensor<half> outputCpu({1, TOKEN_ROWS, N});
+    Tensor<HalfType> outputGpu({1, TOKEN_ROWS, N});
+    Tensor<HalfType> outputCpu({1, TOKEN_ROWS, N});
 
-    fillWithRandomValues(token, static_cast<half>(-1.0f), static_cast<half>(1.0f), seed);
-    fillWithRandomValues(weight, static_cast<half>(-1.0f), static_cast<half>(1.0f), seed + 1);
+    fillWithRandomValues(token, static_cast<HalfType>(-1.0f), static_cast<HalfType>(1.0f), seed);
+    fillWithRandomValues(
+        weight, static_cast<HalfType>(-1.0f), static_cast<HalfType>(1.0f), seed + 1);
     setInt32Values(offsets, {0, 2});
     setInt32Values(tokenIndex, {1, 0, 0, 1});
     setInt32Values(tokenKs, {1, 0, 1, 0});
 
-    runFwdParity<half, half, half, float>(token,
-                                          weight,
-                                          offsets,
-                                          outputGpu,
-                                          outputCpu,
-                                          Mode::SCATTER,
-                                          2,
-                                          matmul::getTolerance<half>(),
-                                          &tokenIndex,
-                                          &tokenKs);
+    runFwdParity<HalfType, HalfType, HalfType, float>(token,
+                                                      weight,
+                                                      offsets,
+                                                      outputGpu,
+                                                      outputCpu,
+                                                      Mode::SCATTER,
+                                                      2,
+                                                      matmul::getTolerance<HalfType>(),
+                                                      &tokenIndex,
+                                                      &tokenKs);
 }
 
 TEST(TestGpuMoeGroupedMatmulFwdRefFp16, MixedPrecisionMatchesCpuRef)
@@ -562,18 +568,24 @@ TEST(TestGpuMoeGroupedMatmulFwdRefFp16, MixedPrecisionMatchesCpuRef)
     constexpr int64_t TOKEN_ROWS = 4;
     const unsigned int seed = getGlobalTestSeed();
 
-    Tensor<half> token({1, TOKEN_ROWS, K});
+    Tensor<HalfType> token({1, TOKEN_ROWS, K});
     Tensor<float> weight({EXPERTS, K, N});
     Tensor<int32_t> offsets({EXPERTS, 1, 1});
-    Tensor<half> outputGpu({1, TOKEN_ROWS, N});
-    Tensor<half> outputCpu({1, TOKEN_ROWS, N});
+    Tensor<HalfType> outputGpu({1, TOKEN_ROWS, N});
+    Tensor<HalfType> outputCpu({1, TOKEN_ROWS, N});
 
-    fillWithRandomValues(token, static_cast<half>(-1.0f), static_cast<half>(1.0f), seed);
+    fillWithRandomValues(token, static_cast<HalfType>(-1.0f), static_cast<HalfType>(1.0f), seed);
     fillWithRandomValues(weight, -1.0f, 1.0f, seed + 1);
     setInt32Values(offsets, {0, 2});
 
-    runFwdParity<half, float, half, float>(
-        token, weight, offsets, outputGpu, outputCpu, Mode::NONE, 0, matmul::getTolerance<half>());
+    runFwdParity<HalfType, float, HalfType, float>(token,
+                                                   weight,
+                                                   offsets,
+                                                   outputGpu,
+                                                   outputCpu,
+                                                   Mode::NONE,
+                                                   0,
+                                                   matmul::getTolerance<HalfType>());
 }
 
 TEST(TestGpuMoeGroupedMatmulFwdRefBfp16, MatchesCpuRef)
@@ -627,9 +639,9 @@ TEST(TestGpuMoeGroupedMatmulFwdRefFp8, E4m3AndE5m2MatchCpuRef)
     Tensor<float> outputGpu({1, TOKEN_ROWS, N});
     Tensor<float> outputCpu({1, TOKEN_ROWS, N});
 
-    fillWithRandomValues(token, static_cast<fp8_e4m3>(-1.0f), static_cast<fp8_e4m3>(1.0f), seed);
-    fillWithRandomValues(
-        weight, static_cast<fp8_e5m2>(-1.0f), static_cast<fp8_e5m2>(1.0f), seed + 1);
+    token.fillWithRandomValues(static_cast<fp8_e4m3>(-1.0f), static_cast<fp8_e4m3>(1.0f), seed);
+    weight.fillWithRandomValues(
+        static_cast<fp8_e5m2>(-1.0f), static_cast<fp8_e5m2>(1.0f), seed + 1);
     setInt32Values(offsets, {0, 2});
 
     runFwdParity<fp8_e4m3, fp8_e5m2, float, float>(
@@ -652,10 +664,10 @@ TEST(TestGpuMoeGroupedMatmulFwdRefFp8, FnuzMatchesCpuRef)
     Tensor<fp8_e4m3_fnuz> outputGpu({1, TOKEN_ROWS, N});
     Tensor<fp8_e4m3_fnuz> outputCpu({1, TOKEN_ROWS, N});
 
-    fillWithRandomValues(
-        token, static_cast<fp8_e4m3_fnuz>(-1.0f), static_cast<fp8_e4m3_fnuz>(1.0f), seed);
-    fillWithRandomValues(
-        weight, static_cast<fp8_e5m2_fnuz>(-1.0f), static_cast<fp8_e5m2_fnuz>(1.0f), seed + 1);
+    token.fillWithRandomValues(
+        static_cast<fp8_e4m3_fnuz>(-1.0f), static_cast<fp8_e4m3_fnuz>(1.0f), seed);
+    weight.fillWithRandomValues(
+        static_cast<fp8_e5m2_fnuz>(-1.0f), static_cast<fp8_e5m2_fnuz>(1.0f), seed + 1);
     setInt32Values(offsets, {0, 2});
 
     runFwdParity<fp8_e4m3_fnuz, fp8_e5m2_fnuz, fp8_e4m3_fnuz, float>(
@@ -881,18 +893,19 @@ TEST(TestGpuMoeGroupedMatmulBwdRefFp16, MatchesCpuRef)
     constexpr int64_t TOKEN_ROWS = 6;
     const unsigned int seed = getGlobalTestSeed();
 
-    Tensor<half> doutput({1, TOKEN_ROWS, N});
-    Tensor<half> token({1, TOKEN_ROWS, K});
+    Tensor<HalfType> doutput({1, TOKEN_ROWS, N});
+    Tensor<HalfType> token({1, TOKEN_ROWS, K});
     Tensor<int32_t> offsets({EXPERTS, 1, 1});
-    Tensor<half> dweightGpu({EXPERTS, K, N});
-    Tensor<half> dweightCpu({EXPERTS, K, N});
+    Tensor<HalfType> dweightGpu({EXPERTS, K, N});
+    Tensor<HalfType> dweightCpu({EXPERTS, K, N});
 
-    fillWithRandomValues(doutput, static_cast<half>(-1.0f), static_cast<half>(1.0f), seed);
-    fillWithRandomValues(token, static_cast<half>(-1.0f), static_cast<half>(1.0f), seed + 1);
+    fillWithRandomValues(doutput, static_cast<HalfType>(-1.0f), static_cast<HalfType>(1.0f), seed);
+    fillWithRandomValues(
+        token, static_cast<HalfType>(-1.0f), static_cast<HalfType>(1.0f), seed + 1);
     setInt32Values(offsets, {0, 2});
 
-    runBwdParity<half, half, half, float>(
-        doutput, token, offsets, dweightGpu, dweightCpu, matmul::getTolerance<half>());
+    runBwdParity<HalfType, HalfType, HalfType, float>(
+        doutput, token, offsets, dweightGpu, dweightCpu, matmul::getTolerance<HalfType>());
 }
 
 TEST(TestGpuMoeGroupedMatmulBwdRefBfp16, MatchesCpuRef)
@@ -936,9 +949,8 @@ TEST(TestGpuMoeGroupedMatmulBwdRefFp8, E4m3AndE5m2MatchCpuRef)
     Tensor<float> dweightGpu({EXPERTS, K, N});
     Tensor<float> dweightCpu({EXPERTS, K, N});
 
-    fillWithRandomValues(doutput, static_cast<fp8_e4m3>(-1.0f), static_cast<fp8_e4m3>(1.0f), seed);
-    fillWithRandomValues(
-        token, static_cast<fp8_e5m2>(-1.0f), static_cast<fp8_e5m2>(1.0f), seed + 1);
+    doutput.fillWithRandomValues(static_cast<fp8_e4m3>(-1.0f), static_cast<fp8_e4m3>(1.0f), seed);
+    token.fillWithRandomValues(static_cast<fp8_e5m2>(-1.0f), static_cast<fp8_e5m2>(1.0f), seed + 1);
     setInt32Values(offsets, {0, 3});
 
     runBwdParity<fp8_e4m3, fp8_e5m2, float, float>(
@@ -961,10 +973,10 @@ TEST(TestGpuMoeGroupedMatmulBwdRefFp8, FnuzMatchesCpuRef)
     Tensor<fp8_e4m3_fnuz> dweightGpu({EXPERTS, K, N});
     Tensor<fp8_e4m3_fnuz> dweightCpu({EXPERTS, K, N});
 
-    fillWithRandomValues(
-        doutput, static_cast<fp8_e4m3_fnuz>(-1.0f), static_cast<fp8_e4m3_fnuz>(1.0f), seed);
-    fillWithRandomValues(
-        token, static_cast<fp8_e5m2_fnuz>(-1.0f), static_cast<fp8_e5m2_fnuz>(1.0f), seed + 1);
+    doutput.fillWithRandomValues(
+        static_cast<fp8_e4m3_fnuz>(-1.0f), static_cast<fp8_e4m3_fnuz>(1.0f), seed);
+    token.fillWithRandomValues(
+        static_cast<fp8_e5m2_fnuz>(-1.0f), static_cast<fp8_e5m2_fnuz>(1.0f), seed + 1);
     setInt32Values(offsets, {0, 3});
 
     runBwdParity<fp8_e4m3_fnuz, fp8_e5m2_fnuz, fp8_e4m3_fnuz, float>(
