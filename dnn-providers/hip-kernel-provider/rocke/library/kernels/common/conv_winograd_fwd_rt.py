@@ -72,6 +72,15 @@ from kernels.common.conv_winograd_fwd import (
 
 _R = 3
 _FILTER_BLOCK = 128
+# dg_lds K1: outputs (k) x reduction channels (c) per workgroup, its block, the
+# vector width it needs and the LDS row pad (elements; rows stay 16-B aligned).
+_DGL_KT = 32
+_DGL_CT = 64
+_DGL_VEC = 8
+_DGL_BLOCK = 256
+_DGL_PAD = 8
+#: (io, operand, vec, tile) of the dg_lds K1 cells (nm3 BD rows: bf16 dgrad F4x4 / F4x6).
+_DGL_CELLS = (("bf16", "fp16", 8, (4, 4)), ("bf16", "fp16", 8, (4, 6)))
 _PRESCALE_BLOCK = 256
 _IO = ("fp16", "bf16")
 _TILES = (2, 4, 6)
@@ -172,6 +181,9 @@ class RtGeometry:
     problem: ConvProblem
     mh: int
     mw: int
+    #: ``x`` is NCHW (the K2 of an :attr:`RtInputSpec.nchw` binary reads it
+    #: directly, no input transpose); default NHWC.
+    x_nchw: bool = False
 
     @property
     def nh(self) -> int:
@@ -282,17 +294,26 @@ class RtFilterSpec:
     operand_dtype: str = "fp16"
     vec: int = 8
     filter_rows: int = 1
-    #: Read the filter of the dgrad this forward runs as (WIP):
+    #: Read the filter of the dgrad this forward runs as (WIP, python only):
     #: ``w`` is the original ``[C][3][3][K]`` filter of a dense stride-1 dgrad
     #: (C = this pass's reduction, K its outputs) and K1 flips the taps and
     #: swaps the channel axes on the fly, so the dgrad runs as the forward over
     #: dY with padding ``2 - pad`` and no weight pre-pass.
     dgrad: bool = False
+    #: (nm3 BD, python only, default off) the dgrad filter read staged through
+    #: LDS: a workgroup loads a ``_DGL_CT x 9 x _DGL_KT`` block of the original
+    #: filter with 16-B row loads, then each lane transforms 8 reduction
+    #: channels of one output, so neighbouring lanes store neighbouring 16-B
+    #: chunks of ``U[bin][k][c]`` (the plain dgrad read stores 16 B per lane
+    #: at a ``cg``-element stride).
+    dg_lds: bool = False
 
     def __post_init__(self):
         _check_common(self.mh, self.mw, self.io_dtype, self.operand_dtype, self.vec)
         if self.filter_rows < 1 or (self.mh + 2) % self.filter_rows:
             raise ValueError("filter_rows must divide n")
+        if self.dg_lds and (not self.dgrad or self.vec != _DGL_VEC):
+            raise ValueError(f"dg_lds needs dgrad and vec {_DGL_VEC}")
 
     stage = "K1"
 
@@ -305,6 +326,7 @@ class RtFilterSpec:
             f"v{self.vec}",
             f"fr{self.filter_rows}",
             *(("dg",) if self.dgrad else ()),
+            *(("lds",) if self.dg_lds else ()),
         )
 
     def reason(self, geo: RtGeometry) -> Optional[str]:
@@ -314,6 +336,8 @@ class RtFilterSpec:
             return f"C/groups={geo.problem.cpg} not a multiple of vec {self.vec}"
         if self.dgrad and geo.problem.groups != 1:
             return "the dgrad filter read is dense only"
+        if self.dg_lds and geo.problem.K % _DGL_VEC:
+            return f"K={geo.problem.K} not a multiple of {_DGL_VEC} (16-B filter rows)"
         return None
 
 
@@ -362,10 +386,26 @@ class RtInputSpec:
     # Fused prescale: the workgroup holds all channels of its runs and reduces
     # the tile maxima itself (no K2a); register path only.
     fused: bool = False
+    # NCHW input (default-off; :func:`_build_input_nchw`): a workgroup stages
+    # ``mh + 2`` whole dilated input rows (``nchw_w`` LDS columns = W pad +
+    # every W phase) of ``lds_lanes * vec`` channels with W-contiguous loads
+    # and transforms all W-phase tiles of one tile row from LDS;
+    # ``tiles_per_thread`` = task rounds per thread.
+    nchw: bool = False
+    nchw_w: int = 0
 
     def __post_init__(self):
         _check_common(self.mh, self.mw, self.io_dtype, self.operand_dtype, self.vec)
         _check_block(self.block_size)
+        if self.nchw:
+            if self.prescale or self.fused or self.input_lds:
+                raise ValueError("nchw K2: no prescale / fused / lds region")
+            if self.nchw_w < 1 or self.lds_lanes < 1 or self.lds_lanes & (self.lds_lanes - 1):
+                raise ValueError("nchw K2 needs nchw_w >= 1 and power-of-two lds_lanes")
+            if self.nchw_lds_bytes > 160 * 1024:
+                raise ValueError("nchw K2 LDS region too large")
+        elif self.nchw_w:
+            raise ValueError("nchw_w needs nchw")
         if self.fused and (not self.prescale or self.input_lds):
             raise ValueError("fused needs the prescale and the register path")
         if self.tiles_per_thread < 1:
@@ -400,6 +440,15 @@ class RtInputSpec:
         bh, bw = self.lds
         return bh * bw * self.lds_lanes // self.tiles_per_thread
 
+    @property
+    def nchw_cpad(self) -> int:
+        """LDS elements per staged pixel: the channel slab + 8 (bank spread, 16-B rows)."""
+        return self.lds_lanes * self.vec + 8
+
+    @property
+    def nchw_lds_bytes(self) -> int:
+        return (self.mh + 2) * self.nchw_w * self.nchw_cpad * 2
+
     def kernel_name(self) -> str:
         tags = [
             _tile_tag(self.mh, self.mw),
@@ -411,6 +460,13 @@ class RtInputSpec:
             tags += [
                 "lds{}x{}".format(*self.lds),
                 f"ll{self.lds_lanes}",
+                f"t{self.tiles_per_thread}",
+            ]
+        elif self.nchw:
+            tags += [
+                f"nchw{self.nchw_w}",
+                f"ll{self.lds_lanes}",
+                f"b{self.block_size}",
                 f"t{self.tiles_per_thread}",
             ]
         else:
@@ -426,6 +482,18 @@ class RtInputSpec:
             return "tile mismatch"
         if geo.problem.C % self.vec:
             return f"C={geo.problem.C} not a multiple of vec {self.vec}"
+        if self.nchw != geo.x_nchw:
+            return "x layout mismatch (nchw K2 <-> NCHW x)"
+        if self.nchw:
+            p = geo.problem
+            if p.groups != 1:
+                return "nchw K2: groups 1 only"
+            need = p.dW * (geo.tiles_w * self.mw + _R - 1)
+            if need > self.nchw_w or p.pW >= self.nchw_w:
+                return f"nchw K2: {need} LDS columns > {self.nchw_w}"
+            tasks = p.dW * geo.tiles_w * self.lds_lanes
+            if tasks > self.block_size * self.tiles_per_thread:
+                return f"nchw K2: {tasks} tasks > block x rounds"
         if self.fused and _pow2_ceil(geo.problem.C // self.vec) > self.block_size:
             return f"fused prescale needs C/vec <= {self.block_size}"
         return None
@@ -495,6 +563,8 @@ def build_filter(
     spec: RtFilterSpec, *, arch: str = "gfx1250"
 ) -> KernelDef:  # noqa: ARG001
     """K1 of :func:`conv_winograd_fwd.build_winograd_filter_transform`, extents at run time."""
+    if spec.dg_lds:
+        return _build_filter_dg_lds(spec)
     vec = spec.vec
     n, nw = spec.mh + 2, spec.mw + 2
     gint, den = filter_matrix_int(spec.mh)
@@ -543,9 +613,7 @@ def build_filter(
                 vals = []
                 for ch in range(vec):
                     off = b.add(b.add(base, t), _mul_c(b, row9, ch))
-                    vals += _raw_to_f32(
-                        b, _load_raw(b, w_rsrc, off, spec.io_dtype, 1), 1
-                    )
+                    vals += _raw_to_f32(b, _load_raw(b, w_rsrc, off, spec.io_dtype, 1), 1)
                 row.append(vals)
             taps.append(row)
     else:
@@ -613,8 +681,146 @@ def build_filter(
     return b.kernel
 
 
+def _build_filter_dg_lds(spec: RtFilterSpec) -> KernelDef:
+    """K1 of a dense stride-1 dgrad (``RtFilterSpec.dgrad``) through LDS.
+
+    Workgroup ``(ct, kt)`` (``cgv`` divides by the k tiles) stages filter rows
+    ``w[c0 + cl][t][k0 : k0 + _DGL_KT]`` (``cl < _DGL_CT``, 9 taps) into LDS
+    with 16-B loads, row ``cl * 9 + t``; lane ``(kk, rg)`` then reads the 9
+    flipped taps of channels ``c0 + rg * 8 .. + 8`` for output ``k0 + kk`` and
+    stores the transformed 16-B chunks of ``U[bin][k][c]`` (8 lanes = 128 B of
+    one ``k`` row). Rows of ``U`` per launch row: ``filter_rows``, as K1."""
+    vec = spec.vec
+    n, nw = spec.mh + 2, spec.mw + 2
+    gint, den = filter_matrix_int(spec.mh)
+    gint_w, den_w = filter_matrix_int(spec.mw)
+    scale = 1.0 / float(den * den_w)
+    dt = _ir_dtype(spec.io_dtype)
+    kq_n = _DGL_KT // vec  # 16-B loads per staged filter row
+    rgs = _DGL_CT // vec  # lanes per output k
+    row_s = _DGL_KT + _DGL_PAD
+    rows = _DGL_CT * 9
+    assert (rows * kq_n) % _DGL_BLOCK == 0 and _DGL_KT * rgs == _DGL_BLOCK
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = _DGL_BLOCK
+    w = b.param("w", PtrType(dt, "global"), noalias=True, readonly=True)
+    u = b.param(
+        "u",
+        PtrType(_ir_dtype(spec.operand_dtype), "global"),
+        noalias=True,
+        writeonly=True,
+    )
+    w_bytes = b.param("w_bytes", I32)
+    u_bytes = b.param("u_bytes", I32)
+    K = b.param("K", I32)
+    cg = b.param("cg", I32)
+    b.param("items", I32)
+    ktd = _Div(b, "cgv")
+    w_rsrc = b.buffer_rsrc(w, w_bytes)
+    u_rsrc = b.buffer_rsrc(u, u_bytes)
+
+    tid = b.thread_id_x()
+    row_y = b.block_id_y()
+    ct, kt = ktd.divmod(b.block_id_x())
+    k0 = _mul_c(b, kt, _DGL_KT)
+    c0 = _mul_c(b, ct, _DGL_CT)
+    c09 = _mul_c(b, c0, 9)
+    cg9 = _mul_c(b, cg, 9)
+    lds = b.smem_alloc(dt, [rows * row_s], name_hint="wino_wdg")
+    for i in range(rows * kq_n // _DGL_BLOCK):
+        q = b.add(tid, _c(b, i * _DGL_BLOCK)) if i else tid
+        kq = b.land(q, _c(b, kq_n - 1))
+        r = b.lshr(q, _c(b, kq_n.bit_length() - 1))  # cl * 9 + t
+        kk8 = b.add(k0, _mul_c(b, kq, vec))
+        grow = b.add(c09, r)
+        ok = b.land(b.cmp_lt(grow, cg9), b.cmp_lt(kk8, K))
+        off = _oob(b, ok, _mul_c(b, b.add(b.mul(grow, K), kk8), 2))
+        raw = _load_raw(b, w_rsrc, off, spec.io_dtype, vec)
+        b.smem_store_vN(
+            lds, [b.add(_mul_c(b, r, row_s), _mul_c(b, kq, vec))], raw, vec
+        )
+    b.sync()
+
+    rg = b.land(tid, _c(b, rgs - 1))
+    kk = b.lshr(tid, _c(b, rgs.bit_length() - 1))
+    k = b.add(k0, kk)
+    c = b.add(c0, _mul_c(b, rg, vec))
+    ok = b.land(b.cmp_lt(k, K), b.cmp_lt(c, cg))
+    taps = []
+    for ky in range(3):
+        row = []
+        for kx in range(3):
+            t = (2 - ky) * 3 + (2 - kx)
+            vals = []
+            for ch in range(vec):
+                idx = b.add(
+                    _mul_c(b, b.add(_mul_c(b, rg, vec * 9), _c(b, ch * 9 + t)), row_s),
+                    kk,
+                )
+                ld = b.smem_load_vN(lds, idx, dtype=dt, n=1)
+                vals.append(b.cast_to_f32(b.vec_extract(ld, 0)))
+            row.append(vals)
+        taps.append(row)
+    sc = b.const_f32(scale)
+    nr = spec.filter_rows
+    cg2 = b.mul(cg, _c(b, 2))
+    kcg2 = b.mul(K, cg2)  # bytes of one U[bin]
+    for rr in range(nr):
+        if nr == n:
+            row_i = _c(b, rr)
+            coef = [b.const_f32(float(gint[rr][ky])) for ky in range(3)]
+        else:
+            row_i = b.add(_mul_c(b, row_y, nr), _c(b, rr))
+            coef = []
+            for ky in range(3):
+                cval = b.const_f32(float(gint[0][ky]))
+                for i in range(1, n):
+                    cval = b.select(
+                        b.cmp_eq(row_i, _c(b, i)), b.const_f32(float(gint[i][ky])), cval
+                    )
+                coef.append(cval)
+        tmp = [
+            [
+                b.fma(
+                    coef[2],
+                    taps[2][kx][ch],
+                    b.fma(coef[1], taps[1][kx][ch], b.fmul(coef[0], taps[0][kx][ch])),
+                )
+                for ch in range(vec)
+            ]
+            for kx in range(3)
+        ]
+        ubase = _oob(
+            b,
+            ok,
+            b.add(
+                b.mul(_mul_c(b, row_i, nw), kcg2),
+                b.mul(b.add(b.mul(k, cg), c), _c(b, 2)),
+            ),
+        )
+        uoff = ubase
+        for j in range(nw):
+            if j:
+                uoff = b.add(uoff, kcg2)
+            vals = [
+                b.fmul(
+                    _lincomb(b, [(gint_w[j][kx], tmp[kx][ch]) for kx in range(3)]), sc
+                )
+                for ch in range(vec)
+            ]
+            _store_vec_f32(b, u_rsrc, uoff, vals, spec.operand_dtype)
+    return b.kernel
+
+
 def filter_launch(spec: RtFilterSpec, geo: RtGeometry):
     p = geo.problem
+    if spec.dg_lds:
+        kt = ceil_div(p.K, _DGL_KT)
+        vals = dict(K=p.K, cg=p.cpg, items=p.K * (p.cpg // spec.vec),
+                    **_div_values("cgv", kt))  # fmt: skip
+        grid = (kt * ceil_div(p.cpg, _DGL_CT), (spec.mh + 2) // spec.filter_rows, 1)
+        return grid, _DGL_BLOCK, vals
     cgv = p.cpg // spec.vec
     items = p.K * cgv
     vals = dict(K=p.K, cg=p.cpg, items=items,
@@ -875,7 +1081,11 @@ def input_signature(spec: RtInputSpec) -> list:
     )
     for nm in _INPUT_GEOM:
         sb = sb.scalar(nm, "i32")
-    if spec.input_lds:
+    if spec.nchw:
+        sb = sb.scalar("nvec", "i32").scalar("tiles_h", "i32").scalar("tiles_w", "i32")
+        for nm in ("cx", "th", "ddh", "ddw", "ntw"):
+            sb = _div_sig(sb, nm)
+    elif spec.input_lds:
         sb = sb.scalar("nvec", "i32").scalar("tiles_h", "i32").scalar("tiles_w", "i32")
         for nm in ("cx", "nbw", "nbh", "ddw", "ddh"):
             sb = _div_sig(sb, nm)
@@ -931,6 +1141,8 @@ def build_input(
     spec: RtInputSpec, *, arch: str = "gfx1250"
 ) -> KernelDef:  # noqa: ARG001
     """K2 of :func:`conv_winograd_fwd.build_winograd_input_transform`, extents at run time."""
+    if spec.nchw:
+        return _build_input_nchw(spec)
     if spec.input_lds:
         return _build_input_lds(spec)
     n, m = spec.nh, spec.mh
@@ -1083,6 +1295,20 @@ def input_launch(spec: RtInputSpec, geo: RtGeometry):
         ps_bits=_ps_bits(geo),
     )
     nv = p.C // spec.vec
+    if spec.nchw:
+        cx = ceil_div(nv, spec.lds_lanes)
+        vals.update(
+            nvec=nv,
+            tiles_h=geo.tiles_h,
+            tiles_w=geo.tiles_w,
+            **_div_values("cx", cx),
+            **_div_values("th", geo.tiles_h),
+            **_div_values("ddh", p.dH),
+            **_div_values("ddw", p.dW),
+            **_div_values("ntw", geo.tiles_w),
+        )
+        grid = (p.N * p.dH * geo.tiles_h * cx, 1, 1)
+        return grid, spec.block_size, vals
     if spec.input_lds:
         bh, bw = spec.lds
         tpc = spec.lds_lanes
@@ -1104,6 +1330,128 @@ def input_launch(spec: RtInputSpec, geo: RtGeometry):
     rv, grid = _run_values(geo, nv, spec.tiles_per_thread, spec.block_size)
     vals.update(rv)
     return grid, spec.block_size, vals
+
+
+def _build_input_nchw(spec: RtInputSpec) -> KernelDef:
+    """K2 reading an NCHW ``x`` (no input transpose), any dilation.
+
+    Workgroup = (image, H phase ``a``, tile row ``ti``, ``lds_lanes * vec``
+    channel slab). The ``mh + 2`` dilated input rows of the tile row are
+    staged whole: LDS ``[row][col][channel]`` with ``col = wi + pW`` over
+    ``nchw_w`` columns (every W phase), loaded W-contiguous (2-byte loads,
+    OOB -> 0) and stored transposed. Task = (channel vector fastest, W tile,
+    W phase): ``nh x nw`` 16-byte LDS reads per tile, the register path's
+    transform and V stores (neighbouring lanes store neighbouring 16 bytes).
+    """
+    n, nw, mw = spec.nh, spec.nw, spec.mw
+    vec = spec.vec
+    tpc = spec.lds_lanes
+    cc = tpc * vec
+    cpad = spec.nchw_cpad
+    WL = spec.nchw_w
+    block = spec.block_size
+    elems = n * WL * cc
+    loads = ceil_div(elems, block)
+    dt = _ir_dtype(spec.io_dtype)
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = block
+    x = b.param("x", PtrType(dt, "global"), noalias=True, readonly=True)
+    v = b.param(
+        "v",
+        PtrType(_ir_dtype(spec.operand_dtype), "global"),
+        noalias=True,
+        writeonly=True,
+    )
+    b.param("e", PtrType(I32, "global"), noalias=True)
+    x_bytes = b.param("x_bytes", I32)
+    v_bytes = b.param("v_bytes", I32)
+    b.param("e_bytes", I32)
+    g = {nm: b.param(nm, I32) for nm in _INPUT_GEOM}
+    nvec = b.param("nvec", I32)
+    tiles_h = b.param("tiles_h", I32)
+    tiles_w = b.param("tiles_w", I32)
+    cx = _Div(b, "cx")
+    th = _Div(b, "th")
+    ddh = _Div(b, "ddh")
+    ddw = _Div(b, "ddw")
+    ntw = _Div(b, "ntw")
+    x_rsrc = b.buffer_rsrc(x, x_bytes)
+    v_rsrc = b.buffer_rsrc(v, v_bytes)
+    C, Hi, Wi = g["C"], g["Hi"], g["Wi"]
+    dH, dW = g["dH"], g["dW"]
+    cb2 = b.mul(C, _c(b, 2))
+
+    tid = b.thread_id_x()
+    bid = b.block_id_x()
+    r, cxi = cx.divmod(bid)
+    r, ti = th.divmod(r)
+    img, a = ddh.divmod(r)
+    c0 = _mul_c(b, cxi, cc)
+    h0 = b.add(b.sub(a, g["pH"]), b.mul(ti, g["dHm"]))
+    plane = b.mul(Hi, Wi)
+
+    lds = b.smem_alloc(dt, [n * WL * cpad], name_hint="wino_xnchw")
+    for k in range(loads):
+        q = b.add(tid, _c(b, k * block)) if k else tid
+        chl = b.div(q, _c(b, n * WL))
+        rem = b.sub(q, _mul_c(b, chl, n * WL))
+        rr = b.div(rem, _c(b, WL))
+        col = b.sub(rem, _mul_c(b, rr, WL))
+        hi = b.add(h0, b.mul(rr, dH))
+        wi = b.sub(col, g["pW"])
+        ch = b.add(c0, chl)
+        ok = b.land(b.land(b.cmp_ult(hi, Hi), b.cmp_ult(wi, Wi)), b.cmp_lt(ch, C))
+        if (k + 1) * block > elems:
+            ok = b.land(ok, b.cmp_lt(q, _c(b, elems)))
+        src = b.add(
+            b.mul(b.add(b.mul(img, C), ch), plane), b.add(b.mul(hi, Wi), wi)
+        )
+        val = b.buffer_load(x_rsrc, _oob(b, ok, _mul_c(b, src, 2)), _c(b, 0), dt)
+        # clamp the LDS slot of a padding thread into the region (value 0)
+        dst = b.add(_mul_c(b, b.add(_mul_c(b, rr, WL), col), cpad), chl)
+        if (k + 1) * block > elems:
+            dst = b.select(b.cmp_lt(q, _c(b, elems)), dst, _c(b, 0))
+            with b.scf_if(b.cmp_lt(q, _c(b, elems))):
+                b.smem_store_vN(lds, [dst], val, 1)
+        else:
+            b.smem_store_vN(lds, [dst], val, 1)
+    b.sync()
+
+    for rep in range(spec.tiles_per_thread):
+        task = b.add(tid, _c(b, rep * block)) if rep else tid
+        cl = b.land(task, _c(b, tpc - 1)) if tpc > 1 else _c(b, 0)
+        rest = b.lshr(task, _c(b, tpc.bit_length() - 1)) if tpc > 1 else task
+        bsub, tj = ntw.divmod(rest)
+        cv = b.add(_mul_c(b, cxi, tpc), cl)
+        tile_ok = b.land(b.cmp_lt(bsub, dW), b.cmp_lt(cv, nvec))
+        bsub_c = b.select(tile_ok, bsub, _c(b, 0))
+        t = b.add(
+            b.mul(
+                b.add(b.mul(b.add(b.mul(img, dH), a), dW), bsub_c),
+                b.mul(tiles_h, tiles_w),
+            ),
+            b.add(b.mul(ti, tiles_w), tj),
+        )
+        col0 = b.add(bsub_c, b.mul(tj, g["dWm"]))
+        raw = []
+        for uu in range(n):
+            row = []
+            colv = col0
+            for vv in range(nw):
+                if vv:
+                    colv = b.add(colv, dW)
+                idx = b.add(
+                    _mul_c(b, b.add(_c(b, uu * WL), colv), cpad), _mul_c(b, cl, vec)
+                )
+                ld = b.smem_load_vN(lds, idx, dtype=dt, n=vec)
+                row.append(b.vec_extract(ld, 0) if vec == 1 else ld)
+            raw.append(row)
+        vbase0 = b.add(
+            b.mul(t, _mul_c(b, cb2, spec.nh * spec.nw)), _mul_c(b, cv, vec * 2)
+        )
+        _input_tiles_transform(b, spec, raw, 1, [tile_ok], [None], vbase0, v_rsrc, cb2)
+    return b.kernel
 
 
 def _build_input_lds(spec: RtInputSpec) -> KernelDef:
@@ -1495,6 +1843,9 @@ def aot_stage_specs() -> list:
                 for v in AOT_VECS:
                     out.append(RtFilterSpec(mh, mw, io, op, v, fr))
                     out.append(RtFilterSpec(mh, mw, io, op, v, fr, dgrad=True))
+                    if (io, op, v, (mh, mw)) in _DGL_CELLS:
+                        out.append(RtFilterSpec(
+                            mh, mw, io, op, v, mh + 2, dgrad=True, dg_lds=True))  # fmt: skip
                     out.append(RtOutputSpec(mh, mw, io, op, v, 256, prescale=ps))
                     out.append(RtInputSpec(mh, mw, io, op, v, 256, prescale=ps))
                     if ps:
@@ -1517,6 +1868,25 @@ def aot_stage_specs() -> list:
                             )
                         )  # fmt: skip
     return out
+
+
+#: NCHW-input K2 cells (default-off, own list; :func:`aot_stage_specs` is
+#: unchanged): F(6x2) for the big d12 3x3 forward over 65^2 maps (the
+#: F(6x4) / 4-wide-vector forms over 128^2 lost to the NHWC route).
+AOT_NCHW_INPUT: Tuple[Tuple[int, int, int, int, int, int], ...] = (
+    # (mh, mw, nchw_w, lds_lanes, vec, tiles_per_thread)
+    (6, 2, 96, 4, 8, 1),
+)
+
+
+def aot_nchw_input_specs() -> list:
+    return [
+        RtInputSpec(
+            mh, mw, "fp16", "fp16", v, 256, tiles_per_thread=t,
+            nchw=True, nchw_w=wl, lds_lanes=ll,
+        )  # fmt: skip
+        for mh, mw, wl, ll, v, t in AOT_NCHW_INPUT
+    ]
 
 
 def _pow2_div(n: int, cap: int) -> int:
