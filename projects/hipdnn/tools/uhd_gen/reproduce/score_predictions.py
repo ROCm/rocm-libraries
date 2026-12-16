@@ -5,10 +5,18 @@ metric and per regime, over graphs two or more engines predicted and measured: a
 predicted and measured winners, and the regret of the predicted pick. A measured row counts
 only toward the metric its collection was selected under.
 
+An L1 row is the engine's own untuned pick, so that regret is the cost of choosing the
+engine. With --tuned, an engine's L2 sweep (every kernel configuration it offers, timed) on
+the same corpus adds what full tuning would reach: the configuration regret of the engine
+picked (its untuned pick against its best configuration) and the total regret (the pick
+against the best configuration of any engine). An engine without a sweep enters at its
+untuned value, and the report counts the graphs where every engine was tuned.
+
 Usage:
     python score_predictions.py --manifest corpus/manifest.json --predictions predictions.json \
         --measured out-miopen/l1/corpus_tflops.csv --measured out-miopen/l1/corpus_time.csv \
-        --measured out-other/l1/corpus.csv
+        --measured out-other/l1/corpus.csv \
+        [--tuned hipkernel:other=out-other/l2/corpus.csv]
 """
 
 from __future__ import annotations
@@ -60,6 +68,42 @@ def _measured(paths, by_benchmark, metrics):
     return measured
 
 
+def _tuned(specs, by_benchmark, metrics):
+    """metric -> graph name -> engine -> the engine's best valid configuration in that metric.
+
+    An L2 sweep row is one configuration timed on its own, so its throughput and its time
+    describe the same run: every metric reads every row. A row the sweep found invalid, or
+    whose numerical check failed, carries no timing and is never the best.
+    """
+    tuned = {name: collections.defaultdict(dict) for name in metrics}
+    for spec in specs:
+        engine, separator, path = spec.partition("=")
+        if not separator or not engine or not path:
+            raise SystemExit(f"--tuned {spec!r}: expected ENGINE=path/to/l2/corpus.csv")
+        frame = pd.read_csv(path)
+        if "is_valid" in frame:
+            frame = frame[frame["is_valid"].astype(str).str.lower() == "true"]
+        for benchmark, group in frame.groupby("benchmark"):
+            name = by_benchmark.get(str(benchmark))
+            if not name:
+                continue
+            for metric_name in metrics:
+                metric = RANKING_METRICS[metric_name]
+                if metric.label not in group:
+                    continue
+                values = pd.to_numeric(group[metric.label], errors="coerce").dropna()
+                values = values[values > 0]
+                if values.empty:
+                    continue
+                best = values.max() if metric.objective == "max" else values.min()
+                held = tuned[metric_name][name].get(engine)
+                if held is None or (
+                    best > held if metric.objective == "max" else best < held
+                ):
+                    tuned[metric_name][name][engine] = float(best)
+    return tuned
+
+
 def _report(metric, rows) -> None:
     frame = pd.DataFrame(rows)
     agree = int(frame["agree"].sum())
@@ -78,6 +122,20 @@ def _report(metric, rows) -> None:
         )
     # What a user feels: zero where the pick is right, the shortfall where it is not.
     print(f"  mean regret over ALL scored        : {100 * frame['regret'].mean():.2f}%")
+    if "total_regret" in frame:
+        tuned = int(frame["all_tuned"].sum())
+        print(
+            f"  against full tuning (--tuned)      : every engine tuned on {tuned} graphs"
+        )
+        print(
+            f"    configuration regret of the pick : mean {100 * frame['config_regret'].mean():.2f}%"
+        )
+        print(
+            f"    total regret                     : mean {100 * frame['total_regret'].mean():.2f}%"
+            f", p95 {100 * frame['total_regret'].quantile(0.95):.1f}%"
+        )
+        moved = int((frame["tuned_winner"] != frame["measured_winner"]).sum())
+        print(f"    tuning changes the fastest engine: {moved} graphs")
 
     print(f"\n{'regime':<26} {'graphs':>7} {'agree':>7}   measured winners")
     for name, group in frame.groupby("regime"):
@@ -121,6 +179,14 @@ def main() -> int:
         choices=tuple(RANKING_METRICS),
         help="Metric(s) to score (default: every metric the predictions carry)",
     )
+    parser.add_argument(
+        "--tuned",
+        action="append",
+        default=[],
+        metavar="ENGINE=CSV",
+        help="An engine's L2 sweep corpus.csv over the same corpus (repeatable): every "
+        "configuration it offers, timed; adds configuration and total regret",
+    )
     parser.add_argument("--report", type=pathlib.Path)
     args = parser.parse_args()
 
@@ -144,6 +210,7 @@ def main() -> int:
         if row.get("metric") in predicted and row.get("value") is not None:
             predicted[row["metric"]][row["graph"]][row["engine"]] = float(row["value"])
     measured = _measured(args.measured, by_benchmark, metrics)
+    tuned = _tuned(args.tuned, by_benchmark, metrics) if args.tuned else None
 
     scored = []
     for name in metrics:
@@ -157,20 +224,38 @@ def main() -> int:
                 continue
             measured_best = better(sorted(shared), key=lambda engine: scores[engine])
             predicted_best = better(sorted(shared), key=lambda engine: guesses[engine])
-            rows.append(
-                {
-                    "metric": name,
-                    "graph": graph,
-                    "regime": regime.get(graph, "?"),
-                    "engines": len(shared),
-                    "measured_winner": measured_best,
-                    "predicted_winner": predicted_best,
-                    "agree": measured_best == predicted_best,
-                    "regret": _regret(
-                        metric, scores[measured_best], scores[predicted_best]
-                    ),
+            row = {
+                "metric": name,
+                "graph": graph,
+                "regime": regime.get(graph, "?"),
+                "engines": len(shared),
+                "measured_winner": measured_best,
+                "predicted_winner": predicted_best,
+                "agree": measured_best == predicted_best,
+                "regret": _regret(
+                    metric, scores[measured_best], scores[predicted_best]
+                ),
+            }
+            if tuned is not None:
+                # The untuned pick is one of the engine's configurations: the best of the
+                # two, so timing noise never makes tuning look worse than not tuning.
+                swept = tuned[name].get(graph, {})
+                reach = {
+                    engine: better(scores[engine], swept.get(engine, scores[engine]))
+                    for engine in shared
                 }
-            )
+                tuned_best = better(sorted(shared), key=lambda engine: reach[engine])
+                row.update(
+                    tuned_winner=tuned_best,
+                    all_tuned=all(engine in swept for engine in shared),
+                    config_regret=_regret(
+                        metric, reach[predicted_best], scores[predicted_best]
+                    ),
+                    total_regret=_regret(
+                        metric, reach[tuned_best], scores[predicted_best]
+                    ),
+                )
+            rows.append(row)
         if not rows:
             print(
                 f"\n=== {name} ===\nno graph has two engines with both a prediction and a measurement"

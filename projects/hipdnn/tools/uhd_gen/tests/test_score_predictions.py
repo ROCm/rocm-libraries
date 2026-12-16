@@ -121,3 +121,75 @@ def test_a_collection_that_names_no_metric_is_refused(monkeypatch, tmp_path):
     )
     with pytest.raises(SystemExit, match="no binding column"):
         _run(monkeypatch, tmp_path, _predict("A", "tflops", {"g1": 1}), [unbound])
+
+
+def _swept(path, rows):
+    """An L2 sweep corpus.csv of (graph, kernel, valid, tflops, avgTimeMs) rows."""
+    pd.DataFrame(
+        [
+            {
+                "benchmark": f"id-{graph}",
+                "kernel": kernel,
+                "is_valid": valid,
+                "tflops": tflops,
+                "avgTimeMs": ms,
+            }
+            for graph, kernel, valid, tflops, ms in rows
+        ]
+    ).to_csv(path, index=False)
+    return path
+
+
+def test_tuning_adds_the_configuration_left_behind_and_the_best_any_engine_reaches(
+    monkeypatch, tmp_path
+):
+    """g1: A is picked and wins untuned (100 vs 80), but A tunes to 120 and B to 160.
+
+    The pick's configuration regret is A's own shortfall (100 of 120); the total regret is
+    against B tuned (100 of 160). An invalid configuration never counts, however fast; C has
+    no sweep, so it enters untuned and g1 is not fully tuned.
+    """
+    measured = [
+        _measured(tmp_path / "a.csv", "A", "tflops", [("g1", 100, 1.0)]),
+        _measured(tmp_path / "b.csv", "B", "tflops", [("g1", 80, 1.25)]),
+        _measured(tmp_path / "c.csv", "C", "tflops", [("g1", 50, 2.0)]),
+    ]
+    predictions = (
+        _predict("A", "tflops", {"g1": 90})
+        + _predict("B", "tflops", {"g1": 70})
+        + _predict("C", "tflops", {"g1": 10})
+    )
+    sweeps = [
+        "A=" + str(_swept(tmp_path / "a2.csv", [("g1", "k1", True, 120, 0.8)])),
+        "B="
+        + str(
+            _swept(
+                tmp_path / "b2.csv",
+                [("g1", "k1", True, 160, 0.6), ("g1", "k2", False, 999, 0.1)],
+            )
+        ),
+    ]
+    extra = [argument for sweep in sweeps for argument in ("--tuned", sweep)]
+    code, rows = _run(monkeypatch, tmp_path, predictions, measured, *extra)
+    assert code == 0 and len(rows) == 1
+    row = rows[0]
+    assert row["agree"] and row["regret"] == 0, "untuned, A was the right pick"
+    assert row["tuned_winner"] == "B"
+    assert row["config_regret"] == pytest.approx(1 - 100 / 120)
+    assert row["total_regret"] == pytest.approx(1 - 100 / 160)
+    assert row["all_tuned"] is False, "C has no sweep"
+
+
+def test_a_sweep_slower_than_the_untuned_pick_never_adds_regret(monkeypatch, tmp_path):
+    """Timing noise: A's sweep reached 95 where its own pick ran 100."""
+    measured = [
+        _measured(tmp_path / "a.csv", "A", "tflops", [("g1", 100, 1.0)]),
+        _measured(tmp_path / "b.csv", "B", "tflops", [("g1", 80, 1.25)]),
+    ]
+    predictions = _predict("A", "tflops", {"g1": 90}) + _predict(
+        "B", "tflops", {"g1": 70}
+    )
+    sweep = "A=" + str(_swept(tmp_path / "a2.csv", [("g1", "k1", True, 95, 1.05)]))
+    code, rows = _run(monkeypatch, tmp_path, predictions, measured, "--tuned", sweep)
+    assert code == 0
+    assert rows[0]["config_regret"] == 0 and rows[0]["total_regret"] == 0
