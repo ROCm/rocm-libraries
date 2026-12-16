@@ -67,6 +67,7 @@ sys.path.insert(0, str(_THIS_DIR))
 
 from gemm_utils import (  # noqa: E402
     MULTI_D_DTYPES,
+    _output_dtype,
     _resolve_arch,
     d_tensor_fits,
     expand_sweep,
@@ -572,8 +573,13 @@ KERNEL_RECORD_FIELDS = (
 
 
 def problem_key(prob):
-    """The 'MxNxK' key that names a problem in --pairs and --list-pairs files."""
-    return f"{int(prob['M'])}x{int(prob['N'])}x{int(prob['K'])}"
+    """The key that names a problem in --pairs and --list-pairs files: 'MxNxK',
+    plus ':d=<row>/<batch>,...' (the D strides) when the problem has D tensors, so
+    equal-shaped problems with different D layouts stay distinct."""
+    key = f"{int(prob['M'])}x{int(prob['N'])}x{int(prob['K'])}"
+    if prob.get("d_strides") is not None:
+        key += ":d=" + ",".join(f"{rs}/{bs}" for rs, bs in prob["d_strides"])
+    return key
 
 
 # Fields a variant's kernels add to KERNEL_RECORD_FIELDS (GemmKernelConfig.variant).
@@ -1234,7 +1240,14 @@ def main():
     problems = load_problems(args.problems, args.variant)
     d_strides_list = None
     if codegen_variant == "multi_d":
-        d_strides_list = [problem_d_strides(p) for p in problems]
+        try:
+            d_strides_list = [
+                problem_d_strides(p, output_dtype=_output_dtype(args.dtype))
+                for p in problems
+            ]
+        except ValueError as e:
+            print(f"  ERROR: {e}")
+            return 1
         problems = [
             {**p, **({"d_strides": ds} if ds is not None else {})}
             for p, ds in zip(problems, d_strides_list)
@@ -1264,6 +1277,17 @@ def main():
     if args.pipelines is not None:
         all_configs = [cfg for cfg in all_configs if cfg.pipeline in args.pipelines]
         print(f"  Pipeline filter (--pipelines): {', '.join(args.pipelines)}")
+    if d_strides_list is not None:
+        # Before --max-kernels: a limit must not drop every kernel a problem's
+        # D tensors need, and incompatible kernels are not worth building.
+        all_configs = [
+            c
+            for c in all_configs
+            if any(d_tensor_fits(c, ds) for ds in d_strides_list)
+        ]
+        if not all_configs:
+            print("  ERROR: no expanded config fits the D tensors of any problem")
+            return 1
     all_configs = vfb.limit_base_kernels(all_configs, args.max_kernels)
     if budgets:
         # Launch variants, not new kernels: each budget runs its kernel's build.

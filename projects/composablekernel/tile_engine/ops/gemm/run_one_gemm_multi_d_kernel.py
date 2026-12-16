@@ -21,7 +21,8 @@ Input JSON format (only these fields are consumed):
 
 The problem may carry ``d_strides`` ([[row stride, batch stride], ...], see
 gemm_utils.problem_d_strides): D_i then has that row stride (0 = a bias added to
-every row). Without it every D is a packed M x N tensor.
+every row), through the strided ABI. Without it every D is a packed M x N tensor,
+through the original ABI.
 
 The D-tensor count is read off the .so (``dispatcher_get_num_d_tensors``) and the
 element-wise op is parsed from ``kernel_name`` (``..._multid_<op>_d<num_d>``), so
@@ -51,6 +52,7 @@ if gemm_pypath:
 from gemm_utils import (  # noqa: E402
     MultiDGemmProblem,
     GpuMultiDGemmRunner,
+    _sweep_inputs,
     d_tensor_inputs,
     d_tensor_max_rel,
 )
@@ -68,22 +70,21 @@ def _run_one(idx, so_path, prob_dict, kernel_name, verify=False, verify_tol=2e-2
         # dtype + layout off the kernel name and the D-tensor count off the .so.
         runner = GpuMultiDGemmRunner(lib_path=so_path)
         num_d = runner.num_d_tensors  # authoritative: baked into the kernel
-        d_strides = prob_dict.get("d_strides") or [(N, 0)] * num_d
+        # No d_strides: packed M x N Ds through the original ABI, so a library
+        # without the strided entry point still runs.
+        given = prob_dict.get("d_strides")
+        d_strides = given or [(N, 0)] * num_d
         problem = MultiDGemmProblem(
-            M=M, N=N, K=K, num_d=num_d, stride_ds=[rs for rs, _ in d_strides]
+            M=M,
+            N=N,
+            K=K,
+            num_d=num_d,
+            stride_ds=[rs for rs, _ in given] if given else None,
         )
 
-        # Cache host matrices so batch mode doesn't regenerate huge inputs per
-        # kernel: A/B keyed by shape (d_tensor_inputs caches the Ds).
-        cache = getattr(_run_one, "_abd_cache", {})
-        key = (M, N, K)
-        if key not in cache:
-            rng = np.random.RandomState(42)
-            A = (rng.randn(M, K) * 0.1).astype(np.float32)
-            B = (rng.randn(K, N) * 0.1).astype(np.float32)
-            cache[key] = (A, B)
-            _run_one._abd_cache = cache
-        A, B = cache[key]
+        # Shared sweep inputs, so the verify reference GEMM is reused across the
+        # kernels of a shape (gemm_utils._sweep_cached).
+        A, B = _sweep_inputs((M, K), (K, N))
         Ds = d_tensor_inputs(M, N, d_strides)
 
         result = runner.run(A, B, Ds, problem)

@@ -773,7 +773,7 @@ class TestCkTileGemmMultiD : public ::testing::Test
         auto b           = make_batches<BDataType>(batch_count, K, N, StrideB, BLayout{});
         auto d0          = make_batches<D0DataType>(num_d0, M, N, StrideD0, D0Layout{});
         auto d1          = make_batches<D1DataType>(batch_count, M, N, StrideD1, D1Layout{});
-        uint32_t seed = 11939u;
+        uint32_t seed    = 11939u;
         for(int i = 0; i < batch_count; ++i)
         {
             ck_tile::FillUniformDistribution<ADataType>{-5.f, 5.f, seed++}(a[i]);

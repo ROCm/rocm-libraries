@@ -257,22 +257,29 @@ class BatchedGemmProblem:
     def flops(self) -> float:
         return 2.0 * self.batch_count * self.M * self.N * self.K
 
-    def to_dict(self) -> Dict[str, int]:
-        return {
+    def to_dict(self) -> Dict[str, Any]:
+        out = {
             "batch_count": self.batch_count,
             "M": self.M,
             "N": self.N,
             "K": self.K,
         }
+        if self.d_strides is not None:
+            out["d_strides"] = [list(ds) for ds in self.d_strides]
+        return out
 
     @classmethod
-    def from_dict(cls, d: Dict[str, int]) -> "BatchedGemmProblem":
+    def from_dict(cls, d: Dict[str, Any]) -> "BatchedGemmProblem":
         return cls(
             batch_count=int(d["batch_count"]),
             M=int(d["M"]),
             N=int(d["N"]),
             K=int(d["K"]),
-            d_strides=d.get("d_strides"),
+            d_strides=(
+                [tuple(ds) for ds in d["d_strides"]]
+                if d.get("d_strides") is not None
+                else None
+            ),
         )
 
 

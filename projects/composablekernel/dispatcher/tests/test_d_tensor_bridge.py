@@ -700,6 +700,39 @@ class TestStridedAbi(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "batched D tensors must be row-major"):
             runner.run(a, a, prob, Ds=[np.zeros(8, np.float32)])
 
+    def test_batched_problem_dict_keeps_d_strides(self):
+        prob = bgu.BatchedGemmProblem(2, 16, 32, 8, d_strides=[(0, 32), (32, 0)])
+        again = bgu.BatchedGemmProblem.from_dict(json.loads(json.dumps(prob.to_dict())))
+        self.assertEqual(again, prob)
+        self.assertNotIn("d_strides", bgu.BatchedGemmProblem(2, 16, 32, 8).to_dict())
+
+    def test_multi_d_worker_packed_abi_and_shared_inputs(self):
+        import contextlib
+        import io
+
+        gemm_te = DISPATCHER_DIR.parent / "tile_engine" / "ops" / "gemm"
+        sys.path.insert(0, str(gemm_te))
+        import run_one_gemm_multi_d_kernel as worker
+
+        def run(d_strides):
+            runner = mock.Mock(num_d_tensors=2)
+            runner.run.return_value = mock.Mock(success=False, status=1)
+            prob = {"M": 16, "N": 32, "K": 8}
+            if d_strides is not None:
+                prob["d_strides"] = d_strides
+            with (
+                mock.patch.object(worker, "GpuMultiDGemmRunner", return_value=runner),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                worker._run_one(0, "x.so", prob, "k")
+            return runner.run.call_args.args
+
+        A, B, _, problem = run(None)
+        self.assertIsNone(problem.stride_ds)  # original ABI: no strided symbol needed
+        self.assertIs(A, gu._sweep_inputs((16, 8), (8, 32))[0])
+        self.assertIs(B, gu._sweep_inputs((16, 8), (8, 32))[1])
+        self.assertEqual(run([(0, 0), (32, 0)])[3].stride_ds, [0, 32])
+
     def test_d_tensor_inputs_shares_buffers_across_d_counts(self):
         d1 = gu.d_tensor_inputs(16, 32, [(32, 0)])
         d2 = gu.d_tensor_inputs(16, 32, [(32, 0), (32, 0)])
@@ -890,6 +923,79 @@ class TestDriverDTensorHandling(unittest.TestCase):
         self.assertEqual(captured["worker"], "run_one_gemm_multi_d_kernel.py")
         self.assertEqual(captured["pairs"], [[0], []])
         self.assertEqual(captured["problems"][0]["d_strides"], [(0, 0)])
+
+    def _run_generic_driver(self, problems, configs, *extra):
+        """gemm_full_benchmark --variant gemm_multi_d with mocked expansion and
+        build; returns (rc, the configs handed to the build or None)."""
+        import gemm_full_benchmark as gdrv
+
+        built = {}
+
+        def fake_build(cfgs, **kw):
+            built["configs"] = list(cfgs)
+            return [Path("lib.so")] * len(cfgs)
+
+        with tempfile.TemporaryDirectory() as td:
+            pfile = Path(td) / "probs.json"
+            pfile.write_text(json.dumps({"problems": problems}))
+            cfile = Path(td) / "cfg.json"
+            cfile.write_text(json.dumps(_te_sweep(_sweep(["comp_tdm"], ["tdm"], TDM_WT))))
+            argv = [
+                "gemm_full_benchmark.py", str(cfile),
+                "--variant", "gemm_multi_d", "--arch", "gfx1250", "--dtype", "bf16",
+                "--problems", str(pfile), "--devices", "0,",
+                "--csv", str(Path(td) / "out.csv"), *extra,
+            ]  # fmt: skip
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(gdrv, "expand_sweep", return_value=configs),
+                mock.patch.object(gdrv, "setup_multiple_gemm_dispatchers", fake_build),
+                mock.patch.object(
+                    gdrv,
+                    "benchmark_on_devices",
+                    return_value={"measurements": 0, "failures": 0, "skipped": 0, "seconds": 0.0},
+                ),
+            ):
+                rc = gdrv.main()
+        return rc, built.get("configs")
+
+    def _d_cfg(self, num_d, mask):
+        return gu.GemmKernelConfig(
+            variant="multi_d", dtype_a="bf16", dtype_b="bf16", dtype_c="bf16",
+            tile_m=128, tile_n=128, tile_k=64, wave_m=2, wave_n=2, wave_k=1,
+            warp_tile_m=16, warp_tile_n=16, warp_tile_k=32,
+            pipeline="comp_tdm", epilogue="tdm", gfx_arch="gfx1250",
+            num_d_tensors=num_d, elementwise_op="MultiDAdd", d_row_broadcast_mask=mask,
+        )  # fmt: skip
+
+    def test_generic_driver_rejects_d_dtype_that_differs_from_output(self):
+        rc, built = self._run_generic_driver(
+            [_problem(128, 128, ([128], [1], "fp32"))], [self._d_cfg(1, 1)]
+        )
+        self.assertEqual(rc, 1)
+        self.assertIsNone(built)
+
+    def test_generic_driver_filters_d_incompatible_configs_before_max_kernels(self):
+        one_d, two_d = self._d_cfg(1, 1), self._d_cfg(2, 0)
+        rc, built = self._run_generic_driver(
+            [_problem(128, 128, ([128, 128], [128, 1], "bf16"), ([128, 128], [128, 1], "bf16"))],
+            [one_d, two_d],
+            "--max-kernels", "1",
+        )  # fmt: skip
+        self.assertEqual(rc, 0)
+        self.assertEqual(built, [two_d])
+
+    def test_problem_key_separates_d_signatures(self):
+        import gemm_full_benchmark as gdrv
+
+        base = {"M": 128, "N": 128, "K": 64}
+        keys = {
+            gdrv.problem_key(base),
+            gdrv.problem_key({**base, "d_strides": [(0, 0)]}),
+            gdrv.problem_key({**base, "d_strides": [(0, 0), (128, 0)]}),
+        }
+        self.assertEqual(len(keys), 3)
+        self.assertEqual(gdrv.problem_key(base), "128x128x64")
 
 
 if __name__ == "__main__":
