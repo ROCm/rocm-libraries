@@ -230,9 +230,11 @@ TEST_F(ApiExceptionTest, CreateFailingAfterAllocationLeavesOutputUnchanged)
                                                     HIPTENSOR_COMPUTE_DESC_32F);
     gThrow      = Throw::Nothing;
 
-    if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
+    // Only a device without matrix cores for the compute type skips; any other status, NOT_SUPPORTED
+    // included, fails the test.
+    if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
     {
-        GTEST_SKIP() << "No trinary contraction support on this device";
+        GTEST_SKIP() << "The device has no matrix cores for FP32 contractions";
     }
     EXPECT_EQ(status, HIPTENSOR_STATUS_INTERNAL_ERROR);
     EXPECT_EQ(desc, sentinel<hiptensorOperationDescriptor_t>());
