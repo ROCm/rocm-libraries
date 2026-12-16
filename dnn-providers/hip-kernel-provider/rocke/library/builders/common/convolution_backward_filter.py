@@ -1366,10 +1366,58 @@ def supports_gfx950_conv_wgrad_aot(
         value = getattr(spec, name)
         if type(value) is not int or value not in (0, 1):
             return False, f"{name} must be 0 or 1"
+    # Typed before any comparison: a str raises out of ``<``, and a bool or a
+    # float compares as the int the C++ parser (intField) never reads.
+    for name in (
+        "split_k",
+        "group_merge",
+        "ws_replicas",
+        "lds_k_pad",
+        "vector_size_a",
+        "vector_size_b",
+        "vector_size_c",
+    ):
+        value = getattr(spec, name)
+        if type(value) is not int or not -1 <= value <= _INT32_MAX:
+            return False, f"{name} must be a signed 32-bit integer, got {value!r}"
     if spec.split_k != -1 and spec.split_k < 1:
         return False, f"split_k must be -1 (auto), 1, or >1 (got {spec.split_k})"
     if spec.group_merge < 1:
         return False, f"group_merge must be >= 1 (got {spec.group_merge})"
+    for name in (
+        "ws_replicas",
+        "lds_k_pad",
+        "vector_size_a",
+        "vector_size_b",
+        "vector_size_c",
+    ):
+        if getattr(spec, name) < 0:
+            return False, f"{name} must be nonnegative"
+    if spec.async_dma:
+        # A gap of this engine, not of the kernel: the C++ plan does not model
+        # the asynchronous global -> LDS path (parseAotInstance refuses it),
+        # and the shipped catalog has no such instance.
+        return False, (
+            "NOT YET IMPLEMENTED: async_dma instances are not modelled by the "
+            "native wgrad plan"
+        )
+    if not spec.two_stage and spec.split_k > 1:
+        if spec.epilogue != "cshuffle":
+            # The packed 16-bit atomic is emitted by the MFMA cshuffle epilogue
+            # only (conv_split_k: "the default epilogue emits no packed 16-bit
+            # atomic"); the C++ parseAotInstance refuses the same.
+            return False, (
+                "a single-stage split-K instance needs the cshuffle epilogue "
+                f"(got {spec.epilogue!r})"
+            )
+        if spec.vector_size_c == 0:
+            # rocKE re-derives an unstated store width from
+            # WgradConvSpec.default_vector_sizes; the C++ implicitAdmits does
+            # not port that fallback and refuses every problem for it.
+            return False, (
+                "NOT YET IMPLEMENTED: a single-stage split-K instance must state "
+                "vector_size_c (the native pack has no default store width)"
+            )
     if spec.two_stage and spec.split_k == 1:
         return False, "two_stage=1 requires split_k != 1 (-1 auto or > 1)"
     if not spec.two_stage and spec.split_k == -1:

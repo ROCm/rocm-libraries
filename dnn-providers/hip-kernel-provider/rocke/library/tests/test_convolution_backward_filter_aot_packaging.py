@@ -702,6 +702,95 @@ def test_the_probe_builds_the_ir_a_served_problem_builds(problem, merged):
     assert ir(_implicit_gemm_probe(spec)) == ir(problem.to_problem())
 
 
+_MISTYPED_IMPLICIT = (
+    ("split_k", "2"),
+    ("split_k", 2.0),
+    ("split_k", True),
+    ("group_merge", True),
+    ("group_merge", 1.0),
+    ("ws_replicas", True),
+    ("ws_replicas", -1),
+    ("lds_k_outer", True),
+    ("lds_k_pad", -1),
+    ("vector_size_a", 8.0),
+    ("vector_size_b", True),
+    ("vector_size_c", "2"),
+)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    _MISTYPED_IMPLICIT,
+    ids=[f"{f}={v!r}" for f, v in _MISTYPED_IMPLICIT],
+)
+def test_a_mistyped_implicit_field_is_refused_not_raised(field, value):
+    """supports_gfx950_conv_wgrad_aot answers ``(False, reason)`` for a
+    non-int or negative implicit-GEMM integer field (the C++ parser reads each
+    with a typed intField): no ``TypeError`` out of the predicate, and no bool
+    or float admitted as the int it compares equal to."""
+    import dataclasses
+
+    two_stage = next(s for s in _catalog() if not s.is_direct and s.two_stage)
+    assert supports_gfx950_conv_wgrad_aot(two_stage) == (True, "ok")
+    ok, why = supports_gfx950_conv_wgrad_aot(
+        dataclasses.replace(two_stage, **{field: value})
+    )
+    assert not ok and field in why, why
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    (
+        (dict(async_dma=1), "NOT YET IMPLEMENTED: async_dma"),
+        (dict(vector_size_c=0), "NOT YET IMPLEMENTED: a single-stage split-K"),
+        (dict(epilogue="default"), "needs the cshuffle epilogue"),
+    ),
+    ids=("async_dma", "unstated_store_width", "default_epilogue"),
+)
+def test_the_spec_refuses_what_the_native_pack_refuses(changes, reason):
+    """Single-stage split-K instances the C++ parseAotInstance / implicitAdmits
+    never serve are refused by the spec too, so the builder never packages a
+    kernel the engine drops: async_dma (not modelled by the native plan), an
+    unstated vector_size_c (no default store width in the pack) and a
+    non-cshuffle epilogue (no packed 16-bit atomic)."""
+    import dataclasses
+
+    single = next(
+        s for s in _catalog() if not s.is_direct and not s.two_stage and s.split_k > 1
+    )
+    assert supports_gfx950_conv_wgrad_aot(single) == (True, "ok")
+    ok, why = supports_gfx950_conv_wgrad_aot(dataclasses.replace(single, **changes))
+    assert not ok and reason in why, why
+
+
+def test_the_builder_raises_on_a_refused_spec():
+    """build_gfx950_conv_wgrad_aot runs the spec contract before building: a
+    two-stage instance at split_k 1 and a plain direct_wgrad instance raise
+    rather than package a binary."""
+    import dataclasses
+
+    from builders.common.convolution_backward_filter import (
+        build_gfx950_conv_wgrad_aot,
+    )
+
+    two_stage = next(s for s in _catalog() if not s.is_direct and s.two_stage)
+    tiled = next(
+        s
+        for s in _catalog()
+        if s.is_direct and s.direct_variant == "direct_wgrad_tiled"
+    )
+    for refused, match in (
+        (dataclasses.replace(two_stage, split_k=1), "two_stage=1 requires split_k"),
+        (
+            dataclasses.replace(tiled, direct_variant="direct_wgrad"),
+            "NOT YET IMPLEMENTED",
+        ),
+    ):
+        with pytest.raises(ValueError, match="invalid packaged AOT wgrad instance"):
+            build_gfx950_conv_wgrad_aot(refused)
+        assert match in supports_gfx950_conv_wgrad_aot(refused)[1]
+
+
 _MALFORMED = (
     ("stride_h", "sH", 2.0),
     ("dilation_h", "dH", 1.5),
