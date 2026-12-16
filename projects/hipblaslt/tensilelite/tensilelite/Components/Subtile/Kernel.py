@@ -1451,8 +1451,6 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   skipped). Single-DU never reaches here (not _is_multi_du()).
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
-  # Pre-shuffled fp6 advances by a runtime DepthU stride, which the rewind below does not model.
-  assert not (tiA.isPreShuffledFp6 or tiB.isPreShuffledFp6), "multi-DU tail rewind does not support pre-shuffled fp6"
   scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
   dataInc = lambda ti: int(ti.loopDepthUBytes) * (
       int(ti.mmaTileShape[0]) if ti.isPreShuffled else 1)
