@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -64,8 +64,11 @@ namespace rocalution
 
         ROCALUTION_EXPORT
         virtual void Print(void) const;
-        ROCALUTION_EXPORT
-        virtual void Clear(void);
+
+        /** \brief Release the reverse aggregation maps.
+         *  \details A direct call between \p BuildHierarchy and \p Build keeps the maps.
+         *  Use \p Clear to release the entire hierarchy, including the maps.
+         */
         ROCALUTION_EXPORT
         virtual void ClearLocal(void);
 
@@ -106,8 +109,6 @@ namespace rocalution
         virtual void PrintEnd_(void) const;
 
     private:
-        void ClearMaps_();
-
         // Beta factor
         ValueType beta_;
 

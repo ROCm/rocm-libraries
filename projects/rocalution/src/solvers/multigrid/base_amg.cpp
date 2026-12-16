@@ -389,16 +389,20 @@ namespace rocalution
 
         if(this->build_ || this->owned_coarse_levels_ > 0)
         {
+            // Distinguish teardown from a direct ClearLocal() between BuildHierarchy() and Build().
+            if(!this->build_)
+            {
+                this->hierarchy_ = false;
+            }
+            this->ClearLocal();
+
             if(this->build_)
             {
-                this->ClearLocal();
                 this->Finalize();
             }
 
             // BuildHierarchy() owns these even when Build() was never called.
-            const int coarse_levels
-                = this->owned_coarse_levels_ > 0 ? this->owned_coarse_levels_ : this->levels_ - 1;
-            for(int i = 0; i < coarse_levels; ++i)
+            for(int i = 0; i < this->owned_coarse_levels_; ++i)
             {
                 // Clear operator data structure
                 delete this->op_level_[i];
