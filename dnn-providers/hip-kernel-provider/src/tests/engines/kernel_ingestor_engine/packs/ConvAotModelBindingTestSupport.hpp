@@ -21,6 +21,7 @@
 #include <hipdnn_plugin_sdk/ingestor/UhdKernelHeuristic.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ModelBindingTestSupport.hpp"
 
@@ -28,7 +29,8 @@
  * @file ConvAotModelBindingTestSupport.hpp
  * @brief The ModelBinding census of a conv AOT engine's trained kernel ranker, shared by
  *        the per-engine suites (the dgrad ones through ConvDgradModelBindingTestSupport.hpp,
- *        TestGfx942ConvFwdAotModelBinding.cpp): the ranker its UED binds must survive the
+ *        TestGfx942ConvFwdAotModelBinding.cpp, and TestGfx1250ConvFwdAotModelBinding.cpp
+ *        for its catalog): the ranker its UED binds must survive the
  *        loader's pre-flight, and it must score every kernel the packed catalog ships.
  *
  * Both failures are silent at run time. The loader prunes a model it refuses (a
@@ -77,14 +79,23 @@ inline hipdnn_plugin_sdk::ingestor::DeviceProperties deviceOf(const CensusEngine
     return properties;
 }
 
-/// Whether @p kernel is a dgrad helper (kernel_family 2): an MFMA pipeline's weight
-/// transform, or the engine's table-upload kernel (direct_variant "table_upload", which an
-/// implicit-GEMM dispatch launches to write its record tables into the workspace). Helpers
-/// are loaded beside their instance and never matched, so no catalog the ranker sees holds
-/// one, and the ranker was trained without their direct_variants. A catalog whose kernels
-/// carry no kernel_family (the forward engines' implicit-GEMM kernels) ships none.
+/// Whether @p kernel is a helper the engine loads beside its instances and never matches,
+/// so no catalog the ranker sees holds one and the ranker was trained without it:
+///   - an NCHW transpose (direct_variant "nchw_transpose", conv_nchw::TRANSPOSE_VARIANT),
+///     which copies an operand to or from NHWC outside the conv kernel. Every conv AOT
+///     bundle ships them; the dgrad bundles mark them kernel_family 2 as well, the forward
+///     ones leave kernel_family at its KMD default (the forward KMDs define no helper
+///     family), so the variant is what identifies one;
+///   - a dgrad helper (kernel_family 2): an MFMA pipeline's weight transform or the
+///     engine's table-upload kernel (direct_variant "table_upload", which an implicit-GEMM
+///     dispatch launches to write its record tables into the workspace).
 inline bool isHelperKernel(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
 {
+    if(kernel.metadata.count("direct_variant") != 0
+       && kernel.getStringMetadata("direct_variant") == conv_nchw::TRANSPOSE_VARIANT)
+    {
+        return true;
+    }
     return kernel.metadata.count("kernel_family") != 0
            && kernel.getIntMetadata("kernel_family") == 2;
 }

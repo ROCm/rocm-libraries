@@ -108,6 +108,66 @@ inline std::filesystem::path winnerShardPath(const std::string& engineName, cons
     return shards.empty() ? std::filesystem::path{} : shards.front();
 }
 
+/// Packed strides of hipDNN [N, C, H, W] @p dims: NCHW (a filter KCYX) when @p nchw,
+/// NHWC (a filter KYXC) otherwise.
+inline std::vector<int64_t> packedStrides(const std::vector<int64_t>& dims, bool nchw)
+{
+    const auto c = dims[1];
+    const auto h = dims[2];
+    const auto w = dims[3];
+    return nchw ? std::vector<int64_t>{c * h * w, h * w, w, 1}
+                : std::vector<int64_t>{c * h * w, 1, w * c, c};
+}
+
+/// Which of a convolution's three operands, in its engine's order (X, W, Y forward; dY, W,
+/// dX for dgrad), a graph stores packed NCHW (W as KCYX) rather than NHWC (W as KYXC).
+using NchwOperands = std::array<bool, 3>;
+
+/// The storages the forward NCHW device tests run: every operand NCHW, then each alone
+/// (the other two NHWC), so each operand's transpose is exercised by itself.
+inline std::vector<NchwOperands> nchwOperandCases()
+{
+    return {{true, true, true}, {true, false, false}, {false, true, false}, {false, false, true}};
+}
+
+/// Whether storing a tensor of @p dims packed NCHW rather than NHWC changes its bytes: only
+/// with more than one channel and more than one spatial element (the engine's
+/// `packedLayout` reads any other tensor as NHWC, so it needs no transpose). W is [K, C/groups,
+/// Y, X], so its "channels" are the group's.
+inline bool nchwDiffersFromNhwc(const std::array<int64_t, 4>& dims)
+{
+    return dims[1] > 1 && dims[2] * dims[3] > 1;
+}
+
+/// Whether a graph whose three operands (in engine order) have @p dims and are stored as
+/// @p nchw needs a transpose, and so a workspace: some NCHW operand's bytes differ from NHWC.
+inline bool nchwNeedsTranspose(const std::array<std::array<int64_t, 4>, 3>& dims,
+                               const NchwOperands& nchw)
+{
+    for(size_t i = 0; i < nchw.size(); ++i)
+    {
+        if(nchw[i] && nchwDiffersFromNhwc(dims[i]))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// @p nchw as a trace label: the operands stored NCHW, e.g. "NCHW: X W".
+inline std::string nchwLabel(const NchwOperands& nchw)
+{
+    std::string label = "NCHW:";
+    for(size_t i = 0; i < nchw.size(); ++i)
+    {
+        if(nchw[i])
+        {
+            label += std::array<const char*, 3>{" X", " W", " Y"}[i];
+        }
+    }
+    return label;
+}
+
 namespace detail
 {
 

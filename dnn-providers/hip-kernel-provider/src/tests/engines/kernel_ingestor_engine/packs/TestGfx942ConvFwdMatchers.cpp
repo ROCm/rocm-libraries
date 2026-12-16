@@ -230,24 +230,9 @@ TEST(TestGfx942ConvFwdGraphMatcher, BindsItsOwnTokensOnlyOnAGfx942Device)
             ASSERT_NE(problem, nullptr);
             // x, w, y, then N, C, K, Hi, Wi, Y, X, sH, sW, pH, pW, dH, dW, groups, dtype.
             EXPECT_EQ(*problem,
-                      (std::vector<int64_t>{1,
-                                            2,
-                                            3,
-                                            2,
-                                            64,
-                                            64,
-                                            14,
-                                            14,
-                                            3,
-                                            3,
-                                            1,
-                                            1,
-                                            1,
-                                            1,
-                                            1,
-                                            1,
-                                            64,
-                                            static_cast<int64_t>(dtype)}));
+                      (std::vector<int64_t>{1, 2, 3, 2, 64, 64, 14, 14, 3,
+                                            3, 1, 1, 1, 1,  1,  1,  64, static_cast<int64_t>(dtype),
+                                            0, 0, 0}));
             // The problem token is private: only the tensor bindings are features.
             EXPECT_TRUE(detail::isPrivateToken(std::string(GFX942_FWD.problemToken)));
 
@@ -697,6 +682,108 @@ TEST(TestGfx942ConvFwdDispatch, ChecksItsOwnBindingsAndReachesCodeLoading)
         }
     }
     expectReachesCodeLoading(handler, fixture.context(), *bound, merged);
+}
+
+/// The tile-shaped NCHW transpose kernel of vector width @p width as
+/// gfx942_conv_fwd_aot_nchw_transpose.kdp.json gives it, its code in @p archive.
+KernelDefinition nchwTransposeKernel(int64_t width, const std::string& archive)
+{
+    auto kernel = mergedKernel(1);
+    kernel.name = "gfx942_conv_fwd_aot_nchw_transpose_v" + std::to_string(width);
+    kernel.kernelId[15] = static_cast<uint8_t>(width);
+    kernel.source.library = archive;
+    kernel.metadata["pipeline"] = std::string("tile");
+    kernel.metadata["epilogue"] = std::string("direct");
+    kernel.metadata["layout"] = std::string("NCHW");
+    kernel.metadata["wave_size"] = int64_t{64};
+    kernel.metadata["vector_size_a"] = width;
+    kernel.metadata["instance_id"] = "nchw_transpose_v" + std::to_string(width);
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    kernel.prepared = nullptr;
+    kernel.preparedBy = nullptr;
+    return kernel;
+}
+
+// Each operand may be packed NCHW (W as KCYX) on its own or with the others; the problem
+// token carries each one's layout (1 NCHW) after the dtype.
+TEST(TestGfx942ConvFwdGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayouts)
+{
+    registerNativeIngestorSymbols();
+    // Dense: a depthwise filter [C, 1, Y, X] is the same bytes in both layouts, so it reads
+    // as NHWC.
+    const auto shape = denseShape(32, 32, 14, 14);
+    for(const auto& layouts : std::vector<std::array<bool, 3>>{
+            {false, false, false}, {true, false, false}, {false, true, false}, {true, true, true}})
+    {
+        const GraphFixture fixture(
+            buildGraph(withNchw(convSpec(shape), layouts), "gfx942_conv_fwd_test"),
+            deviceProperties("gfx942"));
+        const auto bound = matchesGraph(GFX942_CONV_FWD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        const auto* values = problemToken(*bound, GFX942_FWD.problemToken);
+        ASSERT_NE(values, nullptr);
+        ASSERT_EQ(values->size(), 21U);
+        for(size_t i = 0; i < layouts.size(); ++i)
+        {
+            EXPECT_EQ((*values)[18 + i], layouts[i] ? 1 : 0) << i;
+        }
+    }
+    // A padded NCHW row is neither layout.
+    auto padded = withNchw(convSpec(shape), {true, false, false});
+    padded.tensors[0].strides = {int64_t{32} * 14 * 16, int64_t{14} * 16, 16, 1};
+    const GraphFixture fixture(buildGraph(padded, "gfx942_conv_fwd_test"),
+                               deviceProperties("gfx942"));
+    EXPECT_FALSE(matchesGraph(GFX942_CONV_FWD_AOT, fixture.context()));
+}
+
+// An NCHW operand runs through an NHWC copy in the caller's workspace, each copy aligned
+// to 256 bytes; a kernel serves such a graph only where the engine ships the transposes
+// in the kernel's archive.
+TEST(TestGfx942ConvFwdDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace)
+{
+    // A process-wide registry files transposes by archive: this test's own.
+    const std::string archive = "test_gfx942_conv_fwd_nchw.kpack";
+    auto merged = mergedKernel(16);
+    merged.source.library = archive;
+    // Depthwise 64 x 14x14, 3x3: X and Y 2x64x14x14 (50176 bytes each), W 64x1x3x3 (1152).
+    const GraphFixture fixture(
+        buildGraph(withNchw(convSpec(depthwiseShape(64, 14, 14, 3, 1, 1)), {true, true, true}),
+                   "gfx942_conv_fwd_test"),
+        deviceProperties("gfx942"));
+    const auto bound = matchesGraph(GFX942_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    const auto& handler = dispatchHandler(GFX942_CONV_FWD_AOT);
+    EXPECT_FALSE(matchesKernel(GFX942_CONV_FWD_AOT, fixture.context(), merged, *bound));
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, merged), 0U);
+
+    const auto prepare
+        = KernelPrepareRegistry::resolve(std::string(GFX942_CONV_FWD_AOT.kernelMatcher));
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        auto transpose = nchwTransposeKernel(width, archive);
+        // A transpose is never matched itself.
+        EXPECT_FALSE(matchesKernel(GFX942_CONV_FWD_AOT, fixture.context(), transpose, *bound));
+        transpose.prepared = prepare(transpose);
+        transpose.preparedBy = prepare;
+    }
+    EXPECT_TRUE(matchesKernel(GFX942_CONV_FWD_AOT, fixture.context(), merged, *bound));
+    // X at 0, then Y at 50176. A depthwise filter [64, 1, 3, 3] is the same bytes in KCYX
+    // and KYXC, so it needs no copy.
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, merged), 50176U + 50176U);
+    try
+    {
+        handler.prepare(fixture.context(), *bound, merged);
+        FAIL() << "Preparation loaded a kernel from a missing archive";
+    }
+    catch(const std::exception& error)
+    {
+        // The contract checks passed; the convolution kernel's own load is what fails,
+        // ahead of the transposes (TestConvNchwTranspose prepares those).
+        const std::string message = error.what();
+        EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
+    }
+    (void)hipGetLastError();
+    (void)hipExtGetLastError();
 }
 
 TEST(TestGfx942ConvFwdDispatch, EachHandlerServesOnlyItsOwnPacksKernels)
