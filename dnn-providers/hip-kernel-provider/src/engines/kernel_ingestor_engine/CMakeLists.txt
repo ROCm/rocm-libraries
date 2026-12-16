@@ -2,15 +2,22 @@
 # SPDX-License-Identifier:  MIT
 
 # The plugin resolves kpack descriptors, which read their kernel code from an archive on
-# disk, so nothing is embedded there -- except the HipMlops bundles below. The unit-test binary resolves both kinds: it reads
-# kpack descriptors from a staged archive, and for embedded_source descriptors it links
-# this engine statically and embeds its own copy of the kernel sources.
+# disk, so nothing is embedded there -- except the HipMlops bundles below and one kernel that
+# belongs to no descriptor, the unified-attention metadata fill kernel (helpers/): the unified
+# engines need a few int32 arrays in their workspace on every execute(), and one small kernel
+# launched on the stream can write them where a host copy would make execute() wait. It is
+# embedded, and compiled with hipRTC when a plan is built, rather than packaged, so that no
+# engine's descriptor set and no selector revision changes. The unit-test binary resolves both
+# kinds: it reads kpack descriptors from a staged archive, and for embedded_source descriptors
+# it links this engine statically and embeds its own copy of the kernel sources, the fill
+# kernel's included.
 
 target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/IngestorPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/IngestorPlanCapture.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/IngestorPlanRestore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/KernelIngestorEngine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/MetadataFillProgram.cpp
     # Pointwise, BatchnormInferencePointwise and Conv descriptors are test fixtures under
     # test_descriptors/; a Pointwise
     # bundle also sits in descriptor-packaging/examples/descriptors, where the superbuild CI
@@ -37,6 +44,21 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDgradAotNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanCodec.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseV2Native.cpp
+)
+
+# The metadata fill kernel and the contract header it shares with the host launch code. The
+# kernel source is device code and no host translation unit compiles it, so it is registered
+# here for embedding and not as a source. The header travels with it because hipRTC resolves
+# the kernel's include from the embedded include table. The key carries the directory so it
+# cannot meet another engine's embedded source of the same file name.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/KernelEmbedding.cmake")
+add_kernels_for_embedding(
+    TARGET hip_kernel_provider_impl
+    FILES ${CMAKE_CURRENT_SOURCE_DIR}/helpers/UnifiedAttentionMetadataFill.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/helpers/UnifiedAttentionMetadataFillContract.hpp
+    KEYS kernel_ingestor_engine/helpers/UnifiedAttentionMetadataFill.cpp
+         UnifiedAttentionMetadataFillContract.hpp
 )
 
 # serialization/ingestor_plan_generated.h is committed, and the build compiles against it.
@@ -253,6 +275,7 @@ endif()
 set(HKP_HIP_MLOPS_INGESTOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/descriptors/HipMlops")
 target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/HipMlopsNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/PreluNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/ApplicabilityChecks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/resample/ResampleApplicabilityChecks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/resample/ResampleFwdKernel.cpp
@@ -274,6 +297,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/KernelEmbedding.cmake")
 add_kernels_for_embedding(
     TARGET hip_kernel_provider_impl
     FILES "${HKP_HIP_MLOPS_INGESTOR_DIR}/resample_fwd/kernels/ResampleFwd.cpp"
+          "${HKP_HIP_MLOPS_INGESTOR_DIR}/prelu/kernels/Prelu.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/resample_bwd/kernels/ResampleBwd.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/layernorm_fwd/kernels/LayernormFwd.cpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/layernorm_bwd/kernels/LayernormBwd.cpp"
@@ -293,6 +317,7 @@ add_kernels_for_embedding(
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/HipKernelActivation.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/HipKernelMath.hpp"
     KEYS kernels/ResampleFwd.cpp
+         kernels/Prelu.cpp
          kernels/ResampleBwd.cpp
          kernels/LayernormFwd.cpp
          kernels/LayernormBwd.cpp

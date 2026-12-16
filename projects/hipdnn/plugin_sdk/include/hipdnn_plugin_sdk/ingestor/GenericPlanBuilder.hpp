@@ -1152,7 +1152,7 @@ private:
     /// Only consulted when @p shortlistLimit is set: without a limit, a record that
     /// covers the request is already reflected in the catalog's own measuredRecord
     /// (sortedCatalog/measuredCatalog), and one that does not cover it is ignored rather
-    /// than partially trusted -- see WinnerCache.hpp's recordCovers.
+    /// than partially trusted -- see WinnerCache.hpp's orderIfFullyCovered.
     std::optional<WinnerRecord>
         perGraphRecordOrderingShortlist(const std::vector<const KernelDefinition*>& filtered,
                                         const std::optional<size_t>& shortlistLimit,
