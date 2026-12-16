@@ -1268,7 +1268,7 @@ protected:
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
                 int64_t workspaceSize = -1;
                 ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
-                // Every NCHW operand but a 1x1 filter (the same bytes either way) is copied.
+                // Every case holds an NCHW operand with several channels and spatial elements, so a copy.
                 EXPECT_GT(workspaceSize, 0);
                 ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
             }

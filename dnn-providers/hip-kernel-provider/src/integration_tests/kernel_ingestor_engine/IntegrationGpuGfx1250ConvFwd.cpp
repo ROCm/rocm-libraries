@@ -1097,7 +1097,16 @@ TEST_P(IntegrationGpuGfx1250ConvFwdAotNchw, OperandsMatchCpuReference)
         int64_t workspaceSize = -1;
         const auto result = graph->get_workspace_size(workspaceSize);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        EXPECT_GT(workspaceSize, 0);
+        // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or NHWC,
+        // so the plan copies nothing for it.
+        const auto& p = graphCase.problem;
+        if(nchwNeedsTranspose({{{p.n, p.c, p.hi, p.wi},
+                                {p.k, p.cpg(), p.y, p.x},
+                                {p.n, p.k, p.ho(), p.wo()}}},
+                              nchw))
+        {
+            EXPECT_GT(workspaceSize, 0);
+        }
         ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
     }
 }

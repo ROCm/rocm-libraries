@@ -130,6 +130,30 @@ inline std::vector<NchwOperands> nchwOperandCases()
     return {{true, true, true}, {true, false, false}, {false, true, false}, {false, false, true}};
 }
 
+/// Whether storing a tensor of @p dims packed NCHW rather than NHWC changes its bytes: only
+/// with more than one channel and more than one spatial element (the engine's
+/// `packedLayout` reads any other tensor as NHWC, so it needs no transpose). W is [K, C/groups,
+/// Y, X], so its "channels" are the group's.
+inline bool nchwDiffersFromNhwc(const std::array<int64_t, 4>& dims)
+{
+    return dims[1] > 1 && dims[2] * dims[3] > 1;
+}
+
+/// Whether a graph whose three operands (in engine order) have @p dims and are stored as
+/// @p nchw needs a transpose, and so a workspace: some NCHW operand's bytes differ from NHWC.
+inline bool nchwNeedsTranspose(const std::array<std::array<int64_t, 4>, 3>& dims,
+                               const NchwOperands& nchw)
+{
+    for(size_t i = 0; i < nchw.size(); ++i)
+    {
+        if(nchw[i] && nchwDiffersFromNhwc(dims[i]))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// @p nchw as a trace label: the operands stored NCHW, e.g. "NCHW: X W".
 inline std::string nchwLabel(const NchwOperands& nchw)
 {

@@ -421,7 +421,18 @@ protected:
             SCOPED_TRACE(nchwLabel(nchw));
             const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
             ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-            EXPECT_GT(_workspaceSize, 0);
+            // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or
+            // NHWC, so the plan copies nothing for it.
+            const auto& p = variant.problem;
+            const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
+            const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
+            if(nchwNeedsTranspose({{{p.n, p.c, p.hi, p.wi},
+                                    {p.k, p.c / p.groups, p.y, p.x},
+                                    {p.n, p.k, ho, wo}}},
+                                  nchw))
+            {
+                EXPECT_GT(_workspaceSize, 0);
+            }
             ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
         }
     }
