@@ -264,6 +264,42 @@ static hiptensorStatus_t checkAdditiveModes(char const*                     apiF
     return HIPTENSOR_STATUS_SUCCESS;
 }
 
+// Checks the buffer of the additive input of a contraction (C of a contraction, D of a trinary
+// one) against the output's, for a call that runs on the CK backend. The kernel reads the input
+// while it writes the output. In one buffer, each element must be read and written at the same
+// position, or the input is read after it has been overwritten. Without an additive input in the
+// descriptor its pointer is ignored.
+static hiptensorStatus_t checkAdditiveBuffer(char const*                          apiFuncName,
+                                             const hiptensorOperationDescriptor_t desc,
+                                             void const*                          bufferIn,
+                                             void const*                          bufferOut)
+{
+    if(bufferIn != bufferOut)
+    {
+        return HIPTENSOR_STATUS_SUCCESS;
+    }
+
+    bool const  isTrinary = desc->mOperationType == HIPTENSOR_CONTRACTION_TRINARY;
+    auto const  descIn    = isTrinary ? desc->mDescD : desc->mDescC;
+    auto const& modeIn    = isTrinary ? desc->mModeD : desc->mModeC;
+    auto const  descOut   = isTrinary ? desc->mDescE : desc->mDescD;
+    auto const& modeOut   = isTrinary ? desc->mModeE : desc->mModeD;
+    if(descIn == nullptr || hasSameLayout(modeIn, descIn, modeOut, descOut))
+    {
+        return HIPTENSOR_STATUS_SUCCESS;
+    }
+
+    char msg[256];
+    snprintf(msg,
+             sizeof(msg),
+             "Tensors %s and %s share a buffer but have different strides (%s)",
+             isTrinary ? "D" : "C",
+             isTrinary ? "E" : "D",
+             hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
+    hiptensor::Logger::instance()->logError(apiFuncName, msg);
+    return HIPTENSOR_STATUS_NOT_SUPPORTED;
+}
+
 // Measures kernel selection time for the performance log. The measurement is diagnostic only, so
 // a HIP failure here reports the time as unavailable (-1) instead of failing plan creation.
 class SelectionTimer
@@ -741,21 +777,10 @@ hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            ha
         return checkResult;
     }
 
-    // The kernel reads C while it writes D. In one buffer, each element
-    // must be read and written at the same position, or C is read after
-    // it has been overwritten.
-    if(C == D && plan->mOpDesc->mDescC != nullptr
-       && !hasSameLayout(plan->mOpDesc->mModeC,
-                         plan->mOpDesc->mDescC,
-                         plan->mOpDesc->mModeD,
-                         plan->mOpDesc->mDescD))
+    checkResult = checkAdditiveBuffer("hiptensorContraction", plan->mOpDesc, C, D);
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
-        snprintf(msg,
-                 sizeof(msg),
-                 "Tensors C and D share a buffer but have different strides (%s)",
-                 hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
-        logger->logError("hiptensorContraction", msg);
-        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+        return checkResult;
     }
 
     // The solution this call runs, and its part in Plan Cache autotuning. Taken after the checks,
@@ -2159,20 +2184,10 @@ hiptensorStatus_t hiptensor::ckbackend::contractTrinary(hiptensorHandle_t       
         return checkResult;
     }
 
-    // The kernel reads D while it writes E. In one buffer, each element must be read and
-    // written at the same position, or D is read after it has been overwritten.
-    if(D == E && plan->mOpDesc->mDescD != nullptr
-       && !hasSameLayout(plan->mOpDesc->mModeD,
-                         plan->mOpDesc->mDescD,
-                         plan->mOpDesc->mModeE,
-                         plan->mOpDesc->mDescE))
+    checkResult = checkAdditiveBuffer("hiptensorContractTrinary", plan->mOpDesc, D, E);
+    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
-        snprintf(msg,
-                 sizeof(msg),
-                 "Tensors D and E share a buffer but have different strides (%s)",
-                 hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
-        logger->logError("hiptensorContractTrinary", msg);
-        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+        return checkResult;
     }
 
     // The solution this call runs, and its part in Plan Cache autotuning. Taken after the checks,
