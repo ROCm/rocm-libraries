@@ -412,7 +412,11 @@ def dgrad_record(identity, label, problem, rocke) -> str:
             return "D"
         fprop = identity.algorithm == "direct_nchw_dgrad_fprop"
         align = spec.weight_c_align if fprop else spec.weight_k_align
-        layout = "KCYX" if identity.algorithm == "direct_nchw_dw_dgrad" else "CYXK"
+        layout = (
+            "KCYX"
+            if identity.algorithm == "direct_nchw_dw_dgrad" or getattr(spec, "w_kcyx", False)
+            else "CYXK"
+        )
         xs_bytes = 0
     kpg, cpg = k // g, c // g
     if layout == "CYXK":

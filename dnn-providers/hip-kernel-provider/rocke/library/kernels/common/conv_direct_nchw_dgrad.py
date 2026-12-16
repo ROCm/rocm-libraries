@@ -235,6 +235,12 @@ class DirectNchwDgradSpec:
     tg_ng: int = 0
     # tg_ng form: dY chunks staged one after the other into one LDS slot.
     tg_kchunks: int = 1
+    # Read the weights in torch's KCYX layout (no per-call CYXK repack): a
+    # chunk is ck rows (K) of tile_c * KH * KW contiguous elements; a staging
+    # unit is FRAG rows x one 8-element run (FRAG 16-byte loads), transposed in
+    # registers into the fragments of its 8 (c, tap) positions. Not with
+    # c_mask / row_bands / tap_gemm; C * KH * KW % 8 == 0 (aligned W rows).
+    w_kcyx: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -431,6 +437,7 @@ class DirectNchwDgradSpec:
             f"tg{self.tap_gemm}" if self.tap_gemm else "",
             f"ng{self.tg_ng}" if self.tg_ng else "",
             f"kc{self.tg_kchunks}" if self.tg_kchunks != 1 else "",
+            "wk" if self.w_kcyx else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -447,6 +454,15 @@ class DirectNchwDgradSpec:
             raise ValueError("groups==1 only")
         if p.stride not in (1, 2):
             raise ValueError(f"stride {p.stride} not supported (1 or 2)")
+        if self.w_kcyx and (
+            self.c_mask
+            or self.row_bands
+            or self.tap_gemm
+            or (p.cpg * p.KH * p.KW) % _ALIGN
+        ):
+            raise ValueError(
+                "w_kcyx: no c_mask / row_bands / tap_gemm, C * KH * KW % 8 == 0"
+            )
         if (self.tg_ng or self.tg_kchunks != 1) and not self.tap_gemm:
             raise ValueError("tg_ng / tg_kchunks take tap_gemm")
         if self.tap_gemm:
@@ -828,9 +844,53 @@ def build_direct_conv_nchw_dgrad(
     x_units = body + halos
 
     # ---- W staging metadata: fragment-slot layout, [C][KH][KW][K] source --
+    WK = spec.w_kcyx
     W_SLOTS = N_TAPS * M_TILES * KATOMS * WAVE
     w_meta = []
-    for j in range(ceil_div(W_SLOTS, THREADS)):
+    # w_kcyx: per unit the LDS slot of each of its 8 (c, tap) positions.
+    wk_dsts: List[List[Value]] = []
+    if WK:
+        wk_VR = TC * N_TAPS // _ALIGN
+        wk_UNITS = (CK // FRAG) * wk_VR
+        for j in range(ceil_div(wk_UNITS, THREADS)):
+            wk_u = b.add(tid, b.const_i32(j * THREADS))
+            wk_v = b.mod(wk_u, b.const_i32(wk_VR))
+            wk_r0 = b.mul(b.div(wk_u, b.const_i32(wk_VR)), b.const_i32(FRAG))
+            if CT:
+                w_kin.append(wk_r0)
+            wk_pos = b.add(b.mul(c_base, b.const_i32(N_TAPS)), b.mul(wk_v, b.const_i32(_ALIGN)))
+            wk_valid = b.cmp_lt(wk_pos, b.mul(C, b.const_i32(N_TAPS)))
+            wk_in_tile = b.cmp_lt(wk_u, b.const_i32(wk_UNITS)) if wk_UNITS % THREADS else None
+            if wk_in_tile is not None:
+                wk_valid = b.land(wk_valid, wk_in_tile)
+            wk_row = b.add(b.mul(grp, K), wk_r0) if GR else wk_r0
+            wk_elems = b.add(b.mul(b.mul(wk_row, C), b.const_i32(N_TAPS)), wk_pos)
+            w_meta.append((b.select(wk_valid, b.mul(wk_elems, c_eb), oob), None))
+            wk_katom = b.div(wk_r0, b.const_i32(AK))
+            wk_lane_hi = b.div(b.mod(wk_r0, b.const_i32(AK)), b.const_i32(FRAG))
+            wk_lst = []
+            for e in range(_ALIGN):
+                wk_q = b.add(b.mul(wk_v, b.const_i32(_ALIGN)), b.const_i32(e))
+                wk_c_l = b.div(wk_q, b.const_i32(N_TAPS))
+                wk_tap = b.mod(wk_q, b.const_i32(N_TAPS))
+                wk_m_tile = b.div(wk_c_l, b.const_i32(AT))
+                wk_g_lane = b.add(b.mod(wk_c_l, b.const_i32(AT)), b.mul(wk_lane_hi, b.const_i32(AT)))
+                wk_g = b.add(
+                    b.mul(
+                        b.add(
+                            b.mul(b.add(b.mul(wk_tap, b.const_i32(M_TILES)), wk_m_tile), b.const_i32(KATOMS)),
+                            wk_katom,
+                        ),
+                        b.const_i32(WAVE),
+                    ),
+                    wk_g_lane,
+                )
+                wk_d = b.mul(wk_g, b.const_i32(FRAG))
+                if wk_in_tile is not None:
+                    wk_d = b.select(wk_in_tile, wk_d, b.const_i32(w_dump))
+                wk_lst.append(wk_d)
+            wk_dsts.append(wk_lst)
+    for j in range(0 if WK else ceil_div(W_SLOTS, THREADS)):
         g = b.add(tid, b.const_i32(j * THREADS))
         g_lane = b.mod(g, b.const_i32(WAVE))
         rest = b.div(g, b.const_i32(WAVE))
@@ -934,10 +994,17 @@ def build_direct_conv_nchw_dgrad(
                 wq = b.div(w, b.const_i32(S)) if S > 1 else w
                 ok = b.land(ok, tail_in(b, b.sub(hq, i0), TI))
                 ok = b.land(ok, tail_in(b, b.sub(wq, j0), TJ))
-                w_el = b.add(
-                    b.mul(b.add(b.mul(c_row, b.const_i32(N_TAPS)), tap), K_W),
-                    b.sub(K, c1),
-                )
+                if WK:
+                    # KCYX: row K-1 of the group, column (c, tap).
+                    k_row = b.sub(b.mul(b.add(grp, c1), K), c1) if GR else b.sub(K, c1)
+                    w_el = b.add(
+                        b.mul(b.add(b.mul(k_row, C), c), b.const_i32(N_TAPS)), tap
+                    )
+                else:
+                    w_el = b.add(
+                        b.mul(b.add(b.mul(c_row, b.const_i32(N_TAPS)), tap), K_W),
+                        b.sub(K, c1),
+                    )
                 x_el = b.add(
                     b.add(dx_img, b.mul(c_row, dx_c_stride)), b.add(b.mul(h, p_Wi), w)
                 )
@@ -966,7 +1033,13 @@ def build_direct_conv_nchw_dgrad(
                     else:
                         b.buffer_store_f16(dx_rsrc, o, c0, out)
 
-    w_chunk_bytes = b.const_i32(CK * EB)
+    if WK:
+        w_chunk_bytes = b.mul(b.const_i32(CK * N_TAPS * EB), C)
+        row_step = [None] + [
+            b.mul(C, b.const_i32(i * N_TAPS * EB)) for i in range(1, FRAG)
+        ]
+    else:
+        w_chunk_bytes = b.const_i32(CK * EB)
 
     def issue_loads(cx: Value, cw: Value, ch=None):
         """Loads of chunk ``ch`` at byte offsets (cx, cw)."""
@@ -1018,6 +1091,20 @@ def build_direct_conv_nchw_dgrad(
                 else:
                     v = _buf_load_vN(b, dtype, dy_rsrc, a, c0, width // 2)
                 xs.append(v)
+        if WK:
+            ws = [
+                _buf_load_vN(
+                    b,
+                    dtype,
+                    w_rsrc,
+                    b.add(b.add(off, cw), row_step[i]) if i else b.add(off, cw),
+                    c0,
+                    _ALIGN // 2,
+                )
+                for off in w_offs
+                for i in range(FRAG)
+            ]
+            return xs, ws
         ws = [
             _buf_load_vN(b, dtype, w_rsrc, b.add(off, cw), c0, FRAG // 2)
             for off in w_offs
@@ -1041,6 +1128,13 @@ def build_direct_conv_nchw_dgrad(
                     b.smem_store_vN(X_smem, [c0, d], vals[0], 1)
                 else:
                     b.smem_store_vN(X_smem, [c0, d], b.vec_pack(vals, io), G)
+        if WK:
+            for ui, dsts in enumerate(wk_dsts):
+                rows_v = ws[ui * FRAG : (ui + 1) * FRAG]
+                for e, d in enumerate(dsts):
+                    vals = [b.vec_extract(rv, e) for rv in rows_v]
+                    b.smem_store_vN(W_smem, [c0, d], b.vec_pack(vals, io), FRAG)
+            return
         for (_, lds_idx), v in zip(w_meta, ws):
             b.smem_store_vN(W_smem, [c0, lds_idx], v, FRAG)
 

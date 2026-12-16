@@ -76,6 +76,8 @@ struct DgradInstance
     bool cMask = false;
     bool cTail = false;
     bool wTail = false;
+    /// w_kcyx: the kernel reads the graph's KCYX filter (no per-call repack).
+    bool wKcyx = false;
     // DirectNchwPatchDgradSpec
     int64_t tm = 2;
     int64_t tn = 2;
@@ -100,6 +102,8 @@ struct DgradInstance
     DgradWeightLayout weightLayout() const
     {
         return family == DgradFamily::DEPTHWISE || family == DgradFamily::WINO23
+                       || (family == DgradFamily::DENSE && wKcyx)
+                       || (family == DgradFamily::FPROP && fwd.wKcyx)
                    ? DgradWeightLayout::KCYX
                    : DgradWeightLayout::CYXK;
     }
@@ -225,6 +229,7 @@ inline std::optional<DgradInstance> parseDgradInstance(std::string_view instance
         read.flag("c_mask", instance.cMask);
         read.flag("c_tail", instance.cTail);
         read.flag("w_tail", instance.wTail);
+        read.flag("w_kcyx", instance.wKcyx);
         for(const auto* name : {"atom", "lds_pad", "stage_group", "row_bands"})
         {
             read.compileOnly(name);
@@ -574,6 +579,12 @@ inline std::optional<DgradPlan> dgradPlan(const DgradInstance& instance, const P
         {
             return std::nullopt;
         }
+        // w_kcyx with w_flip: 16-byte aligned W rows (K' * KH * KW % 8 of the pass).
+        if(instance.family == DgradFamily::FPROP && instance.fwd.wKcyx
+           && (transposed.kpg() * transposed.kh * transposed.kw) % ALIGN != 0)
+        {
+            return std::nullopt;
+        }
         auto plan = fromForward(*f);
         plan.weightLayout = instance.weightLayout();
         plan.weightKAlign = instance.weightKAlign();
@@ -590,6 +601,11 @@ inline std::optional<DgradPlan> dgradPlan(const DgradInstance& instance, const P
     switch(instance.family)
     {
     case DgradFamily::DENSE:
+        // w_kcyx: 16-byte aligned W rows (C * KH * KW % 8).
+        if(instance.wKcyx && (p.cpg() * taps) % ALIGN != 0)
+        {
+            return std::nullopt;
+        }
         if(!dgradServes(instance, p, ho, wo))
         {
             return std::nullopt;
