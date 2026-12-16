@@ -19,10 +19,9 @@ rename the prefix. A test with no parameters is still a `TEST_P`: use a fixture 
 ## GPU-free database synchronization
 
 TheRock's `miopen-dbsync` component runs the packaged
-`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It builds rocjitsu with
-Ninja, matching the MIOpen component CI naming check. Missing build tools,
-including `ninja-build`, are installed through `sudo apt-get`; the environment
-needs passwordless sudo and network access to the package repositories and GitHub.
+`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It launches tests with
+`mirage --in-process`, using the interposer and configs supplied by TheRock's
+`--rocjitsu --mirage` artifacts. It does not build rocjitsu or install packages.
 
 With matching non-ASAN artifacts unpacked into `build`, run once per family:
 
