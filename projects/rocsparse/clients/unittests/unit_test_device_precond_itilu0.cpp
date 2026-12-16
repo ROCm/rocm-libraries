@@ -1704,6 +1704,25 @@ TEST_F(PrecondItilu0, sync_split_non_finite_residual_does_not_converge)
         << "stopped successfully after " << out.nmaxiter << " iterations";
 }
 
+// An exact zero pivot rejects L(1,0) = 1 / 0 on every sweep: with A = [[0, 1], [1, 0]] from
+// a zero factor, the run ends at the sweep limit and reports the zero pivot.
+TEST_F(PrecondItilu0, sync_split_rejected_last_sweep_reports_a_zero_pivot)
+{
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 2, 4};
+    a.ind = {0, 1, 0, 1};
+    a.val = {0.0, 1.0, 1.0, 0.0};
+    itilu0_run<double> r;
+    ASSERT_NO_FATAL_FAILURE(r.prepare(
+        handle, rocsparse_itilu0_alg_sync_split, a, stopping | nrm_correction | nrm_residual, 50));
+    upload(r.dilu, std::vector<double>(4, 0.0));
+    ASSERT_TRUE(r.dilu.ptr);
+    const auto out = r.compute(handle, 1.0e-10);
+    EXPECT_EQ(out.compute_status, rocsparse_status_zero_pivot);
+    EXPECT_EQ(out.nmaxiter, 50);
+}
+
 // A rejected update keeps a nonzero L entry: with A = [[1, 1], [1, 2]] from
 // [[0, 1], [4, -2]], L(1,0) = 1 / 0 is rejected and stays 4, D(0) moves by 1, so the first
 // correction is 1 / max|A| = 0.5 (it would be 2 if L(1,0) were cleared).

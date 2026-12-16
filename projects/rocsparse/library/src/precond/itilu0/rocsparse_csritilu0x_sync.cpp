@@ -782,6 +782,7 @@ public:
             //
             floating_data_t<T> nrm_indicator_previous = static_cast<floating_data_t<T>>(0);
             bool               converged              = false;
+            bool               last_sweep_rejected    = false;
 
             for(J iter = 0; iter < nmaxiter; ++iter)
             {
@@ -1019,6 +1020,7 @@ public:
 
                 if(stopping_criteria)
                 {
+                    last_sweep_rejected = (rejected != 0);
                     // An overflowing residual entry is not a breakdown: keep iterating.
                     const bool residual_overflow = compute_nrm_residual && std::isinf(nrm_residual);
                     if(std::isnan(nrm_indicator)
@@ -1070,6 +1072,11 @@ public:
             RETURN_IF_HIP_ERROR(
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
             RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
+            // The last sweep still divided by a zero pivot: some entries were never updated.
+            if(last_sweep_rejected)
+            {
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
+            }
             return rocsparse_status_success;
         }
     };
