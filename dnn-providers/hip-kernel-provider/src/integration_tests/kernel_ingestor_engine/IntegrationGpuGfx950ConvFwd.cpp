@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -287,9 +288,9 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotSeed, UnbenchmarkedPlanServesACapableInstan
 {
     const auto& variant = GetParam();
     const ScopedPluginLogCapture capture(this);
-    auto& recorder = capture.recorder();
+    const auto& recorder = capture.recorder();
 
-    auto graph = buildGraph(variant.dtype, variant.problem);
+    const auto graph = buildGraph(variant.dtype, variant.problem);
     ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
     EXPECT_FALSE(selectedKernel(recorder).empty()) << recorder.getRecordedLogsAsString();
     ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 41));
@@ -333,7 +334,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotSeed, KernelFamilyKnobSelectsEachFamilysIns
     // Unbenchmarked, a depthwise direct instance ranks above every implicit-GEMM one; the
     // grouped and non-grouped direct kernels rank below them (aotScore).
     recorder.clearLogs();
-    auto unforced = buildGraph(variant.dtype, variant.problem);
+    const auto unforced = buildGraph(variant.dtype, variant.problem);
     ASSERT_NO_FATAL_FAILURE(buildAndCompile(*unforced, {disableBenchmarkingKnob()}));
     EXPECT_EQ(selectedKernel(recorder),
               isDepthwise(variant.problem) || variant.implicitArms == 0 ? directKernel
@@ -375,11 +376,36 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, CappedBenchmarkMatchesCpuReference)
     cappedBenchmarkMatchesCpuReference();
 }
 
+// The NCHW checks are device tests over every graph: an instantiation under the Standard
+// prefix keeps them out of the quick tier.
+class IntegrationGpuGfx950ConvFwdAotNchw : public IntegrationGpuGfx950ConvFwdAot
+{
+};
+
+// NCHW operands through NHWC copies in the workspace, checked against the reference
+// (IntegrationGpuConvFwdAotBase::nchwOperandsMatchCpuReference).
+TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsMatchCpuReference)
+{
+    nchwOperandsMatchCpuReference();
+}
+
+// A plan that copies an NCHW operand refuses a missing, misaligned or overlapping
+// workspace before any kernel runs
+// (IntegrationGpuConvFwdAotBase::nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace).
+TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOverlappingWorkspace)
+{
+    nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
+}
+
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
 
 #ifdef HKP_TEST_GFX950_CONV_FWD_AOT
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
                          IntegrationGpuGfx950ConvFwdAot,
+                         ::testing::ValuesIn(aotVariants(true)),
+                         [](const auto& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
+                         IntegrationGpuGfx950ConvFwdAotNchw,
                          ::testing::ValuesIn(aotVariants(true)),
                          [](const auto& info) { return info.param.name; });
 #endif
