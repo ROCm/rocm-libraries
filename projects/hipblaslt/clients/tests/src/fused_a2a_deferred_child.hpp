@@ -23,6 +23,7 @@ namespace hipblaslt_bench
         InterleavedReverse,
         InterleavedSharedQueues,
         Records,
+        Captured,
         Unknown,
     };
 
@@ -40,13 +41,9 @@ namespace hipblaslt_bench
             return DeferredScenario::InterleavedSharedQueues;
         if(std::strcmp(name, "records") == 0)
             return DeferredScenario::Records;
+        if(std::strcmp(name, "captured") == 0)
+            return DeferredScenario::Captured;
         return DeferredScenario::Unknown;
-    }
-
-    // Launches i and i + 2 share a channel and a receive slice and get opposite signs of B.
-    inline bool deferred_b_flipped(int64_t launchIndex)
-    {
-        return (launchIndex / 2) % 2 == 1;
     }
 
     struct DeviceAllocation
@@ -113,20 +110,19 @@ namespace hipblaslt_bench
         bool prepare()
         {
             const size_t bytesB = size_t(arg.K[0]) * arg.N[0] * sizeof(hipblasLtBfloat16);
-            if(!negB.allocate(bytesB) || !secondD.allocate(bytesD())
-               || !referenceD.allocate(bytesD()) || !localD.allocate(bytesD())
-               || !localReference.allocate(bytesD()))
+
+            bool allocated = negB.allocate(bytesB) && secondD.allocate(bytesD())
+                             && referenceD.allocate(bytesD()) && localD.allocate(bytesD())
+                             && localReference.allocate(bytesD());
+            for(DeviceAllocation& copy : afterWait)
+                allocated = allocated && copy.allocate(bytesRecv());
+            if(!agreeOk(allocated))
             {
-                hipblaslt_cerr << "error: cannot allocate the deferred scenario buffers\n";
+                if(!allocated)
+                    hipblaslt_cerr << "error: cannot allocate the deferred scenario buffers\n";
                 return false;
             }
 
-            for(DeviceAllocation& copy : afterWait)
-                if(!copy.allocate(bytesRecv()))
-                {
-                    hipblaslt_cerr << "error: cannot allocate the deferred scenario buffers\n";
-                    return false;
-                }
             for(uint32_t s = 0; s < kRecvSlices; ++s)
                 if(!exchange_ipc_pointers(env, *res.rendezvous, afterWait[s].ptr, afterWaitPtrs[s]))
                     return false;
@@ -387,8 +383,9 @@ namespace hipblaslt_bench
         }
 
         // Both channels are in flight together, with local work between the launches and the
-        // waits. The receive slices are never cleared. The local work's D must equal that of the
-        // same matmul run with nothing in flight.
+        // waits. The receive slices are never cleared. The two channels get opposite signs of B,
+        // and each changes sign every round. The local work's D must equal that of the same
+        // matmul run with nothing in flight.
         bool runInterleaved(uint32_t launches, bool reverseWaits)
         {
             if(!agreeOk(prepareLocalGemm()))
@@ -398,17 +395,19 @@ namespace hipblaslt_bench
             for(uint32_t round = 0; round < launches / kCommChannels; ++round)
             {
                 const int64_t     first            = int64_t(round) * kCommChannels;
-                const void* const b                = bFor(deferred_b_flipped(first));
+                const void* const b[kCommChannels] = {bFor(round % 2 == 1), bFor(round % 2 == 0)};
                 void* const       d[kCommChannels] = {res.dD, secondD.ptr};
 
                 bool ok = true;
                 for(uint32_t c = 0; c < kCommChannels; ++c)
                     ok = expect(
                              "deferred matmul",
-                             launch(c, c, b, d[c], HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED),
+                             launch(
+                                 c, c, b[c], d[c], HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED),
                              HIPBLAS_STATUS_SUCCESS)
                          && ok;
-                ok = expect("local matmul", localGemm(b, localD.ptr), HIPBLAS_STATUS_SUCCESS) && ok;
+                ok = expect("local matmul", localGemm(b[0], localD.ptr), HIPBLAS_STATUS_SUCCESS)
+                     && ok;
                 if(!launchedOnEveryRank(ok))
                     return false;
                 for(uint32_t i = 0; i < kCommChannels; ++i)
@@ -419,7 +418,7 @@ namespace hipblaslt_bench
                 }
                 ok = sync() && ok;
                 ok = expect("reference local matmul",
-                            localGemm(b, localReference.ptr),
+                            localGemm(b[0], localReference.ptr),
                             HIPBLAS_STATUS_SUCCESS)
                      && ok;
                 ok = sync() && ok;
@@ -510,6 +509,52 @@ namespace hipblaslt_bench
             static_cast<void>(hipStreamDestroy(otherStream));
             return agreeOk(ok);
         }
+
+        // The deferred matmul and its wait are captured into two graphs, which are replayed in
+        // order with the receive slice cleared before each replay.
+        bool runCaptured()
+        {
+            std::vector<hipblasLtBfloat16> gold, landed;
+            hipGraph_t                     graphs[2] = {};
+            hipGraphExec_t                 execs[2]  = {};
+
+            bool ok
+                = hipStreamBeginCapture(res.stream, hipStreamCaptureModeGlobal) == hipSuccess
+                  && expect(
+                      "captured deferred matmul",
+                      launch(0, 0, res.dB, res.dD, HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED),
+                      HIPBLAS_STATUS_SUCCESS);
+            ok = hipStreamEndCapture(res.stream, &graphs[0]) == hipSuccess && ok;
+            ok = hipStreamBeginCapture(res.stream, hipStreamCaptureModeGlobal) == hipSuccess && ok;
+            ok = expect("captured wait", wait(0), HIPBLAS_STATUS_SUCCESS) && ok;
+            ok = hipStreamEndCapture(res.stream, &graphs[1]) == hipSuccess && ok;
+            for(uint32_t g = 0; g < 2 && ok; ++g)
+                ok = hipGraphInstantiate(&execs[g], graphs[g], nullptr, nullptr, 0) == hipSuccess;
+
+            for(uint32_t replay = 0; replay < 2 && agreeOk(ok); ++replay)
+            {
+                ok = hipMemsetAsync(res.dRecv[0], 0, bytesRecv(), res.stream) == hipSuccess;
+                ok = sync() && ok;
+                if(!agreeOk(ok))
+                    break;
+                for(hipGraphExec_t exec : execs)
+                    ok = hipGraphLaunch(exec, res.stream) == hipSuccess && ok;
+                ok = sync() && ok;
+                ok = check_recv(env, arg, res, 0, gold, landed) && ok;
+                if(!ok)
+                    hipblaslt_cerr << "error: rank " << env.rank << " failed replay " << replay
+                                   << "\n";
+            }
+
+            for(uint32_t g = 0; g < 2; ++g)
+            {
+                if(execs[g] != nullptr)
+                    static_cast<void>(hipGraphExecDestroy(execs[g]));
+                if(graphs[g] != nullptr)
+                    static_cast<void>(hipGraphDestroy(graphs[g]));
+            }
+            return agreeOk(ok);
+        }
     };
 
     inline int run_deferred_rank(const LauncherEnv&                      env,
@@ -539,6 +584,9 @@ namespace hipblaslt_bench
             break;
         case DeferredScenario::Records:
             ok = rank.runRecords();
+            break;
+        case DeferredScenario::Captured:
+            ok = rank.runCaptured();
             break;
         default:
             return kRankChildFailed;
