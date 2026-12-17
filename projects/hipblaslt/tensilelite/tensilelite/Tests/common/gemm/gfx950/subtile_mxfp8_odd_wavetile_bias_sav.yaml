@@ -43,7 +43,43 @@ GlobalParameters:
 
 BenchmarkProblems:
   ########################################
-  # 1) DepthU 256 (single-period, PGR1, Stream-K)
+  # 1) DepthU 128 (dual-period, PGR2)
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      UseBias: 1
+      BiasDataTypeList: [s]
+      UseScaleAlphaVec: 1
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 5, 5, 1, 1]  # MT80x80    "perm" on M and N
+          - [16, 16, 128, 1, 1, 5, 4, 2, 2]  # MT160x128  "modtile" on M
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [0]
+        - DepthU: [128]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [160, 160, 1, 384]
+          - Exact: [368, 304, 1, 352]
+          - Exact: [177, 143, 1, 480]
+        - BiasTypeArgs: ['s']
+  ########################################
+  # 2) DepthU 256 (single-period, PGR1, Stream-K)
   ########################################
   -
     - # ProblemType

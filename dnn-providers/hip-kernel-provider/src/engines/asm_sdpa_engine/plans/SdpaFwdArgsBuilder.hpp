@@ -52,8 +52,19 @@ inline fmha_fwd_v3_args buildFwdKernelArgs(const SdpaFwdParams& params,
 
     // Q dimensions and strides (element strides converted to byte strides).
     // Group mode passes hipDNN's S_q (the maximum per-batch Q length), not AITER's packed
-    // total_q; the kernel only needs an upper bound on each batch's length. Precondition,
-    // not checked: S_q >= every per-batch Q length (see computeFwdLaunchParams).
+    // total_q. Most group kernels (gfx942 MI300/MI308 hd128 and hd192x128 no-mask, gfx942
+    // MI300/MI308 hd128 causal, gfx950 hd128 and hd192x128) overwrite s_seq_len with the
+    // per-batch length from the seqstart table before using it. Both gfx950 bf16 hd256
+    // group kernels read s_seq_len and s_kv_seq_len to size provisional buffer descriptors,
+    // then replace those sizes with per-batch sizes from the offset tables before accessing
+    // tensor data; their Q tile starts at blockIdx.z * 128, and neither length controls
+    // tiling, loop bounds or masks. The gfx942 hd192x128 causal group kernel uses s_seq_len
+    // before overwriting it: it derives its tile index as
+    // ceil(s_seq_len / 128) - 1 - blockIdx.z, so s_seq_len MUST come from the same value as
+    // the grid's Q-tile count (computeFwdLaunchParams uses seqLenQ for both). Pinned by
+    // TestSdpaFwdPlanGridMath.QTileGridDimMatchesCeilOfKernelArgSeqLenForEveryRegistryRow.
+    // Precondition, not checked: S_q >= every per-batch Q length (see
+    // computeFwdLaunchParams).
     args.s_seq_len = params.seqLenQ;
     args.s_Seqs = params.qStrideSeq * inBpe;
     args.s_Ts = params.tileSizeQo * params.qStrideRow * inBpe;
@@ -74,9 +85,15 @@ inline fmha_fwd_v3_args buildFwdKernelArgs(const SdpaFwdParams& params,
     args.s_lse = params.lseUid ? 1 : 0;
 
     // KV dimensions. Group mode passes hipDNN's S_kv (the maximum per-batch KV length),
-    // not a packed total. Precondition, not checked: S_kv >= every per-batch KV length,
-    // i.e. max_b(kvOffset[b+1] - kvOffset[b]), or max_b(cuSeqLenKv[b+1] - cuSeqLenKv[b])
-    // when the graph has cu_seq_len_kv.
+    // not a packed total. By disassembly, all eight non-hd256 group kernels (gfx942
+    // MI300/MI308 hd128 and hd192x128, no-mask and causal; gfx950 hd128 and hd192x128,
+    // no-mask and causal) overwrite s_kv_seq_len with the per-batch KV length from the
+    // seqstart table before using it. Both gfx950 bf16 hd256 group kernels read it only for
+    // provisional buffer-descriptor sizes that the offset tables replace before tensor data
+    // is accessed. Either way it does not control tiling or bounds, so unlike s_seq_len it
+    // is not coupled to the grid. Precondition, not checked: S_kv >= every per-batch KV
+    // length, i.e. max_b(kvOffset[b+1] - kvOffset[b]), or
+    // max_b(cuSeqLenKv[b+1] - cuSeqLenKv[b]) when the graph has cu_seq_len_kv.
     args.s_kv_seq_len = params.seqLenKv;
     args.s_qk_head_dim = params.headDimQk;
     args.s_v_head_dim = params.headDimV;
