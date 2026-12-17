@@ -1642,6 +1642,9 @@
           "gfx1201": [
             "linux"
           ],
+          "gfx1250": [
+            "linux"
+          ],
           "gfx90a": [
             "linux"
           ],
@@ -2621,6 +2624,9 @@
             "linux"
           ],
           "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
             "linux"
           ],
           "gfx942": [
