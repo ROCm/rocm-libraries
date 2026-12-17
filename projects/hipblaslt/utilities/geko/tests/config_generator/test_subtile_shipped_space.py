@@ -137,7 +137,9 @@ def shipped_solutions() -> list:
 def test_shipped_param_values_are_searched(name: str, large_space: Dict[str, Any], shipped_solutions: list) -> None:
     """Every value a shipped MXFP8 subtile kernel uses for this parameter is searched."""
     default = SHIPPED_PARAMS[name]
-    shipped = {_equivalent_value(name, s.get(name, default)) for s in shipped_solutions} - {None}
+    # TensileLite normalises DirectToLds to 3 for DirectToVgprA kernels, which the search sets through its twin groups.
+    solutions = [s for s in shipped_solutions if not (name == "DirectToLds" and s.get("DirectToVgprA"))]
+    shipped = {_equivalent_value(name, s.get(name, default)) for s in solutions} - {None}
     assert shipped
     assert shipped <= _searched_values(large_space, name)
 

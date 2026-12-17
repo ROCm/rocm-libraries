@@ -597,6 +597,8 @@ keys = []
 for strategy in ("StreamK", "DataParallel"):
     for xcc in (-1, 1, 2, 4, 8):
         sol = copy.deepcopy(base)
+        # A persistent data-parallel layout (PersistentLoopArgsVersion=1) cannot be combined with StreamK.
+        sol.pop("InternalSupportParams", None)
         sol.update(TileProcessingStrategy=strategy, WorkAssignment="StaticGrid", _PersistentLoop=True,
                    WorkGroupMappingXCC=xcc, PersistentXCCMapping=0)
         keys.append(key(sol))

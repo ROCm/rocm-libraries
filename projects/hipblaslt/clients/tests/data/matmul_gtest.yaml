@@ -7419,7 +7419,8 @@ Tests:
 # Subtile MXFP8 (OCP E4M3) swizzle tests (gfx950)
 # Swizzled operand uses HIPBLASLT_ORDER_COL16_4R16, so its free dimension must be a multiple of 16
 # and K a multiple of 128. Scales are preswizzled (scaleA/B: 1001). The swizzled-A epilogue and batch
-# cases follow the plain swizzled-A tests below. There is no shipped scale mode 1020 swizzled-A kernel.
+# cases follow the plain swizzled-A tests below. Scale mode 1020 swizzled-A kernels ship for the tuned exact
+# sizes only (the _a32x32_dtva entries); other sizes have no 1020 swizzled-A solution.
 # Run: ./hipblaslt-test --gtest_filter="*mxfp8_swizzle*"
 
 # Swizzled A.
@@ -7568,6 +7569,136 @@ Tests:
   alpha: 2.0
   beta: [0.0, 1.5]
   batch_count: [1, 2]
+  bias_vector: [0, 1]
+  bias_type: [bf16_r, f32_r]
+  scaleAlpha_vector: [0, 1]
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# DirectToVgprA entries. They use the tuned exact sizes (shipped GEKO logic in the gfx950 Equality directory)
+# whose winner is a DirectToVgprA kernel (A loaded straight to the MFMA registers, kernel name token DTVA1).
+# Scale 1001 winners: 1152x512x5120, 4096x32x1280, 4096x128x1280, 8192x32x1280, 25600x32x6144.
+# Scale 1020 winners used here: those plus 1152x32x5120 (1152x128x5120 and 1792x32x5120 are also DTVA
+# winners at 1020 but are not covered). A retune that changes a winner must update the sizes.
+# The epilogue entries use no activation because of a known unrelated fault on one swizzled kernel.
+# Swizzled A, DirectToVgprA kernels, scaleA 1001.
+- name: matmul_subtile_mxfp8_swizzle_a_dtva
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 4096, N: 32, K: 1280 }
+    - { M: 4096, N: 128, K: 1280 }
+    - { M: 8192, N: 32, K: 1280 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A, DirectToVgprA kernels, scaleA 1001, large.
+- name: matmul_subtile_mxfp8_swizzle_a_dtva_large
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 1152, N: 512, K: 5120 }
+    - { M: 25600, N: 32, K: 6144 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A, DirectToVgprA kernels, scaleA 1001, alpha/beta/bias/scaleAlpha epilogues.
+- name: matmul_subtile_mxfp8_swizzle_a_dtva_epilogue
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 4096, N: 128, K: 1280 }
+  transA: T
+  transB: N
+  alpha: 2.0
+  beta: [0.0, 1.5]
+  batch_count: 1
+  bias_vector: [0, 1]
+  bias_type: [bf16_r, f32_r]
+  scaleAlpha_vector: [0, 1]
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# integer_exact draws an E8M0 scale of 1, 2 or 4 per scale block (makeIntegerExactMX in
+# clients/common/src/mxDataGen.cpp), so a wrong scale or K-block read changes D, and the sums are exact in
+# any order, hence unit_check 1 for scaleA 1020 too.
+# Swizzled A, DirectToVgprA kernels, scaleA 1020.
+- name: matmul_subtile_mxfp8_swizzle_a_a32x32_dtva
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 1152, N: 32, K: 5120 }
+    - { M: 4096, N: 32, K: 1280 }
+    - { M: 4096, N: 128, K: 1280 }
+    - { M: 8192, N: 32, K: 1280 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A, DirectToVgprA kernels, scaleA 1020, large.
+- name: matmul_subtile_mxfp8_swizzle_a_a32x32_dtva_large
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 1152, N: 512, K: 5120 }
+    - { M: 25600, N: 32, K: 6144 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A, DirectToVgprA kernels, scaleA 1020, alpha/beta/bias/scaleAlpha epilogues.
+- name: matmul_subtile_mxfp8_swizzle_a_a32x32_dtva_epilogue
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 4096, N: 128, K: 1280 }
+  transA: T
+  transB: N
+  alpha: 2.0
+  beta: [0.0, 1.5]
+  batch_count: 1
   bias_vector: [0, 1]
   bias_type: [bf16_r, f32_r]
   scaleAlpha_vector: [0, 1]
