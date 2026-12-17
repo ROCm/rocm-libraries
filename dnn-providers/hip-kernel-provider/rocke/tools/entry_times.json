@@ -157,7 +157,7 @@
       "Linux gfx942 CI test job run in emulation (CI container image ghcr.io/rocm/no_rocm_image_ubuntu24_04; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of b641adfac09, but for comments, a blank line, a test parameter written another way and these records, 2026-12-15: two runs of the four standard shards": [
         "rocke_library_mla_pytest"
       ],
-      "Linux local run of the installed entries of 7c2a361d0f1, not a CI job, 2026-12-17: three runs of the four standard shards one after another, each shard on 16 CPUs of a shared host, without torch as in CI's test environment; to be re-recorded from a CI test job log": [
+      "Linux local run, not a CI job, of the installed entries of the commit that records this source, 2026-12-17: three runs of the four standard shards one after another, each on 16 CPUs of a shared gfx90a host with no GPU use, in a venv of CI's test packages, compiling with ROCm 7.1.0's COMGR": [
         "rocke_library_attention_cpu_pytest",
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
@@ -232,7 +232,7 @@
       "rocke_library_attention_bwd_hipdnn_pytest": 13.61,
       "rocke_library_attention_cache_key_pytest": 11.14,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
-      "rocke_library_attention_cpu_pytest": 57.53,
+      "rocke_library_attention_cpu_pytest": 50.9,
       "rocke_library_attention_dense_bias_gpu_pytest": 40.01,
       "rocke_library_attention_gpu_pytest": 10.63,
       "rocke_library_attention_pytest": 43.63,
@@ -273,8 +273,8 @@
       "rocke_portable_ir_dom_decoders": 0.0,
       "rocke_portable_ir_recipe_vm_replay": 0.01,
       "rocke_pytest_core": 47.78,
-      "rocke_pytest_instances_dispatch": 26.08,
-      "rocke_pytest_other": 103.5,
+      "rocke_pytest_instances_dispatch": 17.42,
+      "rocke_pytest_other": 43.31,
       "rocke_pytest_runtime_tools": 24.09,
       "rocke_python_import_smoke": 0.56,
       "rocke_qk_scale_spec_validate": 0.0,
@@ -1247,7 +1247,7 @@
       "rocke_library_attention_bwd_gpu_pytest": 427,
       "rocke_library_attention_bwd_hipdnn_pytest": 125,
       "rocke_library_attention_cache_key_pytest": 152,
-      "rocke_library_attention_cpu_pytest": 6329,
+      "rocke_library_attention_cpu_pytest": 6331,
       "rocke_library_attention_dense_bias_gpu_pytest": 550,
       "rocke_library_attention_gpu_pytest": 821,
       "rocke_library_attention_pytest": 1053,
