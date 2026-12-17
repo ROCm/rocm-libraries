@@ -3261,12 +3261,17 @@ def _capability_row(variant: str) -> Tuple[str, Tuple[DirectCaps, ...]]:
     return direct_capabilities(variant_layout(variant))[variant]
 
 
-#: Forward families with no C++ mirror (row-streaming; no parity pair, golden
-#: or engine-agreement test): the benchmark sweep builds them
+#: Families kept out of the shipped grid: the forward one with no C++ mirror
+#: (row-streaming; no parity pair, golden or engine-agreement test), and the
+#: WIP strided dgrad pass of the flex-MFMA kernel, whose kernel does have a C++
+#: mirror and parity configs (29-31 of conv_direct_fwd_flex_mfma) but no
+#: provider-pack mirror yet: the benchmark sweep builds them
 #: (``python_only=True``, as ``compile_all_direct`` asks), the shipped grid
 #: that :func:`count_direct_jobs` and
 #: ``direct_kernel_sweep.enumerate_direct_jobs`` walk by default does not.
-PYTHON_ONLY_DIRECT_VARIANTS: frozenset = frozenset({_FWD_ROWSTREAM_MFMA})
+PYTHON_ONLY_DIRECT_VARIANTS: frozenset = frozenset(
+    {_FWD_ROWSTREAM_MFMA, _DGRAD_FLEX_MFMA}
+)
 
 
 def direct_grid_variants(
@@ -6455,6 +6460,25 @@ def _helper_identity(
     caps: DirectCaps,
     knobs: dict,
     dtype: str = DIRECT_DTYPE,
+    *,
+    llvm_flavor: str | None = None,
+) -> KernelIdentity:
+    """The cached helper binary ``variant`` of a pipeline. ``llvm_flavor``:
+    the flavor of the pipeline that launches it (a helper is built alongside
+    it), else :class:`KernelIdentity`'s default."""
+    ident = _helper_identity_at_default_flavor(
+        arch, wave_size, variant, caps, knobs, dtype
+    )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
+
+
+def _helper_identity_at_default_flavor(
+    arch: str,
+    wave_size: int,
+    variant: str,
+    caps: DirectCaps,
+    knobs: dict,
+    dtype: str,
 ) -> KernelIdentity:
     # The weight transforms depend on the filter and channel counts only;
     # stride and padding are zeroed so every pipeline entry that shares a
@@ -6462,7 +6486,9 @@ def _helper_identity(
     # alone (the dW extent it folds), so it zeroes the channel counts too.
     # The two-stage reduce depends on its replica count alone.
     if variant == DIRECT_WGRAD_REDUCE:
-        return wgrad_reduce_identity(arch, wave_size, knobs["ws_replicas"], dtype)
+        return wgrad_reduce_identity(
+            arch, wave_size, knobs["ws_replicas"], dtype, knobs.get("dtype_d", "fp32")
+        )
     if variant == _WGRAD_SLAB_FOLD:
         return wgrad_slab_fold_identity(
             arch, wave_size, knobs["out"], knobs["slices"], dtype
@@ -6493,9 +6519,17 @@ _NO_CAPS = DirectCaps(KH=0, PAD=0, stride=0, cpg=0, kpg=0)
 
 
 def _split_reduce_identity(
-    arch: str, wave_size: int, split_c: int, dtype: str = DIRECT_DTYPE
+    arch: str,
+    wave_size: int,
+    split_c: int,
+    dtype: str = DIRECT_DTYPE,
+    *,
+    llvm_flavor: str | None = None,
 ) -> KernelIdentity:
-    return _identity(
+    """The cached split-C reduction of degree ``split_c``. ``llvm_flavor``: that
+    of the forward instance launching it, else :class:`KernelIdentity`'s
+    default."""
+    ident = _identity(
         arch,
         wave_size,
         _SPLIT_REDUCE,
@@ -6504,20 +6538,68 @@ def _split_reduce_identity(
         {"split_c": split_c},
         dtype,
     )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
 
 
 def wgrad_reduce_identity(
-    arch: str, wave_size: int, ws_replicas: int, dtype: str = DIRECT_DTYPE
+    arch: str,
+    wave_size: int,
+    ws_replicas: int,
+    dtype: str = DIRECT_DTYPE,
+    dtype_d: str = "fp32",
+    *,
+    llvm_flavor: str | None = None,
 ) -> KernelIdentity:
-    """The cached Stage 2 fold of a two-stage wgrad kernel with ``ws_replicas``."""
-    return _identity(
+    """The cached Stage 2 fold of a two-stage wgrad kernel with ``ws_replicas``,
+    folding into ``dtype_d``.
+
+    ``dtype_d`` defaults to fp32, every direct wgrad family's own two-stage
+    output (:func:`kernels.conv.direct_variants.direct_wgrad_reduce_spec`'s
+    own default). An implicit-GEMM two-stage instance instead folds into its
+    native fp16/bf16 dtype and must pass it here too -- it is stated as the
+    identity's ``dtype_d`` knob only where it leaves the fp32 default, so an
+    existing fp32 reduce identity's label and cache key are unchanged.
+    ``llvm_flavor``: that of the two-stage instance launching it, else
+    :class:`KernelIdentity`'s default.
+    """
+    knobs = {"ws_replicas": ws_replicas}
+    if dtype_d != "fp32":
+        knobs["dtype_d"] = dtype_d
+    ident = _identity(
         arch,
         wave_size,
         DIRECT_WGRAD_REDUCE,
         "direct_wgrad_helper",
         _WGRAD_REDUCE_CAPS,
-        {"ws_replicas": ws_replicas},
+        knobs,
         dtype,
+    )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
+
+
+def wgrad_launched_reduce_identity(
+    identity, ws_replicas: int | None = None
+) -> KernelIdentity:
+    """The reduce helper a wgrad ``identity`` launches after itself, keyed by
+    what its binary depends on: the replica count, ``identity``'s dW dtype
+    (also the dtype it folds into) and ``identity``'s LLVM flavor.
+
+    ``ws_replicas`` ``None`` is a two-stage implicit-GEMM instance's Stage 2,
+    at the instance's own ``ws_replicas`` (rocKE's default replica count when
+    unset); a caller that casts a workspace of another replica count (the
+    gfx950 adapter's fp32-dW tiled cast) passes it. The one statement of that
+    key the dispatcher and the provider's instance enumerator share."""
+    if ws_replicas is None:
+        from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
+
+        ws_replicas = wgrad_ws_replicas(identity.ws_replicas)
+    return wgrad_reduce_identity(
+        identity.arch,
+        identity.wave_size,
+        ws_replicas,
+        identity.dtype_d,
+        dtype_d=identity.dtype_d,
+        llvm_flavor=identity.llvm_flavor,
     )
 
 
@@ -6526,10 +6608,18 @@ WGRAD_SLAB_FOLD_SLICES = (2, 8)
 
 
 def wgrad_slab_fold_identity(
-    arch: str, wave_size: int, out: str, slices: int, dtype: str = DIRECT_DTYPE
+    arch: str,
+    wave_size: int,
+    out: str,
+    slices: int,
+    dtype: str = DIRECT_DTYPE,
+    *,
+    llvm_flavor: str | None = None,
 ) -> KernelIdentity:
-    """The cached fold of the tiled wgrad's slab scratch (shape-generic)."""
-    return _identity(
+    """The cached fold of the tiled wgrad's slab scratch (shape-generic).
+    ``llvm_flavor``: that of the tiled instance launching it, else
+    :class:`KernelIdentity`'s default."""
+    ident = _identity(
         arch,
         wave_size,
         _WGRAD_SLAB_FOLD,
@@ -6538,6 +6628,7 @@ def wgrad_slab_fold_identity(
         {"out": out, "slices": slices},
         dtype,
     )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
 
 
 def _split_reduce_job(
@@ -6589,11 +6680,15 @@ def rr_wfmt_identity(
     fw: int = 3,
     nwk: int = 2,
     dg: bool = False,
+    *,
+    llvm_flavor: str | None = None,
 ) -> KernelIdentity:
     """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype,
     K block, filter width and K wave count; ``dg``: the form that reads a
-    dgrad's own filter)."""
-    return _identity(
+    dgrad's own filter). ``llvm_flavor``: that of the rr forward instance
+    launching it (a helper is built alongside it), else :class:`KernelIdentity`'s
+    default."""
+    ident = _identity(
         arch,
         wave_size,
         _RR_WFMT,
@@ -6602,6 +6697,7 @@ def rr_wfmt_identity(
         _rr_wfmt_knobs(kw16, fw, nwk, dg),
         dtype,
     )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
 
 
 def _rr_wfmt_job(

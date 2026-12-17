@@ -34,24 +34,28 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_dgrad_aot
 {
 
 // The helpers the conv AOT engines share (ConvAotGeometryCommon.hpp).
+using conv_aot::boundedProduct;
 using conv_aot::bufferRangesDoNotOverlap;
 using conv_aot::ceilDiv;
+using conv_aot::ceilDivSigned;
 using conv_aot::DIRECT_KERNARG_NAMES;
 using conv_aot::DW_DGRAD_MFMA_CH;
 using conv_aot::DW_DGRAD_WIN_MAX_TENSOR_BYTES;
+using conv_aot::fitsI32;
+using conv_aot::gridFits;
+using conv_aot::I32_MAX;
+using conv_aot::I32_MIN;
 using conv_aot::LaunchGeometry;
 using conv_aot::MagicDivision;
 using conv_aot::magicDivision;
+using conv_aot::MAX_BLOCK_THREADS;
+using conv_aot::MAX_DISPATCH_ITEMS;
+using conv_aot::MAX_GRID_DIM;
 using conv_aot::wideProduct;
 
 using conv_aot::GFX1250;
 using conv_aot::GFX942;
 using conv_aot::GFX950;
-using conv_aot::I32_MAX;
-using conv_aot::I32_MIN;
-using conv_aot::MAX_BLOCK_THREADS;
-using conv_aot::MAX_DISPATCH_ITEMS;
-using conv_aot::MAX_GRID_DIM;
 using conv_aot::Target;
 
 /// Record and magic-table widths of the implicit-GEMM sub_gemm_buf, in i32
@@ -72,33 +76,6 @@ constexpr int64_t MFMA_PRELOAD_VGPR_BUDGET = 384;
 constexpr int64_t RTC_WIDE_Q_PRELOAD_VGPR_BUDGET = 216;
 /// DgradConvSpec.num_load_waves: the load waves the wavelet pipeline adds to a workgroup.
 constexpr int64_t WAVELET_LOAD_WAVES = 4;
-
-inline bool fitsI32(int64_t value)
-{
-    return value >= I32_MIN && value <= I32_MAX;
-}
-
-/// ceil(a / b) for any a and b > 0, as Python's -(-a // b).
-inline int64_t ceilDivSigned(int64_t a, int64_t b)
-{
-    return a >= 0 ? ceilDiv(a, b) : -((-a) / b);
-}
-
-/// The product of @p factors when it is in [0, I32_MAX], else std::nullopt; every factor
-/// must be nonnegative. Checked per step, so no intermediate product overflows.
-inline std::optional<int64_t> boundedProduct(std::initializer_list<int64_t> factors)
-{
-    int64_t product = 1;
-    for(const auto factor : factors)
-    {
-        if(factor < 0 || (factor != 0 && product > I32_MAX / factor))
-        {
-            return std::nullopt;
-        }
-        product *= factor;
-    }
-    return product;
-}
 
 // ---------------------------------------------------------------------------------------
 // The problem
@@ -1588,26 +1565,7 @@ inline std::vector<int64_t> serializePlan(const Plan& plan)
 /// little-endian bytes.
 inline uint64_t planDigest(const Plan& plan)
 {
-    uint64_t hash = 0xCBF29CE484222325ULL;
-    for(const auto value : serializePlan(plan))
-    {
-        const auto bits = static_cast<uint64_t>(value);
-        for(int byte = 0; byte < 8; ++byte)
-        {
-            hash ^= (bits >> (8 * byte)) & 0xFFU;
-            hash *= 0x100000001B3ULL;
-        }
-    }
-    return hash;
-}
-
-/// _grid_reason: a grid of @p block-thread workgroups launches when every axis is
-/// positive, x is at most @p xCap and a 32-bit dispatch, and y and z at most 65535.
-inline bool gridFits(const std::array<int64_t, 3>& grid, int64_t block, int64_t xCap)
-{
-    return block >= 1 && block <= MAX_BLOCK_THREADS && grid[0] >= 1 && grid[1] >= 1 && grid[2] >= 1
-           && grid[0] <= xCap && grid[0] * block <= MAX_DISPATCH_ITEMS && grid[1] <= MAX_GRID_DIM
-           && grid[2] <= MAX_GRID_DIM;
+    return conv_aot::fnv1a64(serializePlan(plan));
 }
 
 /// The by-value i32 block of the 44-argument dgrad implicit-GEMM ABI, after

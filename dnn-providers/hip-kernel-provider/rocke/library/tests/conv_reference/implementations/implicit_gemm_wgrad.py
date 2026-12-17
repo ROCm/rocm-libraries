@@ -105,9 +105,11 @@ def prepare(case: Case, architecture: str) -> Plan:
 def kernel_spec(case: Case, architecture: str):
     """Retain the six-lane cohort's explicit October 14 execution protocols.
 
-    There is no production wgrad instance list. The split degrees and tile
-    choices below retain the previously exercised atomic, two-stage, and merged
-    paths without reintroducing a dispatcher policy into the test harness.
+    gfx950 registers a production wgrad instance list (gfx950_wgrad.json);
+    gfx942 and gfx1250 wgrad have none. The split degrees and tile choices below
+    retain the previously exercised atomic, two-stage, and merged paths on both
+    architectures without reintroducing a dispatcher policy into the test
+    harness.
     """
     from kernels.common.conv_implicit_gemm import ConvDataSpec, ConvProblem
     from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec

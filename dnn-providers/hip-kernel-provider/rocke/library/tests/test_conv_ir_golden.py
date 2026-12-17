@@ -174,6 +174,8 @@ def build_conv_wgrad(
     streamk_reduction="linear",
     streamk_ctas=-1,
     tf32=False,
+    warp_m=2,
+    warp_n=None,
     **spec_extra,
 ):
     def _build():
@@ -198,8 +200,8 @@ def build_conv_wgrad(
             tile_m=tile_m,
             tile_n=tile_n,
             tile_k=tile_k,
-            warp_m=2,
-            warp_n=1 if wave_size == 32 else 2,
+            warp_m=warp_m,
+            warp_n=warp_n or (1 if wave_size == 32 else 2),
             warp_tile_m=wtm,
             warp_tile_n=wtn,
             warp_tile_k=wtk,
@@ -277,7 +279,7 @@ def build_dgrad(
 
 
 def build_conv_wgrad_reduce(
-    name, arch, wg_M, wg_N, dtype_d="fp16", tile_m=4, tile_n=64
+    name, arch, wg_M, wg_N, dtype_d="fp16", tile_m=4, tile_n=64, ws_replicas=None
 ):
     """Build a workspace-reduce (Stage 2) kernel for the two-stage deterministic wgrad.
 
@@ -302,6 +304,7 @@ def build_conv_wgrad_reduce(
             tile_m=tile_m,
             tile_n=tile_n,
             name=name,
+            **({} if ws_replicas is None else {"ws_replicas": ws_replicas}),
         )
         return build_conv_wgrad_workspace_reduce(spec, arch=arch)
 
@@ -2428,6 +2431,43 @@ def cases():
         ),
     )
 
+    # Merged-tile two-stage wgrad (group_merge 4 and 8 on a depthwise problem): the
+    # merged-tile index math and the workspace-mask epilogue, which no other golden
+    # reaches (the group_merge cases above are forward-only). The tiles and knobs are
+    # the shipped gfx950 instances' (compv4 gm4 and mem gm8, both prefetch_addr,
+    # and lds_k_outer, ws_replicas at its default); fp16 data, as the
+    # builder's other cases.
+    wgrad_dw = (2, 14, 14, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 64)
+    for tag, gm, pipeline, tm, tn, tk, wm, wn, wtm, wtn, wtk in (
+        ("dw_gm4_compv4_pfaddr", 4, "compv4", 128, 128, 32, 2, 4, 16, 16, 32),
+        ("dw_gm8_mem_pfaddr", 8, "mem", 32, 256, 16, 1, 4, 32, 32, 16),
+    ):
+        add(
+            "conv_wgrad_two_stage",
+            f"conv_wgrad_two_stage/gfx950/n2h14c64k64r3g64/{tag}",
+            "gfx950",
+            build_conv_wgrad(
+                f"irhash_wgrad_950_twostage_{tag}",
+                "gfx950",
+                wgrad_dw,
+                wave_size=64,
+                wtm=wtm,
+                wtn=wtn,
+                wtk=wtk,
+                tile_m=tm,
+                tile_n=tn,
+                tile_k=tk,
+                warp_m=wm,
+                warp_n=wn,
+                pipeline=pipeline,
+                split_k=4,
+                two_stage=True,
+                group_merge=gm,
+                prefetch_addr=True,
+                lds_k_outer=True,
+            ),
+        )
+
     # gfx1250 WMMA: the scratch epilogue decodes the WMMA C fragment.
     add(
         "conv_wgrad_two_stage",
@@ -2477,6 +2517,23 @@ def cases():
             dtype_d="bf16",
         ),
     )
+    # ws_replicas=1: the pure fp32 -> native cast a wide-dW direct_wgrad_tiled
+    # instance runs its workspace through (TILED_CAST_WS_REPLICAS in
+    # builders/common/convolution_backward_filter.py), which skips the fold.
+    for dtype_d in ("fp16", "bf16"):
+        add(
+            "conv_wgrad_reduce",
+            f"conv_wgrad_reduce/gfx950/r1_{dtype_d}",
+            "gfx950",
+            build_conv_wgrad_reduce(
+                f"irhash_wgrad_reduce_950_m64n576_r1_{dtype_d}",
+                "gfx950",
+                wg_M=64,
+                wg_N=576,
+                dtype_d=dtype_d,
+                ws_replicas=1,
+            ),
+        )
     add(
         "conv_wgrad_reduce",
         "conv_wgrad_reduce/gfx942/wgM32_wgN72_fp16",

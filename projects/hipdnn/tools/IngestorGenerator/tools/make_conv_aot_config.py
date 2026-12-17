@@ -81,7 +81,6 @@ import collections
 import dataclasses
 import functools
 import json
-import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -580,15 +579,7 @@ def instance_specs(identities: list, jobs: int = 1, arch: str | None = None) -> 
     """:func:`instance_spec` of each identity, in order, over ``jobs`` forked worker
     processes (serially where ``fork`` is not available)."""
     convert = functools.partial(instance_spec, arch=arch)
-    if (
-        jobs <= 1
-        or len(identities) < 1000
-        or "fork" not in multiprocessing.get_all_start_methods()
-    ):
-        return [convert(identity) for identity in identities]
-    chunk = max(1, len(identities) // (jobs * 8))
-    with multiprocessing.get_context("fork").Pool(jobs) as pool:
-        return pool.map(convert, identities, chunksize=chunk)
+    return _common.map_identities(convert, identities, jobs, min_parallel=1000)
 
 
 _variant = _common.variant
