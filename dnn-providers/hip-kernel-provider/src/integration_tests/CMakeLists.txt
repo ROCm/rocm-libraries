@@ -87,8 +87,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         IntegrationGpuGfx950AttentionDenseKnobs.cpp Gfx950AttentionDense
         IntegrationGpuGfx950AttentionUnifiedKnobs.cpp
             Gfx950AttentionUnified2D,Gfx950AttentionUnified3D
+        IntegrationGpuGfx950AttentionUnifiedMetadataFill.cpp
+            Gfx950AttentionUnified2D,Gfx950AttentionUnified3D
         IntegrationGpuGfx942AttentionUnified3dKnobs.cpp Gfx942AttentionUnified3d
+        IntegrationGpuGfx942AttentionUnified3dMetadataFill.cpp Gfx942AttentionUnified3d
         IntegrationGpuGfx942AttentionUnified2DKnobs.cpp Gfx942AttentionUnified2D
+        IntegrationGpuGfx942AttentionUnified2DMetadataFill.cpp Gfx942AttentionUnified2D
         IntegrationGpuGfx942AttentionDenseKnobs.cpp Gfx942AttentionDense
     )
     while(_knob_suites)
@@ -144,6 +148,32 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                            "${_source} runs on, so it is not built.")
         endif()
     endwhile()
+    # Building and destroying a plan of each unified attention engine while another thread
+    # holds a global-mode stream capture. One source for all four engines: it is compiled when
+    # the product offers any of them, and one define per offered engine tells it which cases to
+    # register, so an engine the product leaves out never has a case that fails plan creation.
+    # Each case still skips on a device its engine does not serve.
+    set(_hkp_unified_capture_offered FALSE)
+    set(_hkp_unified_capture_engines
+        Gfx942AttentionUnified2D Gfx942AttentionUnified3d
+        Gfx950AttentionUnified2D Gfx950AttentionUnified3D)
+    set(_hkp_unified_capture_defines)
+    foreach(_engine IN LISTS _hkp_unified_capture_engines)
+        hkp_product_offers_engine(_offers "hipkernel:${_engine}")
+        if(_offers)
+            set(_hkp_unified_capture_offered TRUE)
+            string(TOUPPER "${_engine}" _engine_upper)
+            list(APPEND _hkp_unified_capture_defines "HKP_TEST_UNIFIED_CAPTURE_${_engine_upper}=1")
+        endif()
+    endforeach()
+    if(_hkp_unified_capture_offered AND HIPDNN_ENABLE_SDPA)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuUnifiedAttentionPlanBuildCapture.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE ${_hkp_unified_capture_defines}
+        )
+    endif()
     # The packaged convolution suites follow the same rule as the knobs suite above, one
     # define per engine: the AOT-instance engine is its own product bundle. The AOT seed
     # is test content of this build's own integration root, so its gate is arch-aware
@@ -210,6 +240,16 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         )
         target_compile_definitions(hip_kernel_provider_integration_tests
             PRIVATE HKP_TEST_GFX1250_CONV_FWD_AOT=1
+        )
+    endif()
+    # The wgrad AOT-instance engine is a product bundle of its own, gated like the dgrad one.
+    hkp_product_offers_engine(_hkp_conv_wgrad_aot_bundle "hipkernel:Gfx950ConvWgradAot")
+    if(_hkp_conv_wgrad_aot_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx950ConvWgrad.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_GFX950_CONV_WGRAD_AOT=1
         )
     endif()
     # The hipkernel:AttentionGeneralBwd device suites: compiled whenever the product carries

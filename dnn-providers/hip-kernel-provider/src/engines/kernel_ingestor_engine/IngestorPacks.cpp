@@ -24,6 +24,7 @@ const std::vector<IngestorPack>& ingestorPacks()
          nullptr},
         {"hipkernel:ConvFwd", &registerConvFwdSymbols, &resetConvFwdModuleCache},
         // The HIP MLOps operations (packs/hip_mlops/), one engine per primary operation.
+        {"hipkernel:PRelu", &registerHipMlopsPreluSymbols, nullptr},
         {"hipkernel:ResampleFwd", &registerHipMlopsResampleFwdSymbols, nullptr},
         {"hipkernel:ResampleBwd", &registerHipMlopsResampleBwdSymbols, nullptr},
         {"hipkernel:LayernormFwd", &registerHipMlopsLayernormFwdSymbols, nullptr},
@@ -114,6 +115,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:Gfx1250ConvDgradAot",
          &registerGfx1250ConvDgradAotSymbols,
          &resetGfx1250ConvDgradAotModuleCache},
+        {"hipkernel:Gfx950ConvWgradAot",
+         &registerGfx950ConvWgradAotSymbols,
+         &resetGfx950ConvWgradAotModuleCache},
     };
     return s_packs;
 }

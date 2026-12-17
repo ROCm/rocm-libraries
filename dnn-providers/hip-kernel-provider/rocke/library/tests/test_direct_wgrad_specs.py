@@ -450,10 +450,11 @@ def test_slab_fold_launch_refuses_a_partial_quad_and_a_scratch_past_2gib():
 
 
 def test_reserved_parity_indices_are_refusals(monkeypatch):
-    """Parity configs 433..449, 464..496 and 506..526 of conv_direct_grouped_emit.py are
-    held for sibling changes: the emitter refuses them with ValueError (a builder-style
+    """Parity configs 467..496 and 506..526 of conv_direct_grouped_emit.py are
+    unassigned: the emitter refuses them with ValueError (a builder-style
     refusal the gates accept), not the "unknown config" exit that ends the
-    family, so the fold block shapes from 450 stay reachable."""
+    family, so the pp_sched block from 497 and the flex helpers from 527 stay
+    reachable."""
     import importlib.util
     from pathlib import Path
 
@@ -464,22 +465,26 @@ def test_reserved_parity_indices_are_refusals(monkeypatch):
     emit = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(emit)
 
-    assert emit._RESERVED_CFG_BASE == 433
+    assert emit._WGRAD_SK_CFG_BASE == 427
+    assert emit._RESERVED_END_CFG_BASE == 467
     assert emit._FOLD_KNOB_CFG_BASE == 450
     assert emit._spec(426)[0] == "dw_dgrad_stream"
     assert emit._spec(427)[0] == "wgrad"
-    for idx in (433, 436, 449):
-        with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
-            emit._spec(idx)
+    assert emit._spec(432)[0] == "wgrad"
+    assert emit._spec(433)[0] == "spatial"
+    assert emit._spec(449) is not None
     assert emit._spec(450)[0] == "dw_wgrad_fold"
     assert emit._DW_ADIR_CFG_BASE == 461
     assert emit._spec(461)[0] == "dw_wgrad_mfma"
-    # 464..496 and 506..526 belong to other open changes to the emitter: refused
-    # too, so this change's pp_sched block (497..505) and the flex helper block
-    # from 527 stay reachable.
+    assert emit._SPATIAL_DOT2_CFG_BASE == 464
+    assert emit._spec(464)[0] == "spatial"
+    assert emit._spec(466)[0] == "spatial"
+    # 467..496 and 506..526 are unassigned: refused, so the pp_sched block
+    # (497..505) and the flex helper block from 527 stay reachable.
     assert emit._WGRAD_PPS_CFG_BASE == 497
     assert emit._spec(497)[0] == "wgrad_tiled"
-    for idx in (464, 496, 506, 526):
+    assert emit._spec(505)[0] == "wgrad_tiled"
+    for idx in (467, 496, 506, 526):
         with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
             emit._spec(idx)
     assert emit._spec(527) is not None

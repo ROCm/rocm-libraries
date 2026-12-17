@@ -94,6 +94,7 @@ common = [
     ".github/workflows/pr-org-label.yml",
     ".github/workflows/pre-commit.yml",
     ".github/workflows/shared-ctest-ci.yml",
+    ".github/workflows/therock-multi-arch-ci-nightly.yml",
     ".github/workflows/therock-multi-arch-ci-asan.yml",
     ".github/workflows/update-docs.yml",
     ".github/gfx1250-hw-ci-paths.toml",

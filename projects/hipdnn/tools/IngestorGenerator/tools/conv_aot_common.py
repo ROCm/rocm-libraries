@@ -16,6 +16,7 @@ from __future__ import annotations
 import collections
 import dataclasses
 import json
+import multiprocessing
 import os
 import re
 import sys
@@ -45,6 +46,22 @@ def default_jobs() -> int:
     Windows' ``ProcessPoolExecutor`` accepts."""
     cpus = os.cpu_count() or 1
     return min(cpus, 61) if sys.platform == "win32" else cpus
+
+
+def map_identities(convert, identities: list, jobs: int = 1, min_parallel: int = 200):
+    """``[convert(identity) for identity in identities]``, in order, over
+    ``jobs`` forked worker processes; serially for ``jobs <= 1``, fewer than
+    ``min_parallel`` identities, or where ``fork`` is not available. The
+    config generators' one copy of their ``instance_specs`` fan-out."""
+    if (
+        jobs <= 1
+        or len(identities) < min_parallel
+        or "fork" not in multiprocessing.get_all_start_methods()
+    ):
+        return [convert(identity) for identity in identities]
+    chunk = max(1, len(identities) // (jobs * 8))
+    with multiprocessing.get_context("fork").Pool(jobs) as pool:
+        return pool.map(convert, identities, chunksize=chunk)
 
 
 def bind_rocke(rocke_root: Path) -> None:

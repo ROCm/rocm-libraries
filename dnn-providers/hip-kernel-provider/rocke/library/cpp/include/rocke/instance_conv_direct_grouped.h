@@ -435,9 +435,15 @@ bool rocke_direct_conv_32c_is_valid_spec(const rocke_direct_conv_32c_spec_t* spe
  *      block_waves: int = 1
  *      wave_size: int = 64
  *      cpl: int = 1          # channels per lane (1, 2 or 4)
+ *      stride_skip: bool = False   # cpl > 1, stride > 1: output-row accs only
+ *      block_h: int = 0            # cpl > 1: output rows per block (0 = whole image)
  *
  *  cpl > 1 packs `cpl` adjacent channels per lane: cpl-wide vector loads and
  *  stores, taps as packed <2 x f32> FMAs over channel pairs.
+ *  stride_skip reduces the accumulator rows from KH to ceil(KH / stride),
+ *  keeping only slots that will be output rows, so wider tiles fit in registers.
+ *  block_h > 0 splits the image into row blocks (z = n * ceil(Ho / block_h) +
+ *  row block) for launches where whole-image blocks leave most SIMDs idle.
  * ===================================================================== */
 typedef struct rocke_direct_depthwise_spec
 {
@@ -447,6 +453,8 @@ typedef struct rocke_direct_depthwise_spec
     int block_waves; /* default 1  */
     int wave_size; /* default 64 */
     int cpl; /* default 1  */
+    bool stride_skip; /* default false; cpl > 1 and stride > 1 required when true */
+    int block_h; /* default 0; cpl > 1 required when > 0 */
 } rocke_direct_depthwise_spec_t;
 
 rocke_direct_depthwise_spec_t rocke_direct_depthwise_spec_default(void);
@@ -454,6 +462,8 @@ rocke_direct_depthwise_spec_t rocke_direct_depthwise_spec_default(void);
 int rocke_direct_depthwise_threads_per_block(const rocke_direct_depthwise_spec_t* spec);
 /* @property block_ch -> block_waves * wave_size * cpl */
 int rocke_direct_depthwise_block_ch(const rocke_direct_depthwise_spec_t* spec);
+/* @property acc_rows -> ceil(KH / stride) if stride_skip else KH */
+int rocke_direct_depthwise_acc_rows(const rocke_direct_depthwise_spec_t* spec);
 rocke_status_t rocke_direct_depthwise_kernel_name(const rocke_direct_depthwise_spec_t* spec,
                                                   char* out,
                                                   size_t out_cap);
@@ -548,7 +558,20 @@ typedef struct rocke_direct_depthwise_spatial_spec
     /* dot2: pack 16-bit weight & input tap pairs onto arith.fdot2 (gfx950).
      * Appended last so existing aggregate initialisers keep their layout. */
     bool dot2; /* default false */
+    /* Stride-1 depthwise dgrad as a forward pass over the 180-degree rotated
+     * filter, reading dY and writing dX through the dgrad kernarg block
+     * (Python: DirectDepthwiseSpatialSpec.dgrad). Default 0. */
+    int dgrad;
+    /* Output rows per block on grid y, 0 = the whole image (Python:
+     * DirectDepthwiseSpatialSpec.row_tile); exclusive with block_h. A block
+     * streams (row_tile - 1) * stride + KH input rows. Default 0. */
+    int row_tile;
 } rocke_direct_depthwise_spatial_spec_t;
+
+/* Refusal of a spec that sets both block_h and row_tile (Python:
+ * _SPATIAL_BH_RT_REASON). */
+#define ROCKE_DCONV_DW_SPATIAL_BH_RT_REASON \
+    "block_h (grid z) and row_tile (grid y) are exclusive; set at most one"
 
 rocke_direct_depthwise_spatial_spec_t rocke_direct_depthwise_spatial_spec_default(void);
 int rocke_direct_depthwise_spatial_n_w_per_wave(const rocke_direct_depthwise_spatial_spec_t* spec);

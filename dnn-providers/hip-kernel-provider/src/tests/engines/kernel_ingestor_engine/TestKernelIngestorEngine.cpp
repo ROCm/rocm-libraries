@@ -740,6 +740,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.standalone_pointwise.dispatch.v1",
         "hipkernel.batchnorm_inference_pointwise.dispatch",
         // The HIP MLOps engines, one pack table row each.
+        "hipkernel.prelu.dispatch",
         "hipkernel.resample_fwd.dispatch",
         "hipkernel.resample_bwd.dispatch",
         "hipkernel.layernorm_fwd.dispatch",
@@ -754,6 +755,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx942_conv_dgrad_aot.dispatch",
         "hipkernel.gfx1250_conv_dgrad_aot.dispatch",
         "hipkernel.gfx942_attention_unified3d.dispatch",
+        "hipkernel.standalone_pointwise.dispatch.v2",
 
 #ifdef HIPDNN_ENGINE_FLYDSL
         // FlyDSL's packs, compiled in whenever the production root has FlyDSL content.
@@ -782,9 +784,11 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx942_attention_dense.dispatch",
         "hipkernel.gfx1151_wmma_attention.dispatch",
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",
+        "hipkernel.gfx950_conv_wgrad_aot.dispatch",
         "hipkernel.attention_general_bwd.main_dispatch",
     };
-    EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size())
+    // Standalone pointwise retains the v1 handler for saved plans.
+    EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size() + 1)
         << "add the dispatch symbol of each new pack to this list";
 #ifdef HIPDNN_ENGINE_FLYDSL
     // The slot handlers beside the first slot's, which a pack above stands for. The census

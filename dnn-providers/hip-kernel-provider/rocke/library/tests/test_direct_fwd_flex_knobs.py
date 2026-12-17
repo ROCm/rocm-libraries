@@ -513,7 +513,9 @@ def test_tiled_transpose_builds_and_launches_in_tiles():
 
 def _flex_labels():
     """Labels of the gfx950 flex family and its helpers over forward and
-    dgrad, both dtypes, by algorithm."""
+    dgrad, both dtypes, by algorithm. The strided dgrad pass is a Python-only
+    family (``PYTHON_ONLY_DIRECT_VARIANTS``: no provider-pack mirror yet), so
+    the walk is the benchmark sweep's ``python_only=True`` grid."""
     from benchmarks.common import direct_kernel_sweep as dks
     from rocke.core.arch import ArchTarget
 
@@ -522,7 +524,11 @@ def _flex_labels():
     jobs = []
     for dtype in ("fp16", "bf16"):
         for job in dks.enumerate_direct_jobs(
-            arch="gfx950", target=target, directions=("fwd", "dgrad"), dtype=dtype
+            arch="gfx950",
+            target=target,
+            directions=("fwd", "dgrad"),
+            dtype=dtype,
+            python_only=True,
         ):
             ident = job.identity
             if ident.algorithm in (_FWD, _DGRAD, _TRANSPOSE, _SPLIT_REDUCE):

@@ -38,6 +38,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx1250ConvFwdGeometry.hpp"
@@ -70,6 +71,8 @@ namespace gfx1250 = gfx1250_conv_fwd;
 
 namespace
 {
+
+using conv_aot::findTensor;
 
 /// One forward AOT engine of this pack: the device it runs on and the names it registers.
 struct Engine
@@ -205,13 +208,6 @@ struct ConvLaunch
     // NOLINTNEXTLINE(readability-redundant-member-init)
     conv_nchw::Staging staging = {};
 };
-
-const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    const auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
 
 using conv_aot::hasSpatialRankTwo;
 using conv_aot::isDeviceTensor;

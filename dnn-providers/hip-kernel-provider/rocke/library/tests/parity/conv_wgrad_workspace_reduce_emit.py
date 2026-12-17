@@ -17,6 +17,9 @@
 #   4  -- fp16 output, wg_M=64, wg_N=576, gfx942
 #   5  -- bf16 output, wg_M=32, wg_N=72,  gfx950
 #   6  -- fp16 output, custom tile_m=8, tile_n=32, gfx950
+#   7  -- fp16 output, ws_replicas=1 (fold elided), wg_M=64, wg_N=576, gfx950
+#   8  -- bf16 output, ws_replicas=4, wg_M=32, wg_N=72, gfx950
+#   9  -- bf16 output, ws_replicas=1 (fold elided), wg_M=64, wg_N=576, gfx950
 from kernels.common.conv_wgrad_workspace_reduce import (
     WgradReduceSpec,
     build_conv_wgrad_workspace_reduce,
@@ -115,6 +118,17 @@ def _spec(idx: int):
                 problem=_make_problem(32, 72),
                 dtype_d="bf16",
                 ws_replicas=4,
+            ),
+            "gfx950",
+        )
+    if idx == 9:
+        # ws_replicas=1 at bf16: the pure cast a wide-dW direct_wgrad_tiled
+        # instance runs its fp32 workspace through (config 7's fp16 twin).
+        return (
+            WgradReduceSpec(
+                problem=_make_problem(64, 576),
+                dtype_d="bf16",
+                ws_replicas=1,
             ),
             "gfx950",
         )
