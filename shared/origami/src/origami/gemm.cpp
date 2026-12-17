@@ -2312,7 +2312,10 @@ static double compute_epilogue_latency_cdna5(const problem_t& problem,
     double device = soft_min(writers * wgp_rate, ceiling * scale, h::GFX1250_STORE_SHARPNESS);
     if (nonswap)
       return bytes / (device * nonswap_line_eff(static_cast<double>(rows) * elem_bytes) / writers);
-    return bytes / device * writers;
+    // Experimental tuning: narrow 2B (SVW=1, SourceSwap=1) stores issue 8x more store
+    // instructions than 16B (SVW=8) stores and run ~15-29 us slower on gfx1250.
+    const double narrow_store_penalty = (lane_bytes <= 2.0) ? 1.5 : 1.0;
+    return bytes / device * writers * narrow_store_penalty;
   };
   // Extra time of a wave's edge-path store instruction of `lane_bytes` per lane, cycles.
   auto edge_extra_clk = [&](double lane_bytes) {
@@ -2843,7 +2846,11 @@ static double tile_latency_impl(const problem_t&      problem,
   // the part that outlasts both the floor and the MFMA work is exposed.
   const double L_lds_read   = compute_local_read_latency(problem, hardware, config);
   const double L_lds_floor  = compute_local_read_latency(problem, hardware, config, true);
-  const double L_local_read = std::max(0.0, L_lds_read - std::max(L_compute, L_lds_floor));
+  // Experimental tuning: expose a small fraction (5%) of LDS-read latency on gfx1250
+  // so unbalanced wave layouts (e.g. 1x4 with higher L_lds_read) don't tie balanced 2x2 waves.
+  const double L_local_read =
+      std::max(0.0, L_lds_read - std::max(L_compute, L_lds_floor)) +
+      (hardware.is_cdna5() ? 0.05 * L_lds_read : 0.0);
 
   // ---------------------------------------------------------------------------
   // Workgroup co-residency.  The MFMA-only L_compute spreads a tile's MFMAs over
