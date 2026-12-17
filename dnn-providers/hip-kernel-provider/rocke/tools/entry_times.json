@@ -185,6 +185,9 @@
       "Linux gfx94X TheRock Multi-Arch CI run 49180144205 at 55028f9388e, 2026-12-14, hipkernelprovider shards 3/4 and 4/4": [
         "rocke_library_gpu_pytest"
       ],
+      "CI run 49805204955, head 7820bd55e42, 2026-12-16": [
+        "rocke_conv_direct_nchw_host"
+      ],
       "Linux: the CI-recorded seconds of each entry scaled by its test count, which grew with the gfx1250 conv engines and the SDPA merge (an estimate, not a measurement; replace it from the first CI run of these tests)": [
         "rocke_differential_golden_canonical",
         "rocke_differential_golden_ll",
@@ -226,6 +229,7 @@
       "rocke_conv_direct_fwd_pp_mfma_host": 0.0,
       "rocke_conv_direct_fwd_rr_mfma_host": 0.0,
       "rocke_conv_direct_fwd_tap1d_mfma_host": 0.0,
+      "rocke_conv_direct_nchw_host": 0.0,
       "rocke_conv_direct_pp_mfma_host": 0.0,
       "rocke_conv_direct_wgrad_refusals_host": 0.01,
       "rocke_conv_gpu_gfx942_pytest": 17.7,
@@ -1120,6 +1124,9 @@
       "Windows gfx110X CI test jobs (Test hipkernelprovider, shards 1/4, 2/4 and 4/4) of rocm-libraries PR 16875 at 8d7171abc4b (TheRock Multi-Arch CI run 46425097415), standard tier, 2026-11-30": [
         "rocke_conv_implicit_gemm_dgrad_spec_guards"
       ],
+      "CI run 49805204955, head 7820bd55e42, 2026-12-16": [
+        "rocke_conv_direct_nchw_host"
+      ],
       "Windows gfx110X TheRock Multi-Arch CI run 49584376737 at 313025f0023, 2026-12-15, hipkernelprovider shards": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
@@ -1148,6 +1155,7 @@
       "rocke_conv_direct_fwd_pp_mfma_host": 0.12,
       "rocke_conv_direct_fwd_rr_mfma_host": 0.18,
       "rocke_conv_direct_fwd_tap1d_mfma_host": 0.18,
+      "rocke_conv_direct_nchw_host": 0.01,
       "rocke_conv_direct_pp_mfma_host": 0.08,
       "rocke_conv_direct_wgrad_refusals_host": 0.12,
       "rocke_conv_gpu_gfx942_pytest": 0.66,

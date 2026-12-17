@@ -5,7 +5,8 @@
  * native-NCHW direct dgrad convolution builder in
  * library/kernels/common/conv_direct_nchw_dgrad.py.
  *
- * A dense (groups == 1) backward-data pass that consumes dY in NKHW and
+ * A dense (groups == 1; the grouped binaries: groups > 1, not depthwise)
+ * backward-data pass that consumes dY in NKHW and
  * produces dX in NCHW directly (no host transpose of the activations),
  * via the stride-phase direct dgrad algorithm: the dX grid is split into its
  * S x S stride phases, each phase a small dense stride-1 correlation of dY.
@@ -62,6 +63,11 @@ extern "C" {
  *      wave_size: int = 64
  *      lds_pad: int = 8
  *      stage_group: int = 8
+ *      w_tail: bool = False
+ *      c_tail: bool = False
+ *      c_mask: bool = False
+ *      grouped: bool = False
+ *      row_bands: bool = False
  * ===================================================================== */
 typedef struct rocke_direct_nchw_dgrad_spec
 {
@@ -77,14 +83,32 @@ typedef struct rocke_direct_nchw_dgrad_spec
     int wave_size; /* default 64  */
     int lds_pad; /* default 8   */
     int stage_group; /* default 8   */
+    /* Rows with Wo % 8 != 0 (and only those): staged dY elements at or past
+     * column Wo are zeroed at commit time; with Wo odd the tiles that hold
+     * the dX of dY's last element add its products after the epilogue. */
+    bool w_tail; /* default false */
+    /* Rows with K % ck != 0 (and only those): ceil(K / ck) chunks, the loads
+     * of dY / W channels at or past K read zero. */
+    bool c_tail; /* default false */
+    /* Rows with K % 8 != 0 (and only those): as c_tail, every dY channel
+     * load masked on its own, W repacked with K zero-padded to 8. */
+    bool c_mask; /* default false */
+    /* Rows with groups > 1 (not depthwise): every group's C tiles in the grid
+     * (group-major), C / K per group from the p_groups kernarg. */
+    bool grouped; /* default false */
+    /* Dilated filters (dil_h > 1, stride 1): stage the KH bands of tile_i dY
+     * rows the taps read instead of the whole dilated row span. */
+    bool row_bands; /* default false */
 } rocke_direct_nchw_dgrad_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
 rocke_direct_nchw_dgrad_spec_t rocke_direct_nchw_dgrad_spec_default(void);
 
 /* kernel_name(): kernel_name_join(name, f"f{KH}x{KW}s{stride}p{PAD}",
- * f"t{tile_i}x{tile_j}x{tile_c}", f"ck{ck}", f"w{waves_m}x{waves_n}",
- * f"a{atom}", f"g{stage_group}", f"lp{lds_pad}", "bf16" (if bf16)). */
+ * f"d{dil_h}x{dil_w}" (if dilated), f"t{tile_i}x{tile_j}x{tile_c}", f"ck{ck}",
+ * f"w{waves_m}x{waves_n}", f"a{atom}", f"g{stage_group}", f"lp{lds_pad}",
+ * "wt" (if w_tail), "ct" (if c_tail), "cm" (if c_mask), "gr" (if grouped),
+ * "rb" (if row_bands), "bf16" (if bf16)). */
 rocke_status_t rocke_direct_nchw_dgrad_kernel_name(const rocke_direct_nchw_dgrad_spec_t* spec,
                                                    char* out,
                                                    size_t out_cap);

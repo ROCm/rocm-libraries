@@ -153,10 +153,12 @@ def test_direct_parse_rejects_mode_value_as_keyword():
 def test_direct_parse_rejects_per_axis_stride_or_padding(geom, what):
     from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
+    # Grouped, not depthwise: the native-NCHW depthwise forward takes a column
+    # padding of its own (test_conv_direct_nchw_dw_fwd).
     with pytest.raises(ValueError, match=f"one {what} for both axes"):
         parse_miopen_cmd_direct(
             "MIOpenDriver convfp16 -n 2 -c 64 -H 16 -W 16 -k 64 -y 3 -x 3 "
-            f"{geom} -g 64 -F 1"
+            f"{geom} -g 16 -F 1"
         )
 
 
@@ -180,11 +182,23 @@ def test_direct_parse_takes_column_padding_for_depthwise_wgrad(forw):
     assert (problem.pad_w, problem.PAD_W) == (15, 15)
 
 
-def test_direct_parse_refuses_column_padding_for_strided_depthwise_wgrad():
+def test_direct_parse_takes_column_padding_for_strided_depthwise_wgrad():
+    """A strided depthwise wgrad keeps its column padding (the native-NCHW
+    depthwise wgrad takes any stride); a strided grouped one does not."""
     from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
+    problem, _, _ = parse_miopen_cmd_direct(_DW_1X31.format(u=2, f=4))
+    assert (problem.stride, problem.pad_w) == (2, 15)
     with pytest.raises(ValueError, match="one padding for both axes"):
-        parse_miopen_cmd_direct(_DW_1X31.format(u=2, f=4))
+        parse_miopen_cmd_direct(_DW_1X31.format(u=2, f=4).replace("-g 64", "-g 16"))
+
+
+# Dense, dilated, stride 2, a column padding of its own: the forward takes it
+# (the flattened-pixel MFMA forward), the wgrad does not.
+_DILATED_S2 = (
+    "MIOpenDriver convfp16 -n 2 -c 64 -H 20 -W 20 -k 64 -y 3 -x 3 "
+    "-p 2 -q 1 -u 2 -v 2 -l 2 -j 2 -g 1 -F {f}"
+)
 
 
 def test_direct_parse_padding_gate_follows_requested_directions():
@@ -192,38 +206,37 @@ def test_direct_parse_padding_gate_follows_requested_directions():
     gate checks the directions that will run, not the -F one."""
     from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
-    # -F 1 (fwd) alone refuses the depthwise 1x31 column padding at stride 1 ...
+    # -F 1 (fwd) keeps the column padding ...
+    assert parse_miopen_cmd_direct(_DILATED_S2.format(f=1))[0].pad_w == 1
+    # ... a wgrad run of the same command refuses it,
     with pytest.raises(ValueError, match="one padding for both axes"):
-        parse_miopen_cmd_direct(_DW_1X31.format(u=1, f=1))
-    # ... a wgrad run of the same command keeps it,
-    problem, _, _ = parse_miopen_cmd_direct(_DW_1X31.format(u=1, f=1), ("wgrad",))
-    assert problem.pad_w == 15
-    # and a -F 4 command that is also asked for fwd is refused again.
+        parse_miopen_cmd_direct(_DILATED_S2.format(f=1), ("wgrad",))
+    # and a -F 4 command refuses it unless it is asked for fwd only.
     with pytest.raises(ValueError, match="one padding for both axes"):
-        parse_miopen_cmd_direct(_DW_1X31.format(u=1, f=4), ("wgrad", "fwd"))
-    # The default (no directions) is unchanged.
-    assert parse_miopen_cmd_direct(_DW_1X31.format(u=1, f=4))[0].pad_w == 15
+        parse_miopen_cmd_direct(_DILATED_S2.format(f=4))
+    problem, _, _ = parse_miopen_cmd_direct(_DILATED_S2.format(f=4), ("fwd",))
+    assert problem.pad_w == 1
 
 
 _DILATED = (
     "MIOpenDriver convfp16 -n 2 -c 64 -H 20 -W 20 -k 64 -y 3 -x 3 "
-    "-p 2 -q 2 -u 1 -v 1 -l 2 -j 2 -g 1 -F {f}"
+    "-p 2 -q 2 -u 1 -v 1 -l 2 -j 2 -g {g} -F {f}"
 )
 
 
 def test_direct_parse_dilation_gate_follows_requested_directions():
     """--run-from-cache --directions overrides -F, so the dilation gate
-    checks the directions that will run, not the -F one."""
+    checks the directions that will run, not the -F one. Every direction takes
+    an ungrouped dilated problem (the native-NCHW families compute the dgrad
+    and the wgrad); a grouped one is refused whatever runs."""
     from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
-    # -F 1 (fwd) is fine, but a wgrad run of the same command is refused,
-    parse_miopen_cmd_direct(_DILATED.format(f=1))
-    with pytest.raises(ValueError, match="dilated convolution only"):
-        parse_miopen_cmd_direct(_DILATED.format(f=1), ("wgrad",))
-    # and a -F 4 command that is asked for fwd only parses.
-    with pytest.raises(ValueError, match="dilated convolution only"):
-        parse_miopen_cmd_direct(_DILATED.format(f=4))
-    parse_miopen_cmd_direct(_DILATED.format(f=4), ("fwd",))
+    for f in (1, 2, 4):
+        parse_miopen_cmd_direct(_DILATED.format(f=f, g=1))
+    parse_miopen_cmd_direct(_DILATED.format(f=1, g=1), ("wgrad",))
+    for f, dirs in ((1, ()), (4, ()), (4, ("fwd",)), (1, ("wgrad",))):
+        with pytest.raises(ValueError, match="dilated convolution only"):
+            parse_miopen_cmd_direct(_DILATED.format(f=f, g=2), dirs)
 
 
 def test_per_axis_pad_variants_name_every_per_axis_variant():
@@ -254,26 +267,46 @@ def test_per_axis_pad_variants_name_every_per_axis_variant():
         "direct_fwd_flex_mfma",
         "direct_dgrad_wmma",
     )
-    assert variants("dgrad") == ("direct_fwd_flex_mfma", "direct_dgrad_wmma")
-    assert variants("dgrad", stride=2) == ("direct_dgrad_flex_mfma",)
-    assert variants("wgrad", **dw) == ("direct_depthwise_wgrad_wmma",)
-    assert variants("wgrad", stride=2, **dw) == ()
+    assert variants("dgrad") == (
+        "direct_fwd_flex_mfma",
+        "direct_nchw_dgrad",
+        "direct_nchw_patch_dgrad",
+        "direct_dgrad_wmma",
+    )
+    assert variants("dgrad", stride=2) == (
+        "direct_dgrad_flex_mfma",
+        "direct_nchw_dgrad",
+        "direct_nchw_patch_dgrad",
+    )
+    assert variants("wgrad", **dw) == (
+        "direct_nchw_dw_wgrad",
+        "direct_depthwise_wgrad_wmma",
+    )
+    assert variants("wgrad", stride=2, **dw) == ("direct_nchw_dw_wgrad",)
     assert variants("fwd", KH=1, PAD=0) == (
         "direct_fwd_flex_mfma",
         "direct_fwd_tap1d_mfma",
         "direct_fwd_smallk_wmma",
         "direct_fwd_smallk_mfma",
         "direct_fwd_wmma",
+        "direct_nchw_fwd",
+        "direct_nchw_patch_fwd",
     )
     assert variants("fwd", stride=2, KH=1, PAD=0, one_d=True) == (
         "direct_fwd_flex_mfma",
         "direct_fwd_wmma",
+        "direct_nchw_fwd",
+        "direct_nchw_patch_fwd",
     )
     assert variants("fwd", groups=2, cpg=32, kpg=32) == ()
-    assert variants("wgrad") == ("direct_wgrad_tiled",)
+    assert variants("wgrad") == (
+        "direct_wgrad_tiled",
+        "direct_nchw_wgrad",
+        "direct_nchw_patch_wgrad",
+    )
     assert variants("wgrad", groups=2, cpg=32, kpg=32) == ()
     named = set(variants("dgrad", **dw) + variants("wgrad", **dw))
-    named |= set(variants("fwd", KH=1, PAD=0) + variants("fwd"))
+    named |= set(variants("fwd", KH=1, PAD=0) + variants("fwd") + variants("fwd", **dw))
     named |= set(variants("dgrad", stride=2) + variants("wgrad"))
     assert named == set(PER_AXIS_PAD_VARIANTS)
 

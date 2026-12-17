@@ -64,6 +64,9 @@ lives with them. `pooling.py` is a platform instance documented in `instances/sm
 | `conv_direct_fwd_flex_mfma.py` | `FwdFlexMfmaSpec` (gfx950 flattened-pixel implicit-GEMM forward, any filter/stride/dilation/padding; also serves dgrad: stride 1 via the forward of the transposed problem, strided in one launch) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_rr_mfma.py` | `FwdRrMfmaSpec`, `FwdRrWfmtSpec` (gfx950 rows-in-registers 3x3 / 3x1 forward and its weight-format helper) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_tap1d_mfma.py` | `FwdTap1dMfmaSpec` (gfx950 1-D tap-reuse `1 x S` forward, any width dilation) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_nchw_fwd.py`, `conv_direct_nchw_fwd_smallk.py`, `conv_direct_nchw_dgrad.py`, `conv_direct_nchw_wgrad.py` | `DirectNchwFwdSpec`, `DirectNchwDgradSpec`, `DirectNchwWgradSpec` (gfx950 native-NCHW direct conv) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_nchw_dw_fwd.py`, `conv_direct_nchw_dw_bwd.py` | `DirectNchwDwFwdSpec`, `DirectNchwDwDgradSpec`, `DirectNchwDwWgradSpec` (gfx950 native-NCHW depthwise) | `library/kernels/conv/docs/convolution.md` |
+| `conv_direct_nchw_patch.py` | `DirectNchwPatchFwdSpec`, `DirectNchwPatchDgradSpec`, `DirectNchwPatchWgradSpec` (gfx950 native-NCHW strided patches) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_dw_fwd_wmma.py` | `DwFwdWmmaSpec` (gfx1250 Toeplitz WMMA depthwise forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_gstream_wmma.py` | `FwdGstreamWmmaSpec` (gfx1250 small-group forward) | `library/kernels/conv/docs/convolution.md` |
 | `conv_direct_fwd_tapouter_wmma.py` | `DirectFwdTapOuterSpec` (gfx1250 forward of large dilations) | `library/kernels/conv/docs/convolution.md` |

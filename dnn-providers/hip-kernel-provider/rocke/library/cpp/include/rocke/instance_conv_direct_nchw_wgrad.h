@@ -5,7 +5,8 @@
  * native-NCHW direct wgrad (backward-weight) convolution builder in
  * library/kernels/common/conv_direct_nchw_wgrad.py.
  *
- * A dense (groups == 1) backward-weight pass that consumes X in NCHW and dY
+ * A dense (groups == 1; the grouped binaries: groups > 1, not depthwise)
+ * backward-weight pass that consumes X in NCHW and dY
  * in NKHW and produces dW in KCYX directly (no host transpose of either
  * activation). A workgroup owns a tile_m x tile_c block of (k, c) for all the
  * filter taps of KH / y_groups filter rows and walks the spatial tiles of one
@@ -23,9 +24,12 @@
  *   build_direct_conv_nchw_wgrad(spec, arch)   rocke_build_direct_nchw_wgrad(_new)
  *   (+ convenience: build -> lower .ll)        rocke_direct_nchw_wgrad_lower_to_llvm
  *
- * Kernargs are this family's own ABI (dY, X, dW pointers, their byte sizes and
- * split), not the shared direct-conv kernarg block emit_direct_params emits
- * for the fwd/dgrad native-NCHW families.
+ * Kernargs are this family's own ABI (dY, X, dW pointers, their byte sizes,
+ * split, the runtime extents N, C, K, H, W, Ho, Wo, the magic-division pairs
+ * of the tile counts along Wo and Ho, and -- grouped binaries only -- the
+ * group count), not the shared direct-conv kernarg block emit_direct_params
+ * emits for the fwd/dgrad native-NCHW families. The filter, stride, padding
+ * (per axis) and dilation are baked.
  */
 #ifndef ROCKE_INSTANCE_CONV_DIRECT_NCHW_WGRAD_H
 #define ROCKE_INSTANCE_CONV_DIRECT_NCHW_WGRAD_H
@@ -67,6 +71,10 @@ extern "C" {
  *      lds_wpad: int = 0
  *      lds_buffers: int = 1        # 1 or 2
  *      atomic: bool = True
+ *      w_tail: bool = False
+ *      c_tail: bool = False
+ *      c_mask: bool = False
+ *      grouped: bool = False
  * ===================================================================== */
 typedef struct rocke_direct_nchw_wgrad_spec
 {
@@ -91,17 +99,33 @@ typedef struct rocke_direct_nchw_wgrad_spec
     int lds_wpad; /* default 0 */
     int lds_buffers; /* default 1 */
     bool atomic; /* default true */
+    /* Rows with W % 8 or Wo % 8 (and only those): staged elements past the
+     * row end are zeroed at commit time; with W (Wo) odd the workgroups
+     * whose tiles read the last element of X (dY) add its products to dW
+     * after the epilogue. */
+    bool w_tail; /* default false */
+    /* Rows with K % tile_m or C % tile_c (and only those): edge tiles load
+     * zeros past K / C and write no dW there. */
+    bool c_tail; /* default false */
+    /* Rows with C % 8 or K % 8 (and only those): as c_tail, every X channel
+     * load masked on its own; C may be odd ("direct" epilogue). */
+    bool c_mask; /* default false */
+    /* Rows with groups > 1 (not depthwise): every group's k tiles in the grid
+     * (group-major), a trailing groups kernarg. */
+    bool grouped; /* default false */
 } rocke_direct_nchw_wgrad_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
 rocke_direct_nchw_wgrad_spec_t rocke_direct_nchw_wgrad_spec_default(void);
 
-/* kernel_name(): kernel_name_join(name, problem.short(), f"t{tile_m}x{tile_c}",
+/* kernel_name(): kernel_name_join(name, f"f{KH}x{KW}s{stride}p{PAD}",
+ * f"d{dil_h}x{dil_w}" (if dilated), f"t{tile_m}x{tile_c}",
  * f"s{tile_h}x{tile_w}", f"w{waves_m}x{waves_c}x{waves_t}", f"g{stage_group}",
  * f"p{lds_pad}", f"yg{y_groups}" (if > 1), f"wpe{waves_per_eu}" (if set),
  * "oks" (if mfma_order == "ks"), "" / "nopf" (prefetch), "" / "noxcd"
  * (xcd_remap), "" / "edir" (epilogue), "k2r" (if kmap == "2row"),
  * f"wp{lds_wpad}" (if set), "db" (if lds_buffers == 2), "" / "st" (atomic),
+ * "wt" (if w_tail), "ct" (if c_tail), "cm" (if c_mask), "gr" (if grouped),
  * "bf16" (if bf16)). */
 rocke_status_t rocke_direct_nchw_wgrad_kernel_name(const rocke_direct_nchw_wgrad_spec_t* spec,
                                                    char* out,

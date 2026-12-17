@@ -143,9 +143,12 @@ inline bool check_positive(const PositiveKnob (&knobs)[N], char* reason, size_t 
     return true;
 }
 
-/* check_nchw_problem: 16-bit storage, one group, no dilation, stride 1 or 2. */
-inline bool
-    check_nchw_problem(const rocke_direct_conv_problem_t* p, char* reason, size_t reason_cap)
+/* check_nchw_problem: 16-bit storage, one group (the grouped binaries: more
+ * than one, not depthwise), stride 1 or 2, a dilated filter at stride 1 only. */
+inline bool check_nchw_problem(const rocke_direct_conv_problem_t* p,
+                               char* reason,
+                               size_t reason_cap,
+                               bool grouped = false)
 {
     if(!rocke_dwg::problem_dtype_ok(p))
     {
@@ -153,19 +156,34 @@ inline bool
             reason, reason_cap, "unsupported dtype %s (16-bit storage only)", p->dtype);
         return false;
     }
-    if(p->groups != 1)
+    if(grouped)
+    {
+        if(p->groups < 2)
+        {
+            rocke_spec_set_reason(reason, reason_cap, "grouped binaries serve groups > 1 only");
+            return false;
+        }
+        if(p->cpg < 2 || p->kpg < 2)
+        {
+            rocke_spec_set_reason(
+                reason, reason_cap, "grouped: depthwise (1 channel per group) not served");
+            return false;
+        }
+    }
+    else if(p->groups != 1)
     {
         rocke_spec_set_reason(reason, reason_cap, "groups==1 only");
-        return false;
-    }
-    if(p->dil_h != 1 || p->dil_w != 1)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "dilation is not supported");
         return false;
     }
     if(p->stride != 1 && p->stride != 2)
     {
         rocke_spec_set_reasonf(reason, reason_cap, "stride %d not supported (1 or 2)", p->stride);
+        return false;
+    }
+    bool dilated = p->dil_h != 1 || p->dil_w != 1;
+    if(dilated && (p->stride != 1 || p->dil_h < 1 || p->dil_w < 1))
+    {
+        rocke_spec_set_reason(reason, reason_cap, "a dilated filter takes stride 1 only");
         return false;
     }
     return true;
@@ -238,26 +256,36 @@ inline bool lds_fits(const rocke_arch_target_t* target, long long lds_bytes)
     return target != NULL && lds_bytes >= 0 && lds_bytes <= (long long)target->lds_capacity_bytes;
 }
 
-/* mfma_arch_reason: whether target can run an already-validated forward /
- * dgrad spec (its atom, wave size, block size and LDS). */
-inline bool mfma_arch_check(const rocke_arch_target_t* target,
-                            const char* arch,
-                            const char* atom_name,
-                            const Atom& atom,
-                            bool bf16,
-                            int wave_size,
-                            long long threads_per_block,
-                            long long lds_bytes,
-                            char* reason,
-                            size_t reason_cap)
+/* mma_reason: whether target has the tile x tile x k MFMA `atom_name` with
+ * fp32 accumulation for the 16-bit storage type (bf16 or f16). */
+inline bool mma_check(const rocke_arch_target_t* target,
+                      const char* arch,
+                      const char* atom_name,
+                      int tile,
+                      int k,
+                      bool bf16,
+                      char* reason,
+                      size_t reason_cap)
 {
     const char* ab = bf16 ? "bf16" : "f16";
-    if(!rocke_mma_catalog_has_shape(
-           &target->mma, "mma", ab, ab, "fp32", atom.tile, atom.tile, atom.k))
+    if(!rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", tile, tile, k))
     {
         rocke_spec_set_reasonf(reason, reason_cap, "missing mfma %s %s on %s", atom_name, ab, arch);
         return false;
     }
+    return true;
+}
+
+/* launch_arch_reason: whether target can launch a block of threads_per_block
+ * threads in waves of wave_size using lds_bytes of LDS -- the arch checks
+ * every native-NCHW family runs after its own validation. */
+inline bool launch_arch_check(const rocke_arch_target_t* target,
+                              int wave_size,
+                              long long threads_per_block,
+                              long long lds_bytes,
+                              char* reason,
+                              size_t reason_cap)
+{
     if(wave_size != target->wave_size)
     {
         rocke_spec_set_reason(reason, reason_cap, "wave size mismatch");
@@ -275,6 +303,76 @@ inline bool mfma_arch_check(const rocke_arch_target_t* target,
         return false;
     }
     return true;
+}
+
+/* mfma_arch_reason: whether target can run an already-validated forward /
+ * dgrad spec (its atom, wave size, block size and LDS). */
+inline bool mfma_arch_check(const rocke_arch_target_t* target,
+                            const char* arch,
+                            const char* atom_name,
+                            const Atom& atom,
+                            bool bf16,
+                            int wave_size,
+                            long long threads_per_block,
+                            long long lds_bytes,
+                            char* reason,
+                            size_t reason_cap)
+{
+    return mma_check(target, arch, atom_name, atom.tile, atom.k, bf16, reason, reason_cap)
+           && launch_arch_check(
+               target, wave_size, threads_per_block, lds_bytes, reason, reason_cap);
+}
+
+/* WideHalo: the wide-halo geometry of the dgrad and wgrad specs. A halo past
+ * kAlign columns (halo_l / halo_r: the window's columns left and right of the
+ * tile) is staged as whole kAlign-column runs, and the window starts col_lead
+ * columns into the far left run. */
+struct WideHalo
+{
+    bool wide;
+    int runs_l, runs_r;
+    int col_lead;
+};
+
+inline WideHalo wide_halo_of(int halo_l, int halo_r)
+{
+    WideHalo h;
+    h.wide = (halo_l > halo_r ? halo_l : halo_r) > kAlign;
+    h.runs_l = (halo_l + kAlign - 1) / kAlign;
+    h.runs_r = (halo_r + kAlign - 1) / kAlign;
+    h.col_lead = h.wide ? kAlign * h.runs_l - halo_l : 0;
+    return h;
+}
+
+/* tail_end_load: w_tail's re-read of the buffer's last element, a 2-byte
+ * load at nbytes - 2 (in range). */
+inline rocke_dwg::V
+    tail_end_load(const rocke_dwg::Em& e, bool bf16, rocke_dwg::V rsrc, rocke_dwg::V nbytes)
+{
+    rocke_dwg::V off = e.subi(nbytes, 2);
+    rocke_dwg::V k0 = e.ci(0);
+    return bf16 ? rocke_b_buffer_load_bf16(e.b, rsrc, off, k0)
+                : rocke_b_buffer_load_f16(e.b, rsrc, off, k0);
+}
+
+/* tail_has: whether the tile base .. base + size - 1 holds index count - 1. */
+inline rocke_dwg::V
+    tail_has(const rocke_dwg::Em& e, rocke_dwg::V base, int size, rocke_dwg::V count)
+{
+    rocke_dwg::V last = e.subi(count, 1);
+    rocke_dwg::V h1 = rocke_b_cmp_le(e.b, base, last);
+    rocke_dwg::V h2 = e.addi(base, size);
+    rocke_dwg::V h3 = e.lt(last, h2);
+    return e.land(h1, h3);
+}
+
+/* tail_in: 0 <= x < n. */
+inline rocke_dwg::V tail_in(const rocke_dwg::Em& e, rocke_dwg::V x, int n)
+{
+    rocke_dwg::V nv = e.ci(n);
+    rocke_dwg::V t1 = e.gei(x, 0);
+    rocke_dwg::V t2 = e.lt(x, nv);
+    return e.land(t1, t2);
 }
 
 /* One X staging unit: a byte offset select (OOB-masked), the window columns
@@ -350,6 +448,17 @@ struct NchwStage
     std::vector<WSlot> w_meta;
     V x_chunk_bytes = NULL, w_chunk_bytes = NULL;
     V x_base = NULL, w_base = NULL;
+    /* Tails, set by a builder that has them (dgrad). w_tail: x_rem holds, per
+     * X unit, the row's columns left from its first load column; the commit
+     * zeroes the elements at or past it. c_tail: x_grp / w_red_in hold, per X
+     * unit its channel group and per W slot its first chunk-relative
+     * reduction channel; the loads of channels at or past the reduction
+     * extent take the out-of-bounds offset (c_mask: every X channel load on
+     * its own). */
+    bool w_tail = false;
+    bool c_tail = false;
+    bool c_mask = false;
+    std::vector<V> x_rem, x_grp, w_red_in;
 
     NchwStage(rocke_ir_builder_t* b_,
               const StageGeom& g_,
@@ -405,7 +514,9 @@ struct NchwStage
     }
 
     /* Split u = (channel group, window row, inner) with inner fastest; src is
-     * the element offset of the group's first channel at window row row. */
+     * the element offset of the group's first channel at window row row.
+     * band_ti > 0 stages a dilated filter's row bands: window row row is input
+     * row row0 + (row / band_ti) * band_dh + row % band_ti. */
     void row_meta(V u,
                   int n_inner,
                   V row0,
@@ -416,7 +527,9 @@ struct NchwStage
                   V* row,
                   V* grp,
                   V* ok_h,
-                  V* src) const
+                  V* src,
+                  int band_ti = 0,
+                  int band_dh = 1) const
     {
         if(n_inner > 1)
         {
@@ -429,7 +542,23 @@ struct NchwStage
         V rest = (n_inner > 1) ? e.div(u, e.ci(n_inner)) : u;
         *row = e.mod(rest, e.ci(g.lds_h));
         *grp = e.div(rest, e.ci(g.lds_h));
-        V h = e.add(row0, *row);
+        V h;
+        if(band_ti > 0)
+        {
+            /* Band row / TI (filter row) of the dilated filter, row % TI in it. */
+            V band = band_ti > 1 ? e.div(*row, e.ci(band_ti)) : *row;
+            V bh = e.mul(band, e.ci(band_dh));
+            h = e.add(row0, bh);
+            if(band_ti > 1)
+            {
+                V in_band = e.mod(*row, e.ci(band_ti));
+                h = e.add(h, in_band);
+            }
+        }
+        else
+        {
+            h = e.add(row0, *row);
+        }
         V ok_lo = e.ge(h, c0);
         V ok_hi = e.lt(h, h_bound);
         *ok_h = e.land(ok_lo, ok_hi);
@@ -440,9 +569,12 @@ struct NchwStage
         *src = e.add(t2, t3);
     }
 
-    /* W fragment-slot metadata from an [M][KH][KW][R] source, then the byte
-     * step of one chunk in each operand. */
-    void stage_w(V m_base, V m_total, V red_total)
+    /* W fragment-slot metadata from an [M][KH][KW][R] source (red_total the
+     * R stride), then the byte step of one chunk in each operand. m_row_off
+     * (grouped) offsets the source row by the group's first output channel;
+     * red_in collects each slot's first chunk-relative reduction channel. */
+    void
+        stage_w(V m_base, V m_total, V red_total, V m_row_off = NULL, std::vector<V>* red_in = NULL)
     {
         const int W_SLOTS = g.n_taps * g.m_tiles_total * g.k_atoms * g.wave;
         int w_passes = rocke_dwg::cdiv(W_SLOTS, g.threads);
@@ -463,6 +595,10 @@ struct NchwStage
             V ri2 = e.div(g_lane, e.ci(g.atom_tile));
             V ri3 = e.mul(ri2, e.ci(g.frag));
             V r_in = e.add(ri1, ri3);
+            if(red_in != NULL)
+            {
+                red_in->push_back(r_in);
+            }
             V valid = e.lt(m_out, m_total);
             V lds_idx = e.mul(gg, e.ci(g.frag));
             if(W_SLOTS % g.threads)
@@ -471,7 +607,8 @@ struct NchwStage
                 valid = e.land(valid, in_tile);
                 lds_idx = e.select(in_tile, lds_idx, e.ci((int64_t)g.lds_w_elems));
             }
-            V em1 = e.mul(m_out, e.ci(g.n_taps));
+            V m_row = m_row_off != NULL ? e.add(m_row_off, m_out) : m_out;
+            V em1 = e.mul(m_row, e.ci(g.n_taps));
             V em2 = e.add(em1, tap);
             V em3 = e.mul(em2, red_total);
             V elems = e.add(em3, r_in);
@@ -490,24 +627,82 @@ struct NchwStage
     }
 
     /* The global loads of one chunk: G runs per X unit, one fragment per W
-     * slot; cx / cw are the chunk's byte offsets. */
-    void issue_loads(V cx, V cw, std::vector<V>* xs_out, std::vector<V>* ws_out) const
+     * slot; cx / cw are the chunk's byte offsets. With the channel tails, ch
+     * is the chunk and red_total the reduction extent: groups / fragments at
+     * or past it read zero. */
+    void issue_loads(V cx,
+                     V cw,
+                     std::vector<V>* xs_out,
+                     std::vector<V>* ws_out,
+                     V ch = NULL,
+                     V red_total = NULL) const
     {
         const int G = g.stage_group;
+        std::vector<V> x_offs, w_offs;
         for(const XUnit& u : x_units)
         {
+            x_offs.push_back(u.off);
+        }
+        for(const WSlot& ws : w_meta)
+        {
+            w_offs.push_back(ws.off);
+        }
+        std::vector<std::vector<V>> x_keep;
+        if(ch != NULL)
+        {
+            /* Channels left from this chunk's first one. */
+            V l1 = e.muli(ch, g.ck);
+            V left = e.sub(red_total, l1);
+            if(c_mask)
+            {
+                /* Per channel load: channel grp*G + e of the chunk. */
+                for(V grp : x_grp)
+                {
+                    V cc = G > 1 ? e.muli(grp, G) : grp;
+                    std::vector<V> keep;
+                    for(int ee = 0; ee < G; ++ee)
+                    {
+                        V ce = ee ? e.addi(cc, ee) : cc;
+                        keep.push_back(e.lt(ce, left));
+                    }
+                    x_keep.push_back(keep);
+                }
+            }
+            else
+            {
+                V g_left = G > 1 ? e.divi(left, G) : left;
+                for(size_t i = 0; i < x_offs.size(); ++i)
+                {
+                    V in = e.lt(x_grp[i], g_left);
+                    x_offs[i] = e.select(in, x_offs[i], oob);
+                }
+            }
+            for(size_t i = 0; i < w_offs.size(); ++i)
+            {
+                V in = e.lt(w_red_in[i], left);
+                w_offs[i] = e.select(in, w_offs[i], oob);
+            }
+        }
+        for(size_t ui = 0; ui < x_units.size(); ++ui)
+        {
+            const XUnit& u = x_units[ui];
             for(int ee = 0; ee < G; ++ee)
             {
+                V off = x_offs[ui];
+                if(!x_keep.empty())
+                {
+                    off = e.select(x_keep[ui][(size_t)ee], x_offs[ui], oob);
+                }
                 V a;
                 if(ee)
                 {
                     V t1 = e.mul(x_stride, e.ci(ee * EB));
                     V t2 = e.add(cx, t1);
-                    a = e.add(u.off, t2);
+                    a = e.add(off, t2);
                 }
                 else
                 {
-                    a = e.add(u.off, cx);
+                    a = e.add(off, cx);
                 }
                 if(u.width == 1)
                 {
@@ -523,9 +718,9 @@ struct NchwStage
                 }
             }
         }
-        for(const WSlot& ws : w_meta)
+        for(V wo : w_offs)
         {
-            V a = e.add(ws.off, cw);
+            V a = e.add(wo, cw);
             ws_out->push_back(rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, g.frag / 2));
         }
     }
@@ -535,8 +730,15 @@ struct NchwStage
     {
         const int G = g.stage_group;
         size_t i = 0;
-        for(const XUnit& u : x_units)
+        V zero16 = NULL;
+        if(w_tail)
         {
+            V zv = rocke_b_zero_vec(b, io, 2);
+            zero16 = rocke_b_vec_extract(b, zv, 0);
+        }
+        for(size_t ui = 0; ui < x_units.size(); ++ui)
+        {
+            const XUnit& u = x_units[ui];
             std::vector<V> runs(xs.begin() + i, xs.begin() + i + G);
             i += G;
             for(size_t k = 0; k < u.elems.size(); ++k)
@@ -547,6 +749,17 @@ struct NchwStage
                 for(V r : runs)
                 {
                     vals.push_back(rocke_b_vec_extract(b, r, elem));
+                }
+                if(w_tail)
+                {
+                    /* Row column (first load column + e) at or past the row
+                     * end: zero. */
+                    V ec = e.ci(elem);
+                    V keep = e.lt(ec, x_rem[ui]);
+                    for(V& v : vals)
+                    {
+                        v = e.select(keep, v, zero16);
+                    }
                 }
                 if(G == 1)
                 {
@@ -608,11 +821,16 @@ struct NchwStage
      * chunk c + 1's loads are in flight, then emit_mfmas(accs). Returns the
      * final accumulators. */
     template <class Fn>
-    std::vector<V>
-        chunk_loop(int n_acc, V red_total, Fn&& emit_mfmas, const char* iv_name, bool pin_prefetch)
+    std::vector<V> chunk_loop(int n_acc,
+                              V red_total,
+                              Fn&& emit_mfmas,
+                              const char* iv_name,
+                              bool pin_prefetch,
+                              bool tail = false)
     {
+        V red = tail ? red_total : NULL;
         std::vector<V> xs0, ws0;
-        issue_loads(c0, c0, &xs0, &ws0);
+        issue_loads(c0, c0, &xs0, &ws0, tail ? c0 : NULL, red);
         size_t n_x = xs0.size();
         V zero = rocke_b_zero_vec_f32(b, g.acc_per_lane);
 
@@ -633,8 +851,16 @@ struct NchwStage
             names.push_back("ws" + std::to_string(i));
             inits.push_back(ws0[i]);
         }
-        V n_chunks_a = e.div(red_total, e.ci(g.ck));
-        V n_chunks = e.smax(n_chunks_a, c1);
+        V n_chunks;
+        if(tail)
+        {
+            n_chunks = e.cdivi(red_total, g.ck);
+        }
+        else
+        {
+            V n_chunks_a = e.div(red_total, e.ci(g.ck));
+            n_chunks = e.smax(n_chunks_a, c1);
+        }
 
         auto body_fn = [&](V iv, const std::vector<V>& carried) -> std::vector<V> {
             std::vector<V> accs(carried.begin(), carried.begin() + n_acc);
@@ -647,7 +873,7 @@ struct NchwStage
             V cx = e.mul(nxt, x_chunk_bytes);
             V cw = e.mul(nxt, w_chunk_bytes);
             std::vector<V> xs_n, ws_n;
-            issue_loads(cx, cw, &xs_n, &ws_n);
+            issue_loads(cx, cw, &xs_n, &ws_n, tail ? nxt : NULL, red);
             if(pin_prefetch)
             {
                 rocke_b_sched_barrier(b, 0);

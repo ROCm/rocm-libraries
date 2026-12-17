@@ -324,18 +324,18 @@ def parse_miopen_cmd_direct(cmd: str, directions: "tuple[str, ...] | None" = Non
 
     dilated = miopen_args.dH != 1 or miopen_args.dW != 1
     # Dilated: direct_nongrouped, direct_fwd_wmma, direct_fwd_tapouter_wmma
-    # (forward) and direct_dgrad_wmma compute one; this benchmark takes
-    # ungrouped forward and dgrad problems.
+    # (forward), direct_dgrad_wmma and the native-NCHW forward / dgrad / wgrad
+    # compute one; this benchmark takes ungrouped problems.
     run_dirs = _run_directions(miopen_args.forw, directions)
     if dilated and (
-        any(d not in ("fwd", "dgrad") for d in run_dirs)
-        or (not directions and miopen_args.forw not in (1, 2))
+        any(d not in ("fwd", "dgrad", "wgrad") for d in run_dirs)
+        or (not directions and miopen_args.forw not in (1, 2, 4))
         or groups != 1
     ):
         raise ValueError(
             f"the direct conv benchmark runs a dilated convolution only forward / "
-            f"dgrad and ungrouped (got -l {miopen_args.dH} -j {miopen_args.dW}, "
-            f"-F {miopen_args.forw}, -g {groups})"
+            f"dgrad / wgrad and ungrouped (got -l {miopen_args.dH} -j "
+            f"{miopen_args.dW}, -F {miopen_args.forw}, -g {groups})"
         )
 
     # The direct kernels take one stride for both axes (a 1-D conv's row
