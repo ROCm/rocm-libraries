@@ -39,8 +39,7 @@ template <typename Geometry,
           index_t kBlockSize,
           index_t kK1,
           index_t kQKHeaddim,
-          bool LaneHalfScales = false,
-          bool MaskedQ        = false>
+          bool LaneHalfScales = false>
 struct FmhaTdmSchedFp8QuantScale
 {
     static constexpr index_t kN0 = Geometry::kN;
@@ -194,8 +193,6 @@ struct FmhaTdmSchedFp8QuantScale
         kMxStepScaleBytes == 2 && kMxQkScaleDwords == 1 && Geometry::kQkSuNIter == 2;
     // One scale VGPR feeds two WMMAs, lanes 0-15 and 16-31 (SCL_OPSEL) each holding 16 rows.
     static constexpr bool kMxLaneHalfScales = kMxPairedNTiles && LaneHalfScales;
-    // Q held as [Q0 | Q1 | Q0], the other row band's half masked by an E8M0 0 Q scale.
-    static constexpr bool kMxMaskedQ        = kMxLaneHalfScales && MaskedQ;
     static constexpr index_t kMxScaleHalves = kMxLaneHalfScales ? 2 : 1;
     // K scale dwords held per KV tile: one per QK stage when paired, else one per column tile.
     static constexpr index_t kMxKScaleRegs =
@@ -260,6 +257,8 @@ struct FmhaTdmSchedFp8QuantScale
     using MxCopyOffsets =
         std::conditional_t<kMxPairedNTiles, MxCopyOffsetsPaired, MxCopyOffsetsBase>;
 
+    // PinLane = false leaves the paired lane offset unpinned: an asm pin limits it to v0-v255.
+    template <bool PinLane = true>
     CK_TILE_DEVICE static MxCopyOffsets
     MakeMxCopyOffsets(const FmhaTdmSchedFp8MxDescales& mx, index_t kv_load_start, index_t kv_last)
     {
@@ -282,8 +281,10 @@ struct FmhaTdmSchedFp8QuantScale
             pin(t * mx.stride_k), pin(v_row * mx.stride_v), aligned ? kv_last + 2 - kN0 : 0};
         // Paired N tiles: row R goes to byte 2 * (R / 16 % 2) of dword R / 32 * 16 + R % 16.
         if constexpr(kMxPairedNTiles)
-            return MxCopyOffsets{
-                base, FmhaTdmSchedFp8Pins::PinToVgpr(t / 32 * 64 + t % 16 * 4 + t / 16 % 2 * 2)};
+        {
+            const index_t lane = t / 32 * 64 + t % 16 * 4 + t / 16 % 2 * 2;
+            return MxCopyOffsets{base, PinLane ? FmhaTdmSchedFp8Pins::PinToVgpr(lane) : lane};
+        }
         else
             return base;
     }

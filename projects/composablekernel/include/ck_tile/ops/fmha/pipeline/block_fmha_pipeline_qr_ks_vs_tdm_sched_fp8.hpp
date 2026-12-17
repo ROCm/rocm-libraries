@@ -192,14 +192,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     using TileIndex  = FmhaTdmSchedFp8TileIndex;
     using Pins       = FmhaTdmSchedFp8Pins;
     using MergedRows = FmhaTdmSchedFp8MergedRows;
-    // Packed-scale D64 MX instances pack their scales by lane half; unmasked ones also mask Q.
-    using QuantScale =
-        FmhaTdmSchedFp8QuantScale<Geometry,
-                                  kBlockSize,
-                                  kK1,
-                                  kQKHeaddim,
-                                  Features::kD64MxPackedScales,
-                                  Features::kD64MxPackedScales && !FmhaMask::IsMasking>;
+    // Packed-scale D64 MX instances pack their scales by lane half.
+    using QuantScale = FmhaTdmSchedFp8QuantScale<Geometry,
+                                                 kBlockSize,
+                                                 kK1,
+                                                 kQKHeaddim,
+                                                 Features::kD64MxPackedScales>;
     // The kernel stores O through the inherited StoreOutput and kOLdsBytes.
     using OutputStore = FmhaTdmSchedFp8OutputStore<Geometry, ODataType>;
     using BiasLoad    = FmhaTdmSchedFp8BiasLoad<Geometry>;
@@ -332,6 +330,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                       ? kLdsWorkgroupsPerCu >= 1 && kLdsWorkgroupsPerCu <= 4 * kBlockPerCu
                       : kLdsWorkgroupsPerCu >= kBlockPerCu);
 #endif
+    // Four 8-dword zero blocks: the zero quarters of the unmasked paired-tile Q operands.
+    CK_TILE_DEVICE static int32_t* ZeroLds()
+    {
+        __shared__ int32_t buf[32];
+        return buf;
+    }
+
     CK_TILE_DEVICE static int32_t* MxScaleLds(index_t tile)
     {
         __shared__ int32_t buf[2 * QuantScale::kMxLdsTileDwords];
@@ -893,8 +898,6 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         constexpr index_t kTdmIssuedAfterBias = 2;
 
         [[maybe_unused]] array<int32_t, Geometry::kQkMIter * QuantScale::kMxQkScaleDwords> q_scales;
-        // Masked Q: per K half Q scales that zero the other row band's half.
-        [[maybe_unused]] array<int32_t, 2> q_scales_masked;
         if constexpr(kMx)
         {
             static_assert(Geometry::QkWmma::kM == Geometry::QkWmma::kN &&
@@ -926,18 +929,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         [[maybe_unused]] MxCopyOffsets mx_copy;
         if constexpr(kMx)
         {
-            mx_copy = QuantScale::MakeMxCopyOffsets(mx, kv_load_start, kv_last);
+            // Masked loops keep more VGPRs live; a pinned (v0-v255) lane offset spills there.
+            mx_copy = QuantScale::template MakeMxCopyOffsets<!FmhaMask::IsMasking>(
+                mx, kv_load_start, kv_last);
             QuantScale::IssueMxScalesToLds(mx, mx_copy, MxScaleLds(0), kv_load_start, kv_last);
             if constexpr(QuantScale::kMxPairedK64)
                 QuantScale::PairMxQkScales(q_scales);
-            if constexpr(QuantScale::kMxMaskedQ)
-            {
-                // Lanes hold their own band's bytes: K half 0 in dword 0, K half 1 in dword 1.
-                const int32_t lo    = q_scales[number<0>{}] & 0xffff;
-                q_scales_masked(I0) = Pins::PinToVgpr(lo);
-                q_scales_masked(I1) = Pins::PinToVgpr(lo << 16);
-            }
-            else if constexpr(QuantScale::kMxLaneHalfScales)
+            if constexpr(QuantScale::kMxLaneHalfScales)
             {
                 // One dword: lanes 0-15 hold row band 0, lanes 16-31 band 1, both K halves.
                 const int32_t lo      = q_scales[number<0>{}] & 0xffff;
@@ -949,6 +947,18 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     QuantScale::DupMxQScales(q_scales);
                 Pins::PinEachToVgpr(q_scales);
             }
+        }
+        // Unmasked paired-tile MX QK reads its Q operands' zero quarters from LDS.
+        constexpr bool kQkLdsZeros = kMx && QuantScale::kMxLaneHalfScales && !FmhaMask::IsMasking;
+        using LdsI32               = const __attribute__((address_space(3))) int32_t;
+        [[maybe_unused]] LdsI32* zero_lds = nullptr;
+        if constexpr(kQkLdsZeros)
+        {
+            if(get_thread_id() < 32)
+                ZeroLds()[get_thread_id()] = 0;
+            // One VGPR base for the four loads (immediate offsets), not one per address.
+            zero_lds = reinterpret_cast<LdsI32*>(static_cast<uint32_t>(
+                Pins::PinToVgpr(static_cast<int32_t>(QuantScale::LdsByteAddress(ZeroLds())))));
         }
         // MX scale loads above do not touch Q's LDS, so they overlap the Q transfer.
         s_wait_tensorcnt_barrier<kTdmIssuedAfterQ>();
@@ -1336,16 +1346,23 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     lds_bases(number<kNextKBase>{}) += seg_k_lo;
                 }
                 Pins::PinEachToVgpr(lds_bases);
-                // Paired-tile MX QK (D64) takes [Q0 | Q1 | Q0] or [Q | 0] / [0 | Q] (opaque zero).
+                // Paired-tile MX QK (D64) takes [Q | 0] / [0 | Q] (opaque zero); masked, [Q | 0]
+                // only.
                 constexpr bool kQkPairedQ         = kMx && QuantScale::kMxPairedNTiles;
                 [[maybe_unused]] auto qk_paired_q = [&]() {
-                    if constexpr(QuantScale::kMxMaskedQ)
-                        return Policy::template MakeMaskedPairedNTileQ<decltype(gemm_0_su)>(q_tile);
+                    if constexpr(kQkLdsZeros)
+                        return Policy::template MakeLdsZeroPairedNTileQ<decltype(gemm_0_su)>(
+                            q_tile, zero_lds);
                     else if constexpr(kQkPairedQ)
                     {
                         int32_t zero = 0;
                         asm volatile("" : "+s"(zero));
-                        return Policy::template MakePairedNTileQ<decltype(gemm_0_su)>(q_tile, zero);
+                        auto q =
+                            Policy::template MakePairedNTileQ<decltype(gemm_0_su)>(q_tile, zero);
+                        if constexpr(FmhaMask::IsMasking)
+                            return typename Policy::IsolatedPairedNTileQ{q};
+                        else
+                            return q;
                     }
                     else
                         return number<0>{};
@@ -1368,13 +1385,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 auto qk_a_scale = [&](auto) {
                     if constexpr(kMx)
                         return [&](auto m_iter, auto k_iter) {
-                            // Masked Q passes the column tile n in place of k_iter.
-                            constexpr index_t mi = decltype(m_iter)::value;
-                            constexpr index_t ki = decltype(k_iter)::value;
-                            if constexpr(QuantScale::kMxMaskedQ)
-                                return FmhaTdmSchedScaleHalf<mi>{q_scales_masked[number<ki>{}]};
-                            else if constexpr(QuantScale::kMxLaneHalfScales)
-                                return FmhaTdmSchedScaleHalf<mi>{q_scales[number<0>{}]};
+                            if constexpr(QuantScale::kMxLaneHalfScales)
+                                return FmhaTdmSchedScaleHalf<decltype(m_iter)::value>{
+                                    q_scales[number<0>{}]};
                             else
                                 return q_scales[number<k_iter * Geometry::kQkMIter + m_iter>{}];
                         };

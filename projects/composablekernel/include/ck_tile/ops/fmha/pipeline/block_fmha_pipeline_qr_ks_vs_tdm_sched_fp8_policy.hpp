@@ -190,7 +190,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8Policy
         c_warp_tensor.get_thread_buffer() = c.get_thread_buffer();
     }
 
-    // K128 WMMA of K = [K_n0 | K_n1] against a prebuilt [Q | 0], [0 | Q] or masked Q operand.
+    // K128 WMMA of K = [K_n0 | K_n1] against a prebuilt [Q | 0] or [0 | Q] operand.
     // ASel / BSel pick the lane half holding the Q / K scale rows.
     template <index_t ASel = 0,
               index_t BSel = 0,

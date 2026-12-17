@@ -90,7 +90,7 @@ struct FmhaTdmSchedFp8Features
     static constexpr bool kUnpinnedMaskWidth = Problem::kMergeNumHeadGroupsSeqLenQ &&
                                                Geometry::kHeadDimQK == 192 &&
                                                Policy::kBlockPerCu > 1;
-    // D64 MX packs its scales by lane half and, unmasked, masks Q by scale; with a sink it spills.
+    // D64 MX packs its scale operands by lane half; with a sink it spills.
     static constexpr bool kD64MxPackedScales = kMx && Geometry::kHeadDimQK == 64 &&
                                                !Problem::kStoreLSE && !Problem::kHasSink &&
                                                !EnableVirtualSink;

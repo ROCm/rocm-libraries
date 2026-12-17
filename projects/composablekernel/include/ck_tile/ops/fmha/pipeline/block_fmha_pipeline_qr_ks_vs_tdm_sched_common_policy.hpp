@@ -217,65 +217,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedCommonPolicy : BlockFmhaPipelineQRKSVSTdmD
         }
     };
 
-    // t = [Q0 | Q1 | Q0]: dwords 0 serve m == n, 8 serve m != n; E8M0 0 scales mask the other Q.
-    struct MaskedPairedNTileQ
+    // Masked: each key tile runs as [K_n | 0] against [Q | 0], with only its own K scale bytes.
+    struct IsolatedPairedNTileQ : PairedNTileQ
     {
-        using I32x16 = int32_t __attribute__((ext_vector_type(16)));
-        using I32x32 = int32_t __attribute__((ext_vector_type(32)));
-        I32x32 t;
-
-        template <index_t MIter, index_t NIter>
-        CK_TILE_DEVICE I32x16 Get() const
-        {
-            if constexpr(MIter == NIter)
-                return __builtin_shufflevector(
-                    t, t, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-            else
-                return __builtin_shufflevector(
-                    t, t, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23);
-        }
     };
-
-    template <typename BlockGemm, typename ABlockTensor>
-    CK_TILE_DEVICE static MaskedPairedNTileQ
-    MakeMaskedPairedNTileQ(const ABlockTensor& a_block_tensor)
-    {
-        static_assert(kPairsScaledNTiles<BlockGemm>);
-        using WarpGemm    = typename BlockGemm::WarpGemm;
-        using AWarpDstr   = typename WarpGemm::AWarpDstr;
-        using AWarpTensor = typename WarpGemm::AWarpTensor;
-        using I32x8       = int32_t __attribute__((ext_vector_type(8)));
-        using I32x16      = typename MaskedPairedNTileQ::I32x16;
-        static_assert(sizeof(typename AWarpTensor::DataType) == 1 &&
-                      AWarpTensor::get_thread_buffer_size() == sizeof(I32x8));
-        constexpr auto a_warp_y_lengths =
-            to_sequence(AWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
-        constexpr auto a_warp_y_index_zeros = uniform_sequence_gen_t<AWarpDstr::NDimY, 0>{};
-
-        auto q = [&](auto m_iter) {
-            AWarpTensor a;
-            a.get_thread_buffer() = a_block_tensor.get_y_sliced_thread_data(
-                merge_sequences(sequence<decltype(m_iter)::value, 0>{}, a_warp_y_index_zeros),
-                merge_sequences(sequence<1, 1>{}, a_warp_y_lengths));
-            return bit_cast<I32x8>(a.get_thread_buffer());
-        };
-        const I32x8 q0 = q(number<0>{});
-        const I32x8 q1 = q(number<1>{});
-        // The second Q0 is an opaque per-call copy, so only [Q0 | Q1] stays live between calls.
-        I32x8 q0c = q0;
-        asm volatile("" : "+v"(q0c));
-        const I32x16 q01 =
-            __builtin_shufflevector(q0, q1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-        const I32x16 q0x = __builtin_shufflevector(
-            q0c, q0c, 0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1);
-        MaskedPairedNTileQ r;
-        // clang-format off
-        r.t = __builtin_shufflevector(
-            q01, q0x, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-            16, 17, 18, 19, 20, 21, 22, 23, -1, -1, -1, -1, -1, -1, -1, -1);
-        // clang-format on
-        return r;
-    }
 
     // zero is opaque per iteration so the zero halves are rebuilt rather than live through softmax.
     template <typename BlockGemm, typename ABlockTensor>
@@ -315,6 +260,71 @@ struct BlockFmhaPipelineQRKSVSTdmSchedCommonPolicy : BlockFmhaPipelineQRKSVSTdmD
             16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31);
         // clang-format on
         r.u = __builtin_shufflevector(q1, z, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        return r;
+    }
+
+    // x = [Z0 | Q0 | Z1 | -], y = [Z2 | Q1 | Z3 | -]: per row band [0 | Q] at dword 0, [Q | 0]
+    // at 8. The zero quarters come from LDS loads, so no VALU move rebuilds them per tile.
+    struct LdsZeroPairedNTileQ
+    {
+        using I32x8  = int32_t __attribute__((ext_vector_type(8)));
+        using I32x16 = int32_t __attribute__((ext_vector_type(16)));
+        using I32x32 = int32_t __attribute__((ext_vector_type(32)));
+        I32x32 x;
+        I32x32 y;
+
+        template <index_t MIter, index_t NIter>
+        CK_TILE_DEVICE I32x16 Get() const
+        {
+            const I32x32& v = MIter == 0 ? x : y;
+            if constexpr(NIter == 0)
+                return __builtin_shufflevector(
+                    v, v, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23);
+            else
+                return __builtin_shufflevector(
+                    v, v, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        }
+    };
+
+    template <typename BlockGemm, typename ABlockTensor>
+    CK_TILE_DEVICE static LdsZeroPairedNTileQ
+    MakeLdsZeroPairedNTileQ(const ABlockTensor& a_block_tensor,
+                            const __attribute__((address_space(3))) int32_t* zero_lds)
+    {
+        static_assert(kPairsScaledNTiles<BlockGemm>);
+        using WarpGemm    = typename BlockGemm::WarpGemm;
+        using AWarpDstr   = typename WarpGemm::AWarpDstr;
+        using AWarpTensor = typename WarpGemm::AWarpTensor;
+        using I32x8       = typename LdsZeroPairedNTileQ::I32x8;
+        using I32x16      = typename LdsZeroPairedNTileQ::I32x16;
+        static_assert(sizeof(typename AWarpTensor::DataType) == 1 &&
+                      AWarpTensor::get_thread_buffer_size() == sizeof(I32x8));
+        constexpr auto a_warp_y_lengths =
+            to_sequence(AWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
+        constexpr auto a_warp_y_index_zeros = uniform_sequence_gen_t<AWarpDstr::NDimY, 0>{};
+        auto q                              = [&](auto m_iter) {
+            AWarpTensor a;
+            a.get_thread_buffer() = a_block_tensor.get_y_sliced_thread_data(
+                merge_sequences(sequence<decltype(m_iter)::value, 0>{}, a_warp_y_index_zeros),
+                merge_sequences(sequence<1, 1>{}, a_warp_y_lengths));
+            return bit_cast<I32x8>(a.get_thread_buffer());
+        };
+        // Four distinct blocks (same zeros), so no load is merged and each lands in place.
+        const auto* z = reinterpret_cast<const __attribute__((address_space(3))) I32x8*>(zero_lds);
+        auto band     = [&](const I32x8& zl, const I32x8& qm, const I32x8& zr) {
+            const I32x16 lo = __builtin_shufflevector(
+                zl, qm, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+            const I32x16 hi = __builtin_shufflevector(
+                zr, zr, 0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1);
+            // clang-format off
+            return __builtin_shufflevector(
+                lo, hi, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16, 17, 18, 19, 20, 21, 22, 23, -1, -1, -1, -1, -1, -1, -1, -1);
+            // clang-format on
+        };
+        LdsZeroPairedNTileQ r;
+        r.x = band(z[0], q(number<0>{}), z[1]);
+        r.y = band(z[2], q(number<1>{}), z[3]);
         return r;
     }
 
@@ -362,33 +372,45 @@ struct BlockFmhaPipelineQRKSVSTdmSchedCommonPolicy : BlockFmhaPipelineQRKSVSTdmD
 
         if constexpr(!std::is_same_v<AScaleFn, NoScale> && kPairsScaledNTiles<BlockGemm>)
         {
-            constexpr bool kMasked = std::is_same_v<ABlockTensor, MaskedPairedNTileQ>;
-            static_assert(std::is_same_v<ABlockTensor, PairedNTileQ> || kMasked,
+            constexpr bool kIsolated = std::is_same_v<ABlockTensor, IsolatedPairedNTileQ>;
+            static_assert(std::is_same_v<ABlockTensor, PairedNTileQ> ||
+                              std::is_same_v<ABlockTensor, LdsZeroPairedNTileQ> || kIsolated,
                           "paired-tile QK takes the prebuilt Q operands");
+            using Half                     = int32_t __attribute__((ext_vector_type(8)));
             constexpr index_t kNIterStride = BlockGemm::KIterPerWarp * BlockGemm::MIterPerWarp;
             BWarpTensor b_lo_tensor;
+            // Isolated: [K_n | 0] against [Q | 0], so no other key's data or scale reaches a score.
             b_lo_tensor.get_thread_buffer() =
-                GetQkBSlice<WmmaOrdinal % kNIterStride, BlockGemm>(b_block_tensor);
+                GetQkBSlice<WmmaOrdinal % kNIterStride + (kIsolated ? n_iter * kNIterStride : 0),
+                            BlockGemm>(b_block_tensor);
             BWarpTensor b_hi_tensor;
-            b_hi_tensor.get_thread_buffer() =
-                GetQkBSlice<WmmaOrdinal % kNIterStride + kNIterStride, BlockGemm>(b_block_tensor);
+            if constexpr(kIsolated)
+                b_hi_tensor.get_thread_buffer().template set_as<Half>(number<0>{}, Half{});
+            else
+                b_hi_tensor.get_thread_buffer() =
+                    GetQkBSlice<WmmaOrdinal % kNIterStride + kNIterStride, BlockGemm>(
+                        b_block_tensor);
             CWarpTensor c_warp_tensor;
             c_warp_tensor.get_thread_buffer() = c_block_tensor.get_y_sliced_thread_data(
                 merge_sequences(sequence<m_iter, n_iter>{}, c_warp_y_index_zeros),
                 merge_sequences(sequence<1, 1>{}, c_warp_y_lengths));
-            // The masked operand's Q scale also depends on n.
-            constexpr index_t kAScaleK = kMasked ? n_iter : k_iter;
-            const auto as              = a_scale(number<m_iter>{}, number<kAScaleK>{});
-            const auto bs              = b_scale(number<n_iter>{}, number<k_iter>{});
+            const auto as = a_scale(number<m_iter>{}, number<k_iter>{});
+            const auto bs = b_scale(number<n_iter>{}, number<k_iter>{});
+            // K scale bytes 0-1 belong to key tile n0, bytes 2-3 to n1.
+            const auto bs_bits  = static_cast<uint32_t>(FmhaTdmSchedScaleValue(bs));
+            const auto bs_value = static_cast<int32_t>(!kIsolated    ? bs_bits
+                                                       : n_iter == 0 ? bs_bits & 0xffff
+                                                                     : bs_bits >> 16);
             Derived::template RunNPairedScaledWmma<
                 kFmhaTdmSchedScaleSel<remove_cvref_t<decltype(as)>>,
-                kFmhaTdmSchedScaleSel<remove_cvref_t<decltype(bs)>>>(
-                c_warp_tensor,
-                a_block_tensor.template Get<m_iter, n_iter>(),
-                b_lo_tensor,
-                b_hi_tensor,
-                FmhaTdmSchedScaleValue(as),
-                FmhaTdmSchedScaleValue(bs));
+                kFmhaTdmSchedScaleSel<remove_cvref_t<decltype(bs)>>>(c_warp_tensor,
+                                                                     a_block_tensor.template Get <
+                                                                         m_iter,
+                                                                     kIsolated ? 0 : n_iter > (),
+                                                                     b_lo_tensor,
+                                                                     b_hi_tensor,
+                                                                     FmhaTdmSchedScaleValue(as),
+                                                                     bs_value);
             c_block_tensor.set_y_sliced_thread_data(
                 merge_sequences(sequence<m_iter, n_iter>{}, c_warp_y_index_zeros),
                 merge_sequences(sequence<1, 1>{}, c_warp_y_lengths),
