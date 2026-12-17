@@ -84,9 +84,9 @@
  * Paged graphs (cuDNN semantics, SdpaSemanticsRegister SEM-009: page_table_k/v [B,1,M,1]
  * INT32 over K/V containers [num_blocks, H, block_size, D] of any strides, seq_len_q and
  * seq_len_kv [B,1,1,1] INT32, max_seq_len_kv set or inferred from the attn_mask's key
- * extent, else as M * block_size) are the
- * prefill engine's alone, whatever their query length: they run one launch of a paged
- * prefill object whose page size is the containers' block_size. The decode engine's
+ * extent, else as M * block_size) are the prefill engine's alone, whatever their query
+ * length: they run one launch of a paged prefill object whose page size is the containers'
+ * block_size. The decode engine's
  * objects are dense, so it declines every paged graph (cause page_table), and the dense
  * decode rule never applies to one. The query is either dense [B, Hq, Sq, D] or ragged:
  * Q and O share one token-unit ragged offset tensor [B+1,1,1,1] (multiplier = the token
@@ -111,10 +111,10 @@
  * for the INT32 operands, the stats (LSE) and a FLOAT sink, 2 for a Q-dtype sink
  * (alignment); an additive bias together with attention sinks, which the kernels compose
  * but the catalog ships no paged object for yet (attn_mask); and stats with a ragged Q
- * (stats). Both layouts decline an additive
- * bias declaring under its element size (4 for FLOAT, 2 otherwise; alignment), and one
- * whose layout or data type the kernels cannot read (attn_mask) or that spans 2^31 bytes
- * (size_limit); dense graphs decline stats declaring under 4 bytes (alignment).
+ * (stats). Both layouts decline an additive bias declaring under its element size (4 for
+ * FLOAT, 2 otherwise; alignment), and one whose layout or data type the kernels cannot
+ * read (attn_mask) or that spans 2^31 bytes (size_limit); dense graphs decline stats
+ * declaring under 4 bytes (alignment).
  *
  * Attention sinks (sink_token, cuDNN semantics: one logit per query head, not scaled by
  * attn_scale, joining the softmax max and denominator but no value row; LSE includes it,
@@ -1182,8 +1182,9 @@ std::optional<SinkOperand> sinkFor(std::string_view engine,
 /// num_blocks (the kernel bounds K and V page ids by one page count); unpacked INT32
 /// page tables [B,1,M,1] (unit entry stride), one for K and one for V (they may be one
 /// tensor) of one width M and one row stride; seq_len_q and seq_len_kv [B,1,1,1] bound
-/// the rows and keys, max_seq_len_kv (when unset, the attn_mask's key extent, else M * page) bounds the keys at build
-/// time. Q is dense [B, Hq, Sq, D] or ragged through offsets O shares. An additive bias
+/// the rows and keys, max_seq_len_kv (when unset, the attn_mask's key extent, else
+/// M * page) bounds the keys at build time. Q is dense [B, Hq, Sq, D] or ragged through
+/// offsets O shares. An additive bias
 /// selects the bias objects (biasFor), attention sinks the sinks objects (sinkFor); the two
 /// together and stats with a ragged Q are declined. Declines log under @p engine's name.
 std::optional<BoundTokens>
@@ -1360,12 +1361,13 @@ std::optional<BoundTokens>
     }
     // The keys one table row maps. An unset max_seq_len_kv is inferred as cuDNN does
     // (SEM-009): from the attn_mask's key extent when the graph has one, else from the table
-    // width. A smaller max_seq_len_kv (set or inferred from attn_mask) is legal: the kernel
-    // clamps seqused_k[b] to max_seq_len_kv, so sequences whose runtime length is past
-    // max_seq_len_kv never read bias columns past Sk or pages past max_seq_len_kv. A key
-    // extent of 1 is a key-broadcast mask, not a key count: inferring 1 would clamp every
-    // sequence to its first key, so the table width stays the bound and biasFor declines
-    // the mask (the kernels read the bias at unit key stride).
+    // width. A smaller max_seq_len_kv (a non-multiple of page where ceil(Sk / page) == M in
+    // SEM-009, or an unset max_seq_len_kv inferred from a mask over a wider preallocated
+    // table) is legal: the kernel clamps seqused_k[b] to max_seq_len_kv, so sequences whose
+    // runtime length is past max_seq_len_kv never read bias columns past Sk or pages past
+    // max_seq_len_kv. A key extent of 1 is a key-broadcast mask, not a key count: inferring 1
+    // would clamp every sequence to its first key, so the table width stays the bound and
+    // biasFor declines the mask (the kernels read the bias at unit key stride).
     const int64_t tableKeys = table->dims()->Get(2) * page;
     int64_t maxSeqLenKv = tableKeys;
     std::string_view boundCause = "page_table";
@@ -2422,6 +2424,17 @@ void requireRowAligned(const void* pointer, const char* name)
     }
 }
 
+void requireElementAligned(const void* pointer, uintptr_t align, std::string_view name)
+{
+    if(reinterpret_cast<uintptr_t>(pointer) % align != 0)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "gfx1151 WMMA attention " + std::string(name) + " must be aligned to its "
+                + std::to_string(align) + "-byte elements");
+    }
+}
+
 class Gfx1151WmmaAttentionDispatchHandler : public IKernelDispatchHandler<Handle>
 {
 public:
@@ -2539,12 +2552,7 @@ public:
         // INT32 device operands of the paged layouts: page table, lengths, ragged offsets.
         const auto findI32 = [&](int64_t uid, const char* name) {
             void* pointer = find(uid);
-            if(reinterpret_cast<uintptr_t>(pointer) % alignof(int32_t) != 0)
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                    std::string("gfx1151 WMMA attention ") + name + " must be 4-byte aligned");
-            }
+            requireElementAligned(pointer, alignof(int32_t), name);
             return pointer;
         };
         void* q = find(binding.q);
@@ -2577,14 +2585,8 @@ public:
         // without that check.
         if(bias != nullptr)
         {
-            const auto align = static_cast<uintptr_t>(biasElementBytes(binding.bias.kind));
-            if(reinterpret_cast<uintptr_t>(bias) % align != 0)
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                    "gfx1151 WMMA attention attn_mask must be aligned to its "
-                        + std::to_string(align) + "-byte elements");
-            }
+            requireElementAligned(
+                bias, static_cast<uintptr_t>(biasElementBytes(binding.bias.kind)), "attn_mask");
         }
         hipStream_t stream = handle.getStream();
         const auto& kernel = state.kernelForStream(stream);
@@ -2646,15 +2648,9 @@ public:
             if(binding.sink.has_value())
             {
                 sink = find(*binding.sink);
-                const uintptr_t align = binding.sinkIsF32 != 0 ? alignof(float) : alignof(uint16_t);
-                if(reinterpret_cast<uintptr_t>(sink) % align != 0)
-                {
-                    throw hipdnn_plugin_sdk::HipdnnPluginException(
-                        HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                        binding.sinkIsF32 != 0
-                            ? "gfx1151 WMMA attention FLOAT sink_token must be 4-byte aligned"
-                            : "gfx1151 WMMA attention sink_token must be 2-byte aligned");
-                }
+                requireElementAligned(sink,
+                                      binding.sinkIsF32 != 0 ? alignof(float) : alignof(uint16_t),
+                                      "sink_token");
             }
             // A paged launch: the sink, the query form's operands, the page lookup, then a
             // bias object's bias (launchWithBias).

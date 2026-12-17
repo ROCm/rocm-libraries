@@ -1462,8 +1462,8 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          [](const auto& info) { return std::string(info.param.name); });
 
 /// Cases where max_seq_len_kv is left unset so it is inferred from attn_mask (strictly
-/// narrower than M * page_size), and runtime seq_len_kv[0] / seq_len_q[0] exceed those
-/// validated extents.
+/// narrower than M * page_size), and runtime seq_len_kv / seq_len_q exceed those validated
+/// extents on the slices that sit against the end of O and of attn_mask.
 std::vector<PagedCase> pagedBiasClampCases()
 {
     PagedCase denseQ{"clamp_bias_f32_denseq_bf16_d128_p16",
@@ -1473,15 +1473,18 @@ std::vector<PagedCase> pagedBiasClampCases()
                      2,
                      128,
                      16,
-                     {70, 33},
-                     {2, 1},
-                     {0, 1},
+                     {33, 70},
+                     {1, 2},
+                     {1, 0},
                      -1,
                      true};
     denseQ.bias = Bias::F32;
     denseQ.biasFull = {true, true, true};
     denseQ.biasKeys = 70;
 
+    // makeBatch places ragged Q / O slices in reverse batch order (batch 0 last in O), while
+    // attn_mask is batch-major (batch 1 last in attn_mask); giving both sequences Sq = 5 live
+    // rows and batch 1 the 90 keys places the clamped slices flush against both guard tails.
     PagedCase ragged{"clamp_bias_q_ragged_fp16_d64_p32",
                      DataType::HALF,
                      QueryForm::RAGGED,
@@ -1489,9 +1492,9 @@ std::vector<PagedCase> pagedBiasClampCases()
                      2,
                      64,
                      32,
-                     {90, 40},
-                     {5, 3},
-                     {0, 2}};
+                     {40, 90},
+                     {5, 5},
+                     {0, 0}};
     ragged.bias = Bias::Q;
     ragged.biasFull = {true, false, true};
     ragged.biasKeys = 90;
@@ -1520,20 +1523,25 @@ TEST_P(IntegrationGpuGfx1151WmmaAttentionPagedBiasClamp,
 
     const auto clamped = problem.makeBatch(paged.seqLenKv, paged.seqLenQ, paged.gaps, 11);
     Batch runtime = clamped;
-    runtime.seqLenKv[0] = static_cast<int32_t>(maxSeqLenKvOf(paged, g) + 64);
-    runtime.seqLenQ[0] = static_cast<int32_t>(g.queryRows + 5);
+    const auto last = static_cast<size_t>(g.batch - 1);
+    runtime.seqLenKv[last] = static_cast<int32_t>(maxSeqLenKvOf(paged, g) + 64);
+    runtime.seqLenQ[last] = static_cast<int32_t>(g.queryRows + 5);
+    if(paged.form == QueryForm::RAGGED)
+    {
+        runtime.seqLenQ[0] = static_cast<int32_t>(g.queryRows + 5);
+    }
 
-    // Allocate canary guard tails after O and after attn_mask so any out-of-bounds bias
-    // read hits NaN and any out-of-bounds O store corrupts the canary.
+    // Allocate canary guard tails immediately after O and after attn_mask so any unclamped
+    // bias read on the final slice hits NaN and any unclamped O store corrupts the canary.
     constexpr size_t CANARY_ELEMENTS = 256;
     constexpr uint16_t CANARY_BITS = 0xBEEF;
-    const size_t oElements = static_cast<size_t>(g.totalRows * problem.tokenStride());
-    DeviceInputs device(paged, g, problem);
-    DeviceBuffer guardedO((oElements + CANARY_ELEMENTS) * sizeof(uint16_t));
+    const auto oElements = static_cast<size_t>(g.totalRows * problem.tokenStride());
+    const DeviceInputs device(paged, g, problem);
+    const DeviceBuffer guardedO((oElements + CANARY_ELEMENTS) * sizeof(uint16_t));
     const size_t biasBytes = static_cast<size_t>(elementsOf(biasDimsOf(paged, g)))
                              * (paged.bias == Bias::F32 ? sizeof(float) : sizeof(uint16_t));
     constexpr size_t BIAS_GUARD_BYTES = 4096;
-    DeviceBuffer guardedBias(biasBytes + BIAS_GUARD_BYTES);
+    const DeviceBuffer guardedBias(biasBytes + BIAS_GUARD_BYTES);
 
     ASSERT_NO_FATAL_FAILURE(device.upload(paged, runtime));
     const std::vector<uint16_t> oInit(oElements, NAN_BITS);

@@ -4,6 +4,7 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -17,6 +18,8 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 
@@ -35,8 +38,8 @@
  *        hipkernel:Gfx1151WmmaAttentionDecode, whose objects are dense, declines every one
  *        of them.
  *
- * No device: the GPU half (numerics against hipDNN's CPU SDPA reference, HIP-graph
- * capture and replay) is IntegrationGpuGfx1151WmmaAttentionPaged.cpp.
+ * Host matcher / prepare checks plus a device-gated check of launch()'s pointer alignment
+ * guards; GPU numerics and HIP-graph replay live in IntegrationGpuGfx1151WmmaAttentionPaged.cpp.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -829,6 +832,15 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
             s.maxSeqLenKv.reset();
             s.biasDims = std::vector<int64_t>{4, 8, 1, 0};
         });
+    add("a rank-3 additive bias with max_seq_len_kv unset",
+        "attn_mask",
+        "rank-4 [B|1, Hq|1, Sq|1, Sk] with Sk = 128 at unit stride",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.maxSeqLenKv.reset();
+            s.biasDims = std::vector<int64_t>{4, 8, 128};
+            s.biasStrides = std::vector<int64_t>{int64_t{8} * 128, 128, 1};
+        });
     add("an additive bias wider than the table with max_seq_len_kv unset",
         "attn_mask",
         "the key bound 129 from the attn_mask key extent",
@@ -1278,26 +1290,34 @@ TEST(TestGfx1151WmmaAttentionPaged, BindsAnAdditiveBiasInEveryQueryForm)
 
 // cuDNN infers an unset max_seq_len_kv from the attn_mask's key extent before the table
 // width (SEM-009); the bias then fixes the bound on seq_len_kv, which must fit the table.
-// A bound smaller than M * page (inferred or explicit) is legal: the kernel clamps
-// seqused_k[b] to max_seq_len_kv, so sequences in the gap never read past Sk.
+// Both SEM-009's exact-width non-multiple of page (120 keys over 8 pages of 16, where
+// ceil(120 / 16) == 8) and a mask narrower than a preallocated wider table when
+// max_seq_len_kv is unset (100 keys over 8 pages of 16) are legal in the matcher: the
+// kernel clamps seqused_k[b] to max_seq_len_kv, so sequences never read past Sk.
 TEST(TestGfx1151WmmaAttentionPaged, InfersAnUnsetMaxSeqLenKvFromTheBias)
 {
     PagedSpec spec = withBias(PagedSpec{});
     spec.maxSeqLenKv.reset();
-    spec.biasDims = std::vector<int64_t>{4, 8, 1, 100};
+    spec.biasDims = std::vector<int64_t>{4, 8, 1, 120};
     const auto bound = fixtureFor(spec).bound();
     ASSERT_TRUE(bound.has_value());
-    EXPECT_EQ(boundInt(*bound, MAX_SEQ_LEN_KV_TOKEN), 100);
+    EXPECT_EQ(boundInt(*bound, MAX_SEQ_LEN_KV_TOKEN), 120);
     EXPECT_EQ(boundInt(*bound, BIAS_TOKEN), BIAS_F32);
 
-    // An explicit set-but-smaller max_seq_len_kv with a matching Sk is also legal.
-    spec.maxSeqLenKv = 100;
-    const auto explicitSmaller = fixtureFor(spec).bound();
-    ASSERT_TRUE(explicitSmaller.has_value());
-    EXPECT_EQ(boundInt(*explicitSmaller, MAX_SEQ_LEN_KV_TOKEN), 100);
+    // Explicit SEM-009 non-multiple of page (ceil(120 / 16) == 8) with matching Sk.
+    spec.maxSeqLenKv = 120;
+    const auto explicitExact = fixtureFor(spec).bound();
+    ASSERT_TRUE(explicitExact.has_value());
+    EXPECT_EQ(boundInt(*explicitExact, MAX_SEQ_LEN_KV_TOKEN), 120);
+
+    // Unset max_seq_len_kv inferred from a mask over a wider preallocated table.
+    spec.maxSeqLenKv.reset();
+    spec.biasDims = std::vector<int64_t>{4, 8, 1, 100};
+    const auto widerTable = fixtureFor(spec).bound();
+    ASSERT_TRUE(widerTable.has_value());
+    EXPECT_EQ(boundInt(*widerTable, MAX_SEQ_LEN_KV_TOKEN), 100);
 
     // Wider than the keys one table row maps (8 pages of 16), or key-broadcast (Sk = 1).
-    spec.maxSeqLenKv.reset();
     spec.biasDims = std::vector<int64_t>{4, 8, 1, 129};
     EXPECT_FALSE(matches(spec));
     spec.biasDims = std::vector<int64_t>{4, 8, 1, 1};
@@ -1548,6 +1568,116 @@ TEST(TestGfx1151WmmaAttentionPaged, PrepareMarshalsTheBiasAfterThePageLookup)
                   std::string::npos)
             << c.what;
     }
+}
+
+// Through hipDNN, EnginePluginResourceManager checks pointers against declared alignments
+// before the engine runs. Calling the dispatch handler's launch() directly exercises the
+// engine's own element-alignment guards on attn_mask, sink_token and the INT32 operands.
+TEST(TestGfx1151WmmaAttentionPaged, LaunchRefusesMisalignedDeviceOperands)
+{
+    const auto device = currentDeviceProperties();
+    const std::string arch(hipdnn_plugin_sdk::stripArchFeatures(device.gcnArchName));
+    const auto* set = findLoadedSet(PREFILL_ENGINE);
+    if(arch.empty() || set == nullptr)
+    {
+        GTEST_SKIP() << "no RDNA descriptor shard staged for current device '" << device.gcnArchName
+                     << "'";
+    }
+    const bool hasArch = std::any_of(set->packs.begin(), set->packs.end(), [&](const auto& pack) {
+        return std::any_of(pack.kernels.begin(), pack.kernels.end(), [&](const auto& k) {
+            return std::find(k.arch.begin(), k.arch.end(), arch) != k.arch.end();
+        });
+    });
+    if(!hasArch)
+    {
+        GTEST_SKIP() << "this build did not stage a hipkernel:Gfx1151WmmaAttention shard for '"
+                     << arch << "'";
+    }
+
+    const auto props = deviceProperties(arch, device.multiProcessorCount);
+    const auto& handler = dispatchHandler(PREFILL_SYMBOLS);
+    const auto expectRefusal = [&](const PagedSpec& spec,
+                                   int64_t misalignedUid,
+                                   uintptr_t offset,
+                                   std::string_view expectedText) {
+        const EngineGraphFixture fixture{buildPagedGraph(spec), props};
+        const auto bound = fixture.bound();
+        ASSERT_TRUE(bound.has_value());
+        std::optional<KernelDefinition> matched;
+        for(const auto& pack : set->packs)
+        {
+            for(const auto& kernel : pack.kernels)
+            {
+                if(std::find(kernel.arch.begin(), kernel.arch.end(), arch) == kernel.arch.end())
+                {
+                    continue;
+                }
+                KernelDefinition def;
+                def.kernelId = kernel.id;
+                def.packId = pack.id;
+                def.name = kernel.name;
+                def.source = kernel.source;
+                def.metadata = kernel.metadata;
+                def.priority = kernel.priority;
+                def.arch = kernel.arch;
+                def.originDirectory = kernel.originDirectory;
+                def.treeRoot = kernel.treeRoot;
+                if(matchesKernel(PREFILL_SYMBOLS, fixture.context(), def, *bound))
+                {
+                    matched = std::move(def);
+                    break;
+                }
+            }
+            if(matched.has_value())
+            {
+                break;
+            }
+        }
+        ASSERT_TRUE(matched.has_value()) << expectedText;
+        const auto prepared = handler.prepare(fixture.context(), *bound, *matched);
+        ASSERT_NE(prepared, nullptr);
+
+        alignas(16) std::array<std::byte, 512> storage{};
+        std::vector<hipdnnPluginDeviceBuffer_t> buffers;
+        for(int64_t uid = Q_UID; uid <= BIAS_UID; ++uid)
+        {
+            const auto slot = static_cast<size_t>(uid) * 16U
+                              + (uid == misalignedUid ? static_cast<size_t>(offset) : size_t{0});
+            buffers.push_back(hipdnnPluginDeviceBuffer_t{uid, storage.data() + slot});
+        }
+        const Handle handle;
+        try
+        {
+            handler.launch(
+                handle, *prepared, buffers.data(), static_cast<uint32_t>(buffers.size()), nullptr);
+            FAIL() << "expected launch() to refuse misaligned operand (" << expectedText << ")";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+        {
+            EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+            EXPECT_NE(std::string_view(error.what()).find(expectedText), std::string_view::npos)
+                << error.what();
+        }
+    };
+
+    expectRefusal(
+        withBias(PagedSpec{}), BIAS_UID, 2, "attn_mask must be aligned to its 4-byte elements");
+    expectRefusal(
+        withBias(PagedSpec{}), BIAS_UID, 1, "attn_mask must be aligned to its 4-byte elements");
+    expectRefusal(withBias(PagedSpec{}, data_objects::DataType::BFLOAT16),
+                  BIAS_UID,
+                  1,
+                  "attn_mask must be aligned to its 2-byte elements");
+
+    PagedSpec floatSink = withSinks(PagedSpec{});
+    floatSink.sinkDtype = data_objects::DataType::FLOAT;
+    expectRefusal(floatSink, SINK_UID, 2, "sink_token must be aligned to its 4-byte elements");
+    expectRefusal(
+        withSinks(PagedSpec{}), SINK_UID, 1, "sink_token must be aligned to its 2-byte elements");
+    expectRefusal(withBias(PagedSpec{}),
+                  SEQ_LEN_KV_UID,
+                  2,
+                  "seq_len_kv must be aligned to its 4-byte elements");
 }
 
 } // namespace
