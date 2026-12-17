@@ -7,17 +7,16 @@ An argument wins over ``spec.target``, which wins over the device. The arch
 is canonical (``GFX950:sramecc+`` -> ``gfx950``). With no arch anywhere,
 tailoring is an error rather than a guess.
 
-The forward request never carries ``num_cus = 0`` ("resolve at dispatch"):
-:func:`forward_num_cus` fills in the count the arch's own dispatcher would
-resolve, so the request, ``explain`` and the kernel all name the same number
-and routing is exactly what an unset count gives today.
+A CU count nobody gave stays unset (``num_cus = 0`` on the forward request,
+``None`` on the backward one), so dispatch resolves it exactly as it does for
+any caller that leaves it unset: each candidate family has its own default.
 """
 
 from __future__ import annotations
 
 from .spec import AttentionSpec, SpecError, Target
 
-__all__ = ["detected_arch", "forward_num_cus", "is_rdna", "resolve_target"]
+__all__ = ["detected_arch", "is_rdna", "resolve_target"]
 
 
 def detected_arch() -> str | None:
@@ -59,11 +58,3 @@ def resolve_target(
             "required to tailor without a device (give target.arch or pass arch=)",
         )
     return resolved, target.num_cus
-
-
-def forward_num_cus(request) -> int:
-    """The CU count dispatch resolves for ``request`` (an ``AttentionRequest``
-    with ``num_cus = 0``); see :func:`dispatch.attention.resolved_num_cus`."""
-    from dispatch.attention import resolved_num_cus
-
-    return resolved_num_cus(request)

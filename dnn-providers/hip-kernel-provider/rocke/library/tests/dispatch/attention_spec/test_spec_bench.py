@@ -75,15 +75,37 @@ def test_iter_jobs_filters(tmp_path):
 )
 def test_flops_count_the_attended_pairs(mask, pairs):
     spec = load_spec({**_BASE, "mask": mask})
-    assert B.attention_flops(spec, "fwd") == 4 * pairs
+    assert B.spec_attention_flops(spec, "fwd") == 4 * pairs
 
 
 def test_flops_varlen_heads_and_backward():
     body = {**_BASE, "heads": {"q": 2}, "head_dim": {"qk": 3, "v": 1}, "mask": "none"}
     body.pop("batch"), body.pop("seq_len")
     spec = load_spec({**body, "varlen": {"seq_lens_q": [2, 3]}, "bwd": {}})
-    assert B.attention_flops(spec, "fwd") == 2 * 2 * (3 + 1) * (4 + 9)
-    assert B.attention_flops(spec, "bwd") == 2.5 * B.attention_flops(spec, "fwd")
+    assert B.spec_attention_flops(spec, "fwd") == 2 * 2 * (3 + 1) * (4 + 9)
+    assert B.spec_attention_flops(spec, "bwd") == 2 * 2 * (3 * 3 + 2 * 1) * (4 + 9)
+    sq_spec = load_spec({**_BASE, "head_dim": 4, "bwd": {}})
+    assert B.spec_attention_flops(sq_spec, "bwd") == 2.5 * B.spec_attention_flops(
+        sq_spec, "fwd"
+    )
+
+
+def test_time_reduction_discards_first_batch_when_multiple(monkeypatch):
+    """Unit test for ``run._time``: cold first batch discarded for odd/even
+    kept counts; ``batches=1`` keeps the single batch."""
+    import rocke.runtime as RT
+    from dispatch.attention_spec.run import _time
+
+    for raw_ms, want_us in (
+        ([0.500, 0.010, 0.011], 10.5),  # 2 kept (even): median of 10, 11
+        ([0.500, 0.012, 0.010, 0.011], 11.0),  # 3 kept (odd): median of 10, 11, 12
+        ([0.042], 42.0),  # batches=1: nothing discarded
+    ):
+        it = iter(raw_ms)
+        monkeypatch.setattr(RT, "time_launches", lambda *a, **kw: next(it))
+        us, samples = _time(lambda: None, iters=5, warmup=1, batches=len(raw_ms))
+        assert us == pytest.approx(want_us)
+        assert samples == pytest.approx(tuple(x * 1000.0 for x in raw_ms))
 
 
 def test_spread_and_geomean():
@@ -96,17 +118,29 @@ def test_spread_and_geomean():
 # -------------------------------------------------------------- bench_one
 
 
-def _fake_run(passed=True, us=10.0):
+def _fake_run(passed=True, us=10.5, samples=(50.0, 10.0, 11.0), seen_kw=None):
     def run(spec, **kw):
+        if seen_kw is not None:
+            seen_kw.append(kw)
         (direction,) = kw["directions"]
         return {
             direction: DirectionRun(
-                direction=direction, candidate="cand", algorithm="alg", path="2d",
-                kernels=("k1",), us=us, max_abs={"out": 0.01}, tolerance=0.03,
-                passed=passed, samples_us=(50.0, 10.0, 11.0),
-                mean_err={"out": 0.001}, rms_err={"out": 0.002}, tuning_id="t1",
+                direction=direction,
+                candidate="cand",
+                algorithm="alg",
+                path="2d",
+                kernels=("k1",),
+                us=us,
+                max_abs={"out": 0.01},
+                tolerance={"out": 0.03},
+                passed=passed,
+                samples_us=samples,
+                mean_err={"out": 0.001},
+                rms_err={"out": 0.002},
+                tuning_id="t1",
+                problems=() if passed else ("out: max_abs 0.05 > 0.03",),
             )
-        }  # fmt: skip
+        }
 
     return run
 
@@ -119,12 +153,32 @@ def test_ok_row(monkeypatch):
     assert row["status"] == "ok" and row["detail"] is None
     assert (row["candidate"], row["kernel_name"], row["path"]) == ("cand", "k1", "2d")
     assert row["tuning_id"] == "t1"
-    assert row["tflops"] == pytest.approx(4 * 24 / 10.0 / 1e6)  # no mask: 24 pairs
+    assert row["mode"] == "prod" and row["checked"] is False
+    assert row["flops_model"] == B.FWD_FLOPS_MODEL
+    assert row["tflops"] == pytest.approx(4 * 24 / 10.5 / 1e6)  # no mask: 24 pairs
     assert row["spread_pct"] == pytest.approx(1 / 10.5 * 100)  # first batch dropped
     assert (row["max_abs"], row["mean_err"], row["rms_err"]) == (0.01, 0.001, 0.002)
+    assert row["errors"]["tolerance"] == {"out": 0.03}
+    assert row["errors"]["problems"] == []
     assert row["target"] == {"arch": "gfx950", "num_cus": 256}
     assert len(row["spec_identity"]) == 64 and "fwd" in row["spec"]
     json.dumps(row)
+
+    # Spec's own expert pins are recorded on prod rows when job.pins is None.
+    pinned_spec = load_spec(
+        {
+            **_BASE,
+            "expert": {
+                "algorithm": "attention_dense_grid",
+                "spec_id": "gfx950_dense_grid",
+            },
+        }
+    )
+    prow = B.bench_one(B.Job("p", pinned_spec, "fwd"), _OPTS)
+    assert prow["pins"] == {
+        "algorithm": "attention_dense_grid",
+        "spec_id": "gfx950_dense_grid",
+    }
 
 
 def test_mismatch_is_an_error_row(monkeypatch):
@@ -133,6 +187,8 @@ def test_mismatch_is_an_error_row(monkeypatch):
     monkeypatch.setattr(R, "run", _fake_run(passed=False))
     row = B.bench_one(_job(), _OPTS)
     assert (row["status"], row["detail"]) == ("error", "mismatch")
+    assert "out: max_abs 0.05 > 0.03" in row["reason"]
+    assert row["errors"]["problems"] == ["out: max_abs 0.05 > 0.03"]
 
 
 @pytest.mark.parametrize(
@@ -165,6 +221,7 @@ class _Fake:
         return (self._ok, "" if self._ok else "no bwd")
 
     def run(self, spec, direction, **kw):
+        self.last_kw = kw
         if self._fail:
             raise RuntimeError("baseline broke")
         return BaselineResult(status="ok", us=self._us, samples_us=(30.0, 20.0, 20.0))
@@ -179,27 +236,40 @@ def fake_baselines(monkeypatch):
         _Fake("none", ok=False),
         _Fake("bad", fail=True),
     ]
+    module.NOT_A_BASELINE = 123
     monkeypatch.setitem(sys.modules, module.__name__, module)
     return module.__name__
 
 
-def test_baseline_lanes(monkeypatch, fake_baselines):
+def test_baseline_lanes_and_shared_seed(monkeypatch, fake_baselines):
     import dispatch.attention_spec.run as R
 
-    monkeypatch.setattr(R, "run", _fake_run(us=10.0))
-    opts = B.Options(**{**_OPTS.__dict__, "baselines": (
-        f"{fake_baselines}:FAST", f"{fake_baselines}:ALL")})  # fmt: skip
-    lanes = B.bench_one(_job(), opts)["baselines"]
+    seen_kw: list[dict] = []
+    monkeypatch.setattr(R, "run", _fake_run(us=10.0, seen_kw=seen_kw))
+    opts = B.Options(
+        **{
+            **_OPTS.__dict__,
+            "baselines": (f"{fake_baselines}:FAST", f"{fake_baselines}:ALL"),
+        }
+    )
+    job = _job(inputs={"seed": 77})
+    lanes = B.bench_one(job, opts)["baselines"]
     assert lanes["fast"]["speedup"] == pytest.approx(0.5)
     assert lanes["slow"]["speedup"] == pytest.approx(2.0)
     assert lanes["slow"]["tflops"] == pytest.approx(4 * 24 / 20.0 / 1e6)
     assert (lanes["none"]["status"], lanes["none"]["reason"]) == ("na", "no bwd")
     assert lanes["bad"]["status"] == "error" and "broke" in lanes["bad"]["reason"]
+    # Both rocKE and the baseline receive the spec's inputs.seed when --seed is unset.
+    assert seen_kw[-1]["seed"] == 77
+    assert sys.modules[fake_baselines].FAST.last_kw["seed"] == 77
 
 
 def test_load_baselines_rejects_bad_paths(fake_baselines):
-    with pytest.raises(ValueError, match="module:attr"):
-        load_baselines(["nocolon"])
+    for bad in ("nocolon", ":FAST", f"{fake_baselines}:"):
+        with pytest.raises(ValueError, match="module:attr"):
+            load_baselines([bad])
+    with pytest.raises(TypeError, match="not a baseline"):
+        load_baselines([f"{fake_baselines}:NOT_A_BASELINE"])
     with pytest.raises(ValueError, match="duplicate"):
         load_baselines([f"{fake_baselines}:FAST", f"{fake_baselines}:FAST"])
     with pytest.raises(ValueError, match="status"):
@@ -219,25 +289,34 @@ def _row(name, us, status="ok", lane=None, direction="fwd"):
 
 def test_summary_takes_the_best_configuration_per_spec():
     rows = [
-        _row("a", 10.0, lane=2.0), _row("a", 5.0, lane=4.0), _row("b", 20.0, lane=1.0),
+        {**_row("a", 10.0, lane=2.0), "checked": True, "is_shipped": True},
+        {**_row("a", 5.0, lane=4.0), "checked": True, "is_shipped": False},
+        {**_row("a", 1.0, lane=9.0), "checked": False, "is_shipped": False},
+        {**_row("b", 20.0, lane=1.0), "checked": True, "is_shipped": True},
         {**_row("c", None, status="na"), "detail": "declined"},
-    ]  # fmt: skip
-    report = B.summary(rows)
-    assert report["counts"] == {"ok": 3, "na/declined": 1}
+    ]
+    report = B.summary(rows, unconverted=[{"item": "u1", "reason": "qq_bias"}])
+    assert report["counts"] == {"ok": 4, "na/declined": 1}
     assert report["specs_timed"] == 2
+    # Unchecked 1.0us row does not beat checked 5.0us row.
     assert report["geomean_speedup"]["b"] == pytest.approx(2.0)
     assert report["geomean_tflops"] == pytest.approx(math.sqrt(20.0 * 5.0))
+    assert report["shipped_geomean_tflops"] == pytest.approx(math.sqrt(10.0 * 5.0))
+    assert report["best_over_shipped"] == pytest.approx(math.sqrt(2.0))
+    assert report["unconverted"] == [{"item": "u1", "reason": "qq_bias"}]
 
 
 # ------------------------------------------------------------- isolation
 
 
 def test_isolated_child_returns_the_row(monkeypatch):
-    """A declined spec runs to an ``na`` row in a real child with no device."""
+    """A declined spec runs to an ``na`` row in a real child with no device,
+    even when invoked from ``library/tests`` where ``tests/dispatch`` exists."""
     job = B.Job("x", load_spec({**_BASE, "dropout": {"p": 0.1}}), "fwd")
+    monkeypatch.chdir(B.LIBRARY_ROOT / "tests")
     row = B._run_isolated(job, _OPTS, gpu="3", timeout=300)
     assert (row["status"], row["detail"], row["gpu"]) == ("na", "declined", "3")
-    assert "dropout" in row["reason"]
+    assert "dropout" in row["reason"] or "found none" in row["reason"]
 
 
 def test_timeout_and_crash_rows(monkeypatch):
@@ -272,7 +351,10 @@ def test_run_jobs_spreads_over_gpus_and_writes_jsonl(monkeypatch, tmp_path):
     assert [r["name"] for r in rows] == [f"j{i}" for i in range(6)]
     assert set(seen) == {"0", "1"}
     assert len((tmp_path / "rows.jsonl").read_text().splitlines()) == 6
-    assert B._gpu_ids("3") == ["0", "1", "2"] and B._gpu_ids("4,6") == ["4", "6"]
+    assert B.parse_gpu_ids("3") == ["0", "1", "2"] and B.parse_gpu_ids("4,6") == [
+        "4",
+        "6",
+    ]
 
 
 # ------------------------------------------------------------------ sweep
@@ -328,3 +410,111 @@ def test_cli_rows_exit_status(monkeypatch, tmp_path, capsys):
         B, "_run_isolated", lambda job, o, g, t: _row(job.name, None, status="error")
     )
     assert B.main([*files, "--arch", "gfx950"]) == 1
+
+
+def test_empty_sweep_emits_declined_row(tmp_path, capsys):
+    """A spec dispatch offers no configuration for in sweep mode still emits
+    an ``na/declined`` row rather than silently vanishing."""
+    path = tmp_path / "softcap.json"
+    path.write_text(json.dumps({**_BASE, "softcap": 30.0}))
+    out = tmp_path / "rows.jsonl"
+    rc = B.main(
+        [
+            str(path),
+            "--arch",
+            "gfx950",
+            "--mode",
+            "sweep",
+            "--no-isolate",
+            "--out",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    (row,) = [json.loads(line) for line in out.read_text().splitlines()]
+    assert (row["status"], row["detail"]) == ("na", "declined")
+    assert "no configuration offered" in row["reason"]
+
+
+def test_cli_rejects_invalid_and_ignored_options(tmp_path, capsys):
+    f = str(EXAMPLES / "train_step.json")
+    for bad_argv in (
+        [],
+        [f, "--label", "missing_equals"],
+        [f, "--no-isolate", "--gpus", "2"],
+        [f, "--no-isolate", "--timeout", "10"],
+        [f, "--mode", "prod", "--sweep-level", "full"],
+        [f, "--mode", "prod", "--tuning-sample", "2"],
+        [f, "--mode", "prod", "--candidate-prefix", "foo"],
+        [f, "--mode", "sweep", "--direction", "bwd", "--sweep-level", "full"],
+        [f, "--mode", "sweep", "--direction", "bwd", "--tuning-sample", "2"],
+        [
+            str(EXAMPLES / "bwd_dense.json"),
+            "--arch",
+            "gfx950",
+            "--mode",
+            "sweep",
+            "--sweep-level",
+            "full",
+        ],
+    ):
+        with pytest.raises(SystemExit) as ex:
+            B.main(bad_argv)
+        assert ex.value.code == 2, bad_argv
+
+    # Mixed fwd+bwd sweep with forward-only flags warns on stderr about bwd jobs.
+    assert (
+        B.main(
+            [
+                f,
+                "--arch",
+                "gfx950",
+                "--mode",
+                "sweep",
+                "--tuning-sample",
+                "1",
+                "--list-only",
+            ]
+        )
+        == 0
+    )
+    assert "forward sweeps only" in capsys.readouterr().err
+    # Zero selected jobs fails unless --allow-empty is given.
+    assert B.main([f, "--arch", "gfx950", "--id", "does-not-exist", "--list-only"]) == 2
+    assert (
+        B.main(
+            [
+                f,
+                "--arch",
+                "gfx950",
+                "--id",
+                "does-not-exist",
+                "--list-only",
+                "--allow-empty",
+            ]
+        )
+        == 0
+    )
+
+
+def test_list_only_prints_na_reason_and_unconverted(tmp_path, capsys):
+    specs = B.LIBRARY_ROOT / "benchmarks" / "specs" / "gfx1151_sdpa.json"
+    assert B.main([str(specs), "--arch", "gfx950", "--list-only"]) == 0
+    out = capsys.readouterr().out
+    assert "unconverted in meta.unconverted" in out
+    assert "[na]" in out and ":" in out
+
+
+def test_sweep_defaults_check_on(monkeypatch):
+    seen: list[B.Options] = []
+
+    def fake_run(jobs, opts, **kw):
+        seen.append(opts)
+        return [_row(j.name, 2.0) for j in jobs]
+
+    monkeypatch.setattr(B, "run_jobs", fake_run)
+    f = str(EXAMPLES / "bwd_dense.json")
+    assert B.main([f, "--arch", "gfx950", "--mode", "sweep"]) == 0
+    assert seen[-1].check is True and seen[-1].mode == "sweep"
+    assert B.main([f, "--arch", "gfx950", "--mode", "sweep", "--no-check"]) == 0
+    assert seen[-1].check is False

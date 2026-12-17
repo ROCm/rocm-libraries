@@ -15,7 +15,7 @@ decode shapes JSON        :func:`decode_specs` (the three ``decode_shapes.json``
 backward census           :func:`census_specs` (``sdpa_bwd_census/v1``)
 gfx1151 SDPA suite        :func:`gfx1151_specs` (``benchmarks/gfx1151/attention/cases.py``)
 dense-prefill sweep       :func:`dense_prefill_specs` (``benchmark_dense_prefill_live._configs``)
-Solera ``attention`` line  :func:`solera_specs`; :func:`spec_to_solera` is the inverse
+shape-list ``attention``  :func:`shape_line_specs`; :func:`spec_to_shape_line` is the inverse
 ========================  ==========================================================
 
 A source field that changes the computation and has no spec equivalent raises
@@ -30,11 +30,11 @@ Masks, in each source's words (``left`` counts the diagonal, as the spec's does)
   ``sliding_window = W`` is a ``W``-key window.
 - census: ``causal_tl`` / ``causal_br`` / ``swa`` (bottom-right, ``window`` keys).
 - gfx1151: ``causal_topleft`` / ``causal_bottomright``; ``window`` keys.
-- Solera: ``full`` / ``causal`` / ``swin`` + ``window``, bottom-right everywhere.
+- shape lines: ``full`` / ``causal`` / ``swin`` + ``window``, bottom-right everywhere.
 
 CLI::
 
-    python -m benchmarks.common.attention_spec_convert solera attention_shapes_llm.txt -o out.json
+    python -m benchmarks.common.attention_spec_convert shape-lines shapes.txt -o out.json
     python -m benchmarks.common.attention_spec_convert regenerate   # benchmarks/specs/
 
 ``benchmarks/specs/`` holds the lists converted from the in-tree sources
@@ -66,11 +66,11 @@ __all__ = [
     "gfx1151_to_spec",
     "in_tree_spec_lists",
     "main",
-    "read_solera_lines",
+    "read_shape_lines",
     "regenerate",
-    "solera_specs",
-    "solera_to_spec",
-    "spec_to_solera",
+    "shape_line_specs",
+    "shape_line_to_spec",
+    "spec_to_shape_line",
     "ua_records",
     "ua_specs",
     "ua_to_spec",
@@ -89,21 +89,11 @@ class ConversionError(ValueError):
 # --------------------------------------------------------------------- common
 
 
-def _fp8_is_fnuz(arch: str) -> bool:
-    """FNUZ (gfx942) vs OCP FP8 on ``arch``: the decision tailoring makes."""
-    from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
-
-    try:
-        return fp8_is_fnuz(arch)
-    except KeyError as ex:
-        raise ValueError(
-            f"{arch}: unknown arch, so its FP8 encoding is unknown"
-        ) from ex
-
-
 def _fp8_kv(item: str, fnuz: bool, arch: str | None) -> dict[str, Any]:
     """The spec's ``fp8`` block. FNUZ vs OCP follows the target arch in a spec,
     so a source that names the format must agree with ``arch``."""
+    from kernels.common.fmha_fwd_fp8 import fp8_is_fnuz
+
     if arch is None:
         if fnuz:
             raise ConversionError(
@@ -112,7 +102,13 @@ def _fp8_kv(item: str, fnuz: bool, arch: str | None) -> dict[str, Any]:
                 "convert with arch= an FNUZ arch (gfx942)",
             )
         return {"kv": True}
-    if fnuz != _fp8_is_fnuz(arch):
+    try:
+        arch_fnuz = fp8_is_fnuz(arch)
+    except KeyError as ex:
+        raise ConversionError(
+            item, f"{arch}: unknown arch, so its FP8 encoding is unknown"
+        ) from ex
+    if fnuz != arch_fnuz:
         fmt = "FNUZ" if fnuz else "OCP"
         raise ConversionError(item, f"{fmt} FP8 K / V cannot run on {arch}")
     return {"kv": True}
@@ -173,10 +169,12 @@ def _spec_list(
                 raise
             unconverted.append({"item": exc.item, "reason": exc.reason})
     if not bodies:
-        first = f"; first: {unconverted[0]['item']}: {unconverted[0]['reason']}"
-        raise ConversionError(
-            "input", "no item converted" + (first if unconverted else "")
+        suffix = (
+            f"; first: {unconverted[0]['item']}: {unconverted[0]['reason']}"
+            if unconverted
+            else ""
         )
+        raise ConversionError("input", "no item converted" + suffix)
     _unique_ids(bodies)
     meta = dict(meta)
     if unconverted:
@@ -201,6 +199,50 @@ def _required(item: str, record: Mapping[str, Any], keys: Iterable[str]) -> None
     missing = [k for k in keys if record.get(k) is None]
     if missing:
         raise ConversionError(item, f"missing field(s) {missing}")
+
+
+def _flag(
+    item: str, record: Mapping[str, Any], key: str, *, default: bool = False
+) -> bool:
+    """Read an optional boolean field without truthy coercion."""
+    value = record.get(key)
+    if value is None:
+        return default
+    if type(value) is not bool:
+        raise ConversionError(item, f"{key} must be a bool, got {value!r}")
+    return value
+
+
+def _optional_nonneg_int(item: str, record: Mapping[str, Any], key: str) -> int:
+    value = record.get(key)
+    if value is None:
+        return 0
+    if type(value) is not int or value < 0:
+        raise ConversionError(item, f"{key} must be a non-negative int, got {value!r}")
+    return value
+
+
+def _positive_int(item: str, record: Mapping[str, Any], key: str) -> int:
+    value = record.get(key)
+    if type(value) is not int or value <= 0:
+        raise ConversionError(item, f"{key} must be a positive int, got {value!r}")
+    return value
+
+
+def _optional_nonneg_float(item: str, record: Mapping[str, Any], key: str) -> float:
+    value = record.get(key)
+    if value is None:
+        return 0.0
+    if (
+        type(value) is bool
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ConversionError(
+            item, f"{key} must be a non-negative finite number, got {value!r}"
+        )
+    return float(value)
 
 
 # ----------------------------------------------------------------- UA NDJSON
@@ -237,8 +279,9 @@ def ua_records(paths: Iterable[str | Path]) -> list[tuple[str, dict[str, Any]]]:
 
 def _distribute_lens(total: int, num_seqs: int, cap: int) -> list[int]:
     """The per-sequence query lengths the UA benchmarks fabricate from a trace's
-    summary (``_ua_shape_utils._distribute_lens``): an even split with the first
-    sequence pinned at the captured ``max_seqlen_q``."""
+    summary: an even split with the first sequence pinned at ``max_seqlen_q``."""
+    if num_seqs < 1:
+        raise ConversionError("ua", f"num_seqs must be >= 1, got {num_seqs}")
     if total < num_seqs:
         return [total] + [0] * (num_seqs - 1)
     base, rem = divmod(total, num_seqs)
@@ -271,7 +314,7 @@ def ua_to_spec(
         ("q_shape", "num_seqs", "num_query_heads", "num_kv_heads", "head_size",
          "block_size", "max_seqlen_q", "max_seqlen_k", "softmax_scale"),
     )  # fmt: skip
-    if rec.get("has_output_scale"):
+    if _flag(item, rec, "has_output_scale"):
         raise ConversionError(item, "has_output_scale: the spec has no output scale")
     q_dtype = _UA_DTYPES.get(str(rec.get("q_dtype")))
     if q_dtype not in ("bf16", "fp16") or str(rec.get("out_dtype")) != rec["q_dtype"]:
@@ -310,11 +353,12 @@ def ua_to_spec(
     scale = float(rec["softmax_scale"])
     if not math.isclose(scale, 1.0 / math.sqrt(dim), rel_tol=1e-6):
         body["scale"] = scale
-    if float(rec.get("softcap", 0.0)) > 0:
-        body["softcap"] = float(rec["softcap"])
-    if rec.get("has_sinks"):
+    softcap = _optional_nonneg_float(item, rec, "softcap")
+    if softcap > 0:
+        body["softcap"] = softcap
+    if _flag(item, rec, "has_sinks"):
         body["sinks"] = True
-    if rec.get("has_alibi"):
+    if _flag(item, rec, "has_alibi"):
         body["alibi"] = True
     body["fwd"] = {}
     body["id"] = (
@@ -356,11 +400,13 @@ _DECODE_FIELDS = (
 _DECODE_GROUP_LABELS = ("model", "note", "_comment", "arch", "cohort")
 _DECODE_REQUIRED = (
     "batch",
+    "seqlen_q",
     "seqlen_k",
     "num_query_heads",
     "num_kv_heads",
     "head_size",
     "block_size",
+    "dtype",
 )
 
 
@@ -391,23 +437,25 @@ def decode_to_spec(
     known = {k: v for k, v in shape.items() if k not in _DECODE_GROUP_LABELS}
     _known(item, known, _DECODE_FIELDS)
     _required(item, shape, _DECODE_REQUIRED)
-    dtype = str(shape.get("dtype", "bf16"))
+    dtype = str(shape["dtype"])
     body: dict[str, Any] = {
         "schema_version": 1,
         "dtype": dtype,
         "batch": int(shape["batch"]),
         "heads": {"q": int(shape["num_query_heads"]), "kv": int(shape["num_kv_heads"])},
-        "seq_len": {"q": int(shape.get("seqlen_q", 1)), "kv": int(shape["seqlen_k"])},
+        "seq_len": {"q": int(shape["seqlen_q"]), "kv": int(shape["seqlen_k"])},
         "head_dim": int(shape["head_size"]),
         "kv_cache": {"paged": True, "page_size": int(shape["block_size"])},
     }
-    window = int(shape.get("sliding_window", 0))
+    window = _optional_nonneg_int(item, shape, "sliding_window")
     body["mask"] = _window(window) if window > 0 else "causal"
-    if shape.get("use_sinks"):
+    if _flag(item, shape, "use_sinks"):
         body["sinks"] = True
-    if shape.get("use_fp8"):
-        body["fp8"] = _fp8_kv(item, bool(shape.get("fp8_fnuz")), arch)
-    elif shape.get("fp8_fnuz"):
+    use_fp8 = _flag(item, shape, "use_fp8")
+    fp8_fnuz = _flag(item, shape, "fp8_fnuz")
+    if use_fp8:
+        body["fp8"] = _fp8_kv(item, fp8_fnuz, arch)
+    elif fp8_fnuz:
         raise ConversionError(item, "fp8_fnuz without use_fp8")
     body["fwd"] = {}
     label = str(shape.get("label", f"kv{shape['seqlen_k']}"))
@@ -467,14 +515,17 @@ def census_to_spec(cell: Mapping[str, Any]) -> dict[str, Any]:
     }
     layout = cell["layout"]
     if layout == "thd":
+        if cell.get("seqlens") is None:
+            raise ConversionError(item, "missing field(s) ['seqlens'] on thd cell")
         q = [int(n) for n in cell["seqlens"]]
         kv = [int(n) for n in (cell.get("seqlens_kv") or q)]
         if int(cell["b"]) != len(q):
             raise ConversionError(item, f"b={cell['b']} but {len(q)} seqlens")
         body["varlen"] = {"seq_lens_q": q, "seq_lens_kv": kv}
     else:
-        if cell.get("seqlens") is not None:
-            raise ConversionError(item, f"seqlens on a {layout} cell")
+        for key in ("seqlens", "seqlens_kv"):
+            if cell.get(key) is not None:
+                raise ConversionError(item, f"{key} on a {layout} cell")
         body["batch"] = int(cell["b"])
         body["seq_len"] = {"q": int(cell["sq"]), "kv": int(cell["skv"])}
         body["layout"] = layout
@@ -486,7 +537,7 @@ def census_to_spec(cell: Mapping[str, Any]) -> dict[str, Any]:
     elif mask == "causal_br":
         body["mask"] = _causal()
     elif mask == "swa":
-        body["mask"] = _window(int(cell["window"]))
+        body["mask"] = _window(_positive_int(item, cell, "window"))
     else:
         raise ConversionError(item, f"mask {mask!r}")
     if mask != "swa" and cell.get("window") is not None:
@@ -547,6 +598,12 @@ def gfx1151_to_spec(case: Any) -> dict[str, Any]:
             _shape(body, q, kv)
         else:
             body["varlen"] = {"seq_lens_q": q, "seq_lens_kv": kv}
+    if case.window < 0:
+        raise ConversionError(item, f"window must be non-negative, got {case.window!r}")
+    if case.softcap < 0:
+        raise ConversionError(
+            item, f"softcap must be non-negative, got {case.softcap!r}"
+        )
     align = "top_left" if case.mask == "causal_topleft" else "bottom_right"
     if case.mask == "none":
         body["mask"] = "none"
@@ -631,10 +688,12 @@ def dense_prefill_specs(
             "head_dim": d,
         }
         _shape(body, q_lens, q_lens)
+        # Every dense-prefill sequence has q == kv, where top-left and
+        # bottom-right coincide; pinned dense grid kernels use top-left.
         if window:
-            body["mask"] = _window(window)
+            body["mask"] = _window(window, "top_left")
         else:
-            body["mask"] = "causal" if causal else "none"
+            body["mask"] = _causal("top_left") if causal else "none"
         body["fwd"] = {}
         body["id"] = f"dense_{variant}_{label}".replace(" ", "_").replace("=", "")
         body["labels"] = {"suite": "dense_prefill", "mode": m, "variant": variant}
@@ -643,6 +702,10 @@ def dense_prefill_specs(
         return body
 
     configs = list(_dense_configs(arch, mode, hq, hkv, d))
+    if not configs:
+        raise ConversionError(
+            "dense-prefill", f"no configs for arch={arch!r}, mode={mode!r}"
+        )
     return _spec_list(
         ((f"{c[1]} {c[2]}", lambda c=c: make(c)) for c in configs),
         {
@@ -653,33 +716,33 @@ def dense_prefill_specs(
     )
 
 
-# ------------------------------------------------------------------- Solera
+# -------------------------------------------------------------- shape lines
 
-# Fields that change the computation; everything else in _SOLERA_LABELS only
-# describes the case.
-_SOLERA_PROBLEM = (
+# Fields that change the computation; everything else in _SHAPE_LINE_LABELS
+# only describes the case.
+_SHAPE_LINE_PROBLEM = (
     "B", "Sq", "Skv", "Hq", "Hkv", "D", "dtype", "mask", "window", "softcap",
     "sinks", "block", "varlen", "doc_mask", "document_lengths", "has_alibi",
     "has_output_scale", "kv_dtype", "direction", "lse", "bias", "bias_lengths",
     "tensor_layout", "dropout_p",
 )  # fmt: skip
-_SOLERA_LABELS = (
+_SHAPE_LINE_LABELS = (
     "capability", "ck", "fly", "idx", "kernel", "model", "note", "phase",
     "priority", "purpose", "requires_arch", "shared_by", "suite", "ticket_group",
     "variant",
 )  # fmt: skip
-SOLERA_DEFAULT_BLOCK = 64
+SHAPE_LINE_DEFAULT_BLOCK = 64
 
 
-def _solera_documents(item: str, case: Mapping[str, Any]) -> list[int]:
-    """Solera's ``packed_document_lengths``: the given lengths, else a 1:1:2:4:8
-    split of ``Sq``. Packed documents need ``B = 1``, ``Sq = Skv``, causal."""
+def _packed_documents(item: str, case: Mapping[str, Any]) -> list[int]:
+    """Packed document lengths: the given lengths, else a 1:1:2:4:8 split of
+    ``Sq``. Packed documents need ``B = 1``, ``Sq = Skv``, causal."""
     if (
-        not case.get("varlen")
-        or not case.get("doc_mask")
+        not _flag(item, case, "varlen")
+        or not _flag(item, case, "doc_mask")
         or case["B"] != 1
         or case["Sq"] != case["Skv"]
-        or case.get("mask", "causal") != "causal"
+        or (case.get("mask") or "causal") != "causal"
     ):
         raise ConversionError(
             item, "packed documents require B=1, Sq=Skv, causal, varlen and doc_mask"
@@ -690,20 +753,20 @@ def _solera_documents(item: str, case: Mapping[str, Any]) -> list[int]:
         bounds = (0, n // 16, n // 8, n // 4, n // 2, n)
         lengths = [b - a for a, b in zip(bounds, bounds[1:]) if b > a]
     lengths = [int(x) for x in lengths]
-    if sum(lengths) != case["Sq"] or min(lengths) < 1:
+    if not lengths or sum(lengths) != case["Sq"] or min(lengths) < 1:
         raise ConversionError(item, f"document_lengths {lengths} do not sum to Sq")
     return lengths
 
 
-def solera_to_spec(
+def shape_line_to_spec(
     case: Mapping[str, Any], *, item: str | None = None
 ) -> dict[str, Any]:
-    """One Solera ``attention <json>`` case. ``block`` is written as an explicit
-    ``kv_cache.page_size`` (Solera's default is 64, the spec's 16)."""
+    """One ``attention <json>`` shape-list case. ``block`` is written as an
+    explicit ``kv_cache.page_size`` (shape-line default is 64, spec default 16)."""
     item = item or f"idx {case.get('idx', '?')}"
-    _known(item, case, _SOLERA_PROBLEM + _SOLERA_LABELS)
+    _known(item, case, _SHAPE_LINE_PROBLEM + _SHAPE_LINE_LABELS)
     _required(item, case, ("B", "Sq", "Skv", "Hq", "Hkv", "D", "dtype"))
-    if case.get("has_output_scale"):
+    if _flag(item, case, "has_output_scale"):
         raise ConversionError(item, "has_output_scale: the spec has no output scale")
     body: dict[str, Any] = {
         "schema_version": 1,
@@ -711,19 +774,23 @@ def solera_to_spec(
         "heads": {"q": int(case["Hq"]), "kv": int(case["Hkv"])},
         "head_dim": int(case["D"]),
     }
-    if case.get("varlen") or case.get("doc_mask") or "document_lengths" in case:
-        body["varlen"] = {"seq_lens_q": _solera_documents(item, case)}
+    varlen = _flag(item, case, "varlen")
+    doc_mask = _flag(item, case, "doc_mask")
+    if varlen or doc_mask or "document_lengths" in case:
+        body["varlen"] = {"seq_lens_q": _packed_documents(item, case)}
     else:
         body["batch"] = int(case["B"])
         body["seq_len"] = {"q": int(case["Sq"]), "kv": int(case["Skv"])}
     layout = case.get("tensor_layout") or "bshd"
     if layout != "bshd":
         body["layout"] = layout
-    body["kv_cache"] = {
-        "paged": True,
-        "page_size": int(case.get("block") or SOLERA_DEFAULT_BLOCK),
-    }
-    mask, window = case.get("mask") or "causal", int(case.get("window") or 0)
+    if case.get("block") is None:
+        page_size = SHAPE_LINE_DEFAULT_BLOCK
+    else:
+        page_size = _positive_int(item, case, "block")
+    body["kv_cache"] = {"paged": True, "page_size": page_size}
+    mask = case.get("mask") or "causal"
+    window = _optional_nonneg_int(item, case, "window")
     if mask == "full" and not window:
         body["mask"] = "none"
     elif mask == "causal" and not window:
@@ -732,11 +799,12 @@ def solera_to_spec(
         body["mask"] = _window(window)
     else:
         raise ConversionError(item, f"mask {mask!r} with window {window}")
-    if float(case.get("softcap") or 0) > 0:
-        body["softcap"] = float(case["softcap"])
-    if case.get("sinks"):
+    softcap = _optional_nonneg_float(item, case, "softcap")
+    if softcap > 0:
+        body["softcap"] = softcap
+    if _flag(item, case, "sinks"):
         body["sinks"] = True
-    if case.get("has_alibi"):
+    if _flag(item, case, "has_alibi"):
         body["alibi"] = True
     kv_dtype = case.get("kv_dtype")
     if kv_dtype:
@@ -758,37 +826,43 @@ def solera_to_spec(
             body["inputs"] = {"bias_key_lengths": lengths}
     elif case.get("bias_lengths") is not None:
         raise ConversionError(item, "bias_lengths needs bias")
-    if float(case.get("dropout_p") or 0) > 0:
-        body["dropout"] = {"p": float(case["dropout_p"])}
+    dropout_p = _optional_nonneg_float(item, case, "dropout_p")
+    if dropout_p >= 1.0:
+        raise ConversionError(item, f"dropout_p must be < 1, got {dropout_p!r}")
+    if dropout_p > 0:
+        body["dropout"] = {"p": dropout_p}
     direction = case.get("direction") or "fwd"
+    lse = _flag(item, case, "lse")
     if direction == "bwd":
-        if case.get("lse"):
+        if lse:
             raise ConversionError(item, "lse is a forward output; direction is bwd")
         body["bwd"] = {}
     elif direction == "fwd":
-        body["fwd"] = {"lse": True} if case.get("lse") else {}
+        body["fwd"] = {"lse": True} if lse else {}
     else:
         raise ConversionError(item, f"direction {direction!r}")
-    body["id"] = f"solera_{case['idx']}" if "idx" in case else item
-    body["labels"] = {"suite": "solera", **_labels(case, _SOLERA_LABELS)}
+    body["id"] = f"shape_{case['idx']}" if "idx" in case else item
+    body["labels"] = {"suite": "shape_lines", **_labels(case, _SHAPE_LINE_LABELS)}
     return body
 
 
-def spec_to_solera(spec: Any) -> dict[str, Any]:
-    """The Solera case for ``spec`` (an :class:`AttentionSpec`): the inverse of
-    :func:`solera_to_spec` on the problem fields, plus the spec's labels."""
+def spec_to_shape_line(spec: Any) -> dict[str, Any]:
+    """The shape-line case for ``spec`` (an :class:`AttentionSpec`): the inverse
+    of :func:`shape_line_to_spec` on the problem fields, plus the spec's labels."""
     case: dict[str, Any] = {
-        k: v for k, v in (spec.labels or {}).items() if k in _SOLERA_LABELS
+        k: v for k, v in (spec.labels or {}).items() if k in _SHAPE_LINE_LABELS
     }
     case.update(
         Hq=spec.heads.q, Hkv=spec.heads.kv, D=spec.head_dim.qk, dtype=spec.dtype
     )
     if spec.head_dim.v != spec.head_dim.qk:
-        raise ConversionError(str(spec.id), "Solera has one head size")
+        raise ConversionError(str(spec.id), "shape lines have one head size")
     if spec.varlen is not None:
         lengths = list(spec.varlen.seq_lens_q)
         if list(spec.varlen.seq_lens_kv) != lengths:
-            raise ConversionError(str(spec.id), "Solera documents are self-attention")
+            raise ConversionError(
+                str(spec.id), "shape-line packed documents are self-attention"
+            )
         case.update(B=1, Sq=sum(lengths), Skv=sum(lengths), varlen=True, doc_mask=True)
         case["document_lengths"] = lengths
     else:
@@ -796,15 +870,15 @@ def spec_to_solera(spec: Any) -> dict[str, Any]:
     if isinstance(spec.layout, str) and spec.layout != "bshd":
         case["tensor_layout"] = spec.layout
     elif not isinstance(spec.layout, str):
-        raise ConversionError(str(spec.id), "Solera has no explicit strides")
+        raise ConversionError(str(spec.id), "shape lines have no explicit strides")
     if spec.kv_cache is None or not spec.kv_cache.paged:
-        raise ConversionError(str(spec.id), "Solera's unified lane pages K / V")
+        raise ConversionError(str(spec.id), "shape-line unified lane pages K / V")
     case["block"] = spec.kv_cache.page_size
     mask = spec.mask
     if mask.type == "none":
         case["mask"] = "full"
     elif mask.align != "bottom_right":
-        raise ConversionError(str(spec.id), "Solera masks are bottom-right")
+        raise ConversionError(str(spec.id), "shape-line masks are bottom-right")
     elif mask.type == "causal":
         case["mask"] = "causal"
     elif mask.right == 0 and mask.left is not None:
@@ -834,18 +908,18 @@ def spec_to_solera(spec: Any) -> dict[str, Any]:
     if spec.dropout is not None:
         case["dropout_p"] = spec.dropout.p
     if spec.scale is not None:
-        raise ConversionError(str(spec.id), "Solera uses the default scale")
+        raise ConversionError(str(spec.id), "shape lines use the default scale")
     directions = set(spec.directions)
     if directions == {"bwd"}:
         case["direction"] = "bwd"
     elif directions != {"fwd"}:
-        raise ConversionError(str(spec.id), "a Solera case has one direction")
+        raise ConversionError(str(spec.id), "a shape-line case has one direction")
     elif spec.fwd.lse:
         case["lse"] = True
     return case
 
 
-def read_solera_lines(path: str | Path) -> list[tuple[str, dict[str, Any]]]:
+def read_shape_lines(path: str | Path) -> list[tuple[str, dict[str, Any]]]:
     """``(item name, case)`` per ``attention <json>`` line; ``#`` comments and
     blank lines are skipped, any other line is an error."""
     path = Path(path)
@@ -863,16 +937,16 @@ def read_solera_lines(path: str | Path) -> list[tuple[str, dict[str, Any]]]:
     return out
 
 
-def solera_specs(
+def shape_line_specs(
     path: str | Path,
     *,
     target: Mapping[str, Any] | None = None,
     strict: bool = True,
 ) -> SpecList:
-    cases = read_solera_lines(path)
+    cases = read_shape_lines(path)
     return _spec_list(
-        ((n, lambda n=n, c=c: solera_to_spec(c, item=n)) for n, c in cases),
-        {"source": "solera attention lines", "file": Path(path).name},
+        ((n, lambda n=n, c=c: shape_line_to_spec(c, item=n)) for n, c in cases),
+        {"source": "attention shape lines", "file": Path(path).name},
         target=target,
         strict=strict,
     )
@@ -883,24 +957,35 @@ def solera_specs(
 BENCHMARKS = Path(__file__).resolve().parents[1]
 SPECS_DIR = BENCHMARKS / "specs"
 
-# The dense kernels benchmark_dense_prefill_live.py times, per mode.
-_GFX950_GRID = {"algorithm": "attention_dense_grid", "spec_id": "gfx950_dense_grid"}
-DENSE_PINS = {
-    "gfx950": {
-        "causal": _GFX950_GRID,
-        "mha": _GFX950_GRID,
-        "swa": _GFX950_GRID,
-        "varlen": _GFX950_GRID,
-        "persistent": {
-            "algorithm": "attention_dense_persist",
-            "spec_id": "gfx950_dense_persist",
+
+def _dense_pins() -> dict[str, dict[str, dict[str, str]]]:
+    from dispatch.attention.candidate import DENSE_ALGORITHM
+    from dispatch.attention.gfx942_dense import SPEC_ID as GFX942_DENSE_SPEC_ID
+    from dispatch.attention.gfx950_dense import GFX950_DENSE_VARIANTS
+
+    by_variant = {v.variant_id: v for v in GFX950_DENSE_VARIANTS}
+    grid = {
+        "algorithm": by_variant["grid"].algorithm,
+        "spec_id": by_variant["grid"].spec_id,
+    }
+    persist = {
+        "algorithm": by_variant["persist"].algorithm,
+        "spec_id": by_variant["persist"].spec_id,
+    }
+    gfx942 = {"algorithm": DENSE_ALGORITHM, "spec_id": GFX942_DENSE_SPEC_ID}
+    return {
+        "gfx950": {
+            "causal": grid,
+            "mha": grid,
+            "swa": grid,
+            "varlen": grid,
+            "persistent": persist,
         },
-    },
-    "gfx942": {
-        m: {"algorithm": "attention_dense", "spec_id": "gfx942_dense"}
-        for m in ("causal", "mha", "gqa", "full")
-    },
-}
+        "gfx942": {m: gfx942 for m in ("causal", "mha", "gqa", "full")},
+    }
+
+
+DENSE_PINS = _dense_pins()
 
 
 def _shape_files(arch: str, kind: str) -> list[Path]:
@@ -978,7 +1063,7 @@ def main(argv: list[str] | None = None) -> int:
     add("decode", "+").add_argument("--arch", help="the FP8 format's arch")
     add("census", "?")
     add("gfx1151", None)
-    add("solera", "+")
+    add("shape-lines", "+")
     p = add("dense-prefill", None)
     p.add_argument("--arch", required=True, choices=("gfx942", "gfx950"))
     p.add_argument("--dtype", default="bf16")
@@ -1010,9 +1095,9 @@ def main(argv: list[str] | None = None) -> int:
             result = census_specs(args.inputs, **common)
         elif args.source == "gfx1151":
             result = gfx1151_specs(**common)
-        elif args.source == "solera":
+        elif args.source == "shape-lines":
             (path,) = args.inputs
-            result = solera_specs(path, **common)
+            result = shape_line_specs(path, **common)
         else:
             result = dense_prefill_specs(
                 args.arch,

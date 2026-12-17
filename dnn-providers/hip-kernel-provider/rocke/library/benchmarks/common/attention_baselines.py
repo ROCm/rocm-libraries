@@ -10,14 +10,13 @@ them by import path (``--baseline package.module:attr``); ``attr`` is a
 baseline, a list of them, or a zero-argument callable returning either.
 
 The harness runs a baseline in the same isolated child as the rocKE run of
-that spec, after it, and reports it as a lane of the row (Solera's lane fields:
-``us``, ``tflops``, ``spread_pct``, ``max_abs``, ``mean_err``, ``rms_err``,
-``status``) with the rocKE speedup over it.
+that spec, after it, and reports it as a lane of the row (``us``, ``tflops``,
+``spread_pct``, ``max_abs``, ``mean_err``, ``rms_err``, ``status``) with the
+rocKE speedup over it.
 
 No baseline ships in this tree: rocKE does not use torch (TESTING.md, "No
-torch"), and the AITER Triton, torch SDPA and FlyDSL runners all need it. They
-live with the tool that owns those lanes (Solera's ``aiter`` / ``aotriton`` /
-``flydsl`` lanes) and plug in here by import path.
+torch"), and torch-based reference / alternative runners depend on it. External
+runners plug in here by import path.
 """
 
 from __future__ import annotations

@@ -5,8 +5,8 @@
 
 Each source: a sample in, the spec out, ``explain`` answers it; a field with no
 spec equivalent fails loudly. The committed ``benchmarks/specs/`` lists are the
-converters' current output and every one validates. Set ``ROCKE_SOLERA_SHAPES``
-to Solera's ``attention_shapes_llm.txt`` to round-trip the whole corpus.
+converters' current output and every one validates. Set ``ROCKE_SHAPE_LINES``
+to an ``attention <json>`` shape-list file to round-trip a full corpus.
 """
 
 from __future__ import annotations
@@ -77,13 +77,27 @@ class TestCensus:
 
     @pytest.mark.parametrize(
         "extra, field",
-        [({"hv": 4}, "hv"), ({"padded_q": [1, 2]}, "padded_q"),
-         ({"stage_vec": 4}, "stage_vec"), ({"new_key": 1}, "new_key"),
-         ({"window": 64}, "window")],
-    )  # fmt: skip
+        [
+            ({"hv": 4}, "hv"),
+            ({"padded_q": [1, 2]}, "padded_q"),
+            ({"stage_vec": 4}, "stage_vec"),
+            ({"new_key": 1}, "new_key"),
+            ({"window": 64}, "window"),
+            ({"mask": "swa", "window": None}, "window"),
+            ({"mask": "swa", "window": -4}, "window"),
+            ({"seqlens_kv": [1, 2]}, "seqlens_kv"),
+            ({"layout": "thd", "seqlens": None}, "seqlens"),
+        ],
+    )
     def test_unrepresentable_fields_fail_loudly(self, extra, field):
         with pytest.raises(ConversionError, match=field):
             C.census_to_spec({**_CELL, **extra})
+
+    def test_swa_missing_window_key_raises_conversion_error(self):
+        cell = {k: v for k, v in _CELL.items() if k != "window"}
+        cell["mask"] = "swa"
+        with pytest.raises(ConversionError, match="window"):
+            C.census_to_spec(cell)
 
 
 # --------------------------------------------------------------- UA NDJSON
@@ -146,12 +160,40 @@ class TestUA:
 
     @pytest.mark.parametrize(
         "extra, match",
-        [({"has_output_scale": True}, "output scale"), ({"surprise": 1}, "surprise"),
-         ({"q_shape": [2, 32, 128]}, "empty query"), ({"window_size": [3, 5]}, "window")],
-    )  # fmt: skip
+        [
+            ({"has_output_scale": True}, "output scale"),
+            ({"has_output_scale": "false"}, "bool"),
+            ({"has_sinks": "false"}, "bool"),
+            ({"has_alibi": 1}, "bool"),
+            ({"softcap": -1.0}, "softcap"),
+            ({"surprise": 1}, "surprise"),
+            ({"q_shape": [2, 32, 128]}, "empty query"),
+            ({"num_seqs": 0}, "num_seqs"),
+            ({"window_size": [3, 5]}, "window"),
+            ({"q_dtype": "torch.float32"}, "dtype"),
+            ({"out_dtype": "torch.float16"}, "dtype"),
+            ({"v_dtype": "torch.float16"}, "differ"),
+            ({"k_dtype": "torch.float16", "v_dtype": "torch.float16"}, "k / v dtype"),
+        ],
+    )
     def test_unrepresentable(self, extra, match):
         with pytest.raises(ConversionError, match=match):
             C.ua_to_spec("f:1", {**_UA, **extra})
+
+    def test_unknown_arch_fp8_raises_conversion_error(self):
+        ocp = {
+            **_UA,
+            "k_dtype": "torch.float8_e4m3fn",
+            "v_dtype": "torch.float8_e4m3fn",
+        }
+        with pytest.raises(ConversionError, match="unknown arch"):
+            C.ua_to_spec("f:1", ocp, arch="gfx000")
+
+    def test_empty_file_raises_conversion_error(self, tmp_path):
+        empty = tmp_path / "empty.json"
+        empty.write_text("\n")
+        with pytest.raises(ConversionError, match="no item converted"):
+            C.ua_specs([empty])
 
     def test_file(self, tmp_path):
         path = tmp_path / "ua.json"
@@ -196,26 +238,48 @@ class TestDecode:
         with pytest.raises(ConversionError, match="FNUZ"):
             C.decode_to_spec("x", {**shape, "fp8_fnuz": True}, arch="gfx950")
 
-    def test_missing_field(self):
-        shape = {k: v for k, v in {**_MODEL, **_SHAPE}.items() if k != "head_size"}
-        with pytest.raises(ConversionError, match="head_size"):
+    @pytest.mark.parametrize("missing", ["head_size", "dtype", "seqlen_q"])
+    def test_missing_field(self, missing):
+        shape = {k: v for k, v in {**_MODEL, **_SHAPE}.items() if k != missing}
+        with pytest.raises(ConversionError, match=missing):
             C.decode_to_spec("x", shape)
+
+    @pytest.mark.parametrize(
+        "extra, match",
+        [
+            ({"sliding_window": -4}, "sliding_window"),
+            ({"use_sinks": "false"}, "bool"),
+            ({"use_fp8": 1}, "bool"),
+            ({"fp8_fnuz": True}, "fp8_fnuz without use_fp8"),
+        ],
+    )
+    def test_malformed_fields_rejected(self, extra, match):
+        with pytest.raises(ConversionError, match=match):
+            C.decode_to_spec("x", {**_MODEL, **_SHAPE, **extra})
 
 
 # ---------------------------------------------------------------- gfx1151
 
 
 class TestGfx1151:
+    _EXPECTED_SKIPPED = {
+        "qqbias_f16_d128_prefill_ragged",
+        "qqbias_f16_d128_dense",
+        "paged_decode_fully_masked_row",
+        "ragged_fully_masked_zero_kv",
+        "combo_window_qqbias_ragged_f16_d64",
+    }
+
     def test_suite(self):
         from benchmarks.gfx1151.attention.cases import CASES
 
         lenient = C.gfx1151_specs(strict=False)
         skipped = {u["item"] for u in lenient.meta["unconverted"]}
+        assert skipped == self._EXPECTED_SKIPPED
         assert len(lenient.specs) + len(skipped) == len(CASES)
-        assert {c.name for c in CASES if c.qq_bias} <= skipped
         with pytest.raises(ConversionError, match="qq_bias"):
             C.gfx1151_specs()
-        assert all(_served(s, "gfx1151", "fwd") for s in lenient.specs[:5])
+        assert all(_served(s, "gfx1151", "fwd") for s in lenient.specs)
 
     def test_mapping(self):
         from benchmarks.gfx1151.attention.cases import SdpaCase
@@ -241,8 +305,16 @@ class TestGfx1151:
 def test_dense_prefill_pins_the_dense_kernels(arch):
     specs = C.dense_prefill_specs(arch, pins=C.DENSE_PINS[arch]).specs
     assert specs and all(s.expert is not None for s in specs)
-    selected = explain(specs[0], arch=arch, num_cus=256)["fwd"]["selected"]
-    assert selected["spec_id"] == specs[0].expert.spec_id
+    for s in specs:
+        info = explain(s, arch=arch, num_cus=256)["fwd"]
+        assert info["supported"], (arch, s.id, info.get("reason"))
+        assert info["selected"]["spec_id"] == s.expert.spec_id, (arch, s.id)
+
+
+def test_dense_prefill_invalid_mode_raises_conversion_error():
+    with pytest.raises(ConversionError, match="mode"):
+        C.dense_prefill_specs("gfx950", mode="bogus")
+    assert C.main(["dense-prefill", "--arch", "gfx950", "--mode", "bogus"]) == 2
 
 
 def _argparse_defaults(path: Path) -> dict:
@@ -287,20 +359,20 @@ def test_dense_prefill_uses_the_script_default_shape(arch):
         ), s.id
 
 
-# ------------------------------------------------------------------ Solera
+# -------------------------------------------------------------- shape lines
 
-_SOLERA = {
+_SHAPE_LINE = {
     "B": 2, "D": 128, "Hkv": 8, "Hq": 32, "Skv": 4096, "Sq": 4096, "block": 64,
     "dtype": "bf16", "idx": 7, "mask": "causal", "model": "Llama-3-8B",
     "priority": "P0", "suite": "regular", "variant": "v",
 }  # fmt: skip
 
-_SOLERA_CASES = [
+_SHAPE_LINE_CASES = [
     {},
     {"mask": "full", "Sq": 1, "block": 16},
     {"mask": "swin", "window": 4096, "Sq": 8192, "Skv": 8192},
     {"B": 1, "varlen": True, "doc_mask": True, "document_lengths": [512, 512, 3072]},
-    {"B": 1, "varlen": True, "doc_mask": True},  # Solera's default split
+    {"B": 1, "varlen": True, "doc_mask": True},  # default 1:1:2:4:8 split
     {"kv_dtype": "fp8", "sinks": True},
     {"direction": "bwd"},
     {"lse": True},
@@ -313,82 +385,106 @@ _SOLERA_CASES = [
 ]
 
 
-class TestSolera:
-    @pytest.mark.parametrize("extra", _SOLERA_CASES)
+class TestShapeLines:
+    @pytest.mark.parametrize("extra", _SHAPE_LINE_CASES)
     def test_round_trip(self, extra):
-        case = {**_SOLERA, **extra}
-        spec = _spec(C.solera_to_spec(case))
+        case = {**_SHAPE_LINE, **extra}
+        spec = _spec(C.shape_line_to_spec(case))
         assert spec.kv_cache.page_size == case["block"]
-        back = C.spec_to_solera(spec)
+        back = C.spec_to_shape_line(spec)
         if case.get("varlen") and "document_lengths" not in case:
-            back.pop("document_lengths")  # the split Solera itself derives
+            back.pop("document_lengths")  # derived split
         for key, value in case.items():
             if key in ("idx",):
                 continue
             assert back.get(key) == value, key
 
-    def test_default_split_matches_solera(self):
+    def test_default_split(self):
         case = {
-            **_SOLERA,
+            **_SHAPE_LINE,
             "B": 1,
             "Sq": 8192,
             "Skv": 8192,
             "varlen": True,
             "doc_mask": True,
         }
-        spec = _spec(C.solera_to_spec(case))
+        spec = _spec(C.shape_line_to_spec(case))
         assert spec.varlen.seq_lens_q == (512, 512, 1024, 2048, 4096)
 
-    def test_block_default_is_solera_s_not_the_spec_s(self):
-        case = {k: v for k, v in _SOLERA.items() if k != "block"}
-        assert _spec(C.solera_to_spec(case)).kv_cache.page_size == 64
+    def test_block_default_is_64(self):
+        case = {k: v for k, v in _SHAPE_LINE.items() if k != "block"}
+        assert _spec(C.shape_line_to_spec(case)).kv_cache.page_size == 64
 
     def test_labels(self):
-        spec = _spec(C.solera_to_spec({**_SOLERA, "requires_arch": "gfx950"}))
-        assert spec.id == "solera_7"
+        spec = _spec(C.shape_line_to_spec({**_SHAPE_LINE, "requires_arch": "gfx950"}))
+        assert spec.id == "shape_7"
         assert (
             spec.labels["priority"] == "P0" and spec.labels["requires_arch"] == "gfx950"
         )
 
     @pytest.mark.parametrize(
         "extra, match",
-        [({"has_output_scale": True}, "output scale"), ({"surprise": 1}, "surprise"),
-         ({"mask": "swin"}, "window"), ({"kv_dtype": "int8"}, "kv_dtype"),
-         ({"direction": "bwd", "lse": True}, "lse"), ({"varlen": True}, "packed"),
-         ({"bias_lengths": [1]}, "bias_lengths")],
-    )  # fmt: skip
+        [
+            ({"has_output_scale": True}, "output scale"),
+            ({"surprise": 1}, "surprise"),
+            ({"mask": "swin"}, "window"),
+            ({"mask": "causal", "window": -4}, "window"),
+            ({"block": 0}, "block"),
+            ({"block": -16}, "block"),
+            ({"softcap": -1.0}, "softcap"),
+            ({"dropout_p": -0.1}, "dropout_p"),
+            ({"dropout_p": 1.0}, "dropout_p"),
+            ({"sinks": "false"}, "bool"),
+            ({"has_alibi": "false"}, "bool"),
+            ({"lse": 1}, "bool"),
+            ({"kv_dtype": "int8"}, "kv_dtype"),
+            ({"direction": "bwd", "lse": True}, "lse"),
+            ({"varlen": True}, "packed"),
+            ({"bias_lengths": [1]}, "bias_lengths"),
+        ],
+    )
     def test_unrepresentable(self, extra, match):
         with pytest.raises(ConversionError, match=match):
-            C.solera_to_spec({**_SOLERA, **extra})
+            C.shape_line_to_spec({**_SHAPE_LINE, **extra})
+
+    def test_invalid_spec_and_all_refused_wrapped(self, tmp_path):
+        bad_spec = tmp_path / "bad_spec.txt"
+        bad_spec.write_text(
+            "attention " + json.dumps({**_SHAPE_LINE, "Hq": 7, "Hkv": 8}) + "\n"
+        )
+        with pytest.raises(ConversionError, match="not a valid spec"):
+            C.shape_line_specs(bad_spec)
+        with pytest.raises(ConversionError, match="no item converted; first:"):
+            C.shape_line_specs(bad_spec, strict=False)
 
     def test_lines(self, tmp_path):
         path = tmp_path / "shapes.txt"
         path.write_text(
-            "# comment\n\nattention " + json.dumps(_SOLERA) + "\n"
+            "# comment\n\nattention " + json.dumps(_SHAPE_LINE) + "\n"
             "attention "
-            + json.dumps({**_SOLERA, "idx": 8, "has_output_scale": True})
+            + json.dumps({**_SHAPE_LINE, "idx": 8, "has_output_scale": True})
             + "\n"
         )
-        lenient = C.solera_specs(path, strict=False)
-        assert [s.id for s in lenient.specs] == ["solera_7"]
+        lenient = C.shape_line_specs(path, strict=False)
+        assert [s.id for s in lenient.specs] == ["shape_7"]
         assert lenient.meta["unconverted"][0]["item"] == "shapes.txt:4"
         path.write_text("gemm {}\n")
         with pytest.raises(ConversionError, match="not an attention line"):
-            C.read_solera_lines(path)
+            C.read_shape_lines(path)
 
     @pytest.mark.skipif(
-        not os.environ.get("ROCKE_SOLERA_SHAPES"),
-        reason="set ROCKE_SOLERA_SHAPES to Solera's attention_shapes_llm.txt",
+        not os.environ.get("ROCKE_SHAPE_LINES"),
+        reason="set ROCKE_SHAPE_LINES to an attention shape-list file",
     )
     def test_the_whole_corpus_round_trips(self):
-        path = Path(os.environ["ROCKE_SOLERA_SHAPES"])
+        path = Path(os.environ["ROCKE_SHAPE_LINES"])
         converted = 0
-        for item, case in C.read_solera_lines(path):
+        for item, case in C.read_shape_lines(path):
             try:
-                spec = _spec(C.solera_to_spec(case, item=item))
+                spec = _spec(C.shape_line_to_spec(case, item=item))
             except ValueError:
-                continue  # reported by solera_specs(strict=False)
-            back = C.spec_to_solera(spec)
+                continue  # reported by shape_line_specs(strict=False)
+            back = C.spec_to_shape_line(spec)
             for key, value in case.items():
                 if key == "document_lengths" or not value:
                     continue
@@ -400,19 +496,43 @@ class TestSolera:
 # ----------------------------------------------------- the committed lists
 
 
-def test_the_committed_lists_are_current():
-    stale = C.regenerate(check=True)
-    assert not stale, (
-        f"stale: {stale}; run `python -m benchmarks.common.attention_spec_convert "
-        "regenerate`"
-    )
+def test_the_committed_lists_match_regeneration():
+    from dispatch.attention_spec.spec import spec_identity
+
+    fresh = C.in_tree_spec_lists()
+    for name, want in fresh.items():
+        got = load_spec_list(C.SPECS_DIR / name)
+        want_ids = [s.id for s in want.specs]
+        got_ids = [s.id for s in got.specs]
+        assert got_ids == want_ids, f"{name}: spec id diff"
+        want_hashes = [spec_identity(s) for s in want.specs]
+        got_hashes = [spec_identity(s) for s in got.specs]
+        assert got_hashes == want_hashes, f"{name}: spec_identity diff"
+        assert got.meta.get("unconverted", []) == want.meta.get("unconverted", []), name
 
 
 @pytest.mark.parametrize(
-    "path", sorted(C.SPECS_DIR.glob("*.json")), ids=lambda p: p.name
+    "filename, arch, direction",
+    [
+        ("bwd_census.json", "gfx950", "bwd"),
+        ("dense_prefill_gfx942.json", "gfx942", "fwd"),
+        ("dense_prefill_gfx950.json", "gfx950", "fwd"),
+        ("decode_gfx942.json", "gfx942", "fwd"),
+        ("decode_gfx950.json", "gfx950", "fwd"),
+        ("ua_prefill_gfx942.json", "gfx942", "fwd"),
+        ("ua_prefill_gfx950.json", "gfx950", "fwd"),
+        ("gfx1151_sdpa.json", "gfx1151", "fwd"),
+    ],
 )
-def test_every_committed_list_validates(path):
-    assert load_spec_list(path).specs
+def test_every_committed_list_is_served_on_its_arch(filename, arch, direction):
+    spec_list = load_spec_list(C.SPECS_DIR / filename)
+    assert spec_list.specs
+    declined = [
+        (s.id, explain(s, arch=arch, num_cus=256)[direction].get("reason"))
+        for s in spec_list.specs
+        if not explain(s, arch=arch, num_cus=256)[direction]["supported"]
+    ]
+    assert not declined, f"{filename} on {arch}: {declined[:5]}"
 
 
 def test_cli(tmp_path, capsys):
@@ -420,6 +540,9 @@ def test_cli(tmp_path, capsys):
     assert C.main(["census", "-o", str(out)]) == 0
     assert load_spec_list(out).specs
     bad = tmp_path / "bad.txt"
-    bad.write_text("attention " + json.dumps({**_SOLERA, "surprise": 1}) + "\n")
-    assert C.main(["solera", str(bad)]) == 2
+    bad.write_text("attention " + json.dumps({**_SHAPE_LINE, "surprise": 1}) + "\n")
+    assert C.main(["shape-lines", str(bad)]) == 2
     assert "surprise" in capsys.readouterr().err
+    empty = tmp_path / "empty.json"
+    empty.write_text("")
+    assert C.main(["ua", str(empty)]) == 2

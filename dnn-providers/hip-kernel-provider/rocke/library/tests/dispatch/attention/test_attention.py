@@ -461,7 +461,6 @@ _ATTENTION_PUBLIC_API = frozenset(
         "iter_registered_attention_combos",
         "priority_ranker",
         "registered_attention_combos",
-        "resolved_num_cus",
         "tuning_spec_with_knobs",
     }
 )

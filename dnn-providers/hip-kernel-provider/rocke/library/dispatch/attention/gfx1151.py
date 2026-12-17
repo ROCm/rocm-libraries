@@ -80,10 +80,10 @@ from .common import (
     AttentionRequest,
     FAMILY,
     QUERY_SIDE_OPTIONS,
-    _BAND_NEEDS_BOUND_ERROR,
     _device_num_cus,
     _request_errors,
     _selector_matches,
+    band_field_error,
 )
 from .wmma_rules import (
     WMMA_DECODE_PATH,
@@ -274,7 +274,15 @@ def mask_arguments(req: AttentionRequest) -> Tuple[bool, int, int]:
     The cuDNN band fields (``right_bound``, ``diagonal_alignment``) are
     translated into these arguments, so a band-vocabulary request computes the
     band the band arches compute for it (:func:`_band_field_refusal` declines
-    the contradictory ones)."""
+    the contradictory ones).
+
+    The kernels add a bound to a query index and the alignment offset in
+    int32, where a bound near ``2**31`` would wrap and mask every key. A bound
+    of ``seqlen_q + seqlen_k`` or more already reaches past every key
+    (``seqlen_q`` / ``seqlen_k`` are the batch maxima on ragged and paged
+    requests), so it is passed as unbounded (``-1``) and keeps the same keys.
+    With :func:`dispatch.attention.common.band_field_error` holding the length
+    sum below ``2**30``, every index the kernels form then fits in int32."""
     mask_type = AttentionMaskType(int(req.mask_type))
     if _windowed(req):
         left, right = _window_bounds(req)
@@ -295,6 +303,9 @@ def mask_arguments(req: AttentionRequest) -> Tuple[bool, int, int]:
         bottom_right = mask_type == AttentionMaskType.SLIDING_WINDOW and bool(
             req.window_bottom_right
         )
+    past_every_key = int(req.seqlen_q) + int(req.seqlen_k)
+    left = -1 if left >= past_every_key else left
+    right = -1 if right >= past_every_key else right
     return bool(bottom_right), left, right
 
 
@@ -590,51 +601,16 @@ def _band_field_refusal(req: AttentionRequest) -> Optional[str]:
     """Why ``req``'s cuDNN band fields name no band, or None.
 
     :func:`mask_arguments` translates ``right_bound`` / ``diagonal_alignment``
-    into the kernels' window arguments; these are the values with no
-    translation, refused with :func:`dispatch.attention.common.normalize_band`'s
-    rules: an out-of-range field, a ``SLIDING_WINDOW`` with no positive bound,
-    a right bound on a causal kind (which fixes it at 0), or an alignment that
-    contradicts the causal kind's own.
+    into the kernels' window arguments; the values with no translation are
+    refused by :func:`dispatch.attention.common.band_field_error`, the rules
+    :func:`~dispatch.attention.common.normalize_band` applies on the band
+    arches. Its no-bound rule applies only to a request naming its band in that
+    vocabulary: the explicit ``window_*`` fields and the legacy
+    ``sliding_window`` carry their own bounds (:func:`_wmma_request_refusal`
+    checks those).
     """
-    right = int(req.right_bound)
-    if right < -1:
-        return f"right_bound must be >= -1 (-1 = unbounded), got {right}"
-    alignment = req.diagonal_alignment
-    if alignment is not None and int(alignment) not in (0, 1):
-        return (
-            "diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), "
-            f"got {alignment}"
-        )
-    try:
-        mask_type = AttentionMaskType(int(req.mask_type))
-    except ValueError:
-        return None  # reported by _wmma_request_refusal
     explicit = req.window_left is not None or req.window_right is not None
-    if (
-        mask_type == AttentionMaskType.SLIDING_WINDOW
-        and _band_vocabulary(req)
-        and not explicit
-        and int(req.sliding_window) <= 0
-        and right <= 0
-    ):
-        return _BAND_NEEDS_BOUND_ERROR
-    if mask_type not in (
-        AttentionMaskType.TOP_LEFT_CAUSAL,
-        AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
-    ):
-        return None
-    if right not in (-1, 0):
-        return (
-            "right_bound applies only to NO_MASK / SLIDING_WINDOW; the causal "
-            "mask kinds fix it at 0"
-        )
-    own = 1 if mask_type == AttentionMaskType.BOTTOM_RIGHT_CAUSAL else 0
-    if alignment is not None and int(alignment) != own:
-        return (
-            f"diagonal_alignment={int(alignment)} contradicts mask_type "
-            f"{mask_type.name}; leave it unset"
-        )
-    return None
+    return band_field_error(req, require_bound=_band_vocabulary(req) and not explicit)
 
 
 def _wmma_request_errors(req: OperatorRequest):

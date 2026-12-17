@@ -259,6 +259,18 @@ class TestMapping:
         assert info["supported"] is False
         assert info["unsupported"] == list(unsupported)
 
+    def test_explain_hipdnn_fwd_notes_the_rdna_engine_kernel(self):
+        """On RDNA the shipped hipDNN engines run a catalog object, not the
+        kernel rocKE's Python route names; the result says so. The band arches
+        get no note (their result is :func:`explain_fwd`'s)."""
+        from dispatch.attention_spec.explain import RDNA_HIPDNN_KERNEL_NOTE
+
+        graph = _graph()
+        rdna = explain_hipdnn_fwd(graph, "gfx1151")
+        assert rdna["supported"], rdna["reason"]
+        assert rdna["notes"] == [RDNA_HIPDNN_KERNEL_NOTE]
+        assert "notes" not in explain_hipdnn_fwd(graph, "gfx950")
+
 
 # --- golden regression ---------------------------------------------------------------
 
@@ -269,11 +281,15 @@ _BUNDLES = hipdnn_assets.golden_bundle_root()
 @pytest.mark.skipif(not _GRAPHS, reason=hipdnn_assets.SKIP_REASON)
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 def test_golden_regression(arch):
-    """Against hipDNN's own SDPA route: every forward golden the spec can hold
-    is supported through the spec exactly when hipDNN's unified gate
-    (``sdpa_unified_candidates``, which checks the band the kernels compute)
-    admits it, and then selects the same candidate and path and launches the
-    same kernel (the ``auto`` route ``sdpa_unified_bind`` runs). The rest list
+    """Against rocKE's Python ``dispatch.sdpa`` route for hipDNN graphs (not
+    the C++ ingestor packs shipped hipDNN graphs run): every forward golden the
+    spec can hold is supported through the spec exactly when that route's
+    unified gate (``sdpa_unified_candidates``, which checks the band the kernels
+    compute) admits it, and then selects the same candidate and path and names
+    the kernel of the ``auto`` launch ``sdpa_unified_bind`` runs
+    (``unified_kernel_name(..., "auto")``, whose path
+    ``tests/dispatch/attention/test_auto_launch_path.py`` ties to the runner's
+    own choice). The rest list
     why and are declined; that includes goldens only an opt-in dense kernel
     serves (e.g. gfx942 full attention: its unified kernels are bottom-right
     causal only), which a spec reaches through an ``expert`` pin."""
@@ -293,6 +309,7 @@ def test_golden_regression(arch):
         name = str(path.relative_to(_BUNDLES))
         if unsupported or not sdpa_unified_candidates(sdpa):
             assert info["supported"] is False, name
+            assert info["reason"], name  # declined with a reason, never silently
             continue
         assert info["supported"], (name, info["reason"])
         want = dispatch_attention(to_attention_request(sdpa))
@@ -305,6 +322,7 @@ def test_golden_regression(arch):
             attention_problem(want.request), "auto", arch
         ), name
         same += 1
-    # 12 on gfx942 (its full-attention goldens go to the dense kernels), 27 on
-    # gfx950, when written.
-    assert same >= {"gfx942": 10, "gfx950": 20}[arch], same
+    # Exact, so a golden that stops matching fails here. gfx942 matches fewer:
+    # its full-attention goldens go to the dense kernels. When a golden is
+    # added or removed, or a routing change is intended, update the count.
+    assert same == {"gfx942": 12, "gfx950": 27}[arch], same

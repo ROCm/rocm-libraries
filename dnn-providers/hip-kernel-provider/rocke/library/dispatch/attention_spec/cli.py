@@ -11,9 +11,11 @@
                          [--direction fwd|bwd|both] [--arch ...] [--json]
 
 ``FILE`` is one spec or a ``rocke_attention_specs/v1`` spec list (every entry is
-handled). ``validate`` and ``explain --arch`` need no GPU. Exit status: 0 when
-every spec validates / is supported / runs (and passes ``--check``), 1 when one
-is declined or fails its check, 2 for an invalid file or usage error.
+handled). ``validate`` and ``explain --arch`` need no GPU; ``run`` launches on
+the local GPU only. Exit status: 0 when every spec validates / is supported /
+runs (and passes ``--check``), 1 when one is declined, cannot run, has no
+block for ``--direction`` or fails its check, 2 for an invalid file or usage
+error.
 """
 
 from __future__ import annotations
@@ -22,9 +24,16 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
-from .spec import SPEC_LIST_SCHEMA, AttentionSpec, SpecError, load_spec, load_spec_list
+from .spec import (
+    SPEC_LIST_SCHEMA,
+    AttentionSpec,
+    SpecError,
+    decode_spec_json,
+    load_spec,
+    load_spec_list,
+)
 
 __all__ = ["load_specs", "main"]
 
@@ -35,16 +44,21 @@ def load_specs(path: str | Path) -> list[tuple[str, AttentionSpec]]:
     """``(name, spec)`` for every spec in ``path`` (one spec or a spec list).
 
     ``name`` is ``FILE`` for a single spec and ``FILE[i]`` (or ``FILE:id``) for
-    a spec-list entry. Raises :class:`SpecError` for an invalid file.
+    a spec-list entry. The file is decoded as :func:`.spec.load_spec` decodes
+    it (a duplicate key is an error). Raises :class:`SpecError` for an invalid
+    file, including one whose top level is not a JSON object.
     """
     path = Path(path)
     try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise SpecError("", f"cannot read {path}: {exc.strerror or exc}") from None
-    except json.JSONDecodeError as exc:
-        raise SpecError("", f"{path}: invalid JSON: {exc}") from None
-    if isinstance(obj, dict) and "schema" in obj and obj["schema"] == SPEC_LIST_SCHEMA:
+    obj = decode_spec_json(text, str(path))
+    if not isinstance(obj, Mapping):
+        raise SpecError(
+            "", f"{path}: the top level must be a JSON object, got {type(obj).__name__}"
+        )
+    if obj.get("schema") == SPEC_LIST_SCHEMA:
         specs = load_spec_list(obj).specs
         return [
             (f"{path}:{s.id}" if s.id is not None else f"{path}[{i}]", s)
@@ -77,7 +91,8 @@ _REASON_CHARS = 240
 
 
 def _short(reason: str) -> str:
-    """A decline reason cut to one readable line (``--json`` has it whole)."""
+    """A decline reason or run error cut to one readable line (``--json`` has
+    it whole)."""
     reason = " ".join(str(reason).split())
     if len(reason) <= _REASON_CHARS:
         return reason
@@ -123,15 +138,19 @@ def _cmd_explain(args) -> int:
 def _run_text(name: str, direction: str, res) -> str:
     parts = [f"{name} [{direction}]: {res.candidate}"]
     if res.path:
-        parts.append(f"path={res.path}")
+        parts.append(f"path={res.path}" + (" (fallback)" if res.fallback else ""))
     if res.kernels:
         parts.append("kernel=" + ",".join(res.kernels))
     if res.us is not None:
         parts.append(f"{res.us:.2f} us")
     if res.passed is not None:
-        worst = max(res.max_abs.values(), default=0.0)
         verdict = "PASS" if res.passed else "FAIL"
-        parts.append(f"max_abs={worst:.3g} (tol {res.tolerance:g}) {verdict}")
+        checks = [
+            f"{out} max_abs={err:.3g} (tol {res.tolerance[out]:.3g})"
+            for out, err in res.max_abs.items()
+        ]
+        parts.append(", ".join(checks) + f" {verdict}")
+        parts += [_short(problem) for problem in res.problems]
     return "  ".join(parts)
 
 
@@ -142,6 +161,11 @@ def _cmd_run(args) -> int:
     for name, spec in _specs(args.files):
         directions = [d for d in spec.directions if args.direction in (None, "both", d)]
         if not directions:
+            status = EXIT_FAILED
+            reason = f"no {args.direction} block"
+            rows.append({"spec": name, "error": reason})
+            if not args.json:
+                print(f"{name}: {reason}")
             continue
         try:
             results = run(
@@ -157,9 +181,10 @@ def _cmd_run(args) -> int:
             )
         except (SpecError, NotImplementedError, ValueError) as exc:
             status = EXIT_FAILED
-            rows.append({"spec": name, "error": f"{type(exc).__name__}: {exc}"})
+            error = f"{type(exc).__name__}: {exc}"
+            rows.append({"spec": name, "error": error})
             if not args.json:
-                print(f"{name}: {type(exc).__name__}: {exc}")
+                print(f"{name}: {_short(error)}")
             continue
         for direction, res in results.items():
             if res.passed is False:

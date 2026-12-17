@@ -5,11 +5,16 @@
 
 from __future__ import annotations
 
+import dataclasses
 from unittest import mock
 
 import pytest
 
-from dispatch.attention import AttentionMaskType, dispatch_attention
+from dispatch.attention import (
+    ATTENTION_REGISTRY,
+    AttentionMaskType,
+    dispatch_attention,
+)
 from dispatch.attention.common import AttentionBand, normalize_band
 from dispatch.attention.gfx1151 import mask_arguments
 from dispatch.attention_spec import SpecError, load_spec
@@ -332,22 +337,14 @@ class TestTarget:
         assert _req("GFX942:sramecc+").arch == "gfx942"
         assert tailor_fwd(_spec(), num_cus=80).num_cus == 80
 
-    @pytest.mark.parametrize("arch, cus", [("gfx950", 120), ("gfx1151", 40)])
-    def test_unset_cu_count_is_what_dispatch_resolves(self, arch, cus):
-        """Never 0: the arch's own resolver fills it. With no visible GPU (every
-        device query the resolvers make fails, as on a CPU-only box) that is
-        its placeholder, whatever the runner's own device is."""
-
-        def no_gpu(*_args, **_kwargs):
-            raise RuntimeError("no GPU (simulated)")
-
-        with (
-            mock.patch.object(hip_module, "get_device_arch", side_effect=no_gpu),
-            mock.patch.object(hip_module, "get_device_num_cus", side_effect=no_gpu),
-            mock.patch.object(hip_module, "get_device_target_id", side_effect=no_gpu),
-        ):
-            r = tailor_fwd(_spec(target={"arch": arch}))
-        assert r.num_cus == cus
+    @pytest.mark.parametrize("arch", BAND + RDNA)
+    def test_unset_cu_count_stays_unset(self, arch):
+        """0 = dispatch resolves it, with each candidate family's own default;
+        tailoring never picks one number for all of them."""
+        r = tailor_fwd(_spec(target={"arch": arch}))
+        assert r.num_cus == 0
+        assert tailor(_spec(target={"arch": arch}))["fwd"].num_cus is None
+        assert explain_fwd(_spec(target={"arch": arch}))["target"]["num_cus"] is None
 
     def test_detected_device(self):
         with mock.patch.object(target_mod, "detected_arch", return_value="gfx942"):
@@ -355,6 +352,97 @@ class TestTarget:
         with mock.patch.object(target_mod, "detected_arch", return_value=None):
             with pytest.raises(SpecError, match=r"^target\.arch: required"):
                 tailor_fwd(_spec(target=None))
+
+
+def _raise_no_gpu(*_args, **_kwargs):
+    raise RuntimeError("no GPU (simulated)")
+
+
+@pytest.fixture
+def no_gpu():
+    """Every device query the CU resolvers make fails, as on a CPU-only box,
+    whatever the runner's own device is."""
+    with (
+        mock.patch.object(hip_module, "get_device_arch", side_effect=_raise_no_gpu),
+        mock.patch.object(hip_module, "get_device_num_cus", side_effect=_raise_no_gpu),
+        mock.patch.object(
+            hip_module, "get_device_target_id", side_effect=_raise_no_gpu
+        ),
+    ):
+        yield
+
+
+class TestCuCountRouting:
+    """An unset CU count stays ``num_cus = 0`` so each dense candidate resolves
+    its own persistent-grid size (304 on gfx942, 256 on gfx950). Each row below
+    is a concrete shape where filling in the generic 120 diverges from
+    ``num_cus = 0`` (either refusing the request or selecting a different
+    kernel), so a regression to a filled-in count fails here."""
+
+    @pytest.mark.parametrize(
+        "arch, pin, batch, sq, sk",
+        [
+            (
+                "gfx942",
+                {"algorithm": "attention_dense", "spec_id": "gfx942_dense"},
+                16,
+                128,
+                128,
+            ),
+            (
+                "gfx950",
+                {"algorithm": "attention_dense_grid", "spec_id": "gfx950_dense_grid"},
+                1,
+                1024,
+                4096,
+            ),
+            (
+                "gfx950",
+                {
+                    "algorithm": "attention_dense_grid",
+                    "spec_id": "gfx950_dense_qbminor",
+                },
+                1,
+                1024,
+                4096,
+            ),
+        ],
+        ids=["gfx942_dense", "gfx950_dense_grid", "gfx950_dense_qbminor"],
+    )
+    def test_unset_cu_count_diverges_from_generic_120_and_matches_zero(
+        self, arch, pin, batch, sq, sk, no_gpu
+    ):
+        from dispatch.attention_spec.explain import kernel_name
+
+        spec = _spec(
+            target={"arch": arch},
+            expert=pin,
+            dtype="bf16",
+            batch=batch,
+            heads={"q": 8, "kv": 8},
+            seq_len={"q": sq, "kv": sk},
+            mask="causal",
+        )
+        req0 = dataclasses.replace(tailor_fwd(spec), num_cus=0)
+        req120 = dataclasses.replace(req0, num_cus=120)
+
+        def _outcome(req):
+            try:
+                res = dispatch_attention(req)
+            except ValueError as ex:
+                return ("declined", str(ex))
+            path = str(getattr(res.spec, "path", "") or "")
+            return ("ok", res.candidate.name, kernel_name(res, path))
+
+        out0 = _outcome(req0)
+        out120 = _outcome(req120)
+        assert out0[0] == "ok"
+        assert out0 != out120
+
+        info = explain_fwd(spec)
+        assert info["supported"]
+        sel = info["selected"]
+        assert ("ok", sel["candidate"], sel["kernel"]) == out0
 
 
 class TestTailor:
@@ -365,6 +453,8 @@ class TestTailor:
         assert (out["fwd"].scale, out["bwd"].scale) == (0.5, 0.5)
         assert (out["fwd"].arch, out["bwd"].arch) == ("gfx950", "gfx950")
         assert (out["fwd"].num_cus, out["bwd"].num_cus) == (256, 256)
+        unset = tailor(_spec(bwd={}, target={"arch": "gfx950"}))
+        assert (unset["fwd"].num_cus, unset["bwd"].num_cus) == (None, None)
         assert out["fwd"].request.emit_lse is True
 
     def test_declines_ride_along(self):

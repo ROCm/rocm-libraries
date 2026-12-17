@@ -510,8 +510,16 @@ def _cell_tensors(cell):
             st = (h * s * d, s * d, d, 1)
         else:
             st = (s * h * d, d, h * d, 1)
+        shape = (
+            (sum(cell.seqlens if s == cell.sq else cell.kv_lengths), h, d)
+            if cell.is_thd
+            else (cell.b, h, s, d)
+        )
         return SimpleNamespace(
-            stride=lambda st=st: st, data_ptr=lambda: 16, dtype="torch.int32"
+            shape=shape,
+            stride=lambda st=st: st,
+            data_ptr=lambda: 16,
+            dtype="torch.int32",
         )
 
     q_side = t(cell.hq, cell.sq)
@@ -534,6 +542,8 @@ _SHAPE_FIELDS = (
     "dtype",
     "layout",
     "strides",
+    "max_total_q",
+    "max_total_kv",
 )
 
 

@@ -15,6 +15,12 @@ A user-facing entry point beside the internal requests (``dispatch.attention``,
   ``explain_hipdnn_fwd`` / ``explain_hipdnn_bwd`` for a hipDNN graph), without a GPU.
 - :mod:`.from_hipdnn`: hipDNN ``SdpaAttributes`` / ``SdpaBackwardAttributes``
   nodes -> spec.
+- :mod:`.run`: ``run(spec)`` launches the selection on the local GPU and checks
+  it against the float64 reference (``DirectionRun``, ``NotRunnable``); needs
+  a GPU.
+- :mod:`.cli`: the ``rocke-attention-spec`` command (``validate``, ``explain``,
+  ``run``).
+- :mod:`.features`: generates ``FEATURES.md``, what each arch serves.
 
 Import those from their modules: they pull in the dispatch and kernel packages,
 which loading a spec does not need.

@@ -187,11 +187,14 @@ def cell_spec(cell):
     """
     from dataclasses import asdict
 
-    from benchmarks.common.attention_spec_convert import census_to_spec
-    from dispatch.attention_spec.spec import load_spec
+    from benchmarks.common.attention_spec_convert import ConversionError, census_to_spec
+    from dispatch.attention_spec.spec import SpecError, load_spec
 
     core = replace(cell, hv=None, padded_q=None, padded_kv=None, stage_vec=8)
-    return load_spec(census_to_spec(asdict(core)))
+    try:
+        return load_spec(census_to_spec(asdict(core)))
+    except (SpecError, ConversionError) as exc:
+        raise Unsupported(f"spec: {exc}") from exc
 
 
 def band_fields(cell) -> dict:
@@ -208,13 +211,16 @@ def request_for_cell(cell, tensors: Mapping[str, Any], *, scale: float):
     The problem is the tailored request of the cell's spec
     (``tailor_bwd.general_request``), the one ``rocke-attention-bench`` and
     hipDNN's backward route build. What only the tensors know replaces the
-    spec's defaults: strides, base-pointer alignment, the THD offset dtype, and
-    the cell fields a spec cannot state (value heads, the padded batch).
+    spec's defaults: strides, base-pointer alignment, the THD offset dtype,
+    actual packed token totals (verified against the cell's lengths), and the
+    cell fields a spec cannot state (value heads, the padded batch).
     """
     from dispatch.attention_spec.tailor_bwd import general_request
 
     thd = cell.is_thd
     names = ("q", "k", "v", "o", "do", "dq", "dk", "dv")
+    spec = cell_spec(cell)
+    base = general_request(spec)
     kw: dict[str, Any] = {
         "strides": {n: _strides4(tensors[n], thd) for n in names},
         "tensor_alignment": _alignment([tensors[n].data_ptr() for n in names]),
@@ -222,13 +228,24 @@ def request_for_cell(cell, tensors: Mapping[str, Any], *, scale: float):
         "h_v": cell.h_v,
     }
     if thd:
+        tq, tkv = int(tensors["q"].shape[0]), int(tensors["k"].shape[0])
+        if base.max_total_q is not None and tq != base.max_total_q:
+            raise ValueError(
+                f"{cell.id}: q token count {tq} != cell seqlens sum {base.max_total_q}"
+            )
+        if base.max_total_kv is not None and tkv != base.max_total_kv:
+            raise ValueError(
+                f"{cell.id}: k token count {tkv} != cell kv_lengths sum {base.max_total_kv}"
+            )
         kw.update(
+            max_total_q=tq,
+            max_total_kv=tkv,
             ragged_offset_dtype=str(tensors["offsets_q"].dtype).replace("torch.", ""),
             ragged_offset_multiplier=1,
         )
     if cell.padded_q is not None or cell.padded_kv is not None:
         kw.update(padding=True, has_seq_len_q=True, has_seq_len_kv=True)
-    return replace(general_request(cell_spec(cell)), **kw)
+    return replace(base, **kw)
 
 
 # --------------------------------------------------------------------------- arm
