@@ -1,8 +1,9 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// The TensileLite client stages a pre-shuffled fp6 operand in the layout the gfx950
-// subtile kernels read (see SwizzleStaging.hpp).
+// The TensileLite client stages a pre-shuffled fp6 operand through the generic swizzle
+// (SwizzleStaging.hpp) in the layout the gfx950 subtile kernels read: for each 16-row panel,
+// its 128-K steps in turn, each every MFMA lane's 24 B in lane order.
 
 #include <gtest/gtest.h>
 
@@ -13,7 +14,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <stdexcept>
 #include <vector>
 
 using namespace TensileLite;
@@ -32,66 +32,54 @@ namespace
         }
         return v;
     }
+
+    // Byte j of the 24-byte group (row, kGroup) of an operand with k K: lane
+    // 16 * (kGroup % 4) + row % 16 of the 1536 B block (panel row / 16, K step kGroup / 4).
+    size_t laneOrderOffset(size_t row, size_t kGroup, size_t j, size_t k)
+    {
+        const size_t block = (row / 16) * (k / 128) + kGroup / 4;
+        const size_t lane  = 16 * (kGroup % 4) + row % 16;
+        return block * 1536 + 24 * lane + j;
+    }
 }
 
-TEST(SwizzleFp6PreShuffle, OffsetsByHand)
+TEST(SwizzleFp6PreShuffle, GeometryIsOneLanesOperandPerKI)
 {
-    // K = 256: two K steps per panel, 1536 B each; the 8 B plane starts 1 KB into a block.
-    EXPECT_EQ(detail::swizzledFp6Offset(0, 0, 0, 256), 0u);
-    EXPECT_EQ(detail::swizzledFp6Offset(1, 0, 0, 256), 16u); // next lane
-    EXPECT_EQ(detail::swizzledFp6Offset(0, 1, 0, 256), 256u); // K group 1 -> lane 16
-    EXPECT_EQ(detail::swizzledFp6Offset(0, 0, 15, 256), 15u);
-    EXPECT_EQ(detail::swizzledFp6Offset(0, 0, 16, 256), 1024u); // first 8 B plane byte
-    EXPECT_EQ(detail::swizzledFp6Offset(1, 0, 16, 256), 1024u + 8u);
-    EXPECT_EQ(detail::swizzledFp6Offset(0, 4, 0, 256), 1536u); // next K step, same panel
-    EXPECT_EQ(detail::swizzledFp6Offset(16, 0, 0, 256), 2u * 1536u); // next panel
-    EXPECT_EQ(detail::swizzledFp6Offset(16, 4, 23, 256), 3u * 1536u + 1024u + 7u);
+    TensorDescriptor desc("a", rocisa::DataType::Float6, {256, 32}, {1, 256});
+    const auto       g = detail::swizzleStageGeometry(desc, /*padTo64Bytes=*/true);
+    EXPECT_EQ(g.effMiKv * g.effPackK, 24u);
+    EXPECT_EQ(g.effMiK / g.effMiKv, 4u);
+    EXPECT_EQ(g.padUnitK, 96u); // bytes: one 128-K step, so K % 128 == 0 is not padded
 }
 
-TEST(SwizzleFp6PreShuffle, PanelIsContiguous)
+TEST(SwizzleFp6PreShuffle, StagedPerBatchInLaneOrder)
 {
-    // Panel 2 of a 512-K operand: one range of 12 * K bytes.
-    const size_t         k = 512, panel = 2;
-    std::vector<uint8_t> hit(12 * k, 0);
-    for(size_t r = panel * 16; r < panel * 16 + 16; ++r)
-        for(size_t g = 0; g < k / 32; ++g)
-            for(size_t j = 0; j < 24; ++j)
-                hit.at(detail::swizzledFp6Offset(r, g, j, k) - panel * 12 * k) += 1;
-    for(size_t b = 0; b < hit.size(); ++b)
-        EXPECT_EQ(hit[b], 1) << b;
-}
-
-TEST(SwizzleFp6PreShuffle, StagedPerBatchWithLeadingDimension)
-{
-    const size_t     k = 256, rows = 48, ld = 288, batches = 2, bs = rows * ld + 64;
-    TensorDescriptor desc("a", rocisa::DataType::Float6, {k, rows, batches}, {1, ld, bs});
+    const size_t     k = 256, rows = 48, batches = 2, bs = rows * k + 128;
+    TensorDescriptor desc("a", rocisa::DataType::BFloat6, {k, rows, batches}, {1, k, bs});
     const auto       src = pattern(multiplyElementSize(desc.totalAllocatedElements(), 0.75f), 5);
 
-    auto staged = detail::stageSwizzledFp6Tensor(desc, src.data());
-    ASSERT_EQ(staged.getNumBytes(), src.size());
+    const auto g      = detail::swizzleStageGeometry(desc, /*padTo64Bytes=*/true);
+    auto       staged = detail::stageSwizzledTensor(desc, src.data(), g);
     for(size_t b = 0; b < batches; ++b)
     {
         const size_t off = b * bs * 6 / 8;
         for(size_t r = 0; r < rows; ++r)
-            for(size_t g = 0; g < k / 32; ++g)
+            for(size_t grp = 0; grp < k / 32; ++grp)
                 for(size_t j = 0; j < 24; ++j)
-                    ASSERT_EQ(staged.as<uint8_t>()[off + detail::swizzledFp6Offset(r, g, j, k)],
-                              src[off + r * ld * 6 / 8 + g * 24 + j])
-                        << "batch " << b << " row " << r << " group " << g << " byte " << j;
+                    ASSERT_EQ(staged.as<uint8_t>()[off + laneOrderOffset(r, grp, j, k)],
+                              src[off + (r * k / 32 + grp) * 24 + j])
+                        << "batch " << b << " row " << r << " group " << grp << " byte " << j;
     }
 }
 
-TEST(SwizzleFp6PreShuffle, ShapeChecks)
+TEST(SwizzleFp6PreShuffle, WholePanelsAllocateNoExtra)
 {
-    TensorDescriptor badRows("a", rocisa::DataType::Float6, {128, 40}, {1, 128});
-    TensorDescriptor badK("a", rocisa::DataType::Float6, {96, 32}, {1, 96});
-    std::vector<uint8_t> src(128 * 40);
-    EXPECT_THROW(detail::stageSwizzledFp6Tensor(badRows, src.data()), std::invalid_argument);
-    EXPECT_THROW(detail::stageSwizzledFp6Tensor(badK, src.data()), std::invalid_argument);
+    TensorDescriptor desc("a", rocisa::DataType::Float6, {256, 48, 1}, {1, 256, 256 * 48});
+    EXPECT_EQ(detail::swizzledTensorNumAllocatedElements(desc, true), desc.totalAllocatedElements());
 }
 
-TEST(SwizzleFp6PreShuffle, AllocatesNoExtra)
+TEST(SwizzleFp6PreShuffle, PartialPanelsPadLikeTheOtherTypes)
 {
-    TensorDescriptor desc("a", rocisa::DataType::BFloat6, {256, 48}, {1, 256});
-    EXPECT_EQ(detail::swizzledTensorNumAllocatedElements(desc, true), desc.totalAllocatedElements());
+    TensorDescriptor desc("a", rocisa::DataType::Float6, {128, 40, 1}, {1, 128, 128 * 40});
+    EXPECT_EQ(detail::swizzledTensorNumAllocatedElements(desc, true), 48u * 128u);
 }

@@ -335,16 +335,15 @@ def plsinStoreScope(kernel) -> bool:
     return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
 
 
-# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) is panel major,
-# ordered like the other types' pre-shuffles: for each 16-row panel, its 128-K
-# steps in turn, each TILE16_BYTES: the step's 16 B-per-lane plane then its
-# 8 B-per-lane plane, in MFMA lane order.  Block (panel p, K step s)
-# starts at (p * K / 128 + s) * TILE16_BYTES, so a panel is 12 * K bytes, which
-# plays the part of a leading dimension.
+# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) is the other types'
+# pre-shuffle: for each 16-row panel, its 128-K steps in turn, each TILE16_BYTES
+# of every MFMA lane's 24 B in lane order.  Block (panel p, K step s) starts at
+# (p * K / 128 + s) * TILE16_BYTES, so a panel is 12 * K bytes, which plays the
+# part of a leading dimension.
 TILE16_ROWS = 16
 TILE16_K = 128
 TILE16_BYTES = TILE16_ROWS * TILE16_K * 6 // 8
-TILE16_LOW_PLANE_BYTES = TILE16_ROWS * TILE16_K // 32 * 16
+TILE16_LANE_BYTES = TILE16_BYTES // 64
 
 
 def fp6KStepsInSgpr(depthU) -> list:

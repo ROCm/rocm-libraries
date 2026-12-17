@@ -261,8 +261,7 @@ def _allocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
   sgprLimit = writer.states.regCaps["MaxSgpr"] - tmpSgprBuffer
 
   for reg_idx in range(perpDimSize):
-    # A pre-shuffled fp6 operand's two planes step by different amounts per tile, so one soffset per
-    # row cannot serve both of its loads; it bakes every offset into a VGPR.
+    # A pre-shuffled fp6 operand's offsets are computed per load (_grComputeOffsetsPreShuffledFp6).
     useSgpr = not ti.isPreShuffledFp6 and writer.sgprPool.size() < sgprLimit
     if useSgpr:
       rl = RegList(writer.sgprPool, RegisterType.Sgpr)
