@@ -102,6 +102,8 @@ def build_flash_attn_dualwave_swp_module(
     _xcd_swizzle=False,
     num_waves=8,
     qk_mask=False,
+    head_dim_v=None,
+    causal_headtail=False,
 ):
     """Build an DUALWAVE_SWP flash_attn launcher for D=64/128 bf16/f16 on gfx950.
 
@@ -140,6 +142,17 @@ def build_flash_attn_dualwave_swp_module(
     if dtype_str not in ("bf16", "f16"):
         raise RuntimeError(
             f"flash_attn_dualwave_swp supports bf16/f16 only, got dtype={dtype_str}"
+        )
+    head_dim_v = head_dim if head_dim_v is None else int(head_dim_v)
+    if head_dim_v != head_dim and (head_dim, head_dim_v) != (192, 128):
+        raise RuntimeError(
+            f"flash_attn_dualwave_swp asymmetric head_dim_v only supports 192x128, "
+            f"got head_dim={head_dim}, head_dim_v={head_dim_v}"
+        )
+    if qk_mask and head_dim_v != head_dim:
+        raise RuntimeError(
+            f"flash_attn_dualwave_swp qk_mask requires head_dim_v == head_dim, "
+            f"got head_dim={head_dim}, head_dim_v={head_dim_v}"
         )
 
     if num_kv_heads is None:
@@ -198,6 +211,7 @@ def build_flash_attn_dualwave_swp_module(
         return_lse=return_lse,
         xcd_swizzle=_xcd_swizzle,
         num_waves=num_waves,
+        head_dim_v=head_dim_v,
     )
     traits.BLOCK_N_OUT // traits.BLOCK_N
 
@@ -206,6 +220,8 @@ def build_flash_attn_dualwave_swp_module(
         _dualwave_swp_cache_tag += (num_waves,)
     if qk_mask:
         _dualwave_swp_cache_tag += ("qkm1",)
+    if causal_headtail:
+        _dualwave_swp_cache_tag += ("headtail",)
 
     # Shared-memory layout: one 16B-aligned K/V region (K0/V0/K1/V1).
     _lds_elem_dtype = dtype_to_elem_type(traits.DTYPE_STR)
@@ -331,6 +347,15 @@ def build_flash_attn_dualwave_swp_module(
         ctx.init_runtime_indices()
         ctx.init_lds(SharedStorage)
         ctx.init_thread_mapping()
+        if const_expr(causal_headtail and traits.CAUSAL and not traits.SPLITK):
+            _y = ctx.q_block_idx
+            _ny = fx.Index(fx.gpu.grid_dim.y)
+            _half = _y // fx.Index(2)
+            _is_even = (_y % fx.Index(2)) == fx.Index(0)
+            ctx.q_block_idx = fx.Index(
+                _is_even.select(_half, _ny - fx.Index(1) - _half)
+            )
+            ctx.q_start = ctx.q_block_idx * traits.BLOCK_M
         ctx.init_sequence_lengths()
         ctx.init_descriptors()
         ctx.init_workspace()
@@ -1158,7 +1183,7 @@ def build_flash_attn_dualwave_swp_module(
 
     # Combine kernel computes weighted split-K O, with one wave row covering four cols per lane.
     COMBINE_BLOCK = 256
-    COMBINE_LANES_PER_ROW = traits.HEAD_DIM // 4
+    COMBINE_LANES_PER_ROW = traits.HEAD_DIM_V // 4
     COMBINE_ROWS_PER_BLOCK = COMBINE_BLOCK // COMBINE_LANES_PER_ROW
 
     @flyc.kernel(known_block_size=[COMBINE_BLOCK, 1, 1])
@@ -1521,17 +1546,17 @@ def build_flash_attn_dualwave_swp_module(
                     seq_len_kv - seq_len,
                     seq_len * stride_q_n,
                     traits.HEAD_DIM,
-                    seq_len * stride_q_n,
-                    stride_q_n,
-                    traits.HEAD_DIM,
+                    seq_len * (traits.NUM_HEADS_Q * traits.HEAD_DIM_V),
+                    traits.NUM_HEADS_Q * traits.HEAD_DIM_V,
+                    traits.HEAD_DIM_V,
                     seq_len_kv * stride_kv_n,
                     traits.HEAD_DIM,
                     0,
                     0,
                     -(1 << 30),
-                    stride_kv_n,
-                    seq_len_kv * stride_kv_n,
-                    traits.HEAD_DIM,
+                    traits.NUM_HEADS_KV * traits.HEAD_DIM_V,
+                    seq_len_kv * (traits.NUM_HEADS_KV * traits.HEAD_DIM_V),
+                    traits.HEAD_DIM_V,
                     1,
                     2 if HAS_SINK else 0,
                     traits.NUM_HEADS_Q * seq_len,
@@ -1568,17 +1593,17 @@ def build_flash_attn_dualwave_swp_module(
                 seq_len_kv - seq_len,
                 seq_len * stride_q_n,
                 traits.HEAD_DIM,
-                seq_len * stride_q_n,
-                stride_q_n,
-                traits.HEAD_DIM,
+                seq_len * (traits.NUM_HEADS_Q * traits.HEAD_DIM_V),
+                traits.NUM_HEADS_Q * traits.HEAD_DIM_V,
+                traits.HEAD_DIM_V,
                 seq_len_kv * stride_kv_n,
                 traits.HEAD_DIM,
                 0,
                 0,
                 -(1 << 30),
-                stride_kv_n,
-                seq_len_kv * stride_kv_n,
-                traits.HEAD_DIM,
+                traits.NUM_HEADS_KV * traits.HEAD_DIM_V,
+                seq_len_kv * (traits.NUM_HEADS_KV * traits.HEAD_DIM_V),
+                traits.HEAD_DIM_V,
                 1,
                 2 if HAS_SINK else 0,
                 traits.NUM_HEADS_Q * seq_len,
@@ -1681,17 +1706,17 @@ def build_flash_attn_dualwave_swp_module(
                 seq_len_kv - seq_len,
                 seq_len * stride_q_n,
                 traits.HEAD_DIM,
-                seq_len * stride_q_n,
-                stride_q_n,
-                traits.HEAD_DIM,
+                seq_len * (traits.NUM_HEADS_Q * traits.HEAD_DIM_V),
+                traits.NUM_HEADS_Q * traits.HEAD_DIM_V,
+                traits.HEAD_DIM_V,
                 seq_len_kv * stride_kv_n,
                 traits.HEAD_DIM,
                 0,
                 0,
                 -(1 << 30),
-                stride_kv_n,
-                seq_len_kv * stride_kv_n,
-                traits.HEAD_DIM,
+                traits.NUM_HEADS_KV * traits.HEAD_DIM_V,
+                seq_len_kv * (traits.NUM_HEADS_KV * traits.HEAD_DIM_V),
+                traits.HEAD_DIM_V,
                 1,
                 2 if HAS_SINK else 0,
                 traits.NUM_HEADS_Q * seq_len,

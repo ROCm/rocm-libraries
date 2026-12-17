@@ -1318,8 +1318,13 @@ def _kv_dma_issues(traits):
 
 
 def _kv_dma_count(traits):
-    """KV DMAs a wave issues per K (or V) tile: every band, every issue."""
+    """K DMAs a wave issues per K tile: every band, every issue."""
     return traits.SMEM_D_RPT * _kv_dma_issues(traits)
+
+
+def _kv_dma_count_v(traits):
+    """V DMAs a wave issues per V tile: every band, every issue."""
+    return (traits.HEAD_DIM_V // traits.D_128B_SIZE) * _kv_dma_issues(traits)
 
 
 def _kv_dma_split(traits, d):
@@ -2450,6 +2455,7 @@ class DualwaveSwpTraits:
             self.NUM_HEADS_Q,
             self.NUM_HEADS_KV,
             self.HEAD_DIM,
+            self.HEAD_DIM_V,
             self.CAUSAL,
             self.DTYPE_STR,
             self.WAVES_PER_EU,
@@ -2491,6 +2497,7 @@ def _make_dualwave_swp_traits(
     return_lse=False,
     xcd_swizzle=False,
     num_waves=8,
+    head_dim_v=None,
 ):
     """Build gfx950 DUALWAVE_SWP compile-time layout traits.
 
@@ -2500,6 +2507,7 @@ def _make_dualwave_swp_traits(
     staging granule and BLOCK_N alone, both unchanged."""
     if num_waves not in (8, 4):
         raise ValueError(f"the dual-wave kernel runs 8 or 4 waves, got {num_waves}")
+    head_dim_v = head_dim if head_dim_v is None else int(head_dim_v)
     # Tile shape and wave geometry follow the gfx950 dual-wave 8-wave CTA.
     block_n = 64
     block_n_out = 64
@@ -2513,7 +2521,7 @@ def _make_dualwave_swp_traits(
     k_step_qk = 16
     k_steps_qk = head_dim // k_step_qk
     d_chunk = 32
-    d_chunks = head_dim // d_chunk
+    d_chunks = head_dim_v // d_chunk
     pv_k_step = 16
     pv_k_steps = k_sub_n // pv_k_step
     mfma_lane_k = 8
@@ -2531,13 +2539,14 @@ def _make_dualwave_swp_traits(
     smem_n_per_wave = smem_linear_wave // d_128b_size
     smem_n_rpt = block_n // smem_n_per_wave
     smem_d_rpt = head_dim // d_128b_size
+    smem_d_rpt_v = head_dim_v // d_128b_size
     # K/V LDS tiles are wave-linear rows with padding to avoid bank-aligned repeats.
     smem_k_pad = 16 // bf16_bytes
     smem_v_pad = 64 // bf16_bytes
     smem_k_line_stride = smem_linear_wave + smem_k_pad
     smem_v_line_stride = smem_linear_wave + smem_v_pad
     smem_k_tile_elems = smem_n_rpt * smem_d_rpt * smem_k_line_stride
-    smem_v_tile_elems = smem_n_rpt * smem_d_rpt * smem_v_line_stride
+    smem_v_tile_elems = smem_n_rpt * smem_d_rpt_v * smem_v_line_stride
     num_prefetch_k = 2
     dualwave_swp_kv_per_buffer = smem_k_tile_elems + smem_v_tile_elems
     lds_kv_total_size = num_prefetch_k * dualwave_swp_kv_per_buffer
@@ -2579,7 +2588,7 @@ def _make_dualwave_swp_traits(
         BLOCK_SIZE=block_size,
         ROWS_PER_WAVE=rows_per_wave,
         HEAD_DIM=head_dim,
-        HEAD_DIM_V=head_dim,
+        HEAD_DIM_V=head_dim_v,
         K_STEP_QK=k_step_qk,
         K_STEPS_QK=k_steps_qk,
         D_CHUNK=d_chunk,
@@ -6309,7 +6318,7 @@ class DualwaveKernelContext:
         # Per wave, and the vmcnt budget of every wait in the pipeline: two issues a
         # band with 4 waves (modification 43).
         self.NUM_DMA_K = _kv_dma_count(traits)
-        self.NUM_DMA_V = _kv_dma_count(traits)
+        self.NUM_DMA_V = _kv_dma_count_v(traits)
 
         self.fm_fast = fx.arith.FastMathFlags.fast
         self.elem_dtype = dtype_to_elem_type(traits.DTYPE_STR)
@@ -6505,6 +6514,9 @@ class DualwaveKernelContext:
                 q_tensor, k_tensor, v_tensor, o_tensor, view_strides
             )
             return
+        assert (
+            traits.HEAD_DIM_V == traits.HEAD_DIM
+        ), "non-strided DualwaveKernelContext requires HEAD_DIM_V == HEAD_DIM"
         self.o_stride_n_v = self.stride_q_n_v
         self.o_head_elem_offset = self.q_head_idx * traits.HEAD_DIM
         self.q_gmem_elem_offset = (
@@ -6601,6 +6613,11 @@ class DualwaveKernelContext:
             if const_expr(self.qk_mask)
             else fx.Index(traits.HEAD_DIM)
         )
+        head_dim_v = (
+            self.head_dim_runtime_v
+            if const_expr(self.qk_mask and traits.HEAD_DIM_V == traits.HEAD_DIM)
+            else fx.Index(traits.HEAD_DIM_V)
+        )
         batch = fx.Index(self.batch_idx)
 
         def view(
@@ -6612,19 +6629,20 @@ class DualwaveKernelContext:
             rows,
             record_rows=None,
             row_skip=None,
+            dim_width=head_dim,
         ):
             base_elems = batch * fx.Index(stride_b) + head * fx.Index(stride_h)
             if row_skip is not None:
                 base_elems = base_elems + row_skip * fx.Index(stride_n)
             base_bytes = base_elems * elem_bytes
-            elems = (rows - fx.Index(1)) * fx.Index(stride_n) + head_dim
+            elems = (rows - fx.Index(1)) * fx.Index(stride_n) + dim_width
             nrec = elems * elem_bytes
             if record_rows is not None:
                 # Fewer rows readable than the layout spans, possibly none
                 # (modification 45).
                 nrec = _rows_bytes(
                     record_rows,
-                    ((record_rows - fx.Index(1)) * fx.Index(stride_n) + head_dim)
+                    ((record_rows - fx.Index(1)) * fx.Index(stride_n) + dim_width)
                     * elem_bytes,
                 )
             return _make_rebased_view(
@@ -6652,6 +6670,7 @@ class DualwaveKernelContext:
             strides["o_h"],
             self.q_head_idx,
             self.seq_len_v,
+            dim_width=head_dim_v,
         )
         self.k_div = view(
             k_tensor,
@@ -6698,6 +6717,7 @@ class DualwaveKernelContext:
             self.seqlen_kv_v,
             record_rows=v_record_rows,
             row_skip=v_row_skip,
+            dim_width=head_dim_v,
         )
         self.o_stride_n_v = fx.Index(strides["o_n"])
         self.o_head_elem_offset = fx.Index(0)
@@ -7766,7 +7786,7 @@ class DualwaveStoreHelper(DualwaveKernelContext):
 
     def _final_o_global(self, o_base, dc, g):
         idx = o_base + (dc * self.traits.D_CHUNK + 2 * g * 8)
-        if const_expr(self.qk_mask):
+        if const_expr(self.qk_mask and self.traits.HEAD_DIM_V == self.traits.HEAD_DIM):
             col = fx.Index(dc * self.traits.D_CHUNK + 2 * g * 8) + self.lane_div_32 * 8
             in_bounds = col < self.head_dim_runtime_v
             # Redirect out-of-bounds 128-bit stores past o_div's 32-bit num_records so hardware drops them.
