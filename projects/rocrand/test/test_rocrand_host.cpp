@@ -147,7 +147,7 @@ private:
 
 void test_int(rocrand_generator generator, const size_t test_size)
 {
-    std::vector<unsigned int> results(test_size);
+    std::vector<unsigned int>              results(test_size);
     const std::vector<unsigned long long>& fixed_seeds = get_fixed_seeds();
     const size_t                           number_of_runs
         = fixed_seeds.empty() ? seeds_count + random_seeds_count : fixed_seeds.size();

@@ -119,10 +119,10 @@ void test_multiple_lambdas(const rocrand_rng_type rng_type, const hipStream_t st
     ROCRAND_CHECK(rocrand_create_generator(&generator, rng_type));
     ROCRAND_CHECK(rocrand_set_stream(generator, stream));
 
-    constexpr size_t       num_invocations = 20;
-    constexpr size_t       size            = 125638;
-    constexpr double       min_lambda      = 0.001;
-    constexpr double       max_lambda      = 5000;
+    constexpr size_t         num_invocations = 20;
+    constexpr size_t         size            = 125638;
+    constexpr double         min_lambda      = 0.001;
+    constexpr double         max_lambda      = 5000;
     const unsigned long long seed            = get_fixed_seed_or(654321);
 
     std::uniform_real_distribution<double> lambda_distribution(min_lambda, max_lambda);
