@@ -1882,6 +1882,151 @@ Solutions:
   reorderGRInstForDTVB: false
   tailLoopOptA: true
   tailLoopOptB: true
+- SolutionIndex: 10
+  KernelNameMin: Cijk_Ailk_Bjlk_HHS_BH_Bias_HA_S_SAV_UserArgs_MT256x128x32_MI16x16x1_SN_LDSB1_AFC1_AFEM1_AFEM1_ASEM1_CLR1_CADS0_DTVA0_DTVB0_EPS0_FDSI0_GRPM1_GRVWA8_GRVWB8_GSUAMBSK_GLS0_ISA942_IU1_K1_LBSPPA2048_LBSPPB1024_LBSPPM0_LPA0_LPB0_LPM0_LRVW4_LWPMn1_MIAV0_MIWT4_8_MO40_NTn1_NTA0_NTB0_NTC0_NTD4_NTM0_NEPBS8_NLCA1_NLCB1_ONLL1_PGR2_PLR1_PKA1_SIA3_SS1_SPO0_SRVW0_SSO0_SVW4_SK0_SKXCCM0_TLDS0_ULSGRO0_USL1_UIOFGRO0_USFGROn1_VSn1_VWA4_VWB8_WSGRA0_WSGRB0_WS64_WG64_4_1
+  SolutionNameMin: Cijk_Ailk_Bjlk_HHS_BH_Bias_HA_S_SAV_UserArgs_MT256x128x32_MI16x16x1_SN_LDSB1_AFC1_AFEM1_AFEM1_ASEM1_CLR1_CADS0_DTVA0_DTVB0_EPS0_FDSI0_GRPM1_GRVWA8_GRVWB8_GSUn1_GSUAMBSK_GSUC1_GSUWGMRR1_GLS0_ISA942_IU1_K1_LBSPPA2048_LBSPPB1024_LBSPPM0_LPA0_LPB0_LPM0_LRVW4_LWPMn1_MIAV0_MIWT4_8_MO40_NTn1_NTA0_NTB0_NTC0_NTD4_NTM0_NEPBS8_NLCA1_NLCB1_ONLL1_PGR2_PLR1_PKA1_SIA3_SS1_SU0_SUM1_SUS0_SPO0_SRVW0_SSO0_SVW4_SK0_SKXCCM0_TLDS0_ULSGRO0_USL1_UIOFGRO0_USFGROn1_VSn1_VWA4_VWB8_WSGRA0_WSGRB0_WS64_WG64_4_1_WGM8_WGMXCC4_WGMXCCGn1
+  1LDSBuffer: 1
+  AssignedDerivedParameters: true
+  AssignedProblemIndependentDerivedParameters: true
+  CUCount: null
+  CodeObjectVersion: default
+  DepthU: 32
+  DirectToLdsA: false
+  DirectToLdsB: false
+  EdgeType: ShiftPtr
+  EnableF32XdlMathOp: false
+  EnableMatrixInstruction: true
+  ExpandPointerSwap: false
+  GlobalReadVectorWidthA: 8
+  GlobalReadVectorWidthB: 8
+  GlobalSplitU: -1
+  GlobalSplitUAlgorithm: MultipleBufferSingleKernel
+  GlobalSplitUCoalesced: true
+  GlobalSplitUWorkGroupMappingRoundRobin: true
+  GlobalWriteVectorWidth: 4
+  GuaranteeNoPartialA: false
+  GuaranteeNoPartialB: false
+  GuaranteeNoPartialMetadata: true
+  ISA: [9, 4, 2]
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true,
+    UseUniversalArgs: true}
+  Kernel: true
+  LSCA: 256
+  LSCB: 128
+  LSPA: 2
+  LSPB: 4
+  LVCA: 32
+  LVCB: 16
+  LVPA: 1
+  LVPB: 1
+  LdsBlockSizePerPadA: 2048
+  LdsBlockSizePerPadB: 1024
+  LdsBlockSizePerPadMetadata: 0
+  LdsBytesNoAmax: 24576
+  LdsInitCVgprs: false
+  LdsNumBytes: 24576
+  LdsNumElementsAlignedA: 16384
+  LdsNumElementsAlignedB: 8192
+  LdsNumElementsAlignedMetadata: 0
+  LdsOffsetA: 0
+  LdsOffsetA_Blk: 32768
+  LdsOffsetB: 16384
+  LdsOffsetB_Blk: 49152
+  LdsOffsetBias: 0
+  LdsOffsetBiasGSU: 0
+  LdsOffsetBiasNonGSU: 0
+  LdsOffsetMetadata: 24576
+  LdsOffsetMetadata_Blk: 49152
+  LdsPadA: 0
+  LdsPadB: 0
+  LdsPadMetadata: 0
+  LocalReadVectorWidth: 4
+  LocalSplitU: 1
+  LocalWriteUseSgprA: false
+  LocalWriteUseSgprB: false
+  LoopIters: 2
+  LoopUnroll: 32
+  MFMA_BF16_1K: false
+  MIBlock: [16, 16, 16, 1, 1, 1]
+  MIInputPerThread: 4
+  MIInputPerThreadA: 4
+  MIInputPerThreadB: 4
+  MIInputPerThreadMetadata: 4
+  MIOutputVectorWidth: 4
+  MIRegPerOut: 1
+  MIWaveGroup: [4, 1]
+  MIWaveTile: [4, 8]
+  MIWaveTileA: 4
+  MIWaveTileB: 8
+  MIWaveTileMetadata: 0
+  MacroTile0: 256
+  MacroTile1: 128
+  MacroTileA: 256
+  MacroTileB: 128
+  MatrixInstB: 1
+  MatrixInstBM: 1
+  MatrixInstBN: 1
+  MatrixInstK: 16
+  MatrixInstM: 16
+  MatrixInstN: 16
+  MatrixInstruction: [16, 16, 16, 1]
+  MaxOccupancy: 40
+  MbskPrefetchMethod: 0
+  NoLdsWriteCode: false
+  NoTailLoop: false
+  NonTemporalD: 4
+  NumElementsPerBatchStore: 8
+  NumElementsPerThread: 128
+  NumGlobalWriteVectorsPerThread: 32
+  NumLoadsA: 4
+  NumLoadsB: 2
+  NumLoadsPerpendicularA: 4
+  NumLoadsPerpendicularB: 2
+  NumThreads: 256
+  PackedC0IdxChars: [I]
+  PackedC0IndicesX: [0]
+  PackedC1IdxChars: [J]
+  PackedC1IndicesX: [1]
+  PrefetchGlobalRead: 2
+  SolutionUID: 0ubLSKKu6OQP
+  SourceSwap: true
+  StaggerU: 0
+  StaggerUMapping: 1
+  StaggerUStride: 0
+  StoreVectorWidth: 4
+  SubGroup0: 16
+  SubGroup1: 16
+  SubGroupA: 16
+  SubGroupB: 16
+  SynchronizerSizeCheck: 1
+  ThreadTile: [1, 1]
+  ThreadTile0: 16
+  ThreadTile1: 8
+  ThreadTileA: 16
+  ThreadTileB: 8
+  TransposeLDS: 0
+  TransposeLDSMetadata: 1
+  ULSGRODoubleG2L: 0
+  UnrollMajorLDSA: 0
+  UnrollMajorLDSB: 0
+  UnrollMajorLDSMetadata: true
+  Valid: true
+  VectorWidthA: 4
+  VectorWidthB: 8
+  WavefrontSize: 64
+  WorkGroup: [64, 4, 1]
+  WorkGroupMappingXCC: 4
+  WorkspaceCheck: [4, 0, 1]
+  _DepthU: 32
+  _DepthUA: 32
+  _DepthUB: 32
+  _DepthUMetadata: 32
+  _GlobalAccumulation: MultipleBufferSingleKernel
+  _UseSgprForGRO: 0
+  _VectorStore: 1
+  _WorkspaceSizePerElemBias: 0
+  _WorkspaceSizePerElemC: 4
+  _staggerStrideShift: 0
 IndexOrder: [2, 3, 0, 1]
 ExactLogic:
 - - [1024, 77, 16, 80]
@@ -1936,6 +2081,8 @@ ExactLogic:
   - [3, 43136.0]
 - - [4096, 77, 16, 40]
   - [9, 20.72]
+- - [4095, 4095, 1, 4095]
+  - [10, 0.0]
 RangeLogic: null
 TileSelectionIndices: null
 PerfMetric: DeviceEfficiency

@@ -161,10 +161,11 @@ jobs:
       # Run both suites as gfx1250-strict.
       HSA_DISABLE_GFX12_STRICT: "0"
       # The pinned ROCm SDK nightly; the install and the compiler check both read it.
-      # Do not move past 10.3.0a20261122 until ROCM-34928 (runtime) or ROCM-34931
-      # (hipBLASLt to code object v5) lands.
-      # Until then, the compiler check's mismatch warning is expected.
-      ROCM_SDK_VERSION: ${{ inputs.rocm_sdk_version || '10.3.0a20261122' }}
+      # Pin the newest nightly built with the same amd-llvm as per-PR CI's TheRock
+      # (ci-env therock-ref); the compiler check warns when they differ.
+      # gfx1250 runtimes can reject code object v4 (ROCM-34928), so this relies on
+      # hipBLASLt and TensileLite building gfx1250 code objects as v5.
+      ROCM_SDK_VERSION: ${{ inputs.rocm_sdk_version || '10.4.0a20261212' }}
       GTEST_PRINT_TIME: "0"
       # GPUs on this host, each with its own runner: the jobs share the host's CPUs.
       GPUS_PER_HOST: "4"
@@ -239,7 +240,12 @@ jobs:
             libgtest-dev \
             libgmock-dev \
             libzstd-dev \
-            liblzma-dev
+            liblzma-dev \
+            locales
+          # A locale with a comma decimal point, for hipBLASLt's
+          # TuningStore.NumericLocaleDoesNotChangeReadTiming (it tries de_DE.UTF-8 and skips
+          # when none is installed).
+          locale-gen de_DE.UTF-8 >/dev/null
           # --clear: a venv left by an earlier job (e.g. one killed before the final
           # chown, so the runner couldn't empty RUNNER_TEMP) is emptied, not reused.
           python3 -m venv --clear "$RUNNER_TEMP/venv"
@@ -332,6 +338,10 @@ jobs:
           SYSTEM_LABEL: ${{ secrets.GFX1250_BLAS_SYSTEM_LABEL }}
           GH_TOKEN: ${{ github.token }}
           TEST_RUNNER_NAME: ${{ runner.name }}
+          # The suites this run selected (the gate's outputs): a manual run with
+          # run_tensilelite=false must not report TensileLite as "not run".
+          RUN_HIPBLASLT: ${{ needs.gate.outputs.run_hipblaslt }}
+          RUN_TENSILELITE: ${{ needs.gate.outputs.run_tensilelite }}
           # The steps' own outcomes; the job status covers anything not listed.
           STEPS: >-
             Test job=${{ job.status }},
@@ -343,13 +353,31 @@ jobs:
             Run hipBLASLt tests=${{ steps.hipblaslt.outcome }},
             Run TensileLite common tests=${{ steps.tensilelite.outcome }},
             Upload test results=${{ steps.upload.outcome }}
+        # The report expects every --suite it is given, so pass only the selected ones.
         # The TensileLite log holds two pytest sessions: rocisa, then the common tests.
         run: |
+          set -euo pipefail
+          suites=()
+          skipped=()
+          if [ "$RUN_HIPBLASLT" = "true" ]; then
+            suites+=(--suite "hipBLASLt=gtest:test_results/hipblaslt_test_shard*.log")
+          else
+            skipped+=("hipBLASLt")
+          fi
+          if [ "$RUN_TENSILELITE" = "true" ]; then
+            suites+=(--suite "TensileLite Common=pytest:tensilelite_test_results/common_test.log#2")
+            suites+=(--suite "Rocisa=pytest:tensilelite_test_results/common_test.log#1")
+          else
+            skipped+=("TensileLite Common" "Rocisa")
+          fi
+          # Name the suites this run left out, so a report without them isn't read as a full run.
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            not_selected=$(printf '%s, ' "${skipped[@]}")
+            suites+=(--meta "Not selected=${not_selected%, }")
+          fi
           python3 .github/scripts/blas_nightly_report.py --results . --title gfx1250-strict \
             --artifact gfx1250-strict-test-results --steps "$STEPS" \
-            --suite "hipBLASLt=gtest:test_results/hipblaslt_test_shard*.log" \
-            --suite "TensileLite Common=pytest:tensilelite_test_results/common_test.log#2" \
-            --suite "Rocisa=pytest:tensilelite_test_results/common_test.log#1" \
+            "${suites[@]}" \
             --meta "Architecture=gfx1250-strict" --meta "ROCm SDK=$ROCM_SDK_VERSION" \
             --strip "_/matmul_test.matmul/" --strip "tensilelite/Tests/common/"
 

@@ -182,7 +182,7 @@ struct FmhaFwdTypeConfig<FmhaFwdMxFp8>
     static constexpr ck_tile::index_t kVScaleGranularity  = 32;
 };
 
-// MXFP8 inputs with a BF16 output (gfx125x qr_tdm_fp8_sched only).
+// MXFP8 inputs with a BF16 output (gfx125x qr_tdm and qr_tdm_fp8_sched).
 template <>
 struct FmhaFwdTypeConfig<FmhaFwdMxFp8Bf16> : FmhaFwdTypeConfig<FmhaFwdMxFp8>
 {
@@ -232,6 +232,9 @@ struct fmha_fwd_args
     const void* v_ptr;
     const void* bias_ptr; // bias or alibi_slope pointer
     const void* q_descale_ptr;
+    // With BLOCKSCALE and no bias on gfx1250 the K descale scales the softmax exponent as a
+    // plain float, so it must be positive; zero is clamped to a tiny positive value, keeping
+    // masked scores at -inf. With bias, qr_tdm multiplies the scores by it unmodified.
     const void* k_descale_ptr;
     // With BLOCKSCALE on gfx1250 the V descale rides an E8M0 scale operand, which keeps
     // only the exponent: a value that is not a power of two is truncated toward zero
@@ -457,6 +460,9 @@ struct fmha_fwd_splitkv_args
     ck_tile::index_t batch_stride_block_table; // only used if 'block_table_ptr' is not nullptr
     // only used if 'block_table_ptr' is not nullptr. Must be a multiple of the
     // kernel's kN0; the kernel does not check it, a violation gives wrong results.
+    // With traits.kv_memory_layout == VECTORIZED_LAYOUT (sglang's 5D pages) it must be 64;
+    // batch_stride_k/v are then the page strides and nhead_stride_k/v the head strides inside a
+    // page, the same for K and V, and seqlen_k_ptr gives the lengths.
     ck_tile::index_t page_block_size;
     bool is_gappy; // differentiate seqstart_k_ptr usage. only used if 'block_table_ptr' is not
                    // nullptr.
@@ -496,6 +502,7 @@ struct fmha_fwd_splitkv_args
     ck_tile::index_t hdim_v;
     ck_tile::index_t nhead_q;
     ck_tile::index_t nhead_k;
+    // the splits the workspace has room for; a launch may take fewer (see fmha_fwd_splitkv_)
     ck_tile::index_t num_splits;
 
     float scale_s;
@@ -533,6 +540,18 @@ struct fmha_fwd_splitkv_args
     ck_tile::index_t window_size_right;
     ck_tile::index_t sink_size;
     ck_tile::index_t mask_type;
+
+    // device pointers to one float each, read with qscale_type == pertensor, which requires all
+    // three, and dynamic_q, which requires k and v and a null q_descale_ptr: Q is bf16 then and
+    // the kernel quantizes each row
+    const void* q_descale_ptr = nullptr;
+    const void* k_descale_ptr = nullptr;
+    const void* v_descale_ptr = nullptr;
+
+    // Optional, for decode over very long ranges on gfx1250 (several workgroup clusters per
+    // tile): batch * nhead_q * ck_tile::kMaxClusterWorkgroups int32 on the device, zero before
+    // the first launch. Every launch leaves them zero; launches that share them must not overlap.
+    void* split_counters_ptr = nullptr;
 };
 
 struct fmha_fwd_appendkv_args
@@ -747,7 +766,7 @@ fmha_batch_prefill_select_kv_load_mode(ck_tile::index_t page_block_size,
 }
 
 template <typename FmhaKernel>
-auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
+auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_config& s = {})
 {
     assert(args.nhead_q % args.nhead_k == 0);
     auto kargs = [&] {
@@ -813,7 +832,11 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             args.batch,
+                                             args.max_seqlen_q,
+                                             args.seqlen_k,
+                                             s.stream_id_);
         }
         else
         { // create batch mode kernel arguments
@@ -877,7 +900,8 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
                                              args.cu_seqlen_k_ptr,
                                              args.sink_ptr,
                                              args.num_head_q_total,
-                                             args.head_start);
+                                             args.head_start,
+                                             s.stream_id_);
         }
     }();
     if constexpr(FmhaKernel::kStoreMaxLogits)
@@ -892,8 +916,7 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
 
     if constexpr(FmhaKernel::kIsGroupMode)
     {
-        dim3 grids = FmhaKernel::GridSize(
-            args.batch, args.nhead_q, args.max_seqlen_q, args.hdim_v, args.seqlen_k_ptr != nullptr);
+        dim3 grids = FmhaKernel::GridSize(args.batch, args.max_seqlen_q, kargs);
         return ck_tile::make_tuple(kargs, grids);
     }
     else if constexpr(FmhaKernel::kMergeNumHeadGroupsSeqLenQ)
@@ -938,7 +961,7 @@ inline bool fmha_fwd_can_merge_head_groups(const fmha_fwd_args& a,
 }
 
 template <typename FmhaKernel>
-auto fmha_fwd_v3_create_kargs_and_grids(fmha_fwd_args args)
+auto fmha_fwd_v3_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_config& = {})
 {
     if(args.max_logits_ptr != nullptr)
     {
@@ -1204,7 +1227,10 @@ auto fmha_fwd_splitkv_create_kargs_and_grids(fmha_fwd_splitkv_args args)
                                      args.window_size_right,
                                      args.sink_size,
                                      args.mask_type,
-                                     args.sink_ptr);
+                                     args.sink_ptr,
+                                     args.q_descale_ptr,
+                                     args.k_descale_ptr,
+                                     args.v_descale_ptr);
         }
         else
         { // create batch mode kernel arguments
@@ -1253,7 +1279,10 @@ auto fmha_fwd_splitkv_create_kargs_and_grids(fmha_fwd_splitkv_args args)
                                      args.window_size_right,
                                      args.sink_size,
                                      args.mask_type,
-                                     args.sink_ptr);
+                                     args.sink_ptr,
+                                     args.q_descale_ptr,
+                                     args.k_descale_ptr,
+                                     args.v_descale_ptr);
         }
     }();
 
@@ -1713,7 +1742,11 @@ template <ck_tile::index_t HDim_,
           bool kPadSK_,
           bool kPadD_,
           bool kPadDv_,
-          int kOccupancy_ = -1>
+          int kOccupancy_ = -1,
+          ck_tile::BlockAttentionQuantScaleEnum QScaleEnum_ =
+              ck_tile::BlockAttentionQuantScaleEnum::NO_SCALE,
+          ck_tile::BlockAttentionKVCacheMemoryLayoutEnum KVMemoryLayout_ =
+              ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT>
 struct fmha_fwd_splitkv_traits_
 {
     static constexpr ck_tile::index_t HDim           = HDim_;
@@ -1740,7 +1773,9 @@ struct fmha_fwd_splitkv_traits_
     static constexpr bool kHasSink                   = kHasSink_;
     // See fmha_fwd_traits_::kOccupancy for rationale (per-tile symbol split
     // to keep occupancy-only variants from colliding at link time).
-    static constexpr int kOccupancy = kOccupancy_;
+    static constexpr int kOccupancy      = kOccupancy_;
+    static constexpr auto QScaleEnum     = QScaleEnum_;
+    static constexpr auto KVMemoryLayout = KVMemoryLayout_;
 };
 
 template <typename Traits_, typename Arch = void>
@@ -1748,6 +1783,11 @@ void fmha_fwd_splitkv_oneshot_(const ck_tile::stream_config&, fmha_fwd_splitkv_a
 
 template <typename Traits_, typename Arch = void>
 std::string fmha_fwd_splitkv_get_name_();
+
+// Splits of a workgroup cluster of fmha_fwd_splitkv_oneshot_, which then writes the final output
+// itself (no combine kernel needed), or 0.
+template <typename Traits_, typename Arch = void>
+int fmha_fwd_splitkv_cluster_splits_(const fmha_fwd_splitkv_args&);
 
 template <ck_tile::index_t HDim_,
           typename DataType_,
@@ -1838,6 +1878,18 @@ ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
                                               ck_tile::index_t hdim_q,
                                               ck_tile::index_t hdim_v);
 
+// qr_pagedkv_tdm_sched loads each kN0 tile from a single page's view, so a tile
+// must not straddle two pages: the rows past the page would be zero-filled instead
+// of read from the next page. It takes no kv_l2p_offset either, so gappy group mode
+// (is_gappy; pass false in batch mode, where the flag has no meaning) is declined.
+// Anything declined falls back to the generic paged pipeline.
+inline bool fmha_fwd_pagedkv_tdm_sched_applicable(ck_tile::index_t page_block_size,
+                                                  bool is_gappy,
+                                                  ck_tile::index_t kN0)
+{
+    return 0 < page_block_size && (page_block_size % kN0) == 0 && !is_gappy;
+}
+
 struct fmha_fwd_pagedkv_traits
 {
     int hdim_q;
@@ -1871,8 +1923,12 @@ struct fmha_fwd_splitkv_traits
     mask_enum mask_type;
     bias_enum bias_type; // 0:no bias, 1:elementwise bias, 2:alibi. sync with BlockAttentionBiasEnum
     bool has_lse;
-    bool do_fp8_static_quant = false;
-    bool has_sink            = false;
+    bool do_fp8_static_quant     = false;
+    bool has_sink                = false;
+    quant_scale_enum qscale_type = quant_scale_enum::no_scale;
+    // VECTORIZED_LAYOUT: sglang's 5D pages (see fmha_fwd_splitkv_args::page_block_size)
+    ck_tile::BlockAttentionKVCacheMemoryLayoutEnum kv_memory_layout =
+        ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT;
     // TODO: padding check is inside this api
 };
 float fmha_fwd_splitkv(fmha_fwd_splitkv_traits,

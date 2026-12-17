@@ -135,7 +135,6 @@ def test_the_in_tree_list_matches_the_pins_and_the_hash_reader_of_the_instance_t
     None
 ):
     rows = nondet.read_rows()
-    assert rows
     for arch, csv_name in (
         ("gfx950", "sdpa_bwd_reference.csv"),
         ("gfx11-generic", "sdpa_bwd_gfx11_reference.csv"),
@@ -151,6 +150,17 @@ def test_the_in_tree_list_matches_the_pins_and_the_hash_reader_of_the_instance_t
     assert _instances._sdpa_bwd_nondeterministic_hashes() == {
         r.hash for r in rows if r.arch == "gfx950"
     }
+
+
+def test_empty_header_only_nondeterministic_csv_passes_schema_validation(
+    tmp_path,
+) -> None:
+    empty_csv = write_rows(tmp_path / "empty.csv")
+    assert nondet.read_rows(empty_csv) == []
+    bad_csv = tmp_path / "bad.csv"
+    bad_csv.write_text("wrong,header,columns\n", encoding="utf-8")
+    with pytest.raises(nondet.NondeterministicListError):
+        nondet.read_rows(bad_csv)
 
 
 def test_the_exceptions_list_holds_no_row_pinned_for_nondeterminism() -> None:

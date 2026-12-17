@@ -80,10 +80,10 @@ def test_fp32_has_no_384_rung_and_tile_512_floors_at_256() -> None:
     Spec("dkdv", "bf16", 384)
 
 
-@pytest.mark.parametrize("kernel", ["merged", "dsink_reduce"])
-def test_fp32_has_no_merged_or_dsink_family(kernel: str) -> None:
+def test_fp32_has_no_merged_family() -> None:
     with pytest.raises(ValueError, match="no fp32 family"):
-        Spec(kernel, "fp32", 32 if kernel == "dsink_reduce" else 128)
+        Spec("merged", "fp32", 128)
+    Spec("dsink_reduce", "fp32", 32)
 
 
 @pytest.mark.parametrize(
@@ -94,7 +94,6 @@ def test_fp32_has_no_merged_or_dsink_family(kernel: str) -> None:
         {"kernel": "dkdv", "mfma_rows": 32},
         {"kernel": "dq", "block_m": 64},
         {"kernel": "dq", "bias_stage": "direct"},
-        {"kernel": "prep", "sink": 1},
     ],
 )
 def test_fp32_rejects_knobs_outside_its_table(knobs: dict) -> None:
@@ -106,6 +105,7 @@ def test_fp32_rejects_knobs_outside_its_table(knobs: dict) -> None:
 def test_fp32_accepts_its_geometry_knobs() -> None:
     Spec("dkdv", "fp32", 128, block_q=16, mfma_rows=16, num_stream_buffers=1)
     Spec("dq", "fp32", 128, block_m=16, block_n=16)
+    Spec("prep", "fp32", 128, sink=1)
 
 
 def test_fp32_never_drops_dbias() -> None:
@@ -146,6 +146,8 @@ def test_policy_default_split_rows_outrank_the_rest(kind: str) -> None:
     listed = nondet.read(arch="gfx950").keys()
     groups: dict[tuple, dict[bool, list[int]]] = {}
     for row in instances_for(f"sdpa_bwd_{kind}", "gfx950"):
+        if row.knobs.get("split_q") == 1 or row.knobs.get("split_kv") == 1:
+            continue
         spec = to_spec(row, "gfx950")
         policy_default = not spec.knobs and spec.hash() not in listed
         geometry = (
@@ -206,12 +208,12 @@ def test_a_gfx11_key_round_trips_with_the_arch_before_the_knobs(
 
 
 def test_every_pinned_gfx11_spec_keeps_its_hash() -> None:
-    """The S1 catalogue's hashes are the evidence keys of the gfx11 objects: the grammar must reproduce all 504."""
+    """The S1 catalogue's hashes are the evidence keys of the gfx11 objects: the grammar must reproduce all 590."""
     with (Path(__file__).parent / "data" / "sdpa_bwd_gfx11_reference.csv").open(
         newline="", encoding="utf-8"
     ) as fh:
         rows = list(csv.DictReader(fh))
-    assert len(rows) == 504
+    assert len(rows) == 590
     for row in rows:
         spec = Spec.parse(row["spec"])
         assert (spec.key(), spec.hash()) == (row["spec"], row["hash"])
@@ -273,14 +275,23 @@ def test_the_feature_knobs_come_last_in_every_knob_order() -> None:
 
     for kernel in ("dkdv", "dq"):
         for order in (KNOBS[kernel], KNOBS_GENERIC[kernel]):
-            assert order[-2:] == FEATURE_KNOBS
-        assert GENERIC_TABLE_KNOBS[kernel][-2:] == FEATURE_KNOBS
+            no_split = tuple(
+                k for k in order if k not in ("split_q", "split_kv", "schedule")
+            )
+            assert no_split[-2:] == FEATURE_KNOBS
+        no_split_gen = tuple(
+            k for k in GENERIC_TABLE_KNOBS[kernel] if k not in ("split_q", "split_kv")
+        )
+        assert no_split_gen[-2:] == FEATURE_KNOBS
     for kernel in ("prep", "dbias_reduce", "merged"):
         assert not set(FEATURE_KNOBS) & set(KNOBS[kernel])
     # gfx942 and gfx90a: dK/dV spells grid_order before the feature knobs
     for kernel in ("dkdv", "dq"):
-        assert KNOBS_CDNA9[kernel][-2:] == FEATURE_KNOBS
-    assert KNOBS_CDNA9["dkdv"][-3] == "grid_order"
+        no_split_c9 = tuple(
+            k for k in KNOBS_CDNA9[kernel] if k not in ("split_q", "split_kv")
+        )
+        assert no_split_c9[-2:] == FEATURE_KNOBS
+    assert tuple(k for k in KNOBS_CDNA9["dkdv"] if k != "split_q")[-3] == "grid_order"
     for kernel in ("prep", "dbias_reduce"):
         assert not set(FEATURE_KNOBS) & set(KNOBS_CDNA9[kernel])
 
@@ -347,7 +358,7 @@ def test_the_instance_module_spells_the_same_family_rule() -> None:
 
     for arch in ARCHES:
         for dtype in ("f16", "bf16", "fp32"):
-            for kind in (None, "dq", "dbias_reduce"):
+            for kind in (None, "dq", "dbias_reduce", "dsink_reduce"):
                 assert _instances._sdpa_bwd_row_is_cdna(arch, dtype, kind) == (
                     family(arch, dtype, kind) == "cdna"
                 ), (arch, dtype, kind)
@@ -397,8 +408,11 @@ def test_the_cdna9_fp32_rows_take_the_gfx950_family_knobs_and_the_16_bit_rows_th
         Spec.parse("dkdv,fp32,128,plain,bk,0,1,g1,0,1;arch=gfx90a;split_head_dim=1")
     with pytest.raises(ValueError, match="does not apply"):
         Spec.parse("dkdv,f16,128,plain,bk,0,1,g1,0,1;arch=gfx90a;mfma_rows=16")
+    assert (
+        Spec.parse("merged,bf16,64,plain,bk,0,1,tail,0,1;arch=gfx90a").arch == "gfx90a"
+    )
     with pytest.raises(ValueError, match="not built"):
-        Spec.parse("merged,bf16,64,plain,bk,0,0,tail,0,1;arch=gfx90a")
+        Spec.parse("merged,bf16,64,plain,bk,0,0,tail,0,1;arch=gfx11-generic")
 
 
 @pytest.mark.parametrize(
@@ -572,11 +586,11 @@ def test_a_feature_knob_in_a_table_row_is_the_knob_of_its_spec() -> None:
     assert SDPA_BWD_FEATURE_KNOBS == {"bias_f32": UNSET_INT, "u2": UNSET_WORD}
     assert tuple(SDPA_BWD_OPTIONAL_KNOBS) == OPTIONAL_TABLE_KNOBS
     names = SDPA_BWD_KNOBS["dkdv"]
-    short = sdpa_bwd_perf_knobs(names, (-1,) * (len(names) - 2))
+    short = sdpa_bwd_perf_knobs(names, (-1,) * (len(names) - 4))
     assert (short["bias_f32"], short["u2"]) == (UNSET_INT, UNSET_WORD)
-    full = sdpa_bwd_perf_knobs(names, (*(-1,) * (len(names) - 2), -1, "dk"))
+    full = sdpa_bwd_perf_knobs(names, (*(-1,) * (len(names) - 4), -1, "dk"))
     assert full["u2"] == "dk"
     with pytest.raises(ValueError, match="knob columns"):
-        sdpa_bwd_perf_knobs(names, (-1,) * (len(names) - 3))
-    with pytest.raises(ValueError):
+        sdpa_bwd_perf_knobs(names, (-1,) * (len(names) - 5))
+    with pytest.raises(ValueError, match="knob columns"):
         sdpa_bwd_perf_knobs(names, (-1,) * (len(names) + 1))

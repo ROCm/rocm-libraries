@@ -7,6 +7,39 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 ### Added
 
 * gfx1251 support.
+* Added env-based API for `hipcub::DeviceReduce::(Arg)MinMax`.
+* Added env-based API for `hipcub::DeviceScan::ExclusiveScan` and `hipcub::DeviceScan::ExclusiveSum`.
+* Added new `hipcub::DeviceTopK::{Max,Min}Keys` and `hipcub::DeviceTopK::{Max,Min}Pairs`.
+* Added `hipcub::DeviceFor::ForEachInLayout`.
+* Added `hipcub::DeviceCopy::Copy`.
+* Added `hipcub::WarpScan::InclusiveScanPartial`, `hipcub::WarpScan::ExclusiveScanPartial` and `hipcub::WarpScan::ScanPartial`.
+* Added `hipcub::DeviceTransform::TransformIf`, `hipcub::DeviceTransform::Generate` and `hipcub::DeviceTransform::Fill`.
+* Added env-based API for `hipcub::DeviceTransform::*`.
+* Feature parity with CCCL/CUB 3.2.0.
+* Feature parity with CCCL/CUB 3.2.1.
+
+### Changed
+
+* Changed `CCCL_MINIMUM_VERSION` to `3.2.1` to align with CUB.
+* Replaced `_CCCL_PRAGMA_UNROLL_FULL()` and `_CCCL_PRAGMA_NOUNROLL()` by `HIPCUB_PRAGMA_UNROLL_FULL()` and `HIPCUB_PRAGMA_NOUNROLL()`.
+* Replaced `_CCCL_SORT_MAYBE_UNROLL()` by `HIPCUB_SORT_MAYBE_UNROLL()`.
+* `::hipcub::extents` now points to `::hip::std::extents` from libhipcxx for rocPRIM's backend.
+
+### Removed
+
+* Removed deprecated `hipcub::DivideAndRoundUp` in favor of `hip::ceil_div`.
+* Removed the deprecated thread operator `Inequality`.
+* Removed the `HIPCUB_TRAIT` macro in favor of the equivalent `_CCCL_TRAIT` from libhipcxx.
+* Deprecated `hipcub::PowerOfTwo`, use `hip::is_power_of_two(N)` instead.
+* Removed `WARP_SORT` template argument from `hipcub::BlockMergeSortStrategy`.
+* Removed the deprecated `hipcub::AliasTemporaries`.
+* Deprecated `hipcub::MergePathSearch`.
+
+### Resolved issues
+
+* Fixed `CachingDeviceAllocator` handing a block that was still in use to a different host thread when both threads used `hipStreamPerThread`, or stream `0` with per-thread default streams. These handles name a different stream on each thread, so cached blocks are now matched by stream ID rather than stream handle. A block freed from a different thread than the one it was allocated on is now released instead of cached, because its ready event can't be recorded on the stream that used it.
+* Fixed handling of invalid inputs ($\leq 0$) in `hipcub::GridEvenShare::DispatchInit()`, which now sets all relevant members to 0 when any of the inputs is invalid.
+* Fixed infinite recursion call to `UniqueByKey` when using `CUDA` backend.
 
 ## hipCUB-5.1.0 for ROCm 10.3.0
 

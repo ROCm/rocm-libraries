@@ -73,9 +73,9 @@ binding decides everything below:
   separately.
 - **Operation**: the corpus_gen operation (`projects/hipdnn/tools/corpus_gen/operations/`)
   whose graph the engine serves -- not its name. For a descriptor engine, the one its UED's
-  graph matcher accepts (the native symbol in `graph_match.native`, plus any `scope: graph`
-  UMD); for an opaque engine, those of the plan builders it registers. When unsure, a census
-  run names them ([corpus-facets.md](corpus-facets.md)).
+  graph matcher accepts (its `graph_match`, either a `native` symbol or a `nodes` pattern,
+  plus any `scope: graph` UMD); for an opaque engine, those of the plan builders it
+  registers. When unsure, a census run names them ([corpus-facets.md](corpus-facets.md)).
 - **Closed shape set**: listed `coverage: pack` in
   `projects/hipdnn/tools/corpus_gen/operations/engines.json`.
 
@@ -111,8 +111,10 @@ binding decides everything below:
    With an engine the gain grows slowly past 8 threads (a FlyDSL `sdpa_fwd` set on gfx1100:
    3.9 times faster at 8, 4.7 at 16). A search past a minute prints a progress line to stderr
    once a minute.
-   Pass `--per-combination 150` for `sdpa_fwd` only: its default first pass is too small to
-   hold every form evenly at `--count 2000` ([corpus-facets.md](corpus-facets.md), §2). Pass
+   Pass `--per-combination 150` for `sdpa_fwd` and `sdpa_bwd`: their default first pass is too
+   small to hold every form evenly at `--count 2000` (the backward's `scale_tensor` and `alibi`,
+   declared with one scale and one mask, held 147 and 148 against an even share of about 182 at
+   seed 1; [corpus-facets.md](corpus-facets.md), §2). Pass
    `--max-bytes 4294967296` (4 GiB) for `sdpa_fwd` and `sdpa_bwd`: the archetypes past 32768
    tokens (long-context decode, video DiT attention) and the 32-head head_dim 256 ones are past
    the default 256 MiB, so a default set holds none of them (video) or few.
