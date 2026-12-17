@@ -21,7 +21,7 @@ _SWIZZLE = "UseSubtileImpl=1 DirectToVgprA requires SwizzleTensorA"
 _MI = "UseSubtileImpl=1 DirectToVgprA requires the 16x16x128 matrix instruction"
 _DU256 = "UseSubtileImpl=1 DirectToVgprA requires DepthU 256"
 _MULTI_DU = "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration"
-_PGR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1 or 2"
+_PGR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1, 2 or 3"
 _PLR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1"
 _DUAL_PERIOD = "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
 _PAP = "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
@@ -71,7 +71,8 @@ _REFUSALS = {
     "depthu-128": (dict(DepthU=128), _DU256),
     "depthu-512": (dict(DepthU=512), _DU256),
     "multi-du": (dict(multiDU=True), _MULTI_DU),
-    "pgr-3": (dict(PrefetchGlobalRead=3), _PGR),
+    "pgr-0": (dict(PrefetchGlobalRead=0), _PGR),
+    "pgr-4": (dict(PrefetchGlobalRead=4), _PGR),
     "plr-0": (dict(PrefetchLocalRead=0), _PLR),
     "plr-2": (dict(PrefetchLocalRead=2), _PLR),
     "dual-period": (dict(dualPeriod=True), _DUAL_PERIOD),
@@ -133,7 +134,7 @@ def test_static_grid_persistent_kernels_and_stagger_u_are_accepted(overrides):
 def test_reasons_are_reported_in_a_fixed_order():
     # Each step fixes the leading fault; the next reason in the order must surface.
     args = dict(DirectToVgprB=True, ISA=(9, 4, 2), ProblemType=_problemType(MXBlockB=0, TransposeA=False),
-                MatrixInstK=64, DepthU=128, PrefetchGlobalRead=3, PrefetchLocalRead=0,
+                MatrixInstK=64, DepthU=128, PrefetchGlobalRead=0, PrefetchLocalRead=0,
                 PrefetchAcrossPersistent=1, MIWaveGroup=[3, 2], MIWaveTile=[3, 2], StreamK=0, LocalSplitU=2,
                 GlobalSplitU=2, AssertSummationElementMultiple=64, dualPeriod=True, multiDU=True)
     fixes = [
@@ -206,6 +207,26 @@ def test_larger_tiles_along_m_are_valid(gp_gfx950, gfx950_iim, assembler, capsys
     assert sol["Valid"], out
     assert (sol["MacroTile0"], sol["MacroTile1"]) == macroTile
     assert sol["DirectToVgprA"] is True
+
+
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+def test_every_prefetch_depth_picks_the_same_direct_to_lds_tensors(gp_gfx950, gfx950_iim, assembler, capsys, pgr, scale2D):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, PrefetchGlobalRead=pgr)
+    assert sol["Valid"], out
+    assert not sol["DirectToLdsA"]
+    assert sol["DirectToLdsB"] and sol["DirectToLdsMXSA"] and sol["DirectToLdsMXSB"]
+    # The common SGPR swap (DirectToLds == 1) needs two buffers and a DirectToLds A, so DirectToVgprA kernels never take it.
+    assert sol["DirectToLds"] == 3
+
+
+def test_pgr3_adds_a_third_lds_buffer_of_b_and_the_scales_only(gp_gfx950, gfx950_iim, assembler, capsys):
+    two, out = _solve(gfx950_iim, assembler, capsys, PrefetchGlobalRead=2)
+    three, out = _solve(gfx950_iim, assembler, capsys, PrefetchGlobalRead=3)
+    assert three["Valid"], out
+    assert (two["NumLdsBlk"], three["NumLdsBlk"]) == (2, 3)
+    # A has no LDS region at any depth, so a buffer holds B and the scales only and has the same size.
+    assert three["LdsNumBytes"] * 2 == two["LdsNumBytes"] * 3
 
 
 # Refusals of the gate that a full solution reaches (the rest is pinned by the cases above).
@@ -282,7 +303,7 @@ def test_solution_without_direct_to_vgpr_a_is_unchanged(gp_gfx950, gfx950_iim, a
     assert sol["DirectToVgprMXSA"] is False
 
 
-@pytest.mark.parametrize("pgr, accepted", [(0, False), (1, True), (2, True), (3, False)])
+@pytest.mark.parametrize("pgr, accepted", [(0, False), (1, True), (2, True), (3, True), (4, False)])
 def test_prefetch_global_read_truth_table(pgr, accepted):
     refusal = _refusal(PrefetchGlobalRead=pgr)
     assert (refusal is None) is accepted
@@ -291,7 +312,7 @@ def test_prefetch_global_read_truth_table(pgr, accepted):
 
 
 @pytest.mark.parametrize("algorithm", ["MultipleBuffer", "SingleBuffer", "AtomicDest"])
-@pytest.mark.parametrize("pgr", [1, 2])
+@pytest.mark.parametrize("pgr", [1, 2, 3])
 def test_direct_to_vgpr_a_never_fuses_the_store(gp_gfx950, gfx950_iim, assembler, capsys, pgr, algorithm):
     # The fused NGLL/NLL arms are not modelled by the DirectToVgprA vmcnt resolver.
     sol, out = _solve(gfx950_iim, assembler, capsys, PrefetchGlobalRead=pgr, GlobalSplitUAlgorithm=algorithm,

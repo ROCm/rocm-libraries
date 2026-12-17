@@ -139,7 +139,8 @@ def test_unschedulable_candidate_codegen_reports_error(restoreGlobals):
     assert res.err == -2
 
 
-def test_direct_to_vgpr_a_that_does_not_fit_is_dropped(restoreGlobals, monkeypatch):
+@pytest.mark.parametrize("pgr", [1, 3])
+def test_direct_to_vgpr_a_that_does_not_fit_is_dropped(restoreGlobals, monkeypatch, pgr):
     """DirectToVgprA has only the one-partition candidate, so a register overflow drops the kernel.
 
     The solution validator rejects tiles large enough to overflow for real, so the
@@ -148,7 +149,7 @@ def test_direct_to_vgpr_a_that_does_not_fit_is_dropped(restoreGlobals, monkeypat
     kwargs = dict(
         mi=[16, 16, 128, 1, 1, 2, 2, 2, 1], workGroup=[32, 4, 1],
         problemTypeExtra={"SwizzleTensorA": True},
-        paramsExtra={"DirectToLds": 1, "DirectToVgprA": True,
+        paramsExtra={"DirectToLds": 1, "DirectToVgprA": True, "PrefetchGlobalRead": pgr,
                      "AssertSummationElementMultiple": 256, "AssertFree0ElementMultiple": 16})
     assert _codegenResult(**kwargs).err == 0
     monkeypatch.setattr(LogicalScheduler, "getNumVgpr", lambda *args, **kwargs: 10**6)
@@ -175,8 +176,9 @@ def _inflateTailPeaks(monkeypatch):
     monkeypatch.setattr(LogicalScheduler, "_compute_flat_tail_tile_state", inflated)
 
 
-def test_direct_to_vgpr_a_k_tail_that_does_not_fit_is_dropped(restoreGlobals, monkeypatch):
-    """The tail's A tiles sit beside the main loop's, so the tail layout can be the one that overflows."""
-    assert _codegenResult(**_dtvaKwargs(128)).err == 0
+@pytest.mark.parametrize("pgr", [1, 3])
+def test_direct_to_vgpr_a_k_tail_that_does_not_fit_is_dropped(restoreGlobals, monkeypatch, pgr):
+    """The tail reuses the main loop's A tiles, so the overflowing layout is its B and scale tiles."""
+    assert _codegenResult(**_dtvaKwargs(128, PrefetchGlobalRead=pgr)).err == 0
     _inflateTailPeaks(monkeypatch)
-    assert _codegenResult(**_dtvaKwargs(128)).err == -2
+    assert _codegenResult(**_dtvaKwargs(128, PrefetchGlobalRead=pgr)).err == -2

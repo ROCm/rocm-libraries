@@ -4,8 +4,9 @@
 # K tails of DirectToVgprA (pre-shuffled MXFP8 E4M3 A loaded straight into the operand VGPRs, gfx950,
 # UseSubtileImpl): AssertSummationElementMultiple 128, so K % 256 == 128 runs the tail loop on one valid K window
 # (K = 128 never enters the main loop), plus a K that is a multiple of 256 through the same kernels. The tail loads
-# the A windows of the whole macro tile ahead of one vmcnt(0), into tiles that share no register with the main
-# loop's. Three macro tiles (MT64x32 WG 2x1, MT128x32 WG 4x1, MT128x64 WG 4x1), DepthU 256, PGR1 and PGR2, scale
+# the A windows that can hold valid K (0 to numSubIterK - 2, window 0 for DepthU 256) ahead of one vmcnt(0), into the
+# main loop's own A tiles, so a tail-capable kernel needs no more VGPRs than one without. The K sweep (K % 256 == 128,
+# K = n * 256 + 128 for n = 0 to 8, and 15.5 DepthU) reaches every PGR 3 preloop skip and loop exit. Three macro tiles (MT64x32 WG 2x1, MT128x32 WG 4x1, MT128x64 WG 4x1), DepthU 256, PGR1, PGR2 and PGR3, scale
 # modes 1001 (MXBlockA 32) and 1020 (MXBlockA [32, 32]), M tails (M a multiple of 16 only), N tails, and batch 2 and
 # 3 with a K tail. Batched shapes use the default batch stride, which holds one padded batch whenever M is a
 # multiple of 16 and K a multiple of 128 (the client rejects a smaller stride in SwizzleStaging.hpp).
@@ -62,7 +63,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
           - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
           - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1]
         - GlobalSplitUAlgorithm: [MultipleBuffer, SingleBuffer]
         - DepthU: [256]
@@ -101,6 +102,12 @@ BenchmarkProblems:
           - Exact: [128, 64, 3, 640]
           - Exact: [48, 32, 2, 1152]
           - Exact: [64, 32, 3, 128]
+          # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
+          - Exact: [64, 32, 1, 896]
+          - Exact: [64, 32, 1, 1408]
+          - Exact: [64, 32, 1, 1664]
+          - Exact: [64, 32, 1, 1920]
+          - Exact: [64, 32, 1, 2176]
 
   -
     - # DirectToVgprA K tails, scale mode 1020
@@ -125,7 +132,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
           - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
           - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1]
         - GlobalSplitUAlgorithm: [MultipleBuffer, SingleBuffer]
         - DepthU: [256]
@@ -164,3 +171,9 @@ BenchmarkProblems:
           - Exact: [128, 64, 3, 640]
           - Exact: [48, 32, 2, 1152]
           - Exact: [64, 32, 3, 128]
+          # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
+          - Exact: [64, 32, 1, 896]
+          - Exact: [64, 32, 1, 1408]
+          - Exact: [64, 32, 1, 1664]
+          - Exact: [64, 32, 1, 1920]
+          - Exact: [64, 32, 1, 2176]

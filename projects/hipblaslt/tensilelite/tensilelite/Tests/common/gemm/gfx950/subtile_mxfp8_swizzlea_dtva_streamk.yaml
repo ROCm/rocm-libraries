@@ -4,8 +4,8 @@
 # DirectToVgprA under the static-grid StreamK (StreamK 3) and the persistent DataParallel loop (pre-shuffled MXFP8
 # E4M3 A loaded straight into the operand VGPRs, gfx950, UseSubtileImpl). The A tile offsets and the A loads are
 # recomputed per work tile, so nothing of A is in flight across the loop-back; the exact vmcnt waits are resolved
-# per region as in the non-persistent kernel. Dynamic and hybrid StreamK stay refused. Three macro tiles, PGR1 and
-# PGR2, scale modes 1001 and 1020, partial tiles, a split K with a fixup, K tails (AssertSummationElementMultiple
+# per region as in the non-persistent kernel. Dynamic and hybrid StreamK stay refused. Three macro tiles, PGR1,
+# PGR2 and PGR3, scale modes 1001 and 1020, partial tiles, a split K with a fixup, K tails (AssertSummationElementMultiple
 # 128) and batch. The TileProcessingStrategy groups cover StreamK and persistent DataParallel on a static grid.
 # The 1020 problems avoid (128, 128, 1, 4096) and (144, 255, 1, 640), whose unswizzled kernels already miscompare.
 
@@ -56,7 +56,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
           - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
           - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1]
         - GlobalSplitUAlgorithm: [SingleBuffer]
         - DepthU: [256]
@@ -86,6 +86,14 @@ BenchmarkProblems:
           - Exact: [128, 64, 1, 256]
           - Exact: [128, 64, 3, 640]
           - Exact: [128, 128, 1, 4096]
+          # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
+          - Exact: [128, 64, 1, 640]
+          - Exact: [128, 64, 1, 896]
+          - Exact: [128, 64, 1, 1152]
+          - Exact: [128, 64, 1, 1408]
+          - Exact: [128, 64, 1, 1664]
+          - Exact: [128, 64, 1, 1920]
+          - Exact: [128, 64, 1, 2176]
 
   -
     - # sk 1020
@@ -110,7 +118,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
           - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
           - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1]
         - GlobalSplitUAlgorithm: [SingleBuffer]
         - DepthU: [256]
@@ -139,6 +147,14 @@ BenchmarkProblems:
           - Exact: [64, 32, 1, 384]
           - Exact: [128, 64, 1, 256]
           - Exact: [128, 64, 3, 640]
+          # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
+          - Exact: [128, 64, 1, 640]
+          - Exact: [128, 64, 1, 896]
+          - Exact: [128, 64, 1, 1152]
+          - Exact: [128, 64, 1, 1408]
+          - Exact: [128, 64, 1, 1664]
+          - Exact: [128, 64, 1, 1920]
+          - Exact: [128, 64, 1, 2176]
 
   -
     - # tps 1001
@@ -163,7 +179,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
           - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
           - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1]
         - DepthU: [256]
         - AssertSummationElementMultiple: [128]
@@ -192,6 +208,14 @@ BenchmarkProblems:
           - Exact: [128, 64, 1, 256]
           - Exact: [128, 64, 3, 640]
           - Exact: [128, 128, 1, 4096]
+          # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
+          - Exact: [128, 64, 1, 640]
+          - Exact: [128, 64, 1, 896]
+          - Exact: [128, 64, 1, 1152]
+          - Exact: [128, 64, 1, 1408]
+          - Exact: [128, 64, 1, 1664]
+          - Exact: [128, 64, 1, 1920]
+          - Exact: [128, 64, 1, 2176]
 
   -
     - # tps 1020
@@ -216,7 +240,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
           - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
           - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1]
         - DepthU: [256]
         - AssertSummationElementMultiple: [128]
@@ -244,3 +268,11 @@ BenchmarkProblems:
           - Exact: [64, 32, 1, 384]
           - Exact: [128, 64, 1, 256]
           - Exact: [128, 64, 3, 640]
+          # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
+          - Exact: [128, 64, 1, 640]
+          - Exact: [128, 64, 1, 896]
+          - Exact: [128, 64, 1, 1152]
+          - Exact: [128, 64, 1, 1408]
+          - Exact: [128, 64, 1, 1664]
+          - Exact: [128, 64, 1, 1920]
+          - Exact: [128, 64, 1, 2176]

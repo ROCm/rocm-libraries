@@ -147,8 +147,8 @@ def _ops(emitted):
 
 
 def test_config_rejects_unsupported_shapes():
-    with pytest.raises(AssertionError, match="pgr=1 or 2 and plr=1"):
-        _config(pgr=3)
+    with pytest.raises(AssertionError, match="pgr=1, 2 or 3 and plr=1"):
+        _config(pgr=0)
     with pytest.raises(AssertionError, match="one MFMA tile and one K window"):
         _config(grA=_grans(2, 1))
     with pytest.raises(AssertionError, match="only supports A"):
@@ -244,6 +244,92 @@ def test_pgr2_mfma_gap_check_rejects_a_load_too_close_to_the_last_read(monkeypat
         scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
 
 
+def _du_tiles(scheduler, mt):
+    """The A operand tiles of DepthU mt, over its K windows."""
+    return {tid for (tensor, depthU, _k), tiles in scheduler._dtv_operand_tiles.items()
+            if tensor == "A" and depthU == mt for tid in tiles.values()}
+
+
+def test_pgr3_has_four_loop_copies_and_eight_register_sets():
+    scheduler = _scheduler(pgr=3)
+    # The loads of DepthU i + 3 land while i is read, so four DepthUs of two K windows are live: an unroll
+    # factor of four closes the period, and no more than the eight-copy limit is needed.
+    assert scheduler.unroll_factor == 4
+    assert scheduler.tile_peaks["A"] == 4 * 2 * 2
+    assert scheduler.config._num_operand_sets("A") == 8
+
+
+def test_pgr3_any_four_consecutive_depthus_use_disjoint_tiles():
+    scheduler = _scheduler(pgr=3)
+    uf = scheduler.unroll_factor
+    for first in range(uf):
+        tiles = [_du_tiles(scheduler, mt) for mt in range(first, first + 4)]
+        assert all(tiles)
+        assert len(set().union(*tiles)) == sum(len(t) for t in tiles)
+    # The assignment repeats with the unroll factor, so the copies close into a loop.
+    for mt in range(3):
+        assert _du_tiles(scheduler, mt) == _du_tiles(scheduler, mt + uf)
+
+
+def test_pgr3_loads_are_three_depthus_ahead_of_the_set_being_read():
+    scheduler = _scheduler(pgr=3)
+    slots = _slots(scheduler)
+    uf = scheduler.unroll_factor
+    grs = [gr for slot in slots for gr in slot.grs if gr.tensor == "A"]
+    assert grs and all(gr.mtIteration == 3 for gr in grs)
+    for unrollIter in range(uf):
+        read = _tile_set(slot.mfma.vgpr_tile_maps["A"][unrollIter] for slot in slots)
+        written = _tile_set(gr.vgpr_tile_map[unrollIter] for slot in slots for gr in slot.grs if gr.tensor == "A")
+        ahead = _tile_set(slot.mfma.vgpr_tile_maps["A"][(unrollIter + 3) % uf] for slot in slots)
+        assert not read & written
+        assert written == ahead
+
+
+def test_pgr3_preloop_loads_the_first_three_depthus_into_their_own_sets():
+    scheduler = _scheduler(pgr=3)
+    loads = [em for em in scheduler_preloop_of(scheduler) if em.opType == "gr" and em.source.tensor == "A"]
+    # Two K windows of each of DepthUs 0, 1 and 2, in order; the loop's first copy loads DepthU 3.
+    assert [em.source.mtIteration for em in loads] == [0, 0, 1, 1, 2, 2]
+    preloopTiles = [_tile_set([em.source.vgpr_tile_map[0]]) for em in loads]
+    assert [tiles <= _du_tiles(scheduler, mt) for tiles, mt in zip(preloopTiles, [0, 0, 1, 1, 2, 2])] == [True] * 6
+    assert len(set().union(*preloopTiles)) == sum(len(t) for t in preloopTiles)
+    first = _tile_set(gr.vgpr_tile_map[0] for slot in _slots(scheduler) for gr in slot.grs if gr.tensor == "A")
+    assert first == _du_tiles(scheduler, 3)
+    assert not first & set().union(*preloopTiles)
+
+
+def test_pgr3_preloop_skips_enter_the_nll_the_ngll_and_the_first_ngll():
+    skips = [em.source.target for em in scheduler_preloop_of(_scheduler(pgr=3)) if em.opType == "skip"]
+    assert skips == ["NLL", "NGLL", "NGLLFirst"]
+
+
+def test_pgr3_every_a_mfma_slot_has_one_tagged_wait():
+    scheduler = _scheduler(pgr=3)
+    for emitted in (scheduler._emitted, scheduler._nll_emitted):
+        for slot in emitted[0]:
+            assert len([em for em in slot if em.opType == "wait_gr" and em.source.dtvA]) == 1
+
+
+def test_pgr3_live_operand_checks_accept_the_schedule():
+    scheduler = _scheduler(pgr=3)
+    scheduler._check_dtv_loads_avoid_live_operands()
+    scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
+
+
+def test_pgr3_live_operand_check_rejects_a_set_shared_within_the_prefetch_distance():
+    scheduler = _scheduler(pgr=3)
+    scheduler._dtv_operand_tiles[("A", 3, 0)] = scheduler._dtv_operand_tiles[("A", 0, 0)]
+    with pytest.raises(AssertionError, match="share operand tiles"):
+        scheduler._check_dtv_loads_avoid_live_operands()
+
+
+def test_pgr3_mfma_gap_check_rejects_a_load_too_close_to_the_last_read(monkeypatch):
+    scheduler = _scheduler(pgr=3)
+    monkeypatch.setattr(scheduler_module, "DTV_MIN_MFMA_GAP", 1000)
+    with pytest.raises(UnschedulableKernelError, match="MFMAs after its last read"):
+        scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
+
+
 def test_live_operand_check_accepts_the_schedule():
     _scheduler()._check_dtv_loads_avoid_live_operands()
 
@@ -313,7 +399,11 @@ def test_preloop_loads_a_without_reading_it_back():
 
 
 def scheduler_preloop():
-    return _scheduler()._preloop_emitted[0][0]
+    return scheduler_preloop_of(_scheduler())
+
+
+def scheduler_preloop_of(scheduler):
+    return scheduler._preloop_emitted[0][0]
 
 
 # ---- the tail loop ----
@@ -338,19 +428,26 @@ def _tailGrs(scheduler, tensor):
     return [em.source for em in _tailOps(scheduler) if em.opType == "gr" and em.source.tensor == tensor]
 
 
-def test_tail_gives_every_k_window_its_own_a_tiles():
+# The last window never holds valid K (a tail is whole 128-K windows below DepthU), so it is not loaded or run.
+_TAIL_WINDOWS = _NUM_K - 1
+
+
+def test_tail_reuses_the_main_a_tiles_instead_of_taking_its_own():
     scheduler = _tailScheduler()
-    assert scheduler._flat_tail_peaks["A"] == _NUM_K * _A_GROUPS
+    assert scheduler._flat_tail_peaks["A"] == 0
     # The other operands are read one window at a time and keep one set.
     assert scheduler._flat_tail_peaks["B"] == 2
 
 
-def test_tail_a_loads_cover_every_window_in_its_own_tiles():
-    grs = _tailGrs(_tailScheduler(), "A")
-    assert [gr.tiles.subIterK_start for gr in grs] == list(range(_NUM_K))
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+def test_tail_a_loads_cover_only_the_windows_that_can_hold_valid_k_in_main_tiles(pgr):
+    scheduler = _tailScheduler(pgr)
+    grs = _tailGrs(scheduler, "A")
+    assert [gr.tiles.subIterK_start for gr in grs] == list(range(_TAIL_WINDOWS))
     for window, gr in enumerate(grs):
         (tileMap,) = gr.vgpr_tile_map
-        assert tileMap == {tile: window * _A_GROUPS + tile for tile in range(_A_GROUPS)}
+        assert tileMap == scheduler._dtv_operand_tiles[("A", 0, window)]
+        assert set(tileMap.values()) < set(range(scheduler.tile_peaks["A"]))
 
 
 def test_tail_a_loads_follow_the_other_loads_and_precede_the_drain():
@@ -360,22 +457,22 @@ def test_tail_a_loads_follow_the_other_loads_and_precede_the_drain():
     drain = kinds.index(("wait_gr", None))
     other = [i for i, kind in enumerate(kinds) if kind[0] == "gr" and kind[1] != "A"]
     assert other and max(other) < firstA
-    assert [i for i, kind in enumerate(kinds) if kind == ("gr", "A")] == list(range(firstA, firstA + _NUM_K))
-    assert firstA + _NUM_K <= drain
+    assert [i for i, kind in enumerate(kinds) if kind == ("gr", "A")] == list(range(firstA, firstA + _TAIL_WINDOWS))
+    assert firstA + _TAIL_WINDOWS <= drain
     # The drain is the plain vmcnt(0) the checks understand, not a tagged one.
     assert not ops[drain].source.dtvA
 
 
-def test_tail_a_mfmas_read_their_window_tiles():
+def test_tail_a_mfmas_read_the_loaded_windows_and_the_dead_last_window_is_not_run():
     scheduler = _tailScheduler()
     mfmas = [em.source for em in _tailOps(scheduler) if em.opType == "mfma"]
-    assert [m.subIterK for m in mfmas] == list(range(_NUM_K))
+    assert [m.subIterK for m in mfmas] == list(range(_TAIL_WINDOWS))
     loaded = [gr.vgpr_tile_map[0] for gr in _tailGrs(scheduler, "A")]
     for mfma in mfmas:
         assert mfma.vgpr_tile_maps["A"] == [loaded[mfma.subIterK]]
-    # The windows share no register tile, so no window overwrites one another's operands.
-    ids = [set(tileMap.values()) for tileMap in loaded]
-    assert not ids[0] & ids[1]
+    # With one window left to run, nothing is skipped after it: the early exit would always be taken.
+    assert not [em for em in _tailOps(scheduler) if em.opType == "skip"]
+    assert len([em for em in _tailOps(scheduler) if em.opType == "mask_k"]) == _TAIL_WINDOWS
 
 
 def test_tail_has_no_a_local_read_and_no_a_k_mask():
@@ -396,35 +493,34 @@ def _registers(peaks):
     return sum(peaks[tensor] * 8 for tensor in ("A", "B", "SA", "SB"))
 
 
-@pytest.mark.parametrize("pgr", [1, 2])
-def test_tail_peak_counts_the_main_a_tiles_beside_the_tail_a_tiles(pgr):
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+def test_a_tail_capable_kernel_needs_the_registers_of_one_without(pgr):
     scheduler = _tailScheduler(pgr)
     main = _registers(scheduler.tile_peaks)
     tail = _registers(scheduler._flat_tail_peaks)
     mainA = scheduler.tile_peaks["A"] * 8
-    assert scheduler.getNumVgpr(*_tileInfos()) == max(main, mainA + tail)
-    # Eight registers per tile: the tail needs (4 + 2 + 2 + 2) * 8 = 80 beside the main A tiles, the loop 20 or 24 tiles.
-    assert (main, mainA, tail) == ({1: 160, 2: 192}[pgr], {1: 64, 2: 96}[pgr], 80)
-    assert scheduler.getNumVgpr(*_tileInfos()) == {1: 160, 2: 192}[pgr]
-    # Nothing is allocated at the entry of a tail loop that is not emitted.
+    # Eight registers per tile: the tail needs its B and scale tiles (2 + 2 + 2) * 8 = 48 beside the main A tiles.
+    assert (main, mainA, tail) == ({1: 160, 2: 192, 3: 224}[pgr], {1: 64, 2: 96, 3: 128}[pgr], 48)
+    withTail = scheduler.getNumVgpr(*_tileInfos())
     scheduler.config.hasTailLoop = False
-    assert scheduler.getNumVgpr(*_tileInfos()) == max(main, tail)
+    assert withTail == scheduler.getNumVgpr(*_tileInfos()) == main
+    assert mainA + tail <= main
 
 
 def _registers_of(tiles):
     return {reg for tile in tiles for reg in tile.regList.indices}
 
 
-def test_tail_a_tiles_share_no_register_with_the_main_a_tiles(gfx950_rocisa):
+def test_tail_keeps_the_main_a_tiles_allocated(gfx950_rocisa):
     from rocisa.enum import RegisterType
     from rocisa.register import RegisterPool
     scheduler = _tailScheduler()
     writer = SimpleNamespace(vgprPool=RegisterPool(0, RegisterType.Vgpr, False))
     info = SimpleNamespace(mmaTileRegCount=8)
     scheduler.allocVgprTiles(writer, info, info, info, info)
-    mainA = _registers_of(scheduler.vgprTilesA)
+    mainA = list(scheduler.vgprTilesA)
     scheduler._realloc_tail_tiles_flat(writer, scheduler._flat_tail_peaks)
-    tailA = _registers_of(scheduler.vgprTilesA)
-    # The tail's loads may land while the last main-loop MFMAs still read the main A registers.
-    assert len(scheduler.vgprTilesA) == _NUM_K * _A_GROUPS
-    assert not mainA & tailA
+    assert scheduler.vgprTilesA == mainA
+    # No register is both a kept A tile and a reallocated B or scale tile.
+    others = _registers_of(scheduler.vgprTilesB + scheduler.vgprTilesSA + scheduler.vgprTilesSB)
+    assert not _registers_of(mainA) & others

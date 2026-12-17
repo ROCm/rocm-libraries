@@ -24,13 +24,14 @@ from rocisa.instruction import (
 from test_subtile_unschedulable_kernel import _codegenResult, restoreGlobals  # noqa: F401
 from tensilelite.Components.Subtile.InstructionEmitter import InstructionEmitter, SWaitCntEx
 from tensilelite.Components.Subtile.LogicalScheduler import (
-    DTV_MIN_MFMA_GAP, LogicalScheduler, WaitGRCounts,
+    DTV_MIN_MFMA_GAP, LogicalScheduler, UnschedulableKernelError, WaitGRCounts,
 )
 from tensilelite.Components.Subtile.ScheduleChecks import (
     checkDirectToVgprLoadsRetireBeforeUse, checkDirectToVgprReuseGap,
 )
 from tensilelite.Components.Subtile.SubtileVmcntWait import (
-    MAX_VMCNT, assignExactDtvWaits, bodyPredecessors, flattenBody, preloopTailSegment, truncateAfterBranch,
+    MAX_VMCNT, assignExactDtvWaits, bodyPredecessors, flattenBody, isRegionBody, loadFreeStages,
+    preloopSkipSegments, preloopTailSegment, truncateAfterBranch,
 )
 
 pytestmark = pytest.mark.unit
@@ -209,6 +210,92 @@ def test_predecessors_of_a_single_copy_loop():
     assert preds["NLL_C0"] == ["MAINLOOP_C0", "PRELOOP"]
 
 
+def test_predecessors_of_a_four_copy_pgr3_loop_go_through_both_ngll_bodies():
+    preds = bodyPredecessors(4, 3)
+    assert preds["PRELOOP"] == [] and preds["MAINLOOP_C0"] == ["MAINLOOP_C3", "PRELOOP"]
+    for c in range(4):
+        # Stage j behind an exit of copy c is at unroll index (c + j) % 4: the preloop enters where that is 0.
+        assert preds[f"NGLLFirst_C{c}"] == [f"MAINLOOP_C{c}"] + (["PRELOOP@NGLLFirst"] if c == 3 else [])
+        assert preds[f"NGLL_C{c}"] == [f"NGLLFirst_C{c}"] + (["PRELOOP@NGLL"] if c == 2 else [])
+        assert preds[f"NLL_C{c}"] == [f"NGLL_C{c}"] + (["PRELOOP@NLL"] if c == 1 else [])
+    assert preds["PRELOOP@NLL"] == preds["PRELOOP@NGLL"] == preds["PRELOOP@NGLLFirst"] == []
+
+
+def test_the_load_free_stages_end_in_the_nll_and_number_the_prefetch_depth():
+    assert [loadFreeStages(pgr) for pgr in (1, 2, 3)] == [
+        ("NLL",), ("NGLL", "NLL"), ("NGLLFirst", "NGLL", "NLL")]
+
+
+def test_pgr3_preloop_skips_end_at_their_own_branch():
+    assert preloopSkipSegments(3) == {
+        "PRELOOP@NLL": "SkipToNLL", "PRELOOP@NGLL": "SkipToNGLL", "PRELOOP@NGLLFirst": "SkipToNGLLFirst"}
+    assert preloopSkipSegments(2) == {"PRELOOP@NLL": "SkipToNLL", "PRELOOP@NGLL": "SkipToNGLL"}
+    assert preloopSkipSegments(1) == {}
+
+
+@pytest.mark.parametrize("name, accepted", [
+    ("PRELOOP", True), ("MAINLOOP_C0", True), ("NGLLFirst_C3", True), ("NGLL_C12", True), ("NLL_C0", True),
+    ("PRELOOP@NGLLFirst", False), ("NGLLFirst_C", False), ("NGLLFirst", False), ("NGLLFirst_C0_INIT", False),
+    ("NLL_C0_FUSED", False), ("TAILLOOP", False)])
+def test_region_names_include_the_first_ngll_body(name, accepted):
+    assert isRegionBody(name) is accepted
+
+
+def withPrefixes(sequences):
+    """Every sequence cut after each of its regions, so each region is the last of a run."""
+    return [sequence[:i + 1] for sequence in sequences for i in range(len(sequence))]
+
+
+def runtimeSequences(unrollFactor, pgr, maxTiles):
+    """The regions each run executes in order, from the control flow of emitMainAndExitLoops.
+
+    A run over n macro tiles: with n <= pgr the preloop skips (LE n) to the stage with n tiles left, entered at
+    the copy whose unroll index for that stage is 0; otherwise the loop runs n - pgr bodies, exits from the copy
+    that ran last and every load-free stage follows.
+    """
+    stages = loadFreeStages(pgr)
+    sequences = []
+    for n in range(1, maxTiles + 1):
+        if n <= pgr:
+            j = pgr - n + 1
+            copy = (-j) % unrollFactor
+            entry = f"PRELOOP@{stages[j - 1]}" if pgr >= 2 else "PRELOOP"
+            sequences.append([entry] + [f"{stage}_C{copy}" for stage in stages[j - 1:]])
+            continue
+        bodies = n - pgr
+        loop = [f"MAINLOOP_C{i % unrollFactor}" for i in range(bodies)]
+        copy = (bodies - 1) % unrollFactor
+        sequences.append(["PRELOOP"] + loop + [f"{stage}_C{copy}" for stage in stages])
+    return sequences
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+@pytest.mark.parametrize("unrollFactor", [1, 2, 3, 4, 5, 6])
+def test_the_predecessor_graph_is_exactly_the_runtime_control_flow(unrollFactor, pgr):
+    preds = bodyPredecessors(unrollFactor, pgr)
+    edges = {(before, name) for name, befores in preds.items() for before in befores}
+    seen = set()
+    for sequence in runtimeSequences(unrollFactor, pgr, 3 * unrollFactor + pgr + 2):
+        for before, after in zip(sequence, sequence[1:]):
+            seen.add((before, after))
+            assert before in preds[after], (before, after)
+    assert seen == edges
+
+
+def test_the_pgr2_graph_is_what_it_was_before_the_pgr3_model():
+    preds = bodyPredecessors(3, 2)
+    assert preds == {
+        "PRELOOP": [], "PRELOOP@NLL": [], "PRELOOP@NGLL": [],
+        "MAINLOOP_C0": ["MAINLOOP_C2", "PRELOOP"], "NGLL_C0": ["MAINLOOP_C0"], "NLL_C0": ["NGLL_C0"],
+        "MAINLOOP_C1": ["MAINLOOP_C0"], "NGLL_C1": ["MAINLOOP_C1"], "NLL_C1": ["NGLL_C1", "PRELOOP@NLL"],
+        "MAINLOOP_C2": ["MAINLOOP_C1"], "NGLL_C2": ["MAINLOOP_C2", "PRELOOP@NGLL"], "NLL_C2": ["NGLL_C2"]}
+
+
+def test_the_prefetch_depth_must_be_modelled():
+    with pytest.raises(AssertionError, match="PGR 1 to 3"):
+        bodyPredecessors(4, 4)
+
+
 # ---------------------------------------------------------------------------
 # The resolver at PGR 2 on synthetic bodies.
 # ---------------------------------------------------------------------------
@@ -277,6 +364,116 @@ def test_an_ngll_entry_through_the_preloop_is_the_least_of_its_paths():
 def test_a_branch_the_skip_segment_cannot_find_is_refused():
     with pytest.raises(RuntimeError, match="expected one branch"):
         truncateAfterBranch([ldsLoad(), ldsLoad()], "SkipToNLL")
+
+
+# ---------------------------------------------------------------------------
+# The resolver at PGR 3 on synthetic bodies: four copies, copy c reads set c and loads set (c + 3) % 4, and
+# the exits run NGLLFirst, NGLL and NLL, which read the sets of the next three unroll indices.
+# ---------------------------------------------------------------------------
+FOUR_SETS = frozenset(range(16, 80))
+B_LOADS = 3
+
+
+def pgr3Read(read, acc=200):
+    """The two K windows of one set, each behind its own tagged wait."""
+    return [dtvWait(), mfma(tile(read, 0), acc=acc), *[mfma(tile(read, 0), acc=acc + 8 + 8 * i) for i in range(3)],
+            dtvWait(), mfma(tile(read, 1), acc=acc + 40), *[mfma(tile(read, 1), acc=acc + 48 + 8 * i) for i in range(3)]]
+
+
+def pgr3Loop(read, load):
+    """A main-loop copy: the read of set read with the loads of set load and of B behind the first MFMA."""
+    body = pgr3Read(read)
+    return [*body[:2], *tileLoads(tile(load, 0)), *[ldsLoad() for _ in range(B_LOADS)], *body[2:6],
+            *tileLoads(tile(load, 1)), *body[6:]]
+
+
+def pgr3Preloop():
+    """The preloop and its skip segments: DepthU m loads set m behind its B loads, skip m + 1 ends behind them."""
+    segments, body = {}, []
+    for m, stage in enumerate(("NLL", "NGLL", "NGLLFirst")):
+        body = [*body, *[ldsLoad() for _ in range(B_LOADS)], *tileLoads(tile(m, 0)), *tileLoads(tile(m, 1))]
+        segments[f"PRELOOP@{stage}"] = list(body)
+    return body, segments
+
+
+def pgr3Bodies(unrollFactor=4):
+    full, segments = pgr3Preloop()
+    bodies = {"PRELOOP": full, **segments}
+    for c in range(unrollFactor):
+        bodies[f"MAINLOOP_C{c}"] = pgr3Loop(c, (c + 3) % unrollFactor)
+        for j, stage in enumerate(loadFreeStages(3), start=1):
+            bodies[f"{stage}_C{c}"] = pgr3Read((c + j) % unrollFactor)
+    return bodies
+
+
+def pgr3Resolved(unrollFactor=4):
+    return [name for name in pgr3Bodies(unrollFactor) if name == "PRELOOP" or "_C" in name]
+
+
+def test_pgr3_counts_agree_with_the_counter_model_on_every_run():
+    bodies = pgr3Bodies()
+    resolve(bodies, bodyPredecessors(4, 3), FOUR_SETS, resolved=pgr3Resolved())
+    expected = modelCounts(bodies, withPrefixes(runtimeSequences(4, 3, 20)))
+    # Every body of the loop and of the three exits, two waits each; the preloop has none.
+    assert len(expected) == 2 * 4 * 4
+    for (name, index), count in expected.items():
+        assert bodies[name][index].vlcnt == count, (name, index)
+
+
+def test_pgr3_a_wait_behind_the_ngll_bodies_still_counts_the_loads_of_the_preloop_segment():
+    bodies = pgr3Bodies()
+    resolve(bodies, bodyPredecessors(4, 3), FOUR_SETS, resolved=pgr3Resolved())
+    # The first NGLL body of copy 3 reads the set the preloop loaded first.  Behind that load the segment has
+    # the loads of DepthUs 1 and 2 and three B loads each, which the loop's path has more of.
+    first = bodies["NGLLFirst_C3"][0]
+    assert first.vlcnt == modelCounts(
+        bodies, [["PRELOOP@NGLLFirst", "NGLLFirst_C3"], ["MAINLOOP_C3", "NGLLFirst_C3"]])[("NGLLFirst_C3", 0)]
+    assert first.vlcnt < MAX_VMCNT
+
+
+def test_pgr3_every_run_passes_both_schedule_checks_and_a_count_one_too_large_does_not():
+    bodies = pgr3Bodies()
+    resolve(bodies, bodyPredecessors(4, 3), FOUR_SETS, resolved=pgr3Resolved())
+    for sequence in runtimeSequences(4, 3, 20):
+        path = [(name, toModule(name, bodies[name])) for name in sequence]
+        assert checkDirectToVgprLoadsRetireBeforeUse(path, FOUR_SETS) > 0
+        assert checkDirectToVgprReuseGap(path, FOUR_SETS, 0) >= 0
+    # The wait that reads the first-loaded set of the preloop's own run: one more load left in flight races.
+    wait = bodies["NLL_C1"][0]
+    wait.vlcnt += 1
+    sequence = ["PRELOOP@NLL", "NLL_C1"]
+    with pytest.raises(RuntimeError, match="has not retired"):
+        checkDirectToVgprLoadsRetireBeforeUse([(name, toModule(name, bodies[name])) for name in sequence], FOUR_SETS)
+
+
+def test_pgr3_without_a_skip_segment_the_count_races_on_that_skip():
+    bodies = pgr3Bodies()
+    preds = bodyPredecessors(4, 3)
+    preds["NGLLFirst_C3"] = ["MAINLOOP_C3"]
+    resolve(bodies, preds, FOUR_SETS, resolved=pgr3Resolved())
+    # Only the loop's path is counted now, which has more loads behind the producer than the segment.
+    segment = ["PRELOOP@NGLLFirst", "NGLLFirst_C3", "NGLL_C3", "NLL_C3"]
+    with pytest.raises(RuntimeError, match="has not retired"):
+        checkDirectToVgprLoadsRetireBeforeUse([(name, toModule(name, bodies[name])) for name in segment], FOUR_SETS)
+
+
+def test_pgr3_a_producer_three_bodies_back_is_found_through_the_loop():
+    bodies = pgr3Bodies()
+    assigned = counts(resolve(bodies, bodyPredecessors(4, 3), FOUR_SETS, resolved=pgr3Resolved()))
+    # Copy 0 reads set 0, loaded by copy 1 (set (1 + 3) % 4): three bodies back, behind loads of the bodies between.
+    assert assigned[("MAINLOOP_C0", 0)] > 2 * (B_LOADS + 4)
+
+
+@pytest.mark.parametrize("unrollFactor", [4, 5, 6])
+def test_pgr3_the_walk_reaches_a_producer_three_iterations_back_for_other_unroll_factors(unrollFactor):
+    """With sets (c + 3) % uf and uf >= 4 the set read was loaded three copies earlier, whatever the period."""
+    bodies = pgr3Bodies(unrollFactor)
+    sets = frozenset(range(16, 16 + 16 * unrollFactor))
+    resolve(bodies, bodyPredecessors(unrollFactor, 3), sets, resolved=pgr3Resolved(unrollFactor))
+    # The preloop loads sets 0..2, so copy 0 reads set 0 and the exits read sets of the next three indices.
+    expected = modelCounts(bodies, withPrefixes(runtimeSequences(unrollFactor, 3, 4 * unrollFactor + 4)))
+    for (name, index), count in expected.items():
+        assert bodies[name][index].vlcnt == count, (name, index)
 
 
 # ---------------------------------------------------------------------------
@@ -498,6 +695,30 @@ def test_paths_of_a_three_copy_pgr2_loop_enter_the_nll_of_copy_one_from_the_prel
     assert ["PRELOOP@NGLL", "NGLL_C2", "NLL_C2"] in paths
 
 
+def test_paths_of_a_four_copy_pgr3_loop_run_both_ngll_bodies_and_enter_each_from_its_own_segment():
+    names = ["PRELOOP", "PRELOOP@NLL", "PRELOOP@NGLL", "PRELOOP@NGLLFirst"] + [
+        f"{kind}_C{c}" for kind in ("MAINLOOP", "NGLLFirst", "NGLL", "NLL") for c in range(4)]
+    fake = fakeScheduler(4, 3, names)
+    paths = [[name for name, _ in path] for path in
+             LogicalScheduler._dtvPaths(fake, {name: object() for name in names})]
+    for c in range(4):
+        mains = [f"MAINLOOP_C{k}" for k in range(4)]
+        exits = [f"NGLLFirst_C{c}", f"NGLL_C{c}", f"NLL_C{c}"]
+        assert mains * 2 + mains[:c + 1] + exits in paths
+        assert ["PRELOOP"] + mains[:c + 1] + exits in paths
+    # (c + j) % 4 == 0 for the j-th stage: NGLLFirst (j = 1) at copy 3, NGLL (j = 2) at copy 2, NLL (j = 3) at 1.
+    assert ["PRELOOP@NGLLFirst", "NGLLFirst_C3", "NGLL_C3", "NLL_C3"] in paths
+    assert ["PRELOOP@NGLL", "NGLL_C2", "NLL_C2"] in paths
+    assert ["PRELOOP@NLL", "NLL_C1"] in paths
+    assert len([path for path in paths if path[0].startswith("PRELOOP@")]) == 3
+
+
+def test_the_required_regions_of_pgr3_name_both_ngll_bodies():
+    required = LogicalScheduler._dtvRequiredRegions(fakeScheduler(4, 3, []))
+    assert required[0] == "PRELOOP" and len(required) == 1 + 4 * 4
+    assert all(f"{kind}_C{c}" in required for kind in ("MAINLOOP", "NGLLFirst", "NGLL", "NLL") for c in range(4))
+
+
 def test_a_tagged_wait_outside_the_resolved_regions_is_refused():
     fake = fakeScheduler(1, 1, ["TAILLOOP"])
     module = toModule("all", [toModule("TAILLOOP", [dtvWait(), mfma(tile(0, 0))])])
@@ -650,8 +871,9 @@ def test_checks_find_nothing_in_a_sequence_with_no_a():
 
 
 # ---------------------------------------------------------------------------
-# The tail loop.  Its A tiles share no register with the main loop's: the main set
-# of window w is v[tile(0, w)], the tail's is v[TAIL_BASE + 8 w], clear of the accumulators and B.
+# The tail loop.  The first tests use a tail with A tiles of its own (the main set of window w is v[tile(0, w)],
+# the tail's is v[TAIL_BASE + 8 w], clear of the accumulators and B) to exercise the checks on disjoint registers;
+# the generated kernels reuse the main sets, which the tests that follow model.
 # ---------------------------------------------------------------------------
 TAIL_BASE = 128
 
@@ -703,6 +925,37 @@ def test_the_tail_check_fires_on_a_tail_load_into_a_register_the_nll_still_reads
     aliased = [ldsLoad(), *tileLoads(tile(0, 1)), plainWait(0), mfma(tile(0, 1))]
     with pytest.raises(RuntimeError, match="below"):
         checkTail(aliased)
+
+
+def reusingTail():
+    """The tail that loads window 0 into the main loop's own set of that window, behind the NLL."""
+    return [ldsLoad(), *tileLoads(tile(0, 0)), plainWait(0), mfma(tile(0, 0))]
+
+
+def spacedNll(gap):
+    """An NLL whose last read of the window 0 set is followed by gap MFMAs on other registers."""
+    return [dtvWait(0), mfma(tile(0, 0)), *[mfma(tile(0, 1), acc=100 + 8 * i) for i in range(gap)]]
+
+
+def test_a_tail_that_reuses_the_main_set_passes_once_the_gap_to_the_last_nll_read_is_met():
+    checkTail(reusingTail(), spacedNll(DTV_MIN_MFMA_GAP))
+
+
+def test_a_tail_that_reuses_the_main_set_too_soon_after_the_nll_drops_the_kernel():
+    with pytest.raises(UnschedulableKernelError, match="below"):
+        checkTail(reusingTail(), spacedNll(DTV_MIN_MFMA_GAP - 1))
+
+
+def test_a_reusing_tail_is_held_to_the_gap_on_every_entry_path():
+    with pytest.raises(UnschedulableKernelError, match="below"):
+        checkTail(reusingTail(), spacedNll(DTV_MIN_MFMA_GAP), spacedNll(1))
+
+
+def test_a_reusing_tail_must_not_load_into_a_set_with_a_load_still_in_flight():
+    # The entry's own load into the set has no wait behind it: the drain of the tail comes after the tail's load.
+    entry = [*tileLoads(tile(0, 0)), mfma(tile(0, 1))]
+    with pytest.raises(RuntimeError, match="while the A load that fills it has not retired"):
+        checkTail(reusingTail(), entry)
 
 
 def test_the_tail_check_fires_on_a_tail_load_too_close_to_an_earlier_tail_mfma():
@@ -858,7 +1111,7 @@ def modelWaitCount(events, at):
 
 
 @pytest.mark.parametrize("algorithm", ["MultipleBuffer", "SingleBuffer"])
-@pytest.mark.parametrize("pgr", [1, 2])
+@pytest.mark.parametrize("pgr", [1, 2, 3])
 @pytest.mark.parametrize("scaleFree", [None, 32], ids=["scale-1001", "scale-1020"])
 def test_generated_kernel_counts_its_a_waits_and_never_drains_in_the_loop(restoreGlobals, scaleFree, pgr, algorithm):
     problemType = {"SwizzleTensorA": True}
@@ -870,8 +1123,10 @@ def test_generated_kernel_counts_its_a_waits_and_never_drains_in_the_loop(restor
     # The fused store arms are not modelled, so the kernel keeps its plain epilogue under every algorithm.
     assert "FUSED" not in result.src and "_INIT start" not in result.src
     copies = loopCopies(result.src)
-    # The PGR 2 loop unrolls to six copies.
-    assert len(copies) == {1: 2, 2: 6}[pgr]
+    # The PGR 2 loop unrolls to six copies and the PGR 3 loop to four, each with both NGLL bodies behind an exit.
+    assert len(copies) == {1: 2, 2: 6, 3: 4}[pgr]
+    assert all(f"{stage}_C{c} start" in result.src for stage in loadFreeStages(pgr) for c in range(len(copies)))
+    assert ("NGLLFirst_C0 start" in result.src) == (pgr == 3)
 
     # The loop never drains: every wait in it leaves loads in flight, A's or not.
     assert all(event[1] > 0 for copy in copies for event in copy if event[0] == "wait" and event[2])

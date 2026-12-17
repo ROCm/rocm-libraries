@@ -3,7 +3,7 @@
 
 # DirectToVgprA with MXFP8 E5M2 operands (pre-shuffled A loaded straight into the operand VGPRs, gfx950,
 # UseSubtileImpl): the A loads and waits do not depend on the element format, so this covers E5M2 through the main
-# loop, the K tail (AssertSummationElementMultiple 128) and M/N tails, with PGR1 and PGR2 and scale modes 1001 and
+# loop, the K tail (AssertSummationElementMultiple 128) and M/N tails, with PGR1, PGR2 and PGR3 and scale modes 1001 and
 # 1020. BoundsCheck: 1 (NaN poison) and RandomNarrow operand data (DataInitType 16) turn a stray load into a miscompare.
 # Scale mode 1020 at M=192, N=96 (K=3968 and K=3712) miscompares a few elements. It reproduces with DirectToVgprA
 # False and the same tiles and PGR, with the same wrong values, so it is independent of the A load. The 1020 group
@@ -56,7 +56,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
           - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
           - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1]
         - GlobalSplitUAlgorithm: [MultipleBuffer, SingleBuffer]
         - DepthU: [256]
@@ -81,6 +81,16 @@ BenchmarkProblems:
           - Exact: [192, 64, 1, 3712]
           - Exact: [48, 24, 1, 640]
           - Exact: [208, 100, 1, 128]
+          # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
+          - Exact: [64, 32, 1, 256]
+          - Exact: [64, 32, 1, 512]
+          - Exact: [64, 32, 1, 896]
+          - Exact: [64, 32, 1, 1280]
+          - Exact: [64, 32, 1, 1408]
+          - Exact: [64, 32, 1, 1536]
+          - Exact: [64, 32, 1, 1664]
+          - Exact: [64, 32, 1, 1792]
+          - Exact: [64, 32, 1, 1920]
 
   -
     - # DirectToVgprA E5M2, scale mode 1020
@@ -105,7 +115,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
           - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
           - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
-        - PrefetchGlobalRead: [1, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
         - PrefetchLocalRead: [1]
         - GlobalSplitUAlgorithm: [MultipleBuffer, SingleBuffer]
         - DepthU: [256]
@@ -130,3 +140,13 @@ BenchmarkProblems:
           - Exact: [192, 64, 1, 3712]
           - Exact: [48, 24, 1, 640]
           - Exact: [208, 100, 1, 128]
+          # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
+          - Exact: [64, 32, 1, 256]
+          - Exact: [64, 32, 1, 512]
+          - Exact: [64, 32, 1, 896]
+          - Exact: [64, 32, 1, 1280]
+          - Exact: [64, 32, 1, 1408]
+          - Exact: [64, 32, 1, 1536]
+          - Exact: [64, 32, 1, 1664]
+          - Exact: [64, 32, 1, 1792]
+          - Exact: [64, 32, 1, 1920]

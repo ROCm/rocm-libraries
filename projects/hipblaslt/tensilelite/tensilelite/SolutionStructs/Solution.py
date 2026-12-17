@@ -1249,7 +1249,7 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
     """Why a subtile solution cannot load A directly into VGPRs (DirectToVgprA), or None.
 
     Only the subset the emitters implement is accepted: pre-shuffled MXFP8 A on gfx950, TN, MI 16x16x128,
-    DepthU 256 as a single DepthU per K iteration, PrefetchGlobalRead of 1 or 2, PrefetchLocalRead of 1, one
+    DepthU 256 as a single DepthU per K iteration, PrefetchGlobalRead of 1, 2 or 3, PrefetchLocalRead of 1, one
     even-width MIWaveTile[0] with a power-of-two number of M waves and none along N, a K tail of whole
     128-K windows, and static-grid StreamK or persistent data-parallel kernels (which resolve GlobalSplitU
     to 0 themselves), but no LocalSplitU, GlobalSplitU, dynamic or hybrid work assignment. B and the
@@ -1276,8 +1276,8 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
         return "UseSubtileImpl=1 DirectToVgprA requires DepthU 256"
     if multiDU:
         return "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration (no multi-DU)"
-    if state["PrefetchGlobalRead"] not in (1, 2):
-        return "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1 or 2"
+    if state["PrefetchGlobalRead"] not in (1, 2, 3):
+        return "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1, 2 or 3"
     if state["PrefetchLocalRead"] != 1:
         return "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1"
     if dualPeriodMXFP8:

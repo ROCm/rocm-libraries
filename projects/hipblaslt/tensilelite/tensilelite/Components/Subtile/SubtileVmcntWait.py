@@ -30,7 +30,7 @@ from .SubtileLgkmWait import _vgprIndices
 # vmcnt has six bits; vmcnt(63) never stalls on fewer than 64 ops, which no wave can have in flight.
 MAX_VMCNT = 63
 
-_REGION_NAME = re.compile(r"^(PRELOOP|MAINLOOP_C\d+|NGLL_C\d+|NLL_C\d+)$")
+_REGION_NAME = re.compile(r"^(PRELOOP|MAINLOOP_C\d+|NGLLFirst_C\d+|NGLL_C\d+|NLL_C\d+)$")
 
 
 def isRegionBody(name: str) -> bool:
@@ -47,17 +47,34 @@ def flattenBody(module) -> list:
   return [inst for _container, inst in _bodyLeaves(module)]
 
 
+def loadFreeStages(pgr: int) -> Tuple[str, ...]:
+  """The bodies, in run order, that follow a loop exit and issue no global loads.
+
+  The loop exits when pgr macro tiles are still to consume.  Each stage consumes
+  one of them, and the last is always the NLL.  PGR 3 has two NGLL bodies, the
+  first of which still has the loads of the next macro tile in flight.
+  """
+  return {1: ("NLL",), 2: ("NGLL", "NLL"), 3: ("NGLLFirst", "NGLL", "NLL")}[pgr]
+
+
 def preloopSkipSegments(pgr: int) -> Dict[str, str]:
   """{segment name: label of the skip that ends it} of the preloop, by the region a skip enters.
 
   From PGR 2 the preloop issues the loads of the first macro tile, skips to the
   NLL when the loop runs once, issues the second tile's loads and skips to the
-  NGLL when it runs twice.  A path that takes a skip stops there, so the loads
-  behind the branch are not issued and must not be counted.
+  NGLL when it runs twice; PGR 3 issues a third tile and skips to the first NGLL
+  body when it runs three times.  A path that takes a skip stops there, so the
+  loads behind the branch are not issued and must not be counted.
   """
   if pgr < 2:
     return {}
-  return {"PRELOOP@NLL": "SkipToNLL", "PRELOOP@NGLL": "SkipToNGLL"}
+  stages = loadFreeStages(pgr)
+  return {f"PRELOOP@{stage}": f"SkipTo{stage}" for stage in reversed(stages)}
+
+
+def preloopEntry(pgr: int, stage: str) -> str:
+  """The preloop region a skip to stage runs: the whole preloop at PGR 1, which has no skip segment."""
+  return f"PRELOOP@{stage}" if pgr >= 2 else "PRELOOP"
 
 
 def _isBranchTo(inst, target: str) -> bool:
@@ -88,26 +105,25 @@ def preloopTailSegment(body: list) -> list:
 def bodyPredecessors(unrollFactor: int, pgr: int) -> Dict[str, List[str]]:
   """The regions that can run right before each region.
 
-  Mirrors emitMainAndExitLoops: the preloop falls into copy 0 of the main loop
-  and may skip to the NGLL or NLL behind copy uf - 1 (the NLL at index 0 of the
-  unroll); copy c exits to NGLL_C{c} (PGR 2 and up) and to NLL_C{c}, which the
-  NGLL feeds when there is one.  PGR 3 has two NGLL bodies and is not modelled.
-  A skip enters through the part of the preloop up to its branch
-  (preloopSkipSegments).
+  Mirrors emitMainAndExitLoops: the preloop falls into copy 0 of the main loop;
+  copy c exits to the load-free stages (loadFreeStages) one after the other.  The
+  preloop leaves the pipeline in the state of copy 0, so its skip to the stage
+  that is the j-th behind an exit enters the copies with (c + j) % uf == 0 (the
+  stage a copy c exit runs j-th is at unroll index (c + j) % uf).  A skip enters
+  through the part of the preloop up to its branch (preloopSkipSegments).
   """
-  assert pgr in (1, 2), "the vmcnt predecessor graph models PGR 1 and 2"
-  last = unrollFactor - 1
-  nllEntry, ngllEntry = ("PRELOOP@NLL", "PRELOOP@NGLL") if pgr >= 2 else ("PRELOOP", "PRELOOP")
+  assert pgr in (1, 2, 3), "the vmcnt predecessor graph models PGR 1 to 3"
+  stages = loadFreeStages(pgr)
   preds = {"PRELOOP": []}
   for segment in preloopSkipSegments(pgr):
     preds[segment] = []
   for c in range(unrollFactor):
     preds[f"MAINLOOP_C{c}"] = [f"MAINLOOP_C{(c - 1) % unrollFactor}"] + (["PRELOOP"] if c == 0 else [])
-    nllFrom = f"MAINLOOP_C{c}"
-    if pgr >= 2:
-      preds[f"NGLL_C{c}"] = [f"MAINLOOP_C{c}"] + ([ngllEntry] if c == last else [])
-      nllFrom = f"NGLL_C{c}"
-    preds[f"NLL_C{c}"] = [nllFrom] + ([nllEntry] if (c + pgr) % unrollFactor == 0 else [])
+    previous = f"MAINLOOP_C{c}"
+    for j, stage in enumerate(stages, start=1):
+      entry = [preloopEntry(pgr, stage)] if (c + j) % unrollFactor == 0 else []
+      preds[f"{stage}_C{c}"] = [previous] + entry
+      previous = f"{stage}_C{c}"
   return preds
 
 
