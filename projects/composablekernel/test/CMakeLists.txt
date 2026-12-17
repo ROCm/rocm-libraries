@@ -35,6 +35,12 @@ set(REGRESSION_TESTS
     test_grouped_convnd_bwd_weight
     test_softmax_rank3
     test_softmax_rank4
+    test_ck_tile_fmha_qr_tdm_sched_fwd_bf16
+    test_ck_tile_fmha_qr_tdm_sched_fwd_fp16
+    test_ck_tile_fmha_qr_tdm_sched_generic_fwd_bf16
+    test_ck_tile_fmha_qr_tdm_sched_generic_fwd_fp16
+    test_ck_tile_fmha_qr_tdm_sched_generic_m64_fwd_bf16
+    test_ck_tile_fmha_qr_tdm_sched_generic_m64_fwd_fp16
     test_batchnorm_fwd_rank_4
     test_batchnorm_bwd_rank_4
     test_grouped_convnd_bwd_data_xdl
@@ -89,6 +95,9 @@ set(REGRESSION_TESTS
     test_ck_tile_gemm_pipeline_comp_tdm_v3_bf16_large_wmma
     test_ck_tile_mx_gemm_tdm_scheduled
     test_ck_tile_mx_gemm_tdm_scheduled_large_cases
+    test_ck_tile_mx_gemm_tdm_v3_readahead_large_cases
+    test_ck_tile_mx_gemm_tdm_ring
+    test_ck_tile_mx_gemm_tdm_ring_large_cases
     test_ck_tile_grouped_gemm_multi_d
     test_ck_tile_grouped_gemm_preshuffle
     test_memory_copy

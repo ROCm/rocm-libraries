@@ -1,21 +1,50 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <vector>
+
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
 #include "MiopenUtils.hpp"
+#include "Workarounds.hpp"
+#include "engines/plans/MiopenUnaryActivationChecks.hpp"
 #include "engines/plans/MiopenUnaryActivationPlan.hpp"
 
 namespace miopen_plugin
 {
+
+namespace
+{
+
+MiopenTensor createPlanTensor(
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        tensorMap,
+    int64_t uid,
+    hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
+{
+    if(WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode))
+    {
+        const auto& tensor = miopen_utils::findTensorAttributes(tensorMap, uid);
+        const int64_t count = unary_activation_applicability::checkedFlatElementCount(tensor);
+        return {uid,
+                tensor.data_type(),
+                std::vector<int64_t>{1, 1, 1, count},
+                std::vector<int64_t>{count, count, count, 1}};
+    }
+
+    return miopen_utils::createTensor(tensorMap, uid);
+}
+
+} // namespace
 
 MiopenUnaryActivationPlan::MiopenUnaryActivationPlan(
     const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& attributes,
     const std::unordered_map<int64_t,
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
         tensorMap)
-    : _input(miopen_utils::createTensor(tensorMap, attributes.in_0_tensor_uid()))
-    , _output(miopen_utils::createTensor(tensorMap, attributes.out_0_tensor_uid()))
+    : _input(createPlanTensor(tensorMap, attributes.in_0_tensor_uid(), attributes.operation()))
+    , _output(createPlanTensor(tensorMap, attributes.out_0_tensor_uid(), attributes.operation()))
     , _activation(attributes)
 {
 }

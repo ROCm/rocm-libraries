@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
+from typing import Any
 
 from ...core.arch import ArchTarget
+from ...helpers.manifest import gemm_args_signature
 from ...helpers.split_k import select_split_k
 from ...instances.common.gemm_universal import UniversalGemmSpec
 from ..core import OperatorRequest, normalize_selector
@@ -130,3 +132,15 @@ def apply_split_k(req: GemmRequest, spec: UniversalGemmSpec) -> UniversalGemmSpe
     if decision.split_k <= 1:
         return spec
     return replace(spec, trait=replace(spec.trait, split_k=decision.split_k))
+
+
+def rcr_args_signature(spec: UniversalGemmSpec) -> list[dict[str, Any]]:
+    """Launch signature of an RCR UniversalGemm kernel built from ``spec``.
+
+    The output pointer is the one ``spec.output`` declares: the result ``C``,
+    or the ``Cf32`` workspace a split-K selection adds into.
+    """
+    output = spec.output
+    return gemm_args_signature(
+        dtype=spec.data.dtype_a, c_dtype=output.dtype, c_name=output.param_name
+    )

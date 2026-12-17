@@ -8,7 +8,7 @@ needs subagents; without them, stop and tell the user to run `hipdnn-pr-quality`
 
 `<pr>` is the PR number, `<N>` the round. `<owner>/<repo>` comes from the PR URL, else
 `origin` of `$CLONE`, else `ROCm/rocm-libraries`; pass `-R <owner>/<repo>` to every `gh pr` and
-`gh issue` call. `pin.py`, `partition.py`, `ledger.py` and `comments.py` are in `$SKILL/scripts/` (the `IMPACT` lane's scripts are in the sibling skill `hipdnn-ingestor-impact`);
+`gh issue` call. `pin.py`, `partition.py`, `ledger.py`, `comments.py` and `versions.py` are in `$SKILL/scripts/` (the `IMPACT` lane's scripts are in the sibling skill `hipdnn-ingestor-impact`);
 a script name below stands for `python3 "$SKILL/scripts/<name>"` (`python` or `py -3` on Windows, as in SKILL.md *Platforms*). Each prints terse results and
 exits non-zero with a one-line reason. After pinning, commands run from `$EVIDENCE/r<N>/`
 (sourcing `env.sh` changes to it); GNU coreutils, grep and sed are assumed.
@@ -84,13 +84,26 @@ the `therock-pr-bot` check. Round N > 1 also records the previous head and base,
 -C "$CLONE" range-diff <old-base>..<old-head> <new-base>..<new-head>` to `range-diff.txt` and
 writes `affected.txt` (*Iterate*); `partition.py packets` lists them when `range-diff.txt` exists.
 
+With `PIN.md` complete (`versions.py check` reads its `Stack parent`), fetch the live target tip and the newest release ref for
+the `API` lane's *Package versions* step, at the intake of every round (a reopen runs it as *Iterate* says):
+
+```bash
+. <evidence dir>/r<N>/env.sh
+python3 "$SKILL/scripts/versions.py" fetch --evidence "$EVIDENCE" --round <N>
+```
+
+`versions.py fetch` deletes the round's `versions.txt`, fetches the tip of `$TARGET` (not for a range review) and the newest
+`release/therock-*` branch into `refs/review/$KEY/`, and writes the round file `versions.txt` (`Version tip:`,
+`Release ref:`, `Target:`) only when every fetch succeeded.
+
 **Gate:** `pin.py init` exits 0: both SHAs and both sparse worktrees exist; for a PR, `$HEAD`
 equals `headRefOid` and the `--no-renames` file list equals `pr/files.json`'s (renamed files'
 old paths added); a mismatch fails, naming the first differences and both counts. A match
 records `Files: <count> (GitHub <count>)`. At 3000 files GitHub truncates: it records
-`Files: unverifiable (>3000)` and relies on the SHA match. On any failure: `pin.py cleanup`
-(*Iterate*), then re-run `init` once to re-fetch; if it persists, stop and report both lists
-(or the moved head; re-pin only if the user wants the new head). When `init` rejects the key,
+`Files: unverifiable (>3000)` and relies on the SHA match. `versions.py fetch` exits 0 and `versions.txt` exists. On any
+failure of `init` or `versions.py fetch`: `pin.py cleanup` (*Iterate*), then re-run the intake once (`init`, complete
+`PIN.md`, then `versions.py fetch`) to re-fetch; if it persists, stop and report both lists (or the moved head, or the failed fetch;
+re-pin only if the user wants the new head). No round runs on a stale or missing tip. When `init` rejects the key,
 stop and tell the user; nothing was fetched.
 
 ## Orient
@@ -167,7 +180,7 @@ its trigger holds, else mark it `N/A`; when unsure, run it.
 | `AUTH` | [author-testing](lanes/author-testing.md) | What the author and CI ran against what the change needs; M4, M5, PR bot. Its claims reconciliation against what `RUN` executed is the follow-up `AUTH-f1` | Always |
 | `BUILD` | [build-packaging](lanes/build-packaging.md) | CMake targets, option defaults and registration, install rules, exported config, CI files | `CMakeLists.txt`, `*.cmake`, `*.cmake.in`, any `CMakePresets.json`, `*test_categories*.yaml`, `.github/` or `version.json` changes |
 | `DEPS` | [dependencies](lanes/dependencies.md) | New dependencies and boundary crossings | CMake, `pyproject.toml`, `requirements*.txt`, `.github/` or C/C++/HIP source (`.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`, `.hip`, `.cu`, `.cuh`) changes |
-| `API` | [public-api](lanes/public-api.md) | Public surfaces, behavior changes in source, docs of new public declarations | A file in the brief's surfaces table, or non-test source under `projects/hipdnn/` or `dnn-providers/`, changes |
+| `API` | [public-api](lanes/public-api.md) | Public surfaces, behavior changes in source, docs of new public declarations, package and plugin API version numbers | A file in the brief's surfaces table, or non-test source under `projects/hipdnn/` or `dnn-providers/`, changes; its *Package versions* step runs every round (step 7 only when no file in that trigger changes) |
 | `ROCK` | [therock](lanes/therock.md) | Whether TheRock CI builds and tests the change: skip-ci, job, family and tier selection, flags, RPATH, CTest files, artifact split, target-neutral outputs, Windows lookup and path length, tier timeout baselines. Its timeout projection against what `RUN` measured is the follow-up `ROCK-f1` | Non-documentation file changes |
 | `LEAK` | [leaks](lanes/leaks.md) | Private information in the change and in review output | Always |
 | `DESIGN` | [design](lanes/design.md) | The contract the change adds or alters, its layer and owner, the history behind the code it changes, extensions it forecloses | Non-documentation file changes |
@@ -175,7 +188,7 @@ its trigger holds, else mark it `N/A`; when unsure, run it.
 | `DOCS` | [docs](lanes/docs.md) | Accuracy and concision of docs and comments, including edited public headers | A documentation or source file changes |
 | `DRIFT` | [drift](lanes/drift.md) | The change merged onto the target's current tip: conflicts, broken target-side contracts, tests on the merge | `drift.txt` says `Trigger: yes` |
 | `RUN` | [build-validate](lanes/build-validate.md) | Building the head and running the relevant tests | Always |
-| `IMPACT` | [runtime-impact](lanes/runtime-impact.md) | Kernel ABI and dispatch contracts of the kernel ingestor (kernarg lists, launch surfaces, matchers, descriptors, generic targets) at base, head and the merged tree; which shipped variants change and which device runs would settle it | A file under `dnn-providers/hip-kernel-provider/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` (any plugin SDK header: the report works out which ones the descriptor loader includes), `projects/hipdnn/tools/IngestorGenerator/`, `projects/hipdnn/plugin_sdk/data/gpu_generic_targets.json` or `projects/hipdnn/plugin_sdk/cmake/GpuGenericTargets*` changes |
+| `IMPACT` | [runtime-impact](lanes/runtime-impact.md) | Kernel ABI and dispatch contracts of the kernel ingestor (kernarg lists, launch surfaces, matchers, descriptors, generic targets) at base, head and the merged tree; which shipped variants change and which device runs would settle it. Also the selector-revision provenance of shipped heuristic models: L1 `predict_engine` and L2 `sort_kernel_catalog` models whose engine's descriptors, packs or dispatch inputs change | A file under `dnn-providers/hip-kernel-provider/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` (any plugin SDK header: the report works out which ones the descriptor loader includes), `projects/hipdnn/tools/IngestorGenerator/`, `projects/hipdnn/plugin_sdk/data/gpu_generic_targets.json` or `projects/hipdnn/plugin_sdk/cmake/GpuGenericTargets*` changes |
 | `APPL` | [applicability](lanes/applicability.md) | Graphs an engine accepts but cannot serve: reachable properties by version and schema, unread or loose gates, sibling drift, bypass paths, version raises and schema or floor changes, decline tests | A file under `dnn-providers/`, `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/` or `projects/hipdnn/flatbuffers_sdk/schemas/` changes |
 | `EXEC` | [execution-contract](lanes/execution-contract.md) | The execution contract: device or pinned host allocation and synchronization outside the variant pack and workspace, code-object loads and lazy first-use work in `execute()`, off-stream work, workspace read before write, and graph-capture support and its `SUPPORTS_GRAPH_CAPTURE` note | A production source or descriptor file under `dnn-providers/` or under `projects/hipdnn/` `backend/`, `frontend/`, `plugin_sdk/` or `data_sdk/` changes (not a test, fixture, sample or documentation file), or `projects/hipdnn/docs/PluginDevelopment.md` or `projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst` changes |
 
@@ -196,7 +209,7 @@ ledger.py seed "$EVIDENCE" <N> --lane 'DEPS=N/A (no manifest or source changes)'
 each lane of `owners.tsv` and each concern lane in `--lanes` (changed files in scope with their
 `numstat` rows, areas and Orient paths; BUILD, DEPS, IMPACT, APPL, TIER and EXEC scope to their trigger files, and DESIGN to the non-documentation files; each prints
 `<LANE>: no changed file in scope, N/A` when none; `DRIFT` adds `drift.txt` and prints
-`DRIFT: N/A (<reason>)` when its trigger is `no` (give that reason to `seed` with `--lane`); every other concern lane takes all changed
+`DRIFT: N/A (<reason>)` when its trigger is `no` (give that reason to `seed` with `--lane`); `TESTQ` also lists its capture-harness files under **Capture harness**; every other concern lane takes all changed
 files, so name only lanes whose trigger holds; `--parent` is the stack parent). In round 2 on,
 write `range-diff.txt` and `affected.txt` first so the packets list them.
 
@@ -254,7 +267,8 @@ Inputs:    under $EVIDENCE/r<N>/: PIN.md; pr/body.md or intent.md; CONTEXT.md an
            files for its areas (verifier: the areas of its findings' Where paths);
            packets/<LANE>.md; LEDGER.md rows in scope (round 2 on).
            Scout: area, slug, changed paths, prior area file or none. SYNTH: orient/*.md.
-           Verifier: finding IDs and report paths. WRITER: LEDGER.md, verify/, PIN.md,
+           Verifier: finding IDs and report paths; `versions.txt` (its `Version tip:` line is the live tip SHA the numbers were
+           read at, which after a reopen can differ from PIN.md's `TARGET_TIP`). WRITER: LEDGER.md, verify/, PIN.md,
            pr/pr.json (title), CONTEXT.md, lanes/*.md (M-rule lines, RUN execution counts,
            ROCK not-run items). `RUN`, `ROCK`, `AUTH`, `IMPACT`: the **Options and guards** and
            **Consumers** sections of `CONTEXT.md` and the area files. `EXEC`: the **Options and guards**
@@ -293,6 +307,17 @@ Its Coverage rows stay `pending`; you file an `ORCH` `process` finding at `IMPOR
 (`<lane> did not complete: <reason>`), listed under `Closure: OPEN`. A failed verifier's
 findings are `UNVERIFIED`.
 
+**Borrowed evidence and dropped lanes.** When `RUN` relies on author-supplied host logs
+instead of running the tests, it compares the author's filter against the registered entries
+(`ctest -N` on the same configuration, or the CMake registration) and lists every omitted one
+as `UNVERIFIED`; for the host census, [lanes/build-validate.md](lanes/build-validate.md) names
+the entries. A concern lane whose trigger holds but which is not run is not `N/A` or
+`Findings: none` on that ground: it is `FAILED (dropped, <ORCH ID>)` in the Lanes table (the
+ID `ledger.py ids` assigns), and its `ORCH` finding names the lane and its trigger. Once
+*Iterate* records a human's `ACCEPTED-RISK` on that finding, edit the row by hand to `N/A
+(dropped, <ORCH ID> ACCEPTED-RISK)`; until then it stays `FAILED`, so the round cannot close
+and *Iterate* re-runs the lane.
+
 **Gate:** every dispatched lane returned a conforming report ([findings.md](findings.md)
 *Lane report*), `N/A` or `STOP:`, or is `FAILED`; `ledger.py coverage "$EVIDENCE" <N>` (it
 copies each lane's read depth and tests into this round's Coverage rows) prints no `pending:`
@@ -307,7 +332,7 @@ or a grouped row) and why. Re-dispatch a non-conforming report once, naming the 
    wins; an `N/A` owner lane is a vacuous `PASS`), a `file ORCH process ...` line for each
    `FAIL` (`BLOCKING`) and `UNVERIFIED` (the tier [policy.md](policy.md) *M-rules* implies), and
    exits 1 when a lane that owns a rule has no such line (non-conforming). Write those filings,
-   each `FAILED` lane's `ORCH` finding and each `STOP:` row into `$EVIDENCE/r<N>/lanes/ORCH.md` in the lane
+   each `FAILED` lane's `ORCH` finding (a dropped lane's included) and each `STOP:` row into `$EVIDENCE/r<N>/lanes/ORCH.md` in the lane
    report format (`ORCH-p<n>`, Kind `process`).
 2. `ledger.py ids "$EVIDENCE" <N>` assigns final `<LANE>-<n>` IDs (all `CORR<k>` share
    `CORR-<n>`), writes `ID-MAP.md` ([report.md](report.md) *Final IDs*) and adds a candidate
@@ -379,8 +404,8 @@ r<N+1>` or `next: reopen r<N>`; `N/A` when the review has no PR. For a round wit
 `--prev-pinned <time>` (a date alone is 00:00 UTC) and `--prev-target <branch>`; without a
 target it skips the base check and says so. With no `PIN.md` the PR is unknown, so also pass
 `--pr <pr>`, and `--reviewer <login>` when the newest round's `PIN.md` has no `Reviewer:`. Freshness
-ignores movement of the target's tip; re-running `DRIFT` and `IMPACT` follows their own rules
-below.
+ignores movement of the target's tip; re-running `DRIFT`, `IMPACT` and the `API` lane's version step follows their own
+rules below.
 
 On a new head, start round N+1 at *Pin and intake*. In *Orient*, copy the previous round's
 `orient/` and `CONTEXT.md`; scout an area the change adds and every area whose file's
@@ -400,10 +425,18 @@ each lane the delta touches, every lane `FAILED` earlier (closing its `ORCH` fin
 completes), and always `AUTH` and `LEAK`: a new head brings new commits, PR text and CI runs.
 Re-run `DRIFT` whenever the round's `drift.txt` says `Trigger: yes`: the target moves between rounds.
 Re-run `IMPACT` whenever the round's pinned `TARGET_TIP` differs from the tip of its last run: its
-merged view is computed against that tip and goes stale with it. Only *Pin and intake* records a
-tip: a round reopened on the same head keeps its pinned tip, so its `IMPACT` re-run does too.
+merged view is computed against that tip and goes stale with it. Only *Pin and intake* records `TARGET_TIP`: a round
+reopened on the same head keeps its pinned tip, so its `IMPACT` re-run does too. The `API` lane's version step is exempt:
+it reads the live tip that the latest `versions.py fetch` wrote to `versions.txt`, never the pinned `TARGET_TIP`.
 Re-run `APPL` whenever the round's delta changes a file under its trigger prefixes (an `APPL` lane that was `N/A` runs when a later head adds one).
 Re-run `EXEC` whenever the round's delta changes a file in its trigger (an `EXEC` lane that was `N/A` runs when a later head adds one).
+Re-run the `API` lane's version step (step 7, *Package versions*) every round and every reopen, as `AUTH` and `LEAK`
+re-run, whether or not the delta touches a `version.json`, after a fresh `versions.py fetch`: the target can take a number
+while the head stays the same. Round N+1 dispatches `API` whole (steps 1-7) when the delta touches a file in the `API`
+trigger or `API` was `FAILED`, and for step 7 only otherwise (dispatched with `Overrides: step 7 only`). A step 7 only run writes the round's `API` lane file
+(`lanes/<LANE>.md`, LANE = `API`) holding step 7's findings (`API-p<n>` counts from 1 in this round's report, per
+[findings.md](findings.md)) and fresh `Version tip:` and `Release ref:` lines; the `API` lane's `LEDGER.md` Coverage
+and Lanes rows are copied from the earlier round, marked `carried from r<M>`, and the two version lines are not carried.
 Re-verify every affected `OPEN` or `UNVERIFIED` finding, and every finding in `reply-affected.txt`
 (a reply by someone other than the reviewer on its linked thread), whatever its status. A lane not re-run carries forward
 (Coverage and Lanes rows copied, marked `carried from r<M>`).
@@ -420,7 +453,15 @@ or the new round cannot reach `Closure: CLOSED`. `(not published)` cells in the 
 redactions; the scripts accept them.
 
 On the same head, after a decision, approval, new evidence, new thread activity or to re-run a `FAILED` lane, reopen the round at *Merge and
-verify*. Link any new `posted.tsv` first (*Pin and intake*), then
+verify*. First re-run `versions.py fetch` once (`python3 "$SKILL/scripts/versions.py" fetch --evidence "$EVIDENCE" --round <N>`),
+with no `pin.py cleanup` and no `init`: the reopen keeps its pinned `TARGET_TIP` and `drift.txt`. When that `fetch` fails,
+stop the reopen and report. Otherwise dispatch the step 7 only follow-up `API-f<k>` (with `Overrides: step 7 only`): it
+writes its own lane file (`lanes/<LANE>.md`, LANE = `API-f<k>`) and never overwrites the `API` lane file, its finding IDs
+continue after the lane's last `API-p<n>` (never `API-f<k>-p<n>`), it skips any SIGNAL row whose component and signal id the
+same round's `$EVIDENCE/r<N>/lanes/API.md` already files as a finding (the key ignores the PROOF `numbers` line, which carries
+the tip and differs between fetches), and any HUMAN row whose provider that file already lists under **Needs human decision**,
+and its candidates are verified like any lane's.
+Next, link any new `posted.tsv` (*Pin and intake*), then
 `pin.py threads --evidence "$EVIDENCE" --round <N> --owner-repo <owner>/<repo> --pr <pr> [--reviewer <login>] [--since <time>]`
 re-fetches the threads and refreshes `threads.md` and `reply-affected.txt`. A reply is new when it
 came after `--since`, else after round `<N>`'s own `Pinned:`, so the reopened round's list holds the

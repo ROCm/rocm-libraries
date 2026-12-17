@@ -142,6 +142,44 @@ TEST(TestResolveValidatorDeviceOption, ExplicitAutoOnTheCliBeatsTheEnv)
     EXPECT_EQ(resolveValidatorDevice(std::nullopt), ValidatorDevice::GPU);
 }
 
+TEST(TestResolveReferenceComputePolicy, CliValueWinsOverEnv)
+{
+    using hipdnn_integration_tests::resolveReferenceComputePolicy;
+    using hipdnn_test_sdk::utilities::ReferenceComputePolicy;
+
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
+        "HIPDNN_TEST_REFERENCE_COMPUTE", "graph");
+    EXPECT_EQ(resolveReferenceComputePolicy(ReferenceComputePolicy::AT_LEAST_FLOAT),
+              ReferenceComputePolicy::AT_LEAST_FLOAT);
+    EXPECT_EQ(resolveReferenceComputePolicy(std::nullopt), ReferenceComputePolicy::GRAPH);
+}
+
+TEST(TestResolveReferenceComputePolicy, NulloptCliWithoutEnvReturnsNullopt)
+{
+    using hipdnn_integration_tests::resolveReferenceComputePolicy;
+
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
+        "HIPDNN_TEST_REFERENCE_COMPUTE");
+    EXPECT_FALSE(resolveReferenceComputePolicy(std::nullopt).has_value());
+}
+
+TEST(TestResolveReferenceComputePolicy, EnvValueIsCaseInsensitiveAndAnInvalidOneThrows)
+{
+    using hipdnn_integration_tests::resolveReferenceComputePolicy;
+    using hipdnn_test_sdk::utilities::ReferenceComputePolicy;
+
+    {
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
+            "HIPDNN_TEST_REFERENCE_COMPUTE", "GRAPH");
+        EXPECT_EQ(resolveReferenceComputePolicy(std::nullopt), ReferenceComputePolicy::GRAPH);
+    }
+    {
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
+            "HIPDNN_TEST_REFERENCE_COMPUTE", "half");
+        EXPECT_THROW(resolveReferenceComputePolicy(std::nullopt), std::runtime_error);
+    }
+}
+
 TEST(TestResolveValidationSite, AutoFollowsTheReferenceAndAnExplicitDeviceOverridesIt)
 {
     using hipdnn_integration_tests::resolveValidationSite;
@@ -209,6 +247,12 @@ TEST_F(TestConfigInitialized, HasArticlePathReturnsTrue)
 TEST_F(TestConfigInitialized, HasEngineNameReturnsTrue)
 {
     EXPECT_TRUE(TestConfig::get().hasEngineName());
+}
+
+TEST_F(TestConfigInitialized, GetReferenceComputePolicyDefaultsToRaisingNarrowCompute)
+{
+    EXPECT_EQ(TestConfig::get().getReferenceComputePolicy(),
+              hipdnn_test_sdk::utilities::ReferenceComputePolicy::AT_LEAST_FLOAT);
 }
 
 TEST_F(TestConfigInitialized, FailOnUnsupportedReturnsTrue)
