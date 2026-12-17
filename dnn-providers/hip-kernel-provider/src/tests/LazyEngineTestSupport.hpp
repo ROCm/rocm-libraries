@@ -167,8 +167,8 @@ private:
 
 #if defined(__linux__)
 
-/// The HIP entry points core/TestLazyHostOnlyCompletion.cpp interposes, in the order of
-/// HIP_CALL_NAMES.
+/// The HIP entry points core/TestLazyHostOnlyCompletion.cpp interposes and completion must not
+/// call, in the order of HIP_CALL_NAMES.
 enum class HipCall : std::size_t
 {
     // Device, managed and pinned-host allocations.
@@ -181,10 +181,20 @@ enum class HipCall : std::size_t
     HOST_MALLOC,
     HOST_ALLOC,
     HOST_REGISTER,
-    // Code-object loads.
+    // Code-object loads and unloads.
     MODULE_LOAD,
     MODULE_LOAD_DATA,
     MODULE_LOAD_DATA_EX,
+    MODULE_UNLOAD,
+    // Runtime compilation (libhiprtc): every hiprtc entry point the provider calls on a
+    // program, from its creation to its release.
+    HIPRTC_CREATE_PROGRAM,
+    HIPRTC_COMPILE_PROGRAM,
+    HIPRTC_GET_PROGRAM_LOG_SIZE,
+    HIPRTC_GET_PROGRAM_LOG,
+    HIPRTC_GET_CODE_SIZE,
+    HIPRTC_GET_CODE,
+    HIPRTC_DESTROY_PROGRAM,
     // Synchronizations, hipMemcpy included: it returns only once the copy has completed.
     DEVICE_SYNCHRONIZE,
     STREAM_SYNCHRONIZE,
@@ -217,6 +227,14 @@ inline constexpr std::array<const char*, HIP_CALL_COUNT> HIP_CALL_NAMES{"hipMall
                                                                         "hipModuleLoad",
                                                                         "hipModuleLoadData",
                                                                         "hipModuleLoadDataEx",
+                                                                        "hipModuleUnload",
+                                                                        "hiprtcCreateProgram",
+                                                                        "hiprtcCompileProgram",
+                                                                        "hiprtcGetProgramLogSize",
+                                                                        "hiprtcGetProgramLog",
+                                                                        "hiprtcGetCodeSize",
+                                                                        "hiprtcGetCode",
+                                                                        "hiprtcDestroyProgram",
                                                                         "hipDeviceSynchronize",
                                                                         "hipStreamSynchronize",
                                                                         "hipEventSynchronize",
@@ -231,12 +249,38 @@ inline constexpr std::array<const char*, HIP_CALL_COUNT> HIP_CALL_NAMES{"hipMall
 
 using HipCallCounts = std::array<std::size_t, HIP_CALL_COUNT>;
 
+/// The HIP device queries core/TestLazyHostOnlyCompletion.cpp interposes, in the order of
+/// HIP_DEVICE_QUERY_NAMES. Counted apart from HipCall: a query is host-only, and an
+/// applicability query reaches the hand-written engines, which ask the handle's device for its
+/// architecture. Only the lazy engines read their device facts from the device resolver.
+enum class HipDeviceQuery : std::size_t
+{
+    GET_DEVICE,
+    GET_DEVICE_COUNT,
+    GET_DEVICE_PROPERTIES,
+    COUNT,
+};
+
+inline constexpr std::size_t HIP_DEVICE_QUERY_COUNT
+    = static_cast<std::size_t>(HipDeviceQuery::COUNT);
+
+/// The exported name of each HipDeviceQuery. <hip/hip_runtime_api.h> routes
+/// hipGetDeviceProperties to hipGetDevicePropertiesR0600, the symbol every caller compiled
+/// against it binds. core/HipCallInterposers.list exports the same names.
+inline constexpr std::array<const char*, HIP_DEVICE_QUERY_COUNT> HIP_DEVICE_QUERY_NAMES{
+    "hipGetDevice", "hipGetDeviceCount", "hipGetDevicePropertiesR0600"};
+
+using HipDeviceQueryCounts = std::array<std::size_t, HIP_DEVICE_QUERY_COUNT>;
+
 /// Whether the interposers count. Process-wide, not per thread: completion may run on an
 /// applicability pool worker rather than on the thread that asked.
 inline std::atomic<bool> hipCallCountingArmed{false};
 
 /// Calls of each HipCall made while hipCallCountingArmed was set.
 inline std::array<std::atomic<std::size_t>, HIP_CALL_COUNT> hipCallsWhileArmed{};
+
+/// Calls of each HipDeviceQuery made while hipCallCountingArmed was set.
+inline std::array<std::atomic<std::size_t>, HIP_DEVICE_QUERY_COUNT> hipDeviceQueriesWhileArmed{};
 
 /// Arms the interposers' counters, from zero, for its lifetime.
 class HipCallCounting
@@ -247,6 +291,10 @@ public:
         for(auto& calls : hipCallsWhileArmed)
         {
             calls.store(0, std::memory_order_relaxed);
+        }
+        for(auto& queries : hipDeviceQueriesWhileArmed)
+        {
+            queries.store(0, std::memory_order_relaxed);
         }
         hipCallCountingArmed.store(true, std::memory_order_release);
     }
@@ -271,6 +319,17 @@ public:
         }
         return counted;
     }
+
+    /// The calls of each HipDeviceQuery counted so far.
+    static HipDeviceQueryCounts deviceQueries()
+    {
+        HipDeviceQueryCounts counted{};
+        for(std::size_t i = 0; i < HIP_DEVICE_QUERY_COUNT; ++i)
+        {
+            counted[i] = hipDeviceQueriesWhileArmed[i].load(std::memory_order_relaxed);
+        }
+        return counted;
+    }
 };
 
 /// Each HipCall @p counted holds a non-zero count for, as `name: count` lines.
@@ -282,6 +341,20 @@ inline std::string nonZeroCounts(const HipCallCounts& counted)
         if(counted[i] != 0)
         {
             text << HIP_CALL_NAMES[i] << ": " << counted[i] << "\n";
+        }
+    }
+    return text.str();
+}
+
+/// Each HipDeviceQuery @p counted holds a non-zero count for, as `name: count` lines.
+inline std::string nonZeroDeviceQueries(const HipDeviceQueryCounts& counted)
+{
+    std::ostringstream text;
+    for(std::size_t i = 0; i < HIP_DEVICE_QUERY_COUNT; ++i)
+    {
+        if(counted[i] != 0)
+        {
+            text << HIP_DEVICE_QUERY_NAMES[i] << ": " << counted[i] << "\n";
         }
     }
     return text.str();

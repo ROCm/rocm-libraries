@@ -502,8 +502,10 @@ endif()
         HKP_PRODUCT_ENGINES_BY_ARCH_KNOWN=${_hkp_lazy_census_known})
 
     # RFC 0028 § 7.1 host-only completion. The case interposes HIP's allocation, code-object
-    # load and synchronization entry points; the binary exports exactly those interposers so a
-    # call from inside a shared library reaches them too (ELF only; the cases skip elsewhere).
+    # load and unload, synchronization and device-query entry points and HIPRTC's program
+    # entry points, forwarding each to libamdhip64 or libhiprtc; the binary exports exactly
+    # those interposers so a call from inside a shared library reaches them too (ELF only; the
+    # cases skip elsewhere).
     target_sources(hip_kernel_provider_tests PRIVATE core/TestLazyHostOnlyCompletion.cpp)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(_hkp_hip_interposers "${CMAKE_CURRENT_SOURCE_DIR}/core/HipCallInterposers.list")
