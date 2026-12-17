@@ -122,6 +122,14 @@ bool rocke_batched_gemm_is_valid_spec(const rocke_batched_gemm_spec_t* spec,
                                       char* reason,
                                       size_t reason_cap);
 
+/* is_valid_spec for a block_size no C int holds (see
+ * rocke_gemm_universal_is_valid_spec_wide). */
+bool rocke_batched_gemm_is_valid_spec_wide(const rocke_batched_gemm_spec_t* spec,
+                                           const char* arch,
+                                           char* reason,
+                                           size_t reason_cap,
+                                           const char* block_size_exact);
+
 /* build_batched_gemm(spec, arch): build the IR for one batched GEMM instance.
  * Validates (raising the Python ValueError path on reject), then delegates to
  * rocke_build_universal_gemm(spec.to_universal_spec(), arch). `b` must be an

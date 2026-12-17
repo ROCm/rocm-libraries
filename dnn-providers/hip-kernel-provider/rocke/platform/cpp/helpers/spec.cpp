@@ -12,6 +12,8 @@
  */
 #include "rocke/helper_rocke.helpers.spec.h"
 
+#include "rocke/checked_arith.h"
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,7 +28,9 @@ int rocke_warp_tile_block_size(int warp_m, int warp_n, int warp_k, int wave_size
      * The fields originate as Python ints; in every real GEMM-family spec
      * they are small positive integers whose product fits in 32 bits, so a
      * plain int multiply reproduces the value exactly. */
-    return warp_m * warp_n * warp_k * wave_size;
+    /* Python's product is unbounded; the C int result saturates instead of
+     * overflowing (callers that must be exact check the range themselves). */
+    return rocke_product4_clamped_i32(warp_m, warp_n, warp_k, wave_size, NULL);
 }
 
 int rocke_warp_tile_init_block_size(
@@ -790,10 +794,16 @@ rocke_status_t rocke_ceil_div_grid(const int* totals, const int* tiles, size_t n
         {
             return ROCKE_ERR_VALUE; /* "tile must be positive" */
         }
-        /* Python floor-division on these non-negative values == truncation.
-         * Compute the ceiling without the `total + tile - 1` sum so a total near
-         * INT_MAX cannot overflow signed int (matches arbitrary-precision Python). */
-        scratch[i] = total / tile + ((total % tile != 0) ? 1 : 0);
+        /* Python: -(-int(total) // int(tile)), exact for any sign. 64-bit so
+         * -INT_MIN cannot overflow; the result is never larger than |total|, so
+         * it always fits a C int. */
+        {
+            const long long neg = -(long long)total;
+            long long q = neg / tile;
+            if((neg % tile != 0) && (neg < 0))
+                --q; /* floor for a negative numerator (tile > 0) */
+            scratch[i] = (int)(-q);
+        }
     }
 
     out[0] = scratch[0];

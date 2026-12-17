@@ -14,6 +14,7 @@
  * singletons are static. Nothing here frees individually.
  */
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -2356,17 +2357,71 @@ bool rocke_op_is_pure(const rocke_op_t* op)
     return rocke_opcode_is_pure(op->opcode);
 }
 
-/* Python @property KernelDef.max_workgroup_size: attrs["workgroup_size"] (the
- * exact block size) when set, else attrs["max_workgroup_size"] (an upper bound),
- * else 256. The verifier refuses a kernel that sets both. */
-int rocke_kernel_max_workgroup_size(const rocke_kernel_def_t* k)
+/* int(attrs[key]) of the Python property: an int attr is its value, a float attr
+ * (a spec with float tiles builds one) is truncated toward zero, as int() does;
+ * NaN and infinity are Python's errors. Returns 0 when the attr is absent (or of
+ * another kind), 1 when `*out` is set, -1 with `msg` set when int() raises. */
+static int kernel_wg_attr(
+    const rocke_kernel_def_t* k, const char* key, int64_t* out, char* msg, size_t msg_cap)
 {
     int64_t v;
+    double d;
+    if(rocke_attr_get_int(&k->attrs, key, &v))
+    {
+        *out = v;
+        return 1;
+    }
+    if(rocke_attr_get_float(&k->attrs, key, &d))
+    {
+        const char* why = NULL;
+        if(d != d)
+            why = "cannot convert float NaN to integer";
+        else if(d >= 9223372036854775808.0 || d < -9223372036854775808.0)
+            why = (d > 1.7976931348623157e308 || d < -1.7976931348623157e308)
+                      ? "cannot convert float infinity to integer"
+                      : "work-group size attr is a float past 64 bits, which the C++ engine cannot "
+                        "hold";
+        if(why != NULL)
+        {
+            if(msg != NULL && msg_cap > 0)
+                snprintf(msg, msg_cap, "%s", why);
+            return -1;
+        }
+        *out = (int64_t)d;
+        return 1;
+    }
+    return 0;
+}
+
+rocke_status_t rocke_kernel_max_workgroup_size_checked(const rocke_kernel_def_t* k,
+                                                       int64_t* out,
+                                                       char* msg,
+                                                       size_t msg_cap)
+{
+    *out = 256;
     if(!k)
+        return ROCKE_OK;
+    static const char* const keys[] = {"workgroup_size", "max_workgroup_size"};
+    for(const char* key : keys)
+    {
+        const int r = kernel_wg_attr(k, key, out, msg, msg_cap);
+        if(r < 0)
+            return ROCKE_ERR_VALUE;
+        if(r > 0)
+            return ROCKE_OK;
+    }
+    return ROCKE_OK;
+}
+
+/* Python @property KernelDef.max_workgroup_size: int(attrs["workgroup_size"])
+ * (the exact block size) when set, else int(attrs["max_workgroup_size"]) (an
+ * upper bound), else 256. The verifier refuses a kernel that sets both. This is
+ * the int view of rocke_kernel_max_workgroup_size_checked: an error reads 256 and
+ * a value past int is clamped. */
+int rocke_kernel_max_workgroup_size(const rocke_kernel_def_t* k)
+{
+    int64_t v = 256;
+    if(rocke_kernel_max_workgroup_size_checked(k, &v, NULL, 0) != ROCKE_OK)
         return 256;
-    if(rocke_attr_get_int(&k->attrs, "workgroup_size", &v))
-        return (int)v;
-    if(rocke_attr_get_int(&k->attrs, "max_workgroup_size", &v))
-        return (int)v;
-    return 256;
+    return v > INT_MAX ? INT_MAX : v < INT_MIN ? INT_MIN : (int)v;
 }

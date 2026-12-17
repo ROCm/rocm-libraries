@@ -23,6 +23,7 @@ Standard library only.
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Dict, List, Optional
 
 from .intexpr import relation_error, relation_json, renamed_relation
@@ -45,6 +46,16 @@ from .param_facts import FACT_WORDS
 
 FORMAT_NAME = "ckdsl.ir"
 FORMAT_VERSION = "v1"
+# v2 adds two encodings v1 readers cannot decode: the `\r` string escape and the
+# quoted kernel name (§1.1, §8). A writer emits it only for an artifact that
+# needs one of them, so every other artifact is the same v1 bytes as ever.
+FORMAT_VERSION_V2 = "v2"
+SUPPORTED_VERSIONS = (FORMAT_VERSION, FORMAT_VERSION_V2)
+
+# Per-thread: whether the serialization in progress used a v2 encoding (reset at
+# the start of every serialize). The version a PARSE reads is never global state:
+# it is read from the document's header and passed down explicitly.
+_state = threading.local()
 
 _INDENT = "  "
 
@@ -55,6 +66,8 @@ _INDENT = "  "
 
 
 def _escape(s: str) -> str:
+    if "\r" in s:
+        _state.needs_v2 = True  # a carriage return is escaped: a v2 encoding
     out = []
     for ch in s:
         if ch == "\\":
@@ -65,12 +78,14 @@ def _escape(s: str) -> str:
             out.append("\\n")
         elif ch == "\t":
             out.append("\\t")
+        elif ch == "\r":
+            out.append("\\r")
         else:
             out.append(ch)
     return "".join(out)
 
 
-def _unescape(s: str) -> str:
+def _unescape(s: str, v2: bool) -> str:
     out = []
     i = 0
     n = len(s)
@@ -86,6 +101,8 @@ def _unescape(s: str) -> str:
                 out.append("\n")
             elif nxt == "t":
                 out.append("\t")
+            elif nxt == "r" and v2:
+                out.append("\r")
             else:
                 out.append(nxt)
             i += 2
@@ -93,6 +110,43 @@ def _unescape(s: str) -> str:
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+def _kernel_name_needs_quote(name: str) -> bool:
+    """Whether the kernel line must carry ``name`` as a quoted string.
+
+    A name the line reader and the header strip would read back unchanged is
+    written bare (every kernel name before this rule is one, so their text is
+    byte-identical). The others -- a name with a newline or a carriage return
+    (the reader splits lines on them), one that starts with ``"`` (the quote
+    marks the quoted form) and one that starts or ends with whitespace (the
+    parser strips it) -- are written as ``@"<escaped>"`` (§1.1)."""
+    return (
+        "\n" in name
+        or "\r" in name
+        or name.startswith('"')
+        or (name != "" and (name[0].isspace() or name[-1].isspace()))
+    )
+
+
+def _split_kernel_name(kline: str, v2: bool) -> str:
+    """The kernel name of a stripped ``kernel @<name> {`` line (bare or quoted)."""
+    body = kline[len("kernel @") : -1]
+    if not body.startswith('"'):
+        return body.strip()
+    i = 1
+    while i < len(body):
+        if body[i] == "\\":
+            i += 2
+            continue
+        if body[i] == '"':
+            break
+        i += 1
+    else:
+        raise ValueError(f"unterminated kernel name in {kline!r}")
+    if body[i + 1 :].strip() != "":
+        raise ValueError(f"bad kernel line {kline!r}")
+    return _unescape(body[1:i], v2)
 
 
 # --------------------------------------------------------------------------
@@ -181,8 +235,9 @@ def _encode_attr_map(attrs: Dict[str, Any]) -> str:
 class _Scanner:
     """Character scanner over a single (logical) line for attr-map parsing."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, v2: bool) -> None:
         self.text = text
+        self.v2 = v2  # the document's format version decides the escape set
         self.i = 0
         self.n = len(text)
 
@@ -303,7 +358,7 @@ def _read_quoted(sc: _Scanner) -> str:
             continue
         if ch == '"':
             sc.i += 1
-            return _unescape("".join(out))
+            return _unescape("".join(out), sc.v2)
         out.append(ch)
         sc.i += 1
     raise ValueError("unterminated string literal")
@@ -316,8 +371,24 @@ def _read_quoted(sc: _Scanner) -> str:
 
 def serialize(kernel: KernelDef) -> str:
     """Render ``kernel`` as ``ck.dsl.ir/v1`` text. Deterministic."""
-    lines: List[str] = [f"{FORMAT_NAME} {FORMAT_VERSION}"]
-    lines.append(f"kernel @{kernel.name} {{")
+    previous = getattr(_state, "needs_v2", False)
+    _state.needs_v2 = False
+    try:
+        lines: List[str] = [""]  # the header, written once the body says its version
+        if _kernel_name_needs_quote(kernel.name):
+            _state.needs_v2 = True
+            lines.append(f'kernel @"{_escape(kernel.name)}" {{')
+        else:
+            lines.append(f"kernel @{kernel.name} {{")
+        _serialize_kernel_body(kernel, lines)
+        version = FORMAT_VERSION_V2 if _state.needs_v2 else FORMAT_VERSION
+    finally:
+        _state.needs_v2 = previous
+    lines[0] = f"{FORMAT_NAME} {version}"
+    return "\n".join(lines) + "\n"
+
+
+def _serialize_kernel_body(kernel: KernelDef, lines: List[str]) -> None:
     if kernel.attrs:
         lines.append(f"{_INDENT}attrs {_encode_attr_map(kernel.attrs)}")
     # params block (always emitted)
@@ -330,7 +401,6 @@ def serialize(kernel: KernelDef) -> str:
     lines.append(f"{_INDENT}}}")
     _serialize_region(kernel.body, 1, lines)
     lines.append("}")
-    return "\n".join(lines) + "\n"
 
 
 def _serialize_region(region: Region, depth: int, lines: List[str]) -> None:
@@ -396,13 +466,18 @@ def parse(text: str) -> KernelDef:
     parts = header.split()
     if len(parts) != 2 or parts[0] != FORMAT_NAME:
         raise ValueError(f"bad header {header!r}; expected '{FORMAT_NAME} <ver>'")
-    if parts[1] != FORMAT_VERSION:
+    if parts[1] not in SUPPORTED_VERSIONS:
         raise ValueError(f"unsupported IR format version {parts[1]!r}")
+    v2 = parts[1] == FORMAT_VERSION_V2
 
     kline = src.next()
     if not (kline.startswith("kernel @") and kline.endswith("{")):
         raise ValueError(f"bad kernel line {kline!r}")
-    name = kline[len("kernel @") : -1].strip()
+    # v1 reads the name as it always did (stripped, no quoted form); v2 also
+    # reads the quoted form.
+    name = (
+        _split_kernel_name(kline, True) if v2 else kline[len("kernel @") : -1].strip()
+    )
 
     # value table: name -> Value (parsed-in order; defining-first)
     values: Dict[str, Value] = {}
@@ -414,7 +489,7 @@ def parse(text: str) -> KernelDef:
     nxt = src.peek()
     if nxt is not None and nxt.startswith("attrs "):
         src.next()
-        sc = _Scanner(nxt[len("attrs ") :])
+        sc = _Scanner(nxt[len("attrs ") :], v2)
         kernel_attrs = _parse_attr_map(sc)
 
     # params block
@@ -425,13 +500,13 @@ def parse(text: str) -> KernelDef:
         ln = src.next()
         if ln == "}":
             break
-        p = _parse_param(ln)
+        p = _parse_param(ln, v2)
         p.declared_before = tuple(params)
         params.append(p)
         v = Value(name=f"%{p.name}", type=p.type, param=p)
         values[v.name] = v
 
-    body = _parse_region(src, values)
+    body = _parse_region(src, values, v2)
 
     # closing kernel brace
     closing = src.next()
@@ -442,7 +517,7 @@ def parse(text: str) -> KernelDef:
     return kernel
 
 
-def _parse_param(ln: str) -> Param:
+def _parse_param(ln: str, v2: bool) -> Param:
     # form: %<name> : <type> [<attr-map>]
     if not ln.startswith("%"):
         raise ValueError(f"bad param line {ln!r}")
@@ -452,7 +527,7 @@ def _parse_param(ln: str) -> Param:
     head = ln
     if attr_idx != -1:
         head = ln[:attr_idx].rstrip()
-        sc = _Scanner(ln[attr_idx:])
+        sc = _Scanner(ln[attr_idx:], v2)
         attrs = _parse_attr_map(sc)
     colon = head.index(" : ")
     name = head[1:colon].strip()
@@ -460,7 +535,7 @@ def _parse_param(ln: str) -> Param:
     return Param(name=name, type=_parse_type(type_str), attrs=attrs)
 
 
-def _parse_region(src: _Lines, values: Dict[str, Value]) -> Region:
+def _parse_region(src: _Lines, values: Dict[str, Value], v2: bool) -> Region:
     rline = src.next()
     if not (rline.startswith("region @") and rline.endswith("{")):
         raise ValueError(f"expected 'region @<label> {{', got {rline!r}")
@@ -473,12 +548,12 @@ def _parse_region(src: _Lines, values: Dict[str, Value]) -> Region:
         if ln == "}":
             src.next()
             break
-        op = _parse_op(src, values)
+        op = _parse_op(src, values, v2)
         region.ops.append(op)
     return region
 
 
-def _parse_op(src: _Lines, values: Dict[str, Value]) -> Op:
+def _parse_op(src: _Lines, values: Dict[str, Value], v2: bool) -> Op:
     ln = src.next()
 
     # results: "<r0> : <t0>, <r1> : <t1> = "  (before opname). Detect by ' = '
@@ -521,12 +596,12 @@ def _parse_op(src: _Lines, values: Dict[str, Value]) -> Op:
     if tail:
         # tail may be "<attr-map>", "@loc \"..\"", or both
         if tail.startswith("{"):
-            sc = _Scanner(tail)
+            sc = _Scanner(tail, v2)
             attrs = _parse_attr_map(sc)
             tail = tail[sc.i :].strip()
         if tail.startswith("@loc"):
             q = tail.index('"')
-            sc = _Scanner(tail[q + 1 :])
+            sc = _Scanner(tail[q + 1 :], v2)
             loc = _read_quoted(sc)
 
     # The smem type name deliberately omits ``exclusive``; it rides on the
@@ -564,7 +639,7 @@ def _parse_op(src: _Lines, values: Dict[str, Value]) -> Op:
     while True:
         nxt = src.peek()
         if nxt is not None and nxt.startswith("region @"):
-            op.regions.append(_parse_region(src, values))
+            op.regions.append(_parse_region(src, values, v2))
         else:
             break
 

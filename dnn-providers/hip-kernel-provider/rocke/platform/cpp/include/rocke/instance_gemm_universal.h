@@ -205,6 +205,16 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
                                         char* reason,
                                         size_t reason_cap);
 
+/* is_valid_spec for a spec whose block_size no C int holds: `spec->block_size`
+ * is then its clamp and `block_size_exact` the exact decimal text (at most 38
+ * digits), which every comparison and every printed block_size uses, so the
+ * verdict and the text are Python's. NULL `block_size_exact` is the plain entry. */
+bool rocke_gemm_universal_is_valid_spec_wide(const rocke_gemm_universal_spec_t* spec,
+                                             const char* arch,
+                                             char* reason,
+                                             size_t reason_cap,
+                                             const char* block_size_exact);
+
 /* build_universal_gemm(spec, arch). Builds the IR into the supplied (already
  * rocke_ir_builder_init'd) builder `b`, exactly as the Python build does, and
  * returns the kernel (b->kernel) on success or NULL with b's sticky error set.

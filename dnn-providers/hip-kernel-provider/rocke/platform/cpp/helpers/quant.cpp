@@ -230,6 +230,35 @@ bool rocke_validate_quant_out_dtype(const char* out_dtype,
     return rocke_quant_max_abs(out_dtype, arch, &bound, reason, reason_cap) == ROCKE_OK;
 }
 
+/* Python _saturate_and_convert(b, scaled_f32, canon=, c_neg=, c_pos=): clamp
+ * scaled_f32 to [c_neg, c_pos] and convert it to `canon`, keeping a NaN for
+ * fp8 / bf8. The caller builds the bounds, so it decides where they sit. */
+static rocke_value_t* saturate_and_convert(rocke_ir_builder_t* b,
+                                           rocke_value_t* scaled_f32,
+                                           const char* canon,
+                                           rocke_value_t* c_neg,
+                                           rocke_value_t* c_pos)
+{
+    /* clamped = b.clamp_f32(scaled_f32, c_neg, c_pos) */
+    rocke_value_t* clamped = rocke_b_clamp_f32(b, scaled_f32, c_neg, c_pos);
+    rocke_value_t* is_nan;
+    rocke_value_t* saturated;
+
+    if(strcmp(canon, "i8") == 0)
+    {
+        return rocke_b_cvt_f32_to_i8_sat(b, clamped);
+    }
+    /* saturated = b.select(b.fcmp("uno", scaled_f32, scaled_f32), scaled_f32, clamped):
+     * a NaN keeps its encoding instead of becoming the clamp's lower bound. */
+    is_nan = rocke_b_fcmp(b, "uno", scaled_f32, scaled_f32);
+    saturated = rocke_b_select(b, is_nan, scaled_f32, clamped);
+    if(strcmp(canon, "fp8e4m3") == 0)
+    {
+        return rocke_b_cvt_f32_to_fp8(b, saturated);
+    }
+    return rocke_b_cvt_f32_to_bf8(b, saturated);
+}
+
 rocke_value_t* rocke_b_quantize_scalar_f32(rocke_ir_builder_t* b,
                                            rocke_value_t* x_f32,
                                            rocke_value_t* inv_scale,
@@ -242,9 +271,6 @@ rocke_value_t* rocke_b_quantize_scalar_f32(rocke_ir_builder_t* b,
     rocke_value_t* c_pos;
     rocke_value_t* c_neg;
     rocke_value_t* scaled;
-    rocke_value_t* clamped;
-    rocke_value_t* is_nan;
-    rocke_value_t* saturated;
 
     /* Sticky-error model: a failed builder makes every call a NULL no-op. */
     if(!rocke_i_live(b))
@@ -279,18 +305,40 @@ rocke_value_t* rocke_b_quantize_scalar_f32(rocke_ir_builder_t* b,
     c_pos = rocke_b_const_f32(b, qmax);
     c_neg = rocke_b_const_f32(b, -qmax);
     scaled = rocke_b_fmul(b, x_f32, inv_scale);
-    clamped = rocke_b_clamp_f32(b, scaled, c_neg, c_pos);
-    if(strcmp(canon, "i8") == 0)
+    return saturate_and_convert(b, scaled, canon, c_neg, c_pos);
+}
+
+rocke_value_t* rocke_b_quantize_prescaled_f32(rocke_ir_builder_t* b,
+                                              rocke_value_t* scaled_f32,
+                                              const char* qdtype,
+                                              const char* arch)
+{
+    char err[ROCKE_ERR_MSG_CAP];
+    const char* canon;
+    double qmax;
+    rocke_value_t* c_pos;
+    rocke_value_t* c_neg;
+
+    /* Sticky-error model: a failed builder makes every call a NULL no-op. */
+    if(!rocke_i_live(b))
     {
-        return rocke_b_cvt_f32_to_i8_sat(b, clamped);
+        return NULL;
     }
-    /* saturated = b.select(b.fcmp("uno", scaled, scaled), scaled, clamped):
-     * a NaN keeps its encoding instead of becoming the clamp's lower bound. */
-    is_nan = rocke_b_fcmp(b, "uno", scaled, scaled);
-    saturated = rocke_b_select(b, is_nan, scaled, clamped);
-    if(strcmp(canon, "fp8e4m3") == 0)
+    if(scaled_f32 == NULL || scaled_f32->type == NULL || strcmp(scaled_f32->type->name, "f32") != 0)
     {
-        return rocke_b_cvt_f32_to_fp8(b, saturated);
+        return (rocke_value_t*)rocke_i_set_err(
+            b,
+            ROCKE_ERR_VALUE,
+            "quantize_prescaled_f32 expects f32 input, got %s",
+            (scaled_f32 != NULL && scaled_f32->type != NULL) ? scaled_f32->type->name : "None");
     }
-    return rocke_b_cvt_f32_to_bf8(b, saturated);
+    /* canon, c_neg, c_pos = _quant_bounds(b, qdtype, arch=arch) */
+    if(rocke_quant_max_abs(qdtype, arch, &qmax, err, sizeof(err)) != ROCKE_OK)
+    {
+        return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", err);
+    }
+    canon = rocke_quant_canon(qdtype);
+    c_pos = rocke_b_const_f32(b, qmax);
+    c_neg = rocke_b_const_f32(b, -qmax);
+    return saturate_and_convert(b, scaled_f32, canon, c_neg, c_pos);
 }

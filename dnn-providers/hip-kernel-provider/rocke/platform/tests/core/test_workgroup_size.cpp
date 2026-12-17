@@ -137,6 +137,76 @@ static void check_hip(void)
     rocke_ir_builder_free(&b);
 }
 
+/* A kernel whose `attr` is the float `value`, lowered to LLVM text (NULL on a
+ * failure, the status in *status); `*size` receives its max_workgroup_size
+ * property (the int view) and `msg` the checked accessor's error text. */
+static char* lower_float_attr(const char* attr,
+                              double value,
+                              int64_t* wide,
+                              rocke_status_t* checked,
+                              char* msg,
+                              size_t msg_cap)
+{
+    rocke_ir_builder_t b;
+    char* text = NULL;
+    rocke_kernel_def_t* k = build(&b, NULL, 0, NULL, 0);
+    if(k)
+    {
+        rocke_attr_set_float(&b, &k->attrs, attr, value);
+        *checked = rocke_kernel_max_workgroup_size_checked(k, wide, msg, msg_cap);
+        if(rocke_lower_kernel_to_llvm(k, ROCKE_LLVM_FLAVOR_LLVM22, "gfx942", &text) != ROCKE_OK)
+            text = NULL;
+    }
+    rocke_ir_builder_free(&b);
+    return text;
+}
+
+/* Python's KernelDef.max_workgroup_size is int(attrs[...]): a float attr (a spec
+ * with float tiles builds one) is read truncated toward zero, not ignored in
+ * favour of the 256 default; NaN and infinity are Python's errors, and a value
+ * past 64 bits (Python's int is unbounded) is refused. The cases and what Python
+ * does with each are workgroup_size_expected.inc (gen_lowerer_fixtures.py). */
+static void check_float_attr(void)
+{
+    static const struct
+    {
+        const char* attr;
+        const char* value; /* strtod text */
+        const char* status; /* "ok", "error" or "wide" */
+        const char* detail; /* int(attr) or the error text */
+        const char* flat; /* the gfx942 flat work-group size attribute */
+    } cases[] = {
+#include "workgroup_size_expected.inc"
+    };
+    for(const auto& c : cases)
+    {
+        int64_t wide = -1;
+        rocke_status_t checked = ROCKE_OK;
+        char msg[256] = "";
+        char* text
+            = lower_float_attr(c.attr, strtod(c.value, NULL), &wide, &checked, msg, sizeof msg);
+        if(strcmp(c.status, "ok") == 0)
+        {
+            check(checked == ROCKE_OK && wide == strtoll(c.detail, NULL, 10),
+                  "a float work-group size attr is read as int(attr)");
+            check(text != NULL && strstr(text, c.flat) != NULL,
+                  "a float work-group size attr lowers to Python's flat work-group size");
+        }
+        else if(strcmp(c.status, "error") == 0)
+        {
+            check(checked != ROCKE_OK && strcmp(msg, c.detail) == 0,
+                  "NaN and infinity are int()'s error text");
+            check(text == NULL, "a NaN or infinite work-group size attr does not lower");
+        }
+        else
+        {
+            check(checked != ROCKE_OK && text == NULL,
+                  "a work-group size attr past 64 bits is refused, not wrapped");
+        }
+        free(text);
+    }
+}
+
 static bool verifier_reports(rocke_kernel_def_t* k, const char* message)
 {
     rocke_diag_t* diags = NULL;
@@ -168,6 +238,7 @@ int main(void)
     check_accessor();
     check_llvm();
     check_hip();
+    check_float_attr();
     check_verifier();
     if(failures)
     {

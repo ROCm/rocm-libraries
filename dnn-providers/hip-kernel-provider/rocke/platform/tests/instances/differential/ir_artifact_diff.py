@@ -112,11 +112,11 @@ def is_end(rc, out, err):
     return rc != 0 and not out and "unknown config" in err.lower()
 
 
-_HDR = b"ckdsl.ir v1"
+_HDR = b"ckdsl.ir v"  # then the version digit: v1, or v2 for the newer encodings
 
 
 def doc_spans(ir):
-    """Byte spans of each 'ckdsl.ir v1' document in a (possibly multi-kernel)
+    """Byte spans of each 'ckdsl.ir v1' / 'v2' document in a (possibly multi-kernel)
     artifact: from the header line through the newline after the kernel's
     closing brace. Brace-aware, skipping ';' comment lines and quoted strings.
     Returns [] for a single-document artifact (the common case)."""
@@ -124,7 +124,11 @@ def doc_spans(ir):
     n = len(ir)
     i = 0
     while i < n:
-        if ir[i : i + len(_HDR)] == _HDR and (i == 0 or ir[i - 1 : i] == b"\n"):
+        if (
+            ir[i : i + len(_HDR)] == _HDR
+            and ir[i + len(_HDR) : i + len(_HDR) + 1] in (b"1", b"2")
+            and (i == 0 or ir[i - 1 : i] == b"\n")
+        ):
             start = i
             depth = 0
             started = False
@@ -193,7 +197,7 @@ def lower_artifact(cli, family, ir_text, ll_ref):
     arch first, then the remaining candidates, returning (rc, out, err, arch)
     for the arch that byte-matches the reference -- or the primary-arch result
     if none match (so the caller can report a real DRIFT/ERROR). Multi-kernel
-    artifacts (several 'ckdsl.ir v1' documents) are lowered document-by-document
+    artifacts (several 'ckdsl.ir' documents) are lowered document-by-document
     and stitched back into their framing."""
     spans = doc_spans(ir_text)
     primary = None

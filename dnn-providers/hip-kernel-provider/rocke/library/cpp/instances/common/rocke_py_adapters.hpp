@@ -140,9 +140,9 @@ inline const rocke_arch_target_t* arch_target(const char* gfx)
     const rocke_arch_target_t* t = rocke_arch_target_from_gfx(gfx);
     if(t == nullptr)
     {
-        char why[4096];
-        rocke_set_unknown_arch_reason(why, sizeof why, gfx);
-        throw ckc::KeyError(why);
+        std::vector<char> why(rocke_unknown_arch_reason_cap(gfx), '\0');
+        rocke_set_unknown_arch_reason(why.data(), why.size(), gfx);
+        throw ckc::KeyError(std::string(why.data()));
     }
     return t;
 }
