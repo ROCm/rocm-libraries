@@ -43,7 +43,12 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType, Value
-from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
+from rocke.helpers.spec import (
+    SignatureBuilder,
+    ceil_div,
+    kernel_name_join,
+    require_annotated_bool_fields,
+)
 from kernels.common._conv_implicit_gemm_common import ConvProblem
 from kernels.common.conv_winograd_fwd import (
     _CPOL_NT,
@@ -290,6 +295,7 @@ class RtFilterSpec:
     dgrad: bool = False
 
     def __post_init__(self):
+        require_annotated_bool_fields(self)
         _check_common(self.mh, self.mw, self.io_dtype, self.operand_dtype, self.vec)
         if self.filter_rows < 1 or (self.mh + 2) % self.filter_rows:
             raise ValueError("filter_rows must divide n")

@@ -57,11 +57,12 @@ from typing import List, Tuple
 from rocke.core.arch import ArchTarget
 from rocke.core.ir import BF16, F16, I32, I64, IRBuilder, KernelDef, PtrType, Value
 from rocke.core.ir import VectorType
-from rocke.helpers.spec import ceil_div
+from rocke.helpers.spec import ceil_div, require_annotated_bool_fields
 
 from kernels.common.conv_direct_grouped import (
     I32_MAX,
     DirectConvProblem,
+    direct_lds_dma_mfma_caps_reason,
     _buf_load_half,
     _buf_load_vN,
     _buf_store_vN,
@@ -92,9 +93,6 @@ _TR, _TC = _TP + 2, _TQ + 2  # halo tile (3x3, pad 1)
 _PX_B = _CK * 2  # bytes per staged pixel (64 channels)
 _BUF_B = 80 * 1024  # bytes per input buffer (2 buffers = the 160 KiB)
 _PAD_B = _TR * _TC * _PX_B  # dummy side-DMA slots start here
-_DMA_MAIN, _DMA_SIDE = 9, 3  # DMAs per wave and chunk
-_DMA_N = _DMA_MAIN + _DMA_SIDE
-_DMA_PER_STEP = 3  # steps 0..3 carry the DMA; 4..5 let it land
 _STEPS = 6  # 3 filter columns x 2 channel halves
 _TILE_B = 1024  # one 16 x 32 A-operand tile
 _ST_NT = 2  # store aux: nt (K128 / K64 epilogue; not used for the K96 half-line stores)
@@ -184,6 +182,11 @@ class FwdRrMfmaSpec:
     # chunk sequence (any image); a slot stages its 8 + 2 halo columns, so a
     # width that is no multiple of 32 wastes < 8 columns per image row.
     chunk: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag changes the emitted kernel or its name, so a non-bool
+        # ("false", 1, numpy.bool_) is refused rather than read by truthiness.
+        require_annotated_bool_fields(self)
 
     @property
     def nwk(self) -> int:  # waves along K
@@ -278,10 +281,12 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
         return "c64 needs at least 2 filter columns"
     if spec.unfold and (p.KW != 1 or p.W != 1):
         return "unfold needs a width-1 layer with a 3x1 filter"
-    if p.KW == 1 and not spec.unfold and p.Wo <= 8:
-        return f"output width {p.Wo} wastes most of the 32-column tile (unfold runs width 1)"
-    if spec.unfold and 32 * 2 * p.H * p.total_c > I32_MAX:
-        return "unfold: 32 images exceed the i32 buffer range"
+    # unfold: one tile's buffer ranges cover _TQ (32) images, the input's
+    # (ncol * img_a) and the output's (ncol * img_d), each an i32 product.
+    if spec.unfold and _TQ * 2 * p.H * p.total_c > I32_MAX:
+        return f"unfold: {_TQ} input images exceed the i32 buffer range"
+    if spec.unfold and _TQ * 2 * p.Ho * p.Wo * p.total_k > I32_MAX:
+        return f"unfold: {_TQ} output images exceed the i32 buffer range"
     if spec.one_c:
         if p.cpg > _CK or p.cpg % 8:
             return f"one_c needs C <= {_CK}, a multiple of 8"
@@ -392,6 +397,11 @@ class FwdRrWfmtSpec:
     # read a dgrad's own KRSC filter (dgrad via forward): flip r, s and
     # swap C/K while formatting, so no separate filter transpose runs
     dg: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -517,6 +527,15 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     ok = b.cmp_lt(o, n_gran)
     src_rsrc = b.buffer_rsrc(src, src_bytes)
     dst_rsrc = b.buffer_rsrc(dst, dst_bytes)
+    # Out-of-range sentinel (CDNA3 / CDNA4 ISA §9.1.5.1, Range Checking): a
+    # raw buffer access (stride 0) is out of range when its VGPR + instruction
+    # offset is >= num_records; loads then return zero, stores and atomics are
+    # dropped. The SGPR offset (soffset) is not part of that check, so a lane is
+    # masked by putting this sentinel in its VGPR offset (never in soffset,
+    # which the check leaves out), and an in-range lane's VGPR +
+    # soffset stays inside the tensor by construction (the validator's i32 byte
+    # bounds). Loads to LDS (§9.1.9; the 16-byte form is CDNA4's) take the same
+    # check: an out-of-range lane writes zero into LDS.
     oob = ci(I32_MAX)
     if spec.dg:
         K = kpg
@@ -598,6 +617,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         return b.const_i32(v)
 
     c0, c1, c2 = ci(0), ci(1), ci(2)
+    # Out-of-range sentinel in the VGPR offset (CDNA3 ISA §9.1.5.1; see above).
     oob = ci(I32_MAX)
     p_N, p_Hi, p_Wi = params["p_N"], params["p_Hi"], params["p_Wi"]
     p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
@@ -702,6 +722,9 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
 
     def a_base(ctx):
         off = b.mul(b.zext(ctx["n"], I64), b.zext(img_a, I64))
+        # Rebase (CDNA3 ISA §9.1.5.1): the descriptor built on the moved base
+        # counts num_records from it, so the range check covers this image /
+        # slab only; the 64-bit move itself is checked by no hardware.
         return b.global_ptr_offset(params["A"], off)
 
     def w_tile_off(ctx) -> Value:  # this wave's weights of the tile's chunk 0
@@ -1037,6 +1060,9 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         hi = b.cmp_ge(l16, ci(8))
         gran0 = b.add(b.mul(b.div(lhi, c2), c2), b.mod(lhi, c2))
         gran = b.add(gran0, b.select(hi, ci(4), c0))
+        # Rebase (CDNA3 ISA §9.1.5.1): the descriptor built on the moved base
+        # counts num_records from it, so the range check covers this image /
+        # slab only; the 64-bit move itself is checked by no hardware.
         d_base = b.global_ptr_offset(
             params["D"], b.mul(b.zext(ctx["n"], I64), b.zext(img_d, I64))
         )
@@ -1051,7 +1077,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         ok0 = b.cmp_lt(col0, ncol_of(ctx))
         ok1 = b.cmp_lt(b.add(col0, ci(8)), ncol_of(ctx))
         if KW < 4:
-            return epilogue_narrow(ctx, ln, l16, lhi, d_rsrc)
+            return epilogue_narrow(ctx, l16, lhi, d_rsrc)
         kch = b.add(
             b.add(b.mul(ctx["kb"], ci(TK)), b.mul(wk, ci(64))), b.mul(gran, ci(8))
         )
@@ -1091,7 +1117,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
 
         return store_row
 
-    def epilogue_narrow(ctx, ln, l16, lhi, d_rsrc):
+    def epilogue_narrow(ctx, l16, lhi, d_rsrc):
         """K96 / K64 block (32 * kw16 channels per wave pair): lane (pixel l16,
         q = lhi) stores 8 channels of tiles 0-1 after one permlane32_swap
         (16 bytes) and, for kw16 3, the 4 channels of tile 2 it holds (8 bytes)."""

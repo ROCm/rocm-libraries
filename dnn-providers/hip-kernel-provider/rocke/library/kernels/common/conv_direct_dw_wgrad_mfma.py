@@ -45,7 +45,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rocke.core.ir import I32, I64, IRBuilder, KernelDef, Value, VectorType
-from rocke.helpers.spec import ceil_div
+from rocke.helpers.spec import ceil_div, require_annotated_bool_fields
 
 from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
@@ -85,6 +85,11 @@ class DwWgradMfmaSpec:
     # of a quarter each plus quad broadcasts; and the DMA lane offsets are
     # built once per unit (each step adds only the row offset).
     adir: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
 
     def xcd_paired(self) -> bool:
         return self.xcd_pair
@@ -476,10 +481,12 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
     # channels 4 * (4b + j) .. + 3.
     tr_row = b.mod(b.div(lane, ci(4)), ci(4))
     tr_cg = b.add(b.mul(b.div(lane, ci(16)), ci(4)), b.mod(lane, ci(4)))
+    # The row term first: with swz off this is develop's operand order.
+    tr_row_off = b.mul(tr_row, ci(_BC))
     tr_col = b.mul(tr_cg, ci(4))
     if spec.swz:
         tr_col = b.xor(tr_col, b.mul(b.land(b.div(tr_row, c2), c1), ci(32)))
-    tr_base = b.add(b.mul(tr_row, ci(_BC)), tr_col)
+    tr_base = b.add(tr_row_off, tr_col)
 
     def transpose_rows(stage_x, stage_y, with_x: bool):
         """Staged NHWC rows -> main_in / dnew, channel-major."""
@@ -762,7 +769,7 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
         c_glb = b.add(c_blk0, ch_w)
         c_ok = b.cmp_lt(c_glb, p_C)
 
-        def tap_of(k, par, k0):
+        def tap_of(k, par):
             """Sub-problem tap index -> filter tap (runtime when phased)."""
             if not PH:
                 return k
@@ -770,13 +777,17 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
 
         for rgi in range(RG):
             kk = b.add(lane4, ci(rgi * _TAPS))
-            r = tap_of(kk, pa if PH else None, KH0)
-            ok_r = b.land(
-                b.cmp_lt(kk, ci(KH)), b.land(b.cmp_ge(r, c0), b.cmp_lt(r, ci(KH0)))
-            )
+            r = tap_of(kk, pa if PH else None)
+            if PH:
+                ok_r = b.land(
+                    b.cmp_lt(kk, ci(KH)), b.land(b.cmp_ge(r, c0), b.cmp_lt(r, ci(KH0)))
+                )
             row0 = b.add(
                 b.mul(b.add(b.mul(part, ci(TAPS)), b.mul(r, ci(KW0))), p_C), c_glb
             )
+            if not PH:
+                # r is the filter row itself: only its upper bound can fail
+                ok_r = b.cmp_lt(r, ci(KH))
             with b.scf_if(b.land(c_ok, ok_r)):
                 for sgi in range(SG):
                     acc = accs[rgi * SG + sgi]
@@ -784,7 +795,7 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
                         s = sgi * _TAPS + i
                         if s < KW:
                             if PH:
-                                sc = tap_of(ci(s), pb, KW0)
+                                sc = tap_of(ci(s), pb)
                                 with b.scf_if(
                                     b.land(b.cmp_ge(sc, c0), b.cmp_lt(sc, ci(KW0)))
                                 ):

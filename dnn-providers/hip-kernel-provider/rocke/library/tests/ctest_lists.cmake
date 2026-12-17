@@ -120,6 +120,11 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_direct_nchw_validation.py"
     "test_direct_fwd_flex_knobs.py"
     "test_conv_fwd_split_k.py"
+    "test_conv_fwd_patch_offsets.py"
+    "test_conv_direct_wide_offsets.py"
+    "test_conv_direct_wgrad_tiled_l64_offsets.py"
+    "test_conv_direct_wgrad_tiled_d16.py"
+    "test_conv_direct_rr_selection.py"
     "test_conv_winograd_fwd_cpu.py"
     "test_conv_winograd_fwd_rt_cpu.py"
     "test_conv_winograd_gemm_wmma.py"
@@ -137,7 +142,10 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_direct_grouped_backend_parity.py"
     "test_conv_engine_bridge_sched.py"
     "test_conv_engine_bridge_python_lowerer.py"
+    "test_conv_engine_bridge_cpp_refusals.py"
+    "test_conv_spec_flags.py"
     "test_direct_lds_dma_mfma_caps.py"
+    "test_direct_fwd_rr_family_refusals.py"
     "test_direct_wgrad_specs.py"
     "test_direct_wgrad_tiled_gather.py"
     "test_direct_grouped_wgrad_wmma.py"
@@ -153,6 +161,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_run_norm_shards.py"
     "test_convolution_backward_data_aot_packaging.py"
     "test_convolution_backward_filter_aot_packaging.py"
+    "test_convolution_backward_filter_gfx942_aot_packaging.py"
     "test_conv_abi.py"
     "test_conv_batch_and_miopen_parse.py"
     "test_conv_dgrad_patch.py"
@@ -243,6 +252,7 @@ set(_ROCKE_LIBRARY_CONV_IR_TESTS
     "test_conv_split_k_planner.py"
     "test_conv_split_k_wgrad.py"
     "test_ceil_div_callers.py"
+    "test_launch_limits.py"
     "test_verify_dsl_docs_conv.py")
 rocke_library_pytest_entry(rocke_library_conv_ir_pytest
   TESTS ${_ROCKE_LIBRARY_CONV_IR_TESTS}
@@ -317,6 +327,12 @@ endif()
 set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS
     "test_attention_builds.py::TestAttentionHelpers::test_gfx950_signature_matches_the_built_kernels_params"
     "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg")
+# The compile-backed test of test_attention_dense_gfx942_lds.py (the qk_lookahead code
+# object's LDS against the budget): it needs comgr and the HSACO tools, so it runs in
+# the builds entry below, which has the compiler environment, and the CPU entry
+# deselects it. Same node-id form as above.
+set(_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST
+    "test_attention_dense_gfx942_lds.py::test_qk_lookahead_lds_budget_is_what_comgr_allocates")
 
 # Library attention CPU tests (no GPU required): gfx942 Q staging when K is
 # read from HBM on the emitted IR, the paged attention tests' fp16/bf16-only
@@ -449,7 +465,8 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
 # The rocKE umbrella sets the requirement when it stages the provider's pack
 # headers (tests/hkp_packs); standalone platform builds leave it off, so the
 # reduce LDS cases skip there when no copy exists.
-set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu" -v -rs --timeout=30)
+set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu"
+    --deselect "${_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST}" -v -rs --timeout=30)
 if(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS)
   list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS --rocke-require-hkp-pack-headers)
 endif()
@@ -558,7 +575,8 @@ rocke_library_pytest_entry(rocke_library_attention_bwd_hipdnn_pytest WORKERS
 # LDS, waves per SIMD), read with llvm-readelf / llvm-objdump. The entry takes
 # the compiler environment, so a missing tool fails instead of skipping. It
 # deselects _ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS, which
-# rocke_library_attention_cpu_pytest runs.
+# rocke_library_attention_cpu_pytest runs, and also runs
+# _ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST, which that entry deselects.
 #
 # Not registered on Windows: the compiler tool environment is Linux-only (see
 # platform/CMakeLists.txt), so the budget checks there would fail on the
@@ -572,7 +590,7 @@ if(WIN32)
 else()
   rocke_library_pytest_entry(rocke_library_attention_builds_pytest
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
-    TESTS test_attention_builds.py
+    TESTS test_attention_builds.py ${_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST}
     ARGUMENTS ${_ROCKE_LIBRARY_ATTENTION_BUILDS_DESELECT} -v -rs --timeout=120
     LABELS ckc python attention host standard
     TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
@@ -888,6 +906,10 @@ set(_ROCKE_LIBRARY_GDN_TESTS
     "dispatch/gdn/test_gfx950_prefill_wiring.py"
     "test_gdn_decode_prepare.py"
     "test_gdn_prefill_decay_guard.py"
+    "test_family_lowering.py"
+    "test_gdn_decode_i32_span.py"
+    "test_kda_i32_span_gfx942.py"
+    "test_kda_launch_guards_gfx950.py"
     "test_kda_chunkwise_spec.py"
     "test_kda_chunkwise_gfx942_spec.py"
     "test_kda_decode_reference.py"
@@ -967,6 +989,24 @@ if(ROCKE_BUILD_PYBIND AND NOT WIN32)
     TESTS test_selector_cpp_parity.py
     ARGUMENTS -m exhaustive -v -rs --timeout=60
     LABELS ckc python host comprehensive full
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx942_kda_chunkwise_bridge_pytest
+    TESTS test_gfx942_kda_chunkwise_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=60
+    LABELS ckc python host standard
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx950_kda_chunkwise_bridge_pytest
+    TESTS test_gfx950_kda_chunkwise_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=60
+    LABELS ckc python host standard
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx950_gdn_decode_bridge_pytest
+    TESTS test_gfx950_gdn_decode_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=120
+    LABELS ckc python host standard
     PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 else()
@@ -1092,6 +1132,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_convolution_forward_aot_numeric.py"
     "test_conv_fwd_split_k.py::TestSplitKNumerics"
     "test_conv_fwd_split_k.py::TestSplitKPrefetchGlobalRegsNumerics"
+    "test_conv_fwd_pgr_patch_gpu.py"
     "test_conv_fwd_split_k.py::TestSplitKAutoNumerics"
     "test_conv_fwd_split_k.py::TestClusterSplitKNumerics"
     "test_dgrad_stem_wmma.py::TestStemGpu"
@@ -1111,9 +1152,11 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_direct_fwd_flex_knobs.py::test_dgrad_through_forward_tiled_transpose"
     "test_direct_fwd_flex_knobs.py::test_strided_dgrad_in_one_launch"
     "test_direct_fwd_flex_knobs.py::test_tiled_transpose_matches_the_flipped_transpose"
+    "test_direct_fwd_flex_mfma.py::test_grouped_knob_sets_match_the_reference"
     "test_direct_fwd_pp_mfma.py::test_forward_matches_the_reference"
     "test_direct_fwd_rr_tap1d.py::test_rr_forward_matches_the_reference"
     "test_direct_fwd_rr_tap1d.py::test_tap1d_forward_matches_the_reference"
+    "test_direct_fwd_pp_mfma.py::test_valid_padding_matches_the_reference"
     "test_direct_fwd_wmma.py::TestFwdWmmaGpu"
     "test_fwd_small_mfma.py::TestSmallGpu"
     "test_fwd_small_wmma.py::TestSmallGpu"

@@ -16,6 +16,8 @@ Run:
 
 from __future__ import annotations
 
+import dataclasses
+
 import functools
 import re
 from dataclasses import fields
@@ -334,12 +336,16 @@ def _plain_spec(**over):
         (dict(unfold_n=8), "unfold_n above 4 needs KW == 1"),
         (dict(pp_tight=True, pingpong=False), "pp_tight needs the ping-pong in halves"),
         (dict(_problem=dict(kpg=18)), "cpg must be a multiple of 8 and kpg of 4"),
-        (dict(pk16=True, _problem=dict(dtype="bf16")), "pk16: bf16 pair atomics"),
+        (dict(pk16=True, _problem=dict(dtype="bf16")), "pk16 is fp16-only"),
         (dict(gpack=True), "gpack needs groups > 1"),
         (dict(row_tail=True, rows_per_seg=2), "row_tail needs the auto launch"),
         (
             dict(l64=True, _problem=dict(N=2, H=4096, W=4096, cpg=64, kpg=64)),
             "l64: a segment's images exceed the i32 buffer range",
+        ),
+        (
+            dict(_problem=dict(N=2048, H=56, W=56, cpg=256, kpg=256)),
+            "dY / X exceed the i32 buffer range",
         ),
     ],
     ids=lambda v: v if isinstance(v, str) else "-".join(v),
@@ -391,6 +397,27 @@ def test_slab_plan_refuses_a_dw_that_is_not_whole_quads():
     )
     assert plan is None
     assert "multiple of 4" in why
+
+
+def test_slab_plan_refuses_a_scratch_past_2_gib():
+    """The fold reads its slabs through an i32 byte count, so a scratch of
+    2 GiB or more is refused before any fold is planned."""
+    import dataclasses
+
+    from benchmarks.common import direct_kernel_sweep as dks
+
+    job = next(j for j in _grid("fp16") if _flag(j) == "slab")
+    base = DirectWgradTiledSpec(problem=_CASES["slab"], **job.spec_kwargs)
+    big = dataclasses.replace(_CASES["slab"], cpg=4096, kpg=4096, N=64, H=56, W=56)
+    spec = dataclasses.replace(base, problem=big, target_blocks=64)
+    n_el = big.groups * big.kpg * big.KH * big.KW * big.cpg
+    assert n_el % 4 == 0
+    assert 4 * spec.n_splits() * n_el >= 1 << 31
+    plan, why = dks._wgrad_slab_plan(
+        _FakeCache(), job.identity, Path("main"), {"kernel_name": "main"}, spec, big
+    )
+    assert plan is None
+    assert why == "slab scratch past 2 GiB"
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
@@ -732,22 +759,20 @@ class _ListCache(_FakeCache):
 @pytest.mark.parametrize(
     "flag, problem",
     [
-        ("WGRAD_EXCHANGE_HW", _wg(pad_w=0)),
-        ("WGRAD_FOLD_N", _wg()),
+        ("wgrad_exchange_hw", _wg(pad_w=0)),
+        ("wgrad_fold_n", _wg()),
     ],
     ids=["exchange", "fold"],
 )
-def test_direct_plans_route_one_row_wgrad_through_the_cached_kernels(
-    monkeypatch, flag, problem
-):
+def test_direct_plans_route_one_row_wgrad_through_the_cached_kernels(flag, problem):
     """The default-on routes of ``direct_plans``: the exchanged (1xN -> Nx1)
-    and the batch-folded plans appear, and vanish with their switch off."""
+    and the batch-folded plans appear, and vanish with their PlanOptions
+    field off."""
     from benchmarks.common import direct_kernel_sweep as dks
 
     cache = _ListCache(_grid("fp16"))
-    monkeypatch.setattr(dks, "WGRAD_EXCHANGE_HW", False)
-    monkeypatch.setattr(dks, "WGRAD_FOLD_N", False)
-    off, _ = dks.direct_plans(cache, problem, "wgrad", "gfx950")
-    monkeypatch.setattr(dks, flag, True)
-    on, _ = dks.direct_plans(cache, problem, "wgrad", "gfx950")
+    none = dks.PlanOptions(wgrad_exchange_hw=False, wgrad_fold_n=False)
+    off, _ = dks.direct_plans(cache, problem, "wgrad", "gfx950", options=none)
+    one = dataclasses.replace(none, **{flag: True})
+    on, _ = dks.direct_plans(cache, problem, "wgrad", "gfx950", options=one)
     assert len(on) > len(off)

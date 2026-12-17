@@ -965,6 +965,8 @@ rocke_kernel_def_t*
     V lw = e.divi(tid, LC);
     V ctile = rocke_b_block_id_x(b);
     V part = rocke_b_block_id_y(b);
+    /* (xcd_pair re-keys ctile below, so its first channel follows the re-key.) */
+    V c_blk0 = spec->xcd_pair ? NULL : e.muli(ctile, BC);
     V n_ct = e.cdivi(P.p_Wo, BWO);
     V n_hb = e.cdivi(P.p_Ho, RPS);
     V n_units = e.mul(e.mul(P.p_N, n_ct), n_hb);
@@ -987,8 +989,8 @@ rocke_kernel_def_t*
         V nc = e.mod(e.divi(flat, 8), n_tiles);
         ctile = rocke_b_readfirstlane(b, e.select(on, nc, ctile));
         part = rocke_b_readfirstlane(b, e.select(on, rest, part));
+        c_blk0 = e.muli(ctile, BC);
     }
-    V c_blk0 = e.muli(ctile, BC);
 
     V a_rsrc = rocke_b_buffer_rsrc(b, P.A, P.A_bytes); /* dY */
     V b_rsrc = rocke_b_buffer_rsrc(b, P.Bp, P.B_bytes); /* X */

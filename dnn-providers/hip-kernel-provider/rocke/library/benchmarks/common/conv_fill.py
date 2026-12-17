@@ -18,7 +18,7 @@ denominator at 1, which is what makes it a relative error on U(-1, 1) data. Smal
 needs a floor near zero, or every output would pass; ``ref_floor`` gives the floor for the mode.
 """
 
-import os
+import math
 
 import numpy as np
 
@@ -27,30 +27,42 @@ from kernels.conv.kernel_identity import DIRECTIONS
 
 FILL_CHOICES = ("uniform", "miopen")
 
-# ROCKE_FILL_NORMAL=<sigma>: every U(-1, 1) data draw of the conv benchmarks becomes N(0, sigma) instead
-# (sigma 0.577 has U(-1, 1)'s variance). Set by
-# environment so the sub-sweeps benchmark_conv_compare.py spawns inherit it.
-_NORMAL_SIGMA = os.environ.get("ROCKE_FILL_NORMAL")
+_MODE = "uniform"
+# --fill-normal SIGMA: every U(-1, 1) data draw of fill_x / fill_w becomes
+# N(0, SIGMA) instead (0.577 has U(-1, 1)'s variance). None: off.
+_NORMAL_SIGMA: "float | None" = None
 
 
 def _draw(rng: np.random.Generator, lo: float, hi: float, shape) -> np.ndarray:
-    if _NORMAL_SIGMA and (lo, hi) == (-1.0, 1.0):
-        return rng.normal(0.0, float(_NORMAL_SIGMA), shape).astype(np.float32)
+    if _NORMAL_SIGMA is not None and (lo, hi) == (-1.0, 1.0):
+        return rng.normal(0.0, _NORMAL_SIGMA, shape).astype(np.float32)
     return rng.uniform(lo, hi, shape).astype(np.float32)
 
 
-_MODE = "uniform"
-
-
-def set_mode(mode: str) -> None:
-    global _MODE
+def set_mode(mode: str, normal_sigma: "float | None" = None) -> None:
+    """``--fill`` and ``--fill-normal``: the data the forward inputs are drawn
+    from (``normal_sigma`` replaces each U(-1, 1) draw with N(0, sigma))."""
+    global _MODE, _NORMAL_SIGMA
     if mode not in FILL_CHOICES:
         raise ValueError(f"--fill {mode!r} not in {FILL_CHOICES}")
+    if normal_sigma is not None and not (
+        math.isfinite(normal_sigma) and normal_sigma > 0
+    ):
+        raise ValueError(f"--fill-normal must be a positive sigma, got {normal_sigma}")
     _MODE = mode
+    _NORMAL_SIGMA = normal_sigma
 
 
 def mode() -> str:
     return _MODE
+
+
+def describe() -> str:
+    """The fill as a run's results record it: the mode, and the normal draw
+    that replaces U(-1, 1) when ``--fill-normal`` is set."""
+    if _NORMAL_SIGMA is None:
+        return _MODE
+    return f"{_MODE}, U(-1,1) as N(0,{_NORMAL_SIGMA:g})"
 
 
 def fill_x(shape, rng: np.random.Generator) -> np.ndarray:
@@ -95,6 +107,26 @@ def add_argument(parser) -> None:
         help="forward input data: uniform = U(-1,1) (default); miopen = MIOpenDriver's "
         "x ~ U(0,0.01), w ~ 0.01*U(-1/3,1/2) (fp16) / 0.01*U(-1/2,1/2)",
     )
+    parser.add_argument(
+        "--fill-normal",
+        type=float,
+        default=None,
+        dest="fill_normal",
+        metavar="SIGMA",
+        help="draw every U(-1,1) input as N(0, SIGMA) instead (0.577 has "
+        "U(-1,1)'s variance); default off",
+    )
+
+
+def forwarded_args(args) -> list:
+    """``--fill`` / ``--fill-normal`` as a driver forwards them to the sweeps
+    it spawns (only what was set; the sweeps' defaults stand otherwise)."""
+    out = []
+    if getattr(args, "fill", "uniform") != "uniform":
+        out += ["--fill", args.fill]
+    if getattr(args, "fill_normal", None) is not None:
+        out += ["--fill-normal", str(args.fill_normal)]
+    return out
 
 
 def _labels(label: str) -> tuple:

@@ -32,10 +32,11 @@
 
 /// @file ConvAotNativeCommon.hpp
 /// Host helpers the conv AOT engines' native packs (ConvFwdAotNative.cpp,
-/// ConvDgradAotNative.cpp, ConvWgradAotNative.cpp) share verbatim: tensor lookup, the dtype
-/// spelling, a kernel's kpack archive path, the kernarg signature, HIP error checking, the
-/// metadata view parseAotInstance reads and a plan step's kernel load (the helper registry:
-/// HelperRegistry.hpp).
+/// ConvDgradAotNative.cpp, ConvWgradAotNative.cpp, Gfx942ConvWgradNative.cpp) share
+/// verbatim: tensor lookup, the dtype spelling, a kernel's kpack archive path, the kernarg
+/// signature, HIP error checking, the metadata view parseAotInstance reads and a plan
+/// step's kernel load (the graph predicates: ConvAotGraphPredicates.hpp; the helper
+/// registry: HelperRegistry.hpp).
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
 {
 
@@ -51,43 +52,19 @@ inline const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*
 /// The node of the one-node graph contract both backward packs (dgrad, wgrad) serve: a
 /// valid graph without shape overrides, on @p arch (prefix match) at @p waveSize, whose one
 /// node is @p Type (attributes @p Attributes) with FLOAT accumulation, cross-correlation and
-/// a 2-D stride, dilation and symmetric padding. nullptr when the graph is anything else.
+/// a 2-D stride, dilation and symmetric padding (singleConvNode, then
+/// isSymmetric2dCrossCorrelation). nullptr when the graph is anything else.
 template <typename Attributes, auto Type>
 const Attributes* matchBackwardConvNode(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                                         std::string_view arch,
                                         int64_t waveSize)
 {
-    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
-    if(!context.graph.isValid() || context.graph.getGraph().is_override_shape_enabled()
-       || !hipdnn_plugin_sdk::archMatches(context.deviceProperties.gcnArchName,
-                                          std::string(arch),
-                                          hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
-       || context.deviceProperties.warpSize != waveSize || context.graph.nodeCount() != 1)
+    const auto* attributes = singleConvNode<Attributes>(context, arch, waveSize, Type);
+    if(attributes == nullptr || !isSymmetric2dCrossCorrelation(*attributes))
     {
         return nullptr;
     }
-    const auto& node = context.graph.getNodeWrapper(0);
-    if(node.attributesType() != Type || node.attributes() == nullptr
-       || node.computeDataType() != data_objects::DataType::FLOAT)
-    {
-        return nullptr;
-    }
-    const auto& attributes = node.template attributesAs<Attributes>();
-    if(attributes.conv_mode() != data_objects::ConvMode::CROSS_CORRELATION
-       || !hasSpatialRankTwo(attributes.pre_padding())
-       || !hasSpatialRankTwo(attributes.post_padding()) || !hasSpatialRankTwo(attributes.stride())
-       || !hasSpatialRankTwo(attributes.dilation()))
-    {
-        return nullptr;
-    }
-    for(flatbuffers::uoffset_t axis = 0; axis < 2; ++axis)
-    {
-        if(attributes.pre_padding()->Get(axis) != attributes.post_padding()->Get(axis))
-        {
-            return nullptr;
-        }
-    }
-    return &attributes;
+    return attributes;
 }
 
 /// The graph's tensors @p uids, when they are three distinct device tensors of one dtype
@@ -96,7 +73,7 @@ inline std::optional<std::array<const hipdnn_flatbuffers_sdk::data_objects::Tens
     deviceTensorTriple(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                        const std::array<int64_t, 3>& uids)
 {
-    if(uids[0] == uids[1] || uids[0] == uids[2] || uids[1] == uids[2])
+    if(!distinctUids(uids[0], uids[1], uids[2]))
     {
         return std::nullopt;
     }

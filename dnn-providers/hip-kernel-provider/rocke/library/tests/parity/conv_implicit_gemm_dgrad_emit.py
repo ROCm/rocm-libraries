@@ -8,12 +8,25 @@
 # build_implicit_gemm_conv_dgrad(spec, arch=<cfg arch>) and prints
 # lower_kernel_to_llvm(arch=<cfg arch>) to stdout so it can be byte-compared
 # with the C emitter conv_implicit_gemm_dgrad_emit.c.
+from dataclasses import replace
+
 from kernels.common.conv_implicit_gemm_dgrad import (
     DgradConvSpec,
     build_implicit_gemm_conv_dgrad,
 )
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from _emit_common import run_emit
+
+
+# The knob configs both engines must reject, with the reason each one pins:
+# run_diff requires the regex in both engines' stderr (BOTH_REJECTED alone
+# would accept any reason, or a rule both engines dropped).
+_EXPECTED_REJECTIONS = {
+    75: r"prefetch_global_regs needs the uniform_k_decode loop",
+    76: r"patch with split_k > 1 needs the cshuffle epilogue",
+    77: r"dgrad does not implement chiplet_swizzle",
+    107: r"prefetch_global_regs is a wave64 MFMA K loop",
+}
 
 
 def _cp(N, Hi, Wi, C, K, Y, X, sH=1, sW=1, pH=0, pW=0, dH=1, dW=1, groups=1):
@@ -1250,6 +1263,11 @@ def _spec(idx: int):
         return _reg_knob_spec(idx)
     if 92 <= idx <= 106:
         return _gfx950_knob_spec(idx)
+    if idx == 107:
+        # Config 19 (uniform_k_decode on the gfx1201 wave32 WMMA loop) with
+        # prefetch_global_regs: rejected by both engines (a wave64 MFMA loop).
+        spec, arch = _spec(19)
+        return replace(spec, prefetch_global_regs=True), arch
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1646,6 +1664,8 @@ def _reg_knob_spec(idx: int):
 #   105: dtl with pgr: rejected by both engines
 #   106: fp16 patch + dtl + chiplet, 64x64x32 (tile_k 32: 4 chunks per A row, so
 #       the A swizzle mask is r & 3), 2x2 warps, mem
+#   107: config 19 (gfx1201 wave32 WMMA uniform_k_decode) with
+#       prefetch_global_regs: rejected by both engines
 _PATCH_P = dict(N=1, Hi=16, Wi=16, C=64, K=64, Y=2, X=2, sH=2, sW=2)
 _BF16 = ConvDataSpec("bf16", "bf16", "bf16")
 

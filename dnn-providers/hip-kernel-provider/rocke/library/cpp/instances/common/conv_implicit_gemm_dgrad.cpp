@@ -602,6 +602,8 @@ static bool _dgrad_pgr_reason(const rocke_dgrad_conv_spec_t* s, char* reason, si
     const bool wavelet = s->pipeline && strcmp(s->pipeline, "wavelet") == 0;
     if(!s->uniform_k_decode)
         why = "prefetch_global_regs needs the uniform_k_decode loop";
+    else if(s->wave_size != 64)
+        why = "prefetch_global_regs is a wave64 MFMA K loop (not the wave32 WMMA loop)";
     else if(s->async_dma || s->unroll_k || wavelet)
         why = "prefetch_global_regs is not supported with async_dma, unroll_k or wavelet";
     else if(s->tap_outer_k || s->dy_halo)

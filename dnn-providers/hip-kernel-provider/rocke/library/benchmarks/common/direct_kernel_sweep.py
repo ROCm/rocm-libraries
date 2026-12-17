@@ -37,7 +37,6 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
-import os
 import struct
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -546,6 +545,54 @@ def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
     return DirectPlan(identity, (main, fold), {"ws": ws_bytes}), "ok"
 
 
+@dataclass(frozen=True)
+class PlanOptions:
+    """Which extra plans :func:`direct_plans` offers beside each cached
+    kernel's own (all WIP, python only). The sweep's CLI sets them
+    (``benchmark_direct_conv.py --no-dgrad-via-fwd`` ...)."""
+
+    #: serve a dense stride-1 dgrad with every cached forward kernel as well (on
+    #: gfx950 only, where it is validated)
+    dgrad_via_fwd: bool = True
+    #: dgrad via forward runs the tiled filter transpose where it is cached
+    tiled_transpose: bool = True
+    #: rr dgrad via forward formats the dgrad's own filter (no transpose)
+    #: where that helper is cached
+    rr_wfmt_dg: bool = True
+    #: run a 1xS stride-1 forward with no row padding as the Sx1 forward over
+    #: [N*H, W, 1, C] (the same bytes), on the width-1 (unfolded) tiles
+    fold_1d: bool = True
+    #: also serve a 1xN wgrad on a one-row image with the cached Nx1 kernels
+    wgrad_exchange_hw: bool = True
+    #: also serve a 1xN wgrad (no row padding, stride 1) as one image of N*H rows
+    wgrad_fold_n: bool = True
+    #: the folded wgrad's fold writes the 16-bit dW itself where the cache has
+    #: that fold (the provider's way of running a 16-bit wgrad)
+    wgrad_fold16: bool = False
+
+
+DEFAULT_PLAN_OPTIONS = PlanOptions()
+
+
+def rr_narrow_output_reason(variant: str, problem, knobs: dict) -> str:
+    """Why the sweep does not offer an rr forward binary for ``problem``
+    (``""``: it does). A selection preference, not a validity rule: a 3x1
+    rr kernel without ``unfold`` computes a narrow output correctly, but
+    an output of at most 8 columns leaves most of its 32-column tile idle,
+    and the ``unfold`` form (32 images per tile) serves those layers."""
+    if (
+        variant == _FWD_RR_MFMA
+        and problem.KW == 1
+        and not knobs.get("unfold")
+        and problem.Wo <= 8
+    ):
+        return (
+            f"output width {problem.Wo} leaves most of the 32-column rr tile "
+            "idle (the unfold form serves it)"
+        )
+    return ""
+
+
 def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
@@ -574,6 +621,7 @@ def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
             direct_storage_dtype(identity.dtype_a),
             direction=direction,
             dw16="dw16" in buffers,
+            spec=spec,
         ),
         grid=grid,
         block=block,
@@ -621,6 +669,7 @@ def plan_for(
     meta: dict,
     problem,
     arch: str,
+    options: PlanOptions = DEFAULT_PLAN_OPTIONS,
 ) -> Tuple[Optional[DirectPlan], str]:
     """Launch plan for one cached kernel on ``problem``, or ``(None, why)``.
 
@@ -648,6 +697,9 @@ def plan_for(
                 cache, identity, hsaco_path, meta, problem, arch, knobs, chunks
             )
     why = tf32_narrow_reason(variant, problem, knobs, arch)
+    if why:
+        return None, why
+    why = rr_narrow_output_reason(variant, problem, knobs)
     if why:
         return None, why
     spec, why = direct_spec_for_problem(
@@ -784,7 +836,7 @@ def plan_for(
         if entry is None:
             return None, "missing cached wgrad fold (rebuild the cache)"
         out = "dw"
-        if os.environ.get("ROCKE_WGRAD_HONEST") == "1" and identity.dtype_a in (
+        if options.wgrad_fold16 and identity.dtype_a in (
             "fp16",
             "bf16",
         ):
@@ -1226,9 +1278,15 @@ def _reads_krsc_dgrad_filter(identity) -> bool:
 
 
 def direct_plans(
-    cache: KernelCache, problem, direction: str, arch: str, dgrad_filter: bool = False
+    cache: KernelCache,
+    problem,
+    direction: str,
+    arch: str,
+    dgrad_filter: bool = False,
+    options: PlanOptions = DEFAULT_PLAN_OPTIONS,
 ) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
-    """Launch plans for every cached kernel that can run ``problem``.
+    """Launch plans for every cached kernel that can run ``problem``, and the
+    extra plans ``options`` turns on.
 
     Returns ``(plans, rejected)``; ``rejected`` pairs each capability-matching
     kernel that failed the per-shape re-validation with the reason, so an
@@ -1256,36 +1314,31 @@ def direct_plans(
             continue
         if _reads_krsc_dgrad_filter(identity) != dgrad_filter:
             continue
-        plan, why = plan_for(cache, identity, hsaco_path, meta, problem, arch)
+        plan, why = plan_for(cache, identity, hsaco_path, meta, problem, arch, options)
         if plan is None:
             rejected.append((identity, why))
         else:
             plans.append(plan)
-    if direction == "dgrad" and DGRAD_VIA_FWD and arch == "gfx950":
-        via, via_rejected = dgrad_via_fwd_plans(cache, problem, arch)
+    if direction == "dgrad" and options.dgrad_via_fwd and arch == "gfx950":
+        via, via_rejected = dgrad_via_fwd_plans(cache, problem, arch, options)
         plans += via
         rejected += via_rejected
-    if direction == "fwd" and FOLD_1D:
+    if direction == "fwd" and options.fold_1d:
         fp = folded_1d_problem(problem)
         if fp is not None:
-            fplans, _ = direct_plans(cache, fp, "fwd", arch)
+            fplans, _ = direct_plans(cache, fp, "fwd", arch, options=options)
             plans += [p for p in fplans if p.identity.algorithm in FOLD_1D_FAMILIES]
-    xp = exchanged_hw_problem(problem) if WGRAD_EXCHANGE_HW else None
+    xp = exchanged_hw_problem(problem) if options.wgrad_exchange_hw else None
     if direction == "wgrad" and xp is not None:
-        via, via_rejected = direct_plans(cache, xp, "wgrad", arch)
+        via, via_rejected = direct_plans(cache, xp, "wgrad", arch, options=options)
         plans += via
         rejected += via_rejected
-    fn = folded_n_wgrad_problem(problem) if WGRAD_FOLD_N else None
+    fn = folded_n_wgrad_problem(problem) if options.wgrad_fold_n else None
     if direction == "wgrad" and fn is not None:
-        via, via_rejected = direct_plans(cache, fn, "wgrad", arch)
+        via, via_rejected = direct_plans(cache, fn, "wgrad", arch, options=options)
         plans += via
         rejected += via_rejected
     return plans, rejected
-
-
-#: WIP (python only): also serve a 1xN wgrad (no row padding, stride 1) as one
-#: image of N*H rows (ROCKE_WGRAD_FOLD_N=0 turns it off).
-WGRAD_FOLD_N = os.environ.get("ROCKE_WGRAD_FOLD_N", "1") != "0"
 
 
 def folded_n_wgrad_problem(problem):
@@ -1311,10 +1364,6 @@ def folded_n_wgrad_problem(problem):
     return replace(p, N=1, H=p.N * p.H)
 
 
-#: WIP (python only): run a 1xS stride-1 forward with no
-#: row padding as the Sx1 forward over [N*H, W, 1, C] (the same bytes), on the
-#: width-1 (unfolded) tiles (ROCKE_FOLD_1D=0 turns it off).
-FOLD_1D = os.environ.get("ROCKE_FOLD_1D", "1") != "0"
 FOLD_1D_FAMILIES = ("direct_fwd_rr_mfma",)
 
 
@@ -1341,11 +1390,6 @@ def folded_1d_problem(problem):
     )
 
 
-#: WIP (python only): also serve a 1xN wgrad on a one-row image with the
-#: cached Nx1 kernels (ROCKE_WGRAD_EXCHANGE_HW=0 turns it off).
-WGRAD_EXCHANGE_HW = os.environ.get("ROCKE_WGRAD_EXCHANGE_HW", "1") != "0"
-
-
 def exchanged_hw_problem(problem):
     """``problem`` with H and W (and the filter's and padding's axes) swapped,
     when that is the same bytes: one input row (H = 1) under a 1xN filter
@@ -1366,17 +1410,6 @@ def exchanged_hw_problem(problem):
     return replace(p, H=p.W, W=1, KH=p.KW, KW=1, PAD=pw, pad_w=-1 if pw == 0 else 0)
 
 
-#: WIP (python only): serve a dense stride-1 dgrad with
-#: every cached forward kernel as well, on gfx950 only, where it is validated
-#: (ROCKE_DGRAD_VIA_FWD=0 turns it off).
-DGRAD_VIA_FWD = os.environ.get("ROCKE_DGRAD_VIA_FWD", "1") != "0"
-
-
-#: WIP: dgrad via forward runs the tiled filter transpose where it is cached
-#: (ROCKE_TILED_TRANSPOSE=0 turns it off).
-TILED_TRANSPOSE = os.environ.get("ROCKE_TILED_TRANSPOSE", "1") != "0"
-
-
 def transpose_rtc_caps(problem) -> DirectCaps:
     """The caps the runtime-channel weight transpose of ``problem``'s filter
     is cached under (it bakes the filter alone; the flip ignores dilation)."""
@@ -1386,7 +1419,10 @@ def transpose_rtc_caps(problem) -> DirectCaps:
 
 
 def dgrad_via_fwd_plans(
-    cache: KernelCache, problem, arch: str
+    cache: KernelCache,
+    problem,
+    arch: str,
+    options: PlanOptions = DEFAULT_PLAN_OPTIONS,
 ) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
     """A stride-1 dgrad (dense, grouped or depthwise) as a forward over dY: the runtime-channel
     transpose writes the flipped, C/K-swapped filter into ``ws_t``, then any
@@ -1402,11 +1438,11 @@ def dgrad_via_fwd_plans(
     if tp.PAD < 0 or tp.pad_w < -1:
         return [], []
     dtype = getattr(problem, "dtype", DIRECT_DTYPE)
-    fplans, rejected = direct_plans(cache, tp, "fwd", arch)
+    fplans, rejected = direct_plans(cache, tp, "fwd", arch, options=options)
     out = []
     # WIP: forward kernels that read the dgrad's own filter need no transpose
     # (served also when no filter transpose is cached)
-    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True)
+    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True, options=options)
     for fp in wplans:
         if "ws_t" in fp.workspaces:
             continue
@@ -1420,7 +1456,7 @@ def dgrad_via_fwd_plans(
     # channel counts take it, else the per-element one
     tkn = (
         {"tiled": True}
-        if TILED_TRANSPOSE
+        if options.tiled_transpose
         and problem.cpg % 8 == 0
         and problem.kpg % 8 == 0
         and dtype in ("fp16", "bf16")
@@ -1467,7 +1503,7 @@ def dgrad_via_fwd_plans(
     for fp in fplans:
         if "ws_t" in fp.workspaces:
             continue
-        dgp = _rr_dg_plan(cache, fp, tp)
+        dgp = _rr_dg_plan(cache, fp, tp, options)
         if dgp is not None:
             out.append(dgp)
             continue
@@ -1490,11 +1526,17 @@ def dgrad_via_fwd_plans(
     return out, rejected
 
 
-def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
+def _rr_dg_plan(
+    cache: KernelCache, fp: DirectPlan, tp, options: PlanOptions
+) -> Optional[DirectPlan]:
     """WIP: an rr forward plan of the dgrad-transposed problem ``tp`` with its
     weight format swapped for the ``dg`` form, which reads the dgrad's own
     filter: two launches, no filter transpose. None when that is not cached."""
-    if fp.identity.algorithm != _FWD_RR_MFMA or not RR_WFMT_DG or tp.groups != 1:
+    if (
+        fp.identity.algorithm != _FWD_RR_MFMA
+        or not options.rr_wfmt_dg
+        or tp.groups != 1
+    ):
         return None  # (the dg format reads a dense filter)
     fmt, conv = fp.steps
     launching = fp.identity
@@ -1523,11 +1565,6 @@ def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
         ),
     )
     return DirectPlan(fp.identity, (fmt, conv), dict(fp.workspaces), fp.zeroed)
-
-
-#: WIP: rr dgrad via forward formats the dgrad's own filter (no transpose)
-#: where that helper is cached (ROCKE_RR_WFMT_DG=0 turns it off).
-RR_WFMT_DG = os.environ.get("ROCKE_RR_WFMT_DG", "1") != "0"
 
 
 def launch_values(

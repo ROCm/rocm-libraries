@@ -89,7 +89,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from benchmarks.common import batched_timing, case_results
+from benchmarks.common import batched_timing, case_results, conv_fill
 
 _SCRIPT_DIR = Path(__file__).parent
 
@@ -264,6 +264,7 @@ def _build_mode_args(args) -> list[str]:
     if args.early_stop_after is not None:
         a += ["--early-stop-after", str(args.early_stop_after)]
     a += ["--timing", args.timing]
+    a += conv_fill.forwarded_args(args)
     # Both scripts take the fast-ranking flags with the same names and the
     # same defaults (they share benchmarks.common.batched_timing), so a knob
     # is forwarded only when it was given and the scripts' own default stands
@@ -660,6 +661,7 @@ def main() -> int:
     )
 
     case_results.add_results_arg(parser, merged=True)
+    conv_fill.add_argument(parser)
     case_results.add_skip_measured_arg(parser)
 
     parser.add_argument(
@@ -882,6 +884,8 @@ def main() -> int:
             direct_args += ["--results", rows_direct]
             implicit_args += ["--results", rows_implicit]
             winograd_args += ["--results", rows_winograd]
+            for sweep_args in (direct_args, implicit_args, winograd_args):
+                sweep_args += ["--runners-up", str(args.runners_up)]
         if args.skip_measured:
             # Each sweep skips what *it* already recorded: a run killed
             # between two of them has the case on some sides only, and

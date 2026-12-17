@@ -776,8 +776,10 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
  *
  *  The dgrad form (not fwd) is grouped too on the wave64 MFMA (cpg = kpg
  *  a multiple of 8), and runs stride 2 over the zero-upsampled dY (wave64
- *  MFMA, an even block_h). Both are numerically checked against an fp32
- *  reference on gfx950 by library/tests/test_conv_gfx950_wip_cells_numeric.py.
+ *  MFMA, an even block_h). library/tests/test_conv_dgrad_depthwise_windowed.py
+ *  checks the depthwise stride-1 dgrad and the forward forms against an fp32
+ *  reference on gfx950; the grouped and stride-2 dgrad forms have no numeric
+ *  test there yet.
  *
  *  AOT: with fwd=False, takes the direct dgrad kernarg block (N, H, W, Ho, Wo,
  *  groups and the dY/dX strides are runtime); with fwd=True, the rotated

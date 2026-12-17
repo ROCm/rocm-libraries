@@ -474,11 +474,13 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         if(instance && instance->direct && dgrad::isHelperVariant(instance->direct->variant)
            && (prepared->dtype == "fp16" || prepared->dtype == "bf16"))
         {
-            helperRegistry().add(helperKey(kernel, prepared->dtype, *instance->direct), kernel);
+            helperRegistry().add(
+                helperKey(kernel, prepared->dtype, *instance->direct), kernel, prepared);
         }
         else if(!instance && isTableUpload(kernel, E.target))
         {
-            tableUploadRegistry().add(TableUploadKey{archiveOf(kernel), kernel.dispatchId}, kernel);
+            tableUploadRegistry().add(
+                TableUploadKey{archiveOf(kernel), kernel.dispatchId}, kernel, prepared);
         }
         else if(!instance)
         {

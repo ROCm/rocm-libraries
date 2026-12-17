@@ -186,9 +186,11 @@ extern "C" {
  *     rocke_gfx950_dense_runtime_args_t holds 23 items (the 12 dense strides
  *     follow the shape kernargs), which changes their sizes, and
  *     rocke_attention_dense_check_kv_segments takes the additive bias.
- * 24: rocke_implicit_gemm_conv_spec_t gained prefetch_global_regs in its old
- *     tail padding: size unchanged, but an old caller leaves that byte unset.
- *     rocke_dgrad_conv_spec_t gained prefetch_global_regs in its old tail
+ * 24: rocke_implicit_gemm_conv_spec_t gained prefetch_global_regs and patch in
+ *     its old tail padding: size unchanged (336 bytes on x86-64), but an old
+ *     caller leaves those bytes unset; rocke_direct_depthwise_spatial_spec_t
+ *     gained block_h at its end, which changes its size (80 to 88 bytes on
+ *     x86-64). rocke_dgrad_conv_spec_t gained prefetch_global_regs in its old tail
  *     padding, then lds_frag_window and stage_ab_sequential at its end, which
  *     changes its size. The direct wgrad specs gained their WIP knobs
  *     at their end: rocke_dw_wgrad_fold_spec_t out, rocke_dw_wgrad_lds_spec_t

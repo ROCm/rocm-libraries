@@ -768,3 +768,18 @@ def test_without_rocke_root_the_tool_binds_the_in_repo_tree(tmp_path, monkeypatc
     # An explicit root wins.
     other = _bound_root(monkeypatch, tool, "_bind_rocke", argv + ["--rocke-root", "/x"])
     assert other == Path("/x")
+
+
+def test_every_prefetch_global_regs_twin_is_refused_by_name(gfx950_identities):
+    """The gfx950 dgrad sweep builds a register-prefetch twin of plain-loop
+    kernels (DgradConvSpec.prefetch_global_regs), which no packaged field
+    carries: each would package as its plain sibling with the same engine
+    knobs. Every such twin of a packaged identity is refused by name."""
+    implicit = [i for i in gfx950_identities if i["algorithm"] == "implicit_gemm"]
+    assert implicit
+    for identity in implicit:
+        assert not identity.get("prefetch_global_regs"), identity
+        twin = {**copy.deepcopy(identity), "prefetch_global_regs": True}
+        spec, why = tool.instance_spec(twin)
+        assert spec is None, twin
+        assert "prefetch_global_regs=True is not packaged" in why, why

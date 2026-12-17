@@ -40,6 +40,7 @@ from rocke.helpers.spec import ceil_div
 from kernels.common.conv_direct_grouped import (
     I32_MAX,
     DirectConvProblem,
+    direct_lds_dma_mfma_caps_reason,
     _io_type,
     _mfma,
     _trunc_f32,
@@ -218,6 +219,15 @@ def build_fwd_rowstream_mfma(
         return b.const_i32(v)
 
     c0 = ci(0)
+    # Out-of-range sentinel (CDNA3 / CDNA4 ISA §9.1.5.1, Range Checking): a
+    # raw buffer access (stride 0) is out of range when its VGPR + instruction
+    # offset is >= num_records; loads then return zero, stores and atomics are
+    # dropped. The SGPR offset (soffset) is not part of that check, so a lane is
+    # masked by putting this sentinel in its VGPR offset (never in soffset,
+    # which the check leaves out), and an in-range lane's VGPR +
+    # soffset stays inside the tensor by construction (the validator's i32 byte
+    # bounds). Loads to LDS (§9.1.9; the 16-byte form is CDNA4's) take the same
+    # check: an out-of-range lane writes zero into LDS.
     oob = ci(I32_MAX)
     H, W = params["p_Hi"], params["p_Wi"]
 

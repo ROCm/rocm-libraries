@@ -28,6 +28,8 @@ import json
 import math
 from dataclasses import asdict, dataclass, field
 
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
+
 __all__ = [
     "DIRECT_PROBLEM_CAPABILITY_ATTRS",
     "IDENTITY_CAPABILITY_FIELDS",
@@ -42,7 +44,7 @@ __all__ = [
 
 # The per-axis workgroup-count cap the validators enforce (gridDim y/z on
 # AMD; x is capped the same way for symmetry with is_valid_spec_for_problem).
-_MAX_GRID_DIM = 65535
+_MAX_GRID_DIM = HIP_GRID_YZ_MAX
 
 # The convolution directions an identity names (``KernelIdentity.direction``,
 # the first token of its label).
@@ -144,9 +146,9 @@ class KernelIdentity:
     # Left out of the hash while False, like ws_replicas, so identities that
     # predate the field keep their hash and their cache entries.
     prefetch_addr: bool = False
-    # fwd and wgrad (ImplicitGemmConvSpec / WgradConvSpec.prefetch_global_regs):
-    # the register-prefetch K loop. Left out of the hash while False, like
-    # prefetch_addr.
+    # fwd, dgrad and wgrad (ImplicitGemmConvSpec / DgradConvSpec /
+    # WgradConvSpec.prefetch_global_regs): the register-prefetch K loop. Left
+    # out of the hash while False, like prefetch_addr.
     prefetch_global_regs: bool = False
     # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
     # decode K loop. Left out of the hash while False, like prefetch_addr.

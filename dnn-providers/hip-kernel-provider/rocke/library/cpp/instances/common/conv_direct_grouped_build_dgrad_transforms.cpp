@@ -589,10 +589,12 @@ rocke_kernel_def_t* rocke_build_direct_transpose_weights_dgrad_new(
             return NULL;
         if(spec->tiled)
         {
+            /* named from what the body bakes: the filter extent and dtype */
             snprintf(name,
                      sizeof name,
-                     "direct_transpose_weights_dgrad_%s_rtc_t64%s",
-                     short_buf,
+                     "direct_transpose_weights_dgrad_r%ds%d_rtc_t64%s",
+                     (int)spec->problem.KH,
+                     (int)spec->problem.KW,
                      dconv_xform_dtype_tag(spec->problem.dtype));
             if(rocke_ir_builder_init(b, name) != ROCKE_OK)
                 return NULL;

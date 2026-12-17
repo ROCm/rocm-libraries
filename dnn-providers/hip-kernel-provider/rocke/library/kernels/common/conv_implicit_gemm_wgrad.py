@@ -104,7 +104,7 @@ from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.pipeline import SoftwarePipeline
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import kernel_name_join, require_bool_fields
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from rocke.helpers.tensor_view import make_buffer_resource
 from rocke.helpers.transforms import (
     TensorDescriptor,
@@ -446,7 +446,12 @@ def wgrad_ws_replicas(ws_replicas: int) -> int:
     when it is unset (``0``; identities and catalog rows that predate the
     field were all built with the default). The one statement of that rule;
     the provider's C++ mirror is ``effectiveWsReplicas``
-    (``ConvWgradAotGeometry.hpp``)."""
+    (``ConvWgradAotGeometry.hpp``). A negative count is refused, not read as
+    unset."""
+    if ws_replicas < 0:
+        raise ValueError(
+            f"ws_replicas must be >= 0 (0: the default), got {ws_replicas}"
+        )
     return ws_replicas or _DEFAULT_WS_REPLICAS
 
 
@@ -710,10 +715,9 @@ class WgradConvSpec:
     streamk_ctas: int = -1
 
     def __post_init__(self) -> None:
-        # The flag changes the emitted kernel, so a non-bool ("false", 1,
-        # numpy.bool_) is refused rather than read by truthiness. The C++
-        # binding refuses the same values with the same text (dict_spec_flag).
-        require_bool_fields(self, "prefetch_global_regs")
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
 
     @property
     def block_size(self) -> int:

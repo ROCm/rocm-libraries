@@ -7844,6 +7844,7 @@ def lower_kernel_to_llvm(
     *,
     llvm_flavor: Optional[str] = None,
     arch: Optional[str] = None,
+    backend: Optional[str] = None,
 ) -> str:
     """Return the AMDGPU LLVM IR text for the given kernel.
 
@@ -7858,8 +7859,12 @@ def lower_kernel_to_llvm(
     is no default target, and omitting it raises.
 
     Backend dispatch: this is the single chokepoint every Python-authored
-    kernel funnels through. The active backend is resolved (explicit env
-    ``ROCKE_BACKEND`` -> default) by :func:`rocke.core.backend.resolve_backend`:
+    kernel funnels through. ``backend`` (``"python"`` / ``"cpp"`` / ``"both"``)
+    selects the backend for this call; unset, :func:`rocke.core.backend.resolve_backend`
+    takes the ``ROCKE_BACKEND`` environment variable, then the package default
+    (``"cpp"``). An explicit value is passed straight down (``ROCKE_BACKEND`` is
+    never mutated, so concurrent calls with different backends are safe) and is
+    validated like the env var: an unknown name raises ``BackendError``:
 
       - ``"python"`` lowers natively (the historical, byte-identical path);
       - ``"cpp"`` serializes the kernel and lowers it through the C++ engine
@@ -7889,4 +7894,5 @@ def lower_kernel_to_llvm(
         llvm_flavor=llvm_flavor,
         arch=arch,
         python_lower=_lower_kernel_to_llvm_python,
+        backend=backend,
     )

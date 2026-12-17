@@ -22,6 +22,7 @@ A compiler update that only rebuilds the code objects moves neither fingerprint.
 from __future__ import annotations
 
 import copy
+import importlib
 import json
 import sys
 from pathlib import Path
@@ -539,6 +540,70 @@ class TestShippedRankers:
             for p in heuristics.rglob("heuristic.uhd.json")
         }
         for arch, ids in config.engine.heuristics["sort_kernel_catalog"].items():
+            missing = sorted(set(ids) - installed)
+            assert not missing, f"{arch}: {missing} bound but not under {heuristics}"
+
+
+# ---------------------------------------------------------------------------
+# the shipped rankers of engines whose generator config a tool emits at build time
+# (no committed configs/*.yaml): the tool states the binding and the trained catalog
+# ---------------------------------------------------------------------------
+
+#: Tools under tools/ whose build_config binds a trained ranker: each exposes
+#: PRODUCT_ENGINE, engine_slug, TRAINED_RANKERS and TRAINED_CATALOG_SHA256.
+_GENERATED_SELECTIONS = ["make_gfx942_conv_wgrad_aot_config"]
+
+
+@pytest.mark.parametrize("tool_name", _GENERATED_SELECTIONS)
+class TestShippedGeneratedRankers:
+    @pytest.fixture
+    def tool(self, tool_name):
+        return importlib.import_module(tool_name)
+
+    @pytest.fixture
+    def bundle(self, tool) -> Path:
+        return _DESCRIPTORS / "rocKE" / tool.engine_slug(tool.PRODUCT_ENGINE)
+
+    def test_every_bound_arch_records_its_trained_catalog(self, tool):
+        assert tool.TRAINED_RANKERS, f"{tool.__name__} binds no ranker: drop it here"
+        missing = sorted(set(tool.TRAINED_RANKERS) - set(tool.TRAINED_CATALOG_SHA256))
+        assert not missing, (
+            f"{tool.PRODUCT_ENGINE} binds sort_kernel_catalog for {missing} without a "
+            f"TRAINED_CATALOG_SHA256 entry in {tool.__name__}."
+        )
+
+    def test_trained_on_the_shipped_catalog(self, tool, bundle):
+        kdps = sorted((bundle / "artifacts").glob("*.kdp.json"))
+        if not kdps:
+            pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {bundle}")
+        # The engine's packs are shards of one catalog: the ranker ranks all of them.
+        shipped = catalog_fingerprints(json.loads(k.read_text()) for k in kdps)
+        for arch, trained in tool.TRAINED_CATALOG_SHA256.items():
+            assert shipped == trained, (
+                f"{tool.PRODUCT_ENGINE}'s {arch} ranker(s) {tool.TRAINED_RANKERS[arch]} "
+                f"were trained on catalog {trained}, but its KDPs are now {shipped}: "
+                f"retrain on the new catalog (hipdnn-uhd skill) and record the new "
+                f"fingerprint in {tool.__name__}, or remove the binding."
+            )
+
+    def test_the_shipped_ued_binds_the_configured_ids(self, tool, bundle):
+        ued = json.loads(
+            (bundle / f"{tool.engine_slug(tool.PRODUCT_ENGINE)}.ued.json").read_text()
+        )
+        for arch, ids in tool.TRAINED_RANKERS.items():
+            assert ued["sort_kernel_catalog"].get(arch) == ids
+
+    def test_each_bound_id_is_installed(self, tool, bundle):
+        heuristics = bundle / "heuristics"
+        if not heuristics.is_dir():
+            pytest.skip(
+                f"heuristic models not in this checkout (dvc pull): {heuristics}"
+            )
+        installed = {
+            json.loads(p.read_text())["id"]
+            for p in heuristics.rglob("heuristic.uhd.json")
+        }
+        for arch, ids in tool.TRAINED_RANKERS.items():
             missing = sorted(set(ids) - installed)
             assert not missing, f"{arch}: {missing} bound but not under {heuristics}"
 

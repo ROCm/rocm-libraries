@@ -1390,7 +1390,9 @@ def emit_prefetch_global_regs_kloop(
     iteration's carried values. Both barriers are LDS-only: a full barrier
     would wait for those reads too. The reads issued in the last iteration
     lie past ``k_hi`` and are never stored (past the tensor they read zero:
-    buffer loads).
+    buffer loads, whose VGPR offset at or past num_records is out of range,
+    CDNA3 / CDNA4 ISA §9.1.5.1; a last tile inside the tensor reads live
+    data that is never stored).
 
     Shared by the forward (``ImplicitGemmConvSpec.prefetch_global_regs``) and
     wgrad (``WgradConvSpec.prefetch_global_regs``) builders; each keeps the
