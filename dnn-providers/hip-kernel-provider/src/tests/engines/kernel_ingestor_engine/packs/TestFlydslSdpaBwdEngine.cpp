@@ -672,14 +672,17 @@ TEST(TestFlydslSdpaBwdMergedGraph, EN1DeclinesAHeadSizeNoMergedObjectCovers)
         shape.headDimV = v;
         return specOf(shape);
     };
-    // The shared matcher serves both; the merged table (tiles 32 to 256) covers neither.
-    for(const int64_t headDim : {100, 288})
+    // The shared matcher serves both; the merged engine declines >128 unless an exact 32-step
+    // tile in (128, 256], while accepting <=128 (including D=72/80 and unequal dims).
+    for(const int64_t headDim : {144, 288})
     {
         ASSERT_TRUE(
             std::holds_alternative<SdpaBwdProblem>(matchSdpaBwdSpec(atDim(headDim, headDim))));
         EXPECT_FALSE(graphMatch(atDim(headDim, headDim)).has_value()) << headDim;
     }
-    EXPECT_FALSE(graphMatch(atDim(64, 40)).has_value());
+    EXPECT_FALSE(graphMatch(atDim(160, 128)).has_value());
+    EXPECT_TRUE(graphMatch(atDim(80, 80)).has_value());
+    EXPECT_TRUE(graphMatch(atDim(100, 100)).has_value());
     EXPECT_TRUE(graphMatch(atDim(96, 96)).has_value());
     EXPECT_TRUE(graphMatch(atDim(224, 224)).has_value());
     EXPECT_TRUE(graphMatch(atDim(256, 256)).has_value());
@@ -1329,6 +1332,99 @@ TEST(TestFlydslSdpaBwdMergedKernel, ScoresAnObjectByItsPriority)
     second.priority = 4000;
     EXPECT_EQ(scoreKernel(MERGED, fixture.context(), makeRow(first), *bound), 7.0);
     EXPECT_EQ(scoreKernel(MERGED, fixture.context(), makeRow(second), *bound), 4000.0);
+}
+
+TEST(TestFlydslSdpaBwdMergedKernel, PrefersMfma16WaveCountBySeqLen)
+{
+    auto mfma16Row = [](int64_t nw) {
+        RowSpec r = plainRow();
+        r.blockThreads = 64 * nw;
+        r.blockKv = 16 * nw;
+        r.blockM = 16 * nw;
+        return makeRow(r);
+    };
+    const auto scoreAt = [&](int64_t sq, int64_t skv, int64_t nw, const char* arch = "gfx942") {
+        Shape shape;
+        shape.seqQ = sq;
+        shape.seqKv = skv;
+        auto props = testDeviceProperties();
+        props.gcnArchName = arch;
+        const GraphFixture fixture(buildSdpaBwdGraph(specOf(shape)), std::move(props));
+        const auto bound = matchesGraph(MERGED, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        return scoreKernel(MERGED, fixture.context(), mfma16Row(nw), *bound);
+    };
+    EXPECT_GT(scoreAt(8, 8, 1), scoreAt(8, 8, 2));
+    EXPECT_GT(scoreAt(8, 4096, 1), scoreAt(8, 4096, 4));
+    EXPECT_GT(scoreAt(64, 64, 2), scoreAt(64, 64, 4));
+    EXPECT_GT(scoreAt(77, 77, 2), scoreAt(77, 77, 4));
+    EXPECT_GT(scoreAt(128, 128, 4), scoreAt(128, 128, 2));
+    EXPECT_EQ(scoreAt(8, 8, 1, "gfx950"), scoreAt(8, 8, 2, "gfx950"));
+}
+
+TEST(TestFlydslSdpaBwdMergedKernel, PrefersGfx950SmallTileAndD80ForTinySeq)
+{
+    auto nw2Mr16 = [](int64_t tile, int64_t padded) {
+        RowSpec r = plainRow(tile);
+        r.padded = padded;
+        r.blockThreads = 128;
+        r.blockKv = 32;
+        r.blockM = 64;
+        auto k = makeRow(r);
+        k.metadata["mfma_rows"] = int64_t{16};
+        return k;
+    };
+    auto nw4Mr32 = [](int64_t tile, int64_t padded) {
+        RowSpec r = plainRow(tile);
+        r.padded = padded;
+        r.blockThreads = 256;
+        r.blockKv = 64;
+        r.blockM = 128;
+        auto k = makeRow(r);
+        k.metadata["mfma_rows"] = int64_t{32};
+        return k;
+    };
+    const auto scorePairForDims = [&](int64_t sq,
+                                      int64_t skv,
+                                      int64_t headDimQk,
+                                      int64_t headDimV,
+                                      int64_t tile,
+                                      int64_t padded) {
+        Shape shape;
+        shape.seqQ = sq;
+        shape.seqKv = skv;
+        shape.headDimQk = headDimQk;
+        shape.headDimV = headDimV;
+        const GraphFixture fixture(buildSdpaBwdGraph(specOf(shape)));
+        const auto bound = matchesGraph(MERGED, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        return std::pair{
+            scoreKernel(MERGED, fixture.context(), nw2Mr16(tile, padded), *bound),
+            scoreKernel(MERGED, fixture.context(), nw4Mr32(tile, padded), *bound),
+        };
+    };
+    const auto scorePair = [&](int64_t sq, int64_t skv, int64_t tile, int64_t padded) {
+        const int64_t dim = tile == 96 ? 80 : tile;
+        return scorePairForDims(sq, skv, dim, dim, tile, padded);
+    };
+    EXPECT_GT(scorePair(64, 64, 64, 0).first, scorePair(64, 64, 64, 0).second);
+    EXPECT_GT(scorePair(128, 128, 64, 0).first, scorePair(128, 128, 64, 0).second);
+    EXPECT_GT(scorePair(8, 4096, 32, 0).first, scorePair(8, 4096, 32, 0).second);
+    EXPECT_GT(scorePair(1024, 1024, 96, 1).first, scorePair(1024, 1024, 96, 1).second);
+    EXPECT_LT(scorePair(1024, 1024, 64, 0).first, scorePair(1024, 1024, 64, 0).second);
+
+    // Exact D=96 at long sequence: 4-wave mr=32 padded=0 (100.0) beats 2-wave mr=16 padded=1 (99.75),
+    // while D=80 (padded=1) still prefers 2-wave mr=16 (100.5 > 100.0).
+    const auto exact96Nw2 = scorePairForDims(1024, 1024, 96, 96, 96, 1).first;
+    const auto exact96Nw4 = scorePairForDims(1024, 1024, 96, 96, 96, 0).second;
+    EXPECT_DOUBLE_EQ(exact96Nw2, 99.75);
+    EXPECT_DOUBLE_EQ(exact96Nw4, 100.0);
+    EXPECT_LT(exact96Nw2, exact96Nw4);
+    const auto d80Nw2 = scorePairForDims(1024, 1024, 80, 80, 96, 1).first;
+    const auto d80Nw4 = scorePairForDims(1024, 1024, 80, 80, 96, 0).second;
+    EXPECT_DOUBLE_EQ(d80Nw2, 100.5);
+    EXPECT_DOUBLE_EQ(d80Nw4, 100.0);
+    EXPECT_GT(d80Nw2, d80Nw4);
 }
 
 // ---------------------------------------------------------------------------
@@ -2347,11 +2443,24 @@ void expectRepeatLaunches(std::string_view engine, DataType dtype, int64_t headD
 {
     constexpr std::array<std::string_view, 3> SMOKE_CELLS{
         "plain q288k480", "dropout", "bias and dBias"};
+    const bool merged = engine == bwd::MERGED_ENGINE;
+    const bool hasBias = !merged || bwd::flydslMergedShipsBias();
+    const bool hasDropout = !merged || bwd::flydslMergedShipsDropout();
     size_t launched = 0;
+    size_t expectedSmoke = 0;
     for(const auto& cell : repeatLaunchCells(dtype, headDim))
     {
-        if(smoke
-           && std::find(SMOKE_CELLS.begin(), SMOKE_CELLS.end(), cell.label) == SMOKE_CELLS.end())
+        const bool inSmoke
+            = std::find(SMOKE_CELLS.begin(), SMOKE_CELLS.end(), cell.label) != SMOKE_CELLS.end();
+        if((cell.graph.bias && !hasBias) || (cell.graph.dropout > 0.0F && !hasDropout))
+        {
+            continue;
+        }
+        if(inSmoke)
+        {
+            ++expectedSmoke;
+        }
+        if(smoke && !inSmoke)
         {
             continue;
         }
@@ -2362,7 +2471,8 @@ void expectRepeatLaunches(std::string_view engine, DataType dtype, int64_t headD
     // A renamed label would otherwise silently shrink the smoke subset.
     if(smoke)
     {
-        ASSERT_EQ(launched, SMOKE_CELLS.size());
+        ASSERT_GT(expectedSmoke, 0U);
+        ASSERT_EQ(launched, expectedSmoke);
     }
 }
 
@@ -2485,6 +2595,15 @@ protected:
     TestGpuFlydslSdpaBwdMergedBroadcastDbias()
         : FlydslSdpaBwdDevice(bwd::MERGED_OPS)
     {
+    }
+
+    void SetUp() override
+    {
+        FlydslSdpaBwdDevice::SetUp();
+        if(!::testing::Test::IsSkipped() && !bwd::flydslMergedShipsBias())
+        {
+            GTEST_SKIP() << "this device's merged catalog ships no bias rows";
+        }
     }
 };
 
