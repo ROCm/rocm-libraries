@@ -68,8 +68,9 @@ struct ReadAheadStagedPolicy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
     static constexpr bool kReadAheadAnyK               = true;
 };
 // Example 55's -policy=readahead_splitk: cluster-fused split-K (MxGemmKernel::kClusterSplitK)
-// on the read-ahead loop with cluster barriers, without the L2 prefetch, an even K tile count per
-// split; and with kReadAheadAnyK, any K tile count per split.
+// on the read-ahead loop with cluster barriers, without the K-tile L2 prefetch (kReadAheadGl2Dist
+// 0), an even K tile count per split; and with kReadAheadAnyK, any K tile count per split. The
+// same flags as example 55's ReadAheadSplitKPolicy.
 struct ClusterSplitKPolicy : ReadAheadPolicy
 {
     static constexpr ck_tile::index_t kReadAheadGl2Dist = 0;

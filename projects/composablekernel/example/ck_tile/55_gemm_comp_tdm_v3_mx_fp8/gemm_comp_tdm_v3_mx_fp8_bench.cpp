@@ -48,9 +48,10 @@
 //                                 buffers, rows padded by 8 elements (TdmEpilogueStaged), for
 //                                 short, wide GEMMs. -tile / -cluster: 256x256x256 1x1 | 2x4.
 //               readahead_splitk  cluster-fused split-K for deep K with few output tiles: the
-//                                 read-ahead K loop with cluster barriers (early signal), no L2
-//                                 prefetch, 4x1 waves; -k_batch 2 | 4 splits of each tile run in
-//                                 the z dimension of the cluster (2 x 2 x k_batch workgroups),
+//                                 read-ahead K loop with cluster barriers (early signal), without
+//                                 the K-tile L2 prefetch of readahead_anyk, 4x1 waves; -k_batch
+//                                 2 | 4 splits of each tile run in the z dimension of the
+//                                 cluster (2 x 2 x k_batch workgroups),
 //                                 store their partial tiles into a workspace and sum them into C
 //                                 in the kernel (MxGemmKernel::kClusterSplitK; the example
 //                                 allocates the kernel's workspace and launches 2 x 2 x k_batch
@@ -174,9 +175,9 @@ struct ReadAheadAnyKPolicy : ReadAheadAnyKNoPrefetchPolicy
 {
     [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadGl2Dist = 4;
 };
-// -policy=readahead_splitk: the read-ahead K loop with cluster barriers (early signal), no L2
-// prefetch, an even K tile count per split, and cluster-fused split-K (the K splits of a tile in
-// the cluster's z, reduced in the kernel through a workspace).
+// -policy=readahead_splitk: the read-ahead K loop with cluster barriers (early signal), without
+// the K-tile L2 prefetch (kReadAheadGl2Dist 0), an even K tile count per split, and cluster-fused
+// split-K (the K splits of a tile in the cluster's z, reduced in the kernel through a workspace).
 struct ReadAheadSplitKPolicy : ReadAheadAnyKNoPrefetchPolicy
 {
     [[maybe_unused]] static constexpr bool kReadAheadAnyK = false;

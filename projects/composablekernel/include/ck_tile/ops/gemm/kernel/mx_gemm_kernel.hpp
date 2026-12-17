@@ -333,8 +333,11 @@ struct MxGemmKernel
      * orders the exchange; then split z loads row band z of the tile from the other splits'
      * slices, adds its own partial (still in LDS), and stores the band into C. No counter, no
      * zeroed C and no residency condition: the cluster's workgroups are co-scheduled. Needs the
-     * TDM epilogue (whose LDS staging it reuses), a row-major C, and the checks of
-     * IsSupportedArgument. With k_batch == 1 the kernel runs as without it.
+     * TDM epilogue (whose LDS staging it reuses) with a PassThrough AccElementwise, a row-major C,
+     * and the checks of IsSupportedArgument. The partial tiles are exchanged in C's type: each is
+     * rounded once before the fp32 sum (k_batch roundings, as with the atomic split-K). Launch
+     * with ClusterSize(k_batch); the kernel traps on a cluster without the k_batch z planes. With
+     * k_batch == 1 the kernel runs as without it.
      */
     static constexpr bool kClusterSplitK = []() {
         if constexpr(is_detected<has_cluster_split_k, MxGemmPipeline>{})
@@ -461,6 +464,18 @@ struct MxGemmKernel
                        std::is_same_v<CLayout, tensor_layout::gemm::RowMajor>),
                   "MX GEMM cluster-fused split-K: a TDM pipeline with TDM split-K, the TDM "
                   "epilogue, a row-major C and no D tensors");
+    // The splits stage their partial tiles through the epilogue's cast, which applies
+    // AccElementwise: a map other than the identity would be applied to every partial, not once
+    // to their sum.
+    static_assert(
+        []() {
+            if constexpr(kClusterSplitK)
+                return std::is_same_v<typename EpiloguePipeline::AccElementwise,
+                                      element_wise::PassThrough>;
+            else
+                return true;
+        }(),
+        "MX GEMM cluster-fused split-K: the epilogue's AccElementwise must be PassThrough");
 
     static constexpr index_t MXdlPackEff = MxGemmPipeline::MXdlPackEff;
     static constexpr index_t NXdlPackEff = MxGemmPipeline::NXdlPackEff;
@@ -899,6 +914,8 @@ struct MxGemmKernel
      *        split-K checks IsSupportedArgument applies to every MX split-K (a row-major A, K a
      *        multiple of WarpTile K * k_batch).
      * @details Rejects:
+     *          - every k_batch > 1 in a build without cluster launch
+     * (CK_TILE_ENABLE_CLUSTER_LAUNCH);
      *          - a k_batch the reduction does not take (IsClusterSplitKPieceCount): 2, 4, 8 or 16
      *            splits, with kclusterM * kclusterN * k_batch <= 16 (the splits of a tile are the
      *            z planes of its cluster, ClusterSize(k_batch)) and MPerBlock a multiple of
@@ -924,6 +941,11 @@ struct MxGemmKernel
         const auto aligned16 = [](const void* p) {
             return reinterpret_cast<std::uintptr_t>(p) % 16 == 0;
         };
+        if constexpr(!CK_TILE_ENABLE_CLUSTER_LAUNCH)
+        {
+            // (the splits are the z planes of a cluster launch)
+            return reject("requires cluster launch (CK_TILE_ENABLE_CLUSTER_LAUNCH)");
+        }
         if(!IsClusterSplitKPieceCount(kargs.k_batch))
         {
             return reject(
