@@ -329,7 +329,7 @@ struct OperationMetadata
     std::vector<Archetype> archetypes;
     std::map<std::string, Neighbourhood> neighbourhood;
 
-    /// Indices into `parameters`, each `mirror` target before its follower.
+    /// Indices into `parameters`, each `mirror` or `align_to` dependency before its dependent.
     std::vector<size_t> perturbationOrder;
     Mixture mixture;
 
@@ -1455,39 +1455,24 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
                     hood.alignTo = body.at("align_to").get<std::string>();
                 }
             }
-            if(body.contains("keep_above_align"))
-            {
-                if(!body.at("keep_above_align").is_boolean())
+            const auto& hoodBody = body;
+            const auto parseBool = [&hoodBody, &complain](const char* key, bool& out) {
+                if(!hoodBody.contains(key))
                 {
-                    complain("'keep_above_align' must be a boolean");
+                    return;
+                }
+                if(!hoodBody.at(key).is_boolean())
+                {
+                    complain(std::string("'") + key + "' must be a boolean");
                 }
                 else
                 {
-                    hood.keepAboveAlign = body.at("keep_above_align").get<bool>();
+                    out = hoodBody.at(key).get<bool>();
                 }
-            }
-            if(body.contains("tie_when_equal"))
-            {
-                if(!body.at("tie_when_equal").is_boolean())
-                {
-                    complain("'tie_when_equal' must be a boolean");
-                }
-                else
-                {
-                    hood.tieWhenEqual = body.at("tie_when_equal").get<bool>();
-                }
-            }
-            if(body.contains("when_equal"))
-            {
-                if(!body.at("when_equal").is_boolean())
-                {
-                    complain("'when_equal' must be a boolean");
-                }
-                else
-                {
-                    hood.whenEqual = body.at("when_equal").get<bool>();
-                }
-            }
+            };
+            parseBool("keep_above_align", hood.keepAboveAlign);
+            parseBool("tie_when_equal", hood.tieWhenEqual);
+            parseBool("when_equal", hood.whenEqual);
             if(hood.kind != Neighbourhood::Kind::MULTIPLE
                && (!hood.alignTo.empty() || hood.keepAboveAlign || hood.tieWhenEqual))
             {
@@ -1564,7 +1549,7 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
         }
     }
 
-    // A follower moves after what it follows, regardless of parsed key order.
+    // A dependent moves after what it mirrors or aligns to, regardless of parsed key order.
     {
         std::map<std::string, std::vector<std::string>> reads;
         for(const auto& [name, hood] : metadata.neighbourhood)
@@ -1575,15 +1560,42 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
             }
             if(hood.kind == Neighbourhood::Kind::MULTIPLE && !hood.alignTo.empty())
             {
-                // When the aligned-to parameter mirrors this one (e.g. groups mirrors C on
-                // depthwise anchors), this parameter moves first using the anchor's alignment and
-                // the mirror follows it; otherwise move after alignTo to read its perturbed value.
+                // When alignTo conditionally mirrors this parameter (e.g. groups mirrors C when
+                // equal), this parameter moves first: by base `of` on active-mirror anchors (where
+                // the mirror then follows), and by the anchor's alignTo value on non-mirroring
+                // anchors (where alignTo stays fixed). Otherwise move after alignTo to read its
+                // perturbed value.
                 const auto aligned = metadata.neighbourhood.find(hood.alignTo);
                 const bool alignedMirrorsThis
                     = aligned != metadata.neighbourhood.end()
                       && aligned->second.kind == Neighbourhood::Kind::MIRROR
                       && aligned->second.mirrors == name;
-                if(!alignedMirrorsThis)
+                if(alignedMirrorsThis)
+                {
+                    const auto& mirrorHood = aligned->second;
+                    if(!mirrorHood.whenEqual)
+                    {
+                        load.errors.push_back("parameter '" + name
+                                              + "' neighbourhood cannot align to '" + hood.alignTo
+                                              + "', which unconditionally mirrors it");
+                    }
+                    const bool hasNonUnitRatio = std::any_of(mirrorHood.ratios.begin(),
+                                                             mirrorHood.ratios.end(),
+                                                             [](double r) { return r != 1.0; });
+                    if(hasNonUnitRatio)
+                    {
+                        load.errors.push_back("parameter '" + name
+                                              + "' neighbourhood cannot align to '" + hood.alignTo
+                                              + "', whose mirror uses non-unit ratios");
+                    }
+                    if(hood.tieWhenEqual)
+                    {
+                        load.errors.push_back("parameter '" + name
+                                              + "' neighbourhood cannot set 'tie_when_equal' when '"
+                                              + hood.alignTo + "' mirrors it");
+                    }
+                }
+                else
                 {
                     reads[name].push_back(hood.alignTo);
                 }
@@ -1596,7 +1608,7 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
         }
         else
         {
-            load.errors.push_back("neighbourhood mirrors form a cycle among " + unresolved);
+            load.errors.push_back("neighbourhood dependencies form a cycle among " + unresolved);
         }
     }
 

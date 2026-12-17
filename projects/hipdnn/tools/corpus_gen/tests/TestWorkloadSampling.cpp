@@ -16,8 +16,11 @@
 #include <nlohmann/json.hpp>
 
 #include "OperationsDir.hpp"
+#include <cmath>
 #include <set>
 #include <string>
+#include <tuple>
+#include <vector>
 
 namespace hipdnn_corpus_gen
 {
@@ -29,6 +32,18 @@ OperationMetadata metadataFor(const std::string& json)
     auto load = parseOperationMetadata(nlohmann::json::parse(json));
     EXPECT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
     return load.metadata.value_or(OperationMetadata{});
+}
+
+void expectError(const std::string& json, const std::string& fragment)
+{
+    const auto load = parseOperationMetadata(nlohmann::json::parse(json));
+    EXPECT_FALSE(load.ok());
+    bool found = false;
+    for(const auto& error : load.errors)
+    {
+        found = found || error.find(fragment) != std::string::npos;
+    }
+    EXPECT_TRUE(found) << "expected an error mentioning '" << fragment << "'";
 }
 
 /// A cut-down convolution: two correlated extents, a mirror, and a categorical the archetypes
@@ -170,29 +185,24 @@ TEST(TestWorkloadSampling, AShippedMirrorFollowsThePerturbedValueWhateverOrderIt
 TEST(TestWorkloadSampling, AReferenceCycleIsRefusedAtLoad)
 {
     // A cycle cannot be drawn in any order.
-    const auto refusesCycle = [](const std::string& json) {
-        const auto load = parseOperationMetadata(nlohmann::json::parse(json));
-        EXPECT_FALSE(load.ok());
-        bool found = false;
-        for(const auto& error : load.errors)
-        {
-            found = found || error.find("cycle") != std::string::npos;
-        }
-        EXPECT_TRUE(found) << "expected an error naming the cycle";
-    };
-
     const std::string head = R"({
       "schema_version": "1.1", "operation": "bad",
       "parameters": { "A": { "type": "int64" }, "B": { "type": "int64" } },
       "stratification_axis": "working_set", "regimes": {},
       "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },)";
 
-    refusesCycle(head + R"( "archetypes": [ { "name": "a",
+    expectError(head + R"( "archetypes": [ { "name": "a",
                               "values": { "A": ["$q.B"], "B": ["$q.A"] } } ],
-                            "mixture": { "archetypes": 0.5, "exploration": 0.5 } })");
-    refusesCycle(head + R"( "neighbourhood": {
+                            "mixture": { "archetypes": 0.5, "exploration": 0.5 } })",
+                "cycle");
+    expectError(head + R"( "neighbourhood": {
                               "A": { "kind": "mirror", "of": "B" },
-                              "B": { "kind": "mirror", "of": "A" } } })");
+                              "B": { "kind": "mirror", "of": "A" } } })",
+                "cycle");
+    expectError(head + R"( "neighbourhood": {
+                              "A": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "B" },
+                              "B": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "A" } } })",
+                "cycle");
 }
 
 TEST(TestWorkloadSampling, AnArchetypeThatContradictsTheCombinationDeclinesRatherThanOverrides)
@@ -451,17 +461,6 @@ TEST(TestWorkloadSampling, AnOperationWithNoAnchorsIsExplorationOnly)
 TEST(TestWorkloadSampling, AMalformedDeclarationIsRefusedRatherThanQuietlyWeakened)
 {
     // Each would otherwise silently degrade to "no perturbation" or "unanchored".
-    const auto expectError = [](const std::string& json, const std::string& fragment) {
-        const auto load = parseOperationMetadata(nlohmann::json::parse(json));
-        EXPECT_FALSE(load.ok());
-        bool found = false;
-        for(const auto& error : load.errors)
-        {
-            found = found || error.find(fragment) != std::string::npos;
-        }
-        EXPECT_TRUE(found) << "expected an error mentioning '" << fragment << "'";
-    };
-
     const std::string head = R"({
       "schema_version": "1.1", "operation": "bad",
       "parameters": { "M": { "type": "int64" } },
@@ -609,28 +608,205 @@ TEST(TestWorkloadSampling,
             const auto k = at(moved, "K");
             const auto g = at(moved, "groups");
             EXPECT_EQ(c % 8, 0);
+            EXPECT_LE(std::abs(c - width), 32)
+                << "depthwise C jumped outside base alignment window from " << width << " to " << c;
             EXPECT_GT(g, 1);
             EXPECT_EQ(g, c) << "depthwise anchor drifted into grouped";
             EXPECT_EQ(k, c) << "depthwise K lost equality with C";
             seen.insert(c);
         }
         EXPECT_GE(seen.size(), 4U) << "depthwise width barely moved from " << width;
+        EXPECT_EQ(seen.count(width - 8), 1U)
+            << "depthwise C never stepped down by base alignment from " << width;
+        EXPECT_EQ(seen.count(width + 8), 1U)
+            << "depthwise C never stepped up by base alignment from " << width;
     }
+}
+
+TEST(TestWorkloadSampling, ShippedConvolutionNeighbourhoodPreservesDenseGroupedAndDepthwiseRegimes)
+{
+    // Directly exercise the four shipped convolution declarations so removing align_to,
+    // keep_above_align, tie_when_equal, or the conditional groups mirror from any shipped JSON
+    // fails immediately.
+    std::mt19937_64 rng(23);
+    for(const std::string operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+
+        const ProblemPoint dense{{"N", int64_t{4}},
+                                 {"C", int64_t{64}},
+                                 {"K", int64_t{64}},
+                                 {"groups", int64_t{1}},
+                                 {"H", int64_t{28}},
+                                 {"W", int64_t{28}}};
+        for(int i = 0; i < 60; ++i)
+        {
+            const auto moved = detail::perturbWithinNeighbourhood(metadata, dense, rng);
+            EXPECT_EQ(at(moved, "groups"), 1) << operation;
+            EXPECT_EQ(at(moved, "C") % 8, 0) << operation;
+            EXPECT_EQ(at(moved, "K") % 8, 0) << operation;
+        }
+
+        for(const auto& [anchorC, anchorK, anchorG] :
+            std::vector<std::tuple<int64_t, int64_t, int64_t>>{{128, 128, 32}, {240, 240, 10}})
+        {
+            const ProblemPoint grouped{{"N", int64_t{4}},
+                                       {"C", anchorC},
+                                       {"K", anchorK},
+                                       {"groups", anchorG},
+                                       {"H", int64_t{28}},
+                                       {"W", int64_t{28}}};
+            for(int i = 0; i < 120; ++i)
+            {
+                const auto moved = detail::perturbWithinNeighbourhood(metadata, grouped, rng);
+                const auto c = at(moved, "C");
+                const auto k = at(moved, "K");
+                const auto g = at(moved, "groups");
+                EXPECT_EQ(g, anchorG) << operation;
+                EXPECT_GT(c, g) << operation << " grouped anchor collapsed into depthwise";
+                EXPECT_EQ(c % g, 0) << operation;
+                EXPECT_EQ(k % g, 0) << operation;
+            }
+        }
+
+        for(const int64_t width : {int64_t{16}, int64_t{96}})
+        {
+            const ProblemPoint depthwise{{"N", int64_t{4}},
+                                         {"C", width},
+                                         {"K", width},
+                                         {"groups", width},
+                                         {"H", int64_t{28}},
+                                         {"W", int64_t{28}}};
+            std::set<int64_t> seen;
+            for(int i = 0; i < 120; ++i)
+            {
+                const auto moved = detail::perturbWithinNeighbourhood(metadata, depthwise, rng);
+                const auto c = at(moved, "C");
+                const auto k = at(moved, "K");
+                const auto g = at(moved, "groups");
+                EXPECT_EQ(c % 8, 0) << operation;
+                EXPECT_LE(std::abs(c - width), 32) << operation;
+                EXPECT_EQ(g, c) << operation << " depthwise groups drifted from C";
+                EXPECT_EQ(k, c) << operation << " depthwise K drifted from C";
+                seen.insert(c);
+            }
+            EXPECT_EQ(seen.count(width - 8), 1U) << operation;
+            EXPECT_EQ(seen.count(width + 8), 1U) << operation;
+        }
+    }
+}
+
+TEST(TestWorkloadSampling, AlignedMultipleTracksPerturbedTargetAndSnapsWithinRange)
+{
+    std::mt19937_64 rng(31);
+
+    // 1. Non-mirroring align_to target that scales before C and K:
+    //    - keep_above_align must test the anchor relation (base > anchorAlign), not perturbed
+    //      alignVal: scaling G up (16 -> 32) on {C: 32, G: 16} keeps C > 32, and scaling G down
+    //      (32 -> 16) on {C: 32, G: 32} allows C == G (16) without spuriously forcing C > 16.
+    //    - tie_when_equal must still fire when 1 < base == anchorAlign < hood.of (K=4, G=4 -> 8).
+    const auto movingUp = metadataFor(R"({
+      "schema_version": "1.1", "operation": "align_scale_up",
+      "parameters": {
+        "C": { "type": "int64", "range": [1, 4096] },
+        "K": { "type": "int64", "range": [1, 4096] },
+        "G": { "type": "int64", "range": [1, 4096] }
+      },
+      "stratification_axis": "working_set", "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "neighbourhood": {
+        "G": { "kind": "scale", "factors": [2.0] },
+        "C": { "kind": "multiple", "of": 8, "steps": [-1, 0, 1], "align_to": "G", "keep_above_align": true },
+        "K": { "kind": "multiple", "of": 8, "steps": [-1, 0, 1], "align_to": "G", "tie_when_equal": true }
+      }
+    })");
+    const ProblemPoint groupedUp{{"C", int64_t{32}}, {"K", int64_t{64}}, {"G", int64_t{16}}};
+    for(int i = 0; i < 40; ++i)
+    {
+        const auto moved = detail::perturbWithinNeighbourhood(movingUp, groupedUp, rng);
+        EXPECT_EQ(at(moved, "G"), 32);
+        EXPECT_GT(at(moved, "C"), 32) << "keep_above_align must use anchor G, not perturbed G";
+        EXPECT_EQ(at(moved, "C") % 32, 0);
+        EXPECT_EQ(at(moved, "K") % 32, 0);
+    }
+    const ProblemPoint smallTied{{"C", int64_t{32}}, {"K", int64_t{4}}, {"G", int64_t{4}}};
+    for(int i = 0; i < 20; ++i)
+    {
+        const auto moved = detail::perturbWithinNeighbourhood(movingUp, smallTied, rng);
+        EXPECT_EQ(at(moved, "G"), 8);
+        EXPECT_EQ(at(moved, "K"), 8) << "tie_when_equal must fire even when base < hood.of";
+    }
+
+    const auto movingDown = metadataFor(R"({
+      "schema_version": "1.1", "operation": "align_scale_down",
+      "parameters": {
+        "C": { "type": "int64", "range": [1, 4096] },
+        "G": { "type": "int64", "range": [1, 4096] }
+      },
+      "stratification_axis": "working_set", "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "neighbourhood": {
+        "G": { "kind": "scale", "factors": [0.5] },
+        "C": { "kind": "multiple", "of": 8, "steps": [-2], "align_to": "G", "keep_above_align": true }
+      }
+    })");
+    const ProblemPoint equalDown{{"C", int64_t{32}}, {"G", int64_t{32}}};
+    const auto movedDown = detail::perturbWithinNeighbourhood(movingDown, equalDown, rng);
+    EXPECT_EQ(at(movedDown, "G"), 16);
+    EXPECT_EQ(at(movedDown, "C"), 16) << "keep_above_align must not trigger when anchor had C == G";
+
+    // 2. Depthwise multiplier (C == G, K == 2 * G): K aligns to perturbed G (not anchor G).
+    const auto multMeta = metadataFor(R"({
+      "schema_version": "1.1", "operation": "dw_mult",
+      "parameters": {
+        "C": { "type": "int64", "range": [1, 4096] },
+        "K": { "type": "int64", "range": [1, 4096] },
+        "G": { "type": "int64", "range": [1, 4096] }
+      },
+      "stratification_axis": "working_set", "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "neighbourhood": {
+        "C": { "kind": "multiple", "of": 8, "steps": [1], "align_to": "G", "keep_above_align": true },
+        "K": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "G", "tie_when_equal": true },
+        "G": { "kind": "mirror", "of": "C", "when_equal": true, "hold": [1, 16] }
+      }
+    })");
+    const ProblemPoint dwMult{{"C", int64_t{24}}, {"K", int64_t{48}}, {"G", int64_t{24}}};
+    for(int i = 0; i < 20; ++i)
+    {
+        const auto moved = detail::perturbWithinNeighbourhood(multMeta, dwMult, rng);
+        EXPECT_EQ(at(moved, "C"), 32);
+        EXPECT_EQ(at(moved, "G"), 32);
+        EXPECT_EQ(at(moved, "K") % 32, 0) << "K must align to perturbed G=32, not anchor G=24";
+    }
+    // Held mirror value >= hood.of (G=16 held): G stays 16, so C must align to lcm(8, 16) = 16.
+    const ProblemPoint heldMirror{{"C", int64_t{16}}, {"K", int64_t{32}}, {"G", int64_t{16}}};
+    const auto movedHeld = detail::perturbWithinNeighbourhood(multMeta, heldMirror, rng);
+    EXPECT_EQ(at(movedHeld, "G"), 16);
+    EXPECT_EQ(at(movedHeld, "C"), 32) << "held mirror value must keep C aligned to lcm(8, 16) = 16";
+
+    // 3. Upper-range clamping with non-power-of-2 align_to snaps to lcm(of, alignVal) inside range.
+    const auto clampedMeta = metadataFor(R"({
+      "schema_version": "1.1", "operation": "clamped_align",
+      "parameters": {
+        "C": { "type": "int64", "range": [1, 4096] },
+        "G": { "type": "int64", "range": [1, 4096] }
+      },
+      "stratification_axis": "working_set", "regimes": {},
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "neighbourhood": {
+        "C": { "kind": "multiple", "of": 8, "steps": [4], "align_to": "G", "keep_above_align": true }
+      }
+    })");
+    const ProblemPoint nearTop{{"C", int64_t{4000}}, {"G", int64_t{10}}};
+    const auto movedTop = detail::perturbWithinNeighbourhood(clampedMeta, nearTop, rng);
+    EXPECT_EQ(at(movedTop, "C"), 4080);
+    EXPECT_EQ(at(movedTop, "C") % 40, 0);
 }
 
 TEST(TestWorkloadSampling, MalformedNeighbourhoodCouplingOptionsAreRefused)
 {
-    const auto expectError = [](const std::string& json, const std::string& fragment) {
-        const auto load = parseOperationMetadata(nlohmann::json::parse(json));
-        EXPECT_FALSE(load.ok());
-        bool found = false;
-        for(const auto& error : load.errors)
-        {
-            found = found || error.find(fragment) != std::string::npos;
-        }
-        EXPECT_TRUE(found) << "expected an error mentioning '" << fragment << "'";
-    };
-
     const std::string head = R"({
       "schema_version": "1.1", "operation": "bad_couple",
       "parameters": {
@@ -641,6 +817,25 @@ TEST(TestWorkloadSampling, MalformedNeighbourhoodCouplingOptionsAreRefused)
       "stratification_axis": "working_set", "regimes": {},
       "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },)";
 
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "" } } })",
+        "non-empty parameter name");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": 4 } } })",
+        "non-empty parameter name");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "G", "keep_above_align": "yes" } } })",
+        "'keep_above_align' must be a boolean");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "G", "tie_when_equal": 1 } } })",
+        "'tie_when_equal' must be a boolean");
+    expectError(
+        head + R"( "neighbourhood": { "G": { "kind": "mirror", "of": "C", "when_equal": 1 } } })",
+        "'when_equal' must be a boolean");
     expectError(
         head
             + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "Z" } } })",
@@ -659,12 +854,36 @@ TEST(TestWorkloadSampling, MalformedNeighbourhoodCouplingOptionsAreRefused)
         "without 'align_to'");
     expectError(
         head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "tie_when_equal": true } } })",
+        "without 'align_to'");
+    expectError(
+        head
             + R"( "neighbourhood": { "C": { "kind": "scale", "factors": [1, 2], "align_to": "G" } } })",
+        "only 'multiple'");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "scale", "factors": [1, 2], "keep_above_align": true } } })",
+        "only 'multiple'");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "scale", "factors": [1, 2], "tie_when_equal": true } } })",
         "only 'multiple'");
     expectError(
         head
             + R"( "neighbourhood": { "C": { "kind": "scale", "factors": [1, 2], "when_equal": true } } })",
         "only 'mirror'");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "G" }, "G": { "kind": "mirror", "of": "C" } } })",
+        "unconditionally mirrors it");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "G" }, "G": { "kind": "mirror", "of": "C", "when_equal": true, "ratios": [1.0, 2.0] } } })",
+        "non-unit ratios");
+    expectError(
+        head
+            + R"( "neighbourhood": { "C": { "kind": "multiple", "of": 8, "steps": [0, 1], "align_to": "G", "tie_when_equal": true }, "G": { "kind": "mirror", "of": "C", "when_equal": true } } })",
+        "tie_when_equal");
 }
 
 } // namespace hipdnn_corpus_gen

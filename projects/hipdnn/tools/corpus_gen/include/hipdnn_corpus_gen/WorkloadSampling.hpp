@@ -166,11 +166,7 @@ inline std::optional<ProblemPoint> drawFromArchetype(const OperationMetadata& me
     return point;
 }
 
-/// One numeric parameter moved within its declared neighbourhood.
-///
-/// A MIRROR keeps the anchor's own proportion to the parameter it follows and spreads it by
-/// one of the declared ratios: a decode anchor (seqlen_q 1, seqlen_k 4096) stays a decode
-/// shape when seqlen_q moves.
+/// Whether @p value is listed in @p hood.hold.
 inline bool isHeldValue(const Neighbourhood& hood, int64_t value)
 {
     return std::find(hood.hold.begin(), hood.hold.end(), value) != hood.hold.end();
@@ -211,6 +207,11 @@ inline int64_t safeLcm(int64_t a, int64_t b)
     return scaled * b;
 }
 
+/// One numeric parameter moved within its declared neighbourhood.
+///
+/// A MIRROR keeps the anchor's own proportion to the parameter it follows and spreads it by
+/// one of the declared ratios: a decode anchor (seqlen_q 1, seqlen_k 4096) stays a decode
+/// shape when seqlen_q moves.
 inline int64_t perturbOne(const Parameter& parameter,
                           const Neighbourhood& hood,
                           int64_t base,
@@ -231,6 +232,19 @@ inline int64_t perturbOne(const Parameter& parameter,
     }
     case Neighbourhood::Kind::MULTIPLE:
     {
+        const auto anchorAlign = (!hood.alignTo.empty() && !alignToMirrorsThis)
+                                     ? integerAt(anchor, hood.alignTo)
+                                     : std::nullopt;
+        const auto drawnAlign = (!hood.alignTo.empty() && !alignToMirrorsThis)
+                                    ? integerAt(drawnSoFar, hood.alignTo)
+                                    : std::nullopt;
+        const auto alignVal = drawnAlign.has_value() ? drawnAlign : anchorAlign;
+        if(hood.tieWhenEqual && anchorAlign.has_value() && *anchorAlign > 1 && base == *anchorAlign
+           && alignVal.has_value() && *alignVal > 1)
+        {
+            return clampToRange(parameter, *alignVal);
+        }
+
         // A value below the base alignment is left alone: it is a distinguished small value (e.g.
         // C=3 for an image input), not a misaligned one, and rounding it up would lose it.
         if(base < hood.of)
@@ -240,27 +254,17 @@ inline int64_t perturbOne(const Parameter& parameter,
 
         int64_t alignment = hood.of;
         int64_t floorVal = hood.of;
-        if(!hood.alignTo.empty() && !alignToMirrorsThis)
+        if(alignVal.has_value() && *alignVal > 1)
         {
-            const auto anchorAlign = integerAt(anchor, hood.alignTo);
-            const auto drawnAlign = integerAt(drawnSoFar, hood.alignTo);
-            const auto alignVal = drawnAlign.has_value() ? drawnAlign : anchorAlign;
-            if(alignVal.has_value() && *alignVal > 1)
+            alignment = safeLcm(hood.of, *alignVal);
+            floorVal = alignment;
+            if(hood.keepAboveAlign && anchorAlign.has_value() && base > *anchorAlign)
             {
-                if(hood.tieWhenEqual && anchorAlign.has_value() && *anchorAlign > 1
-                   && base == *anchorAlign)
-                {
-                    return clampToRange(parameter, *alignVal);
-                }
-                alignment = safeLcm(hood.of, *alignVal);
-                floorVal = alignment;
-                if(hood.keepAboveAlign && base > *alignVal)
-                {
-                    // Keep a strictly-above-alignment anchor (e.g. grouped C > groups) strictly
-                    // above it, so stepping down never collapses a grouped shape into depthwise.
-                    const auto minStrict = *alignVal + 1;
-                    floorVal = ((minStrict + alignment - 1) / alignment) * alignment;
-                }
+                // Keep a strictly-above-alignment anchor (e.g. grouped C > groups) strictly above
+                // the (possibly perturbed) alignTo value, so stepping down never collapses a
+                // grouped shape into depthwise.
+                const auto minStrict = *alignVal + 1;
+                floorVal = ((minStrict + alignment - 1) / alignment) * alignment;
             }
         }
 
@@ -272,7 +276,25 @@ inline int64_t perturbOne(const Parameter& parameter,
                            std::llround(static_cast<double>(base) / static_cast<double>(alignment)))
                            * alignment);
         const auto step = hood.steps.at(choose(hood.steps.size()));
-        return clampToRange(parameter, std::max(floorVal, aligned + (step * alignment)));
+        const auto candidate = std::max(floorVal, aligned + (step * alignment));
+        if(!hood.alignTo.empty() && alignVal.has_value() && *alignVal > 1)
+        {
+            const auto effectiveStep = safeLcm(alignment, parameter.step);
+            const auto low = parameterFloor(parameter);
+            const auto high = parameter.range.has_value() ? parameter.range->second
+                                                          : std::numeric_limits<int64_t>::max();
+            const auto effectiveLow = std::max(low, floorVal);
+            if(effectiveLow <= high)
+            {
+                const auto snapped = snapToStep(
+                    std::clamp(candidate, low, high), effectiveStep, effectiveLow, high);
+                if(snapped >= effectiveLow && snapped <= high && snapped % effectiveStep == 0)
+                {
+                    return snapped;
+                }
+            }
+        }
+        return clampToRange(parameter, candidate);
     }
     case Neighbourhood::Kind::VALUES:
         return clampToRange(parameter, hood.values.at(choose(hood.values.size())));
@@ -307,7 +329,7 @@ inline ProblemPoint perturbWithinNeighbourhood(const OperationMetadata& metadata
                                                std::mt19937_64& rng)
 {
     ProblemPoint point;
-    for(const auto index : metadata.perturbationOrder) // followed parameters first, for mirrors
+    for(const auto index : metadata.perturbationOrder) // mirrored and align_to targets first
     {
         const auto& parameter = metadata.parameters.at(index);
         const auto found = anchor.find(parameter.name);
@@ -328,13 +350,10 @@ inline ProblemPoint perturbWithinNeighbourhood(const OperationMetadata& metadata
         {
             continue;
         }
-        if(hood->second.kind == Neighbourhood::Kind::MIRROR && hood->second.whenEqual)
+        if(hood->second.kind == Neighbourhood::Kind::MIRROR
+           && !mirrorsOnAnchor(hood->second, anchor, hood->second.mirrors))
         {
-            const auto anchorFollowed = integerAt(anchor, hood->second.mirrors);
-            if(!anchorFollowed.has_value() || *base != *anchorFollowed)
-            {
-                continue;
-            }
+            continue;
         }
         bool alignToMirrorsThis = false;
         if(hood->second.kind == Neighbourhood::Kind::MULTIPLE && !hood->second.alignTo.empty())

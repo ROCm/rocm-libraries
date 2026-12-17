@@ -2124,7 +2124,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             const size_t anchorCount = anchored.size();
             const size_t baseShare = neighbourhoodQuota / anchorCount;
             const size_t extra = neighbourhoodQuota % anchorCount;
-            const size_t startOffset
+            const auto startOffset
                 = static_cast<size_t>(detail::tieKey(request.seed, index) % anchorCount);
             std::vector<bool> exhausted(anchorCount, false);
 
@@ -2163,7 +2163,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 active.reserve(anchorCount);
                 for(size_t offset = 0; offset < anchorCount; ++offset)
                 {
-                    const size_t slot = (startOffset + offset) % anchorCount;
+                    const size_t slot = (startOffset + extra + offset) % anchorCount;
                     if(!exhausted[slot])
                     {
                         active.push_back(slot);

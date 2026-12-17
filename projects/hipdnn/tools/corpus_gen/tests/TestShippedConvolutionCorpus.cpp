@@ -20,7 +20,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <random>
 #include <set>
 #include <string>
 #include <variant>
@@ -307,32 +306,21 @@ TEST(TestShippedConvolutionCorpus, TheGroupedDepthwiseAndVolumetricPatchRegimesA
         allNearbyTotal += nearbyTotal;
         allNearbyNonDense += nearbyNonDense;
         // Deleting the added 2-D grouped, depthwise and patch archetypes must fail: count distinct
-        // admitted archetypes in each weak 2-D regime.
-        std::map<std::string, size_t> admittedByRegime;
-        std::mt19937_64 rng(7);
-        for(size_t i = 0; i < corpus.archetypes.size() && i < metadata.archetypes.size(); ++i)
+        // admitted archetypes per actual admitted problem's regime via combination.archetypeOf.
+        std::map<std::string, std::set<size_t>> admittedByRegime;
+        for(const auto& combination : corpus.combinations)
         {
-            if(corpus.archetypes[i].admitted == 0)
+            for(size_t j = 0; j < combination.archetypeOf.size() && j < combination.problems.size();
+                ++j)
             {
-                continue;
-            }
-            for(const std::string spatial : {"2d", "3d"})
-            {
-                const auto categorical
-                    = test::withDefaultCategoricals(metadata, {{"spatial", spatial}});
-                const auto sample
-                    = detail::drawFromArchetype(metadata, metadata.archetypes[i], categorical, rng);
-                if(sample.has_value() && detail::satisfiesConstraints(metadata, *sample))
-                {
-                    ++admittedByRegime[regimeLabel(metadata, *sample)];
-                    break;
-                }
+                admittedByRegime[regimeLabel(metadata, combination.problems[j])].insert(
+                    combination.archetypeOf[j]);
             }
         }
-        EXPECT_GE(admittedByRegime["small_grouped_2d"], 6U) << operation;
-        EXPECT_GE(admittedByRegime["small_depthwise_2d"], 3U) << operation;
-        EXPECT_GE(admittedByRegime["large_depthwise_2d"], 4U) << operation;
-        EXPECT_GE(admittedByRegime["patch_dense_2d"], 5U) << operation;
+        EXPECT_GE(admittedByRegime["small_grouped_2d"].size(), 6U) << operation;
+        EXPECT_GE(admittedByRegime["small_depthwise_2d"].size(), 3U) << operation;
+        EXPECT_GE(admittedByRegime["large_depthwise_2d"].size(), 4U) << operation;
+        EXPECT_GE(admittedByRegime["patch_dense_2d"].size(), 5U) << operation;
     }
     EXPECT_GE(static_cast<double>(allAnchoredNonDense) / static_cast<double>(allAnchoredTotal),
               0.22)

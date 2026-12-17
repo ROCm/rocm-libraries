@@ -455,8 +455,7 @@ TEST(TestCorpusRealism, EveryShippedMirrorKeepsItsArchetypesProportion)
                     }
                     // A value held by the declaration, skipped by when_equal, or clamped to its
                     // declared bound does not follow its target's proportion by design.
-                    if(detail::isHeldValue(hood, *anchorFollower)
-                       || (hood.whenEqual && *anchorFollower != *anchorFollowed)
+                    if(!detail::mirrorsOnAnchor(hood, *anchor, hood.mirrors)
                        || *movedFollower == detail::clampToRange(*parameter, INT64_MIN)
                        || *movedFollower == detail::clampToRange(*parameter, INT64_MAX))
                     {
