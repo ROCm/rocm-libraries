@@ -1017,8 +1017,11 @@ def test_dense_swa_sinks_numeric_vs_fp32_reference(
     )
 
 
+# One binary over every shape and head config: rough gfx942 CI seconds, so the
+# CI shards and their workers place it by cost (rocke.tests.ctest_shard).
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_cost(5)
 def test_one_sliding_window_binary_serves_every_shape_and_head_config():
     """The sliding-window twin of :func:`test_one_binary_serves_every_head_config`.
 
@@ -1119,15 +1122,51 @@ _SWZ_CONFIGS = (
 # keys. interleave only changes the qb_major body, so it rides that order alone. A
 # window of 1024 is at least as long as the keys for some configs and shorter for
 # others, so one binary balances causal work for some launches and not for others.
-# The hq_minor_swz rows run its larger config set; they declare rough gfx942
-# CI seconds so the CI shards and their workers share them (rocke.tests.ctest_shard).
+# The rows that share a dtype, a window and a config set launch the same inputs, so
+# they share their float64 references (the reference memo of _dense_numeric_gpu)
+# when they run in one process: the test keys its CI shards by those three
+# parameters (rocke_shard_group), so the rows of one set run in one shard and one
+# worker and compute the references once. Each row declares rough gfx942 CI
+# seconds, the hq_minor_swz rows more for their larger set, so the CI shards and
+# their workers share the sets (rocke.tests.ctest_shard).
+_PERSIST_ROW_COST = pytest.mark.rocke_shard_cost(5)
 _PERSIST_ONE_BINARY = [
-    pytest.param("fp16", "hkv_major", False, 0, _PERSIST_CONFIGS, id="hkv_major"),
-    pytest.param("fp16", "qb_major", False, 0, _PERSIST_CONFIGS, id="qb_major"),
     pytest.param(
-        "fp16", "qb_major", True, 0, _PERSIST_CONFIGS, id="qb_major-interleave"
+        "fp16",
+        "hkv_major",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="hkv_major",
+        marks=_PERSIST_ROW_COST,
     ),
-    pytest.param("fp16", "bt_hkv_minor", False, 0, _PERSIST_CONFIGS, id="bt_hkv_minor"),
+    pytest.param(
+        "fp16",
+        "qb_major",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="qb_major",
+        marks=_PERSIST_ROW_COST,
+    ),
+    pytest.param(
+        "fp16",
+        "qb_major",
+        True,
+        0,
+        _PERSIST_CONFIGS,
+        id="qb_major-interleave",
+        marks=_PERSIST_ROW_COST,
+    ),
+    pytest.param(
+        "fp16",
+        "bt_hkv_minor",
+        False,
+        0,
+        _PERSIST_CONFIGS,
+        id="bt_hkv_minor",
+        marks=_PERSIST_ROW_COST,
+    ),
     pytest.param(
         "fp16",
         "hq_minor_swz",
@@ -1138,10 +1177,22 @@ _PERSIST_ONE_BINARY = [
         marks=pytest.mark.rocke_shard_cost(14),
     ),
     pytest.param(
-        "bf16", "hkv_major", False, 128, _PERSIST_CONFIGS, id="hkv_major-swa128"
+        "bf16",
+        "hkv_major",
+        False,
+        128,
+        _PERSIST_CONFIGS,
+        id="hkv_major-swa128",
+        marks=_PERSIST_ROW_COST,
     ),
     pytest.param(
-        "bf16", "qb_major", False, 128, _PERSIST_CONFIGS, id="qb_major-swa128"
+        "bf16",
+        "qb_major",
+        False,
+        128,
+        _PERSIST_CONFIGS,
+        id="qb_major-swa128",
+        marks=_PERSIST_ROW_COST,
     ),
     *(
         pytest.param(
@@ -1151,7 +1202,11 @@ _PERSIST_ONE_BINARY = [
             1024,
             _SWZ_CONFIGS if name == "hq_minor_swz" else _PERSIST_CONFIGS,
             id=f"{name}-swa1024",
-            marks=[pytest.mark.rocke_shard_cost(12)] if name == "hq_minor_swz" else [],
+            marks=(
+                pytest.mark.rocke_shard_cost(12)
+                if name == "hq_minor_swz"
+                else _PERSIST_ROW_COST
+            ),
         )
         for name in ("qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz")
     ),
@@ -1160,6 +1215,7 @@ _PERSIST_ONE_BINARY = [
 
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_group("dtype", "window", "configs")
 @pytest.mark.parametrize(
     "dtype,persist_decode,interleave,window,configs", _PERSIST_ONE_BINARY
 )
@@ -2265,6 +2321,68 @@ def test_cfvst_kdb_vpf_pipeline_reuses_runtime_shape_binary():
         _DENSE_LAUNCHER_CACHE.pop(keys[0], None)
         if old_entry is not None:
             _DENSE_LAUNCHER_CACHE[keys[0]] = old_entry
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,causal", [("bf16", True), ("fp16", True), ("bf16", False)]
+)
+def test_dispatched_packed_single_sequence(dtype, causal):
+    """One packed sequence (``layout='ragged'``, ``batch=1``) dispatches to the dense
+    kernel, writes the bits the contiguous layout writes, and matches fp32 SDPA.
+
+    The packed tensors are ``[S, H, D]`` with an int32 ``[0, S]`` ``cu_seqlens``
+    pair; the binding views them as the one ``[1, S, H, D]`` row, so ``out`` is
+    written in place and equals the contiguous launch's.
+    """
+    from dispatch.attention import AttentionRequest, dispatch_attention
+
+    sq, hq, hkv, d = 2048, 32, 8, 128
+
+    def request(layout):
+        return AttentionRequest(
+            batch=1,
+            nhead_q=hq,
+            nhead_k=hkv,
+            seqlen_q=sq,
+            seqlen_k=sq,
+            hdim_q=d,
+            hdim_v=d,
+            arch="gfx942",
+            mask_type=1 if causal else 0,
+            dtype=dtype,
+            layout=layout,
+        )
+
+    packed = dispatch_attention(request("ragged"))
+    contiguous = dispatch_attention(request("dense"))
+    assert packed.candidate.name == contiguous.candidate.name
+    assert packed.spec.path == "dense"
+
+    rng = np.random.default_rng(7)
+    scale = 1.0 / math.sqrt(d)
+    q = operand(rng, (sq, hq, d), dtype)
+    k = operand(rng, (sq, hkv, d), dtype)
+    v = operand(rng, (sq, hkv, d), dtype)
+    cu = DeviceArray(np.array([0, sq], dtype=np.int32), "int32")
+
+    def rows(array):
+        return array.view((1, *array.shape))
+
+    out = filled((sq, hq, d), dtype)
+    packed.bind_torch(
+        {"q": q, "k": k, "v": v, "out": out, "cu_seqlens_q": cu, "cu_seqlens_k": cu},
+        scale=scale,
+    ).launch()
+    out_rows = filled((1, sq, hq, d), dtype)
+    contiguous.bind_torch(
+        {"q": rows(q), "k": rows(k), "v": rows(v), "out": out_rows}, scale=scale
+    ).launch()
+
+    assert same_bits(host_values(out), host_values(out_rows)[0])
+    ref = dense_reference(rows(q), rows(k), rows(v), scale, causal=causal)[0]
+    assert_close(out, ref[0], attention_tolerance(dtype))
 
 
 if __name__ == "__main__":

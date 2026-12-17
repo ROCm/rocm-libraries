@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the SDPA backward bundle generator and its plan module.
 
-They check that the checked-in SdpaBackward sweeps and the generated block
-of ASM_SDPA_ENGINE.toml are what the generator writes, that the generator is
+They check that the checked-in SdpaBackward sweeps and the generated blocks
+of the engine TOMLs are what the generator writes, that the generator is
 deterministic, that every written case is legal and traceable to the plan,
 that the cases up to nightly cover every required pair of axis values, and
 that every case id resolves to exactly one tolerance row. The same generated
@@ -41,6 +41,14 @@ FLYDSL_TOML = (
     / "config"
     / "hipkernel_flydsl_sdpa_bwd.toml"
 )
+GENERAL_BWD_TOML = (
+    SCRIPTS.parents[1]
+    / "hip-kernel-provider"
+    / "config"
+    / "hipkernel_AttentionGeneralBwd.toml"
+)
+# Every engine TOML that carries the generated block.
+GENERATED_TOMLS = (ENGINE_TOML, FLYDSL_TOML, GENERAL_BWD_TOML)
 ENGINE_TIER_YAML = (
     SCRIPTS.parents[1]
     / "hip-kernel-provider"
@@ -128,7 +136,7 @@ def test_checked_in_sweeps_are_generated(files):
     ), f"stale generator files: {sorted(on_disk - allow_listed - set(files))}"
 
 
-@pytest.mark.parametrize("toml", [ENGINE_TOML, FLYDSL_TOML], ids=lambda p: p.name)
+@pytest.mark.parametrize("toml", GENERATED_TOMLS, ids=lambda p: p.name)
 def test_engine_toml_block_is_generated(toml):
     text = toml.read_text(encoding="utf-8")
     assert text.count(G.TOML_BEGIN) == 1
@@ -241,6 +249,21 @@ def test_window_semantics_switch_keeps_ids(written, monkeypatch):
         monkeypatch.setattr(P, "WINDOW_SEMANTICS", "after_sem001")
         assert P.bounds_written(c)[0] == lb + 1 == c["W"]
         assert G.case_id(c, c["dtype"], c["tol_class"]) == c["case_id"]
+
+
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        ([], "HF census g355T_x: 1 models"),
+        (["a/b", "c/d"], "HF census g355T_x: 1 models, e.g. a/b, c/d"),
+    ],
+)
+def test_hf_census_note_lists_examples_only_when_present(models, expected):
+    case = {
+        "purpose_final": "claim",
+        "hf": {"census_id": "g355T_x", "n_models": 1, "models": models},
+    }
+    assert G.notes(case) == expected
 
 
 # --------------------------------------------------------------------------
@@ -361,10 +384,29 @@ TOML_SECTION_KEYS = {
     "test_skips": {"filters", "reason", "archs", "platforms"},
     "tolerance_overrides": {"filters", "atol", "rtol"},
     "validator_overrides": {"filters", "tensors", "validator", "rms_threshold"},
-    "conv_fwd_tolerance.float": {"summation_order"},
 }
-_TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z_]+)*)\]\]?$")
+# [conv_<direction>_tolerance.<type>] and its optional per-arch table
+# [conv_<direction>_tolerance.<type>.<arch>].
+_CONV_TOLERANCE_SECTION = re.compile(
+    r"conv_(?:fwd|dgrad|wrw)_tolerance\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
+)
+_CONV_TOLERANCE_KEYS = {
+    "summation_order",
+    "lambda",
+    "lambda_per_quartic_root_k",
+    "lambda_max",
+}
+_TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z0-9_]+)*)\]\]?$")
 _TOML_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=")
+
+
+def _section_keys(section):
+    """The keys TestSettings.hpp accepts in `section`, or None for an unknown section."""
+    if section in TOML_SECTION_KEYS:
+        return TOML_SECTION_KEYS[section]
+    if _CONV_TOLERANCE_SECTION.fullmatch(section) is not None:
+        return _CONV_TOLERANCE_KEYS
+    return None
 
 
 def _toml_entries(path):
@@ -409,8 +451,9 @@ def _sdpa_fwd_plan_names():
 
 def _check_known_keys(path):
     for section, keys, _ in _toml_entries(path):
-        assert section in TOML_SECTION_KEYS, (path.name, section)
-        unknown = set(keys) - TOML_SECTION_KEYS[section]
+        allowed = _section_keys(section)
+        assert allowed is not None, (path.name, section)
+        unknown = set(keys) - allowed
         assert not unknown, (path.name, section, sorted(unknown))
 
 
@@ -433,7 +476,15 @@ def test_engine_toml_entries_have_known_keys():
 
     Blind spots: only section and key names are checked, not values, so a
     typo in an `archs` or `platforms` value, a wrong value type and a missing
-    key all pass. Only the files that ENGINE_TOMLS finds are checked."""
+    key all pass. Only the files that ENGINE_TOMLS finds are checked. The
+    check is a line-based reading of the headers, not the loader's rule, and
+    differs from TestSettings.hpp in two ways: it accepts two headers the
+    loader rejects, a `[[conv_..._tolerance.<type>]]` array of tables and an
+    arch table named like a coefficient (`[conv_wrw_tolerance.half.lambda]`);
+    and it rejects an arch name the loader accepts, one with a hyphen or a
+    quoted one, because its arch segment is `[A-Za-z0-9_]+`. The loader's
+    rule that `lambda_per_quartic_root_k` and `lambda_max` need a `lambda`,
+    and that `lambda_max` is not below it, is not checked."""
     assert ENGINE_TOML in ENGINE_TOMLS
     for path in ENGINE_TOMLS:
         _check_known_keys(path)
@@ -481,7 +532,21 @@ _SYNTHETIC_CONV_TOLERANCE = """\
     ("section", "key", "rejected"),
     [
         ("conv_fwd_tolerance.float", "summation_ordr", "'summation_ordr'"),
-        ("conv_fwd_tolerance.half", "summation_order", "'conv_fwd_tolerance.half'"),
+        ("conv_fwd_tolerance.half", "summation_ordr", "'summation_ordr'"),
+        (
+            "conv_dgrad_tolerance.bfloat16.gfx11",
+            "summation_ordr",
+            "'summation_ordr'",
+        ),
+        (
+            "conv_wrw_tolerance.bfloat16",
+            "lambda_per_quartic_root",
+            "'lambda_per_quartic_root'",
+        ),
+        ("conv_wrw_tolerance.half", "lambda_maxx", "'lambda_maxx'"),
+        ("conv_dgrad_tolerance.half.gfx90a", "lambda_cap", "'lambda_cap'"),
+        ("conv_bwd_tolerance.float", "lambda", "'conv_bwd_tolerance.float'"),
+        ("conv_fwd_tolerance.double", "lambda", "'conv_fwd_tolerance.double'"),
         ("conv_fwd_tolerance", "summation_order", "'conv_fwd_tolerance'"),
     ],
 )
@@ -498,6 +563,25 @@ def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
     path.write_text(_SYNTHETIC_CONV_TOLERANCE.format(section=section, key=key))
     with pytest.raises(AssertionError, match=re.escape(rejected)):
         _check_known_keys(path)
+
+
+def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
+    path = tmp_path / "engine.toml"
+    path.write_text(
+        "[conv_fwd_tolerance.bfloat16.gfx11]\n"
+        "summation_order = 9.0\n"
+        "\n"
+        "[conv_wrw_tolerance.half]\n"
+        "summation_order = 2.0\n"
+        "lambda = 13.0\n"
+        "lambda_per_quartic_root_k = 2.5\n"
+        "lambda_max = 54.0\n"
+        "\n"
+        "[conv_wrw_tolerance.half.gfx90a]\n"
+        "lambda = 37.0\n"
+        "lambda_max = 62.0\n"
+    )
+    _check_known_keys(path)
 
 
 @pytest.mark.parametrize(

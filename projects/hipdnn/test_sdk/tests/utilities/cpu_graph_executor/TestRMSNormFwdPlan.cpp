@@ -65,7 +65,7 @@ TEST(TestRMSNormFwdPlan, ExecutePlan)
 
     CpuFpReferenceRMSNorm::forward(*shallowXTensor, *shallowScaleTensor, *shallowYTensor, epsilon);
 
-    RMSNormFwdPlan<float, float, float, float> fwdPlan(std::move(params));
+    RMSNormFwdPlan fwdPlan(std::move(params));
     fwdPlan.execute(variantPack);
 
     // x in [0, 1], scale in [0, 1], C=3, no bias
@@ -114,7 +114,7 @@ TEST(TestRMSNormFwdPlan, ExecutePlanWithRuntimeEpsilonFromPack)
                                    *runtimeMap.at(runtimeAttrs.y_tensor_uid()),
                                    runtimeInvRmsPtr);
     const std::unordered_map<int64_t, void*> runtimePack = runtimeBundle.toHostVariantPack();
-    RMSNormFwdPlan<float, float, float, float> runtimePlan(std::move(runtimeParams));
+    RMSNormFwdPlan runtimePlan(std::move(runtimeParams));
     runtimePlan.execute(runtimePack);
 
     // Baked-epsilon reference graph with the same seed and the same epsilon value.
@@ -138,7 +138,7 @@ TEST(TestRMSNormFwdPlan, ExecutePlanWithRuntimeEpsilonFromPack)
                                  *bakedMap.at(bakedAttrs.y_tensor_uid()),
                                  bakedInvRmsPtr);
     const std::unordered_map<int64_t, void*> bakedPack = bakedBundle.toHostVariantPack();
-    RMSNormFwdPlan<float, float, float, float> bakedPlan(std::move(bakedParams));
+    RMSNormFwdPlan bakedPlan(std::move(bakedParams));
     bakedPlan.execute(bakedPack);
 
     const float tolerance
@@ -158,13 +158,11 @@ TEST(TestRMSNormFwdPlanBuilder, PlanConstruction)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const RMSNormFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        patient;
+    const RMSNormFwdPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
-    const bool result
-        = dynamic_cast<RMSNormFwdPlan<float, float, float, float>*>(builtPlan.get()) != nullptr;
+    const bool result = dynamic_cast<RMSNormFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -177,16 +175,16 @@ TEST(TestRMSNormFwdPlanBuilder, IsApplicable)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const RMSNormFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const RMSNormFwdPlanBuilder floatPlanBuilder;
 
     EXPECT_TRUE(
         floatPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    const RMSNormFwdPlanBuilder<DataType::FLOAT, DataType::HALF, DataType::FLOAT, DataType::FLOAT>
-        badTypesPlanBuilder;
-    EXPECT_FALSE(
-        badTypesPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+    // A tensor the node names must be in the graph
+    const auto yUid = graphWrapper.getNode(0).attributes_as_RMSNormAttributes()->y_tensor_uid();
+    auto tensorMapCopy = graphWrapper.getTensorMap();
+    tensorMapCopy.erase(yUid);
+    EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrapper.getNode(0), tensorMapCopy));
 }
 
 TEST(TestRMSNormFwdPlan, ExecutePlanWithBias)
@@ -241,7 +239,7 @@ TEST(TestRMSNormFwdPlan, ExecutePlanWithBias)
                                                                shallowBiasTensor.get());
 
     const std::unordered_map<int64_t, void*> variantPack = planTensorBundle.toHostVariantPack();
-    RMSNormFwdPlan<float, float, float, float> fwdPlan(std::move(params));
+    RMSNormFwdPlan fwdPlan(std::move(params));
     fwdPlan.execute(variantPack);
 
     // x in [0, 1], scale in [0, 1], C=3, bias in [-0.5, 0.5]
@@ -262,13 +260,11 @@ TEST(TestRMSNormFwdPlanBuilder, PlanConstructionWithBias)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const RMSNormFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        patient;
+    const RMSNormFwdPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
-    const bool result
-        = dynamic_cast<RMSNormFwdPlan<float, float, float, float>*>(builtPlan.get()) != nullptr;
+    const bool result = dynamic_cast<RMSNormFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -281,9 +277,108 @@ TEST(TestRMSNormFwdPlanBuilder, IsApplicableWithBias)
     ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const RMSNormFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const RMSNormFwdPlanBuilder floatPlanBuilder;
 
     EXPECT_TRUE(
         floatPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+}
+
+template <typename XT, typename ScaleT, typename ComputeT>
+struct RMSNormFwdPlanTypes
+{
+    using X = XT;
+    using Scale = ScaleT;
+    using Compute = ComputeT;
+};
+
+// Mixed storage types, and every compute type the rule accepts: the plan converts operands at
+// run time and must match the reference instantiated on those storage types.
+using RMSNormFwdMixedTypes = ::testing::Types<RMSNormFwdPlanTypes<half, float, float>,
+                                              RMSNormFwdPlanTypes<bfloat16, float, float>,
+                                              RMSNormFwdPlanTypes<half, half, float>,
+                                              RMSNormFwdPlanTypes<half, half, half>,
+                                              RMSNormFwdPlanTypes<bfloat16, bfloat16, bfloat16>,
+                                              RMSNormFwdPlanTypes<float, float, double>>;
+
+template <class T>
+class RMSNormFwdPlanTyped : public ::testing::Test
+{
+};
+
+TYPED_TEST_SUITE(RMSNormFwdPlanTyped, RMSNormFwdMixedTypes, );
+
+TYPED_TEST(RMSNormFwdPlanTyped, ExecutePlanMatchesTypedReference)
+{
+    using XType = typename TypeParam::X;
+    using ScaleType = typename TypeParam::Scale;
+    using ComputeType = typename TypeParam::Compute;
+
+    const std::vector<int64_t> dims = {4, 3, 8, 8};
+    const unsigned int seed = getGlobalTestSeed();
+    const auto graph = buildRMSNormFwdGraphWithBias(nativeTypeToDataType<XType>(),
+                                                    nativeTypeToDataType<ScaleType>(),
+                                                    nativeTypeToDataType<ComputeType>(),
+                                                    dims,
+                                                    TensorLayout::NHWC);
+    auto [serializedGraph, serErr] = graph->to_binary();
+    ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
+    const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
+    const INodeWrapper& node = graphWrapper.getNodeWrapper(0);
+    RMSNormFwdWithBiasTensorBundle planTensorBundle(node, graphWrapper.getTensorMap(), seed);
+    RMSNormFwdWithBiasTensorBundle directTensorBundle(node, graphWrapper.getTensorMap(), seed);
+
+    const auto& attributes
+        = node.attributesAs<hipdnn_flatbuffers_sdk::data_objects::RMSNormAttributes>();
+    const auto& tensorMap = graphWrapper.getTensorMap();
+
+    // The rule accepts this node and the plan builder applies to it
+    const RMSNormFwdPlanBuilder builder;
+    ASSERT_TRUE(builder.isApplicable(graphWrapper.getNode(0), tensorMap));
+
+    ASSERT_TRUE(attributes.bias_tensor_uid().has_value());
+    ASSERT_TRUE(attributes.inv_rms_tensor_uid().has_value());
+    RMSNormFwdParams params(*tensorMap.at(attributes.x_tensor_uid()),
+                            *tensorMap.at(attributes.scale_tensor_uid()),
+                            *tensorMap.at(attributes.epsilon_tensor_uid()),
+                            *tensorMap.at(attributes.y_tensor_uid()),
+                            tensorMap.at(attributes.inv_rms_tensor_uid().value()),
+                            tensorMap.at(attributes.bias_tensor_uid().value()),
+                            graphWrapper.getNode(0).compute_data_type());
+
+    const double epsilon = hipdnn_flatbuffers_sdk::utilities::extractDoubleFromTensorValue(
+        params.epsilonTensor, "Epsilon");
+
+    const auto shallowXTensor = createShallowTensor<XType>(
+        params.xTensor, directTensorBundle.tensors[attributes.x_tensor_uid()]->rawHostData());
+    const auto shallowScaleTensor = createShallowTensor<ScaleType>(
+        params.scaleTensor,
+        directTensorBundle.tensors[attributes.scale_tensor_uid()]->rawHostData());
+    const auto shallowBiasTensor = createShallowTensor<ScaleType>(
+        params.biasTensor.value(),
+        directTensorBundle.tensors[attributes.bias_tensor_uid().value()]->rawHostData());
+    const auto shallowYTensor = createShallowTensor<XType>(
+        params.yTensor, directTensorBundle.tensors[attributes.y_tensor_uid()]->rawHostData());
+    const auto shallowInvRmsTensor = createShallowTensor<ComputeType>(
+        params.invRmsTensor.value(),
+        directTensorBundle.tensors[attributes.inv_rms_tensor_uid().value()]->rawHostData());
+
+    CpuFpReferenceRMSNorm::forward<XType, ScaleType, XType, ComputeType>(*shallowXTensor,
+                                                                         *shallowScaleTensor,
+                                                                         *shallowYTensor,
+                                                                         epsilon,
+                                                                         shallowInvRmsTensor.get(),
+                                                                         shallowBiasTensor.get());
+
+    const std::unordered_map<int64_t, void*> variantPack = planTensorBundle.toHostVariantPack();
+    RMSNormFwdPlan fwdPlan(std::move(params));
+    fwdPlan.execute(variantPack);
+
+    // The same arithmetic on the same values: the results are identical
+    const CpuFpReferenceValidation<XType> yValidation(0.0, 0.0);
+    EXPECT_TRUE(yValidation.allClose(*directTensorBundle.tensors[attributes.y_tensor_uid()].get(),
+                                     *planTensorBundle.tensors[attributes.y_tensor_uid()].get()));
+    const CpuFpReferenceValidation<ComputeType> invRmsValidation(0.0, 0.0);
+    EXPECT_TRUE(invRmsValidation.allClose(
+        *directTensorBundle.tensors[attributes.inv_rms_tensor_uid().value()].get(),
+        *planTensorBundle.tensors[attributes.inv_rms_tensor_uid().value()].get()));
 }

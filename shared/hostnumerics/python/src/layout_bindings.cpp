@@ -6,11 +6,12 @@
 #include <nanobind/stl/vector.h>
 
 #include <cstddef>
-#include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/permutation.hpp>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/permutation.hpp>
 
 namespace nb = nanobind;
 using namespace nb::literals;

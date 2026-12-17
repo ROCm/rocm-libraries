@@ -824,24 +824,24 @@ class TestDatalayoutDriftGuard(unittest.TestCase):
     so a wrong-but-well-formed hardcoded string compiles fine — but relying
     on that parser leniency is fragile across ingestion paths.
 
-    This test re-derives the ground truth from the project's own ``hipcc``:
-    it lowers a tiny kernel to HIP C++, runs ``hipcc --offload-arch=<arch>
-    -S -emit-llvm --cuda-device-only`` (the same toolchain that compiles
+    This test re-derives the ground truth from the project's own ``amdclang++``:
+    it lowers a tiny kernel to HIP C++, runs ``amdclang++ --offload-arch=<arch>
+    -S -emit-llvm --offload-device-only`` (the same toolchain that compiles
     real kernels), extracts the ``target datalayout`` line, and asserts
     rocke's flavor-keyed constant matches byte-for-byte.
 
     When ROCm bumps the canonical datalayout (or a new drift item appears),
     this fails with a clear "regenerate the constant" message on any dev/CI
-    box with hipcc, instead of silently leaning on comgr's override.
+    box with amdclang++, instead of silently leaning on comgr's override.
 
-    Skipped cleanly when hipcc is absent (e.g., pure-Python test envs).
+    Skipped cleanly when amdclang++ is absent (e.g., pure-Python test envs).
     """
 
-    def _find_hipcc(self) -> bool:
-        """Return whether hipcc is in PATH."""
+    def _find_hip_compiler(self) -> bool:
+        """Return whether amdclang++ is in PATH."""
         import shutil
 
-        return shutil.which("hipcc") is not None
+        return shutil.which("amdclang++") is not None
 
     def _extract_datalayout_from_ir(self, ir_text: str) -> str:
         """Extract 'target datalayout = "..."' from LLVM IR text."""
@@ -853,20 +853,21 @@ class TestDatalayoutDriftGuard(unittest.TestCase):
                 return m.group(1)
         raise ValueError("no target datalayout line found in IR")
 
-    def test_datalayout_matches_hipcc_emitted_ir(self):
-        """Assert rocke's hardcoded datalayout matches hipcc's emitted IR."""
-        if not self._find_hipcc():
-            self.skipTest("hipcc not in PATH")
+    def test_datalayout_matches_hip_compiler_emitted_ir(self):
+        """Assert rocke's hardcoded datalayout matches amdclang++'s emitted IR."""
+        if not self._find_hip_compiler():
+            self.skipTest("amdclang++ not in PATH")
 
         from rocke.core.ir import F32, KernelDef, Param, PtrType, Region
         from rocke.core.isa.backend import wired_arches
         from rocke.core.lower_llvm import (
             LLVM_FLAVOR_LLVM23,
+            LLVM_FLAVOR_LLVM24,
             _datalayout_for_flavor,
             _emission_profile,
             _flavor_for_llvm,
         )
-        from rocke.helpers.compile import emit_device_llvm_ir_via_hipcc
+        from rocke.helpers.compile import emit_device_llvm_ir_via_hip
 
         # Build a minimal kernel (any wired arch works; datalayout is gfx-invariant).
         kernel = KernelDef(
@@ -876,25 +877,25 @@ class TestDatalayoutDriftGuard(unittest.TestCase):
             attrs={},
         )
 
-        # This reference is hipcc on PATH, which may differ from loaded COMGR.
+        # This reference is amdclang++ on PATH, which may differ from loaded COMGR.
         # Query that executable rather than assigning /opt/rocm's package
         # metadata to an unrelated compiler selected by an environment module.
         import re
         import subprocess
 
         version = subprocess.run(
-            ["hipcc", "--version"], capture_output=True, text=True, timeout=30
+            ["amdclang++", "--version"], capture_output=True, text=True, timeout=30
         )
         match = re.search(r"clang version (\d+)", version.stdout + version.stderr)
         if version.returncode or not match:
-            self.skipTest("cannot determine reference hipcc's LLVM version")
+            self.skipTest("cannot determine reference amdclang++'s LLVM version")
         detected_flavor = _flavor_for_llvm(int(match[1]))
         rocke_dl = _datalayout_for_flavor(detected_flavor)
         uses_llvm23_profile = _emission_profile(detected_flavor) is _emission_profile(
             LLVM_FLAVOR_LLVM23
         )
-        # The address spaces LLVM gained in 5bf967cb132b. Bound unconditionally:
-        # the per-arch loop below reads it on the llvm23 path too.
+        # The address spaces LLVM gained in 5bf967cb132b; the llvm23 relation and
+        # the older-build layouts below read it.
         expected_p10_p15 = (
             "-p10:32:32-p11:32:32-p12:32:32-p13:32:32-p14:32:32-p15:32:32"
         )
@@ -927,59 +928,95 @@ class TestDatalayoutDriftGuard(unittest.TestCase):
                 "symbol-mangling spec and address spaces p10-p15",
             )
 
+        # The layouts older compiler builds of the detected lane emit, each with
+        # what sets it apart: build variation, not drift. An llvm23 or LLVM 24
+        # build older than upstream 5bf967cb132b omits the p10-p15 block (the
+        # ROCm 10.1 release's LLVM 24 build does). An LLVM 24 build older than
+        # upstream b1d84248e1d8 ("[AMDGPU] Reserve address space 12") emits the
+        # llvm23 layout, p12 included (the ROCm 10.2 release's build does).
+        # Failing on either would push someone to "fix" the constant into an
+        # older form, which a current build of the lane no longer emits.
+        older_build_differences: dict[str, str] = {}
+        no_p10_p15 = "omits the p10-p15 block (upstream 5bf967cb132b)"
+        if uses_llvm23_profile:
+            older_build_differences[rocke_dl.replace(expected_p10_p15, "", 1)] = (
+                no_p10_p15
+            )
+        elif detected_flavor == LLVM_FLAVOR_LLVM24:
+            llvm23_dl = _datalayout_for_flavor(LLVM_FLAVOR_LLVM23)
+            older_build_differences[llvm23_dl] = (
+                "still sizes p12 (upstream b1d84248e1d8 reserves address space 12)"
+            )
+            older_build_differences[llvm23_dl.replace(expected_p10_p15, "", 1)] = (
+                no_p10_p15
+            )
+        # A form equal to rocKE's own layout is a match, never a variation.
+        older_build_differences.pop(rocke_dl, None)
+
         # Test across all wired arches to confirm datalayout really is gfx-invariant
-        # (the assumption the flavor split rests on).
+        # (the assumption the flavor split rests on). An arch that emits an older
+        # build's form is collected rather than failed; the test is skipped as a
+        # whole below only when every arch emitted the same older form.
+        emitted_arches = []
+        older_build_layouts = {}  # arch -> the older build's layout it emitted
+        drifted_arches = []
         for arch in wired_arches():
             with self.subTest(arch=arch):
                 try:
-                    ir = emit_device_llvm_ir_via_hipcc(kernel, arch=arch, timeout_s=60)
+                    ir = emit_device_llvm_ir_via_hip(kernel, arch=arch, timeout_s=60)
                 except Exception as e:
-                    # hipcc on this box may not support every wired arch (e.g. a
+                    # amdclang++ on this box may not support every wired arch (e.g. a
                     # newer GFX12 target like gfx1250 on an older ROCm toolchain).
                     # That is a toolchain limitation, NOT a datalayout drift, so
                     # skip this arch rather than fail -- the other arches still
                     # prove the gfx-invariant datalayout the flavor split needs.
-                    self.skipTest(f"hipcc cannot target {arch} on this toolchain: {e}")
-                toolchain_dl = self._extract_datalayout_from_ir(ir)
-                if (
-                    uses_llvm23_profile
-                    and toolchain_dl != rocke_dl
-                    and toolchain_dl.replace("-i64:64", expected_p10_p15 + "-i64:64", 1)
-                    == rocke_dl
-                ):
-                    # The ONLY observed difference is that this hipcc's layout
-                    # omits the p10-p15 block (upstream 5bf967cb132b); every other
-                    # field matches. Compiler builds vary here -- a box can pair a
-                    # new-numbered ROCm with a clang whose layout predates that
-                    # commit -- so treat it as build variation rather than drift.
-                    #
-                    # Note what this comparison does and does not show: it only
-                    # says the two strings differ by that block. It says nothing
-                    # about whether this build's backend enforces DataLayout
-                    # compatibility against the module we hand it, so do not read
-                    # the skip as a proof that the superset is accepted here.
-                    #
-                    # Skip rather than fail because failing would push someone to
-                    # "fix" the constant by deleting p10-p15, which re-breaks every
-                    # kernel on a toolchain that does enforce it (see the rationale
-                    # on _DATALAYOUT_LLVM23 in core/lower_llvm.py).
                     self.skipTest(
-                        f"hipcc for {arch} emits a datalayout that differs from "
-                        f"rocKE's llvm23 constant only by the p10-p15 block "
-                        f"(upstream 5bf967cb132b); treated as compiler-build "
-                        f"variation, not drift"
+                        f"amdclang++ cannot target {arch} on this toolchain: {e}"
                     )
+                emitted_arches.append(arch)
+                toolchain_dl = self._extract_datalayout_from_ir(ir)
+                if toolchain_dl in older_build_differences:
+                    older_build_layouts[arch] = toolchain_dl
+                    continue
+                if toolchain_dl != rocke_dl:
+                    drifted_arches.append(arch)
                 self.assertEqual(
                     rocke_dl,
                     toolchain_dl,
                     f"Datalayout drift detected for {arch} under {detected_flavor}.\n"
                     f"  rocke constant: {rocke_dl}\n"
-                    f"  hipcc emitted:   {toolchain_dl}\n"
-                    f"Regenerate _DATALAYOUT_{detected_flavor.upper().replace('llvm', '')} "
-                    f"in core/lower_llvm.py by running:\n"
+                    f"  amdclang++ emitted: {toolchain_dl}\n"
+                    f"Regenerate _DATALAYOUT_{detected_flavor.upper()} in "
+                    f"core/llvm_profile.py and its C++ twin in cpp/core/llvm_profile.cpp "
+                    f"from:\n"
                     f'  echo "" | /opt/rocm/llvm/bin/clang -target amdgcn-amd-amdhsa '
                     f"-mcpu={arch} -emit-llvm -S - -o - | grep 'target datalayout'",
                 )
+        if older_build_layouts and not drifted_arches:
+            forms = set(older_build_layouts.values())
+            not_invariant = (
+                f"an older build's datalayout form must be gfx-invariant too: "
+                f"{older_build_layouts}"
+            )
+            self.assertEqual(list(older_build_layouts), emitted_arches, not_invariant)
+            self.assertEqual(len(forms), 1, not_invariant)
+            # The ONLY difference is the older build's form of the layout; every
+            # other field matches. Compiler builds vary here -- a box can pair a
+            # new-numbered ROCm with a clang that predates the upstream change --
+            # so treat it as build variation, not drift.
+            #
+            # Note what this comparison does and does not show: it only says the
+            # two strings differ by that field. It says nothing about whether
+            # this build's backend enforces DataLayout compatibility against the
+            # module we hand it, so do not read the skip as a proof that rocKE's
+            # form is accepted here (see the rationale on _DATALAYOUT_LLVM23 and
+            # _DATALAYOUT_LLVM24 in core/llvm_profile.py).
+            self.skipTest(
+                f"amdclang++ emits a datalayout that differs from rocKE's "
+                f"{detected_flavor} constant only in that it "
+                f"{older_build_differences[forms.pop()]}; treated as "
+                f"compiler-build variation, not drift"
+            )
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ using namespace hipdnn_test_sdk::detail;
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities;
+using hipdnn_data_sdk::types::half;
 
 namespace
 {
@@ -182,7 +183,7 @@ TEST_F(TestMoeGroupedMatmulPlan, ExecutePlanNoneMode)
     params.mode = MoeGroupedMatmulMode::NONE;
     params.topK = 0;
 
-    MoeGroupedMatmulPlan<float, float, float, float> patient(std::move(params));
+    MoeGroupedMatmulPlan patient(std::move(params));
 
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[1] = planBundle.tokenTensor.memory().hostData();
@@ -224,7 +225,7 @@ TEST_F(TestMoeGroupedMatmulPlan, ExecutePlanGatherMode)
     params.mode = MoeGroupedMatmulMode::GATHER;
     params.topK = 0;
 
-    MoeGroupedMatmulPlan<float, float, float, float> patient(std::move(params));
+    MoeGroupedMatmulPlan patient(std::move(params));
 
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[1] = planBundle.tokenTensor.memory().hostData();
@@ -271,7 +272,7 @@ TEST_F(TestMoeGroupedMatmulPlan, ExecutePlanScatterMode)
     params.mode = MoeGroupedMatmulMode::SCATTER;
     params.topK = 2;
 
-    MoeGroupedMatmulPlan<float, float, float, float> patient(std::move(params));
+    MoeGroupedMatmulPlan patient(std::move(params));
 
     std::unordered_map<int64_t, void*> variantPack;
     variantPack[1] = planBundle.tokenTensor.memory().hostData();
@@ -297,13 +298,94 @@ TEST_F(TestMoeGroupedMatmulPlan, ExecutePlanScatterMode)
     EXPECT_TRUE(validator.allClose(directBundle.outputTensor, planBundle.outputTensor));
 }
 
+// Narrow operands in, a wider output: the plan converts at load and store, and must give the bits
+// the storage-typed kernel gave.
+TEST_F(TestMoeGroupedMatmulPlan, ExecutePlanConvertsOperandsAndOutput)
+{
+    const unsigned int seed = getGlobalTestSeed();
+    MoeGroupedMatmulTensorBundle<half> planBundle(
+        2, 3, 4, 6, 6, MoeGroupedMatmulMode::NONE, 0, seed);
+    const MoeGroupedMatmulTensorBundle<half> directBundle(
+        2, 3, 4, 6, 6, MoeGroupedMatmulMode::NONE, 0, seed);
+    Tensor<float> planOutput(planBundle.outputTensor.dims());
+    Tensor<float> directOutput(directBundle.outputTensor.dims());
+
+    MoeGroupedMatmulParams params;
+    initTensorValues(params.tokenTensor, DataType::HALF, planBundle.tokenTensor, 1);
+    initTensorValues(params.weightTensor, DataType::HALF, planBundle.weightTensor, 2);
+    initTensorValues(
+        params.firstTokenOffsetTensor, DataType::INT32, planBundle.firstTokenOffsetTensor, 3);
+    initTensorValues(params.outputTensor, DataType::FLOAT, planOutput, 6);
+    params.mode = MoeGroupedMatmulMode::NONE;
+    params.topK = 0;
+    params.computeType = DataType::FLOAT;
+
+    MoeGroupedMatmulPlan patient(std::move(params));
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[1] = planBundle.tokenTensor.memory().hostData();
+    variantPack[2] = planBundle.weightTensor.memory().hostData();
+    variantPack[3] = planBundle.firstTokenOffsetTensor.memory().hostData();
+    variantPack[6] = planOutput.memory().hostData();
+
+    patient.execute(variantPack);
+
+    CpuFpReferenceMoeGroupedMatmul::forward<half, half, float, float>(
+        directBundle.tokenTensor,
+        directBundle.weightTensor,
+        directBundle.firstTokenOffsetTensor,
+        directOutput,
+        MoeGroupedMatmulMode::NONE,
+        0);
+
+    const CpuFpReferenceValidation<float> validator(0.0F, 0.0F);
+    EXPECT_TRUE(validator.allClose(directOutput, planOutput));
+}
+
+// The plan accumulates in the node's compute type, not in a type chosen by its template.
+TEST_F(TestMoeGroupedMatmulPlan, ExecutePlanFollowsNodeComputeType)
+{
+    const unsigned int seed = getGlobalTestSeed();
+    MoeGroupedMatmulTensorBundle<float> planBundle(
+        2, 3, 4, 6, 6, MoeGroupedMatmulMode::NONE, 0, seed);
+    MoeGroupedMatmulTensorBundle<float> directBundle(
+        2, 3, 4, 6, 6, MoeGroupedMatmulMode::NONE, 0, seed);
+
+    MoeGroupedMatmulParams params;
+    initTensorValues(params.tokenTensor, DataType::FLOAT, planBundle.tokenTensor, 1);
+    initTensorValues(params.weightTensor, DataType::FLOAT, planBundle.weightTensor, 2);
+    initTensorValues(
+        params.firstTokenOffsetTensor, DataType::INT32, planBundle.firstTokenOffsetTensor, 3);
+    initTensorValues(params.outputTensor, DataType::FLOAT, planBundle.outputTensor, 6);
+    params.mode = MoeGroupedMatmulMode::NONE;
+    params.topK = 0;
+    params.computeType = DataType::DOUBLE;
+
+    MoeGroupedMatmulPlan patient(std::move(params));
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[1] = planBundle.tokenTensor.memory().hostData();
+    variantPack[2] = planBundle.weightTensor.memory().hostData();
+    variantPack[3] = planBundle.firstTokenOffsetTensor.memory().hostData();
+    variantPack[6] = planBundle.outputTensor.memory().hostData();
+
+    patient.execute(variantPack);
+
+    CpuFpReferenceMoeGroupedMatmul::forward<float, float, float, double>(
+        directBundle.tokenTensor,
+        directBundle.weightTensor,
+        directBundle.firstTokenOffsetTensor,
+        directBundle.outputTensor,
+        MoeGroupedMatmulMode::NONE,
+        0);
+
+    const CpuFpReferenceValidation<float> validator(0.0F, 0.0F);
+    EXPECT_TRUE(validator.allClose(directBundle.outputTensor, planBundle.outputTensor));
+}
+
 TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableAcceptsEveryValidMode)
 {
-    const MoeGroupedMatmulPlanBuilder<DataType::FLOAT,
-                                      DataType::FLOAT,
-                                      DataType::FLOAT,
-                                      DataType::FLOAT>
-        patient;
+    const MoeGroupedMatmulPlanBuilder patient;
 
     for(const auto mode :
         {MoeGroupedMatmulMode::NONE, MoeGroupedMatmulMode::GATHER, MoeGroupedMatmulMode::SCATTER})
@@ -315,38 +397,67 @@ TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableAcceptsEveryValidMode)
     }
 }
 
+// The builder asks the shared rule, so mixed float storage and any reference compute type are
+// accepted without a registration per combination.
+TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableAcceptsMixedFloatTypes)
+{
+    const MoeGroupedMatmulPlanBuilder patient;
+
+    const auto mixed = buildRawMoeGraph(MoeGroupedMatmulMode::NONE,
+                                        0,
+                                        false,
+                                        false,
+                                        DataType::HALF,
+                                        DataType::FLOAT,
+                                        DataType::BFLOAT16,
+                                        DataType::INT32,
+                                        DataType::DOUBLE);
+    const GraphWrapper mixedWrap(mixed.GetBufferPointer(), mixed.GetSize());
+    EXPECT_TRUE(patient.isApplicable(mixedWrap.getNode(0), mixedWrap.getTensorMap()));
+
+    const auto fp8 = buildRawMoeGraph(MoeGroupedMatmulMode::NONE,
+                                      0,
+                                      false,
+                                      false,
+                                      DataType::FP8_E4M3,
+                                      DataType::FP8_E5M2,
+                                      DataType::FLOAT,
+                                      DataType::INT32,
+                                      DataType::HALF);
+    const GraphWrapper fp8Wrap(fp8.GetBufferPointer(), fp8.GetSize());
+    EXPECT_TRUE(patient.isApplicable(fp8Wrap.getNode(0), fp8Wrap.getTensorMap()));
+}
+
 TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidConfigurations)
 {
-    const MoeGroupedMatmulPlanBuilder<DataType::FLOAT,
-                                      DataType::FLOAT,
-                                      DataType::FLOAT,
-                                      DataType::FLOAT>
-        floatPatient;
+    const MoeGroupedMatmulPlanBuilder floatPatient;
 
-    // Wrong compute type.
+    // Compute type outside the rule.
     {
-        const auto builder = createValidMoeGroupedMatmulGraph(MoeGroupedMatmulMode::NONE);
+        const auto builder = buildRawMoeGraph(MoeGroupedMatmulMode::NONE,
+                                              0,
+                                              false,
+                                              false,
+                                              DataType::FLOAT,
+                                              DataType::FLOAT,
+                                              DataType::FLOAT,
+                                              DataType::INT32,
+                                              DataType::INT32);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
-        const MoeGroupedMatmulPlanBuilder<DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::HALF>
-            wrongComputePatient;
-        EXPECT_FALSE(
-            wrongComputePatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+        EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
-    // Wrong token/weight/output dtype tuple.
+    // Token type outside the rule.
     {
-        const auto builder = createValidMoeGroupedMatmulGraph(MoeGroupedMatmulMode::NONE);
+        const auto builder = buildRawMoeGraph(MoeGroupedMatmulMode::NONE,
+                                              0,
+                                              false,
+                                              false,
+                                              DataType::INT8,
+                                              DataType::FLOAT,
+                                              DataType::FLOAT);
         const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
-        const MoeGroupedMatmulPlanBuilder<DataType::HALF,
-                                          DataType::HALF,
-                                          DataType::HALF,
-                                          DataType::FLOAT>
-            mismatchedPatient;
-        EXPECT_FALSE(
-            mismatchedPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+        EXPECT_FALSE(floatPatient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
 
     // Erased tensor UID.
@@ -427,11 +538,7 @@ TEST(TestMoeGroupedMatmulPlanBuilder, IsApplicableRejectsInvalidConfigurations)
 
 TEST(TestMoeGroupedMatmulPlanBuilder, BuildNodePlan)
 {
-    const MoeGroupedMatmulPlanBuilder<DataType::FLOAT,
-                                      DataType::FLOAT,
-                                      DataType::FLOAT,
-                                      DataType::FLOAT>
-        patient;
+    const MoeGroupedMatmulPlanBuilder patient;
 
     // Correct case.
     {
@@ -463,16 +570,10 @@ TEST(TestMoeGroupedMatmulPlanBuilder, PlanConstruction)
     const auto builder = createValidMoeGroupedMatmulGraph(MoeGroupedMatmulMode::SCATTER);
     const GraphWrapper graphWrap(builder.GetBufferPointer(), builder.GetSize());
 
-    const MoeGroupedMatmulPlanBuilder<DataType::FLOAT,
-                                      DataType::FLOAT,
-                                      DataType::FLOAT,
-                                      DataType::FLOAT>
-        patient;
+    const MoeGroupedMatmulPlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<MoeGroupedMatmulPlan<float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<MoeGroupedMatmulPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
