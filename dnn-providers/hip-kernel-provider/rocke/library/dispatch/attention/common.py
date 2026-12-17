@@ -62,9 +62,14 @@ from rocke.helpers.spec import require_annotated_bool_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
-from kernels.common.attention_mask_type import AttentionMaskType
+from kernels.common.attention_mask_type import (
+    AttentionMaskType,
+    check_right_bound,
+    tiled_band_name_parts,
+)
 from kernels.common.attention_dense_spec import DEFAULT_OFF_DENSE_OPTIONS
 from kernels.common.attention_unified import (
+    _BAND_KERNEL_ARCHES,
     UnifiedAttentionProblem,
     _explicit_path_supported,
     gfx942_3d_kv_needs_i64_addr,
@@ -435,20 +440,18 @@ ATTENTION_DIM_VOCABULARY = (
 # ``AttentionBand``; every dispatcher reads that instead of re-deriving the aliases.
 # A candidate that cannot compute the band is excluded by its declared features, so
 # the request fails with a reason instead of being served a different mask.
-# gfx950 implements the whole band in the unified kernels. KNOWN GAP: on the other
-# arches the tiled kernels are bottom-right causal only, so ``normalize_band`` keeps
+# gfx950 and gfx942 implement the whole band in the unified kernels. KNOWN GAP: on
+# gfx1250 the tiled kernels are bottom-right causal only, so ``normalize_band`` keeps
 # serving ``NO_MASK`` (the request default) by that causal body and rejects every
-# other non-causal band. That is the only place the logical mask depends on the arch;
-# the gfx942 tiled / dense kernels implement the full band in the stacked follow-up
-# (#13211), which removes it.
+# other non-causal band. That is the only place the logical mask depends on the arch.
 _BAND_NEEDS_BOUND_ERROR = (
     "mask_type SLIDING_WINDOW names a band: set sliding_window > 0 and/or "
     "right_bound > 0 (use TOP_LEFT_CAUSAL / BOTTOM_RIGHT_CAUSAL for a causal mask "
     "and NO_MASK for full attention)"
 )
-_BAND_GFX950_ONLY_ERROR = (
+_BAND_ARCH_ERROR = (
     "a non-causal attention band (right_bound != 0 with NO_MASK / SLIDING_WINDOW) "
-    "is implemented on gfx950 only"
+    "is implemented on gfx950 and gfx942 only"
 )
 
 # ``full_attention``: no left and no right bound (NO_MASK without a window, more than
@@ -690,10 +693,11 @@ def _resolve_num_cus(req: AttentionRequest) -> int:
 
 
 def _has_no_mask_kernel(arch: str) -> bool:
-    """Arches whose unified kernels have a top-left body. Elsewhere the tiled kernels
-    are bottom-right causal only, so an equal-length top-left request is served by the
-    bottom-right body (see ``normalize_band``)."""
-    return arch.strip().lower() == "gfx950"
+    """Arches whose unified kernels have a top-left body (the kernels' own
+    ``_BAND_KERNEL_ARCHES``). Elsewhere the tiled kernels are bottom-right causal
+    only, so an equal-length top-left request is served by the bottom-right body
+    (see ``normalize_band``)."""
+    return arch.strip().lower() in _BAND_KERNEL_ARCHES
 
 
 # Arches served by the unified / dense candidates, i.e. the ones ``normalize_band``
@@ -753,6 +757,21 @@ class AttentionBand:
         return -1 if self.right_bound is None else self.right_bound
 
 
+def one_row_keeps_causal_keys(seqlen_q: int, band: AttentionBand) -> bool:
+    """Whether ``band`` keeps exactly the bottom-right causal keys when each sequence
+    has one query row (``seqlen_q == 1``, single-token decode).
+
+    That row sits on the bottom-right diagonal at its sequence's last key, so a
+    bottom-right right side past it (unbounded, or a lookahead R > 0) reaches no
+    further key, and full attention (alignment moot) sees the same keys. A top-left
+    band, or one already causal, is not folded. ``normalize_band`` and the SDPA
+    key-equivalence check (``keeps_asked_keys``) share this one predicate.
+    """
+    if seqlen_q != 1 or band.right_bound == 0:
+        return False
+    return band.is_full or band.alignment is Alignment.BOTTOM_RIGHT
+
+
 def band_right_bound(right_bound: int) -> int | None:
     """A request's ``right_bound`` as ``AttentionBand.right_bound``: ``None``
     (unbounded) for -1 and for a bound at or past ``I32_FAR`` (2**30), which is past
@@ -793,7 +812,10 @@ def normalize_band(
       (``_has_no_mask_kernel``); see the known gap above.
     * Full attention ignores the alignment, and with one query row per sequence
       (``seqlen_q == 1``, single-token decode) it is the same computation as
-      bottom-right causal, so it is normalised to that.
+      bottom-right causal, so it is normalised to that. Likewise a bottom-right
+      band with any right side (unbounded or a lookahead) is causal at
+      ``seqlen_q == 1``: the one query row sits on the diagonal at its last key, so
+      no key lies past it. A top-left one keeps its band.
     * Top-left and bottom-right coincide when every sequence has ``q_len == kv_len``.
       ``uniform_lengths`` (the dense kernel, which takes uniform lengths) folds them at
       ``seqlen_q == seqlen_k``. The paged unified kernels do not: ``seqlen_q`` /
@@ -807,8 +829,7 @@ def normalize_band(
     right = int(req.right_bound)
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
-    if right < -1:
-        raise ValueError(f"right_bound must be >= -1 (-1 = unbounded), got {right}")
+    check_right_bound(right)
     if alignment is not None and int(alignment) not in (0, 1):
         raise ValueError(
             f"diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), got {alignment}"
@@ -838,19 +859,24 @@ def normalize_band(
                 # KNOWN GAP (see above): the legacy causal body, window included.
                 return AttentionBand(left_bound, 0, Alignment.BOTTOM_RIGHT)
             if right != 0:
-                raise ValueError(_BAND_GFX950_ONLY_ERROR)
+                raise ValueError(_BAND_ARCH_ERROR)
         # Folded after the arch gate so arches without the band kernels still
         # refuse it instead of taking the legacy causal body.
         right_bound = band_right_bound(right)
         align = Alignment.TOP_LEFT if alignment is None else Alignment(int(alignment))
     if left_bound is None and right_bound is None:
         # Full attention: the alignment is moot; one query row sees every key.
-        return AttentionBand(
-            None, 0 if sq == 1 and not uniform_lengths else None, Alignment.BOTTOM_RIGHT
-        )
+        full = AttentionBand(None, None, Alignment.BOTTOM_RIGHT)
+        if not uniform_lengths and one_row_keeps_causal_keys(sq, full):
+            return AttentionBand(None, 0, Alignment.BOTTOM_RIGHT)
+        return full
     if sq == sk and (uniform_lengths or not _has_no_mask_kernel(req.arch)):
         align = Alignment.BOTTOM_RIGHT
-    return AttentionBand(left_bound, right_bound, align)
+    band = AttentionBand(left_bound, right_bound, align)
+    if not uniform_lengths and one_row_keeps_causal_keys(sq, band):
+        # Any bottom-right right side is the causal one at a single query row.
+        return AttentionBand(left_bound, 0, align)
+    return band
 
 
 def attention_band(req: AttentionRequest) -> AttentionBand:
@@ -1031,10 +1057,7 @@ class AttentionSpec:
         ]
         if self.use_fp8:
             parts.append("fp8fnuz" if self.fp8_fnuz else "fp8")
-        if self.causal_top_left:
-            parts.append("tl")
-        if self.right_bound != 0:
-            parts.append("rbu" if self.right_bound < 0 else f"rb{self.right_bound}")
+        parts.extend(tiled_band_name_parts(self.causal_top_left, self.right_bound))
         if self.sliding_window > 0:
             parts.append(f"sw{self.sliding_window}")
         if self.emit_lse:

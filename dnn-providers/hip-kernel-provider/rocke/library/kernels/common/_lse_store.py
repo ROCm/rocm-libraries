@@ -203,9 +203,16 @@ def dense_row_has_key(
 
     ``right_bound`` is the causal lookahead: the last visible key is
     ``diagonal + query_row + right_bound`` (ignored when not ``causal``).
+    ``diagonal`` is the bottom-right shift ``seqlen_kv - seqlen_q``: a compile-time
+    int (0 emits nothing) or, on a runtime-shape body, an i32 value.
     """
     last_key = b.sub(kv_length, b.const_i32(1))
-    shifted_q = b.add(query_row, b.const_i32(diagonal)) if diagonal else query_row
+    if not isinstance(diagonal, int):
+        shifted_q = b.add(query_row, diagonal)
+    elif diagonal:
+        shifted_q = b.add(query_row, b.const_i32(diagonal))
+    else:
+        shifted_q = query_row
     upper_q = b.add(shifted_q, b.const_i32(right_bound)) if right_bound else shifted_q
     upper = b.smin(last_key, upper_q) if causal else last_key
     lower = (

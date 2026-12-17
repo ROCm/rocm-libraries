@@ -285,14 +285,14 @@ def test_ids_are_matched_case_insensitively(tmp_path):
 _BIAS_CELLS = 2 * 2 * 2
 _SHIPPED = {
     "gfx950": dict(plain=52, bias=_BIAS_CELLS * 1),
-    "gfx942": dict(plain=72, bias=_BIAS_CELLS * 3),
+    "gfx942": dict(plain=96, bias=_BIAS_CELLS * 3),
 }
 # Distinct binaries of the full-space arm the F recipe builds (see ``_scratch_arm``).
 # Only a run of the registry yields them: the plain part is every bias-off production
 # spec of the cut cells, the bias part the tile sweep of the bias cells.
 _ARM = {
     "gfx950": dict(plain=1352, bias=640),
-    "gfx942": dict(plain=256, bias=44),
+    "gfx942": dict(plain=556, bias=44),
 }
 
 

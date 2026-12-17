@@ -71,9 +71,9 @@ engine:
   # (descriptors/rocKE/gfx942_attention_dense/README.md, "Models").
   heuristics:
     sort_kernel_catalog:
-      gfx942: [948543e3-03a7-4ff1-b8bc-50424275b002]
+      gfx942: [b144ba5f-9b88-4ebf-aba8-5c15a162647b]
   trained_catalog_sha256:
-    gfx942: 60c6e2fac82bc93cc3979d2d5de44a48ffca3d6febf604fbc1f46cf81cde3ea9
+    gfx942: f00804141dda16510cb580f405dd717a55dbc7919c18b79849243fc7d8bfb7c7
 kmd_fields:
 - name: dtype
   type: string
@@ -182,6 +182,17 @@ kmd_fields:
 - name: use_additive_bias
   type: int
   default_value: 0
+# The attention band past the causal / windowed masks above (0 on every kernel built
+# before it). right_bound: keys visible ahead of the top-left diagonal on a causal kernel
+# (0 plain causal, R > 0 an R-key lookahead; a causal=0 kernel is the unbounded right side
+# and carries 0). causal_bottom_right: 1 anchors the causal diagonal bottom-right
+# (seqlen_kv - seqlen_q keys right of top-left, read at runtime), plain causal only.
+- name: right_bound
+  type: int
+  default_value: 0
+- name: causal_bottom_right
+  type: int
+  default_value: 0
 specialization:
   metadata_fields:
   - dtype
@@ -213,6 +224,8 @@ specialization:
   - use_cfvst
   - use_exp2_fast
   - use_additive_bias
+  - right_bound
+  - causal_bottom_right
   matcher_only_fields: []
   vocabulary:
     dtype:
@@ -277,6 +290,10 @@ specialization:
       method: resolved_use_exp2_fast
     use_additive_bias:
       field: use_additive_bias
+    right_bound:
+      field: right_bound
+    causal_bottom_right:
+      field: causal_bottom_right
 kernel_source_kind: rocke
 workspace_policy: none
 
@@ -327,16 +344,19 @@ enumerate:
     # two window-free masks carry it, so a bias cell is D64/D128 x dtype x
     # {causal, none} x LSE on/off (16). A bias graph with a window, or with no
     # matching bias kernel, misses like any other graph the catalog does not cover.
-    - fields: [mask_type, sliding_window, use_attn_bias]
+    #
+    # right_bound is the request's (-1 unbounded, the default; the causal kinds fix it at
+    # 0). These cells leave it unset; the band cells (enumerate.also) set it.
+    - fields: [mask_type, sliding_window, use_attn_bias, right_bound]
       values:
-        - [TOP_LEFT_CAUSAL, 0, false]
-        - [NO_MASK, 0, false]
-        - [TOP_LEFT_CAUSAL, 128, false]
-        - [TOP_LEFT_CAUSAL, 512, false]
-        - [TOP_LEFT_CAUSAL, 1024, false]
-        - [TOP_LEFT_CAUSAL, 2048, false]
-        - [TOP_LEFT_CAUSAL, 0, true]
-        - [NO_MASK, 0, true]
+        - [TOP_LEFT_CAUSAL, 0, false, -1]
+        - [NO_MASK, 0, false, -1]
+        - [TOP_LEFT_CAUSAL, 128, false, -1]
+        - [TOP_LEFT_CAUSAL, 512, false, -1]
+        - [TOP_LEFT_CAUSAL, 1024, false, -1]
+        - [TOP_LEFT_CAUSAL, 2048, false, -1]
+        - [TOP_LEFT_CAUSAL, 0, true, -1]
+        - [NO_MASK, 0, true, -1]
     # Innermost: each kernel's LSE twin follows it. The twin differs only in the trailing
     # lse_ptr store, so it shares the cell's knob space.
     - fields: [emit_lse]
@@ -362,16 +382,81 @@ enumerate:
   # use_bias_x4 is carried as null like the other policy fields (the kernel's policy
   # resolves it); an explicit value would rename the symbol (`_bx41`), and the
   # enumerated registry never sets one.
-  spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, use_additive_bias, use_bias_x4]
+  # right_bound is carried at its default 0 by every causal / unmasked kernel (the cells'
+  # request leaves it unbounded, which is not the dense spec's spelling).
+  spec_fields: &spec_fields [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lazy_rescale, interleave, persist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, causal_bottom_right, lds_row_pad, v_row_pad, use_cfvst, use_v_swizzle, use_exp2_fast, iglp, lds_num_buffers, iglp_mode, pv_loop_order, o_store_width, pv_priority, pv_sched_fence_mask, causal_diag_split, emit_lse, nonpersist_decode, kv_segments, window_wave_skip, v_reg_prefetch, chiplet_num_xcds, use_additive_bias, use_bias_x4, right_bound]
   # Frozen build cost of a `space: slice` enumeration (unused under `space: full`, whose
   # bound is reduction.aot_budget_per_arch).
   max_kernels: 1600
+  # The attention band past causal / causal-window / full: each section below renders its
+  # band in the name (rb<R>, br<0|1>), so no kernel above changes name, spec or code object.
+  # Band cells sweep the tile only (space: slice over block_m, block_n) on the default
+  # qb_minor grid, like the bias cells, and ship floor-only: no swept graph has these bands.
+  # Values (graph -> kernel, maskFor in AttentionDenseNative.cpp): a top-left graph with
+  # left_bound L and right_bound R is sliding_window L (0 = unbounded left) and
+  # right_bound R; right_bound unset (-1) is causal=0. L must be a multiple of block_n, and
+  # L, R are baked, so a graph matches only the exact (L, R) a kernel was built for:
+  #   * lookahead (L unbounded, R 128): R = 128 is the smallest shipped window size, a
+  #     multiple of every block_n, two 64-key tiles past the diagonal. No corpus facet
+  #     generates a right_bound, so these cells are untrained in the L2.
+  #   * left-only (non-causal) windows: the causal window sizes (128, 512, 1024, 2048) with
+  #     the right side unbounded, the same models' windows on an unmasked graph.
+  #   * two-sided window (L 128, R 128): 256 keys around the diagonal, the smallest
+  #     window on both sides.
+  #   * bottom-right causal with seqlen_q != seqlen_kv (chunked prefill): one kernel per
+  #     tile reads the diagonal offset at runtime, so the request's lengths (256 queries
+  #     over 512 keys) only seed the build; a window or lookahead at bottom-right is not
+  #     built (the dense body anchors those top-left).
+  also:
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+      fixed: {arch: gfx942, batch: 1, seqlen_q: 512, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values:
+            - [64, 64]
+            - [128, 128]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, right_bound]
+          values:
+            - [SLIDING_WINDOW, 0, false, 128]
+            - [NO_MASK, 128, false, -1]
+            - [NO_MASK, 512, false, -1]
+            - [NO_MASK, 1024, false, -1]
+            - [NO_MASK, 2048, false, -1]
+            - [SLIDING_WINDOW, 128, false, 128]
+        - fields: [emit_lse]
+          values: [false, true]
+      space: slice
+      free_fields: [block_m, block_n]
+      spec_fields: *spec_fields
+      kernel_name_template: &band_name attention_dense.{dtype}_d{head_size}_c{causal}_swa{sliding_window}_rb{right_bound}_br{causal_bottom_right}_lse{emit_lse}_bm{block_m}_bn{block_n}.gfx942
+      max_kernels: 400
+    - pin: {algorithm: attention_dense, spec_id: gfx942_dense_qbminor}
+      fixed: {arch: gfx942, batch: 1, seqlen_q: 256, seqlen_k: 512, nhead_q: 8, nhead_k: 8}
+      cells:
+        - fields: [hdim_q, hdim_v]
+          values:
+            - [64, 64]
+            - [128, 128]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type, sliding_window, use_attn_bias, right_bound]
+          values:
+            - [BOTTOM_RIGHT_CAUSAL, 0, false, -1]
+        - fields: [emit_lse]
+          values: [false, true]
+      space: slice
+      free_fields: [block_m, block_n]
+      spec_fields: *spec_fields
+      kernel_name_template: *band_name
+      max_kernels: 100
 
 # How the variant space is reduced; copied verbatim into the generated config.
 # Feature fields define a cell; performance knobs are the tuning arms, in priority order.
 reduction:
   fields:
-    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal, sliding_window, emit_lse, use_additive_bias, ragged, batch, seqlen_q, seqlen_kv]
+    feature: [dtype, head_size, num_query_heads, num_kv_heads, causal, sliding_window, right_bound, causal_bottom_right, emit_lse, use_additive_bias, ragged, batch, seqlen_q, seqlen_kv]
     performance:
       - {name: block_m, divides: seqlen_q}
       - {name: block_n, divides: seqlen_kv}
@@ -395,8 +480,10 @@ reduction:
     # pv_sched_fence_mask).
     ignored: [waves_per_eu, num_persistent, interleave, iglp, iglp_mode, pv_sched_fence_mask, v_row_pad, use_v_swizzle, kv_segments, window_wave_skip, chiplet_num_xcds]
   # Bounds the enumerated (swept) catalog; the shipped catalog is a reduced subset.
-  # 1500 bias-off kernels plus the bias cells' tile sweep (88 at the current dispatch).
-  aot_budget_per_arch: 1600
+  # 1500 bias-off kernels plus the bias cells' tile sweep (88 at the current dispatch)
+  # plus the band cells' tile sweep (300: 56 cells, enumerate.also), raised from 1600 for
+  # the band cells, which cannot fit the 12 kernels that budget left.
+  aot_budget_per_arch: 1900
 
 # How owner benchmark rows become hipDNN graphs (tools/ground_truth.py graphs).
 ground_truth:
@@ -406,6 +493,10 @@ ground_truth:
     mask_type:
       TOP_LEFT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask: true}
       NO_MASK: {/nodes/sdpa_node/attributes/causal_mask: false}
+      # The band cells are floor-only (no owner benchmark row reaches them). The template
+      # has no left_bound / right_bound slot, so a SLIDING_WINDOW row would need one first.
+      BOTTOM_RIGHT_CAUSAL: {/nodes/sdpa_node/attributes/causal_mask_bottom_right: true}
+      SLIDING_WINDOW: {/nodes/sdpa_node/attributes/causal_mask: false}
 
 # Launch-surface audit (`tools/launch_surface.py --check <this file>`).
 launch_surface:
@@ -432,9 +523,9 @@ launch_surface:
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseGeometry.cpp
 
   # The tile rules and the window translation are restated by hand from the rocKE Python.
-  # The empty-row rule (a window that leaves the last query rows no key, for a graph that
-  # binds stats) is this engine's own policy, not restated Python
-  # (windowLeavesRowsWithoutKeys in AttentionDenseNative.cpp says why).
+  # The empty-row rule (a window that leaves the last query rows no key is served, with or
+  # without stats: O = 0 and LSE = -inf there) is this engine's own policy, not restated
+  # Python (windowLeavesRowsWithoutKeys in AttentionDenseNative.cpp).
   # The LDS budget is not restated. Matching and dispatch are shared with gfx950
   # (AttentionDenseNative.cpp); Gfx942AttentionDenseNative.cpp binds them to the gfx942
   # tile, geometry, stats (LSE) and launch-grid hooks, and the servesWindows flag.
@@ -450,8 +541,8 @@ launch_surface:
       Sq % block_m or Skv % block_n is non-zero. Head counts, batch and sequence
       lengths are runtime kernel arguments and are never compared. graph_match maps
       a causal band of left_bound L to sliding_window L, declines every non-causal
-      band, and declines a window that leaves query rows no key (seqlen_q - seqlen_kv
-      >= W) only for a graph that binds stats. It binds the stats output when
+      band, and serves a window that leaves query rows no key (seqlen_q - seqlen_kv
+      >= W) with or without stats. It binds the stats output when
       stats_tensor_uid is
       set and generate_stats is not false (stats_flag declines the uid with false
       and true without a uid), and declines Max, Sum_exp and the RNG dump

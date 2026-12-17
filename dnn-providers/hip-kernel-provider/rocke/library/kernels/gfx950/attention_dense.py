@@ -102,7 +102,6 @@ from rocke.helpers.attention import (
     dequant_fp8x8_to_dtype,
 )
 from rocke.helpers.attention_arch_caps import attn_arch_caps
-from rocke.helpers.attention_band import is_band_bound_below_i32_far
 from rocke.helpers.schedule import MFMA, VALU, TRANS, DS_READ
 from rocke.helpers.spec import align_up as _align_up
 from kernels.common.attention_dense_spec import (
@@ -150,6 +149,11 @@ from kernels.common.attention_dense_kv_split import (
     emit_segment_store,
     launch_segment_combine,
     segment_tile_range,
+)
+from kernels.common.attention_mask_type import (
+    check_dense_right_bound,
+    dense_band_name_parts,
+    upper_lim,
 )
 from kernels.common._attention_additive_bias import (
     BIAS_FLOOR,
@@ -309,7 +313,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         return True
 
     def _band_name_parts(self) -> tuple[str, ...]:
-        return (f"rb{self.right_bound}",) if self.right_bound > 0 else ()
+        return dense_band_name_parts(self.right_bound)
 
     @property
     def _aligned_causal(self) -> bool:
@@ -428,31 +432,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 f"elements (16 bytes), got {self.lds_v_row_pad}"
             )
         self._validate_codegen_knobs()
-        if self.right_bound < 0:
-            raise ValueError(
-                f"right_bound must be >= 0 (causal=False is the unbounded side), "
-                f"got {self.right_bound}"
-            )
-        # 2**30 is a safe cap: head_size in {64, 128} and preflight keeps
-        # B*Sq*Hq*D < 2**31, so the max padded query row is < 2**25 + block_m
-        # and q + right_bound < 2**31; seqlen_kv < 2**25, so no legal shape
-        # loses a key to the cap.
-        ok, why = is_band_bound_below_i32_far(
-            "right_bound",
-            self.right_bound,
-            unbounded_hint="causal=False for an unbounded right side",
-        )
-        if not ok:
-            raise ValueError(why)
-        if self.right_bound > 0:
-            if not self.causal:
-                raise ValueError("right_bound > 0 requires causal=True")
-            if self.causal_bottom_right:
-                raise ValueError(
-                    "right_bound > 0 is not supported with causal_bottom_right"
-                )
-            if self.paged or self.varlen:
-                raise ValueError("right_bound > 0 is not supported with paged / varlen")
+        check_dense_right_bound(self)
         if self.use_additive_bias:
             # The persistent body declares no shape params and runs its own
             # softmax; only the grid body adds the bias.
@@ -1901,7 +1881,7 @@ def build_attention_dense(
         # lower bound key: q - W + 1  (keep iff ktok > q - W)
         win_lo = b.sub(query_tok, b.const_i32(W)) if lower else None
         # upper bound key: q + RIGHT (the window anchor above stays unshifted)
-        up_tok = b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok
+        up_tok = upper_lim(b, query_tok, RIGHT)
         for nsub in range(N_SUB):
             sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
             for i in range(16):
@@ -3798,7 +3778,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                             )
                 return
             win_lo = b.sub(query_tok, b.const_i32(SW)) if lower else None
-            up_tok = b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok
+            up_tok = upper_lim(b, query_tok, RIGHT)
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):

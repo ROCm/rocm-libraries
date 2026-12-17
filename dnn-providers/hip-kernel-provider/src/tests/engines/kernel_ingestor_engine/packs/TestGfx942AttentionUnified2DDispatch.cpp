@@ -60,7 +60,8 @@ const std::vector<std::string_view>& allTokens()
                                                         MASK_TOKEN,
                                                         SLIDING_WINDOW_TOKEN,
                                                         SCALE_BITS_TOKEN,
-                                                        STATS_TOKEN};
+                                                        STATS_TOKEN,
+                                                        LOOKAHEAD_TOKEN};
     return s_tokens;
 }
 
@@ -232,23 +233,26 @@ TEST(TestGfx942AttentionUnified2DDispatch, AnAbsentScaleBindsOne)
     EXPECT_EQ(tokenValue(bindingsFor(Graph(spec)), SCALE_BITS_TOKEN), 0x3F800000);
 }
 
-/// The bottom-right causal mask binds its own value, and the sliding window is a constant zero
-/// that exists so a variant built with a window cannot be matched by a graph that never asked
-/// for one. No other mask reaches the bind: the kernel computes only that band.
-TEST(TestGfx942AttentionUnified2DDispatch, BindsTheBottomRightMaskAndAZeroSlidingWindow)
+/// Each mask kind binds its own value, and the sliding window is a constant zero that exists
+/// so a variant built with a window cannot be matched by a graph that never asked for one.
+/// The lookahead is the graph's right bound for the bottom-right lookahead and 0 otherwise.
+TEST(TestGfx942AttentionUnified2DDispatch, BindsEachMaskKindAndAZeroSlidingWindow)
 {
-    GraphSpec spec;
-    setMask(spec, BOTTOM_RIGHT_CAUSAL);
-    const auto bound = bindingsFor(Graph(spec));
-    EXPECT_EQ(tokenValue(bound, MASK_TOKEN), BOTTOM_RIGHT_CAUSAL);
-    EXPECT_EQ(tokenValue(bound, SLIDING_WINDOW_TOKEN), 0);
-
-    for(const int64_t mask : {NO_MASK, TOP_LEFT_CAUSAL})
+    for(const int64_t mask : {NO_MASK, TOP_LEFT_CAUSAL, BOTTOM_RIGHT_CAUSAL})
     {
-        GraphSpec declined;
-        setMask(declined, mask);
-        EXPECT_FALSE(matchGraph(declined).has_value()) << "mask " << mask;
+        GraphSpec spec;
+        setMask(spec, mask);
+        const auto bound = bindingsFor(Graph(spec));
+        EXPECT_EQ(tokenValue(bound, MASK_TOKEN), mask);
+        EXPECT_EQ(tokenValue(bound, SLIDING_WINDOW_TOKEN), 0) << "mask " << mask;
+        EXPECT_EQ(tokenValue(bound, LOOKAHEAD_TOKEN), 0) << "mask " << mask;
     }
+    GraphSpec lookahead;
+    setLookahead(lookahead, SHIPPED_LOOKAHEAD);
+    const auto bound = bindingsFor(Graph(lookahead));
+    EXPECT_EQ(tokenValue(bound, MASK_TOKEN), BOTTOM_RIGHT_LOOKAHEAD);
+    EXPECT_EQ(tokenValue(bound, SLIDING_WINDOW_TOKEN), 0);
+    EXPECT_EQ(tokenValue(bound, LOOKAHEAD_TOKEN), SHIPPED_LOOKAHEAD);
 }
 
 TEST(TestGfx942AttentionUnified2DDispatch, BindsExactlyTheTokensTheDispatchReads)
@@ -278,6 +282,25 @@ TEST(TestGfx942AttentionUnified2DDispatch, ReachesTheLoaderOnceEverythingBeforeI
 
     ASSERT_FALSE(failure.empty()) << "the archive named by the fixture does not exist, so "
                                      "prepare() cannot have succeeded";
+    for(const char* marker :
+        {MISSING_TOKEN_MARKER, OUTPUT_LAYOUT_MARKER, GEOMETRY_MARKER, BLOCK_MARKER})
+    {
+        EXPECT_EQ(failure.find(marker), std::string::npos) << failure;
+    }
+    EXPECT_NE(failure.find("does not exist"), std::string::npos) << failure;
+}
+
+/// The same positive control for a lookahead kernel under a lookahead graph.
+TEST(TestGfx942AttentionUnified2DDispatch, ReachesTheLoaderForALookaheadKernel)
+{
+    KernelSpec kernel;
+    kernel.maskType = BOTTOM_RIGHT_LOOKAHEAD;
+    kernel.lookahead = SHIPPED_LOOKAHEAD;
+    GraphSpec graph;
+    setLookahead(graph, SHIPPED_LOOKAHEAD);
+    const std::string failure = prepareFailureFor(kernel, graph);
+
+    ASSERT_FALSE(failure.empty());
     for(const char* marker :
         {MISSING_TOKEN_MARKER, OUTPUT_LAYOUT_MARKER, GEOMETRY_MARKER, BLOCK_MARKER})
     {
@@ -379,7 +402,9 @@ TEST(TestGfx942AttentionUnified2DDispatch, RefusesToPrepareACandidateWithoutASup
         s.useTransposedQk32x32 = 0;
     });
     with([](KernelSpec& s) { s.useMfma32x32x8 = 0; }); // transposed needs the 32x32x8 path
-    with([](KernelSpec& s) { s.maskType = 3; });
+    with([](KernelSpec& s) { s.maskType = 3; }); // a lookahead kind with no lookahead
+    with([](KernelSpec& s) { s.maskType = 4; });
+    with([](KernelSpec& s) { s.lookahead = 128; }); // a causal kind with a lookahead
     with([](KernelSpec& s) { s.headSize = 96; });
     with([](KernelSpec& s) { s.numQueriesPerKv = 17; });
 

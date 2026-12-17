@@ -325,20 +325,14 @@ static bool g950_layout_band_and_warp_rules(const rocke_attention_tiled_2d_spec_
                         "KQ LDS pad width failed - kq_lds_pad_halves=%d, expected >= 0 "
                         "(0 lays out no pad)",
                         spec->kq_lds_pad_halves);
-    if(spec->right_bound < -1)
-        ROCKE_SPEC_FAIL(reason,
-                        reason_cap,
-                        "right_bound must be >= -1 (-1 = unbounded), got %d",
-                        spec->right_bound);
     /* Both band bounds stay below I32_FAR so every i32 band term fits. */
-    if(!rocke_is_unified_band_below_i32_far(
-           spec->sliding_window, spec->right_bound, reason, reason_cap))
+    if(!rocke_attn_check_band(spec->right_bound,
+                              spec->sliding_window,
+                              spec->use_alibi,
+                              spec->use_qq_bias,
+                              reason,
+                              reason_cap))
         return false;
-    if(spec->right_bound != 0 && (spec->use_alibi || spec->use_qq_bias))
-        ROCKE_SPEC_FAIL(reason,
-                        reason_cap,
-                        "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
-                        "(their offsets are defined on the causal diagonal)");
     if(spec->num_warps != 1 && spec->num_warps != 2 && spec->num_warps != 4 && spec->num_warps != 8)
         ROCKE_SPEC_FAIL(reason,
                         reason_cap,
@@ -1015,8 +1009,9 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
         b, rocke_b_div(b, ctx->cu_q_start, rocke_b_const_i32(b, BLOCK_Q)), ctx->seq_idx);
     ctx->q_block_local_idx = rocke_b_sub(b, ctx->q_block_global_idx, ctx->q_block_start_idx);
     ctx->seq_len = rocke_b_global_load_i32(b, ctx->seq_lens, ctx->seq_idx, 0);
-    ctx->context_len = spec->causal_top_left ? rocke_b_const_i32(b, 0)
-                                             : rocke_b_sub(b, ctx->seq_len, ctx->cur_batch_q_len);
+    ctx->context_len
+        = rocke_attn_diagonal_offset(b, spec->causal_top_left, ctx->seq_len, ctx->cur_batch_q_len);
+    ctx->band = rocke_attn_band_mask_make(b, spec->right_bound);
 
     ctx->qb_start_pos = rocke_b_mul(b, ctx->q_block_local_idx, rocke_b_const_i32(b, BLOCK_Q));
     {
@@ -1281,7 +1276,6 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
 {
     char d_buf[32], b_buf[32], t_buf[32], hkv_buf[64], fhkv_buf[64], kv_buf[64];
     char sw_buf[32], w_buf[32], mw_buf[32], schedb_buf[32], smxil_buf[32], ring_buf[32];
-    char rb_buf[32];
     int nqh, nkv;
 
     if(s == NULL || out == NULL)
@@ -1315,12 +1309,8 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
         snprintf(sw_buf, sizeof(sw_buf), "sw");
     else
         sw_buf[0] = '\0';
-    if(s->right_bound < 0)
-        snprintf(rb_buf, sizeof(rb_buf), "rbu");
-    else if(s->right_bound > 0)
-        snprintf(rb_buf, sizeof(rb_buf), "rb%d", s->right_bound);
-    else
-        rb_buf[0] = '\0';
+    const rocke_attn_band_name_parts_t band
+        = rocke_attn_tiled_band_name_parts(s->causal_top_left, s->right_bound);
     if(s->num_warps != 1)
         snprintf(w_buf, sizeof(w_buf), "w%d", s->num_warps);
     else
@@ -1369,8 +1359,8 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
             s->use_alibi ? "alibi" : "",
             s->use_qq_bias ? "qqb" : "",
             s->use_additive_bias ? "addb" : "",
-            s->causal_top_left ? "tl" : "",
-            rb_buf,
+            band.tl,
+            band.rb,
             w_buf,
             mw_buf,
             s->use_mfma_32x32 ? "mfma32" : "",

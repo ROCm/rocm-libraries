@@ -23,6 +23,7 @@ set(ROCKE_WINDOWS_UNTIMED_ENTRIES
     rocke_attention_bwd_dma_slab_int64
     rocke_attention_bwd_ring_slot_schedule
     rocke_attention_bwd_spec_reinit
+    rocke_attention_mask_type
     rocke_attention_tiled_2d_gfx942_spec_guards
     rocke_attention_unified_problem
     rocke_attention_unified_routing

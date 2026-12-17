@@ -32,7 +32,12 @@ from rocke.runtime.device_array import (
 from rocke.runtime.torch_interop import resolve_stream
 
 from dispatch.attention import AttentionMaskType, AttentionRequest
-from dispatch.attention.common import Alignment, AttentionBand, band_right_bound
+from dispatch.attention.common import (
+    Alignment,
+    AttentionBand,
+    band_right_bound,
+    one_row_keeps_causal_keys,
+)
 
 if TYPE_CHECKING:
     from .common import SdpaRequest, SdpaTensor
@@ -150,10 +155,11 @@ def asked_band(req: SdpaRequest) -> AttentionBand:
 def keeps_asked_keys(req: SdpaRequest, band: AttentionBand) -> bool:
     """Whether a kernel computing ``band`` keeps the keys ``req`` asks for.
 
-    Bands that differ in form but keep the same keys are equal: full vs
-    bottom-right causal at ``s_q == 1`` always, and any other pair (e.g.
-    top-left vs bottom-right at ``s_q == s_kv``) only for fixed lengths, since
-    with per-sequence lengths the diagonal moves per batch.
+    Bands that differ in form but keep the same keys are equal: at ``s_q == 1``
+    bottom-right causal vs full attention, or vs a bottom-right band with the
+    same left side and any right side (``normalize_band``'s fold), always; any
+    other pair (e.g. top-left vs bottom-right at ``s_q == s_kv``) only for fixed
+    lengths, since with per-sequence lengths the diagonal moves per batch.
     """
     asked = asked_band(req)
     if (band.left_bound, band.right_bound) == (
@@ -161,14 +167,14 @@ def keeps_asked_keys(req: SdpaRequest, band: AttentionBand) -> bool:
         asked.right_bound,
     ) and (band.alignment == asked.alignment or asked.is_full):
         return True
-    # One query row per sequence: bottom-right causal keeps every key of each
-    # sequence, whatever its length, so it is full attention.
+    # One query row per sequence: bottom-right causal keeps what the asked band
+    # keeps when that band folds to it (``one_row_keeps_causal_keys``, as
+    # ``normalize_band`` folds it) with the same left side.
     if (
-        asked.is_full
-        and req.s_q == 1
-        and band.left_bound is None
-        and band.right_bound == 0
+        band.right_bound == 0
         and band.alignment == Alignment.BOTTOM_RIGHT
+        and band.left_bound == asked.left_bound
+        and one_row_keeps_causal_keys(req.s_q, asked)
     ):
         return True
 

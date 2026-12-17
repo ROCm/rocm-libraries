@@ -389,7 +389,7 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
     if(spec.emit_lse || (WINDOW_EMPTY && runtime_shape))
     {
         has_key = rocke_dense_row_has_key(
-            b, qtok, varlen ? seqlen_kv_b : seqlen_kv_p, causal, DIAG_OFF, W, RIGHT);
+            b, qtok, varlen ? seqlen_kv_b : seqlen_kv_p, causal, DIAG_OFF, nullptr, W, RIGHT);
         if(USE_BIAS)
             has_key = DENSE_OP(land, has_key, bias_row_live);
     }

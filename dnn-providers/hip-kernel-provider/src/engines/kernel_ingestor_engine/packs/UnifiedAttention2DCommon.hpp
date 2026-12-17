@@ -87,9 +87,6 @@ struct Unified2DGraphArch
     bool (*decodeHandedOff)(int64_t numQueryHeads, int64_t numKvHeads) = nullptr;
     /// The split-KV engine's name as its decline line spells it.
     std::string_view decodeEngineLabel;
-    /// Whether a graph asking for a mask other than the bottom-right causal band is declined
-    /// by name: the catalog carries only that kernel. False serves every mask kind.
-    bool bottomRightOnly = false;
     /// The GQA groups the catalog ships, or nullptr when no group is judged: a catalog keyed
     /// by head pair rather than by ratio lists pairs a ratio list cannot name.
     const int64_t* shippedGqaRatios = nullptr;
@@ -217,21 +214,12 @@ inline std::optional<BoundTokens> graphMatches(const MatchContext& context,
         return std::nullopt;
     }
 
-    // The tiled 2D body of some archs computes only the bottom-right causal band, so the
-    // catalog carries only that mask. A graph asking for another is declined by name here
-    // rather than left to empty the catalog at kernel_match. Top-left at Sq == Skv is the same
-    // computation; declining it too is a scope choice, not a kernel limit.
-    if(arch.bottomRightOnly && matched->mask != MaskType::BOTTOM_RIGHT_CAUSAL)
-    {
-        HIPDNN_PLUGIN_LOG_INFO(
-            (DeclinedBy{arch.engineName, "mask"})
-            << (matched->mask == MaskType::NO_MASK ? "no causal mask" : "a top-left causal mask")
-            << " is not supported; the " << arch.label
-            << " kernel computes the bottom-right causal band only");
-        return std::nullopt;
-    }
-    return bindGraph(
-        *operands->attributes, matched->mask, matched->scale, matched->stats, arch.tokens);
+    return bindGraph(*operands->attributes,
+                     matched->mask,
+                     matched->scale,
+                     matched->stats,
+                     arch.tokens,
+                     matched->lookahead);
 }
 
 /// What the kernel match and the handler ask of one architecture's engine, over its candidate
@@ -255,6 +243,9 @@ struct Unified2DArch
                           const SdpaShape& problem,
                           const KernelDefinition& kernel)
         = nullptr;
+    /// The keys past the bottom-right diagonal @p candidate bakes, compared with the graph's
+    /// under a non-empty graph.tokens.lookahead. nullptr for an engine that binds none.
+    int64_t (*lookaheadOf)(const Candidate& candidate) = nullptr;
 };
 
 /// The head of every error the dispatch throws for @p label's engine.
@@ -278,8 +269,10 @@ inline std::string errorPrefix(std::string_view label)
  * the metadata carries no shape and none is compared. What a candidate does bake, and what this
  * checks against the graph:
  *
- *   - dtype, head_size, the arch's head facts (Unified2DArch::headsMatch), the mask kind and
- *     the sliding window;
+ *   - dtype, head_size, the arch's head facts (Unified2DArch::headsMatch), the mask kind, the
+ *     sliding window and, where the engine binds one, the lookahead (a lookahead graph
+ *     matches only a kernel baked with its right bound; every other graph binds 0, which
+ *     only a non-lookahead kernel bakes);
  *   - the stats output: a candidate that writes it (emit_lse) serves only a graph that asks
  *     for it, and every other candidate only a graph that does not;
  *   - block_size, which must divide seqlen_kv (the identity cache is whole blocks).
@@ -337,6 +330,18 @@ bool kernelMatches(const MatchContext& context,
     if(!slidingWindow.has_value() || candidate->slidingWindow != *slidingWindow)
     {
         return false;
+    }
+
+    // Lookahead: baked like the mask kind, so R is a different binary.
+    if(!arch.graph.tokens.lookahead.empty())
+    {
+        const auto lookahead
+            = hipdnn_plugin_sdk::ingestor::tryGetBoundInt(bound, arch.graph.tokens.lookahead);
+        if(!lookahead.has_value() || arch.lookaheadOf == nullptr
+           || arch.lookaheadOf(*candidate) != *lookahead)
+        {
+            return false;
+        }
     }
 
     // Only an LSE-on kernel serves a graph that asks for stats, and only such a graph: the

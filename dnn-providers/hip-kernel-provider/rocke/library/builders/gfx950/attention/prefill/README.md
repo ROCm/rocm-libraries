@@ -389,20 +389,19 @@ It does not implement a window or lookahead at bottom-right alignment with
 routes it to the unified kernels.
 
 Per-sequence alignment: for the paged unified kernels `seqlen_q` / `seqlen_k` are
-the batch maxima and the diagonal is derived per sequence at runtime, so on gfx950
-`TOP_LEFT_CAUSAL` (or the top-left alignment of the band fields) selects the `_tl`
+the batch maxima and the diagonal is derived per sequence at runtime, so on gfx950 and
+gfx942 `TOP_LEFT_CAUSAL` (or the top-left alignment of the band fields) selects the `_tl`
 body even when the two maxima are equal; it is never folded into bottom-right. Only
-dense, which takes uniform lengths, folds the alignments at equal length. On arches
-without a top-left kernel (gfx942 / gfx1250) the legacy equal-length shortcut remains
+dense, which takes uniform lengths, folds the alignments at equal length. On the arch
+without a top-left kernel (gfx1250) the legacy equal-length shortcut remains
 and serves top-left with the bottom-right body, which is correct only when every
 sequence has `q_len == kv_len`.
 
-Known gap: the C++ engine (`platform/cpp/instances/`, the tiled 2D / 3D and unified
-bodies, with the `library/tests/parity/*_emit` pairs) does not yet mirror the
-`causal_top_left` / `right_bound` bodies. The default mask is unchanged, so the
-Python/C++ byte-identity gate still holds, and the new variants' lowered IR is pinned
-by representative cases in `platform/tests/golden/rocke_representative_ir_sha256/`
-(Python only). Mirroring them in C++ and adding emit pairs is tracked as a follow-up.
+The C++ engine (`platform/cpp/instances/`, the tiled 2D / 3D and unified bodies)
+mirrors the `causal_top_left` / `right_bound` bodies on gfx950 and gfx942, on the shared
+band helper `instances/common/attention_mask_type.cpp`; the `library/tests/parity/*_emit`
+pairs hold it to the Python IR, and representative cases in
+`platform/tests/golden/rocke_representative_ir_sha256/` pin the lowered IR.
 
 Every alias above (causal kinds fix the right bound at 0, full attention ignores the
 alignment, single-token full attention is causal, equal-length top-left folds for the
@@ -413,16 +412,15 @@ band all read that value. The feature vocabulary is `causal`, `full_attention`
 (no bound on either side), and `band` (a lookahead or non-causal window); a candidate
 that does not declare one is excluded for a request that needs it.
 
-Known gap: the gfx942 and gfx1250 tiled kernels are still causal-only. `NO_MASK` is
-the request default, so on those arches it keeps being served by the existing
+Known gap: the gfx1250 tiled kernels are still causal-only. `NO_MASK` is
+the request default, so on that arch it keeps being served by the existing
 causal body (a window on it is a causal window, as before) instead of re-routing
 every default request to the slow scalar kernel; any other band is rejected with a
 reason, and a directly built non-default `UnifiedAttentionProblem` is rejected by
-their tiled gates. This is the only place the logical mask depends on the arch; the
-stacked follow-up (#13211) implements the band on the gfx942 tiled and dense kernels
-and removes it. A caller that maps hipDNN `(left, right)` bounds onto this
-request is responsible for passing the right bound through (the ingestor pack
-declines any bound it cannot serve).
+their tiled gates. This is the only place the logical mask depends on the arch
+(gfx942 serves the band on its tiled and dense kernels, as gfx950 does). A caller
+that maps hipDNN `(left, right)` bounds onto this request is responsible for passing
+the right bound through (the ingestor pack declines any bound it cannot serve).
 
 The standalone gfx942 dense and gfx1250 WMMA candidates still
 reject a moving bottom-right diagonal.

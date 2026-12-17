@@ -230,3 +230,36 @@ def test_spec_wrappers_see_spec_fields(engine):
     assert tuple(
         engine.gfx942_attention_4warp_gqa_supports_spec(asdict(spec), _ARCH)
     ) == supports_gfx942_4warp_gqa_spec(spec, arch=_ARCH)
+
+
+@pytest.mark.parametrize("right_bound", [16, -1])
+def test_both_engines_refuse_a_right_bound(engine, right_bound):
+    """The 4-warp bodies are causal on the right: a lookahead or an unbounded right
+    side is refused by the builder and by the supports predicate, in both engines,
+    instead of building the causal body under an ``_rb`` name."""
+    spec = UnifiedAttention2DTiledSpec(
+        head_size=256,
+        block_size=16,
+        num_query_heads=16,
+        num_kv_heads=2,
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        dtype="bf16",
+        num_warps=1,
+        block_m_per_warp=32,
+        waves_per_eu=2,
+        tile_size=32,
+    )
+    assert supports_gfx942_4warp_gqa_spec(spec, arch=_ARCH)[0]
+    banded = replace(spec, right_bound=right_bound)
+    want = (
+        "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
+        f"(got {right_bound}) is not supported"
+    )
+    assert supports_gfx942_4warp_gqa_spec(banded, arch=_ARCH) == (False, want)
+    assert tuple(
+        engine.gfx942_attention_4warp_gqa_supports_spec(asdict(banded), _ARCH)
+    ) == (False, want)
+    with pytest.raises(ValueError, match="causal-only"):
+        build_gfx942_4warp_gqa(banded, arch=_ARCH)

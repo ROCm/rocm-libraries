@@ -13,11 +13,23 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 - Mask: causal (top-left), unmasked, and causal sliding windows of 128, 512, 1024 and 2048
   keys (graph `left_bound` 128, 512, 1024 and 2048: `left_bound` L keeps L keys, the
   diagonal included, SdpaSemanticsRegister SEM-001). A window with
-  seqlen_q - seqlen_kv >= W, whose last query rows see no key, is served for a graph
-  without a stats output: the kernel writes O = 0 for those rows. With a stats (LSE) output
-  it is not yet supported, because no device-site validator compares the keyless rows'
-  infinite LSE; `windowLeavesRowsWithoutKeys` in `packs/AttentionDenseNative.cpp` says why.
-  An installed pack built before the kernel change still holds the old code.
+  seqlen_q - seqlen_kv >= W, whose last query rows see no key, is served with and without
+  a stats output: the kernel writes O = 0 and, with LSE, LSE = -inf for those rows, as the
+  hipDNN CPU reference does (`windowLeavesRowsWithoutKeys` in
+  `packs/AttentionDenseNative.cpp`). An installed pack built before the kernel change still
+  holds the old code.
+- Bands beyond causal (KMD fields `right_bound` and `causal_bottom_right`, name slots
+  `_rb<R>_br<0|1>`; D64 and D128, bf16 and fp16, with and without LSE, no bias, `qb_minor`
+  grid, tiles (64, 64), (256, 32) and (256, 64)): lookahead (graph `right_bound` 128, no left
+  bound), non-causal windows (`left_bound` 128, 512, 1024 or 2048, no right bound), a
+  two-sided band (`left_bound` 128, `right_bound` 128) and bottom-right causal with
+  seqlen_q != seqlen_kv (the offset seqlen_kv - seqlen_q is read at run time). A band whose
+  rows see no key follows the window rule above. Bottom-right causal with
+  seqlen_q > seqlen_kv is served with and without LSE: the kernel tests each row against the
+  shifted diagonal and writes O = 0 and LSE = -inf for the first seqlen_q - seqlen_kv rows,
+  as the hipDNN CPU reference does (a pack built before that kernel change does not zero
+  them). A right bound other than 0 or 128 passes the graph match
+  and matches no kernel (R is a compile-time parameter).
 - Stats (LSE): the `emit_lse` variants (KMD field `emit_lse` 1, name slot `_lse1`) also
   write the natural-log softmax normalizer through a trailing `lse_ptr`. A graph whose
   stats output is the packed FP32 [B, Hq, Sq, 1] tensor is served only by them, and every
@@ -127,7 +139,6 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
     - Attention sinks (`use_sinks`; gpt-oss). When this work started, hipDNN's SDPA
       references could not validate sinks; #14358 added that on 2026-11-02. gpt-oss's W=128
       layers need sink variants of the shipped W=128 cells.
-    - Bottom-right causal with seqlen_q != seqlen_kv (`causal_bottom_right`).
     - Split KV (`kv_segments` > 1; needs a workspace and a combine launch).
     - Window rows that see no key (seqlen_q - seqlen_kv >= W) in a graph that binds a stats
       (LSE) output: see the Mask entry above.
@@ -140,7 +151,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
     EXAONE 4.0; all D128) is the first to add.
   - Not implemented in the gfx942 kernel: sequence lengths no shipped tile divides (no
     partial-tile path), varlen, ragged (packed) tensors and paged K/V (other rocKE kernels
-    serve them), bottom-right windows, non-causal bands (`right_bound` > 0), head sizes
+    serve them), bottom-right windows and bands at seqlen_q != seqlen_kv, head sizes
     other than 64 and 128, FP32 and FP8 data types, dropout, block masks, an `attn_mask`
     other than the fp32 additive bias above, scale tensors, and the Max and Sum_exp outputs. The shipped tiles are block_m
     64, 128, 256 and 512 with block_n 32, 64 and 128, per cell as listed in the selection.
@@ -164,7 +175,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 ## Models
 
 One trained model (UHD), the L2 `sort_kernel_catalog` kernel ranker
-`948543e3-03a7-4ff1-b8bc-50424275b002` (ranks this catalog's kernels and picks the one to run), is
+`b144ba5f-9b88-4ebf-aba8-5c15a162647b` (ranks this catalog's kernels and picks the one to run), is
 bound in the UED for gfx942; other architectures keep the native selector. It is tracked at
 `heuristics/a74a5afb-30c0-41c2-8006-501d2961f808/sort_kernel_catalog/gfx942/tflops/` (the UED id,
 role, arch and metric): `heuristic.uhd.json`, `model.bin.dvc` and `.gitignore` in git, `model.bin`
@@ -174,14 +185,16 @@ The L2 does not read the attention scale (every training graph used 1/sqrt(d), s
 for the head size), a tensor uid, or a feature that depends on how many tensors the graph holds
 (`graph.tensors[N]`, `graph.tensor_count`, `graph.logical_bytes` and
 `graph.arithmetic_intensity`, its quotient: K and V may be one tensor). It reads each operand
-through `graph.nodes[0].{q,k,v,o}`, and reads an unset `generate_stats` as false. It reads no FLOPs
-feature: hipDNN publishes none for a sliding-window graph, and a ranker that cannot evaluate falls
-back to declared kernel order, so the L2 ranks every graph the engine serves. No training graph had
-a window or an additive bias (`hipdnn_corpus_gen`'s `sdpa_fwd` has no window or `attn_mask`
-parameter), so its window rankings, and the TFLOPS scores it reports for them, are extrapolated. So
-are its rankings of the 48 bias variants: no bias kernel was timed, and the L2 reads no
-`use_additive_bias` field, so it ranks them from their tile and knob fields as it ranks the plain
-variants. Retrain it when the catalog's kernels change;
+through `graph.nodes[0].{q,k,v,o}`, and reads an unset `generate_stats` as false. It reads the
+band from the graph (`diagonal_alignment`, and `left_bound` / `right_bound` with -1 for unset) and
+the matched mask (`causal`, `causal_bottom_right`, `sliding_window`), and the node's FLOPs, which
+hipDNN counts for every band (read with -1 where it cannot, so the L2 ranks every graph the engine
+serves). The KMD's band fields are not read: a graph's candidates all share one band, and they are
+not UED knobs. No training graph had a lookahead (`right_bound` > 0, alone or in a two-sided
+window), a bottom-right causal mask with more queries than keys, a window of 512 or 2048 keys, or
+an additive bias (`hipdnn_corpus_gen`'s `sdpa_fwd` generates none of them), so its rankings of
+those kernels, and the TFLOPS scores it reports for them, are extrapolated from their tile and knob
+fields. Retrain it when the catalog's kernels change;
 `tests/test_trained_rankers.py` in the IngestorGenerator fails when the shipped KDP no longer
 matches the fingerprint the configs record.
 
@@ -193,17 +206,17 @@ LLVM flavor only rebuilds the code objects, which moves its codegen revision ins
 still binds it and logs a warning.
 
 How the L2 was trained (the `hipdnn-uhd` skill; `hipdnn_corpus_gen`, `hipdnn_bench`, `uhd_gen`), on
-one gfx942 device with the catalog compiled by CI's COMGR (last trained on the 272-entry catalog:
-its 224 plain kernels and 48 bias variants; only the plain kernels have a graph to time):
+one gfx942 device with the 440-entry catalog compiled by CI's COMGR:
 
-- Shape sets: two `hipdnn_corpus_gen --operation sdpa_fwd` sets for this engine, 200 graphs
-  (`--seed 1`) and 1800 graphs (`--seed 2`, excluding the first), each with its evaluation slice
-  (a tenth of each regime) held out of training.
-- Every catalog kernel timed per graph (`uhd_gen generate --collect-only --role
-  sort_kernel_catalog`), then trained with `--metric tflops` and an explicit `--feature-signature`:
-  the automatic signature minus the features excluded above, with
-  `{"value_or_default": ["$graph.nodes[0].generate_stats", false]}`.
-- Validated on the held-out graphs with Stage V (`validate_l2.py` against the native scorer, or
+- Shape sets: three `hipdnn_corpus_gen --operation sdpa_fwd --per-combination 150 --max-bytes
+  4294967296` sets for this engine, 200 graphs (`--seed 1`), 1800 graphs (`--seed 2`) and 400
+  windowed graphs (`--seed 3`, `--keep q.window=local_128 --keep q.window=local_1024`), each
+  excluding the earlier ones and with its evaluation slice (a tenth of each regime) held out of
+  training. Every graph of the three sets (2400) was timed.
+- Every catalog kernel of each graph's cell timed (`uhd_gen generate --collect-only --role
+  sort_kernel_catalog`), then trained with `--metric tflops` and an explicit `--feature-signature`
+  reading the features above.
+- Validated on the held-out graphs with Stage V (`validate_l2.py` against the native scorer and
   against the ranker it replaces), then
   installed with `uhd_gen promote`, `model.bin` pushed with `dvc push -r ingestor`, and the id and
   the catalog fingerprint (`tools/catalog_fingerprint.py <this

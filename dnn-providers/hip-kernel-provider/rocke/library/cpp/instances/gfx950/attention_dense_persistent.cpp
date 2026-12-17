@@ -1082,7 +1082,7 @@ struct Persistent
         V d_half = OP(mul, lane_h, c(4));
         V has_key{};
         if(s.emit_lse || (window_empty && runtime))
-            has_key = rocke_dense_row_has_key(b, qtok, skv(), p.causal, 0, sw, right);
+            has_key = rocke_dense_row_has_key(b, qtok, skv(), p.causal, 0, nullptr, sw, right);
         if(s.emit_lse)
         {
             V index = OP(add, OP(mul, OP(add, OP(mul, e.bt, hq_count()), e.hq), sq()), qtok);

@@ -71,6 +71,7 @@
 #include "rocke/helper_rocke.helpers.distribution.h" /* static tile distribution (32x32 C dist)        */
 #include "rocke/helper_rocke.helpers.layouts.h" /* rocke_transpose_lds_reader_t (PV reader)         */
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t             */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* band: BandMask, diagonal_offset */
 #include "rocke/instance_attention_additive_bias_internal.h" /* additive-bias params + add */
 #include "rocke/instance_attention_paged_kv_copies_internal.h" /* rocke_kv_page_copies_t */
 #include "rocke/instance_gfx950_attention_tiled_2d.h" /* spec_t + config_t (via helper hdr) */
@@ -221,6 +222,7 @@ typedef struct rocke_gfx950_attn2d_build_ctx
     rocke_value_t* q_block_local_idx;
     rocke_value_t* seq_len;
     rocke_value_t* context_len;
+    rocke_attn_band_mask_t band; /* Python band_mask = BandMask(b, spec.right_bound) */
     rocke_value_t* qb_start_pos;
 
     /* ---- Acc_lds stripe geometry (lines 935-960) ---- */

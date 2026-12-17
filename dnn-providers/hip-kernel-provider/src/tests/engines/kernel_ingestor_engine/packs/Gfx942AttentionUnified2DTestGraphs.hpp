@@ -66,6 +66,9 @@ inline constexpr std::string_view SLIDING_WINDOW_TOKEN
     = "gfx942_attention_unified_2d.sliding_window";
 inline constexpr std::string_view SCALE_BITS_TOKEN = "gfx942_attention_unified_2d.scale_bits";
 inline constexpr std::string_view STATS_TOKEN = "gfx942_attention_unified_2d.stats.uid";
+inline constexpr std::string_view LOOKAHEAD_TOKEN = "gfx942_attention_unified_2d.lookahead";
+/// The lookahead the catalog ships (its mask_type 3 kernels' `lookahead`).
+inline constexpr int64_t SHIPPED_LOOKAHEAD = 128;
 
 using namespace unified_attention;
 
@@ -116,6 +119,7 @@ struct KernelSpec
     int64_t blockSize = 16;
     int64_t maskType = BOTTOM_RIGHT_CAUSAL;
     int64_t slidingWindow = 0;
+    int64_t lookahead = 0;
     int64_t tileSize = 32;
     int64_t numWarps = 2;
     int64_t blockMPerWarp = 32;
@@ -161,6 +165,7 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues metadataOf(const KernelSpec& 
         {std::string("block_size"), spec.blockSize},
         {std::string("mask_type"), spec.maskType},
         {std::string("sliding_window"), spec.slidingWindow},
+        {std::string("lookahead"), spec.lookahead},
         {std::string("tile_size"), spec.tileSize},
         {std::string("num_warps"), spec.numWarps},
         {std::string("block_m_per_warp"), spec.blockMPerWarp},
