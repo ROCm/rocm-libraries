@@ -274,7 +274,11 @@ class TestForwardBuffers:
         [
             ("block_table", lambda t: np.where(t == t[0, 0], 999, t), "outside"),
             ("seqused_k", lambda u: u + 1, "outside"),
-            ("block_table", lambda t: np.ascontiguousarray(t[:, :1]), "entries"),
+            (
+                "block_table",
+                lambda t: np.ascontiguousarray(t[:, :1]),
+                "fewer than max_seqlen_k",
+            ),
         ],
         ids=["table_entry_out_of_range", "kv_len_past_max", "table_too_narrow"],
     )
@@ -379,7 +383,7 @@ class TestForwardBuffers:
             cu_kv = R._ints([0, lens_kv[0], sum(lens_kv)])
             call = lambda: validate_varlen_offsets(  # noqa: E731
                 varlen, _HostArray(cu_q), _HostArray(cu_kv),
-                q_tokens=2 * block_m, kv_tokens=sum(lens_kv),
+                q_tokens=2 * block_m, kv_tokens=sum(lens_kv), device=0,
             )  # fmt: skip
             if ok:
                 call()

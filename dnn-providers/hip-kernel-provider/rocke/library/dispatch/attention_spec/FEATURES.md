@@ -39,7 +39,7 @@ Ask `rocke-attention-spec explain FILE --arch ARCH` for the reason.
 | softcap | no | no | no | yes | yes |
 | sinks | yes | yes | fallback | yes | yes |
 | ALiBi | no | no | no | yes | yes |
-| additive bias | no | no | no | yes | yes |
+| additive bias | pin | yes | no | yes | yes |
 | dropout | no | no | no | no | no |
 | FP8 K / V | yes | yes | fallback | yes | yes |
 | decode (Sq = 1, paged) | yes | yes | fallback | yes | yes |

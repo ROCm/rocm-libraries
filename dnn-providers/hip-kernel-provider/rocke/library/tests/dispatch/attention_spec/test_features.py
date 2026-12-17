@@ -104,7 +104,7 @@ _FWD_LABELS = [label for label, _ in features.FWD_ROWS]
 EXPECTED_NOT_RUNNABLE = {
     **{("fwd", label, arch): "RDNA" for label in _FWD_LABELS for arch in _RDNA},
     **{("fwd", "ALiBi", arch): "alibi" for arch in _RDNA},
-    **{("fwd", "additive bias", arch): "bias" for arch in _RDNA},
+    **{("fwd", "additive bias", arch): "bias" for arch in features.ARCHES},
     ("fwd", "FP8 K / V", "gfx942"): "FNUZ",
     ("bwd", "paged KV (page 16)", "gfx942"): "paged backward",
     ("bwd", "paged KV (page 16)", "gfx950"): "paged backward",

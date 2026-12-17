@@ -248,33 +248,22 @@ class TestAttentionBand(unittest.TestCase):
                 self.assertEqual("full_attention" in feats, want.is_full)
                 self.assertEqual("causal" in feats, want.is_causal)
 
-    def test_bounds_past_every_key_normalize_to_unbounded(self):
-        """A bound of ``seqlen_q + seqlen_k`` or more reaches past every key and
-        normalizes to unbounded so ``2**31 - 1`` cannot wrap in int32 tiled IR."""
-        big = 2**31 - 1
+    def test_int32_max_right_bound_normalizes_to_unbounded(self):
+        """A ``right_bound`` of ``2**31 - 1`` is past ``I32_FAR`` and normalizes
+        to unbounded, so it cannot wrap in int32 tiled IR. (A window that far
+        is refused instead: ``test_invalid_bands_are_rejected_with_a_reason``.)"""
         req = _req(
             arch="gfx950",
             seqlen_q=33,
             seqlen_k=41,
             mask_type=NO_MASK,
-            right_bound=big,
+            right_bound=2**31 - 1,
             diagonal_alignment=BR_ALIGN,
         )
         self.assertEqual(normalize_band(req), AttentionBand(None, None, BR))
         problem = attention_problem(req)
         self.assertEqual(problem.right_bound, -1)
         self.assertEqual(problem.sliding_window, 0)
-
-        sw_req = _req(
-            arch="gfx950",
-            seqlen_q=33,
-            seqlen_k=41,
-            mask_type=SLIDING_WINDOW,
-            sliding_window=big,
-            right_bound=0,
-        )
-        self.assertEqual(normalize_band(sw_req), AttentionBand(None, 0, TL))
-        self.assertEqual(attention_problem(sw_req).sliding_window, 0)
 
     def test_lengths_whose_indices_could_wrap_are_refused(self):
         half = 2**29
