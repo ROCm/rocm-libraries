@@ -114,14 +114,17 @@ def build_fmha_bwd_merged_mfma16_module_primary(
     sched_strategy: str = "",
     rne: bool = True,
     arch: str = "gfx942",
+    store_db: bool = True,
 ):
     """Build the lean 1-launch merged backward kernel for MFMA16 wave64 (`gfx942`)."""
     if arch not in ("gfx942", "gfx90a"):
         raise ValueError(f"fmha_bwd_merged_mfma16 supports gfx942/gfx90a, got {arch!r}")
     if dtype_str not in ("f16", "bf16"):
         raise ValueError(f"fmha_bwd_merged_mfma16 supports f16/bf16, got {dtype_str!r}")
-    if cls not in ("plain", "causal"):
-        raise ValueError(f"fmha_bwd_merged_mfma16 supports plain/causal, got {cls!r}")
+    if cls not in ("plain", "causal", "bias"):
+        raise ValueError(
+            f"fmha_bwd_merged_mfma16 supports plain/causal/bias, got {cls!r}"
+        )
     if role_order not in ROLE_ORDERS:
         raise ValueError(f"role_order {role_order!r} not in {ROLE_ORDERS}")
     if num_waves not in (1, 2, 4):
@@ -166,6 +169,11 @@ def build_fmha_bwd_merged_mfma16_module_primary(
         kt_lds_layout="scalar",
         lpt_tile_order=False,
         rne=rne if dtype_str == "bf16" else False,
+        **(
+            {"store_db": bool(store_db), "bias_stage": "direct"}
+            if cls == "bias"
+            else {}
+        ),
     )
     if not dq_knobs.legal:
         raise ValueError(f"illegal dq knobs: {dq_knobs.why}")
@@ -182,11 +190,15 @@ def build_fmha_bwd_merged_mfma16_module_primary(
     BLOCK_SIZE = num_waves * WARP_SIZE
     PADDED_HEAD = bool(padded)
     CAUSAL = cls == "causal"
+    BIAS = cls == "bias"
+    STORE_DB = BIAS and bool(store_db)
     RNE = bool(rne) and dtype_str == "bf16"
     elem_numeric_cls = fx.BFloat16 if dtype_str == "bf16" else fx.Float16
     _LOG2E = 1.4426950408889634
     VEC_WIDTH = 8
     fastmath = fmha.FastMath("noninf")
+    fastmath_e = fmha.FastMath("safe")
+    fastmath_e.flags = fx.arith.FastMathFlags.contract
 
     # ---- dK/dV geometry ----
     DK_BLOCK_M = dk_knobs.block_q
@@ -245,6 +257,7 @@ def build_fmha_bwd_merged_mfma16_module_primary(
         waves_per_eu,
         sched_strategy,
         RNE,
+        STORE_DB,
     )
 
     @fx.struct
@@ -267,6 +280,8 @@ def build_fmha_bwd_merged_mfma16_module_primary(
         dk_ptr = fmha.pointer_to_llvm_ptr(a.DK)
         dv_ptr = fmha.pointer_to_llvm_ptr(a.DV)
         l_ptr = fmha.pointer_to_llvm_ptr(a.LSE)
+        if const_expr(BIAS):
+            bias_ptr = fmha.pointer_to_llvm_ptr(a.B)
 
         z_i32 = fx.Int32(pid_xyz.z)
         seqlen_q_i32, _, _ = fmha.decode_addressing(
@@ -426,6 +441,21 @@ def build_fmha_bwd_merged_mfma16_module_primary(
         do_ap = fmha.Aperture(vo_cols, vec_width=VEC_WIDTH)
         _kv_in, _kv_safe = k_ap.rows.gate(kv_row_abs, kv_row_in_tile)
 
+        if const_expr(BIAS):
+            _bias_col = fx.Index(
+                (kv_row_abs_i32 < seqlen_k_i32).select(kv_row_abs_i32, _k_last_i32)
+            )
+            _bias_pitch = fx.Index(a.stride_b_seq_q)
+
+            def load_bias(base64, q_row_i32, q_ok):
+                _qc = fx.Index(q_ok.select(q_row_i32, _q_last_i32))
+                return _pointer_load(
+                    elem_type,
+                    fmha.split_ptr(
+                        bias_ptr, base64, _qc * _bias_pitch + _bias_col, elem_type
+                    ),
+                )
+
         def _read_pack(ap, fetch, k_origin):
             c0 = lay.op_origin(k_origin, klane, ABI)
             return _cat(cmn.read_operand_parts(ap, fetch, _kv_safe, c0, _kv_in, ABI))
@@ -556,6 +586,10 @@ def build_fmha_bwd_merged_mfma16_module_primary(
             do_tbase, do_toff, _ = fmha.make_addr_pair(
                 do_st, head_q, _do_origin, **_addr_kw_q
             )
+            if const_expr(BIAS):
+                _bias_base = fx.Index(z_i32) * fx.Index(
+                    a.stride_b_batch
+                ) + head_q * fx.Index(a.stride_b_head)
             q_base = q_tbase(_q_row_start)
             o_base = o_tbase(_q_row_start)
             do_base = do_tbase(_q_row_start)
@@ -625,10 +659,16 @@ def build_fmha_bwd_merged_mfma16_module_primary(
                             _lse_base + fx.Index(_rc) * fx.Index(a.stride_stats_token),
                         )
                     )
-                    _lse_val = _ok.select(
-                        fastmath.mul(_lse_raw, fx.Float32(_LOG2E)),
-                        fx.Float32(float("inf")),
-                    )
+                    if const_expr(BIAS):
+                        _lse_val = _ok.select(
+                            _lse_raw,
+                            fx.Float32(float("inf")),
+                        )
+                    else:
+                        _lse_val = _ok.select(
+                            fastmath.mul(_lse_raw, fx.Float32(_LOG2E)),
+                            fx.Float32(float("inf")),
+                        )
                     fmha.lds_f32_store(_lds_byte_base, ROWQ_BYTE0, _r, _lse_val)
 
             gpu.barrier()
@@ -744,6 +784,25 @@ def build_fmha_bwd_merged_mfma16_module_primary(
                 ]
 
                 _kv_dead = kv_row_abs_i32 >= seqlen_k_i32
+                if const_expr(BIAS):
+                    _bias_raw = [
+                        load_bias(
+                            _bias_base,
+                            _q_row_start_i32
+                            + fx.Int32(_qs)
+                            + fx.Int32(lay.acc_row(_si, klane, ABI)),
+                            (
+                                _q_row_start_i32
+                                + fx.Int32(_qs)
+                                + fx.Int32(lay.acc_row(_si, klane, ABI))
+                            )
+                            < seqlen_q_i32,
+                        )
+                        for _si in range_constexpr(ACC)
+                    ]
+                    _bias_nat = [
+                        fx.Float32(elem_dtype(_b).to(fx.Float32)) for _b in _bias_raw
+                    ]
                 _p_vals = []
                 _ds_vals = []
                 for _si in range_constexpr(ACC):
@@ -758,9 +817,23 @@ def build_fmha_bwd_merged_mfma16_module_primary(
                             _lds_byte_base, ROWQ_BYTE0, _lrow + fx.Int32(DK_BLOCK_M)
                         )
                     )
-                    _e = fastmath.sub(
-                        fastmath.mul(fx.Float32(_s_vals[_si]), sm_log2e), _lse2
-                    )
+                    if const_expr(BIAS):
+                        _e = fastmath_e.mul(
+                            fastmath_e.sub(
+                                fastmath_e.add(
+                                    fastmath_e.mul(
+                                        fx.Float32(_s_vals[_si]), a.sm_scale
+                                    ),
+                                    _bias_nat[_si],
+                                ),
+                                _lse2,
+                            ),
+                            fx.Float32(_LOG2E),
+                        )
+                    else:
+                        _e = fastmath.sub(
+                            fastmath.mul(fx.Float32(_s_vals[_si]), sm_log2e), _lse2
+                        )
                     _p = fx.Float32(rocdl.exp2(f32_ty, fx.as_ir_value(_e)))
                     _dead = _kv_dead | (_q_ok == fx.Boolean(False))
                     if const_expr(CAUSAL):
@@ -883,6 +956,10 @@ def build_fmha_bwd_merged_mfma16_module_primary(
         do_ptr = fmha.pointer_to_llvm_ptr(a.DO)
         dq_ptr = fmha.pointer_to_llvm_ptr(a.DQ)
         l_ptr = fmha.pointer_to_llvm_ptr(a.LSE)
+        if const_expr(BIAS):
+            b_ptr = fmha.pointer_to_llvm_ptr(a.B)
+        if const_expr(STORE_DB):
+            db_ptr = fmha.pointer_to_llvm_ptr(a.DB)
 
         def wmma_acc(a_op, b_op, c8):
             return mfma16.mfma_acc(dtype_str, a_op, b_op, c8)
@@ -987,6 +1064,26 @@ def build_fmha_bwd_merged_mfma16_module_primary(
         v_tbase, v_toff, v_addr = fmha.make_addr_pair(
             v_st, head_k, _v_origin, **_addr_kw
         )
+        if const_expr(BIAS):
+            b_st = (
+                fx.Index(a.stride_b_batch),
+                fx.Index(a.stride_b_head),
+                fx.Index(a.stride_b_seq_q),
+            )
+            b_tbase, b_toff, _ = fmha.make_addr_pair(
+                b_st, head_q, fx.Index(z_i32) * b_st[0], **_addr_kw
+            )
+            b_tile_base = b_tbase(_q_start_addr)
+        if const_expr(STORE_DB):
+            db_st = (
+                fx.Index(a.stride_db_batch),
+                fx.Index(a.stride_db_head),
+                fx.Index(a.stride_db_seq_q),
+            )
+            db_tbase, db_toff, _ = fmha.make_addr_pair(
+                db_st, head_q, fx.Index(z_i32) * db_st[0], **_addr_kw
+            )
+            db_tile_base = db_tbase(_q_start_addr)
 
         qk_cols = fmha.MaskedAxis(
             fx.Index(a.hdim_qk), active=PADDED_HEAD, elem_dtype=elem_dtype
@@ -1106,7 +1203,23 @@ def build_fmha_bwd_merged_mfma16_module_primary(
             )
         )
         _lse_nat = fx.Float32(_lse_raw if _q_in else fx.Float32(float("inf")))
-        lse2_i = fastmath.mul(_lse_nat, fx.Float32(_LOG2E))
+        if const_expr(BIAS):
+            lse2_i = _lse_nat
+            _q_row_clamped = (
+                fx.Index(
+                    common_utils.smax(
+                        common_utils.smin(q_row_i32, seqlen_q_i32 - fx.Int32(1)),
+                        fx.Int32(0),
+                    )
+                )
+                - _q_start_addr
+            )
+            b_row_off = b_toff(_q_row_clamped, fx.Index(0))
+        else:
+            lse2_i = fastmath.mul(_lse_nat, fx.Float32(_LOG2E))
+        if const_expr(STORE_DB):
+            db_row_off = db_toff(q_row_in_tile, fx.Index(0))
+            db_on = _q_in & (fx.Int64(a.stride_db_seq_q) != fx.Int64(0))
 
         c_neg_inf = fx.Float32(float("-inf"))
         c_zero_v8f32 = Vec.filled(ACC, 0.0, fx.Float32)
@@ -1240,9 +1353,28 @@ def build_fmha_bwd_merged_mfma16_module_primary(
                 for r in range_constexpr(ACC):
                     s_raw.append(Vec(s_accs[st])[r])
                     dp_raw.append(Vec(dp_accs[st])[r])
-            s_raw = [fastmath.mul(v, sm_log2e) for v in s_raw]
-
             _kv_i32 = fx.Int32(kv_block_start)
+            if const_expr(BIAS):
+                s_raw = [fastmath_e.mul(fx.Float32(v), a.sm_scale) for v in s_raw]
+                for _i in range_constexpr(NUM_S_VALS):
+                    _bcol_loc = fx.Int32(
+                        (_i // ACC) * WMMA + lay.acc_row(_i % ACC, 0, ABI)
+                    ) + fx.Int32(klane) * fx.Int32(KLS)
+                    _bcol = _kv_i32 + _bcol_loc
+                    _bcol_ld = (
+                        (_bcol < seqlen_k_i32).select(_bcol, fx.Int32(0))
+                        if _MASK_STEPS
+                        else _bcol
+                    )
+                    _bp = fmha.split_ptr(
+                        b_ptr, b_tile_base, b_row_off + fx.Index(_bcol_ld), elem_type
+                    )
+                    _bv = fx.Float32(
+                        _arith.ExtFOp(f32_ty, _pointer_load(elem_type, _bp)).result
+                    )
+                    s_raw[_i] = fastmath_e.add(fx.Float32(s_raw[_i]), _bv)
+            else:
+                s_raw = [fastmath.mul(v, sm_log2e) for v in s_raw]
             if const_expr(CAUSAL and _MASK_STEPS):
                 _rel0 = _kv_i32 + _rel_lane
                 _vis = [
@@ -1265,7 +1397,13 @@ def build_fmha_bwd_merged_mfma16_module_primary(
 
             p_vals = []
             for _i in range_constexpr(NUM_S_VALS):
-                _ex = fastmath.sub(fx.Float32(s_raw[_i]), lse2_i)
+                if const_expr(BIAS):
+                    _ex = fastmath_e.mul(
+                        fastmath_e.sub(fx.Float32(s_raw[_i]), lse2_i),
+                        fx.Float32(_LOG2E),
+                    )
+                else:
+                    _ex = fastmath.sub(fx.Float32(s_raw[_i]), lse2_i)
                 _e = rocdl.exp2(f32_ty, fx.as_ir_value(_ex))
                 if const_expr(CAUSAL and _MASK_STEPS):
                     _e = _vis[_i].select(fx.Float32(_e), fx.Float32(0.0))
@@ -1280,6 +1418,7 @@ def build_fmha_bwd_merged_mfma16_module_primary(
             ]
 
             ds_packs = []
+            ds_halves = []
             for _acc in range_constexpr(NUM_S_ACCS):
                 _own = [
                     fx.Float32(ds_vals[_acc * ACC + j]) for j in range_constexpr(ACC)
@@ -1300,6 +1439,31 @@ def build_fmha_bwd_merged_mfma16_module_primary(
                         for _h in range_constexpr(lay.read_count(ABI))
                     ]
                 ds_packs.append(_cat(_halves))
+                ds_halves.append(_halves)
+
+            if const_expr(STORE_DB):
+                with cmn._if_then(_scf.IfOp(fx.as_ir_value(db_on))):
+                    for _acc in range_constexpr(NUM_S_ACCS):
+                        _rows8 = ds_halves[_acc][0]
+                        for _j in range_constexpr(ACC):
+                            _dcol = (
+                                _kv_i32
+                                + fx.Int32(_acc * WMMA + _j)
+                                + fx.Int32(klane) * fx.Int32(ACC)
+                            )
+                            _dptr = fmha.split_ptr(
+                                db_ptr,
+                                db_tile_base,
+                                db_row_off + fx.Index(_dcol),
+                                elem_type,
+                            )
+                            if const_expr(_MASK_STEPS):
+                                with cmn._if_then(
+                                    _scf.IfOp(fx.as_ir_value(_dcol < seqlen_k_i32))
+                                ):
+                                    _pointer_store(Vec(_rows8)[_j], _dptr)
+                            else:
+                                _pointer_store(Vec(_rows8)[_j], _dptr)
 
             def _load_kt(dc_val, acc_idx):
                 d_pos = fx.Index(dc_val * WMMA) + lane16
@@ -1504,11 +1668,13 @@ def build_fmha_bwd_merged_mfma16_module_primary(
             Q=Q,
             K=K,
             V=V,
+            B=B,
             O=O,
             DO=DO,
             DK=DK,
             DV=DV,
             DQ=DQ,
+            DB=DB,
             LSE=LSE,
             seqinfo_q0=seqinfo_q0,
             seqinfo_q1=seqinfo_q1,
@@ -1568,6 +1734,12 @@ def build_fmha_bwd_merged_mfma16_module_primary(
             stride_dq_batch=stride_dq_batch,
             stride_dq_head=stride_dq_head,
             stride_dq_seq=stride_dq_seq,
+            stride_b_batch=stride_b_batch,
+            stride_b_head=stride_b_head,
+            stride_b_seq_q=stride_b_seq_q,
+            stride_db_batch=stride_db_batch,
+            stride_db_head=stride_db_head,
+            stride_db_seq_q=stride_db_seq_q,
             rt_flags=rt_flags,
         )
 
