@@ -24,6 +24,8 @@
 #include "rocblaslt-types.h"
 #include "rocblaslt_algo_flags.hpp"
 
+#include <Tensile/LocalKernelIndex.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -38,6 +40,20 @@ namespace rocblaslt::algo
             int32_t index;
             std::memcpy(&index, data, sizeof(index));
             return index;
+        }
+
+        // Bytes 8-15. The heuristic APIs cast the caller's public results to
+        // rocblaslt types, so the UID is copied as bytes, never accessed as the
+        // uint64_t member of an object that is really a hipblasLtMatmulAlgo_t.
+        inline unsigned char* uidBytes(rocblaslt_matmul_algo& algo)
+        {
+            return reinterpret_cast<unsigned char*>(&algo) + offsetof(rocblaslt_matmul_algo, uid);
+        }
+
+        inline const unsigned char* uidBytes(const rocblaslt_matmul_algo& algo)
+        {
+            return reinterpret_cast<const unsigned char*>(&algo)
+                   + offsetof(rocblaslt_matmul_algo, uid);
         }
     } // namespace detail
 
@@ -78,7 +94,11 @@ namespace rocblaslt::algo
      */
     inline uint64_t uid(const rocblaslt_matmul_algo& algo)
     {
-        return (algo.data[c_flagsByte] & c_uidPresent) ? algo.uid : 0;
+        if(!(algo.data[c_flagsByte] & c_uidPresent))
+            return 0;
+        uint64_t value;
+        std::memcpy(&value, detail::uidBytes(algo), sizeof(value));
+        return value;
     }
 
     /**
@@ -87,22 +107,36 @@ namespace rocblaslt::algo
      */
     inline void setUid(rocblaslt_matmul_algo& algo, uint64_t value)
     {
-        algo.uid = value;
+        std::memcpy(detail::uidBytes(algo), &value, sizeof(value));
         if(value != 0)
             algo.data[c_flagsByte] |= c_uidPresent;
         else
-            algo.data[c_flagsByte] &= uint8_t(~c_uidPresent);
+            algo.data[c_flagsByte] &= static_cast<uint8_t>(~c_uidPresent);
     }
 
     /**
      * Point an algo at a solution: write the build index and the UID together,
      * so an algo never carries the UID of a solution other than the one it
-     * runs. With uid == 0, the default, the algo records no UID.
+     * runs. With solutionUid == 0 the algo records no UID. There is no
+     * default, so each caller says whether it stores the solution's UID.
      */
-    inline void setSolution(rocblaslt_matmul_algo& algo, int32_t index, uint64_t solutionUid = 0)
+    inline void setSolution(rocblaslt_matmul_algo& algo, int32_t index, uint64_t solutionUid)
     {
         setBuildIndex(algo, index);
         setUid(algo, solutionUid);
+    }
+
+    /**
+     * The UID to store for the Tensile solution at `index`: `solutionUid` for
+     * a solution of the shipped library, 0 for a negative index or a JIT or
+     * local kernel. A JIT or local kernel's solution can carry a UID, such as
+     * the one in a registered payload's shard, but that UID is not in the
+     * shipped UID map, so getAlgosFromUid could not find it, and it can equal
+     * the UID of the shipped solution a payload was copied from.
+     */
+    constexpr uint64_t storableUid(int32_t index, uint64_t solutionUid)
+    {
+        return (index < 0 || index >= TensileLite::JitKernelIndexBase) ? 0 : solutionUid;
     }
 
     /**
