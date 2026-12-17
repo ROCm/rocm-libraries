@@ -8,11 +8,11 @@ WHAT IS REGISTERED
 Exactly the instances in the per-arch, per-direction lists under
 ``grouped_convolution_instances/`` (``<arch>_<direction>.json``) -- currently
 forward and backward-data (dgrad) convolutions on gfx950, gfx942 and gfx1250,
-and backward-weight (wgrad) convolutions on gfx950. wgrad off gfx950 has no
-list registered at all: this rewrite moved fwd/dgrad/wgrad onto the
-instance-list machinery but has not yet ported it there, so those arches
-are an explicit, declared gap rather than a silent regression -- a request
-for it is rejected with a reason, not routed to a default.
+and backward-weight (wgrad) convolutions on gfx950. wgrad has a list on
+gfx950 only; on other arches it is not yet ported to the instance-list
+machinery, so those arches are an explicit, declared gap rather than a silent
+regression -- a request for it is rejected with a reason, not routed to a
+default.
 
 wgrad binds dY to A and X to B (the opposite of fwd's X/W), and D is dW -- see
 :mod:`kernels.common.conv_abi`. Its implicit-GEMM instances resolve their

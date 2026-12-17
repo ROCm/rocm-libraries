@@ -2749,6 +2749,7 @@ _SWEEP_HELPER_CONSTRUCTORS = (
     "wgrad_reduce_identity",
     "_split_reduce_identity",
     "wgrad_slab_fold_identity",
+    "rr_wfmt_identity",
 )
 
 
@@ -2889,6 +2890,24 @@ def test_sweep_helpers_are_built_at_the_launching_identitys_flavor(monkeypatch):
     meta = {"kernel_name": "k", "spec_wave_size": 32}
     plan, why = dks.plan_for(
         cache_of([replicated]), replicated, "k.hsaco", meta, dense, "gfx1250"
+    )
+    assert plan is not None, why
+
+    # The rows-in-registers forward (gfx950; no instance of it is registered) reads
+    # its weights through a cached weight-format helper, looked up at its flavor.
+    forward = next(i for i in registered if i.direction == "direct_fwd")
+    rr = replace(
+        forward, algorithm="direct_fwd_rr_mfma", knobs=json.dumps({"odd_c": True})
+    )
+    wide = gc._direct_problem(
+        gc.ConvGroupedRequest(
+            arch="gfx950",
+            direction="fwd",
+            **dict(shapes[0], C=192, K=128),
+        )
+    )[0]
+    plan, why = dks.plan_for(
+        cache_of([rr]), rr, "k.hsaco", {"kernel_name": "k"}, wide, "gfx950"
     )
     assert plan is not None, why
 

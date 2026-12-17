@@ -100,8 +100,10 @@ def wgrad_abi_errors(
         ("X", X),
         ("sH", sH),
         ("sW", sW),
-        ("dH", dH),
-        ("dW", dW),
+        # The dilations are labelled in full: a bare ``dW`` would read as the
+        # weight-gradient tensor the byte-count refusal below calls ``dW``.
+        ("dilation_h", dH),
+        ("dilation_w", dW),
     ):
         if not _is_int(value) or not 0 < value <= INT32_MAX:
             errors.append(f"{name} must be a positive signed 32-bit integer")

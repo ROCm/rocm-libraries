@@ -6619,11 +6619,15 @@ def rr_wfmt_identity(
     fw: int = 3,
     nwk: int = 2,
     dg: bool = False,
+    *,
+    llvm_flavor: str | None = None,
 ) -> KernelIdentity:
     """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype,
     K block, filter width and K wave count; ``dg``: the form that reads a
-    dgrad's own filter)."""
-    return _identity(
+    dgrad's own filter). ``llvm_flavor``: that of the rr forward instance
+    launching it (a helper is built alongside it), else :class:`KernelIdentity`'s
+    default."""
+    ident = _identity(
         arch,
         wave_size,
         _RR_WFMT,
@@ -6632,6 +6636,7 @@ def rr_wfmt_identity(
         _rr_wfmt_knobs(kw16, fw, nwk, dg),
         dtype,
     )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
 
 
 def _rr_wfmt_job(

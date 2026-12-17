@@ -42,6 +42,7 @@ from builders.common.convolution_backward_filter import (
     gfx950_conv_wgrad_aot_problem_for_request,
     gfx950_conv_wgrad_aot_reduce_fields,
     gfx950_conv_wgrad_aot_runtime_candidates,
+    gfx950_conv_wgrad_aot_split_k,
     gfx950_conv_wgrad_aot_step_signature,
     supports_gfx950_conv_wgrad_aot,
     supports_gfx950_conv_wgrad_aot_problem,
@@ -930,8 +931,8 @@ _ABI_BRANCHES = (
     ("Hi must be", dict(Hi=_I32, pH=0), dict(Hi=_I32 + 1)),
     ("sH must be", dict(sH=_I32), dict(sH=0)),
     ("sW must be", dict(sW=_I32), dict(sW=_I32 + 1)),
-    ("dH must be", dict(dH=1), dict(dH=0)),
-    ("dW must be", dict(dW=_I32, X=1), dict(dW=_I32 + 1, X=1)),
+    ("dilation_h must be", dict(dH=1), dict(dH=0)),
+    ("dilation_w must be", dict(dW=_I32, X=1), dict(dW=_I32 + 1, X=1)),
     ("pH must be", dict(pH=0), dict(pH=-1)),
     ("pW must be", dict(pW=_I32), dict(pW=_I32 + 1)),
     ("groups must be", dict(groups=65535, C=65535, K=65535), dict(groups=65536)),
@@ -961,8 +962,9 @@ _ABI_BRANCHES = (
 # Every extent, stride and dilation of wgrad_abi_errors' shared positive-i32
 # loop, at both ends: 1 admitted and 0 refused, INT32_MAX admitted and one
 # past it refused.
+_ABI_LABELS = {"dH": "dilation_h", "dW": "dilation_w"}
 _ABI_BRANCHES += tuple(
-    (f"{name} must be", {name: at}, {name: past})
+    (f"{_ABI_LABELS.get(name, name)} must be", {name: at}, {name: past})
     for name in ("N", "Hi", "Wi", "C", "K", "Y", "X", "sH", "sW", "dH", "dW")
     for at, past in ((1, 0), (_I32, _I32 + 1))
 )
@@ -990,6 +992,23 @@ def test_each_wgrad_abi_bound_admits_its_limit_and_refuses_past_it(
     assert wgrad_abi_errors(**_ABI_BASE) == []
     assert fragment not in errors(at_limit), errors(at_limit)
     assert fragment in errors(past_limit), errors(past_limit)
+
+
+@pytest.mark.parametrize("axis", ("height", "width"))
+def test_a_padded_extent_just_below_the_effective_filter_is_refused(axis):
+    """The padded extent one short of the effective filter, with stride 2:
+    Python's flooring ``//`` gives 0 output rows and refuses it, where a
+    truncating ``(Hi + 2*pH - eff) / sH + 1`` would give 1 and admit it. The
+    native deriveGeometry checks ``padded >= eff`` before dividing
+    (``TestGfx950ConvWgradGeometry.PaddedExtentBelowTheFilterIsRefusedPerAxis``
+    pins the same rows)."""
+    from kernels.common.conv_wgrad_abi import wgrad_abi_errors
+
+    side = {"height": dict(Hi=2, Y=3, sH=2), "width": dict(Wi=2, X=3, sW=2)}[axis]
+    below = {**_ABI_BASE, "pH": 0, "pW": 0, **side}
+    assert "nonpositive output" in " | ".join(wgrad_abi_errors(**below))
+    at = {**below, "Hi" if axis == "height" else "Wi": 3}
+    assert wgrad_abi_errors(**at) == []
 
 
 def _admitted(problem, direct):
@@ -1139,3 +1158,48 @@ def test_a_spec_outside_its_contract_gets_no_plan(value):
     bad = dataclasses.replace(spec, two_stage=value)
     plan, why = gfx950_conv_wgrad_aot_plan(bad, problem)
     assert (plan, why) == (None, "unsupported instance: two_stage must be 0 or 1")
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    (("two_stage", "0"), ("two_stage", 2), ("async_dma", True), ("grouped", "1")),
+)
+def test_a_spec_outside_its_flag_domain_builds_no_identity(field, value):
+    """A flag is coerced with ``bool()`` on the way to a KernelIdentity, so
+    ``two_stage='0'`` would name an enabled two-stage instance (a different hash
+    and ABI) if it were not refused first: ``to_identity``, ``to_instance_spec``
+    and the split-K resolver, which reach it without ``supports``, raise."""
+    import dataclasses
+
+    spec = next(s for s in _catalog() if not s.is_direct and s.two_stage)
+    bad = dataclasses.replace(spec, **{field: value})
+    assert not supports_gfx950_conv_wgrad_aot(bad)[0]
+    with pytest.raises(ValueError, match=f"{field} must be 0 or 1"):
+        bad.to_identity()
+    with pytest.raises(ValueError, match=f"{field} must be 0 or 1"):
+        bad.to_instance_spec(_PROBLEMS[0].to_problem())
+    with pytest.raises(ValueError, match=f"{field} must be 0 or 1"):
+        gfx950_conv_wgrad_aot_split_k(bad, _PROBLEMS[0])
+
+
+def test_a_reduce_identity_without_dtype_d_is_not_packaged_as_native_width():
+    """A Stage 2 identity states ``dtype_d`` only where it leaves fp32, so one
+    for a 16-bit instance that omits it spells an fp32 fold: its store would be
+    twice the width of the native dW the engine allocates. Packaging refuses it
+    (the knob must equal the identity's own dtype) rather than building it, and
+    the fp32 spelling stays valid only for an fp32 identity."""
+    import dataclasses
+    import json
+
+    reduce_spec = next(
+        s
+        for s in _catalog()
+        if s.is_helper and s.direct_variant == HELPER_VARIANT_WGRAD_REDUCE
+    )
+    identity = reduce_spec.to_identity()
+    knobs = json.loads(identity.knobs)
+    assert knobs["dtype_d"] == identity.dtype_a != "fp32"
+    del knobs["dtype_d"]
+    bad = dataclasses.replace(identity, knobs=json.dumps(knobs, sort_keys=True))
+    with pytest.raises(ValueError, match="does not match the instance's own dtype"):
+        aot_wgrad_direct_instance_fields(bad)

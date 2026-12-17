@@ -513,7 +513,10 @@ def _problem_error(problem: Gfx950ConvWgradProblem) -> str:
     if type(problem.allow_16bit_atomic_split_k) is not bool:
         return "allow_16bit_atomic_split_k must be a bool"
     if problem.layout != "NHWC":
-        return "the packaged wgrad contract requires dense NHWC storage"
+        return (
+            "NOT YET IMPLEMENTED: NCHW staging for wgrad (the packaged wgrad "
+            "launch reads dense NHWC storage)"
+        )
     if problem.dtype not in _DTYPES:
         return "the packaged wgrad contract supports fp16 or bf16 only"
     # The extents, the i32 descriptor arithmetic and the whole-tensor byte
@@ -860,8 +863,19 @@ class Gfx950ConvWgradAotSpec:
         to the spelling of the knobs JSON.
 
         ``llvm_flavor`` is the catalog's, :data:`PACKAGED_LLVM_FLAVOR`.
+
+        An implicit-GEMM spec with a field outside its type or flag domain (a
+        string ``two_stage``, a float knob) raises ``ValueError``: its flags are
+        coerced with ``bool()`` below, so it would otherwise name an enabled
+        flag and a different hash instead of being refused. (A direct or helper
+        spec's semantic refusals stay in :func:`supports_gfx950_conv_wgrad_aot`.)
         """
         from kernels.conv.kernel_identity import KernelIdentity
+
+        if not self.is_direct:
+            error = _implicit_field_error(self)
+            if error:
+                raise ValueError(f"unsupported instance: {error}")
 
         common = {
             "arch": _ARCH,
@@ -940,6 +954,9 @@ class Gfx950ConvWgradAotSpec:
             raise ValueError("a direct instance has no implicit-GEMM spec")
         if problem is None:
             raise ValueError("an implicit-GEMM wgrad instance needs a real problem")
+        error = _implicit_field_error(self)
+        if error:
+            raise ValueError(f"unsupported instance: {error}")
         return _wgrad.WgradConvSpec(
             problem=problem,
             name=self.kernel_symbol_prefix(),
@@ -1291,6 +1308,73 @@ def _instance_id_error(spec: Gfx950ConvWgradAotSpec) -> str:
     return ""
 
 
+def _implicit_field_error(spec: Gfx950ConvWgradAotSpec) -> str | None:
+    """The type and domain of an implicit-GEMM instance's integer fields, or None.
+
+    Shared by :func:`supports_gfx950_conv_wgrad_aot` and by the spec's own
+    coercion points (:meth:`Gfx950ConvWgradAotSpec.to_identity`,
+    :meth:`Gfx950ConvWgradAotSpec.to_instance_spec`): those turn a flag into a
+    ``bool`` and pass the rest through, so an out-of-domain value (``'0'`` for
+    ``two_stage``) would otherwise become an enabled flag with a different
+    identity hash.
+    """
+    for name in (
+        "tile_m",
+        "tile_n",
+        "tile_k",
+        "warp_m",
+        "warp_n",
+        "warp_tile_m",
+        "warp_tile_n",
+        "warp_tile_k",
+    ):
+        value = getattr(spec, name)
+        if type(value) is not int or not 0 < value <= _INT32_MAX:
+            return f"{name} must be a positive signed 32-bit integer"
+    if type(spec.wave_size) is not int or spec.wave_size != _WAVE_SIZE:
+        return f"wave_size must be {_WAVE_SIZE} on {_ARCH}"
+    for name in (
+        "lds_k_outer",
+        "grouped",
+        "prefetch_addr",
+        "prefetch_global_regs",
+        "async_dma",
+        "unroll_k",
+        "two_stage",
+    ):
+        value = getattr(spec, name)
+        if type(value) is not int or value not in (0, 1):
+            return f"{name} must be 0 or 1"
+    # Typed before any comparison: a str raises out of ``<``, and a bool or a
+    # float compares as the int the C++ parser (intField) never reads.
+    for name in (
+        "split_k",
+        "group_merge",
+        "ws_replicas",
+        "lds_k_pad",
+        "vector_size_a",
+        "vector_size_b",
+        "vector_size_c",
+    ):
+        value = getattr(spec, name)
+        if type(value) is not int or not -1 <= value <= _INT32_MAX:
+            return f"{name} must be a signed 32-bit integer, got {value!r}"
+    if spec.split_k != -1 and spec.split_k < 1:
+        return f"split_k must be -1 (auto), 1, or >1 (got {spec.split_k})"
+    if spec.group_merge < 1:
+        return f"group_merge must be >= 1 (got {spec.group_merge})"
+    for name in (
+        "ws_replicas",
+        "lds_k_pad",
+        "vector_size_a",
+        "vector_size_b",
+        "vector_size_c",
+    ):
+        if getattr(spec, name) < 0:
+            return f"{name} must be nonnegative"
+    return None
+
+
 def supports_gfx950_conv_wgrad_aot(
     spec: Gfx950ConvWgradAotSpec, *, arch: str = _ARCH
 ) -> tuple[bool, str]:
@@ -1306,7 +1390,10 @@ def supports_gfx950_conv_wgrad_aot(
     if spec.dtype not in _DTYPES:
         return False, "the packaged wgrad contract supports fp16 or bf16 only"
     if spec.layout != "NHWC":
-        return False, "the packaged wgrad contract requires dense NHWC storage"
+        return False, (
+            "NOT YET IMPLEMENTED: NCHW staging for wgrad (the packaged wgrad "
+            "launch reads dense NHWC storage)"
+        )
     if (
         type(spec.instance_id) is not str
         or len(spec.instance_id) != _INSTANCE_ID_LENGTH
@@ -1339,60 +1426,9 @@ def supports_gfx950_conv_wgrad_aot(
                 f"an implicit-GEMM instance must leave {name} at {default!r}, "
                 f"got {value!r}"
             )
-    for name in (
-        "tile_m",
-        "tile_n",
-        "tile_k",
-        "warp_m",
-        "warp_n",
-        "warp_tile_m",
-        "warp_tile_n",
-        "warp_tile_k",
-    ):
-        value = getattr(spec, name)
-        if type(value) is not int or not 0 < value <= _INT32_MAX:
-            return False, f"{name} must be a positive signed 32-bit integer"
-    if type(spec.wave_size) is not int or spec.wave_size != _WAVE_SIZE:
-        return False, f"wave_size must be {_WAVE_SIZE} on {_ARCH}"
-    for name in (
-        "lds_k_outer",
-        "grouped",
-        "prefetch_addr",
-        "prefetch_global_regs",
-        "async_dma",
-        "unroll_k",
-        "two_stage",
-    ):
-        value = getattr(spec, name)
-        if type(value) is not int or value not in (0, 1):
-            return False, f"{name} must be 0 or 1"
-    # Typed before any comparison: a str raises out of ``<``, and a bool or a
-    # float compares as the int the C++ parser (intField) never reads.
-    for name in (
-        "split_k",
-        "group_merge",
-        "ws_replicas",
-        "lds_k_pad",
-        "vector_size_a",
-        "vector_size_b",
-        "vector_size_c",
-    ):
-        value = getattr(spec, name)
-        if type(value) is not int or not -1 <= value <= _INT32_MAX:
-            return False, f"{name} must be a signed 32-bit integer, got {value!r}"
-    if spec.split_k != -1 and spec.split_k < 1:
-        return False, f"split_k must be -1 (auto), 1, or >1 (got {spec.split_k})"
-    if spec.group_merge < 1:
-        return False, f"group_merge must be >= 1 (got {spec.group_merge})"
-    for name in (
-        "ws_replicas",
-        "lds_k_pad",
-        "vector_size_a",
-        "vector_size_b",
-        "vector_size_c",
-    ):
-        if getattr(spec, name) < 0:
-            return False, f"{name} must be nonnegative"
+    error = _implicit_field_error(spec)
+    if error:
+        return False, error
     if spec.async_dma:
         # A gap of this engine, not of the kernel: the C++ plan does not model
         # the asynchronous global -> LDS path (parseAotInstance refuses it),

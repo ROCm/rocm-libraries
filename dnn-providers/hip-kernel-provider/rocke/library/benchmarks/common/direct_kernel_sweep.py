@@ -695,7 +695,13 @@ def plan_for(
         fw = problem.KW
         nwk = spec.nwk
         wfmt_id = rr_wfmt_identity(
-            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk
+            identity.arch,
+            identity.wave_size,
+            identity.dtype_a,
+            kw16,
+            fw,
+            nwk,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(wfmt_id)
         if entry is None:
@@ -1320,16 +1326,18 @@ def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
     if fp.identity.algorithm != _FWD_RR_MFMA or not RR_WFMT_DG or tp.groups != 1:
         return None  # (the dg format reads a dense filter)
     fmt, conv = fp.steps
-    kn = json.loads(fp.identity.knobs or "{}")
+    launching = fp.identity
+    kn = json.loads(launching.knobs or "{}")
     did = rr_wfmt_identity(
-        fp.identity.arch,
-        fp.identity.wave_size,
-        fp.identity.dtype_a,
+        launching.arch,
+        launching.wave_size,
+        launching.dtype_a,
         kn.get("kw16", 4),
         # a 1xS ``tp`` runs folded to Sx1 (``folded_1d_problem``): one column
         tp.KW if tp.KH > 1 else 1,
         4 if kn.get("k4w") else 2,
         True,
+        llvm_flavor=launching.llvm_flavor,
     )
     entry = cache.entry_meta(did)
     if entry is None:
