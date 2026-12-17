@@ -41,6 +41,7 @@ from kernels.conv.direct_variants import (
     validate_direct_spec,
     variant_layout,
 )
+from tests import _direct_nchw_numeric as dnum
 from tests import _nchw_conv_ref as nref
 from tests.test_conv_direct_nchw_dw_fwd import _FakeBuilder
 
@@ -196,36 +197,12 @@ def _run_wgrad(spec, x: np.ndarray, dy: np.ndarray) -> np.ndarray:
     return slots.sum(axis=0).T.reshape(p.total_c, 1, p.KH, p.KW)
 
 
-def _padded(p: DirectConvProblem, x: np.ndarray) -> np.ndarray:
-    S = p.stride
-    xp = np.zeros(
-        (p.N, p.total_c, p.H + 2 * p.PAD + p.KH + S, p.W + 2 * p.PAD_W + p.KW + S),
-        np.float64,
-    )
-    xp[:, :, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W] = x
-    return xp
-
-
 def _ref_dgrad(p: DirectConvProblem, dy: np.ndarray, w: np.ndarray) -> np.ndarray:
-    S = p.stride
-    dxp = _padded(p, np.zeros((p.N, p.total_c, p.H, p.W)))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            dxp[:, :, r : r + S * p.Ho : S, s : s + S * p.Wo : S] += (
-                dy * w[None, :, 0, r, s, None, None]
-            )
-    return dxp[:, :, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W]
+    return dnum.nchw_dgrad_reference(p, dy, w)
 
 
 def _ref_wgrad(p: DirectConvProblem, x: np.ndarray, dy: np.ndarray) -> np.ndarray:
-    S = p.stride
-    xp = _padded(p, x)
-    dw_ = np.zeros((p.total_c, 1, p.KH, p.KW))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            win = xp[:, :, r : r + S * p.Ho : S, s : s + S * p.Wo : S]
-            dw_[:, 0, r, s] = (win * dy).sum(axis=(0, 2, 3))
-    return dw_
+    return dnum.nchw_wgrad_reference(p, x, dy)
 
 
 def _data(p: DirectConvProblem):
@@ -585,8 +562,6 @@ def test_front_end_takes_depthwise_wgrad_column_padding():
 # and the fold.
 # ---------------------------------------------------------------------------
 
-_TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
-
 
 def _gpu_skip_reason() -> str:
     from rocke.runtime.hip_module import get_device_arch
@@ -608,20 +583,14 @@ _GPU_SHAPES = [
 
 
 def _gpu_dgrad_inputs(p: DirectConvProblem, dtype: str):
-    """Device arrays W (C, 1, KH, KW), dY and the fp64 reference dX."""
+    """Device arrays W (C, 1, KH, KW), dY, the fp64 reference dX and its
+    magnitude (the reference on the operands' absolute values)."""
     W, w32 = nref.device_array(nref.seeded_uniform((p.total_c, 1, p.KH, p.KW)), dtype)
     dY, dy32 = nref.device_array(
         nref.seeded_uniform((p.N, p.total_c, p.Ho, p.Wo), 1), dtype
     )
-    dx = nref.conv_dgrad(
-        dy32,
-        w32,
-        (p.N, p.total_c, p.H, p.W),
-        stride=p.stride,
-        pad=(p.PAD, p.PAD_W),
-        groups=p.groups,
-    )
-    return W, dY, dx
+    dx = dnum.nchw_dgrad_reference(p, dy32, w32)
+    return W, dY, dx, dnum.nchw_dgrad_reference(p, np.abs(dy32), np.abs(w32))
 
 
 def _gpu_wgrad_inputs(p: DirectConvProblem, dtype: str):
@@ -630,22 +599,14 @@ def _gpu_wgrad_inputs(p: DirectConvProblem, dtype: str):
     dY, dy32 = nref.device_array(
         nref.seeded_uniform((p.N, p.total_c, p.Ho, p.Wo), 1), dtype
     )
-    dw_ = nref.conv_wgrad(
-        x32,
-        dy32,
-        (p.total_c, 1, p.KH, p.KW),
-        stride=p.stride,
-        pad=(p.PAD, p.PAD_W),
-        groups=p.groups,
-    )
-    return X, dY, dw_
+    return X, dY, dnum.nchw_wgrad_reference(p, x32, dy32)
 
 
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("shape", _GPU_SHAPES)
 def test_gpu_inputs_build_on_cpu(shape, dtype):
     p = _problem(dtype=dtype, **shape)
-    _, dY, dx = _gpu_dgrad_inputs(p, dtype)
+    _, dY, dx, _ = _gpu_dgrad_inputs(p, dtype)
     assert dx.shape == (p.N, p.total_c, p.H, p.W) and np.isfinite(dx).all()
     X, dY, dw_ = _gpu_wgrad_inputs(p, dtype)
     assert dw_.shape == (p.total_c, 1, p.KH, p.KW) and np.isfinite(dw_).all()
@@ -662,7 +623,7 @@ def test_gpu_dgrad_matches_reference(shape, dtype):
     from rocke import compile_kernel
 
     p = _problem(dtype=dtype, **shape)
-    W, dY, dx = _gpu_dgrad_inputs(p, dtype)
+    W, dY, dx, mag = _gpu_dgrad_inputs(p, dtype)
     caps = daj.DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=1, kpg=1)
     for knobs in daj._nchw_dw_knobs(caps, DIRECT_NCHW_DW_DGRAD):
         spec = make_direct_spec(DIRECT_NCHW_DW_DGRAD, p, knobs, 64)
@@ -678,8 +639,14 @@ def test_gpu_dgrad_matches_reference(shape, dtype):
             W,
             nref.nan_fill(dx.shape, dtype),
         )
-        rel = nref.rel_err(nref.from_device(out, dtype), dx)
-        assert rel < _TOL[dtype], (spec.kernel_name(), rel, _TOL[dtype])
+        dnum.assert_sum_of_products_close(
+            nref.from_device(out, dtype),
+            dx,
+            mag,
+            dtype,
+            p.KH * p.KW,
+            context=spec.kernel_name(),
+        )
 
 
 @pytest.mark.gpu

@@ -43,6 +43,7 @@ from kernels.conv.direct_variants import (
     PER_AXIS_PAD_VARIANTS,
     direct_spec_for_problem,
 )
+from tests import _direct_nchw_numeric as dnum
 from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
@@ -146,17 +147,8 @@ def _runs(halo_l, body, halo_r):
 
 
 def _ref_fwd(X, Wt, p):
-    C, H, W = X.shape
-    Xp = np.zeros((C, H + 2 * p.PAD, W + 2 * p.PAD_W))
-    Xp[:, p.PAD : p.PAD + H, p.PAD_W : p.PAD_W + W] = X
-    Y = np.zeros((Wt.shape[0], p.Ho, p.Wo))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            win = Xp[
-                :, r * p.dil_h : r * p.dil_h + p.Ho, s * p.dil_w : s * p.dil_w + p.Wo
-            ]
-            Y += np.einsum("kc,chw->khw", Wt[:, :, r, s], win)
-    return Y
+    """Reference dilated forward, X [C, H, W], Wt [K, C, KH, KW]."""
+    return dnum.conv_fwd(X[None], Wt, **dnum.problem_geometry(p))[0]
 
 
 _WIDE_ROWS = (
@@ -252,13 +244,8 @@ def test_dgrad_window_model(row, tiles):
                                 lr = i + dh - lo_h
                             v = lds[:, lr, j + dw - lo_w + spec.col_lead]
                             dX[:, i0 + i, j0 + j] += Wt[:, :, r, s].T @ v
-    ref = np.zeros((p.cpg, p.H + 2 * p.PAD, p.W + 2 * p.PAD_W))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            ref[
-                :, r * p.dil_h : r * p.dil_h + p.Ho, s * p.dil_w : s * p.dil_w + p.Wo
-            ] += np.einsum("kc,khw->chw", Wt[:, :, r, s], dY)
-    ref = ref[:, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W]
+    geom = dnum.problem_geometry(p)
+    ref = dnum.conv_dgrad(dY[None], Wt, (1, p.cpg, p.H, p.W), **geom)[0]
     np.testing.assert_allclose(dX, ref, atol=1e-9)
 
 
@@ -301,15 +288,7 @@ def test_wgrad_window_model(row):
                             lc = b + x * p.dil_w + spec.col_lead
                             v = win[:, a + y * p.dil_h, lc]
                             dW[:, :, y0 + y, x] += np.outer(dY[:, ho0 + a, wo0 + b], v)
-    Xp = np.zeros((p.cpg, p.H + 2 * p.PAD, p.W + 2 * p.PAD_W))
-    Xp[:, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W] = X
-    ref = np.zeros_like(dW)
-    for r in range(p.KH):
-        for s in range(p.KW):
-            win = Xp[
-                :, r * p.dil_h : r * p.dil_h + p.Ho, s * p.dil_w : s * p.dil_w + p.Wo
-            ]
-            ref[:, :, r, s] = np.einsum("khw,chw->kc", dY, win)
+    ref = dnum.conv_wgrad(X[None], dY[None], dW.shape, **dnum.problem_geometry(p))
     np.testing.assert_allclose(dW, ref, atol=1e-9)
 
 

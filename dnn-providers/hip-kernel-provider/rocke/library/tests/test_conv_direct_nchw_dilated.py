@@ -46,6 +46,7 @@ from kernels.conv.direct_variants import (
     select_direct_kernel_builder,
     validate_direct_spec,
 )
+from tests import _direct_nchw_numeric as dnum
 from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
@@ -185,16 +186,7 @@ def test_phase_taps_dilated():
 
 def _ref_fwd(X, Wt, p):
     """Reference dilated forward, X [C, H, W], Wt [K, C, KH, KW]."""
-    C, H, W = X.shape
-    Xp = np.zeros((C, H + 2 * p.PAD, W + 2 * p.PAD_W))
-    Xp[:, p.PAD : p.PAD + H, p.PAD_W : p.PAD_W + W] = X
-    Y = np.zeros((Wt.shape[0], p.Ho, p.Wo))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            rows = Xp[:, r * p.dil_h : r * p.dil_h + p.stride * p.Ho : p.stride]
-            win = rows[:, :, s * p.dil_w : s * p.dil_w + p.stride * p.Wo : p.stride]
-            Y += np.einsum("kc,chw->khw", Wt[:, :, r, s], win)
-    return Y
+    return dnum.conv_fwd(X[None], Wt, **dnum.problem_geometry(p))[0]
 
 
 def _window(X, r0, c0, h, w):
@@ -273,15 +265,8 @@ def test_dgrad_phase_model(row):
                             assert 0 <= lr < spec.lds_h and 0 <= lc < spec.lds_w
                             dX[:, i0 + i, j0 + j] += Wt[:, :, r, s].T @ win[:, lr, lc]
     # Reference: the adjoint of the dilated forward.
-    ref = np.zeros((2, p.H + 2 * p.PAD, p.W + 2 * p.PAD_W))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            for ho in range(p.Ho):
-                for wo in range(p.Wo):
-                    ref[:, ho + r * p.dil_h, wo + s * p.dil_w] += (
-                        Wt[:, :, r, s].T @ dY[:, ho, wo]
-                    )
-    ref = ref[:, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W]
+    geom = dnum.problem_geometry(p)
+    ref = dnum.conv_dgrad(dY[None], Wt, (1, 2, p.H, p.W), **geom)[0]
     np.testing.assert_allclose(dX, ref, atol=1e-9)
 
 
@@ -326,15 +311,8 @@ def test_wgrad_window_model(row, y_groups):
                                 dY[:, ho0 + a, wo0 + b], win[:, lr, lc]
                             )
     # Reference: dW = d(sum Y * dY) / dW of the dilated forward.
-    ref = np.zeros_like(dW)
-    Xp = np.zeros((2, p.H + 2 * p.PAD, p.W + 2 * p.PAD))
-    Xp[:, p.PAD : p.PAD + p.H, p.PAD : p.PAD + p.W] = X
-    for r in range(p.KH):
-        for s in range(p.KW):
-            win = Xp[
-                :, r * p.dil_h : r * p.dil_h + p.Ho, s * p.dil_w : s * p.dil_w + p.Wo
-            ]
-            ref[:, :, r, s] = np.einsum("khw,chw->kc", dY, win)
+    geom = dnum.problem_geometry(p)
+    ref = dnum.conv_wgrad(X[None], dY[None], dW.shape, **geom)
     np.testing.assert_allclose(dW, ref, atol=1e-9)
 
 
@@ -539,13 +517,15 @@ def _gpu_data(p, dtype):
 
 
 def _gpu_ref(variant, p, f32):
+    """The fp64 reference of ``variant`` on the operand values ``f32`` (pass
+    their absolute values for the reference's magnitude)."""
     x32, w32, dy32 = f32
-    kw = dict(stride=1, pad=(p.PAD, p.PAD_W), dilation=(p.dil_h, p.dil_w))
+    kw = dnum.problem_geometry(p)
     if variant == DIRECT_NCHW_FWD:
-        return nref.conv_fwd(x32, w32, **kw)
+        return dnum.conv_fwd(x32, w32, **kw)
     if variant == DIRECT_NCHW_DGRAD:
-        return nref.conv_dgrad(dy32, w32, x32.shape, **kw)
-    return nref.conv_wgrad(x32, dy32, w32.shape, **kw)
+        return dnum.conv_dgrad(dy32, w32, x32.shape, **kw)
+    return dnum.conv_wgrad(x32, dy32, w32.shape, **kw)
 
 
 @pytest.mark.parametrize("variant", _VARIANTS)
@@ -584,9 +564,6 @@ def test_gpu_dilated_knobs(variant, dtype):
         direct_nchw_wgrad_signature,
     )
 
-    tol = (
-        5e-2 if variant == DIRECT_NCHW_WGRAD else (5e-3 if dtype == "fp16" else 1.5e-2)
-    )
     for case in _GPU_CASES:
         p = _p(dtype=dtype, **case)
         caps = next(
@@ -596,6 +573,7 @@ def test_gpu_dilated_knobs(variant, dtype):
         )
         (X, Wt, dY), f32 = _gpu_data(p, dtype)
         want = _gpu_ref(variant, p, f32)
+        mag = _gpu_ref(variant, p, [np.abs(t) for t in f32])
         for knobs in daj._knob_grid(variant, _ARCH, dtype, caps):
             spec = make_direct_spec(variant, p, knobs)
             if not validate_direct_spec(variant, spec, _ARCH)[0]:
@@ -655,5 +633,18 @@ def test_gpu_dilated_knobs(variant, dtype):
                 for b_ in bufs:
                     rt.free(b_)
                 synchronize_and_release(0)
-            rel = nref.rel_err(nref.from_device(out, dtype), want)
-            assert np.isfinite(rel) and rel < tol, (case, knobs, rel)
+            got = nref.from_device(out, dtype)
+            if variant == DIRECT_NCHW_WGRAD:
+                # Packed 16-bit atomics meet the partials: a peak bound.
+                rel = nref.rel_err(got, want)
+                assert np.isfinite(rel) and rel < 5e-2, (case, knobs, rel)
+                continue
+            dnum.assert_sum_of_products_close(
+                got,
+                want,
+                mag,
+                dtype,
+                max(p.cpg, p.kpg) * p.KH * p.KW,
+                restored=bool(knobs.get("w_tail")),
+                context=f"{case} {knobs}",
+            )

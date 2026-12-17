@@ -33,10 +33,10 @@ from kernels.conv.direct_variants import (
     validate_direct_spec,
     variant_layout,
 )
+from tests import _direct_nchw_numeric as dnum
 from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
-_TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
 
 
 def _problem(**kw) -> DirectConvProblem:
@@ -192,18 +192,7 @@ def _run_model(spec: dw.DirectNchwDwFwdSpec, x: np.ndarray, w: np.ndarray):
 
 
 def _reference(p: DirectConvProblem, x: np.ndarray, w: np.ndarray) -> np.ndarray:
-    S = p.stride
-    xp = np.zeros(
-        (p.N, p.total_c, p.H + 2 * p.PAD + S * 2, p.W + 2 * p.PAD_W + S * 2),
-        np.float64,
-    )
-    xp[:, :, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W] = x
-    y = np.zeros((p.N, p.total_c, p.Ho, p.Wo))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            win = xp[:, :, r : r + S * p.Ho : S, s : s + S * p.Wo : S]
-            y += win * w[None, :, 0, r, s, None, None]
-    return y
+    return dnum.nchw_fwd_reference(p, x, w)
 
 
 def _check(p: DirectConvProblem, knobs: dict) -> None:
@@ -441,20 +430,21 @@ _GPU_SHAPES = [
 
 
 def _gpu_inputs(p: DirectConvProblem, dtype: str):
-    """Device arrays X (NCHW), W (C, 1, KH, KW) and the fp64 reference Y."""
+    """Device arrays X (NCHW), W (C, 1, KH, KW), the fp64 reference Y and its
+    magnitude (the reference on the operands' absolute values)."""
     X, x32 = nref.device_array(nref.seeded_uniform((p.N, p.total_c, p.H, p.W)), dtype)
     W, w32 = nref.device_array(
         nref.seeded_uniform((p.total_c, 1, p.KH, p.KW), 1), dtype
     )
-    y = nref.conv_fwd(x32, w32, stride=p.stride, pad=(p.PAD, p.PAD_W), groups=p.groups)
-    return X, W, y
+    y = dnum.nchw_fwd_reference(p, x32, w32)
+    return X, W, y, dnum.nchw_fwd_reference(p, np.abs(x32), np.abs(w32))
 
 
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("shape", _GPU_SHAPES)
 def test_gpu_inputs_build_on_cpu(shape, dtype):
     p = _problem(dtype=dtype, **shape)
-    X, W, y = _gpu_inputs(p, dtype)
+    X, W, y, _ = _gpu_inputs(p, dtype)
     assert y.shape == (p.N, p.total_c, p.Ho, p.Wo) and np.isfinite(y).all()
     assert X.shape == (p.N, p.total_c, p.H, p.W) and W.shape[0] == p.total_c
 
@@ -469,7 +459,7 @@ def test_gpu_matches_reference(shape, dtype):
     from rocke import compile_kernel
 
     p = _problem(dtype=dtype, **shape)
-    X, W, y = _gpu_inputs(p, dtype)
+    X, W, y, mag = _gpu_inputs(p, dtype)
     for knobs in daj._nchw_dw_knobs(None):
         spec = make_direct_spec(DIRECT_NCHW_DW_FWD, p, knobs, 64)
         art = compile_kernel(dw.build_direct_conv_nchw_dw_fwd(spec, _ARCH), arch=_ARCH)
@@ -482,5 +472,11 @@ def test_gpu_matches_reference(shape, dtype):
             W,
             nref.nan_fill(y.shape, dtype),
         )
-        rel = nref.rel_err(nref.from_device(out, dtype), y)
-        assert rel < _TOL[dtype], (spec.kernel_name(), rel, _TOL[dtype])
+        dnum.assert_sum_of_products_close(
+            nref.from_device(out, dtype),
+            y,
+            mag,
+            dtype,
+            p.KH * p.KW,
+            context=spec.kernel_name(),
+        )

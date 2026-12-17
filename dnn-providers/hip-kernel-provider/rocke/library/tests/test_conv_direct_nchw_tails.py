@@ -40,6 +40,7 @@ from kernels.conv.direct_variants import (
     select_direct_kernel_builder,
     validate_direct_spec,
 )
+from tests import _direct_nchw_numeric as dnum
 from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
@@ -131,7 +132,9 @@ def _stem_weights():
 
 
 def _stem_conv(X, W):
-    return nref.conv_fwd(X.astype(np.float32), W.astype(np.float32), 2, acc=np.float32)
+    return dnum.conv_fwd(X.astype(np.float32), W.astype(np.float32), 2).astype(
+        np.float32
+    )
 
 
 @pytest.mark.parametrize(
@@ -175,10 +178,10 @@ def test_stem_harness_error(N, last, exceeds):
 def _ref(direction, X, Wt, dY, S, P, D):
     """fp64 reference; ``S`` / ``P`` / ``D`` are scalars of both axes."""
     if direction == "fwd":
-        return nref.conv_fwd(X, Wt, S, P, D)
+        return dnum.conv_fwd(X, Wt, S, P, D)
     if direction == "dgrad":
-        return nref.conv_dgrad(dY, Wt, X.shape, S, P, D)
-    return nref.conv_wgrad(X, dY, Wt.shape, S, P, D)
+        return dnum.conv_dgrad(dY, Wt, X.shape, S, P, D)
+    return dnum.conv_wgrad(X, dY, Wt.shape, S, P, D)
 
 
 def _tdiv(a, b):
@@ -602,7 +605,8 @@ def _run(variant, spec, a, b_):
 
 def _gpu_data(case, dtype):
     """``(p, datas, ref)``: the problem, the operand pairs (device dtype) and
-    the fp64 reference of one operand pair."""
+    the fp64 reference of one operand pair (``ref(a, b, True)``: on their
+    absolute values, the reference's magnitude)."""
     variant, key, (N, C, K, H, W) = _GPU_CASES[case]
     p = _p(N, C, K, H, W, KH=key[0], KW=key[1], P=key[2], s=key[4], dtype=dtype)
     X, _ = nref.device_array(nref.seeded_uniform((N, C, H, W)), dtype)
@@ -610,22 +614,28 @@ def _gpu_data(case, dtype):
     dY, _ = nref.device_array(nref.seeded_uniform((N, K, p.Ho, p.Wo), 2), dtype)
     kw = dict(stride=key[4], pad=(key[2], key[3]))
 
-    def f32(t):
-        return nref.from_device(t, dtype)
+    def f32(t, absolute=False):
+        v = nref.from_device(t, dtype)
+        return np.abs(v) if absolute else v
 
     if variant == DIRECT_NCHW_FWD:
         datas = [(X, Wt), (_tail_only(X), Wt)]
-        ref = lambda a, b_: nref.conv_fwd(f32(a), f32(b_), **kw)  # noqa: E731
+
+        def ref(a, b_, m=False):
+            return dnum.conv_fwd(f32(a, m), f32(b_, m), **kw)
+
     elif variant == DIRECT_NCHW_DGRAD:
         datas = [(dY, Wt), (_tail_only(dY), Wt)]
-        ref = lambda a, b_: nref.conv_dgrad(  # noqa: E731
-            f32(a), f32(b_), X.shape, **kw
-        )
+
+        def ref(a, b_, m=False):
+            return dnum.conv_dgrad(f32(a, m), f32(b_, m), X.shape, **kw)
+
     else:
         datas = [(X, dY), (_tail_only(X), dY), (X, _tail_only(dY))]
-        ref = lambda a, b_: nref.conv_wgrad(  # noqa: E731
-            f32(a), f32(b_), Wt.shape, **kw
-        )
+
+        def ref(a, b_, m=False):
+            return dnum.conv_wgrad(f32(a, m), f32(b_, m), Wt.shape, **kw)
+
     return p, datas, ref
 
 
@@ -658,7 +668,19 @@ def test_gpu_tail_rows(dtype, case):
             continue
         for a, b_ in datas:
             out, r = _run(variant, spec, a, b_), ref(a, b_)
-            rel = nref.rel_err(out, r)
-            assert np.isfinite(out).all() and rel < 5e-2, (knobs, rel)
+            if variant == DIRECT_NCHW_WGRAD:
+                # Packed 16-bit atomics meet the partials: a peak bound.
+                rel = nref.rel_err(out, r)
+                assert np.isfinite(out).all() and rel < 5e-2, (knobs, rel)
+                continue
+            dnum.assert_sum_of_products_close(
+                out,
+                r,
+                ref(a, b_, True),
+                dtype,
+                max(p.cpg, p.kpg) * p.KH * p.KW,
+                restored=True,
+                context=str(knobs),
+            )
         n += 1
     assert n, (variant, key)

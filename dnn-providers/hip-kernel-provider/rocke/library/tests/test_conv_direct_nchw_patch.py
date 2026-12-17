@@ -46,6 +46,7 @@ from kernels.conv.direct_variants import (
     make_direct_spec,
     variant_layout,
 )
+from tests import _direct_nchw_numeric as dnum
 from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
@@ -296,46 +297,16 @@ def _run(build, spec, args, bufs):
 # ---------------------------------------------------------------------------
 
 
-def _xpad(p, x):
-    S = p.stride
-    xp = np.zeros(
-        (p.N, p.total_c, p.H + 2 * p.PAD + p.KH + S, p.W + 2 * p.PAD_W + p.KW + S)
-    )
-    xp[:, :, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W] = x
-    return xp
-
-
 def _ref_fwd(p, x, w):
-    xp, S = _xpad(p, x), p.stride
-    y = np.zeros((p.N, p.total_k, p.Ho, p.Wo))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            win = xp[:, :, r : r + S * p.Ho : S, s : s + S * p.Wo : S]
-            y += np.einsum("nchw,kc->nkhw", win, w[:, :, r, s])
-    return y
+    return dnum.nchw_fwd_reference(p, x, w)
 
 
 def _ref_dgrad(p, dy, w):
-    S = p.stride
-    xp = np.zeros(
-        (p.N, p.total_c, p.H + 2 * p.PAD + p.KH + S, p.W + 2 * p.PAD_W + p.KW + S)
-    )
-    for r in range(p.KH):
-        for s in range(p.KW):
-            xp[:, :, r : r + S * p.Ho : S, s : s + S * p.Wo : S] += np.einsum(
-                "nkhw,kc->nchw", dy, w[:, :, r, s]
-            )
-    return xp[:, :, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W]
+    return dnum.nchw_dgrad_reference(p, dy, w)
 
 
 def _ref_wgrad(p, x, dy):
-    xp, S = _xpad(p, x), p.stride
-    dw = np.zeros((p.total_k, p.total_c, p.KH, p.KW))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            win = xp[:, :, r : r + S * p.Ho : S, s : s + S * p.Wo : S]
-            dw[:, :, r, s] = np.einsum("nchw,nkhw->kc", win, dy)
-    return dw
+    return dnum.nchw_wgrad_reference(p, x, dy)
 
 
 def _prob(**kw):
@@ -726,8 +697,6 @@ def test_plans_bind_the_direct_abi_and_the_fold():
 # class
 # ---------------------------------------------------------------------------
 
-_TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
-
 
 def _gpu_skip_reason() -> str:
     from rocke.runtime.hip_module import get_device_arch
@@ -758,22 +727,26 @@ def _gpu_weights(p):
 
 
 def _gpu_fwd_data(p):
-    """Device X, W (KCYX) and the fp64 reference Y."""
+    """Device X, W (KCYX), the fp64 reference Y and its magnitude (the
+    reference on the operands' absolute values)."""
     W, w32 = _gpu_weights(p)
     X, x32 = nref.device_array(
         nref.seeded_uniform((p.N, p.total_c, p.H, p.W), 1), p.dtype
     )
-    return X, W, nref.conv_fwd(x32, w32, **_gpu_conv_kw(p))
+    kw = _gpu_conv_kw(p)
+    y = dnum.conv_fwd(x32, w32, **kw)
+    return X, W, y, dnum.conv_fwd(np.abs(x32), np.abs(w32), **kw)
 
 
 def _gpu_dgrad_data(p):
-    """Device dY, W (KCYX) and the fp64 reference dX."""
+    """Device dY, W (KCYX), the fp64 reference dX and its magnitude."""
     W, w32 = _gpu_weights(p)
     dY, dy32 = nref.device_array(
         nref.seeded_uniform((p.N, p.total_k, p.Ho, p.Wo), 1), p.dtype
     )
-    dx = nref.conv_dgrad(dy32, w32, (p.N, p.total_c, p.H, p.W), **_gpu_conv_kw(p))
-    return dY, W, dx
+    shape, kw = (p.N, p.total_c, p.H, p.W), _gpu_conv_kw(p)
+    dx = dnum.conv_dgrad(dy32, w32, shape, **kw)
+    return dY, W, dx, dnum.conv_dgrad(np.abs(dy32), np.abs(w32), shape, **kw)
 
 
 def _gpu_wgrad_data(p):
@@ -782,16 +755,16 @@ def _gpu_wgrad_data(p):
     dY, dy32 = nref.device_array(
         nref.seeded_uniform((p.N, p.total_k, p.Ho, p.Wo), 1), p.dtype
     )
-    dw_ = nref.conv_wgrad(x32, dy32, (p.total_k, p.cpg, p.KH, p.KW), **_gpu_conv_kw(p))
+    dw_ = dnum.conv_wgrad(x32, dy32, (p.total_k, p.cpg, p.KH, p.KW), **_gpu_conv_kw(p))
     return X, dY, dw_
 
 
 @pytest.mark.parametrize("shape", _GPU_SHAPES)
 def test_gpu_inputs_build_on_cpu(shape):
     p = _prob(**shape)
-    X, W, y = _gpu_fwd_data(p)
+    X, W, y, _ = _gpu_fwd_data(p)
     assert y.shape == (p.N, p.total_k, p.Ho, p.Wo) and np.isfinite(y).all()
-    dY, W, dx = _gpu_dgrad_data(p)
+    dY, W, dx, _ = _gpu_dgrad_data(p)
     assert dx.shape == (p.N, p.total_c, p.H, p.W) and np.isfinite(dx).all()
     X, dY, dw_ = _gpu_wgrad_data(p)
     assert dw_.shape == (p.total_k, p.cpg, p.KH, p.KW) and np.isfinite(dw_).all()
@@ -812,14 +785,14 @@ def test_gpu_fwd_dgrad_match_reference(shape, direction):
         dict(tm=2, tn=2, waves_m=2, waves_n=2, ku=4),
     ):
         if direction == "fwd":
-            X, W, want = _gpu_fwd_data(p)
+            X, W, want, mag = _gpu_fwd_data(p)
             spec = pt.DirectNchwPatchFwdSpec(problem=p, **knobs)
             art = compile_kernel(
                 pt.build_direct_conv_nchw_patch_fwd(spec, _ARCH), arch=_ARCH
             )
             a, b = X, W
         else:
-            dY, W, want = _gpu_dgrad_data(p)
+            dY, W, want, mag = _gpu_dgrad_data(p)
             spec = pt.DirectNchwPatchDgradSpec(problem=p, **knobs)
             art = compile_kernel(
                 pt.build_direct_conv_nchw_patch_dgrad(spec, _ARCH), arch=_ARCH
@@ -834,8 +807,14 @@ def test_gpu_fwd_dgrad_match_reference(shape, direction):
             b,
             nref.nan_fill(want.shape, p.dtype),
         )
-        rel = nref.rel_err(nref.from_device(out, p.dtype), want)
-        assert rel < _TOL[p.dtype], (spec.kernel_name(), rel, _TOL[p.dtype])
+        dnum.assert_sum_of_products_close(
+            nref.from_device(out, p.dtype),
+            want,
+            mag,
+            p.dtype,
+            max(p.cpg, p.kpg) * p.KH * p.KW,
+            context=spec.kernel_name(),
+        )
 
 
 @pytest.mark.gpu

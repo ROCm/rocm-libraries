@@ -1,18 +1,22 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""CPU tests of the torch-free NCHW references in ``_nchw_conv_ref.py``:
-a hand-computed case, a naive loop oracle, and the adjoint identities
-``<fwd(X, W), dY> == <X, dgrad(dY, W)> == <W, wgrad(X, dY)>`` in fp64."""
+"""CPU tests of the torch-free NCHW references in ``_direct_nchw_numeric.py``
+(a hand-computed case, a naive loop oracle, and the adjoint identities
+``<fwd(X, W), dY> == <X, dgrad(dY, W)> == <W, wgrad(X, dY)>`` in fp64) and of
+the data helpers in ``_nchw_conv_ref.py``."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from tests._nchw_conv_ref import (
+from tests._direct_nchw_numeric import (
+    assert_sum_of_products_close,
     conv_dgrad,
     conv_fwd,
     conv_wgrad,
+)
+from tests._nchw_conv_ref import (
     device_array,
     from_device,
     nan_fill,
@@ -105,11 +109,24 @@ def test_dgrad_and_wgrad_are_adjoints_of_fwd(case):
     assert float((Wt * dW).sum()) == pytest.approx(lhs, rel=1e-12)
 
 
-def test_fp32_accumulate_stays_close_to_fp64():
-    X, Wt, _, kw = _case_data(_CASES[2])
-    y32 = conv_fwd(X, Wt, acc=np.float32, **kw)
-    assert y32.dtype == np.float32
-    assert rel_err(y32, conv_fwd(X, Wt, **kw)) < 1e-5
+def test_the_per_element_bound_catches_a_lost_small_element():
+    """A zeroed small output passes a peak-relative bound but not the
+    per-element one."""
+    X, Wt, _, kw = _case_data(_CASES[0])
+    ref = conv_fwd(X, Wt, **kw)
+    mag = conv_fwd(np.abs(X), np.abs(Wt), **kw)
+    out = ref.astype(np.float16).astype(np.float64)
+    assert_sum_of_products_close(out, ref, mag, "fp16", 3 * 3 * 3)
+    small = np.unravel_index(int(np.argmin(np.abs(ref))), ref.shape)
+    big = np.unravel_index(int(np.argmax(np.abs(ref))), ref.shape)
+    out[small] = 0.0 if ref[small] else 1e-3
+    assert rel_err(out, ref) < 1e-2
+    with pytest.raises(AssertionError, match="1 of"):
+        assert_sum_of_products_close(out, ref, mag, "fp16", 3 * 3 * 3)
+    out[small] = ref[small]
+    out[big] *= 1.01
+    with pytest.raises(AssertionError):
+        assert_sum_of_products_close(out, ref, mag, "fp16", 3 * 3 * 3)
 
 
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])

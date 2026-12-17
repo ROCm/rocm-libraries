@@ -38,6 +38,7 @@ from kernels.conv.direct_variants import (
     select_direct_kernel_builder,
     validate_direct_spec,
 )
+from tests import _direct_nchw_numeric as dnum
 from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
@@ -208,16 +209,16 @@ def _model(spec, X, dY):
 
 
 def _ref(X, dY, p, stride):
-    sh, sw = stride
-    Xp = np.zeros((p.cpg, p.H + 2 * p.PAD, p.W + 2 * p.PAD_W))
-    Xp[:, p.PAD : p.PAD + p.H, p.PAD_W : p.PAD_W + p.W] = X
-    Ho, Wo = dY.shape[1:]
-    ref = np.zeros((p.kpg, p.cpg, p.KH, p.KW))
-    for r in range(p.KH):
-        for s in range(p.KW):
-            win = Xp[:, r : r + sh * (Ho - 1) + 1 : sh, s : s + sw * (Wo - 1) + 1 : sw]
-            ref[:, :, r, s] = np.einsum("khw,chw->kc", dY, win)
-    return ref
+    """dW [K, C, KH, KW] of X [C, H, W] and dY [K, Ho, Wo] at a per-axis
+    ``stride``."""
+    return dnum.conv_wgrad(
+        X[None],
+        dY[None],
+        (p.kpg, p.cpg, p.KH, p.KW),
+        stride=stride,
+        pad=(p.PAD, p.PAD_W),
+        dilation=(p.dil_h, p.dil_w),
+    )
 
 
 # (KH, KW, P, PW, stride, H, W, tile_h, tile_w): every row at a small shape,
@@ -453,8 +454,8 @@ def test_reference_of_the_1d_fold():
     equals the folded (2, 2) problem's."""
     X = nref.seeded_uniform((2, 4, 1, 64), 0).astype(np.float64)
     dY = nref.seeded_uniform((2, 3, 1, 32), 1).astype(np.float64)
-    a = nref.conv_wgrad(X, dY, (3, 4, 1, 4), stride=(1, 2), pad=(0, 1))
-    b = nref.conv_wgrad(X, dY, (3, 4, 1, 4), stride=(2, 2), pad=(0, 1))
+    a = dnum.conv_wgrad(X, dY, (3, 4, 1, 4), stride=(1, 2), pad=(0, 1))
+    b = dnum.conv_wgrad(X, dY, (3, 4, 1, 4), stride=(2, 2), pad=(0, 1))
     assert a.shape == (3, 4, 1, 4) and np.abs(a).max() > 0
     assert np.allclose(a, b)
 
@@ -499,7 +500,7 @@ def _gpu_data(key, shape, dtype):
         nref.seeded_uniform((p.N, p.kpg, p.Ho, p.Wo), 1), dtype
     )
     stride = (1, key[4]) if p.H == 1 else key[4]
-    want = nref.conv_wgrad(
+    want = dnum.conv_wgrad(
         x32,
         dy32,
         (p.kpg, p.cpg, p.KH, p.KW),

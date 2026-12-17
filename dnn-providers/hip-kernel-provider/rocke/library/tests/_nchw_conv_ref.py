@@ -1,12 +1,13 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Torch-free references and device plumbing for the native-NCHW conv tests.
+"""Torch-free data and device plumbing for the native-NCHW conv tests.
 
-* ``conv_fwd`` / ``conv_dgrad`` / ``conv_wgrad``: numpy NCHW convolution, its
-  data gradient and its weight gradient (``X`` NCHW, ``W`` KCYX with
-  ``C = groups * cpg``, ``dY`` NKHW) with per-axis stride / padding /
-  dilation and groups (depthwise included). Each filter tap is one strided
-  slice of the padded input, so the cost is ``KH * KW`` small contractions.
+The numpy references live in :mod:`tests._direct_nchw_numeric` (``conv_fwd``
+/ ``conv_dgrad`` / ``conv_wgrad`` over :mod:`rocke.numeric.conv`); this module
+holds the rest:
+
+* ``out_hw``: the output extents of a convolution with per-axis stride /
+  padding / dilation.
 * Data: seeded uniform fp32, rounded to the device dtype (fp16 as
   ``np.float16``, bf16 as ``uint16`` bit patterns through ``rocke.numeric``).
 * ``launch_direct``: one launch of a direct-ABI kernel on numpy device
@@ -16,7 +17,7 @@
   the MIOpen command parser.
 
 Nothing here imports torch; rocke imports are deferred to the helpers that
-launch, so the references import on a host with no GPU stack.
+launch, so the module imports on a host with no GPU stack.
 """
 
 from __future__ import annotations
@@ -26,9 +27,6 @@ import ctypes
 import numpy as np
 
 __all__ = [
-    "conv_dgrad",
-    "conv_fwd",
-    "conv_wgrad",
     "device_array",
     "from_device",
     "import_parse_miopen_cmd_direct",
@@ -53,82 +51,6 @@ def out_hw(h, w, stride=1, pad=0, dilation=1, kh=3, kw=3):
         (h + 2 * ph - dh * (kh - 1) - 1) // sh + 1,
         (w + 2 * pw - dw * (kw - 1) - 1) // sw + 1,
     )
-
-
-def _taps(h, w, kh, kw, stride, pad, dilation):
-    """``(Ho, Wo, taps)``; a tap is ``(r, s, rows, cols)`` where the slices
-    select, in the zero-padded input, the window tap ``(r, s)`` reads."""
-    (sh, sw), (ph, pw), (dh, dw) = _pair(stride), _pair(pad), _pair(dilation)
-    ho, wo = out_hw(h, w, stride, pad, dilation, kh, kw)
-    taps = []
-    for r in range(kh):
-        r0 = r * dh
-        rows = slice(r0, r0 + sh * (ho - 1) + 1, sh)
-        for s in range(kw):
-            s0 = s * dw
-            cols = slice(s0, s0 + sw * (wo - 1) + 1, sw)
-            taps.append((r, s, rows, cols))
-    return ho, wo, taps
-
-
-def _padded(x, pad, acc):
-    ph, pw = _pair(pad)
-    return np.pad(np.asarray(x, acc), ((0, 0), (0, 0), (ph, ph), (pw, pw)))
-
-
-def conv_fwd(X, W, stride=1, pad=0, dilation=1, groups=1, acc=np.float64):
-    """``Y[n, k, ho, wo]`` of an NCHW cross-correlation (no flip)."""
-    n, c, h, w = X.shape
-    k, cpg, kh, kw = W.shape
-    assert c == groups * cpg and k % groups == 0, (X.shape, W.shape, groups)
-    kpg = k // groups
-    ho, wo, taps = _taps(h, w, kh, kw, stride, pad, dilation)
-    xp = _padded(X, pad, acc)
-    xp = xp.reshape(n, groups, cpg, *xp.shape[2:])
-    wg = np.asarray(W, acc).reshape(groups, kpg, cpg, kh, kw)
-    y = np.zeros((n, groups, kpg, ho, wo), acc)
-    for r, s, rows, cols in taps:
-        win = xp[:, :, :, rows, cols]
-        y += np.einsum("ngchw,gkc->ngkhw", win, wg[..., r, s], optimize=True)
-    return y.reshape(n, k, ho, wo)
-
-
-def conv_dgrad(dY, W, x_shape, stride=1, pad=0, dilation=1, groups=1, acc=np.float64):
-    """``dX`` (shape ``x_shape``) of the forward convolution: every tap adds
-    its ``dY x W`` product into the window it read."""
-    n, c, h, w = x_shape
-    k, cpg, kh, kw = W.shape
-    assert c == groups * cpg and k % groups == 0, (x_shape, W.shape, groups)
-    kpg = k // groups
-    ho, wo, taps = _taps(h, w, kh, kw, stride, pad, dilation)
-    assert dY.shape == (n, k, ho, wo), (dY.shape, (n, k, ho, wo))
-    ph, pw = _pair(pad)
-    dxp = np.zeros((n, groups, cpg, h + 2 * ph, w + 2 * pw), acc)
-    dyg = np.asarray(dY, acc).reshape(n, groups, kpg, ho, wo)
-    wg = np.asarray(W, acc).reshape(groups, kpg, cpg, kh, kw)
-    for r, s, rows, cols in taps:
-        dxp[:, :, :, rows, cols] += np.einsum(
-            "ngkhw,gkc->ngchw", dyg, wg[..., r, s], optimize=True
-        )
-    return dxp[:, :, :, ph : ph + h, pw : pw + w].reshape(n, c, h, w)
-
-
-def conv_wgrad(X, dY, w_shape, stride=1, pad=0, dilation=1, groups=1, acc=np.float64):
-    """``dW`` (shape ``w_shape``, KCYX) of the forward convolution."""
-    n, c, h, w = X.shape
-    k, cpg, kh, kw = w_shape
-    assert c == groups * cpg and k % groups == 0, (X.shape, w_shape, groups)
-    kpg = k // groups
-    ho, wo, taps = _taps(h, w, kh, kw, stride, pad, dilation)
-    assert dY.shape == (n, k, ho, wo), (dY.shape, (n, k, ho, wo))
-    xp = _padded(X, pad, acc)
-    xp = xp.reshape(n, groups, cpg, *xp.shape[2:])
-    dyg = np.asarray(dY, acc).reshape(n, groups, kpg, ho, wo)
-    dw = np.zeros((groups, kpg, cpg, kh, kw), acc)
-    for r, s, rows, cols in taps:
-        win = xp[:, :, :, rows, cols]
-        dw[..., r, s] = np.einsum("ngchw,ngkhw->gkc", win, dyg, optimize=True)
-    return dw.reshape(k, cpg, kh, kw)
 
 
 # ---------------------------------------------------------------------------
