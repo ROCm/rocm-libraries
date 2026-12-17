@@ -34,7 +34,7 @@ from .SubtileGeometry import (
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
 from .SubtileScaleEmit import emitScaleLRLDSSwap
-from ...Common.Utilities import TILE16_LOW_PLANE_BYTES
+from ...Common.Utilities import TILE16_LANE_BYTES
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
 
@@ -495,8 +495,7 @@ def _lraTileAssignment_fp6(writer, kernel, module):
       r * 96 + ((g + 2 * (r / 8)) % 4) * 24
   read as three b64 from offset[0].
 
-  Pre-shuffled operand: the 16 B-per-lane plane then the 8 B-per-lane plane, each in
-  MFMA lane order; offset[0] = 16*lane and offset[1] = 1 KB + 8*lane.
+  Pre-shuffled operand: each lane's 24 B in lane order, at 24 * lane.
   """
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
@@ -525,15 +524,11 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment="canonical fp6 operand"))
   for tileInfo in (tileInfoA, tileInfoB):
     off0, off1 = tileInfo.sharedVgprLROffset
-    if tileInfo.isPreShuffledFp6:
-      module.add(VLShiftLeftB32(dst=vgpr(off0), shiftHex=hex(4), src=vgpr(laneId),
-                 comment=f"{tileInfo.tc}: 16 B plane = 16 * lane"))
-      module.add(VLShiftLeftB32(dst=vgpr(off1), shiftHex=hex(3), src=vgpr(laneId),
-                 comment=f"{tileInfo.tc}: 8 * lane"))
-      module.add(VAddU32(dst=vgpr(off1), src0=hex(TILE16_LOW_PLANE_BYTES), src1=vgpr(off1),
-                 comment=f"{tileInfo.tc}: 8 B plane = {TILE16_LOW_PLANE_BYTES} + 8 * lane"))
-    else:
-      for off in (off0, off1):
+    for off in (off0, off1):
+      if tileInfo.isPreShuffledFp6:
+        module.add(VMulU32U24(dst=vgpr(off), src0=TILE16_LANE_BYTES, src1=vgpr(laneId),
+                   comment=f"{tileInfo.tc}: pre-shuffled operand = {TILE16_LANE_BYTES} * lane"))
+      else:
         module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
@@ -544,19 +539,9 @@ def _lraTileAssignment_fp6(writer, kernel, module):
 
 
 def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
-  """Read one fp6 MFMA operand (6 VGPRs).
-
-  Pre-shuffled: the 16 B plane as one b128 and the 8 B plane as one b64.
-  Canonical: the 24 B packed in its row, as three b64.
-  """
+  """Read one fp6 MFMA operand (6 VGPRs): its 24 B as three b64."""
   module = Module()
-  slot0, slot1 = addrVgprs
-  if tileInfo.isPreShuffledFp6:
-    module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=offset),
-                          comment="%s 16 B plane" % tag))
-    module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=offset),
-                         comment="%s 8 B plane" % tag))
-    return module
+  slot0 = addrVgprs[0]
   for dw in range(0, 6, 2):
     module.add(DSLoadB64(dst=vgpr(dstVgpr + dw, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 4 * dw),
                          comment="%s dw%u-%u" % (tag, dw, dw + 1)))

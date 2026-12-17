@@ -78,6 +78,14 @@ namespace TensileLite
                     MiK  = 32;
                     MiKv = 16;
                     break;
+                case rocisa::DataType::Float6:
+                case rocisa::DataType::BFloat6:
+                    // A lane's 32 elements (24 B) of the 16x16x128 MFMA as one kI, so a 128-K block
+                    // is each lane's 24 B in turn.
+                    MiK   = 128;
+                    MiKv  = 32;
+                    PackK = 1;
+                    return;
                 default:
                     throw std::runtime_error("unsupported datatype for swizzling");
                 }
@@ -131,81 +139,12 @@ namespace TensileLite
                 return std::max<size_t>(swizzled, desc.totalAllocatedElements());
             }
 
-            inline bool isFp6Type(rocisa::DataType dtype)
-            {
-                return dtype == rocisa::DataType::Float6 || dtype == rocisa::DataType::BFloat6;
-            }
-
-            // The fp6 pre-shuffle permutes bytes in place, so it needs no extra space.
             inline size_t swizzledTensorNumAllocatedElements(const TensorDescriptor& desc,
                                                              bool padTo64Bytes)
             {
-                if(isFp6Type(desc.dataType()))
-                    return desc.totalAllocatedElements();
                 size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
                 calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
                 return getSwizzledTensorNumAllocatedElements(desc, MiM_N, MiK, PackK, padTo64Bytes);
-            }
-
-            // The fp6 pre-shuffle: for each 16-row panel of the operand, its 128-K steps in turn,
-            // each 1536 bytes: the first 16 bytes of each lane's 24-byte group (the 16 B
-            // plane), then the last 8 (the 8 B plane), lane o = 16 * (K group in the step) + row % 16.
-            // A panel is 12 * K bytes, like a leading dimension.
-            constexpr size_t kTile16Rows          = 16;
-            constexpr size_t kTile16K             = 128;
-            constexpr size_t kTile16Bytes         = kTile16Rows * kTile16K * 6 / 8;
-            constexpr size_t kFp6GroupK           = 32; // elements in a lane's 24-byte group
-            constexpr size_t kFp6GroupBytes       = kFp6GroupK * 6 / 8;
-            constexpr size_t kTile16LowPlaneBytes = kTile16Rows * kTile16K / kFp6GroupK * 16;
-
-            // Kernels reading the pre-shuffled layout assert these multiples.
-            inline bool canSwizzleFp6(const TensorDescriptor& desc)
-            {
-                return desc.sizes()[1] % kTile16Rows == 0 && desc.sizes()[0] % kTile16K == 0;
-            }
-
-            // Offset of byte j of the 24-byte group (row, kGroup) of an operand with k K.
-            inline size_t swizzledFp6Offset(size_t row, size_t kGroup, size_t j, size_t k)
-            {
-                size_t const groupsPerStep = kTile16K / kFp6GroupK;
-                size_t const step          = kGroup / groupsPerStep;
-                size_t const tile          = (row / kTile16Rows) * (k / kTile16K) + step;
-                size_t const lane          = 16 * (kGroup % groupsPerStep) + row % kTile16Rows;
-                size_t const base          = tile * kTile16Bytes;
-                return j < 16 ? base + 16 * lane + j : base + kTile16LowPlaneBytes + 8 * lane + (j - 16);
-            }
-
-            // Swizzles a K-contiguous fp6 operand, batch by batch, into a byte tensor.
-            inline ::Tensor::Manipulation::Tensor stageSwizzledFp6Tensor(const TensorDescriptor& desc,
-                                                                     const void*             src)
-            {
-                using Tensor        = ::Tensor::Manipulation::Tensor;
-                const size_t k      = desc.sizes()[0];
-                const size_t rows   = desc.sizes()[1];
-                const size_t batch  = desc.dimensions() > 2 ? desc.sizes()[2] : size_t(1);
-                const size_t ld     = desc.strides()[1];
-                const size_t bs     = desc.dimensions() > 2 ? desc.strides()[2] : size_t(0);
-                if(desc.strides()[0] != 1 || ld % 4 != 0 || bs % 4 != 0 || !canSwizzleFp6(desc))
-                    throw std::invalid_argument(
-                        "fp6 swizzle staging needs a K-contiguous fp6 operand with rows % 16 == 0, "
-                        "K % 128 == 0 and byte-aligned leading dimension and batch stride: "
-                        + desc.getName());
-                Tensor staged({multiplyElementSize(desc.totalAllocatedElements(), desc.elementBytes())},
-                              1.0f);
-                memset(staged.as<void>(), 0, staged.getNumBytes());
-                const size_t   ldBytes = multiplyElementSize(ld, desc.elementBytes());
-                uint8_t const* in      = static_cast<const uint8_t*>(src);
-                for(size_t b = 0; b < batch; ++b)
-                {
-                    const size_t off = multiplyElementSize(b * bs, desc.elementBytes());
-                    uint8_t*     dst = staged.as<uint8_t>() + off;
-                    for(size_t r = 0; r < rows; ++r)
-                        for(size_t g = 0; g < k / kFp6GroupK; ++g)
-                            for(size_t j = 0; j < kFp6GroupBytes; ++j)
-                                dst[swizzledFp6Offset(r, g, j, k)]
-                                    = in[off + r * ldBytes + g * kFp6GroupBytes + j];
-                }
-                return staged;
             }
 
             // ----------------------------------------------------------------

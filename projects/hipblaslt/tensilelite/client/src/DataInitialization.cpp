@@ -3384,60 +3384,52 @@ namespace TensileLite
 
                 if(needSwizzle)
                 {
-                    using Tensor            = Tensor::Manipulation::Tensor;
-                    void const*        src  = p.cpuInput.valid.get();
-                    SwizzleCacheKey    swizzleKey;
-                    size_t             numElements = 0;
-                    std::function<Tensor()> stage;
-                    if(detail::isFp6Type(desc.dataType()))
-                    {
-                        // padUnitK 0 marks the fp6 swizzled image in the shared cache key.
-                        swizzleKey  = SwizzleCacheKey{i,
-                                                     m_inputEpoch,
-                                                     toBitWidth(desc.dataType()),
-                                                     desc.sizes()[0],
-                                                     desc.sizes()[1],
-                                                     desc.dimensions() > 2 ? desc.sizes()[2] : 1,
-                                                     desc.dimensions() > 2 ? desc.strides()[2] : 0,
-                                                     desc.strides()[1],
-                                                     0};
-                        numElements = desc.totalAllocatedElements();
-                        stage = [&desc, src] { return detail::stageSwizzledFp6Tensor(desc, src); };
-                    }
-                    else
-                    {
-                        // The K padding follows the selected kernel (subtile swizzle of F4: 32 B, else 64 B); with
-                        // no solution yet (first call of a problem) use the 64 B layout, the next call restages.
-                        const bool subtileSwizzle
-                            = m_currentSolution != nullptr && m_currentSolution->sizeMapping.useSubtileImpl;
-                        const bool padTo64Bytes
-                            = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtileSwizzle);
-                        const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
-                        swizzleKey      = SwizzleCacheKey{i,
-                                                     m_inputEpoch,
-                                                     toBitWidth(desc.dataType()),
-                                                     geom.unrolledSize,
-                                                     geom.tiledSize,
-                                                     geom.numBatch,
-                                                     geom.batchStride,
-                                                     geom.srcLd,
-                                                     geom.padUnitK};
-                        numElements = geom.totalNative;
-                        stage = [&desc, src, geom] { return detail::stageSwizzledTensor(desc, src, geom); };
-                    }
+                    using Tensor = Tensor::Manipulation::Tensor;
+                    // The K padding follows the selected kernel (subtile swizzle of F4: 32 B, else 64 B); with
+                    // no solution yet (first call of a problem) use the 64 B layout, the next call restages.
+                    const bool subtileSwizzle
+                        = m_currentSolution != nullptr && m_currentSolution->sizeMapping.useSubtileImpl;
+                    const bool padTo64Bytes
+                        = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtileSwizzle);
+                    const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
 
                     // Per-instance cache keyed by (tensor, epoch, geometry). A hit
                     // means the staging was built from the current source data and
-                    // the same layout, so it is re-uploaded without restaging.
+                    // the same layout — safe to re-upload without restaging.
+                    SwizzleCacheKey swizzleKey{i,
+                                               m_inputEpoch,
+                                               toBitWidth(desc.dataType()),
+                                               geom.unrolledSize,
+                                               geom.tiledSize,
+                                               geom.numBatch,
+                                               geom.batchStride,
+                                               geom.srcLd,
+                                               geom.padUnitK};
+
                     auto cacheIt = m_swizzleCache.find(swizzleKey);
-                    if(cacheIt == m_swizzleCache.end())
-                        cacheIt = m_swizzleCache.emplace(swizzleKey, stage()).first;
-                    invalidateGPUValid(p);
-                    ptr = copyInputBuffers(desc,
-                                           p.gpuInput.valid.get(),
-                                           cacheIt->second.as<void>(),
-                                           numElements,
-                                           hipMemcpyHostToDevice);
+                    if(cacheIt != m_swizzleCache.end())
+                    {
+                        // Cache hit: re-upload the existing staging.
+                        invalidateGPUValid(p);
+                        ptr = copyInputBuffers(desc,
+                                               p.gpuInput.valid.get(),
+                                               cacheIt->second.as<void>(),
+                                               geom.totalNative,
+                                               hipMemcpyHostToDevice);
+                    }
+                    else
+                    {
+                        // Cache miss: stage from current CPU data, upload, and cache.
+                        Tensor staged
+                            = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
+                        invalidateGPUValid(p);
+                        ptr = copyInputBuffers(desc,
+                                               p.gpuInput.valid.get(),
+                                               staged.as<void>(),
+                                               geom.totalNative,
+                                               hipMemcpyHostToDevice);
+                        m_swizzleCache.emplace(swizzleKey, std::move(staged));
+                    }
                 }
                 else if(needMXSwizzle)
                 {

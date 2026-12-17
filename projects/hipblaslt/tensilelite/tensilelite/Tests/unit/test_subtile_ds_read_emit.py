@@ -113,9 +113,9 @@ class TestEmitSubtileDsRead:
             expected += [('ds_read_b64', dst + 2 * i, addr, 1536 + 8 * i) for i in range(3)]
         assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
 
-    def test_pre_shuffled_fp6_reads_both_planes(self):
-        """A pre-shuffled fp6 operand is its 16 B plane (b128 into dwords 0-3) and its 8 B
-        plane (b64 into dwords 4-5), each through its own address register."""
+    def test_pre_shuffled_fp6_reads_lane_bytes_as_three_b64(self):
+        """A pre-shuffled fp6 operand is its lane's 24 contiguous bytes: three b64 from
+        one address register, at the tile's offset + 0/8/16."""
         info = _tileInfo(subtileShapeK=2, numRegs=6, subtileSize=2048, isFp6=True, isPreShuffled=True)
         readRe = re.compile(r'(ds_read_b\d+) v\[(\d+):\d+\], v(\d+) offset:(\d+)')
         got = [readRe.match(str(i)).groups()
@@ -123,8 +123,7 @@ class TestEmitSubtileDsRead:
         offset = 1 * 2 * 1536
         expected = []
         for dst, addr in ((100, 200), (110, 202)):
-            expected += [('ds_read_b128', dst, addr, offset),
-                         ('ds_read_b64', dst + 4, addr + 1, offset)]
+            expected += [('ds_read_b64', dst + 2 * i, addr, offset + 8 * i) for i in range(3)]
         assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
 
 

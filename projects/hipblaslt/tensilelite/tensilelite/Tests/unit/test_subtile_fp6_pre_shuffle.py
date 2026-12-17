@@ -7,14 +7,14 @@ import pytest
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.Utilities import (
-    TILE16_BYTES, TILE16_LOW_PLANE_BYTES, fp6KStepsInSgpr, isSubtileSwizzledFp6Tensor,
+    TILE16_BYTES, TILE16_LANE_BYTES, fp6KStepsInSgpr, isSubtileSwizzledFp6Tensor,
 )
 
 pytestmark = pytest.mark.unit
 
 
-def test_a_block_is_two_planes_of_one_mfma_operand():
-    assert TILE16_BYTES == 1536 and TILE16_LOW_PLANE_BYTES == 1024
+def test_a_block_is_every_lanes_mfma_operand():
+    assert TILE16_BYTES == 1536 and TILE16_LANE_BYTES == 24
 
 
 @pytest.mark.parametrize("depthU, steps", [(256, []), (512, [3]), (1024, [3, 4, 5, 6, 7])])
