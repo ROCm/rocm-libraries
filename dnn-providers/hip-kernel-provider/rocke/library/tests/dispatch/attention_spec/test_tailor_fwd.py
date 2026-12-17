@@ -412,7 +412,7 @@ class TestCuCountRouting:
     def test_unset_cu_count_diverges_from_generic_120_and_matches_zero(
         self, arch, pin, batch, sq, sk, no_gpu
     ):
-        from dispatch.attention_spec.explain import _kernel_name
+        from dispatch.attention_spec.explain import kernel_name
 
         spec = _spec(
             target={"arch": arch},
@@ -432,7 +432,7 @@ class TestCuCountRouting:
             except ValueError as ex:
                 return ("declined", str(ex))
             path = str(getattr(res.spec, "path", "") or "")
-            return ("ok", res.candidate.name, _kernel_name(res, path))
+            return ("ok", res.candidate.name, kernel_name(res, path))
 
         out0 = _outcome(req0)
         out120 = _outcome(req120)

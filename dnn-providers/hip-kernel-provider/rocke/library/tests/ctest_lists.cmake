@@ -717,8 +717,8 @@ rocke_library_pytest_entry(rocke_reference_common_pytest WORKERS
 # spec) DIRECTORIES, not file lists, so a new file there runs automatically; the
 # RDNA WMMA spec tests and the unified LSE host contract sit outside them and are
 # named beside them.
-# The directory's GPU numerics file runs in rocke_library_gpu_pytest, so it is
-# ignored here. Same PYTHONPATH rule as the conv entry.
+# The directories' GPU numerics files run in rocke_library_gpu_pytest, so they
+# are ignored here. Same PYTHONPATH rule as the conv entry.
 #
 # tests/dispatch/attention/ cannot shadow the real dispatch.attention package
 # because library/tests/conftest.py puts the library root ahead of the test
@@ -740,6 +740,7 @@ rocke_library_pytest_entry(rocke_library_attention_pytest WORKERS
         dispatch/attention
         dispatch/attention_spec
   IGNORE dispatch/attention/test_gfx1151_attention_dispatch_numeric.py
+         dispatch/attention_spec/test_run_numeric.py
   ARGUMENTS ${_ROCKE_SDPA_PYTEST_ARGS} -v -rs --timeout=60
   LABELS ckc python attention dispatch host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
@@ -1002,6 +1003,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_wmma_fmha_paged_guard.py"
     "test_wmma_fp8_decode_numeric.py"
     "dispatch/attention/test_gfx1151_attention_dispatch_numeric.py"
+    "dispatch/attention_spec/test_run_numeric.py"
     "test_dsa_indexer_numeric.py")
 # The exhaustive items of these files (the conv dgrad sweep's full sample) run
 # in rocke_library_conv_dgrad_sweep_gpu_pytest below instead.

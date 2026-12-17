@@ -706,12 +706,9 @@ def run_one(args) -> int:
 
 
 def _gpu_ids(args) -> list:
-    spec = str(getattr(args, "gpus", "") or "").strip()
-    if not spec:
-        return []
-    if spec.isdigit():
-        return [str(i) for i in range(int(spec))]
-    return [g.strip() for g in spec.split(",") if g.strip()]
+    from benchmarks.common.attention_spec_bench import parse_gpu_ids
+
+    return parse_gpu_ids(getattr(args, "gpus", None))
 
 
 def _unsupported_row(req, index: int) -> dict:

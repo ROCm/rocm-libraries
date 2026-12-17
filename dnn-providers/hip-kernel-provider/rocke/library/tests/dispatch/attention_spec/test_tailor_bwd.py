@@ -459,9 +459,10 @@ class TestExamplesDispatch:
 
 # --- census parity --------------------------------------------------------------
 #
-# The backward census cells are what the rocKE backward benchmark runs today,
-# through ``request_for_cell``. A spec written for each cell must tailor to the
-# same problem and so select the same candidate and route.
+# The backward census cells are what the rocKE backward benchmark runs, through
+# ``request_for_cell``, which tailors the cell's spec and takes strides and
+# alignment from the device tensors. A spec written by hand for each cell must
+# tailor to the same problem and so select the same kernel.
 
 
 def _census_cells():
@@ -509,8 +510,16 @@ def _cell_tensors(cell):
             st = (h * s * d, s * d, d, 1)
         else:
             st = (s * h * d, d, h * d, 1)
+        shape = (
+            (sum(cell.seqlens if s == cell.sq else cell.kv_lengths), h, d)
+            if cell.is_thd
+            else (cell.b, h, s, d)
+        )
         return SimpleNamespace(
-            stride=lambda st=st: st, data_ptr=lambda: 16, dtype="torch.int32"
+            shape=shape,
+            stride=lambda st=st: st,
+            data_ptr=lambda: 16,
+            dtype="torch.int32",
         )
 
     q_side = t(cell.hq, cell.sq)
@@ -533,6 +542,8 @@ _SHAPE_FIELDS = (
     "dtype",
     "layout",
     "strides",
+    "max_total_q",
+    "max_total_kv",
 )
 
 
@@ -568,9 +579,9 @@ def test_census_parity(census_cells):
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 def test_census_routing_is_unchanged(census_cells, arch):
-    """The tailored request selects the census request's candidate and route.
-    THD cells differ only in ``max_total_q/kv`` (tailoring states the packed
-    token spans), which must not move the route."""
+    """The tailored request selects the census request's kernel: candidate,
+    route and spec hash (THD cells included: both state the packed token
+    spans)."""
     from benchmarks.common.attention_bwd_rocke_arm import request_for_cell
 
     for cell in census_cells:
@@ -584,8 +595,7 @@ def test_census_routing_is_unchanged(census_cells, arch):
             want.spec.route,
             want.spec.route_tag,
         ), cell.id
-        if not cell.is_thd:
-            assert got.kernel_id.spec_hash == want.kernel_id.spec_hash, cell.id
+        assert got.kernel_id.spec_hash == want.kernel_id.spec_hash, cell.id
 
 
 def test_request_normalizes():

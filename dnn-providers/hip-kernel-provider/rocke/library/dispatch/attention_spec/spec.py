@@ -75,6 +75,7 @@ __all__ = [
     "Strides",
     "Target",
     "Varlen",
+    "decode_spec_json",
     "load_spec",
     "load_spec_list",
     "spec_identity",
@@ -1055,6 +1056,13 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _reject_constant(name: str) -> None:
     raise SpecError("", f"{name} is not valid JSON")
+
+
+def decode_spec_json(text: str, origin: str = "<string>") -> Any:
+    """``text`` decoded as a spec file is: strict JSON (no NaN / Infinity) with
+    no duplicate key; :class:`SpecError` naming ``origin`` otherwise. Returns
+    the decoded value, not yet checked to be a spec."""
+    return _decode(text, origin)
 
 
 def _decode(text: str, origin: str) -> Any:

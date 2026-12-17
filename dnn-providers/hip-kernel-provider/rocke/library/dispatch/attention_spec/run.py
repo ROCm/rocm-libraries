@@ -1,0 +1,1766 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Run a spec: launch the kernel dispatch selects, optionally check and time it.
+
+``run(spec)`` tailors each direction the spec runs (:func:`.tailor.tailor`),
+dispatches it and launches the selection on the current HIP device. The caller
+hands in **logical** arrays, host numpy arrays of real values in the shapes the
+spec describes, and ``run`` rounds them to the storage type, packs them into the
+selected kernel's own ABI on the host, uploads them as
+:class:`rocke.runtime.DeviceArray` s, launches, and reads the outputs back:
+
+==========  ==========================================  =====================
+name        dense spec (``layout`` bshd / bhsd)          varlen spec (tokens)
+==========  ==========================================  =====================
+``q``       ``[B, Sq, Hq, Dqk]`` / ``[B, Hq, Sq, Dqk]``  ``[Tq, Hq, Dqk]``
+``k``       ``[B, Skv, Hkv, Dqk]`` / bhsd                ``[Tkv, Hkv, Dqk]``
+``v``       ``[B, Skv, Hkv, Dv]`` / bhsd                 ``[Tkv, Hkv, Dv]``
+``out``     like ``q``, last axis ``Dv``                 ``[Tq, Hq, Dv]``
+``lse``     ``[B, Hq, Sq]``                              ``[Tq, Hq]``
+``sinks``   ``[Hq]`` (a spec with ``sinks: true``)
+``do``      like ``out`` (backward input)
+``dq/dk/dv`` like ``q`` / ``k`` / ``v`` (backward outputs only)
+==========  ==========================================  =====================
+
+``B`` is ``batch``, ``Sq`` / ``Skv`` ``seq_len.q`` / ``.kv``, ``Hq`` / ``Hkv``
+``heads.q`` / ``.kv``, ``Dqk`` / ``Dv`` ``head_dim.qk`` / ``.v`` and ``Tq`` /
+``Tkv`` the summed varlen lengths. The LSE is the natural log of each query
+row's softmax denominator (the sinks' terms included). ``tensors`` takes the
+inputs only (``q``, ``k``, ``v``, ``sinks``, and for backward ``do``, ``out``,
+``lse``).
+
+A paged spec (``kv_cache``) takes the same logical K / V; ``run`` writes them
+into a paged cache of the spec's page size through a shuffled block table
+(:func:`paged_cache`), not the identity table hipDNN's unified binding writes,
+so ``check`` also covers the kernel's block-table indirection. An input not
+given is random (``seed``); outputs come back as float32 arrays on each
+result's ``outputs``, next to the inputs as the kernel saw them (rounded to the
+storage type).
+
+A spec with both blocks runs forward, then feeds its ``out`` and ``lse`` into
+backward, so one file describes a training step. A backward-only spec without
+``out`` / ``lse`` gets them from the float64 reference forward.
+
+``check=True`` compares every output against :mod:`rocke.numeric.sdpa_reference`
+(float64, hipDNN's semantics), the oracle the hipDNN tests use, with the
+norm-relative bound of :func:`default_tolerance`, per tensor and per row.
+
+``run`` launches on the local GPU only: a target arch other than the device's
+is a :class:`SpecError` (``explain`` answers for any arch).
+
+Not run yet (:class:`NotRunnable`, a ``NotImplementedError`` naming the field;
+``explain`` still reports them): ``alibi``, ``bias``, the ``packed_qkv`` /
+explicit-stride layouts, paged backward, FNUZ FP8 K / V, the RDNA WMMA kernels
+(their tensor packing has not run on RDNA hardware yet), forward candidates
+without a tensor builder here (gfx1250 WMMA, the strided-KV decode), a dense
+kernel on paged or bhsd tensors, and a varlen spec whose dense selection builds
+a non-varlen kernel spec. ``run`` checks every wanted direction for these
+before it launches anything.
+
+The module is torch-free (rocKE's "No torch" rule): host data is numpy, device
+data :class:`~rocke.runtime.DeviceArray`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Mapping
+
+import numpy as np
+from rocke.numeric.storage import round_to
+
+from .request_input import RequestDoc, resolve_request_target
+from .spec import AttentionSpec, SpecError
+from .tailor import Tailored, tailor
+from .tailor_bwd import bwd_band_fields
+from .target import detected_arch, is_rdna, resolve_target
+
+__all__ = [
+    "Buffer",
+    "DirectionRun",
+    "LogicalShapes",
+    "NotRunnable",
+    "bwd_buffers",
+    "default_tolerance",
+    "error_stats",
+    "fwd_buffers",
+    "logical_shapes",
+    "kv_growth",
+    "paged_cache",
+    "reference_band",
+    "request_reference_band",
+    "request_shapes",
+    "row_problems",
+    "run",
+]
+
+
+class NotRunnable(NotImplementedError):
+    """A spec feature or selected kernel ``run`` cannot launch yet (``explain``
+    still answers for it). Raised only by this module's own refusals, so a
+    caller can tell them from a ``NotImplementedError`` out of a launcher."""
+
+
+# ``check`` passes O and the gradients when, over the reference's finite
+# cells, ``max|got - want| <= atol + r * max|want|``: the norm-relative bound
+# of the hipDNN backward tests (``tests/sdpa/bwd_cases.py``, ``compare_bwd`` /
+# ``TOLERANCE_BWD``), whose values both directions take. ``r`` is ``rtol``
+# forward and ``min(rtol * g, 1/2)`` backward, ``g`` that test's KV growth
+# ``max(1, sqrt(max_kv / 1024))`` (``max_kv`` the longest KV sequence): a
+# gradient sums over the keys, while the forward O is a softmax-weighted
+# average whose error does not grow with them. Scaling by the output's own
+# size keeps a small output (long-KV decode averages many values) from passing
+# whatever the kernel wrote; with ``r <= 1/2`` an all-zero output fails
+# whenever ``max|want| > 2 * atol``. On top of the tensor-wide bound, each row
+# (a query row of O / dq, a key row of dk / dv, per head, over the head dim)
+# must satisfy ``max|got - want| <= atol + r * max(max|want_row|, f * max|want|)``
+# (``f`` = :data:`_ROW_FLOOR`, ``compare_bwd``'s ``ROW_FLOOR_BWD``), which
+# catches an error confined to one row (a dropped tail key zeroes a dk / dv
+# row), and a fully masked query row must hold ``|O|, |dq| <= atol``. FP8 K / V
+# takes its ``dtype``'s values: the reference reads the same e4m3-rounded K /
+# V, so the kernel's own error is what is measured, and there is no FP8 entry
+# in the hipDNN tables to take instead. ``test_run_layout.py`` pins these
+# values to the hipDNN tables.
+#
+# What still passes: any error under these bounds. They are wide at long KV:
+# on a random bf16 problem at KV 32K, a kernel that drops the last 1% of the
+# keys stays under the O bound and the LSE bound, and an LSE off by 0.1 passes
+# (the LSE there is about 10, so its bound is about 0.11).
+_TOLERANCE = {"fp16": (1e-4, 4e-3), "bf16": (1e-3, 2.5e-2)}
+_MAX_RELATIVE = 0.5
+_ROW_FLOOR = 0.05
+
+# LSE is log-domain and accumulated in fp32 whatever the input type, so it is
+# graded per element, as the hipDNN forward tests grade it (``compare`` in
+# ``tests/sdpa/helpers.py``, ``TOLERANCE_LSE``): ``|got - want| <= atol + rtol
+# * |want|`` in every finite cell, with no KV growth.
+_LSE_TOLERANCE = (1e-2, 1e-2)
+
+# Input scales: K and V at 0.5 keep FP8 KV inside e4m3's range at a unit
+# dequant scale and the scores well away from overflow.
+_INPUT_STD = {"q": 1.0, "k": 0.5, "v": 0.5, "do": 1.0, "sinks": 1.0}
+
+
+def _doc_dtype(spec: AttentionSpec | RequestDoc) -> str:
+    if isinstance(spec, RequestDoc):
+        if spec.fwd is not None:
+            return spec.fwd.request.dtype.lower()
+        assert spec.bwd is not None
+        return spec.bwd.request.problem.dtype.lower()
+    return spec.dtype
+
+
+def _doc_sinks(spec: AttentionSpec | RequestDoc) -> bool:
+    if isinstance(spec, RequestDoc):
+        if spec.fwd is not None:
+            return bool(spec.fwd.request.use_sinks)
+        assert spec.bwd is not None
+        return bool(getattr(spec.bwd.request.problem, "sinks", False))
+    return spec.sinks
+
+
+def _doc_softcap(spec: AttentionSpec | RequestDoc) -> float | None:
+    if isinstance(spec, RequestDoc):
+        return None
+    return spec.softcap
+
+
+def _doc_fp8(spec: AttentionSpec | RequestDoc) -> bool:
+    if isinstance(spec, RequestDoc):
+        if spec.fwd is not None:
+            return bool(spec.fwd.request.use_fp8)
+        assert spec.bwd is not None
+        return bool(spec.bwd.request.problem.fp8)
+    return spec.fp8 is not None
+
+
+def _doc_paged(spec: AttentionSpec | RequestDoc) -> bool:
+    if isinstance(spec, RequestDoc):
+        if spec.fwd is not None:
+            rt = spec.fwd.runtime
+            return spec.fwd.request.layout == "paged" or (
+                rt is not None and rt.layout in ("paged", "paged_varlen")
+            )
+        assert spec.bwd is not None
+        return bool(spec.bwd.request.paged)
+    return spec.kv_cache is not None
+
+
+def default_tolerance(spec: AttentionSpec | RequestDoc) -> tuple[float, float]:
+    """``(atol, rtol)`` of the bound ``check`` applies to O and the gradients of
+    ``spec``, both directions (the direction enters through :func:`tolerance_bound`'s
+    KV growth); FP8 K / V takes its ``dtype``'s values."""
+    dtype = _doc_dtype(spec)
+    if dtype not in _TOLERANCE:
+        raise NotRunnable(f"dtype: run() supports {sorted(_TOLERANCE)}, not {dtype!r}")
+    return _TOLERANCE[dtype]
+
+
+def tolerance_bound(
+    want: np.ndarray, tol: tuple[float, float], max_kv: int, direction: str = "fwd"
+) -> float:
+    """The largest ``|got - want|`` ``check`` accepts for O or a gradient with
+    reference ``want``: ``atol + r * max|want|`` over its finite cells, ``r =
+    rtol`` forward and ``min(rtol * g, 1/2)`` backward (``g`` the KV growth)."""
+    want = np.asarray(want, np.float64)
+    finite = want[np.isfinite(want)]
+    scale = float(np.abs(finite).max()) if finite.size else 0.0
+    atol, rtol = tol
+    return atol + _relative(rtol, max_kv, direction) * scale
+
+
+def kv_growth(max_kv: int) -> float:
+    """The hipDNN backward tests' tolerance growth ``max(1, sqrt(max_kv / 1024))``
+    (``tests/sdpa/bwd_cases.py`` ``kv_growth``)."""
+    return max(1.0, math.sqrt(max_kv / 1024.0))
+
+
+def _relative(rtol: float, max_kv: int, direction: str) -> float:
+    """``r`` of the bound: ``rtol`` forward, ``min(rtol * g, 1/2)`` backward."""
+    if direction == "bwd":
+        return min(rtol * kv_growth(max_kv), _MAX_RELATIVE)
+    return rtol
+
+
+def lse_bounds(want: np.ndarray) -> np.ndarray:
+    """Each LSE cell's bound, ``atol + rtol * |want|`` (``TOLERANCE_LSE``);
+    ``inf`` where ``want`` is not finite (that cell must match exactly, see
+    :func:`max_abs_error`)."""
+    atol, rtol = _LSE_TOLERANCE
+    want = np.asarray(want, np.float64)
+    with np.errstate(invalid="ignore"):
+        return np.where(np.isfinite(want), atol + rtol * np.abs(want), np.inf)
+
+
+# --------------------------------------------------------------------------
+# Storage types
+# --------------------------------------------------------------------------
+
+
+_INT_TYPES = {"i32": np.int32, "i64": np.int64, "u8": np.uint8}
+
+
+def _encode(values: np.ndarray, dtype: str) -> np.ndarray:
+    """``values`` as ``dtype``'s host storage (raw bits for bf16 / fp8).
+
+    An index buffer must already hold ``dtype``'s width: an int64 array
+    uploaded as i32 would be read as ``[v, 0, v, 0, ...]``."""
+    if dtype in _INT_TYPES:
+        want = np.dtype(_INT_TYPES[dtype])
+        if np.asarray(values).dtype != want:
+            raise ValueError(
+                f"{dtype} buffer: holds {np.asarray(values).dtype} values, want {want}"
+            )
+        return np.ascontiguousarray(values)
+    from rocke.numeric.storage import encode
+
+    return encode(values, dtype)
+
+
+def _decode(stored: np.ndarray, dtype: str) -> np.ndarray:
+    """The float32 values of ``dtype``'s host storage."""
+    from rocke.numeric.storage import decode
+
+    return decode(stored, dtype)
+
+
+def _kv_dtype(spec: AttentionSpec | RequestDoc, request) -> str:
+    """K / V storage type: the spec dtype, or OCP e4m3 for ``fp8.kv``.
+
+    FNUZ FP8 (gfx942) raises :class:`NotRunnable`: a torch-free
+    :class:`~rocke.runtime.DeviceArray` has no FNUZ element type yet
+    (``ArrayInfo``: only a torch tensor holds one).
+    """
+    dtype = _doc_dtype(spec)
+    if not _doc_fp8(spec):
+        return dtype
+    if request.fp8_fnuz:
+        raise NotRunnable(
+            f"fp8: run() cannot hold FNUZ FP8 K / V on {request.arch} yet "
+            "(DeviceArray has no FNUZ element type)"
+        )
+    return "fp8e4m3"
+
+
+# --------------------------------------------------------------------------
+# Logical shapes
+# --------------------------------------------------------------------------
+
+_Q_SIDE = frozenset({"q", "dq", "out", "do", "lse"})
+
+
+def _cumsum(xs) -> tuple[int, ...]:
+    out = [0]
+    for x in xs:
+        out.append(out[-1] + int(x))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class LogicalShapes:
+    """The shapes of a spec's logical arrays (see the module table)."""
+
+    batch: int
+    heads_q: int
+    heads_kv: int
+    d_qk: int
+    d_v: int
+    lens_q: tuple[int, ...]
+    lens_kv: tuple[int, ...]
+    varlen: bool
+    layout: str  # "bshd" or "bhsd"
+
+    @property
+    def max_q(self) -> int:
+        return max(self.lens_q)
+
+    @property
+    def max_kv(self) -> int:
+        return max(self.lens_kv)
+
+    @property
+    def cu_q(self) -> tuple[int, ...]:
+        return _cumsum(self.lens_q)
+
+    @property
+    def cu_kv(self) -> tuple[int, ...]:
+        return _cumsum(self.lens_kv)
+
+    def side(self, name: str) -> tuple[int, int, int]:
+        """``(max seq, heads, dim)`` of array ``name``."""
+        q_side = (self.max_q, self.heads_q)
+        kv_side = (self.max_kv, self.heads_kv)
+        return {
+            "q": (*q_side, self.d_qk),
+            "dq": (*q_side, self.d_qk),
+            "out": (*q_side, self.d_v),
+            "do": (*q_side, self.d_v),
+            "k": (*kv_side, self.d_qk),
+            "dk": (*kv_side, self.d_qk),
+            "v": (*kv_side, self.d_v),
+            "dv": (*kv_side, self.d_v),
+        }[name]
+
+    def shape(self, name: str) -> tuple[int, ...]:
+        """The logical shape of array ``name``."""
+        if name == "sinks":
+            return (self.heads_q,)
+        if name == "lse":
+            if self.varlen:
+                return (sum(self.lens_q), self.heads_q)
+            return (self.batch, self.heads_q, self.max_q)
+        seq, heads, dim = self.side(name)
+        if self.varlen:
+            return (sum(self.lens_q if name in _Q_SIDE else self.lens_kv), heads, dim)
+        if self.layout == "bhsd":
+            return (self.batch, heads, seq, dim)
+        return (self.batch, seq, heads, dim)
+
+    def rows(self, array: np.ndarray, name: str, b: int) -> np.ndarray:
+        """Batch ``b``'s live rows of ``array`` as a ``[n, H, D]`` view."""
+        n = (self.lens_q if name in _Q_SIDE else self.lens_kv)[b]
+        if self.varlen:
+            start = (self.cu_q if name in _Q_SIDE else self.cu_kv)[b]
+            return array[start : start + n]
+        if self.layout == "bhsd":
+            return array[b, :, :n].swapaxes(0, 1)
+        return array[b, :n]
+
+    def tokens(self, array: np.ndarray, name: str) -> np.ndarray:
+        """``array`` as packed ``[T, H, D]`` token rows (a copy)."""
+        if self.varlen:
+            return np.array(array)
+        return np.concatenate([self.rows(array, name, b) for b in range(self.batch)])
+
+    def from_tokens(self, tokens: np.ndarray, name: str) -> np.ndarray:
+        """Packed ``[T, H, D]`` rows as a new logical array (zero padding)."""
+        if self.varlen:
+            return np.array(tokens)
+        out = np.zeros(self.shape(name), dtype=tokens.dtype)
+        cu = self.cu_q if name in _Q_SIDE else self.cu_kv
+        for b in range(self.batch):
+            self.rows(out, name, b)[...] = tokens[cu[b] : cu[b + 1]]
+        return out
+
+    def lse_tokens(self, lse: np.ndarray) -> np.ndarray:
+        """Logical LSE as ``[Tq, Hq]`` rows."""
+        if self.varlen:
+            return np.array(lse)
+        return np.concatenate(
+            [lse[b, :, : self.lens_q[b]].T for b in range(self.batch)]
+        )
+
+    def lse_from_tokens(self, tokens: np.ndarray) -> np.ndarray:
+        """``[Tq, Hq]`` rows as a logical LSE (``-inf`` padding)."""
+        if self.varlen:
+            return np.array(tokens)
+        out = np.full(self.shape("lse"), -np.inf, dtype=tokens.dtype)
+        cu = self.cu_q
+        for b in range(self.batch):
+            out[b, :, : self.lens_q[b]] = tokens[cu[b] : cu[b + 1]].T
+        return out
+
+
+def logical_shapes(spec: AttentionSpec) -> LogicalShapes:
+    """The logical array shapes of ``spec``; :class:`NotRunnable` for a
+    layout ``run`` cannot take yet."""
+    layout = spec.layout
+    if not isinstance(layout, str) or layout not in ("bshd", "bhsd"):
+        what = layout if isinstance(layout, str) else "explicit strides"
+        raise NotRunnable(f"layout: run() takes bshd / bhsd, not {what}")
+    if spec.varlen is not None:
+        lens_q = tuple(spec.varlen.seq_lens_q)
+        lens_kv = tuple(spec.varlen.seq_lens_kv or lens_q)
+    else:
+        lens_q = (spec.seq_len.q,) * spec.batch  # type: ignore[union-attr,operator]
+        lens_kv = (spec.seq_len.kv,) * spec.batch  # type: ignore[union-attr,operator]
+    return LogicalShapes(
+        batch=spec.batch_size,
+        heads_q=spec.heads.q,
+        heads_kv=int(spec.heads.kv),  # type: ignore[arg-type]
+        d_qk=spec.head_dim.qk,
+        d_v=int(spec.head_dim.v),  # type: ignore[arg-type]
+        lens_q=lens_q,
+        lens_kv=lens_kv,
+        varlen=spec.varlen is not None,
+        layout=layout,
+    )
+
+
+def _bwd_dense_layout(problem) -> str:
+    """Infer ``bshd`` or ``bhsd`` from an ``AttnBwdRequest``'s strides."""
+    if problem.strides is None:
+        return "bhsd"
+    bhsd_q = (
+        problem.h_q * problem.s_q * problem.d_qk,
+        problem.s_q * problem.d_qk,
+        problem.d_qk,
+        1,
+    )
+    bshd_q = (
+        problem.s_q * problem.h_q * problem.d_qk,
+        problem.d_qk,
+        problem.h_q * problem.d_qk,
+        1,
+    )
+    q_st = problem.strides.get("q")
+    if q_st is None or q_st == bhsd_q:
+        layout = "bhsd"
+    elif q_st == bshd_q:
+        layout = "bshd"
+    else:
+        raise NotRunnable(
+            f"strides: run() takes standard bshd or bhsd strides, got q={q_st}"
+        )
+    for name in ("q", "k", "v", "o", "do", "dq", "dk", "dv"):
+        if name not in problem.strides:
+            continue
+        h = problem.tensor_heads(name)
+        s = problem.tensor_seq(name)
+        d = problem.d_qk if name in ("q", "k", "dq", "dk") else problem.d_v
+        want = (
+            (h * s * d, s * d, d, 1) if layout == "bhsd" else (s * h * d, d, h * d, 1)
+        )
+        if problem.strides[name] != want:
+            raise NotRunnable(
+                f"strides: run() takes standard {layout} strides, got {name}={problem.strides[name]}"
+            )
+    return layout
+
+
+def request_shapes(doc: RequestDoc) -> LogicalShapes:
+    """The logical array shapes of a Form B :class:`RequestDoc`."""
+    if doc.fwd is not None:
+        req = doc.fwd.request
+        rt = doc.fwd.runtime
+        layout_kind = (
+            rt.layout if (rt is not None and rt.layout is not None) else req.layout
+        )
+        if layout_kind == "ragged":
+            assert rt is not None and rt.seq_lens_q and rt.seq_lens_kv
+            return LogicalShapes(
+                batch=req.batch,
+                heads_q=req.nhead_q,
+                heads_kv=req.nhead_k,
+                d_qk=req.hdim_q,
+                d_v=req.hdim_v,
+                lens_q=rt.seq_lens_q,
+                lens_kv=rt.seq_lens_kv,
+                varlen=True,
+                layout="bshd",
+            )
+        if layout_kind in ("paged", "paged_varlen"):
+            assert rt is not None and rt.seq_lens_q and rt.seq_lens_kv
+            uniform = all(x == req.seqlen_q for x in rt.seq_lens_q) and all(
+                x == req.seqlen_k for x in rt.seq_lens_kv
+            )
+            return LogicalShapes(
+                batch=req.batch,
+                heads_q=req.nhead_q,
+                heads_kv=req.nhead_k,
+                d_qk=req.hdim_q,
+                d_v=req.hdim_v,
+                lens_q=rt.seq_lens_q,
+                lens_kv=rt.seq_lens_kv,
+                varlen=(layout_kind == "paged_varlen") or not uniform,
+                layout="bshd",
+            )
+        if req.tensor_layout in ("bshd", "bhsd"):
+            tensor_layout = req.tensor_layout
+        elif layout_kind in ("bshd", "bhsd"):
+            tensor_layout = layout_kind
+        elif doc.bwd is not None and not doc.bwd.request.paged:
+            tensor_layout = _bwd_dense_layout(doc.bwd.request.problem)
+        else:
+            tensor_layout = "bshd"
+        return LogicalShapes(
+            batch=req.batch,
+            heads_q=req.nhead_q,
+            heads_kv=req.nhead_k,
+            d_qk=req.hdim_q,
+            d_v=req.hdim_v,
+            lens_q=(req.seqlen_q,) * req.batch,
+            lens_kv=(req.seqlen_k,) * req.batch,
+            varlen=False,
+            layout=tensor_layout,
+        )
+
+    assert doc.bwd is not None
+    if doc.bwd.request.paged:
+        raise NotRunnable("kv_cache: run() does not launch paged backward yet")
+    p = doc.bwd.request.problem
+    if p.h_k != p.h_v:
+        raise NotRunnable("h_v: run() requires h_k == h_v")
+    if p.layout == "thd":
+        rt = doc.bwd.runtime
+        assert rt is not None and rt.seq_lens_q and rt.seq_lens_kv
+        return LogicalShapes(
+            batch=p.b,
+            heads_q=p.h_q,
+            heads_kv=p.h_k,
+            d_qk=p.d_qk,
+            d_v=p.d_v,
+            lens_q=rt.seq_lens_q,
+            lens_kv=rt.seq_lens_kv,
+            varlen=True,
+            layout="bshd",
+        )
+    layout = _bwd_dense_layout(p)
+    return LogicalShapes(
+        batch=p.b,
+        heads_q=p.h_q,
+        heads_kv=p.h_k,
+        d_qk=p.d_qk,
+        d_v=p.d_v,
+        lens_q=(p.s_q,) * p.b,
+        lens_kv=(p.s_kv,) * p.b,
+        varlen=False,
+        layout=layout,
+    )
+
+
+def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
+    """:class:`NotRunnable` for a spec or request feature ``run`` cannot launch yet."""
+    if isinstance(spec, RequestDoc):
+        dtype = _doc_dtype(spec)
+        if dtype not in _TOLERANCE:
+            raise NotRunnable(
+                f"dtype: run() supports {sorted(_TOLERANCE)}, not {dtype!r}"
+            )
+        if spec.fwd is not None:
+            fq = spec.fwd.request
+            for field_name in (
+                "use_alibi",
+                "use_attn_bias",
+                "use_qq_bias",
+                "use_softcap",
+                "dense_q",
+                "seqused_q",
+            ):
+                if getattr(fq, field_name):
+                    raise NotRunnable(
+                        f"{field_name}: run() does not support {field_name} on Form B "
+                        "requests yet; explain() covers it"
+                    )
+            if fq.kv_layout == "strided":
+                raise NotRunnable(
+                    "kv_layout: run() does not launch strided KV decode yet; explain() covers it"
+                )
+        if spec.bwd is not None:
+            if spec.bwd.request.paged:
+                raise NotRunnable("kv_cache: run() does not launch paged backward yet")
+            bp = spec.bwd.request.problem
+            for field_name, on in (
+                ("alibi", bp.alibi),
+                ("has_bias", bp.has_bias),
+                ("want_dbias", bp.want_dbias),
+                ("dropout", bp.dropout > 0.0),
+                ("fp8", bp.fp8),
+                ("padding", bp.padding),
+                ("other_features", bool(bp.other_features)),
+            ):
+                if on:
+                    raise NotRunnable(
+                        f"{field_name}: run() does not support {field_name} in backward yet; "
+                        "explain() covers it"
+                    )
+        return
+    for name, on in (("alibi", spec.alibi), ("bias", spec.bias is not None)):
+        if on:
+            raise NotRunnable(
+                f"{name}: run() does not build {name} inputs yet; explain() covers it"
+            )
+
+
+def _inputs(
+    shapes: LogicalShapes,
+    given: Mapping[str, Any],
+    dtypes: Mapping[str, str],
+    *,
+    seed: int,
+) -> dict[str, np.ndarray]:
+    """Logical inputs (``dtypes`` maps name -> storage type), rounded to their
+    storage type: the caller's, else random from ``seed``."""
+    rng = np.random.default_rng(seed)
+    out = {}
+    for name, dtype in dtypes.items():
+        shape = shapes.shape(name)
+        if given.get(name) is not None:
+            values = np.asarray(given[name], dtype=np.float32)
+            if values.shape != shape:
+                raise ValueError(
+                    f"tensors[{name!r}]: shape {values.shape}, want {shape}"
+                )
+        else:
+            values = rng.standard_normal(shape, dtype=np.float32) * _INPUT_STD[name]
+        out[name] = round_to(values, dtype)
+    return out
+
+
+# The seed of the block table's shuffle: fixed, so K and V share one table.
+_TABLE_SEED = 0
+# The value of the pages no table slot names: finite in every K / V storage
+# type (FP8 e4m3 tops out at 448 and has no NaN encoding the rounding accepts),
+# and far outside the inputs (std 0.5), so a kernel that reads such a page
+# gives an output ``check`` fails.
+SPARE_PAGE_VALUE = 256.0
+
+
+def block_table(shapes: LogicalShapes, page: int) -> tuple[np.ndarray, int, int]:
+    """``(table [B, P + 1] int32, zero_page, num_pages)`` for :func:`paged_cache`.
+
+    ``P = ceil(max_kv / page)``. Sequence ``b`` owns ``ceil(kv_len_b / page)``
+    pages, at physical ids a seeded shuffle of the pool picks (not the
+    identity). Every other slot of its row, including the spare last column,
+    names ``zero_page``, an all-zero page: a valid id, so a kernel that reads a
+    tile past the sequence's last page reads finite zeros. The pool also holds
+    ``B`` pages no slot names, filled with :data:`SPARE_PAGE_VALUE`, so a
+    kernel that ignores the table and reads the cache as contiguous
+    ``[B, P * page]`` rows reads them. The spare column makes the table's row
+    stride ``P + 1``, not ``P``, so a kernel that steps table rows by ``P``
+    reads another sequence's pages.
+    """
+    owned = [-(-n // page) for n in shapes.lens_kv]
+    width = max(1, -(-shapes.max_kv // page)) + 1
+    num_pages = sum(owned) + 1 + shapes.batch
+    ids = np.random.default_rng(_TABLE_SEED).permutation(num_pages)
+    zero_page = int(ids[sum(owned)])
+    table = np.full((shapes.batch, width), zero_page, dtype=np.int32)
+    start = 0
+    for b, n in enumerate(owned):
+        table[b, :n] = ids[start : start + n]
+        start += n
+    return table, zero_page, num_pages
+
+
+def paged_cache(
+    shapes: LogicalShapes, kv: np.ndarray, name: str, page: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Logical K or V in a paged cache: ``(cache [N, page, H, D], table
+    [B, P + 1] int32)`` through :func:`block_table`'s shuffled table.
+
+    Zero past each sequence's length inside its last page, and in the zero
+    page: some kernels read a KV tile's trailing rows (masked), so they must be
+    finite. Pages no slot names hold :data:`SPARE_PAGE_VALUE`.
+    """
+    table, zero_page, num_pages = block_table(shapes, page)
+    _seq, heads, dim = shapes.side(name)
+    cache = np.full((num_pages, page, heads, dim), SPARE_PAGE_VALUE, dtype=kv.dtype)
+    cache[zero_page] = 0
+    for b in range(shapes.batch):
+        n = shapes.lens_kv[b]
+        rows = shapes.rows(kv, name, b)
+        for p in range(-(-n // page)):
+            cache[table[b, p]] = 0
+            chunk = rows[p * page : (p + 1) * page]
+            cache[table[b, p], : len(chunk)] = chunk
+    return cache, table
+
+
+# --------------------------------------------------------------------------
+# Kernel buffers
+# --------------------------------------------------------------------------
+
+
+def _dense_strides(shape) -> tuple[int, ...]:
+    out, acc = [], 1
+    for extent in reversed(shape):
+        out.append(acc)
+        acc *= int(extent)
+    return tuple(reversed(out))
+
+
+@dataclass(frozen=True)
+class Buffer:
+    """One kernel argument, built on the host.
+
+    ``host`` holds the buffer's values (float32 for float types, integers for
+    index types) in its own dense layout; ``dtype`` is the rocKE element type
+    the kernel reads. ``shape`` / ``strides`` describe the view the kernel is
+    given when it is not the dense buffer itself (a ``[B, H, S, D]`` view of a
+    bshd buffer, an LSE in the request's own strides).
+    """
+
+    host: np.ndarray
+    dtype: str
+    shape: tuple[int, ...] | None = None
+    strides: tuple[int, ...] | None = None
+
+    @property
+    def view_shape(self) -> tuple[int, ...]:
+        return tuple(self.host.shape) if self.shape is None else self.shape
+
+    @property
+    def view_strides(self) -> tuple[int, ...]:
+        if self.strides is None:
+            return _dense_strides(self.host.shape)
+        return self.strides
+
+    def info(self, *, data_ptr: int = 0, device=None):
+        """The :class:`rocke.runtime.device_array.ArrayInfo` of the view (a
+        host stand-in: pointer 0, no device, unless given)."""
+        from rocke.numeric.storage import host_dtype
+        from rocke.runtime.device_array import ArrayInfo
+
+        return ArrayInfo(
+            shape=self.view_shape,
+            strides=self.view_strides,
+            dtype=self.dtype,
+            element_size=int(host_dtype(self.dtype).itemsize),
+            data_ptr=data_ptr,
+            device=device,
+            backed_elements=int(self.host.size),
+        )
+
+    def upload(self):
+        """A :class:`~rocke.runtime.DeviceArray` holding the encoded values,
+        viewed as ``shape`` / ``strides``."""
+        from rocke.runtime.device_array import DeviceArray
+
+        array = DeviceArray(_encode(self.host, self.dtype), self.dtype)
+        if self.shape is None:
+            return array
+        return array.view(self.shape, self.strides)
+
+
+def _float_buffer(values: np.ndarray, dtype: str, **kw) -> Buffer:
+    return Buffer(np.ascontiguousarray(values, dtype=np.float32), dtype, **kw)
+
+
+def _zeros(shape, dtype: str) -> Buffer:
+    return Buffer(np.zeros(tuple(shape), dtype=np.float32), dtype)
+
+
+def _ints(values, dtype: str = "i32", name: str = "index buffer") -> Buffer:
+    """An index buffer; ``ValueError`` when a value does not fit ``dtype``
+    (instead of wrapping into a negative or short offset)."""
+    np_dtype = np.int64 if dtype == "i64" else np.int32
+    wide = np.asarray(values, dtype=np.int64)
+    limits = np.iinfo(np_dtype)
+    if wide.size and (wide.min() < limits.min or wide.max() > limits.max):
+        raise ValueError(
+            f"{name}: values in [{int(wide.min())}, {int(wide.max())}] do not fit "
+            f"{dtype}"
+        )
+    return Buffer(wide.astype(np_dtype), dtype)
+
+
+def _fwd_abi(result, arch: str) -> str:
+    """Which buffer builder the dispatched forward candidate takes on ``arch``.
+
+    The RDNA WMMA kernels raise :class:`NotRunnable`: their packing and launch
+    come back together once they have run on RDNA hardware."""
+    from dispatch.attention import UNIFIED_ALGORITHMS
+
+    candidate = result.candidate
+    if candidate.algorithm in UNIFIED_ALGORITHMS:
+        return "unified_route"
+    path = str(getattr(result.spec, "path", "") or "")
+    if path in ("2d", "3d") and hasattr(result.spec, "kernel_spec"):
+        return "unified_tuned"
+    if path == "dense":
+        return "dense"
+    if is_rdna(arch):
+        raise NotRunnable(
+            f"run(): the RDNA tensor packing for {candidate.name!r} has not run on "
+            "RDNA hardware yet; explain() reports it"
+        )
+    raise NotRunnable(
+        f"run(): no tensor builder for candidate {candidate.name!r} yet; "
+        "explain() reports it"
+    )
+
+
+def fwd_buffers(
+    abi: str,
+    spec: AttentionSpec | RequestDoc,
+    shapes: LogicalShapes,
+    request,
+    logical: Mapping[str, np.ndarray],
+) -> dict[str, Buffer]:
+    """The forward kernel's arguments for ``abi`` (see :func:`_fwd_abi`), on the
+    host; :class:`NotRunnable` for a spec feature ``run`` has no input for."""
+    _not_runnable(spec)
+    q_type, kv_type = _doc_dtype(spec), _kv_dtype(spec, request)
+    lse = bool(request.emit_lse)
+    bufs: dict[str, Buffer] = {}
+    token_major = _token_major(abi, shapes)
+    _check_dense_tensors(abi, spec, shapes)
+    if token_major:
+        q = shapes.tokens(logical["q"], "q")
+        bufs["q"] = _float_buffer(q, q_type)
+        bufs["out"] = _zeros((q.shape[0], shapes.heads_q, shapes.d_v), q_type)
+        bufs["cu_seqlens_q"] = _ints(shapes.cu_q, name="cu_seqlens_q")
+    else:
+        bufs["q"] = _float_buffer(logical["q"], q_type)
+        bufs["out"] = _zeros(shapes.shape("out"), q_type)
+    if _is_unified(abi):
+        from dispatch.attention.common import attention_problem
+
+        page = int(attention_problem(request).block_size)
+        k_cache, table = paged_cache(shapes, logical["k"], "k", page)
+        v_cache, _ = paged_cache(shapes, logical["v"], "v", page)
+        bufs["k"] = _float_buffer(k_cache, kv_type)
+        bufs["v"] = _float_buffer(v_cache, kv_type)
+        bufs["block_table"] = _ints(table, name="block_table")
+        bufs["seqused_k"] = _ints(shapes.lens_kv, name="seqused_k")
+    elif token_major:  # dense varlen
+        bufs["k"] = _float_buffer(shapes.tokens(logical["k"], "k"), kv_type)
+        bufs["v"] = _float_buffer(shapes.tokens(logical["v"], "v"), kv_type)
+        bufs["cu_seqlens_kv"] = _ints(shapes.cu_kv, name="cu_seqlens_kv")
+    else:
+        bufs["k"] = _float_buffer(logical["k"], kv_type)
+        bufs["v"] = _float_buffer(logical["v"], kv_type)
+    if lse:
+        if token_major:
+            bufs["lse"] = _zeros((sum(shapes.lens_q), shapes.heads_q, 1), "fp32")
+        else:  # dense: validate_dense_lse's [B, Hq, Sq, 1]
+            bufs["lse"] = _zeros((*shapes.shape("lse"), 1), "fp32")
+    if "sinks" in logical:
+        bufs["sinks"] = _float_buffer(logical["sinks"], q_type)
+    return bufs
+
+
+def _check_dense_tensors(
+    abi: str, spec: AttentionSpec | RequestDoc, shapes: LogicalShapes
+):
+    """:class:`NotRunnable` for tensors ``run`` does not build for a dense
+    kernel yet: a paged cache or bhsd (the request's layout is ``auto`` on the
+    band arches, so paging is read off the spec)."""
+    if abi == "dense" and (_doc_paged(spec) or shapes.layout != "bshd"):
+        raise NotRunnable(
+            "run() does not build paged / bhsd tensors for dense kernels yet "
+            "(bshd and varlen only)"
+        )
+
+
+def _dense_varlen(selected) -> bool:
+    """Whether a dense selection's kernel spec takes packed varlen tensors."""
+    kernel_spec = getattr(selected, "kernel_spec", selected)
+    return bool(getattr(kernel_spec, "varlen", False))
+
+
+def _is_unified(abi: str) -> bool:
+    """Whether ``abi`` is a unified kernel's (the route or a pinned tuned one)."""
+    return abi in ("unified_route", "unified_tuned")
+
+
+def _token_major(abi: str, shapes: LogicalShapes) -> bool:
+    """Whether the kernel reads Q / O as packed ``[total, H, D]`` tokens and
+    writes LSE as ``[total_q, Hq, 1]``: the unified kernels always, dense
+    kernels on varlen."""
+    return _is_unified(abi) or (abi == "dense" and bool(shapes.varlen))
+
+
+def _fwd_outputs(abi, shapes, host: Mapping[str, np.ndarray]):
+    """Kernel outputs (decoded host arrays) -> logical ``out`` and ``lse``."""
+    token_major = _token_major(abi, shapes)
+    out = shapes.from_tokens(host["out"], "out") if token_major else host["out"]
+    lse = host.get("lse")
+    if lse is not None:
+        lse = lse[..., 0]  # every kernel writes a trailing unit dim
+        if token_major:
+            lse = shapes.lse_from_tokens(lse)
+    return out, lse
+
+
+def _bwd_view(shapes: LogicalShapes, buffer_shape) -> tuple[tuple, tuple] | None:
+    """``(shape, strides)`` of the ``[B, H, S, D]`` view of a bshd buffer
+    (``None``: the buffer is already in the request's order)."""
+    if shapes.varlen or shapes.layout == "bhsd":
+        return None
+    b, s, h, d = buffer_shape
+    return (b, h, s, d), (s * h * d, d, h * d, 1)
+
+
+def bwd_buffers(
+    spec: AttentionSpec | RequestDoc,
+    shapes: LogicalShapes,
+    problem,
+    logical: Mapping[str, np.ndarray],
+) -> dict[str, Buffer]:
+    """The general backward's arguments by role, on the host."""
+    from kernels.common.attention_bwd_plan import lse_kernarg_strides
+
+    _not_runnable(spec)
+    dtype = _doc_dtype(spec)
+    bufs: dict[str, Buffer] = {}
+    for role, name in (
+        ("q", "q"), ("k", "k"), ("v", "v"), ("o", "out"), ("do", "do"),
+        ("dq", "dq"), ("dk", "dk"), ("dv", "dv"),
+    ):  # fmt: skip
+        values = logical.get(name)
+        if values is None:
+            values = np.zeros(shapes.shape(name), dtype=np.float32)
+        view = _bwd_view(shapes, values.shape)
+        shape, strides = (None, None) if view is None else view
+        bufs[role] = _float_buffer(values, dtype, shape=shape, strides=strides)
+    lb, lh, lt = lse_kernarg_strides(problem)
+    lse = np.asarray(logical["lse"], dtype=np.float32)
+    shape, strides = (
+        (lse.shape, (lt, lh)) if shapes.varlen else (lse.shape, (lb, lh, lt))
+    )
+    extent = 1 + sum((n - 1) * s for n, s in zip(shape, strides))
+    flat = np.zeros(extent, dtype=np.float32)
+    np.lib.stride_tricks.as_strided(
+        flat, shape=shape, strides=tuple(s * 4 for s in strides)
+    )[...] = lse
+    bufs["lse"] = Buffer(flat, "fp32", shape=tuple(shape), strides=tuple(strides))
+    if shapes.varlen:
+        off = "i64" if problem.ragged_offset_dtype == "int64" else "i32"
+        for name, cu, role in (
+            ("offsets_q", shapes.cu_q, "q"),
+            ("offsets_kv", shapes.cu_kv, "k"),
+        ):
+            token_stride = bufs[role].view_strides[0]
+            bufs[name] = _ints([c * token_stride for c in cu], off, name=name)
+        check_bwd_offsets(problem, shapes, bufs)
+    return bufs
+
+
+def check_bwd_offsets(problem, shapes: LogicalShapes, bufs: Mapping[str, Buffer]):
+    """The backward kernels' own length check (``check_attn_bwd_lengths``) on a
+    THD run's ``offsets_q`` / ``offsets_kv``: non-decreasing whole tokens, each
+    span within the request's maximum and every sequence inside its tensor's
+    token extent. ``RAGGED_RANGE`` errors raise as the launcher's would."""
+    from kernels.common.attention_bwd_run import check_attn_bwd_lengths
+
+    check_attn_bwd_lengths(
+        problem,
+        offsets_q=bufs["offsets_q"].host.tolist(),
+        offsets_kv=bufs["offsets_kv"].host.tolist(),
+        tokens_q=sum(shapes.lens_q),
+        tokens_kv=sum(shapes.lens_kv),
+    )
+
+
+_META_DTYPES = {
+    "bf16": "bf16",
+    "fp16": "fp16",
+    "fp32": "fp32",
+    "i32": "int32",
+    "i64": "int64",
+}
+
+
+def bwd_tensor_meta(bufs: Mapping[str, Buffer]) -> dict[str, Any]:
+    """The backward check's :class:`TensorMeta` of each buffer's view."""
+    from kernels.common.attention_bwd_run import ELEM_BYTES, TensorMeta
+
+    out = {}
+    for name, buf in bufs.items():
+        dtype = _META_DTYPES[buf.dtype]
+        out[name] = TensorMeta(
+            shape=buf.view_shape,
+            strides=buf.view_strides,
+            dtype=dtype,
+            nbytes=int(buf.host.size) * ELEM_BYTES[dtype],
+        )
+    return out
+
+
+# --------------------------------------------------------------------------
+# Launch
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DirectionRun:
+    """One direction's launch: what ran, how fast and how close.
+
+    ``candidate`` / ``kernels`` name the selection; ``path`` is the path the
+    launch took (``"2d"`` / ``"3d"`` / ``"scalar"`` on the unified route, the
+    backward algorithm otherwise) and ``fallback`` is true when that is the
+    unified route's scalar fallback rather than a tiled kernel.
+    ``samples_us`` holds one mean time per launch per timed batch of ``iters``
+    launches; ``us`` is their median, the first batch discarded when there are
+    several (``None`` when not timed). It covers the launch alone: on the
+    split-KV path the execution, workspace included, is prepared once before
+    timing (see :func:`_unified_route_launch`). ``max_abs`` is the largest
+    error against the float64 reference per output and ``tolerance`` the
+    tensor-wide bound each must stay within (:func:`tolerance_bound`; for
+    ``lse``, graded cell by cell, the bound of its worst cell; both empty when
+    not checked). ``problems`` names each failed check, the per-row and
+    fully-masked-row checks included; ``passed`` is ``None`` when not checked.
+    ``outputs`` holds the logical inputs as the kernel read them and the
+    outputs, as float32 host arrays.
+    """
+
+    direction: str
+    candidate: str
+    algorithm: str
+    path: str
+    kernels: tuple[str, ...]
+    us: float | None
+    max_abs: Mapping[str, float]
+    tolerance: Mapping[str, float]
+    passed: bool | None
+    outputs: Mapping[str, np.ndarray] = field(repr=False, default_factory=dict)
+    samples_us: tuple[float, ...] = ()
+    mean_err: Mapping[str, float] = field(default_factory=dict)
+    rms_err: Mapping[str, float] = field(default_factory=dict)
+    tuning_id: str | None = None
+    fallback: bool = False
+    problems: tuple[str, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "direction": self.direction,
+            "candidate": self.candidate,
+            "algorithm": self.algorithm,
+            "path": self.path,
+            "fallback": self.fallback,
+            "kernels": list(self.kernels),
+            "tuning_id": self.tuning_id,
+            "us": self.us,
+            "samples_us": list(self.samples_us),
+            "max_abs": dict(self.max_abs),
+            "mean_err": dict(self.mean_err),
+            "rms_err": dict(self.rms_err),
+            "tolerance": dict(self.tolerance),
+            "passed": self.passed,
+            "problems": list(self.problems),
+        }
+
+
+def _sync() -> None:
+    from rocke.runtime.hip_module import Runtime
+
+    Runtime().sync()
+
+
+def _time(
+    launch, *, iters: int, warmup: int, batches: int
+) -> tuple[float | None, tuple[float, ...]]:
+    """``(us, samples_us)``: per-batch means and their median, the first batch
+    discarded when there are several (it absorbs cold caches and clocks)."""
+    if iters <= 0:
+        return None, ()
+    from rocke.runtime import time_launches
+
+    samples = tuple(
+        float(time_launches(launch, warmup=warmup, iters=iters, stream=0)) * 1000.0
+        for _ in range(batches)
+    )
+    kept = sorted(samples[1:] if len(samples) > 1 else samples)
+    mid = len(kept) // 2
+    us = kept[mid] if len(kept) % 2 else (kept[mid - 1] + kept[mid]) / 2
+    return us, samples
+
+
+def _download(arrays, bufs, names) -> dict[str, np.ndarray]:
+    from rocke.runtime.device_array import host_values
+
+    return {
+        n: _decode(host_values(arrays[n]), bufs[n].dtype) for n in names if n in arrays
+    }
+
+
+def _owner(tailored: Tailored) -> AttentionSpec | RequestDoc:
+    owner = tailored.doc if tailored.source == "request" else tailored.spec
+    assert owner is not None
+    return owner
+
+
+def _fwd_selection(tailored: Tailored, shapes: LogicalShapes):
+    """``(result, abi)`` of the forward dispatch; :class:`NotRunnable`, before
+    anything is built or launched, for a selection ``run`` cannot launch."""
+    from dispatch.attention import dispatch_attention
+
+    spec, request = _owner(tailored), tailored.request
+    result = dispatch_attention(request)
+    abi = _fwd_abi(result, request.arch)
+    if abi == "dense" and shapes.varlen and not _dense_varlen(result.spec):
+        raise NotRunnable(
+            f"varlen: {result.candidate.name} selects a non-varlen dense kernel "
+            "spec for a varlen request"
+        )
+    _kv_dtype(spec, request)
+    _check_dense_tensors(abi, spec, shapes)
+    return result, abi
+
+
+def _bwd_runnable(tailored: Tailored) -> None:
+    """:class:`NotRunnable` for a backward ``run`` cannot launch yet."""
+    if tailored.request.paged:
+        raise NotRunnable("kv_cache: run() does not launch paged backward yet")
+
+
+def _run_fwd(
+    tailored: Tailored,
+    shapes: LogicalShapes,
+    given: Mapping[str, Any],
+    *,
+    seed: int,
+    iters: int,
+    warmup: int,
+    batches: int,
+    selection=None,
+) -> DirectionRun:
+    from .explain import kernel_name
+
+    spec, request = _owner(tailored), tailored.request
+    result, abi = selection or _fwd_selection(tailored, shapes)
+    kv_type = _kv_dtype(spec, request)
+    q_type = _doc_dtype(spec)
+    names = {"q": q_type, "k": kv_type, "v": kv_type}
+    if _doc_sinks(spec):
+        names["sinks"] = q_type
+    logical = _inputs(shapes, given, names, seed=seed)
+    bufs = fwd_buffers(abi, spec, shapes, request, logical)
+    arrays = {n: b.upload() for n, b in bufs.items()}
+    scalars: dict[str, Any] = {"softmax_scale": float(tailored.scale)}
+    softcap = _doc_softcap(spec)
+    if softcap is not None:
+        scalars["softcap"] = float(softcap)
+    if _doc_fp8(spec):
+        scalars.update(k_scale=1.0, v_scale=1.0)
+    path = str(getattr(result.spec, "path", "") or "")
+    kernel = kernel_name(result, path)
+    close = None
+    if abi == "unified_route":
+        launch, close, path = _unified_route_launch(request, shapes, arrays, scalars)
+    else:
+        launch = _bound_launch(abi, result, request, shapes, arrays, scalars)
+    try:
+        launch()
+        _sync()
+        host = _download(arrays, bufs, ("out", "lse"))
+        out, lse = _fwd_outputs(abi, shapes, host)
+        us, samples = _time(launch, iters=iters, warmup=warmup, batches=batches)
+    finally:
+        if close is not None:
+            close()
+    outputs = dict(logical, out=out)
+    if lse is not None:
+        outputs["lse"] = lse
+    return DirectionRun(
+        direction="fwd",
+        candidate=result.candidate.name,
+        algorithm=result.candidate.algorithm,
+        path=path,
+        fallback=path == "scalar",
+        kernels=(kernel,),
+        tuning_id=getattr(result.spec, "tuning_id", None) or None,
+        us=us,
+        samples_us=samples,
+        max_abs={},
+        tolerance={},
+        passed=None,
+        outputs=outputs,
+    )
+
+
+def _unified_problem(request, total_q: int):
+    from dispatch.attention.common import attention_problem
+
+    return dataclasses.replace(attention_problem(request), total_q=int(total_q))
+
+
+def _unified_route_launch(request, shapes, arrays, scalars):
+    """``(launch, close, path)`` for the production unified route
+    (``run_unified_attention_torch`` with ``backend="auto"``, the route hipDNN's
+    SDPA binding calls); ``path`` is the one that route takes
+    (``auto_launch_path``: ``"3d"``, ``"2d"`` or ``"scalar"``).
+
+    ``run`` has already checked that ``request.arch`` is the device's arch, the
+    arch the route resolves its path from. The uploaded buffers first pass the
+    unified binding's own gate (``validate_tuning_attention_tensors``, contents
+    included), as hipDNN's binding checks them. When the path is split-KV, the
+    execution is prepared once (``prepare_unified_attention_torch``), as
+    ``strided_decode`` and the decode benchmarks do, so timed launches reuse its
+    workspace. hipDNN's SDPA binding (``dispatch.sdpa.bind_unified``) still
+    allocates and zero-fills that workspace on every split-KV launch, so a
+    ``run`` time leaves out a cost the hipDNN path pays. ``close`` releases the
+    execution; call it after the last launch.
+    """
+    from dispatch.attention.bindings import validate_tuning_attention_tensors
+    from kernels.common.attention_unified import (
+        auto_launch_path,
+        prepare_unified_attention_torch,
+        run_unified_attention_torch,
+    )
+
+    problem = _unified_problem(request, sum(shapes.lens_q))
+    arguments = {
+        "problem": problem,
+        **{
+            n: arrays[n]
+            for n in ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k", "block_table")
+        },
+        "softmax_scale": scalars["softmax_scale"],
+        "softcap": scalars.get("softcap", 0.0),
+        "k_scale": scalars.get("k_scale", 1.0),
+        "v_scale": scalars.get("v_scale", 1.0),
+        "sinks": arrays.get("sinks"),
+        "lse": arrays.get("lse"),
+        "backend": "auto",
+        "stream": 0,
+    }
+    # The checks hipDNN's unified binding runs: shapes, dtypes, strides, and
+    # the table / length / offset contents. Once, outside the timed loop.
+    validate_tuning_attention_tensors(problem, arrays, validate_contents=True)
+    path = auto_launch_path(problem, request.arch)
+    if path == "3d":
+        execution = prepare_unified_attention_torch(**arguments)
+        return (lambda: execution.launch()), execution.close, path
+
+    def launch() -> None:
+        run_unified_attention_torch(**arguments)
+
+    return launch, None, path
+
+
+def _bound_launch(abi, result, request, shapes, arrays, scalars):
+    """A candidate's own ``bind_torch`` over the uploaded arrays."""
+    tensors: dict[str, Any] = dict(arrays)
+    kwargs = dict(scalars, stream=0)
+    if abi == "unified_tuned":
+        tensors["problem"] = _unified_problem(request, sum(shapes.lens_q))
+    elif abi == "dense":
+        kwargs["scale"] = kwargs.pop("softmax_scale")
+        kwargs.pop("softcap", None)
+    binding = result.bind_torch(tensors, **kwargs)
+
+    def launch() -> None:
+        binding.launch(stream=0)
+
+    return launch
+
+
+def _run_bwd(
+    tailored: Tailored,
+    shapes: LogicalShapes,
+    given: Mapping[str, Any],
+    fwd: DirectionRun | None,
+    *,
+    seed: int,
+    iters: int,
+    warmup: int,
+    batches: int,
+) -> DirectionRun:
+    from dispatch.attention_bwd.registry import (
+        check_attention_bwd_tensors,
+        dispatch_attention_bwd,
+        launch_attention_bwd,
+    )
+    from kernels.common.attention_bwd_run import WORKSPACE_ALIGN
+    from rocke.runtime.device_array import DeviceArray
+
+    spec, request = _owner(tailored), tailored.request
+    _bwd_runnable(tailored)
+    have = dict(fwd.outputs) if fwd is not None else {}
+    have.update({k: v for k, v in given.items() if v is not None})
+    dtype = _doc_dtype(spec)
+    logical = _inputs(
+        shapes, have, {"q": dtype, "k": dtype, "v": dtype, "do": dtype},
+        seed=seed + 1,
+    )  # fmt: skip
+    if have.get("out") is None or have.get("lse") is None:
+        band = (
+            request_reference_band(tailored)
+            if isinstance(spec, RequestDoc)
+            else reference_band(spec)
+        )
+        o, lse = _reference_fwd(spec, shapes, logical, tailored.scale, band=band)
+        have.setdefault("out", shapes.from_tokens(o.astype(np.float32), "out"))
+        have.setdefault("lse", shapes.lse_from_tokens(lse.astype(np.float32)))
+    for name in ("out", "lse"):
+        got = np.asarray(have[name], dtype=np.float32)
+        if got.shape != shapes.shape(name):
+            raise ValueError(
+                f"tensors[{name!r}]: shape {got.shape}, want {shapes.shape(name)}"
+            )
+    logical["out"] = round_to(np.asarray(have["out"], np.float32), dtype)
+    logical["lse"] = np.asarray(have["lse"], dtype=np.float32)
+    bufs = bwd_buffers(spec, shapes, request.problem, logical)
+    result = dispatch_attention_bwd(request)
+    check_attention_bwd_tensors(result, bwd_tensor_meta(bufs))
+    arrays = {n: b.upload() for n, b in bufs.items()}
+    ws_bytes = int(result.spec.workspace_bytes)
+    workspace = DeviceArray.zeros((ws_bytes + WORKSPACE_ALIGN,), "u8")
+    base = workspace.data_ptr()
+    ws_ptr = base + (-base) % WORKSPACE_ALIGN
+    ptrs = {n: int(a.data_ptr()) for n, a in arrays.items()}
+    cache: dict = {}
+    launched: list = []
+
+    def launch() -> None:
+        launched[:] = launch_attention_bwd(
+            result,
+            tensors=ptrs,
+            workspace=ws_ptr,
+            workspace_size=ws_bytes,
+            stream=0,
+            cache=cache,
+        )
+
+    launch()
+    _sync()
+    grads = {}
+    for name, role in (("dq", "dq"), ("dk", "dk"), ("dv", "dv")):
+        values = _decode(_raw_view(arrays[role]), bufs[role].dtype)
+        if not (shapes.varlen or shapes.layout == "bhsd"):
+            values = values.transpose(0, 2, 1, 3)  # [B, H, S, D] -> bshd
+        grads[name] = np.ascontiguousarray(values)
+    us, samples = _time(launch, iters=iters, warmup=warmup, batches=batches)
+    return DirectionRun(
+        direction="bwd",
+        candidate=result.candidate.name,
+        algorithm=result.candidate.algorithm,
+        path=result.candidate.algorithm,
+        kernels=tuple(str(k) for k in launched),
+        us=us,
+        samples_us=samples,
+        max_abs={},
+        tolerance={},
+        passed=None,
+        outputs=dict(logical, **grads),
+    )
+
+
+def _raw_view(array) -> np.ndarray:
+    from rocke.runtime.device_array import host_values
+
+    return host_values(array)
+
+
+# --------------------------------------------------------------------------
+# Reference
+# --------------------------------------------------------------------------
+
+
+def reference_band(spec: AttentionSpec) -> dict[str, Any]:
+    """The spec's mask as :func:`rocke.numeric.sdpa_reference` bounds: the
+    backward requests' band (:func:`.tailor_bwd.bwd_band_fields`, the one place
+    the spec's window converts), with ``top_left`` for its alignment."""
+    band = bwd_band_fields(spec.mask)
+    return {
+        "left_bound": band["left_bound"],
+        "right_bound": band["right_bound"],
+        "top_left": not band["bottom_right"],
+    }
+
+
+def request_reference_band(tailored: Tailored) -> dict[str, Any]:
+    """The Form B request's own band as :func:`rocke.numeric.sdpa_reference` bounds."""
+    req = tailored.request
+    if tailored.direction == "fwd":
+        from dispatch.attention.common import Alignment
+        from rocke.numeric.sdpa_reference import hipdnn_left_to_window
+
+        from .explain import _asked_band_for_request
+
+        band = _asked_band_for_request(req)
+        return {
+            "left_bound": hipdnn_left_to_window(
+                -1 if band.left_bound is None else band.left_bound
+            ),
+            "right_bound": -1 if band.right_bound is None else int(band.right_bound),
+            "top_left": band.alignment is Alignment.TOP_LEFT,
+        }
+    problem = req.problem
+    if hasattr(problem, "resolved_band"):
+        left, right, bottom_right = problem.resolved_band()
+    else:
+        left, right, bottom_right = (
+            int(problem.left_bound),
+            int(problem.right_bound),
+            bool(problem.bottom_right),
+        )
+    return {
+        "left_bound": int(left),
+        "right_bound": int(right),
+        "top_left": not bool(bottom_right),
+    }
+
+
+def _reference_fwd(spec, shapes, logical, scale, *, band=None):
+    """Float64 ``(O [Tq, Hq, Dv], LSE [Tq, Hq])`` of the logical inputs."""
+    from rocke.numeric.sdpa_reference import sdpa_reference
+
+    sinks = logical.get("sinks")
+    softcap = _doc_softcap(spec)
+    if band is None:
+        band = reference_band(spec)
+    return sdpa_reference(
+        shapes.tokens(logical["q"], "q"),
+        shapes.tokens(logical["k"], "k"),
+        shapes.tokens(logical["v"], "v"),
+        scale=scale,
+        q_offsets=shapes.cu_q,
+        kv_offsets=shapes.cu_kv,
+        softcap=0.0 if softcap is None else float(softcap),
+        sinks=None if sinks is None else np.asarray(sinks, np.float64),
+        **band,
+    )
+
+
+def max_abs_error(got: np.ndarray, want: np.ndarray) -> float:
+    """Largest ``|got - want|`` over the reference's finite cells; ``inf`` when
+    a finite reference cell is not finite in ``got``, or a cell the reference
+    leaves non-finite (an empty row's ``-inf`` LSE) holds anything else in
+    ``got`` (a finite value, NaN or ``+inf``)."""
+    got = np.asarray(got, np.float64)
+    want = np.asarray(want, np.float64)
+    finite = np.isfinite(want)
+    if not np.isfinite(got[finite]).all():
+        return float("inf")
+    if not (got[~finite] == want[~finite]).all():
+        return float("inf")
+    if not finite.any():
+        return 0.0
+    return float(np.abs(got[finite] - want[finite]).max())
+
+
+def error_stats(got: np.ndarray, want: np.ndarray) -> tuple[float, float, float]:
+    """``(max, mean, rms)`` of ``|got - want|`` over the reference's finite cells
+    (all ``inf`` when the finite cells differ, as :func:`max_abs_error`)."""
+    largest = max_abs_error(got, want)
+    if not math.isfinite(largest):
+        return largest, largest, largest
+    got = np.asarray(got, np.float64)
+    want = np.asarray(want, np.float64)
+    finite = np.isfinite(want)
+    if not finite.any():
+        return 0.0, 0.0, 0.0
+    diff = np.abs(got[finite] - want[finite])
+    return largest, float(diff.mean()), float(np.sqrt((diff * diff).mean()))
+
+
+def _lse_check(got: np.ndarray, want: np.ndarray) -> tuple[bool, float]:
+    """``(passed, bound)`` of the per-element LSE check (:func:`lse_bounds`);
+    ``bound`` is the one of the cell nearest to (or furthest past) its bound."""
+    got = np.asarray(got, np.float64)
+    want = np.asarray(want, np.float64)
+    if not math.isfinite(max_abs_error(got, want)):
+        return False, float(_LSE_TOLERANCE[0])
+    finite = np.isfinite(want)
+    if not finite.any():
+        return True, float(_LSE_TOLERANCE[0])
+    err = np.abs(got[finite] - want[finite])
+    bounds = lse_bounds(want[finite])
+    worst = int(np.argmax(err / bounds))
+    return bool((err <= bounds).all()), float(bounds[worst])
+
+
+def _dead_query_rows(
+    spec: AttentionSpec | RequestDoc,
+    shapes: LogicalShapes,
+    *,
+    band: Mapping[str, Any] | None = None,
+) -> np.ndarray:
+    """``[Tq]`` bool: the query rows the mask leaves no key (none with sinks,
+    whose logit every row sees); :func:`rocke.numeric.sdpa_reference`'s band."""
+    if _doc_sinks(spec):
+        return np.zeros(sum(shapes.lens_q), dtype=bool)
+    if band is None:
+        band = reference_band(spec)  # type: ignore[arg-type]
+    left, right = band["left_bound"], band["right_bound"]
+    rows = []
+    for lq, lkv in zip(shapes.lens_q, shapes.lens_kv):
+        pos = np.arange(lq) + (0 if band["top_left"] else lkv - lq)
+        first = np.zeros(lq, dtype=np.int64) if left < 0 else np.maximum(pos - left, 0)
+        last = np.full(lq, lkv - 1) if right < 0 else np.minimum(pos + right, lkv - 1)
+        rows.append(first > last)
+    return np.concatenate(rows) if rows else np.zeros(0, dtype=bool)
+
+
+def row_problems(
+    name: str,
+    got: np.ndarray,
+    want: np.ndarray,
+    tol: tuple[float, float],
+    max_kv: int,
+    direction: str,
+    dead: np.ndarray | None = None,
+) -> list[str]:
+    """The per-row checks of ``compare_bwd`` on ``[T, H, D]`` token rows: each
+    ``(token, head)`` row's ``max_D|got - want| <= atol + r * max(max_D|want|,
+    f * max|want|)``, and ``|got| <= atol`` in the ``dead`` (fully masked)
+    token rows. Empty when both hold."""
+    atol, rtol = tol
+    r = _relative(rtol, max_kv, direction)
+    got = np.asarray(got, np.float64)
+    want = np.asarray(want, np.float64)
+    if got.size == 0 or not np.isfinite(got).all() or not np.isfinite(want).all():
+        return []  # non-finite cells already fail max_abs_error
+    out = []
+    if dead is not None and dead.any():
+        worst = float(np.abs(got[dead]).max())
+        if worst > atol:
+            out.append(
+                f"{name}: fully masked rows are not zero (max |{name}| {worst:.3g} "
+                f"> {atol:.3g})"
+            )
+    diff = np.abs(got - want).max(axis=-1)
+    scale = np.abs(want).max(axis=-1)
+    bound = atol + r * np.maximum(scale, _ROW_FLOOR * float(scale.max()))
+    bad = diff > bound
+    if bad.any():
+        token, head = np.unravel_index(int(np.argmax(diff / bound)), diff.shape)
+        out.append(
+            f"{name}: {int(bad.sum())} of {bad.size} rows past their bound, worst "
+            f"row {token} head {head}: {diff[token, head]:.3g} > "
+            f"{bound[token, head]:.3g}"
+        )
+    return out
+
+
+def _checked(
+    run: DirectionRun,
+    pairs: Mapping[str, tuple[np.ndarray, np.ndarray]],
+    tol: tuple[float, float],
+    max_kv: int,
+    direction: str,
+    dead: Mapping[str, np.ndarray] | None = None,
+) -> DirectionRun:
+    """``run`` with each output's error, bound and verdict: O and the gradients
+    against :func:`tolerance_bound` and :func:`row_problems`, the LSE cell by
+    cell (:func:`lse_bounds`; its reported bound is the worst cell's)."""
+    stats = {name: error_stats(got, want) for name, (got, want) in pairs.items()}
+    bounds, problems = {}, []
+    for name, (got, want) in pairs.items():
+        if name == "lse":
+            ok, bounds[name] = _lse_check(got, want)
+            if not ok:
+                problems.append("lse: a cell is past its bound or -inf differs")
+            continue
+        bounds[name] = tolerance_bound(want, tol, max_kv, direction)
+        if not stats[name][0] <= bounds[name]:
+            problems.append(
+                f"{name}: max_abs {stats[name][0]:.3g} > {bounds[name]:.3g}"
+            )
+            continue
+        problems += row_problems(
+            name, got, want, tol, max_kv, direction, (dead or {}).get(name)
+        )
+    return dataclasses.replace(
+        run,
+        max_abs={n: s[0] for n, s in stats.items()},
+        mean_err={n: s[1] for n, s in stats.items()},
+        rms_err={n: s[2] for n, s in stats.items()},
+        tolerance=bounds,
+        passed=not problems,
+        problems=tuple(problems),
+    )
+
+
+def _check_fwd(spec, shapes, run: DirectionRun, scale, *, band=None) -> DirectionRun:
+    out = run.outputs
+    o_ref, lse_ref = _reference_fwd(spec, shapes, out, scale, band=band)
+    pairs = {"out": (shapes.tokens(out["out"], "out"), o_ref)}
+    if "lse" in out:
+        pairs["lse"] = (shapes.lse_tokens(out["lse"]), lse_ref)
+    dead = {"out": _dead_query_rows(spec, shapes, band=band)}
+    return _checked(run, pairs, default_tolerance(spec), shapes.max_kv, "fwd", dead)
+
+
+def _check_bwd(spec, shapes, run: DirectionRun, scale, *, band=None) -> DirectionRun:
+    from rocke.numeric.sdpa_reference import sdpa_reference_bwd
+
+    out = run.outputs
+    if band is None:
+        band = reference_band(spec)
+    ref = sdpa_reference_bwd(
+        shapes.tokens(out["q"], "q"),
+        shapes.tokens(out["k"], "k"),
+        shapes.tokens(out["v"], "v"),
+        shapes.tokens(out["out"], "out"),
+        shapes.tokens(out["do"], "do"),
+        shapes.lse_tokens(out["lse"]),
+        scale=scale,
+        q_offsets=shapes.cu_q,
+        kv_offsets=shapes.cu_kv,
+        **band,
+    )
+    pairs = {
+        name: (shapes.tokens(out[name], name), want)
+        for name, want in (("dq", ref.dq), ("dk", ref.dk), ("dv", ref.dv))
+    }
+    dead = {"dq": _dead_query_rows(spec, shapes, band=band)}
+    return _checked(run, pairs, default_tolerance(spec), shapes.max_kv, "bwd", dead)
+
+
+# --------------------------------------------------------------------------
+# Entry point
+# --------------------------------------------------------------------------
+
+
+def _given_tensors(
+    spec: AttentionSpec | RequestDoc, directions: set[str], tensors: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``tensors`` as a dict; ``ValueError`` for a name the run does not read
+    (a typo, ``sinks`` on a spec without sinks, a backward input on a forward
+    run) or a ``None`` value, which would otherwise be replaced by random data."""
+    allowed = {"q", "k", "v"}
+    if _doc_sinks(spec):
+        allowed.add("sinks")
+    if "bwd" in directions:
+        allowed |= {"do", "out", "lse"}
+    for name, value in tensors.items():
+        if name not in allowed:
+            raise ValueError(
+                f"tensors[{name!r}]: not an input of this run (it reads "
+                f"{', '.join(sorted(allowed))})"
+            )
+        if value is None:
+            raise ValueError(f"tensors[{name!r}]: None (leave it out for random data)")
+    return dict(tensors)
+
+
+def _check_device(
+    spec: AttentionSpec | RequestDoc, arch: str | None, num_cus: int | None
+) -> None:
+    """:class:`SpecError` unless the target arch is the local device's: the
+    launchers resolve their path from the device, so a run tailored for
+    another arch would report a kernel that did not run."""
+    if isinstance(spec, RequestDoc):
+        resolved = resolve_request_target(spec, arch=arch, num_cus=num_cus)
+        target = (
+            resolved.fwd.request.arch
+            if resolved.fwd is not None
+            else resolved.bwd.request.arch  # type: ignore[union-attr]
+        )
+    else:
+        target, _ = resolve_target(spec, arch, num_cus)
+    device = detected_arch()
+    if device is None:
+        raise SpecError(
+            "target.arch",
+            f"{target}: run() launches on the local GPU and found none; "
+            "use explain() for an arch without a device",
+        )
+    if target != device:
+        raise SpecError(
+            "target.arch",
+            f"{target}: run() launches on the local device ({device}); "
+            "use explain() for another arch",
+        )
+
+
+def run(
+    spec: AttentionSpec | RequestDoc,
+    tensors: Mapping[str, Any] | None = None,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    check: bool = False,
+    iters: int = 0,
+    warmup: int = 3,
+    batches: int = 1,
+    seed: int | None = None,
+    directions: Iterable[str] | None = None,
+) -> dict[str, DirectionRun]:
+    """Launch every direction ``spec`` (Form A or Form B) runs; ``{"fwd": ..., "bwd": ...}``."""
+    from .explain import explain
+
+    if seed is None:
+        seed = spec.inputs.seed if spec.inputs and spec.inputs.seed is not None else 0
+    for name, value, least in (("iters", iters, 0), ("warmup", warmup, 0),
+                               ("batches", batches, 1), ("seed", seed, 0)):  # fmt: skip
+        if type(value) is not int or value < least:  # a bool is not a count
+            raise ValueError(f"{name}: {value!r}, want an int >= {least}")
+    _not_runnable(spec)
+    shapes = (
+        request_shapes(spec) if isinstance(spec, RequestDoc) else logical_shapes(spec)
+    )
+    if isinstance(directions, str):
+        raise SpecError(
+            "directions", f"{directions!r}: give a list of block names, not a string"
+        )
+    wanted = set(spec.directions if directions is None else directions)
+    if not wanted:
+        raise SpecError("directions", "must name at least one block")
+    unknown = wanted - set(spec.directions)
+    if unknown:
+        raise SpecError("directions", f"{sorted(unknown)}: the spec has no such block")
+    given = _given_tensors(spec, wanted, tensors or {})
+    _check_device(spec, arch, num_cus)
+    for direction, info in explain(spec, arch=arch, num_cus=num_cus).items():
+        if direction in wanted and not info["supported"]:
+            raise SpecError(direction, info["reason"])
+    tailored = {
+        d: t for d, t in tailor(spec, arch=arch, num_cus=num_cus).items() if d in wanted
+    }
+    # Refuse what cannot launch before launching anything.
+    selection = _fwd_selection(tailored["fwd"], shapes) if "fwd" in tailored else None
+    if "bwd" in tailored:
+        _bwd_runnable(tailored["bwd"])
+    results: dict[str, DirectionRun] = {}
+    if "fwd" in tailored:
+        res = _run_fwd(
+            tailored["fwd"],
+            shapes,
+            given,
+            seed=seed,
+            iters=iters,
+            warmup=warmup,
+            batches=batches,
+            selection=selection,
+        )
+        if check:
+            band = (
+                request_reference_band(tailored["fwd"])
+                if isinstance(spec, RequestDoc)
+                else reference_band(spec)
+            )
+            res = _check_fwd(spec, shapes, res, tailored["fwd"].scale, band=band)
+        results["fwd"] = res
+    if "bwd" in tailored:
+        res = _run_bwd(
+            tailored["bwd"], shapes, given, results.get("fwd"),
+            seed=seed, iters=iters, warmup=warmup, batches=batches,
+        )  # fmt: skip
+        if check:
+            band = (
+                request_reference_band(tailored["bwd"])
+                if isinstance(spec, RequestDoc)
+                else reference_band(spec)
+            )
+            res = _check_bwd(spec, shapes, res, tailored["bwd"].scale, band=band)
+        results["bwd"] = res
+    return results

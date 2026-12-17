@@ -18,6 +18,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .request_input import RequestDoc, RequestRuntime, resolve_request_target
 from .spec import AttentionSpec, SpecError
 from .tailor_bwd import tailor_bwd
 from .tailor_fwd import fwd_declines, tailor_fwd
@@ -36,6 +37,7 @@ __all__ = [
     "explain_fwd",
     "explain_hipdnn_bwd",
     "explain_hipdnn_fwd",
+    "kernel_name",
     "supports",
     "supports_bwd",
     "supports_fwd",
@@ -66,12 +68,14 @@ def _explain(
     declines: Sequence[str] = (),
     check=None,
     selected,
+    form: str = "spec",
+    filled: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The explain dict both directions share.
 
     ``registry`` / ``dispatch``: the direction's registry and dispatcher.
-    ``declines``: spec features the request cannot carry (forward only, also
-    listed under ``declines``). ``check(result)``: a decline reason for a
+    ``declines``: spec features the request cannot carry (forward Form A only,
+    also listed under ``declines``). ``check(result)``: a decline reason for a
     dispatched result, or ``None``. ``selected(result)``: the ``selected``
     entry.
     """
@@ -80,7 +84,10 @@ def _explain(
         "target": {"arch": req.arch, "num_cus": num_cus},
         "request": _plain(req.normalized()),
     }
-    if direction == "fwd":
+    if form == "request":
+        out["form"] = "request"
+        out["filled"] = list(filled)
+    elif direction == "fwd":
         out["declines"] = list(declines)
     declared = registry.for_arch(req.arch)
     out["candidates"] = [
@@ -135,36 +142,36 @@ def _bwd_selected(result) -> dict[str, Any]:
 
 
 def explain_bwd(
-    spec: AttentionSpec,
+    spec: AttentionSpec | RequestDoc,
     *,
     arch: str | None = None,
     num_cus: int | None = None,
     unsupported: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """How the backward dispatcher treats ``spec``, as a JSON-ready dict.
-
-    Keys: ``direction`` (``"bwd"``), ``target`` (``arch``, ``num_cus``),
-    ``request`` (the tailored request, normalized), ``supported``, ``reason``
-    (``"ok"`` or the decline, led by the backward predicate's reason code),
-    ``candidates`` (every candidate declared for the arch with its verdict), and
-    when supported ``selected``: the candidate, its algorithm, the plan's route
-    and route tag, the kernel id and the dispatcher's explanation lines.
-
-    ``unsupported`` is the ``key: reason`` list a translation into the spec
-    returned (:func:`.from_hipdnn.spec_from_hipdnn_bwd`): fields of the source
-    the spec could not hold. A non-empty list is a decline, reported as
-    ``unsupported`` and in ``reason``; the candidates are still listed. For a
-    hipDNN node, :func:`explain_hipdnn_bwd` does the translation and passes
-    the list on, so it cannot be forgotten.
-
-    A spec the request cannot carry raises :class:`SpecError`; a spec the
-    kernels decline is reported, not raised.
-    """
+    """How the backward dispatcher treats ``spec`` (Form A or Form B), as a JSON-ready dict."""
     from dispatch.attention_bwd.registry import (
         ATTENTION_BWD_REGISTRY,
         dispatch_attention_bwd,
     )
 
+    if isinstance(spec, RequestDoc):
+        if spec.bwd is None:
+            raise SpecError("bwd", "the request document has no backward entry")
+        resolved = resolve_request_target(spec, arch=arch, num_cus=num_cus)
+        entry = resolved.bwd
+        assert entry is not None
+        req = entry.request
+        return _explain(
+            "bwd",
+            req,
+            req.problem.num_cus,
+            registry=ATTENTION_BWD_REGISTRY,
+            dispatch=dispatch_attention_bwd,
+            unsupported=unsupported,
+            selected=_bwd_selected,
+            form="request",
+            filled=entry.filled,
+        )
     req = tailor_bwd(spec, arch=arch, num_cus=num_cus)
     return _explain(
         "bwd",
@@ -178,7 +185,7 @@ def explain_bwd(
 
 
 def supports_bwd(
-    spec: AttentionSpec,
+    spec: AttentionSpec | RequestDoc,
     *,
     arch: str | None = None,
     num_cus: int | None = None,
@@ -286,6 +293,54 @@ def _computed_band(result):
     return computed_band(req)
 
 
+def _asked_band_for_request(req):
+    """The mathematical band a Form B forward ``AttentionRequest`` asks for,
+    without arch-specific kernel-gap rewrites (so e.g. ``NO_MASK`` on gfx942
+    stays full attention and triggers the ``mask:`` refusal when unified
+    kernels compute bottom-right causal)."""
+    from dispatch.attention import AttentionMaskType
+    from dispatch.attention.common import Alignment, AttentionBand
+    from rocke.numeric.sdpa_reference import window_to_hipdnn_left
+
+    explicit_window = (
+        req.window_left is not None
+        or (req.window_right is not None and int(req.window_right) >= 0)
+        or bool(req.window_bottom_right)
+    )
+    if explicit_window:
+        left = (
+            None
+            if req.window_left is None
+            else window_to_hipdnn_left(int(req.window_left))
+        )
+        right = (
+            None
+            if req.window_right is None or int(req.window_right) < 0
+            else int(req.window_right)
+        )
+        align = (
+            Alignment.BOTTOM_RIGHT
+            if bool(req.window_bottom_right)
+            else Alignment.TOP_LEFT
+        )
+        return AttentionBand(left, right, align)
+    mask_type = AttentionMaskType(req.mask_type)
+    left = int(req.sliding_window) if int(req.sliding_window) > 0 else None
+    if mask_type == AttentionMaskType.TOP_LEFT_CAUSAL:
+        return AttentionBand(left, 0, Alignment.TOP_LEFT)
+    if mask_type == AttentionMaskType.BOTTOM_RIGHT_CAUSAL:
+        return AttentionBand(left, 0, Alignment.BOTTOM_RIGHT)
+    right = None if int(req.right_bound) < 0 else int(req.right_bound)
+    align = (
+        Alignment.TOP_LEFT
+        if req.diagonal_alignment is None
+        else Alignment(int(req.diagonal_alignment))
+    )
+    if left is None and right is None:
+        return AttentionBand(None, None, Alignment.BOTTOM_RIGHT)
+    return AttentionBand(left, right, align)
+
+
 def _band_refusal(spec: AttentionSpec, result) -> str | None:
     """Why the selected kernel would keep other keys than ``spec.mask`` names
     (the check rocKE's Python ``dispatch.sdpa`` gates make with
@@ -307,8 +362,31 @@ def _band_refusal(spec: AttentionSpec, result) -> str | None:
     )
 
 
-def _kernel_name(result, path: str) -> str:
-    """The kernel the selected candidate launches.
+def _request_band_refusal(req, runtime: RequestRuntime | None, result) -> str | None:
+    """Same band check as :func:`_band_refusal`, using a Form B request's own band."""
+    from dispatch.sdpa.bind_shared import band_text, keeps_band_keys
+
+    asked, band = _asked_band_for_request(req), _computed_band(result)
+    fixed_lengths = req.layout not in ("ragged", "paged") and not (
+        runtime is not None and runtime.layout in ("ragged", "paged", "paged_varlen")
+    )
+    if keeps_band_keys(
+        asked,
+        band,
+        req.seqlen_q,
+        req.seqlen_k,
+        fixed_lengths=fixed_lengths,
+    ):
+        return None
+    return (
+        f"mask: {result.candidate.name} on {result.request.arch} computes "
+        f"{band_text(band)} for the request's {band_text(asked)}"
+    )
+
+
+def kernel_name(result, path: str) -> str:
+    """The kernel a forward dispatch result launches on ``path`` (what
+    ``explain`` reports as ``selected.kernel`` and ``run`` as ``kernels``).
 
     The generic unified route (``attention_unified_2d`` / ``_3d``) has no
     launcher of its own: its callers run ``run_unified_attention_torch`` with
@@ -353,37 +431,41 @@ def _fwd_selected(result) -> dict[str, Any]:
         "algorithm": result.candidate.algorithm,
         "spec_id": result.candidate.spec_id,
         "path": path,
-        "kernel": _kernel_name(result, path),
+        "kernel": kernel_name(result, path),
         "kernel_id": _plain(dataclasses.asdict(result.kernel_id)),
         "explanation": list(result.explanation),
     }
 
 
 def explain_fwd(
-    spec: AttentionSpec,
+    spec: AttentionSpec | RequestDoc,
     *,
     arch: str | None = None,
     num_cus: int | None = None,
     unsupported: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """How the forward dispatcher treats ``spec``, as a JSON-ready dict.
-
-    The keys of :func:`explain_bwd`, plus ``declines`` (spec features no
-    forward kernel implements, e.g. ``dropout``). ``selected`` holds the
-    candidate, algorithm, ``spec_id``, the dispatcher's unified ``path``
-    (``"2d"`` / ``"3d"``, ``""`` for a standalone kernel), the ``kernel`` the
-    launch runs (for the generic unified route, the one
-    ``run_unified_attention_torch``'s ``auto`` route picks, which may differ
-    from ``path``: e.g. FP8 K/V prefill without a tiled 2D kernel runs
-    split-KV), the kernel id and the dispatcher's explanation lines.
-
-    A dispatched kernel that would keep other keys than the spec's mask (e.g.
-    the arches whose unified kernels are bottom-right causal only) is a
-    ``mask:`` decline. ``unsupported`` is the list a translation into the spec
-    returned (:func:`.from_hipdnn.spec_from_hipdnn`).
-    """
+    """How the forward dispatcher treats ``spec`` (Form A or Form B), as a JSON-ready dict."""
     from dispatch.attention import ATTENTION_REGISTRY, dispatch_attention
 
+    if isinstance(spec, RequestDoc):
+        if spec.fwd is None:
+            raise SpecError("fwd", "the request document has no forward entry")
+        resolved = resolve_request_target(spec, arch=arch, num_cus=num_cus)
+        entry = resolved.fwd
+        assert entry is not None
+        req = entry.request
+        return _explain(
+            "fwd",
+            req,
+            req.num_cus or None,
+            registry=ATTENTION_REGISTRY,
+            dispatch=dispatch_attention,
+            unsupported=unsupported,
+            check=lambda result: _request_band_refusal(req, entry.runtime, result),
+            selected=_fwd_selected,
+            form="request",
+            filled=entry.filled,
+        )
     req = tailor_fwd(spec, arch=arch, num_cus=num_cus)
     return _explain(
         "fwd",
@@ -399,7 +481,7 @@ def explain_fwd(
 
 
 def supports_fwd(
-    spec: AttentionSpec,
+    spec: AttentionSpec | RequestDoc,
     *,
     arch: str | None = None,
     num_cus: int | None = None,
@@ -418,7 +500,7 @@ _EXPLAIN = {"fwd": explain_fwd, "bwd": explain_bwd}
 
 
 def explain(
-    spec: AttentionSpec,
+    spec: AttentionSpec | RequestDoc,
     *,
     arch: str | None = None,
     num_cus: int | None = None,
@@ -433,7 +515,7 @@ def explain(
 
 
 def supports(
-    spec: AttentionSpec,
+    spec: AttentionSpec | RequestDoc,
     *,
     arch: str | None = None,
     num_cus: int | None = None,
