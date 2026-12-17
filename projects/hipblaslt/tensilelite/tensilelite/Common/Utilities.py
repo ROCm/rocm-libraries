@@ -334,11 +334,6 @@ def plsinStoreScope(kernel) -> bool:
     return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
 
 
-def swizzledFp6DepthUFitsLoadImmediate(depthU) -> bool:
-    """Whether every K step of a pre-shuffled fp6 DepthU fits a load's 12-bit immediate."""
-    return (depthU // SWIZZLE_FP6_BLOCK_K - 1) * SWIZZLE_FP6_BLOCK_BYTES <= SWIZZLE_DTL_OFFSET12_MAX
-
-
 def isSubtileSwizzledFp6Tensor(kernel, tc) -> bool:
     """Whether operand tc is a pre-shuffled (SwizzleTensor) fp6 tensor read by the subtile path."""
     try:
@@ -875,26 +870,35 @@ def swizzleGeometry(solution, tc: str) -> dict:
     bpe       = solution["ProblemType"][f"DataType{tc}"].numBytes()
     miInput   = solution[f"MIInputPerThread{tc}"]
     miMorN    = solution["MatrixInstM"] if tc == "A" else solution["MatrixInstN"]
-    # Pack several MI steps into one load when one operand is narrower than a dwordx4.
-    packK     = max(1, int(SWIZZLE_LOAD_BYTES // (miInput * bpe)))
-    miOperand = miInput * packK
-    # Elements the host pre-swizzle vectorises over per lane: half a dwordx4.
-    miKv      = max(1, int(SWIZZLE_LOAD_BYTES // 2 // bpe))
-    laneSize  = min(miOperand, int(SWIZZLE_LOAD_BYTES // bpe))
+    is6bit    = solution["ProblemType"][f"DataType{tc}"].is6bitFloat()
+    if is6bit:
+        # A 6-bit lane (24 B) is not built from dwordx4 pieces: a block row is one
+        # lane's whole operand.
+        packK = 1
+        miOperand = miKv = laneSize = miInput
+    else:
+        # Pack several MI steps into one load when one operand is narrower than a dwordx4.
+        packK     = max(1, int(SWIZZLE_LOAD_BYTES // (miInput * bpe)))
+        miOperand = miInput * packK
+        # Elements the host pre-swizzle vectorises over per lane: half a dwordx4.
+        miKv      = max(1, int(SWIZZLE_LOAD_BYTES // 2 // bpe))
+        laneSize  = min(miOperand, int(SWIZZLE_LOAD_BYTES // bpe))
     # Elements the wave holds vs. distinct elements the instruction consumes.
     dupFactor = max(1, (solution["WavefrontSize"] * miInput) // (miMorN * solution["MatrixInstK"]))
     lanesUsed = solution["WavefrontSize"] // dupFactor
+    swizzleK  = max(1, lanesUsed // miMorN) * laneSize
     return {
         "packK":        packK,
         "laneSize":     laneSize,
-        "swizzleK":     max(1, lanesUsed // miMorN) * laneSize,
+        "swizzleK":     swizzleK,
         # K granularity the host pre-swizzle pads to before reshaping.  It packs
         # SWIZZLE_LOAD_BYTES per lane out of miKv-element vectors, so the step is
         # miInput * SWIZZLE_LOAD_BYTES / (miKv * bpe) elements.  This is the
         # pre-shuffled 16-row block stride and is not swizzleK, which covers a
         # whole wave and is larger; rounding K to swizzleK instead puts every
         # block after the first at the wrong offset.
-        "layoutK":      int(miInput * SWIZZLE_LOAD_BYTES // (miKv * bpe)),
+        # A 6-bit block is the MFMA's K, padded to as a whole.
+        "layoutK":      swizzleK if is6bit else int(miInput * SWIZZLE_LOAD_BYTES // (miKv * bpe)),
         "lanesUsed":    lanesUsed,
         "dupFactor":    dupFactor,
         "loadsPerLane": miOperand // laneSize,

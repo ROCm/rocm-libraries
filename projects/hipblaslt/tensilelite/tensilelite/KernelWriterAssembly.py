@@ -118,7 +118,7 @@ from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgp
 from .OccupancyMeasure import compute_occupancy_from_asm_source, _arch_caps_for_kernel
 from .Common.DebugInstrMask import applyDebugDisableInstrMask
 from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
-from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, isSubtileSwizzledFp6Tensor, plsinStoreScope, SWIZZLE_BLOCK_ROWS, SWIZZLE_FP6_BLOCK_BYTES, SWIZZLE_FP6_BLOCK_K
+from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, isSubtileSwizzledFp6Tensor, plsinStoreScope, SWIZZLE_BLOCK_ROWS, SWIZZLE_FP6_BLOCK_BYTES, SWIZZLE_FP6_BLOCK_K
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
@@ -7756,10 +7756,7 @@ class KernelWriterAssembly(KernelWriter):
       # not the per-wave swizzleK block.  They differ whenever swizzleK > one
       # operand -- 32 against 8 for gfx942 f16 -- so the classic path keeps
       # swizzleK, which is the granularity its own host layout pads to.
-      if isSubtileSwizzledFp6Tensor(kernel, tc):
-        alignK = SWIZZLE_FP6_BLOCK_K
-      else:
-        alignK = tP["swizzleLayoutK"] if isSubtileSwizzledMxf4Tensor(kernel, tc) else tP["swizzleK"]
+      alignK = tP["swizzleLayoutK"] if isSubtileSwizzledTensor(kernel, tc) else tP["swizzleK"]
       module.addModuleAsFlatItems(self.setTo(strideName, "SizeL"))
       module.addModuleAsFlatItems(self.alignTo(strideName, strideName, alignK))
 
