@@ -12,7 +12,7 @@ from rocisa import instruction as I
 from rocisa.code import Macro, Module, RegSet, SrdUpperValue, StructuredModule, TextBlock, ValueSet
 from rocisa.container import (GLOBALModifiers, Holder, RegName, accvgpr, mgpr, replaceHolder,
                               sgpr, vgpr)
-from rocisa.enum import InstType
+from rocisa.enum import HighBitSel, InstType
 from rocisa.functions import ArgumentLoader
 
 pytestmark = pytest.mark.usefixtures("use_isa")
@@ -100,6 +100,23 @@ def test_replace_holder():
     # A named holder keeps its name and gains the base as an offset.
     inst = I.VMovB32(dst=vgpr(Holder(name="Tmp")), src=1)
     assert str(replaceHolder(inst, 20)) == "v_mov_b32 v[vgprTmp+20], 1\n"
+
+
+def test_replace_holder_retains_shared_operands_across_repeated_replacements():
+    holder = vgpr(Holder(idx=2))
+    holder.setHalfSelect(HighBitSel.HIGH)
+    add = I.VAddU32(dst=holder, src0=holder, src1=1)
+    load = I.DSLoadB32(dst=vgpr(Holder(idx=3)), src=vgpr(7))
+    mod = Module("shared")
+    mod.addItems([add, load])
+
+    for base in (10, 20):
+        assert replaceHolder(mod, base) is mod
+        dst, src, _ = add.getParams()
+        assert dst is src is holder
+        assert str(holder) == f"v{base + 2}.h"
+        # Memory instructions supply their operands through the virtual getParams.
+        assert str(load.getParams()[0]) == f"v{base + 3}"
 
 
 def test_glc_modifier_is_spelled_sc0_on_gfx942():

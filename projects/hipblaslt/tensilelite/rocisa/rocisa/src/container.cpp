@@ -50,18 +50,26 @@ namespace rocisa
                 static_cast<void>(replaceHolder(item, dst));
             }
         }
-        else if(auto _inst = std::dynamic_pointer_cast<Instruction>(inst))
+        else if(auto instruction = std::dynamic_pointer_cast<Instruction>(inst))
         {
-            for(auto& param : _inst->getParams())
-            {
-                if(auto container = std::get_if<std::shared_ptr<Container>>(&param))
+            // Mutate the shared holder. Replacing a slot in getParams() would
+            // only change the temporary vector returned to this caller.
+            const auto replace = [dst](const InstructionInput& param) {
+                if(const auto* container = std::get_if<std::shared_ptr<Container>>(&param))
                 {
-                    if(auto holder = std::dynamic_pointer_cast<HolderContainer>(*container))
-                    {
+                    if(auto* holder = dynamic_cast<HolderContainer*>(container->get()))
                         holder->setRegNum(dst);
-                        param = std::make_shared<RegisterContainer>(holder->getCopiedRC());
-                    }
                 }
+            };
+
+            if(auto* common = dynamic_cast<const CommonInstruction*>(instruction.get()))
+            {
+                common->forEachParam(replace);
+            }
+            else
+            {
+                for(const auto& param : instruction->getParams())
+                    replace(param);
             }
         }
         else if(auto waitcnt = std::dynamic_pointer_cast<SWaitCnt>(inst))
