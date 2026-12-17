@@ -70,8 +70,8 @@ POLICY = {
     224: (32, 16, 8),
     256: (32, 16, 8),
 }
-# gfx12-generic: keep dkdv D=64 at (32, 16, 4) to avoid bge_m3/memeff regression; D=32 inherits (16, 16, 8).
-POLICY_GFX12 = {**POLICY, 64: (32, 16, 4), 512: POLICY[256]}
+# gfx12-generic: spill-free 8-wave schedules for D=64 and D=512; D=32 inherits (16, 16, 8).
+POLICY_GFX12 = {**POLICY, 64: (32, 16, 8), 512: (16, 16, 8)}
 
 
 def chunks(hd):

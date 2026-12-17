@@ -83,13 +83,14 @@ POLICY = {
 POLICY_GFX12 = {
     **POLICY,
     32: (1, 8, 32, "", "staged"),
-    160: (1, 4, 16),
+    128: (1, 8, 16),
+    160: (1, 8, 16),
     192: (1, 16, 32),
-    256: (2, 16, 16),
+    256: (2, 8, 16),
     320: (4, 8, 16),
     384: (4, 8, 16, "max-memory-clause"),
     448: (4, 8, 16),
-    512: (4, 12, 16),
+    512: (4, 8, 16),
 }
 # MFMA16 (wave64): a 16-column Q / dO pack is 2 VGPRs and an accumulator 4, so no rung to 256 needs the contraction shards; 4 waves = 256 threads.
 # (contraction_shards, num_waves, block_n): measured on gfx90a with the dK/dV policy (the dQ kernel moves the total by 2-3 %: block_n 16 at
