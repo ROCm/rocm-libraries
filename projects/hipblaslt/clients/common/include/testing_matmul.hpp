@@ -135,8 +135,8 @@ bool MXUseRocroller()
 #endif
 }
 
-// FP6 with 32x8 pre-swizzled scales is pre-shuffled in 16-column panels
-// (HIPBLASLT_ORDER_COL16_R128_EXT); with 128x4 scales, in 256-column tiles.
+// FP6 with 32x8 pre-swizzled scales is pre-shuffled like FP4 (HIPBLASLT_ORDER_COL16_4R32);
+// with 128x4 scales, in 256-column tiles (HIPBLASLT_ORDER_COL256_R128_EXT).
 inline bool fp6UsesCol16(const Arguments& arg)
 {
     return arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT;
@@ -155,7 +155,7 @@ hipblasLtOrder_t orderForDatatype(hipDataType datatype, const Arguments& arg)
         return HIPBLASLT_ORDER_COL16_4R32;
     case HIP_R_6F_E2M3:
     case HIP_R_6F_E3M2:
-        return fp6UsesCol16(arg) ? HIPBLASLT_ORDER_COL16_R128_EXT : HIPBLASLT_ORDER_COL256_R128_EXT;
+        return fp6UsesCol16(arg) ? HIPBLASLT_ORDER_COL16_4R32 : HIPBLASLT_ORDER_COL256_R128_EXT;
     default:
         throw std::runtime_error("unsupported datatype in orderForDatatype");
     }
@@ -550,19 +550,18 @@ void tile_fp6_tensor(
     mx_tile128x4::tileFp6Data(dst.as<uint8_t>(), src.as<uint8_t>(), m_n, k);
 }
 
-// HIPBLASLT_ORDER_COL16_R128_EXT. src holds m_n packed FP6 rows of k elements: row r's 24-byte
-// group g goes to 16-row panel r/16, 128-K tile g/4, lane 16*(g%4) + r%16 of that tile's two
-// planes (16 bytes at 16*lane, 8 bytes at 1024 + 8*lane).
+// HIPBLASLT_ORDER_COL16_4R32 for FP6. src holds m_n packed FP6 rows of k elements: row r's 24-byte
+// group g goes to 16-row panel r/16, 128-K tile g/4, lane 16*(g%4) + r%16 of that tile, at 24*lane.
 void tile_fp6_col16_tensor(
     HipHostBuffer& dst, const HipHostBuffer& src, size_t b, size_t m_n, size_t k, size_t ld)
 {
     if(ld != k)
-        throw std::invalid_argument("HIPBLASLT_ORDER_COL16_R128_EXT requires ld equal to K");
+        throw std::invalid_argument("FP6 HIPBLASLT_ORDER_COL16_4R32 requires ld equal to K");
     if(b != 1)
-        throw std::invalid_argument("HIPBLASLT_ORDER_COL16_R128_EXT requires batch count 1");
+        throw std::invalid_argument("FP6 HIPBLASLT_ORDER_COL16_4R32 requires batch count 1");
     if(m_n % 16 != 0 || k % 128 != 0)
         throw std::invalid_argument(
-            "HIPBLASLT_ORDER_COL16_R128_EXT requires rows % 16 == 0 and K % 128 == 0");
+            "FP6 HIPBLASLT_ORDER_COL16_4R32 requires rows % 16 == 0 and K % 128 == 0");
     const size_t   rowBytes = k * 6 / 8;
     const size_t   kTiles   = k / 128;
     uint8_t*       out      = dst.as<uint8_t>();
@@ -570,12 +569,9 @@ void tile_fp6_col16_tensor(
     for(size_t r = 0; r < m_n; ++r)
         for(size_t g = 0; g < k / 32; ++g)
         {
-            const size_t   tile = (r / 16) * kTiles + g / 4;
-            const size_t   lane = 16 * (g % 4) + r % 16;
-            uint8_t*       base = out + tile * 1536;
-            const uint8_t* grp  = in + r * rowBytes + g * 24;
-            memcpy(base + 16 * lane, grp, 16);
-            memcpy(base + 1024 + 8 * lane, grp + 16, 8);
+            const size_t tile = (r / 16) * kTiles + g / 4;
+            const size_t lane = 16 * (g % 4) + r % 16;
+            memcpy(out + tile * 1536 + 24 * lane, in + r * rowBytes + g * 24, 24);
         }
 }
 
