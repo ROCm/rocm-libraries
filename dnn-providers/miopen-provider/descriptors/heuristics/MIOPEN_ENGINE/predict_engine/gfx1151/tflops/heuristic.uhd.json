@@ -3704,8 +3704,37 @@
   ],
   "features_hash": "sha256:6893b682f7682821",
   "trained_against": {
-    "selector_revision": "miopen-provider/0.2.0/MIOPEN_ENGINE-untuned-v2/miopen-3.6.3",
-    "feature_semantics_revision": 1
+    "selector_revision": "miopen-provider/0.2.0/MIOPEN_ENGINE-untuned-v2/miopen-3.6.4",
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "feature_semantics_revision",
+        "from": 1,
+        "to": 2,
+        "proof": "forced",
+        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. MIOPEN_ENGINE serves none of those graphs: its plan builders are convolution, conv+bias+activation, batch norm, pointwise, unary activation, reduction and forward resample (dnn-providers/miopen-provider/engines/plans). Re-stamped instead of retrained, as PR #16861 did for the shipped FlyDSL models.",
+        "unproven": [
+          "the model reads 5 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops, graph.nodes[1].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
+        ],
+        "reads": [
+          "graph.arithmetic_intensity",
+          "graph.flops",
+          "graph.logical_bytes",
+          "graph.nodes[0].flops",
+          "graph.nodes[1].flops"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "miopen-provider/0.2.0/MIOPEN_ENGINE-untuned-v2/miopen-3.6.3",
+        "to": "miopen-provider/0.2.0/MIOPEN_ENGINE-untuned-v2/miopen-3.6.4",
+        "proof": "forced",
+        "reason": "The revision is miopen-provider/<provider>/<engine>-<policy>/miopen-<library> (selectorRevision, dnn-providers/miopen-provider/engines/MiopenEngine.cpp). Only the MIOpen library moved, 3.6.3 -> 3.6.4 (the version this branch builds); the provider (0.2.0) and the policy (untuned-v2: FAST find mode, no tuning search) are unchanged. Re-stamped by hand in uhd_gen restamp's record format: the tool has no rule for the miopen-provider selector.",
+        "unproven": [
+          "MIOpen 3.6.4 may choose or time solvers differently from 3.6.3; no rows of the model's graphs collected at both library versions were compared, so retrain it"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {
