@@ -8,7 +8,7 @@ specs that exist today. It says nothing about *why* those bytes are correct, so
 a helper whose contract is restated at its call sites can be changed in both
 engines at once and stay green while silently breaking the caller's reasoning.
 
-Two such contracts came out of the shared-helper move (#16174), and neither had
+Two such contracts came out of the shared-helper move, and neither had
 a test:
 
 * ``KvLdsSwizzle.col`` is its own inverse. ``src_linear`` depends on that and
@@ -18,7 +18,7 @@ a test:
   wrong K/V element, with the right shape and the right op count.
 * ``load_additive_bias_x4_at`` plus ``apply_additive_bias_x4`` is the fused
   ``add_additive_bias_x4_at`` split in two. The split exists so the gfx950
-  dense kernel can hoist the loads of a tile ahead of QK (#17197). Its whole
+  dense kernel can hoist the loads of a tile ahead of QK. Its whole
   justification is "same arithmetic, in the same order", which is a claim about
   emitted IR, so it is checked against emitted IR.
 
@@ -148,11 +148,12 @@ def _op_trace(build) -> list[tuple]:
 def test_the_split_bias_helpers_emit_what_the_fused_one_emits():
     """The split form is the fused form, in the same order.
 
-    #17197 hoists the loads of a tile ahead of QK by calling the two halves
-    separately. That is only sound if the pair is the fused helper taken apart
-    rather than a second implementation of it, and the gfx950 kernel reaches
-    both forms depending on its tile, so a divergence would show up as a
-    numeric difference between tiles rather than as a failure here.
+    The gfx950 dense bias-load grouping hoists the loads of a tile ahead of QK
+    by calling the two halves separately. That is only sound if the pair is the
+    fused helper taken apart rather than a second implementation of it, and the
+    gfx950 kernel reaches both forms depending on its tile, so a divergence
+    would show up as a numeric difference between tiles rather than as a
+    failure here.
     """
     fused = _op_trace(
         lambda b, scores, ptr, scale: add_additive_bias_x4_at(
