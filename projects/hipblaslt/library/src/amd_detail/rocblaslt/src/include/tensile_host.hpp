@@ -87,7 +87,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                                        RocblasltContractionProblem const& problem,
                                        std::shared_ptr<void>              gemmData);
 
-rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
+rocblaslt_status gemmCreate(rocblaslt_handle                   handle,
+                            RocblasltContractionProblem const& problem,
                             std::shared_ptr<void>&             gemmData,
                             size_t&                            gemmCount);
 
@@ -350,6 +351,9 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
 // Whether this problem is served by rocRoller. Declared here so callers do not
 // put the declaration inside an extern "C" block.
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob);
+
+rocblaslt_status validateFp8InputEncoding(rocblaslt_handle                   handle,
+                                          const RocblasltContractionProblem& prob);
 
 #ifndef HIPBLASLT_USE_ROCROLLER
 // Object-API counterpart: the gemm object was created from a problem useRocRoller
