@@ -22953,6 +22953,8 @@ class KernelWriterAssembly(KernelWriter):
       # what keeps every (sba=0, sba=1) pair of a column in one batch -- rounding it down to
       # even moves the batch boundary one tile per column, through a pair every other column.
       # The column's last tile has no partner in either case and takes the single-tile store.
+      # A batch the registers keep below one column stays even; storeBatchRanges ends it
+      # with its column instead.
       # mxfp8 on gfx950 only: bf16 and mixed-type subtile kernels ship with odd tile counts
       # too, and their store was not verified with an odd batch.
       _wholeColumns = (mxfp8Gfx950SubtileStore(kernel) and kernel.get("EnableMatrixInstruction")
@@ -23084,6 +23086,33 @@ class KernelWriterAssembly(KernelWriter):
       return self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr, gwvw, maxVgprsN, ss, beta, edge, storeRemap)
     return numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs
 
+  def storeBatchRanges(self, kernel, element, numElementsPerBatch, edge):
+    """Element index ranges [(start, stop)] of the store batches: numElementsPerBatch
+    elements each, in element order.
+
+    Odd MIWaveTile[0] with a batch smaller than one N column (the registers did not allow
+    a whole column, see _wholeColumns in refineOccupancy): the batch size is even and a
+    column is not a multiple of it, so uniform batches run across the column boundaries
+    and, from the second column on, start one tile off: every other column the boundaries
+    land inside its (sba=0, sba=1) pairs, which are then stored as single tiles. Here a
+    batch also ends with its column, so every column is cut the way the first one is and
+    its only single-tile store is its last tile. The price is at most one more batch per
+    column. Same scope as the whole-column batches.
+    """
+    numElements = len(element)
+    endWithColumn = (not edge and mxfp8Gfx950SubtileStore(kernel) and kernel.get("EnableMatrixInstruction")
+                     and kernel["MIWaveTile"][0] % 2 == 1
+                     and numElementsPerBatch % kernel["MIWaveTile"][0] != 0)
+    ranges = []
+    start = 0
+    while start < numElements:
+      stop = min(start + numElementsPerBatch, numElements)
+      if endWithColumn:
+        # element = (tt1, tt0, vc1, vc0); tt1 is the N column
+        stop = next((i for i in range(start + 1, stop) if element[i][0] != element[start][0]), stop)
+      ranges.append((start, stop))
+      start = stop
+    return ranges or [(0, 0)]
 
   def _fusedA2ADirectEligible(self, kernel, edge, vectorWidth):
     """True for the gfx1250 GemmA2A PUSH replays that carry the direct stores: GSU=1, buffer
@@ -23185,6 +23214,8 @@ class KernelWriterAssembly(KernelWriter):
 
     numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge,
                                                                                        storeRemap)
+    batchRanges = self.storeBatchRanges(kernel, element, numElementsPerBatch, edge)
+    numBatches = len(batchRanges)
 
     # set atomicW after we potentially resize GWVW
     atomicW = min(gwvw, self.getVectorAtomicWidth(kernel))
@@ -23308,7 +23339,7 @@ class KernelWriterAssembly(KernelWriter):
           # Coord1 from getStoreElementsInfoForBatch (one formula for all elts).
           _, _coord1All = ss.getStoreElementsInfoForBatch(kernel, element)
           for _bIdx in range(numBatches):
-            _elStopIdx = min((_bIdx + 1) * numElementsPerBatch, len(element))
+            _elStopIdx = batchRanges[_bIdx][1]
             if _elStopIdx < len(element):
               next_rowInc_per_batch[_bIdx] = _coord1All[_elStopIdx] - _coord1All[_elStopIdx - 1]
               # First non-zero delta after the boundary = primer row jump.
@@ -23332,8 +23363,7 @@ class KernelWriterAssembly(KernelWriter):
           passAccVgprRead = deepcopy(codeAccVgprRead) if codeAccVgprRead is not None else None
           passMulAlpha    = deepcopy(codeMulAlpha) if codeMulAlpha is not None else None
           for batchIdx in range(0, numBatchesCLS):
-            elementStartIdx = batchIdx * numElementsPerBatch
-            elementStopIdx = min( elementStartIdx + numElementsPerBatch, len(element) )
+            elementStartIdx, elementStopIdx = batchRanges[batchIdx]
             elementsThisBatch = element[elementStartIdx:elementStopIdx]
             #print("BATCH[%u/%u]: element[%u:%u] VGPRs=%u" % (batchIdx, numBatches, elementStartIdx, elementStopIdx,ss.numVgprsPerElement ))
             # elementVgprs can be large and should be perfectly tuned to the number of available
