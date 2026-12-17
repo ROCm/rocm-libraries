@@ -110,7 +110,7 @@ def test_depthu_256_512_and_1024_are_accepted(depthU):
 def test_depthu_128_is_only_the_dual_period_schedule_which_is_refused():
     # Non-dual-period MXFP8 needs DepthU % 256 == 0, so 128 is reachable only as the dual-period schedule.
     assert _refusal(DepthU=128).startswith(_DEPTHU)
-    assert _refusal(DepthU=128, dualPeriod=True).startswith(_DEPTHU)
+    assert _refusal(DepthU=128, dualPeriod=True).startswith(_DUAL_PERIOD)
 
 
 @pytest.mark.parametrize("waveM", [1, 2, 4])
@@ -126,9 +126,9 @@ def test_waves_along_n_are_accepted(waveM, waveN):
     assert _refusal(MIWaveGroup=[waveM, waveN]) is None
 
 
-@pytest.mark.parametrize("tileM", [1, 2, 3, 5])
-def test_the_dual_period_schedule_is_refused_whatever_the_tile_count(tileM):
-    assert _refusal(dualPeriod=True, MIWaveTile=[tileM, 2]).startswith(_DUAL_PERIOD)
+@pytest.mark.parametrize("tiles", [[1, 2], [2, 2], [3, 2], [5, 2], [7, 2], [2, 3], [2, 5]])
+def test_the_dual_period_schedule_is_refused_whatever_the_tile_count(tiles):
+    assert _refusal(dualPeriod=True, MIWaveTile=tiles).startswith(_DUAL_PERIOD)
 
 
 def test_e5m2_is_accepted():
@@ -164,11 +164,11 @@ def test_reasons_are_reported_in_a_fixed_order():
         (_MXFP8, dict(ProblemType=_problemType(TransposeA=False))),
         (_TN, dict(ProblemType=_problemType())),
         (_MI, dict(MatrixInstK=128)),
+        (_DUAL_PERIOD, dict(dualPeriod=False)),
         (_DEPTHU, dict(DepthU=256)),
         (_MULTI_DU, dict(multiDU=False)),
         (_PGR, dict(PrefetchGlobalRead=1)),
         (_PLR, dict(PrefetchLocalRead=1)),
-        (_DUAL_PERIOD, dict(dualPeriod=False)),
         (_PAP, dict(PrefetchAcrossPersistent=0)),
         (_POW2_WAVES, dict(MIWaveGroup=[2, 2])),
         (_LSU, dict(LocalSplitU=1)),
@@ -252,7 +252,8 @@ def test_pgr3_adds_a_third_lds_buffer_of_b_and_the_scales_only(gp_gfx950, gfx950
 _SOLUTION_REFUSALS = {
     "dtvb": (dict(DirectToVgprB=True), _DTVB),
     "plr-0": (dict(PrefetchLocalRead=0), _PLR),
-    "depthu-128-is-dual-period": (dict(depthU=128, PrefetchGlobalRead=2, mi=[16, 16, 128, 1, 1, 3, 2, 2, 1]), _DEPTHU),
+    "dual-period": (dict(depthU=128, PrefetchGlobalRead=2, mi=[16, 16, 128, 1, 1, 3, 2, 2, 1]), _DUAL_PERIOD),
+    "dual-period-odd-n": (dict(depthU=128, PrefetchGlobalRead=2, mi=[16, 16, 128, 1, 1, 2, 3, 1, 1]), _DUAL_PERIOD),
 }
 
 

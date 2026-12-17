@@ -1265,7 +1265,7 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
     now: with several M waves the "modtile" scale scheme moves the wave's last tile to a mod row block, and
     SubtileDTVEmit.initDtvOffsets follows that ownership in the A offsets; a single wave along M owns the
     first row blocks and needs no scheme. The dual-period schedule, the only other source of odd-tile
-    pairing, is refused earlier.
+    pairing, is refused before the DepthU check, since it is always DepthU 128.
     """
     pt = state["ProblemType"]
     if state["DirectToVgprB"]:
@@ -1280,6 +1280,12 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
         return "UseSubtileImpl=1 DirectToVgprA requires SwizzleTensorA (A is loaded as the pre-shuffled MFMA operand image)"
     if (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstK"]) != (16, 16, 128):
         return "UseSubtileImpl=1 DirectToVgprA requires the 16x16x128 matrix instruction"
+    # Dual-period schedules several partitions with partition-directed prefetch and two-body scale epochs, while
+    # direct-to-VGPR A is built for one partition and one DepthU, so its A slots would have to move. No tuned
+    # target-shape winner is dual-period, and the tuned MT256x256 [8,8] would need 192 VGPRs of A sets at PGR2.
+    if dualPeriodMXFP8:
+        return ("UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule "
+                "(it needs several partitions, direct-to-VGPR A holds one)")
     if state["DepthU"] not in (256, 512, 1024):
         return "UseSubtileImpl=1 DirectToVgprA requires DepthU 256, 512 or 1024"
     if multiDU:
@@ -1288,8 +1294,6 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
         return "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1, 2 or 3"
     if state["PrefetchLocalRead"] not in (1, 2, 3):
         return "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1, 2 or 3"
-    if dualPeriodMXFP8:
-        return "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
     if _prefetchAcrossPersistentEnabled(state):
         return "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
     waveM = state["MIWaveGroup"][0]
