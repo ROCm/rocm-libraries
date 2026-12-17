@@ -355,6 +355,14 @@ struct MxGemmKernel
         else
             return false;
     }();
+    template <typename T>
+    using has_exp_persist_asm_ids           = decltype(T::kExpPersistAsmIds);
+    static constexpr bool kExpPersistAsmIds = []() {
+        if constexpr(is_detected<has_exp_persist_asm_ids, MxGemmPipeline>{})
+            return static_cast<bool>(MxGemmPipeline::kExpPersistAsmIds);
+        else
+            return false;
+    }();
 
     // The MX TDM pipelines' partitioner and LDS budget.
     static constexpr bool CheckPipelineConfig()
@@ -1534,27 +1542,63 @@ struct MxGemmKernel
                 return static_cast<const KernelArgs*>(nullptr);
 #endif
             };
+            // the workgroup ids and gridDim.y (kExpPersistAsmIds: read again where used)
+            const auto wg_xy = []() {
+#if defined(__HIP_DEVICE_COMPILE__)
+                if constexpr(kExpPersistAsmIds)
+                {
+                    // gfx1250, volatile: not merged with the entry's reads, so neither stays
+                    // live through the K loops. Cluster mode (IB_STS2[9:6] != 0):
+                    // x = ttmp9 * (ttmp6[15:12] + 1) + ttmp6[3:0],
+                    // y = ttmp7[15:0] * (ttmp6[19:16] + 1) + ttmp6[7:4]; else ttmp9, ttmp7[15:0].
+                    uint32_t t9, t7, t6, cl;
+                    asm volatile("s_mov_b32 %0, ttmp9" : "=s"(t9));
+                    asm volatile("s_mov_b32 %0, ttmp7" : "=s"(t7));
+                    asm volatile("s_mov_b32 %0, ttmp6" : "=s"(t6));
+                    asm volatile("s_getreg_b32 %0, hwreg(HW_REG_IB_STS2, 6, 4)" : "=s"(cl));
+                    const uint32_t cy = t7 & 0xffffu;
+                    const uint32_t x  = cl ? t9 * (((t6 >> 12) & 15u) + 1u) + (t6 & 15u) : t9;
+                    const uint32_t y = cl ? cy * (((t6 >> 16) & 15u) + 1u) + ((t6 >> 4) & 15u) : cy;
+                    return make_tuple(static_cast<index_t>(x), static_cast<index_t>(y));
+                }
+#endif
+                return make_tuple(static_cast<index_t>(blockIdx.x),
+                                  static_cast<index_t>(blockIdx.y));
+            };
+            const auto grid_y = []() {
+#if defined(__HIP_DEVICE_COMPILE__)
+                if constexpr(kExpPersistAsmIds)
+                {
+                    auto raw = __builtin_amdgcn_implicitarg_ptr();
+                    asm volatile("" : "+s"(raw));
+                    // code object v5 implicit arguments: hidden_block_count_y at offset 4
+                    return static_cast<index_t>(
+                        *__builtin_bit_cast(const __attribute__((address_space(4))) uint32_t*,
+                                            static_cast<const char*>(raw) + 4));
+                }
+#endif
+                return static_cast<index_t>(gridDim.y);
+            };
             // N tile index of output tile j (the N step between tiles: gridDim.y N tiles)
-            const auto tile_n = [](index_t j) {
-                const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(
-                    static_cast<index_t>(blockIdx.x), static_cast<index_t>(blockIdx.y));
-                ignore = tm;
-                return amd_wave_read_first_lane(tn + j * static_cast<index_t>(gridDim.y));
+            const auto tile_n = [=](index_t j) {
+                const auto [bx, by] = wg_xy();
+                const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(bx, by);
+                ignore              = tm;
+                return amd_wave_read_first_lane(tn + j * grid_y());
             };
             const auto has_next = [=](index_t j) {
                 const index_t n = kargs_again()->N;
                 return (tile_n(j + 1) * TilePartitioner::NPerBlock) < n;
             };
-            const auto dn = []() {
-                return amd_wave_read_first_lane(static_cast<index_t>(gridDim.y) *
-                                                TilePartitioner::NPerBlock);
+            const auto dn = [=]() {
+                return amd_wave_read_first_lane(grid_y() * TilePartitioner::NPerBlock);
             };
             const auto epilogue = [=](const auto& c_tile, index_t j) {
                 const auto ka       = kargs_again();
-                const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(
-                    static_cast<index_t>(blockIdx.x), static_cast<index_t>(blockIdx.y));
-                ignore        = tn;
-                auto c_window = BaseKernel::template MakeCBlockWindows<DstInMemOp>(
+                const auto [bx, by] = wg_xy();
+                const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(bx, by);
+                ignore              = tn;
+                auto c_window       = BaseKernel::template MakeCBlockWindows<DstInMemOp>(
                     static_cast<EDataType*>(ka->e_ptr),
                     amd_wave_read_first_lane(tm * TilePartitioner::MPerBlock),
                     amd_wave_read_first_lane(tile_n(j) * TilePartitioner::NPerBlock),

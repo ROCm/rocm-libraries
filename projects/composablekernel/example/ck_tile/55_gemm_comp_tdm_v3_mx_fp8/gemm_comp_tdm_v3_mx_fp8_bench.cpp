@@ -180,6 +180,16 @@ struct ReadAheadPersistBlockBPolicy : ReadAheadStagedPolicy
     [[maybe_unused]] static constexpr bool kExpPersistTiles = true;
     [[maybe_unused]] static constexpr bool kReadAheadBlockB = true;
 };
+// -policy=readahead_persist_ids / readahead_persist_bb_ids (SCRATCH): as the two above, the
+// workgroup ids and gridDim.y read with volatile asm where used (no SGPR spills)
+struct ReadAheadPersistIdsPolicy : ReadAheadPersistPolicy
+{
+    [[maybe_unused]] static constexpr bool kExpPersistAsmIds = true;
+};
+struct ReadAheadPersistBlockBIdsPolicy : ReadAheadPersistBlockBPolicy
+{
+    [[maybe_unused]] static constexpr bool kExpPersistAsmIds = true;
+};
 // -policy=readahead_anyk_nopf: as above, with cluster barriers (early signal).
 struct ReadAheadAnyKNoPrefetchPolicy : ReadAheadStagedPolicy
 {
@@ -975,6 +985,9 @@ int dispatch_policy(const ck_tile::ArgParser& arg)
     // 64-row slab, of 264 bf16 columns)
     EX55_TUNED("readahead_persist", ReadAheadPersistPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
     EX55_TUNED("readahead_persist_bb", ReadAheadPersistBlockBPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
+    EX55_TUNED("readahead_persist_ids", ReadAheadPersistIdsPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
+    EX55_TUNED(
+        "readahead_persist_bb_ids", ReadAheadPersistBlockBIdsPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
 #undef EX55_TUNED
     std::printf("unsupported -policy=%s -tile=%s -cluster=%s (see the header)\n",
                 policy.c_str(),
@@ -1044,7 +1057,7 @@ int main(int argc, char* argv[])
                 "readahead_splitk | readahead_splitk_anyk (tuned; see the header)")
         .insert("persist",
                 "1",
-                "-policy=readahead_persist (SCRATCH): N tiles per workgroup, a grid apart")
+                "-policy=readahead_persist* (SCRATCH): N tiles per workgroup, a grid apart")
         .insert("mode", "verify-sparse", "verify-sparse | verify-rand | peak | sustained")
         .insert("data", "rand", "input data for peak/sustained: rand | sparse")
         .insert("seed", "12345", "RNG seed for the inputs")

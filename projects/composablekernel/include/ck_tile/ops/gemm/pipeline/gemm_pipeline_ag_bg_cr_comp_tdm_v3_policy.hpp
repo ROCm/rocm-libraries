@@ -112,6 +112,9 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     /// next tile's first K tile is loaded into stage 0 during the last K tile, and the epilogue's
     /// slabs live past the pipeline's LDS, so their stores drain under the next tile.
     static constexpr bool kExpPersistTiles = false;
+    /// SCRATCH (experiment), with kExpPersistTiles: the tile hook reads the workgroup ids and
+    /// gridDim.y with volatile asm where used (gfx1250), so they are not kept live (SGPR spills).
+    static constexpr bool kExpPersistAsmIds = false;
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.

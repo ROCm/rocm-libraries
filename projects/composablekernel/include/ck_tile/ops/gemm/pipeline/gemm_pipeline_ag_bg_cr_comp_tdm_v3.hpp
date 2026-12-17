@@ -204,7 +204,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     /// C tile to
     /// epilogue(c_block_tile, j) (the kernel's TDM epilogue, with its slabs past this pipeline's
     /// LDS and its stores left in flight). NoTileHook: one tile, returned to the caller.
-    static constexpr bool kExpPersistTiles = Policy::kExpPersistTiles;
+    static constexpr bool kExpPersistTiles  = Policy::kExpPersistTiles;
+    static constexpr bool kExpPersistAsmIds = Policy::kExpPersistAsmIds;
     struct NoTileHook
     {
     };
