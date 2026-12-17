@@ -34,7 +34,7 @@
 // REJECT_IF_WORKAROUND_ISSUE_5409 call sites; delete this file only once no
 // other workaround remains. Before removing #5409 from
 // MiopenConvFwdBiasResAddActivPlanBuilder.cpp, verify
-// StandardGpuMiopenConvFwdBiasResAddActiv*, Variant5, and Variant7
+// TestGpuMiopenConvFwdBiasResAddActiv*, Variant5, and Variant7
 // (FP32/FP16/BF16, 2D NHWC and 3D NDHWC) on gfx90a and update
 // dnn-providers/miopen-provider/docs/OperationSupport.md and
 // projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst. The test-side

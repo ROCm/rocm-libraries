@@ -92,7 +92,7 @@ TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, NoCollisionWithConvFwdBiasActi
     EXPECT_FALSE(MiopenConvFwdBiasActivPlanBuilder::isGraphApplicable(scaledGraph));
 }
 
-class StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder : public ::testing::Test
+class TestGpuMiopenConvFwdBiasResAddActivPlanBuilder : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -104,7 +104,7 @@ protected:
     std::unique_ptr<HipdnnMiopenHandle> _handle;
 };
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder,
        GetMaxWorkspaceSizeReturnsZeroOrThrowsBadParam)
 {
     const MiopenConvFwdBiasResAddActivPlanBuilder builder;
@@ -140,8 +140,7 @@ TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
     }
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
-       BuildPlanCreatesZeroWorkspacePlanOrThrows)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, BuildPlanCreatesZeroWorkspacePlanOrThrows)
 {
     const MiopenConvFwdBiasResAddActivPlanBuilder builder;
     const MockEngineConfig engineConfig;
@@ -187,7 +186,7 @@ TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
     }
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndInitSettingsNoOp)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndInitSettingsNoOp)
 {
     const MiopenConvFwdBiasResAddActivPlanBuilder builder;
     const MockEngineConfig engineConfig;
@@ -202,7 +201,7 @@ TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndIn
     EXPECT_FALSE(settings.benchmarkingEnabled());
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFourNodeGraph)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFourNodeGraph)
 {
     const ConvFwdBiasResAddActivGraphSpec spec;
     const auto fbb = createConvFwdBiasResAddActivGraph(spec);
@@ -220,7 +219,7 @@ TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDe
     EXPECT_FALSE(hasDeterministic);
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFiveNodeGraph)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFiveNodeGraph)
 {
     ConvFwdBiasResAddActivGraphSpec spec;
     spec.initScaledResidualDefaults();
@@ -239,7 +238,7 @@ TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDe
     EXPECT_FALSE(hasDeterministic);
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder,
        IsApplicableMatchesDeviceSupportFor2dAnd3dFourAndFiveNode)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;

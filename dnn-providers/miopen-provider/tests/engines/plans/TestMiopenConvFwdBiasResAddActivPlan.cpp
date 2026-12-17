@@ -207,7 +207,7 @@ TEST(TestMiopenConvFwdBiasResAddActivPlan, InspectsDegenerateChannelAndWidthDesc
 // GPU fixture: missing-buffer checks and minimal plumbing smoke tests
 // ============================================================================
 
-class StandardGpuMiopenConvFwdBiasResAddActivPlan : public ::testing::Test
+class TestGpuMiopenConvFwdBiasResAddActivPlan : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -343,7 +343,7 @@ protected:
     std::unique_ptr<HipdnnMiopenHandle> _handle;
 };
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, ExecuteThrowsWhenAnyRequiredBufferIsMissing)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, ExecuteThrowsWhenAnyRequiredBufferIsMissing)
 {
     const ConvFwdBiasResAddActivGraphSpec spec;
     const auto fbb = createConvFwdBiasResAddActivGraph(spec);
@@ -376,29 +376,29 @@ TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, ExecuteThrowsWhenAnyRequired
     }
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, SmokeZFirstOrder)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, SmokeZFirstOrder)
 {
     runSmokeTest(5, false, std::nullopt, 5.0f, 112.0f, 0.0f);
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, SmokeBiasFirstOrder)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, SmokeBiasFirstOrder)
 {
     runSmokeTest(5, true, std::nullopt, 5.0f, 112.0f, 0.0f);
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, SmokeScaledResidualAlpha2Values)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, SmokeScaledResidualAlpha2Values)
 {
     runSmokeTest(5, false, 0.5, 15.0f, 107.0f, 6.0f);
     runSmokeTest(5, false, 2.0, 15.0f, 122.0f, 0.0f);
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, Smoke2dNhwcScaledResidualAlpha2Values)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, Smoke2dNhwcScaledResidualAlpha2Values)
 {
     runSmokeTest(4, false, 0.5, 15.0f, 107.0f, 6.0f);
     runSmokeTest(4, false, 2.0, 15.0f, 122.0f, 0.0f);
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan,
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan,
        ExecuteWithBenchmarkingEnabledSucceedsAndPreservesTuningPolicy)
 {
     runSmokeTest(4, false, 0.5, 15.0f, 107.0f, 6.0f, true);
@@ -408,7 +408,7 @@ TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan,
     EXPECT_EQ(policy, miopenTuningPolicyNone);
 }
 
-TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, SmokeDegenerateAndGroupedDilatedShapes)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, SmokeDegenerateAndGroupedDilatedShapes)
 {
     // 2D NHWC degenerate C=1, K=1, H=1, W=1
     {
