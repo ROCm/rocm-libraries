@@ -23,6 +23,7 @@
 #include <origami/streamk.hpp>
 
 #include "FallbackTestUtils.hpp"
+#include "GSUSettingsTestUtils.hpp"
 #include "LogReporter.hpp"
 #include "SolutionIterator.hpp"
 
@@ -1422,7 +1423,7 @@ TEST_P(DataParallelLaunchLimitsTest, PackedGridFitsHipWorkItemLimit)
     inputs.alpha = 1.0f;
     inputs.beta = 0.0f;
     auto invocation = solution.generateSingleCall<true>(
-        problem, inputs, device, launch, GSUSettings{});
+        problem, inputs, device, launch, resolvedGSU(solution, problem, device));
     EXPECT_EQ(invocation.numWorkGroups.x, launch.grid);
     EXPECT_EQ(invocation.numWorkGroups.y, 1u);
     EXPECT_EQ(invocation.numWorkGroups.z, 1u);

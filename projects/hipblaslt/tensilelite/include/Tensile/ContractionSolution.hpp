@@ -382,7 +382,21 @@ namespace TensileLite
 
     struct GSUSettings
     {
-        size_t globalAccumulation = 0;
+        struct Split
+        {
+            uint32_t autoGsu;
+            uint32_t gsu;
+        };
+
+        // What solve() resolved for the launch. A direct caller must give both.
+        GSUSettings(size_t globalAccumulation, Split split)
+            : globalAccumulation(globalAccumulation)
+            , split(split)
+        {
+        }
+
+        size_t globalAccumulation;
+        Split  split;
     };
 
     /**
