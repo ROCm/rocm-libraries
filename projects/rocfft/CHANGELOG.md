@@ -45,6 +45,12 @@ Documentation for rocFFT is available at
 * Fixed `rocfft_plan_create` accepting lengths, batch, strides or distances for which the size in bytes of an input
   or output buffer (or of a field brick's buffer) cannot be represented. It now returns
   `rocfft_status_invalid_arg_value`.
+* Fixed missing null pointer checks across public C API functions (`rocfft_plan_description_create`,
+  `rocfft_execution_info_create`, `rocfft_field_create`, `rocfft_plan_description_set_scale_factor`,
+  `rocfft_plan_description_set_data_layout`, `rocfft_plan_description_set_comm`,
+  `rocfft_plan_get_print`, `rocfft_plan_create` with null `lengths`, and `rocfft_execute` with null
+  buffer arrays or null buffer pointers). They now return `rocfft_status_invalid_arg_value` instead
+  of crashing or faulting on the GPU.
 
 ### Known issues
 
