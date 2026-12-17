@@ -201,6 +201,37 @@ def test_the_gfx950_dense_enumeration_is_its_frozen_build_cost():
     assert len(rows) == manifest["enumerate"]["max_kernels"], len(rows)
 
 
+def test_hold_fields_is_every_performance_knob_but_the_tile():
+    """``hold_fields`` restates ``reduction.fields.performance`` by hand.
+
+    The manifest says so itself: "Keep this list and reduction.fields.performance
+    consistent by hand." Under ``space: full`` nothing enforces the agreement.
+    ``check_hold_fields`` refuses a held name the registry spec does not have, which
+    catches a rename, but not a knob added to ``performance`` and forgotten here. That
+    knob then varies, and since the enumerator applies ``max_kernels`` only when the
+    space is not full, the catalog grows silently until the frozen build-cost pin above
+    notices the count.
+
+    The rule is simple enough to state: the tile is what this catalog varies, so
+    ``hold_fields`` is every performance knob except ``block_m`` and ``block_n``. Stated
+    here, a forgotten knob fails on the name rather than on a kernel count.
+    """
+    manifest = re_.load_manifest(str(_MANIFEST))
+    performance = {
+        field["name"] for field in manifest["reduction"]["fields"]["performance"]
+    }
+    held = set(manifest["enumerate"]["hold_fields"])
+    varied = {"block_m", "block_n"}
+    assert (
+        varied <= performance
+    ), f"the tile axes left performance: {sorted(performance)}"
+    assert held == performance - varied, (
+        "hold_fields must be every performance knob but the tile.\n"
+        f"  in performance, not held: {sorted(performance - varied - held)}\n"
+        f"  held, not in performance: {sorted(held - performance)}"
+    )
+
+
 def test_a_budget_overrun_warns_and_exits_0(manifest, tmp_path, capsys):
     over = copy.deepcopy(manifest)
     over["reduction"]["aot_budget_per_arch"] = 10
