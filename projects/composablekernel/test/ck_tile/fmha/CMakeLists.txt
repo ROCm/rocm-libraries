@@ -344,7 +344,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 --api fwd --optdim ${optdim} -m generic --filter ${filter})
             file(MAKE_DIRECTORY ${dir})
             execute_process(
-                COMMAND ${Python3_EXECUTABLE} ${codegen_args} --list_blobs ${list_file}
+                COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=1
+                        ${Python3_EXECUTABLE} ${codegen_args} --list_blobs ${list_file}
                 RESULT_VARIABLE result)
             if(NOT result EQUAL 0)
                 message(FATAL_ERROR "Failed to list ${description} forward test instances")
@@ -357,7 +358,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             endif()
             add_custom_command(
                 OUTPUT ${blobs}
-                COMMAND ${Python3_EXECUTABLE} ${codegen_args} --output_dir ${dir}
+                COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=1
+                        ${Python3_EXECUTABLE} ${codegen_args} --output_dir ${dir}
                 DEPENDS ${generic_fwd_example}/generate.py ${generic_fwd_codegen_scripts}
                 VERBATIM)
             set_source_files_properties(${blobs} PROPERTIES LANGUAGE HIP)

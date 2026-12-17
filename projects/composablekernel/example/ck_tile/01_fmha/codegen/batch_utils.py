@@ -77,6 +77,7 @@ def _flag_bucket_for_filename(filename: str) -> str:
     # Preserve gfx125 per-file CMake flag regexes from fmha_fwd_source_flags.cmake
     flags = []
     for tok in (
+        "_qr_hpad_",
         "_qr_tdm_fp8_sched_",
         "_qr_tdm_sched_",
         "_qr_tdm_pingpong_",
@@ -93,6 +94,13 @@ def _flag_bucket_for_filename(filename: str) -> str:
         if tok in filename:
             flags.append(tok)
     return f"{prefix}|{arch}|{''.join(flags)}"
+
+
+# Keep the gfx1250 backward instances with per-file scheduling flags separate.
+_PER_FILE_FLAG_RE = re.compile(
+    r"^fmha_bwd_d128_bf16_(batch|group)_.*_maxq0_tdm_npad_nbias_ndbias_(nmask|mask)"
+    r"_ndropout_ndeterministic_(ntrload|ntl)_gfx125\.cpp$"
+)
 
 
 def make_batched_filename(first_filename: str, batch_idx: int) -> str:
@@ -113,15 +121,18 @@ def group_kernels(
     if batch_size <= 1:
         return [(k.filename, [k]) for k in kernels]
 
+    out: List[Tuple[str, List]] = []
     buckets = defaultdict(list)
     bucket_order: List[str] = []
     for k in kernels:
+        if _PER_FILE_FLAG_RE.match(k.filename):
+            out.append((k.filename, [k]))
+            continue
         key = _flag_bucket_for_filename(k.filename)
         if key not in buckets:
             bucket_order.append(key)
         buckets[key].append(k)
 
-    out: List[Tuple[str, List]] = []
     for key in bucket_order:
         items = buckets[key]
         for b_idx, start in enumerate(range(0, len(items), batch_size)):
