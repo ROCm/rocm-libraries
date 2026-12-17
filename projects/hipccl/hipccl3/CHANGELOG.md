@@ -1,5 +1,16 @@
 # Changelog for hipCCL (hipCCL3)
 
+## hipCCL 3.2.0 for ROCm 10.4.0
+
+### Changed
+
+* The hipCCL umbrella version is now 3.2.0, matching the CCCL 3.2 line.
+* For hipCCL3 in ROCm, rocPRIM, hipCUB, and rocThrust are at version 5.2.0.
+  hipCUB tracks CCCL 3.2.1, and rocThrust is largely in feature parity with
+  CCCL/thrust 3.2.1.
+* hipCUB and rocThrust now require rocPRIM 5.2.0 or later when rocPRIM is
+  found as a package.
+
 ## hipCCL 3.1.0 for ROCm 10.3.0
 
 ### Added
