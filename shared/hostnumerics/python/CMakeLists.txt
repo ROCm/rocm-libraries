@@ -26,6 +26,7 @@ nanobind_add_module(hostnumerics-python NB_STATIC
     src/layout_bindings.cpp
     src/permutation_bindings.cpp
     src/shape_bindings.cpp
+    src/mx_bindings.cpp
     src/tensor_bindings.cpp
 )
 target_link_libraries(hostnumerics-python PRIVATE roc::hostnumerics)

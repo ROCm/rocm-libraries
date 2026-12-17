@@ -341,6 +341,71 @@ static hiptensor::ContractionSolution*
     return candidates.front();
 }
 
+// The registered kernels of the contraction operation, the data types and the unary operators
+// of desc, queried as contractionInitPlan and contractionTrinaryInitPlan query them. For a
+// trinary contraction, trinaryCDataType is C's type: the kernels also match the types of step 2
+// (T * C + D -> E, T of E's type), since the same kernel runs both steps.
+static std::vector<hiptensor::ContractionSolution*>
+    registeredContractionSolutions(hiptensorOperationDescriptor const& desc,
+                                   hiptensorDataType_t                 DDataType,
+                                   hiptensorDataType_t                 EDataType,
+                                   bool                                hasUnaryOp,
+                                   std::optional<hiptensorDataType_t>  trinaryCDataType
+                                   = std::nullopt)
+{
+    auto& instances = hiptensor::ContractionSolutionInstances::instance();
+    auto  unaryOp   = hasUnaryOp ? HIPTENSOR_OP_UNKNOWN : HIPTENSOR_OP_IDENTITY;
+    auto  solutions = toContractionSolutionVec(instances->allSolutions().solutions());
+    auto  solutionQ
+        = hiptensor::ContractionSolutionRegistry::Query{solutions}
+              .query((hiptensor::ContractionOpId_t)desc.mContractionOpId)
+              .query(
+                  desc.mDescA->mType, desc.mDescB->mType, DDataType, EDataType, desc.mDescCompute)
+              .query(unaryOp, unaryOp);
+    if(trinaryCDataType)
+    {
+        solutionQ = solutionQ.query(
+            EDataType, *trinaryCDataType, DDataType, EDataType, desc.mDescCompute);
+    }
+    return toContractionSolutionVec(solutionQ.solutions());
+}
+
+// The binary contraction desc as its kernel runs it.
+static hiptensor::ContractionProblem contractionProblem(hiptensorOperationDescriptor const& desc)
+{
+    return {hiptensor::getTensorLengths(desc.mDescA),
+            hiptensor::getTensorStrides(desc.mDescA),
+            desc.mModeA,
+            hiptensor::getTensorLengths(desc.mDescB),
+            hiptensor::getTensorStrides(desc.mDescB),
+            desc.mModeB,
+            hiptensor::getTensorLengths(desc.mDescC),
+            hiptensor::getTensorStrides(desc.mDescC),
+            desc.mModeC,
+            hiptensor::getTensorLengths(desc.mDescD),
+            hiptensor::getTensorStrides(desc.mDescD),
+            desc.mModeD,
+            {desc.mOpA, desc.mOpB, desc.mOpC}};
+}
+
+// Workspace in bytes, besides the intermediate tensor of a trinary contraction, that a plan
+// running winner for the problems requires. With the Plan Cache in PEDANTIC mode, the cached
+// kernel or incremental autotuning can replace winner with any of the candidates at execution
+// (see PlancacheAutotuneMgr::setAutotune), so the plan requires what the candidates need most.
+static uint64_t
+    planKernelWorkspaceSize(hiptensorHandle_t                                   handle,
+                            hiptensorPlanPreference_t                           pref,
+                            hiptensor::ContractionSolution*                     winner,
+                            std::vector<hiptensor::ContractionSolution*> const& candidates,
+                            std::vector<hiptensor::ContractionProblem> const&   problems)
+{
+    if(handle->getPlanCache() != nullptr && pref->mCacheMode == HIPTENSOR_CACHE_MODE_PEDANTIC)
+    {
+        return hiptensor::candidatesWorkspaceSize(candidates, problems, false).value_or(0u);
+    }
+    return hiptensor::candidatesWorkspaceSize({winner}, problems, false).value_or(0u);
+}
+
 hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t              handle,
                                               const hiptensorOperationDescriptor_t desc,
                                               const hiptensorPlanPreference_t      planPref,
@@ -375,50 +440,21 @@ hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t           
         return checkResult;
     }
 
-    *workspaceSize = 0u;
-
-    for(auto* candidate : planPref->mCandidates)
-    {
-        auto* solution = (hiptensor::ContractionSolution*)candidate;
-        auto  args     = solution->makeArgs(nullptr,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr,
-                                       hiptensor::getTensorLengths(desc->mDescA),
-                                       hiptensor::getTensorStrides(desc->mDescA),
-                                       desc->mModeA,
-                                       hiptensor::getTensorLengths(desc->mDescB),
-                                       hiptensor::getTensorStrides(desc->mDescB),
-                                       desc->mModeB,
-                                       hiptensor::getTensorLengths(desc->mDescC),
-                                       hiptensor::getTensorStrides(desc->mDescC),
-                                       desc->mModeC,
-                                       hiptensor::getTensorLengths(desc->mDescD),
-                                       hiptensor::getTensorStrides(desc->mDescD),
-                                       desc->mModeD,
-                                       hiptensor::ContractionUnaryOps{},
-                                       nullptr);
-        if(args.mValid)
-        {
-            if(*workspaceSize == 0)
-            {
-                *workspaceSize = args.mMetrics.mWorkspaceSize;
-            }
-            else
-            {
-                if(workspacePref == HIPTENSOR_WORKSPACE_MIN)
-                {
-                    *workspaceSize = std::min(*workspaceSize, args.mMetrics.mWorkspaceSize);
-                }
-                else
-                {
-                    *workspaceSize = std::max(*workspaceSize, args.mMetrics.mWorkspaceSize);
-                }
-            }
-        }
-    }
+    // The workspace of the kernels that a plan can select for the problem, so that a plan
+    // created with the estimate as its limit can select any of them, or with
+    // HIPTENSOR_WORKSPACE_MIN at least one of them. 0 if none can run the problem: plan
+    // creation then reports the problem as not supported.
+    bool hasUnaryOp = (desc->mOpA != HIPTENSOR_OP_IDENTITY) || (desc->mOpB != HIPTENSOR_OP_IDENTITY)
+                      || (desc->mOpC != HIPTENSOR_OP_IDENTITY);
+    auto candidates
+        = registeredContractionSolutions(*desc,
+                                         desc->mDescC ? desc->mDescC->mType : hiptensor::NONE_TYPE,
+                                         desc->mDescD->mType,
+                                         hasUnaryOp);
+    *workspaceSize = hiptensor::candidatesWorkspaceSize(candidates,
+                                                        {contractionProblem(*desc)},
+                                                        workspacePref == HIPTENSOR_WORKSPACE_MIN)
+                         .value_or(0u);
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
@@ -998,19 +1034,7 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
 
     // Only the kernels that can run the problem within the workspace limit are candidates, so
     // that no other is selected, taken from the Plan Cache or tried by Plan Cache autotuning.
-    hiptensor::ContractionProblem problem{hiptensor::getTensorLengths(desc->mDescA),
-                                          hiptensor::getTensorStrides(desc->mDescA),
-                                          desc->mModeA,
-                                          hiptensor::getTensorLengths(desc->mDescB),
-                                          hiptensor::getTensorStrides(desc->mDescB),
-                                          desc->mModeB,
-                                          hiptensor::getTensorLengths(desc->mDescC),
-                                          hiptensor::getTensorStrides(desc->mDescC),
-                                          desc->mModeC,
-                                          hiptensor::getTensorLengths(desc->mDescD),
-                                          hiptensor::getTensorStrides(desc->mDescD),
-                                          desc->mModeD,
-                                          {desc->mOpA, desc->mOpB, desc->mOpC}};
+    auto problem = contractionProblem(*desc);
     if(auto status = hiptensor::keepRunnableSolutions(candidates, {problem}, workspaceSizeLimit);
        status != HIPTENSOR_STATUS_SUCCESS)
     {
@@ -1150,7 +1174,7 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
 
     // Assign the contraction descriptor
     pref->mSolution.store(winner);
-    plan->mRequiredWorkspace = workspaceSizeLimit;
+    plan->mRequiredWorkspace = planKernelWorkspaceSize(handle, pref, winner, candidates, {problem});
     plan->mOpDesc            = desc;
     plan->mPref              = pref;
 
@@ -1276,6 +1300,42 @@ inline std::size_t tensorByteSize(const hiptensorTensorDescriptor& desc)
 inline std::size_t alignUp256(std::size_t v)
 {
     return (v + 255) & ~std::size_t(255);
+}
+
+// The two steps of the trinary contraction desc as its kernel runs them (see
+// hiptensorContractTrinary): T = op(A) * op(B), then E = T * op(C) (+ op(D)).
+static std::vector<hiptensor::ContractionProblem>
+    trinaryContractionProblems(hiptensorOperationDescriptor const& desc,
+                               std::vector<int32_t> const&         modeT,
+                               hiptensorTensorDescriptor const&    intermediateDesc)
+{
+    hiptensor::ContractionProblem step1{hiptensor::getTensorLengths(desc.mDescA),
+                                        hiptensor::getTensorStrides(desc.mDescA),
+                                        desc.mModeA,
+                                        hiptensor::getTensorLengths(desc.mDescB),
+                                        hiptensor::getTensorStrides(desc.mDescB),
+                                        desc.mModeB,
+                                        intermediateDesc.mLengths,
+                                        intermediateDesc.mStrides,
+                                        modeT,
+                                        intermediateDesc.mLengths,
+                                        intermediateDesc.mStrides,
+                                        modeT,
+                                        {desc.mOpA, desc.mOpB, HIPTENSOR_OP_IDENTITY}};
+    hiptensor::ContractionProblem step2{intermediateDesc.mLengths,
+                                        intermediateDesc.mStrides,
+                                        modeT,
+                                        hiptensor::getTensorLengths(desc.mDescC),
+                                        hiptensor::getTensorStrides(desc.mDescC),
+                                        desc.mModeC,
+                                        hiptensor::getTensorLengths(desc.mDescD),
+                                        hiptensor::getTensorStrides(desc.mDescD),
+                                        desc.mModeD,
+                                        hiptensor::getTensorLengths(desc.mDescE),
+                                        hiptensor::getTensorStrides(desc.mDescE),
+                                        desc.mModeE,
+                                        {HIPTENSOR_OP_IDENTITY, desc.mOpC, desc.mOpD}};
+    return {std::move(step1), std::move(step2)};
 }
 
 // The CK contraction kernels address the modes of a step Z = X * Y in the groups that
@@ -1625,11 +1685,11 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(const hiptensorHandle_t     
     return HIPTENSOR_STATUS_SUCCESS;
 }
 
-// Estimate the minimum workspace required for a trinary contraction.
+// Estimate the workspace required for a trinary contraction.
 //
 // The workspace must be large enough to hold the intermediate tensor T
-// (256-byte aligned).  Additional space beyond this minimum may be used
-// by individual kernels for internal scratchpads.
+// (256-byte aligned).  The space after T is used by the kernels for their
+// scratchpads.
 hiptensorStatus_t
     contractionTrinaryGetWorkspaceSize(const hiptensorHandle_t              handle,
                                        const hiptensorOperationDescriptor_t desc,
@@ -1675,50 +1735,22 @@ hiptensorStatus_t
     auto tBytes        = tensorByteSize(intermediateDesc);
     auto tBytesAligned = alignUp256(tBytes);
 
-    uint64_t kernelWs = 0u;
-
-    for(auto* candidate : planPref->mCandidates)
-    {
-        auto* solution = (hiptensor::ContractionSolution*)candidate;
-        auto  args     = solution->makeArgs(nullptr,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr,
-                                       nullptr,
-                                       intermediateDesc.mLengths,
-                                       intermediateDesc.mStrides,
-                                       modeT,
-                                       hiptensor::getTensorLengths(desc->mDescC),
-                                       hiptensor::getTensorStrides(desc->mDescC),
-                                       desc->mModeC,
-                                       hiptensor::getTensorLengths(desc->mDescD),
-                                       hiptensor::getTensorStrides(desc->mDescD),
-                                       desc->mModeD,
-                                       hiptensor::getTensorLengths(desc->mDescE),
-                                       hiptensor::getTensorStrides(desc->mDescE),
-                                       desc->mModeE,
-                                       hiptensor::ContractionUnaryOps{},
-                                       nullptr);
-        if(args.mValid)
-        {
-            if(kernelWs == 0)
-            {
-                kernelWs = args.mMetrics.mWorkspaceSize;
-            }
-            else
-            {
-                if(workspacePref == HIPTENSOR_WORKSPACE_MIN)
-                {
-                    kernelWs = std::min(kernelWs, args.mMetrics.mWorkspaceSize);
-                }
-                else
-                {
-                    kernelWs = std::max(kernelWs, args.mMetrics.mWorkspaceSize);
-                }
-            }
-        }
-    }
+    // T, followed by the workspace of the kernels that a plan can select for both steps (see
+    // contractionGetWorkspaceSize).
+    bool hasUnaryOp = (desc->mOpA != HIPTENSOR_OP_IDENTITY) || (desc->mOpB != HIPTENSOR_OP_IDENTITY)
+                      || (desc->mOpC != HIPTENSOR_OP_IDENTITY)
+                      || (desc->mOpD != HIPTENSOR_OP_IDENTITY);
+    auto candidates
+        = registeredContractionSolutions(*desc,
+                                         desc->mDescD ? desc->mDescD->mType : hiptensor::NONE_TYPE,
+                                         desc->mDescE->mType,
+                                         hasUnaryOp,
+                                         desc->mDescC->mType);
+    auto kernelWs = hiptensor::candidatesWorkspaceSize(
+                        candidates,
+                        trinaryContractionProblems(*desc, modeT, intermediateDesc),
+                        workspacePref == HIPTENSOR_WORKSPACE_MIN)
+                        .value_or(0u);
 
     *workspaceSizeEstimate = tBytesAligned + kernelWs;
 
@@ -1794,9 +1826,18 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
     auto tBytes        = tensorByteSize(intermediateDesc);
     auto tBytesAligned = alignUp256(tBytes);
 
-    // Workspace beyond what T needs is available for kernel scratchpads.
-    uint64_t kernelWsLimit
-        = (workspaceSizeLimit > tBytesAligned) ? (workspaceSizeLimit - tBytesAligned) : 0;
+    // T comes first in the workspace; what is left is available for kernel scratchpads.
+    if(workspaceSizeLimit < tBytesAligned)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Workspace limit %llu is smaller than the intermediate tensor (%zu bytes)",
+                 static_cast<unsigned long long>(workspaceSizeLimit),
+                 tBytesAligned);
+        logger->logError("contractionTrinaryInitPlan", msg);
+        return HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE;
+    }
+    uint64_t kernelWsLimit = workspaceSizeLimit - tBytesAligned;
 
     // --- Load all registered contraction solutions ---
     auto& instances = hiptensor::ContractionSolutionInstances::instance();
@@ -1840,33 +1881,8 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
 
     // The winner runs both steps (see hiptensorContractTrinary), so only the kernels that can
     // run both within the workspace left after T are candidates.
-    hiptensor::ContractionProblem step1{hiptensor::getTensorLengths(desc->mDescA),
-                                        hiptensor::getTensorStrides(desc->mDescA),
-                                        desc->mModeA,
-                                        hiptensor::getTensorLengths(desc->mDescB),
-                                        hiptensor::getTensorStrides(desc->mDescB),
-                                        desc->mModeB,
-                                        intermediateDesc.mLengths,
-                                        intermediateDesc.mStrides,
-                                        modeT,
-                                        intermediateDesc.mLengths,
-                                        intermediateDesc.mStrides,
-                                        modeT,
-                                        {desc->mOpA, desc->mOpB, HIPTENSOR_OP_IDENTITY}};
-    hiptensor::ContractionProblem step2{intermediateDesc.mLengths,
-                                        intermediateDesc.mStrides,
-                                        modeT,
-                                        hiptensor::getTensorLengths(desc->mDescC),
-                                        hiptensor::getTensorStrides(desc->mDescC),
-                                        desc->mModeC,
-                                        hiptensor::getTensorLengths(desc->mDescD),
-                                        hiptensor::getTensorStrides(desc->mDescD),
-                                        desc->mModeD,
-                                        hiptensor::getTensorLengths(desc->mDescE),
-                                        hiptensor::getTensorStrides(desc->mDescE),
-                                        desc->mModeE,
-                                        {HIPTENSOR_OP_IDENTITY, desc->mOpC, desc->mOpD}};
-    if(auto status = hiptensor::keepRunnableSolutions(candidates, {step1, step2}, kernelWsLimit);
+    auto problems = trinaryContractionProblems(*desc, modeT, intermediateDesc);
+    if(auto status = hiptensor::keepRunnableSolutions(candidates, problems, kernelWsLimit);
        status != HIPTENSOR_STATUS_SUCCESS)
     {
         snprintf(msg,
@@ -2009,9 +2025,10 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
     logger->logPerformanceTrace("contractionTrinaryInitPlan", msg);
 
     pref->mSolution.store(winner);
-    plan->mRequiredWorkspace = workspaceSizeLimit;
-    plan->mOpDesc            = desc;
-    plan->mPref              = pref;
+    plan->mRequiredWorkspace
+        = tBytesAligned + planKernelWorkspaceSize(handle, pref, winner, candidates, problems);
+    plan->mOpDesc = desc;
+    plan->mPref   = pref;
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
