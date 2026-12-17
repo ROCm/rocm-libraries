@@ -303,4 +303,6 @@ def test_rocm_tool_splits_multipath_rocm_path(tmp_path, monkeypatch):
         "ROCM_PATH",
         os.pathsep.join([str(tmp_path / "missing"), str(tmp_path / "rocm")]),
     )
-    assert conftest._rocm_tool("fake_rocm_tool") == str(tool)
+    found = conftest._rocm_tool("fake_rocm_tool")
+    assert found is not None
+    assert Path(found).samefile(tool)
