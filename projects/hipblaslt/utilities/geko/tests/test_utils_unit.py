@@ -130,11 +130,11 @@ def client_filename(request, monkeypatch: pytest.MonkeyPatch):
     name = request.param
 
     def _client_path(cmd, *, cwd, env, text):
-        assert cmd[:3] == ["invoke", "client-path", "--build-dir"]
+        assert cmd[:-1] == [utils.sys.executable, "-m", "invoke", "client-path", "--build-dir"]
         assert Path(cwd).name == "tensilelite"
         assert env["ROCM_PATH"]
         assert text is True
-        return str(Path(cmd[3]) / "tensilelite" / "client" / name) + "\n"
+        return str(Path(cmd[-1]) / "tensilelite" / "client" / name) + "\n"
 
     monkeypatch.setattr(utils.subprocess, "check_output", _client_path)
     return name
@@ -153,29 +153,27 @@ def test_build_tensilelite_client_build_and_cached_paths(
     client.parent.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setattr(utils, "find_spec", lambda _n: object())
-
-    built = {"n": 0}
+    monkeypatch.delenv("ROCM_PATH", raising=False)
 
     calls = []
 
-    def _fake_run(_cmd, cwd=None, env=None):
-        built["n"] += 1
-        calls.append((_cmd, cwd, env))
-        client.parent.mkdir(parents=True, exist_ok=True)
-        client.write_text("bin\n")
+    def _fake_run(cmd, cwd=None, env=None):
+        calls.append((cmd, cwd, env))
+        if cmd[2:4] == ["invoke", "build-client"]:
+            client.parent.mkdir(parents=True, exist_ok=True)
+            client.write_text("bin\n")
+        elif cmd[2] == "tensilelite_configure_client":
+            assert client.is_file()
 
     monkeypatch.setattr(utils, "run_silent_command", _fake_run)
 
     out1 = utils.build_tensilelite_client(hip, build_dir=build_dir)
     assert out1 == client
-    assert built["n"] == 3
     assert hash_file.is_file()
 
     out2 = utils.build_tensilelite_client(hip, build_dir=build_dir)
     assert out2 == client
-    assert built["n"] == 5
-    assert calls[0] == (["invoke", "build-client", "--build-dir", str(build_dir)], tensile, None)
-    assert calls[1][0] == [
+    install = [
         utils.sys.executable,
         "-m",
         "pip",
@@ -183,25 +181,21 @@ def test_build_tensilelite_client_build_and_cached_paths(
         "--no-build-isolation",
         "--no-deps",
         "--editable",
-        tensile,
+        str(tensile),
     ]
-    # The editable install is a development build (+g<commit>); it needs no
-    # ROCm identity, so it runs in the caller's environment.
-    assert calls[1][2] is None
-    assert calls[2] == (
-        [
-            utils.sys.executable,
-            "-m",
-            "tensilelite_configure_client",
-            "--ensure-client",
-            client,
-        ],
-        None,
-        None,
-    )
-    assert calls[3][0] == calls[1][0]
-    assert calls[3][2] is None
-    assert calls[4][0] == calls[2][0]
+    build = [utils.sys.executable, "-m", "invoke", "build-client", "--build-dir", str(build_dir)]
+    bind = [
+        utils.sys.executable,
+        "-m",
+        "tensilelite_configure_client",
+        "--ensure-client",
+        str(client),
+    ]
+    assert [cmd for cmd, _, _ in calls] == [install, build, bind, install, bind]
+    assert calls[1][1] == tensile
+    assert calls[0][2] == calls[3][2] == dict(utils.os.environ)
+    assert calls[1][2] == calls[2][2] == calls[4][2]
+    assert calls[1][2]["ROCM_PATH"]
 
 
 def test_build_tensilelite_client_passes_gpu_targets(
@@ -219,7 +213,7 @@ def test_build_tensilelite_client_passes_gpu_targets(
     captured = {}
 
     def _fake_run(cmd, cwd=None, env=None):
-        if cmd[0] == "invoke":
+        if cmd[2:4] == ["invoke", "build-client"]:
             captured["cmd"] = cmd
         client.parent.mkdir(parents=True, exist_ok=True)
         client.write_text("bin\n")
@@ -247,7 +241,7 @@ def test_build_tensilelite_client_omits_gpu_targets_when_not_given(
     captured = {}
 
     def _fake_run(cmd, cwd=None, env=None):
-        if cmd[0] == "invoke":
+        if cmd[2:4] == ["invoke", "build-client"]:
             captured["cmd"] = cmd
         client.parent.mkdir(parents=True, exist_ok=True)
         client.write_text("bin\n")

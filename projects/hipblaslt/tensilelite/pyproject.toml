@@ -86,11 +86,6 @@ dependencies = [
 [project.scripts]
 tensilelite = "tensilelite_cli:main"
 tensilelite-configure-client = "tensilelite_configure_client:main"
-Tensile = "tensilelite.run:main"
-TensileCreateLibrary = "tensilelite.create_library:main"
-TensileGetPath = "tensilelite:PrintTensileRoot"
-TensileBenchmarkCluster = "tensilelite.benchmark_cluster:main"
-TensileRetuneLibrary = "tensilelite.retune_library:main"
 
 [project.optional-dependencies]
 profile = ["yappi"]

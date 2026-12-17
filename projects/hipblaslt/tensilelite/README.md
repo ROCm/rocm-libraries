@@ -110,8 +110,8 @@ directory and bind it to the active editable installation.
 ```
 cd rocm-libraries/projects/hipblaslt/tensilelite
 
-# install invoke if you haven't already
-pip3 install invoke
+# install TensileLite and the build task runner in the active environment
+python -m pip install -e . invoke
 
 # install rocisa as an editable package (once after cloning, or after pyproject.toml changes)
 invoke rocisa
@@ -120,15 +120,12 @@ invoke rocisa
 invoke build-client
 invoke configure-client --build-dir build_tmp
 
-# override the default toolchain with a specific ROCm install
-invoke build-client \
-  --gpu-targets gfx950 \
-  --rocm-path /opt/rocm-7.3.0 \
-  --export-compile-commands
-
 # run an individual test directly — no wrapper script needed
 python -m tensilelite run tensilelite/Tests/common/exception/<test>.yaml tensile-out
 ```
+
+To use another ROCm installation, set `ROCM_PATH` before building and binding
+the client, and keep it set when running TensileLite.
 
 ### Rebuilding after C++ changes
 
@@ -172,7 +169,8 @@ running a test. Be sure to pass the hipBLASLt project root when configuring.
 ```
 cd rocm-libraries/projects/hipblaslt/tensilelite
 
-# install rocisa (once after cloning)
+# install TensileLite and rocisa (once after cloning)
+python -m pip install -e . invoke
 invoke rocisa
 
 # configure in a custom directory (e.g., my-custom-build)
@@ -181,19 +179,6 @@ cmake --preset tensilelite -S .. -B my-custom-build
 # build
 cmake --build my-custom-build --parallel
 
-
-# bind the custom client and run a test
-python -m tensilelite_configure_client \
-  --client "$PWD/my-custom-build/tensilelite/client/tensilelite-client"
-python -m tensilelite run tensilelite/Tests/pre_checkin/<test>.yaml tensile-out
-```
-
-**4. Build with tox (Custom Build Args)**
-
-This workflow uses `tox` with custom CMake arguments, which is useful for creating
-specialized builds (e.g., Debug builds) and setting the architecture.
-
-```
 # bind the custom client and run a test
 python -m tensilelite_configure_client \
   --client "$PWD/my-custom-build/tensilelite/client/tensilelite-client"
@@ -248,6 +233,32 @@ and use it as the compiler launcher. No additional configuration is needed.
 * `TENSILELITE_CLIENT_FORCE_RPATH`: Tags the client's library search path as DT_RPATH, so `LD_LIBRARY_PATH` cannot replace the libraries it was built against, HIP and HSA included. Needs `patchelf`; without it, configure warns and the client keeps DT_RUNPATH (default: `ON`)
 * `GPU_TARGETS:` Semicolon separated list of gfx targets to build
 
+## Migrate from the legacy TensileLite commands
+
+The source launchers under `tensilelite/bin/` and the installed `Tensile*`
+console scripts have been retired. Install TensileLite in your active Python
+environment (use `python -m pip install -e .` from this directory for a
+checkout), then replace the old command, keeping its arguments:
+
+- `Tensile` → `tensilelite run`
+- `TensileBenchmarkCluster` → `tensilelite benchmark-cluster`
+- `TensileCreateLibrary` → `tensilelite create-library`
+- `TensileGenerateSummations` → `tensilelite generate-summations`
+- `TensileLibLogicToYaml` → `tensilelite logic-to-yaml`
+- `TensileLogic` → `tensilelite logic`
+- `TensileMergeLibrary` → `tensilelite merge-library`
+- `TensileRetuneLibrary` → `tensilelite retune-library`
+- `TensileUpdateLibrary` → `tensilelite update-library`
+- `TensileVerifyStinkyElfText` → `tensilelite verify-stinky-elf-text`
+
+`TensileGetPath` has no replacement. For bundled resources in Python, use
+`importlib.resources` instead of depending on the package's filesystem layout.
+These changes do not affect the separate ROCm/Tensile package.
+
+For generator commands, `python -m tensilelite <command>` is equivalent to the
+installed launcher. If you used `--prebuilt-client`, bind the executable with
+`tensilelite-configure-client --client <path>` before running.
+
 ## Verify Stinky instruction bytes in an ELF object
 
 The installed `tensilelite verify-stinky-elf-text kernel.s kernel.o` command
@@ -267,7 +278,7 @@ Assumptions:
 
 - Each problem directory contains a library directory with one co file corresponding to one architecture
 
-Install rocisa with `invoke rocisa`, then run the package entry point directly:
+Install TensileLite and rocisa as above, then run the package entry point:
 
 ```
 python -m tensilelite run \

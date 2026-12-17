@@ -50,6 +50,10 @@ def test_workflows_and_docs_do_not_use_retired_source_entrypoints():
 
     for path in paths:
         contents = path.read_text(encoding="utf-8")
+        # Migration prose names retired commands and flags to explain their
+        # replacements. Only fenced command examples can instruct users to run them.
+        if path == _TENSILELITE_ROOT / "README.md":
+            contents = "\n".join(contents.split("```")[1::2])
         assert "tensilelite/bin/Tensile" not in contents, path
         assert "--prebuilt-client" not in contents, path
 

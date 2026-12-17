@@ -110,11 +110,6 @@ def test_wheel_metadata_does_not_require_unpublished_rocisa(tmp_path, monkeypatc
     parsed_entry_points.read_string(entry_points)
     assert dict(parsed_entry_points["console_scripts"]) == {
         "tensilelite": "tensilelite_cli:main",
-        "Tensile": "tensilelite.run:main",
-        "TensileCreateLibrary": "tensilelite.create_library:main",
-        "TensileGetPath": "tensilelite:PrintTensileRoot",
-        "TensileBenchmarkCluster": "tensilelite.benchmark_cluster:main",
-        "TensileRetuneLibrary": "tensilelite.retune_library:main",
         "tensilelite-configure-client": "tensilelite_configure_client:main",
     }
     assert "_tensilelite_client_binding.py" in archived_names
@@ -155,7 +150,7 @@ def _check_installed_elf_verifier(wheel, tmp_path):
     }
 
     cli = str(env_dir / "bin/tensilelite")
-    assert not (env_dir / "bin/TensileVerifyStinkyElfText").exists()
+    assert not list((env_dir / "bin").glob("Tensile*"))
 
     def run(*command):
         return subprocess.run(

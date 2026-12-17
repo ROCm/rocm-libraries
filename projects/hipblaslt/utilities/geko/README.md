@@ -262,11 +262,16 @@ pip install -r requirements.txt
 invoke build --install-deps --clients --install-pkg --architecture gfx950 --skip-rocroller  # Replace gfx950 with your GPU architecture - If you need to work with MX datatypes, remove the rocroller flag - Remove the --install-pkg to build locally and to not sytem wide.
 ```
 
-### 3. Install tensilelite dependencies
+### 3. Install TensileLite and rocisa
 ```bash
 cd rocm-libraries/projects/hipblaslt/tensilelite
-pip install -r requirements-dev.txt
+python -m pip install -r requirements-dev.txt
+python -m pip install --no-build-isolation --no-deps -e .
 ```
+
+Use the same Python environment for GEKO and TensileLite, with both built from
+the chosen hipBLASLt checkout. The checkout path passed to GEKO selects its
+build inputs; it does not change Python's import path.
 
 ### 4. Install GEKO Framework
 
@@ -328,11 +333,10 @@ tox                           # in an isolated tox environment
 `tox` and `invoke test` forward extra arguments straight to pytest, e.g.
 `tox -- --skip-slow --skip-geko-bin` or `invoke test --skip-slow`.
 
-The plain `python3 -m pytest` / `invoke test` / `tox` paths assume you have already
-provisioned the environment by hand (steps 2–4, i.e. `tensilelite/requirements-dev.txt`
-which builds `rocisa`). To provision that environment automatically and run the suite
-inside it, use the `integration` tox env, which installs the tensilelite dependencies
-(`rocisa`) from the hipBLASLt checkout pointed at by `HIPBLASLT_PATH` before running pytest:
+The plain `tox` environments run the hermetic tests; they do not install
+TensileLite. For tests that use the real package and native bindings, run
+pytest from the environment set up above, or use the `integration` tox
+environment to install TensileLite and rocisa from `HIPBLASLT_PATH`:
 
 ```bash
 HIPBLASLT_PATH=~/rocm-libraries/projects/hipblaslt tox -e integration

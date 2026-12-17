@@ -8,7 +8,7 @@ Supplementary reference for `AGENTS.md` — load this when you need test command
 # Full test suite (builds client + runs all common tests)
 tox -e py3 -- tensilelite/Tests -m common
 
-# Python unit tests only (skips the long client build; requires a prior build)
+# Python unit tests (tox builds and binds the client)
 tox -e unit -- tensilelite/Tests/unit
 
 # Run a specific test category
@@ -67,11 +67,11 @@ make co TENSILE_OUT=tensile-out ARCH="gfx1100" WAVE=32  # gfx11 explicit
 `scripts/memwatch.py` runs a command and samples RSS/PSS/USS of every process in
 its tree from `/proc` (parent, joblib workers, assembler, linker, bundler),
 reporting peaks per process class and per build phase. Use it around the exact
-`TensileCreateLibrary` command cmake prints as "Device lib build command":
+library generation command CMake prints as "Device lib build command":
 
 ```bash
 python scripts/memwatch.py --out mem.json --csv timeline.csv --log tcl.log -- \
-    python -m tensilelite.create_library --architecture=gfx942 ... <logic> <out> HIP
+    tensilelite create-library --architecture=gfx942 ... <logic> <out> HIP
 ```
 
 Summed PSS is the number to compare: summed RSS double-counts pages shared

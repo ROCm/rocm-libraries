@@ -68,8 +68,11 @@ def test_param_meta_helpers_and_loader_cache(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setitem(sys.modules, "tensilelite.Common.ValidParameters", vp_mod)
 
     pm.load_tensilelite_metadata.cache_clear()
-    m1 = pm.load_tensilelite_metadata()
-    m2 = pm.load_tensilelite_metadata()
+    try:
+        m1 = pm.load_tensilelite_metadata()
+        m2 = pm.load_tensilelite_metadata()
+    finally:
+        pm.load_tensilelite_metadata.cache_clear()
     assert m1 is m2
     assert set(m1.keys()) == {"A", "B"}
     assert m1["A"].default_value == 11
@@ -312,6 +315,7 @@ def test_gfx950_post_processor_cms_helpers(monkeypatch: pytest.MonkeyPatch) -> N
         return MFMAParameters(MT0=64, MT1=64, TT0=1, TT1=1, WG0=2, WG1=2, MIBlockM=1)
 
     monkeypatch.setattr(g950_pp.MIDesign, "calculate_mfma_parameters", _calc)
+    monkeypatch.setattr(opt_param, "load_tensilelite_metadata", lambda: {})
 
     # Cover GA CMS-disabled branch.
     pp = g950_pp.GFX950GAPostProcessor(_cfg(arch="gfx950", dt="H", search_space="generic", cms=False))

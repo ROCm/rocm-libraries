@@ -515,7 +515,7 @@ def test_ga_profile_and_postprocessor_offer_the_published_mxfp4_cluster(
 
 
 def _nvfp4_cfg(streamk: bool, library_type: str = "OOB") -> dict:
-    gt = GemmType.from_tensile("T", "N", "F4", "F4", "S")
+    gt = GemmType.from_tensilelite("T", "N", "F4", "F4", "S")
     gp = GemmConfig(gt, [[16, 16, 1, 16]], mx=True, mx_block=16, mx_scale_type="F8")
     return {"ARCH": "gfx1250_96cu", "StreamK": streamk, "LIBRARY_TYPE": library_type, "GemmProblem": gp}
 
