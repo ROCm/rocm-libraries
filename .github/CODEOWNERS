@@ -15,7 +15,6 @@
 /.github/workflows/*docs*.yml                       @ROCm/rocm-documentation
 /.github/workflows/fortran-bindings*.yml            @ROCm/rocm-fortran-maintainers
 /.github/workflows/*hipblaslt*.yml                  @ROCm/hipblaslt-reviewers
-/.github/workflows/*hipdnn*.yml                     @ROCm/hipdnn-reviewers
 /.github/workflows/*miopen*.yml                     @ROCm/miopen-reviewers
 /.github/workflows/*therock*.yml                    @ROCm/therock-infra-write @ROCm/rocm-math-lib-build-infra
 /.github/workflows/therock-rocjitsu-race-check-linux.yml   @ROCm/therock-infra-write @ROCm/hipblaslt-reviewers
