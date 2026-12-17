@@ -991,10 +991,11 @@ TEST(CustomKernelTest, RocRollerNumTilesKernargIsEightBytes)
         std::runtime_error);
 }
 
-// assembleRocRollerStreamKGrid is the input assembly rocRollerStreamKGrid uses.
+// assembleStreamKGrid is the input assembly rocRollerStreamKGrid uses.
 TEST(CustomKernelTest, RocRollerStreamKGridInputs)
 {
-    RocRollerStreamKGridRequest req;
+    using RocRoller::assembleStreamKGrid;
+    RocRoller::StreamKGridRequest req;
     req.freeA                 = {16, 32, 2};
     req.freeB                 = {64};
     req.bound                 = {8, 4};
@@ -1010,7 +1011,7 @@ TEST(CustomKernelTest, RocRollerStreamKGridInputs)
     req.workspaceSizePerElemC = 8;
     req.hasAnalyticalHardware = true;
 
-    auto const plan = assembleRocRollerStreamKGrid(req, StreamKFlagElements);
+    auto const plan = assembleStreamKGrid(req, StreamKFlagElements);
     EXPECT_TRUE(plan.useOrigami);
     EXPECT_EQ(plan.inputs.m, 16u * 32u * 2u);
     EXPECT_EQ(plan.inputs.n, 64u);
@@ -1020,21 +1021,21 @@ TEST(CustomKernelTest, RocRollerStreamKGridInputs)
     EXPECT_EQ(plan.inputs.workspaceSizePerElemC, 8u);
 
     req.smCountTarget = -4;
-    EXPECT_EQ(assembleRocRollerStreamKGrid(req, StreamKFlagElements).inputs.numCUs, 0u);
+    EXPECT_EQ(assembleStreamKGrid(req, StreamKFlagElements).inputs.numCUs, 0u);
 
     // occupancy 0 never reaches origami. The grid is the CU count.
     req.smCountTarget = 0;
     req.occupancy     = 0;
-    auto const noOccupancy = assembleRocRollerStreamKGrid(req, StreamKFlagElements);
+    auto const noOccupancy = assembleStreamKGrid(req, StreamKFlagElements);
     EXPECT_FALSE(noOccupancy.useOrigami);
     EXPECT_EQ(noOccupancy.fallbackGrid, 256u);
 
     // A positive smCountTarget caps that fallback, and so does the flag region.
     req.smCountTarget = 32;
-    EXPECT_EQ(assembleRocRollerStreamKGrid(req, StreamKFlagElements).fallbackGrid, 32u);
+    EXPECT_EQ(assembleStreamKGrid(req, StreamKFlagElements).fallbackGrid, 32u);
     req.smCountTarget    = 0;
     req.computeUnitCount = static_cast<int>(StreamKFlagElements) + 100;
-    EXPECT_EQ(assembleRocRollerStreamKGrid(req, StreamKFlagElements).fallbackGrid,
+    EXPECT_EQ(assembleStreamKGrid(req, StreamKFlagElements).fallbackGrid,
               StreamKFlagElements);
 
     // Missing analytical hardware is the same fallback, even with occupancy.
@@ -1042,7 +1043,7 @@ TEST(CustomKernelTest, RocRollerStreamKGridInputs)
     req.smCountTarget          = 40;
     req.occupancy              = 4;
     req.hasAnalyticalHardware  = false;
-    auto const noHardware = assembleRocRollerStreamKGrid(req, StreamKFlagElements);
+    auto const noHardware = assembleStreamKGrid(req, StreamKFlagElements);
     EXPECT_FALSE(noHardware.useOrigami);
     EXPECT_EQ(noHardware.fallbackGrid, 40u);
     EXPECT_EQ(noHardware.inputs.workspaceSizePerElemC, 8u);

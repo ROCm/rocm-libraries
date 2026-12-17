@@ -8,7 +8,7 @@
 //   the origami sequence that
 //   projects/hipblaslt/library/src/amd_detail/rocblaslt/src/rocroller/
 //       runtime_args_selection.cpp  ::  chooseStreamKGridSize
-//   ran before it called this port. It now calls rocRollerStreamKGrid itself,
+//   ran before it called this port. It now calls streamKGrid itself,
 //   with origami's model of the handle's device, so the JIT path and the
 //   rocRoller-off launch share one implementation.
 //
@@ -48,6 +48,7 @@
 #include <origami/types.hpp>
 
 using namespace TensileLite;
+using namespace TensileLite::RocRoller;
 
 namespace
 {
@@ -166,9 +167,9 @@ namespace
 
     // The port's inputs, built from the same call-site values the transcription
     // gets. This is the only place the two descriptions are tied together.
-    RocRollerStreamKGridInputs portInputs(RocRollerCallSite const& call)
+    StreamKGridInputs portInputs(RocRollerCallSite const& call)
     {
-        RocRollerStreamKGridInputs in;
+        StreamKGridInputs in;
         in.m                     = call.m;
         in.n                     = call.n;
         in.k                     = call.k;
@@ -260,12 +261,12 @@ namespace
         int const oracleGrid = chooseStreamKGridSizeTranscription(
             call, hw, oracleProblem, oracleConfig);
 
-        RocRollerStreamKGridInputs const in = portInputs(call);
+        StreamKGridInputs const in = portInputs(call);
 
-        expectProblemsEqual(rocRollerStreamKGridProblem(in), oracleProblem, what);
-        expectConfigsEqual(rocRollerStreamKGridConfig(in), oracleConfig, what);
+        expectProblemsEqual(streamKGridProblem(in), oracleProblem, what);
+        expectConfigsEqual(streamKGridConfig(in), oracleConfig, what);
 
-        EXPECT_EQ(rocRollerStreamKGrid(in, hw), static_cast<uint32_t>(oracleGrid)) << what;
+        EXPECT_EQ(streamKGrid(in, hw), static_cast<uint32_t>(oracleGrid)) << what;
     }
 
     struct Tile
@@ -401,25 +402,25 @@ TEST(RocRollerStreamKGrid, MatchesRocRollerTranscriptionOnGfx942)
 // whichever of A/B has the larger element width wins, and a tie keeps A.
 TEST(RocRollerStreamKGrid, MiDtypeTakesTheWiderOperand)
 {
-    RocRollerStreamKGridInputs in;
+    StreamKGridInputs in;
     in.aDtype = origami::data_type_t::Float8;
     in.bDtype = origami::data_type_t::Float4;
 
     in.aElementBits = 8;
     in.bElementBits = 4;
-    EXPECT_EQ(rocRollerStreamKGridProblem(in).mi_dtype, origami::data_type_t::Float8);
+    EXPECT_EQ(streamKGridProblem(in).mi_dtype, origami::data_type_t::Float8);
 
     in.aDtype       = origami::data_type_t::Float4;
     in.bDtype       = origami::data_type_t::Float8;
     in.aElementBits = 4;
     in.bElementBits = 8;
-    EXPECT_EQ(rocRollerStreamKGridProblem(in).mi_dtype, origami::data_type_t::Float8);
+    EXPECT_EQ(streamKGridProblem(in).mi_dtype, origami::data_type_t::Float8);
 
     in.aDtype       = origami::data_type_t::Float8;
     in.bDtype       = origami::data_type_t::BFloat8;
     in.aElementBits = 8;
     in.bElementBits = 8;
-    EXPECT_EQ(rocRollerStreamKGridProblem(in).mi_dtype, origami::data_type_t::Float8);
+    EXPECT_EQ(streamKGridProblem(in).mi_dtype, origami::data_type_t::Float8);
 }
 
 // The fields chooseStreamKGridSize does NOT set, asserted against a
@@ -427,7 +428,7 @@ TEST(RocRollerStreamKGrid, MiDtypeTakesTheWiderOperand)
 // four of these; a copy-paste from there would fail here.
 TEST(RocRollerStreamKGrid, LeavesUnsetFieldsAtOrigamiDefaults)
 {
-    RocRollerStreamKGridInputs in;
+    StreamKGridInputs in;
     in.m      = 4096;
     in.n      = 4096;
     in.k      = 8192;
@@ -438,14 +439,14 @@ TEST(RocRollerStreamKGrid, LeavesUnsetFieldsAtOrigamiDefaults)
     in.bDtype = origami::data_type_t::Float8;
 
     origami::problem_t const defaultProblem{};
-    origami::problem_t const built = rocRollerStreamKGridProblem(in);
+    origami::problem_t const built = streamKGridProblem(in);
     EXPECT_EQ(built.a_transpose, defaultProblem.a_transpose);
     EXPECT_EQ(built.b_transpose, defaultProblem.b_transpose);
     EXPECT_EQ(built.c_dtype, defaultProblem.c_dtype);
     EXPECT_EQ(built.d_dtype, defaultProblem.d_dtype);
 
     origami::config_t const defaultConfig{};
-    origami::config_t const builtConfig = rocRollerStreamKGridConfig(in);
+    origami::config_t const builtConfig = streamKGridConfig(in);
     EXPECT_EQ(builtConfig.mi.m, defaultConfig.mi.m);
     EXPECT_EQ(builtConfig.mi.n, defaultConfig.mi.n);
     EXPECT_EQ(builtConfig.mi.k, defaultConfig.mi.k);
@@ -464,7 +465,7 @@ TEST(RocRollerStreamKGrid, OvershootsTheStreamKFlagRegion)
 {
     origami::hardware_t const hw = makeGfx950Hardware(); // 256 CUs
 
-    RocRollerStreamKGridInputs in;
+    StreamKGridInputs in;
     in.m                     = 8192;
     in.n                     = 8192;
     in.k                     = 8192;
@@ -483,7 +484,7 @@ TEST(RocRollerStreamKGrid, OvershootsTheStreamKFlagRegion)
     in.tileN     = 128;
     in.numCUs    = 256;
     in.occupancy = 16;
-    EXPECT_GT(rocRollerStreamKGrid(in, hw), StreamKFlagElements);
+    EXPECT_GT(streamKGrid(in, hw), StreamKFlagElements);
 
     // 2. When k_split_aware picks data parallel it returns the whole tile
     //    count, which small macrotiles blow far past.
@@ -491,14 +492,14 @@ TEST(RocRollerStreamKGrid, OvershootsTheStreamKFlagRegion)
     in.tileN     = 16;
     in.numCUs    = 224;
     in.occupancy = 1;
-    EXPECT_GT(rocRollerStreamKGrid(in, hw), StreamKFlagElements);
+    EXPECT_GT(streamKGrid(in, hw), StreamKFlagElements);
 
     // The configurations that do fit, for contrast: 256x192 on the same shape.
     in.tileM     = 256;
     in.tileN     = 192;
     in.numCUs    = 256;
     in.occupancy = 1;
-    EXPECT_LE(rocRollerStreamKGrid(in, hw), StreamKFlagElements);
+    EXPECT_LE(streamKGrid(in, hw), StreamKFlagElements);
 }
 
 // On the grid the solve picks, rocRoller's decomposition assigns every
@@ -520,7 +521,7 @@ TEST(RocRollerStreamKGrid, DecompositionCoversEveryTile)
             {
                 for(int occ : {1, 2, 4})
                 {
-                    RocRollerStreamKGridInputs in;
+                    StreamKGridInputs in;
                     in.m                     = static_cast<size_t>(size.m);
                     in.n                     = static_cast<size_t>(size.n);
                     in.k                     = static_cast<size_t>(size.k);
@@ -536,8 +537,8 @@ TEST(RocRollerStreamKGrid, DecompositionCoversEveryTile)
                     in.aElementBits          = 4;
                     in.bElementBits          = 4;
 
-                    uint32_t const grid = rocRollerStreamKGrid(in, hw);
-                    auto const k = evaluateRocRollerStreamKKernargs(
+                    uint32_t const grid = streamKGrid(in, hw);
+                    auto const k = evaluateStreamKKernargs(
                         size.m, size.n, size.k, mt.m, mt.n, mt.k, grid);
 
                     uint64_t const tiles = uint64_t((size.m + mt.m - 1) / mt.m)
@@ -554,7 +555,7 @@ TEST(RocRollerStreamKGrid, DecompositionCoversEveryTile)
                     EXPECT_GE(uint64_t(k.numSKTilesPerWG) * grid, k.numSKTiles) << what;
                     EXPECT_EQ(uint64_t(k.numDPTilesPerWG) * grid, k.numDPTiles) << what;
                     EXPECT_EQ(k.numDPTiles != 0, tiles >= 2 * uint64_t(grid)) << what;
-                    EXPECT_EQ(rocRollerStreamKHasDataParallelTiles(
+                    EXPECT_EQ(streamKHasDataParallelTiles(
                                   size.m, size.n, size.k, mt.m, mt.n, mt.k, grid),
                               k.numDPTilesPerWG != 0)
                         << what;
@@ -571,7 +572,7 @@ TEST(RocRollerStreamKGrid, DecompositionCoversEveryTile)
     EXPECT_LT(withDataParallel, checked);
 }
 
-// ContractionSolution::rocRollerStreamKGrid derives aElementBits/bElementBits
+// StreamKArgs::streamKGrid derives aElementBits/bElementBits
 // from rocisa::GetElementSize(). Pin the two MX widths the mi_dtype rule turns
 // on, so that derivation cannot drift from the 8/4 the sweep above assumes.
 TEST(RocRollerStreamKGrid, TensileLiteElementWidthsMatchRocRoller)

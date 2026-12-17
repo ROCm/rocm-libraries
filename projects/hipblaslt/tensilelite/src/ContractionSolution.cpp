@@ -2963,14 +2963,14 @@ namespace TensileLite
         // rocRoller Stream-K kernels read M, N, K, the macrotile and the grid.
         // Same memoisation: computed only if a custom kernel argument asks for
         // one of these semantics.
-        std::optional<RocRollerStreamKKernargs> skKernargs;
-        auto skKernarg = [&]() -> RocRollerStreamKKernargs const& {
+        std::optional<RocRoller::StreamKKernargs> skKernargs;
+        auto skKernarg = [&]() -> RocRoller::StreamKKernargs const& {
             if(!skKernargs)
             {
                 if(problem.problemSizes().size() < 3)
                     throw std::runtime_error(
                         "rocRoller Stream-K kernargs need M, N and K problem sizes");
-                skKernargs = evaluateRocRollerStreamKKernargs(
+                skKernargs = RocRoller::evaluateStreamKKernargs(
                     static_cast<int64_t>(problem.problemSizes()[0]),
                     static_cast<int64_t>(problem.problemSizes()[1]),
                     static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),
@@ -7223,7 +7223,7 @@ namespace TensileLite
                               "rocRoller Stream-K grid is not available");
             }
             const bool uneven = problem.problemSizes().size() >= 3
-                                && rocRollerStreamKSplitsTilesUnevenly(
+                                && RocRoller::streamKSplitsTilesUnevenly(
                                     static_cast<int64_t>(problem.problemSizes()[0]),
                                     static_cast<int64_t>(problem.problemSizes()[1]),
                                     static_cast<uint32_t>(m_customKernel.macrotile.x),

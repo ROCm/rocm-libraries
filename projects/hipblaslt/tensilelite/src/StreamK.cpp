@@ -487,7 +487,7 @@ namespace TensileLite
     {
         if(!usesRocRollerStreamK() || problem.problemSizes().size() < 3)
             return false;
-        return TensileLite::rocRollerStreamKHasDataParallelTiles(
+        return RocRoller::streamKHasDataParallelTiles(
             static_cast<int64_t>(problem.problemSizes()[0]),
             static_cast<int64_t>(problem.problemSizes()[1]),
             static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),
@@ -512,7 +512,7 @@ namespace TensileLite
             return out;
         };
 
-        RocRollerStreamKGridRequest req;
+        RocRoller::StreamKGridRequest req;
         req.freeA = extents(problem.freeIndicesA().size(),
                             [&](size_t i) { return problem.freeSizeA(i); });
         req.freeB = extents(problem.freeIndicesB().size(),
@@ -563,7 +563,7 @@ namespace TensileLite
         // occupancy 0, missing analytical hardware, and an empty M, N or batch
         // do not call origami. The grid is then the CU count capped by
         // smCountTarget, persistentMaxCUs and the flag region.
-        RocRollerStreamKGridPlan plan = assembleRocRollerStreamKGrid(req, StreamKFlagElements);
+        RocRoller::StreamKGridPlan plan = RocRoller::assembleStreamKGrid(req, StreamKFlagElements);
         if(!plan.useOrigami)
             return plan.fallbackGrid;
 
@@ -575,7 +575,7 @@ namespace TensileLite
         // the slot. A grid that does write flags and is wider than the slot is
         // clamped, the same line Tensile's own Stream-K path draws.
         uint32_t grid
-            = TensileLite::rocRollerStreamKGrid(plan.inputs, *(hipAMDGPU->analyticalHardware));
+            = RocRoller::streamKGrid(plan.inputs, *(hipAMDGPU->analyticalHardware));
         uint64_t tiles = 1;
         if(plan.inputs.tileM != 0 && plan.inputs.tileN != 0)
             tiles = ((plan.inputs.m + plan.inputs.tileM - 1) / plan.inputs.tileM)
@@ -593,7 +593,7 @@ namespace TensileLite
             throw std::runtime_error(
                 "rocRoller Stream-K launches need M, N and K problem sizes");
         uint32_t grid = rocRollerStreamKGrid(problem, hardware);
-        if(TensileLite::rocRollerStreamKHasDataParallelTiles(
+        if(RocRoller::streamKHasDataParallelTiles(
                static_cast<int64_t>(problem.problemSizes()[0]),
                static_cast<int64_t>(problem.problemSizes()[1]),
                static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),

@@ -417,9 +417,10 @@ namespace
 // is refused. A grid that leaves data-parallel tiles is refused either way.
 TEST(HostUnitRocRollerKernelSelect, smoke_RefusalRunsTheUniformSummationOrderCheck)
 {
-    EXPECT_FALSE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 64));
-    EXPECT_TRUE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 48));
-    EXPECT_FALSE(TensileLite::rocRollerStreamKSplitsTilesUnevenly(1024, 1024, 128, 128, 0));
+    using TensileLite::RocRoller::streamKSplitsTilesUnevenly;
+    EXPECT_FALSE(streamKSplitsTilesUnevenly(1024, 1024, 128, 128, 64));
+    EXPECT_TRUE(streamKSplitsTilesUnevenly(1024, 1024, 128, 128, 48));
+    EXPECT_FALSE(streamKSplitsTilesUnevenly(1024, 1024, 128, 128, 0));
 
     const TensileLite::AMDGPU        device(TensileLite::AMDGPU::Processor::gfx950, 256, "gfx950");
     auto                             streamK = makeRefusalProbe(true);
