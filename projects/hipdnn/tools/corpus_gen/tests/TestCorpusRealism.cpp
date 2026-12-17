@@ -70,10 +70,10 @@ bool looksLikeALayer(const ProblemPoint& point)
 
     const bool plausibleChannels = (c == 1 || c == 3 || c % 8 == 0) && k % 8 == 0;
 
-    // Even sizes too: 2x2/stride 2 reductions and the 4x4/stride 4 ConvNeXt stem. 10 is
-    // wav2vec 2.0's waveform stem, 14 and 16 the patch projections, 31 RepLKNet's depthwise and
-    // the Conformer's.
-    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 10, 11, 14, 16, 31};
+    // Even sizes too: 2x2/stride 2 reductions, 4x4/stride 4 ConvNeXt stem, and 8x8/stride 8
+    // SegFormer/PVT stage-1 spatial reduction. 10 is wav2vec 2.0's waveform stem, 14 and 16 the
+    // patch projections, 31 RepLKNet's depthwise and the Conformer's.
+    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 8, 10, 11, 14, 16, 31};
     // Square, or one side of a factorised filter (Inception-v3's 1x7 and 7x1).
     const bool plausibleFilter
         = filters.count(r) == 1 && filters.count(s) == 1 && (r == s || r == 1 || s == 1);
@@ -82,7 +82,7 @@ bool looksLikeALayer(const ProblemPoint& point)
     // what the filter reaches.
     const bool plausiblePadding = pad >= 0 && pad <= (dilation * (r - 1)) / 2;
 
-    const std::set<int64_t> strides{1, 2, 4, 14, 16};
+    const std::set<int64_t> strides{1, 2, 4, 8, 14, 16};
 
     return plausibleShape && plausibleChannels && plausibleFilter && plausiblePadding
            && strides.count(stride) == 1;
@@ -298,10 +298,12 @@ TEST(TestCorpusRealism, TheAnchoredGeometriesCoverStridePaddingAndDilation)
         return missing;
     };
 
-    EXPECT_TRUE(covers(strides, {1, 2, 4, 16}).empty()) << "strides not covered by any archetype";
+    EXPECT_TRUE(covers(strides, {1, 2, 4, 8, 16}).empty())
+        << "strides not covered by any archetype";
     EXPECT_TRUE(covers(paddings, {0, 1, 2, 3, 4}).empty()) << "paddings not covered";
     EXPECT_TRUE(covers(dilations, {1, 2, 3, 4}).empty()) << "dilations not covered";
-    EXPECT_TRUE(covers(filters, {1, 2, 3, 4, 5, 7, 11, 16}).empty()) << "filter sizes not covered";
+    EXPECT_TRUE(covers(filters, {1, 2, 3, 4, 5, 7, 8, 11, 16}).empty())
+        << "filter sizes not covered";
 
     // Not just one draw per value.
     int64_t strided = 0;
@@ -451,8 +453,10 @@ TEST(TestCorpusRealism, EveryShippedMirrorKeepsItsArchetypesProportion)
                     {
                         continue;
                     }
-                    // A value held at its declared bound has lost its proportion by design.
-                    if(*movedFollower == detail::clampToRange(*parameter, INT64_MIN)
+                    // A value held by the declaration, skipped by when_equal, or clamped to its
+                    // declared bound does not follow its target's proportion by design.
+                    if(!detail::mirrorsOnAnchor(hood, *anchor, hood.mirrors)
+                       || *movedFollower == detail::clampToRange(*parameter, INT64_MIN)
                        || *movedFollower == detail::clampToRange(*parameter, INT64_MAX))
                     {
                         continue;
