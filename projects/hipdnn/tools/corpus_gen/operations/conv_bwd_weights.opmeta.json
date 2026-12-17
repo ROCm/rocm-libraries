@@ -4875,6 +4875,156 @@
           1
         ]
       }
+    },
+    {
+      "name": "shufflenet_v1_grouped_1x1",
+      "source": "ShuffleNet v1 (Zhang et al., 2018)",
+      "note": "ShuffleNet v1 stage 2-4 grouped 1x1 pointwise convolutions (g=4/8, 32-256 channels per group)",
+      "values": {
+        "N": [
+          1,
+          4,
+          16,
+          64
+        ],
+        "C": [
+          256,
+          384,
+          512,
+          768,
+          1024
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          4,
+          8
+        ],
+        "H": [
+          56,
+          28,
+          14,
+          7
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "shufflenet3d_grouped_1x1x1",
+      "source": "3D ShuffleNet (Kopuklu et al., 2019)",
+      "note": "3-D ShuffleNet grouped 1x1x1 pointwise bottleneck over a 16-frame 112x112 clip (g=4/8, 32-192 channels per group)",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          256,
+          384,
+          512,
+          768
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          4,
+          8
+        ],
+        "H": [
+          28,
+          14,
+          7
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          8,
+          4,
+          2
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
     }
   ],
   "neighbourhood": {

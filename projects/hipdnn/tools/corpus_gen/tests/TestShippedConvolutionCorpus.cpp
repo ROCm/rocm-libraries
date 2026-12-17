@@ -262,7 +262,9 @@ TEST(TestShippedConvolutionCorpus, TheGroupedDepthwiseAndVolumetricPatchRegimesA
             ++anchoredTotal;
             anchoredNonDense += at(point, "groups") > 1 ? 1U : 0U;
         }
-        for(const std::string regime : {"small_grouped_2d",
+        for(const std::string regime : {"pointwise_grouped_2d",
+                                        "pointwise_grouped_3d",
+                                        "small_grouped_2d",
                                         "small_depthwise_2d",
                                         "large_depthwise_2d",
                                         "small_grouped_3d",
