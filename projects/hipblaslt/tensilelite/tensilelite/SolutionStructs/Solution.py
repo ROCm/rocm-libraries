@@ -527,7 +527,7 @@ def papBankGapEpilogueOffset(state, epilogueSize):
   if (epilogueSize <= 0 or state["1LDSBuffer"] != 0 or state["NumLdsBlk"] != 2
       or not state["PrefetchGlobalRead"] or state["LocalSplitU"] > 1
       or state["LDSSegmentInterleave"] == 1 or state["LDSSegInterleaveOffsets"]
-      or state.get("TDMSplit") or state.get("LDSSegmentBRotate")
+      or state.get("TDMSplit") or state.get("LDSSegmentBRotate") or state.get("LDSSegmentARotate")
       or decouplePGRBlocks(state)[0]):
     return None
   stride = state["LdsOffsetA_Blk"]
@@ -4373,6 +4373,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state.get("LDSSegmentARotate") == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][0] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -4607,6 +4609,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state.get("LDSSegmentARotate") == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][0] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -5626,7 +5630,7 @@ class Solution(collections.abc.Mapping):
     candidates = [(a, b)
                   for a in ((1, 0) if rotateA == -1 else (rotateA,))
                   for b in ((1, 0) if rotateB == -1 else (rotateB,))
-                  if not (a == 1 and b == 0)]
+                  if not (a == 1 and b == 0 and rotateA == -1)]
     return sorted(candidates, key=lambda ab: -(ab[0] + ab[1]))
 
   @staticmethod

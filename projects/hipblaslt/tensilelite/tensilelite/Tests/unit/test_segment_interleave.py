@@ -1671,6 +1671,36 @@ def test_abrotate_12_lsu2_layout_and_gate():
     assert a_rotate_reason(_brot12_lsu2_state(LDSSegmentARotate=1, VectorWidthA=8)) is not None
 
 
+def test_arotate_only_14_layout_and_gate():
+    s = _abrot14_state(LDSSegmentBRotate=0, VectorWidthB=2)
+    r = evaluate(s)
+    assert r["applicable"] and r["aligned"] and r["reason"] == "rotate-a-1x4-aligned", r["reason"]
+    assert r["offsets"]["rotateAB"] is True
+    s["LDSSegInterleaveOffsets"] = r["offsets"]
+    assert a_rotate_reason(s) is None
+
+
+def test_arotate_only_14_odd_layout():
+    s = _abrot14_state(LDSSegmentBRotate=0, VectorWidthB=2, MIWaveTile=[6, 2], VectorWidthA=2, LdsOffsetA=0)
+    r = evaluate(s)
+    assert r["applicable"] and r["reason"] == "rotate-a-1x4-odd-aligned", r["reason"]
+
+
+def test_arotate_only_needs_coarse_b():
+    s = _abrot14_state(LDSSegmentBRotate=0, VectorWidthB=1)
+    r = evaluate(s)
+    assert not r["applicable"] and "A-only rotate: needs VectorWidthB == WaveTileB" in r["reason"]
+    assert "A-only rotation needs VectorWidthB == WaveTileB" in a_rotate_reason(s)
+
+
+def test_arotate_only_12_lsu2_layout_and_gate():
+    s = _brot12_lsu2_state(LDSSegmentARotate=1, LDSSegmentBRotate=0, VectorWidthA=4, VectorWidthB=4)
+    r = evaluate(s)
+    assert r["applicable"] and r["reason"] == "rotate-a-1x4-aligned", r["reason"]
+    s["LDSSegInterleaveOffsets"] = r["offsets"]
+    assert a_rotate_reason(s) is None
+
+
 def test_abrotate_14_off_keeps_b_only_layout():
     r = evaluate(_abrot14_state(LDSSegmentARotate=0))
     assert r["reason"] == "brotate-1x4-aligned" and not r["offsets"].get("rotateAB")

@@ -11650,13 +11650,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.defineSgpr("MXSBRotateLRDelta", 1)
       if mxsbRotateMidGroup(kernel):
         self.defineSgpr("MXSBRotateMidDelta", 1)
-      if kernel.get("LDSSegmentARotate"):
-        self.defineSgpr("ARotateLRDelta", 1)
-        if segARotateMidGroup(kernel):
-          self.defineSgpr("ARotateMidDelta", 1)
-        if mxsaRotateSplit(kernel):
-          self.defineSgpr("MXSARotateLRDelta", 1)
-          self.defineSgpr("MXSARotateMidDelta", 1)
+    if kernel.get("LDSSegmentARotate"):
+      self.defineSgpr("ARotateLRDelta", 1)
+      if segARotateMidGroup(kernel):
+        self.defineSgpr("ARotateMidDelta", 1)
+      if mxsaRotateSplit(kernel):
+        self.defineSgpr("MXSARotateLRDelta", 1)
+        self.defineSgpr("MXSARotateMidDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET under
       # TDMFuse=1 with B-rotate, otherwise one data mask and one scale mask.

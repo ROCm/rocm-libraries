@@ -103,7 +103,21 @@ def test_auto_falls_back_when_gate_fails(build):
 
 def test_auto_never_rejects_but_forced_a_does(build):
     assert build(MI_1X4, 4, 2, 0, -1)["Valid"]
-    assert not build(MI_1X4, 4, 2, 1, -1)["Valid"]
+    assert not build(MI_1X4, 8, 2, 1, -1)["Valid"]
+
+
+def test_forced_a_with_auto_b_falls_back_to_a_only(build):
+    sol = build(MI_1X4, 4, 2, 1, -1)
+    assert sol["Valid"]
+    assert _resolved(sol) == (1, 0)
+    sol = build(MI_1X4, 4, 1, 1, -1)
+    assert sol["Valid"]
+    assert _resolved(sol) == (1, 1)
+
+
+def test_auto_a_does_not_pick_a_only(build):
+    sol = build(MI_1X4, 4, 2, -1, -1)
+    assert _resolved(sol) == (0, 0)
 
 
 def test_auto_on_2x2_uses_b_only(build):
