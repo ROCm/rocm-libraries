@@ -17,6 +17,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -284,31 +285,33 @@ void ReportHipdnnRouteTrace(const char* entryPoint);
 //
 // Requires hipdnn_graph.hpp, for ClearForwardedFailure and
 // RecordCurrentException.
-#define MIOPEN_WRAPPER_FORWARD(fn, expr)                                        \
-    do                                                                          \
-    {                                                                           \
-        try                                                                     \
-        {                                                                       \
-            static const ::miopen::wrapper::Route miopen_wrapper_route_ =       \
-                ::miopen::wrapper::DispatchFromStub(#fn, __func__);             \
-            if(miopen_wrapper_route_ == ::miopen::wrapper::Route::Hipdnn)       \
-            {                                                                   \
-                if(::miopen::wrapper::hipdnn::InHipdnnCall())                   \
-                    return ::miopen::wrapper::hipdnn::RejectReentrantCall(#fn); \
-                ::miopen::wrapper::hipdnn::ClearForwardedFailure();             \
-                ::miopen::wrapper::LogForwardedCall(#fn);                       \
-                const auto miopen_wrapper_status_ = (expr);                     \
-                static const bool miopen_wrapper_traced_ =                      \
-                    (::miopen::wrapper::ReportHipdnnRouteTrace(#fn), true);     \
-                std::ignore = miopen_wrapper_traced_;                           \
-                return miopen_wrapper_status_;                                  \
-            }                                                                   \
-        }                                                                       \
-        catch(...)                                                              \
-        {                                                                       \
-            return ::miopen::wrapper::hipdnn::RecordCurrentException();         \
-        }                                                                       \
-        ::miopen::wrapper::hipdnn::ClearForwardedFailure();                     \
+#define MIOPEN_WRAPPER_FORWARD(fn, expr)                                                \
+    do                                                                                  \
+    {                                                                                   \
+        try                                                                             \
+        {                                                                               \
+            static const ::miopen::wrapper::Route miopen_wrapper_route_ =               \
+                ::miopen::wrapper::DispatchFromStub(#fn, __func__);                     \
+            if(miopen_wrapper_route_ == ::miopen::wrapper::Route::Hipdnn)               \
+            {                                                                           \
+                if(::miopen::wrapper::hipdnn::InHipdnnCall())                           \
+                    return ::miopen::wrapper::hipdnn::RejectReentrantCall(#fn);         \
+                ::miopen::wrapper::hipdnn::ClearForwardedFailure();                     \
+                ::miopen::wrapper::LogForwardedCall(#fn);                               \
+                const auto miopen_wrapper_status_ = (expr);                             \
+                static ::std::atomic<bool> miopen_wrapper_traced_{false};               \
+                if(!miopen_wrapper_traced_.load(::std::memory_order_acquire) &&         \
+                   ::miopen::wrapper::hipdnn::CachedAvailability().has_value() &&       \
+                   !miopen_wrapper_traced_.exchange(true, ::std::memory_order_acq_rel)) \
+                    ::miopen::wrapper::ReportHipdnnRouteTrace(#fn);                     \
+                return miopen_wrapper_status_;                                          \
+            }                                                                           \
+        }                                                                               \
+        catch(...)                                                                      \
+        {                                                                               \
+            return ::miopen::wrapper::hipdnn::RecordCurrentException();                 \
+        }                                                                               \
+        ::miopen::wrapper::hipdnn::ClearForwardedFailure();                             \
     } while(false)
 
 // The same seam for the stubs with nowhere to forward to yet:
