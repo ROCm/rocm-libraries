@@ -32,8 +32,8 @@
  *
  * The launch itself is not reachable here. prepare() loads a code object after these checks
  * and hands the grid to a PreparedDispatch subclass in the pack's anonymous namespace, so a
- * prepared dispatch is opaque to a test. The grid and the bytes launch() copies are pure
- * functions of the same inputs prepare() passes them, pinned exactly by
+ * prepared dispatch is opaque to a test. The grid and the reference image the fill sections
+ * must reproduce are pure functions of the same inputs prepare() passes them, pinned exactly by
  * TestGfx950AttentionUnified2DGeometry.cpp (the identity block table, seq_lens and
  * query_start_len for a batch above one with seqlen_q != seqlen_kv); what prepare() passes
  * them needs a real archive and a real gfx950.

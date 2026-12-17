@@ -740,6 +740,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.standalone_pointwise.dispatch.v1",
         "hipkernel.batchnorm_inference_pointwise.dispatch",
         // The HIP MLOps engines, one pack table row each.
+        "hipkernel.prelu.dispatch",
         "hipkernel.resample_fwd.dispatch",
         "hipkernel.resample_bwd.dispatch",
         "hipkernel.layernorm_fwd.dispatch",
