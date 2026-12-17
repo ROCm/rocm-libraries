@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Argument validation of HIPBLASLT_ORDER_COL256_R128_EXT and
-// HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT, and of HIPBLASLT_ORDER_COL16_R128_EXT
+// HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT, and of HIPBLASLT_ORDER_COL16_4R32
 // with HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT, through the C, ext and grouped ext
 // APIs. An invalid combination is refused before solution selection on every
 // architecture. A valid one is accepted whether or not a kernel exists: hipblasLtMatmul
@@ -129,10 +129,10 @@ namespace
         return v;
     }
 
-    constexpr auto kCol16   = HIPBLASLT_ORDER_COL16_R128_EXT;
+    constexpr auto kCol16   = HIPBLASLT_ORDER_COL16_4R32;
     constexpr auto kScale32 = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
 
-    // HIPBLASLT_ORDER_COL16_R128_EXT on A, B canonical, 32x8 pre-swizzled scales.
+    // FP6 HIPBLASLT_ORDER_COL16_4R32 on A, B canonical, 32x8 pre-swizzled scales.
     Fp6Case makeCol16(const char* name, bool valid)
     {
         Fp6Case c = make(name, valid);
@@ -162,8 +162,6 @@ namespace
         v.back().scaleA = v.back().scaleB = kBlk32;
         v.push_back(makeCol16("col16_scale_a_only", false));
         v.back().scaleB = kBlk32;
-        v.push_back(makeCol16("col16_fp8", false));
-        v.back().typeA = v.back().typeB = HIP_R_8F_E4M3;
         v.push_back(makeCol16("col16_op_a_n", false));
         v.back().opA = HIPBLAS_OP_N;
         v.push_back(makeCol16("col16_op_b_t", false));
