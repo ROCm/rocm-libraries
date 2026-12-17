@@ -10,9 +10,9 @@
 #
 # CompactLoopStore needs v_movrelsd_2_b32 and the arrival fixup needs scalar
 # atomics; no shipping architecture has both (gfx950 has the atomics, gfx1250 the
-# instruction). The test gives gfx950 the missing capability and checks codegen
-# only: gfx950 cannot assemble the CLS store, so run.main ends with "No valid
-# solutions found" after the assembly is written.
+# instruction). The test gives gfx950 the missing capability to exercise codegen.
+# The assembler rejects the synthetic kernel after the source is written, and
+# the benchmark build exits because no solutions survive.
 ################################################################################
 
 import re
@@ -98,7 +98,7 @@ _NOT_A_WRITE = ("s_cmp", "s_bitcmp", "s_cbranch", "s_wait", "s_nop", "s_barrier"
 
 
 @pytest.mark.skipif(not Path(_ASSEMBLER).exists(), reason="no assembler to probe the gfx950 capabilities")
-def test_pure_flag_outlives_the_streamk_arrival_fixup(tensile_args, tmp_path, monkeypatch):
+def test_pure_flag_outlives_the_streamk_arrival_fixup(tensile_args, tmp_path, monkeypatch, capsys):
     orig = run.applyArchCapOverrides
 
     def withMovrelsD2B32(isaInfoMap, archNames):
@@ -111,15 +111,19 @@ def test_pure_flag_outlives_the_streamk_arrival_fixup(tensile_args, tmp_path, mo
     config = tmp_path / "sk_dyn_cls_bias.yaml"
     config.write_text(_CONFIG)
     output_dir = tmp_path / "output"
-    try:
+    with pytest.raises(SystemExit) as exc_info:
         run.main([str(config), str(output_dir), "--build-only", "--global-parameters", "KeepBuildTmp=True",
                   *tensile_args, "--gpu-targets", "gfx950"])
-    except RuntimeError as e:
-        # gfx950 cannot assemble the CLS store; an AssertionError from codegen is not caught here.
-        assert "No valid solutions found" in str(e)
+
+    assert exc_info.value.code == -1
+    stdout = capsys.readouterr().out.splitlines()
+    fatal = "Tensile::FATAL: write solutions and kernels results 0 valid soultion."
+    assert fatal in stdout
 
     asm_files = list(output_dir.rglob("*.s"))
     assert asm_files, "no assembly generated"
+    warning = f"Tensile::WARNING: Failed to assemble {asm_files[0]}:"
+    assert any(line.startswith(warning) for line in stdout[:stdout.index(fatal)])
     lines = asm_files[0].read_text().split("\n")
 
     assert any(l.startswith("label_SK_ArrivalFixup:") for l in lines), "kernel does not use the arrival fixup"
