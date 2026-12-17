@@ -62,7 +62,7 @@ OperationMetadata twoDimsAndADtype()
 
 const ProblemOracle ACCEPT_EVERYTHING = [](const ProblemPoint&) { return true; };
 
-using test::expectEveryValueAtHalfItsDueShare;
+using test::expectEveryValueNearItsDueShare;
 using test::SDPA_FWD_COMBINATIONS;
 
 } // namespace
@@ -1291,7 +1291,7 @@ TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
     // golden-ratio stride coprime to these 3136 (1941) ties d's digit to a's and held 1 d0
     // combination of the 24 due, as it held 1 scale_unset of the 56 due in sdpa_fwd's 23040.
     // The shipped declarations no longer have such a product, so this one pins the sampler:
-    // every value of d keeps half its due share at every seed.
+    // every value of d keeps its due share less at most four standard deviations, at every seed.
     const auto metadata = metadataFor(R"({
       "schema_version": "1.0",
       "operation": "toy_tied_form",
@@ -1322,7 +1322,7 @@ TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
         const auto sampled = detail::categoricalCombinations(
             metadata.parameters, ExplorationRequest{}.maxCombinations, seed, sampledTotal, live);
         ASSERT_EQ(sampled.size(), ExplorationRequest{}.maxCombinations) << "seed " << seed;
-        expectEveryValueAtHalfItsDueShare(
+        expectEveryValueNearItsDueShare(
             liveCombinations, sampled, "d", "seed " + std::to_string(seed));
     }
 }
@@ -1498,8 +1498,9 @@ TEST(TestProblemSpace, AKeepEveryDeclaredConstraintEmptiesExploresNothingRatherT
         = exploreProblemSpace(metadata, request, test::admitsOnlyWhatKeepKeeps(request.keep));
 
     EXPECT_TRUE(corpus.problems().empty());
-    EXPECT_EQ(corpus.categoricalTotal, 4032U);
-    EXPECT_EQ(corpus.categoricalConstraintEmpty, 4032U);
+    // form and layout kept to one value each: 3628800 / (10 forms x 6 layouts).
+    EXPECT_EQ(corpus.categoricalTotal, 60480U);
+    EXPECT_EQ(corpus.categoricalConstraintEmpty, 60480U);
     EXPECT_EQ(corpus.categoricalNotExplored, 0U) << "none was left out: none could hold a problem";
     ASSERT_FALSE(corpus.skippedCombinations.empty());
     EXPECT_NE(corpus.skippedCombinations.front().find("empty under the declared constraints"),
@@ -1724,10 +1725,17 @@ TEST(TestProblemSpace, TheShippedSdpaFacetInteractionsRefuseWhatIsDegenerateAndA
 
         // Everything else crosses with a window and with the layouts, the frontend validators
         // and references stating nothing against it and an engine's matcher declining what it
-        // does not serve (which the oracle filters): every form with every window.
+        // does not serve (which the oracle filters): every form with every window, the
+        // forward's local_512 and local_2048 included.
+        std::vector<std::string> windows{"local_128", "local_1024", "local_4096"};
+        if(operation == "sdpa_fwd")
+        {
+            windows.emplace_back("local_512");
+            windows.emplace_back("local_2048");
+        }
         for(const auto& form : formsOf(operation))
         {
-            for(const std::string window : {"local_128", "local_1024", "local_4096"})
+            for(const auto& window : windows)
             {
                 for(const bool causal : {true, false})
                 {
@@ -2125,9 +2133,10 @@ TEST_P(TestShippedFirstPass, TheShippedSdpaDeclarationsKeepTheDefaultFirstPassNe
 {
     // Weighted axes split a budget; they do not multiply it. The budget is pointsPerCombination
     // for each distinct live combination of the unweighted parameters (is_causal, alignment,
-    // dtype, form, and for the forward generate_stats), not for each of the thousands of
-    // weighted combinations: crossing three weighted axes (layout, scale, window) in would multiply
-    // it by their 36 value combinations in the forward.
+    // form, and for the backward dtype, for the forward generate_stats, bias_dtype and
+    // bias_shape), not for each of the thousands of weighted combinations: crossing three weighted
+    // axes (layout, scale, window) in would multiply it by their 108 value combinations in the
+    // forward.
     const auto metadata = test::shippedOperation(GetParam());
     const ExplorationRequest request;
     size_t total = 0;

@@ -70,9 +70,12 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx942_attention_dense.d
 // the persistent grid's fast-division kernargs. lds_num_buffers, v_reg_prefetch,
 // causal_diag_split, o_store_width, pv_loop_order, use_cfvst, use_exp2_fast and
 // lds_k_group_pad are body-only and enter only the cold ranking. waves_per_eu and the other
-// gfx942 levers are absent: every catalog variant holds them at the kernel's own policy. A
-// variant that moved any of them would have to add it to the KMD first, or the candidates
-// collide on the catalog key and the loader drops one.
+// gfx942 levers are absent: each catalog variant carries them at the kernel's own policy
+// (waves_per_eu 4 for bf16 head size 64, else 2; the two D64 bf16 causal bias kernels of the
+// `also` section carry rocKE's 2 for a bias graph), and no two variants differ in them alone. A
+// variant that did would have to add the lever to the KMD first, or the candidates collide on
+// the catalog key and the state manager throws (this engine has no slots), so the loader drops
+// the whole engine.
 constexpr std::string_view LDS_ROW_PAD_FIELD = "lds_row_pad";
 constexpr std::string_view PV_PRIORITY_FIELD = "pv_priority";
 constexpr std::string_view EMIT_LSE_FIELD = "emit_lse";
@@ -99,7 +102,9 @@ constexpr std::string_view LDS_K_GROUP_PAD_FIELD = "lds_k_group_pad";
 /// diagonal split, the 4-element O store (`_DEFAULT_O_STORE_WIDTH`), the d_major PV loop
 /// (`_DEFAULT_PV_LOOP_ORDER`) and the default K-group pad (AttentionDenseSpec). use_cfvst
 /// and use_exp2_fast have no fixed policy value: gfx942AttentionDenseCfvstPolicy and
-/// gfx942AttentionDenseExp2FastPolicy give it per dtype, head size and grid.
+/// gfx942AttentionDenseExp2FastPolicy give it per dtype, head size and grid. The grid and the
+/// tile arms differ for a bias candidate in a graph rocKE serves at its bias geometry
+/// (biasGeometry).
 constexpr int64_t BASELINE_BLOCK_M = 256;
 constexpr int64_t BASELINE_BLOCK_N = 64;
 constexpr int64_t BASELINE_LDS_ROW_PAD = 8;
@@ -121,6 +126,17 @@ constexpr int64_t NARROW_WINDOW = 256;
 /// ...and only where the catalog's persistent workgroup count (_GFX942_NUM_PERSISTENT, the one
 /// every persistent variant bakes) is a multiple of the device's CU count.
 constexpr int64_t CATALOG_NUM_PERSISTENT = 304;
+
+/// rocKE's additive-bias geometry (`_bias_geometry_spec`, dispatch/attention/gfx942_dense.py):
+/// 128-row query blocks, a 32-key tile at D128 and a 64-key tile otherwise (BASELINE_BLOCK_N,
+/// rocKE's `_DENSE_BLOCK_N`).
+constexpr int64_t BIAS_BLOCK_M = 128;
+constexpr int64_t BIAS_BLOCK_N_D128 = 32;
+/// The head size that takes the narrow tile, and the one cell that keeps the default geometry
+/// (`_serves_bias_geometry`): fp16 at D64 under a causal band.
+constexpr int64_t D128_HEAD_SIZE = 128;
+constexpr int64_t D64_HEAD_SIZE = 64;
+constexpr std::string_view FP16_DTYPE = "FP16";
 
 /// Whether a candidate writes LSE: emit_lse 1 or 0. A record without the field reaches here
 /// completed to 0 through the KMD default, so a missing or other value is malformed.
@@ -298,6 +314,77 @@ int64_t armRank(int64_t value, int64_t policy, int64_t step, int64_t span)
     return std::min(span - 1, 1 + value / step);
 }
 
+/// The block order and tile rocKE serves an additive-bias request at (rocKE's "geometry", not
+/// the launch dimensions of AttentionDenseGeometry).
+struct BiasGeometry
+{
+    attention_dense::AttentionDenseGridOrder order;
+    int64_t blockM;
+    int64_t blockN;
+};
+
+/**
+ * @brief Whether the graph's query and key lengths are equal; false for a graph this scorer
+ *        cannot read them from.
+ */
+bool graphHasEqualSequenceLengths(const MatchContext& context)
+{
+    const auto* attributes = sdpa_graph::sdpaNode(context);
+    if(attributes == nullptr)
+    {
+        return false;
+    }
+    const auto problem
+        = sdpa_graph::readProblem(context, attributes->q_tensor_uid(), attributes->k_tensor_uid());
+    return problem.has_value() && problem->seqLenQ > 0 && problem->seqLenQ == problem->seqLenKv;
+}
+
+/**
+ * @brief The geometry rocKE serves a bias request at, when @p kernel is a bias candidate in a
+ *        graph that geometry applies to; nullopt otherwise.
+ *
+ * `_serves_bias_geometry` and `_bias_geometry_spec` (dispatch/attention/gfx942_dense.py) give
+ * a bias request over equal query and key lengths, with a full or causal band and no window,
+ * 128-row query blocks on the one-workgroup-per-block grid: bt_hkv_minor under a causal band
+ * and qb_minor without one, with a 32-key tile at D128 and a 64-key tile otherwise. One cell
+ * keeps the default geometry: fp16 at D64 under a causal band. This is the cold rank's policy
+ * arm for those candidates, in place of the qb_minor grid and the 256/64 tile.
+ *
+ * nullopt for a plain candidate, whose policy arms are unchanged; for the kept cell and a
+ * windowed candidate; and for a graph whose query and key lengths differ or cannot be read
+ * here, which ranks by the default policy arms. A candidate's mask is its `causal` field:
+ * kernelMatches has already required it to equal the graph's, and a bottom-right band over
+ * equal lengths is the top-left one.
+ *
+ * waves_per_eu is not a KMD field, so the arm is the catalog's kernel at that tile and order:
+ * the D64 bf16 no-mask arm keeps the catalog's waves_per_eu 4 where rocKE uses 2.
+ */
+std::optional<BiasGeometry> biasGeometry(const MatchContext& context,
+                                         const KernelDefinition& kernel)
+{
+    using attention_dense::AttentionDenseGridOrder;
+    if(!attention_dense::candidateAdditiveBias(kernel).value_or(false))
+    {
+        return std::nullopt;
+    }
+    const int64_t headSize = attention_dense::integerMetadata(kernel, HEAD_SIZE_FIELD).value_or(0);
+    const bool causal = attention_dense::integerMetadata(kernel, CAUSAL_FIELD).value_or(0) == 1;
+    const int64_t window
+        = attention_dense::integerMetadata(kernel, SLIDING_WINDOW_FIELD).value_or(0);
+    const bool keptCell
+        = headSize == D64_HEAD_SIZE && causal
+          && attention_dense::stringMetadata(kernel, DTYPE_FIELD).value_or(std::string())
+                 == FP16_DTYPE;
+    if(window != 0 || keptCell || !graphHasEqualSequenceLengths(context))
+    {
+        return std::nullopt;
+    }
+    return BiasGeometry{causal ? AttentionDenseGridOrder::BT_HKV_MINOR
+                               : AttentionDenseGridOrder::QB_MINOR,
+                        BIAS_BLOCK_M,
+                        headSize == D128_HEAD_SIZE ? BIAS_BLOCK_N_D128 : BASELINE_BLOCK_N};
+}
+
 /**
  * @brief The rank of a candidate's grid among the grids of one tile, 0 first.
  *
@@ -310,10 +397,15 @@ int64_t armRank(int64_t value, int64_t policy, int64_t step, int64_t span)
  * block orders follow qb_minor. Among persistent arms, the decode the catalog's base arm
  * pins at that mask comes first (bt_hkv_minor where the decodes balance causal work at the
  * build shape, qb_major elsewhere), then the others in PERSIST_DECODES order.
+ *
+ * A bias candidate rocKE serves at its own geometry (@p bias) puts that geometry's block order
+ * first among the three and the others after it in their enum order. The rank stays inside the
+ * same eight values. A persistent candidate keeps its rank; the catalog ships none with a bias.
  */
 int64_t gridRank(const attention_dense::AttentionDenseGrid& grid,
                  const KernelDefinition& kernel,
-                 int multiProcessorCount)
+                 int multiProcessorCount,
+                 const std::optional<BiasGeometry>& bias)
 {
     using attention_dense::AttentionDenseGridOrder;
     using attention_dense::AttentionDensePersistDecode;
@@ -328,7 +420,21 @@ int64_t gridRank(const attention_dense::AttentionDenseGrid& grid,
     constexpr int64_t DECODE_RANKS = 5;
     if(!grid.persistent())
     {
-        const auto orderRank = static_cast<int64_t>(grid.order);
+        auto orderRank = static_cast<int64_t>(grid.order);
+        if(bias.has_value())
+        {
+            // The geometry's order first, then the other two in enum order: a permutation of
+            // 0..2, so the ranks stay distinct.
+            const auto preferred = static_cast<int64_t>(bias->order);
+            if(orderRank == preferred)
+            {
+                orderRank = 0;
+            }
+            else if(orderRank < preferred)
+            {
+                ++orderRank;
+            }
+        }
         return persistentFirst ? DECODE_RANKS + orderRank : orderRank;
     }
     // The decode the base arm pins: what auto resolves to at the build shape (B=1, 8 heads,
@@ -387,6 +493,11 @@ std::optional<int64_t> pvLoopOrderRank(const KernelDefinition& kernel)
  * tie-break never decides between two arms. emit_lse is not ranked: kernelMatches admits
  * the LSE twins of a graph that binds stats and the others of one that does not, so a twin
  * and its partner never compete.
+ *
+ * A bias candidate in a graph with equal query and key lengths takes its grid and tile policy
+ * arms from rocKE's bias geometry (biasGeometry) instead: bt_hkv_minor under a causal mask and
+ * qb_minor without one, at the 128 x 32 tile (D128) or 128 x 64 tile (D64), with fp16 at D64
+ * under a causal mask excepted. A plain candidate's score does not read the graph's shape.
  */
 double scoreKernel(const MatchContext& context,
                    const BoundTokens& /*bound*/,
@@ -433,13 +544,16 @@ double scoreKernel(const MatchContext& context,
     constexpr int64_t SWITCH_SPAN = 2;
     constexpr int64_t O_STORE_SPAN = 4;
     constexpr int64_t K_GROUP_PAD_SPAN = 8;
-    const bool baselineTile = tile->blockM == BASELINE_BLOCK_M && tile->blockN == BASELINE_BLOCK_N;
-    const int64_t tileRank = baselineTile
+    const auto bias = biasGeometry(context, kernel);
+    const bool policyTile
+        = bias.has_value() ? tile->blockM == bias->blockM && tile->blockN == bias->blockN
+                           : tile->blockM == BASELINE_BLOCK_M && tile->blockN == BASELINE_BLOCK_N;
+    const int64_t tileRank = policyTile
                                  ? 0
                                  : 1 + (tile->blockM / GFX942_ATTENTION_DENSE_TILE_QUANTUM) * 17
                                        + tile->blockN / GFX942_ATTENTION_DENSE_TILE_QUANTUM;
     const int64_t gridRankValue = std::min(
-        gridRank(*grid, kernel, context.deviceProperties.multiProcessorCount), GRID_SPAN - 1);
+        gridRank(*grid, kernel, context.deviceProperties.multiProcessorCount, bias), GRID_SPAN - 1);
     const int64_t padRank = armRank(*ldsRowPad, BASELINE_LDS_ROW_PAD, 4, PAD_SPAN);
     const int64_t priorityRank = armRank(*pvPriority, BASELINE_PV_PRIORITY, 1, PRIORITY_SPAN);
     const int64_t buffersRank = armRank(*ldsNumBuffers, BASELINE_LDS_NUM_BUFFERS, 1, BUFFERS_SPAN);
