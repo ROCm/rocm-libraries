@@ -230,9 +230,10 @@
 #      probabilities by shuffle and accumulates O columns 8*(l/16) .. 8*(l/16) + 7 of each
 #      16 from the V rows in LDS -- gfx12's accumulator layout on both ABIs, so the O store
 #      trades nothing. K and V are staged in LDS as f32 in 16-byte (4-element) pieces;
-#      where padded rows would pass 64 KiB (head_dim 256) the rows are unpadded. Not with
-#      hd_pair, a V head_dim of its own, a sink, or a bias in the query's dtype (an f32
-#      bias is that). Objects in 16 bits build as before.
+#      where padded rows would pass 64 KiB (head_dim 256) the rows are unpadded. Supports
+#      v_mask=1 generic unequal-D pairs; not with static hd_pair, static V head_dim
+#      (MLA), has_sink, or bias_q (an f32 bias is supported). Objects in 16 bits build as
+#      before.
 #  35. Every object exponentiates (s - m) * scale * log2(e), the difference first, as the
 #      bias objects already did (modification 22), in this kernel and the decode kernel.
 #      The plain objects took fma(s, c, -fl(c * m)) with c = scale * log2(e), which keeps

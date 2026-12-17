@@ -782,6 +782,26 @@ TEST(TestFlydslSdpaBwdSplitGraph, ServesPaddedVarlenWithEverySlotsObject)
     }
 }
 
+TEST(TestFlydslSdpaBwdSplitGraph, DeclinesGfx11HeadDimsAbove256)
+{
+    const auto matchOnArch = [](const SdpaBwdSpec& spec, const std::string& arch) {
+        auto props = testDeviceProperties();
+        props.gcnArchName = arch;
+        const GraphFixture fixture(buildSdpaBwdGraph(spec), std::move(props));
+        return matchesGraph(splitSymbols(Slot::PREP), fixture.context());
+    };
+
+    for(const char* arch : {"gfx1100", "gfx1151"})
+    {
+        EXPECT_FALSE(matchOnArch(withHeadDims(baseSpec(), 384, 384), arch).has_value()) << arch;
+        EXPECT_FALSE(matchOnArch(withHeadDims(baseSpec(), 512, 512), arch).has_value()) << arch;
+        EXPECT_FALSE(matchOnArch(withHeadDims(baseSpec(), 256, 384), arch).has_value()) << arch;
+        EXPECT_TRUE(matchOnArch(withHeadDims(baseSpec(), 256, 256), arch).has_value()) << arch;
+    }
+    EXPECT_TRUE(matchOnArch(withHeadDims(baseSpec(), 512, 512), "gfx1201").has_value());
+    EXPECT_TRUE(matchOnArch(withHeadDims(baseSpec(), 512, 512), "gfx950").has_value());
+}
+
 TEST(TestFlydslSdpaBwdSplitGraphFp32, ServesTheGraphsTheMergedEngineDeclines)
 {
     for(const auto& spec : {fp32Spec(), withBias(fp32Spec(), true), withCausal(fp32Spec())})

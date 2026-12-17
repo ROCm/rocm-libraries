@@ -799,8 +799,10 @@ SDPA_PAIR_BIAS_TARGETS = ("gfx11-generic",)
 # Exact f32 (kernel modification 34: both products as f32 FMAs on the VALU, as AOTriton runs
 # f32 on RDNA), on gfx11-generic and gfx12-generic: generic tiers whose Q/K/V width is any
 # multiple of 8 up to the tier, causal or not, without and with an f32 bias, without and with
-# dropout. No sink, no head-dim pairs, no V width of its own. Ranked as the generic tiers;
-# they serve only f32 graphs, which nothing else on RDNA takes.
+# dropout, plus v_mask=1 pair tiers (without and with an f32 bias on both targets, since
+# sdpa_aiw serves 16-bit only) for unequal Q/K and V widths. No sink, no static head-dim
+# pairs, no bias_q. Ranked as the generic/pair tiers; they serve only f32 graphs, which
+# nothing else on RDNA takes.
 SDPA_RDNA_F32_TIERS = (32, 64, 128, 256)
 # Each tier's (block_m, dv_split); 256 splits its output columns, as the 16-bit 256 objects.
 SDPA_RDNA_F32_SCHEDULE = {32: (128, 1), 64: (128, 1), 128: (128, 1), 256: (128, 2)}
@@ -975,6 +977,34 @@ def sdpa_instances(arch: str) -> list[Instance]:
                             },
                         )
                     )
+    # Exact f32 pair tiers (kernel modifications 32 and 34): any Q/K and V head dims that differ,
+    # without and with an f32 bias on both RDNA targets (sdpa_aiw serves 16-bit only).
+    for head_dim_max in SDPA_PAIR_HEAD_DIM_MAX:
+        block_m, dv_split = SDPA_RDNA_F32_SCHEDULE[head_dim_max]
+        for has_bias in (0, 1):
+            for causal in SDPA_CAUSAL:
+                instances.append(
+                    Instance(
+                        op="sdpa_rdna",
+                        dtype="f32",
+                        priority=PRIORITY_SDPA_PAIR[head_dim_max],
+                        knobs={
+                            "head_dim": None,
+                            "causal": causal,
+                            "block_m": block_m,
+                            "block_n": SDPA_BLOCK_N,
+                            "dv_split": dv_split,
+                            "has_bias": has_bias,
+                            "head_dim_max": head_dim_max,
+                            "hd_pair": 0,
+                            "bias_q": 0,
+                            "head_dim_v": None,
+                            "has_sink": 0,
+                            "has_dropout": 0,
+                            "v_mask": 1,
+                        },
+                    )
+                )
     # Additional d64 non-causal plain tiles with distinct fallback priorities
     # (99 for 128x64, 98 for 64x64) below 64x32 (100) so non-autotune selection
     # is deterministic while autotune benchmarks all three.

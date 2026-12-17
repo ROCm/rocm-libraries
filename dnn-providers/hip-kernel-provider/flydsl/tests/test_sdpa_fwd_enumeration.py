@@ -429,3 +429,33 @@ def test_the_sweep_imports_neither_torch_nor_flydsl() -> None:
         "assert not bad, bad\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+@pytest.mark.parametrize("arch", ["gfx11-generic", "gfx12-generic"])
+@pytest.mark.parametrize(
+    "head_dim,head_dim_v",
+    [(64, 32), (64, 96), (128, 64), (256, 128)],
+)
+def test_rdna_f32_unequal_head_dims_are_matched_by_v_mask_tiers(
+    arch: str, head_dim: int, head_dim_v: int
+) -> None:
+    instances = instances_for("sdpa_rdna", arch)
+    for causal in (0, 1):
+        for bias in ("none", "f32_vec"):
+            spec = Spec("f32", head_dim, head_dim_v, causal, bias, 0, 0, True, True)
+            hits = [
+                inst
+                for inst in instances
+                if inst.dtype == "f32"
+                and inst.knobs["causal"] == causal
+                and inst.knobs["has_bias"] == (0 if bias == "none" else 1)
+                and inst.knobs["has_dropout"] == 0
+                and _rdna_matches("sdpa_rdna", inst.knobs, spec)
+            ]
+            assert hits, (arch, head_dim, head_dim_v, causal, bias)
+            assert all(inst.knobs["v_mask"] == 1 for inst in hits)
+            top = max(hits, key=lambda inst: inst.priority)
+            expected_tier = next(
+                t for t in (64, 128, 256) if t >= max(head_dim, head_dim_v)
+            )
+            assert top.knobs["head_dim_max"] == expected_tier

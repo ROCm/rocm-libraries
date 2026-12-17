@@ -534,6 +534,17 @@ std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& co
     }
     const auto& problem = std::get<bwd::SdpaBwdProblem>(matched);
 
+    if(context.deviceProperties.gcnArchName.rfind("gfx11", 0) == 0
+       && std::max(problem.headDimQk, problem.headDimV) > 256)
+    {
+        native::logDecline(ENGINE_NAME,
+                           "head_size",
+                           "gfx11 objects serve head_dim <= 256 (got Qk "
+                               + std::to_string(problem.headDimQk) + ", V "
+                               + std::to_string(problem.headDimV) + ")");
+        return std::nullopt;
+    }
+
     const auto dtype = dtypeName(problem.dtype);
     if(!dtype.has_value())
     {
