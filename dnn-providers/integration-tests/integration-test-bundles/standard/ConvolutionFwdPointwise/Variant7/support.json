@@ -1,4 +1,28 @@
 {
-  "claims": {},
+  "claims": {
+    "MIOPEN_ENGINE": [
+      {
+        "cases": [
+          "s3_2d_i16x16_n2c16k32_f3x3_bf16_cl_alpha2_0p5",
+          "s3_2d_i16x16_n2c16k32_f3x3_bf16_cl_alpha2_2p0",
+          "s3_2d_i16x16_n2c16k32_f3x3_fp16_cl_alpha2_0p5",
+          "s3_2d_i16x16_n2c16k32_f3x3_fp16_cl_alpha2_2p0",
+          "s3_2d_i16x16_n2c16k32_f3x3_fp32_cl_alpha2_0p5",
+          "s3_2d_i16x16_n2c16k32_f3x3_fp32_cl_alpha2_2p0",
+          "s3_3d_i16x8x8_n2c16k32_f3x3x3_bf16_cl_alpha2_0p5",
+          "s3_3d_i16x8x8_n2c16k32_f3x3x3_bf16_cl_alpha2_2p0",
+          "s3_3d_i16x8x8_n2c16k32_f3x3x3_fp16_cl_alpha2_0p5",
+          "s3_3d_i16x8x8_n2c16k32_f3x3x3_fp16_cl_alpha2_2p0",
+          "s3_3d_i16x8x8_n2c16k32_f3x3x3_fp32_cl_alpha2_0p5",
+          "s3_3d_i16x8x8_n2c16k32_f3x3x3_fp32_cl_alpha2_2p0"
+        ],
+        "support": {
+          "gfx942": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
   "version": 1
 }
