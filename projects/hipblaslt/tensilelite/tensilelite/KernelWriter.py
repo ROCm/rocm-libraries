@@ -133,6 +133,41 @@ def _loopReadsFeedOwnTrip(kernel, numItersPLR):
   return not numItersPLR and not kernel["UseCustomMainLoopSchedule"]
 
 
+def _commentText(textBlock):
+  """The words of a block comment, without its /* */ or // framing."""
+  lines = (line.strip().removeprefix("//").removeprefix("/*").removesuffix("*/").strip(" *")
+           for line in str(textBlock).splitlines())
+  return " ".join(line for line in lines if line)
+
+
+def _blockCommentsOnInstructions(modules):
+  """Move the block comments of `modules` onto the comment of the instruction after them.
+
+  The prologue from setupNewTile on is scheduled by StinkyTofu, which re-emits its
+  instructions and drops the block comments between them but keeps each instruction's
+  comment. Setup moved into that region (deferSetupPastFirstTdm) keeps its headers and
+  sub-headings this way. Headings after the last instruction (a block that emits no
+  instruction, such as the TDM local write addresses) go on that last instruction.
+  """
+  pending, last = [], None
+  for module in modules:
+    module.setParent()
+    for item in module.flatitems():
+      if isinstance(item, TextBlock):
+        text = _commentText(item)
+        if text:
+          pending.append(text)
+        item.parent.removeItem(item)
+      elif isinstance(item, Instruction):
+        if pending:
+          item.comment = "; ".join(pending + ([item.comment] if item.comment else []))
+          pending = []
+        last = item
+  if pending and last is not None:
+    last.comment = "; ".join(([last.comment] if last.comment else []) + pending)
+  return modules
+
+
 def noDsSpreadModule(body):
   # StinkyTofu's DsSpread does not pace a region whose ds_loads are all inside this module
   # (kNoDsSpreadGroupName); the credit queue alone does.
@@ -6572,11 +6607,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(self.openShadowInit())
         # Setup moved behind the first TDM load (deferSetupPastFirstTdm); ahead of the
         # SrdD/SrdC removal so it can still use them as temporaries, as it did before.
+        # The scheduler drops block comments here, so their headers ride on instruction comments.
         if self.deferGL2PrefetchCalcAddr(kernel):
-          module.add(self.gl2PrefetchCalcAddr(kernel, tensorParametersA, tensorParametersB))
+          gl2 = Module("GL2 Prefetch Addresses")
+          gl2.addComment2("GL2 Prefetch Addresses (after the first TDM load)")
+          gl2.add(self.gl2PrefetchCalcAddr(kernel, tensorParametersA, tensorParametersB))
+          for setup in _blockCommentsOnInstructions([gl2]):
+            module.add(setup)
         if self.states.deferLdsAddrs:
-          module.add(self.localReadAddresses(kernel, tensorParametersA, tensorParametersB, tPM))
-          module.add(self.localWriteAddresses(kernel, tensorParametersA, tensorParametersB, tPM))
+          for setup in _blockCommentsOnInstructions([
+              self.localReadAddresses(kernel, tensorParametersA, tensorParametersB, tPM),
+              self.localWriteAddresses(kernel, tensorParametersA, tensorParametersB, tPM)]):
+            module.add(setup)
         # SrdD/SrdC are used starting now, remove from sgpr pool
         self.removeSgprVarFromPool("SrdD")
         self.removeSgprVarFromPool("SrdC")
