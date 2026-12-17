@@ -1017,10 +1017,11 @@ layouts. The default `$ORIGIN` entries mitigate this by resolving relative to
 the plugin's installed location. See
 [Plugin Loading](#plugin-loading) for further context on deploying the plugin.
 
-**Note:** `INSTALL_RPATH_USE_LINK_PATH` is a development convenience that
+**Note:** `CMAKE_INSTALL_RPATH_USE_LINK_PATH` is a development convenience that
 hard-codes linked library paths (e.g., the ROCm folder) into the `RPATH`. Consider
-removing it for production builds because it can mask deployment failures when
-folder layouts differ from the development environment. See
+disabling it for production builds with `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF`
+because it can mask deployment failures when folder layouts differ from the
+development environment. See
 [Troubleshooting Plugin Loading](#troubleshooting-plugin-loading).
 
 To add additional paths to the plugin's `RPATH`, modify the `INSTALL_RPATH`
