@@ -159,6 +159,19 @@ def test_dense_tensors_keep_their_real_strides(build, node_type):
     assert s.tensor("stats")["data_type"] == "float"
 
 
+@pytest.mark.parametrize("build,node_type", BUILDERS)
+def test_metadata_only_dense_graph_has_the_runtime_tensor_contract(build, node_type):
+    inputs = dense_inputs()
+    metadata = {
+        role: torch.empty_strided(t.shape, t.stride(), dtype=t.dtype, device="meta")
+        for role, t in inputs.items()
+    }
+    runtime = build(inputs)
+    probe = build(metadata)
+    assert probe.node == runtime.node
+    assert probe.tensors == runtime.tensors
+
+
 def test_forward_wires_roles_and_generates_stats():
     s = fwd(dense_inputs())
     for key, role in (
@@ -238,7 +251,8 @@ def test_seeded_dropout_on_both_directions(build, node_type):
     assert s.attrs["dropout_probability"] == pytest.approx(0.25)
     for key, role in (("seed_tensor_uid", "seed"), ("offset_tensor_uid", "offset")):
         t = s.role_tensor("in", key)
-        assert t["name"] == role and t["data_type"] == "int64" and t["dims"] == [1]
+        assert t["name"] == role and t["data_type"] == "int64"
+        assert t["dims"] == [1, 1, 1, 1] and t["strides"] == [1, 1, 1, 1]
         assert t["is_runtime_pass_by_value"] is False
     assert s.uid_of("in", "dropout_mask_tensor_uid") is None
 
@@ -334,16 +348,16 @@ def test_token_major_packed_varlen_serializes_as_the_contract_says(
     )
     assert s.tensor("stats")["strides"][1:3] == [1, hq]
 
-    # ragged offsets: [B+1,1,1,1] INT32, shared per (side, token stride)
+    # Each side shares one token table, even if the primary tensors have
+    # different physical pitches (notably Q versus Stats).
     for role in roles:
-        off = s.tensors[s.tensor(role)["ragged_offset_tensor_uid"]]
+        primary = s.tensor(role)
+        offset_uid = primary["ragged_offset_tensor_uid"]
+        side = "k" if role in ("k", "v", "dk", "dv") else "q"
+        assert offset_uid == s.tensor(side)["ragged_offset_tensor_uid"], role
+        assert primary["ragged_offset_multiplier"] == primary["strides"][2], role
+        off = s.tensors[offset_uid]
         assert off["dims"] == [B + 1, 1, 1, 1] and off["data_type"] == "int32", role
-    q_off = s.tensors[s.tensor("q")["ragged_offset_tensor_uid"]]
-    assert (
-        s.tensor("o")["ragged_offset_tensor_uid"]
-        == s.tensor("q")["ragged_offset_tensor_uid"]
-    )
-    assert q_off["name"].startswith("ragged_offset_q_")
 
     # seq_len tensors: padding_mask, [B,1,1,1] INT32, no ragged offset
     assert s.attrs["padding_mask"] is True
