@@ -240,7 +240,7 @@ def test_unit_conftest_collection_and_unpinned_run_leave_rocisa_cache_clean():
         "assert not ri.isInit(), [tuple(k) for k in ri.getData()]\n"
         "rc = pytest.main([\n"
         "    '-o', 'addopts=', '-p', 'no:cacheprovider',\n"
-        f"    '-q', {str(target)!r},\n"
+        f"    '-q', '-k', 'not gfx1250_isa', {str(target)!r},\n"
         "])\n"
         "assert rc == 0, rc\n"
         "assert not ri.isInit(), [tuple(k) for k in ri.getData()]\n"
@@ -258,12 +258,18 @@ def test_unit_conftest_collection_and_unpinned_run_leave_rocisa_cache_clean():
     assert res.returncode == 0, res.stdout + res.stderr
 
 
-def test_mixed_suite_cleans_collection_cache_before_first_rocisa_item():
+@pytest.mark.parametrize("rocisa_first", [True, False], ids=["rocisa_first", "unit_first"])
+def test_mixed_suite_cleans_collection_cache_before_first_item(rocisa_first):
     repo_root = Path(__file__).resolve().parents[3]
     rocisa_item = repo_root / "rocisa" / "test" / "test_code.py"
     unit_item = Path(__file__).resolve().parent / "test_ReuseAcrossPersistent.py"
     if not rocisa_item.is_file():
         pytest.skip("rocisa/test not present alongside tensilelite/Tests")
+
+    rocisa_node = f"{rocisa_item}::test_signature_metadata_version"
+    unit_node = f"{unit_item}::test_rap_is_valid_solution_parameter"
+    nodes = [rocisa_node, unit_node] if rocisa_first else [unit_node, rocisa_node]
+    expected_first = "test_signature_metadata_version" if rocisa_first else "test_rap_is_valid_solution_parameter"
 
     script = (
         "import pytest, rocisa\n"
@@ -276,12 +282,12 @@ def test_mixed_suite_cleans_collection_cache_before_first_rocisa_item():
         "        seen.append((item.name, empty))\n"
         "rc = pytest.main([\n"
         "    '-o', 'addopts=', '-p', 'no:cacheprovider', '-q',\n"
-        f"    {str(rocisa_item) + '::test_signature_metadata_version'!r},\n"
-        f"    {str(unit_item) + '::test_rap_is_valid_solution_parameter'!r},\n"
+        f"    {nodes[0]!r},\n"
+        f"    {nodes[1]!r},\n"
         "], plugins=[_Recorder()])\n"
         "assert rc == 0, rc\n"
         "assert len(seen) == 2, seen\n"
-        "assert seen[0] == ('test_signature_metadata_version', []), seen\n"
+        f"assert seen[0] == ({expected_first!r}, []), seen\n"
         "assert seen[1][1] == [], seen\n"
     )
     env = os.environ.copy()

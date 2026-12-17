@@ -749,3 +749,16 @@ def test_hoisted_pending_store_never_conflicts_on_the_address():
     aligned = (_addr(0), 0, False, QA, SA, 0, {"blockIdxN": 3, "aligned": True, "hoist": True})
     assert w._staggerConflicts(aligned, 1) is False                   # SA is slot 0, but nothing writes it
     assert w._staggerConflicts(_pend(q=WA + 1, a=P), 1) is True      # pack quads still conflict
+
+
+def test_hoist_address_assertions_are_independent_of_gfx1250_isa(gfx1250_iim):
+    from rocisa_test_state import preserve_rocisa_kernel_state
+    import toolchain_test_helpers as helpers
+
+    with preserve_rocisa_kernel_state():
+        helpers.use_isa("gfx1250", 32)
+        assert str(VAddU32(dst=vgpr(SA), src0=vgpr(ADDR_D), src1=vgpr(ROW_DELTA))).lstrip().startswith("v_add_nc_u32")
+        test_first_cacheline_align_builds_the_voffsets_once_clear_of_the_dpp_read()
+        test_later_cacheline_aligns_emit_no_address_work()
+        test_rewriting_the_scratch_address_drops_the_hoisted_voffsets()
+        test_unaligned_store_computes_its_plain_address_into_the_cacheline_align_temp()
