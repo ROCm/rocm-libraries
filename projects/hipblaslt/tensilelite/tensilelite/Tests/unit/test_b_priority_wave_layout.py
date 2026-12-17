@@ -13,9 +13,12 @@ import test_halfplr_streamk_rejects as halfplr
 pytestmark = pytest.mark.unit
 _gp_gfx1250 = halfplr._gp_gfx1250
 _SEGMENT_CONFIG = Path(__file__).resolve().parents[1] / "common/gemm/gfx12/wave_tile_contiguous_a_gfx1250.yaml"
-_FP8_VWA4_GROUP = 8
-_MXFP4_VWA4_GROUP = 10
-_MXFP8_2D_A_GROUP = 11
+_NVFP4_GROUP = 6
+_FP8_STORES_GROUP = 7
+_FP16_PADDING_GROUP = 8
+_MXFP4_STORES_GROUP = 9
+_MXFP8_2D_A_GROUP = 10
+_MXFP8_2D_B_GROUP = 11
 
 
 @pytest.fixture
@@ -109,6 +112,7 @@ def test_b_priority_rejects_unsupported_combinations_without_fallback(derive, ov
     forced, out = derive(**overrides)
     assert not forced["Valid"] and "LDSSegmentInterleave=2 requires WTCB" in out
     if "LDSSegmentBRotate" in overrides:
+        assert "B-priority does not support LDSSegmentBRotate" in out
         auto, out = derive(LDSSegmentInterleave=-1, **overrides)
         assert not auto["_WaveTileContiguousB"]
         assert auto["LDSSegmentBRotate"] == 1
@@ -240,17 +244,16 @@ def test_fork_tuning_keeps_distinct_supported_mappings(tmp_path, modes, mx, tile
     from config_harness import solutions_from_config
 
     config = yaml.safe_load(_SEGMENT_CONFIG.read_text())
-    problem, group = config["BenchmarkProblems"][_FP8_VWA4_GROUP]
+    problem, group = config["BenchmarkProblems"][_FP8_STORES_GROUP]
     config["BenchmarkProblems"] = [[problem, group]]
     problem.update(DestDataType="S", MXBlockA=mx, MXBlockB=mx)
-    group["ForkParameters"] = [p for p in group["ForkParameters"] if "Groups" not in p]
-    group["ForkParameters"].append({"MatrixInstruction": [[16, 16, 128, 1, 1, *tiles, 2, 2]]})
-    for param in group["BenchmarkCommonParameters"] + group["ForkParameters"]:
-        for key, value in {"LDSSegmentInterleave": modes, "SourceSwap": [False],
-                           "VectorWidthA": [2], "VectorWidthB": [2], "StoreVectorWidth": [-1],
-                           "StoreRemapVectorWidth": [0], "DepthU": [256], "PrefetchGlobalRead": [2]}.items():
-            if key in param:
-                param[key] = value
+    # Replace the store benchmark's tile/width combinations with this test's tuning sweep.
+    params = {k: v for entry in group["ForkParameters"] for k, v in entry.items() if k != "Groups"}
+    params.update(MatrixInstruction=[[16, 16, 128, 1, 1, *tiles, 2, 2]],
+                  LDSSegmentInterleave=modes, LDSSegmentBRotate=[0], SourceSwap=[False],
+                  VectorWidthA=[2], VectorWidthB=[2], StoreVectorWidth=[-1],
+                  StoreRemapVectorWidth=[0], DepthU=[256], PrefetchGlobalRead=[2])
+    group["ForkParameters"] = [{key: value} for key, value in params.items()]
     config["GlobalParameters"]["CpuThreads"] = 1
     candidate = tmp_path / "candidate.yaml"
     candidate.write_text(yaml.safe_dump(config, sort_keys=False))
@@ -264,98 +267,194 @@ def test_fork_tuning_keeps_distinct_supported_mappings(tmp_path, modes, mx, tile
     assert all(sol["Valid"] and "LDSSegmentInterleaveAxis" not in sol for sol in solutions)
 
 
-def test_segment_config_selects_wtcb_for_both_rectangular_orientations():
+def test_wave_tile_strict_matches_problem_types_and_sizes():
+    import yaml
+
+    def cases(path):
+        problems = yaml.safe_load(path.read_text())["BenchmarkProblems"]
+        # All six combinations of swizzle and BiasSrc share one benchmark.
+        assert all(problems[i][1] == problems[16][1] for i in range(17, 22))
+        for problem, group in problems:
+            # Strict replaces rectangular FP4 instructions with square WMMA.
+            yield problem, group["BenchmarkFinalParameters"] if problem["DataType"] == "F4" else group
+
+    strict = _SEGMENT_CONFIG.with_name(_SEGMENT_CONFIG.stem + "-strict.yaml")
+    assert list(cases(strict)) == list(cases(_SEGMENT_CONFIG))
+
+
+def _contiguous_axis(sol):
+    assert sol["_WaveTileContiguousA"] != sol["_WaveTileContiguousB"]
+    return "A" if sol["_WaveTileContiguousA"] else "B"
+
+
+@pytest.mark.parametrize("groups", [(0, 1), (2, 3), (4, 5)], ids=["fp8", "mxfp8", "mxfp4"])
+def test_half_plr_tiles_select_supported_mappings(groups):
     from config_harness import solutions_from_config
 
-    solutions = solutions_from_config(_SEGMENT_CONFIG, arch="gfx1250", problem_index=_MXFP4_VWA4_GROUP)
-    shapes = {
-        (sol["SourceSwap"], sol["MatrixInstM"], sol["MatrixInstN"])
-        for sol in solutions
-        if sol["_WaveTileContiguousB"] and sol["MIWaveTile"] == [4, 6]
+    solutions = [sol for group, forks in zip(groups, (24, 16))
+                 for sol in solutions_from_config(_SEGMENT_CONFIG, arch="gfx1250", problem_index=group,
+                                                  expected_fork_count=forks)]
+    # WTCB accepts six A groups, but rejects three or seven groups and BRotate.
+    assert {(_contiguous_axis(s), tuple(s["MIWaveTile"]), s["VectorWidthA"], s["HalfPLR"],
+             s["SourceSwap"], s["LDSSegmentBRotate"]) for s in solutions} == {
+        (axis, tile, width, half_plr, swap, rotate)
+        for axis, tile, width, half_plr in [
+            ("A", (6, 8), 1, 1), ("A", (6, 8), 2, 1), ("A", (7, 8), 1, 2), ("B", (6, 8), 1, 1)
+        ]
+        for swap in (False, True) for rotate in ((0, 1) if axis == "A" else (0,))
     }
-    assert shapes == {(False, 32, 16), (True, 16, 32)}
 
 
-def test_segment_config_selects_wtcb_with_2d_a_scales():
+@pytest.mark.parametrize("arch,wta", [("gfx1250", 4), ("gfx1250-strict", 8)])
+def test_nvfp4_macro_tiles_cover_both_mappings(arch, wta):
     from config_harness import solutions_from_config
 
-    solutions = solutions_from_config(_SEGMENT_CONFIG, arch="gfx1250", problem_index=_MXFP8_2D_A_GROUP,
-                                      expected_fork_count=6)
+    config = _SEGMENT_CONFIG.with_name(_SEGMENT_CONFIG.name.replace("gfx1250", arch))
+    solutions = solutions_from_config(config, arch=arch, problem_index=_NVFP4_GROUP, expected_fork_count=20)
+    assert {(s["MacroTile0"], s["MacroTile1"]) for s in solutions} == {(256, 320), (320, 256)}
+    # On MT256x320 auto VWA spans the A tile. Mode 1 keeps the original mapping.
+    original = [s for s in solutions if not s["_WaveTileContiguousA"] and not s["_WaveTileContiguousB"]]
+    assert [(s["MacroTile0"], s["VectorWidthA"], s["LDSSegmentInterleave"]) for s in original] == [(256, wta, 1)]
+    # On MT320x256, VWA=2 gives five A vector groups and cannot use WTCB.
+    assert {(s["MacroTile0"], s["VectorWidthA"]) for s in solutions if s["_WaveTileContiguousB"]} == {
+        (256, 1), (256, 2), (256, wta), (320, 1)
+    }
+    assert {(s["MacroTile0"], s["VectorWidthA"], s["LDSSegmentBRotate"])
+            for s in solutions if s["_WaveTileContiguousA"]} == {
+        (m, width, rotate) for m in (256, 320) for width in (1, 2) for rotate in (0, 1)
+    }
+    assert not any(s["LDSSegmentBRotate"] for s in solutions if s["_WaveTileContiguousB"])
+
+
+def test_mxfp4_stores_and_rectangular_orientations_cover_both_mappings():
+    from config_harness import solutions_from_config
+
+    solutions = solutions_from_config(_SEGMENT_CONFIG, arch="gfx1250", problem_index=_MXFP4_STORES_GROUP)
+    assert {(_contiguous_axis(s), s["VectorWidthA"], s["SourceSwap"], s["TDMStoreInst"])
+            for s in solutions if s["MIWaveTile"] == [4, 3] and not s["LDSSegmentBRotate"]} == {
+        (axis, width, swap, tdm) for axis, width in [("A", 2), ("B", 2), ("B", 4)]
+        for swap in (False, True) for tdm in (False, True)
+    }
+    assert {(_contiguous_axis(s), s["SourceSwap"], s["MatrixInstM"], s["MatrixInstN"])
+            for s in solutions if s["MIWaveTile"] == [4, 6]} == {
+        (axis, swap, m, n) for axis in "AB" for swap, m, n in [(False, 32, 16), (True, 16, 32)]
+    }
+
+
+@pytest.mark.parametrize("group,tiles,parameter,override", [
+    (_FP8_STORES_GROUP, [(4, 2), (4, 3)], "StoreVectorWidth", 1),
+    (_FP16_PADDING_GROUP, [(4, 3)], "LdsPadA", 0),
+], ids=["fp8_stores", "fp16_padding"])
+def test_store_and_padding_variants_cover_both_mappings(group, tiles, parameter, override):
+    from config_harness import solutions_from_config
+
+    solutions = solutions_from_config(_SEGMENT_CONFIG, arch="gfx1250", problem_index=group)
+    assert {(_contiguous_axis(s), tuple(s["MIWaveTile"]), s[parameter] == override) for s in solutions} == {
+        (axis, tile, explicit) for axis in "AB" for tile in tiles for explicit in (False, True)
+    } | {
+        ("A", (8, 1), explicit) for explicit in (False, True)
+    }
+
+
+@pytest.mark.parametrize("group,axis", [(_MXFP8_2D_A_GROUP, "B"), (_MXFP8_2D_B_GROUP, "A")])
+def test_mxfp8_2d_scales_on_the_other_input(group, axis):
+    from config_harness import solutions_from_config
+
+    solutions = solutions_from_config(_SEGMENT_CONFIG, arch="gfx1250", problem_index=group, expected_fork_count=12)
     assert len(solutions) == 6
     assert {(tuple(sol["MIWaveTile"]), sol["DepthU"], sol["SourceSwap"]) for sol in solutions} == {
-        (tile, depth, swap) for tile, depth in (((2, 6), 256), ((8, 6), 128), ((8, 6), 256))
-        for swap in (False, True)
+        ((6, size) if axis == "A" else (size, 6), depth, swap)
+        for size, depth in [(2, 256), (8, 128), (8, 256)] for swap in (False, True)
     }
     for sol in solutions:
-        assert sol["_WaveTileContiguousB"] and not sol["_WaveTileContiguousA"]
-        assert sol["LDSSegmentInterleave"] == 2 and sol["LDSSegInterleaveOffsets"]["pairedBuffers"]
-        assert sol["ProblemType"]["MXBlockFreeA"] == 128
-        assert sol["ProblemType"]["MXBlockFreeB"] == 1
+        assert _contiguous_axis(sol) == axis
+        assert sol["LDSSegmentInterleave"] == (1 if axis == "A" else 2)
+        assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"]
+        assert sol["ProblemType"]["MXBlockFreeA"] == (1 if axis == "A" else 128)
+        assert sol["ProblemType"]["MXBlockFreeB"] == (128 if axis == "A" else 1)
 
 
-@pytest.mark.parametrize("group,layout,bias_src,span,width,rotates", [
-    (12, "B", "A", 32, 2, (0,)), (13, "B", "B", 128, 2, (0,)),  # FP16
-    (14, "B", "A", 32, 2, (0,)), (15, "B", "B", 128, 2, (0,)),  # FP8
-    (16, "B", "A", 32, 2, (0,)), (17, "B", "B", 96, 2, (0,)),   # swizzled FP8
-    (18, "A", "A", 64, 2, (0, 1)), (19, "A", "B", 128, 4, (0, 1)),  # WTCA FP8
-    (20, "A", "A", 96, 1, (1,)),
-    (21, "A", "A", 64, 2, (0,)), (22, "A", "B", 128, 4, (0,)),     # swizzled A
-    (23, "A", "A", 64, 2, (0, 1)), (24, "A", "B", 128, 4, (0, 1)), # swizzled B
-    (25, "A", "A", 64, 2, (0,)), (26, "A", "B", 128, 4, (0,)),     # swizzled A/B
-])
-def test_contiguous_bias_gradient_writes_each_partial_once(monkeypatch, group, layout, bias_src, span, width, rotates):
+@pytest.mark.parametrize("first_group,swizzle", [(12, ""), (14, ""), (16, "AB"), (18, "A"), (20, "B")],
+                         ids=["fp16", "fp8", "swizzle_ab", "swizzle_a", "swizzle_b"])
+@pytest.mark.parametrize("bias_src", ["A", "B"])
+def test_contiguous_bias_gradient_writes_each_partial_once(monkeypatch, first_group, swizzle, bias_src):
     """Check both the address and the wave mask of each bias partial sum."""
-    import re
     from config_harness import emit_kernels_from_config
-    from test_segment_interleave_policy import _execute_scale_addresses
     from tensilelite.Components.SumUnroll import SumUnrollMfma
 
+    group = first_group if bias_src == "A" else first_group + 1
+    # Both modes use the same partial-width A vectors. Full-width A is WTCB-only.
+    if swizzle:
+        tiles = {(2, 6): (1, 1), (4, 8): (2, 4)}
+    else:
+        tiles = {(2, 8): (1, 2)}
+        if first_group == 14:
+            tiles.update({(4, 8): (2, 4), (6, 8): (1, 4)})
+    variants = [(tile, widths, layout) for tile, widths in tiles.items() for layout in "AB"]
+    variants.append(((2, 6) if swizzle else (2, 8), (2, 2), "B"))
+    # Every variant requests both SourceSwap and BRotate values before validation.
+    forks = 4 * len(variants)
+    expected = {(tile, widths, layout, swap, rotate) for tile, widths, layout in variants
+                for swap in (False, True) for rotate in (0, 1)
+                if not rotate or (layout == "A" and "A" not in swizzle)}
     stores = {}
     original = SumUnrollMfma.storeSumLDS
 
     def capture(self, writer, kernel, tp):
         module = original(self, writer, kernel, tp)
-        assert kernel["_WaveTileContiguous" + layout] and kernel["ProblemType"]["BiasSrc"] == bias_src
-        assert kernel["VectorWidth" + bias_src] == width and kernel["HalfPLR"] == 0
-        stores[kernel["SourceSwap"], kernel["LDSSegmentBRotate"]] = (kernel["LdsOffsetBias"], str(module))
+        widths = (kernel["VectorWidthA"], kernel["VectorWidthB"])
+        key = (tuple(kernel["MIWaveTile"]), widths, _contiguous_axis(kernel),
+               kernel["SourceSwap"], kernel["LDSSegmentBRotate"])
+        pt = kernel["ProblemType"]
+        assert pt["BiasSrc"] == bias_src
+        assert {tc for tc in "AB" if pt["SwizzleTensor" + tc]} == set(swizzle)
+        assert key in expected and kernel["HalfPLR"] == 0
+        stores[key] = (kernel["LdsOffsetBias"], str(module))
         return module
 
     monkeypatch.setattr(SumUnrollMfma, "storeSumLDS", capture)
-    count = 2 * len(rotates)
-    results = emit_kernels_from_config(_SEGMENT_CONFIG, arch="gfx1250", problem_index=group,
-                                       expected_fork_count=count, canonical=False)
-    assert len(results) == count and all(err == 0 for _, _, err in results)
-    assert set(stores) == {(swap, rotate) for swap in (False, True) for rotate in rotates}
+    results = emit_kernels_from_config(_SEGMENT_CONFIG, arch="gfx1250", problem_index=group, limit=None,
+                                       expected_fork_count=forks, canonical=False)
+    assert len(results) == len(expected) and all(err == 0 for _, _, err in results)
+    assert stores.keys() == expected
+
+    axis = 0 if bias_src == "A" else 1
+    for key, (base, source) in stores.items():
+        tile, widths, layout, _, _ = key
+        _check_bias_writes(layout, bias_src, tile[axis] * 16, widths[axis], base, source)
+
+
+def _check_bias_writes(layout, bias_src, span, width, base, source):
+    import re
+    from test_segment_interleave_policy import _execute_scale_addresses
 
     # W0/W1 write the fast axis. W0/W2 write the slow axis.
-    writers = (0, 1) if layout == bias_src else (0, 2)
+    contiguous = layout == bias_src
+    writers = (0, 1) if contiguous else (0, 2)
     group_span = 16 * width
-    # The B groups in WTCA alternate between the two N waves. BRotate
-    # changes the B reads of odd waves, which do not write BiasSrc=B.
-    interleaved_b = layout == "A" and bias_src == "B"
-    wave_stride = group_span if interleaved_b else span
-    vector_stride = (2 if interleaved_b else 1) * group_span
-    for base, source in stores.values():
-        setup = "\n".join(line for line in source.partition("ds_store_b32")[0].splitlines()
-                          if not line.startswith(("s_wait_", "s_barrier_")))
-        writes = re.findall(r"ds_store_b32 (\S+), v\[vgprValuSum\+(\d+)[^]]*\] offset:(\d+)", source)
-        assert len(writes) == span // 16
-        seen = set()
-        for serial in range(128):
-            wave, lane = divmod(serial, 32)
-            regs, normalize = _execute_scale_addresses(setup, serial)
-            assert bool(regs["exec_lo"]) == (wave in writers)
-            if wave not in writers:
-                continue
-            for reg, index, offset in writes:
-                vector, element = divmod(int(index), width)
-                row = writers.index(wave) * wave_stride + vector * vector_stride + (lane % 16) * width + element
-                # Each half-wave supplies one FP32 partial per row or column.
-                address = regs[normalize(reg)] + int(offset)
-                assert address == base + (row * 2 + lane // 16) * 4
-                assert address not in seen
-                seen.add(address)
-        assert len(seen) == 2 * span * 2
+    # On the other axis, successive vector groups alternate between two waves.
+    wave_stride = span if contiguous else group_span
+    vector_stride = group_span if contiguous else 2 * group_span
+    setup = "\n".join(line for line in source.partition("ds_store_b32")[0].splitlines()
+                      if not line.startswith(("s_wait_", "s_barrier_")))
+    writes = re.findall(r"ds_store_b32 (\S+), v\[vgprValuSum\+(\d+)[^]]*\] offset:(\d+)", source)
+    assert len(writes) == span // 16
+    seen = set()
+    for serial in range(128):
+        wave, lane = divmod(serial, 32)
+        regs, normalize = _execute_scale_addresses(setup, serial)
+        assert bool(regs["exec_lo"]) == (wave in writers)
+        if wave not in writers:
+            continue
+        for reg, index, offset in writes:
+            vector, element = divmod(int(index), width)
+            row = writers.index(wave) * wave_stride + vector * vector_stride + (lane % 16) * width + element
+            # Each half-wave supplies one FP32 partial per row or column.
+            address = regs[normalize(reg)] + int(offset)
+            assert address == base + (row * 2 + lane // 16) * 4
+            assert address not in seen
+            seen.add(address)
+    assert len(seen) == 2 * span * 2
 
 
 def test_b_priority_library_metadata_preserves_selected_layout(derive, assembler, gfx1250_iim, tmp_path):
