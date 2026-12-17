@@ -403,7 +403,7 @@ void CC1DNode::AssignParams_internal()
         if(col2colPlan->GetBluesteinFuseType() == BFT_FWD_CHIRP_MUL
            || col2colPlan->GetBluesteinFuseType() == BFT_INV_CHIRP_MUL)
         {
-            // identical convolution buffer layout on either I/O side
+            // same convolution buffer layout on either I/O side, up to the offset
             std::vector<size_t> col2col_strides(col2colPlan->length.size(), 1);
             col2col_strides[0] = col2colPlan->length[1];
             auto tmp           = col2colPlan->length[0] * col2colPlan->length[1];
@@ -417,7 +417,14 @@ void CC1DNode::AssignParams_internal()
             c2c_layout.set_array_type(rocfft_array_type_complex_interleaved);
             c2c_layout.set_precision(precision);
             for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
-                col2colPlan->blue->set_conv_buffer_layout(io, c2c_layout);
+            {
+                auto layout = c2c_layout;
+                // in-kernel: the INV_CHIRP_MUL load skips the chirp's FFT, stored first
+                if(io == io_data_label::INPUT
+                   && col2colPlan->GetBluesteinFuseType() == BFT_INV_CHIRP_MUL)
+                    layout.set_offset(col2colPlan->blue->get_padded_length());
+                col2colPlan->blue->set_conv_buffer_layout(io, std::move(layout));
+            }
         }
 
         // T -> B
@@ -455,6 +462,10 @@ void CC1DNode::AssignParams_internal()
                     = data_set_t::full_range(lens, row2col_strides, row2colPlan->batch, tmp);
                 r2c_layout.set_array_type(rocfft_array_type_complex_interleaved);
                 r2c_layout.set_precision(precision);
+                // in-kernel: the FWD_CHIRP_MUL store skips the chirp's FFT, stored first
+                if(io == io_data_label::OUTPUT
+                   && row2colPlan->GetBluesteinFuseType() == BFT_FWD_CHIRP_MUL)
+                    r2c_layout.set_offset(row2colPlan->blue->get_padded_length());
                 row2colPlan->blue->set_conv_buffer_layout(io, std::move(r2c_layout));
             }
         }
