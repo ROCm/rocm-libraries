@@ -10,7 +10,7 @@ GlobalParameters:
   PrintWinnersOnly: True
   ValidationMaxToPrint: 4
   ValidationPrintValids: False
-  Architecture: gfx1250-strict
+  #Architecture: gfx1250-strict
 
 BenchmarkProblems:
   -

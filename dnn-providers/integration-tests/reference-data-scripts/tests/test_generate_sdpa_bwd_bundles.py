@@ -288,6 +288,21 @@ def test_window_semantics_switch_keeps_ids(written, monkeypatch):
         assert G.case_id(c, c["dtype"], c["tol_class"]) == c["case_id"]
 
 
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        ([], "HF census g355T_x: 1 models"),
+        (["a/b", "c/d"], "HF census g355T_x: 1 models, e.g. a/b, c/d"),
+    ],
+)
+def test_hf_census_note_lists_examples_only_when_present(models, expected):
+    case = {
+        "purpose_final": "claim",
+        "hf": {"census_id": "g355T_x", "n_models": 1, "models": models},
+    }
+    assert G.notes(case) == expected
+
+
 # --------------------------------------------------------------------------
 # Coverage, tolerance rows and traceability
 # --------------------------------------------------------------------------
@@ -408,8 +423,9 @@ TOML_SECTION_KEYS = {
     "validator_overrides": {"filters", "tensors", "validator", "rms_threshold"},
 }
 # [<op>_tolerance.<type>] and its optional per-arch table
-# [<op>_tolerance.<type>.<arch>]; 'summation_order' is for float tables of
-# accumulating operations only (batchnorm_inf and pointwise do not use it).
+# [<op>_tolerance.<type>.<arch>]; 'summation_order' is valid for float, half,
+# and bfloat16 tables of accumulating operations (batchnorm_inf and pointwise
+# do not use it).
 _NO_SUMMATION_ORDER_OPS = {"batchnorm_inf_tolerance", "pointwise_tolerance"}
 _OP_TOLERANCE_SECTION = re.compile(
     r"((?:conv_fwd|conv_dgrad|conv_wrw|matmul|reduction|resample_fwd|resample_bwd"
@@ -444,7 +460,7 @@ def _section_keys(section):
     if op is None:
         return None
     op_name = op.group(1)
-    allow_summation = op.group(2) == "float" and op_name not in _NO_SUMMATION_ORDER_OPS
+    allow_summation = op_name not in _NO_SUMMATION_ORDER_OPS
     keys = set(_OP_TOLERANCE_KEYS)
     if allow_summation:
         keys.add("summation_order")
@@ -578,8 +594,12 @@ _SYNTHETIC_OP_TOLERANCE = """\
     ("section", "key", "rejected"),
     [
         ("conv_fwd_tolerance.float", "summation_ordr", "'summation_ordr'"),
-        ("conv_fwd_tolerance.half", "summation_order", "'summation_order'"),
-        ("conv_dgrad_tolerance.half.gfx90a", "summation_order", "'summation_order'"),
+        ("conv_fwd_tolerance.half", "summation_ordr", "'summation_ordr'"),
+        (
+            "conv_dgrad_tolerance.bfloat16.gfx11",
+            "summation_ordr",
+            "'summation_ordr'",
+        ),
         (
             "conv_wrw_tolerance.bfloat16",
             "lambda_per_quartic_root",
@@ -591,17 +611,33 @@ _SYNTHETIC_OP_TOLERANCE = """\
         ("conv_fwd_tolerance.double", "lambda", "'conv_fwd_tolerance.double'"),
         ("conv_fwd_tolerance", "summation_order", "'conv_fwd_tolerance'"),
         ("matmul_fwd_tolerance.float", "lambda", "'matmul_fwd_tolerance.float'"),
-        ("matmul_tolerance.half", "summation_order", "'summation_order'"),
-        ("sdpa_bwd_tolerance.bfloat16.gfx90a", "summation_order", "'summation_order'"),
+        ("matmul_tolerance.half", "summation_ordr", "'summation_ordr'"),
+        ("sdpa_bwd_tolerance.bfloat16.gfx90a", "summation_ordr", "'summation_ordr'"),
         ("batchnorm_inf_tolerance.float", "unknown_coeff", "'unknown_coeff'"),
         ("batchnorm_inf_tolerance.float", "summation_order", "'summation_order'"),
+        ("batchnorm_inf_tolerance.half", "summation_order", "'summation_order'"),
+        ("batchnorm_inf_tolerance.bfloat16", "summation_order", "'summation_order'"),
         (
             "batchnorm_inf_tolerance.float.gfx942",
             "summation_order",
             "'summation_order'",
         ),
+        (
+            "batchnorm_inf_tolerance.half.gfx942",
+            "summation_order",
+            "'summation_order'",
+        ),
+        (
+            "batchnorm_inf_tolerance.bfloat16.gfx942",
+            "summation_order",
+            "'summation_order'",
+        ),
         ("pointwise_tolerance.float", "summation_order", "'summation_order'"),
+        ("pointwise_tolerance.half", "summation_order", "'summation_order'"),
+        ("pointwise_tolerance.bfloat16", "summation_order", "'summation_order'"),
         ("pointwise_tolerance.float.gfx90a", "summation_order", "'summation_order'"),
+        ("pointwise_tolerance.half.gfx90a", "summation_order", "'summation_order'"),
+        ("pointwise_tolerance.bfloat16.gfx90a", "summation_order", "'summation_order'"),
         ("matmul_tolerance.bfloat16", "ref_lambda", "'ref_lambda'"),
         ("sdpa_fwd_tolerance.bfloat16", "ref_dq_lambda", "'ref_dq_lambda'"),
     ],
@@ -624,7 +660,11 @@ def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
 def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
     path = tmp_path / "engine.toml"
     path.write_text(
+        "[conv_fwd_tolerance.bfloat16.gfx11]\n"
+        "summation_order = 9.0\n"
+        "\n"
         "[conv_wrw_tolerance.half]\n"
+        "summation_order = 2.0\n"
         "lambda = 13.0\n"
         "lambda_per_quartic_root_k = 2.5\n"
         "lambda_max = 54.0\n"
@@ -695,10 +735,12 @@ def test_known_keys_check_accepts_every_op_tolerance_table(tmp_path, op_name):
         "lambda_max = 10.0\n"
         "\n"
         f"[{op_name}.half.gfx90a]\n"
+        f"{summation_line}"
         "lambda = 2.0\n"
         "lambda_max = 5.0\n"
         "\n"
         f"[{op_name}.bfloat16]\n"
+        f"{summation_line}"
         "lambda = 3.0\n"
     )
     _check_known_keys(path)

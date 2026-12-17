@@ -116,6 +116,7 @@
     X(VgprMsbMode, int)                           \
     X(RequiresXCntForVolatileVMEM, bool)          \
     X(EnableXnackReplay, bool)                    \
+    X(RequiresVNopAfterTensorOp, bool)            \
     X(EnableSwInstructionPrefetchRelStatic, bool) \
     X(EnableSwInstructionPrefetchAbs, bool)       \
     X(SwInstructionPrefetchAbsBaseSgpr, int)      \

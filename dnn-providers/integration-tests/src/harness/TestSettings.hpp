@@ -181,8 +181,9 @@ struct ValidatorOverride
 // once (the SDK's default, see ConvDynamicTolerance.hpp). An engine whose kernels need more says
 // so here, for the direction and output type it applies to; every key is optional and an unset
 // one keeps the SDK's value:
-//   - 'summation_order' multiplies sqrt(K) * u32 in the summation-order term. float sub-table
-//     only. A finite positive number.
+//   - 'summation_order' multiplies sqrt(K) * u32 in the summation-order term (for half and
+//     bfloat16 it scales the atol summation term while rtol stays 2 * eps; for float it scales
+//     both). A finite positive number.
 //   - 'lambda' is the allowance for intermediates and partial results, in units of eps times
 //     sigma, as the SDK's is. It replaces the
 //     SDK's allowance of the direction and type, it does not add to it. A finite number, not
@@ -214,7 +215,7 @@ struct ValidatorOverride
 // table applies.
 // An output type other than float, half or bfloat16, an unknown key that is not an allowed
 // coefficient for that operation's schema or an arch table, a key of the wrong type or value,
-// 'summation_order' outside the float sub-table,
+// 'summation_order' on 'batchnorm_inf_tolerance' or 'pointwise_tolerance',
 // 'lambda_per_quartic_root_k' or 'lambda_max' without 'lambda', and a 'lambda_max' below
 // 'lambda' are load errors. A matching [[tolerance_overrides]] entry still replaces the dynamic
 // tolerance as a whole. Only the bundle harness reads these tables.
@@ -376,49 +377,19 @@ public:
                                         std::string_view platform) const
     {
         const std::string testNameStr(testName);
-        const std::string deviceArchStr(deviceArchRaw);
-        const std::string platformStr(platform);
+        return findSkipMatching(deviceArchRaw, platform, [&](const std::string& f) {
+            return globMatch(f, testNameStr);
+        });
+    }
 
-        for(const auto& entry : _skips)
-        {
-            // Loose match: a skip entry's arch may be a family prefix (e.g.
-            // "gfx10" covers all gfx10xx), matched as a substring of the
-            // device's raw gcnArchName.
-            const bool archMatched
-                = entry.archs.empty()
-                  || std::any_of(
-                      entry.archs.begin(), entry.archs.end(), [&](const std::string& candidate) {
-                          return hipdnn_test_sdk::utilities::archMatches(
-                              deviceArchStr,
-                              candidate,
-                              hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING);
-                      });
-            if(!archMatched)
-            {
-                continue;
-            }
-
-            const bool platformMatches
-                = entry.platforms.empty()
-                  || std::any_of(entry.platforms.begin(),
-                                 entry.platforms.end(),
-                                 [&](const std::string& p) { return p == platformStr; });
-            if(!platformMatches)
-            {
-                continue;
-            }
-
-            const bool filterMatches
-                = std::any_of(entry.filters.begin(),
-                              entry.filters.end(),
-                              [&](const std::string& f) { return globMatch(f, testNameStr); });
-            if(filterMatches)
-            {
-                return entry.reason;
-            }
-        }
-
-        return std::nullopt;
+    // Find a skip rule that unconditionally skips EVERY test (filter == "*") on the given
+    // device arch and platform. Lets main() exit early before plugin loading and bundle
+    // discovery on wrong-arch CTest shards.
+    std::optional<std::string> findUnconditionalSkip(std::string_view deviceArchRaw,
+                                                     std::string_view platform) const
+    {
+        return findSkipMatching(
+            deviceArchRaw, platform, [](const std::string& f) { return f == "*"; });
     }
 
     // The coefficients of the dynamic tolerance of `kind` whose output is of `outputType`
@@ -529,6 +500,52 @@ private:
         std::vector<std::string> filters;
         std::string reason;
     };
+
+    template <typename FilterPred>
+    std::optional<std::string> findSkipMatching(std::string_view deviceArchRaw,
+                                                std::string_view platform,
+                                                FilterPred&& filterPred) const
+    {
+        const std::string deviceArchStr(deviceArchRaw);
+        const std::string platformStr(platform);
+
+        for(const auto& entry : _skips)
+        {
+            // Loose match: a skip entry's arch may be a family prefix (e.g.
+            // "gfx10" covers all gfx10xx), matched as a substring of the
+            // device's raw gcnArchName.
+            const bool archMatched
+                = entry.archs.empty()
+                  || std::any_of(
+                      entry.archs.begin(), entry.archs.end(), [&](const std::string& candidate) {
+                          return hipdnn_test_sdk::utilities::archMatches(
+                              deviceArchStr,
+                              candidate,
+                              hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING);
+                      });
+            if(!archMatched)
+            {
+                continue;
+            }
+
+            const bool platformMatches
+                = entry.platforms.empty()
+                  || std::any_of(entry.platforms.begin(),
+                                 entry.platforms.end(),
+                                 [&](const std::string& p) { return p == platformStr; });
+            if(!platformMatches)
+            {
+                continue;
+            }
+
+            if(std::any_of(entry.filters.begin(), entry.filters.end(), filterPred))
+            {
+                return entry.reason;
+            }
+        }
+
+        return std::nullopt;
+    }
 
     static void validateMetaVersion(const toml::table& table,
                                     const std::filesystem::path& configPath)
@@ -714,13 +731,13 @@ private:
 
     // The keys of one table of coefficients: [<op>_tolerance.<output type>], or a table of one
     // architecture under it. Base operations allow only OpToleranceCoefficients keys
-    // ('summation_order' only for float tables of accumulating operations, rejected for
-    // batchnorm_inf_tolerance and pointwise_tolerance). SDPA_FWD additionally allows 'ref_lambda';
-    // SDPA_BWD additionally allows 'ref_lambda', per-gradient '<grad>_lambda', and per-gradient
-    // 'ref_<grad>_lambda'. Anything else is a load error so a misspelled or unused coefficient
-    // cannot sit in a file unnoticed. A table-valued key that is not an allowed coefficient is an
-    // arch table: handed to `archTables` when the caller takes them, and an error when it does not
-    // (no table nests under an arch table).
+    // ('summation_order' for float, half, and bfloat16 tables of accumulating operations, rejected
+    // for batchnorm_inf_tolerance and pointwise_tolerance). SDPA_FWD additionally allows
+    // 'ref_lambda'; SDPA_BWD additionally allows 'ref_lambda', per-gradient '<grad>_lambda', and
+    // per-gradient 'ref_<grad>_lambda'. Anything else is a load error so a misspelled or unused
+    // coefficient cannot sit in a file unnoticed. A table-valued key that is not an allowed
+    // coefficient is an arch table: handed to `archTables` when the caller takes them, and an
+    // error when it does not (no table nests under an arch table).
     enum class OpCoefficientSchema : uint8_t
     {
         BASE,
@@ -731,7 +748,6 @@ private:
     static hipdnn_test_sdk::utilities::sdpa::SdpaBwdToleranceCoefficients
         parseOpToleranceCoeffs(const toml::table& table,
                                const std::string& where,
-                               bool isFloat,
                                bool allowSummationOrder,
                                OpCoefficientSchema schema,
                                std::vector<std::pair<std::string, const toml::table*>>* archTables)
@@ -803,11 +819,6 @@ private:
             }
             if(keyName == "summation_order")
             {
-                if(!isFloat)
-                {
-                    throw std::runtime_error(where
-                                             + " 'summation_order' is for float outputs only");
-                }
                 if(!allowSummationOrder)
                 {
                     throw std::runtime_error(where
@@ -946,12 +957,11 @@ private:
                 throw std::runtime_error(where + " is not a table");
             }
 
-            const bool isFloat = *typeIt == "float";
-            const bool allowSummationOrder = isFloat && kind != OpToleranceKind::BATCHNORM_INF
-                                             && kind != OpToleranceKind::POINTWISE;
+            const bool allowSummationOrder
+                = kind != OpToleranceKind::BATCHNORM_INF && kind != OpToleranceKind::POINTWISE;
             std::vector<std::pair<std::string, const toml::table*>> archTables;
             const auto parsedFull = parseOpToleranceCoeffs(
-                *typeTable, where, isFloat, allowSummationOrder, schema, &archTables);
+                *typeTable, where, allowSummationOrder, schema, &archTables);
             OpToleranceTable parsed;
             parsed.coefficients = parsedFull;
             SdpaFwdToleranceTable parsedFwd;
@@ -976,7 +986,6 @@ private:
                 const auto archCoeffs
                     = parseOpToleranceCoeffs(*archTable,
                                              "TestSettings: " + archTableName(arch),
-                                             isFloat,
                                              allowSummationOrder,
                                              schema,
                                              nullptr);

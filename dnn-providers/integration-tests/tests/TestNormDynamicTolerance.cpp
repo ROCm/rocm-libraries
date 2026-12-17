@@ -1175,7 +1175,12 @@ TEST(TestNormDynamicTolerance, LoadsRealMiopenSettingsAndQuarantinesVariantOneDe
     const TestSettings settings(tomlPath);
 
     EXPECT_EQ(settings.toleranceOverrideCount(), 4U);
-    EXPECT_EQ(settings.skipEntryCount(), 2U);
+    EXPECT_EQ(settings.skipEntryCount(), 3U);
+
+    const auto convFwdBf16Gfx11 = settings.convToleranceCoefficients(
+        hipdnn_integration_tests::ConvToleranceDirection::FWD, "bfloat16", "gfx1151");
+    ASSERT_TRUE(convFwdBf16Gfx11.summationOrder.has_value());
+    EXPECT_DOUBLE_EQ(*convFwdBf16Gfx11.summationOrder, 9.0);
 
     // Existing 3D BatchnormBackward override remains active.
     const auto bnBwd3d = settings.findToleranceOverride(

@@ -33,6 +33,14 @@ summation_order = 9.0
 [conv_fwd_tolerance.half]
 lambda = 12.0
 
+# Forward, bfloat16 on RDNA3 / RDNA3.5 (gfx11): both CK WMMA and rocBLAS WMMA
+# (v_wmma_f32_16x16x16_bf16) accumulate in float with a different reduction order than the
+# reference, needing up to 5.4 * sqrt(K) * u32 * sigma across long-K full-tier cases
+# (l10, l40, x2, x4, r136, l19; ALMIOPEN-3815). summation_order = 9.0 gives >=1.67x headroom
+# across K without inflating atol at small K the way a flat lambda would.
+[conv_fwd_tolerance.bfloat16.gfx11]
+summation_order = 9.0
+
 # Backward data, float: Winograd at short reductions (ALMIOPEN-3243).
 [conv_dgrad_tolerance.float]
 lambda = 15.0
@@ -215,3 +223,19 @@ filters = [
     "*_ConvolutionFwd_Default.s9_f16plane_3d_i16x16x16_n8c16k32_f1x1x1_fp32_cl",
 ]
 reason  = "3-D channels-last conv with a padded channel or plane stride returns wrong results (66-85% of elements) when its packed same-shape sibling ran earlier in the same process: MIOpen's invoker cache key leaves out strides; tracked in ALMIOPEN-3356 (also reported as ALMIOPEN-3241)"
+
+# 32-CU gfx1151 misses MIOpen's 40-CU gfx115128 find-db and selects GemmFwdRest for 3x3
+# bf16 NHWC depthwise convolutions, where rocblas_gemm_strided_batched_ex (T, N, m=1, k=9,
+# compute=f32_r) drifts up to 13-15 BF16 ULPs (~1.0 * eps * sigma) across all 3x3 bf16 NHWC
+# depthwise (c == k == g) shapes whenever live Find picks it. Both
+# ConvHipImplicitGemmGroupFwdXdlops and ConvDirectNaiveConvFwd pass with 0 mismatches on the
+# same shapes. Temporary: remove when ALMIOPEN-3817 is fixed.
+[[test_skips]]
+archs   = ["gfx1151"]
+filters = [
+    "*_ConvolutionFwd_Default.s13a_2d_i16x16_n2c16k16g16_f3x3_bf16_cl",
+    "*_ConvolutionFwd_Default.s25_2d_i16x16_n2c16k16g16_f3x3_bf16_cl",
+    "*_ConvolutionFwd_Default.s52_2d_i17x17_n2c96k96g96_f3x3_bf16_cl",
+    "*_Gfx950ConvFwd_Depthwise.direct_c96_3x3_s2_odd_bfloat16",
+]
+reason  = "GemmFwdRest bf16 NHWC 3x3 depthwise convolution exceeds tolerance (up to 13 ULPs) on 32-CU gfx1151; tracked in ALMIOPEN-3817"
