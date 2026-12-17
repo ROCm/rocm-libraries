@@ -91,6 +91,13 @@ def test_pre_shuffled_operand_reads_by_panel(gp_gfx950, gfx950_iim, assembler, m
     assert "Fp6PanelBytes%s" % other not in src
 
 
+def test_pre_shuffled_operand_reads_its_lane_bytes(gp_gfx950, gfx950_iim, assembler):
+    src = emit(gfx950_iim, assembler, _MT32x32, problem=_STA)
+    assert "A: pre-shuffled operand = 24 * lane" in src
+    assert "B: canonical operand" in src
+    assert "A: canonical operand" not in src
+
+
 def test_pre_shuffled_k_step_past_the_immediate(gp_gfx950, gfx950_iim, assembler):
     # A pre-shuffled K step is 1536 B: at DepthU 512, K steps 1 and 2 fit the
     # 12-bit load immediate and K step 3 (4608 B) takes an SGPR soffset.

@@ -155,7 +155,6 @@ BenchmarkProblems:
         - WorkAssignment: [StaticGrid]
         - StaggerU: [0]
         - UseSubtileImpl: [true]
-        - MXScaleFormat: ["HostPreSwizzle"]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
