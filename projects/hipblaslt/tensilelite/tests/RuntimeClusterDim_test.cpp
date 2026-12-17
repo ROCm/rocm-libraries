@@ -64,16 +64,17 @@ namespace
     {
         return ContractionSolution::selectRuntimeClusterDim(Grid(x, y, z));
     }
+
 }
 
 TEST(RuntimeClusterDim, PicksTheShapeThatPadsTheFewestWorkgroups)
 {
-    // Every shape that divides 6 x 4 pads nothing; 2x4 is the largest of them.
-    EXPECT_EQ(pick(6, 4), Grid(2, 4, 1));
-    // 2x1 pads one column of 3 workgroups, fewer than any other shape.
-    EXPECT_EQ(pick(5, 3), Grid(2, 1, 1));
+    // 3x4 and 6x2 divide 6 x 4 with 12 workgroups, the most of any shape that pads nothing.
+    EXPECT_EQ(pick(6, 4), Grid(3, 4, 1));
+    EXPECT_EQ(pick(5, 3), Grid(5, 3, 1));
     EXPECT_EQ(pick(8, 1), Grid(8, 1, 1));
     EXPECT_EQ(pick(1, 8), Grid(1, 8, 1));
+    EXPECT_EQ(pick(1, 13), Grid(1, 13, 1));
 }
 
 TEST(RuntimeClusterDim, BreaksTiesBySizeThenSquarenessThenWidth)
@@ -94,20 +95,19 @@ TEST(RuntimeClusterDim, AlwaysPicksMoreThanOneWorkgroupWithinTheClusterLimits)
             ASSERT_TRUE(shape.has_value());
             EXPECT_GE(shape->x * shape->y, 2u);
             EXPECT_LE(shape->x * shape->y, 16u);
-            EXPECT_LE(shape->x, 8u);
-            EXPECT_LE(shape->y, 8u);
-            EXPECT_EQ(shape->x & (shape->x - 1), 0u);
-            EXPECT_EQ(shape->y & (shape->y - 1), 0u);
+            EXPECT_LE(shape->x, 15u);
+            EXPECT_LE(shape->y, 15u);
             EXPECT_EQ(shape->z, 1u);
         }
 }
 
 TEST(RuntimeClusterDim, KeepsTheClusterCountsWithinTheLaunchLimit)
 {
-    // 4 * 65535 + 1 rows need 65536 clusters of 4, so only a height of 8 fits.
-    EXPECT_EQ(pick(16, 4 * kMaxClusters + 1), Grid(2, 8, 1));
+    // 4 * 65535 + 1 rows need a height of at least 5; 11 divides them.
+    EXPECT_EQ(pick(16, 4 * kMaxClusters + 1), Grid(1, 11, 1));
     EXPECT_EQ(pick(16, 8 * kMaxClusters), Grid(2, 8, 1));
-    EXPECT_EQ(pick(16, 8 * kMaxClusters + 1), std::nullopt);
+    EXPECT_EQ(pick(16, 15 * kMaxClusters), Grid(1, 15, 1));
+    EXPECT_EQ(pick(16, 15 * kMaxClusters + 1), std::nullopt);
     // The batch count is the cluster count in z, which no shape divides.
     EXPECT_TRUE(pick(8, 8, kMaxClusters).has_value());
     EXPECT_EQ(pick(8, 8, kMaxClusters + 1), std::nullopt);
@@ -132,7 +132,7 @@ TEST(RuntimeClusterDim, ResolvePicksFromTheGridWithGsuFoldedIntoY)
     auto                hardware = device();
     ContractionSolution solution;
     configureSolution(solution, ClusterDim(-1, -1, 1));
-    EXPECT_EQ(solution.resolveClusterDim(tiledProblem(6, 4), hardware), Grid(2, 4, 1));
+    EXPECT_EQ(solution.resolveClusterDim(tiledProblem(6, 4), hardware), Grid(3, 4, 1));
     // GSU 2 doubles y to 6 x 8, which 2x8 divides with 16 workgroups.
     EXPECT_EQ(solution.resolveClusterDim(tiledProblem(6, 4, 2), hardware), Grid(2, 8, 1));
 }
@@ -140,7 +140,7 @@ TEST(RuntimeClusterDim, ResolvePicksFromTheGridWithGsuFoldedIntoY)
 TEST(RuntimeClusterDim, SingleCallLaunchesThePickedClusterOverAPaddedGrid)
 {
     auto              hardware = device();
-    auto              problem  = tiledProblem(5, 3);
+    auto              problem  = tiledProblem(17, 17);
     ContractionInputs inputs;
     inputs.alpha = 1.0f;
     inputs.beta  = 0.0f;
@@ -149,9 +149,10 @@ TEST(RuntimeClusterDim, SingleCallLaunchesThePickedClusterOverAPaddedGrid)
     configureSolution(runtime, ClusterDim(-1, -1, 1));
     auto clustered = runtime.generateSingleCall<false>(
         problem, inputs, hardware, PersistentLaunchSettings{}, GSUSettings{});
-    EXPECT_EQ(clustered.clusterDim, Grid(2, 1, 1));
-    // The 5 x 3 grid rounds up to whole 2x1 clusters and stays two-dimensional.
-    EXPECT_EQ(clustered.numWorkGroups, Grid(6, 3, 1));
+    // No shape divides 17 x 17. 9x1 pads one column, as few as any shape, with the
+    // most workgroups; the grid rounds up to whole clusters and stays two-dimensional.
+    EXPECT_EQ(clustered.clusterDim, Grid(9, 1, 1));
+    EXPECT_EQ(clustered.numWorkGroups, Grid(18, 17, 1));
 
     // The same kernel with ClusterDim [1, 1] launches a flat grid without a cluster.
     ContractionSolution flat;
@@ -159,7 +160,7 @@ TEST(RuntimeClusterDim, SingleCallLaunchesThePickedClusterOverAPaddedGrid)
     auto linear = flat.generateSingleCall<false>(
         problem, inputs, hardware, PersistentLaunchSettings{}, GSUSettings{});
     EXPECT_EQ(linear.clusterDim, Grid(1, 1, 1));
-    EXPECT_EQ(linear.numWorkGroups, Grid(15, 1, 1));
+    EXPECT_EQ(linear.numWorkGroups, Grid(289, 1, 1));
 }
 
 TEST(RuntimeClusterDim, HasNoFixedShape)

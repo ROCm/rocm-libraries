@@ -331,7 +331,7 @@ TEST(LaunchDimGuard, LaunchLimitsAcceptsRuntimeClusterDimWhenAShapeFits)
 
     // Too many y clusters for 2x2, but a shape with a taller y fits.
     EXPECT_TRUE(launchLimitsAccept(runtime, 192, 192 * (2 * 65535 + 1), 1));
-    // 8 * 65535 tiles fill 65535 clusters of the tallest shape; one more fits none.
-    EXPECT_TRUE(launchLimitsAccept(runtime, 192, 192 * (8 * 65535), 1));
-    EXPECT_FALSE(launchLimitsAccept(runtime, 192, 192 * (8 * 65535 + 1), 1));
+    // 15 * 65535 tiles fill 65535 clusters of the tallest shape; one more fits none.
+    EXPECT_TRUE(launchLimitsAccept(runtime, 192, 192 * (15 * 65535), 1));
+    EXPECT_FALSE(launchLimitsAccept(runtime, 192, 192 * (15 * 65535 + 1), 1));
 }
