@@ -76,7 +76,8 @@ namespace rocisa
         return modFunc;
     }
 
-    void _replaceActBranchLabel(std::shared_ptr<Module> module, std::vector<std::string> labels)
+    void _replaceActBranchLabel(std::shared_ptr<Module>         module,
+                                const std::vector<std::string>& labels)
     {
         auto canonicalizeExactDuplicateLabel = [&labels](const std::string& name) {
             if(labels.size() < 2)
