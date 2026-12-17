@@ -41,15 +41,14 @@ extern "C" {
  *  \p position is set to -1 and \ref HIPSPARSE_STATUS_SUCCESS is returned instead.
  *
  *  \note
- *  If a zero pivot is found, \p position \f$=j\f$ means that either the diagonal block
- *  \f$A_{j,j}\f$ is missing (structural zero) or a scalar pivot in that block is
- *  exactly zero (numerical zero).
+ *  If a zero pivot is found, \p position is the block row \f$j\f$, not the scalar row.
+ *  Either the diagonal block \f$A_{j,j}\f$ is missing (structural zero) or a scalar
+ *  pivot in that block is exactly zero (numerical zero).
  *
  *  \note
  *  If numeric boost is enabled with \ref hipsparseSbsrilu02_numericBoost
  *  "hipsparseXbsrilu02_numericBoost()", the zero-pivot check uses each scalar pivot
- *  after the boost. If the boost sets a nonzero pivot to zero, the reported position
- *  is the block row, not the scalar row.
+ *  after the boost. This includes a nonzero pivot that the boost sets to zero.
  *
  *  \note \p hipsparseXbsrilu02_zeroPivot is a blocking function. It might negatively influence
  *  performance.
