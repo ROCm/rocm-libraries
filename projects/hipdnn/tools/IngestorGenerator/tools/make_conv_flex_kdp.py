@@ -65,6 +65,11 @@ def main(argv=None) -> int:
         help="dispatch of a multi-launch pack: split_c, rtc (transpose, conv) or rtc_split_c",
     )
     parser.add_argument("--ordinal-field", default="block_q")
+    parser.add_argument(
+        "--suffix",
+        default="_nchw_flex",
+        help="file / name suffix of the written packs (a pack of NHWC-graph flex instances uses _nhwc_flex)",
+    )
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -171,7 +176,7 @@ def main(argv=None) -> int:
         body = {
             "version": "1.1" if entry["launches"] else "1.0",
             "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label)),
-            "name": f"{bundle['name']}_nchw_flex_{md['dtype']}_{digest}",
+            "name": f"{bundle['name']}{args.suffix}_{md['dtype']}_{digest}",
         }
         if entry["launches"]:
             builders = {
@@ -210,10 +215,10 @@ def main(argv=None) -> int:
 
     for dtype in ("fp16", "bf16"):
         of = lambda entries: [e for e in entries if e["metadata"]["dtype"] == dtype]  # noqa: E731
-        write(f"_nchw_flex_{dtype}", of(single), bundle["udd"]["id"])
+        write(f"{args.suffix}_{dtype}", of(single), bundle["udd"]["id"])
         for kind in ("rtc", "split_c", "rtc_split_c"):
             entries = [e for e in of(split) if e["kind"] == kind]
-            write(f"_nchw_flex_{kind}_{dtype}", entries, udds[kind]["id"] if entries else None)
+            write(f"{args.suffix}_{kind}_{dtype}", entries, udds[kind]["id"] if entries else None)
 
     report = {
         "requested": len(dict.fromkeys(requested)),
