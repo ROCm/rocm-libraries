@@ -18,12 +18,14 @@ from rocke.numeric.sdpa_reference import sdpa_reference
 __all__ = [
     "PAGED_OUTPUT_ATOL",
     "PAGED_OUTPUT_RTOL",
+    "RANDOM_HALF_CACHE_BLOCKS_PER_DRAW",
     "alibi_score_bias",
     "decode_half",
     "encode_half",
     "paged_attention_reference",
     "paged_attention_reference_with_lse",
     "qq_score_bias",
+    "random_half_cache",
     "round_to_half",
     "rows_with_keys",
 ]
@@ -69,6 +71,29 @@ def round_to_half(values: npt.ArrayLike, dtype: str) -> np.ndarray:
     """float32 ``values`` rounded to ``dtype``: what the kernel reads back. Any
     ``dtype`` other than ``"fp16"`` or ``"bf16"`` raises ``ValueError``."""
     return decode_half(encode_half(values, dtype), dtype)
+
+
+# How many cache blocks one draw of random_half_cache covers: a float32 draw of a
+# 64-sequence decode case's whole cache would take a gigabyte of host memory beside
+# the cache.
+RANDOM_HALF_CACHE_BLOCKS_PER_DRAW = 1024
+
+
+def random_half_cache(
+    rng: np.random.Generator, shape: tuple[int, ...], dtype: str
+) -> np.ndarray:
+    """Standard-normal values of ``shape`` ``[num_blocks, ...]`` in the kernel's
+    ``dtype`` storage (``encode_half``), drawn from ``rng``
+    ``RANDOM_HALF_CACHE_BLOCKS_PER_DRAW`` blocks at a time in order, so the
+    values are those of one draw of the whole shape without its float32 copy.
+    Any ``dtype`` other than ``"fp16"`` or ``"bf16"`` raises ``ValueError``."""
+    _require_half_dtype(dtype)
+    store = np.empty(shape, storage.host_dtype(dtype))
+    for start in range(0, shape[0], RANDOM_HALF_CACHE_BLOCKS_PER_DRAW):
+        rows = (min(RANDOM_HALF_CACHE_BLOCKS_PER_DRAW, shape[0] - start), *shape[1:])
+        draw = rng.standard_normal(rows, dtype=np.float32)
+        store[start : start + rows[0]] = encode_half(draw, dtype)
+    return store
 
 
 def _context_len(q_len: int, kv_len: int, top_left: bool) -> int:

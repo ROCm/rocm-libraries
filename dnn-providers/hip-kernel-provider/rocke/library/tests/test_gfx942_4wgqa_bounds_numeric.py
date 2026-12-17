@@ -41,6 +41,7 @@ from ._attention_paged_reference import (
     decode_half,
     encode_half,
     paged_attention_reference,
+    random_half_cache,
     round_to_half,
 )
 from ._attention_tiled_launch import launch_unified
@@ -68,25 +69,6 @@ def _tail_array(values, dtype: str) -> DeviceArray:
     return DeviceArray(buffer, dtype).view(host.shape, offset=buffer.size - host.size)
 
 
-# How many cache blocks one draw of random K or V values covers: the float32 draw of a
-# 64-sequence decode case's whole cache would take a gigabyte of host memory beside the cache.
-_BLOCKS_PER_DRAW = 1024
-
-
-def _random_half_cache(rng, shape, dtype: str) -> np.ndarray:
-    """Standard-normal values of ``shape`` ``[num_blocks, ...]`` in the kernel's ``dtype``
-    storage (``encode_half``), drawn from ``rng`` a few blocks at a time in order, so the
-    values are those of one draw of the whole shape without its float32 copy."""
-    store = None
-    for start in range(0, shape[0], _BLOCKS_PER_DRAW):
-        rows = (min(_BLOCKS_PER_DRAW, shape[0] - start), *shape[1:])
-        chunk = encode_half(rng.standard_normal(rows, dtype=np.float32), dtype)
-        if store is None:
-            store = np.empty(shape, chunk.dtype)
-        store[start : start + rows[0]] = chunk
-    return store
-
-
 def _paged_inputs(c):
     """Q at the end of its allocation (made first), random K/V in the kernel's storage
     (``k_store``, ``v_store``; their float32 values are ``decode_half`` of them), each
@@ -102,8 +84,8 @@ def _paged_inputs(c):
     # Three blocks more than the sequences use: own_blocks gives no sequence the last one,
     # which poison fills with NaN in the "nan" mode, and the other two stay unused.
     nblocks = sum(pages) + 3
-    k_store = _random_half_cache(rng, (nblocks, bs, hkv, d), dt)
-    v_store = _random_half_cache(rng, (nblocks, bs, hkv, d), dt)
+    k_store = random_half_cache(rng, (nblocks, bs, hkv, d), dt)
+    v_store = random_half_cache(rng, (nblocks, bs, hkv, d), dt)
     bt = own_blocks(kv_lens, bs, nblocks, rng)
     # In the "nan" mode poison also fills each sequence's last block past its last key, in
     # these stores; _max_abs_vs_reference reads only each sequence's first kv_len keys,
@@ -385,17 +367,6 @@ def test_d128_swa_reads_in_bounds(case, results):
 @pytest.mark.parametrize("case", _decode_pinned_params())
 def test_d128_decode_pinned_reads_in_bounds(case, results):
     _check(results, case)
-
-
-def test_a_random_cache_drawn_in_pieces_is_one_draw_of_the_whole_shape():
-    """The K/V caches the cases launch on are the values of one float32 draw of the whole
-    cache, rounded to the dtype, though they are drawn a few blocks at a time."""
-    shape = (2 * _BLOCKS_PER_DRAW + 3, 2, 1, 4)
-    drawn = _random_half_cache(np.random.default_rng(7), shape, "bf16")
-    whole = np.random.default_rng(7).standard_normal(shape, dtype=np.float32)
-    np.testing.assert_array_equal(
-        drawn, encode_half(round_to_half(whole, "bf16"), "bf16")
-    )
 
 
 if __name__ == "__main__":

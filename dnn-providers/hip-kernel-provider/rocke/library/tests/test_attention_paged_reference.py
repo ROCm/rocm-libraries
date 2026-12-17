@@ -4,9 +4,10 @@
 """Host pieces of the torch-free paged attention numeric tests.
 
 The host encoding accepts only fp16 and bf16, so a test written for another
-dtype fails loudly instead of having its values read as bf16. The ALiBi and
-QQ-bias helpers turn the kernels' bias inputs into additive score biases, and
-the paged reference applies them on the gathered keys.
+dtype fails loudly instead of having its values read as bf16. A random cache
+drawn a few blocks at a time holds the bits of one draw of its whole shape.
+The ALiBi and QQ-bias helpers turn the kernels' bias inputs into additive
+score biases, and the paged reference applies them on the gathered keys.
 
 No GPU required.
 """
@@ -18,11 +19,13 @@ import pytest
 from rocke.numeric.sdpa_reference import sdpa_reference
 
 from ._attention_paged_reference import (
+    RANDOM_HALF_CACHE_BLOCKS_PER_DRAW,
     alibi_score_bias,
     decode_half,
     encode_half,
     paged_attention_reference,
     qq_score_bias,
+    random_half_cache,
     round_to_half,
     rows_with_keys,
 )
@@ -42,6 +45,27 @@ def test_non_half_dtype_is_refused(helper, dtype):
         ValueError, match=rf"dtype={dtype!r}, expected one of \('fp16', 'bf16'\)"
     ):
         helper(values, dtype)
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_a_random_cache_drawn_in_pieces_is_one_draw_of_the_whole_shape(dtype):
+    """The cache holds the bits of one float32 draw of the whole shape, rounded
+    to the dtype, though it is drawn a few blocks at a time: two whole draws and
+    part of a third here."""
+    shape = (2 * RANDOM_HALF_CACHE_BLOCKS_PER_DRAW + 3, 2, 1, 4)
+    drawn = random_half_cache(np.random.default_rng(7), shape, dtype)
+    whole = np.random.default_rng(7).standard_normal(shape, dtype=np.float32)
+    expected = encode_half(round_to_half(whole, dtype), dtype)
+    assert drawn.dtype == expected.dtype
+    np.testing.assert_array_equal(drawn.view(np.uint16), expected.view(np.uint16))
+
+
+@pytest.mark.parametrize("num_blocks", [0, 3])
+def test_a_random_cache_of_a_non_half_dtype_is_refused(num_blocks):
+    with pytest.raises(
+        ValueError, match=r"dtype='fp32', expected one of \('fp16', 'bf16'\)"
+    ):
+        random_half_cache(np.random.default_rng(7), (num_blocks, 2, 1, 4), "fp32")
 
 
 def test_alibi_bias_counts_keys_from_the_bottom_right_offset():
