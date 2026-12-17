@@ -60,12 +60,14 @@ from the standard library plus the packages above.
 │   ├── collect-labels.py               ← collect labels from a source repo
 │   ├── import_subrepo_prs.py           ← import sub-repo PRs into the monorepo
 │   ├── notify_teams.py                 ← route CI failure alerts to MS Teams channels
+│   ├── disclosure_scan.py              ← fail PRs that add text from the disclosure word list
 │   │
 │   ├── # Repo maintenance
 │   ├── get_changed_projects.py         ← git-diff → validated changed project list
 │   │
 │   └── tests/
 │       ├── fixtures/                   ← .patch files for commit-message tests
+│       ├── test_disclosure_scan.py
 │       ├── test_pr_detect_changed_subtrees.py
 │       └── test_pr_merge_sync_patches.py
 │
@@ -86,6 +88,7 @@ from the standard library plus the packages above.
 | `component-ci.yml` | `component_ci.py` |
 | `hipdnn-superbuild-ci.yml` | `check_wheel_freshness.py` |
 | `labeler.yml` / `pr-org-label.yml` | `apply-labels.py`, `collect-labels.py`, `pr_category_label.py` |
+| `disclosure-scan.yml` | `disclosure_scan.py` |
 | `pr-import.yml` / `multiple_pr_import.yml` | `import_subrepo_prs.py` |
 
 ---
