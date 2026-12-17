@@ -4,7 +4,7 @@
 import pytest
 
 from rocisa.asmpass import rocIsaPass, rocIsaPassOption
-from rocisa.code import KernelBody, Label, Module, TextBlock
+from rocisa.code import KernelBody, Label, Module, RegSet, TextBlock
 from rocisa.container import mgpr, sgpr, vgpr
 from rocisa.instruction import (
     SAddU32,
@@ -12,6 +12,7 @@ from rocisa.instruction import (
     SMovB32,
     SMovB64,
     SNop,
+    VAddCOU32,
     VMovB32,
     _SWaitCnt,
     _SWaitCntVscnt,
@@ -105,6 +106,27 @@ def test_write_to_the_sgpr_keeps_the_repeated_move():
 def test_write_to_another_sgpr_still_removes_the_repeated_move():
     body, _ = _run(SMovB32(sgpr(4), 7), SAddU32(sgpr(5), sgpr(5), 1), SMovB32(sgpr(4), 7))
     assert _names(body) == ["SMovB32", "SAddU32"]
+
+
+def test_named_operands_are_resolved_in_place_including_second_destination(use_isa):
+    dst = vgpr("Out")
+    carry = sgpr("Carry+2", 2)
+    src = vgpr("In+1")
+    add = VAddCOU32(dst, carry, 1, src)
+    _, result = _run(
+        RegSet("v", "vgprOut", 1, 0),
+        RegSet("s", "sgprCarry", 4, 0),
+        RegSet("v", "vgprIn", 5, 0),
+        add,
+    )
+    assert (dst.regIdx, carry.regIdx, src.regIdx) == (1, 6, 6)
+    assert result.maxVgpr == 7
+    assert add.getParams() == [dst, carry, 1, src]
+
+
+def test_second_destination_range_is_checked(use_isa):
+    with pytest.raises(RuntimeError, match="GPR index out of range"):
+        _run(VAddCOU32(vgpr(0), sgpr(14, 2), vgpr(1), 0), totalSgprs=15)
 
 
 def test_write_to_a_range_covering_the_sgpr_keeps_the_repeated_move():

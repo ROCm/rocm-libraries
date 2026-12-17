@@ -31,6 +31,42 @@
 
 namespace rocisa
 {
+    namespace
+    {
+        RegisterContainer* _regParam(const std::shared_ptr<Container>& param)
+        {
+            return dynamic_cast<RegisterContainer*>(param.get());
+        }
+
+        RegisterContainer* _regParam(const InstructionInput& param)
+        {
+            const auto* container = std::get_if<std::shared_ptr<Container>>(&param);
+            return container ? _regParam(*container) : nullptr;
+        }
+
+        // CommonInstruction subclasses share the base getParams() implementation.
+        template <typename Visitor>
+        void _visitRegParams(const CommonInstruction& inst, Visitor&& visit)
+        {
+            bool firstOfMultiple = inst.getParamCount() > 1;
+            inst.forEachParam([&](const auto& param) {
+                visit(_regParam(param), firstOfMultiple);
+                firstOfMultiple = false;
+            });
+        }
+
+        template <typename Visitor>
+        void _visitRegParams(const std::vector<InstructionInput>& params, Visitor&& visit)
+        {
+            bool firstOfMultiple = params.size() > 1;
+            for(const auto& param : params)
+            {
+                visit(_regParam(param), firstOfMultiple);
+                firstOfMultiple = false;
+            }
+        }
+    } // namespace
+
     // Find ".set AAAAA 0" and convert "s[AAAAA]" into "s0"
     static void _setName2RegNum(RegisterContainer*                    gpr,
                                 std::unordered_map<std::string, int>& assignmentDict)
@@ -54,17 +90,14 @@ namespace rocisa
             }
             else if(auto inst = std::dynamic_pointer_cast<Instruction>(item))
             {
-                auto params = inst->getParams();
-                for(auto p : params)
-                {
-                    if(auto pptr = std::get_if<std::shared_ptr<Container>>(&p))
-                    {
-                        if(auto regContainer = std::dynamic_pointer_cast<RegisterContainer>(*pptr))
-                        {
-                            _setName2RegNum(regContainer.get(), assignmentDict);
-                        }
-                    }
-                }
+                auto resolve = [&](RegisterContainer* reg, bool) {
+                    if(reg)
+                        _setName2RegNum(reg, assignmentDict);
+                };
+                if(auto common = dynamic_cast<const CommonInstruction*>(inst.get()))
+                    _visitRegParams(*common, resolve);
+                else
+                    _visitRegParams(inst->getParams(), resolve);
             }
             else if(auto regSet = std::dynamic_pointer_cast<RegSet>(item))
             {
@@ -104,108 +137,92 @@ namespace rocisa
         return Graph::Kind::Other;
     }
 
-    // An Instr entry resets the tracked sgpr value when its first param is an
-    // sgpr range covering the list's index (only for >1 params).
-    std::shared_ptr<RegisterContainer>
-        _dstSgpr(const std::vector<InstructionInput>& params)
+    static const RegisterContainer* _asSgpr(const RegisterContainer* reg)
     {
-        if(params.size() > 1)
-        {
-            if(auto pptr = std::get_if<std::shared_ptr<Container>>(&params[0]))
-            {
-                auto gpr = std::dynamic_pointer_cast<RegisterContainer>(*pptr);
-                if(gpr && gpr->regType == "s")
-                    return gpr;
-            }
-        }
-        return nullptr;
+        return reg && reg->regType == "s" ? reg : nullptr;
     }
 
-    void _pushSgprEntry(Graph&                                    graph,
-                        size_t                                    i,
-                        const std::shared_ptr<Item>&              item,
-                        Graph::Kind                               kind,
-                        bool                                      noOpt,
-                        const std::shared_ptr<RegisterContainer>& dst)
+    void _pushSgprEntry(Graph&                       graph,
+                       size_t                       i,
+                       const std::shared_ptr<Item>& item,
+                       Graph::Kind                  kind,
+                       bool                         noOpt,
+                       const RegisterContainer*     dst)
     {
         bool dstHit = kind == Graph::Kind::Instr && dst && (int)i >= dst->regIdx
                       && (int)i < dst->regIdx + dst->regNum;
         graph.sgpr[i].push_back({item, graph.barrierSeq, kind, noOpt, dstHit});
     }
 
-    void _addRegToGraph(std::shared_ptr<Item>                item,
-                        const std::vector<InstructionInput>& params,
-                        Graph&                               graph,
-                        bool                                 noOpt)
+    template <typename Params>
+    static void _addRegToGraph(const std::shared_ptr<Item>& item,
+                               const Params&               params,
+                               Graph&                      graph,
+                               bool                        noOpt)
     {
-        bool                               classified = false;
-        Graph::Kind                        kind       = Graph::Kind::Other;
-        std::shared_ptr<RegisterContainer> dst;
-        for(const auto& p : params)
-        {
-            if(auto pptr = std::get_if<std::shared_ptr<Container>>(&p))
+        bool                     classified = false;
+        Graph::Kind              kind       = Graph::Kind::Other;
+        const RegisterContainer* dst        = nullptr;
+        _visitRegParams(params, [&](RegisterContainer* regContainer, bool firstOfMultiple) {
+            // The first operand is a destination candidate only when there is another operand.
+            if(firstOfMultiple)
+                dst = _asSgpr(regContainer);
+            if(!regContainer || regContainer->regType == "acc")
+                return;
+            if(regContainer->regIdx < 0)
             {
-                auto regContainer = dynamic_cast<RegisterContainer*>(pptr->get());
-                if(!regContainer)
-                    continue;
-                if(regContainer->regType == "acc")
-                    continue;
-                if(regContainer->regIdx < 0)
+                std::cerr << "ERROR: negative regIdx detected!" << std::endl;
+                std::cerr << "  regContainer: " << regContainer->toString() << std::endl;
+                std::cerr << "  instruction:  " << item->toString() << std::endl;
+                throw std::runtime_error("GPR index out of range (negative regIdx)");
+            }
+            int    lo = regContainer->regIdx;
+            int    hi = regContainer->regIdx + regContainer->regNum;
+            size_t gprSize;
+            if(regContainer->regType == "s")
+                gprSize = graph.sgpr.size();
+            else if(regContainer->regType == "v")
+                gprSize = graph.vgprSize;
+            else if(regContainer->regType == "m")
+                gprSize = graph.mgprSize;
+            else if(lo < hi)
+                throw std::runtime_error("Invalid gpr type");
+            else
+                return;
+            if(lo < hi && (size_t)(hi - 1) >= gprSize)
+            {
+                std::cerr << "regContainer: " << regContainer->toString() << std::endl;
+                std::cerr << "gprvec.size(): " << gprSize << std::endl;
+                throw std::runtime_error("GPR index out of range");
+            }
+            if(regContainer->regType == "s")
+            {
+                if(!classified)
                 {
-                    std::cerr << "ERROR: negative regIdx detected!" << std::endl;
-                    std::cerr << "  regContainer: " << regContainer->toString() << std::endl;
-                    std::cerr << "  instruction:  " << item->toString() << std::endl;
-                    throw std::runtime_error("GPR index out of range (negative regIdx)");
+                    kind       = noOpt ? Graph::Kind::Reset : _classifyItem(item);
+                    classified = true;
                 }
-                int    lo = regContainer->regIdx;
-                int    hi = regContainer->regIdx + regContainer->regNum;
-                size_t gprSize;
-                if(regContainer->regType == "s")
-                    gprSize = graph.sgpr.size();
-                else if(regContainer->regType == "v")
-                    gprSize = graph.vgprSize;
-                else if(regContainer->regType == "m")
-                    gprSize = graph.mgprSize;
-                else if(lo < hi)
-                    throw std::runtime_error("Invalid gpr type");
-                else
-                    continue;
-                if(lo < hi && (size_t)(hi - 1) >= gprSize)
+                for(int i = lo; i < hi; ++i)
                 {
-                    std::cerr << "regContainer: " << regContainer->toString() << std::endl;
-                    std::cerr << "gprvec.size(): " << gprSize << std::endl;
-                    throw std::runtime_error("GPR index out of range");
-                }
-                if(regContainer->regType == "s")
-                {
-                    if(!classified)
-                    {
-                        kind       = noOpt ? Graph::Kind::Reset : _classifyItem(item);
-                        dst        = _dstSgpr(params);
-                        classified = true;
-                    }
-                    for(int i = lo; i < hi; ++i)
-                    {
-                        auto& list = graph.sgpr[i];
-                        // Keep NoOpt entries separate so they always reset tracking.
-                        if(!noOpt && !list.empty() && !list.back().noOpt
-                           && list.back().item == item
-                           && list.back().barrierSeq == graph.barrierSeq)
-                            continue;
-                        _pushSgprEntry(graph, i, item, kind, noOpt, dst);
-                    }
-                }
-                // Track highest VGPR index seen in any instruction.  Done
-                // outside the inner loop using regIdx+regNum-1 to avoid
-                // repeated comparisons; acc registers are already skipped.
-                else if(regContainer->regType == "v")
-                {
-                    int lastIdx = hi - 1;
-                    if(lastIdx > graph.maxVgprSeen)
-                        graph.maxVgprSeen = lastIdx;
+                    auto& list = graph.sgpr[i];
+                    // Keep NoOpt entries separate so they always reset tracking.
+                    if(!noOpt && !list.empty() && !list.back().noOpt
+                       && list.back().item == item
+                       && list.back().barrierSeq == graph.barrierSeq)
+                        continue;
+                    _pushSgprEntry(graph, i, item, kind, noOpt, dst);
                 }
             }
-        }
+            // Track highest VGPR index seen in any instruction.  Done
+            // outside the inner loop using regIdx+regNum-1 to avoid
+            // repeated comparisons; acc registers are already skipped.
+            else if(regContainer->regType == "v")
+            {
+                int lastIdx = hi - 1;
+                if(lastIdx > graph.maxVgprSeen)
+                    graph.maxVgprSeen = lastIdx;
+            }
+        });
     }
 
     void _recordGraph(std::shared_ptr<Module> module, Graph& graph)
@@ -216,8 +233,11 @@ namespace rocisa
             {
                 _recordGraph(subModule, graph);
             }
-            else if(std::dynamic_pointer_cast<CommonInstruction>(item)
-                    || std::dynamic_pointer_cast<ReadWriteInstruction>(item)
+            else if(auto common = dynamic_cast<const CommonInstruction*>(item.get()))
+            {
+                _addRegToGraph(item, *common, graph, module->isNoOpt());
+            }
+            else if(std::dynamic_pointer_cast<ReadWriteInstruction>(item)
                     || std::dynamic_pointer_cast<MacroInstruction>(item))
             {
                 auto inst = std::dynamic_pointer_cast<Instruction>(item);
@@ -244,7 +264,8 @@ namespace rocisa
                 }
                 else if(kind == Graph::Kind::Instr)
                 {
-                    auto dst = _dstSgpr(std::dynamic_pointer_cast<Instruction>(item)->getParams());
+                    const auto params = std::dynamic_pointer_cast<Instruction>(item)->getParams();
+                    const auto* dst = params.size() > 1 ? _asSgpr(_regParam(params.front())) : nullptr;
                     if(dst)
                         for(size_t i = 0; i < graph.sgpr.size(); ++i)
                             _pushSgprEntry(graph, i, item, kind, false, dst);

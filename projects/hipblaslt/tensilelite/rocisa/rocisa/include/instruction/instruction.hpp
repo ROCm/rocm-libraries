@@ -567,25 +567,30 @@ namespace rocisa
             return kStr;
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            std::vector<InstructionInput> l;
+            return srcs.size() + bool(dst) + bool(dst1);
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
             if(dst)
-            {
-                l.push_back(dst);
-            }
+                visit(dst);
             if(dst1)
-            {
-                l.push_back(dst1);
-            }
-            if(!srcs.empty())
-            {
-                for(const auto& src : srcs)
-                {
-                    l.push_back(src);
-                }
-            }
-            return l;
+                visit(dst1);
+            for(const auto& src : srcs)
+                visit(src);
+        }
+
+        // The register passes use forEachParam directly. Keep their operand order
+        // identical to the materialized list for every common instruction.
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
