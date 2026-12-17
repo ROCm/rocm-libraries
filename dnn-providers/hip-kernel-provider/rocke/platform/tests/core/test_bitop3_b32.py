@@ -138,6 +138,14 @@ def test_verifier_refuses_a_non_i32_operand():
     assert "bitop3_b32 requires i32 operands" in _verifier_messages(kernel)
 
 
+def test_verifier_refuses_two_operands():
+    kernel, op = _built_bitop3()
+    del op.operands[2]
+    assert "arith.bitop3_b32: expected 3 operands / 1 result" in _verifier_messages(
+        kernel
+    )
+
+
 @pytest.mark.parametrize("flavor", LLVM_FLAVORS)
 def test_both_engines_refuse_it_on_gfx942_in_arch_domain_error_mode(
     flavor, monkeypatch

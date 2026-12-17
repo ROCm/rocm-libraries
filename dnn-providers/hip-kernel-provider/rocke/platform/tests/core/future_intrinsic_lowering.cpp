@@ -3071,6 +3071,40 @@ std::string bitop3_b32_error(bool f32_operand, int table)
     return err;
 }
 
+/* The verifier's messages for a raw bitop3_b32 op, which skips the builder's checks. */
+std::string bitop3_b32_verifier_messages(size_t n_operands, bool i64_operand, int64_t table)
+{
+    rocke_ir_builder_t b;
+    rocke_ir_builder_init(&b, "bitop3_b32_raw");
+    rocke_value_t* x = rocke_b_const_i32(&b, 1);
+    rocke_value_t* ops[] = {x, x, i64_operand ? rocke_b_const_i64(&b, 1) : x};
+    const rocke_type_t* result_types[] = {rocke_i32()};
+    rocke_attr_map_t attrs;
+    rocke_attr_map_init(&attrs);
+    rocke_attr_set_int(&b, &attrs, "table", table);
+    rocke_b_op(&b,
+               ROCKE_OP_ARITH_BITOP3_B32,
+               ops,
+               n_operands,
+               result_types,
+               1,
+               &attrs,
+               nullptr,
+               0,
+               "v",
+               nullptr);
+    rocke_b_ret(&b);
+    rocke_diag_t* diags = nullptr;
+    size_t n = 0;
+    rocke_verify(rocke_ir_builder_kernel(&b), &diags, &n);
+    std::string messages;
+    for(size_t i = 0; i < n; ++i)
+        messages += std::string(diags[i].message ? diags[i].message : "") + "\n";
+    rocke_diags_free(diags, n);
+    rocke_ir_builder_free(&b);
+    return messages;
+}
+
 void case_bitop3_b32()
 {
     const std::string ir = lower_one("bitop3_b32", build_bitop3_b32, "gfx950");
@@ -3096,6 +3130,19 @@ void case_bitop3_b32()
         fail("rocke_b_bitop3_b32 must refuse table -1", __LINE__);
     if(!bitop3_b32_error(false, 0xFF).empty())
         fail("rocke_b_bitop3_b32 must accept table 255", __LINE__);
+
+    if(!bitop3_b32_verifier_messages(3, false, 0x96).empty())
+        fail("verifier must accept a raw bitop3_b32 of three i32 values", __LINE__);
+    if(bitop3_b32_verifier_messages(2, false, 0x96)
+           .find("arith.bitop3_b32: expected 3 operands / 1 result")
+       == std::string::npos)
+        fail("verifier must refuse a bitop3_b32 with two operands", __LINE__);
+    if(bitop3_b32_verifier_messages(3, true, 0x96).find("bitop3_b32 requires i32 operands")
+       == std::string::npos)
+        fail("verifier must refuse a bitop3_b32 with an i64 operand", __LINE__);
+    if(bitop3_b32_verifier_messages(3, false, 256).find("bitop3_b32 table must be 0..255, got 256")
+       == std::string::npos)
+        fail("verifier must refuse a bitop3_b32 table of 256", __LINE__);
 }
 
 void case_gfx1250_tdm_gated()
