@@ -1147,6 +1147,10 @@ namespace TensileLite
             rv.push_back(withValue<UseScaleCDCheck>(r.useScaleCD));
             rv.push_back(withValue<UseScaleAlphaVecCheck>(r.useScaleAlphaVec));
             rv.push_back(withValue<Sparse>(r.sparse));
+            // Mirrors ProblemType.predicates(): only sparse problem types carry a
+            // metadata layout, so only they emit the predicate.
+            if(r.sparse)
+                rv.push_back(withValue<MetadataLayout>(r.metadataLayout));
             rv.push_back(withValue<F32XdlMathOpEqual>(r.f32XdlMathOp));
             rv.push_back(withValue<SupportDeviceUserArguments>(r.supportDeviceUserArguments));
             rv.push_back(withValue<SwizzleTensorA>(r.swizzleTensorA));
