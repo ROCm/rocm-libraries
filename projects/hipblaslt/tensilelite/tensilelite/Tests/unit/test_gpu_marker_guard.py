@@ -976,6 +976,7 @@ _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
 pytest_addoption = _module.pytest_addoption
 pytest_configure = _module.pytest_configure
+pytest_sessionstart = _module.pytest_sessionstart
 """
 
 

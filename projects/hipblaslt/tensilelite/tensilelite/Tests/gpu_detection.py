@@ -168,7 +168,7 @@ _PROBE_LINE = re.compile(rf"^GPU_ARCH=({_ARCH})(?::\S*)?$")
 
 
 def pinned_gpu(worker_id):
-    """The device token Tests/conftest.py's ``pytest_configure`` sets as this pytest-xdist
+    """The device token Tests/conftest.py's ``pytest_sessionstart`` sets as this pytest-xdist
     worker's ``HIP_VISIBLE_DEVICES``, or None outside a worker, under the FFM emulator, and
     when the caller hid every GPU.
 
@@ -231,7 +231,7 @@ def detect_gpu_target() -> str | None:
         return arch
     if _hip() is None:
         return None
-    # A pytest-xdist worker is already pinned (Tests/conftest.py's pytest_configure runs before
+    # A pytest-xdist worker is already pinned (Tests/conftest.py's pytest_sessionstart runs before
     # collection), so the child inherits the worker's GPU: on a node with mixed GPUs the gate
     # sees that GPU, not GPU 0.
     # The probe takes under a second on a multi-GPU gfx942 node; the timeout only stops a hung
