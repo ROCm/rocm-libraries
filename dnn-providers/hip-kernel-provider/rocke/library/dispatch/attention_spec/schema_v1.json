@@ -522,7 +522,7 @@
       }
     },
     "spec_list": {
-      "description": "A rocke_attention_specs/v1 file. 'defaults' is deep-merged under every spec.",
+      "description": "A rocke_attention_specs/v1 file. Entries may be Form A specs (deep-merged with 'defaults') or Form B request documents (schema_request_v1.json; 'defaults' do not apply).",
       "type": "object",
       "additionalProperties": false,
       "required": [

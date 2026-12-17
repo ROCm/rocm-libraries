@@ -7,6 +7,7 @@ stubbed run(), CLI ``tailor``, and benchmark harness mixed lists (no GPU)."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 from pathlib import Path
 
@@ -44,6 +45,11 @@ from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
 EXAMPLES = (
     Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
 )
+_PACKAGE = EXAMPLES.parent
+_REQUEST_SCHEMA = json.loads(
+    (_PACKAGE / "schema_request_v1.json").read_text(encoding="utf-8")
+)
+FORM_B_EXAMPLES = sorted(EXAMPLES.glob("request_*.json"))
 FORM_A_EXAMPLES = sorted(
     p
     for p in EXAMPLES.glob("*.json")
@@ -700,3 +706,145 @@ class TestCliAndHarness:
         assert pinned_doc.fwd.request.tuning_id == tuned[0].pins["tuning_id"]
         selected = explain(pinned_doc)["fwd"]["selected"]
         assert selected["kernel_id"]["tuning_id"] == tuned[0].pins["tuning_id"]
+
+
+class TestHardeningGuards:
+    """Trust-boundary guards: duplicate keys, strict types, arch validation, list envelopes."""
+
+    def test_duplicate_json_key_is_rejected(self):
+        raw = (EXAMPLES / "request_decode_paged.json").read_text(encoding="utf-8")
+        dup = raw.replace(
+            '"schema_version": 1,', '"schema_version": 1, "schema_version": 1,', 1
+        )
+        with pytest.raises(SpecError, match="duplicate key"):
+            load_request(dup)
+
+    @pytest.mark.parametrize("bad_version", [True, 1.0, 2, "1"])
+    def test_schema_version_must_be_strict_int_1(self, bad_version):
+        doc = _fwd_doc()
+        doc["schema_version"] = bad_version
+        with pytest.raises(SpecError) as exc:
+            load_request(doc)
+        assert exc.value.path == "schema_version"
+
+    @pytest.mark.parametrize("bad_scale", [True, 0, -0.5, float("nan"), float("inf")])
+    def test_forward_scale_rejects_bool_nonpos_and_nonfinite(self, bad_scale):
+        doc = _fwd_doc()
+        doc["request"]["fwd"]["scale"] = bad_scale
+        with pytest.raises(SpecError) as exc:
+            load_request(doc)
+        assert exc.value.path == "request.fwd.scale"
+
+    def test_inputs_bias_key_lengths_rejected_on_form_b(self):
+        doc = _fwd_doc()
+        doc["inputs"] = {"seed": 3, "bias_key_lengths": [8, 8]}
+        with pytest.raises(SpecError) as exc:
+            load_request(doc)
+        assert exc.value.path == "inputs.bias_key_lengths"
+
+    @pytest.mark.parametrize("bad_id", ["", 5])
+    def test_empty_or_non_string_id_rejected(self, bad_id):
+        doc = _fwd_doc()
+        doc["id"] = bad_id
+        with pytest.raises(SpecError) as exc:
+            load_request(doc)
+        assert exc.value.path == "id"
+
+    @pytest.mark.parametrize("bad_top", [[], "not-an-object", 42])
+    def test_non_object_top_level_rejected(self, bad_top, tmp_path):
+        p = tmp_path / "bad.json"
+        p.write_text(json.dumps(bad_top), encoding="utf-8")
+        for loader in (load_request, load_input, load_inputs):
+            with pytest.raises(SpecError):
+                loader(p)
+
+    @pytest.mark.parametrize("key", ["meta", "defaults"])
+    @pytest.mark.parametrize("bad_val", [[], False, 0, ""])
+    def test_load_inputs_rejects_non_object_meta_or_defaults(self, key, bad_val):
+        payload = {
+            "schema": "rocke_attention_specs/v1",
+            key: bad_val,
+            "specs": [_fwd_doc()],
+        }
+        with pytest.raises(SpecError) as exc:
+            load_inputs(payload)
+        assert exc.value.path == key
+
+    def test_load_inputs_rejects_duplicate_id_across_mixed_forms(self):
+        form_a = {
+            "schema_version": 1,
+            "id": "dup",
+            "dtype": "bf16",
+            "batch": 1,
+            "heads": {"q": 8, "kv": 4},
+            "seq_len": {"q": 16},
+            "head_dim": 128,
+            "fwd": {},
+        }
+        form_b = {**_fwd_doc(), "id": "dup"}
+        with pytest.raises(SpecError) as exc:
+            load_inputs(
+                {"schema": "rocke_attention_specs/v1", "specs": [form_a, form_b]}
+            )
+        assert exc.value.path == "specs[1].id"
+
+    @pytest.mark.parametrize("bad_arch", ["gfx950:junk", "gfx950 x", "not-an-arch"])
+    def test_malformed_target_id_rejected_on_form_b(self, bad_arch):
+        fwd = _fwd_doc(arch=bad_arch)
+        with pytest.raises(SpecError) as exc:
+            load_request(fwd)
+        assert exc.value.path == "request.fwd.fields.arch"
+
+        bwd = _bwd_doc()
+        bwd["request"]["bwd"]["arch"] = bad_arch
+        with pytest.raises(SpecError) as exc:
+            load_request(bwd)
+        assert exc.value.path == "request.bwd.arch"
+
+        doc = load_request(_fwd_doc(arch=""))
+        with pytest.raises(SpecError) as exc:
+            resolve_request_target(doc, arch=bad_arch)
+        assert exc.value.path == "target.arch"
+
+
+class TestRequestSchemaMatchesDataclasses:
+    """schema_request_v1.json stays in step with the internal request dataclasses."""
+
+    @pytest.mark.parametrize(
+        "cls, def_name, required_const",
+        [
+            (AttentionRequest, "fwd_entry", "_FWD_REQUIRED"),
+            (AttnBwdRequest, "bwd_general_entry", "_BWD_GENERAL_REQUIRED"),
+            (AttnBwdUnifiedRequest, "bwd_unified_entry", "_BWD_UNIFIED_REQUIRED"),
+        ],
+        ids=lambda v: getattr(v, "__name__", v),
+    )
+    def test_request_schema_fields_and_required_match_dataclasses(
+        self, cls, def_name, required_const
+    ):
+        import dispatch.attention_spec.request_input as RI
+
+        fields_schema = _REQUEST_SCHEMA["$defs"][def_name]["properties"]["fields"]
+        assert set(fields_schema["properties"]) == {
+            f.name for f in dataclasses.fields(cls)
+        }
+        assert set(fields_schema["required"]) == set(getattr(RI, required_const))
+
+    def test_request_schema_enums_and_constants_match_code(self):
+        import dispatch.attention_spec.request_input as RI
+
+        assert _REQUEST_SCHEMA["properties"]["schema_version"]["const"] == 1
+        mask_enum = _REQUEST_SCHEMA["$defs"]["fwd_entry"]["properties"]["fields"][
+            "properties"
+        ]["mask_type"]["enum"]
+        assert mask_enum == list(AttentionMaskType.__members__)
+        runtime_enum = _REQUEST_SCHEMA["$defs"]["runtime"]["properties"]["layout"][
+            "enum"
+        ]
+        assert runtime_enum == list(RI._RUNTIME_LAYOUTS)
+
+    @pytest.mark.parametrize("path", FORM_B_EXAMPLES, ids=lambda p: p.name)
+    def test_form_b_examples_match_request_schema(self, path):
+        jsonschema = pytest.importorskip("jsonschema")
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        jsonschema.validate(obj, _REQUEST_SCHEMA)

@@ -1,0 +1,452 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rocKE attention request document v1 (Form B)",
+  "description": "Full internal rocKE attention request (AttentionRequest and/or AttnBwdRequest / AttnBwdUnifiedRequest) validated as-is without tailoring. The Python validator in request_input.py is the authority; a test checks these field names, required sets and enums against the dataclasses.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "request"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1
+    },
+    "labels": {
+      "type": "object"
+    },
+    "inputs": {
+      "$ref": "#/$defs/inputs"
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "fwd"
+          ]
+        },
+        {
+          "required": [
+            "bwd"
+          ]
+        }
+      ],
+      "properties": {
+        "fwd": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/fwd_entry"
+            }
+          ]
+        },
+        "bwd": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/bwd_general_entry"
+            },
+            {
+              "$ref": "#/$defs/bwd_unified_entry"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "inputs": {
+      "description": "Form B data-generation hints (seed only).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "runtime": {
+      "description": "Run-time per-sequence lengths and packing layout not carried on the internal request dataclass.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "seq_lens_q": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "seq_lens_kv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "layout": {
+          "type": "string",
+          "enum": [
+            "bshd",
+            "bhsd",
+            "ragged",
+            "paged",
+            "paged_varlen"
+          ]
+        }
+      }
+    },
+    "int_tuple": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "opt_int": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "opt_str": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "opt_bool": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "strides_map": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "$ref": "#/$defs/int_tuple"
+      }
+    },
+    "fwd_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "scale",
+        "fields"
+      ],
+      "properties": {
+        "type": {
+          "const": "AttentionRequest"
+        },
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "runtime": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/runtime"
+            }
+          ]
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "batch",
+            "nhead_q",
+            "nhead_k",
+            "seqlen_q",
+            "seqlen_k",
+            "hdim_q",
+            "hdim_v"
+          ],
+          "properties": {
+            "batch": { "type": "integer" },
+            "nhead_q": { "type": "integer" },
+            "nhead_k": { "type": "integer" },
+            "seqlen_q": { "type": "integer" },
+            "seqlen_k": { "type": "integer" },
+            "hdim_q": { "type": "integer" },
+            "hdim_v": { "type": "integer" },
+            "arch": { "type": "string" },
+            "mask_type": {
+              "type": "string",
+              "enum": [
+                "NO_MASK",
+                "TOP_LEFT_CAUSAL",
+                "BOTTOM_RIGHT_CAUSAL",
+                "SLIDING_WINDOW"
+              ]
+            },
+            "use_sinks": { "type": "boolean" },
+            "sliding_window": { "type": "integer" },
+            "window_left": { "$ref": "#/$defs/opt_int" },
+            "window_right": { "$ref": "#/$defs/opt_int" },
+            "window_bottom_right": { "type": "boolean" },
+            "tensor_layout": { "type": "string" },
+            "right_bound": { "type": "integer" },
+            "diagonal_alignment": { "$ref": "#/$defs/opt_int" },
+            "kv_block_size": { "type": "integer" },
+            "num_cus": { "type": "integer" },
+            "target_ctas": { "type": "integer" },
+            "op": { "type": "string" },
+            "dtype": { "type": "string" },
+            "algorithm": { "type": "string" },
+            "spec_id": { "type": "string" },
+            "tuning_id": { "type": "string" },
+            "tuning_knobs": {
+              "oneOf": [
+                { "type": "object" },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                }
+              ]
+            },
+            "use_fp8": { "type": "boolean" },
+            "fp8_fnuz": { "type": "boolean" },
+            "layout": { "type": "string" },
+            "use_softcap": { "type": "boolean" },
+            "use_alibi": { "type": "boolean" },
+            "use_qq_bias": { "type": "boolean" },
+            "use_attn_bias": { "type": "boolean" },
+            "attn_bias_dtype": { "type": "string" },
+            "kv_layout": { "type": "string" },
+            "emit_lse": { "type": "boolean" },
+            "runtime_head_dims": { "type": "boolean" },
+            "dense_q": { "type": "boolean" },
+            "seqused_q": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "bwd_general_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "fields"
+      ],
+      "properties": {
+        "type": {
+          "const": "AttnBwdRequest"
+        },
+        "arch": { "$ref": "#/$defs/opt_str" },
+        "algorithm": { "$ref": "#/$defs/opt_str" },
+        "spec_id": { "$ref": "#/$defs/opt_str" },
+        "runtime": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/runtime" }
+          ]
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "b",
+            "h_q",
+            "h_k",
+            "h_v",
+            "s_q",
+            "s_kv",
+            "d_qk",
+            "d_v"
+          ],
+          "properties": {
+            "b": { "type": "integer" },
+            "h_q": { "type": "integer" },
+            "h_k": { "type": "integer" },
+            "h_v": { "type": "integer" },
+            "s_q": { "type": "integer" },
+            "s_kv": { "type": "integer" },
+            "d_qk": { "type": "integer" },
+            "d_v": { "type": "integer" },
+            "dtype": { "type": "string" },
+            "k_dtype": { "$ref": "#/$defs/opt_str" },
+            "v_dtype": { "$ref": "#/$defs/opt_str" },
+            "o_dtype": { "$ref": "#/$defs/opt_str" },
+            "do_dtype": { "$ref": "#/$defs/opt_str" },
+            "dq_dtype": { "$ref": "#/$defs/opt_str" },
+            "dk_dtype": { "$ref": "#/$defs/opt_str" },
+            "dv_dtype": { "$ref": "#/$defs/opt_str" },
+            "strides": { "$ref": "#/$defs/strides_map" },
+            "lse_dims": { "$ref": "#/$defs/int_tuple" },
+            "lse_strides": { "$ref": "#/$defs/int_tuple" },
+            "lse_dtype": { "$ref": "#/$defs/opt_str" },
+            "layout": { "type": "string" },
+            "left_bound": { "type": "integer" },
+            "right_bound": { "type": "integer" },
+            "bottom_right": { "type": "boolean" },
+            "causal": { "type": "boolean" },
+            "causal_bottom_right": { "type": "boolean" },
+            "padding": { "type": "boolean" },
+            "has_seq_len_q": { "type": "boolean" },
+            "has_seq_len_kv": { "type": "boolean" },
+            "seq_len_dtype": { "$ref": "#/$defs/opt_str" },
+            "seq_len_dims": { "$ref": "#/$defs/int_tuple" },
+            "seq_len_stride": { "type": "integer" },
+            "ragged_offset_dtype": { "$ref": "#/$defs/opt_str" },
+            "ragged_offset_dims": { "$ref": "#/$defs/int_tuple" },
+            "ragged_offset_multiplier": { "type": "integer" },
+            "ragged_same_table": { "type": "boolean" },
+            "ragged_offset_multipliers": {
+              "type": ["object", "null"],
+              "additionalProperties": { "type": "integer" }
+            },
+            "lse_ragged": { "$ref": "#/$defs/opt_bool" },
+            "max_total_q": { "$ref": "#/$defs/opt_int" },
+            "max_total_kv": { "$ref": "#/$defs/opt_int" },
+            "tensor_alignment": { "type": "integer" },
+            "scale": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "number", "exclusiveMinimum": 0 }
+              ]
+            },
+            "scale_is_device_tensor": { "type": "boolean" },
+            "has_bias": { "type": "boolean" },
+            "want_dbias": { "type": "boolean" },
+            "dropout": { "type": "number", "minimum": 0 },
+            "deterministic": { "type": "boolean" },
+            "alibi": { "type": "boolean" },
+            "paged": { "type": "boolean" },
+            "fp8": { "type": "boolean" },
+            "other_features": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "num_cus": { "$ref": "#/$defs/opt_int" },
+            "num_xcds": { "$ref": "#/$defs/opt_int" },
+            "block_table_injective": { "$ref": "#/$defs/opt_bool" }
+          }
+        }
+      }
+    },
+    "bwd_unified_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "fields"
+      ],
+      "properties": {
+        "type": {
+          "const": "AttnBwdUnifiedRequest"
+        },
+        "arch": { "$ref": "#/$defs/opt_str" },
+        "algorithm": { "$ref": "#/$defs/opt_str" },
+        "spec_id": { "$ref": "#/$defs/opt_str" },
+        "runtime": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/runtime" }
+          ]
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "num_seqs",
+            "h_q",
+            "h_kv",
+            "d_qk",
+            "d_v",
+            "total_q",
+            "max_seqlen_q",
+            "max_seqlen_kv",
+            "page",
+            "num_blocks",
+            "max_blocks_per_seq"
+          ],
+          "properties": {
+            "num_seqs": { "type": "integer" },
+            "h_q": { "type": "integer" },
+            "h_kv": { "type": "integer" },
+            "d_qk": { "type": "integer" },
+            "d_v": { "type": "integer" },
+            "total_q": { "type": "integer" },
+            "max_seqlen_q": { "type": "integer" },
+            "max_seqlen_kv": { "type": "integer" },
+            "page": { "type": "integer" },
+            "num_blocks": { "type": "integer" },
+            "max_blocks_per_seq": { "type": "integer" },
+            "dtype": { "type": "string" },
+            "k_dtype": { "$ref": "#/$defs/opt_str" },
+            "v_dtype": { "$ref": "#/$defs/opt_str" },
+            "o_dtype": { "$ref": "#/$defs/opt_str" },
+            "do_dtype": { "$ref": "#/$defs/opt_str" },
+            "dq_dtype": { "$ref": "#/$defs/opt_str" },
+            "dk_dtype": { "$ref": "#/$defs/opt_str" },
+            "dv_dtype": { "$ref": "#/$defs/opt_str" },
+            "strides": { "$ref": "#/$defs/strides_map" },
+            "cache_dims": { "$ref": "#/$defs/strides_map" },
+            "lse_dims": { "$ref": "#/$defs/int_tuple" },
+            "lse_strides": { "$ref": "#/$defs/int_tuple" },
+            "lse_dtype": { "$ref": "#/$defs/opt_str" },
+            "bt_stride": { "$ref": "#/$defs/opt_int" },
+            "block_table_dtype": { "$ref": "#/$defs/opt_str" },
+            "block_table_dims": { "$ref": "#/$defs/int_tuple" },
+            "cu_seqlens_dtype": { "$ref": "#/$defs/opt_str" },
+            "seq_lens_dtype": { "$ref": "#/$defs/opt_str" },
+            "left_bound": { "type": "integer" },
+            "right_bound": { "type": "integer" },
+            "bottom_right": { "type": "boolean" },
+            "block_table_injective": { "type": "boolean" },
+            "tensor_alignment": { "type": "integer" },
+            "scale": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "number", "exclusiveMinimum": 0 }
+              ]
+            },
+            "scale_is_device_tensor": { "type": "boolean" },
+            "has_bias": { "type": "boolean" },
+            "want_dbias": { "type": "boolean" },
+            "dropout": { "type": "number", "minimum": 0 },
+            "deterministic": { "type": "boolean" },
+            "alibi": { "type": "boolean" },
+            "fp8": { "type": "boolean" },
+            "sinks": { "type": "boolean" },
+            "softcap": { "type": "number", "minimum": 0 },
+            "qq_bias": { "type": "boolean" },
+            "other_features": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "num_cus": { "$ref": "#/$defs/opt_int" },
+            "num_xcds": { "$ref": "#/$defs/opt_int" }
+          }
+        }
+      }
+    }
+  }
+}

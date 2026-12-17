@@ -302,8 +302,10 @@ handling of it must stay in step.
       row in the mapping tables of
       [dispatch/attention_spec/README.md](library/dispatch/attention_spec/README.md),
       a row in `attention_spec/features.py`, and the regenerated
-      [FEATURES.md](library/dispatch/attention_spec/FEATURES.md); once `run()`
-      can launch it, an example spec under `attention_spec/examples/`.
+      [FEATURES.md](library/dispatch/attention_spec/FEATURES.md); any new field
+      on `AttentionRequest`, `AttnBwdRequest`, or `AttnBwdUnifiedRequest` is
+      also added to `attention_spec/schema_request_v1.json`; once `run()` can
+      launch it, add an example spec under `attention_spec/examples/`.
 
 ## Local testing matrix (platforms)
 

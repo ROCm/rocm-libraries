@@ -30,8 +30,9 @@ from .spec import (
     AttentionSpec,
     Inputs,
     SpecError,
-    _json_value,
-    _read,
+    canonicalize_arch,
+    check_json_value,
+    read_spec_source,
 )
 from .target import detected_arch
 
@@ -342,11 +343,12 @@ class RequestDoc:
         for name in ("id", "label"):
             val = getattr(self, name)
             if val is not None:
-                _check_str(val, name)
+                if not isinstance(val, str) or not val:
+                    raise SpecError(name, f"must be a non-empty string, got {val!r}")
         if self.labels is not None:
             if not isinstance(self.labels, Mapping):
                 raise SpecError("labels", f"must be an object, got {self.labels!r}")
-            object.__setattr__(self, "labels", _json_value(self.labels, "labels"))
+            object.__setattr__(self, "labels", check_json_value(self.labels, "labels"))
         if self.inputs is not None and not isinstance(self.inputs, Inputs):
             raise SpecError("inputs", f"must be Inputs, got {self.inputs!r}")
         if self.fwd is not None and self.bwd is not None:
@@ -943,6 +945,9 @@ def _parse_fwd_entry(obj: Any) -> FwdRequestEntry:
             kwargs[key] = _check_int(val, fpath)
         elif key in opt_int_fields:
             kwargs[key] = None if val is None else _check_int(val, fpath)
+        elif key == "arch":
+            raw_arch = _check_str(val, fpath)
+            kwargs[key] = canonicalize_arch(raw_arch, fpath) if raw_arch != "" else ""
         elif key in str_fields:
             kwargs[key] = _check_str(val, fpath)
         else:
@@ -958,7 +963,6 @@ def _parse_fwd_entry(obj: Any) -> FwdRequestEntry:
 
 
 def _parse_bwd_entry(obj: Any) -> BwdRequestEntry:
-    from dispatch.attention.common import canonical_arch
     from dispatch.attention_bwd.registry import AttentionBwdRequest
     from kernels.common.attention_bwd_plan import (
         _REQ_BOOLS as GEN_BOOLS,
@@ -987,7 +991,8 @@ def _parse_bwd_entry(obj: Any) -> BwdRequestEntry:
         )
     arch = ""
     if m.get("arch") is not None:
-        arch = canonical_arch(_check_str(m["arch"], f"{path}.arch"))
+        raw_arch = _check_str(m["arch"], f"{path}.arch")
+        arch = canonicalize_arch(raw_arch, f"{path}.arch") if raw_arch != "" else ""
     algorithm = (
         _check_str(m["algorithm"], f"{path}.algorithm")
         if m.get("algorithm") is not None
@@ -1101,7 +1106,7 @@ def is_request_document(obj: Any) -> bool:
 
 def load_request(source: str | Path | Mapping[str, Any]) -> RequestDoc:
     """Load and validate one Form B request document from a path, JSON string or dict."""
-    obj = _read(source)
+    obj = read_spec_source(source)
     if not isinstance(obj, Mapping):
         raise SpecError("", f"must be an object, got {type(obj).__name__}")
     mixed = sorted(set(obj) & _SPEC_PROBLEM_FIELDS)
@@ -1214,11 +1219,7 @@ def resolve_request_target(
     Target fields already specified in ``doc`` are preserved as given; passing a
     conflicting ``arch`` or ``num_cus`` raises :class:`SpecError`.
     """
-    from dispatch.attention.common import canonical_arch
-
-    arg_arch = canonical_arch(arch) if arch is not None else None
-    if arg_arch == "":
-        raise SpecError("target.arch", f"invalid arch {arch!r}")
+    arg_arch = canonicalize_arch(arch, "target.arch") if arch is not None else None
     if num_cus is not None and (not _is_int(num_cus) or num_cus < 1):
         raise SpecError("target.num_cus", f"must be an integer >= 1, got {num_cus!r}")
 

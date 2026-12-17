@@ -175,14 +175,31 @@ class TestTypes:
                 "layout.strides.q",
                 "must be 4 strides",
             ),
+            (
+                {
+                    "layout": {
+                        "strides": {
+                            "q": 5,
+                            "k": [1, 1, 1, 1],
+                            "v": [1, 1, 1, 1],
+                            "o": [1, 1, 1, 1],
+                        }
+                    }
+                },
+                "layout.strides.q",
+                "must be 4 strides",
+            ),
             ({"fwd": {"lse": "yes"}}, "fwd.lse", "must be true or false"),
             ({"dropout": {"p": 1.0}}, "dropout.p", "must be in [0, 1)"),
             ({"target": {"arch": "not-an-arch"}}, "target.arch", "must be a gfx arch"),
+            ({"target": {"arch": "gfx950:junk"}}, "target.arch", "must be a gfx arch"),
+            ({"target": {"arch": "gfx950 x"}}, "target.arch", "must be a gfx arch"),
             ({"target": {"num_cus": 0}}, "target.num_cus", "must be >= 1"),
             ({"id": ""}, "id", "must be a non-empty string"),
             ({"id": 5}, "id", "must be a non-empty string"),
             ({"labels": ["a"]}, "labels", "must be an object"),
             ({"labels": {"a": {1, 2}}}, "labels.a", "must be plain JSON"),
+            ({"labels": {1: "x"}}, "labels", "keys must be strings"),
             (
                 {"batch": None, "seq_len": None, "varlen": {"seq_lens_q": []}},
                 "varlen.seq_lens_q",

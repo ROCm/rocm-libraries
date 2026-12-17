@@ -14,23 +14,21 @@ from .spec import (
     SPEC_LIST_SCHEMA,
     AttentionSpec,
     SpecError,
-    _deep_merge,
-    _json_value,
-    _object,
-    _read,
-    _Under,
+    deep_merge_spec,
     load_spec,
+    read_spec_source,
+    under_path,
+    validate_spec_list_envelope,
 )
 
 __all__ = ["SpecOrRequest", "load_input", "load_inputs"]
 
 SpecOrRequest = Union[AttentionSpec, RequestDoc]
-_SPEC_LIST_KEYS = ("schema", "meta", "defaults", "specs")
 
 
 def load_input(source: str | Path | Mapping[str, Any]) -> SpecOrRequest:
     """Load one Form A spec or Form B request document from a path, JSON string or dict."""
-    obj = _read(source)
+    obj = read_spec_source(source)
     if not isinstance(obj, Mapping):
         raise SpecError(
             "", f"the top level must be a JSON object, got {type(obj).__name__}"
@@ -53,7 +51,7 @@ def load_inputs(
     origin = str(source) if isinstance(source, (str, Path)) else "<dict>"
     if isinstance(source, str) and source.lstrip().startswith("{"):
         origin = "<string>"
-    obj = _read(source)
+    obj = read_spec_source(source)
     if not isinstance(obj, Mapping):
         raise SpecError(
             "",
@@ -63,32 +61,18 @@ def load_inputs(
         item = load_request(obj) if is_request_document(obj) else load_spec(obj)
         return [(origin, item)]
 
-    m = _object(obj, "", _SPEC_LIST_KEYS)
-    meta = m.get("meta")
-    if meta is not None:
-        if not isinstance(meta, Mapping):
-            raise SpecError("meta", f"must be an object, got {meta!r}")
-        _json_value(meta, "meta")
-    defaults = m.get("defaults")
-    if defaults is None:
-        defaults = {}
-    if not isinstance(defaults, Mapping):
-        raise SpecError("defaults", f"must be an object, got {defaults!r}")
-    entries = m.get("specs")
-    if not isinstance(entries, list) or not entries:
-        raise SpecError("specs", "must be a non-empty list of specs")
-
+    _meta, defaults, entries = validate_spec_list_envelope(obj)
     out: list[tuple[str, SpecOrRequest]] = []
     seen_ids: dict[str, int] = {}
     for index, entry in enumerate(entries):
         path = f"specs[{index}]"
         if not isinstance(entry, Mapping):
             raise SpecError(path, f"must be an object, got {entry!r}")
-        with _Under(path):
+        with under_path(path):
             if is_request_document(entry):
                 item: SpecOrRequest = load_request(entry)
             else:
-                item = AttentionSpec.from_json(_deep_merge(defaults, entry))
+                item = AttentionSpec.from_json(deep_merge_spec(defaults, entry))
         if item.id is not None:
             if item.id in seen_ids:
                 raise SpecError(

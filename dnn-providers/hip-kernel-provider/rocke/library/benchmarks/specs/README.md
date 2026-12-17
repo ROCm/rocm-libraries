@@ -47,13 +47,14 @@ The converter also reads `attention <json>` shape-list files
 
 [`common/attention_spec_bench.py`](../common/attention_spec_bench.py) has two modes:
 
-- `--mode prod`: runs each spec on the kernel production selects (on pinned lists
-  such as `dense_prefill_*.json`, `expert` pins force the script's dense kernel).
+- `--mode prod`: runs each entry on the kernel production selects (on pinned lists
+  such as `dense_prefill_*.json`, `expert` pins force the script's dense kernel;
+  Form B request entries run untouched).
 - `--mode sweep`: runs every kernel configuration dispatch offers, each pinned in
-  the spec's `expert` block (`--check` defaults on in sweep mode; pass
-  `--no-check` to disable). Forward-only flags (`--sweep-level`,
+  the spec's `expert` block (or replacing `algorithm`, `spec_id`, `tuning_id`,
+  and `tuning_knobs` on a Form B request; `--check` defaults on in sweep mode;
+  pass `--no-check` to disable). Forward-only flags (`--sweep-level`,
   `--tuning-sample`) are rejected when `--direction bwd` or `--mode prod`.
-
 Each run gets its own child process (`--gpus` spreads them; `--gpus` and
 `--timeout` require isolation). Timing uses `--batches` batches of `--iters`
 launches after `--warmup`: when `--batches > 1`, the first batch is discarded
@@ -68,15 +69,18 @@ FLOP accounting counts attended query-key pairs via
 
 ### Output row fields (JSONL)
 
-History rows are uniquely keyed by `(spec_identity, direction, pins)`.
+Spec lists may mix Form A specs and Form B request documents (`defaults` apply to
+Form A entries only). History rows are uniquely keyed by
+`(spec_identity | request_identity, direction, pins)`.
 
 | Field | Unit / values | Meaning |
 |---|---|---|
-| `id`, `name`, `label`, `labels` | strings / dict | Spec identifiers and metadata |
+| `id`, `name`, `label`, `labels` | strings / dict | Entry identifiers and metadata |
 | `direction`, `mode`, `checked`, `is_shipped` | `fwd`/`bwd`, `prod`/`sweep`, bool | Run mode, whether `--check` ran, whether sweep config matches production |
-| `spec_identity`, `spec`, `target` | SHA-256 / dict | Problem identity (excludes `expert`), normalized spec, resolved arch & CUs |
-| `pins`, `offered`, `candidate`, `kernel_name`, `path`, `tuning_id` | dict / strings | Effective `expert` pins (sweep or spec's own), offered and selected kernel |
-| `status`, `detail`, `reason` | `ok`/`na`/`error`; `declined`/`not_implemented`/`mismatch`/`exception`/`timeout`/`crash` | Outcome and failure cause |
+| `spec_identity`, `spec` | SHA-256 / dict | Form A problem identity (excludes `expert`) and normalized spec |
+| `form`, `request_identity`, `request` | `"request"`, SHA-256, dict | Form B rows only: input form tag, request identity (disjoint from `spec_identity`), and normalized request |
+| `target` | dict | Resolved arch & CUs |
+| `pins`, `offered`, `candidate`, `kernel_name`, `path`, `tuning_id` | dict / strings | Effective pins (sweep, `expert`, or Form B request pins), offered and selected kernel |
 | `us`, `samples_us`, `spread_pct` | microseconds, `%` | Median batch latency, raw batch means, `(max - min) / median * 100` over kept batches |
 | `tflops`, `flops_model` | TFLOP/s, string | Achieved throughput and FLOP formula used |
 | `max_abs`, `mean_err`, `rms_err`, `errors` | worst over outputs / per-output dict | Reference error statistics, per-output bounds (`tolerance`), and `problems` |

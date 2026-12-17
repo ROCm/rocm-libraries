@@ -87,29 +87,9 @@ def bwd_band_fields(mask: Mask) -> dict[str, Any]:
 
 def _check_stridable(spec: AttentionSpec) -> None:
     """Raise :class:`SpecError` (``layout``) for a layout :func:`bwd_strides`
-    cannot express: it would hand the kernel strides that do not match the
-    caller's buffers, giving wrong gradients rather than a fault."""
-    layout = spec.layout
-    if spec.varlen is not None and layout != "bshd":
-        if not isinstance(layout, str):
-            raise SpecError("layout", "explicit strides cannot be combined with varlen")
-        raise SpecError(
-            "layout",
-            f"varlen tokens are packed token-major ([total, heads, dim]); "
-            f"{layout!r} cannot be laid out, only 'bshd' applies",
-        )
-    if layout == "packed_qkv":
-        for what, q_side, kv_side in (
-            ("heads.kv == heads.q", spec.heads.q, spec.heads.kv),
-            ("head_dim.v == head_dim.qk", spec.head_dim.qk, spec.head_dim.v),
-            ("seq_len.kv == seq_len.q", spec.max_seq_q, spec.max_seq_kv),
-        ):
-            if q_side != kv_side:
-                raise SpecError(
-                    "layout",
-                    f"packed_qkv needs {what} (Q, K and V share one buffer); "
-                    f"got {q_side} and {kv_side}",
-                )
+    cannot express by re-running :meth:`AttentionSpec._check_layout` at this
+    last gate before the strides reach a kernel."""
+    spec._check_layout()
 
 
 def bwd_strides(spec: AttentionSpec) -> dict[str, tuple[int, int, int, int]]:

@@ -170,7 +170,7 @@ forward's LSE on (above). Benchmark history keys on the per-direction identity.
 
 ## Spec-list files
 
-Benchmarks and Strata read many specs from one `rocke_attention_specs/v1` file:
+Benchmarks and external harnesses read many specs from one `rocke_attention_specs/v1` file:
 
 ```json
 {"schema": "rocke_attention_specs/v1",
@@ -433,7 +433,7 @@ rocke-attention-spec tailor examples/train_step.json --arch gfx950 --num-cus 256
 | `runtime` | Required `seq_lens_q` / `seq_lens_kv` for ragged, paged, THD, or unified requests (validated against request bounds); rejected for dense requests. Optional `layout` (`bshd`/`bhsd`/`ragged`/`paged`/`paged_varlen`) tells `run()` how to pack band-arch requests whose `AttentionRequest.layout` is `"auto"`. |
 | `id`, `label`, `labels`, `inputs` | Optional metadata and data-generation hints (`inputs.seed`), allowed alongside `request`. Mixing `request` with Form A problem fields is an error. |
 
-`request_identity(doc, direction)` hashes `{"form": "request", ...}` and is disjoint from `spec_identity()`. In `rocke_attention_specs/v1` lists, `defaults` apply to Form A entries only; Form B entries are accepted as-is in mixed lists. In `rocke-attention-bench --mode sweep`, sweep pins replace `algorithm`, `spec_id`, `tuning_id`, and `tuning_knobs` on the given Form B request.
+`request_identity(doc, direction)` hashes `{"form": "request", ...}` and is disjoint from `spec_identity()`. Form B's JSON Schema is `schema_request_v1.json` (tested against the internal request dataclasses; because Form B exposes internal request field names, treat it as expert-only and less stable than Form A). In `rocke_attention_specs/v1` lists, `defaults` apply to Form A entries only; Form B entries are accepted as-is in mixed lists. In `rocke-attention-bench --mode sweep`, sweep pins replace `algorithm`, `spec_id`, `tuning_id`, and `tuning_knobs` on the given Form B request.
 
 ## Why was my spec declined?
 
@@ -445,7 +445,7 @@ The usual causes:
 |---|---|---|
 | `layout: NOT_YET_IMPLEMENTED: no forward kernel reads a packed QKV tensor` | No forward kernel reads `packed_qkv`. | Use `bshd` / `bhsd`, or run backward only. |
 | `dropout: NOT_YET_IMPLEMENTED` (forward), `DROPOUT: NOT_YET_IMPLEMENTED` (backward) | No kernel implements dropout, in either direction. | Drop it. |
-| `cannot serve features ['softcap']` (or `alibi`, `attn_bias`) on gfx942 / gfx950 / gfx1250 | The production unified kernels do not implement it. | RDNA serves it; otherwise none does yet. |
+| `cannot serve features ['softcap']` (or `alibi`; `attn_bias` on gfx1250) on gfx942 / gfx950 / gfx1250 | The production unified kernels do not implement it on that arch. | RDNA serves it (and gfx950 / pinned gfx942 serve `attn_bias`); otherwise none does yet. |
 | `mask: ... computes left=None right=0 bottom_right for the spec's full attention` | The arch's unified kernels are causal only (gfx942, gfx1250). | Use a causal mask, or pin the dense kernel the `opt-in` reason names (gfx942). |
 | `hdim_q=... not in ...` | No kernel is built for that head size. | See the head-size rows in `FEATURES.md`. |
 | `kv_block_size=... not in ...` | The page size is not one the paged kernels take. | Use a page size the kernels list (16 is the default). |
@@ -461,8 +461,11 @@ arch is not the target's).
 
 A new field needs: the dataclass field and its validation in `spec.py`, the
 property in `schema_v1.json`, a row in the tables above, its tailoring, a row in
-`features.py` (then regenerate `FEATURES.md`), and a test.
-`tests/dispatch/attention_spec/test_spec.py` fails if `spec.py` and the schema
-disagree on the field names; `test_features.py` fails if `FEATURES.md` is
-stale; `test_readme.py` fails if a "Reason contains"
-cell above stops matching what `explain` says.
+`features.py` (then regenerate `FEATURES.md`), and a test. A new field on an
+internal request dataclass (`AttentionRequest`, `AttnBwdRequest`, or
+`AttnBwdUnifiedRequest`) also updates `schema_request_v1.json`.
+`tests/dispatch/attention_spec/test_spec.py` fails if `spec.py` and
+`schema_v1.json` disagree; `test_request_input.py` fails if the internal request
+dataclasses and `schema_request_v1.json` disagree; `test_features.py` fails if
+`FEATURES.md` is stale; `test_readme.py` fails if a "Reason contains" cell above
+stops matching what `explain` says.

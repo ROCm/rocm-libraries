@@ -37,12 +37,11 @@ import copy
 import hashlib
 import json
 import math
-import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
 
-from rocke.core.arch.target import base_arch_from_target_id
+from rocke.core.arch.target import base_arch_from_target_id, parse_target_id
 
 __all__ = [
     "ALIGNMENTS",
@@ -75,10 +74,16 @@ __all__ = [
     "Strides",
     "Target",
     "Varlen",
+    "canonicalize_arch",
+    "check_json_value",
     "decode_spec_json",
+    "deep_merge_spec",
     "load_spec",
     "load_spec_list",
+    "read_spec_source",
     "spec_identity",
+    "under_path",
+    "validate_spec_list_envelope",
 ]
 
 SCHEMA_VERSION = 1
@@ -105,9 +110,15 @@ _DIRECTION_KEYS = {"lse": "fwd", "deterministic": "bwd", "dbias": "bwd"}
 # computation.
 _NON_PROBLEM_FIELDS = ("expert", "id", "label", "labels", "inputs")
 
-# What a canonical arch looks like (gfx950, gfx1250, gfx11-generic); the
-# canonicalization itself is the platform's, the same one canonical_arch uses.
-_ARCH_RE = re.compile(r"gfx[0-9a-z]+(-[0-9a-z]+)*")
+
+def canonicalize_arch(value: Any, path: str = "arch") -> str:
+    """Validate a gfx target ID with the platform parser and return its base arch."""
+    raw = _str(value, path).strip().lower()
+    try:
+        parse_target_id(raw)
+    except ValueError:
+        raise SpecError(path, f"must be a gfx arch name, got {value!r}") from None
+    return base_arch_from_target_id(raw)
 
 
 # --------------------------------------------------------------------------- errors
@@ -620,10 +631,7 @@ class Target:
 
     def __post_init__(self) -> None:
         if self.arch is not None:
-            arch = base_arch_from_target_id(_str(self.arch, "arch").strip().lower())
-            if not _ARCH_RE.fullmatch(arch):
-                raise SpecError("arch", f"must be a gfx arch name, got {self.arch!r}")
-            _set(self, "arch", arch)
+            _set(self, "arch", canonicalize_arch(self.arch, "arch"))
         if self.num_cus is not None:
             _int(self.num_cus, "num_cus", 1)
 
@@ -1087,6 +1095,28 @@ def _read(source: str | Path | Mapping[str, Any]) -> Any:
     return _decode(text, str(path))
 
 
+def read_spec_source(source: str | Path | Mapping[str, Any]) -> Any:
+    """Read and strictly decode a spec or request source (dict, JSON string, or path)."""
+    return _read(source)
+
+
+def check_json_value(value: Any, path: str) -> Any:
+    """Validate that ``value`` is plain JSON (finite numbers, string keys)."""
+    return _json_value(value, path)
+
+
+def deep_merge_spec(
+    base: Mapping[str, Any], override: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``override`` deep-merged on top of ``base``."""
+    return _deep_merge(base, override)
+
+
+def under_path(prefix: str) -> _Under:
+    """Context manager that prefixes any raised :class:`SpecError` with ``prefix``."""
+    return _Under(prefix)
+
+
 def load_spec(source: str | Path | Mapping[str, Any]) -> AttentionSpec:
     """Load one spec from a file path, a JSON string or a decoded dict."""
     return AttentionSpec.from_json(_read(source))
@@ -1122,6 +1152,32 @@ class SpecList:
 _SPEC_LIST_KEYS = ("schema", "meta", "defaults", "specs")
 
 
+def validate_spec_list_envelope(
+    obj: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], list[Any]]:
+    """Validate a ``rocke_attention_specs/v1`` envelope and return ``(meta, defaults, entries)``."""
+    m = _object(obj, "", _SPEC_LIST_KEYS)
+    if m.get("schema") != SPEC_LIST_SCHEMA:
+        raise SpecError(
+            "schema", f"must be {SPEC_LIST_SCHEMA!r}, got {m.get('schema')!r}"
+        )
+    meta = m.get("meta")
+    if meta is None:
+        meta = {}
+    if not isinstance(meta, Mapping):
+        raise SpecError("meta", f"must be an object, got {meta!r}")
+    meta = _json_value(meta, "meta")
+    defaults = m.get("defaults")
+    if defaults is None:
+        defaults = {}
+    if not isinstance(defaults, Mapping):
+        raise SpecError("defaults", f"must be an object, got {defaults!r}")
+    entries = m.get("specs")
+    if not isinstance(entries, list) or not entries:
+        raise SpecError("specs", "must be a non-empty list of specs")
+    return meta, dict(defaults), entries
+
+
 def load_spec_list(source: str | Path | Mapping[str, Any]) -> SpecList:
     """Load a ``rocke_attention_specs/v1`` file.
 
@@ -1129,25 +1185,7 @@ def load_spec_list(source: str | Path | Mapping[str, Any]) -> SpecList:
     wins; ``null`` removes a default). Errors name the entry: ``specs[3].mask.left``.
     Spec ``id`` values must be unique.
     """
-    obj = _object(_read(source), "", _SPEC_LIST_KEYS)
-    if obj.get("schema") != SPEC_LIST_SCHEMA:
-        raise SpecError(
-            "schema", f"must be {SPEC_LIST_SCHEMA!r}, got {obj.get('schema')!r}"
-        )
-    meta = obj.get("meta")
-    if meta is None:
-        meta = {}
-    if not isinstance(meta, Mapping):
-        raise SpecError("meta", f"must be an object, got {meta!r}")
-    meta = _json_value(meta, "meta")
-    defaults = obj.get("defaults")
-    if defaults is None:
-        defaults = {}
-    if not isinstance(defaults, Mapping):
-        raise SpecError("defaults", f"must be an object, got {defaults!r}")
-    entries = obj.get("specs")
-    if not isinstance(entries, list) or not entries:
-        raise SpecError("specs", "must be a non-empty list of specs")
+    meta, defaults, entries = validate_spec_list_envelope(_read(source))
     specs = []
     seen_ids: dict[str, int] = {}
     for index, entry in enumerate(entries):
