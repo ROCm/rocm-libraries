@@ -37,6 +37,7 @@
 
 #include "unit_test_common.hpp"
 
+#include "base/host/host_io.hpp"
 #include "base/local_matrix.hpp"
 #include "base/local_vector.hpp"
 
@@ -55,6 +56,30 @@ namespace rocalution_unit
         {
             A->MoveToAccelerator();
         }
+        return A;
+    }
+
+    // CSR conversion would put the single entry at (0,0) in ELL. Read a
+    // zero-width HYB file to exercise the COO-only path on either backend.
+    template <typename T>
+    std::unique_ptr<rocalution::LocalMatrix<T>> make_coo_only_hyb(Backend b, int n, T value)
+    {
+        const std::string file  = temp_file("rsio");
+        const int         index = 0;
+        if(!rocalution::write_matrix_hyb_rocsparseio<T, int>(
+               n, n, 1, &index, &index, &value, 0, nullptr, nullptr, file.c_str()))
+        {
+            return nullptr;
+        }
+
+        auto A = std::make_unique<rocalution::LocalMatrix<T>>();
+        A->ReadFileRSIO(file);
+        std::remove(file.c_str());
+        if(b == Backend::Accelerator)
+        {
+            A->MoveToAccelerator();
+        }
+        EXPECT_EQ(A->GetFormat(), rocalution::HYB);
         return A;
     }
 

@@ -49,7 +49,6 @@
 #include "unit_test_reference.hpp"
 #include "unit_test_types.hpp"
 
-#include "base/host/host_io.hpp"
 #include "base/local_matrix.hpp"
 #include "base/local_stencil.hpp"
 #include "base/local_vector.hpp"
@@ -3992,21 +3991,8 @@ TYPED_TEST(solvers, fixed_point_iterates_follow_the_relaxed_richardson_recurrenc
 TYPED_TEST(solvers, fixed_point_recomputes_the_residual_for_a_coo_only_hyb_matrix)
 {
     using T = typename TypeParam::value_type;
-    // CSR conversion would put the single entry in ELL. Read a HYB file
-    // with ELL width zero instead.
-    const std::string file  = temp_file("rsio");
-    const int         index = 0;
-    const T           one   = 1;
-    ASSERT_TRUE((rocalution::write_matrix_hyb_rocsparseio<T, int>(
-        1, 1, 1, &index, &index, &one, 0, nullptr, nullptr, file.c_str())));
-    Matrix<T> A;
-    A.ReadFileRSIO(file);
-    std::remove(file.c_str());
-    if(this->backend() == Backend::Accelerator)
-    {
-        A.MoveToAccelerator();
-    }
-    ASSERT_EQ(A.GetFormat(), rocalution::HYB);
+    auto A  = make_coo_only_hyb(this->backend(), 1, T(1));
+    ASSERT_NE(A, nullptr);
 
     // Adding Ax to the previous residual would give |1 - (1 + 0.25)|
     // and falsely satisfy the relative tolerance.
@@ -4014,8 +4000,8 @@ TYPED_TEST(solvers, fixed_point_recomputes_the_residual_for_a_coo_only_hyb_matri
     FixedPoint<T> solver;
     solver.SetRelaxation(0.25);
     solver.Init(0, 0.5, 1e8, 1);
-    set_up(solver, fixed_point<T>(), A, &identity);
-    const Outcome<T> out = solve(solver, A, {1}, {0});
+    set_up(solver, fixed_point<T>(), *A, &identity);
+    const Outcome<T> out = solve(solver, *A, {1}, {0});
     EXPECT_EQ(out.x[0], 0.25);
     EXPECT_EQ(out.iterations, 1);
     EXPECT_EQ(out.residual, 0.75);
