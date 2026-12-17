@@ -128,7 +128,7 @@ from .SubtileScaleEmit import (
     graTileAssignmentScaleSwizzled, lraTileAssignmentScaleSwizzled,
     globalReadDoScaleSubtile, localReadDoScaleSubtile,
     globalReadScalePtrUpdates, globalReadScaleSwizzledDTLInitCommonSgpr,
-    emitSubtileScaleDsRead,
+    emitSubtileScaleDsRead, scaleLocalReadTiles,
     SCALE_SUBTILES_PER_GROUP,
 )
 
@@ -1499,10 +1499,7 @@ def mainLoop(writer, kernel):
   else:
     grBGran = ReadGranularity(mn=grMNB, k=grKB) if tiB.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNB, k=grKB)
   def _scaleLRGran(ti):
-    # An odd dimension places its scale reads per tile (its pieces need not be
-    # whole pairs; registers go per pair, LogicalScheduler._reg_tile), an even
-    # one per M-adjacent pair.
-    return ReadGranularity(mn=1 if ti.oddTileScale else ti.lrSubtileShape[0], k=ti.lrSubtileShape[1])
+    return ReadGranularity(mn=scaleLocalReadTiles(ti.oddTileScale, ti.lrSubtileShape[0]), k=ti.lrSubtileShape[1])
   lrSAGran = _scaleLRGran(scaleTiA) if scaleTiA else None
   lrSBGran = _scaleLRGran(scaleTiB) if scaleTiB else None
   grSAGran = ReadGranularity(mn=scaleTiA.localMMATileGrid[0], k=scaleTiA.localMMATileGrid[1]) if scaleTiA else None
