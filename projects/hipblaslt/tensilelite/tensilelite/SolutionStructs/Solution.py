@@ -2494,6 +2494,20 @@ class Solution(collections.abc.Mapping):
             state[f"_ABTilePair{tc}"] = "AB_B16"
         elif dtype.is8bitFloat():
           state[f"_ABTilePair{tc}"] = "AB_B8"
+        elif dtype.is6bitFloat() and isgfx950:
+          if not (state["ProblemType"]["DataTypeA"].is6bitFloat()
+                  and state["ProblemType"]["DataTypeB"].is6bitFloat()):
+            reject(state, printRejectionReason,
+                   "UseSubtileImpl=1 fp6 requires both operands 6-bit")
+            return
+          if state["ProblemType"][f"SwizzleTensor{tc}"]:
+            reject(state, printRejectionReason,
+                   "UseSubtileImpl=1 fp6 does not support SwizzleTensor")
+            return
+          # No fp6 tail loop yet: only take K that is a whole number of DepthU.
+          if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
+            state["AssertSummationElementMultiple"] = state["DepthU"]
+          state[f"_ABTilePair{tc}"] = "AB_B6"
         elif dtype.is6bitFloat() or dtype.isFloat4():
           state[f"_ABTilePair{tc}"] = "AB_B4"
         else:
@@ -6163,6 +6177,15 @@ class Solution(collections.abc.Mapping):
                  "UseSubtileImpl=1 does not support LocalSplitU>1 (got %d) with "
                  "dual-period MXFP8: the scale epoch spans several data "
                  "iterations and does not split with them" % state["LocalSplitU"])
+          return
+        # fp6 groups would read the wrong K: a group's K offset is sized in the
+        # 1-byte load footprint rather than fp6's 0.75 B, and its LDS write base
+        # takes the whole wave id rather than the wave's id within the group.
+        if (state["ProblemType"]["MacDataTypeA"].is6bitFloat()
+            or state["ProblemType"]["MacDataTypeB"].is6bitFloat()):
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 does not support LocalSplitU>1 (got %d) with "
+                 "fp6 operands" % state["LocalSplitU"])
           return
         subIterKUnit = (subtileNumSubIterK(state, dualPeriodMXFP8)
                         * state["MatrixInstK"] * state["LocalSplitU"])
