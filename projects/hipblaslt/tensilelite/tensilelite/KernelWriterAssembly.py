@@ -13679,6 +13679,25 @@ class KernelWriterAssembly(KernelWriter):
     accsPerTile = kernel["MatrixInstM"] * kernel["MatrixInstN"] * kernel["MatrixInstB"] \
                   // kernel["WavefrontSize"] * kernel["MIRegPerOut"]
     midGroup = segBRotateMidGroup(kernel)
+    if not kernel.get("LDSSegmentBRotate"):
+      assert accsPerTile * wt0 * wt1 == self.states.c.numVgprValu, "LDSSegmentARotate: unexpected accumulator layout"
+      midA = segARotateMidGroup(kernel)
+      vwa = kernel["VectorWidthA"]
+      assert midA or wt0 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
+      shift = (midA + 1) * vwa if midA else wt0 // 2
+      numSwap = midA * vwa if midA else wt0 // 2
+      skip = Label(self.labels.getUniqueNamePrefix("ARotate_Unswap_End"), "")
+      self._emitTdmWaveParitySCCAuto(module, kernel, "A-rotate: SIMD pair 1 (odd wave)?")
+      module.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="pair 0: accumulators already in order"))
+      for j in range(wt1):
+        for i in range(numSwap):
+          a = (j * wt0 + i) * accsPerTile
+          b = (j * wt0 + i + shift) * accsPerTile
+          for r in range(accsPerTile):
+            module.add(VSwapB32(dst=vgpr("ValuC+%u" % (a + r)), src=vgpr("ValuC+%u" % (b + r)), \
+                                comment="A-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i, j, i + shift, j) if r == 0 else ""))
+      module.add(skip)
+      return module
     assert (wt1 % 2 == 0 or midGroup) and accsPerTile * wt0 * wt1 == self.states.c.numVgprValu, \
       "LDSSegmentBRotate: unexpected accumulator layout"
     skip = Label(self.labels.getUniqueNamePrefix("BRotate_Unswap_End"), "")
@@ -13784,7 +13803,7 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["StorePriorityOpt"]:
       module.add(SSetPrior(prior=0, comment="optimization store"))
 
-    if kernel.get("LDSSegmentBRotate"):
+    if kernel.get("LDSSegmentBRotate") or kernel.get("LDSSegmentARotate"):
       module.add(self._bRotateUnswapAcc(kernel))
 
     if isOptNLL:

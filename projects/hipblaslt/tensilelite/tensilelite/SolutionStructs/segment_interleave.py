@@ -329,7 +329,7 @@ def _b_readable(state):
     # True if B can be split across segments and still read correctly: either B covers a full
     # component (coarse), or its per-vIdx column span (vIdxColsB) divides compColsB evenly so no
     # single ds_load straddles the component boundary. WaveTileB=7 -> 112 % 32 != 0 -> False.
-    if b_rotate_mid_group(state):
+    if b_rotate_mid_group(state) or state.get("_bWaveSplit"):
         return True
     if state.get("_WaveTileContiguousB"):
         return True  # Each wave stays inside one N-half, including odd WaveTileB.
@@ -557,31 +557,36 @@ def a_rotate_mid_group(state):
     return nA // 2 if nA % 2 == 1 and nA >= 3 else 0
 
 
+def _rotate_tag(state):
+    return "A+B" if state.get("LDSSegmentBRotate") else "A-only"
+
+
 def _evaluate_rotate_ab_1x4_odd(state):
     h = a_rotate_mid_group(state)
     pt = state["ProblemType"]
+    tag = _rotate_tag(state)
     if state["LdsOffsetA"] != 0:
-        return _no("[1,4] A+B rotate: odd MIWaveTile[0]/VectorWidthA needs LdsOffsetA == 0")
+        return _no("[1,4] %s rotate: odd MIWaveTile[0]/VectorWidthA needs LdsOffsetA == 0" % tag)
     if not _b_readable(state):
-        return _no("[1,4] A+B rotate: B cannot be split across segments")
+        return _no("[1,4] %s rotate: B cannot be split across segments" % tag)
     nA = state["MIWaveTile"][0] // state["VectorWidthA"]
     fB = _footprint(state, "B")
     aSpan = _tensor_footprint(state, "A")
     if aSpan % nA != 0:
-        return _no("[1,4] A+B rotate: A groups do not divide the padded A span")
+        return _no("[1,4] %s rotate: A groups do not divide the padded A span" % tag)
     G = aSpan // nA
     rows = state["MatrixInstM"] * state.get("MatrixInstBM", 1) * state["VectorWidthA"]
     groupData = int(rows * state["DepthU"] * _bpe(state, "A"))
     blk, padElems = state["LdsBlockSizePerPadA"], state["LdsPadA"]
     if blk != 0 and padElems != 0 and groupData % blk != 0:
-        return _no("[1,4] A+B rotate: A group is not a whole number of padding blocks")
+        return _no("[1,4] %s rotate: A group is not a whole number of padding blocks" % tag)
     if G != groupData + _pad(groupData, blk, padElems, _bpe(state, "A")):
-        return _no("[1,4] A+B rotate: A group bytes do not match the padded span")
+        return _no("[1,4] %s rotate: A group bytes do not match the padded span" % tag)
     baseA = SEG - (h + 1) * G
     if baseA < fB:
-        return _no("[1,4] A+B rotate: odd nA: B component + A groups up to the middle one >= 64K")
+        return _no("[1,4] %s rotate: odd nA: B component + A groups up to the middle one >= 64K" % tag)
     if h * G + fB > SEG:
-        return _no("[1,4] A+B rotate: odd nA: A groups after the middle one + B component > 64K")
+        return _no("[1,4] %s rotate: odd nA: A groups after the middle one + B component > 64K" % tag)
     o = {"ldsBaseB": 0, "ldsBaseA": baseA, "writeStrideBytes": SEG + h * G, "readStrideBytesB": SEG,
          "footprintPacked": True, "aBaseline": True, "activeTC": "B", "rotateAB": True,
          "aMidGroup": h, "aGroupBytes": G}
@@ -596,25 +601,36 @@ def _evaluate_rotate_ab_1x4_odd(state):
 
 
 def _evaluate_rotate_ab_1x4(state):
+    tag = _rotate_tag(state)
+    aOnly = not state.get("LDSSegmentBRotate")
     if state.get("PrefetchGlobalRead") != 2:
-        return _no("[1,4] A+B rotate: needs PGR=2 (aligned layout grows LDS)")
+        return _no("[1,4] %s rotate: needs PGR=2 (aligned layout grows LDS)" % tag)
     bMid = b_rotate_mid_group(state)
-    if not _vidx_even(state, "B") and not bMid:
+    if aOnly:
+        if not _coarse(state, "B"):
+            return _no("[1,4] A-only rotate: needs VectorWidthB == WaveTileB (B split by wave); "
+                       "use LDSSegmentBRotate=1 for A+B")
+        state = dict(state)
+        state["_bWaveSplit"] = True
+    elif not _vidx_even(state, "B") and not bMid:
         return _no("[1,4] A+B rotate: MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3")
     if a_rotate_mid_group(state):
         if bMid:
             return _no("[1,4] A+B rotate: odd MIWaveTile[0]/VectorWidthA with odd MIWaveTile[1]/VectorWidthB is not supported")
-        return _evaluate_rotate_ab_1x4_odd(state)
+        r = _evaluate_rotate_ab_1x4_odd(state)
+        if aOnly and r["applicable"]:
+            r["reason"] = "rotate-a-1x4-odd-aligned"
+        return r
     if not _vidx_even(state, "A"):
-        return _no("[1,4] A+B rotate: MIWaveTile[0]/VectorWidthA must be even or an odd count >= 3")
+        return _no("[1,4] %s rotate: MIWaveTile[0]/VectorWidthA must be even or an odd count >= 3" % tag)
     s2 = dict(state)
     s2["_abSplit"] = True
     r = evaluate(s2)
     if not (r["applicable"] and r["reason"] == "aligned"):
-        return _no("[1,4] A+B rotate: needs the aligned layout (A half + B half < 64K, PGR=2)")
+        return _no("[1,4] %s rotate: needs the aligned layout (A half + B half < 64K, PGR=2)" % tag)
     r["offsets"]["ldsBaseA"] = state["LdsOffsetA"]
     r["offsets"]["rotateAB"] = True
-    r["reason"] = "rotate-ab-1x4-aligned"
+    r["reason"] = "rotate-a-1x4-aligned" if aOnly else "rotate-ab-1x4-aligned"
     return r
 
 
@@ -673,6 +689,9 @@ def evaluate(state):
         if state.get("LDSSegmentARotate"):
             return _evaluate_rotate_ab_1x4(state)
         return _evaluate_brotate_1x4(state)
+    if mode == 1 and state.get("LDSSegmentARotate") and _b_rotate_1xn(state) and not state.get("TDMSplit") \
+            and not abSplit:
+        return _evaluate_rotate_ab_1x4(state)
     if (wgM == 1) ^ (wgN == 1) and not bRotate41 and not abSplit:
         if _swzB:                                             return _no("swizzle-B LSI: only MIWaveGroup=[2,2] symmetric supported")
         return _evaluate_asymmetric(state)
@@ -763,8 +782,9 @@ def b_contiguous_reason(state):
 
 def a_rotate_reason(state):
     pt = state["ProblemType"]
-    if not state.get("LDSSegmentBRotate"):                    return "needs LDSSegmentBRotate=1 (A-only rotation is not supported)"
     if not _b_rotate_1xn(state):                             return "supported on MIWaveGroup [1,4] only (or [1,2] with LocalSplitU=2)"
+    if not state.get("LDSSegmentBRotate") and not _coarse(state, "B"):
+        return "A-only rotation needs VectorWidthB == WaveTileB (use LDSSegmentBRotate=1 for A+B)"
     if pt.get("MXBlockA"):
         if tuple(state.get("ISA", ())) != (12, 5, 0):         return "MX: needs ISA (12, 5, 0)"
         if state.get("DirectToVgprMXSA"):                     return "MX: DirectToVgprMXSA not supported"
