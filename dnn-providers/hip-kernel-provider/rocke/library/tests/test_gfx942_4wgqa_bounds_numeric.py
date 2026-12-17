@@ -99,12 +99,15 @@ def _paged_inputs(c):
     q_device = _tail_array(q, dt)
     kv_lens = [k for _, k in seqs]
     pages = [-(-k // bs) for k in kv_lens]
+    # Three blocks more than the sequences use: own_blocks gives no sequence the last one,
+    # which poison fills with NaN in the "nan" mode, and the other two stay unused.
     nblocks = sum(pages) + 3
     k_store = _random_half_cache(rng, (nblocks, bs, hkv, d), dt)
     v_store = _random_half_cache(rng, (nblocks, bs, hkv, d), dt)
     bt = own_blocks(kv_lens, bs, nblocks, rng)
-    # poison only writes past each sequence's last key and into the spare block, which no
-    # sequence's own blocks reach, so the stores still hold every key the reference reads.
+    # In the "nan" mode poison also fills each sequence's last block past its last key, in
+    # these stores; _max_abs_vs_reference reads only each sequence's first kv_len keys,
+    # and fails when its reference is not finite.
     poisoned = poison(k_store, v_store, bt, kv_lens, bs, c["poison"], dt)
     return SimpleNamespace(
         q=q,
@@ -206,7 +209,8 @@ def _launch_pinned(x, seqs, hq, hkv, d, bs, window):
 def _max_abs_vs_reference(out, x, seqs, d, window):
     """max |out - ref| over all sequences against the FP64 paged reference with
     the bottom-right causal (and sliding-window) mask, read from each sequence's
-    own blocks; asserts the output is finite."""
+    own blocks; asserts the reference and the output are finite, so a NaN cannot
+    drop out of the max."""
     worst = 0.0
     starts = itertools.accumulate([0, *(s for s, _ in seqs)])
     for i, ((sq, skv), st) in enumerate(zip(seqs, starts)):
@@ -221,6 +225,7 @@ def _max_abs_vs_reference(out, x, seqs, d, window):
             1.0 / math.sqrt(d),
             sliding_window=window,
         )
+        assert np.isfinite(ref).all(), f"seq {i}: poison reached the reference"
         o = out[st : st + sq]
         assert np.isfinite(o).all(), f"seq {i}: non-finite output"
         worst = max(worst, float(np.abs(o - ref).max()))
