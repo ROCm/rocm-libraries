@@ -2202,6 +2202,19 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->head_size = 128;
         s->alibi_mode = NULL;
         break;
+    /* --- idx142-145: the arms idx133-139 leave out: post_score on grouped_kv2
+     *     (142) and register-P (143), register-P's pre_qk (144) and
+     *     pre_qk_invariant (145). */
+    case 142:
+        make_spec(133, s);
+        s->alibi_mode = "post_score";
+        break;
+    case 143:
+    case 144:
+    case 145:
+        make_spec(134, s);
+        s->alibi_mode = (idx == 143) ? "post_score" : (idx == 144) ? "pre_qk" : "pre_qk_invariant";
+        break;
     default:
         return -1;
     }

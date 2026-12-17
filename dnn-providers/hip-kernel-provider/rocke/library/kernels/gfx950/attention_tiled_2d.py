@@ -1175,9 +1175,8 @@ class UnifiedAttention2DTiledSpec:
     @property
     def resolved_alibi_mode(self) -> Optional[str]:
         """The ALiBi mode the body emits (None with ALiBi off): the spec's
-        ``alibi_mode``, else the measured pick of the paths that took ALiBi
-        only with the faster modes (mask-limit softmax per head size and K
-        buffering, grouped_kv2, register-P); the rest keep ``post_score``."""
+        ``alibi_mode``, else the mode measured fastest on the body. Every mode
+        the spec check admits is emitted, so a pinned mode is never dropped."""
         if not self.use_alibi:
             return None
         if self.alibi_mode != "auto":

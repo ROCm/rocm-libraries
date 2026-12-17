@@ -1306,6 +1306,11 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(idx == 81 ? 26 : 27, s);
         s->use_alibi = true;
         break;
+    /* cfg83: post_score on register-P (cfg68), the arm cfg68/69/77 leave out. */
+    case 83:
+        make_spec(68, s);
+        s->alibi_mode = "post_score";
+        break;
     default:
         return -1;
     }

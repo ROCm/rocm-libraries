@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 from dispatch.attention.common import AttentionTuningSpec
 from dispatch.attention.gfx942_unified import GFX942_TUNING_VARIANTS
+from dispatch.attention.gfx950_unified import GFX950_TUNING_VARIANTS
 from dispatch.attention.unified_rules import canonicalize_tuning_spec
 from kernels.common._attention_alibi import ALIBI_MODES
 from kernels.common.attention_unified import (
@@ -133,6 +134,23 @@ def _alibi_bias(slopes, q_len, kv_len, top_left):
     return np.asarray(slopes, dtype=np.float64)[:, None, None] * offsets[None]
 
 
+def _transposed32_tuning_spec(problem, arch, knobs, alibi_mode):
+    backend = au._select_2d_compile_backend(problem, arch)
+    tuning_spec, why = None, "no gfx950 transposed32 variant"
+    for variant in GFX950_TUNING_VARIANTS:
+        if variant.codepath != "transposed32" or variant.compile_backend != backend:
+            continue
+        tuning_spec, why = canonicalize_tuning_spec(problem, variant, knobs)
+        if tuning_spec is not None:
+            break
+    assert tuning_spec is not None, why
+    spec = tuning_spec.kernel_spec
+    assert spec.use_alibi and all(getattr(spec, k) == v for k, v in knobs.items())
+    if alibi_mode == "auto":
+        return tuning_spec
+    return replace(tuning_spec, kernel_spec=replace(spec, alibi_mode=alibi_mode))
+
+
 def _run_case(
     arch,
     q_lens,
@@ -155,6 +173,7 @@ def _run_case(
     softcap=0.0,
     skip_default_mode=False,
     tuned_4warp=False,
+    knobs=None,
     seed=0,
 ):
     """``family``: a 2D spec flag the dispatched kernel must set (or
@@ -164,7 +183,9 @@ def _run_case(
     ALiBi off).
     ``skip_default_mode``: skip when ``alibi_mode`` is the family's default,
     which the default-mode test already runs. ``tuned_4warp``: run the spec a
-    tuned or pinned selection of the gfx942 4-warp GQA variant builds."""
+    tuned or pinned selection of the gfx942 4-warp GQA variant builds.
+    ``knobs``: run the spec a tuned or pinned selection of the gfx950 transposed
+    32x32 variant with these knobs builds, on ``alibi_mode``."""
     rng, q, kc, vc, bt, slopes, problem = _inputs(
         q_lens, kv_lens, hq, hkv, d, bs, dtype, external, seed
     )
@@ -186,6 +207,8 @@ def _run_case(
         assert tuning_spec is not None, why
         assert tuning_spec.builder_kind == "gfx942_4warp_gqa"
         assert tuning_spec.kernel_spec.use_alibi
+    elif knobs is not None:
+        tuning_spec = _transposed32_tuning_spec(problem, arch, knobs, alibi_mode)
     elif family is not None or alibi_mode != "auto" or off_kernel:
         assert au.select_auto_path(problem, arch) == "2d"
         if off_kernel:
@@ -352,6 +375,30 @@ def test_gfx950_modes(arch, name, mode):
     )
 
 
+def test_gfx950_register_p_post_score(arch):
+    _gfx950_only()
+    kw, family = _GFX950_FAMILIES["register-P"]
+    _run_case(arch, backend="tiled", family=family, alibi_mode="post_score", **kw)
+
+
+@pytest.mark.parametrize("mode", ALIBI_MODES)
+def test_gfx950_grouped_kv2(arch, mode):
+    # Dispatch keeps ALiBi off grouped_kv2; a tuned or pinned selection reaches it.
+    _gfx950_only()
+    _run_case(
+        arch,
+        [512, 200],
+        [512, 300],
+        backend="tiled",
+        hq=32,
+        hkv=8,
+        d=64,
+        bs=32,
+        knobs={"use_grouped_kv2_softmax": True},
+        alibi_mode=mode,
+    )
+
+
 def test_softcap_then_alibi(arch):
     # Softcap sits between the scale and the ALiBi term, so a softcap problem
     # takes the per-score add (the mode arms refuse softcap). Square prefill on
@@ -470,7 +517,7 @@ def test_gfx942_modes(arch, name, mode):
     )
 
 
-@pytest.mark.parametrize("mode", ["auto", "pre_qk_invariant"])
+@pytest.mark.parametrize("mode", ["auto", *ALIBI_MODES])
 def test_gfx942_register_p(arch, mode):
     # Dispatch keeps ALiBi off register-P on gfx942; the kernel applies it all
     # the same.
@@ -486,6 +533,7 @@ def test_gfx942_register_p(arch, mode):
         off_kernel=True,
         family="use_register_pv",
         alibi_mode=mode,
+        skip_default_mode=True,
     )
 
 

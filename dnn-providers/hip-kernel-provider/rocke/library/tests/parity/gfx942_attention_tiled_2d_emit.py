@@ -1313,6 +1313,8 @@ _CONFIGS[80] = dict(_CONFIGS[61], block_size=64)
 # pre_qk_invariant default) and cfg27 (fp16 D128 depth 2, pre_qk).
 _CONFIGS[81] = dict(_CONFIGS[26], use_alibi=True)
 _CONFIGS[82] = dict(_CONFIGS[27], use_alibi=True)
+# cfg83: post_score on register-P (cfg68), the arm cfg68/69/77 leave out.
+_CONFIGS[83] = dict(_CONFIGS[68], alibi_mode="post_score")
 
 
 def _kernel(idx: int):

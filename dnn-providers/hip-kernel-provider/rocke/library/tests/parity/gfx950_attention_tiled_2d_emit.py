@@ -2098,6 +2098,12 @@ _CONFIGS[140] = {
 }
 # idx141: the default arm of the D128 mask-limit softmax without K single-buffer.
 _CONFIGS[141] = {**_MLIM_ALIBI, "head_size": 128}
+# idx142-145: the arms idx133-139 leave out: post_score on grouped_kv2 (142) and
+# register-P (143), register-P's pre_qk (144) and pre_qk_invariant (145).
+_CONFIGS[142] = {**_CONFIGS[133], "alibi_mode": "post_score"}
+_CONFIGS[143] = {**_CONFIGS[134], "alibi_mode": "post_score"}
+_CONFIGS[144] = {**_CONFIGS[134], "alibi_mode": "pre_qk"}
+_CONFIGS[145] = {**_CONFIGS[134], "alibi_mode": "pre_qk_invariant"}
 
 
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:

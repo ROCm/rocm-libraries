@@ -4425,10 +4425,45 @@ GFX942_ATTENTION_TILED_2D += [
 GFX942_ATTENTION_TILED_2D += [dict(_GFX942_ALIBI_16X16)]
 # idx80: idx61 at block 64 (the 16x16 default arm, post_qk).
 GFX942_ATTENTION_TILED_2D += [{**GFX942_ATTENTION_TILED_2D[61], "block_size": 64}]
-# idx81-82: the K-sliced rings dispatch builds for ALiBi: idx26 (D64, the
-# pre_qk_invariant default) and idx27 (fp16 D128 depth 2, pre_qk).
+# idx81-82: the K-sliced rings dispatch builds for ALiBi: the emitter's cfg26
+# (D64, the pre_qk_invariant default) and cfg27 (fp16 D128 depth 2, pre_qk),
+# spelled out because this table's rows 20-59 no longer follow the emitter.
+_GFX942_ALIBI_RING = {
+    "block_size": 64,
+    "num_query_heads": 32,
+    "num_kv_heads": 8,
+    "dtype": "fp16",
+    "use_sinks": False,
+    "sliding_window": 0,
+    "has_softcap": False,
+    "num_seqs": 1,
+    "waves_per_eu": 2,
+    "num_warps": 4,
+    "block_m_per_warp": 32,
+    "tile_size": 64,
+    "use_mfma_32x32x8": True,
+    "use_transposed_qk_32x32": True,
+    "use_conflict_free_v_store": True,
+    "use_k_sliced_ring": True,
+    "use_transposed_scalar_state": True,
+    "use_transposed_invariant_hoist": True,
+    "use_transposed_mask_once": True,
+    "use_transposed_mask_limit": True,
+    "kv_cache_policy": "all",
+    "use_alibi": True,
+}
 GFX942_ATTENTION_TILED_2D += [
-    {**GFX942_ATTENTION_TILED_2D[i], "use_alibi": True} for i in (26, 27)
+    {
+        **_GFX942_ALIBI_RING,
+        "head_size": 64,
+        "k_slice_hd": 16,
+        "use_q_direct_global": True,
+    },
+    {**_GFX942_ALIBI_RING, "head_size": 128, "ring_depth": 2},
+]
+# idx83: post_score on register-P (idx68), the arm idx68/69/77 leave out.
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[68], "alibi_mode": "post_score"}
 ]
 
 # idx124-127: ALiBi at the slope sites idx16/17 miss (per-row hoist, transposed 32x32 slopes).
@@ -4563,3 +4598,12 @@ GFX950_ATTENTION_TILED_2D += [
 ]
 # idx141: the default arm of the D128 mask-limit softmax without K single-buffer.
 GFX950_ATTENTION_TILED_2D += [{**_MLIM_ALIBI, "head_size": 128}]
+# idx142-145: the arms idx133-139 leave out: post_score on grouped_kv2 (142) and
+# register-P (143), register-P's pre_qk (144) and pre_qk_invariant (145).
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[133], "alibi_mode": "post_score"},
+    *(
+        {**GFX950_ATTENTION_TILED_2D[134], "alibi_mode": m}
+        for m in ("post_score", "pre_qk", "pre_qk_invariant")
+    ),
+]
