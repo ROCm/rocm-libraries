@@ -66,13 +66,17 @@ that exports every symbol:
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import re
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from ..core.arch import (
     ArchTarget,
@@ -131,6 +135,59 @@ class KernelArtifact:
         return len(self.hsaco)
 
 
+class KernelCompiler(Protocol):
+    """A compiler :func:`use_compiler` routes :func:`compile_kernel` to: called with
+    the kernel and the keyword arguments the caller gave ``compile_kernel``, it
+    returns the :class:`KernelArtifact` ``compile_kernel`` returns."""
+
+    def __call__(self, kernel: KernelDef, /, **options: Any) -> KernelArtifact: ...
+
+
+# The compiler use_compiler routes compile_kernel to, in its scope.
+_compiler_override: contextvars.ContextVar[KernelCompiler | None] = (
+    contextvars.ContextVar("rocke_compiler_override", default=None)
+)
+
+
+@contextmanager
+def use_compiler(compiler: KernelCompiler) -> Iterator[None]:
+    """Context: each :func:`compile_kernel` call inside returns
+    ``compiler(kernel, **options)``, ``options`` being the keyword arguments the
+    caller gave, instead of lowering and compiling. A run that records launches
+    without a GPU hands it a stand-in that returns an artifact holding a
+    placeholder code object. While ``compiler`` runs, ``compile_kernel``
+    compiles for real, so a compiler that only watches (counts the kernels, say)
+    can hand the call on to it. The previous compiler is back on exit, also when
+    the body raises; scopes nest, and each thread or task sees only its own (a
+    context variable)."""
+    token = _compiler_override.set(compiler)
+    try:
+        yield
+    finally:
+        _compiler_override.reset(token)
+
+
+def _routed_by_use_compiler(
+    compile_fn: Callable[..., KernelArtifact],
+) -> Callable[..., KernelArtifact]:
+    """``compile_fn``, or inside :func:`use_compiler` the scope's compiler, called
+    with the same kernel and keyword arguments; the one place a call is handed on."""
+
+    @functools.wraps(compile_fn)
+    def compile_or_route(kernel: KernelDef, /, **options: Any) -> KernelArtifact:
+        compiler = _compiler_override.get()
+        if compiler is None:
+            return compile_fn(kernel, **options)
+        token = _compiler_override.set(None)
+        try:
+            return compiler(kernel, **options)
+        finally:
+            _compiler_override.reset(token)
+
+    return compile_or_route
+
+
+@_routed_by_use_compiler
 def compile_kernel(
     kernel: KernelDef,
     *,
@@ -187,6 +244,8 @@ def compile_kernel(
     compiler does not accept raises
     :class:`~rocke.runtime.compiler_options.CompilerOptionNotAccepted` (a
     ``ValueError``) before anything is lowered or compiled.
+
+    Inside :func:`use_compiler` the call goes to that scope's compiler instead.
     """
     _lower_arch, isa = _resolve_compile_target(arch, isa)
     options = accepted_comgr_options(kernel)
@@ -526,37 +585,20 @@ def _lower_llvm_via_backend(
         or rejection;
       - ``"both"`` lowers with both and asserts byte-equality.
 
-    ``backend`` overrides the env/default precedence when given. ``spec`` is
+    ``backend`` (``"python"`` / ``"cpp"`` / ``"both"``) overrides the
+    ``ROCKE_BACKEND`` env, then default, precedence when given; an unknown name
+    raises ``BackendError``. It is forwarded as an argument, never written to
+    ``ROCKE_BACKEND``, so concurrent callers are thread-safe. ``spec`` is
     accepted for backward compatibility but is no longer consulted (the
     serialized-IR hand-off makes it unnecessary).
     """
-    from ..core.backend import BACKEND_ENV, lower_kernel_via_backend, resolve_backend
-
-    chosen = resolve_backend(backend)
-    if backend is not None and chosen != resolve_backend():
-        # An explicit backend= argument was passed that differs from the
-        # resolved default; honour it by lowering against that backend
-        # directly rather than the chokepoint's env-resolved default.
-        import os
-
-        prev = os.environ.get(BACKEND_ENV)
-        os.environ[BACKEND_ENV] = chosen
-        try:
-            return lower_kernel_via_backend(
-                kernel,
-                arch=arch,
-                python_lower=_lower_kernel_to_llvm_python,
-            )
-        finally:
-            if prev is None:
-                os.environ.pop(BACKEND_ENV, None)
-            else:
-                os.environ[BACKEND_ENV] = prev
+    from ..core.backend import lower_kernel_via_backend
 
     return lower_kernel_via_backend(
         kernel,
         arch=arch,
         python_lower=_lower_kernel_to_llvm_python,
+        backend=backend,
     )
 
 

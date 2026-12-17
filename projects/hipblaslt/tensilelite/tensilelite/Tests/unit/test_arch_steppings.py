@@ -706,14 +706,6 @@ def test_kernel_names_identical_across_steppings(
 MULTICAST_MARKERS = ("MulticastMask", "multicast mask")
 
 
-def _stableLabels(src):
-    # StinkyTofu suffixes labels with a random 16-char [0-9a-zA-Z] hash, which
-    # canonicalize_asm only renames when it happens to be all [A-Z0-9]. Run this
-    # first, on the raw source, so every hash takes the same path in both emits.
-    ids = {}
-    return re.sub(r"_[A-Za-z0-9]{16}(?![A-Za-z0-9])", lambda m: ids.setdefault(m.group(0), f"_L{len(ids)}"), src)
-
-
 def _emit(archName):
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -731,6 +723,7 @@ def _emit(archName):
         canonicalize_asm,
         get_assembler,
         get_isa_info_map,
+        normalize_cluster_barrier_labels,
     )
 
     asm = get_assembler()
@@ -761,7 +754,7 @@ def _emit(archName):
         ri = _init_rocisa_for(kernel)
         _prepare_kernel(kernel, False)
         res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
-        return canonicalize_asm(_stableLabels(res.src)), res.err
+        return canonicalize_asm(normalize_cluster_barrier_labels(res.src)), res.err
 
 
 def test_gfx1250_emits_multicast_gfx1250_strict_does_not(gfx1250_cxx):
@@ -3637,10 +3630,13 @@ def test_the_generators_build_for_the_architecture_the_device_reported(
     The gfx1250 case is the regression fence: naming the architecture must not
     change what an ordinary architecture builds."""
     out = tmp_path / "kernel.s"
+    # PREPEND, do not replace: the generator also imports rocisa, which an uninstalled
+    # tree supplies through the caller's PYTHONPATH. Erasing it hides rocisa from the child.
     env = dict(
         os.environ,
         ROCM_PATH=str(_rocmShimReporting(tmp_path, reported)),
-        PYTHONPATH=str(_TENSILELITE),
+        PYTHONPATH=os.pathsep.join(
+            p for p in (str(_TENSILELITE), os.environ.get("PYTHONPATH", "")) if p),
     )
 
     result = subprocess.run(
@@ -4377,7 +4373,7 @@ def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc):
     assert acquire.index("global_inv") < acquire.index("s_wait_loadcnt 0")
 
 
-@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+"])
+@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+", "gfx1251:xnack+"])
 def test_the_asan_xnack_mode_is_registered_as_a_spec_of_its_own(spec):
     """Nothing in Python writes these, which is exactly why they need pinning.
 

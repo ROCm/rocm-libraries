@@ -617,6 +617,9 @@ def _case_spec(case, dtype: str, arch: str):
 
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
 class TestNongroupedF32Gpu(unittest.TestCase):
+    # Every case in both dtypes: rough gfx942 CI seconds, so the CI shards and
+    # their workers place it by cost (rocke.tests.ctest_shard).
+    @pytest.mark.rocke_shard_cost(7)
     def test_cases(self):
         for dt in _F32_DTYPES:
             for case in _ng_cases():
