@@ -613,11 +613,14 @@ BenchmarkProblems:
     - ClusterDim:
       - [4, 4]
     - ClusterAIDMapping: [-2]
-    - VectorWidthA: [-1, 1, 2]
+    - Groups:
+      - - VectorWidthA: [1, 2]
+          LDSSegmentInterleave: 1
+        - VectorWidthA: -1
+          LDSSegmentInterleave: 2
     - VectorWidthB: [2]
     - HalfPLR: [1]
     - TDMSplit: [false]
-    - LDSSegmentInterleave: [1]
     - SourceSwap: [false]
     - LDSSegmentBRotate: [0]
     - StoreVectorWidth: [-1]
@@ -636,7 +639,7 @@ BenchmarkProblems:
       - Exact: [514, 962, 1, 1056]
       - Exact: [512, 960, 2, 1024]
 
-# VectorWidthA=4: WTA=8 selects WTCA, and WTA=4 with WTB>1 selects WTCB.
+# VectorWidthA=4 with WTCA and WTCB.
 - - OperationType: GEMM
     DataType: F8
     DestDataType: F8
@@ -684,10 +687,12 @@ BenchmarkProblems:
     - ExpandPointerSwap: [false]
     - CompactLoopStore: [false]
     - PreloadKernArgs: [true]
-    - MatrixInstruction:
-      - [16, 16, 128, 1, 1, 8, 1, 2, 2]
-      - [16, 16, 128, 1, 1, 4, 2, 2, 2]
-      - [16, 16, 128, 1, 1, 4, 3, 2, 2]
+    - Groups:
+      - - MatrixInstruction: [16, 16, 128, 1, 1, 8, 1, 2, 2]
+        - MatrixInstruction: [16, 16, 128, 1, 1, 4, 2, 2, 2]
+          LDSSegmentInterleave: 2
+        - MatrixInstruction: [16, 16, 128, 1, 1, 4, 3, 2, 2]
+          LDSSegmentInterleave: 2
     - ClusterDim:
       - [4, 4]
     - ClusterAIDMapping: [-2]
@@ -759,9 +764,10 @@ BenchmarkProblems:
     - ExpandPointerSwap: [false]
     - CompactLoopStore: [false]
     - PreloadKernArgs: [true]
-    - MatrixInstruction:
-      - [16, 16, 32, 1, 1, 8, 1, 2, 2]
-      - [16, 16, 32, 1, 1, 4, 3, 2, 2]
+    - Groups:
+      - - MatrixInstruction: [16, 16, 32, 1, 1, 8, 1, 2, 2]
+        - MatrixInstruction: [16, 16, 32, 1, 1, 4, 3, 2, 2]
+          LDSSegmentInterleave: 2
     - ClusterDim:
       - [4, 4]
     - ClusterAIDMapping: [-2]
@@ -836,9 +842,6 @@ BenchmarkProblems:
     - ExpandPointerSwap: [false]
     - CompactLoopStore: [false]
     - PreloadKernArgs: [true]
-    - MatrixInstruction:
-      - [16, 16, 128, 1, 1, 8, 1, 2, 2]
-      - [16, 16, 128, 1, 1, 4, 3, 2, 2]
     - ClusterDim:
       - [4, 4]
     - ClusterAIDMapping: [-2]
@@ -857,8 +860,11 @@ BenchmarkProblems:
     - TDMIterateMode: [-1]
     - MXScaleFormat: [InMemorySwizzle]
     - Groups:
-      - - {}  # Keep the square WMMA cases above.
+      - - MatrixInstruction: [16, 16, 128, 1, 1, 8, 1, 2, 2]
+        - MatrixInstruction: [16, 16, 128, 1, 1, 4, 3, 2, 2]
+          LDSSegmentInterleave: 2
         - MatrixInstruction: [32, 16, 128, 1, 1, 4, 6, 2, 2]
+          LDSSegmentInterleave: 2
           DepthU: 256
           VectorWidthB: 2
           HalfPLR: 0
@@ -900,7 +906,7 @@ BenchmarkProblems:
     - TDMIterateMode: [-1]
     - TDMSplit: [false]
     - LDSTrInst: [false]
-    - LDSSegmentInterleave: [1]
+    - LDSSegmentInterleave: [2]
     - LDSSegmentBRotate: [0]
     - HalfPLR: [0]
     - PrefetchGlobalRead: [2]
@@ -957,7 +963,7 @@ BenchmarkProblems:
     - TDMIterateMode: [-1]
     - TDMSplit: [false]
     - LDSTrInst: [false]
-    - LDSSegmentInterleave: [1]
+    - LDSSegmentInterleave: [2]
     - LDSSegmentBRotate: [0]
     - HalfPLR: [0]
     - PrefetchGlobalRead: [2]

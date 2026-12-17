@@ -138,7 +138,7 @@ def test_swizzled_tdm_allowed(_gp_gfx1250, gfx1250_iim, assembler, capsys, case)
 @pytest.mark.parametrize("side,dtype", [("A", "f8"), ("B", "f8"), ("AB", "mxf4")])
 def test_swizzled_wtcb_keeps_physical_tdm_producers(_gp_gfx1250, gfx1250_iim, assembler, capsys, side, dtype):
     sol, out = _derive(_c("wtcb", side=side, dtype=dtype, wt=(2, 6), VectorWidthA=2,
-                          VectorWidthB=2, LDSSegmentInterleave=1), gfx1250_iim, assembler, capsys)
+                          VectorWidthB=2, LDSSegmentInterleave=2), gfx1250_iim, assembler, capsys)
     assert sol["Valid"] and sol["_WaveTileContiguousB"], out
     assert tdmWavePartition(sol, "A") == (2, (0, 2))
     assert tdmWavePartition(sol, "B") == (2, (1, 3))

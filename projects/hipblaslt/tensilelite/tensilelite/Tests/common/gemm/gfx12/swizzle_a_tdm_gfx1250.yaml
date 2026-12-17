@@ -829,9 +829,8 @@ BenchmarkProblems:
           - Exact: [64, 256, 1, 512]
           - Exact: [40, 256, 1, 400]
   -
-    - # ProblemType, TN, F8 swizzle-A, LDSSegmentInterleave=1, MIWaveGroup=[2,2], VWA=2, K tail, M/N edges.
-      # LDSSegmentInterleave=1: swizzle-A is the coarse case (VWA = MIWaveTile[0], so the LDS tile gets the VW>1
-      # pad via TDM iterate mode); each M-wave reads its own LDS component (+ wtid0 * component stride).
+    - # FP8 swizzle-A with interleaved LDS, K tail and M/N edges.
+      # WT[2,2] keeps A priority. WT[2,6] uses WTCB with three B vector groups.
       OperationType: GEMM
       DataType: F8
       DestDataType: B
@@ -853,9 +852,11 @@ BenchmarkProblems:
       ForkParameters:
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
-        - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 2, 2, 2, 2]
-          - [16, 16, 128, 1, 1, 2, 6, 2, 2]
+        - Groups:
+          - - MatrixInstruction: [16, 16, 128, 1, 1, 2, 2, 2, 2]
+              LDSSegmentInterleave: 1
+            - MatrixInstruction: [16, 16, 128, 1, 1, 2, 6, 2, 2]
+              LDSSegmentInterleave: 2
         - DepthU: [256]
         - TDMInst: [3]
         - HalfPLR: [0]
@@ -878,7 +879,6 @@ BenchmarkProblems:
         - GlobalReadVectorWidthB: [-1]
         - VectorWidthA: [2]
         - VectorWidthB: [2]
-        - LDSSegmentInterleave: [1]
         - LocalReadVectorWidth: [-1]
         - 1LDSBuffer: [0]
         - SourceSwap: [False, True]

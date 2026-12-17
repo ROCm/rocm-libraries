@@ -10566,7 +10566,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # whose vIdx groups reach it through the read immediate ([2,2] VWB=WaveTileB/2, [1,1] A and B)
         # needs extra LocalReadAddr registers. Where the jump lives in the base-register value (one
         # wave per component, or bcontig) the baseline reach reservation already covers it.
-        if kernel.get("LDSSegmentInterleave") == 1:
+        if kernel.get("LDSSegmentInterleave") in (1, 2):
           numComp = segNumComponents(kernel)
           segOffsets = kernel["LDSSegInterleaveOffsets"]
           for tc in ("A", "B"):

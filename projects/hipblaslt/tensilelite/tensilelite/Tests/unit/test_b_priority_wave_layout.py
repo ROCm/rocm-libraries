@@ -24,7 +24,7 @@ def derive(_gp_gfx1250, gfx1250_iim, assembler, capsys):
         params = dict(mi=[16, 16, 128, 1, 1, 2, 8, 2, 2],
                       StreamK=0, GlobalSplitU=1, HalfPLR=0,
                       VectorWidthA=2, VectorWidthB=2, TDMIterateMode=-1,
-                      LDSSegmentInterleave=1,
+                      LDSSegmentInterleave=2,
                       ForceDisableShadowInit=True)
         params.update(overrides)
         sol = Solution(halfplr._make_params(gfx1250_iim, **params), False, True,
@@ -81,29 +81,37 @@ def test_b_priority_accepts_auto_remap_when_resolved_width_is_zero(derive):
 
 
 @pytest.mark.parametrize("remap", [-1, 2])
-def test_b_priority_keeps_auto_and_explicit_store_remap_on_original_mapping(derive, remap):
-    sol, out = derive(mi=[16, 16, 128, 1, 1, 1, 8, 2, 2],
+def test_b_priority_rejects_active_store_remap(derive, remap):
+    params = dict(mi=[16, 16, 128, 1, 1, 1, 8, 2, 2],
                       VectorWidthA=1, VectorWidthB=1, SourceSwap=False,
                       StoreRemapVectorWidth=remap, ProblemType={"DestDataType": "S"})
+    sol, out = derive(LDSSegmentInterleave=1, **params)
     assert sol["Valid"], out
     assert sol["StoreRemapVectorWidth"] == 2
     assert not sol["_WaveTileContiguousB"]
+    forced, out = derive(**params)
+    assert not forced["Valid"] and "StoreRemapVectorWidth=0" in out
 
 
 @pytest.mark.parametrize("overrides", [
-    {"LDSSegmentInterleave": 0},
     {"UseLoopModel": True, "TDMSplitA": 1},
     {"UseLoopModel": True, "TDMSplitB": 1},
     {"UseLoopModel": True, "TDMSplit": True},
     {"LDSSegmentBRotate": 1},
     {"StreamK": 3, "GlobalSplitU": 0, "PrefetchAcrossPersistent": 1},
 ])
-def test_b_priority_keeps_unsupported_combinations_on_existing_path(derive, overrides):
-    sol, out = derive(**overrides)
+def test_b_priority_rejects_unsupported_combinations_without_fallback(derive, overrides):
+    sol, out = derive(LDSSegmentInterleave=1, **overrides)
     assert sol["Valid"], out
     assert not sol["_WaveTileContiguousB"]
     if "LDSSegmentBRotate" in overrides:
         assert sol["LDSSegmentBRotate"] == 1
+    forced, out = derive(**overrides)
+    assert not forced["Valid"] and "LDSSegmentInterleave=2 requires WTCB" in out
+    if "LDSSegmentBRotate" in overrides:
+        auto, out = derive(LDSSegmentInterleave=-1, **overrides)
+        assert not auto["_WaveTileContiguousB"]
+        assert auto["LDSSegmentBRotate"] == 1
 
 
 @pytest.mark.parametrize("layout,wta,wtb,vwb", [("A", 4, 8, 4), ("B", 2, 6, 2)])
@@ -120,6 +128,7 @@ def test_contiguous_waves_require_a_supported_bias_reduction(
 ):
     # Only the input being reduced needs the full register layout. D uses neither input sum.
     sol, out = derive(mi=[16, 16, 128, 1, 1, wta, wtb, 2, 2], VectorWidthB=vwb,
+                      LDSSegmentInterleave=1 if layout == "A" else 2,
                       HalfPLR=half_plr, UseLoopModel=loop_model,
                       ProblemType={"DestDataType": "S", "Gradient": True, "UseBias": 1,
                                    "BiasSrc": bias_src, "BiasDataTypeList": ["S"],
@@ -131,28 +140,36 @@ def test_contiguous_waves_require_a_supported_bias_reduction(
         assert f"BiasSrc={bias_src}" in out
 
 
-@pytest.mark.parametrize("wta,vwa,wtb,vwb,expected", [
-    (4, 2, 8, 2, "A"),  # Both need mapping: A wins.
-    (4, 2, 2, 2, "A"),
-    (2, 2, 8, 2, "B"),
-    (2, 2, 2, 2, None),
+@pytest.mark.parametrize("mode,wta,wtb,expected", [
+    (1, 4, 8, "A"), (1, 4, 2, "A"), (1, 2, 2, None),
+    (0, 2, 8, None), (1, 2, 8, None), (2, 2, 8, "B"), (2, 4, 8, "B"),
 ])
-def test_mapping_uses_final_wave_tile_and_vector_width(derive, wta, vwa, wtb, vwb, expected):
-    sol, out = derive(mi=[16, 16, 128, 1, 1, wta, wtb, 2, 2],
-                      VectorWidthA=vwa, VectorWidthB=vwb)
+def test_mapping_uses_requested_priority_and_final_widths(derive, mode, wta, wtb, expected):
+    sol, out = derive(mi=[16, 16, 128, 1, 1, wta, wtb, 2, 2], LDSSegmentInterleave=mode)
     assert sol["Valid"], out
     assert sol["_WaveTileContiguousA"] == (expected == "A")
     assert sol["_WaveTileContiguousB"] == (expected == "B")
+    assert sol["LDSSegmentInterleave"] == mode
+
+
+@pytest.mark.parametrize("wta,vwa,wtb,vwb,reason", [
+    (6, 2, 8, 4, "one or an even number of A vector groups"),
+    (5, 1, 8, 4, "one or an even number of A vector groups"),
+    (7, 2, 8, 4, "multiple of VectorWidthA"),
+    (2, 2, 2, 2, "B-priority requires VectorWidthB"),
+])
+def test_b_priority_rejects_incompatible_wave_tile(derive, wta, vwa, wtb, vwb, reason):
+    sol, out = derive(mi=[16, 16, 128, 1, 1, wta, wtb, 2, 2], VectorWidthA=vwa, VectorWidthB=vwb)
+    assert not sol["Valid"] and reason in out
 
 
 @pytest.mark.parametrize("source_swap", [False, True])
 @pytest.mark.parametrize("wta,vwa", [(2, 2), (4, 2)])
 @pytest.mark.parametrize("wtb,vwb", [(8, 2), (6, 2), (7, 1)])
-def test_explicit_b_rotate_takes_priority_over_automatic_b(derive, source_swap, wta, vwa,
-                                                         wtb, vwb):
+def test_a_priority_preserves_b_rotate(derive, source_swap, wta, vwa, wtb, vwb):
     sol, out = derive(mi=[16, 16, 128, 1, 1, wta, wtb, 2, 2],
                       VectorWidthA=vwa, VectorWidthB=vwb,
-                      SourceSwap=source_swap, LDSSegmentBRotate=1)
+                      SourceSwap=source_swap, LDSSegmentInterleave=1, LDSSegmentBRotate=1)
     assert sol["Valid"], out
     assert sol["LDSSegmentBRotate"] == 1
     assert sol["_WaveTileContiguousA"] == (wta > vwa)
@@ -161,7 +178,7 @@ def test_explicit_b_rotate_takes_priority_over_automatic_b(derive, source_swap, 
 
 def test_invalid_explicit_b_rotation_is_not_silently_disabled(derive):
     # Odd vIdx counts >= 3 now support rotation; a single group still cannot rotate.
-    sol, out = derive(mi=[16, 16, 128, 1, 1, 2, 2, 2, 2], LDSSegmentBRotate=1)
+    sol, out = derive(mi=[16, 16, 128, 1, 1, 2, 2, 2, 2], LDSSegmentInterleave=1, LDSSegmentBRotate=1)
     assert not sol["Valid"]
     assert sol["LDSSegmentBRotate"] == 1 and not sol["_WaveTileContiguousB"]
     assert "LDSSegmentBRotate: MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3" in out
@@ -191,31 +208,34 @@ def test_b_priority_does_not_add_a_yaml_parameter(key):
         checkParametersAreValid((key, [1]), validParameters)
 
 
-@pytest.mark.parametrize("mode,tiles,expected_b", [(0, [8, 8], False),
-                                                  (-1, [8, 8], True),
-                                                  (-1, [4, 4], True)])
-def test_internal_b_auto_respects_ordinary_lds_budget(derive, mode, tiles, expected_b):
-    params = dict(mi=[16, 16, 128, 1, 1, *tiles, 2, 2], VectorWidthA=tiles[0])
-    off, out = derive(LDSSegmentInterleave=0, **params)
-    assert off["Valid"], out
-    sol, out = derive(LDSSegmentInterleave=mode, **params)
-    assert sol["Valid"], out
-    assert sol["_WaveTileContiguousB"] is expected_b
-    if expected_b:
-        forced, out = derive(LDSSegmentInterleave=1, **params)
-        assert forced["Valid"], out
-        assert sol._state == forced._state
-        assert sol["LDSSegmentInterleave"] == 1
-        assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"]
-        assert sol["LdsNumBytes"] <= off["LdsNumBytes"]
-    else:
-        assert sol._state == off._state
+@pytest.mark.parametrize("tile,vwa,vwb,depth,expected,wtca", [
+    ((4, 4), 4, 2, 256, 0, False),  # Only WTCB fits, but it requires explicit mode 2.
+    ((2, 4), 2, 2, 128, 0, False),
+    ((4, 6), 4, 2, 256, 1, False),  # A larger B tile does not change the priority.
+    ((8, 6), 8, 2, 256, 1, False),
+    ((8, 8), 8, 2, 256, 1, False),
+    ((4, 8), 2, 4, 256, 1, True),   # Both WTCA and WTCB are supported.
+    ((6, 8), 2, 4, 256, 1, True),   # Three A vector groups still support WTCA.
+])
+def test_auto_selects_only_off_or_a_priority(derive, tile, vwa, vwb, depth, expected, wtca):
+    params = dict(mi=[16, 16, 128, 1, 1, *tile, 2, 2], VectorWidthA=vwa, VectorWidthB=vwb, DepthU=depth)
+    off, a, auto = [derive(LDSSegmentInterleave=mode, **params)[0] for mode in (0, 1, -1)]
+    assert all(sol["Valid"] for sol in (off, a, auto))
+    assert auto["LDSSegmentInterleave"] == expected
+    assert auto["_WaveTileContiguousA"] == wtca
+    assert not auto["_WaveTileContiguousB"]
+    assert auto["LdsNumBytes"] <= off["LdsNumBytes"]
+    assert auto._state == (off, a)[expected]._state
 
 
-@pytest.mark.parametrize("mode,mx,tiles,expected", [(0, 0, [2, 8], None), (1, 0, [2, 8], "B"),
-                                                   (1, 0, [4, 8], "A"), (-1, 0, [2, 2], None),
-                                                   (1, 32, [2, 8], "B")])
-def test_fork_tuning_derives_one_layout_without_extra_candidates(tmp_path, mode, mx, tiles, expected):
+@pytest.mark.parametrize("modes,mx,tiles,expected", [
+    ([0], 0, [2, 8], [None]), ([1], 0, [2, 8], [None]), ([2], 0, [2, 8], ["B"]),
+    ([1], 0, [4, 8], ["A"]), ([-1], 0, [2, 2], [None]), ([2], 32, [2, 8], ["B"]),
+    ([1, 2], 0, [2, 8], [None, "B"]), ([1, 2], 0, [4, 8], ["A", "B"]),
+    ([1, 2], 0, [6, 8], ["A"]), ([-1], 0, [4, 8], ["A"]),
+])
+def test_fork_tuning_keeps_distinct_supported_mappings(tmp_path, modes, mx, tiles, expected):
+    from tensilelite.SolutionStructs import Naming
     import yaml
     from config_harness import solutions_from_config
 
@@ -223,20 +243,24 @@ def test_fork_tuning_derives_one_layout_without_extra_candidates(tmp_path, mode,
     problem, group = config["BenchmarkProblems"][_FP8_VWA4_GROUP]
     config["BenchmarkProblems"] = [[problem, group]]
     problem.update(DestDataType="S", MXBlockA=mx, MXBlockB=mx)
-    for param in group["ForkParameters"]:
-        for key, value in {"LDSSegmentInterleave": [mode], "SourceSwap": [False],
+    group["ForkParameters"] = [p for p in group["ForkParameters"] if "Groups" not in p]
+    group["ForkParameters"].append({"MatrixInstruction": [[16, 16, 128, 1, 1, *tiles, 2, 2]]})
+    for param in group["BenchmarkCommonParameters"] + group["ForkParameters"]:
+        for key, value in {"LDSSegmentInterleave": modes, "SourceSwap": [False],
                            "VectorWidthA": [2], "VectorWidthB": [2], "StoreVectorWidth": [-1],
-                           "StoreRemapVectorWidth": [0], "DepthU": [256], "PrefetchGlobalRead": [2],
-                           "MatrixInstruction": [[16, 16, 128, 1, 1, *tiles, 2, 2]]}.items():
+                           "StoreRemapVectorWidth": [0], "DepthU": [256], "PrefetchGlobalRead": [2]}.items():
             if key in param:
                 param[key] = value
     config["GlobalParameters"]["CpuThreads"] = 1
     candidate = tmp_path / "candidate.yaml"
     candidate.write_text(yaml.safe_dump(config, sort_keys=False))
     solutions = solutions_from_config(candidate, arch="gfx1250")
-    assert len(solutions) == 1
-    assert solutions[0]["_WaveTileContiguousA"] == (expected == "A")
-    assert solutions[0]["_WaveTileContiguousB"] == (expected == "B")
+    assert len(solutions) == len(expected)
+    assert len({Naming.getKernelCompileKey(sol._state, False) for sol in solutions}) == len(expected)
+    assert len({Naming.getKernelNameMin(sol._state, False) for sol in solutions}) == len(expected)
+    for sol, layout in zip(sorted(solutions, key=lambda s: s["LDSSegmentInterleave"]), expected):
+        assert sol["_WaveTileContiguousA"] == (layout == "A")
+        assert sol["_WaveTileContiguousB"] == (layout == "B")
     assert all(sol["Valid"] and "LDSSegmentInterleaveAxis" not in sol for sol in solutions)
 
 
@@ -264,7 +288,7 @@ def test_segment_config_selects_wtcb_with_2d_a_scales():
     }
     for sol in solutions:
         assert sol["_WaveTileContiguousB"] and not sol["_WaveTileContiguousA"]
-        assert sol["LDSSegmentInterleave"] == 1 and sol["LDSSegInterleaveOffsets"]["pairedBuffers"]
+        assert sol["LDSSegmentInterleave"] == 2 and sol["LDSSegInterleaveOffsets"]["pairedBuffers"]
         assert sol["ProblemType"]["MXBlockFreeA"] == 128
         assert sol["ProblemType"]["MXBlockFreeB"] == 1
 
@@ -345,9 +369,10 @@ def test_b_priority_library_metadata_preserves_selected_layout(derive, assembler
     LibraryIO.writeSolutions(str(path), None, None, None, [deepcopy(original)])
     saved = LibraryIO.readYAML(path)[-1]
     assert "LDSSegmentInterleaveAxis" not in saved
-    assert saved["_WaveTileContiguousB"]
+    assert saved["LDSSegmentInterleave"] == 2 and saved["_WaveTileContiguousB"]
     reloaded = Solution(saved, False, True, False, assembler, gfx1250_iim)
     assert reloaded["Valid"] and reloaded["_WaveTileContiguousB"]
+    assert reloaded["LDSSegmentInterleave"] == 2
     assert reloaded["LDSSegInterleaveOffsets"] == original["LDSSegInterleaveOffsets"]
     assert Naming.getKernelCompileKey(reloaded._state, False) == Naming.getKernelCompileKey(original._state, False)
 
@@ -372,7 +397,8 @@ def test_b_priority_emits_complete_kernel(derive, assembler, source_swap, dtype,
 
 
 def test_b_priority_tdm_store_preserves_explicit_b_rotate(derive):
-    sol, out = derive(TDMStoreInst=True, LDSSegmentBRotate=1, ProblemType={"DestDataType": "S"})
+    sol, out = derive(TDMStoreInst=True, LDSSegmentInterleave=1, LDSSegmentBRotate=1,
+                      ProblemType={"DestDataType": "S"})
     assert sol["Valid"], out
     assert sol["TDMStoreInst"] and sol["LDSSegmentBRotate"]
     assert not sol["_WaveTileContiguousB"]
@@ -453,8 +479,9 @@ def test_b_priority_tdm_store_stages_the_whole_output(derive, assembler, tile, h
 ])
 @pytest.mark.parametrize("source_swap", [False, True])
 @pytest.mark.parametrize("tdm_store", [False, True])
-def test_auto_wave_tile_layout_with_both_stores(derive, tile, expected, source_swap, tdm_store):
+def test_auto_widths_with_both_stores(derive, tile, expected, source_swap, tdm_store):
     sol, out = derive(mi=[16, 16, 128, 1, 1, *tile, 2, 2],
+                      LDSSegmentInterleave=1 if expected == "A" else 2,
                       VectorWidthA=-1, VectorWidthB=-1, SourceSwap=source_swap,
                       PrefetchGlobalRead=1, TDMStoreInst=tdm_store, ProblemType={"DestDataType": "S"})
     assert sol["Valid"], out
@@ -525,14 +552,16 @@ def test_b_priority_retains_used_window_inside_large_component(derive, assembler
     assert {int(index) for index in re.findall(r"vgprLocalReadAddrB\+(\d+)", source)} == used
 
 
-@pytest.mark.parametrize("wta,tile,width,du,pad,block", [
-    (4, 7, 1, 256, 16, 256), (4, 6, 2, 256, 16, 512),
-    (4, 8, 4, 256, 16, 1024), (4, 7, 1, 256, 0, 0),
-    (1, 9, 1, 512, 0, 0),  # A legal B component whose reads span two windows.
+@pytest.mark.parametrize("wta,vwa,tile,width,du,pad,block", [
+    (4, 4, 7, 1, 256, 16, 256), (4, 4, 6, 2, 256, 16, 512),
+    (4, 4, 8, 4, 256, 16, 1024), (4, 4, 7, 1, 256, 0, 0),
+    (1, 1, 9, 1, 512, 0, 0),  # A legal B component whose reads span two windows.
+    # Interleaved A crosses components after one, two or three vector groups.
+    (4, 2, 8, 4, 256, 16, 1024), (8, 2, 6, 2, 256, 16, 512), (6, 1, 8, 4, 256, 16, 1024),
 ])
 @pytest.mark.parametrize("source_swap", [False, True])
 def test_b_priority_emitted_reads_match_tdm_writes(derive, assembler, monkeypatch,
-                                                 wta, tile, width, du, pad, block, source_swap):
+                                                 wta, vwa, tile, width, du, pad, block, source_swap):
     import re
     from codegen_harness import emit_one_kernel
     from test_segment_interleave_policy import _execute_scale_addresses
@@ -574,7 +603,7 @@ def test_b_priority_emitted_reads_match_tdm_writes(derive, assembler, monkeypatc
 
     monkeypatch.setattr(LocalReadMFMA, "__call__", read)
     sol, out = derive(mi=[16, 16, 128, 1, 1, wta, tile, 2, 2], SourceSwap=source_swap,
-                      VectorWidthA=wta, VectorWidthB=width, DepthU=du,
+                      VectorWidthA=vwa, VectorWidthB=width, DepthU=du,
                       LdsPadA=0 if du == 512 else -1,
                       LdsPadB=pad, LdsBlockSizePerPadB=block)
     assert sol["Valid"], out

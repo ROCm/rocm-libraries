@@ -179,7 +179,7 @@ def _swizzleRead(kernel, tP):
     geom = tP.get("swzGeom") if tP.get("isSwizzledTDM") else None
     if geom is None:
         return None, None, 0
-    seg = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+    seg = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
     if (seg and seg.get("footprintPacked", False) and not seg.get("bBaseline", False)
             and not geom.contiguous and geom.waveTile // geom.vw > 1):
         return (geom, geom.nORows // (kernel["NumWaves"] // 2),
@@ -681,7 +681,7 @@ class LeafEmitters:
         the wave-group factor from the row stride, a component split drops the per-component
         share, and a plain interleave folds the row onto the component it lands in.
         """
-        if kernel.get("LDSSegmentInterleave") != 1:
+        if kernel.get("LDSSegmentInterleave") not in (1, 2):
             return (0, 0, 0)
         off = kernel["LDSSegInterleaveOffsets"] or {}
         # The component fold is a READ displacement, so it owes the read stride: B-rotate keeps that

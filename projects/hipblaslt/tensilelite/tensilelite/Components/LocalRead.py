@@ -902,7 +902,7 @@ class LocalReadMFMA(LocalRead):
         # LDSSegmentInterleave with the operand not spanning its LDS component (WaveTile/VW a multiple of
         # the component count): like the normal reader, the vIdx group selects the component (jump of
         # readStride, post-pad), so vIdx group h reads through LocalReadAddr+h (B-rotate relies on that).
-        segOff  = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+        segOff  = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
         windows = segOff.get("readAddressWindows" + tc)
         compNO, readStride = None, 0
         if bool(segOff) and segOff.get("footprintPacked", False) and not segOff.get("bBaseline", False) \
@@ -1969,11 +1969,11 @@ class LocalReadMFMA(LocalRead):
                                 # within-port offset. With VW==WaveTile (numVectorsPerTile==1) the whole
                                 # segment jump is on the wave axis (LraTileAssignment), so it takes the
                                 # normal per-vIdx path below (its segCompByteOff stays 0 within a wave).
-                                _portSplit = (kernel.get("LDSSegmentInterleave") == 1
+                                _portSplit = (kernel.get("LDSSegmentInterleave") in (1, 2)
                                               and ((tc == "A" and kernel["LDSSegInterleaveOffsets"].get("portSplitA", False))
                                                 or (tc == "B" and kernel["LDSSegInterleaveOffsets"].get("portSplitB", False)))
                                               and numVectorsPerTile > 1)
-                                _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+                                _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
                                 _componentSplit = (_segOff.get("componentSplit", False)
                                              and _segOff.get("activeTC") == tc
                                              and numVectorsPerTile > 1)
@@ -1994,7 +1994,7 @@ class LocalReadMFMA(LocalRead):
                                     vCols = (vIdx * numOffsets + oIdx) * (MIWaveGroupShape[tile01] // _wavesPerComp)
                                 else:
                                     vCols = (vIdx * numOffsets + oIdx) * MIWaveGroupShape[tile01]
-                                    _segActiveLR = (kernel.get("LDSSegmentInterleave") == 1
+                                    _segActiveLR = (kernel.get("LDSSegmentInterleave") in (1, 2)
                                         and ((tc == "A" and not kernel["LDSSegInterleaveOffsets"].get("aBaseline", False))
                                           or (tc == "B" and not kernel["LDSSegInterleaveOffsets"].get("bBaseline", False))))
                                     if (_segActiveLR
@@ -2102,7 +2102,7 @@ class LocalReadMFMA(LocalRead):
                             if tc == "B" and kernel.get("LDSSegmentBRotate") and vIdx == segBRotateMidGroup(kernel) > 0:
                                 assert addrIdx == 0
                                 registerIndex = 2
-                            if tc in ("A", "B") and kernel.get("LDSSegmentInterleave") == 1:
+                            if tc in ("A", "B") and kernel.get("LDSSegmentInterleave") in (1, 2):
                                 numLra = (writer.states.a if tc == "A" else writer.states.b).numVgprLocalReadAddr
                                 assert registerIndex < numLra, \
                                     "LDSSegmentInterleave: %s read at LDS offset %d needs LocalReadAddr%s+%u, but only %u exist" \
