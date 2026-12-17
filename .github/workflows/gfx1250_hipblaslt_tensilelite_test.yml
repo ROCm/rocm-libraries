@@ -13,10 +13,10 @@
 # Planned for removal once TheRock's multi-arch builds produce gfx1250-strict artifacts
 # (ROCm/TheRock#8350) and gfx1250-strict runners are available in TheRock CI.
 #
-# Per-PR: on pull_request, for non-draft PRs by ROCm org members (forks included)
-# that touch hipBLASLt/TensileLite or this workflow outside docs; the TensileLite
-# tests are skipped when only hipBLASLt's library and clients change
-# (.github/gfx1250-hw-ci-paths.toml). The org label comes from
+# Per-PR: on pull_request, for non-draft PRs (or drafts labelled ci:run-on-draft) by
+# ROCm org members (forks included) that touch hipBLASLt/TensileLite or this workflow
+# outside docs; the TensileLite tests are skipped when only hipBLASLt's library and
+# clients change (.github/gfx1250-hw-ci-paths.toml). The org label comes from
 # pr-org-label.yml, so a PR opened before it is labelled runs once the label lands.
 # PR code runs on the self-hosted runner only after that gate.
 # Nightly: develop at 03:00 UTC (7 pm PST, 8 pm PDT; GitHub cron is UTC).
@@ -68,12 +68,14 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read  # on ready_for_review: did the hardware job already pass on the head?
     outputs:
       run: ${{ steps.gate.outputs.run }}
       run_hipblaslt: ${{ steps.gate.outputs.run_hipblaslt }}
       run_tensilelite: ${{ steps.gate.outputs.run_tensilelite }}
     steps:
-      # Only the gate's script, its tests and its path rules. The gate job runs no build and no GPU code.
+      # Only the gate's script, its tests, its path rules and this file (a test checks the
+      # hardware job's name). The gate job runs no build and no GPU code.
       - name: Checkout the gate's script and path rules
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -82,6 +84,7 @@ jobs:
             .github/scripts/ci_utils.py
             .github/scripts/tests/test_configure_gfx1250_hw_ci.py
             .github/gfx1250-hw-ci-paths.toml
+            .github/workflows/gfx1250_hipblaslt_tensilelite_test.yml
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Test the gate's decisions
@@ -95,6 +98,7 @@ jobs:
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
@@ -108,7 +112,8 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     # Job-level so a skipped gate (e.g. an unrelated label event) never cancels a
-    # running test; a newer push to the same PR does.
+    # running test; a newer push to the same PR does, and so does marking it ready while
+    # a labelled draft's run is still going (the gate reuses only a finished pass).
     concurrency:
       # The event name keeps a manual run and the nightly on develop from cancelling each other.
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}

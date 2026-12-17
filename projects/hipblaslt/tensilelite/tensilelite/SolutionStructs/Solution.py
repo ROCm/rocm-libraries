@@ -64,6 +64,7 @@ from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTe
                                        tdmGroupingName, tdmKDimTrackable, tdmLiveScales, \
                                        tdmOneSidedBlockFuse, \
                                        tdmSetGroup, tdmTailFoldKDimField, tdmTailFoldKDimInRows, \
+                                       TdmArrangementNotEmittable, tdmScaleKGroups, tdmWaveComponents, \
                                        tdmABShareOneLoad, tdmPairOnEveryWave, \
                                        tdmPapRejectReason, tdmScaleSharesDataSet, tdmSeparateABDescriptors, \
                                        tdmSharedScaleSetActive, tdmFusePaired, \
@@ -92,7 +93,7 @@ from ..Common.ValidParameters import validParameters, \
                                             SW_INSTRUCTION_PREFETCH_AUTO
 from .Naming import getSolutionNameFull
 from .mxs_interleave_extra import extraVgprMatters
-from .Problem import ProblemType
+from .Problem import ProblemType, isFusedA2A
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
   b_rotate_reason as segBRotateReason, \
@@ -483,6 +484,37 @@ def _validateMX2DTdmMSplit(state, printRejectionReason):
   return True
 
 
+def _validateMXScaleKGroupSplit(state, printRejectionReason):
+  """Reject a wave-separated MX scale tile that the row split would load in the wrong layout.
+
+  With two or more K-groups in DepthU, a scale that rides more waves than it has K-groups either
+  repeats each K-group on a run of waves (tdmWaveComponents) or falls back to the writer's row
+  split. That split is laid out per component, but the local read expects K-group-major rows, so
+  the scales land in the wrong rows. One K-group has no such axis and is unaffected.
+  """
+  if not tdmWaveSeparated(state) or state.get("UseSubtileImpl"):
+    return True
+  for tc in ("A", "B"):
+    if not state["ProblemType"][f"MXBlock{tc}"]:
+      continue
+    mxTc = f"MXS{tc}"
+    kGroups = tdmScaleKGroups(state, mxTc)
+    if not kGroups or kGroups < 2:
+      continue
+    try:
+      numComp = tdmWaveComponents(state, mxTc)[0]
+    except TdmArrangementNotEmittable:
+      continue  # reported where the arrangement is emitted
+    if numComp > kGroups:
+      reject(state, printRejectionReason,
+             f"MX scale {tc} spans {kGroups} K-groups at DepthU={state['DepthU']} but "
+             f"NumWaves={state['NumWaves']} TDMFuse={state['TDMFuse']} gives it {numComp} TDM "
+             f"components; the row split would misplace scale rows. Use a DepthU whose K-group "
+             f"count divides the components, or TDMFuse=0/1")
+      return False
+  return True
+
+
 def _validateMXFreePhase(state, printRejectionReason):
   """Reject 2D MX tiles whose workgroup phase the kernel cannot index.
 
@@ -733,6 +765,49 @@ def _supportPureGemmArgBit(state):
   if pt["UseBias"] == 3 or (pt["UseScaleAlphaVec"] and scaleAlphaVectorMode(pt["UseScaleAlphaVec"]) == 3):
     return False
   return bool(pt["UseBias"] or pt["UseScaleAlphaVec"] or (activation != "none" and state["ActivationFused"]))
+
+
+def _supportGroupedNativeArgs(state):
+  """Whether this grouped kernel can read the native argument block
+  (Common/GroupedNativeArgs.py).
+
+  The native path runs on the wave search, so it keeps the limits of
+  groupedGemmWaveSearchSupported in KernelWriterAssembly. The block replaces the
+  record head, which the kernel must then read with the KernArgsVersion 3 layout,
+  one-dword alpha and beta, and two strides per tensor. Kernels that load scalar
+  scale pointers with the record head (preloadScaleA/B in KernelWriter) are left
+  out: those loads do not read the record tail. So are kernels with a gate, a peer
+  D or an amax output, whose arguments are not in the record: the kernel reads them
+  from the regular arguments, which the block overwrites. And so are kernels with a
+  bias or scale alpha vector along both M and N (mode 3), whose record also holds
+  factorDim, so it no longer has the layout hipBLASLt writes.
+  """
+  pt = state["ProblemType"]
+  mt0, mt1 = state["MacroTile0"], state["MacroTile1"]
+  gsuOn = state["GlobalSplitU"] > 0 or state["GlobalSplitU"] == -1
+  gsuPerGemmCode = gsuOn and (state["_GlobalAccumulation"] == "MultipleBufferSingleKernel"
+                              or state["AdaptiveGemmGSUA"] == 1)
+  preloadScale = pt["UseScaleAB"] == "Scalar" and \
+      (pt["DataTypeA"].numRegisters() > pt["MacDataTypeA"].numRegisters()
+       or pt["DataTypeB"].numRegisters() > pt["MacDataTypeB"].numRegisters())
+  return bool(pt["GroupedGemm"] and pt["SupportUserArgs"]) \
+      and tuple(state["ISA"]) in ((9, 4, 2), (9, 5, 0)) \
+      and state["WavefrontSize"] == 64 \
+      and mt0 & (mt0 - 1) == 0 and mt1 & (mt1 - 1) == 0 \
+      and not gsuPerGemmCode \
+      and state["InternalSupportParams"]["KernArgsVersion"] >= 3 \
+      and not isPersistent(state) \
+      and not clusterEnabled(state["ClusterDim"]) \
+      and not isCustomKernelConfig(state) \
+      and pt["ComputeDataType"].isSingle() \
+      and pt["NumIndicesC"] == 3 \
+      and len(pt["IndexAssignmentsA"]) == 3 and len(pt["IndexAssignmentsB"]) == 3 \
+      and not pt["UseInitialStridesAB"] and not pt["UseInitialStridesCD"] \
+      and not pt["Sparse"] and not pt["StochasticRounding"] and not isFusedA2A(pt) \
+      and not pt.get("UseGateResidual") and not pt.get("OutputPeerD") and not pt["OutputAmaxD"] \
+      and pt["UseBias"] != 3 and scaleAlphaVectorMode(pt["UseScaleAlphaVec"]) != 3 \
+      and not preloadScale \
+      and bool(pt["MXBlockA"]) == bool(pt["MXBlockB"])
 
 
 def _validateStreamKForceDPOnly(state, printRejectionReason):
@@ -3743,6 +3818,7 @@ class Solution(collections.abc.Mapping):
               or (hasStaticAssignment(state) and not state["ProblemType"]["Gradient"]
                   and not state["ProblemType"]["Sparse"] and not state.get("UseSubtileImpl", False))))
     state["InternalSupportParams"]["SupportOccupancyProbe"] = _supportOccupancyProbe(state)
+    state["InternalSupportParams"]["SupportGroupedNativeArgs"] = _supportGroupedNativeArgs(state)
 
     if (scaleAlphaSupportsDeviceScalar(state["ProblemType"]["UseScaleAlphaVec"])
           and not isCustomKernelConfig(state)
@@ -6039,6 +6115,8 @@ class Solution(collections.abc.Mapping):
                  f"MX scale for {tc} requires DepthU >= MXBlock{tc} ({depthU} < {mxBlock})")
           return
       if not _validateMX2DTdmMSplit(state, printRejectionReason):
+        return
+      if not _validateMXScaleKGroupSplit(state, printRejectionReason):
         return
 
       # Scales are sized by their epoch period, so _DepthUMXS* counts the scale
