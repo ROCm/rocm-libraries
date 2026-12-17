@@ -1,4 +1,4 @@
-# v9_tiles: P08 (3504 x 7760 x 86 x 2784) re-tuned under the V9 measurement settings with tiles ranked by a cycle model (tile cycles = 10000 + 8 x wave-tile blocks x K / 32; cost per useful element): low padding + large tiles, both store paths (TDMStoreInst / buffer_store with AdaptiveGemm 1), ClusterDim, PrefetchGL2, persistent or not; root winner MT256x256x64_MI, MAIDAS tile 320x224x64_1
+# thd_all (2026-12-13, build c91bd8253c9): one kernel per section = a base kernel with every fork pinned + one store / load hint variant. See README.md.
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported yet
 GlobalParameters:
@@ -10,7 +10,8 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 512
+  RotatingBufferSize: 384
+  IcacheRotateCopies: 16
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -51,30 +52,24 @@ BenchmarkProblems:
       SupportUserArgs: True
       UseBias: 0
       UseScaleAlphaVec: 0
-    - # Problem 8/40 - Small batch - m=3504, n=7760, batch=86, k=2784
+    - # Problem 8/40 - Small batch - m=3504, n=7760, batch=86, k=2784  [thd_all: root + THD4_NTD0]
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 11, 8, 2, 2]  # MT352x256  10x31 tiles, 97.3% used, model cost 1.000
-          - [16, 16, 32, 1, 1, 11, 7, 2, 2]  # MT352x224  10x35 tiles, 98.5% used, model cost 1.008
-          - [16, 16, 32, 1, 1, 10, 8, 2, 2]  # MT320x256  11x31 tiles, 97.3% used, model cost 1.014
-          - [16, 16, 32, 1, 1, 14, 6, 2, 2]  # MT448x192  8x41 tiles, 96.4% used, model cost 1.017
-          - [16, 16, 32, 1, 1, 5, 15, 4, 1]  # MT320x240  11x33 tiles, 97.5% used, model cost 1.022
-          - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  14x31 tiles, 95.6% used, model cost 1.071; root winner tile before v9_tiles
-          - [16, 16, 32, 1, 1, 10, 7, 2, 2]  # MT320x224  11x35 tiles, 98.5% used, model cost 1.023; MAIDAS tile
+          - [16, 16, 32, 1, 1, 10, 8, 2, 2]  # MT320x256  thd_all: the base kernel's tile
         - PrefetchGlobalRead: [2]  # P22: PGR1 +11%
         - PrefetchLocalRead: [1]
         - ClusterLocalRead: [0]
-        - PrefetchGL2: [0, 2]
-        - HalfPLR: [1, 2]  # the big-K root winners use 1
-        - DepthU: [64, 128]
+        - PrefetchGL2: [0]  # thd_all: pinned to the base kernel; search yaml: [0, 2]
+        - HalfPLR: [1]  # thd_all: pinned to the base kernel; search yaml: [1, 2]
+        - DepthU: [128]  # thd_all: pinned to the base kernel; search yaml: [64, 128]
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
         - SourceSwap: [true]
-        - AdaptiveGemm: [0, 1]  # 1 is only valid with buffer_store
+        - AdaptiveGemm: [0]  # thd_all: pinned to the base kernel; search yaml: [0, 1]
         - LdsBlockSizePerPadA: [-1]
         - LdsBlockSizePerPadB: [-1]
         - LdsBlockSizePerPadMetadata: [-1]
@@ -91,20 +86,22 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [False, True]
+        - TDMStoreInst: [True]  # thd_all: pinned to the base kernel; search yaml: [False, True]
         - CompactLoopStore: [False]
-        - TDMFuse: [0, 1]
+        - TDMFuse: [0]  # thd_all: pinned to the base kernel; search yaml: [0, 1]
         - TDMSplit: [False]  # disabled in Solution.py
         - TDMLoadWaveSync: [False]
         - TDMPlusLdsBuf: [0]
         - ScheduleGROverBarrier: [1]
         - LDSSegmentInterleave: [0]
-        - ClusterDim: [[1, 1], [2, 2]]
-        - TileProcessingStrategy: [None, DataParallel]  # current winner is non-persistent
+        - ClusterDim: [[1, 1]]  # thd_all: pinned to the base kernel; search yaml: [[1, 1], [2, 2]]
+        - TileProcessingStrategy: [None]  # thd_all: pinned to the base kernel; search yaml: [None, DataParallel]
         - WorkAssignment: [StaticGrid]
         - PrefetchAcrossPersistent: [0]  # rejected with TDMStoreInst
         - ReuseAcrossPersistent: [0]
         - WorkGroupMapping: [1]
+        - TemporalHintD: [4]  # thd_all: root + THD4_NTD0
+        - NonTemporalD: [0]  # thd_all: root + THD4_NTD0
         - StaggerU: [0]
       BenchmarkForkParameters:
       JoinParameters:
@@ -114,7 +111,6 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 3584 (M = 3504), lda = ldb = 2816 (K = 2784) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [3504, 7760, 86, 2784, 3584, 3584, 2816, 2816]
-        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

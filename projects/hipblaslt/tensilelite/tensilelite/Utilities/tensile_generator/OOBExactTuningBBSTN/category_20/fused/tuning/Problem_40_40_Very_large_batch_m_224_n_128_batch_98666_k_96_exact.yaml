@@ -1,3 +1,4 @@
+# noflush_merge3 (2026-12-10): the root winner now comes from branch noflush_wiki/knobs (ICacheFlush off): MT112x128x64, WorkGroupMapping 1, ScheduleGROverBarrier 1 with NonTemporalD 1 and StorePriorityOpt 1; those two are NOT forked below. GPU0 bench, flush off: x1.04 - x1.06 against the previous winner (WorkGroupMapping 16)
 # round5: MI x ClusterDim x DepthU hand-designed per problem (see README.md); one benchmark section per ClusterDim, every MI tile annotated with its CU / CD-adjusted CU / total granularity for that ClusterDim; every other fork is BASE.
 # round4 tried: AdaptiveGemm [0, 1] (tuned + benchmarked on GPU2): round winner is slower (exact 2361 us) than the
 # BASE winner's tensile time (835 us), but the BASE winner outputs NaN (hipblaslt-bench --verify_strict fails), so no
@@ -13,7 +14,8 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 512
+  RotatingBufferSize: 384
+  IcacheRotateCopies: 16
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -144,7 +146,6 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 224 (M = 224), lda = ldb = 128 (K = 96) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [224, 128, 98666, 96, 224, 224, 128, 128]
-        - ICacheFlush: [True]
 
 LibraryLogic:
   ScheduleName: gfx1250

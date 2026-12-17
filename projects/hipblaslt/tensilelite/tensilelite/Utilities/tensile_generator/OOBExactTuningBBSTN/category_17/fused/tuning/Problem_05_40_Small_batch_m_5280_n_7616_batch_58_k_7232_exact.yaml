@@ -10,7 +10,8 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 512
+  RotatingBufferSize: 384
+  IcacheRotateCopies: 16
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -115,7 +116,6 @@ BenchmarkProblems:
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           # ldd / ldc 5280 -> 5376, exact us x0.986 in a GPU3 A/B (256 B aligned D rows; round ldd_256, 2026-12-08); the search below was tuned with the old ldd
           - Exact: [5280, 7616, 58, 7232, 5376, 5376, 7232, 7232]
-        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250
