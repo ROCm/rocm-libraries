@@ -70,8 +70,8 @@ try
         return st;
 
     // working with unshifted arrays
-    rocblas_int shiftA = 0;
-    rocblas_int shiftZ = 0;
+    rocblas_stride shiftA = 0;
+    rocblas_stride shiftZ = 0;
 
     // split batch
     rocblas_int const nsweep = ceildiv(batch_count_arg, MAX_BATCH_COUNT);

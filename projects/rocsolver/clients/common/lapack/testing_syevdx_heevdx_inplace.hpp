@@ -233,7 +233,7 @@ void syevdx_heevdx_inplace_initData(const rocblas_handle handle,
                     for(rocblas_int j = 0; j < n; j++)
                     {
                         if(i == j)
-                            hDiag[i + j * n] = S(-1.0 + 2.0 * i / (n - 1));
+                            hDiag[i + j * n] = n > 1 ? S(-1.0 + 2.0 * i / (n - 1)) : S(-1);
                         else
                             hDiag[i + j * n] = 0;
                     }

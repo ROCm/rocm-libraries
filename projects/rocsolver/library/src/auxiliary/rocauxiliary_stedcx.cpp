@@ -68,7 +68,7 @@ try
         return st;
 
     // working with unshifted arrays
-    rocblas_int shiftC = 0;
+    rocblas_stride shiftC = 0;
 
     // normal (non-batched non-strided) execution
     rocblas_stride strideD = 0;
