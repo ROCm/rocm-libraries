@@ -1080,7 +1080,8 @@ std::optional<AotKernel> directLabelInstance(const KernelDefinition& kernel)
     }
     auto instance = direct_label::parseInstance(*label);
     if(!instance || instance->family == direct_label::Family::PP_DGRAD
-       || instance->family == direct_label::Family::WIN_DGRAD || instance->label.dtype != *dtype)
+       || instance->family == direct_label::Family::WIN_DGRAD
+       || instance->family == direct_label::Family::SMALLC_DGRAD || instance->label.dtype != *dtype)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping label kernel " << *label);
         return std::nullopt;

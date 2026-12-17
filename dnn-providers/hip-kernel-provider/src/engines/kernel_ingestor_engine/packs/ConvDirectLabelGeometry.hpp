@@ -58,6 +58,9 @@ enum class Family
     /// direct_fwd_rr_mfma: two launches, the weight format (direct_fwd_rr_wfmt) into the
     /// workspace, then the persistent conv reading it.
     RR,
+    /// direct_dgrad_smallc_mfma: the small-C stride-1 dgrad (GEMM over the flattened
+    /// filter into an LDS column tile, col2im in LDS; dgrad ABI, C baked).
+    SMALLC_DGRAD,
 };
 
 /// Which kernarg block a plan's launch takes (conv_direct_arg_names(direction=...)).
@@ -232,6 +235,21 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     {
         s.family = Family::PP_DGRAD;
         ok = r.integer("block_k", s.blockK);
+    }
+    else if(s.label.direction == "dgrad" && a == "direct_dgrad_smallc_mfma")
+    {
+        // DgradSmallcMfmaSpec defaults: waves 4, out_h 4, out_w 16, ck 64.
+        s.family = Family::SMALLC_DGRAD;
+        s.waves = 4;
+        s.outH = 4;
+        s.outW = 16;
+        s.ck = 64;
+        ok = r.integer("waves", s.waves) && r.integer("out_h", s.outH)
+             && r.integer("out_w", s.outW) && r.integer("ck", s.ck);
+        if(s.label.caps.cpg < 1 || s.label.caps.kpg != 0)
+        {
+            return std::nullopt;
+        }
     }
     else if((s.label.direction == "fwd" && a == "direct_depthwise_win")
             || (s.label.direction == "dgrad" && a == "direct_depthwise_dgrad_win"))
@@ -675,7 +693,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
 /// binary does not serve it.
 inline std::optional<Plan> fwdPlan(const Instance& s, const conv_nchw_native::Problem& problem)
 {
-    if(s.family == Family::PP_DGRAD || s.family == Family::WIN_DGRAD)
+    if(s.family == Family::PP_DGRAD || s.family == Family::WIN_DGRAD
+       || s.family == Family::SMALLC_DGRAD)
     {
         return std::nullopt;
     }
@@ -710,6 +729,39 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         plan.abi = Abi::DGRAD;
         plan.grid = launch->first;
         plan.block = launch->second;
+        plan.kernargs = detail::dgradKernargs(*p);
+        return plan;
+    }
+    if(s.family == Family::SMALLC_DGRAD)
+    {
+        // The small-C dgrad on the dgrad problem itself (dgrad ABI): dgrad_smallc_mfma_reason
+        // on the problem (ungrouped, stride 1, K % ck, the i32 offsets past a K row) and the
+        // tile efficiency >= 0.5 gate; grid (column tiles, row tiles, images).
+        constexpr int64_t MAX_GRID = 65535;
+        const auto p = detail::directProblem(problem);
+        if(!p || !detail::capsServe(s.label.caps, *p) || !detail::dimsServe(*p)
+           || p->groups != 1 || p->stride != 1 || p->dilH != 1 || p->dilW != 1
+           || p->padH != p->padW || s.ck < 32 || p->kpg % s.ck != 0)
+        {
+            return std::nullopt;
+        }
+        const auto x = 2 * p->n * p->h * p->w * p->totalC();
+        const auto y = 2 * p->n * p->ho() * p->wo() * p->totalK();
+        if(std::max(x, y) > MAX_TENSOR_BYTES - 2 * p->totalK())
+        {
+            return std::nullopt;
+        }
+        const auto tilesW = detail::ceilDiv(p->w, s.outW);
+        const auto tilesH = detail::ceilDiv(p->h, s.outH);
+        if(!detail::halfReal(p->h * p->w, tilesH * s.outH * tilesW * s.outW) || tilesH > MAX_GRID
+           || p->n > MAX_GRID)
+        {
+            return std::nullopt;
+        }
+        Plan plan;
+        plan.abi = Abi::DGRAD;
+        plan.grid = {tilesW, tilesH, p->n};
+        plan.block = s.waves * WAVE_SIZE;
         plan.kernargs = detail::dgradKernargs(*p);
         return plan;
     }

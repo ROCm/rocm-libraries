@@ -779,6 +779,7 @@ std::optional<direct_label::Instance> directLabelInstance(const KernelDefinition
     if(!instance
        || (instance->family != direct_label::Family::PP_DGRAD
            && instance->family != direct_label::Family::WIN_DGRAD
+           && instance->family != direct_label::Family::SMALLC_DGRAD
            && instance->family != direct_label::Family::RR)
        || instance->label.dtype != *dtype
        || (instance->family == direct_label::Family::RR) == kernel.sources.empty())
