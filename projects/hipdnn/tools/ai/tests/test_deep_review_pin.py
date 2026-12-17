@@ -541,3 +541,115 @@ def test_round_two_init_since_overrides_the_previous_pinned(pin, origin, monkeyp
         )
     )
     assert (ev / "r2" / "reply-affected.txt").read_text() == "CORR-1\nCORR-2\n"
+
+
+def _find_posix_bash():
+    """Return a POSIX bash able to read host paths (Git Bash on Windows, bash on POSIX)."""
+    import shutil as _shutil
+
+    if sys.platform != "win32":
+        return _shutil.which("bash")
+    candidates = []
+    git_exe = _shutil.which("git")
+    if git_exe:
+        git_root = Path(git_exe).resolve().parent.parent
+        candidates.extend([git_root / "bin/bash.exe", git_root / "usr/bin/bash.exe"])
+    candidates.extend(
+        [
+            Path("C:/Program Files/Git/bin/bash.exe"),
+            Path("C:/Program Files/Git/usr/bin/bash.exe"),
+        ]
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def test_env_sh_normalizes_windows_backslashes_for_path_vars(pin, tmp_path):
+    """env.sh converts Windows backslash paths to POSIX slashes so awk/bash never see \\r/\\t/\\n."""
+    bash_exe = _find_posix_bash()
+    if not bash_exe:
+        pytest.skip("no host-path POSIX bash available")
+    r1 = tmp_path / "reviews" / "r1"
+    r1.mkdir(parents=True)
+    (r1 / "PIN.md").write_text(
+        "SKILL: C:\\work\\reviews\\skill\n"
+        "EVIDENCE: C:\\work\\reviews\\tmp\\new\\ev\n"
+        "SCRATCH: C:\\work\\reviews\\tmp\\new\\scratch\n"
+        "CLONE: C:\\work\\reviews\\clone\n"
+        "KEY: pr123\n"
+        "REPO: C:\\work\\reviews\\head\n"
+        "REPO_BASE: C:\\work\\reviews\\base\n"
+        "KNOWLEDGE: C:\\work\\reviews\\knowledge\n",
+        encoding="utf-8",
+    )
+    (r1 / "env.sh").write_text(pin.ENV_SH, encoding="utf-8")
+    env_posix = (r1 / "env.sh").as_posix()
+    out = run(
+        bash_exe,
+        "-c",
+        f'. "{env_posix}"; printf "%s\\n" "$SKILL" "$EVIDENCE" "$SCRATCH" "$CLONE" "$REPO" "$REPO_BASE" "$KNOWLEDGE" "$KEY"',
+    ).splitlines()
+    assert out == [
+        "C:/work/reviews/skill",
+        "C:/work/reviews/tmp/new/ev",
+        "C:/work/reviews/tmp/new/scratch",
+        "C:/work/reviews/clone",
+        "C:/work/reviews/head",
+        "C:/work/reviews/base",
+        "C:/work/reviews/knowledge",
+        "pr123",
+    ]
+
+
+def test_leaks_md_awk_handles_backslash_paths_without_silent_drop(tmp_path):
+    """leaks.md uses ENVIRON[...] rather than awk -v so \\r/\\t/\\n segments never corrupt redirects."""
+    bash_exe = _find_posix_bash()
+    if not bash_exe:
+        pytest.skip("no host-path POSIX bash available")
+    leaks_md = SCRIPT.parent.parent / "lanes" / "leaks.md"
+    text = leaks_md.read_text(encoding="utf-8")
+    # Extract the records/meta block and search function from leaks.md.
+    m_lib = re.search(r"cat > \"\$L/lib\.sh\" <<'EOF'\n(.*?)\nEOF", text, re.S)
+    m_search = re.search(r"cat >> \"\$L/lib\.sh\" <<'EOF'\n(.*?)\nEOF", text, re.S)
+    assert m_lib and m_search
+    assert "awk -v A=" not in m_lib.group(1)
+    assert "awk -v ANCH=" not in m_search.group(1)
+
+    # Exercise meta() and search() under a directory containing \reviews\tmp\new segments.
+    leak_dir = tmp_path / "reviews" / "tmp" / "new" / "LEAK"
+    leak_dir.mkdir(parents=True)
+    lib_sh = leak_dir / "lib.sh"
+    lib_sh.write_text(
+        m_lib.group(1) + "\n" + m_search.group(1) + "\n", encoding="utf-8"
+    )
+    terms = leak_dir / "terms.txt"
+    terms.write_text("secret_marker\n", encoding="utf-8")
+    sample = tmp_path / "sample.md"
+    sample.write_text("clean line\nfound secret_marker here\n", encoding="utf-8")
+    # Pass raw OS path (with backslashes on Windows) into L to prove ENVIRON handles it directly.
+    l_var = str(leak_dir)
+    script = (
+        f'L="{l_var.replace(chr(92), chr(92) * 2)}"\n'
+        f'GREP="$(command -v grep)"\n'
+        f'. "{lib_sh.as_posix()}"\n'
+        f': > "$L/pub.anchor"; : > "$L/pub.content"\n'
+        f'meta "r1/REPORT.md" < "{sample.as_posix()}"\n'
+        f'search -F "{terms.as_posix()}"\n'
+    )
+    out = run(bash_exe, "-c", script)
+    assert "r1/REPORT.md:2\t-\tsecret_marker" in out
+
+
+def test_remove_tree_deletes_readonly_files(pin, tmp_path):
+    """remove_tree deletes nested trees containing read-only files (e.g. git objects)."""
+    import stat
+
+    tree = tmp_path / "nested" / "sub"
+    tree.mkdir(parents=True)
+    ro = tree / "obj"
+    ro.write_text("readonly\n", encoding="utf-8")
+    ro.chmod(stat.S_IREAD)
+    pin.remove_tree(tmp_path / "nested")
+    assert not (tmp_path / "nested").exists()

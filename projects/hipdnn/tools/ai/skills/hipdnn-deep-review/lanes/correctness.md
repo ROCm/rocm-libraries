@@ -6,6 +6,10 @@ Read every changed line of your owned files, and the outside code each change de
 
 - Trace each change from producer to consumer and from guard to caller to test. State the smallest input that breaks it.
 - Error paths: every failure returns a status or throws as the surrounding API does; nothing is swallowed; partial state unwinds.
+- Observability-flag invariance: toggling a logging, diagnostic or output-reporting flag (such as `--gtest_output`,
+  `--gtest_stream_result_to`, or verbose logging) must never flip pass/fail exit status or alter functional behavior.
+- Round-over-round fix side effects: in round N > 1, re-audit every fix landed for an earlier round's finding for newly
+  introduced edge cases or flag-dependent contract asymmetries, rather than checking only that the prior finding is gone.
 - Resource ownership (`projects/hipdnn/docs/ai-rules.md`, RAII & Resource Management): wrap owning raw pointers in RAII at once.
   FlatBuffers `Table::UnPack()` returns an owning raw pointer: wrap it in `std::unique_ptr<T>`. Only the `root_type` tables
   (`git -C "$CLONE" grep -n root_type "$HEAD" -- 'projects/hipdnn/flatbuffers_sdk/schemas/*.fbs'`) have a generated `UnPack<Name>()` returning

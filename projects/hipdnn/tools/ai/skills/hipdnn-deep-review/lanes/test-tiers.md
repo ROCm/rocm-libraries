@@ -31,7 +31,8 @@ row of a sweep counts).
 
 | Name | Value | Meaning |
 |---|---|---|
-| `QUICK_CASE_MAX` | 2 s | Longest a basic unit test added to `quick` may take; a case that is not a basic unit test is flagged whatever its time |
+| `QUICK_CASE_MAX` | 2 s | Longest a basic unit test added to `quick` may take; a case that is not a basic unit test is flagged whatever its time (unless it qualifies for `QUICK_AMORTIZED_GPU_MAX`) |
+| `QUICK_AMORTIZED_GPU_MAX` | 50 ms | Longest an applicability-decline or validation case added to an existing `quick` GPU fixture (device/handle init already amortized, no kernel compile/launch) may take to stay `SUGGESTION` instead of `IMPORTANT` |
 | `QUICK_ADDED_MAX` | 30 s | Most the change may add to `quick` in total (10% of its budget), even when every case is under `QUICK_CASE_MAX` |
 | `STANDARD_CASE_SLOW` | 30 s | A single `standard` case longer than this belongs in `comprehensive` or `full` unless it is the cheapest case that covers its behavior |
 
@@ -122,8 +123,12 @@ row of a sweep counts).
 Kind is `source-claim` ([../findings.md](../findings.md) *Proof per kind*); `Proof` cites the YAML pattern or directory that places the
 test and, once `TIER-f1` ran, the `RUN` log row for the time. Tiers follow [../policy.md](../policy.md) *Review rules*.
 
-- A case added to `quick` that is not a basic unit test: `IMPORTANT`, whatever its measured time and without waiting for `TIER-f1`.
-  The reviewer must look at it and either move it (`Fix`: the `standard/` bundle directory, or any way of making the test standard tier;
+- A case added to `quick` that is not a basic unit test: `IMPORTANT`, whatever its measured time and without waiting for `TIER-f1`,
+  except an applicability-decline or pure-validation case added to a GPU fixture whose sibling cases already run in `quick`
+  (device/handle init amortized, no kernel compile/execution beyond the decline check) and whose measured runtime in `TIER-f1` is
+  under `QUICK_AMORTIZED_GPU_MAX` (`50 ms`), which is at most `SUGGESTION` (stays `IMPORTANT` until `TIER-f1` measures it, or if
+  measured at or above `50 ms`). For every `IMPORTANT` case,
+  the reviewer must look at it and either move it (`Fix`: the `standard/` bundle directory, or any way of making the test standard tier;
   the developer chooses how), make it basic (take the test seam its siblings use), or accept it. Add one **Needs human decision** entry
   per group of cases that share a prefix and a reason, after **Approval requests** ([../findings.md](../findings.md) *Lane report*)
   (`<ID>: Keep <tests> in quick? Options: move to standard, accept in quick. Recommendation:
