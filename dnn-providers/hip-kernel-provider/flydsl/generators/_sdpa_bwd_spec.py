@@ -515,8 +515,8 @@ class Spec:
         if self.dtype == FP32 and self.kernel not in FP32_KNOBS[self.arch]:
             bad(f"kernel {self.kernel} has no fp32 family")
         if self.arch in CDNA9_ARCHES and self.kernel == "merged":
-            if self.cls not in ("plain", "causal"):
-                bad(f"merged on {self.arch} supports plain and causal only")
+            if self.cls not in ("plain", "causal", "bias"):
+                bad(f"merged on {self.arch} supports plain, causal, and bias only")
             if self.tile > 128 or self.tile % 16 != 0:
                 bad(f"merged on {self.arch} supports tile <= 128 (multiple of 16)")
         if self.cls not in CLASSES:

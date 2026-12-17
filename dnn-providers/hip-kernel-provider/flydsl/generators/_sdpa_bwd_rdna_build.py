@@ -349,6 +349,11 @@ def build(spec: Spec) -> cdna.Built:
             num_waves=spec.num_waves or 2,
             rne=bool(spec.rne) if spec.dtype == "bf16" else False,
             arch=spec.arch,
+            store_db=(
+                (True if spec.store_db is None else bool(spec.store_db))
+                if spec.cls == "bias"
+                else False
+            ),
         )
         return cdna.Built(
             spec, cdna._single_jit(launch), mod, None, None, cdna._hints_of(mod, spec)
@@ -886,7 +891,19 @@ def rows_of(
         keep = [i for i, spec in enumerate(specs) if spec.hash() in only]
         instances = [instances[i] for i in keep]
         specs = [specs[i] for i in keep]
-    companions = specs_for("dbias_reduce", arch) if kind == "dq" else []
+    if kind == "dq":
+        companions = specs_for("dbias_reduce", arch)
+    elif kind == "merged":
+        bias_dtypes = {
+            spec.dtype
+            for spec in specs
+            if spec.cls == "bias" and spec.pins.get("store_db", 1) != 0
+        }
+        companions = [
+            c for c in specs_for("dbias_reduce", arch) if c.dtype in bias_dtypes
+        ]
+    else:
+        companions = []
     return instances, specs, companions
 
 
