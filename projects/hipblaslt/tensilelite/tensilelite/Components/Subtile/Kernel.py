@@ -744,7 +744,6 @@ class TileInfo:
 
   @property
   def isPreShuffledFp6(self):
-    """A pre-shuffled fp6 operand (layout: see isSubtileSwizzledFp6Tensor)."""
     return self.isPreShuffled and self.isFp6
 
   # --- Consistency validation ---

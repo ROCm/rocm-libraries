@@ -285,8 +285,7 @@ def isPlsinSubtilePath(kernel) -> bool:
 
 
 def isSubtileSwizzledTensor(kernel, tc) -> bool:
-    """Whether operand tc is host-swizzled (SwizzleTensor) and read by the subtile path,
-    in either layout: isSubtileSwizzledMxf4Tensor or isSubtileSwizzledFp6Tensor."""
+    """Whether operand tc is host-swizzled and read by the subtile path, for either type (MXF4 or fp6)."""
     return isSubtileSwizzledMxf4Tensor(kernel, tc) or isSubtileSwizzledFp6Tensor(kernel, tc)
 
 
@@ -297,9 +296,9 @@ def isSubtileSwizzledMxf4Tensor(kernel, tc) -> bool:
     blocks have their own swizzle (HasMXScaleSwizzle, graTileAssignmentScaleSwizzled)
     on a separate layout and a separate read, and nothing here applies to it.
 
-    Distinct from isMxf4SubtilePath even though it currently answers the same
-    question. Nothing about reading a pre-swizzled operand is tied to MXF4 or to
-    a bf16 output -- the layout and the K step are functions of the element size
+    isMxf4SubtilePath narrowed to an operand with SwizzleTensor<tc>. Nothing
+    about reading a pre-swizzled operand is tied to MXF4 or to a bf16 output --
+    the layout and the K step are functions of the element size
     and the matrix instruction, so MXFP8 and BF16 would work the same way. They
     are simply untuned and untested here, and out of scope for this change, so
     the narrower gate stands in. Widening is then one edit in one place rather
@@ -335,26 +334,15 @@ def plsinStoreScope(kernel) -> bool:
     return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
 
 
-# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) is the other types'
-# pre-shuffle: for each 16-row panel, its 128-K steps in turn, each TILE16_BYTES
-# of every MFMA lane's 24 B in lane order.  Block (panel p, K step s) starts at
-# (p * K / 128 + s) * TILE16_BYTES, so a panel is 12 * K bytes, which plays the
-# part of a leading dimension.
-TILE16_ROWS = 16
-TILE16_K = 128
-TILE16_BYTES = TILE16_ROWS * TILE16_K * 6 // 8
-TILE16_LANE_BYTES = TILE16_BYTES // 64
-
-
 def fp6KStepsInSgpr(depthU) -> list:
     """K steps of a pre-shuffled fp6 DepthU too far for a load's 12-bit immediate;
     each takes an SGPR soffset (Fp6KStepBytes<tc><step>)."""
-    return [step for step in range(1, depthU // TILE16_K)
-            if step * TILE16_BYTES > SWIZZLE_DTL_OFFSET12_MAX]
+    return [step for step in range(1, depthU // SWIZZLE_FP6_BLOCK_K)
+            if step * SWIZZLE_FP6_BLOCK_BYTES > SWIZZLE_DTL_OFFSET12_MAX]
 
 
 def isSubtileSwizzledFp6Tensor(kernel, tc) -> bool:
-    """Whether operand tc is a swizzled (SwizzleTensor) fp6 tensor, layout above, read by the subtile path."""
+    """Whether operand tc is a pre-shuffled (SwizzleTensor) fp6 tensor read by the subtile path."""
     try:
         pt = kernel["ProblemType"]
         return (bool(kernel.get("UseSubtileImpl")) and bool(pt.get("SwizzleTensor%s" % tc))
@@ -844,6 +832,15 @@ SWIZZLE_LOAD_BYTES = 16
 # MUBUF offset12 is a 12-bit unsigned field.  rocisa does not range-check it, so
 # an oversized step would be emitted verbatim rather than rejected.
 SWIZZLE_DTL_OFFSET12_MAX = 4095
+
+# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) is the other types'
+# pre-shuffle: for each 16-row panel, its 128-K steps in turn, each
+# SWIZZLE_FP6_BLOCK_BYTES of every MFMA lane's 32 K (24 B) in lane order. Block
+# (panel p, K step s) starts at (p * K / 128 + s) * SWIZZLE_FP6_BLOCK_BYTES, so a
+# panel is 12 * K bytes, which plays the part of a leading dimension.
+SWIZZLE_FP6_BLOCK_K = 128
+SWIZZLE_FP6_BLOCK_BYTES = SWIZZLE_BLOCK_ROWS * SWIZZLE_FP6_BLOCK_K * 6 // 8
+SWIZZLE_FP6_LANE_BYTES = 32 * 6 // 8
 
 
 def swizzleTensorMaxDepthU(rowsPerBlock: int, bpe: float) -> int:
