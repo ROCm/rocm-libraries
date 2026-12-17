@@ -30,7 +30,10 @@ YAML. These tests exercise the real functions against real YAML inputs (no
 mocking) and assert on concrete parsed values.
 """
 
+from math import isnan
+
 import pytest
+import yaml
 
 from tensilelite.CustomYamlLoader import (
     DEFAULT_YAML_LOADER,
@@ -202,6 +205,15 @@ class TestLoadYamlStream:
         result = load_yaml_stream(_write_yaml(tmp_path, "42\n"), DEFAULT_YAML_LOADER)
         assert result == 42
         assert type(result) is int
+
+    @pytest.mark.parametrize("loader", [DEFAULT_YAML_LOADER, yaml.SafeLoader])
+    def test_repeated_scalars_preserve_quoting_and_distinct_nan_keys(self, tmp_path, loader):
+        path = _write_yaml(tmp_path, 'values: [null, "null", null, "null"]\nnan: first\nnan: second\n')
+        result = load_yaml_stream(path, loader)
+
+        assert result.pop("values") == [None, "null", None, "null"]
+        assert list(result.values()) == ["first", "second"]
+        assert all(isnan(key) for key in result)
 
 
 class TestLoadYamlSequenceItem:

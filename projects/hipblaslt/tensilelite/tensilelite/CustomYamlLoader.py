@@ -1,9 +1,11 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-import yaml
+from math import isnan
 from pathlib import Path
 from typing import List
+
+import yaml
 
 try:
     DEFAULT_YAML_LOADER = yaml.CSafeLoader
@@ -11,40 +13,34 @@ except:
     print('CSafeLoader is not installed.')
     DEFAULT_YAML_LOADER = yaml.SafeLoader
 
+_SCALAR_CACHE_LIMIT = 8192
+
+
+def _parse_event(event, get_event, convert_scalar):
+    if isinstance(event, yaml.ScalarEvent):
+        return convert_scalar(event.value, event.style)
+    if isinstance(event, yaml.SequenceStartEvent):
+        items = []
+        while not isinstance(item := get_event(), yaml.SequenceEndEvent):
+            items.append(_parse_event(item, get_event, convert_scalar))
+        return items
+    if isinstance(event, yaml.MappingStartEvent):
+        entries = {}
+        key = None
+        while not isinstance(item := get_event(), yaml.MappingEndEvent):
+            if key is None:
+                assert isinstance(item, yaml.ScalarEvent)
+                key = convert_scalar(item.value, item.style)
+            else:
+                entries[key] = _parse_event(item, get_event, convert_scalar)
+                key = None
+        return entries
+    raise ValueError(f"Unexpected YAML event: {event!r}")
+
+
 def parse_general(loader: yaml.Loader):
-    if loader.check_event(yaml.MappingStartEvent):
-        return parse_mapping(loader)
-    elif loader.check_event(yaml.SequenceStartEvent):
-        return parse_sequence(loader)
-    elif loader.check_event(yaml.ScalarEvent):
-        return parse_scalar(loader)
-
-def parse_sequence(loader: yaml.Loader):
-    ret = []
-    #pop sequence start event
-    loader.get_event()
-    while not loader.check_event(yaml.SequenceEndEvent):
-        ret.append(parse_general(loader))
-    #pop sequence end event
-    loader.get_event()
-    return ret
-
-def parse_mapping(loader: yaml.Loader):
-    ret = {}
-    k, v = None, None
-    #pop mapping start event
-    loader.get_event()
-    while not loader.check_event(yaml.MappingEndEvent):
-        if k is None:
-            k = parse_scalar(loader)
-        elif v is None:
-            v = parse_general(loader)
-            ret[k] = v
-            k, v = None, None
-
-    #pop mapping end event
-    loader.get_event()
-    return ret
+    get_event = loader.get_event
+    return _parse_event(get_event(), get_event, _convert_scalar)
 
 
 def _skip_general(loader: yaml.Loader) -> None:
@@ -69,9 +65,12 @@ def is_float(value):
 
 def parse_scalar(loader: yaml.Loader):
     assert loader.check_event(yaml.ScalarEvent)
-    evt = loader.get_event()
-    value: str = evt.value
-    value_lower: str = value.lower()
+    event = loader.get_event()
+    return _convert_scalar(event.value, event.style)
+
+
+def _convert_scalar(value: str, style: str | None):
+    value_lower = value.lower()
 
     # Only accept true/false (case-insensitive), NOT yes/no or 0/1
     # This matches StrictTypeLoader behavior to ensure type consistency
@@ -80,7 +79,7 @@ def parse_scalar(loader: yaml.Loader):
     elif value_lower == 'false':
         return False
     elif value_lower in ('null', '', '~'):
-        if not evt.style:
+        if not style:
             return None
     elif value_lower.lstrip('+-').isnumeric():
         return int(value_lower)
@@ -90,15 +89,33 @@ def parse_scalar(loader: yaml.Loader):
     return value
 
 def load_yaml_stream(yaml_path: Path, loader_type: yaml.Loader):
+    scalar_cache = {}
+
+    def convert_scalar(value, style):
+        key = (value, style)
+        try:
+            return scalar_cache[key]
+        except KeyError:
+            converted = _convert_scalar(value, style)
+
+        # Keep distinct NaNs. Reusing the same object can collapse NaN dict keys.
+        if type(converted) is float and isnan(converted):
+            return converted
+        if len(scalar_cache) == _SCALAR_CACHE_LIMIT:
+            scalar_cache.clear()
+        scalar_cache[key] = converted
+        return converted
+
     with open(yaml_path, 'r') as f:
         loader = loader_type(f)
+        get_event = loader.get_event
         assert loader.check_event(yaml.StreamStartEvent)
-        loader.get_event()
+        get_event()
         assert loader.check_event(yaml.DocumentStartEvent)
-        loader.get_event()
-        logic = parse_general(loader)
+        get_event()
+        logic = _parse_event(get_event(), get_event, convert_scalar)
         assert loader.check_event(yaml.DocumentEndEvent)
-        loader.get_event()
+        get_event()
         assert loader.check_event(yaml.StreamEndEvent)
         return logic
 
