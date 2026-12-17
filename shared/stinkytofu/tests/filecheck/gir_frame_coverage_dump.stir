@@ -1,0 +1,64 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFrameCoverageDumpPass
+#
+# What the GIR frame passes would synchronize, next to what the code already does. In GIR frame
+# mode Observe, GirFrameCoverageDumpPass states for every cross-agent hazard the barriers that
+# cover it on its paths and whether a path reaches the consumer with none, and every RAW
+# publication point fence placement would wait at.
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+gen 0  ring=2 entry=0
+incoming dst=1 src=0 gen=0 value=0
+incoming dst=1 src=1 gen=0 value=1 relative=1
+incoming dst=11 src=10 gen=0 value=0
+incoming dst=11 src=11 gen=0 value=1 relative=1
+}
+
+#
+# A ring-2 loop with no barrier: the load before the loop is read in its first trip, and a trip's
+# read is overwritten by the next trip's load, both across waves and neither covered. The read is
+# where the first load has to be published.
+#
+# CHECK: coverage kind=RAW prod=0 cons=1 gap=1 storage=0 paths=1 unfenced=1 fences=-
+# CHECK: coverage kind=WAR prod=1 cons=2 gap=1 storage=1 paths=1 unfenced=1 fences=-
+# CHECK: raw-fence at=loop:0 tensor=1 action=1
+#
+# The same loop with a barrier before the read and one after it covers every hazard on every
+# path: the RAW by the split barrier before the read, the WAR by the one after it.
+#
+# CHECK-NOT: unfenced=1
+# CHECK: coverage kind=RAW prod=10 cons=11 gap=1 storage=0 paths=1 unfenced=0 fences=loop:0
+# CHECK-NOT: unfenced=1
+# CHECK: coverage kind=WAR prod=11 cons=12 gap=1 storage=1 paths=1 unfenced=0 fences=loop:3
+# CHECK-NOT: unfenced=1
+# CHECK: raw-fence at=loop:2 tensor=1 action=11
+
+st.func @coverage_without_barriers() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0, access0_cross = 1 } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 1, anchor = 1, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 2, anchor = 1, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+}
+
+st.func @coverage_with_barriers() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 10, anchor = 10, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0, access0_cross = 1 } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  "st.s_barrier_signal"(-1) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_barrier_wait"(-1) { issueCycles = 1, latencyCycles = 1 }
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 11, anchor = 11, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.s_barrier_signal"(-1) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_barrier_wait"(-1) { issueCycles = 1, latencyCycles = 1 }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 12, anchor = 11, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+}
