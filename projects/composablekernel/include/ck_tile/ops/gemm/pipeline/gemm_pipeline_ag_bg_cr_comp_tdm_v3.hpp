@@ -1767,106 +1767,141 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 }
                                 __builtin_amdgcn_sched_barrier(0);
                             }
-                            // Policy::kReadAheadSplitA: the next K atom's A rows of the first half
-                            // here, the rest after the second half's WMMAs
-                            auto a_nxt0 = [&]() {
-                                if constexpr(Policy::kReadAheadSplitA)
-                                {
-                                    return rd_a_half(sp, sk, I0{});
-                                }
-                                else
-                                {
-                                    return rd_a_all(sp, sk);
-                                }
-                            }();
-                            auto sc_nxt = rd_sc(sp, sk);
-                            __builtin_amdgcn_sched_barrier(0);
-                            wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
-                            __builtin_amdgcn_sched_barrier(0);
-                            // Policy::kReadAheadBlockB: all of the next K atom's B before the
-                            // second half; otherwise its first half here, its second after
-                            auto b0_nxt = rd_b_half(sp, sk, I0{});
-                            if constexpr(Policy::kReadAheadBlockB)
+                            if constexpr(Policy::kReadAheadInterleave > 0)
                             {
+                                // SCRATCH: the next K atom's reads (A, scales, B) and this K
+                                // atom's WMMAs in one scheduling region, interleaved: one WMMA,
+                                // then kReadAheadInterleave LDS reads, until the reads run out
+                                static_assert(!kCBEarly,
+                                              "kReadAheadInterleave: no early cluster signal");
+                                auto a_nxt  = rd_a_all(sp, sk);
+                                auto sc_nxt = rd_sc(sp, sk);
+                                auto b0_nxt = rd_b_half(sp, sk, I0{});
                                 auto b1_nxt = rd_b_half(sp, sk, I1{});
-                                if constexpr(kCBEarly && kHasNext && s.value + 2 == kAtoms)
-                                {
-                                    cl_signal();
-                                }
-                                __builtin_amdgcn_sched_barrier(0);
+                                wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
                                 wmma_half(I1{}, s, a_cur, b1_cur, sc_cur);
+                                static_for<0, 2 * kHalf * kMI / Policy::kReadAheadInterleaveW, 1>{}(
+                                    [&](auto) {
+                                        __builtin_amdgcn_sched_group_barrier(
+                                            0x008, Policy::kReadAheadInterleaveW, 0);
+                                        __builtin_amdgcn_sched_group_barrier(
+                                            0x100, Policy::kReadAheadInterleave, 0);
+                                    });
+                                __builtin_amdgcn_sched_barrier(0);
+                                a_cur  = a_nxt;
+                                sc_cur = sc_nxt;
+                                b0_cur = b0_nxt;
                                 b1_cur = b1_nxt;
                             }
                             else
                             {
-                                // The late reads (B's second half; with kReadAheadSplitA, A's
-                                // too) after the second half's WMMAs, or, in the K atom before
-                                // the tile's last (whose reads are drained before the barrier),
-                                // Policy::kReadAheadLateAt WMMAs into it when that is >= 0.
-                                constexpr index_t kW = kHalf * kMI;
-                                constexpr index_t kAt =
-                                    (Policy::kReadAheadLateAt >= 0 && s.value + 2 == kAtoms)
-                                        ? (Policy::kReadAheadLateAt < kW ? Policy::kReadAheadLateAt
-                                                                         : kW)
-                                        : kW;
-                                __builtin_amdgcn_sched_barrier(0);
-                                wmma_half_range(
-                                    I1{}, s, a_cur, b1_cur, sc_cur, number<0>{}, number<kAt>{});
-                                __builtin_amdgcn_sched_barrier(0);
-                                auto b1_nxt = rd_b_half(sp, sk, I1{});
-                                auto a_nxt1 = [&]() {
+                                // Policy::kReadAheadSplitA: the next K atom's A rows of the first
+                                // half here, the rest after the second half's WMMAs
+                                auto a_nxt0 = [&]() {
                                     if constexpr(Policy::kReadAheadSplitA)
                                     {
-                                        return rd_a_half(sp, sk, I1{});
+                                        return rd_a_half(sp, sk, I0{});
                                     }
                                     else
                                     {
-                                        return 0;
+                                        return rd_a_all(sp, sk);
                                     }
                                 }();
-                                if constexpr(kCBEarly && kHasNext && s.value + 2 == kAtoms &&
-                                             !Policy::kReadAheadBlockB)
+                                auto sc_nxt = rd_sc(sp, sk);
+                                __builtin_amdgcn_sched_barrier(0);
+                                wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
+                                __builtin_amdgcn_sched_barrier(0);
+                                // Policy::kReadAheadBlockB: all of the next K atom's B before the
+                                // second half; otherwise its first half here, its second after
+                                auto b0_nxt = rd_b_half(sp, sk, I0{});
+                                if constexpr(Policy::kReadAheadBlockB)
                                 {
-                                    cl_signal();
+                                    auto b1_nxt = rd_b_half(sp, sk, I1{});
+                                    if constexpr(kCBEarly && kHasNext && s.value + 2 == kAtoms)
+                                    {
+                                        cl_signal();
+                                    }
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    wmma_half(I1{}, s, a_cur, b1_cur, sc_cur);
+                                    b1_cur = b1_nxt;
+                                }
+                                else
+                                {
+                                    // The late reads (B's second half; with kReadAheadSplitA, A's
+                                    // too) after the second half's WMMAs, or, in the K atom before
+                                    // the tile's last (whose reads are drained before the barrier),
+                                    // Policy::kReadAheadLateAt WMMAs into it when that is >= 0.
+                                    constexpr index_t kW = kHalf * kMI;
+                                    constexpr index_t kAt =
+                                        (Policy::kReadAheadLateAt >= 0 && s.value + 2 == kAtoms)
+                                            ? (Policy::kReadAheadLateAt < kW
+                                                   ? Policy::kReadAheadLateAt
+                                                   : kW)
+                                            : kW;
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    wmma_half_range(
+                                        I1{}, s, a_cur, b1_cur, sc_cur, number<0>{}, number<kAt>{});
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    auto b1_nxt = rd_b_half(sp, sk, I1{});
+                                    auto a_nxt1 = [&]() {
+                                        if constexpr(Policy::kReadAheadSplitA)
+                                        {
+                                            return rd_a_half(sp, sk, I1{});
+                                        }
+                                        else
+                                        {
+                                            return 0;
+                                        }
+                                    }();
+                                    if constexpr(kCBEarly && kHasNext && s.value + 2 == kAtoms &&
+                                                 !Policy::kReadAheadBlockB)
+                                    {
+                                        cl_signal();
+                                    }
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    wmma_half_range(I1{},
+                                                    s,
+                                                    a_cur,
+                                                    b1_cur,
+                                                    sc_cur,
+                                                    number<kAt>{},
+                                                    number<kW>{});
+                                    b1_cur = b1_nxt;
+                                    if constexpr(Policy::kReadAheadSplitA)
+                                    {
+                                        static_for<0, kMI / 2, 1>{}([&](auto j) {
+                                            a_cur(j)                           = a_nxt0[j];
+                                            a_cur(number<kMI / 2 + j.value>{}) = a_nxt1[j];
+                                        });
+                                    }
+                                    else
+                                    {
+                                        ignore = a_nxt1;
+                                    }
                                 }
                                 __builtin_amdgcn_sched_barrier(0);
-                                wmma_half_range(
-                                    I1{}, s, a_cur, b1_cur, sc_cur, number<kAt>{}, number<kW>{});
-                                b1_cur = b1_nxt;
-                                if constexpr(Policy::kReadAheadSplitA)
+                                if constexpr(Policy::kReadAheadBlockB)
                                 {
-                                    static_for<0, kMI / 2, 1>{}([&](auto j) {
-                                        a_cur(j)                           = a_nxt0[j];
-                                        a_cur(number<kMI / 2 + j.value>{}) = a_nxt1[j];
-                                    });
+                                    if constexpr(Policy::kReadAheadSplitA)
+                                    {
+                                        auto a_nxt1 = rd_a_half(sp, sk, I1{});
+                                        static_for<0, kMI / 2, 1>{}([&](auto j) {
+                                            a_cur(j)                           = a_nxt0[j];
+                                            a_cur(number<kMI / 2 + j.value>{}) = a_nxt1[j];
+                                        });
+                                    }
+                                    else
+                                    {
+                                        a_cur = a_nxt0;
+                                    }
                                 }
-                                else
-                                {
-                                    ignore = a_nxt1;
-                                }
-                            }
-                            __builtin_amdgcn_sched_barrier(0);
-                            if constexpr(Policy::kReadAheadBlockB)
-                            {
-                                if constexpr(Policy::kReadAheadSplitA)
-                                {
-                                    auto a_nxt1 = rd_a_half(sp, sk, I1{});
-                                    static_for<0, kMI / 2, 1>{}([&](auto j) {
-                                        a_cur(j)                           = a_nxt0[j];
-                                        a_cur(number<kMI / 2 + j.value>{}) = a_nxt1[j];
-                                    });
-                                }
-                                else
+                                else if constexpr(!Policy::kReadAheadSplitA)
                                 {
                                     a_cur = a_nxt0;
                                 }
+                                sc_cur = sc_nxt;
+                                b0_cur = b0_nxt;
                             }
-                            else if constexpr(!Policy::kReadAheadSplitA)
-                            {
-                                a_cur = a_nxt0;
-                            }
-                            sc_cur = sc_nxt;
-                            b0_cur = b0_nxt;
                         }
                     });
                 };

@@ -190,6 +190,21 @@ struct ReadAheadPersistBlockBIdsPolicy : ReadAheadPersistBlockBPolicy
 {
     [[maybe_unused]] static constexpr bool kExpPersistAsmIds = true;
 };
+#if defined(EX55_EXPERT)
+// SCRATCH, the _expert executable only (built with -mllvm --amdgpu-expert-scheduling-mode: the
+// compiler places the VALU dependency waits, s_wait_alu, and the wave runs without the hardware's
+// interlocks): -policy=readahead_staged_il and readahead_persist_bb_il, the next K atom's LDS reads
+// interleaved one per WMMA (kReadAheadInterleave). Without expert scheduling the interleave
+// stalls on the interlocks.
+struct ReadAheadStagedIlPolicy : ReadAheadStagedPolicy
+{
+    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadInterleave = 1;
+};
+struct ReadAheadPersistBlockBIlPolicy : ReadAheadPersistBlockBPolicy
+{
+    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadInterleave = 1;
+};
+#endif
 // -policy=readahead_anyk_nopf: as above, with cluster barriers (early signal).
 struct ReadAheadAnyKNoPrefetchPolicy : ReadAheadStagedPolicy
 {
@@ -988,6 +1003,11 @@ int dispatch_policy(const ck_tile::ArgParser& arg)
     EX55_TUNED("readahead_persist_ids", ReadAheadPersistIdsPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
     EX55_TUNED(
         "readahead_persist_bb_ids", ReadAheadPersistBlockBIdsPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
+#if defined(EX55_EXPERT)
+    EX55_TUNED("readahead_staged_il", ReadAheadStagedIlPolicy, 256, 256, 256, 2, 4, 2, 4, 8)
+    EX55_TUNED(
+        "readahead_persist_bb_il", ReadAheadPersistBlockBIlPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
+#endif
 #undef EX55_TUNED
     std::printf("unsupported -policy=%s -tile=%s -cluster=%s (see the header)\n",
                 policy.c_str(),
