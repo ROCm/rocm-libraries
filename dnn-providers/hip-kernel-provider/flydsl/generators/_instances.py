@@ -1557,8 +1557,8 @@ SDPA_CDNA_DECODE_TIERS: dict[str, dict[tuple[int, int], tuple[CdnaTier, ...]]] =
                     waves_per_eu=1 if arch == "gfx950" else 0,
                     split_kv=1,
                     pack_gqa=1,
-                    kv_gpfetch=0,
-                    k_chunk=128,
+                    kv_gpfetch=1 if arch == "gfx950" else 0,
+                    k_chunk=0 if arch == "gfx950" else 128,
                     prefer=("seq_q", 0, SDPA_CDNA_DECODE_SEQ_Q),
                 ),
             )
@@ -2381,10 +2381,13 @@ def _sdpa_cdna_rows(arch: str) -> list[Instance]:
                     plain = PRIORITY_SDPA_CDNA_COMPANION - companion_index
                     special = PRIORITY_SDPA_CDNA_COMPANION_SPECIALIZED - companion_index
                 if tier.split_kv:
+                    decode_index = sum(
+                        1 for t in tiers[:index] if t is not None and t.split_kv
+                    )
                     plain = (
                         PRIORITY_SDPA_CDNA_DEFAULT_SPECIALIZED
                         if head_dim == 512
-                        else PRIORITY_SDPA_CDNA_DECODE
+                        else PRIORITY_SDPA_CDNA_DECODE - decode_index
                     )
                 variants = [(0, 1, plain)] if tier.any_diagonal else []
                 if tier.kv_aligned and not causal:
@@ -2465,7 +2468,7 @@ def _sdpa_cdna_rows(arch: str) -> list[Instance]:
                         causal,
                         0,
                         tier,
-                        PRIORITY_SDPA_CDNA_DECODE - 1,
+                        PRIORITY_SDPA_CDNA_DECODE - 2,
                         0,
                         1,
                         head_dim_v=bucket,
@@ -2833,7 +2836,7 @@ SDPA_CDNA_FAMILY_CONSTANTS = {
 }
 # The decode objects' rule preferred them over the prefill objects for short queries;
 # another engine's objects now, so it is dropped rather than restored.
-_SDPA_CDNA_DECODE_DROPPED = ("block_n", "prefer_feature", "prefer_min", "prefer_max")
+_SDPA_CDNA_DECODE_DROPPED = ("prefer_feature", "prefer_min", "prefer_max")
 
 
 def _sdpa_cdna_family(arch: str, op: str, belongs) -> list[Instance]:

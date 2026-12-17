@@ -10421,13 +10421,21 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
         p.seqLenKv = 1024;
         EXPECT_EQ(candidateSplits(p, decode64, 256, 1, 1023, NO_WINDOW), 1);
     }
-    // 9. Narrow decode (Sq=1, blockM=32) uses 32-key split tiles and raises cap to 64 when
-    //    totalGrid < CU.
+    // 9. Narrow decode (Sq=1, blockM=32) uses effectiveSplitTile (128 on D=128 causal=1
+    //    N128, blockN otherwise) and raises cap to 64 when totalGrid <= CU.
     {
-        const CdnaTile decode32{false, 32, true, true, 1, 0};
+        const CdnaTile decode32{false, 32, true, true, 1, 0, 0, 32, false};
         SdpaProblem p{
             6, 4, 1, 1, 1, 1042, 256, 256, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
         EXPECT_EQ(candidateSplits(p, decode32, 304, 1, 1041, NO_WINDOW), 33);
+        SdpaProblem d128{
+            6, 4, 1, 1, 1, 1042, 128, 128, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
+        EXPECT_EQ(candidateSplits(d128, decode32, 304, 1, 1041, NO_WINDOW), 9);
+        EXPECT_EQ(candidateSplits(d128, decode32, 304, 0, 1041, NO_WINDOW), 33);
+        const CdnaTile decode32Bucket{false, 32, true, true, 1, 0, 0, 64, true};
+        SdpaProblem d32{
+            6, 4, 1, 1, 1, 48, 32, 32, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
+        EXPECT_EQ(candidateSplits(d32, decode32Bucket, 304, 1, 47, NO_WINDOW), 1);
         SdpaProblem longKv{
             1, 16, 1, 1, 1, 3841, 64, 64, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
         EXPECT_EQ(candidateSplits(longKv, decode32, 304, 1, 3840, NO_WINDOW), 64);
@@ -10436,36 +10444,65 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
 
 TEST(TestFlydslSdpaCdnaScore, DecodePrefersNarrowTileWhenPackedQueryFitsIn32Rows)
 {
-    using flydsl_sdpa_cdna::decodeScore;
+    auto makeDecode
+        = [](int64_t headDim, int64_t blockM, int64_t blockN, int64_t qkMask, int priority) {
+              auto kernel
+                  = makeCdnaKernel("decode", headDim, 1, "bf16", blockM, 0, 1, 0, headDim, qkMask);
+              kernel.metadata["block_n"] = blockN;
+              kernel.priority = priority;
+              return kernel;
+          };
 
-    const auto decode32 = makeCdnaKernel("decode", 128, 1, "bf16", 32);
-    const auto decode64 = makeCdnaKernel("decode", 128, 1, "bf16", 64);
+    const auto decode64 = makeDecode(64, 64, 64, 0, 90);
+    const auto decode32 = makeDecode(64, 32, 32, 0, 89);
+    const auto decodeQkm1 = makeDecode(64, 32, 64, 1, 88);
 
-    // Sq=1, gqa=8 -> packedQ=8 <= 32: narrow block_m=32 outranks block_m=64.
+    // Sq=4, gqa=8 -> packedQ=32 <= 32: exact bm=32 bn=32 beats bm=64 and qkm1.
     {
         auto spec = cdnaSpec();
+        spec.headDim = 64;
         spec.batch = 4;
         spec.heads = 32;
         spec.kvHeads = 4;
+        spec.seqLenQ = 4;
+        spec.seqLenKv = 1024;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const double s32 = scoreCdnaKernel(fixture.context(), decode32);
+        const double s64 = scoreCdnaKernel(fixture.context(), decode64);
+        const double sQkm1 = scoreCdnaKernel(fixture.context(), decodeQkm1);
+        EXPECT_GT(s32, s64);
+        EXPECT_GT(s32, sQkm1);
+    }
+    // Sq=1, gqa=33 -> packedQ=33 > 32: bm=64 outranks bm=32.
+    {
+        auto spec = cdnaSpec();
+        spec.headDim = 64;
+        spec.batch = 4;
+        spec.heads = 33;
+        spec.kvHeads = 1;
         spec.seqLenQ = 1;
         spec.seqLenKv = 1024;
         spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
         const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
-        EXPECT_GT(decodeScore(fixture.context(), decode32),
-                  decodeScore(fixture.context(), decode64));
+        EXPECT_GT(scoreCdnaKernel(fixture.context(), decode64),
+                  scoreCdnaKernel(fixture.context(), decode32));
     }
-    // Sq=8, gqa=8 -> packedQ=64 > 32: block_m=64 outranks block_m=32.
+    // Exact d512 (priority 110) beats d768 qkm1 (priority 100) on D=512.
     {
+        const auto exact512 = makeDecode(512, 64, 64, 0, 110);
+        const auto bucket768 = makeDecode(768, 64, 64, 1, 100);
         auto spec = cdnaSpec();
-        spec.batch = 4;
-        spec.heads = 32;
-        spec.kvHeads = 4;
-        spec.seqLenQ = 8;
+        spec.headDim = 512;
+        spec.batch = 2;
+        spec.heads = 8;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
         spec.seqLenKv = 1024;
         spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
         const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
-        EXPECT_GT(decodeScore(fixture.context(), decode64),
-                  decodeScore(fixture.context(), decode32));
+        EXPECT_GT(scoreCdnaKernel(fixture.context(), exact512),
+                  scoreCdnaKernel(fixture.context(), bucket768));
     }
 }
 

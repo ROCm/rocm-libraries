@@ -1395,6 +1395,8 @@ struct CdnaTile
     int64_t dvTile = 0;
     /// Explicit workgroup thread count when it differs from blockM * THREADS_PER_ROW (0 = default).
     int64_t blockThreads = 0;
+    int64_t blockN = SPLIT_TILE;
+    bool qkMask = false;
 };
 
 inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, CdnaFamily family)
@@ -1432,20 +1434,33 @@ inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, Cdn
         }
         dvTile = *headDimV / *dvSplit;
     }
+    const auto blockN = integerMetadata(kernel, BLOCK_N_FIELD);
+    if(blockN.has_value() && *blockN <= 0)
+    {
+        return std::nullopt;
+    }
+    const int64_t resolvedBlockN = blockN.value_or(SPLIT_TILE);
+    const bool qkMask = integerMetadata(kernel, QK_MASK_FIELD).value_or(0) != 0;
     int64_t blockThreads = 0;
     if(*splitKv == 0 && *dvSplit == 1 && (*blockM == 32 || *blockM == 64) && *packGqa == 0
        && integerMetadata(kernel, HEAD_DIM_FIELD).value_or(0) == 512
-       && integerMetadata(kernel, HEAD_DIM_V_FIELD).value_or(0) == 512
-       && integerMetadata(kernel, BLOCK_N_FIELD).value_or(64) == 32
-       && integerMetadata(kernel, QK_MASK_FIELD).value_or(0) == 0
-       && integerMetadata(kernel, HAS_BIAS_FIELD).value_or(0) == 0
+       && integerMetadata(kernel, HEAD_DIM_V_FIELD).value_or(0) == 512 && resolvedBlockN == 32
+       && !qkMask && integerMetadata(kernel, HAS_BIAS_FIELD).value_or(0) == 0
        && integerMetadata(kernel, HAS_SINK_FIELD).value_or(0) == 0
        && integerMetadata(kernel, HAS_DROPOUT_FIELD).value_or(0) == 0
        && stringMetadata(kernel, DTYPE_FIELD).value_or("") != "f32")
     {
         blockThreads = (*blockM / 16) * 64;
     }
-    return CdnaTile{false, *blockM, *splitKv == 1, *packGqa == 1, *dvSplit, dvTile, blockThreads};
+    return CdnaTile{false,
+                    *blockM,
+                    *splitKv == 1,
+                    *packGqa == 1,
+                    *dvSplit,
+                    dvTile,
+                    blockThreads,
+                    resolvedBlockN,
+                    qkMask};
 }
 
 /// Work-items per workgroup: blockM rows, each served by a fixed thread count per kernel family
@@ -1541,9 +1556,13 @@ inline int64_t candidateSplits(const SdpaProblem& problem,
         effectiveKvLen
             = std::clamp(std::min(problem.seqLenKv, maxKey), int64_t{1}, problem.seqLenKv);
     }
-    const int64_t splitTile
-        = (problem.seqLenQ == 1 && tile.blockM == 32 && problem.headDim != 512) ? 32 : SPLIT_TILE;
-    const int64_t minKvForSplit = (problem.seqLenQ == 1 && windowLo == NO_WINDOW) ? splitTile : 128;
+    const int64_t effectiveSplitTile
+        = (causal != 0 && problem.headDim == 128 && problem.headDimV == 128 && !tile.qkMask
+           && tile.dvSplit == 1)
+              ? 128
+              : tile.blockN;
+    const int64_t minKvForSplit
+        = (problem.seqLenQ == 1 && windowLo == NO_WINDOW) ? effectiveSplitTile : 128;
     if(effectiveKvLen <= minKvForSplit)
     {
         return 1;
@@ -1567,9 +1586,9 @@ inline int64_t candidateSplits(const SdpaProblem& problem,
     }
     const int64_t units = cu * wgPerCu;
     const int64_t byDevice = std::max<int64_t>(1, units / totalGrid);
-    const int64_t tiles = (effectiveKvLen + splitTile - 1) / splitTile;
+    const int64_t tiles = (effectiveKvLen + effectiveSplitTile - 1) / effectiveSplitTile;
     const int64_t minTiles
-        = (problem.seqLenQ == 1 && totalGrid < cu)
+        = (problem.seqLenQ == 1 && totalGrid <= cu)
               ? 1
               : ((problem.seqLenQ == 1 && effectiveKvLen < 512) ? 2 : SPLIT_MIN_TILES);
     const int64_t byWork = std::max<int64_t>(1, tiles / minTiles);
@@ -1983,16 +2002,27 @@ inline double decodeScore(const MatchContext& context, const KernelDefinition& k
     }
     const auto problem = problemFor(*q, *k, findTensor(context, attributes->v_tensor_uid()));
     const auto tile = candidateTile(kernel, CdnaFamily::DECODE);
-    if(!tile.has_value() || problem.headDim == 512)
+    if(!tile.has_value())
+    {
+        return score;
+    }
+    if(tile->qkMask)
+    {
+        const int64_t width
+            = std::max<int64_t>(integerMetadata(kernel, HEAD_DIM_FIELD).value_or(0), 1);
+        score -= static_cast<double>(width) * (PREFERRED_BONUS * 2.0);
+    }
+    if(problem.headDim == 512)
     {
         return score;
     }
     const int64_t gqa = problem.numHeads / std::max<int64_t>(1, problem.numKvHeads);
     const auto packedQ = checkedProduct({problem.seqLenQ, gqa});
     const bool preferNarrow = packedQ.has_value() && *packedQ <= 32;
-    if((preferNarrow && tile->blockM == 32) || (!preferNarrow && tile->blockM >= 64))
+    if((preferNarrow && tile->blockM == 32 && tile->blockN == 32 && !tile->qkMask)
+       || (!preferNarrow && tile->blockM >= 64))
     {
-        score += static_cast<double>(PREFER_BONUS);
+        score += PREFERRED_BONUS;
     }
     return score;
 }
