@@ -45,6 +45,8 @@ Documentation for rocFFT is available at
 * Fixed `rocfft_plan_create` accepting lengths, batch, strides or distances for which the size in bytes of an input
   or output buffer (or of a field brick's buffer) cannot be represented. It now returns
   `rocfft_status_invalid_arg_value`.
+* Fixed `rocfft_plan_description_set_comm` modifying the plan description when the call fails,
+  which caused subsequent single-process `rocfft_plan_create` calls using the same description to fail.
 
 ### Known issues
 
