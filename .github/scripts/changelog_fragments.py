@@ -180,9 +180,15 @@ def render_pr_body(project_name, items, repo=None, token=None):
                 pr_num = int(number[1])
         if not summary:
             first_line = text.splitlines()[0]
-            summary = first_line[2:].strip() if first_line.startswith("* ") else first_line.strip()
+            summary = (
+                first_line[2:].strip()
+                if first_line.startswith("* ")
+                else first_line.strip()
+            )
         key = (0, pr_num, "") if pr_num is not None else (1, 0, path.name)
-        entry = grouped.setdefault(key, {"pr": pr_num, "sections": set(), "summary": summary})
+        entry = grouped.setdefault(
+            key, {"pr": pr_num, "sections": set(), "summary": summary}
+        )
         entry["sections"].add(section)
 
     rows = []
