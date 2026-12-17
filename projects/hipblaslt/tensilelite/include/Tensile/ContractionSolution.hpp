@@ -695,7 +695,7 @@ namespace TensileLite
         size_t threadsPerWorkGroup() const;
         // StreamK::Dynamic::computeSplit() for this solution, problem and hardware.
         // Every consumer of the dynamic decomposition calls it, so they agree.
-        // Handwritten kernels (handwrittenCustomKernel()) keep every tile whole.
+        // Handwritten kernels (isHandwrittenCustomKernel()) keep every tile whole.
         StreamK::Dynamic::KernelArguments streamKDynamicDecomposition(Problem const&  problem,
                                                                       Hardware const& hardware,
                                                                       size_t          tiles) const;
@@ -1200,7 +1200,7 @@ namespace TensileLite
         // opposed to a Tensile-generated one that merely carries customKernel
         // metadata. Public because hipBLASLt's dispatch layer needs it to tell
         // the two apart when sizeMapping alone cannot (tensile_host.cpp).
-        bool handwrittenCustomKernel() const;
+        bool isHandwrittenCustomKernel() const;
 
         // True for a hand-written custom kernel launched on rocRoller's Stream-K
         // grid: one whose grid or workspace is RocRollerStreamK, or that reads

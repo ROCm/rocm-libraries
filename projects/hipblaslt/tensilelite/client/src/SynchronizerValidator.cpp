@@ -129,7 +129,7 @@ namespace TensileLite
                                         || ck.workspaceType == CustomWorkspaceType::StreamKWithReduction
                                         || solution->usesRocRollerStreamK();
             bool const  mbsk             = sm.globalAccumulation == 3 || sm.adaptiveGemmGSUA == 1;
-            bool const  handwritten      = !ck.name.empty() && !ck.generated;
+            bool const  handwritten      = solution->isHandwrittenCustomKernel();
             bool const  customArg
                 = handwritten
                   && std::any_of(ck.args.begin(), ck.args.end(), [](CustomArgDefinition const& a) {
