@@ -265,8 +265,9 @@ mod tests {
         assert_eq!(both(Opc::VDual), (true, false));
         assert_eq!(both(Opc::Copy), (false, false));
         for op in Gfx9Op::ALL {
-            // `KEEP_ALIVE` and `WAIT_RELEASE` are the gfx9 back end's own pseudos (dropped before encoding).
-            let gfx950 = op != Gfx9Op::KeepAlive && op != Gfx9Op::WaitRelease;
+            // `KEEP_ALIVE` and `WAIT_RELEASE` are the gfx9 back end's own pseudos (dropped before encoding). `SJumpTable`
+            // is a pseudo the encoder expands (`gfx9::asm`), which the fusion rules never read.
+            let gfx950 = !matches!(op, Gfx9Op::KeepAlive | Gfx9Op::WaitRelease | Gfx9Op::SJumpTable);
             assert_eq!(both(Opc::Gfx9(op)), (false, gfx950), "{op:?}");
         }
     }

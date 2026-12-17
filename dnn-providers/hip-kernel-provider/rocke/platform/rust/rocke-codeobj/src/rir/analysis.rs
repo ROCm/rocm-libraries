@@ -223,7 +223,7 @@ pub fn classify(kernel: &Kernel) -> Vec<bool> {
         // Plain ops in a tight loop; control flow below.
         let mut control = None;
         for op in top.ops.by_ref() {
-            if matches!(op.kind, OpKind::For | OpKind::If | OpKind::IfElse) {
+            if matches!(op.kind, OpKind::For | OpKind::If | OpKind::IfElse | OpKind::IndexSwitch) {
                 control = Some(op);
                 break;
             }
@@ -257,7 +257,7 @@ pub fn classify(kernel: &Kernel) -> Vec<bool> {
                     if let Some(next) = op.regions.get(k + 1) {
                         let written = parent.written;
                         stack.push(Frame { ops: next.ops.iter(), written, exit: Exit::Branch(op, k + 1) });
-                    } else if op.kind == OpKind::IfElse {
+                    } else if matches!(op.kind, OpKind::IfElse | OpKind::IndexSwitch) {
                         // Every branch is done: a result is uniform when the condition is and each branch yields it uniform.
                         let cond = op.operands.first().is_some_and(|c| u(&uniform, c));
                         for (i, &result) in op.results.iter().enumerate() {
@@ -317,7 +317,7 @@ pub fn classify(kernel: &Kernel) -> Vec<bool> {
             carried_edges(op, &mut edges);
             bound_edges(op, &mut edges);
         }
-        OpKind::If | OpKind::IfElse => branch_edges(op, &mut edges),
+        OpKind::If | OpKind::IfElse | OpKind::IndexSwitch => branch_edges(op, &mut edges),
         _ => {
             if let Rule::Inputs(inputs) = uniform_rule(kernel, op, false) {
                 for &result in &op.results {
@@ -461,7 +461,7 @@ fn walk_loops_and_branches<'a>(region: &'a Region, mut f: impl FnMut(&'a Op)) {
         f(op);
         match op.kind {
             OpKind::For => stack.extend(op.regions.first().map(|r| r.ops.iter())),
-            OpKind::If | OpKind::IfElse => stack.extend(op.regions.iter().rev().map(|r| r.ops.iter())),
+            OpKind::If | OpKind::IfElse | OpKind::IndexSwitch => stack.extend(op.regions.iter().rev().map(|r| r.ops.iter())),
             _ => {}
         }
     }
@@ -590,7 +590,7 @@ pub fn canonical_f32(kernel: &Kernel, facts: &Facts) -> Vec<bool> {
         // Plain ops in a tight loop; control flow below.
         let mut control = None;
         for op in ops.by_ref() {
-            if matches!(op.kind, OpKind::For | OpKind::If | OpKind::IfElse) {
+            if matches!(op.kind, OpKind::For | OpKind::If | OpKind::IfElse | OpKind::IndexSwitch) {
                 control = Some(op);
                 break;
             }
@@ -648,7 +648,7 @@ pub fn canonical_f32(kernel: &Kernel, facts: &Facts) -> Vec<bool> {
     let mut edges = Vec::new();
     walk_loops_and_branches(&kernel.body, |op| match op.kind {
         OpKind::For => carried_edges(op, &mut edges),
-        OpKind::If | OpKind::IfElse => branch_edges(op, &mut edges),
+        OpKind::If | OpKind::IfElse | OpKind::IndexSwitch => branch_edges(op, &mut edges),
         _ => {
             if let Rule::Inputs(inputs) = canonical_rule(kernel, facts, op) {
                 for &result in &op.results {

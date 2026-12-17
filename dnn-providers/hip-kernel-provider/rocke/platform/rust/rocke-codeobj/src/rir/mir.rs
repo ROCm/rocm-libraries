@@ -295,6 +295,10 @@ impl<const N: usize> std::fmt::Debug for Opnds<N> {
     }
 }
 
+/// The `scf.index_switch` computed jump (gfx9): a branch to the first of its entries, `mods` of them, one block each
+/// (`imm` is that block, `mods` the count). Its successors are the entries; it encodes to the jump, not a branch.
+pub const JUMP_TABLE: Opc = Opc::Gfx9(crate::target::gfx9::gen_isa::Gfx9Op::SJumpTable);
+
 pub type Defs = Opnds<2>;
 /// Five: gfx950's block-scaled MFMA reads A, B, C and its A and B scales.
 pub type Uses = Opnds<5>;
@@ -445,6 +449,9 @@ impl MFunc {
     pub fn successors(&self, block: usize) -> Vec<usize> {
         let mut out = Vec::new();
         let insts = &self.blocks[block].insts;
+        if let Some(last) = insts.last().filter(|i| i.op == JUMP_TABLE) {
+            return (last.imm as usize..last.imm as usize + last.mods as usize).collect();
+        }
         let mut falls_through = true;
         if let Some(last) = insts.last() {
             if last.op == Opc::SEndpgm {

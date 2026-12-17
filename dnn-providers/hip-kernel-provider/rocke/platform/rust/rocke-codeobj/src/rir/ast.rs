@@ -257,6 +257,8 @@ pub enum OpKind {
     For,
     If,
     IfElse,
+    /// `scf.index_switch`: a uniform multi-way branch on an i32 index; see `Op::index_switch_cases`.
+    IndexSwitch,
     Yield,
     Return,
     // integer / float arithmetic
@@ -566,6 +568,7 @@ impl OpKind {
             "scf.for" => OpKind::For,
             "scf.if" => OpKind::If,
             "scf.if_else" => OpKind::IfElse,
+            "scf.index_switch" => OpKind::IndexSwitch,
             "scf.yield" => OpKind::Yield,
             "cf.return" => OpKind::Return,
             "arith.constant" => OpKind::Constant,
@@ -768,6 +771,7 @@ impl OpKind {
             OpKind::For
                 | OpKind::If
                 | OpKind::IfElse
+                | OpKind::IndexSwitch
                 | OpKind::Yield
                 | OpKind::Return
                 | OpKind::GlobalLoad
@@ -972,6 +976,14 @@ impl Op {
             Some(Attr::Bool(value)) => Some(*value),
             _ => None,
         }
+    }
+
+    /// `scf.index_switch {num_cases = k, default = b}`: its case count `k` and whether a default region follows
+    /// the cases. Region `i < k` runs for index `i`; any other index runs the default region, or the last case
+    /// when there is none (the index is clamped, so the op always runs one region).
+    pub fn index_switch_cases(&self) -> Option<(usize, bool)> {
+        let cases = usize::try_from(self.int_attr("num_cases")?).ok().filter(|&k| k >= 1)?;
+        Some((cases, self.bool_attr("default").unwrap_or(false)))
     }
 
     /// The register file of an identity pin, `'v'` or `'s'`: a

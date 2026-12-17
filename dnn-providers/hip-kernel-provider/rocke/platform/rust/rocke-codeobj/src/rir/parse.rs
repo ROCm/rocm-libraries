@@ -890,11 +890,13 @@ pub(super) fn for_args(op: &Op, results: usize) -> Result<(String, Vec<(String, 
     Ok((iv_name, iter_args))
 }
 
-/// Number of regions an op of `kind` must have.
-pub(super) fn expected_regions(kind: OpKind) -> usize {
-    match kind {
+/// Number of regions an op must have: one for an `scf.for` or `scf.if`, two for an `scf.if_else`, and the cases
+/// and default of an `scf.index_switch` (0 when its attributes are missing: validation refuses it).
+pub(super) fn expected_regions(op: &Op) -> usize {
+    match op.kind {
         OpKind::For | OpKind::If => 1,
         OpKind::IfElse => 2,
+        OpKind::IndexSwitch => op.index_switch_cases().map_or(0, |(cases, default)| cases + default as usize),
         _ => 0,
     }
 }
@@ -1377,7 +1379,7 @@ impl<'a> Parser<'a> {
             op.results.push(self.names.define(name, ty));
         }
         self.pending.truncate(open.pending);
-        let expected = expected_regions(op.kind);
+        let expected = expected_regions(op);
         if op.regions.len() != expected {
             return Err(err(format!(
                 "{} expects {expected} region(s), found {}",
@@ -1855,7 +1857,7 @@ mod tests {
                 op.results.push(self.names.define(name, ty));
             }
             self.pending.truncate(open.pending);
-            let expected = expected_regions(op.kind);
+            let expected = expected_regions(op);
             if op.regions.len() != expected {
                 return Err(err(format!(
                     "{} expects {expected} region(s), found {}",
