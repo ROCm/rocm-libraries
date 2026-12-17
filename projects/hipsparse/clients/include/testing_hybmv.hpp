@@ -287,26 +287,20 @@ void testing_hybmv(Arguments argus)
         double gflop_count = spmv_gflop_count(y_size, nnz, h_beta != make_DataType<T>(0.0));
         double gpu_gflops  = get_gpu_gflops(gpu_time_used, gflop_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::transA,
-                            transA,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::partition,
-                            hipsparse_partition2string(part),
-                            display_key_t::ell_width,
-                            user_ell_width,
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::hybmv,
+                                            {{p::M, m},
+                                             {p::N, n},
+                                             {p::alpha, h_alpha},
+                                             {p::beta, h_beta},
+                                             {p::ell_width, user_ell_width}},
+                                            display_key_t::nnz,
+                                            nnz,
+                                            display_key_t::gflops,
+                                            gpu_gflops,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

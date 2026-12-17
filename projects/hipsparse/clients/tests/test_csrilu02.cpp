@@ -25,14 +25,5 @@
 #include "testing_csrilu02.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 13000)
-TEST_ROUTINE(csrilu02,
-             precond,
-             arg.M,
-             arg.numericboost,
-             arg.boosttol,
-             arg.boostval,
-             arg.boostvali,
-             arg.dirA,
-             arg.solve_policy,
-             arg.baseA);
+TEST_ROUTINE(csrilu02, precond, arg, hipsparse_parameters::csrilu02.fields);
 #endif

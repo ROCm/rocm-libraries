@@ -24,19 +24,5 @@
 #include "test.hpp"
 #include "testing_spsm_csc.hpp"
 
-TEST_ROUTINE_WITH_CONFIG(spsm_csc,
-                         generic,
-                         hipsparse_test_config_ijt,
-                         arg.M,
-                         arg.N,
-                         arg.K,
-                         arg.alpha,
-                         arg.alphai,
-                         arg.transA,
-                         arg.transB,
-                         arg.orderB,
-                         arg.orderC,
-                         arg.diag_type,
-                         arg.fill_mode,
-                         arg.baseA,
-                         arg.spsm_alg);
+TEST_ROUTINE_WITH_CONFIG(
+    spsm_csc, generic, hipsparse_test_config_ijt, arg, hipsparse_parameters::cscsm.fields);

@@ -25,17 +25,5 @@
 #include "testing_bsrsv2.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 13000)
-TEST_ROUTINE(bsrsv2,
-             level2,
-             arg.M,
-             arg.block_dim,
-             arg.alpha,
-             arg.alphai,
-             arg.diag_type,
-             arg.fill_mode,
-             arg.solve_policy,
-             arg.transA,
-             arg.dirA,
-             arg.baseA,
-             arg.graph_test);
+TEST_ROUTINE(bsrsv2, level2, arg, hipsparse_parameters::bsrsv2.fields);
 #endif

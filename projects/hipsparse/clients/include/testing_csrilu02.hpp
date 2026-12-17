@@ -355,16 +355,16 @@ void testing_csrilu02(Arguments argus)
         double gbyte_count = csrilu0_gbyte_count<T>(m, nnz);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::solve_policy,
-                            hipsparse_solvepolicy2string(policy),
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::csrilu02,
+                                            {{p::M, m}, {p::boostval, boost_val}},
+                                            display_key_t::nnz,
+                                            nnz,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2025 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2025-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -23,6 +23,7 @@
 * ************************************************************************ */
 #pragma once
 
+#include "hipsparse_routine_parameters.hpp"
 #include "hipsparse_test_enum.hpp"
 
 template <typename T>
@@ -92,4 +93,21 @@ inline void hipsparse_test_name_suffix_generator(std::ostream& s, T item, R... r
 {
     hipsparse_test_name_suffix_generator_print(s, item);
     hipsparse_test_name_suffix_generator_remain(s, remains...);
+}
+
+// Test names use the original argument dimensions and separate real/imaginary
+// components, even when the benchmark loads a file or uses a real compute type.
+inline void hipsparse_test_name_suffix_generator(std::ostream&              s,
+                                                 const Arguments&           arg,
+                                                 hipsparse_parameters::list fields)
+{
+    const char* delimiter = "";
+    for(const auto& field : fields)
+    {
+        if(!field.get)
+            continue;
+        s << delimiter;
+        std::visit([&](auto value) { s << value; }, field.get(arg));
+        delimiter = "_";
+    }
 }

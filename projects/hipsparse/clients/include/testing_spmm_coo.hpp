@@ -459,26 +459,19 @@ void testing_spmm_coo(Arguments argus)
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::K,
-                            k,
-                            display_key_t::nnzA,
-                            nnz_A,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::algorithm,
-                            hipsparse_spmmalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(
+            argus,
+            p::coomm,
+            {{p::M, m}, {p::N, n}, {p::K, k}, {p::alpha, h_alpha}, {p::beta, h_beta}},
+            display_key_t::nnzA,
+            nnz_A,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 
 #endif

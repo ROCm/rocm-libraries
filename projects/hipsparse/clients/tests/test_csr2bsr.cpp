@@ -24,4 +24,4 @@
 #include "test.hpp"
 #include "testing_csr2bsr.hpp"
 
-TEST_ROUTINE(csr2bsr, conversion, arg.M, arg.N, arg.block_dim, arg.baseA, arg.baseB, arg.dirA);
+TEST_ROUTINE(csr2bsr, conversion, arg, hipsparse_parameters::csr2bsr.fields);

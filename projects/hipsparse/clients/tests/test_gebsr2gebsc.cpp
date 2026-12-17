@@ -24,11 +24,4 @@
 #include "test.hpp"
 #include "testing_gebsr2gebsc.hpp"
 
-TEST_ROUTINE(gebsr2gebsc,
-             conversion,
-             arg.M,
-             arg.N,
-             arg.row_block_dimA,
-             arg.col_block_dimA,
-             arg.action,
-             arg.baseA);
+TEST_ROUTINE(gebsr2gebsc, conversion, arg, hipsparse_parameters::gebsr2gebsc.fields);

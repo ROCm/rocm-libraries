@@ -24,4 +24,4 @@
 #include "test.hpp"
 #include "testing_gtsv2_strided_batch.hpp"
 
-TEST_ROUTINE(gtsv2_strided_batch, precond, arg.M, arg.batch_count);
+TEST_ROUTINE(gtsv2_strided_batch, precond, arg, hipsparse_parameters::gtsv2_strided_batch.fields);

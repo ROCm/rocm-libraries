@@ -25,15 +25,5 @@
 #include "testing_bsrilu02.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 13000)
-TEST_ROUTINE(bsrilu02,
-             precond,
-             arg.M,
-             arg.block_dim,
-             arg.numericboost,
-             arg.boosttol,
-             arg.boostval,
-             arg.boostvali,
-             arg.dirA,
-             arg.solve_policy,
-             arg.baseA);
+TEST_ROUTINE(bsrilu02, precond, arg, hipsparse_parameters::bsrilu02.fields);
 #endif

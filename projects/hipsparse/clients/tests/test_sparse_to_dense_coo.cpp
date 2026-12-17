@@ -27,8 +27,5 @@
 TEST_ROUTINE_WITH_CONFIG(sparse_to_dense_coo,
                          generic,
                          hipsparse_test_config_it,
-                         arg.M,
-                         arg.N,
-                         arg.orderA,
-                         arg.baseA,
-                         arg.sparse2dense_alg);
+                         arg,
+                         hipsparse_parameters::coo2dense.fields);

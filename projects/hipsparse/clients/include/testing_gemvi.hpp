@@ -166,7 +166,6 @@ void testing_gemvi(Arguments argus)
     T                    beta     = argus.get_beta<T>();
     hipsparseOperation_t trans    = argus.transA;
     hipsparseIndexBase_t idxBase  = argus.baseA;
-    std::string          filename = argus.filename;
 
     int lda = m;
 
@@ -310,24 +309,16 @@ void testing_gemvi(Arguments argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::trans,
-                            hipsparse_operation2string(trans),
-                            display_key_t::alpha,
-                            alpha,
-                            display_key_t::beta,
-                            beta,
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::gemvi,
+                                            {{p::alpha, alpha}, {p::beta, beta}},
+                                            display_key_t::gflops,
+                                            gpu_gflops,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 
 #endif

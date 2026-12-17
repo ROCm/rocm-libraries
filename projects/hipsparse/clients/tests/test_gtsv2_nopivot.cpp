@@ -24,4 +24,4 @@
 #include "test.hpp"
 #include "testing_gtsv2_nopivot.hpp"
 
-TEST_ROUTINE(gtsv2_nopivot, precond, arg.M, arg.N);
+TEST_ROUTINE(gtsv2_nopivot, precond, arg, hipsparse_parameters::gtsv2_nopivot.fields);

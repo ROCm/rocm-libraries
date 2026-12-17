@@ -623,22 +623,20 @@ void testing_gebsr2gebsc(Arguments argus)
             = gebsr2gebsc_gbyte_count<T>(mb, nb, nnzb, row_block_dim, col_block_dim, action);
         double gpu_gbyte = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::Mb,
-                            mb,
-                            display_key_t::Nb,
-                            nb,
-                            display_key_t::nnzb,
-                            nnzb,
-                            display_key_t::row_block_dim,
-                            row_block_dim,
-                            display_key_t::col_block_dim,
-                            col_block_dim,
-                            display_key_t::action,
-                            hipsparse_action2string(action),
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::gebsr2gebsc,
+                                            {{p::M, m}, {p::N, n}},
+                                            display_key_t::Mb,
+                                            mb,
+                                            display_key_t::Nb,
+                                            nb,
+                                            display_key_t::nnzb,
+                                            nnzb,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 }
 

@@ -30,6 +30,9 @@
 #ifndef DISPLAY_HPP
 #define DISPLAY_HPP
 
+#include "hipsparse_arguments.hpp"
+#include "hipsparse_routine_parameters.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -576,8 +579,79 @@ inline void display_timing_info_max_size_strings(int mx[1], S name_, T t, Ts... 
     display_timing_info_max_size_strings(mx, ts...);
 }
 
+// Most inputs can be printed directly from Arguments. Matrix loaders can change
+// dimensions, and the API sees scalars converted to the compute type. Supply
+// those values at the call site without repeating the rest of the declaration.
+struct benchmark_column
+{
+    const char* name;
+    std::string text;
+
+    template <typename T>
+    benchmark_column(hipsparse_parameters::parameter field, T value)
+        : name(field.label)
+        , text(display_timing_info_value(value, false))
+    {
+    }
+};
+
+struct benchmark_columns
+{
+    std::vector<benchmark_column> inputs, types;
+
+    benchmark_columns() = default;
+
+    benchmark_columns(const Arguments&                        arg,
+                      const hipsparse_parameters::routine&    routine,
+                      std::initializer_list<benchmark_column> resolved)
+    {
+        const auto append = [&](auto& columns, hipsparse_parameters::list fields) {
+            for(const auto& field : fields)
+            {
+                if(!field.label)
+                    continue;
+                const auto it
+                    = std::find_if(resolved.begin(), resolved.end(), [&](const auto& col) {
+                          return std::strcmp(field.label, col.name) == 0;
+                      });
+                if(it != resolved.end())
+                    columns.push_back(*it);
+                else
+                    std::visit(
+                        [&](auto value) {
+                            if constexpr(std::is_same_v<decltype(value), bool>)
+                                columns.emplace_back(field, value ? "yes" : "no");
+                            else
+                                columns.emplace_back(field, value);
+                        },
+                        field.get(arg));
+            }
+        };
+        append(inputs, routine.fields);
+        append(types, routine.types);
+    }
+};
+
 template <typename S, typename... Ts>
-inline void display_timing_info_main(S name, Ts... ts)
+inline void display_benchmark_columns(std::ostream&            legend,
+                                      std::ostream&            values,
+                                      int                      min_width,
+                                      bool                     params_only,
+                                      const benchmark_columns& columns,
+                                      S                        name,
+                                      Ts... ts)
+{
+    const auto print = [&](const auto& fields) {
+        for(const auto& col : fields)
+            display_timing_info_columns(legend, values, min_width, params_only, col.name, col.text);
+    };
+    print(columns.inputs);
+    display_timing_info_columns(legend, values, min_width, params_only, name, ts...);
+    print(columns.types);
+}
+
+template <typename S, typename... Ts>
+inline void display_timing_info_impl(const benchmark_columns& columns, S name, Ts... ts)
 {
     double results[3]{};
     display_timing_info_grab_results(results, name, ts...);
@@ -586,9 +660,12 @@ inline void display_timing_info_main(S name, Ts... ts)
     const bool params_only = display_timing_info_is_stdout_disabled();
     int        max_label   = 0;
     display_timing_info_max_size_strings(&max_label, name, ts...);
+    for(const auto* fields : {&columns.inputs, &columns.types})
+        for(const auto& col : *fields)
+            max_label = std::max(max_label, static_cast<int>(std::strlen(col.name)));
 
     std::ostringstream legend, values;
-    display_timing_info_columns(legend, values, max_label + 4, params_only, name, ts...);
+    display_benchmark_columns(legend, values, max_label + 4, params_only, columns, name, ts...);
     if(params_only)
     {
         hipsparse_record_output_legend(legend.str());
@@ -598,6 +675,28 @@ inline void display_timing_info_main(S name, Ts... ts)
     {
         std::cout << legend.str() << '\n' << values.str() << std::endl;
     }
+}
+
+template <typename... Ts>
+inline void display_timing_info_main(Ts... args)
+{
+    display_timing_info_impl({}, args...);
+}
+
+template <typename... Ts>
+inline void display_timing_info_with_parameters(const Arguments&                        arg,
+                                                const hipsparse_parameters::routine&    routine,
+                                                std::initializer_list<benchmark_column> resolved,
+                                                Ts... measurements)
+{
+    display_timing_info_impl(benchmark_columns(arg, routine, resolved),
+                             measurements...,
+                             display_key_t::iters,
+                             arg.iters,
+                             display_key_t::verified,
+                             arg.unit_check ? "yes" : "no",
+                             display_key_t::function,
+                             arg.function);
 }
 
 inline void hipsparse_get_matrixname(const char* f, char* name)

@@ -24,4 +24,4 @@
 #include "test.hpp"
 #include "testing_gtsv.hpp"
 
-TEST_ROUTINE(gtsv2, precond, arg.M, arg.N);
+TEST_ROUTINE(gtsv2, precond, arg, hipsparse_parameters::gtsv2.fields);

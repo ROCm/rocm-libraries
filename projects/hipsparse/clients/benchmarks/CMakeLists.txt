@@ -52,6 +52,8 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
 
     hipsparse_test_preflight(mixed-types "Unsupported type combination for csrmm: .*a_type=f16_r"
         -f csrmm --bench-x --a_type f32_r f16_r)
+    hipsparse_test_preflight(unused-option "Option --orderC is not supported for sddmm_csr.*--orderA, --orderB"
+        --bench-x -f csrmm sddmm_csr --orderC 0)
     # The generic I/J/T dispatcher accepts i64, but legacy routines require i32.
     hipsparse_test_preflight(legacy-index "Unsupported type combination for gtsv2: index_type_I=i64"
         -f gtsv2 --bench-x --indextype s d)
@@ -64,6 +66,17 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         hipsparse_test_preflight(real-only "Unsupported type combination for roti: .*compute_type=f32_c"
             -f roti --bench-x --precision s c)
     endif()
+
+    add_test(NAME hipsparse-bench-sddmm-csr-help COMMAND hipsparse-bench -h --function=sddmm_csr)
+    set_tests_properties(hipsparse-bench-sddmm-csr-help PROPERTIES
+        PASS_REGULAR_EXPRESSION "--indexbaseC.*--orderA.*--orderB.*--sddmm_alg"
+        FAIL_REGULAR_EXPRESSION "--orderC;--x_type;--y_type;--sizennz;--spmm_alg;Query device"
+    )
+    add_test(NAME hipsparse-bench-csrmv-help COMMAND hipsparse-bench -f csrmv --help)
+    set_tests_properties(hipsparse-bench-csrmv-help PROPERTIES
+        PASS_REGULAR_EXPRESSION "--x_type.*--y_type.*--indexbaseA.*--spmv_alg.*--call_preprocess"
+        FAIL_REGULAR_EXPRESSION "--b_type;--orderB;--slice_size;--graph_test;--sizennz;Query device"
+    )
 endif()
 
 rocm_install(TARGETS hipsparse-bench COMPONENT benchmarks)

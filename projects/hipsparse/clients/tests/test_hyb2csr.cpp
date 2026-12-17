@@ -24,4 +24,4 @@
 #include "test.hpp"
 #include "testing_hyb2csr.hpp"
 
-TEST_ROUTINE(hyb2csr, conversion, arg.M, arg.N, arg.baseA);
+TEST_ROUTINE(hyb2csr, conversion, arg, hipsparse_parameters::hyb2csr.fields);

@@ -25,15 +25,5 @@
 #include "testing_csrgeam.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
-TEST_ROUTINE(csrgeam,
-             extra,
-             arg.N,
-             arg.N,
-             arg.alpha,
-             arg.alphai,
-             arg.beta,
-             arg.betai,
-             arg.baseA,
-             arg.baseB,
-             arg.baseC);
+TEST_ROUTINE(csrgeam, extra, arg, hipsparse_parameters::csrgeam.fields);
 #endif

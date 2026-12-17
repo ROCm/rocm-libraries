@@ -78,7 +78,7 @@ private:
 
 public:
     hipsparse_arguments_config();
-    void set_description(options_description& desc);
+    void set_description(options_description& desc, const std::string& routine = {});
     int  parse(int& argc, char**& argv, options_description& desc);
     int  parse_no_default(int& argc, char**& argv, options_description& desc);
 };

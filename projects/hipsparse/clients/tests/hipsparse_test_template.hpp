@@ -23,6 +23,7 @@
 * ************************************************************************ */
 #pragma once
 
+#include "hipsparse_routine_parameters.hpp"
 #include "hipsparse_test_call.hpp"
 #include "hipsparse_test_check.hpp"
 #include "hipsparse_test_dispatch.hpp"
@@ -139,29 +140,21 @@ namespace
                 {
                 case hipsparse_test_dispatch_enum::t:
                 {
-                    s << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::t);
                     break;
                 }
 
                 case hipsparse_test_dispatch_enum::it:
-                {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
-                    break;
-                }
-                case hipsparse_test_dispatch_enum::ijt:
-                {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_indextype2string(arg.index_type_J) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
-                    break;
-                }
                 case hipsparse_test_dispatch_enum::spvv:
                 case hipsparse_test_dispatch_enum::gather:
                 case hipsparse_test_dispatch_enum::scatter:
                 {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::it);
+                    break;
+                }
+                case hipsparse_test_dispatch_enum::ijt:
+                {
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::ijt);
                     break;
                 }
                 case hipsparse_test_dispatch_enum::axpby:
@@ -174,59 +167,24 @@ namespace
                 }
                 case hipsparse_test_dispatch_enum::ijaxyt_spmv:
                 {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_indextype2string(arg.index_type_J) << '_'
-                      << hipsparse_datatype2string(arg.a_type) << '_'
-                      << hipsparse_datatype2string(arg.x_type) << '_'
-                      << hipsparse_datatype2string(arg.y_type) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::ijaxyt);
                     break;
                 }
                 case hipsparse_test_dispatch_enum::iaxyt_spmv:
                 {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_datatype2string(arg.a_type) << '_'
-                      << hipsparse_datatype2string(arg.x_type) << '_'
-                      << hipsparse_datatype2string(arg.y_type) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::iaxyt);
                     break;
                 }
                 case hipsparse_test_dispatch_enum::ijabct_spmm:
+                case hipsparse_test_dispatch_enum::ijabct_sddmm:
                 {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_indextype2string(arg.index_type_J) << '_'
-                      << hipsparse_datatype2string(arg.a_type) << '_'
-                      << hipsparse_datatype2string(arg.b_type) << '_'
-                      << hipsparse_datatype2string(arg.c_type) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::ijabct);
                     break;
                 }
                 case hipsparse_test_dispatch_enum::iabct_spmm:
-                {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_datatype2string(arg.a_type) << '_'
-                      << hipsparse_datatype2string(arg.b_type) << '_'
-                      << hipsparse_datatype2string(arg.c_type) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
-                    break;
-                }
-                case hipsparse_test_dispatch_enum::ijabct_sddmm:
-                {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_indextype2string(arg.index_type_J) << '_'
-                      << hipsparse_datatype2string(arg.a_type) << '_'
-                      << hipsparse_datatype2string(arg.b_type) << '_'
-                      << hipsparse_datatype2string(arg.c_type) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
-                    break;
-                }
                 case hipsparse_test_dispatch_enum::iabct_sddmm:
                 {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_datatype2string(arg.a_type) << '_'
-                      << hipsparse_datatype2string(arg.b_type) << '_'
-                      << hipsparse_datatype2string(arg.c_type) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::iabct);
                     break;
                 }
                 }

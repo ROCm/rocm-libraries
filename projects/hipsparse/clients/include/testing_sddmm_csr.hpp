@@ -33,6 +33,7 @@
 #include "hipsparse_graph.hpp"
 #include "hipsparse_local_dnmat.hpp"
 #include "hipsparse_local_spmat.hpp"
+#include "hipsparse_routine_parameters.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -405,32 +406,21 @@ void testing_sddmm_csr(Arguments argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::format,
-                            hipsparse_format2string(HIPSPARSE_FORMAT_CSR),
-                            display_key_t::transA,
-                            hipsparse_operation2string(transA),
-                            display_key_t::transB,
-                            hipsparse_operation2string(transB),
-                            display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::K,
-                            k,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::algorithm,
-                            hipsparse_sddmmalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(
+            argus,
+            p::sddmm_csr,
+            {{p::M, m}, {p::N, n}, {p::K, k}, {p::alpha, h_alpha}, {p::beta, h_beta}},
+            display_key_t::format,
+            hipsparse_format2string(HIPSPARSE_FORMAT_CSR),
+            display_key_t::nnz,
+            nnz,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 
 #endif

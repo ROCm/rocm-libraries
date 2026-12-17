@@ -23,16 +23,72 @@
 * ************************************************************************ */
 
 #include "hipsparse_arguments_config.hpp"
+#include "hipsparse_bench_cmdlines.hpp"
+#include "hipsparse_routine.hpp"
+#include "hipsparse_routine_parameters.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <map>
+#include <set>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 namespace
 {
+    using option_names = std::set<std::string_view>;
+
+    option_names supported_options(const hipsparse_parameters::routine& routine)
+    {
+        option_names names{"function", "help", "device", "iters", "verify"};
+        for(const auto& type : routine.types)
+            names.insert(type.option);
+        for(const auto& field : routine.fields)
+            names.insert(field.option);
+        return names;
+    }
+
+    const option_names* routine_options(const std::string& function)
+    {
+        // Adding a benchmark without its matching parameter definition must fail to build.
+#define HIPSPARSE_DO_ROUTINE(name) {#name, supported_options(hipsparse_parameters::name)},
+        static const std::map<std::string_view, option_names> options{HIPSPARSE_FOREACH_ROUTINE};
+#undef HIPSPARSE_DO_ROUTINE
+        const auto found = options.find(function);
+        return found == options.end() ? nullptr : &found->second;
+    }
+
+    void validate_options(const std::string&   function,
+                          const option_names&  options,
+                          const variables_map& vm)
+    {
+        for(const auto& [name, option] : vm)
+        {
+            if(options.count(name))
+                continue;
+
+            std::ostringstream message;
+            message << "Option " << option.name << " is not supported for " << function << ".";
+            if(name.rfind("order", 0) == 0)
+            {
+                const char* separator = "\nSupported matrix order parameters: ";
+                for(auto supported : options)
+                {
+                    if(supported.rfind("order", 0) == 0)
+                    {
+                        message << separator << "--" << supported;
+                        separator = ", ";
+                    }
+                }
+            }
+            message << "\nRun hipsparse-bench -f " << function << " --help for supported options.";
+            throw std::invalid_argument(message.str());
+        }
+    }
+
     template <typename T>
     [[noreturn]] void invalid_value(const char* name, T value, const std::string& expected)
     {
@@ -301,9 +357,12 @@ hipsparse_arguments_config::hipsparse_arguments_config()
     this->timing = 1;
 }
 
-void hipsparse_arguments_config::set_description(options_description& desc)
+void hipsparse_arguments_config::set_description(options_description& desc,
+                                                 const std::string&   routine)
 {
     desc.reject_duplicates();
+    const auto* options = routine.empty() ? nullptr : routine_options(routine);
+    const bool  uniform = options && !options->count("a_type");
 
     // Keep the options in Arguments declaration order, followed by benchmark-only options.
     // clang-format off
@@ -394,8 +453,9 @@ void hipsparse_arguments_config::set_description(options_description& desc)
 
     ("compute_type",
      value<std::string>(&this->b_compute_type)->default_value("auto"),
-     "Compute and scalar type. See --a_type. Scalars must fit the compute type; "
-     "i32_r requires integer values (no truncation).")
+     uniform ? "Uniform storage, compute and scalar type: f32_r, f64_r, f32_c or f64_c where supported."
+             : "Compute and scalar type. See --a_type. Scalars must fit the compute type; "
+               "i32_r requires integer values (no truncation).")
 
     ("alpha",
      value<double>(&this->alpha)->default_value(1.0), "specifies the scalar alpha")
@@ -512,11 +572,11 @@ void hipsparse_arguments_config::set_description(options_description& desc)
 
     ("spmm_alg",
      value<int>(&this->b_spmm_alg)->default_value(spmm_alg_support::get_default_algorithm()),
-     describe_choices<hipsparseSpMMAlg_t>("SpMM algorithm", spmm_algorithms(), hipsparse_spmmalg2string))
+     describe_choices<hipsparseSpMMAlg_t>("SpMM algorithm", spmm_algorithms(routine), hipsparse_spmmalg2string))
 
     ("spmv_alg",
      value<int>(&this->b_spmv_alg)->default_value(spmv_alg_support::get_default_algorithm()),
-     describe_choices("SpMV algorithm", spmv_algorithms(), hipsparse_spmvalg2string))
+     describe_choices("SpMV algorithm", spmv_algorithms(routine), hipsparse_spmvalg2string))
 
     ("spsm_alg",
      value<int>(&this->b_spsm_alg)->default_value(spsm_alg_support::get_default_algorithm()),
@@ -578,7 +638,7 @@ void hipsparse_arguments_config::set_description(options_description& desc)
 
     ("graph_test",
      value<int>(&this->b_graph_test)->default_value(0),
-     "Test graph capture where supported (0 or 1). Not supported for csrmv, coomv or sellmv.")
+     "Test graph capture where supported (0 or 1).")
 
     ("call_preprocess",
      value<int>(&this->b_call_preprocess)->default_value(1),
@@ -602,21 +662,24 @@ void hipsparse_arguments_config::set_description(options_description& desc)
 
     ("indextype",
      value<char>(&this->indextype)->default_value('s'),
-     "Specify index types to be int32_t (s), int64_t (d) or mixed (m). Options: s,d,m")
+     options && !options->count("index_type_I") ? "This routine requires 32-bit indices (s)."
+     : options && !options->count("index_type_J") ? "Single index type: int32_t (s) or int64_t (d or m)."
+     : "Specify index types to be int32_t (s), int64_t (d) or mixed (m). Options: s,d,m")
 
     ("precision,r",
      value<char>(&this->precision)->default_value('s'),
-     "Uniform storage and compute precision: s = single, d = double, c = complex single, "
-     "z = complex double. Support depends on the routine.\n"
-     "  --precision h requests FP16 storage and FP16 compute. No benchmark routine currently supports FP16 compute.\n"
-     "  For mixed precision, omit --precision and set the individual types. Example with FP16 storage and FP32 compute:\n"
-     "  hipsparse-bench -f csrmm --a_type f16_r --b_type f16_r --c_type f16_r --compute_type f32_r")
+     std::string("Uniform storage and compute precision: s = single, d = double, c = complex single, "
+                 "z = complex double. Support depends on the routine.")
+         + (uniform ? "" : "\n  --precision h requests FP16 storage and FP16 compute. No benchmark routine currently supports FP16 compute.\n"
+                           "  For mixed precision, omit --precision and set the individual types.")
+         + (options ? "" : " Example with FP16 storage and FP32 compute:\n"
+                           "  hipsparse-bench -f csrmm --a_type f16_r --b_type f16_r --c_type f16_r --compute_type f32_r"))
 
     ("device,d",
      value<int>(&this->device_id)->default_value(0),
      "Set default device to be used for subsequent program runs")
 
-    ("help,h", "Show this help. Specify each option only once, including aliases. "
+    ("help,h", "Use -f <function> --help to show only that routine's options. Specify each option only once, including aliases. "
                "For sweeps, list multiple values after one option.");
     // clang-format on
 }
@@ -633,11 +696,31 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     store(parse_command_line(argc, argv, desc), vm);
     notify(vm);
 
+    const auto* options = routine_options(function_name);
     if(vm.count("help"))
     {
-        std::cout << desc << std::endl;
+        if(vm.count("function") && options)
+        {
+            // The parser binds options to mutable values. Show the original
+            // defaults even when the user passed other options alongside --help.
+            hipsparse_arguments_config defaults;
+            options_description        help("bench");
+            defaults.set_description(help, function_name);
+            std::cout << "Usage: hipsparse-bench -f " << function_name << " [options]\n\n";
+            help.print(std::cout, [&](const std::string& name) {
+                return name != "function" && options->count(name);
+            });
+        }
+        else
+        {
+            std::cout << desc << std::endl;
+            hipsparse_bench_cmdlines::help(std::cout);
+        }
         return -2;
     }
+
+    if(options)
+        validate_options(function_name, *options, vm);
 
     check_nonnegative("sizem", M);
     check_nonnegative("sizen", N);
@@ -653,10 +736,7 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     check_positive("ldc", ldc);
     check_positive("batch_count", batch_count);
 
-    if(nnz > N
-       && (function_name == "axpyi" || function_name == "doti" || function_name == "dotci"
-           || function_name == "gthr" || function_name == "gthrz" || function_name == "roti"
-           || function_name == "sctr" || function_name == "gemvi"))
+    if(nnz > N && options && options->count("sizennz"))
         invalid_value("sizennz", nnz, "at most --sizen for " + function_name);
 
     // Explicit index types override --indextype independently of argv order.
@@ -671,14 +751,8 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
                                     indextype == 'd' ? HIPSPARSE_INDEX_64I : HIPSPARSE_INDEX_32I);
 
     // COO has only one index type. Preserve the historical use of I for --indextype m.
-    if(function_name == "coomv" || function_name == "coomm" || function_name == "coosm"
-       || function_name == "sddmm_coo" || function_name == "sddmm_coo_aos"
-       || function_name == "coo2dense" || function_name == "dense2coo")
-    {
-        if(b_index_type_J != "auto" && index_type_J != index_type_I)
-            throw std::invalid_argument("COO requires matching --index_type_I and --index_type_J");
+    if(options && options->count("index_type_I") && !options->count("index_type_J"))
         index_type_J = index_type_I;
-    }
     if(index_type_I == HIPSPARSE_INDEX_32I && index_type_J == HIPSPARSE_INDEX_64I)
         throw std::invalid_argument("Unsupported index combination: i32/i64");
 
@@ -687,12 +761,15 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
         precision,
         {{'s', HIP_R_32F}, {'d', HIP_R_64F}, {'c', HIP_C_32F}, {'z', HIP_C_64F}, {'h', HIP_R_16F}});
 
-    a_type       = parse_data_type("a_type", b_a_type, storage);
-    b_type       = parse_data_type("b_type", b_b_type, storage);
-    c_type       = parse_data_type("c_type", b_c_type, storage);
-    x_type       = parse_data_type("x_type", b_x_type, storage);
-    y_type       = parse_data_type("y_type", b_y_type, storage);
     compute_type = parse_data_type("compute_type", b_compute_type, storage);
+    // A uniform-type routine has no independent storage options. Keep the
+    // dispatcher's storage slots in sync when --compute_type is used without -r.
+    const auto data_type = options && !options->count("a_type") ? compute_type : storage;
+    a_type               = parse_data_type("a_type", b_a_type, data_type);
+    b_type               = parse_data_type("b_type", b_b_type, data_type);
+    c_type               = parse_data_type("c_type", b_c_type, data_type);
+    x_type               = parse_data_type("x_type", b_x_type, data_type);
+    y_type               = parse_data_type("y_type", b_y_type, data_type);
 
     if(vm.count("precision")
        && (a_type != storage || b_type != storage || c_type != storage || x_type != storage
@@ -809,9 +886,6 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     parse_flag("verify", unit_check);
     check_positive("iters", iters);
     graph_test = parse_flag("graph_test", b_graph_test);
-    if(graph_test
-       && (function_name == "csrmv" || function_name == "coomv" || function_name == "sellmv"))
-        throw std::invalid_argument("--graph_test 1 is not supported for " + function_name);
 
     call_preprocess = parse_flag("call_preprocess", b_call_preprocess);
     copy_option("file", b_filename, filename);

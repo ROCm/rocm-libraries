@@ -24,4 +24,7 @@
 #include "test.hpp"
 #include "testing_gpsv_interleaved_batch.hpp"
 
-TEST_ROUTINE(gpsv_interleaved_batch, precond, arg.M, arg.batch_count, arg.gpsv_alg);
+TEST_ROUTINE(gpsv_interleaved_batch,
+             precond,
+             arg,
+             hipsparse_parameters::gpsv_interleaved_batch.fields);

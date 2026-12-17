@@ -511,18 +511,18 @@ void testing_csr2csr_compress(Arguments argus)
         double gbyte_count = csr2csr_compress_gbyte_count<T>(m, hnnz_A, hnnz_C);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnzA,
-                            hnnz_A,
-                            display_key_t::nnzC,
-                            hnnz_C,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::csr2csr_compress,
+                                            {{p::M, m}, {p::N, n}, {p::alpha, tol}},
+                                            display_key_t::nnzA,
+                                            hnnz_A,
+                                            display_key_t::nnzC,
+                                            hnnz_C,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 }
 

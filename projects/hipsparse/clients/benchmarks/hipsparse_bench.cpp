@@ -23,7 +23,6 @@
 * ************************************************************************ */
 
 #include "hipsparse_bench.hpp"
-#include "hipsparse_bench_cmdlines.hpp"
 #include "utility.hpp"
 
 // Return version.
@@ -71,11 +70,7 @@ void hipsparse_bench::parse(int& argc, char**& argv, hipsparse_arguments_config&
     config.set_description(this->desc);
 
     if(config.parse(argc, argv, this->desc) == -2)
-    {
-        // Help.
-        hipsparse_bench_cmdlines::help(std::cout);
         exit(0);
-    }
 }
 
 hipsparse_bench::hipsparse_bench()

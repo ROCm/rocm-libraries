@@ -25,16 +25,5 @@
 #include "testing_gemvi.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
-TEST_ROUTINE(gemvi,
-             level2,
-             arg.M,
-             arg.N,
-             arg.nnz,
-             arg.alpha,
-             arg.alphai,
-             arg.beta,
-             arg.betai,
-             arg.transA,
-             arg.baseA,
-             arg.graph_test);
+TEST_ROUTINE(gemvi, level2, arg, hipsparse_parameters::gemvi.fields);
 #endif

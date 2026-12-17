@@ -25,5 +25,5 @@
 #include "testing_bsric02.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 13000)
-TEST_ROUTINE(bsric02, precond, arg.M, arg.block_dim, arg.dirA, arg.solve_policy, arg.baseA);
+TEST_ROUTINE(bsric02, precond, arg, hipsparse_parameters::bsric02.fields);
 #endif

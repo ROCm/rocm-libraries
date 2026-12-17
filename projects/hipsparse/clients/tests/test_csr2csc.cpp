@@ -24,4 +24,4 @@
 #include "test.hpp"
 #include "testing_csr2csc.hpp"
 
-TEST_ROUTINE(csr2csc, conversion, arg.M, arg.N, arg.action, arg.baseA);
+TEST_ROUTINE(csr2csc, conversion, arg, hipsparse_parameters::csr2csc.fields);

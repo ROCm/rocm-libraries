@@ -24,21 +24,5 @@
 #include "test.hpp"
 #include "testing_spmm_csc.hpp"
 
-TEST_ROUTINE_WITH_CONFIG(spmm_csc,
-                         generic,
-                         hipsparse_test_config_ijabct_spmm,
-                         arg.M,
-                         arg.N,
-                         arg.K,
-                         arg.alpha,
-                         arg.alphai,
-                         arg.beta,
-                         arg.betai,
-                         arg.transA,
-                         arg.transB,
-                         arg.orderB,
-                         arg.orderC,
-                         arg.baseA,
-                         arg.spmm_alg,
-                         arg.graph_test,
-                         arg.call_preprocess);
+TEST_ROUTINE_WITH_CONFIG(
+    spmm_csc, generic, hipsparse_test_config_ijabct_spmm, arg, hipsparse_parameters::cscmm.fields);

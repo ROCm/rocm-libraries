@@ -25,5 +25,5 @@
 #include "testing_doti.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
-TEST_ROUTINE(doti, level1, arg.N, arg.nnz, arg.baseA);
+TEST_ROUTINE(doti, level1, arg, hipsparse_parameters::doti.fields);
 #endif

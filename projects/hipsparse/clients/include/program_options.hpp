@@ -326,23 +326,24 @@ public:
         }
     }
 
-    // Formatted output of command-line arguments description
-    friend std::ostream& operator<<(std::ostream& os, const options_description& d)
+    // Filter by the same canonical name used in variables_map, keeping aliases
+    // and defaults together with the option they belong to.
+    template <typename Include>
+    std::ostream& print(std::ostream& os, Include include) const
     {
-        // Iterate across all options
-        for(const auto& opt : d.m_optlist)
+        for(const auto& opt : m_optlist)
         {
+            std::sregex_token_iterator tok{
+                opt.get_opts().begin(), opt.get_opts().end(), program_options_regex, -1};
+            if(tok == std::sregex_token_iterator() || !include(tok->str()))
+                continue;
+
             bool               first = true;
             const char*        delim = "";
             std::ostringstream left;
 
             // Iterate across tokens in the opts
-            for(std::sregex_token_iterator tok{opt.get_opts().begin(),
-                                               opt.get_opts().end(),
-                                               program_options_regex,
-                                               -1};
-                tok != std::sregex_token_iterator();
-                ++tok, first = false, delim = " ")
+            for(; tok != std::sregex_token_iterator(); ++tok, first = false, delim = " ")
             {
                 const char* prefix = !first && tok->length() == 1 ? "-" : "--";
                 left << delim << (first ? "" : "[ ") << prefix << tok->str() << (first ? "" : " ]");
@@ -382,6 +383,11 @@ public:
             os << std::setw(36) << std::left << left.str() << " " << opt.get_desc() << "\n\n";
         }
         return os << std::flush;
+    }
+
+    friend std::ostream& operator<<(std::ostream& os, const options_description& d)
+    {
+        return d.print(os, [](const std::string&) { return true; });
     }
 };
 

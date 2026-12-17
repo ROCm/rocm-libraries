@@ -25,5 +25,5 @@
 #include "testing_csric02.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 13000)
-TEST_ROUTINE(csric02, precond, arg.M, arg.dirA, arg.solve_policy, arg.baseA);
+TEST_ROUTINE(csric02, precond, arg, hipsparse_parameters::csric02.fields);
 #endif

@@ -175,6 +175,19 @@ vector, and compute types to the same precision. For example, `-r d` selects FP6
 throughout. `-r h` requests FP16 computation as well as FP16 storage, so routines
 such as CSR SpMM that require FP32 computation for FP16 inputs reject it.
 
+Use `hipsparse-bench -f <function> --help` to list the options for one routine.
+An explicitly supplied option that the routine does not use is an error, even
+if its value matches the default. For sweeps, every sample is checked before
+the first benchmark runs. Omitting `-f` selects `axpyi`.
+
+For example, CSR SDDMM uses dense A and B and sparse C, whereas CSR SpMM uses
+sparse A and dense B and C:
+
+```bash
+hipsparse-bench -f sddmm_csr --orderA 1 --orderB 0 --indexbaseC 1
+hipsparse-bench -f csrmm --indexbaseA 1 --orderB 0 --orderC 1
+```
+
 For mixed precision, omit `--precision` and set the individual types. Unspecified
 types default to `f32_r`. SpMM and SDDMM use `--a_type`, `--b_type`, and `--c_type`;
 SpMV uses `--a_type`, `--x_type`, and `--y_type`. `--compute_type` sets the precision
@@ -191,10 +204,13 @@ Supported combinations depend on the routine and backend. SpMM requires matching
 A and B types. Individual index types override `--indextype` in any order. COO uses
 a single index type (`--index_type_I`).
 
-Timing output and sweep exports report index types (`itype`, `jtype`), storage
-types (`a_type`, `b_type`, `c_type`, `x_type`, `y_type`), and `compute_type`.
-Scripts that read the former `ctype` column for compute precision should use
-`compute_type`.
+Timing output and sweep exports report the routine's inputs and measured results.
+Read columns by name: only applicable index and storage types are included.
+For example, COO has `itype` but no `jtype`, and uniform-precision routines
+report `compute_type` without separate operand types. Scripts that read the
+former `ctype` column should use `compute_type`. A reported column is not
+necessarily an input: for example, CSR SpMV computes `nnz` from its matrix,
+so it does not accept `--sizennz`.
 
 * `--alphai` and `--betai` set the imaginary parts of the scalars. `--c` and `--s` set the rotation parameters for `roti`.
 * `--numericboost 1` enables ILU boosting with `--boosttol`, `--boostval` and `--boostvali`.

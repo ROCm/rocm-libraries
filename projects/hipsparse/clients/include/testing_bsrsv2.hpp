@@ -742,26 +742,18 @@ void testing_bsrsv2(Arguments argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::nnz,
-                            nnzb * block_dim * block_dim,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::trans,
-                            hipsparse_operation2string(trans),
-                            display_key_t::diag_type,
-                            hipsparse_diagtype2string(diag_type),
-                            display_key_t::fill_mode,
-                            hipsparse_fillmode2string(fill_mode),
-                            display_key_t::solve_policy,
-                            hipsparse_solvepolicy2string(policy),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::bsrsv2,
+                                            {{p::M, m}, {p::alpha, h_alpha}},
+                                            display_key_t::nnz,
+                                            nnzb * block_dim * block_dim,
+                                            display_key_t::gflops,
+                                            gpu_gflops,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }
