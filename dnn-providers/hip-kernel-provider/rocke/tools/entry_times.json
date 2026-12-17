@@ -1,8 +1,15 @@
 {
   "linux": {
     "sources": {
+      "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded gfx942 kda_chunkwise safety test, 2026-12-09": [
+        "rocke_gfx942_kda_chunkwise_safety"
+      ],
       "Linux gfx950 installed provider without pybind (Slurm 68574368), unsharded dense builder tests": [
         "rocke_gfx950_attention_dense_builder_host"
+      ],
+      "Linux host C++ safety tests (GCC 13.3 + Clang 18.1.3), 2026-12-09": [
+        "rocke_gfx950_gdn_decode_safety",
+        "rocke_gfx950_kda_chunkwise_safety"
       ],
       "Linux gfx942 CI test job run in emulation of the quick re-tier (174732ee65a), 2026-11-26: three runs of the four standard shards, and two runs of the quick shard, one with pytest --durations=0 --durations-min=0": [
         "rocke_conv_gpu_gfx950_pytest",
@@ -247,8 +254,11 @@
       "rocke_gfx12_wmma_ops": 0.1,
       "rocke_gfx942_attention_4warp_gqa_lower_to_llvm": 0.02,
       "rocke_gfx942_attention_tiled_2d_hbm_knobs": 0.04,
+      "rocke_gfx942_kda_chunkwise_safety": 0.01,
       "rocke_gfx950_attention_dense_builder_host": 0.0,
       "rocke_gfx950_f8f6f4_mfma_ops": 0.64,
+      "rocke_gfx950_gdn_decode_safety": 0.01,
+      "rocke_gfx950_kda_chunkwise_safety": 0.01,
       "rocke_global_access_alignment": 0.01,
       "rocke_global_load_index_width": 0.01,
       "rocke_golden_static": 23.06,
@@ -1113,6 +1123,11 @@
       "Windows gfx110X TheRock Multi-Arch CI run 49584376737 at 313025f0023, 2026-12-15, hipkernelprovider shards": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
+      ],
+      "Windows x64 host C++ safety tests (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-09": [
+        "rocke_gfx942_kda_chunkwise_safety",
+        "rocke_gfx950_gdn_decode_safety",
+        "rocke_gfx950_kda_chunkwise_safety"
       ]
     },
     "seconds": {
@@ -1159,8 +1174,11 @@
       "rocke_gfx1250_wmma_ops": 0.09,
       "rocke_gfx12_wmma_ops": 0.19,
       "rocke_gfx942_attention_tiled_2d_hbm_knobs": 0.15,
+      "rocke_gfx942_kda_chunkwise_safety": 0.15,
       "rocke_gfx950_attention_dense_builder_host": 0.15,
       "rocke_gfx950_f8f6f4_mfma_ops": 0.63,
+      "rocke_gfx950_gdn_decode_safety": 0.15,
+      "rocke_gfx950_kda_chunkwise_safety": 0.15,
       "rocke_global_access_alignment": 0.12,
       "rocke_global_load_index_width": 0.11,
       "rocke_golden_static": 26.67,
