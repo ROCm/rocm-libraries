@@ -698,6 +698,20 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
     }
 }
 
+/// Selection rule of the rr chunk cells (A/B-derived): a chunk cell serves a problem only
+/// when its 8-column slots pad fewer output columns than the 32-column tile does, and the
+/// output has at least @p minPixels pixels (N * Ho * Wo; small layers run too few tiles), and
+/// the reduction has at least 256 channels.
+inline bool chunkServes(const Instance& s, const DirectProblem& p, int64_t minPixels)
+{
+    if(!s.chunk)
+    {
+        return true;
+    }
+    return ceilDiv(p.wo(), 32) * 32 > ceilDiv(p.wo(), 8) * 8 && p.n * p.ho() * p.wo() >= minPixels
+           && p.cpg >= 256;
+}
+
 } // namespace detail
 
 /// The plan of a forward-engine instance on @p problem (hipDNN terms), or nullopt when the
@@ -710,7 +724,7 @@ inline std::optional<Plan> fwdPlan(const Instance& s, const conv_nchw_native::Pr
         return std::nullopt;
     }
     const auto p = detail::directProblem(problem);
-    if(!p || !detail::capsServe(s.label.caps, *p))
+    if(!p || !detail::capsServe(s.label.caps, *p) || !detail::chunkServes(s, *p, 16384))
     {
         return std::nullopt;
     }
@@ -804,7 +818,8 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         // rr: the forward plan of the transposed problem (its caps are the transposed
         // problem's), dense only (the dg weight format reads a dense filter), stride 1.
         if(p->stride != 1 || p->groups != 1 || t.padH < 0 || t.padW < 0 || t.ho() < 1
-           || t.wo() < 1 || !detail::capsServe(s.label.caps, t) || !detail::dimsServe(t))
+           || t.wo() < 1 || !detail::capsServe(s.label.caps, t) || !detail::dimsServe(t)
+           || !detail::chunkServes(s, t, 4096))
         {
             return std::nullopt;
         }
