@@ -2151,8 +2151,10 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     if spec.out_nchw:
         if spec.out_nchw not in (1, 2, 4, 8):
             return False, f"out_nchw must be 1, 2, 4 or 8 (got {spec.out_nchw})"
-        if spec.epilogue != "cshuffle" or spec.split_k > 1 or spec.patch:
-            return False, "out_nchw needs the non-split, non-patch cshuffle epilogue"
+        if spec.patch and spec.out_nchw == 1:
+            return False, "patch out_nchw is the filter width (2, 4 or 8)"
+        if spec.epilogue != "cshuffle" or spec.split_k > 1:
+            return False, "out_nchw needs the non-split cshuffle epilogue"
         if spec.pipeline == "wavelet" or spec.wave_size != 64:
             return False, "out_nchw is MFMA (wave64, non-wavelet) only"
         if spec.data.dtype_d not in ("fp16", "bf16"):
@@ -3253,6 +3255,8 @@ def _build_tilde_dgrad(
         )
         if patch_cols is not None:
             _tilde_kwargs["patch_cols"] = patch_cols
+            if spec.out_nchw:
+                _tilde_kwargs["patch_yx"] = (c_Y, c_X)
         use_cshuffle = spec.epilogue == "cshuffle"
         is_wmma = op.family == "wmma"
 
@@ -4711,6 +4715,7 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
     c_C: Value,
     c_group_base: Optional[Value] = None,
     patch_cols: Optional[Tuple[Value, Value]] = None,
+    patch_yx: Optional[Tuple[Value, Value]] = None,
     atomic_dx_ptr: Optional[Value] = None,
 ) -> None:
     """LDS-staged wide store for the tilde path.
@@ -4758,7 +4763,41 @@ def _emit_dgrad_tilde_cshuffle_epilogue(
     else:
         epi = CShuffleEpilogue.from_grid(atom=atom, grid=grid, **_cshuffle_kwargs)
     epi = dc_replace(epi, war_barriers=_war_barriers)
-    if spec.out_nchw and atomic_dx_ptr is None:
+    if spec.out_nchw and patch_yx is not None and atomic_dx_ptr is None:
+        # Patch dgrad, NCHW dX with the filter read in place (KCYX): GEMM column n
+        # is (c, y, x) (X == stride == out_nchw), so the X columns of one dX row
+        # are adjacent staged rows and one 8-element store is 8 // X patch
+        # positions times the X columns of dX row (hi * sH + y) of channel c.
+        epi = dc_replace(epi, m_major_vec=8, m_major_x=spec.out_nchw)
+        # The kernel runs the width-folded problem (fold_width): its X is 1, its C is
+        # X * C and its Wi is Wi / X, so the real extents come back through the
+        # compile-time X (out_nchw).
+        _sx = b.const_i32(spec.out_nchw)
+        _C_real = b.div(c_C, _sx)
+        _Wi_real = b.mul(c_Wi, _sx)
+        _HW = b.mul(c_Hi, _Wi_real)
+        p_Y, _p_X = patch_yx
+
+        def dx_addr(b_: IRBuilder, m_val: Value, n_val: Value):
+            n_img, m_rem = _magic_divmod(b_, m_val, hw_tilde)
+            htl, wtl = _magic_divmod(b_, m_rem, w_tilde_slice)
+            cy = b_.div(n_val, _sx)
+            c = b_.div(cy, p_Y)
+            y = b_.sub(cy, b_.mul(c, p_Y))
+            hi = b_.add(b_.add(b_.mul(htl, d_h_stride), d_h_offset), y)
+            wi = b_.add(b_.mul(wtl, d_w_stride), d_w_offset)
+            c0_ = b_.const_i32(0)
+            hw_ok = b_.land(
+                b_.land(b_.cmp_ge(hi, c0_), b_.cmp_lt(hi, c_Hi)),
+                b_.land(b_.cmp_ge(wi, c0_), b_.cmp_lt(wi, c_Wi)),
+            )
+            off = b_.add(
+                b_.mul(b_.add(b_.mul(n_img, _C_real), c), _HW),
+                b_.add(b_.mul(hi, _Wi_real), b_.mul(wi, _sx)),
+            )
+            return off, hw_ok
+
+    elif spec.out_nchw and atomic_dx_ptr is None:
         # NCHW dX, stride 1 (the host serves no other stride): hi, wi index dX
         # directly, so a run of GEMM-M is a run of (hi, wi) of one image.
         epi = dc_replace(epi, m_major_vec=spec.out_nchw)

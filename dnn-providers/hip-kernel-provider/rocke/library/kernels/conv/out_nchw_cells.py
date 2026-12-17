@@ -178,4 +178,12 @@ OUT_NCHW_CELLS = {
     "fwd-implicit_gemm-fp16-2d-t64x64x16-w2x2-a32x32x16-v1x1x8-compv3-cshuffle-grp-wave64-gfx950-llvm24": (8,),
     "fwd-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-unroll-wave64-gfx950-llvm24": (8, 4, 1),
     "fwd-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-wave64-gfx950-llvm24": (8, 4, 1),
+    # patch dgrad (2x2 stride 2 NCHW): the width is the filter width X, each store is 8 // X patch
+    # positions of one dX row; the filter is read in place (KCYX)
+    "dgrad-implicit_gemm-fp16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-mem-cshuffle-chip-kouter-patch-dtl-msg1024-wave64-gfx950-llvm24": (2,),
+    "dgrad-implicit_gemm-fp16-2d-t128x256x64-w1x4-a16x16x32-v8x8x8-compv4-cshuffle-chip-kpad16-kouter-ukd-patch-msg1024-wave64-gfx950-llvm24": (2,),
+    "dgrad-implicit_gemm-fp16-2d-t128x256x64-w1x4-a16x16x32-v8x8x8-compv4-cshuffle-kpad16-kouter-ukd-patch-msg1024-wave64-gfx950-llvm24": (2,),
+    "dgrad-implicit_gemm-fp16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-mem-cshuffle-chip-kouter-pgr-ukd-patch-msg1024-wave64-gfx950-llvm24": (2,),
+    "dgrad-implicit_gemm-fp16-2d-t128x256x64-w1x4-a16x16x32-v8x8x8-compv4-cshuffle-chip-kouter-ukd-patch-msg1024-wave64-gfx950-llvm24": (2,),
+    "dgrad-implicit_gemm-fp16-2d-t128x256x64-w2x4-a16x16x32-v8x8x8-compv4-cshuffle-kpad16-kouter-ukd-patch-msg1024-wave64-gfx950-llvm24": (2,),
 }

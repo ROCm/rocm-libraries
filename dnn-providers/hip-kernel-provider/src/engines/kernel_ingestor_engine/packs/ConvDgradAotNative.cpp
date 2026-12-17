@@ -800,12 +800,15 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
 /// A kernel that stores dX NCHW (@p dxInPlace) writes the graph's dX, so dX gets no copy.
 /// @p flipFilter: W's copy is the filter of the forward problem over dY (flipped taps,
 /// channels swapped), made by the merged prep launch, for a forward flex kernel without wt.
+/// @p wInPlace: the kernel reads the graph's filter as it is (a patch kernel with an NCHW
+/// store: its GEMM columns are the filter's (c, y, x), KCYX itself), so W gets no copy.
 /// @p flipFromNhwc: with @p flipFilter, the graph's filter is NHWC (KYXC), the one operand
 /// an NHWC graph stages.
 conv_nchw::Staging stagingOf(const MatchedProblem& matched,
                              const dgrad::Plan& plan,
                              bool dxInPlace,
                              bool flipFilter = false,
+                             bool wInPlace = false,
                              bool flipFromNhwc = false)
 {
     const auto& p = matched.problem;
@@ -813,7 +816,7 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched,
     return conv_nchw::stage(
         plan.workspaceBytes(),
         {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, g.tensorBytes[0]},
-         conv_nchw::Operand{matched.layouts[1],
+         conv_nchw::Operand{wInPlace ? conv_aot::Layout::NHWC : matched.layouts[1],
                             true,
                             p.k,
                             p.c / p.groups,
@@ -1102,17 +1105,38 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
         // an NCHW-store flex kernel serves an NCHW dX only (its plan is the forward over dY)
         return std::nullopt;
     }
-    // An NCHW-output implicit-GEMM instance serves an NCHW dX at stride 1 (GEMM-M is then
-    // (n, hi, wi) itself) whose H*W its store width divides, as an implicit-GEMM launch only.
+    // An NCHW-output implicit-GEMM instance serves an NCHW dX, as an implicit-GEMM launch
+    // only: a patch kernel on the patch geometry below, any other at stride 1 (GEMM-M is
+    // then (n, hi, wi) itself) whose H*W its store width divides.
     if(outNchw > 0 && !prepared.flex
        && (!prepared.instance || prepared.instance->family != dgrad::KernelFamily::IMPLICIT_GEMM
-           || matched.layouts[2] != conv_aot::Layout::NCHW || matched.problem.strideH != 1
-           || matched.problem.strideW != 1
-           || (matched.problem.hi * matched.problem.wi) % outNchw != 0))
+           || matched.layouts[2] != conv_aot::Layout::NCHW))
     {
         return std::nullopt;
     }
-    auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip, flipNhwc);
+    // A patch kernel's width is the filter width X == stride: one store is 8 / X patch
+    // positions of one dX row, whose pixels the patches cover whole.
+    const bool patchNchw = outNchw > 0 && !prepared.flex && prepared.instance->implicit
+                           && prepared.instance->implicit->patch;
+    if(patchNchw)
+    {
+        const auto& p = matched.problem;
+        const auto& g = matched.geometry;
+        if(outNchw < 2 || 8 % outNchw != 0 || matched.layouts[1] != conv_aot::Layout::NCHW
+           || p.groups != 1 || p.padH != 0 || p.padW != 0 || p.dilationH != 1 || p.dilationW != 1
+           || p.x != outNchw || p.strideW != outNchw || p.y != p.strideH
+           || g.ho * p.strideH != p.hi || g.wo * outNchw != p.wi || g.wo % (8 / outNchw) != 0)
+        {
+            return std::nullopt;
+        }
+    }
+    else if(outNchw > 0 && !prepared.flex
+            && (matched.problem.strideH != 1 || matched.problem.strideW != 1
+                || (matched.problem.hi * matched.problem.wi) % outNchw != 0))
+    {
+        return std::nullopt;
+    }
+    auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip, patchNchw, flipNhwc);
     // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
     // candidate kernel.
     if(!staging.operands.empty() && !conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
