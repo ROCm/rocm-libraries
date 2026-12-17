@@ -45,6 +45,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx1151WmmaAttentionCatalog.hpp"
+#include "engines/kernel_ingestor_engine/packs/SdpaAdditiveBias.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
 /**
@@ -670,12 +671,18 @@ struct BiasParameters
     std::array<int32_t, 3> strides{0, 0, 0};
 };
 
-// hipDNN's attn_mask is an additive bias on the scaled scores. The kernels read
-// it as [B|1, Hq|1, Sq|1, Sk] with a unit-stride key axis, indexed by the query
-// head, and take one runtime stride per leading axis, where an extent-1 axis
-// broadcasts through stride 0. Masks of rank below 4, a broadcast key axis and
-// element types other than FP32 or the Q dtype are declined.
-std::optional<BiasParameters> biasFor(const MatchContext& context,
+// hipDNN's attn_mask is an additive bias on the scaled scores. The kernels read it as
+// [B|1, Hq|1, Sq|1, Sk] with a unit-stride key axis, indexed by the query head, and take one
+// runtime stride per leading axis, where an extent-1 axis broadcasts through stride 0; the
+// layout rule is sdpa_graph::readAdditiveBiasLayout's, shared with the dense packs. Masks of
+// rank below 4, a broadcast key axis and element types other than FP32 or the Q dtype are
+// declined, each logged under @p engine's name.
+//
+// The kernels scale an int32 element offset into an int32 byte offset and size an int32
+// buffer resource, so the bias's byte extent must fit an int32: the shared helper's element
+// limit is that bound for this element size.
+std::optional<BiasParameters> biasFor(std::string_view engine,
+                                      const MatchContext& context,
                                       const data_objects::SdpaAttributes& attributes,
                                       const Problem& problem)
 {
@@ -686,50 +693,34 @@ std::optional<BiasParameters> biasFor(const MatchContext& context,
         return result;
     }
     const auto* tensor = findTensor(context, *uid);
-    if(tensor == nullptr || tensor->virtual_() || tensor->ragged_offset_tensor_uid().has_value()
-       || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
-    {
-        return std::nullopt;
-    }
-    const auto* dims = tensor->dims();
-    const auto* strides = tensor->strides();
-    if(dims == nullptr || strides == nullptr || dims->size() != SDPA_RANK
-       || strides->size() != SDPA_RANK || dims->Get(HEAD_SIZE_AXIS) != problem.seqLenK
-       || (problem.seqLenK > 1 && strides->Get(HEAD_SIZE_AXIS) != 1))
-    {
-        return std::nullopt;
-    }
-    const std::array<int64_t, 3> extents{problem.batch, problem.queryHeads, problem.seqLenQ};
-    for(uint32_t axis = 0; axis < extents.size(); ++axis)
-    {
-        const int64_t extent = dims->Get(axis);
-        const int64_t stride = strides->Get(axis);
-        if((extent != 1 && extent != extents[axis]) || stride < 0 || !fitsI32(stride))
-        {
-            return std::nullopt;
-        }
-        result.strides[axis] = extent == 1 ? 0 : static_cast<int32_t>(stride);
-    }
-
-    int64_t elementBytes = 0;
-    if(tensor->data_type() == data_objects::DataType::FLOAT)
+    int64_t elementBytes = 4;
+    if(tensor != nullptr && tensor->data_type() == data_objects::DataType::FLOAT)
     {
         result.kind = BiasKind::F32;
-        elementBytes = 4;
     }
-    else if(tensor->data_type() == problem.dataType)
+    else if(tensor != nullptr && tensor->data_type() == problem.dataType)
     {
         result.kind = BiasKind::Q;
         elementBytes = 2;
     }
-    else
+    else if(tensor != nullptr)
     {
+        HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, "attn_mask"})
+                               << "the attn_mask data type must be FLOAT or the Q data type");
         return std::nullopt;
     }
-    if(!addressFitsI32(*tensor, elementBytes))
+    const sdpa_graph::AdditiveBiasExtents extents{
+        problem.batch, problem.queryHeads, problem.seqLenQ, problem.seqLenK};
+    const int64_t maxIndex = sdpa_graph::maxBiasIndexForByteOffsets(elementBytes);
+    const auto layout = sdpa_graph::readAdditiveBiasLayout(tensor, extents, maxIndex);
+    if(!layout.accepted())
     {
+        HIPDNN_PLUGIN_LOG_INFO(
+            (sdpa_graph::DeclinedBy{engine, sdpa_graph::additiveBiasCause(layout.refusal)})
+            << sdpa_graph::describeAdditiveBiasRefusal(layout, *uid, tensor, extents, maxIndex));
         return std::nullopt;
     }
+    result.strides = layout.strides;
     result.uid = *uid;
     return result;
 }
@@ -1495,7 +1486,7 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
         return std::nullopt;
     }
     const auto lse = lseFor(engine, context, attributes, p);
-    const auto bias = biasFor(context, attributes, p);
+    const auto bias = biasFor(engine, context, attributes, p);
     BoundTokens bound;
     if(!lse.has_value() || !bias.has_value()
        || !bindCommon(engine, context, attributes, *lse, bound))

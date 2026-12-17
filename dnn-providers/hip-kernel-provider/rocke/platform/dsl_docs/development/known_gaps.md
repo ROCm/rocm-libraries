@@ -237,16 +237,6 @@ debt. Its bias-on harness cases are pinned in the same golden
 (`attention_dense/gfx942/bias_*`), and the same parity test lowers their Python IR
 through the C++ lowerer.
 
-Bias validation is not shared everywhere yet. The host checks of a bias launch
-(`check_additive_bias_tensor`, `check_additive_bias_reach`) serve the unified
-and dense runners, but the gfx1151 dispatch binding (`dispatch/attention/bindings.py`)
-and the two hipDNN code paths that accept `attn_mask` (the shared dense matcher
-`AttentionDenseNative.cpp`, which only the gfx950 dense pack enables, and
-`Gfx1151WmmaAttentionNative.cpp`) keep their own copies of the layout rules, and
-the two C++ copies already differ on a broadcast axis's stride and on bounding
-bytes versus element indices. Merging them is a follow-up. A gfx942 dense pack
-needs no third copy: it turns the bias feature on in its arch descriptor.
-
 ---
 
 ## 6. gfx942 MLA prefill — Python-only kernel builder

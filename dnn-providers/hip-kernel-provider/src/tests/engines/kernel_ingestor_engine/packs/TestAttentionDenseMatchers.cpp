@@ -19,6 +19,7 @@
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 
+#include "tests/engines/kernel_ingestor_engine/packs/AdditiveBiasCases.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestGraphs.hpp"
 
@@ -837,6 +838,50 @@ TEST_P(TestAttentionDenseBiasMatch, BindsStrideZeroOnEveryBroadcastAxis)
     EXPECT_EQ(boundBias(arch(), *unusable, ".bias.stride_head"), 0);
 }
 
+/// The case list every copy of the bias layout rule runs (additive_bias_layout_cases.json,
+/// shared with rocKE's host checks): each case is bound with the strides the list expects
+/// or declined with the cause the list implies, on both dense arches. A pack that bypassed
+/// or mis-wired the shared helper fails the case that names the difference. Dense kernels
+/// index the bias in 32-bit elements.
+TEST_P(TestAttentionDenseBiasMatch, AppliesTheSharedAdditiveBiasCaseList)
+{
+    namespace cases = additive_bias_cases;
+    const auto& table = cases::table();
+    const auto sized = [&table](GraphSpec spec) {
+        spec.batch = table.problem.batch;
+        spec.numQueryHeads = table.problem.numQueryHeads;
+        spec.numKvHeads = table.problem.numQueryHeads;
+        spec.seqLenQ = table.problem.seqLenQ;
+        spec.seqLenKv = table.problem.seqLenKv;
+        return spec;
+    };
+    const auto graphFor
+        = [&sized](const std::vector<int64_t>& dims, const std::vector<int64_t>& strides) {
+              return sized(withBias(dims, strides));
+          };
+    // A refusal below is only the bias's if the graph without one is served.
+    ASSERT_TRUE(matchGraph(arch(), sized(GraphSpec{})).has_value());
+
+    ASSERT_GE(table.cases.size(), 20U);
+    for(const auto& testCase : table.cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        const auto spec = graphFor(testCase.dims, testCase.strides);
+        const auto& expected = testCase.at(cases::Addressing::ELEMENTS);
+        if(!expected.accepted())
+        {
+            const auto decline = loggedDecline(arch(), spec);
+            EXPECT_EQ(decline.cause, expected.cause()) << decline.detail;
+            continue;
+        }
+        const auto bound = matchGraph(arch(), spec);
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(boundBias(arch(), *bound, ".bias.stride_batch"), expected.strides[0]);
+        EXPECT_EQ(boundBias(arch(), *bound, ".bias.stride_head"), expected.strides[1]);
+        EXPECT_EQ(boundBias(arch(), *bound, ".bias.stride_query"), expected.strides[2]);
+    }
+}
+
 TEST_P(TestAttentionDenseBiasMatch, BindsNoBiasForAGraphWithoutOne)
 {
     const auto bound = matchGraph(arch(), GraphSpec{});
@@ -873,11 +918,11 @@ TEST_P(TestAttentionDenseBiasMatch, DeclinesABiasTheKernelCannotRead)
     cases.push_back({"a negative stride on a full axis",
                      withBias({BATCH, HEADS, SEQ, SEQ}, {{-HEADS * SEQ * SEQ, SEQ * SEQ, SEQ, 1}}),
                      "attn_mask"});
+    // A stride the kernel's int32 cannot hold is a size limit, as one less is: the batch
+    // axis alone reaches past element 2^31 - 1.
     cases.push_back({"a stride of 2^31",
                      withBias({BATCH, HEADS, SEQ, SEQ}, {{int64_t{1} << 31, SEQ * SEQ, SEQ, 1}}),
-                     "attn_mask"});
-    // One less passes the stride check, so only the reach check stops it: the batch axis
-    // alone then reaches past element 2^31 - 1.
+                     "size_limit"});
     cases.push_back(
         {"a stride of 2^31 - 1 on a full axis",
          withBias({BATCH, HEADS, SEQ, SEQ}, {{(int64_t{1} << 31) - 1, SEQ * SEQ, SEQ, 1}}),

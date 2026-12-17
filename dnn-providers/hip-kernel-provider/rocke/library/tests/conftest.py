@@ -103,7 +103,8 @@ def pytest_addoption(parser):
         default=False,
         help=(
             "fail, instead of skip, the tests that read hip-kernel-provider pack "
-            "headers when neither an installed copy nor a checkout has them"
+            "headers or its additive-bias case list when neither an installed "
+            "copy nor a checkout has them"
         ),
     )
 

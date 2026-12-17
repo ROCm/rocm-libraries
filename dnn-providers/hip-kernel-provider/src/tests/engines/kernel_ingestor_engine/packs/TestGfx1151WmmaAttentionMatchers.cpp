@@ -27,6 +27,7 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 
+#include "tests/engines/kernel_ingestor_engine/packs/AdditiveBiasCases.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx1151WmmaAttentionTestSupport.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
@@ -1137,6 +1138,69 @@ TEST(TestGfx1151WmmaAttentionMatchers, AcceptsBiasWithBroadcastStrides)
     ASSERT_TRUE(unbiased.has_value());
     EXPECT_EQ(tryGetBoundInt(*unbiased, "gfx1151_wmma_attention.bias"), 0);
     EXPECT_FALSE(tryGetBoundInt(*unbiased, "gfx1151_wmma_attention.bias.uid").has_value());
+}
+
+/// The case list every copy of the bias layout rule runs (additive_bias_layout_cases.json,
+/// shared with rocKE's host checks), with an FP32 bias (byte offsets of 4-byte elements) and
+/// a bias in the Q dtype (2-byte elements). A refused bias is declined with the cause the
+/// list implies, under the engine's name. This kernel scales its i32 element offset into an
+/// i32 byte offset, so the list's byte boundaries are what keep a bias over 2 GiB out.
+TEST(TestGfx1151WmmaAttentionMatchers, AppliesTheSharedAdditiveBiasCaseList)
+{
+    namespace cases = additive_bias_cases;
+    const auto& table = cases::table();
+    // A device whose CU count keeps this small problem on the prefill engine (the decode
+    // rule sends a problem that fills fewer than all CUs to decode).
+    const Device device{"gfx1201", 8};
+    const auto graphFor = [&table](BiasSpec bias) {
+        GraphSpec spec;
+        spec.batch = table.problem.batch;
+        spec.queryHeads = table.problem.numQueryHeads;
+        spec.kvHeads = table.problem.numQueryHeads;
+        spec.queryLength = table.problem.seqLenQ;
+        spec.kvLength = table.problem.seqLenKv;
+        spec.headSize = 64;
+        spec.bias = std::move(bias);
+        return spec;
+    };
+    // A refusal below is only the bias's if the graph without one is served.
+    GraphSpec withoutBias = graphFor({});
+    withoutBias.bias.reset();
+    ASSERT_TRUE(Fixture(withoutBias, device).bound(PREFILL_SYMBOLS).has_value());
+
+    ASSERT_GE(table.cases.size(), 20U);
+    for(const auto addressing : {cases::Addressing::BYTES4, cases::Addressing::BYTES2})
+    {
+        const bool fp32 = addressing == cases::Addressing::BYTES4;
+        for(const auto& testCase : table.cases)
+        {
+            SCOPED_TRACE(testCase.name + " [" + cases::addressingName(addressing) + "]");
+            const auto spec = graphFor(
+                BiasSpec{testCase.dims,
+                         testCase.strides,
+                         fp32 ? data_objects::DataType::FLOAT : data_objects::DataType::HALF,
+                         false});
+            const auto& expected = testCase.at(addressing);
+            if(!expected.accepted())
+            {
+                expectDecline(
+                    recordDecline([&] { return Fixture(spec, device).bound().has_value(); }),
+                    PREFILL_ENGINE,
+                    expected.cause(),
+                    "attn_mask");
+                continue;
+            }
+            const auto bound = Fixture(spec, device).bound();
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.bias"), fp32 ? 1 : 2);
+            EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.bias.stride_batch"),
+                      expected.strides[0]);
+            EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.bias.stride_head"),
+                      expected.strides[1]);
+            EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.bias.stride_query"),
+                      expected.strides[2]);
+        }
+    }
 }
 
 TEST(TestGfx1151WmmaAttentionMatchers, DeclinesUnservedBiasForms)
