@@ -9,7 +9,8 @@ Every case ends as `pass`, `fail`, `crash`, `not-run`, `declined` (hipDNN has no
 | Path | Role |
 |---|---|
 | `hipdnn_sdpa/` | adapter from torch tensors to hipDNN SDPA graphs |
-| `aotriton/vendor/` | AOTriton's tests, byte-identical at a pinned commit |
+| `aotriton/vendor/` | AOTriton's tests, byte-identical at pin `4285e50f1c` (excludes `pyaotriton` ABI tests `test_lazy_tensor.py` and `test_pyaotriton_binding.py`; see [`aotriton/VENDOR.md`](aotriton/VENDOR.md)) |
+| `adversarial/` | hipDNN-owned adversarial SDPA suite (`test_fwd_*.py`, `test_bwd_*.py`, HIP VMM guard pages, subprocess isolation) |
 | `aotriton/shim/` | `aotriton_flash.py` and `pyaotriton` replacements |
 | `aotriton/hipdnn_aotriton_plugin.py` | outcome table, mode record, CSV, `--shard`, `--fake` |
 | `aotriton/run_aotriton.py`, `reconcile.py`, `completion.py` | GPU runner and its passes; offline `not-run` reconciliation, engine tables and run report; the shards a resumed link must finish |
@@ -59,6 +60,7 @@ is dnn-benchmarking's `docs/setup.md`, section of the same name.
 ```
 python aotriton/run_aotriton.py --arch gfx950 --run <name>                 # test_backward + test_varlen
 python aotriton/run_aotriton.py --arch gfx950 --run <name> --suite forward # test_forward.py
+python aotriton/run_aotriton.py --arch gfx950 --run <name> --suite adversarial # adversarial/ suite
 python aotriton/run_aotriton.py --out <dir> --shard 2/4 --release 1        # one shard, FOR_RELEASE=1
 python aotriton/run_aotriton.py --out <dir> --fake always-decline          # harness check: no passes
 ```
@@ -87,13 +89,14 @@ wrong argument.
 when Stats are requested can be exercised; AOTriton's M buffer is filled with zeros (its wrapper rejects NaN in M) and
 `test_forward.py` compares only O. The runner refuses it for any collection that includes
 backward or varlen cases, whose backward consumes the forward's Stats.
+`--suite adversarial` runs `adversarial/` (5 `test_fwd_*.py` + 6 `test_bwd_*.py` modules). It composes with `--all-engines`, `--pairs`, `--exhaustive`, `--kernel-ids`, `--resume`, `--shard` and `--workers`, refuses `--fwd-no-stats` (`test_fwd_numerical_hazards.py` covers `stats=None` directly), and is unaffected by `--layout-mode`. Guard-page tests (`test_fwd_kv_bounds.py`, `test_bwd_kv_bounds.py`, `test_bwd_bias_pitch.py`) execute in isolated subprocesses with `vmm_guard_canary` verifying HIP VMM faulting once per worker.
 `--all-engines` tests every applicable engine, not only the heuristic winner. After the normal run
 (pass 1) the runner adds, under `<out>/all-engines/`, one pytest run per pass, each with its own
 `results.csv`, `nodeids.txt` (the cases it must run) and `pass.json` (kind, direction, pins):
 
 | Pass directory | Pins | Cases |
 |---|---|---|
-| `fwd/<engine>/`, `bwd/<engine>/` | one engine | each applicable engine that did not serve the case (`test_forward.py` pins `HIPDNN_FWD_ENGINE`, every other case `HIPDNN_BWD_ENGINE`) |
+| `fwd/<engine>/`, `bwd/<engine>/` | one engine | each applicable engine that did not serve the case (`test_forward.py` and `test_fwd_*.py` pin `HIPDNN_FWD_ENGINE`, every other case `HIPDNN_BWD_ENGINE`) |
 | `pair/<fwd>__<bwd>/` (only with `--pairs`) | both | backward cases: every stats-capable forward that did not serve the case against every backward engine |
 | `refwd/discovery/`, `refwd/<bwd>/` | `HIPDNN_FWD_ENGINE=reference` | backward cases whose forward failed or crashed in any pass: the backward unpinned, then each backward engine; with `--pairs` the pair passes then cover them too |
 

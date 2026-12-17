@@ -248,3 +248,47 @@ def test_compile_module_emits_one_object_exporting_every_kernel(arch: str) -> No
                 kernel, arch=arch, backend="python"
             ).llvm_text
         )
+
+
+def test_lower_llvm_via_backend_does_not_mutate_env_concurrently(monkeypatch) -> None:
+    """Concurrent explicit backend='python' lowering must not mutate ROCKE_BACKEND."""
+    import os
+    import threading
+
+    import rocke.core.backend as backend_mod
+
+    monkeypatch.setenv("ROCKE_BACKEND", "cpp")
+    orig_resolve = backend_mod.resolve_backend
+    barrier = threading.Barrier(2)
+    observed_env = []
+
+    def _spy_resolve(backend=None):
+        observed_env.append(os.environ.get("ROCKE_BACKEND"))
+        if backend == "python":
+            barrier.wait(timeout=5.0)
+        return orig_resolve(backend)
+
+    monkeypatch.setattr(backend_mod, "resolve_backend", _spy_resolve)
+
+    kernel = _toy_scale("toy_module_scale")
+    errors = []
+
+    def _worker() -> None:
+        try:
+            ll = compile_impl._lower_llvm_via_backend(
+                kernel, arch="gfx942", backend="python", spec=None
+            )
+            assert "toy_module_scale" in ll
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15.0)
+        assert not t.is_alive()
+
+    assert not errors, errors
+    assert os.environ["ROCKE_BACKEND"] == "cpp"
+    assert observed_env and all(v == "cpp" for v in observed_env)
