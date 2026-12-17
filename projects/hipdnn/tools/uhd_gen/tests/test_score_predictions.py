@@ -123,6 +123,76 @@ def test_a_collection_that_names_no_metric_is_refused(monkeypatch, tmp_path):
         _run(monkeypatch, tmp_path, _predict("A", "tflops", {"g1": 1}), [unbound])
 
 
+def test_64_bit_benchmark_keys_join_when_a_blank_key_would_make_the_column_float(
+    monkeypatch, tmp_path
+):
+    """Keys are 64-bit hashes; with a blank key, pandas reads a column of keys below 2^63 as
+    float, whose rounding no longer matches the manifest, and A would silently drop out.
+    """
+    big, small = "1234567890123456789", "1234"
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "graphs": [
+                    {"benchmark": big, "name": "g1", "regime": "r"},
+                    {"benchmark": small, "name": "g2", "regime": "r"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    binding = {e: json.dumps({"engine": e, "metric": "tflops"}) for e in "AB"}
+    a, b = tmp_path / "a.csv", tmp_path / "b.csv"
+    rows_a = [(big, 100.0), (small, 100.0), ("", 1.0)]
+    pd.DataFrame(
+        [
+            {"engine_name": "A", "benchmark": k, "binding": binding["A"], "tflops": t}
+            for k, t in rows_a
+        ]
+    ).to_csv(a, index=False)
+    pd.DataFrame(
+        [
+            {
+                "engine_name": "B",
+                "benchmark": k,
+                "binding": binding["B"],
+                "tflops": 50.0,
+            }
+            for k in (big, small)
+        ]
+    ).to_csv(b, index=False)
+    predicted = tmp_path / "predictions.json"
+    predicted.write_text(
+        json.dumps(
+            _predict("A", "tflops", {"g1": 1, "g2": 1})
+            + _predict("B", "tflops", {"g1": 2, "g2": 2})
+        ),
+        encoding="utf-8",
+    )
+    report = tmp_path / "report.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "score_predictions",
+            "--manifest",
+            str(manifest),
+            "--predictions",
+            str(predicted),
+            "--measured",
+            str(a),
+            "--measured",
+            str(b),
+            "--report",
+            str(report),
+        ],
+    )
+    assert main() == 0
+    rows = {row["graph"]: row for row in json.loads(report.read_text(encoding="utf-8"))}
+    assert set(rows) == {"g1", "g2"}
+    assert rows["g1"]["measured_winner"] == "A", "A's 64-bit key matched the manifest"
+
+
 def _swept(path, rows):
     """An L2 sweep corpus.csv of (graph, kernel, valid, tflops, avgTimeMs) rows."""
     pd.DataFrame(

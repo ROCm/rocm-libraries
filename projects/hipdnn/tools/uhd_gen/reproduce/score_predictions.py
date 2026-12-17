@@ -51,7 +51,9 @@ def _measured(paths, by_benchmark, metrics):
     """metric -> graph name -> engine -> the engine's measured value in that metric."""
     measured = {name: collections.defaultdict(dict) for name in metrics}
     for path in paths:
-        frame = pd.read_csv(path)
+        # Benchmark keys are unsigned 64-bit hashes: read as text, so a column pandas would
+        # infer as float (a blank key, or uint64 and int64 shards concatenated) keeps them exact.
+        frame = pd.read_csv(path, dtype={"benchmark": str})
         if "binding" in frame:
             frame["_metric"] = frame["binding"].map(
                 lambda value: json.loads(value).get("metric")
@@ -86,7 +88,7 @@ def _tuned(specs, by_benchmark, metrics):
         engine, separator, path = spec.partition("=")
         if not separator or not engine or not path:
             raise SystemExit(f"--tuned {spec!r}: expected ENGINE=path/to/l2/corpus.csv")
-        frame = pd.read_csv(path)
+        frame = pd.read_csv(path, dtype={"benchmark": str})
         if "is_valid" in frame:
             frame = frame[frame["is_valid"].astype(str).str.lower() == "true"]
         for benchmark, group in frame.groupby("benchmark"):
