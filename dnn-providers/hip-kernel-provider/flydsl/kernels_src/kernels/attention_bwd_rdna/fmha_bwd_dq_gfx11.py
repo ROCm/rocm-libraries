@@ -1035,11 +1035,11 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                 # Added after the scale and before the ragged-tail mask: `sm_scale * S + bias` (natural units; `log2e` scales the exponent). A column past `seqlen_k` (tail tile) reads column 0.
                 b_f32 = []
                 for _i in range_constexpr(NUM_S_VALS):
-                    _bcol_loc = (
-                        fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
-                        + kl_off
-                    )
                     if const_expr(BIAS_LDS):
+                        _bcol_loc = (
+                            fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
+                            + kl_off
+                        )
                         _lds_bp = _lds_bias_ptr(
                             fx.Int32(q_row_in_tile) * fx.Int32(BIAS_STRIDE) + _bcol_loc
                         )
@@ -1052,7 +1052,11 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                                 ).result
                             )
                     else:
-                        _bcol = _kv_i32 + _bcol_loc
+                        _bcol = (
+                            _kv_i32
+                            + fx.Int32((_i // ACC) * WMMA + L.acc_row(_i % ACC, 0, ABI))
+                            + kl_off
+                        )
                         if const_expr(_MASK_STEPS):
                             _bcol_ld = (_bcol < seqlen_k_i32).select(_bcol, fx.Int32(0))
                         else:

@@ -46,6 +46,7 @@ from kernels.attention_cdna.flash_attn_utils import (
     SINK_F32,
     SINK_OTHER_16BIT,
     SINK_QUERY_DTYPE,
+    Vec,
     _is_gfx942_class,
     _load_seq_lens,
     _make_flash_attn_generic_traits,
@@ -569,228 +570,263 @@ def build_flash_attn_func_module_primary(
         if const_expr(traits.ENABLE_DMA):
             kv_gmem_to_lds.init_dma()
 
-        # Hoist KV bounds before Q/K loads so empty-tile or padded-row workgroups skip
-        # Q/K loads and the KV loop while still executing finalize_o (O=0, LSE=-inf/sink).
+        # Hoist KV bounds before Q/K loads so empty-tile workgroups (causal / split-KV)
+        # skip Q/K loads and the KV loop while falling into finalize_o (O=0, LSE=-inf/sink).
+        # f32 and high-occupancy (wpe > 2) or non-causal non-split builds keep top-level
+        # CFG to stay within their VGPR budget; their 0-iteration loop still exits cleanly
+        # into finalize_o with O=0, and any pre-loop DMA K preload is guarded below.
         ctx.init_q_row()
         ctx.init_constants(sm_scale)
-        if const_expr(has_dropout):
-            ctx.dropout_scale = fx.Float32(dropout_scale)
         ctx.init_kv_bounds()
         kv_upper = ctx.kv_upper
 
-        _kv_if = _scf.IfOp(
-            as_mlir_value(kv_upper > ctx.kv_lower), results_=[], has_else=True
+        _skip_empty_qk = (
+            (traits.CAUSAL or traits.SPLIT_KV)
+            and traits.DTYPE_STR != "f32"
+            and traits.WAVES_PER_EU <= 2
+            and not (traits.BLOCK_M >= 256 and traits.HEAD_DIM > 128)
         )
-        with ir.InsertionPoint(_kv_if.then_block):
-            # ---- Preload Q^T B-operand packs once (register-resident) ----
-            q_b_packs = q_loader.load_all(ctx.q_rsrc, ctx.q_row)
-
-            if const_expr(has_dropout):
-                # The Philox key, the row's first counter, the threshold and the scale
-                # (modification 33); every other object takes the arguments unread.
-                ctx.init_dropout(
-                    DropoutSeed,
-                    DropoutOffset,
-                    dropout_offset2_lo,
-                    dropout_offset2_hi,
-                    idropout_p,
-                    dropout_scale,
-                )
-            if const_expr(traits.ENABLE_DMA and traits.CAUSAL):
-                kv_gmem_to_lds.init_dma_v_window()
-            if const_expr(not has_bias):
-                # P's clamp passes NaN (modification 44). After the prologue's loads: the
-                # mode write is a side effect the backend orders loads around, and ahead of
-                # them it turned two scalar loads into vector ones.
-                dx10_clamp_off()
-
-            # Loop-carried: [m_old, l_old, o_acc_chunks..., (buf_id if DMA dbuf)]
-            _use_dma_dbuf = traits.ENABLE_DMA and not traits.ENABLE_PREFETCH_3BUF
-            _pipe_k = (
-                traits.ENABLE_GFX942_KV_GPFETCH
-                and not _use_dma_dbuf
-                and not traits.ENABLE_PREFETCH_3BUF
-                and traits.N_SUBTILES == 1
+        _kv_if = None
+        _kv_ip = None
+        if const_expr(_skip_empty_qk):
+            _v16_ty = as_mlir_value(ctx.c_zero_v16f32).type
+            _res_tys = [
+                as_mlir_value(ctx.c_neg_inf).type,
+                as_mlir_value(ctx.c_zero_f).type,
+            ] + [_v16_ty for _ in range_constexpr(traits.D_CHUNKS)]
+            _kv_if = _scf.IfOp(
+                as_mlir_value(kv_upper > ctx.kv_lower),
+                results_=_res_tys,
+                has_else=True,
             )
-            init_args = [ctx.c_neg_inf, ctx.c_zero_f]
-            for _ in range_constexpr(traits.D_CHUNKS):
-                init_args.append(ctx.c_zero_v16f32)
-            if const_expr(_use_dma_dbuf):
-                init_args.append(fx.Index(0))
+            _kv_ip = ir.InsertionPoint(_kv_if.then_block)
+            _kv_ip.__enter__()
+
+        # ---- Preload Q^T B-operand packs once (register-resident) ----
+        q_b_packs = q_loader.load_all(ctx.q_rsrc, ctx.q_row)
+
+        if const_expr(has_dropout):
+            # The Philox key, the row's first counter, the threshold and the scale
+            # (modification 33); every other object takes the arguments unread.
+            ctx.init_dropout(
+                DropoutSeed,
+                DropoutOffset,
+                dropout_offset2_lo,
+                dropout_offset2_hi,
+                idropout_p,
+                dropout_scale,
+            )
+        if const_expr(traits.ENABLE_DMA and traits.CAUSAL):
+            kv_gmem_to_lds.init_dma_v_window()
+        if const_expr(not has_bias):
+            # P's clamp passes NaN (modification 44). After the prologue's loads: the
+            # mode write is a side effect the backend orders loads around, and ahead of
+            # them it turned two scalar loads into vector ones.
+            dx10_clamp_off()
+
+        # Loop-carried: [m_old, l_old, o_acc_chunks..., (buf_id if DMA dbuf)]
+        _use_dma_dbuf = traits.ENABLE_DMA and not traits.ENABLE_PREFETCH_3BUF
+        _pipe_k = (
+            traits.ENABLE_GFX942_KV_GPFETCH
+            and not _use_dma_dbuf
+            and not traits.ENABLE_PREFETCH_3BUF
+            and traits.N_SUBTILES == 1
+        )
+        init_args = [ctx.c_neg_inf, ctx.c_zero_f]
+        for _ in range_constexpr(traits.D_CHUNKS):
+            init_args.append(ctx.c_zero_v16f32)
+        if const_expr(_use_dma_dbuf):
+            init_args.append(fx.Index(0))
+            if const_expr(_skip_empty_qk):
                 kv_gmem_to_lds.coop_dma_k(ctx.kv_lower, buf_id=0)
                 rocdl.s_waitcnt(0)
-            if const_expr(_pipe_k):
-                _k0_vecs = kv_gmem_to_lds.coop_load_k_global(ctx.kv_lower)
-                for _kb in range_constexpr(traits.NUM_BATCHES_KV):
-                    init_args.append(_k0_vecs[_kb])
+            else:
+                _dma_if = _scf.IfOp(
+                    as_mlir_value(kv_upper > ctx.kv_lower),
+                    results_=[],
+                    has_else=False,
+                )
+                with ir.InsertionPoint(_dma_if.then_block):
+                    kv_gmem_to_lds.coop_dma_k(ctx.kv_lower, buf_id=0)
+                    rocdl.s_waitcnt(0)
+                    _scf.YieldOp([])
+        if const_expr(_pipe_k):
+            _k0_vecs = kv_gmem_to_lds.coop_load_k_global(ctx.kv_lower)
+            for _kb in range_constexpr(traits.NUM_BATCHES_KV):
+                init_args.append(_k0_vecs[_kb])
 
-            loop_results = init_args
-            for kv_block_start, inner_iter_args in range(
-                ctx.kv_lower, kv_upper, traits.BLOCK_N_OUT, init=init_args
-            ):
-                m_running = inner_iter_args[0]
-                l_running = inner_iter_args[1]
-                o_accs = [
-                    inner_iter_args[2 + i] for i in range_constexpr(traits.D_CHUNKS)
+        loop_results = init_args
+        for kv_block_start, inner_iter_args in range(
+            ctx.kv_lower, kv_upper, traits.BLOCK_N_OUT, init=init_args
+        ):
+            m_running = inner_iter_args[0]
+            l_running = inner_iter_args[1]
+            o_accs = [inner_iter_args[2 + i] for i in range_constexpr(traits.D_CHUNKS)]
+            _cur_buf_id = (
+                inner_iter_args[2 + traits.D_CHUNKS] if _use_dma_dbuf else None
+            )
+            _carried_k_vecs = (
+                [
+                    inner_iter_args[2 + traits.D_CHUNKS + _kb]
+                    for _kb in range_constexpr(traits.NUM_BATCHES_KV)
                 ]
-                _cur_buf_id = (
-                    inner_iter_args[2 + traits.D_CHUNKS] if _use_dma_dbuf else None
-                )
-                _carried_k_vecs = (
-                    [
-                        inner_iter_args[2 + traits.D_CHUNKS + _kb]
-                        for _kb in range_constexpr(traits.NUM_BATCHES_KV)
-                    ]
-                    if _pipe_k
-                    else None
-                )
-                preload_k_count = (
-                    traits.NUM_PREFETCH_K
-                    if traits.NUM_PREFETCH_K < traits.N_SUBTILES
-                    else traits.N_SUBTILES
-                )
+                if _pipe_k
+                else None
+            )
+            preload_k_count = (
+                traits.NUM_PREFETCH_K
+                if traits.NUM_PREFETCH_K < traits.N_SUBTILES
+                else traits.N_SUBTILES
+            )
+
+            if const_expr(traits.ENABLE_PREFETCH_3BUF):
+                for pre_k in range_constexpr(preload_k_count):
+                    pre_k_slot = (
+                        traits.CK_LDS_SEQ[pre_k % len(traits.CK_LDS_SEQ)]
+                        % traits.NUM_PREFETCH_K
+                    )
+                    pre_k_start = kv_block_start + pre_k * traits.BLOCK_N
+                    if const_expr(traits.ENABLE_DMA):
+                        kv_gmem_to_lds.coop_dma_k(pre_k_start, pre_k_slot)
+                    else:
+                        kv_gmem_to_lds.coop_load_k(pre_k_start, pre_k_slot)
+                if const_expr(traits.ENABLE_DMA):
+                    rocdl.s_waitcnt(0)
+                else:
+                    rocdl.sched_group_barrier(rocdl.mask_vmem_rd, 1, 0)
+                gpu.barrier()
+
+            for kv_sub in range_constexpr(traits.N_SUBTILES):
+                kv_start = kv_block_start + kv_sub * traits.BLOCK_N
 
                 if const_expr(traits.ENABLE_PREFETCH_3BUF):
-                    for pre_k in range_constexpr(preload_k_count):
-                        pre_k_slot = (
-                            traits.CK_LDS_SEQ[pre_k % len(traits.CK_LDS_SEQ)]
-                            % traits.NUM_PREFETCH_K
-                        )
-                        pre_k_start = kv_block_start + pre_k * traits.BLOCK_N
-                        if const_expr(traits.ENABLE_DMA):
-                            kv_gmem_to_lds.coop_dma_k(pre_k_start, pre_k_slot)
-                        else:
-                            kv_gmem_to_lds.coop_load_k(pre_k_start, pre_k_slot)
-                    if const_expr(traits.ENABLE_DMA):
-                        rocdl.s_waitcnt(0)
+                    k_slot = (
+                        traits.CK_LDS_SEQ[kv_sub % len(traits.CK_LDS_SEQ)]
+                        % traits.NUM_PREFETCH_K
+                    )
+                elif const_expr(_use_dma_dbuf):
+                    if const_expr(kv_sub % 2 == 0):
+                        _k_buf_id = _cur_buf_id
                     else:
-                        rocdl.sched_group_barrier(rocdl.mask_vmem_rd, 1, 0)
+                        _k_buf_id = fx.Index(1) - _cur_buf_id
+                    rocdl.s_waitcnt(0)
                     gpu.barrier()
-
-                for kv_sub in range_constexpr(traits.N_SUBTILES):
-                    kv_start = kv_block_start + kv_sub * traits.BLOCK_N
-
-                    if const_expr(traits.ENABLE_PREFETCH_3BUF):
-                        k_slot = (
-                            traits.CK_LDS_SEQ[kv_sub % len(traits.CK_LDS_SEQ)]
-                            % traits.NUM_PREFETCH_K
+                    _next_k_buf_id = fx.Index(1) - _k_buf_id
+                    if const_expr(kv_sub + 1 < traits.N_SUBTILES):
+                        kv_gmem_to_lds.coop_dma_k(
+                            kv_block_start + (kv_sub + 1) * traits.BLOCK_N,
+                            _next_k_buf_id,
                         )
-                    elif const_expr(_use_dma_dbuf):
-                        if const_expr(kv_sub % 2 == 0):
-                            _k_buf_id = _cur_buf_id
-                        else:
-                            _k_buf_id = fx.Index(1) - _cur_buf_id
-                        rocdl.s_waitcnt(0)
-                        gpu.barrier()
-                        _next_k_buf_id = fx.Index(1) - _k_buf_id
-                        if const_expr(kv_sub + 1 < traits.N_SUBTILES):
-                            kv_gmem_to_lds.coop_dma_k(
-                                kv_block_start + (kv_sub + 1) * traits.BLOCK_N,
-                                _next_k_buf_id,
-                            )
-                        else:
-                            _next_kv = kv_block_start + fx.Index(traits.BLOCK_N_OUT)
-                            _has_next = _next_kv < kv_upper
-                            _prefetch_next_k = kv_gmem_to_lds.coop_dma_k
-                            if _has_next:
-                                _prefetch_next_k(_next_kv, _next_k_buf_id)
-                        rocdl.sched_barrier(0)
-                        k_base = kv_gmem_to_lds.k_buf_base(_k_buf_id)
                     else:
-                        k_slot = 0
-                        if const_expr(_pipe_k):
-                            _waitcnt_vm_n(0)
-                            kv_gmem_to_lds.coop_store_k_lds(_carried_k_vecs, k_slot)
-                            rocdl.sched_group_barrier(rocdl.mask_dswr, 1, 0)
-                            _next_kv_start = kv_block_start + fx.Index(
-                                traits.BLOCK_N_OUT
-                            )
-                            _next_k_vecs = kv_gmem_to_lds.coop_load_k_global(
-                                _next_kv_start
-                            )
-                        elif const_expr(traits.ENABLE_GFX942_KV_GPFETCH):
-                            _kv_k_vecs = kv_gmem_to_lds.coop_load_k_global(kv_start)
-                            kv_gmem_to_lds.coop_store_k_lds(_kv_k_vecs, k_slot)
-                            rocdl.sched_group_barrier(rocdl.mask_dswr, 1, 0)
-                        elif const_expr(traits.ENABLE_GFX942_DMA):
-                            kv_gmem_to_lds.coop_dma_k(kv_start, k_slot)
-                            rocdl.s_waitcnt(0)
-                        else:
-                            kv_gmem_to_lds.coop_load_k(kv_start, k_slot)
-                        gpu.barrier()
-                    if const_expr(not _use_dma_dbuf):
-                        k_base = kv_gmem_to_lds.k_buf_base(k_slot)
+                        _next_kv = kv_block_start + fx.Index(traits.BLOCK_N_OUT)
+                        _has_next = _next_kv < kv_upper
+                        _prefetch_next_k = kv_gmem_to_lds.coop_dma_k
+                        if _has_next:
+                            _prefetch_next_k(_next_kv, _next_k_buf_id)
+                    rocdl.sched_barrier(0)
+                    k_base = kv_gmem_to_lds.k_buf_base(_k_buf_id)
+                else:
+                    k_slot = 0
+                    if const_expr(_pipe_k):
+                        _waitcnt_vm_n(0)
+                        kv_gmem_to_lds.coop_store_k_lds(_carried_k_vecs, k_slot)
+                        rocdl.sched_group_barrier(rocdl.mask_dswr, 1, 0)
+                        _next_kv_start = kv_block_start + fx.Index(traits.BLOCK_N_OUT)
+                        _next_k_vecs = kv_gmem_to_lds.coop_load_k_global(_next_kv_start)
+                    elif const_expr(traits.ENABLE_GFX942_KV_GPFETCH):
+                        _kv_k_vecs = kv_gmem_to_lds.coop_load_k_global(kv_start)
+                        kv_gmem_to_lds.coop_store_k_lds(_kv_k_vecs, k_slot)
+                        rocdl.sched_group_barrier(rocdl.mask_dswr, 1, 0)
+                    elif const_expr(traits.ENABLE_GFX942_DMA):
+                        kv_gmem_to_lds.coop_dma_k(kv_start, k_slot)
+                        rocdl.s_waitcnt(0)
+                    else:
+                        kv_gmem_to_lds.coop_load_k(kv_start, k_slot)
+                    gpu.barrier()
+                if const_expr(not _use_dma_dbuf):
+                    k_base = kv_gmem_to_lds.k_buf_base(k_slot)
 
-                    if const_expr(traits.KV_VECTORIZED and traits.V_NOMAJOR_DMA):
-                        kv_gmem_to_lds.coop_dma_v_nomajor(kv_start, 0)
-                    elif const_expr(
-                        not traits.ENABLE_GFX942_KV_GPFETCH
-                        and (
-                            not traits.USE_HW_TR
-                            or (
-                                not traits.ENABLE_DMA
-                                and not traits.ENABLE_PREFETCH_3BUF
-                            )
+                if const_expr(traits.KV_VECTORIZED and traits.V_NOMAJOR_DMA):
+                    kv_gmem_to_lds.coop_dma_v_nomajor(kv_start, 0)
+                elif const_expr(
+                    not traits.ENABLE_GFX942_KV_GPFETCH
+                    and (
+                        not traits.USE_HW_TR
+                        or (not traits.ENABLE_DMA and not traits.ENABLE_PREFETCH_3BUF)
+                    )
+                ):
+                    # The layout the V store below expects: paired rows when it is the
+                    # permuting one, as on the prefetch path (modification 25).
+                    if const_expr(traits.V_PERM_TR):
+                        _v_vecs_prefetch = kv_gmem_to_lds.coop_load_v_global_perm(
+                            kv_start
                         )
-                    ):
-                        # The layout the V store below expects: paired rows when it is the
-                        # permuting one, as on the prefetch path (modification 25).
-                        if const_expr(traits.V_PERM_TR):
-                            _v_vecs_prefetch = kv_gmem_to_lds.coop_load_v_global_perm(
-                                kv_start
-                            )
-                        else:
-                            _v_vecs_prefetch = kv_gmem_to_lds.coop_load_v_global(
-                                kv_start
-                            )
+                    else:
+                        _v_vecs_prefetch = kv_gmem_to_lds.coop_load_v_global(kv_start)
 
-                    # ==== GEMM1: S = K @ Q^T. Bulk-read K packs, DMA-prefetch V, pipeline MFMAs ====
-                    _k_lo, _k_hi = kv_lds_to_vgpr.load_k_packs(k_base)
-                    if const_expr(traits.ENABLE_GFX942_KV_GPFETCH):
-                        s_acc_lo = ctx.c_zero_v16f32
-                        s_acc_hi = ctx.c_zero_v16f32 if traits.BLOCK_N > 32 else None
-                        for ks in range_constexpr(traits.K_STEPS_QK):
-                            if const_expr(ks == 0):
-                                if const_expr(traits.V_PERM_TR):
-                                    _v_vecs_prefetch = (
-                                        kv_gmem_to_lds.coop_load_v_global_perm(kv_start)
-                                    )
-                                else:
-                                    _v_vecs_prefetch = (
-                                        kv_gmem_to_lds.coop_load_v_global(kv_start)
-                                    )
-                            _q_pack = q_b_packs[ks]
-                            s_acc_lo = gemm_helper.mfma_acc(
-                                _k_lo[ks], _q_pack, s_acc_lo
-                            )
-                            if const_expr(traits.BLOCK_N > 32):
-                                s_acc_hi = gemm_helper.mfma_acc(
-                                    _k_hi[ks], _q_pack, s_acc_hi
+                # ==== GEMM1: S = K @ Q^T. Bulk-read K packs, DMA-prefetch V, pipeline MFMAs ====
+                _k_lo, _k_hi = kv_lds_to_vgpr.load_k_packs(k_base)
+                if const_expr(traits.ENABLE_GFX942_KV_GPFETCH):
+                    s_acc_lo = ctx.c_zero_v16f32
+                    s_acc_hi = ctx.c_zero_v16f32 if traits.BLOCK_N > 32 else None
+                    for ks in range_constexpr(traits.K_STEPS_QK):
+                        if const_expr(ks == 0):
+                            if const_expr(traits.V_PERM_TR):
+                                _v_vecs_prefetch = (
+                                    kv_gmem_to_lds.coop_load_v_global_perm(kv_start)
                                 )
-                            if const_expr(
-                                ks + traits.QK_PREFETCH_DEPTH < traits.K_STEPS_QK
-                            ):
-                                if const_expr(traits.BLOCK_N > 32):
-                                    (
-                                        _k_lo[ks + traits.QK_PREFETCH_DEPTH],
-                                        _k_hi[ks + traits.QK_PREFETCH_DEPTH],
-                                    ) = kv_lds_to_vgpr.load_k_pack_at(
+                            else:
+                                _v_vecs_prefetch = kv_gmem_to_lds.coop_load_v_global(
+                                    kv_start
+                                )
+                        _q_pack = q_b_packs[ks]
+                        s_acc_lo = gemm_helper.mfma_acc(_k_lo[ks], _q_pack, s_acc_lo)
+                        if const_expr(traits.BLOCK_N > 32):
+                            s_acc_hi = gemm_helper.mfma_acc(
+                                _k_hi[ks], _q_pack, s_acc_hi
+                            )
+                        if const_expr(
+                            ks + traits.QK_PREFETCH_DEPTH < traits.K_STEPS_QK
+                        ):
+                            if const_expr(traits.BLOCK_N > 32):
+                                (
+                                    _k_lo[ks + traits.QK_PREFETCH_DEPTH],
+                                    _k_hi[ks + traits.QK_PREFETCH_DEPTH],
+                                ) = kv_lds_to_vgpr.load_k_pack_at(
+                                    ks + traits.QK_PREFETCH_DEPTH
+                                )
+                            else:
+                                _k_lo[ks + traits.QK_PREFETCH_DEPTH], _ = (
+                                    kv_lds_to_vgpr.load_k_pack_at(
                                         ks + traits.QK_PREFETCH_DEPTH
                                     )
-                                else:
-                                    _k_lo[ks + traits.QK_PREFETCH_DEPTH], _ = (
-                                        kv_lds_to_vgpr.load_k_pack_at(
-                                            ks + traits.QK_PREFETCH_DEPTH
-                                        )
-                                    )
-                    else:
-                        if const_expr(
-                            traits.ENABLE_DMA
-                            and not traits.ENABLE_PREFETCH_3BUF
-                            and not traits.USE_HW_TR
-                        ):
-                            kv_gmem_to_lds.coop_dma_v(kv_start, 0)
-                            rocdl.sched_barrier(0)
+                                )
+                else:
+                    if const_expr(
+                        traits.ENABLE_DMA
+                        and not traits.ENABLE_PREFETCH_3BUF
+                        and not traits.USE_HW_TR
+                    ):
+                        kv_gmem_to_lds.coop_dma_v(kv_start, 0)
+                        rocdl.sched_barrier(0)
+                    s_acc_lo, s_acc_hi = gemm_helper.gemm1_accumulate(
+                        kv_lds_to_vgpr,
+                        _k_lo,
+                        _k_hi,
+                        q_b_packs,
+                        kv_gmem_to_lds,
+                        kv_start,
+                    )
+                    # The K tile's further column chunks (modification 18): each waits for
+                    # every wave to have read the last, overwrites it, and continues the
+                    # scores.
+                    for _kc in range_constexpr(1, traits.K_CHUNKS):
+                        gpu.barrier()
+                        kv_gmem_to_lds.coop_load_k(
+                            kv_start, k_slot, col_off=_kc * _k_chunk_cols
+                        )
+                        gpu.barrier()
+                        _k_lo, _k_hi = kv_lds_to_vgpr.load_k_packs(k_base)
                         s_acc_lo, s_acc_hi = gemm_helper.gemm1_accumulate(
                             kv_lds_to_vgpr,
                             _k_lo,
@@ -798,163 +834,155 @@ def build_flash_attn_func_module_primary(
                             q_b_packs,
                             kv_gmem_to_lds,
                             kv_start,
+                            s_init=(s_acc_lo, s_acc_hi),
+                            ks_off=_kc * traits.K_STEPS_QK,
                         )
-                        # The K tile's further column chunks (modification 18): each waits for
-                        # every wave to have read the last, overwrites it, and continues the
-                        # scores.
-                        for _kc in range_constexpr(1, traits.K_CHUNKS):
-                            gpu.barrier()
-                            kv_gmem_to_lds.coop_load_k(
-                                kv_start, k_slot, col_off=_kc * _k_chunk_cols
-                            )
-                            gpu.barrier()
-                            _k_lo, _k_hi = kv_lds_to_vgpr.load_k_packs(k_base)
-                            s_acc_lo, s_acc_hi = gemm_helper.gemm1_accumulate(
-                                kv_lds_to_vgpr,
-                                _k_lo,
-                                _k_hi,
-                                q_b_packs,
-                                kv_gmem_to_lds,
-                                kv_start,
-                                s_init=(s_acc_lo, s_acc_hi),
-                                ks_off=_kc * traits.K_STEPS_QK,
-                            )
 
-                    # ==== Online softmax over 64 KV positions ====
-                    s_raw_lo, s_raw_hi = softmax_helper.split_scores(s_acc_lo, s_acc_hi)
-                    s_raw_lo, s_raw_hi = softmax_helper.apply_kv_mask(
-                        s_raw_lo, s_raw_hi, kv_start
+                # ==== Online softmax over 64 KV positions ====
+                s_raw_lo, s_raw_hi = softmax_helper.split_scores(s_acc_lo, s_acc_hi)
+                s_raw_lo, s_raw_hi = softmax_helper.apply_kv_mask(
+                    s_raw_lo, s_raw_hi, kv_start
+                )
+                if const_expr(
+                    traits.ENABLE_GFX942_KV_GPFETCH
+                    and traits.DTYPE_STR == "bf16"
+                    and not traits.USE_K16
+                ):
+                    m_new_raw, corr, neg_scaled_max = (
+                        softmax_helper.online_softmax_stats(
+                            m_running, s_raw_lo, s_raw_hi
+                        )
                     )
-                    if const_expr(
-                        traits.ENABLE_GFX942_KV_GPFETCH
-                        and traits.DTYPE_STR == "bf16"
-                        and not traits.USE_K16
-                    ):
-                        m_new_raw, corr, neg_scaled_max = (
-                            softmax_helper.online_softmax_stats(
-                                m_running, s_raw_lo, s_raw_hi
-                            )
+                    o_accs, corr_vec = softmax_helper.rescale_o_accs(o_accs, corr)
+                else:
+                    m_new_raw, l_new, corr, p_vals_lo, p_vals_hi = (
+                        softmax_helper.online_softmax(
+                            m_running, l_running, s_raw_lo, s_raw_hi
                         )
-                        o_accs, corr_vec = softmax_helper.rescale_o_accs(o_accs, corr)
+                    )
+                    o_accs, corr_vec = softmax_helper.rescale_o_accs(o_accs, corr)
+                    if const_expr(has_dropout):
+                        # After the row sum, so l and the LSE stay undropped
+                        # (modification 33).
+                        p_vals_lo, p_vals_hi = softmax_helper.apply_dropout(
+                            p_vals_lo, p_vals_hi, kv_start
+                        )
+
+                if const_expr(
+                    traits.ENABLE_PREFETCH_3BUF
+                    and (kv_sub + preload_k_count) < traits.N_SUBTILES
+                ):
+                    next_k_sub = kv_sub + preload_k_count
+                    next_k_start = kv_block_start + next_k_sub * traits.BLOCK_N
+                    next_k_slot = (
+                        traits.CK_LDS_SEQ[next_k_sub % len(traits.CK_LDS_SEQ)]
+                        % traits.NUM_PREFETCH_K
+                    )
+                    if const_expr(traits.ENABLE_DMA):
+                        kv_gmem_to_lds.coop_dma_k(next_k_start, next_k_slot)
                     else:
-                        m_new_raw, l_new, corr, p_vals_lo, p_vals_hi = (
-                            softmax_helper.online_softmax(
-                                m_running, l_running, s_raw_lo, s_raw_hi
-                            )
-                        )
-                        o_accs, corr_vec = softmax_helper.rescale_o_accs(o_accs, corr)
-                        if const_expr(has_dropout):
-                            # After the row sum, so l and the LSE stay undropped
-                            # (modification 33).
-                            p_vals_lo, p_vals_hi = softmax_helper.apply_dropout(
-                                p_vals_lo, p_vals_hi, kv_start
-                            )
+                        kv_gmem_to_lds.coop_load_k(next_k_start, next_k_slot)
 
-                    if const_expr(
-                        traits.ENABLE_PREFETCH_3BUF
-                        and (kv_sub + preload_k_count) < traits.N_SUBTILES
-                    ):
-                        next_k_sub = kv_sub + preload_k_count
-                        next_k_start = kv_block_start + next_k_sub * traits.BLOCK_N
-                        next_k_slot = (
-                            traits.CK_LDS_SEQ[next_k_sub % len(traits.CK_LDS_SEQ)]
-                            % traits.NUM_PREFETCH_K
-                        )
-                        if const_expr(traits.ENABLE_DMA):
-                            kv_gmem_to_lds.coop_dma_k(next_k_start, next_k_slot)
-                        else:
-                            kv_gmem_to_lds.coop_load_k(next_k_start, next_k_slot)
-
-                    if const_expr(traits.ENABLE_PREFETCH_3BUF):
-                        v_slot = (
-                            traits.CK_LDS_SEQ[kv_sub % len(traits.CK_LDS_SEQ)]
-                            % traits.NUM_PREFETCH_V
-                        )
-                        v_base = kv_gmem_to_lds.v_buf_base(v_slot)
-                        kv_gmem_to_lds.coop_load_v(kv_start, v_slot)
-                        rocdl.sched_group_barrier(rocdl.mask_dswr, 1, 0)
-                        gpu.barrier()
-                    elif const_expr(traits.ENABLE_DMA):
-                        v_base = kv_gmem_to_lds.v_buf_base(0)
-                        rocdl.s_waitcnt(0)
-                        gpu.barrier()
-                    elif const_expr(traits.KV_VECTORIZED and traits.V_NOMAJOR_DMA):
-                        v_slot = 0
-                        v_base = kv_gmem_to_lds.v_buf_base(v_slot)
-                        rocdl.s_waitcnt(0)
-                        gpu.barrier()
+                if const_expr(traits.ENABLE_PREFETCH_3BUF):
+                    v_slot = (
+                        traits.CK_LDS_SEQ[kv_sub % len(traits.CK_LDS_SEQ)]
+                        % traits.NUM_PREFETCH_V
+                    )
+                    v_base = kv_gmem_to_lds.v_buf_base(v_slot)
+                    kv_gmem_to_lds.coop_load_v(kv_start, v_slot)
+                    rocdl.sched_group_barrier(rocdl.mask_dswr, 1, 0)
+                    gpu.barrier()
+                elif const_expr(traits.ENABLE_DMA):
+                    v_base = kv_gmem_to_lds.v_buf_base(0)
+                    rocdl.s_waitcnt(0)
+                    gpu.barrier()
+                elif const_expr(traits.KV_VECTORIZED and traits.V_NOMAJOR_DMA):
+                    v_slot = 0
+                    v_base = kv_gmem_to_lds.v_buf_base(v_slot)
+                    rocdl.s_waitcnt(0)
+                    gpu.barrier()
+                else:
+                    v_slot = 0
+                    v_base = kv_gmem_to_lds.v_buf_base(v_slot)
+                    _waitcnt_vm_n(0)
+                    if const_expr(traits.V_PERM_TR):
+                        kv_gmem_to_lds.coop_store_v_lds_perm(_v_vecs_prefetch, v_slot)
                     else:
-                        v_slot = 0
-                        v_base = kv_gmem_to_lds.v_buf_base(v_slot)
-                        _waitcnt_vm_n(0)
-                        if const_expr(traits.V_PERM_TR):
-                            kv_gmem_to_lds.coop_store_v_lds_perm(
-                                _v_vecs_prefetch, v_slot
-                            )
-                        else:
-                            kv_gmem_to_lds.coop_store_v_lds(_v_vecs_prefetch, v_slot)
-                        rocdl.sched_group_barrier(rocdl.mask_dswr, 1, 0)
-                        gpu.barrier()
+                        kv_gmem_to_lds.coop_store_v_lds(_v_vecs_prefetch, v_slot)
+                    rocdl.sched_group_barrier(rocdl.mask_dswr, 1, 0)
+                    gpu.barrier()
 
-                    # ==== Build P packs, then GEMM2: O += V^T_lo @ P_lo + V^T_hi @ P_hi ====
-                    if const_expr(
-                        traits.ENABLE_GFX942_KV_GPFETCH
-                        and traits.DTYPE_STR == "bf16"
-                        and not traits.USE_K16
-                    ):
-                        o_accs, l_new = softmax_helper.gemm2_gpfetch_fused(
-                            gemm_helper,
-                            kv_lds_to_vgpr,
-                            o_accs,
-                            corr_vec,
-                            corr,
-                            l_running,
-                            s_raw_lo,
-                            s_raw_hi,
-                            neg_scaled_max,
-                            v_base,
-                            m_new_raw,
-                            kv_start=kv_start,
-                        )
-                    else:
-                        p_packs_lo = softmax_helper.build_p_packs(p_vals_lo)
-                        p_packs_hi = (
-                            softmax_helper.build_p_packs(p_vals_hi)
-                            if traits.BLOCK_N > 32
-                            else None
-                        )
-                        o_accs = gemm_helper.gemm2_pv(
-                            kv_lds_to_vgpr,
-                            o_accs,
-                            p_packs_lo,
-                            p_packs_hi,
-                            v_base,
-                            corr_vec,
-                        )
+                # ==== Build P packs, then GEMM2: O += V^T_lo @ P_lo + V^T_hi @ P_hi ====
+                if const_expr(
+                    traits.ENABLE_GFX942_KV_GPFETCH
+                    and traits.DTYPE_STR == "bf16"
+                    and not traits.USE_K16
+                ):
+                    o_accs, l_new = softmax_helper.gemm2_gpfetch_fused(
+                        gemm_helper,
+                        kv_lds_to_vgpr,
+                        o_accs,
+                        corr_vec,
+                        corr,
+                        l_running,
+                        s_raw_lo,
+                        s_raw_hi,
+                        neg_scaled_max,
+                        v_base,
+                        m_new_raw,
+                        kv_start=kv_start,
+                    )
+                else:
+                    p_packs_lo = softmax_helper.build_p_packs(p_vals_lo)
+                    p_packs_hi = (
+                        softmax_helper.build_p_packs(p_vals_hi)
+                        if traits.BLOCK_N > 32
+                        else None
+                    )
+                    o_accs = gemm_helper.gemm2_pv(
+                        kv_lds_to_vgpr, o_accs, p_packs_lo, p_packs_hi, v_base, corr_vec
+                    )
 
-                    m_running = m_new_raw
-                    l_running = l_new
+                m_running = m_new_raw
+                l_running = l_new
 
-                _yield_args = [m_running, l_running] + o_accs
-                if const_expr(_use_dma_dbuf):
-                    if const_expr(traits.N_SUBTILES % 2 == 1):
-                        _yield_args.append(fx.Index(1) - _cur_buf_id)
-                    else:
-                        _yield_args.append(_cur_buf_id)
-                if const_expr(_pipe_k):
-                    for _kb in range_constexpr(traits.NUM_BATCHES_KV):
-                        _yield_args.append(_next_k_vecs[_kb])
-                loop_results = yield _yield_args
+            _yield_args = [m_running, l_running] + o_accs
+            if const_expr(_use_dma_dbuf):
+                if const_expr(traits.N_SUBTILES % 2 == 1):
+                    _yield_args.append(fx.Index(1) - _cur_buf_id)
+                else:
+                    _yield_args.append(_cur_buf_id)
+            if const_expr(_pipe_k):
+                for _kb in range_constexpr(traits.NUM_BATCHES_KV):
+                    _yield_args.append(_next_k_vecs[_kb])
+            loop_results = yield _yield_args
 
-            # ---- Normalize and store O (128-bit buffer_store_dwordx4) ----
-            store_helper.finalize_o(loop_results)
-            _scf.YieldOp([])
-        with ir.InsertionPoint(_kv_if.else_block):
-            empty_results = [ctx.c_neg_inf, ctx.c_zero_f]
-            for _ in range_constexpr(traits.D_CHUNKS):
-                empty_results.append(ctx.c_zero_v16f32)
-            store_helper.finalize_o(empty_results)
-            _scf.YieldOp([])
+        if const_expr(_skip_empty_qk):
+            _scf.YieldOp(
+                [
+                    as_mlir_value(loop_results[i])
+                    for i in range_constexpr(2 + traits.D_CHUNKS)
+                ]
+            )
+            _kv_ip.__exit__(None, None, None)
+            with ir.InsertionPoint(_kv_if.else_block):
+                _e_neg = as_mlir_value(fx.Float32(float("-inf")))
+                _e_zero = as_mlir_value(fx.Float32(0.0))
+                _e_v16 = as_mlir_value(Vec.filled(16, 0.0, fx.Float32))
+                _scf.YieldOp(
+                    [_e_neg, _e_zero]
+                    + [_e_v16 for _ in range_constexpr(traits.D_CHUNKS)]
+                )
+            loop_results = [
+                fx.Float32(_kv_if.results[0]),
+                fx.Float32(_kv_if.results[1]),
+            ] + [_kv_if.results[2 + i] for i in range_constexpr(traits.D_CHUNKS)]
+            if const_expr(has_dropout):
+                # Re-bind dropout_scale in the outer block so it dominates finalize_o.
+                ctx.dropout_scale = fx.Float32(dropout_scale)
+
+        # ---- Normalize and store O (128-bit buffer_store_dwordx4) ----
+        store_helper.finalize_o(loop_results)
 
     @flyc.kernel(known_block_size=[_MERGE_THREADS, 1, 1])
     def flash_attn_generic_merge_kernel(
