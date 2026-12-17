@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -753,6 +754,49 @@ TEST(TestLazyDescriptorCatalog, TheFirstCompletionBuildsTheIndex)
 
     EXPECT_NE(catalog.complete(engineIdOf("lazytest:index_latch")), nullptr);
     EXPECT_TRUE(catalog.indexBuilt());
+}
+
+/// RFC 0028 § 4: the index build logs one INFO summary line, naming the non-UED files it read
+/// and the time it took, however many completions reach the built index.
+TEST(TestLazyDescriptorCatalog, TheIndexBuildLogsOneSummaryLineNamingItsFileCount)
+{
+    const ScopedSymbols symbols;
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const ScopedDirectory dir(uniqueDirectory("index_summary"));
+    const auto first = makeSetDocuments('1', "lazytest:index_summary_a");
+    const auto second = makeSetDocuments('2', "lazytest:index_summary_b");
+    writeDocuments(dir.path(), first);
+    writeDocuments(dir.path(), second);
+    size_t nonUedFiles = 0;
+    for(const auto* documents : {&first, &second})
+    {
+        nonUedFiles += static_cast<size_t>(
+            std::count_if(documents->begin(), documents->end(), [](const TestDocument& document) {
+                return document.suffix != ".ued.json";
+            }));
+    }
+    ASSERT_GT(nonUedFiles, 0u);
+    const std::string summary = "ingestor: descriptor index built: ";
+
+    LazyCatalog catalog({dir.path()});
+    EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_INFO, summary), 0u);
+
+    ASSERT_NE(catalog.complete(engineIdOf("lazytest:index_summary_a")), nullptr);
+    ASSERT_NE(catalog.complete(engineIdOf("lazytest:index_summary_b")), nullptr);
+
+    EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_INFO, summary), 1u)
+        << recorder.getRecordedLogsAsString();
+    const std::regex line(summary + std::to_string(nonUedFiles)
+                          + R"( file\(s\) in [0-9]+\.[0-9]{3} ms)");
+    const auto logs = recorder.getRecordedLogs();
+    EXPECT_EQ(std::count_if(logs.begin(),
+                            logs.end(),
+                            [&line](const auto& log) {
+                                return log.severity == HIPDNN_SEV_INFO
+                                       && std::regex_search(log.message, line);
+                            }),
+              1)
+        << recorder.getRecordedLogsAsString();
 }
 
 /// RFC 0028 § 3.2: whole-tree diagnostics run once, at the first completion: an orphan pack is

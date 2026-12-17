@@ -8,11 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -62,9 +64,10 @@
  *    order; a KDP with no `arch` in its prefix is filed under its id and engine, and its
  *    (id, arch) key is left to Tier 2. Candidates that collide on a key are not parsed or
  *    compared here. Built once, at the first completion of any engine, which also runs the
- *    one whole-tree diagnostic, the orphan-pack check. The unreferenced-standalone-kernel
- *    diagnostic needs every pack's kernels, so it stays on the eager path
- *    (loadValidatedDescriptorSets) only.
+ *    one whole-tree diagnostic, the orphan-pack check, and logs one INFO summary line: the
+ *    non-UED files the index read and the time the build took (RFC 0028 § 4). The
+ *    unreferenced-standalone-kernel diagnostic needs every pack's kernels, so it stays on the
+ *    eager path (loadValidatedDescriptorSets) only.
  *  - **Tier 2, completion** (LazyDescriptorCatalog::complete): resolves one engine's own keys
  *    by replaying the eager walk over each key's candidates in root order, through the eager
  *    parse and insertCatalogEntry's settle, refuse and poison. A candidate whose full parse
@@ -146,6 +149,9 @@ struct IndexedPack
 struct DescriptorIndex
 {
     std::vector<std::filesystem::path> roots;
+    /// Every non-UED descriptor file the build read, the ones it logged and left out included:
+    /// the non-UED file count under @c roots.
+    size_t files = 0;
     std::map<DescriptorId, std::vector<IndexedFile>> schemas;
     std::map<DescriptorId, std::vector<IndexedFile>> heuristics;
     std::map<DescriptorId, std::vector<IndexedFile>> matchers;
@@ -805,6 +811,7 @@ inline DescriptorIndex buildDescriptorIndex(const std::vector<std::filesystem::p
             ++order;
         }
     }
+    index.files = order;
     return index;
 }
 
@@ -1051,16 +1058,28 @@ private:
         return kernels;
     }
 
-    /// Builds the index and emits the whole-tree diagnostics, once.
+    /// Builds the index and emits the whole-tree diagnostics, once, then logs the index's one
+    /// INFO summary line (RFC 0028 § 4): the non-UED files it read and the time
+    /// buildDescriptorIndex() took. A build that throws logs no summary: the latch stays open
+    /// and the completion that ran it declines with the cause.
     void ensureIndex()
     {
         std::call_once(_indexOnce, [this] {
+            const auto start = std::chrono::steady_clock::now();
             auto index
                 = std::make_unique<detail::DescriptorIndex>(detail::buildDescriptorIndex(_roots));
-            const std::lock_guard<std::mutex> lock(_mutex);
-            _index = std::move(index);
-            reportTreeDiagnostics();
-            _indexBuilt.store(true, std::memory_order_release);
+            const std::chrono::duration<double, std::milli> elapsed
+                = std::chrono::steady_clock::now() - start;
+            const auto files = index->files;
+            {
+                const std::lock_guard<std::mutex> lock(_mutex);
+                _index = std::move(index);
+                reportTreeDiagnostics();
+                _indexBuilt.store(true, std::memory_order_release);
+            }
+            HIPDNN_PLUGIN_LOG_INFO("ingestor: descriptor index built: "
+                                   << files << " file(s) in " << std::fixed << std::setprecision(3)
+                                   << elapsed.count() << " ms");
         });
     }
 
