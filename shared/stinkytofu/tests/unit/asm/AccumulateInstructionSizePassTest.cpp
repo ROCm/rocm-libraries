@@ -167,6 +167,21 @@ TEST_F(InstructionSizeCostingTest, VMaxF32_NegSrc0_ForcesVop3_8Bytes) {
     EXPECT_EQ(totalInstructionEncodingBytes(*inst), 8);
 }
 
+// clamp has no VOP1 encoding, so it forces the VOP3 form like abs/neg.
+TEST_F(InstructionSizeCostingTest, VExpF32_Clamp_ForcesVop3_8Bytes) {
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_exp_f32, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 0, 1));
+    inst->addSrcReg(StinkyRegister("v", 0, 1));
+    VOP3Modifiers clamp;
+    clamp.clamp = true;
+    inst->addModifier(clamp);
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
+    EXPECT_EQ(totalInstructionEncodingBytes(*inst), 8);
+}
+
 // Per-operand register modifier (StinkyRegister::reg.isAbs) is what the
 // rocisa->stinky conversion emits for `vgpr(..., isAbs=True)`; this is the
 // shape of the amax epilogue's `v_max_f32 vD, vD, abs(vSrc)`.
@@ -429,6 +444,114 @@ TEST_F(InstructionSizeCostingTest, VCndmask_LastSrcNotVcc_PromotesTo8Bytes) {
 
     EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
     EXPECT_EQ(totalInstructionEncodingBytes(*inst), 8);
+}
+
+// A 64-bit source of a SOP or compact VOP1/VOP2 encoding takes a 64-bit literal unless
+// the value is in [0, 2^31) (LLVM gfx1250: `v_mul_u64 v[4:5], 0xaf123456, v[4:5]` is
+// 12 bytes, `v_mul_u64 v[4:5], 0x3f717273, v[4:5]` is 8). The VOP3 form carries a
+// 32-bit literal only.
+TEST_F(InstructionSizeCostingTest, U64Literal_Width_FollowsTheAssembler) {
+    auto b = makeBuilder();
+    const HwInstDesc* mul = getMCIDByUOp(GFX::v_mul_u64, arch);
+    ASSERT_NE(mul, nullptr);
+    auto mulWith = [&](const StinkyRegister& literal) {
+        StinkyInstruction* i = b.create(mul);
+        i->addDestReg(StinkyRegister("v", 4, 2));
+        i->addSrcReg(literal);
+        i->addSrcReg(StinkyRegister("v", 4, 2));
+        return totalInstructionEncodingBytes(*i);
+    };
+    EXPECT_EQ(mulWith(litStr("0xaf123456")), 12);
+    EXPECT_EQ(mulWith(litStr("0x3f717273")), 8);
+    EXPECT_EQ(mulWith(litInt(-100)), 12);
+    EXPECT_EQ(mulWith(litInt(0x7fffffff)), 8);
+    EXPECT_EQ(mulWith(litInt(-16)), 4);
+    // The bits of a double inline constant are inline (llvm-mc prints them as 1.0,
+    // -0.5, 0.15915494309189532); -0.0 is not one.
+    EXPECT_EQ(mulWith(litStr("0x3ff0000000000000")), 4);
+    EXPECT_EQ(mulWith(litStr("0xbfe0000000000000")), 4);
+    EXPECT_EQ(mulWith(litStr("0x3fc45f306dc9c882")), 4);
+    EXPECT_EQ(mulWith(litStr("0x8000000000000000")), 12);
+
+    const HwInstDesc* andB64 = getMCIDByUOp(GFX::s_and_b64, arch);
+    ASSERT_NE(andB64, nullptr);
+    StinkyInstruction* s = b.create(andB64);
+    s->addDestReg(StinkyRegister("s", 0, 2));
+    s->addSrcReg(StinkyRegister("s", 2, 2));
+    s->addSrcReg(litStr("0xaf123456"));
+    EXPECT_EQ(totalInstructionEncodingBytes(*s), 12);
+    StinkyInstruction* s4 = b.create(andB64);
+    s4->addDestReg(StinkyRegister("s", 0, 2));
+    s4->addSrcReg(StinkyRegister("s", 2, 2));
+    s4->addSrcReg(litStr("0x4010000000000000"));
+    EXPECT_EQ(totalInstructionEncodingBytes(*s4), 4);
+
+    // VOP3: a 32-bit literal.
+    const HwInstDesc* lshlAdd = getMCIDByUOp(GFX::v_lshl_add_u64, arch);
+    ASSERT_NE(lshlAdd, nullptr);
+    StinkyInstruction* v = b.create(lshlAdd);
+    v->addDestReg(StinkyRegister("v", 0, 2));
+    v->addSrcReg(StinkyRegister("v", 0, 2));
+    v->addSrcReg(litInt(1));
+    v->addSrcReg(litStr("0xaf123456"));
+    EXPECT_EQ(totalInstructionEncodingBytes(*v), 12);
+    // ... and inline double bits there too: v_lshl_add_u64 v[0:1], v[0:1], 1, 1.0.
+    StinkyInstruction* v1 = b.create(lshlAdd);
+    v1->addDestReg(StinkyRegister("v", 0, 2));
+    v1->addSrcReg(StinkyRegister("v", 0, 2));
+    v1->addSrcReg(litInt(1));
+    v1->addSrcReg(litStr("0x3ff0000000000000"));
+    EXPECT_EQ(totalInstructionEncodingBytes(*v1), 8);
+}
+
+// v_subrev_co_ci_u32 (and v_add_co_ci_u32): the VOP2 form carries in from and out to
+// VCC; a scalar carry-in or carry-out needs the VOP3 form.
+TEST_F(InstructionSizeCostingTest, CarryOps_ScalarCarry_PromotesTo8) {
+    auto b = makeBuilder();
+    for (GFX op : {GFX::v_subrev_co_ci_u32, GFX::v_add_co_ci_u32}) {
+        const HwInstDesc* d = getMCIDByUOp(op, arch);
+        ASSERT_NE(d, nullptr);
+        auto size = [&](const StinkyRegister& carryOut, const StinkyRegister& carryIn) {
+            StinkyInstruction* i = b.create(d);
+            i->addDestReg(StinkyRegister("v", 5, 1));
+            i->addDestReg(carryOut);
+            i->addSrcReg(StinkyRegister("v", 1, 1));
+            i->addSrcReg(StinkyRegister("v", 2, 1));
+            i->addSrcReg(carryIn);
+            return getEffectiveBaseSizeInBytes(*i);
+        };
+        const StinkyRegister vcc(RegType::VCC, 0, 1);
+        EXPECT_EQ(size(vcc, vcc), 4) << d->mnemonic;
+        EXPECT_EQ(size(vcc, StinkyRegister("s", 3, 1)), 8) << d->mnemonic;
+        EXPECT_EQ(size(StinkyRegister("s", 6, 1), vcc), 8) << d->mnemonic;
+        EXPECT_EQ(size(StinkyRegister("s", 6, 1), StinkyRegister("s", 3, 1)), 8) << d->mnemonic;
+    }
+}
+
+// An `_f32` operand given as the bits of a float inline constant is encoded inline:
+// `v_div_scale_f32 v4, vcc_lo, 1065353216, v5, 1065353216` and its `1.0` spelling are
+// 8 bytes; a real literal adds 4. A denormal pattern (100, 0x64) is a literal too.
+TEST_F(InstructionSizeCostingTest, F32_InlineFloatBits_AreNotLiterals) {
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_div_scale_f32, arch);
+    ASSERT_NE(d, nullptr);
+    auto size = [&](const StinkyRegister& a, const StinkyRegister& c) {
+        StinkyInstruction* i = b.create(d);
+        i->addDestReg(StinkyRegister("v", 4, 1));
+        i->addDestReg(StinkyRegister(RegType::VCC_LO, 0, 1));
+        i->addSrcReg(a);
+        i->addSrcReg(StinkyRegister("v", 5, 1));
+        i->addSrcReg(c);
+        return totalInstructionEncodingBytes(*i);
+    };
+    StinkyRegister one;
+    one.dataType = StinkyRegister::Type::LiteralDouble;
+    one.literalDouble = 1.0;
+    EXPECT_EQ(size(litInt(1065353216), litInt(1065353216)), 8);
+    EXPECT_EQ(size(one, one), 8);
+    EXPECT_EQ(size(litInt(0x4138AA3B), litInt(0)), 12);
+    EXPECT_EQ(size(litInt(100), litInt(0)), 12);
+    EXPECT_EQ(size(litStr("0x3f800000"), litStr("0x00000064")), 12);
 }
 
 TEST_F(InstructionSizeCostingTest, VAddCoCi_LastSrcVcc_4LastNotVcc_8) {

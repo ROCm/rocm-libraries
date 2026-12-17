@@ -4,6 +4,7 @@
 #include "stinkytofu/transforms/asm/InstructionSizeCosting.hpp"
 
 #include <cctype>
+#include <cerrno>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <ostream>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "stinkytofu/ir/asm/AsmSetSymbolMap.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmDirectives.hpp"
@@ -41,6 +43,27 @@ inline bool isShortLiteralDouble(double v) {
     };
     return eq(v, 0.0) || eq(v, 0.5) || eq(v, -0.5) || eq(v, 1.0) || eq(v, -1.0) || eq(v, 2.0) ||
            eq(v, -2.0) || eq(v, 4.0) || eq(v, -4.0) || eq(v, INV_2PI);
+}
+
+/// True if \p bits is the bit pattern of a float inline constant: 0, +/-0.5, +/-1, +/-2,
+/// +/-4 or 1/(2*PI). Compares bits exactly: a denormal pattern such as 0x00000064 is a
+/// literal, not the inline 0.
+inline bool isInlineFloat32Bits(uint32_t bits) {
+    switch (bits) {
+        case 0x00000000u:
+        case 0x3F000000u:
+        case 0xBF000000u:
+        case 0x3F800000u:
+        case 0xBF800000u:
+        case 0x40000000u:
+        case 0xC0000000u:
+        case 0x40800000u:
+        case 0xC0800000u:
+        case 0x3E22F983u:
+            return true;
+        default:
+            return false;
+    }
 }
 
 /// True if the value is in the range of 32-bit float (encoded as one 32-bit
@@ -94,8 +117,12 @@ inline bool isVcvtF16F32DestBankPromotion(const char* mnemonic) {
     return mnemonic && std::strcmp(mnemonic, "v_cvt_f16_f32") == 0;
 }
 
-/// True if the operand is VCC, vcc_lo, or vcc_hi (vector condition code).
+/// True if the operand is VCC, vcc_lo, or vcc_hi (vector condition code). The raw
+/// assembly parser keeps a bare `vcc` / `vcc_lo` / `vcc_hi` as a LiteralString.
 inline bool isVCC(const StinkyRegister& reg) {
+    if (reg.dataType == StinkyRegister::Type::LiteralString)
+        return reg.literalValue == "vcc" || reg.literalValue == "vcc_lo" ||
+               reg.literalValue == "vcc_hi";
     if (reg.dataType != StinkyRegister::Type::Register) return false;
     RegType t = reg.reg.type;
     return t == RegType::VCC || t == RegType::VCC_LO || t == RegType::VCC_HI;
@@ -140,11 +167,10 @@ inline bool tryAddLiteralExtraForValuF32HexFloatBits(const StinkyInstruction& in
     if (!mnemonicEndsWithUnderscoreF32(mnemonic)) return false;
     uint32_t bits = 0;
     if (!parseUnsignedHexLiteralU32(lit, bits)) return false;
-    float f = 0.0f;
-    double d = 0.0;
-    std::memcpy(&f, &bits, sizeof(f));
-    d = static_cast<double>(f);
-    if (!isShortLiteralDouble(d)) extra += fitsInFloat32(d) ? 4 : 8;
+    // Inline when the pattern is a float inline constant or an integer one (0..64,
+    // -16..-1); any other 32-bit pattern, a denormal such as 0x00000064 included, is a
+    // 32-bit literal.
+    if (!isInlineFloat32Bits(bits) && !isShortLiteralInt(static_cast<int32_t>(bits))) extra += 4;
     return true;
 }
 
@@ -190,10 +216,11 @@ inline bool parseLiteralStringToInt(const std::string& s, int32_t& out) {
 ///   1) VOP3P modifiers: non-empty **`op_sel`**, **`op_sel_hi`**, or
 ///   **`byte_sel`** forces VOP3 (8 B)
 ///      (all compact VALU, including the narrow converts below).
-///   1b) abs/neg source modifiers force VOP3 (8 B). These arrive either as an
+///   1b) abs/neg source modifiers and clamp force VOP3 (8 B). abs/neg arrive either as an
 ///      instruction-level **`VOP3Modifiers`** or as per-operand register modifiers
 ///      (**`StinkyRegister::reg.isAbs`** / **`isMinus`**, e.g. `v_max_f32 vD, vD,
-///      abs(vSrc)`). clamp/omod are not counted: the emitter does not print them.
+///      abs(vSrc)`); clamp only as a `VOP3Modifiers`. omod is not counted: the emitter does
+///      not print it.
 ///   2) `v_cvt_f32_bf16` / `v_cvt_f32_f16` / `v_cvt_pk_*`, **when (1) did not
 ///   apply**: any **source** VGPR whose **logical** index (`phys % 256`, plus
 ///   `num`) spans above **127** requires `_e64` (8 B). **`v_cvt_f16_f32` uses the
@@ -219,11 +246,11 @@ int getEffectiveBaseSizeInBytesImpl(const StinkyInstruction& inst) {
                 return 8;  // e.g. v_cvt_f32_bf16 op_sel, v_cvt_pk_f32_fp8 op_sel,
                            // v_cvt_f32_fp8 byte_sel
         }
-        // abs/neg exist only in VOP3 (_e64); they arrive as VOP3Modifiers or as
-        // per-operand reg.isAbs / reg.isMinus.
+        // abs/neg and clamp exist only in VOP3 (_e64); abs/neg arrive as VOP3Modifiers or
+        // as per-operand reg.isAbs / reg.isMinus.
         if (const VOP3Modifiers* vop3 = inst.getModifier<VOP3Modifiers>()) {
             if (vop3->neg_src0 || vop3->neg_src1 || vop3->neg_src2 || vop3->abs_src0 ||
-                vop3->abs_src1 || vop3->abs_src2)
+                vop3->abs_src1 || vop3->abs_src2 || vop3->clamp)
                 return 8;
         }
         for (const StinkyRegister& s : srcs)
@@ -238,13 +265,19 @@ int getEffectiveBaseSizeInBytesImpl(const StinkyInstruction& inst) {
                     if (vgprOperandExceedsVop1CvtE32IndexLimit(s)) return 8;
             }
         }
-        // v_cndmask_b32 / v_add_co_ci_u32: 3 sources; 4 bytes iff last source is
-        // VCC, else 8 bytes.
+        // v_cndmask_b32 / v_add_co_ci_u32 / v_subrev_co_ci_u32: 3 sources; 4 bytes iff
+        // the last source (select or carry-in) is VCC, else 8 bytes. The VOP2 carry ops
+        // also write their carry-out to VCC; another carry-out needs the VOP3 form.
         if (mnemonic && srcs.size() >= 3 &&
             (std::strcmp(mnemonic, "v_cndmask_b32") == 0 ||
-             std::strcmp(mnemonic, "v_add_co_ci_u32") == 0)) {
+             std::strcmp(mnemonic, "v_add_co_ci_u32") == 0 ||
+             std::strcmp(mnemonic, "v_subrev_co_ci_u32") == 0)) {
             const StinkyRegister& lastSrc = srcs.back();
             if (!isVCC(lastSrc)) return 8;  // last source not VCC -> promoted to VOP3
+            const auto& destRegs = inst.getDestRegs();
+            if (std::strcmp(mnemonic, "v_cndmask_b32") != 0 && destRegs.size() >= 2 &&
+                !isVCC(destRegs[1]))
+                return 8;  // carry-out not VCC -> promoted to VOP3
         }
         if (srcs.size() >= 2 && !isVGPR(srcs[1])) return 8;  // src1 not VGPR -> promoted to VOP3
         // VOPC compare v_cmp_* (not v_cmpx_*): dest != vcc -> promoted to VOP3 (8
@@ -310,12 +343,92 @@ int getEffectiveBaseSizeInBytesImpl(const StinkyInstruction& inst) {
 ///     independent of the label's resolved address or its position
 ///     (`labelByteOffset` / `currentByteOffsetBeforeInst` are therefore ignored).
 ///   - VALU mnemonic ending in `_f32`: whole token is unsigned `0x` / `0X` hex
-///   → interpret as float32
-///     bits; cost like `LiteralDouble` above. Does not apply to SALU or
-///     non-`_f32` VALU (e.g. `s_mov_b32` stays int-style).
+///     → a 32-bit pattern: inline when it is a float or integer inline constant,
+///     else +4. Does not apply to SALU or non-`_f32` VALU (e.g. `s_mov_b32` stays
+///     int-style).
+/// - `LiteralInt` of an `_f32` mnemonic: also inline when its bits are a float
+///   inline constant (1065353216 is 1.0f).
+/// - A 64-bit source of SOP1/SOP2/SOPC or a compact VOP1/VOP2: see
+///   `wideIntegerLiteralBytes`.
 ///   - Anything else: +4 when decimal/hex parsing yields a non-short int32, or
 ///   `asmSetSymbols` binds
 ///     the token to a non-short int (e.g. `0x4100`).
+/// True if \p inst is in an encoding whose 64-bit source operand can take a 64-bit
+/// literal: SOP1 / SOP2 / SOPC, and VOP1 / VOP2 when the compact form is kept (the
+/// VOP3 form carries only a 32-bit literal).
+bool takes64BitLiteral(const StinkyInstruction& inst) {
+    const HwInstDesc* desc = inst.getHwInstDesc();
+    if (!desc) return false;
+    switch (desc->microcode) {
+        case MicrocodeFormat::MC_SOP1:
+        case MicrocodeFormat::MC_SOP2:
+        case MicrocodeFormat::MC_SOPC:
+            return true;
+        case MicrocodeFormat::MC_VOP1:
+        case MicrocodeFormat::MC_VOP2:
+            return getEffectiveBaseSizeInBytesImpl(inst) == 4;
+        default:
+            return false;
+    }
+}
+
+/// Parse an integer literal token (decimal or `0x` hex, optionally negated) as a
+/// 64-bit value.
+bool parseLiteralStringToInt64(const std::string& s, int64_t& out) {
+    if (s.empty()) return false;
+    const bool negative = s[0] == '-';
+    const char* digits = s.c_str() + (negative ? 1 : 0);
+    const bool hex = digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X');
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long magnitude = std::strtoull(digits, &end, hex ? 16 : 10);
+    if (errno != 0 || end == digits || *end != '\0') return false;
+    out = static_cast<int64_t>(negative ? 0 - magnitude : magnitude);
+    return true;
+}
+
+/// True if \p bits is the bit pattern of a double inline constant: 0, +/-0.5, +/-1,
+/// +/-2, +/-4 or 1/(2*PI). The assembler encodes a 64-bit operand with these bits inline
+/// (`s_mov_b64 s[0:1], 0x3ff0000000000000` is `s_mov_b64 s[0:1], 1.0`, 4 bytes).
+bool isInlineFloat64Bits(uint64_t bits) {
+    switch (bits) {
+        case 0x0000000000000000ull:
+        case 0x3FE0000000000000ull:
+        case 0xBFE0000000000000ull:
+        case 0x3FF0000000000000ull:
+        case 0xBFF0000000000000ull:
+        case 0x4000000000000000ull:
+        case 0xC000000000000000ull:
+        case 0x4010000000000000ull:
+        case 0xC010000000000000ull:
+        case 0x3FC45F306DC9C882ull:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Literal bytes of an integer literal in a 64-bit source operand. Integer inline
+/// constants and the bits of a double inline constant are inline. Otherwise, in an
+/// encoding that takes a 64-bit literal (\p wideLiterals, see `takes64BitLiteral`),
+/// the gfx1250 assembler writes a value in [0, 2^31) as a 32-bit literal and any other
+/// value as a 64-bit literal: `v_mul_u64 v[4:5], 0x3f717273, v[4:5]` is 8 bytes,
+/// `v_mul_u64 v[4:5], 0xaf123456, v[4:5]` and `v_mul_u64 v[4:5], -100, v[4:5]` are 12.
+/// Returns -1 when \p reg is not an integer literal, or when it is a non-inline value
+/// outside a 64-bit literal encoding (the caller costs it as a 32-bit literal).
+int wideIntegerLiteralBytes(const StinkyRegister& reg, bool wideLiterals) {
+    int64_t value = 0;
+    if (reg.dataType == StinkyRegister::Type::LiteralInt)
+        value = reg.literalInt;
+    else if (reg.dataType != StinkyRegister::Type::LiteralString ||
+             !parseLiteralStringToInt64(reg.getLiteralString(), value))
+        return -1;
+    if ((value >= 0 && value <= 64) || (value >= -16 && value <= -1)) return 0;
+    if (isInlineFloat64Bits(static_cast<uint64_t>(value))) return 0;
+    if (!wideLiterals) return -1;
+    return value >= 0 && value < (int64_t{1} << 31) ? 4 : 8;
+}
+
 int getLiteralExtraBytesImpl(
     const StinkyInstruction& inst,
     [[maybe_unused]] const std::unordered_map<std::string, int64_t>* labelByteOffset,
@@ -363,7 +476,12 @@ int getLiteralExtraBytesImpl(
     auto countLiteralExtra = [&inst, asmSetSymbols](const StinkyRegister& reg, int& extra) {
         using T = StinkyRegister::Type;
         if (reg.dataType == T::LiteralInt) {
-            if (!isShortLiteralInt(reg.literalInt)) extra += 4;
+            // An `_f32` operand whose bits are a float inline constant (1065353216 is
+            // 1.0f) is encoded inline, as the assembler does with any 32-bit pattern.
+            const char* mnemonic = inst.getHwInstDesc() ? inst.getHwInstDesc()->mnemonic : nullptr;
+            const bool inlineFloatBits = mnemonicEndsWithUnderscoreF32(mnemonic) &&
+                                         isInlineFloat32Bits(static_cast<uint32_t>(reg.literalInt));
+            if (!isShortLiteralInt(reg.literalInt) && !inlineFloatBits) extra += 4;
         } else if (reg.dataType == T::LiteralDouble) {
             if (!isShortLiteralDouble(reg.literalDouble))
                 extra += fitsInFloat32(reg.literalDouble) ? 4 : 8;
@@ -399,8 +517,25 @@ int getLiteralExtraBytesImpl(
         }
     };
 
+    // Source operand field sizes, in source order, for the 64-bit literal rule.
+    std::vector<uint16_t> srcFieldBits;
+    const bool wideLiterals = takes64BitLiteral(inst);
+    if (const HwInstDesc* desc = inst.getHwInstDesc()) {
+        for (const auto& f : desc->operandFields)
+            if (!f.isDest) srcFieldBits.push_back(f.isM64 ? 0 : f.fieldSizeBits);
+    }
+
     int extra = 0;
-    for (const StinkyRegister& reg : inst.getSrcRegs()) countLiteralExtra(reg, extra);
+    const auto& srcs = inst.getSrcRegs();
+    for (size_t i = 0; i < srcs.size(); ++i) {
+        if (i < srcFieldBits.size() && srcFieldBits[i] == 64) {
+            if (int bytes = wideIntegerLiteralBytes(srcs[i], wideLiterals); bytes >= 0) {
+                extra += bytes;
+                continue;
+            }
+        }
+        countLiteralExtra(srcs[i], extra);
+    }
     for (const StinkyRegister& reg : inst.getDestRegs()) countLiteralExtra(reg, extra);
     return extra;
 }

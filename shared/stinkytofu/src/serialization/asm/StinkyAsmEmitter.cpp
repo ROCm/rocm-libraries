@@ -647,19 +647,23 @@ static void emitOperands(std::ostream& os, const StinkyInstruction& inst,
     // at the end of srcRegs for use-def tracking; those must not be re-emitted.
     const auto& srcRegs = inst.getSrcRegs();
     size_t emitSrcCount = srcRegs.size();
-    {
-        const auto& fields = inst.getHwInstDesc()->operandFields;
-        if (!fields.empty()) {
-            emitSrcCount = 0;
-            for (const auto& f : fields)
-                if (!f.isDest) emitSrcCount++;
-        }
+    const bool hasOperandFields = !inst.getHwInstDesc()->operandFields.empty();
+    if (hasOperandFields) {
+        emitSrcCount = 0;
+        for (const auto& f : inst.getHwInstDesc()->operandFields)
+            if (!f.isDest) emitSrcCount++;
     }
 
-    // Emit source registers with VOP3 modifiers if present (skip pseudo and implicit registers)
+    // Emit source registers with VOP3 modifiers if present (skip pseudo and implicit registers).
+    // Dependency-only VCC/EXEC sources are appended after the explicit ones, so with operand
+    // fields a VCC/EXEC source among the first emitSrcCount is explicit and printed (the
+    // v_div_fmas_f32 and s_and_saveexec_b32 operands). SCC is never printed.
     size_t nonSkippedIndex = 0;  // Track the index of non-skipped operands
     for (size_t i = 0; i < srcRegs.size(); ++i) {
-        if (isPseudoReg(srcRegs[i]) || isImplicitSrc(srcRegs[i], inst)) continue;
+        if (isPseudoReg(srcRegs[i])) continue;
+        if (isImplicitSrc(srcRegs[i], inst) &&
+            (!hasOperandFields || i >= emitSrcCount || srcRegs[i].reg.type == RegType::SCC))
+            continue;
 
         if (nonSkippedIndex >= emitSrcCount) break;
 
@@ -838,6 +842,11 @@ static void emitTrailingModifiers(std::ostream& os, const StinkyInstruction& ins
             EMIT_TRAILING_MODIFIER(DPP, DPP);
             EMIT_TRAILING_MODIFIER(MFMA_DATA, MFMA);
             EMIT_TRAILING_MODIFIER(MATRIX_FMT, MatrixFmt);
+            case Modifier::Type::VOP3:
+                // Source negate/absolute print with their operands. Of the output modifiers
+                // only clamp is printed; omod is not.
+                if (static_cast<const VOP3Modifiers*>(mod.get())->clamp) os << " clamp";
+                break;
             default:
                 break;
         }

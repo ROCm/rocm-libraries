@@ -105,6 +105,7 @@ static bool isExpectedTypeMatch(FieldType fieldType, RegType expectedType, RegTy
 // can use less operands.
 static bool canUseLessOperand(const StinkyInstruction* inst) {
     if (inst->getUnifiedOpcode() == GFX::tensor_load_to_lds) return true;
+    if (inst->getUnifiedOpcode() == GFX::tensor_store_from_lds) return true;
     if (inst->getUnifiedOpcode() == GFX::s_delay_alu) return true;
     if (inst->getUnifiedOpcode() == GFX::s_wait_alu) return true;
     return false;
@@ -123,6 +124,21 @@ static unsigned matrixFmtWidthInRegs(MatrixFmt fmt) {
         default:
             return 0;
     }
+}
+
+// global_store_b16 / b32 / d16_hi_b16 take a 64-bit vaddr with saddr 'off', or a 32-bit vaddr
+// offset from an SGPR-pair saddr (`global_store_b16 v3, v1, s[2:3]`). Their descriptor names the
+// 64-bit vaddr; this is the SGPR-base form, whose vaddr is one VGPR.
+static bool isSaddrOffsetGlobalStore(const StinkyInstruction* inst) {
+    const HwInstDesc* hwDesc = inst->getHwInstDesc();
+    if (!hwDesc || !hwDesc->mnemonic) return false;
+    const std::string_view mnemonic(hwDesc->mnemonic);
+    if (mnemonic != "global_store_b16" && mnemonic != "global_store_b32" &&
+        mnemonic != "global_store_d16_hi_b16")
+        return false;
+    const auto& srcs = inst->getSrcRegs();
+    return srcs.size() >= 3 && srcs[2].dataType == StinkyRegister::Type::Register &&
+           srcs[2].reg.type == RegType::S;
 }
 
 // F8F6F4-family WMMA source operands are packed according to mod.matrix_fmt:
@@ -156,6 +172,15 @@ static std::string checkRegisterWidths(const StinkyInstruction* inst,
 
     std::stringstream errors;
 
+    // A tensor store takes its two mandatory descriptor groups or all four; canUseLessOperand
+    // lets it omit the optional pair only.
+    if (inst->getUnifiedOpcode() == GFX::tensor_store_from_lds) {
+        const size_t groups = inst->getSrcRegs().size();
+        if (groups != 2 && groups != 4)
+            errors << "Instruction 'tensor_store_from_lds' expects 2 or 4 descriptor groups, got "
+                   << groups << "\n";
+    }
+
     unsigned destIdx = 0;
     unsigned srcIdx = 0;
     for (const auto& field : hwDesc->operandFields) {
@@ -188,6 +213,9 @@ static std::string checkRegisterWidths(const StinkyInstruction* inst,
                     getDynamicWmmaSrcExpectedWidth(inst, isDest, operandIndex, expectedWidth)) {
                 expectedWidth = dynamicExpectedWidth;
             }
+            if (isSaddrOffsetGlobalStore(inst) && !isDest &&
+                field.encodeField == EncodeField::vaddr)
+                expectedWidth = 1;
 
             // M64 operands are 64-bit lane masks that may be truncated to
             // 32 bits in wave32 mode, so width 1 is valid when expected is 2.
