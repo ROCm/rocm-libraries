@@ -445,6 +445,14 @@ def test_explicit_mask_with_a_zero_probability_stays_a_mask_request():
     assert to_attention_request(req).dropout_mask
 
 
+def test_seed_without_a_probability_has_no_attention_request():
+    """The gates decline it; the translator must not read it as dropout off."""
+    req = replace(_BASE, dropout=replace(seeded_dropout(), probability=None))
+    assert req.dropout is not None
+    with pytest.raises(ValueError, match="^dropout without a probability or a mask"):
+        to_attention_request(req)
+
+
 @pytest.mark.parametrize("why", sorted(dropout_mask_refusals(_BASE))[:1])
 def test_explicit_mask_the_kernels_cannot_take_is_declined(why):
     group, feature, fragment = dropout_mask_refusals(_BASE)[why]

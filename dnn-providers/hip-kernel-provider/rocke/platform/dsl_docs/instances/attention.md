@@ -231,8 +231,6 @@ CK Tile ``01_fmha`` family parity:
 - FP8 KV cache with per-tensor `k_scale` / `v_scale` (`fmha_fwd_fp8.py`);
 - additional mask families: alibi-bias-log2, alibi-bias-matrix, custom-mask (i8);
 - rotary position embedding helpers: interleaved + LLaMA-half layouts;
-- Philox4x32-10 RNG for dropout (`rng.py`; the SDPA dropout mask of SdpaSemanticsRegister SEM-015 is
-  `attention_dropout.py`, not CK Tile's).
 
  kernels are v1 scalar-inner correctness oracles -- the body is shared
 across every variant via `_fmha_common.fmha_fwd_inner_body`. The v2 MFMA

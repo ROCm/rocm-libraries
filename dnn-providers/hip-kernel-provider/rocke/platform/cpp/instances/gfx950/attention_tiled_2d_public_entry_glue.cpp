@@ -383,7 +383,7 @@ static bool g950_atom_softmax_and_bias_rules(const rocke_attention_tiled_2d_spec
         if(spec->use_grouped_kv2_softmax)
             ROCKE_SPEC_FAIL(
                 reason, reason_cap, "%s is not supported with use_grouped_kv2_softmax", name);
-        /* SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling. */
+        /* Not yet implemented: no dropout case covers the fp8 K/V cache bodies. */
         if(spec->kv_storage_dtype != NULL)
             ROCKE_SPEC_FAIL(reason, reason_cap, "%s is not supported with fp8 KV storage", name);
     }

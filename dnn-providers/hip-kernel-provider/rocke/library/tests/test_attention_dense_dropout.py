@@ -44,7 +44,12 @@ from rocke.numeric import philox_dropout as oracle
 from rocke.tests.host_arrays import HostArray
 from rocke.tests.int_eval import evaluate_int_ops
 
-from ._dropout_mask_ir import assert_dropout_ir, capture_launches, int_ops
+from ._dropout_mask_ir import (
+    assert_dropout_ir,
+    assert_i64_byte_offsets,
+    capture_launches,
+    int_ops,
+)
 
 M32 = 0xFFFFFFFF
 PARAM_NAMES = [name for name, _ in DROPOUT_PARAMS]
@@ -411,6 +416,12 @@ class DropoutLaunchArgsTest(unittest.TestCase):
                     call(**kw)
         with self.assertRaisesRegex(TypeError, "got bool"):
             call(seed=True)
+        for p in ("0.1", b"0.1", True):
+            with self.subTest(p=p):
+                with self.assertRaisesRegex(
+                    TypeError, "^dropout_p must be a real number"
+                ):
+                    call(p=p)
 
 
 class DropoutLaunchBindingTest(unittest.TestCase):
@@ -477,6 +488,92 @@ class DropoutLaunchBindingTest(unittest.TestCase):
         self.assertLessEqual(set(names), set(vals))
         self.assertEqual({n for n in vals if n.startswith("dropout")}, set(names_want))
         self.assertEqual(any("bias" in n for n in names), bias)
+
+
+class DropoutMaskByteOffsetTest(unittest.TestCase):
+    def test_mask_row_byte_offset_is_formed_in_i64(self):
+        # A mask row's byte offset passes 2 GiB at modest shapes.
+        for arch, (mod, _) in _ARCHS.items():
+            for persistent in (False, True):
+                with self.subTest(arch=arch, persistent=persistent):
+                    spec = _spec(arch, persistent=persistent, dropout_mask=True)
+                    kernel = mod.build_attention_dense(spec, arch=arch)
+                    self.assertGreater(
+                        assert_i64_byte_offsets(self, kernel, "dropout_mask"), 0
+                    )
+
+
+class DropoutInputAliasingTest(unittest.TestCase):
+    """The kernels write out and LSE while other workgroups still read the
+    device-side dropout inputs, so a runner refuses any shared byte."""
+
+    def test_runner_refuses_an_output_over_a_dropout_input(self):
+        b, s, hq, hkv, d = 1, 256, 8, 8, 128
+        for arch, (mod, _) in _ARCHS.items():
+            for name, form, array in (
+                ("dropout_seed", "philox", HostArray((1,), "i64")),
+                ("dropout_offset", "philox", HostArray((1,), "i64")),
+                ("dropout_mask", "mask", HostArray((1, hq, s, s), DROPOUT_MASK_DTYPE)),
+                ("dropout_scale", "mask", HostArray((1,), "fp32")),
+            ):
+                for output in ("out", "lse"):
+                    with self.subTest(arch=arch, name=name, output=output):
+                        lse = (
+                            HostArray((b, hq, s, 1), "fp32")
+                            if output == "lse"
+                            else None
+                        )
+                        out = HostArray((b, s, hq, d), "bf16")
+                        array._data_ptr = (out if output == "out" else lse)._data_ptr
+                        if form == "philox":
+                            drop = dict(dropout_seed=1, dropout_offset=2, dropout_p=0.1)
+                            flag = "dropout"
+                        else:
+                            drop = dict(
+                                dropout_mask=HostArray(
+                                    (1, hq, s, s), DROPOUT_MASK_DTYPE
+                                ),
+                                dropout_scale=1.25,
+                            )
+                            flag = "dropout_mask"
+                        drop[name] = array
+                        spec = _spec(
+                            arch,
+                            batch=b,
+                            seqlen_q=s,
+                            seqlen_kv=s,
+                            emit_lse=lse is not None,
+                            **{flag: True},
+                        )
+                        with self.assertRaisesRegex(
+                            ValueError, f"^{output} overlaps {name} "
+                        ):
+                            _run_dense(
+                                mod, spec, arch, out, lse, drop, b, s, hq, hkv, d
+                            )
+
+
+def _run_dense(mod, spec, arch, out, lse, drop, b, s, hq, hkv, d):
+    import rocke.helpers.compile as compile_mod
+    import rocke.runtime as runtime_mod
+
+    _, _, compile_kernel, launcher = capture_launches()
+    with mock.patch.object(
+        compile_mod, "compile_kernel", compile_kernel
+    ), mock.patch.object(runtime_mod, "KernelLauncher", launcher), mock.patch.object(
+        mod, "_DENSE_LAUNCHER_CACHE", {}
+    ):
+        mod.run_attention_dense_torch(
+            spec=spec,
+            q=HostArray((b, s, hq, d), "bf16"),
+            k=HostArray((b, s, hkv, d), "bf16"),
+            v=HostArray((b, s, hkv, d), "bf16"),
+            out=out,
+            lse=lse,
+            scale=0.125,
+            arch=arch,
+            **drop,
+        )
 
 
 class DropoutMaskTileTest(unittest.TestCase):

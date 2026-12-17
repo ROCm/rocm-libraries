@@ -185,6 +185,24 @@ TEST(TestAttentionDropout, DeclinesASeedWithoutAProbability)
     expectDeclined(spec, "without a dropout probability");
 }
 
+/// The kernels form batch * Hq + head in signed i32, and a row's counter base in signed i64.
+TEST(TestAttentionDropout, DeclinesAShapeWhoseCountersOverflowTheKernelArithmetic)
+{
+    GraphSpec manyRows;
+    manyRows.batch = int64_t{1} << 30;
+    manyRows.numQueryHeads = 2;
+    manyRows.numKvHeads = 2;
+    expectDeclined(graphs::withPhiloxDropout(manyRows, false, 0.2F), "counters of this shape");
+
+    GraphSpec manyCounters;
+    manyCounters.batch = int64_t{1} << 10;
+    manyCounters.numQueryHeads = int64_t{1} << 10;
+    manyCounters.numKvHeads = int64_t{1} << 10;
+    manyCounters.seqLenQ = int64_t{1} << 30;
+    manyCounters.seqLenKv = int64_t{1} << 30;
+    expectDeclined(graphs::withPhiloxDropout(manyCounters, false, 0.2F), "counters of this shape");
+}
+
 TEST(TestAttentionDropout, DeclinesAProbabilityMissingTheOffset)
 {
     auto spec = philox(0.2F);
@@ -222,6 +240,29 @@ TEST(TestAttentionDropout, ServesAMaskWithANegativeStrideOnABroadcastAxis)
 
     mask.strides = {-graphs::SEQ * graphs::SEQ, 0, graphs::SEQ, 1};
     expectDeclined(spec, "strides must be non-negative");
+}
+
+TEST(TestAttentionDropout, DeclinesAMaskWhoseStridesReachBeyondTheAddressableBytes)
+{
+    auto spec = explicitMask();
+    spec.unnamedTensors.at(0).strides
+        = {int64_t{1} << 62, graphs::SEQ * graphs::SEQ, graphs::SEQ, 1};
+    expectDeclined(spec, "extent below 2^63 bytes");
+}
+
+/// The kernels load the mask in 4-byte elements and read a device scale as one f32.
+TEST(TestAttentionDropout, DeclinesAMaskOrADeviceScaleBelowFourByteAlignment)
+{
+    auto mask = explicitMask();
+    mask.unnamedTensors.at(0).alignmentBytes = 2;
+    expectDeclined(mask, "mask must be 4-byte aligned");
+
+    auto scale = explicitMask();
+    scale.unnamedTensors.at(1).passByValue = false;
+    const auto admission = admit(scale);
+    EXPECT_TRUE(admission.served()) << admission.declineReason;
+    scale.unnamedTensors.at(1).alignmentBytes = 2;
+    expectDeclined(scale, "device dropout scale must be 4-byte aligned");
 }
 
 /// A saved plan restores only a finite baked scale.

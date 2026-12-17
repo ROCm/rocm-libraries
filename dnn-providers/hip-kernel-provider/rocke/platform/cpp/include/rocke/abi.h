@@ -191,6 +191,9 @@ extern "C" {
  *     rocke_gfx950_attention_dense_spec_t gained dropout and dropout_mask,
  *     bools after emit_lse in its padding: sizes and offsets unchanged, but an
  *     old caller leaves those bytes unset.
+ *     rocke_unified_attention_problem_t gained dropout and dropout_mask, bools
+ *     after use_additive_bias in its tail padding: size and offsets unchanged,
+ *     but an old caller leaves those bytes unset.
  *     rocke_attention_dense_check_kv_segments takes bool dropout after
  *     additive_bias, which changes its signature. rocke_opcode_t gained
  *     ROCKE_OP_ARITH_BITOP3_B32 before ROCKE_OP__COUNT, which moves

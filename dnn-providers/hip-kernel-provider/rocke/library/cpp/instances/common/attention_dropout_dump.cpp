@@ -75,6 +75,9 @@ rocke_kernel_def_t* rocke_build_attention_dropout_dump(
         = rocke_b_param(b, "rng_dump", rocke_ptr_type(b, rocke_f32(), "global"), &wo);
     rocke_dropout_state_t st;
     rocke_declare_dropout_params(b, arch, false, &st);
+    /* st is zeroed on failure; stop before it reaches the row counter. */
+    if(!rocke_ir_builder_ok(b))
+        return NULL;
     rocke_value_t* seqlen_kv = rocke_b_param(b, "seqlen_kv", rocke_i32(), NULL);
 
     rocke_value_t* bid = rocke_b_block_id_x(b);

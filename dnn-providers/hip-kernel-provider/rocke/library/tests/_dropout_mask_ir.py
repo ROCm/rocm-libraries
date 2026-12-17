@@ -21,6 +21,43 @@ def int_ops(ops):
     ]
 
 
+def assert_i64_byte_offsets(test, kernel, param):
+    """Every ``tile.global_ptr_add`` off the ``param`` pointer takes an offset
+    computed in i64 throughout: the chain back to its zext, param and
+    constant leaves holds no narrower integer, so planes past 2 GiB do not wrap.
+    Returns how many offsets were checked."""
+    defs = {}
+    for op in walk_ops(kernel.body):
+        for result in op.results:
+            defs[result.name] = op
+
+    def check(value, where):
+        test.assertEqual(value.type.name, "i64", f"{where}: {value.name}")
+        op = defs.get(value.name)
+        if op is None or op.name == "arith.constant":
+            return
+        if op.name == "arith.zext":
+            # Indices may come from i32 arithmetic; a product formed in i32 and
+            # widened after would already have wrapped.
+            narrow = defs.get(op.operands[0].name)
+            test.assertNotIn(
+                getattr(narrow, "name", None), ("arith.mul", "arith.shl"), where
+            )
+            return
+        test.assertIn(op.name, ("arith.add", "arith.mul", "arith.shl"), where)
+        for operand in op.operands:
+            check(operand, where)
+
+    adds = [
+        op
+        for op in walk_ops(kernel.body)
+        if op.name == "tile.global_ptr_add" and op.operands[0].name == f"%{param}"
+    ]
+    for op in adds:
+        check(op.operands[1], f"{kernel.name} {param} offset")
+    return len(adds)
+
+
 def mask_branches(kernel):
     """The mask-load branches of a kernel: if/else ops whose loads read a row
     pointer derived from the ``dropout_mask`` param."""

@@ -81,6 +81,7 @@ from ._attention_dropout import (
     dropout_launch_args,
     dropout_mask_shape,
     dropout_mask_launch_args,
+    refuse_dropout_input_aliasing,
     dropout_mask_signature,
     dropout_signature,
 )
@@ -669,10 +670,20 @@ def _reject_dropout(
         return False, f"{name} is not implemented on the {path} attention path"
     if arch not in DROPOUT_ROUND_FORMS:
         return False, f"{name} is not implemented on {arch} tiled 2D attention"
-    # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.
+    # Not yet implemented: no dropout case covers the fp8 K/V cache bodies.
     if problem.use_fp8:
         return False, f"{name} is not implemented with FP8 K/V"
     return None
+
+
+def _raise_dropout_refusal(
+    problem: UnifiedAttentionProblem, arch: str, path: str
+) -> None:
+    """Builders and spec helpers reached without the path gate (explicit specs,
+    tests) refuse dropout too, rather than build a kernel without it."""
+    rejected = _reject_dropout(problem, _canonical_arch_for_selection(arch), path)
+    if rejected is not None:
+        raise NotImplementedError(rejected[1])
 
 
 _GFX942_4WARP_LSE_REFUSAL = (
@@ -1855,6 +1866,9 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
     # warp count, so they only take it when that is the count keyed here.
     fp16_flash = _enable_gfx942_fp16_flash(problem, arch)
     num_warps_2d = None if fp16_flash else _select_2d_num_warps(problem, arch)
+    bf16_flash = _enable_gfx942_bf16_flash(problem, arch) and not _gfx942_4warp_fast(
+        problem, arch
+    )
     tile_size = _select_2d_tile_size(problem, arch)
     block_m_per_warp = _select_2d_block_m_per_warp(problem, arch)
     # gfx950 schedule tail of `_spec_gfx950_generic`. Both flags are false
@@ -1888,7 +1902,13 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         bool(problem.use_alibi),
         bool(problem.use_qq_bias),
         bool(problem.use_additive_bias),
-        (_select_gfx942_flash_num_warps(problem, arch) if fp16_flash else num_warps_2d),
+        (
+            _select_gfx942_flash_num_warps(problem, arch)
+            if fp16_flash
+            # The bf16 flash spec takes its warp count from its own geometry,
+            # keyed below; the generic count would split one kernel.
+            else None if bf16_flash else num_warps_2d
+        ),
         _kv_storage_dtype(problem),
         tile_size,
         _select_2d_waves_per_eu(problem, arch),
@@ -4235,6 +4255,7 @@ def _tiled_3d_spec_from_problem(
     problem: UnifiedAttentionProblem,
     arch: str,
 ):
+    _raise_dropout_refusal(problem, arch, "split-KV")
     from builders.common.attention_spec_builder import (
         _tiled_3d_spec_from_problem as _impl,
     )
@@ -6598,6 +6619,7 @@ def run_unified_attention_torch(
             mask_shape=mask_shape,
         )
     )
+    refuse_dropout_input_aliasing(drop_vals, out=out, lse=lse)
     if kv_layout == "strided" and problem.emit_lse:
         raise NotImplementedError("LSE output is not implemented for strided-KV decode")
     # Caller-owned LSE output ([total_q, Hq, 1] FP32, ``problem.emit_lse``):
@@ -7198,6 +7220,7 @@ def build_unified_attention_2d(
         raise ValueError("scalar 2D kernel currently supports fp16/bf16")
     if p.use_additive_bias:
         raise ValueError(_scalar_additive_bias_refusal("2D"))
+    _raise_dropout_refusal(p, arch, "scalar 2D")
     dtype = spec.dtype_ir
     kv_dtype = FP8E4M3 if p.use_fp8 else dtype
     kv_vec_align = 8 if p.use_fp8 else 16
@@ -7422,6 +7445,7 @@ def build_unified_attention_3d(
     p = spec.problem
     if p.use_additive_bias:
         raise ValueError(_scalar_additive_bias_refusal("3D"))
+    _raise_dropout_refusal(p, arch, "split-KV")
     dtype = spec.dtype_ir
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = 64

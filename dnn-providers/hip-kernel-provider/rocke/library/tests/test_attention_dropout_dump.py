@@ -6,12 +6,16 @@ IR, and the launch checks of the dump array."""
 
 from __future__ import annotations
 
+import unittest
+
 import pytest
 
 from kernels.common import attention_dropout_dump as dump
 from kernels.common._attention_dropout import DROPOUT_PARAMS
 from rocke.tests.engines import lower_with_both_engines
 from rocke.tests.host_arrays import HostArray
+
+from ._dropout_mask_ir import assert_i64_byte_offsets
 
 ARCHES = ("gfx942", "gfx950")
 _SHAPE = (2, 3, 70, 203)
@@ -119,6 +123,31 @@ def test_dump_overlapping_the_device_seed_is_refused():
         dump.check_dropout_dump(
             rng_dump, others={"dropout_offset": 11, "dropout_seed": rng_dump}
         )
+
+
+def test_launch_with_a_seed_inside_the_dump_is_refused(monkeypatch):
+    # prepare_dropout_dump checks its others; the seed given at launch time
+    # is checked again, before anything is queued.
+    launched = []
+    monkeypatch.setattr(
+        dump, "_dropout_dump_launcher", lambda arch: lambda *a, **k: launched.append(a)
+    )
+    rng_dump = HostArray(_SHAPE, "fp32")
+    launch = dump.prepare_dropout_dump(rng_dump, arch="gfx942")
+    seed = HostArray((1,), "i64")
+    seed._data_ptr = rng_dump.info().data_ptr
+    with pytest.raises(ValueError, match="^rng_dump overlaps dropout_seed "):
+        launch(dropout_seed=seed, dropout_offset=11, dropout_p=0.25)
+    assert launched == []
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_dump_row_offset_is_formed_in_i64(arch):
+    # B * Hq * Sq rows of Skv * 4 bytes pass 2 GiB at modest shapes.
+    kernel = dump.build_attention_dropout_dump(
+        dump.AttentionDropoutDumpSpec(), arch=arch
+    )
+    assert assert_i64_byte_offsets(unittest.TestCase(), kernel, "rng_dump") == 1
 
 
 def test_dump_past_the_launch_grid_is_refused():

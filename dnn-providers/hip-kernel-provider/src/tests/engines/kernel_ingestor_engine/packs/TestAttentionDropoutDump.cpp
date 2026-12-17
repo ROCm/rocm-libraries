@@ -203,6 +203,15 @@ TEST(TestAttentionDropoutDump, DeclinesMoreRowsThanTheLaunchGridHolds)
     EXPECT_NE(problem.find("more rows"), std::string::npos) << problem;
 }
 
+/// The packed strides are products of the extents, which must fit in int64.
+TEST(TestAttentionDropoutDump, DeclinesADumpWhoseElementCountOverflows)
+{
+    const auto spec = philoxWithDump();
+    const Extents extents{1, 1, int64_t{1} << 32, int64_t{1} << 32};
+    const auto problem = dumpProblem(spec, extents);
+    EXPECT_NE(problem.find("element count overflows"), std::string::npos) << problem;
+}
+
 /// The dump op is launched by the attention engines only: no graph asks for a keep mask
 /// alone, so its own engine serves none.
 TEST(TestAttentionDropoutDump, TheDumpOpsEngineServesNoGraph)

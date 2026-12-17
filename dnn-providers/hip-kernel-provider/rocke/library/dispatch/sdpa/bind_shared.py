@@ -101,6 +101,11 @@ def to_attention_request(req: SdpaRequest) -> AttentionRequest:
     # The gates decline a mask together with a probability before translating,
     # so at most one dropout form reaches the attention request.
     drop = req.dropout
+    if drop is not None and drop.mask is None and drop.probability is None:
+        # The gates decline it (SEM-015); reading it as 0 would run without dropout.
+        raise ValueError(
+            "dropout without a probability or a mask has no attention request"
+        )
     dropout_p = 0.0 if drop is None else drop.probability or 0.0
     return AttentionRequest(
         batch=req.batch,
@@ -336,7 +341,8 @@ def _dropout_rejects(req: SdpaRequest, family: str) -> tuple[bool, str] | None:
             )
         if t.dtype == "int32" and not t.by_value:
             return False, (
-                f"dropout: the {family} kernels read a device {name} as int64; "
+                f"dropout: NOT_YET_IMPLEMENTED: the {family} kernels read a device "
+                f"{name} as int64; "
                 f"a device INT32 {name} is not supported"
             )
         if t.dtype == "int64" and not t.by_value and t.alignment < 8:
@@ -421,7 +427,8 @@ def _dropout_mask_rejects(req: SdpaRequest, family: str):
         )
     if s_kv > 1 and mask.strides[3] != 1:
         return False, (
-            f"dropout_mask: the {family} kernels read the mask with key stride 1, "
+            f"dropout_mask: NOT_YET_IMPLEMENTED: the {family} kernels read the mask "
+            "with key stride 1, "
             f"got strides {mask.strides}"
         )
     elem_bytes = element_bytes(mask.dtype)

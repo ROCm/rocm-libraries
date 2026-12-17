@@ -27,6 +27,15 @@ _CONFIGS = (
 )
 
 
+# Configs both engines must reject, with the reason each one pins: run_diff
+# requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
+# reason, a typo included).
+_EXPECTED_REJECTIONS = {
+    2: r"attention dropout dump: arch must be one of gfx942, gfx950, got 'gfx90a'",
+    4: r"attention dropout dump: block_threads must be a power of two in \[64, 1024\], got 96",
+}
+
+
 def _spec(idx: int):
     if not 0 <= idx < len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")

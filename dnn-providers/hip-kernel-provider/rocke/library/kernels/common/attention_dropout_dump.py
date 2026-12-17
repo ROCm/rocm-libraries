@@ -38,6 +38,7 @@ from ._attention_dropout import (
     dropout_launch_args,
     dropout_round_forms,
     dropout_signature,
+    refuse_dropout_input_aliasing,
 )
 
 __all__ = [
@@ -256,6 +257,7 @@ def prepare_dropout_dump(rng_dump, *, arch: str, mask_shape=None, others=None):
             q=rng_dump,
             mask_shape=shape,
         )
+        refuse_dropout_input_aliasing(drop_vals, rng_dump=rng_dump)
         vals = {"rng_dump": rng_dump, "seqlen_kv": int(shape[3]), **drop_vals}
         config = LaunchConfig(grid=grid, block=block, stream=int(stream))
         launcher(vals, config=config)

@@ -635,7 +635,7 @@ class UnifiedAttention2DTiledSpec:
                 raise ValueError(
                     f"{name} is not supported with use_grouped_kv2_softmax"
                 )
-            # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.
+            # Not yet implemented: no dropout case covers the fp8 K/V cache bodies.
             if self.kv_storage_dtype is not None:
                 raise ValueError(f"{name} is not supported with fp8 KV storage")
         if self.lse_layout not in UNIFIED_LSE_LAYOUTS:

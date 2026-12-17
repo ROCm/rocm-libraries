@@ -1665,6 +1665,21 @@ TEST_P(TestAttentionDenseSavedValues, RefusesDropoutValuesTheMatchNeverBinds)
     expectReadRefusal(reader.read, baked, "launch value 'dropout.scale.value'");
 }
 
+// A restored mask's strides must keep its byte reach below 2^63, as a graph's mask must.
+TEST_P(TestAttentionDenseSavedValues, RefusesMaskStridesThatOverflowTheMaskReach)
+{
+    const auto& reader = *GetParam();
+    const auto mask = savedWith(reader, reader.dropoutMaskSymbol, maskLaunch(reader));
+    for(const char* name :
+        {"dropout.mask.stride_b", "dropout.mask.stride_h", "dropout.mask.stride_q"})
+    {
+        SCOPED_TRACE(std::string(name));
+        auto broken = mask;
+        broken.values[name] = int64_t{1} << 62;
+        expectReadRefusal(reader.read, broken, "mask's reach");
+    }
+}
+
 INSTANTIATE_TEST_SUITE_P(,
                          TestAttentionDenseSavedValues,
                          ::testing::Values(&GFX942_ATTENTION_DENSE_READER,

@@ -142,6 +142,7 @@ from kernels.common._attention_dropout import (
     dropout_launch_args,
     dropout_mask_shape,
     dropout_mask_launch_args,
+    refuse_dropout_input_aliasing,
     dropout_mask_signature,
     dropout_signature,
     fold_dropout_scale,
@@ -441,7 +442,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         name = dropout_form(self)
         if name:
             # Both are inference forms: the KV split serves chunked prefill, and
-            # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.
+            # Not yet implemented: no dropout case covers the fp8 K/V cache bodies.
             if self.kv_segments > 1:
                 raise ValueError(f"{name} is not supported with kv_segments > 1")
             if self.kv_storage_dtype is not None:
@@ -4802,6 +4803,7 @@ def run_attention_dense_torch(
             mask_shape=mask_shape,
         )
     )
+    refuse_dropout_input_aliasing(drop_vals, out=out, lse=lse)
     # Cache identity is the spec minus the fields it declares in
     # runtime_param_fields, so every shape on the runtime path shares one
     # compiled binary. Every field the body still bakes participates, whether or

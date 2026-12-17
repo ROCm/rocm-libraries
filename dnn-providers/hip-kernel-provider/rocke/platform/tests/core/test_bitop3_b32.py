@@ -97,6 +97,47 @@ def test_builder_refuses_non_i32_operands_and_tables_outside_a_byte(
         b.bitop3_b32(*vals, table)
 
 
+def _verifier_messages(kernel):
+    from rocke.core.verify import verify
+
+    return [d.message for d in verify(kernel)]
+
+
+def _built_bitop3():
+    b = IRBuilder("bitop3_verify")
+    x = b.param("x", I32)
+    b.bitop3_b32(x, x, x, 0x96)
+    b.ret()
+    op = next(o for o in b.kernel.body.ops if o.name == "arith.bitop3_b32")
+    return b.kernel, op
+
+
+def test_verifier_accepts_a_built_bitop3():
+    kernel, _ = _built_bitop3()
+    assert _verifier_messages(kernel) == []
+
+
+@pytest.mark.parametrize(
+    "table, message",
+    [
+        (406, "bitop3_b32 table must be 0..255, got 406"),
+        (-1, "bitop3_b32 table must be 0..255, got -1"),
+        ("0x96", "bitop3_b32 table must be an int in 0..255"),
+    ],
+)
+def test_verifier_refuses_a_table_outside_a_byte(table, message):
+    """IR that did not come through the builder (deserialized, rewritten)."""
+    kernel, op = _built_bitop3()
+    op.attrs["table"] = table
+    assert message in _verifier_messages(kernel)
+
+
+def test_verifier_refuses_a_non_i32_operand():
+    kernel, op = _built_bitop3()
+    op.operands[2] = IRBuilder("other").param("z", I64)
+    assert "bitop3_b32 requires i32 operands" in _verifier_messages(kernel)
+
+
 @pytest.mark.parametrize("flavor", LLVM_FLAVORS)
 def test_both_engines_refuse_it_on_gfx942_in_arch_domain_error_mode(
     flavor, monkeypatch

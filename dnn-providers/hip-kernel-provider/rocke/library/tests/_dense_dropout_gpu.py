@@ -3,13 +3,16 @@
 
 """GPU checks of dropout the per-arch dense numeric tests share.
 
-* The mask bit for bit: with V = identity (Skv == D) the output element
-  ``O[b, i, h, j]`` is non-zero iff key ``j`` of row ``(b, h, i)`` is visible and
-  kept (:func:`assert_mask_bit_exact`).
+* The mask bit for bit: with V = identity on one window of D keys (zero
+  elsewhere) the output element ``O[b, i, h, j]`` is non-zero iff key
+  ``w * D + j`` of row ``(b, h, i)`` is visible and kept; one launch per window
+  covers all of Skv (:func:`assert_mask_bit_exact`).
 * O against ``dense_reference`` with the oracle mask and ``1 / (1 - p)``, and LSE
   equal bit for bit to the dropout-off launch: LSE stays pre-dropout
   (:func:`check_output_and_lse`).
 * Paged against contiguous, bit for bit (:func:`check_paged`).
+* LSE with dropout on equal to dropout off where rows see no key
+  (:func:`check_keyless_lse`).
 * The explicit mask (``dropout_mask=True``): O against the reference with the
   same mask and scale, LSE equal to the mask-off launch
   (:func:`check_explicit_mask`); paged through :func:`check_paged`.
@@ -107,15 +110,26 @@ def scores_inputs(rng, q_shape, k_shape, dtype):
     )
 
 
-def identity_v(lead: tuple, num_kv_heads: int, d: int, dtype: str, kv_lens=None):
-    """V whose key ``j`` of each sequence is the unit row ``e_j``.
+def identity_v(
+    lead: tuple,
+    num_kv_heads: int,
+    d: int,
+    dtype: str,
+    kv_lens=None,
+    *,
+    skv: int | None = None,
+    window: int = 0,
+):
+    """V whose key ``window * d + j`` of each sequence is the unit row ``e_j``, zero
+    elsewhere.
 
-    ``lead`` is ``(B,)`` for ``[B, Skv = d, Hkv, d]``; for packed
-    ``[T, Hkv, d]`` pass ``kv_lens`` (each at most ``d``) instead.
+    ``lead`` is ``(B,)`` for ``[B, skv, Hkv, d]`` (``skv`` defaults to ``d``); for
+    packed ``[T, Hkv, d]`` pass ``kv_lens`` (each at most ``d``) instead.
     """
     eye = np.eye(d)
     if kv_lens is None:
-        host = np.broadcast_to(eye[None, :, None, :], (lead[0], d, num_kv_heads, d))
+        host = np.zeros((lead[0], d if skv is None else skv, num_kv_heads, d))
+        host[:, window * d : (window + 1) * d] = eye[None, :, None, :]
     else:
         host = np.concatenate(
             [np.broadcast_to(eye[:n, None, :], (n, num_kv_heads, d)) for n in kv_lens]
@@ -134,29 +148,40 @@ def assert_mask_bit_exact(out, expected, what: str) -> None:
 
 
 def dense_identity_expectation(keep, causal: bool):
-    """Expected ``O != 0`` ``[B, Sq, Hq, D]`` of a V = identity launch (Skv == D)."""
+    """Expected ``O != 0`` ``[B, Sq, Hq, Skv]`` of V = identity launches: key ``j``
+    is read off the window launch that holds it (``keep`` spans all of Skv)."""
     sq, sk = keep.shape[2:]
     visible = np.tril(np.ones((sq, sk), bool)) if causal else np.ones((sq, sk), bool)
     return (keep & visible).transpose(0, 2, 1, 3)
 
 
 def check_mask(run_dense, spec, *, form: str, p: float = 0.5) -> None:
-    """Mask bit for bit on a V = identity launch of ``spec`` (``seqlen_kv == head_size``)."""
-    b, sq, hq, hkv, d = (
+    """Mask bit for bit on V = identity launches of ``spec``, one per window of
+    ``head_size`` keys (``seqlen_kv`` a multiple of it), so every key of a row is
+    checked exactly, not only the first ``head_size``."""
+    b, sq, sk, hq, hkv, d = (
         spec.batch,
         spec.seqlen_q,
+        spec.seqlen_kv,
         spec.num_query_heads,
         spec.num_kv_heads,
         spec.head_size,
     )
-    assert spec.seqlen_kv == d, "V = identity needs seqlen_kv == head_size"
+    assert sk % d == 0, "V = identity windows need seqlen_kv % head_size == 0"
     rng = np.random.default_rng(0)
-    q, k = scores_inputs(rng, (b, sq, hq, d), (b, d, hkv, d), spec.dtype)
-    v = identity_v((b,), hkv, d, spec.dtype)
-    out = filled(q.shape, spec.dtype)
-    run_dense(spec=spec, q=q, k=k, v=v, out=out, scale=d**-0.5, **dropout_args(form, p))
-    expected = dense_identity_expectation(keep_mask(b, hq, sq, d, p), spec.causal)
-    assert_mask_bit_exact(out, expected, spec.kernel_name())
+    q, k = scores_inputs(rng, (b, sq, hq, d), (b, sk, hkv, d), spec.dtype)
+    expected = dense_identity_expectation(keep_mask(b, hq, sq, sk, p), spec.causal)
+    for w in range(sk // d):
+        v = identity_v((b,), hkv, d, spec.dtype, skv=sk, window=w)
+        out = filled(q.shape, spec.dtype)
+        run_dense(
+            spec=spec, q=q, k=k, v=v, out=out, scale=d**-0.5, **dropout_args(form, p)
+        )
+        assert_mask_bit_exact(
+            out,
+            expected[..., w * d : (w + 1) * d],
+            f"{spec.kernel_name()} keys [{w * d}, {(w + 1) * d})",
+        )
 
 
 def _kept_tolerance(tol: Tolerance, p: float) -> Tolerance:
@@ -271,6 +296,43 @@ def check_explicit_mask(
         tol=tol,
         label="mask-off",
     )
+
+
+def check_keyless_lse(run_dense, spec, *, form: str, p: float) -> None:
+    """LSE with dropout on equals the dropout-off launch bit for bit, rows with no
+    visible key included (pre-dropout LSE; their value must not depend on the mask).
+
+    ``spec`` has ``dropout``, ``emit_lse`` and a causal window with
+    ``seqlen_q > seqlen_kv + window - 1``, so the trailing rows see no key.
+    """
+    b, sq, sk, hq, hkv, d = (
+        spec.batch,
+        spec.seqlen_q,
+        spec.seqlen_kv,
+        spec.num_query_heads,
+        spec.num_kv_heads,
+        spec.head_size,
+    )
+    rng = np.random.default_rng(3)
+    q, k = scores_inputs(rng, (b, sq, hq, d), (b, sk, hkv, d), spec.dtype)
+    v = operand(rng, (b, sk, hkv, d), spec.dtype)
+    lse, lse_off = (guarded((b, hq, sq, 1), "fp32", 12345.0) for _ in range(2))
+    common = dict(q=q, k=k, v=v, scale=d**-0.5)
+    run_dense(
+        spec=spec,
+        out=filled(q.shape, spec.dtype),
+        lse=lse,
+        **common,
+        **dropout_args(form, p),
+    )
+    off = dataclasses.replace(spec, dropout=False)
+    run_dense(spec=off, out=filled(q.shape, spec.dtype), lse=lse_off, **common)
+    on_bits, off_bits = host_values(lse), host_values(lse_off)
+    first_keyless = sk + spec.sliding_window - 1
+    assert first_keyless < sq, "no keyless rows: the case does not test them"
+    assert same_bits(
+        on_bits, off_bits
+    ), f"{spec.kernel_name()}: LSE differs from the dropout-off launch"
 
 
 def check_paged(

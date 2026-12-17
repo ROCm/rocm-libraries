@@ -337,23 +337,6 @@ package emits gets a lowering test parametrized over `ENGINES`.
 
 ---
 
-## 9. Unified attention dropout — not requestable from C
-
-**Subsystem:** `instances/common/attention_unified_selectors.cpp`,
-`rocke_unified_attention_problem_t`
-
-The C tiled 2D twins build both dropout forms (`dropout`, `dropout_mask`)
-byte-identically to Python, but `rocke_unified_attention_problem_t` has no
-dropout field, so the C selector cannot be asked for a dropout spec. Python
-dispatch is the only request path; a C-selected spec is always dropout-off.
-
-**What closes it:** `dropout` / `dropout_mask` on
-`rocke_unified_attention_problem_t`, the dropout support-gate refusals (tiled 2D
-only, the codepaths and builders that decline it) mirrored into the C
-selectors, and selector parity cases with dropout on.
-
----
-
 ## Structural debt (not per-family gaps)
 
 These are codebase-level risks worth tracking independently of any single

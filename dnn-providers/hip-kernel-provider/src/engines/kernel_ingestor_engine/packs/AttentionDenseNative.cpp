@@ -2847,6 +2847,35 @@ void readSavedDropout(const SavedLaunchInputs& inputs,
     launch.dropout.scale = readSavedMaskScale(inputs, dropout.scale);
 }
 
+// The kernels form each mask element's address as an unsigned i64 byte offset, so a restored
+// mask must reach below 2^63 bytes, the bound maskProblem() puts on a graph's mask. A saved
+// plan does not hold the mask's dims, so the problem's extents stand in for them.
+void requireSavedMaskReach(const SavedLaunchInputs& inputs,
+                           const AttentionDenseProblem& problem,
+                           const AttentionDenseLaunchInputs& launch)
+{
+    const std::array<int64_t, 3> extents{problem.batch, problem.numQueryHeads, problem.seqLenQ};
+    int64_t lastElement = problem.seqLenKv - 1;
+    bool fits = true;
+    for(std::size_t axis = 0; axis < extents.size(); ++axis)
+    {
+        int64_t reach = 0;
+        fits = fits
+               && !__builtin_mul_overflow(
+                   extents.at(axis) - 1, launch.dropout.maskStrides.at(axis), &reach)
+               && !__builtin_add_overflow(lastElement, reach, &lastElement);
+    }
+    int64_t bytes = 0;
+    if(!fits
+       || __builtin_mul_overflow(lastElement + 1, static_cast<int64_t>(sizeof(float)), &bytes))
+    {
+        refuseAttentionDenseLaunchValue(inputs,
+                                        DROPOUT_MASK_STRIDE_B_VALUE,
+                                        "and its stride_h and stride_q put the mask's reach "
+                                        "at 2^63 bytes or beyond");
+    }
+}
+
 } // namespace
 
 AttentionDenseDispatchHandlers::AttentionDenseDispatchHandlers(
@@ -3242,6 +3271,10 @@ AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
     if(contract.dropout != attention_dropout::DropoutForm::NONE)
     {
         readSavedDropout(inputs, contract.dropout, launch);
+        if(contract.dropout == attention_dropout::DropoutForm::MASK)
+        {
+            requireSavedMaskReach(inputs, problem, launch);
+        }
     }
     if(withBias)
     {

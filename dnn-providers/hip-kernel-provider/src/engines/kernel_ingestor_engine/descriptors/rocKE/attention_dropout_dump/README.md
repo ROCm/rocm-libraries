@@ -24,7 +24,7 @@ helpers (SdpaSemanticsRegister SEM-015). Built by rocKE (`kernels/common/attenti
 
 | File | In | Notes |
 |---|---|---|
-| `attention_dropout_dump.kdp.json` | git | 1 KB, the one kernel entry (gfx942, gfx950) |
+| `attention_dropout_dump.kdp.json` | git | the one kernel entry (gfx942, gfx950) |
 | `attention_dropout_dump.{kmd,ued,udd,uhd}.json`, `kernel_dtype_matches_graph.umd.json` | git | generated |
 
 ## Notes

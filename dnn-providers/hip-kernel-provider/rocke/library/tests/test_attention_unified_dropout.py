@@ -539,6 +539,46 @@ class DropoutProblemTest(unittest.TestCase):
         ):
             _problem(dropout=True, dropout_mask=True)
 
+    def test_builders_without_dropout_refuse(self):
+        # Reached without the path gate (explicit specs), these must not build
+        # a kernel that silently drops the mask.
+        for flag in _FLAGS:
+            on = _problem(**{flag: True})
+            cases = [
+                (
+                    lambda: au.build_unified_attention_2d(
+                        au.UnifiedAttention2DSpec(on)
+                    ),
+                    "scalar 2D",
+                ),
+                (
+                    lambda: au.build_unified_attention_3d(
+                        au.UnifiedAttention3DSpec(on)
+                    ),
+                    "split-KV",
+                ),
+                (lambda: au._tiled_3d_spec_from_problem(on, "gfx950"), "split-KV"),
+            ]
+            for build, path in cases:
+                with self.subTest(flag=flag, path=path):
+                    with self.assertRaisesRegex(
+                        NotImplementedError,
+                        f"^{flag} is not implemented on the {path} attention path$",
+                    ):
+                        build()
+
+    def test_cpp_scalar_builder_refuses(self):
+        engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
+        for flag in _FLAGS:
+            with self.subTest(flag=flag):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    f"{flag} is not implemented on the scalar 2D attention path$",
+                ):
+                    engine.attention_unified_lower_llvm(
+                        asdict(_problem(**{flag: True})), "gfx950"
+                    )
+
     def test_gfx942_4warp_builder_declines(self):
         # The 4-warp GQA builder has no dropout; its D256 cohort takes the
         # default tiled 2D builder instead.
@@ -584,6 +624,51 @@ class DropoutLaunchBindingTest(unittest.TestCase):
             for form in ("philox", "mask", "broadcast_mask"):
                 with self.subTest(arch=arch, body=body, form=form):
                     self._check_binding(arch, body, form)
+
+    def test_runner_refuses_an_output_over_a_dropout_input(self):
+        # The kernel writes out and LSE while other workgroups still read them.
+        problem = _problem(compile_backend="llvm", emit_lse=True)
+        hq, d, dt = problem.num_query_heads, problem.head_size, problem.dtype
+        seqs, sq, sk = problem.num_seqs, problem.max_seqlen_q, problem.max_seqlen_k
+        for output, name in (("out", "dropout_seed"), ("lse", "dropout_mask")):
+            with self.subTest(output=output, name=name):
+                out = HostArray((problem.total_q, hq, d), dt)
+                lse = HostArray((problem.total_q, hq, 1), "fp32")
+                if name == "dropout_seed":
+                    flag = "dropout"
+                    alias = HostArray((1,), "i64")
+                    drop = dict(dropout_seed=alias, dropout_offset=7, dropout_p=0.1)
+                else:
+                    flag = "dropout_mask"
+                    alias = HostArray((seqs, hq, sq, sk), DROPOUT_MASK_DTYPE)
+                    drop = dict(dropout_mask=alias, dropout_scale=1.25)
+                alias._data_ptr = (out if output == "out" else lse)._data_ptr
+                built, _, compile_kernel, launcher = capture_launches()
+                with mock.patch.object(
+                    au, "_resolve_attention_arch", lambda: "gfx950"
+                ), mock.patch.object(
+                    au, "compile_kernel", compile_kernel
+                ), mock.patch.object(
+                    au, "KernelLauncher", launcher
+                ):
+                    with self.assertRaisesRegex(
+                        ValueError, f"^{output} overlaps {name} "
+                    ):
+                        au.run_unified_attention_torch(
+                            problem=dataclasses.replace(problem, **{flag: True}),
+                            softmax_scale=0.1,
+                            softcap=0.0,
+                            q=HostArray((problem.total_q, hq, d), dt),
+                            k=HostArray((problem.num_kv_blocks, 16, 2, d), dt),
+                            v=HostArray((problem.num_kv_blocks, 16, 2, d), dt),
+                            out=out,
+                            lse=lse,
+                            cu_seqlens_q=HostArray((seqs + 1,), "i32"),
+                            seqused_k=HostArray((seqs,), "i32"),
+                            block_table=HostArray((seqs, 64), "i32"),
+                            **drop,
+                        )
+                self.assertEqual(built, [])
 
     def _check_binding(self, arch, body, form):
         flag = "dropout" if form == "philox" else "dropout_mask"

@@ -6,7 +6,8 @@
   lowers to the same LLVM-IR bytes through the C++ builder (D256 lean, D128
   double-buffer pipe with and without the GQA head-fold, D128 block_size 64),
   plus specs the builder admits off-route.
-- The builder rejects what Python rejects, with Python's message.
+- The builder and the 4-warp support wrapper reject what Python rejects, with
+  Python's message.
 - ``gfx942_gqa_fold_eligible``, ``gfx942_4warp_launch_grid`` and both spec-shaped
   support wrappers return Python's answer.
 
@@ -148,6 +149,8 @@ def _reject_cases():
         ("lean_fp16", d256, _ARCH, replace(d256, dtype="fp16")),
         ("lean_window", d256, _ARCH, replace(d256, sliding_window=1024)),
         ("arch", d128, "gfx90a", d128),
+        ("dropout", d128, _ARCH, replace(d128, dropout=True)),
+        ("dropout_mask", d256, _ARCH, replace(d256, dropout_mask=True)),
     ]
 
 
@@ -230,3 +233,14 @@ def test_spec_wrappers_see_spec_fields(engine):
     assert tuple(
         engine.gfx942_attention_4warp_gqa_supports_spec(asdict(spec), _ARCH)
     ) == supports_gfx942_4warp_gqa_spec(spec, arch=_ARCH)
+
+
+@pytest.mark.parametrize("flag", ["dropout", "dropout_mask"])
+def test_4warp_supports_spec_refuses_dropout_like_python(engine, flag):
+    spec = replace(
+        _tiled_spec_from_problem(_problem(sliding_window=4096), _ARCH), **{flag: True}
+    )
+    want = supports_gfx942_4warp_gqa_spec(spec, arch=_ARCH)
+    assert not want[0]
+    got = engine.gfx942_attention_4warp_gqa_supports_spec(asdict(spec), _ARCH)
+    assert tuple(got) == want

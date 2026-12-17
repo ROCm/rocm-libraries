@@ -45,6 +45,7 @@ from kernels.gfx942.attention_dense import (
 from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from ._dense_dropout_gpu import (
     check_explicit_mask,
+    check_keyless_lse,
     check_mask,
     check_output_and_lse,
     check_paged,
@@ -2343,6 +2344,32 @@ class TestDenseDropoutNumericGfx942:
             dataclasses.replace(spec, dropout=True),
             form=form,
         )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    def test_mask_bit_exact_every_key(self, persistent):
+        """Skv = 3 * D: the mask is read off one window of D keys per launch, so
+        keys past the first D are checked bit for bit too. Skv is not a tile
+        multiple, so the last key tile is partial."""
+        spec = _spec("bf16", 64, 4, 2, persistent, batch=2, sq=256, sk=192)
+        check_mask(
+            run_attention_dense_torch,
+            dataclasses.replace(spec, dropout=True),
+            form="mixed",
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    def test_lse_matches_dropout_off_at_keyless_rows(self, persistent):
+        """Sq > Skv + window - 1: the trailing rows see no key. LSE is taken
+        before dropout, so it equals the dropout-off launch there as well."""
+        spec = _spec(
+            "bf16", 128, 4, 2, persistent, batch=2, sq=512, sk=256, sliding_window=128
+        )
+        spec = dataclasses.replace(spec, dropout=True, emit_lse=True)
+        check_keyless_lse(run_attention_dense_torch, spec, form="device", p=0.3)
 
     @requires_gfx942_gpu
     @pytest.mark.gpu

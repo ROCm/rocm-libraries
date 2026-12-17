@@ -240,6 +240,7 @@ from kernels.common._attention_dropout import (
     dropout_launch_args,
     dropout_mask_shape,
     dropout_mask_launch_args,
+    refuse_dropout_input_aliasing,
     dropout_mask_mul,
     dropout_mask_row,
     dropout_mask_signature,
@@ -3734,6 +3735,7 @@ def run_attention_dense_torch(
             mask_shape=mask_shape,
         )
     )
+    refuse_dropout_input_aliasing(drop_vals, out=out, lse=lse)
     key = attention_dense_cache_key(spec, arch=arch)
     launcher = _DENSE_LAUNCHER_CACHE.get(key)
     if launcher is None:

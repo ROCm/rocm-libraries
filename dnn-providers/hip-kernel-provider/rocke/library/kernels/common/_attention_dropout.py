@@ -36,6 +36,8 @@ from rocke.helpers.attention_dropout import (
 )
 from rocke.helpers.rng import philox_counter_add
 
+from ._launch_aliasing import refuse_output_aliasing
+
 #: Keys per Philox call: SEM-015 uses the four words of a call for four
 #: consecutive keys, so counters advance once per four keys.
 KEYS_PER_CALL = 4
@@ -346,6 +348,11 @@ def dropout_launch_args(
         return {}
     if len(given) != 3:
         raise ValueError("dropout requires dropout_seed, dropout_offset and dropout_p")
+    # float() would also take a str, bytes or bool.
+    if isinstance(dropout_p, bool) or not isinstance(dropout_p, numbers.Real):
+        raise TypeError(
+            f"dropout_p must be a real number, got {type(dropout_p).__name__}"
+        )
     p = float(dropout_p)
     # p = 0 is no dropout: the dispatch picks a kernel without it.
     if not 0.0 < p < 1.0:
@@ -675,6 +682,30 @@ def dropout_mask_launch_args(
         "dropout_scale_ptr": scale_ptr,
         "dropout_scale": scale,
     }
+
+
+# Kernargs that may hold a device array the kernel reads, by the name the
+# caller passed it under.
+_DROPOUT_INPUT_ARRAYS = {
+    "dropout_seed_ptr": "dropout_seed",
+    "dropout_offset_ptr": "dropout_offset",
+    "dropout_mask": "dropout_mask",
+    "dropout_scale_ptr": "dropout_scale",
+}
+
+
+def refuse_dropout_input_aliasing(drop_vals: dict, **outputs) -> None:
+    """Refuse a launch whose outputs (name -> array, ``None`` skipped) share
+    bytes with a dropout input array of ``drop_vals``
+    (:func:`dropout_launch_args` / :func:`dropout_mask_launch_args`): the
+    kernel writes them while other workgroups still read the seed, offset,
+    mask or scale."""
+    inputs = {
+        name: drop_vals.get(kernarg) for kernarg, name in _DROPOUT_INPUT_ARRAYS.items()
+    }
+    for name, out in outputs.items():
+        if out is not None:
+            refuse_output_aliasing(name, out, inputs)
 
 
 # ----- Body blocks shared by several kernels --------------------------------

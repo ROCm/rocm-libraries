@@ -22,7 +22,7 @@ engine, dispatch and KMD (the descriptors live there), with a KDP of its own. Bu
 
 | File | In | Notes |
 |---|---|---|
-| `artifacts/gfx950_attention_dense.kdp.json` | DVC | 24 KB, the 14 variants; same KDP name as the home's, its own ids. Pointer: `artifacts.dvc` |
+| `artifacts/gfx950_attention_dense.kdp.json` | DVC | the 14 variants; same KDP name as the home's, its own ids. Pointer: `artifacts.dvc` |
 
 ## Notes
 
