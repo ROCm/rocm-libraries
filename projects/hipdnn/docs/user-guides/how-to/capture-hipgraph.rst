@@ -153,7 +153,9 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
   ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950), and ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950
   and gfx1101).
 - Convolution kernel ingestor engines: ``hipkernel:Gfx950ConvFwdAot`` (gfx950),
-  ``hipkernel:Gfx950ConvDgradAot`` (gfx950), and ``hipkernel:Gfx1250ConvDgradAot`` (gfx1250).
+  ``hipkernel:Gfx950ConvDgradAot`` (gfx950), and ``hipkernel:Gfx1250ConvDgradAot`` (shares
+  ``ConvDgradAotNative.cpp`` with ``Gfx950ConvDgradAot``, verified on gfx950; not yet run on
+  gfx1250 hardware).
 - HIP MLops kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
   ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``, ``hipkernel:LayernormFwd``,
   ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``, ``hipkernel:RmsNormBwd``,

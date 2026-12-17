@@ -684,8 +684,8 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # bundle tree pinned to this engine and runs without TEST_ENVIRONMENT (ASAN symbolizer,
     # HSA_XNACK).
     #
-    # Of these engines only the ones in _graph_capture_attention_engines report
-    # SUPPORTS_GRAPH_CAPTURE, so only they get a graph-capture lane.
+    # Only the engines in _graph_capture_attention_engines report SUPPORTS_GRAPH_CAPTURE and get
+    # a graph-capture lane (today all 6 pinned attention engines).
     set(_graph_capture_attention_engines
         Gfx950AttentionDense
         Gfx942AttentionDense
