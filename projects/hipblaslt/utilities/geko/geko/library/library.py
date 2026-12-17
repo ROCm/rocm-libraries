@@ -363,6 +363,9 @@ class Library:
 
         # This assumes no epilogues were added before, otherwise this may create inconsistencies
 
+        epilogue_keys = ("Activation", "ActivationType", "UseBias", "BiasDataTypeList", "UseScaleAlphaVec", "UseScaleAB")
+        before = {key: copy.deepcopy(self.problem.get(key)) for key in epilogue_keys}
+
         self.problem["Activation"] = True
         self.problem["ActivationType"] = "hipblaslt_all"
 
@@ -412,6 +415,10 @@ class Library:
             s = left + "_UserArgs" + right
             return s.replace("_UserArgs", suffix)
 
+        # If the epilogues changed the ProblemType a generated stamp's name is stale; blank it
+        # (TensileLite requires the key) and let TensileCreateLibrary re-create the stamp.
+        problem_changed = any(self.problem.get(key) != before[key] for key in epilogue_keys)
+
         for sol in self.solutions:
             sol["ActivationFuncCall"] = False
             for key in ["BaseName", "KernelNameMin", "SolutionNameMin"]:
@@ -420,8 +427,11 @@ class Library:
                         sol[key] = update_epilogue_string(sol[key], epilogue_suffix)
                     sol[key] = sol[key].replace("_AFC1_", "_AFC0_")
             ck = sol.get("CustomKernel")
-            if isinstance(ck, dict) and ck.get("generated", False):
-                del sol["CustomKernel"]
+            if isinstance(ck, dict) and ck.get("generated", False) and ck.get("name"):
+                if problem_changed:
+                    ck["name"] = ""
+                else:
+                    ck["name"] = ck["name"].replace("_AFC1_", "_AFC0_")
 
         if epilogue_suffix not in self.name:
             self.name = update_epilogue_string(self.name, epilogue_suffix)
