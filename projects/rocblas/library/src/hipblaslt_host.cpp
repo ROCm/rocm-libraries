@@ -183,26 +183,10 @@ namespace
      * hipBLASLt scale type for alpha and beta. gemm_ex stores those    *
      * scalars in the compute type, and hipBLASLt loads that declared   *
      * type. The ext API follows the compute type when the scale type   *
-     * is unset; complex A follows the complex type. BF16 and int8 keep *
-     * the wider scalar (F32 / I32).                                     *
+     * is unset; Now expect compute type to match the scalar type       *
      ********************************************************************/
     template <typename T>
     constexpr auto hipblaslt_scaletype = hipblaslt_datatype<T>;
-
-    template <>
-    constexpr auto hipblaslt_scaletype<rocblas_bfloat16> = HIP_R_32F;
-
-    template <>
-    constexpr auto hipblaslt_scaletype<int8_t> = HIP_R_32I;
-
-    static_assert(hipblaslt_scaletype<rocblas_half> == HIP_R_16F);
-    static_assert(hipblaslt_scaletype<float> == HIP_R_32F);
-    static_assert(hipblaslt_scaletype<double> == HIP_R_64F);
-    static_assert(hipblaslt_scaletype<int32_t> == HIP_R_32I);
-    static_assert(hipblaslt_scaletype<rocblas_bfloat16> == HIP_R_32F);
-    static_assert(hipblaslt_scaletype<int8_t> == HIP_R_32I);
-    static_assert(hipblaslt_scaletype<rocblas_float_complex> == HIP_C_32F);
-    static_assert(hipblaslt_scaletype<rocblas_double_complex> == HIP_C_64F);
 
     rocblas_status convertHipblasStatusToRocblasStatus(hipblasStatus_t status)
     {
