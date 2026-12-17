@@ -1,0 +1,1 @@
+* [Convolution] Added an implicit GEMM solver for 3D backward-weights convolution on RDNA GPUs. It supports packed NCDHW and NDHWC tensors, per-axis strides and dilation, and FP32, FP16, or BF16 inputs with FP32 accumulation.
