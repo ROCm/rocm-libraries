@@ -3,7 +3,11 @@
 """Contracts for shared capability data, the skip policy and cache priming."""
 
 import copy
+import os
+from pathlib import Path
 import pickle
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -70,6 +74,108 @@ def test_use_isa_state_can_be_restored():
     assert ri.getVgprMsb() == 23
     assert ri.getForceScaledWMMA()
     assert ri.getOutputOptions().outputNoComment is True
+
+
+def test_preserve_rocisa_kernel_state_cleans_empty_cache_entries_and_restores_replaced():
+    ri = rocisa.rocIsa.getInstance()
+    ri.setData({})
+    ri.setKernel((0, 0, 0), 0)
+    assert not ri.isInit()
+
+    # Cold lookup before init() inserts an empty IsaInfo via operator[];
+    # teardown must drop it so a later init() actually probes capabilities.
+    with preserve_rocisa_kernel_state():
+        ri.setKernel((9, 4, 2), 64)
+        assert ri.getAsmCaps() == {}
+        assert ri.isInit()
+
+    assert not ri.isInit()
+    assert ri.getData() == {}
+
+    # Probed entries are retained, while setData() wipes/replacements of
+    # pre-existing entries are undone on exit.
+    with preserve_rocisa_kernel_state():
+        ri.init((9, 4, 2), helpers.cxx_compiler(), False)
+        ri.setKernel((9, 4, 2), 64)
+        probed_len = len(ri.getAsmCaps())
+        assert probed_len > 0
+
+    assert any(tuple(k) == (9, 4, 2) for k in ri.getData())
+
+    with preserve_rocisa_kernel_state():
+        ri.setData({})
+        assert not ri.isInit()
+
+    ri.setKernel((9, 4, 2), 64)
+    assert len(ri.getAsmCaps()) == probed_len
+
+
+def test_conftest_module_guard_isolates_unwrapped_module_fixture(tmp_path):
+    tests_dir = Path(__file__).resolve().parents[1]
+    (tmp_path / "conftest.py").write_text(
+        "import importlib.util\n"
+        "from pathlib import Path\n"
+        "import sys\n"
+        f"sys.path.insert(0, {str(tests_dir)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('_root_conftest', {str(tests_dir / 'conftest.py')!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "_isolate_rocisa_state_module = mod._isolate_rocisa_state_module\n"
+        "_isolate_rocisa_state_class = mod._isolate_rocisa_state_class\n"
+        "_isolate_rocisa_state = mod._isolate_rocisa_state\n"
+    )
+    (tmp_path / "test_a_producer.py").write_text(
+        "import pytest, rocisa\n"
+        "@pytest.fixture(scope='module', autouse=True)\n"
+        "def _leak_module_state():\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    ri.setKernel((12, 5, 0), 32)\n"
+        "    _ = ri.getAsmCaps()\n"
+        "    ri.setVgprIdx('leaked', 9)\n"
+        "    ri.setVgprMsb(15)\n"
+        "    ri.setForceScaledWMMA(True)\n"
+        "    opts = ri.getOutputOptions()\n"
+        "    opts.outputNoComment = True\n"
+        "    ri.setOutputOptions(opts)\n"
+        "def test_producer():\n"
+        "    assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
+    )
+    (tmp_path / "test_b_consumer.py").write_text(
+        "import rocisa\n"
+        "def test_consumer_sees_clean_state():\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    k = ri.getKernel()\n"
+        "    assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+        "    assert dict(ri.getVgprIdx()) == {}\n"
+        "    assert ri.getVgprMsb() == 0\n"
+        "    assert ri.getForceScaledWMMA() is False\n"
+        "    assert ri.getOutputOptions().outputNoComment is False\n"
+        "    assert not ri.isInit()\n"
+    )
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:xdist",
+            "-p",
+            "no:cacheprovider",
+            "-q",
+            "--no-header",
+            str(tmp_path / "test_a_producer.py"),
+            str(tmp_path / "test_b_consumer.py"),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "2 passed" in res.stdout, res.stdout + res.stderr
 
 
 def test_use_isa_rejects_unknown_arch_without_changing_kernel():

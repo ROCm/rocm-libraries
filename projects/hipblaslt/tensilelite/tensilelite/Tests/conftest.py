@@ -205,6 +205,30 @@ def assign_gpu_to_worker(worker_id, worker_gpu_id):
     else:
         print(f"Warning: Could not parse worker_id '{worker_id}' for GPU assignment")
 
+@pytest.fixture(scope="module", autouse=True)
+def _isolate_rocisa_state_module():
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
+
+@pytest.fixture(scope="class", autouse=True)
+def _isolate_rocisa_state_class():
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_rocisa_state():
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _restore_valid_parameters_isa():
     """Put ``validParameters["ISA"]`` back after each test.

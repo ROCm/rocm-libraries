@@ -18,7 +18,7 @@ import pytest
 
 from rocisa.code import Module
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import BufferStoreB128, SNop, VPermlane16SwapB32
+from rocisa.instruction import BufferStoreB128, SNop, VAddU32, VPermlane16SwapB32
 
 from tensilelite.Common.GlobalParameters import defaultBenchmarkCommonParameters
 from tensilelite.Common.RequiredParameters import getRequiredParametersMin
@@ -620,9 +620,13 @@ def _hoistWriter(**kw):
     return w
 
 
-def _isPlainAddrAdd(text, dst):
-    """v_add_u32 / v_add_nc_u32 dst, [carry-out,] addrDVgpr, rowDelta (mnemonic and carry depend on the ISA)."""
-    return bool(re.fullmatch(r"v_add_(?:nc_)?u32 v%d,( vcc\w*,)? v%d, v%d" % (dst, ADDR_D, ROW_DELTA), text))
+def _isPlainAddrAdd(inst, dst):
+    """VAddU32 dst, addrDVgpr, rowDelta (checked structurally, independent of ISA spelling)."""
+    return (
+        isinstance(inst, VAddU32)
+        and str(inst.dst) == str(vgpr(dst))
+        and [str(s) for s in inst.srcs] == [str(vgpr(ADDR_D)), str(vgpr(ROW_DELTA))]
+    )
 
 
 def _plainPartners(offsetA=0):
@@ -671,7 +675,7 @@ def test_first_cacheline_align_builds_the_voffsets_once_clear_of_the_dpp_read():
     texts = [_text(i) for i in insts]
     sa = str(vgpr(SA))
     # plain address into the scratch slot, from addrDVgpr + the lane row delta
-    add = next(i for i, t in enumerate(texts) if _isPlainAddrAdd(t, SA))
+    add = next(i for i, inst in enumerate(insts) if _isPlainAddrAdd(inst, SA))
     # a DPP read needs 2 wait states after a VALU write to its source register
     dppRead = next(i for i, t in enumerate(texts) if t.startswith("v_mov_b32") and ", %s " % sa in t + " ")
     assert dppRead - add > 2
@@ -688,7 +692,7 @@ def test_later_cacheline_aligns_emit_no_address_work():
     w._pendingPhase2b = None
     insts = _insts(w._emitStaggerCachelineAlign(*_plainPartners(offsetA=128)))
     texts = [_text(i) for i in insts]
-    assert not any(t.startswith(("v_add_u32", "v_add_nc_u32")) for t in texts)
+    assert not any(isinstance(i, VAddU32) for i in insts)
     # 4 dwords x (1 save + 2 blends) and nothing for the addresses
     assert sum(t.startswith(("v_mov_b32", "v_cndmask_b32")) for t in texts) == 12
     stores = [i for i in insts if isinstance(i, BufferStoreB128)]
@@ -701,8 +705,8 @@ def test_rewriting_the_scratch_address_drops_the_hoisted_voffsets():
     w._emitStaggerCachelineAlign(*_plainPartners())
     w.parentWriter.states.subtileCachelineAlignVoffHoisted = None      # what a scalar / plain store does
     w._pendingPhase2b = None
-    texts = [_text(i) for i in _insts(w._emitStaggerCachelineAlign(*_plainPartners(offsetA=128)))]
-    assert sum(_isPlainAddrAdd(t, SA) for t in texts) == 1
+    insts = _insts(w._emitStaggerCachelineAlign(*_plainPartners(offsetA=128)))
+    assert sum(_isPlainAddrAdd(inst, SA) for inst in insts) == 1
 
 
 def test_unaligned_store_computes_its_plain_address_into_the_cacheline_align_temp():
@@ -711,7 +715,7 @@ def test_unaligned_store_computes_its_plain_address_into_the_cacheline_align_tem
     w._pendingPhase2b = _pend(tt0=4, idx=2, q=QB, a=P, offset=128, addrD=ADDR_D)
     insts = _insts(w._commitPendingPhase2b())
     texts = [_text(i) for i in insts]
-    add = next(i for i, t in enumerate(texts) if _isPlainAddrAdd(t, TMP))
+    add = next(i for i, inst in enumerate(insts) if _isPlainAddrAdd(inst, TMP))
     store = next(i for i, x in enumerate(insts) if isinstance(x, BufferStoreB128))
     assert add < store and ", %s," % vgpr(TMP) in texts[store]
 

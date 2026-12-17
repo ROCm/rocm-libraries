@@ -35,15 +35,31 @@ def _select_isa(isa, wave=64):
     return ti
 
 
+def _is_empty_isa_info(info):
+    return not (info.asmCaps or info.archCaps or info.regCaps or info.asmBugs)
+
+
+def _isa_info_snapshot(info):
+    return (
+        dict(info.asmCaps),
+        dict(info.archCaps),
+        dict(info.regCaps),
+        dict(info.asmBugs),
+    )
+
+
 @contextmanager
 def _preserve_rocisa_kernel_state():
-    """Restore rocisa's active kernel, register tracking, and output options."""
+    """Restore native rocisa's active kernel, register tracking, options, and cache hygiene."""
     ri = rocisa.rocIsa.getInstance()
     previous_kernel = ri.getKernel()
     previous_vgpr_idx = dict(ri.getVgprIdx())
     previous_vgpr_msb = ri.getVgprMsb()
     previous_force_scaled_wmma = ri.getForceScaledWMMA()
     previous_no_comment = ri.getOutputOptions().outputNoComment
+    previous_data = {
+        tuple(k): (k, v, _isa_info_snapshot(v)) for k, v in ri.getData().items()
+    }
     try:
         yield
     finally:
@@ -51,15 +67,30 @@ def _preserve_rocisa_kernel_state():
         opts.outputNoComment = previous_no_comment
         ri.setOutputOptions(opts)
         ri.setForceScaledWMMA(previous_force_scaled_wmma)
-        previous_isa = getattr(previous_kernel, "isa", None)
-        if previous_isa is None:
-            ri.setKernelInfo(previous_kernel)
-        else:
-            ri.setKernel(tuple(previous_isa), previous_kernel.wavefrontSize)
-        ri.getVgprIdx().clear()
+        # Native nanobind represents an unpinned kernel as (0, 0, 0) and
+        # setKernel() clears m_vgpridx and m_vgprmsb before we re-populate them.
+        ri.setKernel(tuple(previous_kernel.isa), previous_kernel.wavefrontSize)
         for name, idx in previous_vgpr_idx.items():
             ri.setVgprIdx(name, idx)
         ri.setVgprMsb(previous_vgpr_msb)
+        current_data = {tuple(k): (k, v) for k, v in ri.getData().items()}
+        needs_restore = False
+        for isa, (_pk, _pv, prev_snap) in previous_data.items():
+            pair = current_data.get(isa)
+            if pair is None or _isa_info_snapshot(pair[1]) != prev_snap:
+                needs_restore = True
+                break
+        if not needs_restore:
+            for isa, (_ck, cv) in current_data.items():
+                if isa not in previous_data and _is_empty_isa_info(cv):
+                    needs_restore = True
+                    break
+        if needs_restore:
+            restored = {pk: pv for pk, pv, _snap in previous_data.values()}
+            for isa, (ck, cv) in current_data.items():
+                if isa not in previous_data and not _is_empty_isa_info(cv):
+                    restored[ck] = cv
+            ri.setData(restored)
 
 
 @pytest.fixture(scope="module", autouse=True)

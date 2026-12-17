@@ -23,7 +23,6 @@ if _UNIT_DIR not in sys.path:
 
 from streamk5_test_helpers import gfx950_rocisa, mock_streamk_writer  # noqa: F401
 from tensilelite.Common.GlobalParameters import defaultSolution
-from rocisa_test_state import preserve_rocisa_kernel_state
 from toolchain_test_helpers import (
     cxx_compiler as _cxx_compiler,
     shared_assembler,
@@ -33,24 +32,6 @@ from toolchain_test_helpers import (
 
 # defaultSolution before any test has changed it: pytest imports this conftest before the test modules.
 _PRISTINE_DEFAULT_SOLUTION = deepcopy(dict(defaultSolution))
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _isolate_rocisa_state_module():
-    with preserve_rocisa_kernel_state():
-        yield
-
-
-@pytest.fixture(scope="class", autouse=True)
-def _isolate_rocisa_state_class():
-    with preserve_rocisa_kernel_state():
-        yield
-
-
-@pytest.fixture(autouse=True)
-def _isolate_rocisa_state():
-    with preserve_rocisa_kernel_state():
-        yield
 
 
 @pytest.fixture(scope="session", autouse=True)
