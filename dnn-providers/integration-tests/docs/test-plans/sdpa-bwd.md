@@ -123,9 +123,9 @@ round once (SEM-012); the API sets no accumulation rule. Sources: `SdpaBwdNode.h
 | Q, K, V | `q/k/v_tensor_uid` | in | [B,Hq,Sq,Dqk], [B,Hk,Skv,Dqk], [B,Hv,Skv,Dv] | FP16, BF16 (FP32: extension) | present, rank 4 (R1, R2); R3–R6 |
 | O, dO | `o/do_tensor_uid` | in | [B,Hq,Sq,Dv] | as Q | O: present only; dO: rank 4, dims = O dims (R7) |
 | Stats | `stats_tensor_uid` | in | [B,Hq,Sq,1] | FLOAT | present only |
-| dQ, dK, dV | `dq/dk/dv_tensor_uid` | out | = Q, K, V | as Q | dims and packed strides inferred when unset; explicit values unchecked |
+| dQ, dK, dV | `dq/dk/dv_tensor_uid` | out | = Q, K, V | as Q | dims and packed strides inferred when unset; explicit dims = Q, K, V and positive strides with last stride 1 (#15810) |
 | Bias | `attn_mask_tensor_uid` | in, optional | [{B,1},{Hq,1},Sq,Skv] | FP16, BF16 (FLOAT: extension) | rank ≤ 4; last dim ∈ {Skv,1}; second-last ∈ {Sq,1} (R8) |
-| dBias | `dbias_tensor_uid` | out, optional | = Bias | = Bias | output validation only (explicit dims) |
+| dBias | `dbias_tensor_uid` | out, optional | = Bias | = Bias | requires Bias; empty dims, strides and dtype inferred from Bias; explicit dims and dtype = Bias, positive strides (#15810) |
 | Scale | `scale_tensor_uid` | in, optional | one element | FLOAT | one element, pass-by-value, not with `attn_scale_value` (R11, R12) |
 | seq_len_q, seq_len_kv | `seq_len_*_tensor_uid` | in, optional | [B,1,1,1] | INT32 | checked only with `padding_mask` (R10) |
 | Dropout mask | `dropout_mask_tensor_uid` | in, optional | [{B,1},{Hq,1},Sq,Skv] | FP16, BF16 (references: FLOAT) | rank 4, dims (R9) |
@@ -141,8 +141,8 @@ have its own layout (`Attention.md:125`).
 
 **Shape rules.** Rank 4 on Q, K, V (R2) and dO (R7); batch Q = K = V (R3; Bias and the dropout mask
 may broadcast to 1); Dqk of Q = Dqk of K (R4); Skv of K = Skv of V (R5); Hk, Hv > 0 dividing Hq,
-independently (R6); Dv free. O, Stats, dBias and explicit gradient dims have no frontend rule; WF
-requires the dims above. cuDNN also rejects Sq = Skv = 1 (`sdpa_node.h:1339-1341`); hipDNN keeps it.
+independently (R6); Dv free. Explicit dQ, dK, dV dims equal Q, K, V and dBias requires and matches Bias (#15810);
+O and Stats dims have no frontend rule; WF requires the dims above. cuDNN also rejects Sq = Skv = 1 (`sdpa_node.h:1339-1341`); hipDNN keeps it.
 
 ### 1.2 Masking and live positions
 
@@ -608,9 +608,9 @@ case (RFC 0022 §7: quick is S shapes).
 
 | Level | HF cases | Geometries | s (GPU-era model) | Variants |
 |---|---:|---:|---:|---|
-| PR | 1,049 | 191 | 49.7 | R 215, F 221, T 513, P 43, H 23, D 17, V 9, X 5, B 3 |
+| PR | 1,048 | 191 | 49.8 | R 215, F 221, T 511, P 44, H 23, D 17, V 9, X 5, B 3 |
 | nightly | 725 | 201 | 400.0 | R 163, F 233, T 293, P 16, D 5, H 5, B 4, U 3, X 2, V 1 |
-| full | 2,682 | 263 | 3,032 | every variant; M 263, U 150 and most B, D, H, X |
+| full | 2,683 | 263 | 3,032 | every variant; M 263, U 150 and most B, D, H, X |
 | not run | 44 | — | — | HG6: no class holds both the guard and the margin (IBM Granite 4 layers, whose 1/D scale leaves every gradient tiny, Falcon-7B 71/1 and DeepSeek-V4-Pro 128/1 D512) |
 
 288 of the 347 geometries have a case in PR or nightly. 346 HF cases are claims (MHA, D 128 or 192,
@@ -624,7 +624,7 @@ every HF case gets an estimated class and the kernel-model margin.
 
 `sdpa_bwd_plan.py` holds one record per case (geometry, per-tensor dims, strides and dtypes, bounds,
 scale, attributes, value domains, level, topology, purpose, plan items, class, oracle, gate, cost):
-5,081 cases: 4,964 written on the baseline and 117 gated (§4.1); 4,500 of them are the HF census (§3.6). **Core axes:** dtype
+5,075 cases: 4,958 written on the baseline and 117 gated (§4.1); 4,500 of them are the HF census (§3.6). **Core axes:** dtype
 {BF16, FP16} × Sq:Skv {<, =, >} × mask {none, causal, window} × alignment {TL, BR} where it changes
 the mask: 13 cells per dtype. The mask and the Sq:Skv relation choose the kernel's code path (dead
 rows, unattended keys, the window anchor, the masked-tile skip); the dtype selects the kernel and the
@@ -688,15 +688,16 @@ band, layout, scale, values and bias.
 **Topologies.** A template with a fixed tensor set; the verifier rejects a case whose uids differ.
 uids: K 0, O 1, Q 2, dK 3, dQ 4, dV 5, V 6, dO 7, Stats 8, Bias 9, SeqLenQ 10, SeqLenKv 11,
 DropoutMask 12, DropoutScale 13, DropoutScaleInv 14, dBias 15 (as #14358's generator, so its golden
-blobs attach unchanged), Scale 16, Seed 17, Offset 18, ragged offsets 19–22 (provisional, HG20).
+blobs attach unchanged), Scale 16, Seed 17, Offset 18, ragged offsets 19–22 (provisional, HG20), Sink 23, dSink 24.
 
 | Topology | Tensors | Status | Runnable / gated cases |
 |---|---|---|---|
-| `Default` | Q, K, V, O, dO, Stats, dQ, dK, dV | exists; template rewritten, sweeps overwritten, the 16 inherited ids deleted | 435 / 64 |
-| `AdditiveMask` | Default + Bias | as #14358's; its literal scale becomes a placeholder | 34 / 1 |
-| `AdditiveMaskDBias` | Default + Bias + dBias | new | 6 / 0 |
+| `Default` | Q, K, V, O, dO, Stats, dQ, dK, dV | exists; template rewritten, sweeps overwritten, the 16 inherited ids deleted | 4,806 / 101 |
+| `AdditiveMask` | Default + Bias | as #14358's; its literal scale becomes a placeholder | 100 / 4 |
+| `AdditiveMaskDBias` | Default + Bias + dBias | new | 19 / 0 |
 | `DBiasOnly`, `DropoutScaleInv`, `SeqLenQOnly` | Default + dBias; + DropoutScaleInv; + SeqLenQ | new; rejection probes only | 2, 1, 1 / 0 |
-| `ScaleTensor` | Default + Scale (constant 0.5 in the template) | new; `attn_scale_value` null | 23 / 0 |
+| `ScaleTensor` | Default + Scale (constant 0.5 in the template) | new; `attn_scale_value` null | 24 / 0 |
+| `Sink` | Default + Sink + dSink | new; PR probes (T25, T26) | 4 / 0 |
 | `DropoutMask`, `Philox` | Default + DropoutMask + DropoutScale + DropoutScaleInv; Default + Seed + Offset | new; Philox has no oracle | 0 / 2, 0 / 1 |
 | `Padding`, `Ragged` | Default + SeqLenQ + SeqLenKv (`padding_mask`); Default + ragged offsets of Q, K, V, O | new | 0 / 8, 0 / 1 |
 | `FwdBwdChained` | SdpaFwd + SdpaBackward (O and Stats virtual) | new; nightly probe (DV-3) | 1 / 0 |
@@ -915,9 +916,9 @@ fails when a level crosses its limit; the HF placement (§3.6) fills PR and nigh
 | Level | s, own | s, cumulative | Limit (budget less 5 % and gates) | of which HF | CPU-reference model, cumulative |
 |---|---|---|---|---|---|
 | quick | 0.7 | 0.7 | 19.0 | 0 | 18.3 |
-| PR | 51.8 | 52.6 | 113.9 | 49.7 | 25,899 |
-| nightly | 403.3 | 455.9 | 455.9 | 400.0 | 244,285 |
-| full | 3,035 | 3,491 | none | 3,032 | 1,596,457 |
+| PR | 51.8 | 52.6 | 113.9 | 49.8 | 25,845 |
+| nightly | 403.3 | 455.9 | 455.9 | 400.0 | 244,230 |
+| full | 3,035 | 3,491 | none | 3,032 | 1,596,455 |
 
 - PR stops at 53 s because every PR case also counts against nightly's cumulative budget, and
   nightly is full; the remaining PR room only fits cases nightly no longer has room for.
@@ -1233,7 +1234,7 @@ what the tool reads, in `sdpa_bwd_plan.py`, the module the bundle generator read
 
 | Declaration | Where | Content |
 |---|---|---|
-| Axes | `AXES` (the all-pairs axes of §4), widened | B 1–65,537; Hq 1–128 with Hk and Hv divisors of Hq chosen independently; Sq, Skv 1–65,537 with residues mod 8, 16, 64, 128, 192 and 2^k ± 1; Dqk, Dv 1–513, independent; W ∈ {unset, 1 … Skv + 1}, R ∈ {unset, −1, 0 … Skv}, TL or BR, deprecated flags; per-tensor (B,H,S) permutations, gaps, row pitch D + k, innermost stride ≠ 1; Stats strides and rank 3; every scale kind; bias rank 1–4 in every broadcast class and dtype, with dBias; dropout masks; per-batch lengths and THD offsets; BF16, FP16, FP32; declared alignment 1–256 |
+| Axes | `AXES` (the all-pairs axes of §4), widened | B 1–65,537; Hq 1–128 with Hk and Hv divisors of Hq chosen independently; Sq, Skv 1–65,537 with residues mod 8, 16, 64, 128, 192 and 2^k ± 1; Dqk, Dv 1–513, independent; W ∈ {unset, 1 … Skv + 1}, R ∈ {unset, −1, 0 … Skv}, TL or BR, deprecated flags; per-tensor (B,H,S) permutations, gaps, row pitch D + k; Stats strides and rank 3; every scale kind; bias rank 1–4 in every broadcast class and dtype, with dBias; dropout masks; per-batch lengths and THD offsets; BF16, FP16, FP32; declared alignment 1–256 |
 | Legality | `legal()`, `layer()` | F, F_R13, F_R13R14, WF, EXT, U (§2.8); WF and EXT expect a typed rejection or a correct accept, U a typed rejection, and an illegal graph is a frontend unit test |
 | Oracle readiness | `ORACLE` | a graph whose oracle is not ready (§6.4) is recorded as not run |
 | Size budget | `COST` | per graph, the nightly wall ceiling (75 s on the GPU-era model of §3, the timing run's fit) and 64 MiB host memory |

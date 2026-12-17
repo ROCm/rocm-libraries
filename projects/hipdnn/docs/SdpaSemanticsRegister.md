@@ -229,7 +229,7 @@ batch when `seq_len_q/kv` are set).
 ### SEM-014: Bias gradient (dBias)
 
 - **Status:** Aligned (CPU and GPU backward references).
-- **cuDNN:** dBias is a reduction (ADD) of dS into the dBias tensor, which has the bias tensor's shape
+- **cuDNN:** dBias is a reduction (ADD) of dS into the dBias tensor, whose shape need not match the bias tensor's
   (cudnn-frontend `node/scaled_dot_product_flash_attention.h`, `red_dP_dBias`). dS is taken before the attention
   scale because the bias is added after scaling. cuDNN's own tests compare it with autograd for a
   `(1, H, Sq, Skv)` bias (`test/python/sdpa/fp16.py`).

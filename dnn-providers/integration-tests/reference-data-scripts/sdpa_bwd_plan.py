@@ -273,8 +273,6 @@ STRIDE_KINDS = {
     "bshd":          lambda B, H, S, D: [S * H * D, D, H * D, 1],
     "rowpad8":       lambda B, H, S, D: [H * S * (D + 8), S * (D + 8), D + 8, 1],
     "rowpad1":       lambda B, H, S, D: [H * S * (D + 1), S * (D + 1), D + 1, 1],
-    "dstride2":      lambda B, H, S, D: [H * S * D * 2, S * D * 2, D * 2, 2],
-    "sd_transposed": lambda B, H, S, D: [H * S * D, S * D, 1, S],
     "fa_transpose":  lambda B, H, S, D: [2 * H * D, D, 2 * B * H * D, 1],
     "qkv3":          lambda B, H, S, D: [S * 3 * H * D, D, 3 * H * D, 1],
     "bs3hd":         lambda B, H, S, D: [S * 3 * H * D, D, 3 * H * D, 1],
