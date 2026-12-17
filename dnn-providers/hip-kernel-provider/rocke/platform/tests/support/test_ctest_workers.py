@@ -603,7 +603,8 @@ def test_the_run_alone_process_keeps_where_the_ci_shard_placed_a_costed_test(
 ):
     """The run-alone process runs without the variables a CI shard is taken
     from: the CI shard placed its tests over the whole selection, and the
-    costed keys of the one file it collects would place one elsewhere."""
+    costed keys of the one file it collects would put the run-alone test in
+    the other shard."""
     tree = _write_tree(
         tmp_path,
         """
@@ -632,16 +633,18 @@ def test_the_run_alone_process_keeps_where_the_ci_shard_placed_a_costed_test(
         ),
         encoding="utf-8",
     )
-    heavy, alone = "test_cases.py[small]", "test_needs_the_device.py::test_alone"
-    # Both keys' hash shard of two is shard 0, which the heavier key takes, so
-    # the whole selection puts the run-alone test in shard 1; its own file
-    # alone would leave it in shard 0.
-    assert ci_shard.place_keys([heavy, alone], 2, {heavy: 10, alone: 1})[alone] == 1
-    assert ci_shard.place_keys([alone], 2, {alone: 1})[alone] == 0
+    # The two keys share their hash shard of two, which the heavier one takes:
+    # CI shard 1/2 runs the run-alone test of the whole selection, and not
+    # that of a run of its own file alone.
     one = _run(tree, tmp_path / "one", shard="1/2")
+    own_file = _run(
+        tree, tmp_path / "own_file", "test_needs_the_device.py", shard="1/2"
+    )
     split = _run(tree, tmp_path / "split", WORKERS_OPTION, str(_WORKERS), shard="1/2")
-    assert one.returncode == split.returncode == 0, split.stdout[-3000:]
+    for run in (one, own_file, split):
+        assert run.returncode == 0, run.stdout[-3000:]
     assert _ran(tmp_path / "one")["test_alone"] == 1
+    assert "test_alone" not in _ran(tmp_path / "own_file")
     assert _ran(tmp_path / "split") == _ran(tmp_path / "one")
 
 
