@@ -1640,8 +1640,9 @@ TEST(TestGfx1151WmmaAttentionPaged, LaunchRefusesMisalignedDeviceOperands)
         const auto prepared = handler.prepare(fixture.context(), *bound, *matched);
         ASSERT_NE(prepared, nullptr);
 
-        // Real device memory: should a guard regress, launch() runs the kernel on valid
-        // (if meaningless) operands and the test reaches FAIL() below instead of faulting.
+        // launch() runs on real device memory, so a regression surfaces as FAIL() below
+        // rather than a fault on a host pointer. The buffer does not span the prepared
+        // problem's extents, so such a launch may still overwrite neighbouring device memory.
         constexpr size_t STORAGE_BYTES = 512;
         void* raw = nullptr;
         ASSERT_EQ(hipMalloc(&raw, STORAGE_BYTES), hipSuccess);
