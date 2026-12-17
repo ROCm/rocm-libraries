@@ -45,6 +45,12 @@
 
 #include <hipblaslt/hipblaslt-ext.hpp>
 
+// The library compiles in every experimental feature, so it enables the switch.
+#ifndef ROCM_ENABLE_EXPERIMENTAL_APIS
+#define ROCM_ENABLE_EXPERIMENTAL_APIS 1
+#endif
+#include <hipblaslt/hipblaslt-experimental.h>
+
 #define ROCBLASLT_KERNEL __global__
 #define ROCBLASLT_DEVICE_ILF __device__
 
@@ -435,15 +441,11 @@ typedef enum rocblaslt_matmul_desc_attributes_
     ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT,
     ROCBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT = 104,
     ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT = 105,
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE = 106,
-#endif
-    ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT = 107,
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = 108,
-#endif
-    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR           = 109,
+    ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT         = 107,
+    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR        = 109,
     ROCBLASLT_MATMUL_DESC_MAX,
+    ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE = HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE,
+    ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE,
 } rocblaslt_matmul_desc_attributes;
 
 /*! \ingroup types_module
@@ -472,28 +474,34 @@ typedef enum rocblaslt_matmul_preference_attributes_
 /********************************************************************************
  * \brief rocblaslt_matmul_algo holds the description of the matrix
  * multiplication algorithm.
-typedef struct __attribute__((packed, aligned(8))) _rocblaslt_matmul_algo
-{
-    uint8_t data[8]             = {0};
-    bool    fallback            = false;
-    size_t  max_workspace_bytes = 0;
-} rocblaslt_matmul_algo;
- *******************************************************************************/
-
-/********************************************************************************
- * \brief rocblaslt_matmul_algo holds the description of the matrix
- * multiplication algorithm.
+ *
+ * It must match hipblasLtMatmulAlgo_t byte for byte: the library converts
+ * between the two with reinterpret_cast. Read and write the fields only through
+ * rocblaslt_algo_fields.hpp, which documents what each byte holds.
  *******************************************************************************/
 typedef struct _rocblaslt_matmul_algo
 {
-    uint8_t data[8]             = {0}; // must match hipblasLtMatmulAlgo_t layout
-    bool    fallback            = false; //
-    uint8_t data_pad[7]         = {0}; // has uint8_t data[16]
-    size_t  max_workspace_bytes = 0;
+    uint8_t  data[8]             = {0}; // build index (bytes 0-3), flags and adaptive-SM tag
+    uint64_t uid                 = 0; // SolutionUID, valid only when data[4] bit 1 is set
+    size_t   max_workspace_bytes = 0;
 } rocblaslt_matmul_algo;
 
+// Check each field's offset, not only the total size. From Dec 2022 to Feb 2025
+// the two structs had the same size but max_workspace_bytes at different
+// offsets, and a size-only check did not catch it.
+static_assert(sizeof(hipblasLtMatmulAlgo_t) == 24, "hipblasLtMatmulAlgo_t must stay 24 bytes");
 static_assert(sizeof(rocblaslt_matmul_algo) == sizeof(hipblasLtMatmulAlgo_t),
               "rocblaslt_matmul_algo struct does not match size of hipblasLtMatmulAlgo_t");
+static_assert(offsetof(rocblaslt_matmul_algo, data) == offsetof(hipblasLtMatmulAlgo_t, data),
+              "rocblaslt_matmul_algo::data must start where hipblasLtMatmulAlgo_t::data does");
+static_assert(offsetof(rocblaslt_matmul_algo, uid) == 8,
+              "rocblaslt_matmul_algo::uid must be bytes 8-15 of hipblasLtMatmulAlgo_t::data");
+static_assert(offsetof(rocblaslt_matmul_algo, max_workspace_bytes)
+                  == offsetof(hipblasLtMatmulAlgo_t, max_workspace_bytes),
+              "max_workspace_bytes offset differs between rocblaslt_matmul_algo and "
+              "hipblasLtMatmulAlgo_t");
+static_assert(offsetof(hipblasLtMatmulAlgo_t, max_workspace_bytes) == 16,
+              "hipblasLtMatmulAlgo_t::max_workspace_bytes must stay at offset 16");
 
 /********************************************************************************
  * \brief rocblaslt_matmul_heuristic holds the configured matrix
@@ -683,7 +691,8 @@ struct RocblasltContractionProblem
     // StreamKSettings::streamKTileSchedulingMode. Tri-state:
     //   0 = OFF  (default; SK3 static unless sm_count_target > 0),
     //   1 = ON   (SK4 dynamic per-XCD work-queue on SK5 kernels),
-    //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode).
+    //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode;
+    //             sm_count_target <= 0 means contention is unknown).
     // Ignored for non-StreamK=5 solutions.
     int32_t streamk_tile_scheduling_ext = 0;
     // Effective sm_count_target after the (pref > desc > handle)
@@ -702,15 +711,15 @@ struct RocblasltContractionProblem
     // sm_count_target came from the adaptive estimator rather than the user.
     bool adaptive_sm_count = false;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    // The five below are set post-construction, not through the constructor.
-    // fused_epilogue, fused_prologue and fused_a2a_peer_flag are non-owning.
-    const struct hipblasLtFusionDescriptor*        fused_epilogue      = nullptr;
-    const struct hipblasLtFusionDescriptor*        fused_prologue      = nullptr;
-    uint32_t                                       fused_a2a_world     = 0;
-    uint32_t                                       fused_a2a_rank      = 0;
-    void* const*                                   fused_a2a_peer_flag = nullptr;
-#endif
+    // The six below are set post-construction, not through the constructor.
+    // fused_epilogue, fused_prologue, fused_a2a_peer_flag and fused_a2a_direct are
+    // non-owning.
+    const struct hipblasLtExperimentalFusionDescriptor* fused_epilogue      = nullptr;
+    const struct hipblasLtExperimentalFusionDescriptor* fused_prologue      = nullptr;
+    uint32_t                                            fused_a2a_world     = 0;
+    uint32_t                                            fused_a2a_rank      = 0;
+    void* const*                                        fused_a2a_peer_flag = nullptr;
+    const bool*                                         fused_a2a_direct    = nullptr;
 
     // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
     static hipDataType defaultBiasType(hipDataType            a_type,
@@ -796,8 +805,7 @@ struct RocblasltContractionProblem
                                 int32_t                uniform_summation_order = 0);
 };
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-// Fields of hipblasLtFusionDescriptor, flattened for this layer.
+// Fields of hipblasLtExperimentalFusionDescriptor, flattened for this layer.
 struct RocblasltFusionInfo
 {
     enum class Mode
@@ -807,24 +815,26 @@ struct RocblasltFusionInfo
         A2AGemm,
     };
 
-    Mode                         mode              = Mode::Disabled;
-    const hipblasLtSdmaQueue_t*  a2aSdmaQueues     = nullptr;
-    void* const*                 a2aRecvPtrs       = nullptr;
-    void* const*                 a2aPeerBPtrs      = nullptr;
-    size_t                       a2aPeerBCount     = 0;
-    void*                        a2aGatherBuffer   = nullptr;
-    int64_t                      a2aExtent         = 0;
-    hipblasLtA2ACompletionMode_t a2aCompletionMode = HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL;
-    uint32_t                     commChannel       = 0;
+    Mode                                     mode             = Mode::Disabled;
+    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues    = nullptr;
+    void* const*                             a2aRecvPtrs      = nullptr;
+    void* const*                             a2aPeerBPtrs     = nullptr;
+    size_t                                   a2aPeerBCount    = 0;
+    void*                                    a2aStagingBuffer = nullptr;
+    bool                                     a2aStagingKeep   = false;
+    int64_t                                  a2aExtent        = 0;
+    hipblasLtExperimentalA2ACompletionMode_t a2aCompletionMode
+        = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+    uint32_t commChannel = 0;
     // A descriptor carries stages of the side it is not attached to, or both
     // sides carry an all-to-all.
     bool misattached = false;
 };
 
 // Returns false when both descriptors are nullptr.
-bool rocblaslt_resolve_fusion(const struct hipblasLtFusionDescriptor* epilogue,
-                              const struct hipblasLtFusionDescriptor* prologue,
-                              RocblasltFusionInfo&                    out);
+bool rocblaslt_resolve_fusion(const struct hipblasLtExperimentalFusionDescriptor* epilogue,
+                              const struct hipblasLtExperimentalFusionDescriptor* prologue,
+                              RocblasltFusionInfo&                                out);
 
 // Returns false unless prob requests a fused all-to-all.
 inline bool rocblaslt_resolve_fused_a2a(const RocblasltContractionProblem& prob,
@@ -839,7 +849,6 @@ rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        hand
                                                     rocblaslt_matmul_desc   matmulDesc,
                                                     rocblaslt_matrix_layout matB,
                                                     rocblaslt_matrix_layout matD);
-#endif
 
 namespace rocblaslt
 {

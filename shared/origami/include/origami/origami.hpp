@@ -65,6 +65,35 @@ ORIGAMI_EXPORT workgroup_mapping_t select_workgroup_mapping(const problem_t& pro
                                              size_t skGrid);
 
 /**
+ * @brief Select best ClusterDim [Cm, Cn] for the given tile size (gfx1250 only).
+ *
+ * The candidates are the ClusterDims with sides in heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES.
+ * Each is scored as the time of its launch, and the lowest score wins; ties go to the smaller
+ * [Cm, Cn].  The launch is the one Origami computes for @p config with that ClusterDim
+ * (@see gemm::context_t), so @p config must carry what the launch
+ * reads: the kernel's stream_k (3: static StreamK, 0: non-persistent), occupancy, and the
+ * launch's workspace_size and workspace_size_per_elem_c (the bytes of a partial-tile element).
+ * The ranking values of these two (SIZE_MAX) and the config_t defaults (0) take K splits from the
+ * 1x1 candidate and change picks on small grids.  PrefetchGL2 is read from config.tensile(); a
+ * config without TensileLite params counts as PrefetchGL2 0.  The config's own cluster_dim is not
+ * read.
+ * The leading dimensions of A and B are taken as the default (K for both in TN): when the stride
+ * of either is not a multiple of 8 B (K not a multiple of 4 for BF16 TN) the result is 1x1.
+ * Measured for BF16 TN only; other data types and transposes are still to be verified.
+ * Not covered: a problem.num_cus cap (or a hardware) that leaves fewer WGPs per shader engine
+ * than a candidate cluster has workgroups; such a cluster is scored with one worker per wave.
+ *
+ * @param problem Problem description (M, N, K, etc.)
+ * @param hardware Hardware characteristics (@see origami::hardware_t)
+ * @param config Kernel configuration.
+ * @return dim3_t ClusterDim {Cm, Cn, 1}; {1, 1, 1} off gfx1250, for invalid sizes and for kernels
+ * without a cluster schedule (stream_k other than 0 and 3).
+ */
+ORIGAMI_EXPORT dim3_t select_cluster_dim(const problem_t& problem,
+                                         const hardware_t& hardware,
+                                         const config_t& config);
+
+/**
  * @brief Select best staggerU for the given tile size.
  *
  * @param problem Problem description (M, N, K, etc.)
@@ -87,9 +116,10 @@ ORIGAMI_EXPORT staggerU_t select_staggerU(const problem_t& problem,
  * @param hardware Hardware characteristics (@see origami::hardware_t)
  * @param configs List of candidate configurations to rank
  * @param model Model type to use for ranking (gemm or attention)
- * @return std::vector<prediction_result_t> Configurations with latencies ranked by performance
- * (best first). If every candidate is rejected, returns a ranking of the rejected configs
- * (max latency) instead of throwing.
+ * @return std::vector<prediction_result_t> One result per candidate configuration. Non-rejected
+ * configurations are ranked by predicted performance (best first), followed by rejected
+ * configurations with maximum latency. If every candidate is rejected, secondary tie-breakers
+ * rank the rejected configurations.
  *
  * Non-temporal availability is read from each config
  * (config_t::non_temporal_a_available / non_temporal_b_available). Call

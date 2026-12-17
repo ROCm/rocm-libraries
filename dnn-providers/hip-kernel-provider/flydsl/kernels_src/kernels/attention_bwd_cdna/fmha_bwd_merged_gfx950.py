@@ -73,7 +73,21 @@ __all__ = ["KERNEL_NAME", "ROLE_ORDERS", "build_fmha_bwd_merged_gfx950_module_pr
 
 KERNEL_NAME = "fmha_bwd_merged_gfx950_kernel"
 ROLE_ORDERS = ("concat", "lpt")
-_COMPILE_HINTS = dkdv._COMPILE_HINTS
+# dK/dV's hints plus the dQ module's bound on greedy RA's region-split search
+# (see `fmha_bwd_dq_gfx950._COMPILE_HINTS`): this kernel carries the dQ role,
+# and unbounded, the split also leaves spilled SGPR lanes without a definition
+# (the R-MIR gate). The dK/dV module keeps its own dict. Exit: ALMIOPEN-3684
+# retires the option once FlyDSL's LLVM carries the fix for the SGPR-tuple spill
+# defect (llvm/llvm-project#226689); then rebuild the dq and merged rows and
+# require R-MIR clean and the padded-dropout repeat-launch suite green.
+# `test_bwd_cdna_source_contracts.py` pins which modules carry it.
+_COMPILE_HINTS = {
+    **dkdv._COMPILE_HINTS,
+    "llvm_options": {
+        **dkdv._COMPILE_HINTS["llvm_options"],
+        "grow-region-complexity-budget": 1,
+    },
+}
 _SCRATCH_SCOPE = "lds_dscr"  # alias scope of the Delta scratch: disjoint from the four staging scopes
 _NEG_INF_BITS = -8388608  # 0xFF800000
 
