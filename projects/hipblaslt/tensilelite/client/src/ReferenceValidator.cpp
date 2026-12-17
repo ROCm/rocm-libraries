@@ -340,10 +340,9 @@ namespace TensileLite
                     auto reference
                         = dynamic_cast<ContractionGroupedInputs const&>(*m_referenceInputs[card]);
                     auto result = dynamic_cast<ContractionGroupedInputs const&>(*inputs);
-                    rv          = true;
                     for(size_t j = 0; j < problems->gemms.size(); j++)
                     {
-                        rv &= validate(problems->gemms[j], reference.grouped[j], result.grouped[j]);
+                        rv |= validate(problems->gemms[j], reference.grouped[j], result.grouped[j]);
                     }
                 }
                 else if(auto problem = dynamic_cast<ContractionProblemGemm*>(deviceProblem(card)))
@@ -378,7 +377,7 @@ namespace TensileLite
                                 = dynamic_cast<ContractionProblemGemm*>(deviceProblem(other));
                             if(otherProblem == nullptr)
                                 throw std::runtime_error("OutputPeerD needs a plain GEMM problem.");
-                            rv &= validate(*otherProblem, otherReference, peer);
+                            rv |= validate(*otherProblem, otherReference, peer);
                         }
                     }
                 }
@@ -438,19 +437,26 @@ namespace TensileLite
                 {
                     auto const& inputs = (*m_devices)[d]->inputArr[slot];
                     validateSolution(d, inputs);
-                    if(m_fusedA2A == FusedA2A::GemmA2A && m_elementsToValidate != 0)
+                    if(m_fusedA2A != FusedA2A::Disabled && m_elementsToValidate != 0)
                     {
                         auto const& problem
                             = dynamic_cast<ContractionProblemGemm const&>(*m_problem);
-                        auto const&  result = dynamic_cast<ContractionInputs const&>(*inputs);
-                        const size_t recv   = ContractionProblemGemm::TENSOR::A2A_BUF;
-                        checkResults(problem.tensors()[recv],
-                                     m_referenceRecvs[d].data(),
-                                     result.a2aBuf,
-                                     result.maxElements[recv],
-                                     result.gpu,
-                                     1,
-                                     -1.0);
+                        void const* ref = m_fusedA2A == FusedA2A::GemmA2A
+                                              ? m_referenceRecvs[d].data()
+                                          : problem.a2aStagingKeep() ? m_a2aGemmB[d].data()
+                                                                     : nullptr;
+                        if(ref != nullptr)
+                        {
+                            auto const&  result = dynamic_cast<ContractionInputs const&>(*inputs);
+                            const size_t recv   = ContractionProblemGemm::TENSOR::A2A_BUF;
+                            checkResults(problem.tensors()[recv],
+                                         ref,
+                                         result.a2aBuf,
+                                         result.maxElements[recv],
+                                         result.gpu,
+                                         1,
+                                         -1.0);
+                        }
                     }
                 }
             }
@@ -563,6 +569,16 @@ namespace TensileLite
                                        threshold);
             }
             break;
+            case rocisa::DataType::ComplexHalf:
+                rv = checkResultsTyped(tensor, static_cast<ComplexHalf const*>(refPtr),
+                                       static_cast<ComplexHalf const*>(resPtr), maxElements,
+                                       isgpu, validationStride, threshold);
+                break;
+            case rocisa::DataType::ComplexBFloat16:
+                rv = checkResultsTyped(tensor, static_cast<ComplexBFloat16 const*>(refPtr),
+                                       static_cast<ComplexBFloat16 const*>(resPtr), maxElements,
+                                       isgpu, validationStride, threshold);
+                break;
             case rocisa::DataType::Half:
             {
                 rv = checkResultsTyped(tensor,
@@ -683,7 +699,8 @@ namespace TensileLite
                 return false;
 
             ScopedTimer validateTotalTimer("validate_total");
-            bool rv = true;
+            // Like checkResults: true when any output tensor mismatches.
+            bool rv = false;
 
             if(m_printAny)
                 printTensors(problem, reference, result);
@@ -834,7 +851,7 @@ namespace TensileLite
                     throw std::runtime_error(ss.str());
                 }
 
-                rv &= checkResults(*validationTensor,
+                rv |= checkResults(*validationTensor,
                     refPtr,
                     resPtr,
                     result.maxElements[i],

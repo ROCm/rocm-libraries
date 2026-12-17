@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <type_traits>
 
 #include <roc/hostnumerics/scalar_storage.hpp>
 
@@ -43,6 +44,17 @@ Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t o
     else
         std::memcpy(&code, storage.data() + static_cast<size_t>(bits / 8), sizeof(code));
     return decodeScalarCode<Tag, Target>(code, options);
+}
+
+inline constexpr ScalarConversionOptions operationLoadOptions() {
+    return {IntegerRounding::TowardZero,     IntegerOverflow::ModuloWrap,
+            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
+            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+}
+
+template <typename Tag, typename Target>
+Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset) {
+    return preparedDecodeScalarKnown<Tag, Target>(storage, offset, operationLoadOptions());
 }
 
 }  // namespace roc::hostnumerics::detail

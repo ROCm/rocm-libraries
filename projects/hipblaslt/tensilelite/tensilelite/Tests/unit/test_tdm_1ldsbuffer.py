@@ -54,10 +54,7 @@ def _derive(tmp_path, monkeypatch, capsys, **forks):
     """(solutions, reject lines) for the config, derived serially so the reasons are captured."""
     import tensilelite.BenchmarkProblems as benchmark_problems
 
-    def serial_map(function, objects, *_args, **_kwargs):
-        return [function(*args) for args in objects]
-
-    monkeypatch.setattr(benchmark_problems, "ParallelMap2", serial_map)
+    monkeypatch.setattr(benchmark_problems, "_poolSize", lambda: 1)
     path = tmp_path / "tdm_1ldsbuffer.yaml"
     path.write_text(yaml.safe_dump(_tdm_config(**forks)))
     sols = solutions_from_config(path, arch="gfx1250")

@@ -92,9 +92,11 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGraphVerificationHarness.cpp
     TestBenchmark.cpp
     TestCapture.cpp
+    TestCrossThreadCapture.cpp
     TestInputFillRecipes.cpp
     TestFillInputs.cpp
     TestToleranceResolver.cpp
+    TestConvBwdDynamicTolerance.cpp
     TestConvFwdDynamicTolerance.cpp
     TestConvFwdToleranceGrading.cpp
     TestVerificationModePaths.cpp
@@ -119,6 +121,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGraphSession.cpp
     TestOutputComparison.cpp
     TestRngDumpHandoff.cpp
+    TestArchVerificationGate.cpp
 )
 
 target_include_directories(hipdnn_integration_tests_unit_tests

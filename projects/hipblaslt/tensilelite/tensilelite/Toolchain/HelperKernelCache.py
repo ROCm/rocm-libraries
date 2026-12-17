@@ -42,9 +42,10 @@ _STATIC_HEADER_FILES = [
 ]
 
 
-def _computeCacheKey(kernelPath, includeDir, cmdlineArchs, compiler):
+def _computeCacheKey(kernelPath, includeDir, cmdlineArchs, compiler, *, chunked=False):
     """Compute SHA256 cache key from source contents + build metadata."""
-    h = hashlib.sha256()
+    # Untagged entries can contain either kind of object, so neither mode may reuse them.
+    h = hashlib.sha256(b"chunked\0" if chunked else b"one-piece\0")
     h.update(Path(kernelPath).read_bytes())
     h.update(Path(includeDir, "Kernels.h").read_bytes())
     for name in _STATIC_HEADER_FILES:
@@ -134,7 +135,7 @@ class HelperKernelCache:
         self._cacheKey = None
         _evictStale(self.dir, self._MAX_AGE_DAYS)
 
-    def restore(self, kernelPath, includeDir, cmdlineArchs, compiler, destRoot):
+    def restore(self, kernelPath, includeDir, cmdlineArchs, compiler, destRoot, *, chunked=False):
         """Restore cached .hsaco files (organized as <key>/<arch>/<*.hsaco>) into
         <destRoot>/<arch>/<name>.
 
@@ -147,7 +148,9 @@ class HelperKernelCache:
         if not self.enabled:
             return False, []
 
-        self._cacheKey = _computeCacheKey(kernelPath, includeDir, cmdlineArchs, compiler)
+        self._cacheKey = _computeCacheKey(
+            kernelPath, includeDir, cmdlineArchs, compiler, chunked=chunked
+        )
         cachedFiles = _checkCache(self.dir, self._cacheKey)
 
         if cachedFiles:
