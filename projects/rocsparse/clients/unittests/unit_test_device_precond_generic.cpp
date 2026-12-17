@@ -542,6 +542,103 @@ TEST_F(PrecondGeneric, spilu0_numeric_boost_unset)
                                  make_block_matrix<double>(3, 3, rocsparse_direction_row, true));
 }
 
+// Issue #15948: a four-byte boost tolerance is read as a float, whatever the bytes after
+// it hold. Diagonal [0.25, 4, 9], tolerance 0.5f, boost value 5: only the first pivot is
+// boosted. Read as a double with the guard 0x40400000, the tolerance would be about 32 and
+// boost all three; with the zero guard, it would be tiny and boost none.
+TEST_F(PrecondGeneric, spilu0_four_byte_boost_tolerance_ignores_the_next_bytes)
+{
+    struct alignas(8) padded_float
+    {
+        float    tolerance;
+        uint32_t guard;
+    };
+    const std::vector<float>    input{0.25f, 4.0f, 9.0f};
+    device_vector<int32_t>      drow{std::vector<int32_t>{0, 1, 2, 3}};
+    device_vector<int32_t>      dcol{std::vector<int32_t>{0, 1, 2}};
+    device_vector<float>        dval{input};
+    device_vector<padded_float> dtol{std::vector<padded_float>(1)};
+    ASSERT_TRUE(drow.ptr && dcol.ptr && dval.ptr && dtol.ptr);
+
+    rocsparse_spmat_descr A = nullptr;
+    ASSERT_EQ(rocsparse_create_csr_descr(&A,
+                                         3,
+                                         3,
+                                         3,
+                                         drow.ptr,
+                                         dcol.ptr,
+                                         dval.ptr,
+                                         rocsparse_indextype_i32,
+                                         rocsparse_indextype_i32,
+                                         rocsparse_index_base_zero,
+                                         rocsparse_datatype_f32_r),
+              rocsparse_status_success);
+    rocsparse_spilu0_descr descr = nullptr;
+    ASSERT_EQ(rocsparse_spilu0_descr_create(handle, &descr, nullptr), rocsparse_status_success);
+    const auto set = [&](rocsparse_spilu0_input key, const void* data, size_t size) {
+        return rocsparse_spilu0_set_input(handle, descr, key, data, size, nullptr);
+    };
+    const auto    alg     = rocsparse_spilu0_alg_default;
+    const auto    policy  = rocsparse_analysis_policy_force;
+    const auto    compute = rocsparse_datatype_f32_r;
+    const int32_t enable  = 1;
+    ASSERT_EQ(set(rocsparse_spilu0_input_alg, &alg, sizeof(alg)), rocsparse_status_success);
+    ASSERT_EQ(set(rocsparse_spilu0_input_analysis_policy, &policy, sizeof(policy)),
+              rocsparse_status_success);
+    ASSERT_EQ(set(rocsparse_spilu0_input_compute_datatype, &compute, sizeof(compute)),
+              rocsparse_status_success);
+
+    size_t bytes = 0;
+    ASSERT_EQ(rocsparse_spilu0_buffer_size(
+                  handle, descr, A, A, rocsparse_spilu0_stage_analysis, &bytes, nullptr),
+              rocsparse_status_success);
+    device_vector<char> work{std::vector<char>(bytes ? bytes : 1)};
+    ASSERT_EQ(rocsparse_spilu0(
+                  handle, descr, A, A, rocsparse_spilu0_stage_analysis, bytes, work.ptr, nullptr),
+              rocsparse_status_success);
+
+    const float replacement = 5.0f;
+    ASSERT_EQ(set(rocsparse_spilu0_input_boost_value, &replacement, sizeof(void*)),
+              rocsparse_status_success);
+    ASSERT_EQ(set(rocsparse_spilu0_input_boost_enable, &enable, sizeof(enable)),
+              rocsparse_status_success);
+
+    for(const bool device : {false, true})
+    {
+        for(const uint32_t guard : {0u, 0x40400000u})
+        {
+            SCOPED_TRACE(::testing::Message()
+                         << (device ? "device" : "host") << " guard 0x" << std::hex << guard);
+            const padded_float payload{0.5f, guard};
+            const void*        tol = &payload;
+            ASSERT_EQ(rocsparse_set_pointer_mode(handle,
+                                                 device ? rocsparse_pointer_mode_device
+                                                        : rocsparse_pointer_mode_host),
+                      rocsparse_status_success);
+            if(device)
+            {
+                ASSERT_EQ(hipMemcpy(dtol.ptr, &payload, sizeof(payload), hipMemcpyHostToDevice),
+                          hipSuccess);
+                tol = dtol.ptr;
+            }
+            ASSERT_EQ(set(rocsparse_spilu0_input_boost_tolerance, tol, sizeof(float)),
+                      rocsparse_status_success);
+            ASSERT_EQ(hipMemcpy(dval.ptr, input.data(), sizeof(float) * 3, hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(
+                rocsparse_spilu0(
+                    handle, descr, A, A, rocsparse_spilu0_stage_compute, bytes, work.ptr, nullptr),
+                rocsparse_status_success);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_EQ(to_host(dval), (std::vector<float>{5.0f, 4.0f, 9.0f}));
+        }
+    }
+    EXPECT_EQ(rocsparse_set_pointer_mode(handle, rocsparse_pointer_mode_host),
+              rocsparse_status_success);
+    EXPECT_EQ(rocsparse_spilu0_descr_destroy(handle, descr, nullptr), rocsparse_status_success);
+    EXPECT_EQ(rocsparse_destroy_spmat_descr(A), rocsparse_status_success);
+}
+
 TEST_F(PrecondGeneric, spildlt0_numeric_boost)
 {
     for_all_types([&](auto tag) { check_ildlt_boost<decltype(tag)>(handle); });
