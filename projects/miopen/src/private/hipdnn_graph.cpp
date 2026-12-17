@@ -360,7 +360,8 @@ miopenStatus_t RunGraphs(HandleState& state,
                          const std::vector<GraphRun>& runs,
                          void* callerWorkspace,
                          size_t callerWorkspaceSize,
-                         size_t scratchBytes)
+                         size_t scratchBytes,
+                         bool warnOnWorkspaceFallback)
 {
     // With scratch, the scratch follows the graph's workspace in the handle's own buffer, so
     // the caller's workspace is not offered and the query reports the whole buffer: the
@@ -401,6 +402,10 @@ miopenStatus_t RunGraphs(HandleState& state,
             }
             return {};
         },
+        [&](size_t callerSize, size_t neededBytes) {
+            if(warnOnWorkspaceFallback && scratchBytes == 0)
+                WarnUndersizedWorkspace(callerSize, neededBytes);
+        },
         [&](size_t bytes) -> void* {
             return state.EnsureWorkspace(bytes) ? state.workspace : nullptr;
         },
@@ -437,7 +442,8 @@ miopenStatus_t RunCachedRequests(miopenHandle_t handle,
                                  const std::vector<GraphRequest>& requests,
                                  void* workspace,
                                  size_t workspaceSize,
-                                 size_t scratchBytes)
+                                 size_t scratchBytes,
+                                 bool warnOnWorkspaceFallback)
 {
     hipStream_t stream = nullptr;
     if(miopenGetStream_impl(handle, &stream) != miopenStatusSuccess)
@@ -484,7 +490,8 @@ miopenStatus_t RunCachedRequests(miopenHandle_t handle,
         runs.push_back({graph, request.variantPack, request.bindScratch});
     }
 
-    return RunGraphs(*state, stream, runs, workspace, workspaceSize, scratchBytes);
+    return RunGraphs(
+        *state, stream, runs, workspace, workspaceSize, scratchBytes, warnOnWorkspaceFallback);
 }
 
 } // namespace
@@ -508,6 +515,31 @@ RecordFailureTo(miopenStatus_t status, std::string_view reason, bool log, std::o
 miopenStatus_t RecordFailure(miopenStatus_t status, std::string_view reason)
 {
     return RecordFailureTo(status, reason, ErrorLoggingEnabled(), std::cerr);
+}
+
+void WarnUndersizedWorkspaceTo(size_t callerSize,
+                               size_t needed,
+                               bool log,
+                               std::ostream& os,
+                               std::atomic<bool>& warned) noexcept
+{
+    if(!log || warned.exchange(true, std::memory_order_relaxed))
+        return;
+    try
+    {
+        os << "[MIOpen] Warning: forwarded hipDNN call needs " + std::to_string(needed) +
+                  " bytes of workspace, but caller provided " + std::to_string(callerSize) +
+                  " bytes; allocating a handle-owned fallback buffer (shown once per process).\n";
+    }
+    catch(...)
+    {
+    }
+}
+
+void WarnUndersizedWorkspace(size_t callerSize, size_t needed) noexcept
+{
+    static std::atomic<bool> warned{false};
+    WarnUndersizedWorkspaceTo(callerSize, needed, ErrorLoggingEnabled(), std::cerr, warned);
 }
 
 miopenStatus_t ForwardingNotImplemented(const char* entryPoint)
@@ -633,13 +665,15 @@ miopenStatus_t RunCachedGraph(miopenHandle_t handle,
                               VariantPack& variantPack,
                               void* workspace,
                               size_t workspaceSize,
-                              const GraphScratch& scratch)
+                              const GraphScratch& scratch,
+                              bool warnOnWorkspaceFallback)
 {
     return RunCachedRequests(handle,
                              {{&key, &populate, &variantPack, &scratch.bind}},
                              workspace,
                              workspaceSize,
-                             scratch.bytes);
+                             scratch.bytes,
+                             warnOnWorkspaceFallback);
 }
 
 miopenStatus_t
@@ -649,7 +683,7 @@ RunCachedGraphs(miopenHandle_t handle, std::vector<GraphStep>& steps, size_t scr
     requests.reserve(steps.size());
     for(GraphStep& step : steps)
         requests.push_back({&step.key, &step.populate, &step.variantPack, &step.bindScratch});
-    return RunCachedRequests(handle, requests, nullptr, 0, scratchBytes);
+    return RunCachedRequests(handle, requests, nullptr, 0, scratchBytes, false);
 }
 
 bool IsAvailable()

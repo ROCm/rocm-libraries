@@ -14,6 +14,7 @@
 
 #include <miopen/miopen.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -196,6 +197,15 @@ miopenStatus_t RecordFailure(miopenStatus_t status, std::string_view reason);
 miopenStatus_t
 RecordFailureTo(miopenStatus_t status, std::string_view reason, bool log, std::ostream& os);
 
+// Warns once that a forwarded call fell back to the handle-owned buffer because
+// the caller's workspace was missing or smaller than needed.
+void WarnUndersizedWorkspaceTo(size_t callerSize,
+                               size_t needed,
+                               bool log,
+                               std::ostream& os,
+                               std::atomic<bool>& warned) noexcept;
+void WarnUndersizedWorkspace(size_t callerSize, size_t needed) noexcept;
+
 // Records the exception being handled as a forwarded miopenStatusUnknownError,
 // the status MIOpen returns for one, and returns it. Call only from a catch
 // block.
@@ -269,6 +279,7 @@ AcquireGraphWith(Cache& cache,
 // worked, and `failureOf` turns what hipDNN returned into a recorded failure, or nullopt.
 template <typename Prepare,
           typename QueryWorkspace,
+          typename OnFallback,
           typename EnsureWorkspace,
           typename Execute,
           typename RecordEnd,
@@ -278,6 +289,7 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
                             size_t callerWorkspaceSize,
                             Prepare&& prepare,
                             QueryWorkspace&& queryWorkspace,
+                            OnFallback&& onFallback,
                             EnsureWorkspace&& ensureWorkspace,
                             Execute&& execute,
                             RecordEnd&& recordEnd,
@@ -296,6 +308,8 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
     if(needed > 0 &&
        (callerWorkspace == nullptr || callerWorkspaceSize < static_cast<size_t>(needed)))
     {
+        const size_t provided = callerWorkspace == nullptr ? size_t{0} : callerWorkspaceSize;
+        onFallback(provided, static_cast<size_t>(needed));
         workspace = ensureWorkspace(static_cast<size_t>(needed));
         if(workspace == nullptr)
             return RecordFailure(miopenStatusAllocFailed, "hipDNN workspace allocation failed");
@@ -314,6 +328,35 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
 
     ClearForwardedFailure();
     return miopenStatusSuccess;
+}
+
+template <typename Prepare,
+          typename QueryWorkspace,
+          typename EnsureWorkspace,
+          typename Execute,
+          typename RecordEnd,
+          typename FailureOf>
+miopenStatus_t RunGraphWith(std::mutex& mutex,
+                            void* callerWorkspace,
+                            size_t callerWorkspaceSize,
+                            Prepare&& prepare,
+                            QueryWorkspace&& queryWorkspace,
+                            EnsureWorkspace&& ensureWorkspace,
+                            Execute&& execute,
+                            RecordEnd&& recordEnd,
+                            FailureOf&& failureOf)
+{
+    return RunGraphWith(
+        mutex,
+        callerWorkspace,
+        callerWorkspaceSize,
+        std::forward<Prepare>(prepare),
+        std::forward<QueryWorkspace>(queryWorkspace),
+        [](size_t, size_t) {},
+        std::forward<EnsureWorkspace>(ensureWorkspace),
+        std::forward<Execute>(execute),
+        std::forward<RecordEnd>(recordEnd),
+        std::forward<FailureOf>(failureOf));
 }
 
 template <typename QueryWorkspace,
@@ -336,6 +379,7 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
         callerWorkspaceSize,
         []() -> std::optional<miopenStatus_t> { return std::nullopt; },
         std::forward<QueryWorkspace>(queryWorkspace),
+        [](size_t, size_t) {},
         std::forward<EnsureWorkspace>(ensureWorkspace),
         std::forward<Execute>(execute),
         std::forward<RecordEnd>(recordEnd),
@@ -380,7 +424,8 @@ miopenStatus_t RunCachedGraph(miopenHandle_t handle,
                               VariantPack& variantPack,
                               void* workspace,
                               size_t workspaceSize,
-                              const GraphScratch& scratch = {});
+                              const GraphScratch& scratch  = {},
+                              bool warnOnWorkspaceFallback = true);
 
 // One graph of a sequence for RunCachedGraphs. `bindScratch` may be empty.
 struct GraphStep

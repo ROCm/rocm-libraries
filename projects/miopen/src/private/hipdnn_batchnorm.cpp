@@ -761,7 +761,8 @@ miopenStatus_t RunProblem(miopenHandle_t handle,
         variantPack,
         nullptr,
         0,
-        scratch);
+        scratch,
+        /*warnOnWorkspaceFallback=*/false);
 }
 
 size_t ElementCount(const TensorInfo& info)

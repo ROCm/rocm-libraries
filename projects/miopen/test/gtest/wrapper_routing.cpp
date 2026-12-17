@@ -1714,6 +1714,77 @@ TEST_P(CPU_WrapperRoutingReentry_NONE, RunGraphStopsWhenPrepareFails)
     EXPECT_EQ(recordedEnds, 0);
 }
 
+TEST_P(CPU_WrapperRoutingReentry_NONE, WarnUndersizedWorkspaceLogsOnceWithBothSizesAndHonorsLogFlag)
+{
+    std::atomic<bool> warned{false};
+    std::ostringstream silent;
+    hipdnn::WarnUndersizedWorkspaceTo(64, 4096, /*log=*/false, silent, warned);
+    EXPECT_TRUE(silent.str().empty());
+    EXPECT_FALSE(warned.load());
+
+    std::ostringstream first;
+    hipdnn::WarnUndersizedWorkspaceTo(64, 4096, /*log=*/true, first, warned);
+    EXPECT_NE(first.str().find("Warning"), std::string::npos) << first.str();
+    EXPECT_NE(first.str().find("64"), std::string::npos) << first.str();
+    EXPECT_NE(first.str().find("4096"), std::string::npos) << first.str();
+    EXPECT_TRUE(warned.load());
+
+    std::ostringstream second;
+    hipdnn::WarnUndersizedWorkspaceTo(128, 8192, /*log=*/true, second, warned);
+    EXPECT_TRUE(second.str().empty());
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, RunGraphCallsOnFallbackOnlyWhenCallerWorkspaceIsTooSmall)
+{
+    std::mutex mutex;
+    void* const callerBuf = reinterpret_cast<void*>(0x1000);
+    void* const handleBuf = reinterpret_cast<void*>(0x2000);
+    int fallbackCalls     = 0;
+    size_t lastProvided   = 999;
+    size_t lastNeeded     = 999;
+
+    const auto invoke = [&](void* callerPtr, size_t callerSz, int64_t needed) {
+        return hipdnn::RunGraphWith(
+            mutex,
+            callerPtr,
+            callerSz,
+            []() -> std::optional<miopenStatus_t> { return std::nullopt; },
+            [&](int64_t& out) {
+                out = needed;
+                return 0;
+            },
+            [&](size_t provided, size_t req) {
+                ++fallbackCalls;
+                lastProvided = provided;
+                lastNeeded   = req;
+            },
+            [&](size_t) -> void* { return handleBuf; },
+            [](void*) { return 0; },
+            [] { return true; },
+            graph_steps::FailureOf);
+    };
+
+    // Caller buffer large enough: no fallback.
+    EXPECT_EQ(invoke(callerBuf, 1024, 1024), miopenStatusSuccess);
+    EXPECT_EQ(fallbackCalls, 0);
+
+    // Non-null undersized caller buffer: fallback fires with exact sizes.
+    EXPECT_EQ(invoke(callerBuf, 128, 1024), miopenStatusSuccess);
+    EXPECT_EQ(fallbackCalls, 1);
+    EXPECT_EQ(lastProvided, 128u);
+    EXPECT_EQ(lastNeeded, 1024u);
+
+    // Null caller buffer when workspace is needed: reports 0 provided.
+    EXPECT_EQ(invoke(nullptr, 512, 2048), miopenStatusSuccess);
+    EXPECT_EQ(fallbackCalls, 2);
+    EXPECT_EQ(lastProvided, 0u);
+    EXPECT_EQ(lastNeeded, 2048u);
+
+    // Zero workspace needed: no fallback even with null caller buffer.
+    EXPECT_EQ(invoke(nullptr, 0, 0), miopenStatusSuccess);
+    EXPECT_EQ(fallbackCalls, 2);
+}
+
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingReentry_NONE, ::testing::Values(0));
 
 // ---------------------------------------------------------------------------

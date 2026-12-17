@@ -235,12 +235,13 @@ What changes when a call is forwarded
   the call fails with ``miopenStatusUnsupportedOp``.
 * **TF32 math type.** Setting ``MIOPEN_CONVOLUTION_ATTRIB_MATH_TYPE`` to ``miopenMathDefault``
   is accepted, but forwarded calls still run in full precision without TF32.
-* **Workspace.** When hipDNN needs device memory, MIOpen gives it a buffer that MIOpen allocates
-  with ``hipMalloc`` and keeps until ``miopenDestroy``. For convolution, this happens when the
-  workspace you pass is too small. The batch normalization functions have no workspace argument,
-  so every forwarded batch normalization call that needs memory uses this buffer. That memory
-  doesn't come from the allocator set with ``miopenSetAllocator``, and it doesn't work with HIP
-  stream capture.
+* **Workspace.** Convolution workspace-size, Find, solution, and Immediate calls stay in MIOpen.
+  When a forwarded convolution needs more workspace than the caller passed (or none was passed),
+  MIOpen prints a one-time warning naming both sizes (unless ``MIOPEN_LOG_LEVEL`` hides errors)
+  and runs on a handle-owned buffer allocated with ``hipMalloc`` and kept until ``miopenDestroy``.
+  Batch normalization functions have no workspace argument, so every forwarded batch normalization
+  call that needs scratch uses that handle-owned buffer without warning. That memory does not come
+  from the allocator set with ``miopenSetAllocator``.
 * **Device.** A forwarded call runs on the GPU the handle was created on, as MIOpen's own calls
   do, whichever GPU is current when you make the call. This holds for a handle with no stream or
   on the default stream (``hipStreamLegacy`` or ``hipStreamPerThread``). A handle with any other

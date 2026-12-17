@@ -1077,6 +1077,75 @@ TEST(GPU_HipdnnShimConvBiasActivApi_FP16, FusedForwardMatchesCpuReference)
         ASSERT_NO_FATAL_FAILURE(RunFusedCase(config));
 }
 
+TEST(GPU_HipdnnShimConvBiasActivUndersizedWs_FP16, UndersizedWorkspace)
+{
+    const FusedCase config = FusedCases().front();
+    auto& handle_deref     = get_handle();
+    miopenHandle_t handle  = &handle_deref;
+
+    tensor<FusedType> x{config.layout, config.x_lengths};
+    tensor<FusedType> w{config.layout, config.w_lengths};
+    x.generate(FusedElementGenerator());
+    w.generate(FusedElementGenerator());
+    auto bias = MakeFusedBias(config);
+
+    OwnedConvDescriptor conv;
+    ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(conv, miopenConvolution, config.geometry));
+    std::vector<std::size_t> out_lengths;
+    ASSERT_NO_FATAL_FAILURE(OutputLengths(conv.handle, x, w, out_lengths));
+    tensor<FusedType> y{config.layout, out_lengths};
+    tensor<FusedType> z{config.layout, out_lengths};
+
+    OwnedActivationDescriptor activation;
+    ASSERT_EQ(miopenCreateActivationDescriptor(&activation.handle), miopenStatusSuccess);
+    ASSERT_EQ(miopenSetActivationDescriptor(activation.handle, miopenActivationRELU, 0.0, 0.0, 0.0),
+              miopenStatusSuccess);
+
+    auto x_dev    = handle_deref.Write(x.data);
+    auto w_dev    = handle_deref.Write(w.data);
+    auto bias_dev = handle_deref.Write(bias.data);
+    auto y_dev    = handle_deref.Write(y.data);
+    auto z_dev    = handle_deref.Write(z.data);
+
+    Workspace small_ws{1};
+    const FusedScales scales{1.0f, 0.0f};
+    const auto result = CaptureCall([&] {
+        return miopenConvolutionBiasActivationForward(handle,
+                                                      &scales.alpha1,
+                                                      &x.desc,
+                                                      x_dev.get(),
+                                                      &w.desc,
+                                                      w_dev.get(),
+                                                      conv.handle,
+                                                      miopenConvolutionFwdAlgoImplicitGEMM,
+                                                      small_ws.ptr(),
+                                                      small_ws.size(),
+                                                      &scales.alpha2,
+                                                      &z.desc,
+                                                      z_dev.get(),
+                                                      &bias.desc,
+                                                      bias_dev.get(),
+                                                      activation.handle,
+                                                      &y.desc,
+                                                      y_dev.get());
+    });
+
+    RecordStatus("undersized-3d-ndhwc", result.status);
+    if(result.status == miopenStatusSuccess)
+    {
+        y.data = handle_deref.Read<FusedType>(y_dev, y.data.size());
+        CheckMatchesCpuBiasActivation(config, scales, x, w, z, bias, y);
+    }
+    else
+    {
+        EXPECT_TRUE(result.status == miopenStatusUnsupportedOp ||
+                    result.status == miopenStatusBadParm)
+            << result.message << '\n'
+            << result.logged;
+        ExpectForwardedDecline(result);
+    }
+}
+
 // Forwarding declines these: its graph has no z and no scale on the convolution. Kept out of
 // FusedCases so these gaps get their own parity entry.
 TEST(GPU_HipdnnShimConvFusedAlpha_FP16, FusedForwardMatchesCpuReference)
