@@ -1923,24 +1923,37 @@ namespace
                       HIPBLAS_STATUS_SUCCESS);
             ASSERT_GT(count, 0) << "backfill must still return a supported algorithm";
             ASSERT_LT(count, requested) << "check the entire size-independent result list";
-            bool foundHybrid = false;
+            bool        foundHybrid = false;
+            bool        foundStatic = false;
+            std::string firstUnexpected;
             for(int i = 0; i < count; ++i)
             {
                 auto&      algo = results[i].algo;
                 const auto name = hipblaslt_ext::getKernelNameFromAlgo(handle, algo);
-                foundHybrid |= name.find("_WAH_") != std::string::npos;
+                const bool hybrid = name.find("_WAH_") != std::string::npos;
+                foundHybrid |= hybrid;
                 if(mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON)
                 {
-                    EXPECT_EQ(name.find("_WAH_"), std::string::npos) << name;
                     size_t workspace = 0;
-                    EXPECT_EQ(hipblaslt_ext::matmulIsAlgoSupported(
-                                  handle, desc, &alpha, a, b, &beta, cd, cd, algo, workspace),
-                              HIPBLAS_STATUS_SUCCESS)
-                        << name;
+                    const bool supported
+                        = hipblaslt_ext::matmulIsAlgoSupported(
+                              handle, desc, &alpha, a, b, &beta, cd, cd, algo, workspace)
+                          == HIPBLAS_STATUS_SUCCESS;
+                    if(firstUnexpected.empty()
+                       && (hybrid || name.find("_WADWQ_") != std::string::npos || !supported))
+                        firstUnexpected = name;
+                    foundStatic |= supported && name.find("_WASG_") != std::string::npos;
                 }
             }
             if(mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF)
                 EXPECT_TRUE(foundHybrid) << "backfill must see a Hybrid candidate in static mode";
+            else
+            {
+                EXPECT_TRUE(foundStatic)
+                    << "backfill must keep a supported static StreamK candidate";
+                EXPECT_TRUE(firstUnexpected.empty())
+                    << "backfill returned an unsupported candidate: " << firstUnexpected;
+            }
         }
     }
 
@@ -2066,8 +2079,17 @@ namespace
                                       workspaceBytes,
                                       nullptr),
                       HIPBLAS_STATUS_INVALID_VALUE);
-            checkHybridHeuristicBackfill(
-                handle, desc, a, b, cd, workspaceBytes, static_cast<int>(algorithms.size()) + 1);
+            // The skinny launch fixture can have only Hybrid solutions in
+            // backfill. Use a square problem to cover static candidates too.
+            hipblaslt_local_matrix_layout abBackfill{256, 1024, 256, HIP_R_16BF};
+            hipblaslt_local_matrix_layout cdBackfill{1024, 1024, 1024, HIP_R_16BF};
+            checkHybridHeuristicBackfill(handle,
+                                         desc,
+                                         abBackfill,
+                                         abBackfill,
+                                         cdBackfill,
+                                         workspaceBytes,
+                                         static_cast<int>(algorithms.size()) + 1);
         }
         if(autoMode)
         {
