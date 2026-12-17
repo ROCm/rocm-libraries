@@ -410,6 +410,40 @@ struct FmhaTdmSchedFp8QuantScale
         return static_cast<int32_t>(fmha_tdm_sched_fp8_lds_offset(p));
     }
 
+    // Four fp8 1.0 bytes per dword: the all-ones operand of the quantized row-sum WMMAs.
+    static constexpr int32_t kFp8OnesDword = 0x38383838;
+
+    // One K64 step of the all-ones WMMA row sum: adds half Half of the lane's 64-byte P fragment.
+    template <index_t Half>
+    CK_TILE_DEVICE static fp32x8_t
+    QuantizedMassStep(const int32x8_t& ones, const int32x16_t& p, const fp32x8_t& acc)
+    {
+        static_assert(Half == 0 || Half == 1);
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+        return __builtin_amdgcn_wmma_f32_16x16x64_fp8_fp8(
+            ones,
+            Half == 0 ? __builtin_shufflevector(p, p, 0, 1, 2, 3, 4, 5, 6, 7)
+                      : __builtin_shufflevector(p, p, 8, 9, 10, 11, 12, 13, 14, 15),
+            0,
+            acc,
+            false,
+            false);
+#else
+        ignore = ones;
+        ignore = p;
+        ignore = acc;
+        return fp32x8_t{};
+#endif
+    }
+
+    // Rescales row MIter of row_sum like l and adds its step-accumulated quantized mass.
+    template <index_t MIter, typename RowSum>
+    CK_TILE_DEVICE static void
+    FoldQuantizedMass(RowSum& row_sum, number<MIter>, float scale, const fp32x8_t& acc)
+    {
+        row_sum[MIter] = __builtin_fmaf(scale, row_sum[MIter], acc[0]);
+    }
+
     // Rescales row_sum like l and adds all-ones-WMMA row sums of the fp8 P, truncated like gemm_1.
     template <typename Gemm1, typename PTile, typename RowTile>
     CK_TILE_DEVICE static void
@@ -423,9 +457,7 @@ struct FmhaTdmSchedFp8QuantScale
         constexpr auto a_warp_y_lengths =
             to_sequence(AWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
         constexpr auto a_warp_y_index_zeros = uniform_sequence_gen_t<AWarpDstr::NDimY, 0>{};
-        // Four fp8 1.0 bytes per dword.
-        const int32x8_t ones = int32x8_t{} + 0x38383838;
-        auto& lq             = row_sum.get_thread_buffer();
+        const int32x8_t ones                = int32x8_t{} + kFp8OnesDword;
         static_for<0, Geometry::kPvMIter, 1>{}([&](auto m_iter) {
             AWarpTensor a_warp_tensor;
             a_warp_tensor.get_thread_buffer() = p_tile.get_y_sliced_thread_data(
@@ -433,29 +465,12 @@ struct FmhaTdmSchedFp8QuantScale
                 merge_sequences(sequence<1, 1>{}, a_warp_y_lengths));
             // gemm_1 runs P as WMMA source B, so each lane's sums belong to its query row.
             const auto p = bit_cast<int32x16_t>(a_warp_tensor.get_thread_buffer());
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
-            fp32x8_t c = __builtin_amdgcn_wmma_f32_16x16x64_fp8_fp8(
-                ones,
-                __builtin_shufflevector(p, p, 0, 1, 2, 3, 4, 5, 6, 7),
-                0,
-                fp32x8_t{},
-                false,
-                false);
-            c = __builtin_amdgcn_wmma_f32_16x16x64_fp8_fp8(
-                ones,
-                __builtin_shufflevector(p, p, 8, 9, 10, 11, 12, 13, 14, 15),
-                0,
-                c,
-                false,
-                false);
-            const float s = c[0];
-#else
-            ignore        = p;
-            ignore        = ones;
-            const float s = 0.f;
-#endif
-            lq(m_iter) =
-                __builtin_fmaf(decltype(m_iter)::value == 0 ? scale_m0 : scale_m1, lq[m_iter], s);
+            const fp32x8_t c =
+                QuantizedMassStep<1>(ones, p, QuantizedMassStep<0>(ones, p, fp32x8_t{}));
+            FoldQuantizedMass(row_sum.get_thread_buffer(),
+                              m_iter,
+                              decltype(m_iter)::value == 0 ? scale_m0 : scale_m1,
+                              c);
         });
     }
 };

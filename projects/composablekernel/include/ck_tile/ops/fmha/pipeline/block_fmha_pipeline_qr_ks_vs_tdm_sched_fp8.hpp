@@ -192,14 +192,14 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     using TileIndex  = FmhaTdmSchedFp8TileIndex;
     using Pins       = FmhaTdmSchedFp8Pins;
     using MergedRows = FmhaTdmSchedFp8MergedRows;
-    // D64 MX row-sum instances pack their scales by lane half; unmasked ones also mask Q.
+    // Packed-scale D64 MX instances pack their scales by lane half; unmasked ones also mask Q.
     using QuantScale =
         FmhaTdmSchedFp8QuantScale<Geometry,
                                   kBlockSize,
                                   kK1,
                                   kQKHeaddim,
-                                  Features::kD64MxWmmaRowSum,
-                                  Features::kD64MxWmmaRowSum && !FmhaMask::IsMasking>;
+                                  Features::kD64MxPackedScales,
+                                  Features::kD64MxPackedScales && !FmhaMask::IsMasking>;
     // The kernel stores O through the inherited StoreOutput and kOLdsBytes.
     using OutputStore = FmhaTdmSchedFp8OutputStore<Geometry, ODataType>;
     using BiasLoad    = FmhaTdmSchedFp8BiasLoad<Geometry>;
@@ -372,6 +372,56 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                              bool_constant<false>{},
                              bool_constant<true>{});
     }
+
+    // TDM loads from make_tdm_groups output: the DRAM window moves only by rows, LDS by pointer.
+    struct TdmRowLoads
+    {
+        TDMGroups groups;
+        uint32_t lds_offset; // the box's LDS offset from the LDS window's data pointer
+        index_t box_offset;  // the box's element offset with the window at row 0
+        index_t row_end;     // the box's rows to the pre-pad end with the window at row 0
+        index_t row_stride;
+
+        template <typename Window>
+        CK_TILE_DEVICE static auto* DataPtr(const Window& window)
+        {
+            return window.get_bottom_tensor_view().get_buffer_view().p_data_;
+        }
+
+        template <typename DramWindow, typename LdsWindow>
+        CK_TILE_DEVICE static TdmRowLoads
+        Make(const TDMConfig& config, const DramWindow& dram, const LdsWindow& lds)
+        {
+            using DataType = remove_cvref_t<typename DramWindow::DataType>;
+            using View     = remove_cvref_t<decltype(dram.get_bottom_tensor_view())>;
+            static_assert(numeric_traits<DataType>::PackedSize == 1 && !View::LargeTensor);
+            const TDMGroups groups = dram.make_tdm_groups(config, lds);
+            const View view        = dram.get_bottom_tensor_view();
+            const auto& desc       = view.get_tensor_descriptor();
+            const index_t row      = dram.get_window_origin().at(number<0>{});
+            const index_t stride   = desc.calculate_offset(make_multi_index(1, 0));
+            const auto box_bytes =
+                groups.g0.getGlobalAddr() - reinterpret_cast<uintptr_t>(DataPtr(dram));
+            const auto lds_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(DataPtr(lds)));
+            return {groups,
+                    groups.g0.lds_addr - lds_base,
+                    static_cast<index_t>(box_bytes / sizeof(DataType)) - row * stride,
+                    detail::tdm_real_lengths(desc).at(number<0>{}) -
+                        dram.get_tile_distribution().calculate_index().at(number<0>{}),
+                    stride};
+        }
+
+        template <typename DramWindow, typename LdsWindow>
+        CK_TILE_DEVICE void Load(const DramWindow& dram, const LdsWindow& lds) const
+        {
+            const index_t row = dram.get_window_origin().at(number<0>{});
+            amd_tdm_load<1>(
+                groups,
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(DataPtr(lds))) + lds_offset,
+                reinterpret_cast<uintptr_t>(DataPtr(dram) + (row * row_stride + box_offset)),
+                static_cast<uint32_t>(max(row_end - row, index_t{0})));
+        }
+    };
 
     // Stochastic-rounding seeds of the two query rows a lane holds.
     using PSeeds = array<uint32_t, 2>;
@@ -567,7 +617,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
 
         const auto num_sink_loop = integer_divide_ceil(sink_seq_end, kN0);
 
-        // Seeded by query position and KV tile, so merged GQA rows match their unmerged heads.
+        // Seeded by query position and KV tile; a scalar P seed takes the wavefront's first row.
         [[maybe_unused]] PSeeds p_seeds{};
         if constexpr(kStochasticP)
         {
@@ -968,12 +1018,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         // Dense D64 MX reuses K/V TDM descriptors built once; masked loops would spill them.
         constexpr bool kTdmGroupLoads =
             kMx && QuantScale::kMxPairedNTiles && !kLdsSegSplit && kUseCountdownLoop;
-        [[maybe_unused]] TDMGroups tdm_groups_k;
-        [[maybe_unused]] TDMGroups tdm_groups_v;
+        [[maybe_unused]] TdmRowLoads tdm_loads_k;
+        [[maybe_unused]] TdmRowLoads tdm_loads_v;
         if constexpr(kTdmGroupLoads)
         {
-            tdm_groups_k = k_dram_window.make_tdm_groups(tdm_config_k, k_lds_write_window);
-            tdm_groups_v = v_dram_window.make_tdm_groups(tdm_config_v, v_lds_write_window);
+            tdm_loads_k = TdmRowLoads::Make(tdm_config_k, k_dram_window, k_lds_write_window);
+            tdm_loads_v = TdmRowLoads::Make(tdm_config_v, v_dram_window, v_lds_write_window);
         }
 
         auto mainloop = [&](KDataType* __restrict__ k_lds_cur_ptr,
@@ -1017,8 +1067,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             // D64 MX: the q(P) row-sum WMMAs run inside the PV stream (two K64 steps per
             // M iteration, issued with the first two PV WMMAs of that M iteration) and fold into
             // l after its last PV WMMA, so neither waits on the other.
-            constexpr bool kRowSumInPv =
-                kNormalizeQuantizedP && kQuantizedRowSum && kMx && Geometry::kHeadDimQK == 64;
+            constexpr bool kRowSumInPv = Features::kD64MxWmmaRowSum;
             [[maybe_unused]] fp32x8_t rs_acc;
             [[maybe_unused]] int32x8_t rs_ones;
             // l is copied through rs_l around the PV stream, so the WMMA lambda never captures l.
@@ -1074,31 +1123,21 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                                       decltype(wmma)::value / 4 == m_iter);
                         if constexpr(kRsStep < 2)
                         {
-                            // Four fp8 1.0 bytes per dword, rebuilt once per tile (no live SGPRs).
+                            // The all-ones operand, rebuilt once per tile (no live SGPRs).
                             if constexpr(decltype(wmma)::value == 0)
                             {
                                 const auto one8 = [] {
-                                    int64_t x = 0x3838383838383838ll;
+                                    int64_t x = QuantScale::kFp8OnesDword * 0x100000001ll;
                                     asm volatile("" : "+v"(x));
                                     return x;
                                 };
                                 rs_ones = bit_cast<int32x8_t>(
                                     ext_vector_t<int64_t, 4>{one8(), one8(), one8(), one8()});
                             }
-                            const auto p = bit_cast<int32x16_t>(a_warp_tensor.get_thread_buffer());
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
-                            rs_acc = __builtin_amdgcn_wmma_f32_16x16x64_fp8_fp8(
+                            rs_acc = QuantScale::template QuantizedMassStep<kRsStep>(
                                 rs_ones,
-                                kRsStep == 0
-                                    ? __builtin_shufflevector(p, p, 0, 1, 2, 3, 4, 5, 6, 7)
-                                    : __builtin_shufflevector(p, p, 8, 9, 10, 11, 12, 13, 14, 15),
-                                0,
-                                kRsStep == 0 ? fp32x8_t{} : rs_acc,
-                                false,
-                                false);
-#else
-                            ignore = p;
-#endif
+                                bit_cast<int32x16_t>(a_warp_tensor.get_thread_buffer()),
+                                kRsStep == 0 ? fp32x8_t{} : rs_acc);
                         }
                     }
                     // LDS-read MX scales are already VGPRs; a pin would add a wait per scale.
@@ -1126,12 +1165,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     o_acc.at(number<ordinal>{}) =
                         c_warp_tensor.get_thread_buffer().template get_as<fp32x8_t>(number<0>{});
                     if constexpr(kRowSumInPv && kRsStep == 3)
-                    {
-                        rs_l[m_iter] =
-                            __builtin_fmaf(m_iter == 0 ? pv_output_scale_m0 : pv_output_scale_m1,
-                                           rs_l[m_iter],
-                                           rs_acc[0]);
-                    }
+                        QuantScale::FoldQuantizedMass(rs_l,
+                                                      number<m_iter>{},
+                                                      m_iter == 0 ? pv_output_scale_m0
+                                                                  : pv_output_scale_m1,
+                                                      rs_acc);
                 };
 
                 // Dword next-K stores drop QK byte permutes; MX and blockscale keep bytes for size.
@@ -1262,7 +1300,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 else
                     v_lds_write_window.set_bottom_tensor_view_data_ptr(v_lds_next_ptr);
                 if constexpr(kTdmGroupLoads)
-                    v_dram_window.tdm_load_to_lds_from_groups(tdm_groups_v, v_lds_write_window);
+                    tdm_loads_v.Load(v_dram_window, v_lds_write_window);
                 else
                     LoadTileTdmInLoop(tdm_config_v, v_lds_write_window, v_dram_window);
             };
@@ -1856,8 +1894,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         else
                             k_lds_write_window.set_bottom_tensor_view_data_ptr(k_lds_cur_ptr);
                         if constexpr(kTdmGroupLoads)
-                            k_dram_window.tdm_load_to_lds_from_groups(tdm_groups_k,
-                                                                      k_lds_write_window);
+                            tdm_loads_k.Load(k_dram_window, k_lds_write_window);
                         else
                             LoadTileTdmInLoop(tdm_config_k, k_lds_write_window, k_dram_window);
                     });

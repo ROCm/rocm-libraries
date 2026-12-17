@@ -81,14 +81,19 @@ struct FmhaTdmSchedFp8Features
         : Bias == BlockAttentionBiasEnum::NO_BIAS ? FmhaTdmSchedFp8KDescale::InSoftmax
                                                   : FmhaTdmSchedFp8KDescale::WithScaleS;
     // Every-tile sink escape: one P seed per wavefront (not blockscale); other SR draws, same mean.
-    // D64 MX WMMA row sum: one scalar P seed per wavefront keeps the seeds out of VGPRs.
-    static constexpr bool kScalarPSeed = (kSinkEscapeEveryTile && !kBlockScale) || kD64MxWmmaRowSum;
+    // MX stochastic rounding (D64 only) also takes one scalar seed per wavefront to save VGPRs.
+    static constexpr bool kScalarPSeed =
+        (kSinkEscapeEveryTile && !kBlockScale) || (kStochasticP && kMx);
 
     // ISA tuning only: same values, chosen for register use or the instruction schedule.
     // Merged D192 at two workgroups per CU cannot afford IsOutOfBoundUnsigned's per-row VGPRs.
     static constexpr bool kUnpinnedMaskWidth = Problem::kMergeNumHeadGroupsSeqLenQ &&
                                                Geometry::kHeadDimQK == 192 &&
                                                Policy::kBlockPerCu > 1;
+    // D64 MX packs its scales by lane half and, unmasked, masks Q by scale; with a sink it spills.
+    static constexpr bool kD64MxPackedScales = kMx && Geometry::kHeadDimQK == 64 &&
+                                               !Problem::kStoreLSE && !Problem::kHasSink &&
+                                               !EnableVirtualSink;
     // Only D256 MX folds each QK stage into a lane row max as it lands; others use one tree.
     static constexpr bool kProgressiveMax = kD256 && kUseCountdownLoop && kMx;
     // Blockscale keeps the per-stage K read order; other modes issue the next K group early.
