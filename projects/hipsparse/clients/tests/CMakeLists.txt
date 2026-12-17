@@ -102,6 +102,13 @@ set_target_properties(mtx2csr PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/clients"
 )
 
+foreach(case IN ITEMS rectangular_non_general missing_diagonal_hermitian)
+    add_test(NAME hipsparse-mtx2csr-${case}
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_mtx2csr.py"
+                     "$<TARGET_FILE:mtx2csr>" "ConverterTest.test_${case}")
+    set_tests_properties(hipsparse-mtx2csr-${case} PROPERTIES LABELS "standard;pr")
+endforeach()
+
 set(HIPSPARSE_CLIENTMATRICES "${PROJECT_SOURCE_DIR}/cmake/hipsparse_clientmatrices.cmake")
 
 set(HIPSPARSE_CONVERT "${PROJECT_BINARY_DIR}/clients/hipsparse_mtx2csr")
