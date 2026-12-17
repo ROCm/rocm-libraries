@@ -1252,8 +1252,7 @@ _SDPA_CDNA_DUALWAVE = {
     ),
     (128, 1): (
         CdnaTier(_DW, 256, offset_zero=True),
-        CdnaTier(_DW, 128, offset_zero=True, any_diagonal=False),
-        CdnaTier(_DW, 128, waves_per_eu=1),
+        CdnaTier(_DW, 128, offset_zero=True, setprio=0),
         CdnaTier(_GEN, 64),
         CdnaTier(_GEN, 32, prefer=("seq_q", 0, 33)),
     ),

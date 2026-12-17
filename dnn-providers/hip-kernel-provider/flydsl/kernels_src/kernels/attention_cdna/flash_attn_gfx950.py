@@ -103,7 +103,7 @@ def build_flash_attn_dualwave_swp_module(
     num_waves=8,
     qk_mask=False,
     head_dim_v=None,
-    causal_headtail=False,
+    causal_headtail=None,
 ):
     """Build an DUALWAVE_SWP flash_attn launcher for D=64/128 bf16/f16 on gfx950.
 
@@ -215,12 +215,18 @@ def build_flash_attn_dualwave_swp_module(
     )
     traits.BLOCK_N_OUT // traits.BLOCK_N
 
+    use_causal_headtail = (
+        (traits.CAUSAL and traits.BLOCK_M == 256 and not traits.SPLITK)
+        if causal_headtail is None
+        else (bool(causal_headtail) and traits.CAUSAL and not traits.SPLITK)
+    )
+
     _dualwave_swp_cache_tag = (traits.cache_tag, HAS_BIAS, HAS_ALIBI, HAS_SINK)
     if num_waves != 8:
         _dualwave_swp_cache_tag += (num_waves,)
     if qk_mask:
         _dualwave_swp_cache_tag += ("qkm1",)
-    if causal_headtail:
+    if use_causal_headtail:
         _dualwave_swp_cache_tag += ("headtail",)
 
     # Shared-memory layout: one 16B-aligned K/V region (K0/V0/K1/V1).
@@ -347,13 +353,22 @@ def build_flash_attn_dualwave_swp_module(
         ctx.init_runtime_indices()
         ctx.init_lds(SharedStorage)
         ctx.init_thread_mapping()
-        if const_expr(causal_headtail and traits.CAUSAL and not traits.SPLITK):
-            _y = ctx.q_block_idx
-            _ny = fx.Index(fx.gpu.grid_dim.y)
+        if const_expr(use_causal_headtail):
+            _y = fx.Index(
+                rocdl.readfirstlane(fx.T.i32, fx.Int32(ctx.q_block_idx).ir_value())
+            )
+            _ny = (fx.Index(seq_len) + fx.Index(traits.BLOCK_M - 1)) // fx.Index(
+                traits.BLOCK_M
+            )
             _half = _y // fx.Index(2)
             _is_even = (_y % fx.Index(2)) == fx.Index(0)
             ctx.q_block_idx = fx.Index(
-                _is_even.select(_half, _ny - fx.Index(1) - _half)
+                rocdl.readfirstlane(
+                    fx.T.i32,
+                    fx.Int32(
+                        _is_even.select(_half, _ny - fx.Index(1) - _half)
+                    ).ir_value(),
+                )
             )
             ctx.q_start = ctx.q_block_idx * traits.BLOCK_M
         ctx.init_sequence_lengths()
@@ -648,14 +663,13 @@ def build_flash_attn_dualwave_swp_module(
                     v_s_0 = softmax_helper.causal_mask_split_prologue_if_needed(v_s_0)
                 else:
                     v_s_0 = softmax_helper.causal_mask_prologue_if_needed(v_s_0)
+            # Tile-0 padding must also be masked for causal launches when Sq > Skv.
+            if const_expr(traits.SPLITK or traits.CROSS_SEQLEN):
+                v_s_0 = softmax_helper.seq_pad_mask_if_needed(
+                    v_s_0, softmax_helper.split_tile(0)
+                )
             else:
-                # Non-causal tiny seq_len needs tile-0 padding masked before the full-tile no-op gate.
-                if const_expr(traits.SPLITK):
-                    v_s_0 = softmax_helper.seq_pad_mask_if_needed(
-                        v_s_0, softmax_helper.split_tile(0)
-                    )
-                else:
-                    v_s_0 = softmax_helper.seq_pad_mask_if_needed(v_s_0, fx.Index(0))
+                v_s_0 = softmax_helper.seq_pad_mask_if_needed(v_s_0, fx.Index(0))
             m_row_pro = softmax_helper.reduce_max(v_s_0)
             if const_expr(traits.CAUSAL or HAS_BIAS):
                 # Floor fully-masked rows (-inf) to finite so exp2 yields 0, not NaN; a
@@ -938,8 +952,7 @@ def build_flash_attn_dualwave_swp_module(
                     max_m3,
                     kv_end_tile=max_m2,
                 )
-            else:
-                v_s_1 = softmax_helper.seq_pad_mask_if_needed(v_s_1, max_m3)
+            v_s_1 = softmax_helper.seq_pad_mask_if_needed(v_s_1, max_m3)
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
             _dualwave_sync_barrier()
@@ -1004,8 +1017,7 @@ def build_flash_attn_dualwave_swp_module(
                     max_m2,
                     kv_end_tile=max_m1,
                 )
-            else:
-                v_s_0 = softmax_helper.seq_pad_mask_if_needed(v_s_0, max_m2)
+            v_s_0 = softmax_helper.seq_pad_mask_if_needed(v_s_0, max_m2)
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(ctx.NUM_DMA_V)
             _dualwave_sync_barrier()
@@ -1076,8 +1088,7 @@ def build_flash_attn_dualwave_swp_module(
                     max_m1,
                     kv_end_tile=split_t_end,
                 )
-            else:
-                v_s_1 = softmax_helper.seq_pad_mask_if_needed(v_s_1, max_m1)
+            v_s_1 = softmax_helper.seq_pad_mask_if_needed(v_s_1, max_m1)
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(0)
             _dualwave_sync_barrier()
