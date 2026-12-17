@@ -238,7 +238,7 @@ def test_the_recorder_describes_an_owned_kernel_as_it_does_an_observed_one(auto,
     assert Recorder.recordsKernel(TDM2_PGR1)
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
     assert Recorder.recordsKernel(TDM3)
-    assert not Recorder.recordsKernel(TDM2_PGR2)
+    assert Recorder.recordsKernel(TDM2_PGR2)
 
 
 def test_the_modes_are_stinkytofus_option_values():
