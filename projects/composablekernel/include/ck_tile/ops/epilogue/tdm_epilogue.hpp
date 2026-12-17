@@ -93,11 +93,20 @@ CK_TILE_DEVICE auto tdm_rebase_window_rows(const DramWindow& w)
 // RebaseE_ (default off): each TDM store's window is rebased at its first row with a 64-bit
 // pointer, because the store's element offset is 32-bit; an E of 2^31 elements or more is then
 // stored correctly (kRebasesE; UniversalGemmKernel accepts such an E). Row-major E only.
+//
+// LdsRowPad_ (staged mode, default 0): each slab row is kNPerBlock + LdsRowPad_ elements in LDS.
+// With unpadded rows of a power-of-two byte width, the waves' slab writes fall in the same LDS
+// banks; the pad spreads them. The TDM store reads the padded width into a window over the tile's
+// own columns (rebased at the slab's first row with a 64-bit pointer), so TDM's clipping drops the
+// pad columns (TDM's LDS pad fields serve loads only). A non-zero pad must leave the padded row a
+// multiple of 16 bytes, for example 8 fp16 or bf16 elements. Row-major E with one element per
+// address unit.
 template <typename Problem_,
           index_t MIterPerStage_   = 0,
           index_t NumStageBuffers_ = 2,
           typename AccElementwise_ = element_wise::PassThrough,
-          bool RebaseE_            = false>
+          bool RebaseE_            = false,
+          index_t LdsRowPad_       = 0>
 struct TdmEpilogueStaged
 {
     using Problem        = remove_cvref_t<Problem_>;
@@ -171,6 +180,16 @@ struct TdmEpilogueStaged
     // true when C goes through LDS one slab at a time
     static constexpr bool kStaged = MIterPerStage_ > 0;
 
+    // elements of padding after each slab row in LDS (staged mode only), and the LDS row length
+    static constexpr index_t kLdsRowPad = kStaged ? LdsRowPad_ : 0;
+    static constexpr index_t kLdsRow    = kNPerBlock + kLdsRowPad;
+    static_assert(LdsRowPad_ >= 0, "LdsRowPad must be non-negative");
+    static_assert(LdsRowPad_ == 0 || kStaged, "LdsRowPad applies to the staged mode only");
+    // The slab rows and each wave's TDM box start at multiples of the row pitch: a padded pitch
+    // that is not a whole number of 16 B vectors would narrow the LDS writes the pad is for.
+    static_assert(LdsRowPad_ == 0 || (kLdsRow * sizeof(ODataType)) % 16 == 0,
+                  "a padded LDS row must be a multiple of 16 bytes");
+
     // M iterations per slab
     static constexpr index_t kMIterPerStage = kStaged ? MIterPerStage_ : kMIterPerWarp;
 
@@ -225,8 +244,9 @@ struct TdmEpilogueStaged
     {
         if constexpr(kStaged)
         {
-            // Unpadded, unlike CShuffleEpilogue
-            return kNumStageBuffers * kStageRows * kNPerBlock * sizeof(ODataType);
+            // Rows of kNPerBlock + LdsRowPad_ elements (unpadded by default, unlike
+            // CShuffleEpilogue)
+            return kNumStageBuffers * kStageRows * kLdsRow * sizeof(ODataType);
         }
         else
         {
@@ -432,7 +452,7 @@ struct TdmEpilogueStaged
 
         using AccDstr             = remove_cvref_t<decltype(o_acc_tile.get_tile_distribution())>;
         constexpr auto stage_dstr = MakeStageDistribution<typename AccDstr::DstrEncode>();
-        constexpr auto out_dstr = impl::tdm_wave_linear_distr<kBlockSize, kStageRows, kNPerBlock>();
+        constexpr auto out_dstr   = impl::tdm_wave_linear_distr<kBlockSize, kStageRows, kLdsRow>();
 
         constexpr auto y_lengths = to_sequence(AccDstr{}.get_ys_to_d_descriptor().get_lengths());
         constexpr auto stage_y_lengths = y_lengths.modify(number<0>{}, number<kMIterPerStage>{});
@@ -459,15 +479,15 @@ struct TdmEpilogueStaged
                 block_sync_lds();
             }
 
-            auto lds_view = impl::tdm_row_major_lds_view<ODataType, kStageRows, kNPerBlock>(
-                static_cast<ODataType*>(p_smem) + buffer * kStageRows * kNPerBlock);
+            auto lds_view = impl::tdm_row_major_lds_view<ODataType, kStageRows, kLdsRow>(
+                static_cast<ODataType*>(p_smem) + buffer * kStageRows * kLdsRow);
             auto in_lds_window =
                 make_tile_window(lds_view,
                                  make_tuple(number<kStageRows>{}, number<kNPerBlock>{}),
                                  {0, 0},
                                  stage_dstr);
             auto out_lds_window = make_tile_window(
-                lds_view, make_tuple(number<kStageRows>{}, number<kNPerBlock>{}), {0, 0}, out_dstr);
+                lds_view, make_tuple(number<kStageRows>{}, number<kLdsRow>{}), {0, 0}, out_dstr);
 
             // Same y-slicing as CShuffleEpilogue::slice_acc_tile, cut along M only
             auto stage_tile =
@@ -484,7 +504,33 @@ struct TdmEpilogueStaged
                 make_tile_window(out_dram_window.get_bottom_tensor_view(),
                                  make_tuple(number<kStageRows>{}, number<kNPerBlock>{}),
                                  {dram_origin[0] + stage.value * kStageRows, dram_origin[1]});
-            if constexpr(kRebasesE)
+            if constexpr(kLdsRowPad > 0)
+            {
+                // A view of the tile's own columns from the slab's first row (64-bit rebased),
+                // stored with a kLdsRow-wide box: TDM clips the pad columns, and the rows and
+                // columns past the end of E.
+                using View = remove_cvref_t<decltype(out_dram_window.get_bottom_tensor_view())>;
+                static_assert(numeric_traits<typename View::DataType>::PackedSize == 1,
+                              "LdsRowPad: E's rows are addressed in elements");
+                const auto& view   = out_dram_window.get_bottom_tensor_view();
+                const auto lengths = detail::tdm_real_lengths(view.get_tensor_descriptor());
+                const index_t row0 = dram_origin[0] + stage.value * kStageRows;
+                const index_t col0 = dram_origin[1];
+                const index_t ld =
+                    view.get_tensor_descriptor().calculate_offset(make_multi_index(1, 0));
+                const index_t rows = min(lengths[number<0>{}] - row0, kStageRows);
+                const index_t cols = min(lengths[number<1>{}] - col0, kNPerBlock);
+                auto tile_view =
+                    make_naive_tensor_view<address_space_enum::global, View::DstInMemOp>(
+                        view.get_buffer_view().p_data_ + static_cast<long_index_t>(row0) * ld +
+                            col0,
+                        make_tuple(rows, cols),
+                        make_tuple(ld, 1));
+                auto window = make_tile_window(
+                    tile_view, make_tuple(number<kStageRows>{}, number<kLdsRow>{}), {0, 0});
+                store_tile_tdm(tdm_config, window, out_lds_window);
+            }
+            else if constexpr(kRebasesE)
             {
                 auto window = rebase_e_window(stage_dram_window);
                 store_tile_tdm(tdm_config, window, out_lds_window);
@@ -549,6 +595,67 @@ struct is_tdm_epilogue<Epilogue, std::void_t<decltype(Epilogue::kIsTdmEpilogue)>
 /// True for TdmEpilogue and for epilogues derived from it (e.g. TdmMultiDEpilogue).
 template <typename Epilogue>
 inline constexpr bool is_tdm_epilogue_v = impl::is_tdm_epilogue<remove_cvref_t<Epilogue>>::value;
+
+/// LDS row pitch of tdm_store_2d: one 16 B pad per row, so the 16 rows a WMMA C fragment spans
+/// start on distinct bank groups.
+template <typename ODataType, index_t kNPerBlock>
+CK_TILE_HOST_DEVICE constexpr index_t tdm_store_2d_row_pitch()
+{
+    static_assert(16 % sizeof(ODataType) == 0, "rows are padded by one 16 B vector");
+    return kNPerBlock + 16 / sizeof(ODataType);
+}
+
+template <typename ODataType, index_t kMPerBlock, index_t kNPerBlock>
+CK_TILE_HOST_DEVICE constexpr index_t tdm_store_2d_smem_bytes()
+{
+    return kMPerBlock * tdm_store_2d_row_pitch<ODataType, kNPerBlock>() * sizeof(ODataType);
+}
+
+/// One-tile sibling of tdm_store_2d_pair: stage acc_tile in padded LDS rows, then each wave
+/// stores whole rows with one TDM store. The TDM reads LDS densely, so its box spans the pad;
+/// the store drops the columns past the tensor width. p_smem holds tdm_store_2d_smem_bytes()
+/// and may still be read by in-flight LDS loads of the caller; the leading barrier retires them.
+template <typename ODataType,
+          index_t kBlockSize,
+          index_t kMPerBlock,
+          index_t kNPerBlock,
+          typename DramWindow,
+          typename AccTile>
+CK_TILE_DEVICE void tdm_store_2d(DramWindow& dram_window, const AccTile& acc_tile, void* p_smem)
+{
+    constexpr index_t kPitch = tdm_store_2d_row_pitch<ODataType, kNPerBlock>();
+
+    const auto in_lds = make_tensor_view<address_space_enum::lds>(
+        static_cast<ODataType*>(p_smem),
+        make_naive_tensor_descriptor(make_tuple(number<kMPerBlock>{}, number<kNPerBlock>{}),
+                                     make_tuple(number<kPitch>{}, number<1>{}),
+                                     number<16 / sizeof(ODataType)>{},
+                                     number<1>{}));
+    const auto out_lds = impl::tdm_row_major_lds_view<ODataType, kMPerBlock, kPitch>(p_smem);
+
+    auto in   = make_tile_window(in_lds,
+                               make_tuple(number<kMPerBlock>{}, number<kNPerBlock>{}),
+                                 {0, 0},
+                               acc_tile.get_tile_distribution());
+    auto out  = make_tile_window(out_lds,
+                                make_tuple(number<kMPerBlock>{}, number<kPitch>{}),
+                                 {0, 0},
+                                impl::tdm_wave_linear_distr<kBlockSize, kMPerBlock, kPitch>());
+    auto dram = make_tile_window(dram_window.get_bottom_tensor_view(),
+                                 make_tuple(number<kMPerBlock>{}, number<kPitch>{}),
+                                 dram_window.get_window_origin());
+
+    TDMConfig tdm_config;
+
+    s_wait_tensorcnt_barrier<0 /*tensorcnt*/, 0 /*lgkmcnt*/>();
+
+    store_tile(in, cast_tile_pk<ODataType>(acc_tile));
+    block_sync_lds();
+
+    store_tile_tdm(tdm_config, dram, out);
+    // The store reads p_smem asynchronously; retire it before the workgroup's LDS is released.
+    s_wait_tensorcnt();
+}
 
 template <typename ODataType,
           index_t kBlockSize,

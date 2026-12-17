@@ -52,7 +52,8 @@ public:
                       const std::vector<int64_t>& dilations,
                       const std::vector<int64_t>& padding)
     {
-        fprop(x, w, y, strides, dilations, padding, padding);
+        fprop<XDataType, WDataType, YDataType, ComputeDataType>(
+            x, w, y, strides, dilations, padding, padding);
     }
 
     template <class XDataType, class WDataType, class YDataType, class ComputeDataType = float>
@@ -178,7 +179,8 @@ public:
                       const std::vector<int64_t>& dilations,
                       const std::vector<int64_t>& padding)
     {
-        dgrad(gradX, w, gradY, strides, dilations, padding, padding);
+        dgrad<DxDataType, WDataType, DyDataType, ComputeDataType>(
+            gradX, w, gradY, strides, dilations, padding, padding);
     }
 
     template <class DxDataType, class WDataType, class DyDataType, class ComputeDataType = float>
@@ -308,7 +310,8 @@ public:
                       const std::vector<int64_t>& dilations,
                       const std::vector<int64_t>& padding)
     {
-        wgrad(x, gradW, gradY, strides, dilations, padding, padding);
+        wgrad<XDataType, DwDataType, DyDataType, ComputeDataType>(
+            x, gradW, gradY, strides, dilations, padding, padding);
     }
 
     template <class XDataType, class DwDataType, class DyDataType, class ComputeDataType = float>

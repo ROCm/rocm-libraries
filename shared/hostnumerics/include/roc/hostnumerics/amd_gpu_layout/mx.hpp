@@ -5,8 +5,9 @@
 
 #include <array>
 #include <cstddef>
-#include <roc/hostnumerics/reshape_permutation.hpp>
 #include <vector>
+
+#include <roc/hostnumerics/reshape_permutation.hpp>
 
 namespace roc::hostnumerics::amd_gpu_layout {
 
@@ -19,7 +20,7 @@ namespace roc::hostnumerics::amd_gpu_layout {
 // Matrix instructions specify the association of scales and operand values in
 // registers. Kernels choose a global-memory layout that reduces rearrangement
 // after loading them. The product adapter or kernel author chooses a preset
-// and first orients the scales in the [slow, fast] order that kernel expects.
+// and describes the orientation of the input scales.
 // The complete padding, reshape and permutation are available through transform().
 // All factories throw std::runtime_error if shapes, padding or strides overflow
 // the ReshapePermutation limits.
@@ -36,6 +37,12 @@ class MxScaleStoragePlan {
     // For example, natural shape [2, 3] needs 256 bytes for six natural scales.
     static MxScaleStoragePlan tile32x8(std::array<size_t, 2> naturalShape);
 
+    // Reshape [R rows, S K blocks] to [R/128, 8, 16, S/4, 4], then permute
+    // (3, 0, 4, 2, 1), slowest first. Row tiles change faster than K tiles.
+    // Within a tile, rows 0, 16, ..., 112 of the first block occupy bytes 0..7.
+    // No padding: partial tiles throw std::invalid_argument.
+    static MxScaleStoragePlan tile128x4(std::array<size_t, 2> naturalShape);
+
     // Pad the fast extent to F, a multiple of q = scalesPerTile, reshape to
     // [slow, F/q, q], then permute (1, 0, 2), slowest first. Each group of q
     // scales is contiguous. q must be nonzero; it counts scales, not data values.
@@ -47,6 +54,11 @@ class MxScaleStoragePlan {
     // [1,2,3,4,5, 6,7,8,9,10] to [1,2,3,4,6,7,8,9, 5,0,0,0,10,0,0,0].
     static MxScaleStoragePlan fastDimensionTiles(std::array<size_t, 2> naturalShape,
                                                  size_t scalesPerTile);
+
+    // Swap the two input axes without changing the physical layout or padding.
+    // For example, a plan for [256 rows, 8 K blocks] now reads [8, 256]
+    // directly, without a transposed buffer. Applying this twice restores the plan.
+    MxScaleStoragePlan withTransposedInput() const;
 
     std::array<size_t, 2> naturalShape() const {
         return {m_transform.naturalShape()[0], m_transform.naturalShape()[1]};
@@ -65,13 +77,15 @@ class MxScaleStoragePlan {
     }
 
    private:
-    explicit MxScaleStoragePlan(ReshapePermutation transform);
+    MxScaleStoragePlan(ReshapePermutation transform, size_t firstAxisFactors);
 
     ReshapePermutation m_transform;
+    // Where the second input axis starts in the reshape, even for zero or unit extents.
+    size_t m_firstAxisFactors;
 };
 
-// Copies natural [slow, fast] scale bytes into a plan's physical layout and
-// returns physicalByteCount() bytes, with zero bytes in any padding. Throws
+// Copies contiguous scales of shape plan.naturalShape() (last axis fastest) into
+// the physical layout. Returns physicalByteCount() bytes with zero padding. Throws
 // std::runtime_error if the source byte count differs from the plan's
 // naturalByteCount() or if the source is null with a nonzero byte count.
 // Containers of one-byte integers can supply a byte view without copying:

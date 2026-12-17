@@ -34,7 +34,7 @@ from uhd_gen.promote import (
     run_promote,
 )
 from uhd_gen.optional import safe_signature
-from uhd_gen.provenance import snapshot_provenance
+from uhd_gen.provenance import record_feature_semantics, snapshot_provenance
 from uhd_gen.tests.model_bin import leaf_model
 
 UED = "6d2b90f4-8c15-4a37-9e58-04b7c3fa1d62"
@@ -61,6 +61,26 @@ def _hash_of(signature: str, encoding):
         json.loads(encoding) if encoding else None,
         resolve_feature_evaluator(),
     )
+
+
+@functools.cache
+def _semantics() -> int:
+    """The feature semantics revision this build's evaluator computes."""
+    return evaluator_feature_semantics_revision(resolve_feature_evaluator())
+
+
+def _snapshot(tree, **kwargs) -> dict:
+    """The tree's provenance as a model trained against this build records it."""
+    return record_feature_semantics(snapshot_provenance(tree, **kwargs), _semantics())
+
+
+def _forget_semantics(model):
+    """Drop the recorded feature semantics revision, in the UHD and its manifest alike."""
+    for name in ("heuristic.uhd.json", "train_manifest.json"):
+        document = _read(model / name)
+        document["trained_against"].pop("feature_semantics_revision", None)
+        _write(model / name, document)
+    return model
 
 
 def _weights(
@@ -148,9 +168,7 @@ def _model(
     signature=KERNEL_SIGNATURE,
 ):
     provenance = (
-        provenance
-        if provenance is not None
-        else snapshot_provenance(tree, arch="gfx942")
+        provenance if provenance is not None else _snapshot(tree, arch="gfx942")
     )
     doc = {
         "version": "1.0",
@@ -271,7 +289,7 @@ def test_default_filenames_preserve_other_model_bindings(tmp_path, binding):
         arch = "gfx950"
     else:
         role = "predict_engine"
-    provenance = snapshot_provenance(tree, engine=engine, arch=arch)
+    provenance = _snapshot(tree, engine=engine, arch=arch)
     signature = KERNEL_SIGNATURE
     if binding == "role":
         # Engine-level models record their selector revision and read only the graph.
@@ -707,7 +725,7 @@ def test_explicit_knob_removal_bumps_semantic_not_file_revision(tmp_path):
     ued.pop("predict_engine")
     ued["sort_kernel_catalog"] = {"gfx942": OLD}
     _write(tree / "engine.ued.json", ued)
-    provenance = snapshot_provenance(tree)
+    provenance = _snapshot(tree)
     provenance["ued"]["revision"] = "2.0"
     model = _model(tmp_path / "model", tree, provenance=provenance)
     plan = build_plan(model, tree, remove_knobs=["tile_m"])
@@ -721,7 +739,7 @@ def test_explicit_knob_removal_bumps_semantic_not_file_revision(tmp_path):
 
 def test_explicit_knob_removal_cannot_invalidate_other_role_models(tmp_path):
     tree = _tree(tmp_path / "tree")
-    incumbent_provenance = snapshot_provenance(tree)
+    incumbent_provenance = _snapshot(tree)
     provenance = copy.deepcopy(incumbent_provenance)
     provenance["ued"]["revision"] = "2.0"
     model = _model(tmp_path / "model", tree, provenance=provenance)
@@ -1104,6 +1122,7 @@ def test_a_model_recording_no_feature_semantics_is_revision_1(
     else:
         model = _model(tmp_path / "model", tree)
         target = {}
+    _forget_semantics(model)
     assert (
         "feature_semantics_revision"
         not in _read(model / "heuristic.uhd.json")["trained_against"]
@@ -1135,7 +1154,10 @@ def _opaque_model(
 
     `declared` is the provider's declared id (binding.uhd_id), or None.
     """
-    provenance = {"selector_revision": revision}
+    provenance = {
+        "selector_revision": revision,
+        "feature_semantics_revision": _semantics(),
+    }
     doc = {
         "version": "1.0",
         "id": identity,
@@ -1591,7 +1613,7 @@ def _packs(tree):
 
 def _multi_arch_model(root, tree, leaf=1.0):
     """A model collected over both arches' packs; its provenance has both matchers."""
-    provenance = snapshot_provenance(tree, arch="default")
+    provenance = _snapshot(tree, arch="default")
     assert [item["id"] for item in provenance["umd"]] == [MATCH_A, MATCH_B]
     model = _model(root, tree, provenance=provenance)
     _write(
@@ -1785,7 +1807,7 @@ def _attention_tree(root):
 
 
 def _attention_ranker(root, tree, metric, signature, encoding=None):
-    provenance = snapshot_provenance(tree, arch="gfx950")
+    provenance = _snapshot(tree, arch="gfx950")
     doc = {
         "version": "1.0",
         "id": NEW,
@@ -1893,7 +1915,7 @@ def test_an_engine_level_model_for_a_descriptor_engine_must_record_its_selector_
         _write(model / "heuristic.uhd.json", document)
         return model
 
-    provenance = snapshot_provenance(tree, arch="gfx942")
+    provenance = _snapshot(tree, arch="gfx942")
     with pytest.raises(PromoteError, match="selector_revision"):
         build_plan(l1(tmp_path / "bare", provenance), tree, role="predict_engine")
     build_plan(

@@ -124,6 +124,7 @@ namespace TensileLite
             PerformanceMetric                m_performanceMetric;
             ActivationType                   m_activationType;
             std::vector<rocisa::DataType>    m_biasTypeArgs;
+            std::vector<rocisa::DataType>    m_scaleAlphaVecTypeArgs;
             std::vector<rocisa::DataType>    m_gateTypeArgs;
             std::vector<int>                 m_factorDimArgs;
             std::vector<bool>                m_icacheFlushArgs;
@@ -162,6 +163,7 @@ namespace TensileLite
             FusedA2A                         m_fusedA2A;
             std::vector<int>                 m_worlds;
             std::vector<int>                 m_fusedA2AExtents;
+            bool                             m_a2aStagingKeep;
             int                              m_metadataLayout;
             int                              m_mxBlockA;
             int                              m_mxBlockB;

@@ -408,9 +408,9 @@ TEST(TestHipMlopsLayernormFwdKnob, TheDefaultWorkgroupRanksFirst)
         expectUniqueTuples(kernels, FWD_KNOBS);
         const auto offered = knobValues(kernels, "local_size");
         ASSERT_EQ(offered.size(), LOCAL_SIZES.size());
-        EXPECT_EQ(
-            offered.front(),
-            layernorm::rowLocalSize(static_cast<int64_t>(elementCount(normalizedDims(spec)))));
+        EXPECT_EQ(offered.front(),
+                  hip_kernel_provider::rowLocalSize(
+                      static_cast<int64_t>(elementCount(normalizedDims(spec)))));
         EXPECT_EQ(std::set<int64_t>(offered.begin(), offered.end()), LOCAL_SIZES);
     }
 }
@@ -431,14 +431,16 @@ TEST(TestHipMlopsLayernormFwdKnob, TheDefaultWorkgroupOfAShortStridedRowIsTheWid
     longRow.dims = {2, 32, 3, 4096};
     const auto longKernels = rankedKernels(engineFor(longRow), buildLayernormGraph(longRow));
     ASSERT_FALSE(longKernels.empty());
-    EXPECT_EQ(knobValues(longKernels, "local_size").front(), layernorm::rowLocalSize(4096));
+    EXPECT_EQ(knobValues(longKernels, "local_size").front(),
+              hip_kernel_provider::rowLocalSize(4096));
 
     LayernormGraph contiguous;
     contiguous.dims = {2, 3, 2, 3};
     const auto contiguousKernels
         = rankedKernels(engineFor(contiguous), buildLayernormGraph(contiguous));
     ASSERT_FALSE(contiguousKernels.empty());
-    EXPECT_EQ(knobValues(contiguousKernels, "local_size").front(), layernorm::rowLocalSize(12));
+    EXPECT_EQ(knobValues(contiguousKernels, "local_size").front(),
+              hip_kernel_provider::rowLocalSize(12));
 }
 
 TEST(TestHipMlopsLayernormFwdKnob, PinningAWorkgroupBuildsIt)
@@ -589,9 +591,10 @@ TEST(TestHipMlopsLayernormBwdKnob, TheWorkspaceFollowsTheSelectedReduction)
     // per column, 4 * 2 * 2400 * 2 bytes; recomputing the statistics adds a mean and an
     // inverse variance per row, 4 * 2 * 3 bytes, to either.
     // Known limitation: the plan builder reports the largest workspace over the candidates, so
-    // the unpinned engine advertises the parallel reduction's 38400 bytes though its default
-    // uses none, and a caller with a smaller workspace limit loses the engine until a
-    // workspace-limit knob exists.
+    // even when a graph's default uses the one-pass reduction (0 bytes), the unpinned engine
+    // advertises the parallel reduction's workspace (38400 bytes for {3, 5, 16, 30} on 4 CUs),
+    // and a caller with a smaller workspace limit loses the engine until a workspace-limit knob
+    // exists.
     EXPECT_EQ(workspaceOf(backwardOf({3, 5, 16, 30}), 0), 0U);
     EXPECT_EQ(workspaceOf(backwardOf({3, 5, 16, 30}), 1), 38400U);
     EXPECT_EQ(workspaceOf(backwardOf({3, 5, 16, 30}, false), 0), 24U);
@@ -961,10 +964,11 @@ TEST(TestHipMlopsLayernormDevice, BackwardWithStatisticsMatchesTheReference)
 {
     SKIP_IF_NO_DEVICES();
 
-    LayernormGraph spec;
-    spec.backward = true;
+    // 2 rows of 512 = 1024 elements <= 4 * MAX_PARALLEL_LOCAL_SIZE * CU for every device
+    // with at least 1 CU/WGP (including 4-WGP / 8-CU gfx117x APUs): guaranteed one-pass
+    // reduction with zero workspace.
+    const LayernormGraph spec = backwardOf({2, 2, 16, 16});
     const auto run = checkBackward(spec, static_cast<double>(spec.epsilon));
-    // Given statistics and few rows: one pass for dscale and dbias, no workspace.
     EXPECT_EQ(run.workspaceBytes, 0U);
 }
 
@@ -995,8 +999,8 @@ TEST(TestHipMlopsLayernormDevice, BackwardOnTheParallelPathMatchesTheReference)
     SKIP_IF_NO_DEVICES();
 
     // The backward reduces dscale and dbias in parallel partial sums once the rows hold
-    // more than 4 * 1024 work items per compute unit (LayernormBwdKernel.cpp); size the batch
-    // just past that on this device.
+    // more than 4 * MAX_PARALLEL_LOCAL_SIZE (1024) work items per compute unit
+    // (LayernormBwdKernel.cpp); size the batch just past that on this device.
     int device = 0;
     int computeUnits = 0;
     ASSERT_EQ(hipSuccess, hipGetDevice(&device));
@@ -1005,7 +1009,7 @@ TEST(TestHipMlopsLayernormDevice, BackwardOnTheParallelPathMatchesTheReference)
 
     LayernormGraph spec;
     spec.backward = true;
-    spec.dims = {4 * static_cast<int64_t>(computeUnits) + 1, 4, 16, 16};
+    spec.dims = {static_cast<int64_t>(computeUnits) + 1, 4, 16, 16};
     const auto run = checkBackward(spec, static_cast<double>(spec.epsilon));
     // Given statistics, only the parallel partial sums need a workspace.
     EXPECT_GT(run.workspaceBytes, 0U);
@@ -1015,9 +1019,10 @@ TEST(TestHipMlopsLayernormDevice, TheProviderAdvertisesTheReductionKnob)
 {
     SKIP_IF_NO_DEVICES();
 
-    // 3 rows of 2400 fit one parallel pass on a device of 2 CUs or more: the one-pass
-    // reduction is the default.
-    const auto spec = backwardOf({3, 5, 16, 30});
+    // 1 row of 2400: innerSize * outerSize == innerSize, so (innerSize <= reqd &&
+    // innerSize * outerSize > reqd) is false on every device regardless of CU count, keeping
+    // one-pass (parallel = 0) and DEFAULT_LOCAL_SIZE as the defaults.
+    const auto spec = backwardOf({1, 5, 16, 30});
     const auto knobs = advertisedKnobs(engineFor(spec), buildLayernormGraph(spec));
     ASSERT_EQ(knobs.size(), 2U);
     EXPECT_EQ(knobs[0].name, "parallel");
@@ -1033,16 +1038,15 @@ TEST(TestHipMlopsLayernormDevice, EachReductionPinnedThroughTheKnobMatchesTheRef
 {
     SKIP_IF_NO_DEVICES();
 
-    // Both reductions on a graph the heuristics give the one-pass one, so the parallel one
-    // runs only because it is pinned.
+    // Both reductions on a graph the heuristics give the one-pass one on any CU count, so
+    // the parallel one runs only because it is pinned.
     for(const bool withStatistics : {true, false})
     {
         for(const int64_t parallel : {0, 1})
         {
             SCOPED_TRACE(withStatistics ? "with statistics" : "without statistics");
             SCOPED_TRACE(parallel == 1 ? "parallel" : "one pass");
-            LayernormGraph spec;
-            spec.backward = true;
+            LayernormGraph spec = backwardOf({2, 2, 16, 16});
             spec.withStatistics = withStatistics;
             const auto run
                 = checkBackward(spec, static_cast<double>(spec.epsilon), {{"parallel", parallel}});
@@ -1133,15 +1137,42 @@ TEST(TestHipMlopsLayernormDevice, APinnedConfigurationReachesTheBuild)
         forwardOptions(forward, layernorm::LayernormFwdConfig{256}),
         forwardOptions(forward, std::nullopt));
 
-    // The backward's parallel reduction at 256 rather than the one-pass reduction at 1024
-    // the heuristics give 3 rows.
-    const auto backward = backwardOf({3, 5, 16, 30});
+    // The backward's parallel reduction at 256 rather than the one-pass reduction at 128
+    // the heuristics give {2, 2, 16, 16} on every device with >= 1 CU/WGP.
+
+    const auto backward = backwardOf({2, 2, 16, 16});
     checkBackward(
         backward, static_cast<double>(backward.epsilon), {{"parallel", 1}, {"local_size", 256}});
     expectThePinnedConfigurationWasCompiled(
         LAYERNORM_BWD_ENGINE,
         backwardOptions(backward, layernorm::LayernormBwdConfig{true, 256}),
         backwardOptions(backward, std::nullopt));
+}
+
+// Reproduces the 8-CU (4-WGP) gfx117x threshold: 4 * MAX_PARALLEL_LOCAL_SIZE * 4 = 4096.
+TEST(TestHipMlopsLayernormPack, DefaultBackwardConfigOnFourComputeUnitsRespectsThreshold)
+{
+    const auto largeGraph = buildLayernormGraph(backwardOf({3, 5, 16, 30}));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper largeWrapper(
+        largeGraph.GetBufferPointer(), largeGraph.GetSize());
+    const layernorm::LayernormBwdParams largeParams(
+        largeWrapper.getNodeWrapper(0).attributesAs<data_objects::LayernormBackwardAttributes>(),
+        largeWrapper.getTensorMap());
+    const auto largeCfg
+        = layernorm::defaultLayernormBwdConfig(largeParams, /*multiProcessorCount=*/4);
+    EXPECT_TRUE(largeCfg.parallel);
+    EXPECT_EQ(layernorm::layernormBwdWorkspaceBytes(largeParams, 4, largeCfg), 38400U);
+
+    const auto smallGraph = buildLayernormGraph(backwardOf({2, 2, 16, 16}));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper smallWrapper(
+        smallGraph.GetBufferPointer(), smallGraph.GetSize());
+    const layernorm::LayernormBwdParams smallParams(
+        smallWrapper.getNodeWrapper(0).attributesAs<data_objects::LayernormBackwardAttributes>(),
+        smallWrapper.getTensorMap());
+    const auto smallCfg
+        = layernorm::defaultLayernormBwdConfig(smallParams, /*multiProcessorCount=*/4);
+    EXPECT_FALSE(smallCfg.parallel);
+    EXPECT_EQ(layernorm::layernormBwdWorkspaceBytes(smallParams, 4, smallCfg), 0U);
 }
 
 } // namespace

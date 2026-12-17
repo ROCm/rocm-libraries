@@ -915,9 +915,18 @@ if name in (FAIL_OUT, SLOW_FAIL_OUT):
 if DELAY:
     time.sleep(DELAY)
 
-seed = repr([a for i, a in enumerate(args) if i not in (oi, oi + 1)])
+# The dependency file sits beside the output, so its path is per tree too.
+dep = args.index("-dependency-file") + 2 if "-dependency-file" in args else -1
+seed = repr([a for i, a in enumerate(args) if i not in (oi, oi + 1, dep)])
 with open(out, "wb") as fh:
     fh.write(bytes([127]) + b"ELF" + hashlib.sha256(seed.encode()).digest())
+
+# The dependency file clang writes for `-Xclang -dependency-file -Xclang <path>`:
+# the source alone, as a translation unit including no user header lists it.
+if "-dependency-file" in args:
+    dependency_file = args[args.index("-dependency-file") + 2]
+    with open(dependency_file, "w", encoding="utf-8") as fh:
+        fh.write("target: " + args[oi - 1].replace(" ", chr(92) + " ") + chr(10))
 """
 
 
