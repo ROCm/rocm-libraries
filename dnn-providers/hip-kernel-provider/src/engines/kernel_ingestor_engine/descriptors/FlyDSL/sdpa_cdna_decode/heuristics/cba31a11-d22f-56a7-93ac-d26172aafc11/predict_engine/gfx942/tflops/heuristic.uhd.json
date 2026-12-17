@@ -1,8 +1,8 @@
 {
   "version": "1.0",
-  "id": "8449d970-71df-4384-8efc-2d6030954cfd",
-  "name": "hipkernel:flydsl_sdpa_cdna_decode (gfx950, 44 contribution(s))",
-  "adapter": "mlp_data",
+  "id": "6edb61ed-d12f-4d53-b512-4ce82821e6ad",
+  "name": "hipkernel:flydsl_sdpa_cdna_decode (gfx942, 282 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_cdna.causal",
     "$flydsl_sdpa_cdna.diag_bottom_right",
@@ -429,7 +429,7 @@
   "features_hash": "sha256:a4687621393dd9be",
   "trained_against": {
     "ued": {
-      "id": "acf5db6b-0bbb-5bfc-9c26-9b20ab943de1",
+      "id": "cba31a11-d22f-56a7-93ac-d26172aafc11",
       "revision": "1.0"
     },
     "kmd": {
@@ -442,7 +442,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/8be464b9b4a6b4882101f1ea3dd33fb737fc839b293e25410c8db35bf39163a2",
+    "selector_revision": "generic-untuned-v1/554fc95a740819951ced15a2c47f5d6b965f39531448950c431956e0454e00f7",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
@@ -469,8 +469,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "cd90d6d0aca95d77471fd6cdb701e727cad4ead46fbb6907be29bc138c3fc509"
+    "hash": "b791ba3e688317ed9c1c4a38c3db9cc313cc1facd6d235856a7a6a952ffe8221"
   }
 }
