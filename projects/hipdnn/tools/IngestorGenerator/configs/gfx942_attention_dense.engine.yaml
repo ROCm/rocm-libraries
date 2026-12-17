@@ -79,7 +79,8 @@ engine:
       llvm_flavor: llvm24
       sha256: a5a7cd5c737c7ce467760ef0de74a832ed96c891377999ec6d362800d3ddcfa2
       trained_at: 76edde2ef049
-      basis: revalidated
+      basis: stale
+      stale_since: 4727f43da406
 kmd_fields:
 - name: dtype
   type: string

@@ -762,6 +762,20 @@ endif()
             )
 
             _apply_hipdnn_test_category_labels(hipdnn_ingestor_generator_pytest)
+
+            # A release ships no trained ranker whose codegen record is stale. Development
+            # branches may carry stale records, and CI runs every registered test, so the
+            # check is registered only for a release build.
+            if(HIPDNN_ENABLE_RANKER_RELEASE_CHECK)
+                add_test(
+                    NAME hipdnn_ranker_release_check
+                    COMMAND
+                        "${Python3_EXECUTABLE}"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/IngestorGenerator/tools/ranker_records.py"
+                        report --fail-on-stale
+                )
+                _apply_hipdnn_test_category_labels(hipdnn_ranker_release_check)
+            endif()
         endif()
     endif()
 endif()

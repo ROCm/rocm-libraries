@@ -1545,20 +1545,31 @@ _COMMIT = re.compile(r"[0-9a-f]{12,40}")
 #: How a ``trained_codegen`` entry's ``sha256`` relates to its ``trained_at`` commit:
 #: the models were trained there and the value computed there (``retrained``); the
 #: kernels' code is unchanged since, so the value is the one computed there
-#: (``unchanged``); the value moved since with the code objects unchanged, such as
-#: an IR value rename or a new fingerprint formula, and was re-recorded without a
+#: (``unchanged``); the value moved since with the kernels' instructions unchanged
+#: (code objects equal apart from symbol and metadata names), such as an IR value or
+#: kernel argument rename or a new fingerprint formula, and was re-recorded without a
 #: retrain (``re-recorded``); or the code changed since and the models, not retrained,
 #: passed Stage V against the native scorer on the code ``sha256`` names
-#: (``revalidated``).
-TRAINED_CODEGEN_BASES = ("retrained", "unchanged", "re-recorded", "revalidated")
+#: (``revalidated``); or the models are not known to rank the current code well
+#: (``stale``): ``sha256`` is the value the entry held when it was marked, the code
+#: gate does not compare it, and ``stale_since`` names the develop commit it was
+#: marked on top of. A release ships no ``stale`` entry.
+TRAINED_CODEGEN_BASES = (
+    "retrained",
+    "unchanged",
+    "re-recorded",
+    "revalidated",
+    "stale",
+)
 _TRAINED_CODEGEN_KEYS = frozenset({"llvm_flavor", "sha256", "trained_at", "basis"})
+_STALE_CODEGEN_KEYS = _TRAINED_CODEGEN_KEYS | {"stale_since"}
 
 
 def _load_trained_codegen(
     raw_owner: dict, heuristics: dict, owner: str = "engine"
 ) -> dict:
     """Read ``<owner>.trained_codegen``: arch -> ``{llvm_flavor, sha256, trained_at,
-    basis}``. ``sha256`` is the `tools/codegen_fingerprint.py` fingerprint, at
+    basis}``, plus ``stale_since`` when ``basis`` is ``stale``. ``sha256`` is the `tools/codegen_fingerprint.py` fingerprint, at
     ``llvm_flavor``, of the code the catalog's kernels compile from (the packer's
     code-object identity of each launch); ``trained_at`` is a commit whose kernels compile
     from the code the ``<owner>.heuristics.sort_kernel_catalog`` models bound under that
@@ -1573,10 +1584,15 @@ def _load_trained_codegen(
     for arch, entry in raw.items():
         where = f"{owner}.trained_codegen.{arch}"
         _require_mapping(entry, where)
-        if set(entry) != _TRAINED_CODEGEN_KEYS:
+        keys = (
+            _STALE_CODEGEN_KEYS
+            if entry.get("basis") == "stale"
+            else _TRAINED_CODEGEN_KEYS
+        )
+        if set(entry) != keys:
             raise ConfigError(
-                f"{where} must have exactly {sorted(_TRAINED_CODEGEN_KEYS)}; "
-                f"got {sorted(entry)}."
+                f"{where} must have exactly {sorted(keys)} with basis "
+                f"{entry.get('basis')!r}; got {sorted(entry)}."
             )
         flavor, digest = entry["llvm_flavor"], entry["sha256"]
         commit, basis = entry["trained_at"], entry["basis"]
@@ -1605,6 +1621,14 @@ def _load_trained_codegen(
             "trained_at": commit,
             "basis": basis,
         }
+        if basis == "stale":
+            since = entry["stale_since"]
+            if not isinstance(since, str) or not _COMMIT.fullmatch(since):
+                raise ConfigError(
+                    f"{where}.stale_since must be a git commit (12 to 40 lowercase "
+                    f"hex digits); got {since!r}."
+                )
+            out[arch]["stale_since"] = since
     return out
 
 

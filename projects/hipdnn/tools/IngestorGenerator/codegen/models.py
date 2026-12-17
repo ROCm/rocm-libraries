@@ -504,7 +504,8 @@ class EngineSpec:
     #: that keeps them would leave a stale model ranking silently; the regeneration gates
     #: (tests/test_trained_rankers.py) fail instead.
     trained_catalog_sha256: dict[str, str] = field(default_factory=dict)
-    #: ``engine.trained_codegen``: arch -> ``{llvm_flavor, sha256, trained_at, basis}``,
+    #: ``engine.trained_codegen``: arch -> ``{llvm_flavor, sha256, trained_at, basis}``
+    #: (and ``stale_since`` for a stale entry),
     #: `tools/codegen_fingerprint.py`'s fingerprint of the code the catalog's kernels compile
     #: from when those models were trained, the commit that code is at and why the value
     #: describes it (`config_loader.TRAINED_CODEGEN_BASES`).

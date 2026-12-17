@@ -42,6 +42,8 @@ sys.path.insert(0, str(_ROOT / "tools"))
 
 from catalog_fingerprint import catalog_fingerprint, catalog_fingerprints  # noqa: E402
 import codegen_fingerprint  # noqa: E402
+import ranker_records  # noqa: E402
+from ranker_records import engine_kdps, slot_kdps  # noqa: E402
 
 _REPO = _ROOT.parents[3]
 _DESCRIPTORS = (
@@ -171,6 +173,13 @@ def test_every_basis_is_read(scale_add_raw, tmp_path, basis):
     assert config.engine.trained_codegen == {"gfx950": entry}
 
 
+def test_a_stale_entry_is_read_with_its_commit(scale_add_raw, tmp_path):
+    raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
+    entry = {**_CODEGEN, "basis": "stale", "stale_since": "cd" * 6}
+    config = load_config(_write(tmp_path, _with_codegen(raw, {"gfx950": entry})))
+    assert config.engine.trained_codegen == {"gfx950": entry}
+
+
 def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tmp_path):
     raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
     assert load_config(_write(tmp_path, raw)).engine.trained_codegen == {}
@@ -191,6 +200,9 @@ def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tm
         {"gfx950": {**_CODEGEN, "trained_at": "0123456789AB"}},
         {"gfx950": {**_CODEGEN, "trained_at": 123456789012}},
         {"gfx950": {**_CODEGEN, "basis": "trained"}},
+        {"gfx950": {**_CODEGEN, "basis": "stale"}},
+        {"gfx950": {**_CODEGEN, "basis": "stale", "stale_since": "0123456"}},
+        {"gfx950": {**_CODEGEN, "stale_since": "cd" * 6}},
         {"gfx950": _SHA},
         [_CODEGEN],
     ],
@@ -207,6 +219,9 @@ def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tm
         "uppercase-commit",
         "commit-not-a-string",
         "unknown-basis",
+        "stale-without-commit",
+        "stale-short-commit",
+        "commit-without-stale",
         "not-a-mapping",
         "list",
     ],
@@ -629,9 +644,9 @@ def test_the_codegen_fingerprint_builds_through_the_packer(monkeypatch):
 
 _CODEGEN_MOVED = (
     "their generated code changed under unchanged specs, so the model ranks kernels it "
-    "never timed. Retrain (hipdnn-uhd skill) and record the new fingerprint "
-    "(tools/codegen_fingerprint.py), re-record it if the code objects are unchanged "
-    '(README, "Trained rankers and catalog changes"), or remove the binding.'
+    "never timed. Mark the record stale with `python3 tools/ranker_records.py "
+    "mark-stale`, re-record it if the code objects are unchanged, or retrain "
+    '(README, "Trained rankers and catalog changes").'
 )
 
 
@@ -650,13 +665,6 @@ _SELECTIONS = [
 ]
 
 
-def _engine_kdps(config, bundle: Path) -> list:
-    """The shipped KDP of each of the engine's packs."""
-    return [
-        bundle / "artifacts" / f"{config.kdp_stem(p)}.kdp.json" for p in config.packs
-    ]
-
-
 def _present(kdps: list) -> list:
     """The KDPs of @p kdps this checkout has. Skips only when it has none of them, so a
     gate still checks every KDP that was pulled."""
@@ -672,7 +680,7 @@ def _present_slot_kdps(config, bundle: Path, record: str) -> list:
     found, absent = [], []
     for slot in _bound_slots(config):
         for arch in getattr(slot, record):
-            kdps = _slot_kdps(config, bundle, slot, arch)
+            kdps = slot_kdps(config, bundle, slot, arch)
             missing = [k for k in kdps if not k.is_file()]
             if missing:
                 absent.extend(missing)
@@ -706,7 +714,7 @@ class TestShippedRankers:
         )
 
     def test_trained_on_the_shipped_catalog(self, config, bundle):
-        for kdp in _present(_engine_kdps(config, bundle)):
+        for kdp in _present(engine_kdps(config, bundle)):
             shipped = catalog_fingerprint(json.loads(kdp.read_text()))
             bound = config.engine.heuristics["sort_kernel_catalog"]
             for arch, trained in config.engine.trained_catalog_sha256.items():
@@ -724,10 +732,12 @@ class TestShippedRankers:
     )
     def test_trained_on_the_shipped_codegen(self, config, bundle):
         pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
-        for kdp in _present(_engine_kdps(config, bundle)):
+        for kdp in _present(engine_kdps(config, bundle)):
             catalog = json.loads(kdp.read_text())
             bound = config.engine.heuristics["sort_kernel_catalog"]
             for arch, trained in config.engine.trained_codegen.items():
+                if trained["basis"] == "stale":
+                    continue
                 shipped = codegen_fingerprint.codegen_fingerprint(
                     catalog, arch, trained["llvm_flavor"]
                 )
@@ -784,16 +794,6 @@ def _bound_slots(config):
     return [s for s in config.slots if s.heuristics.get("sort_kernel_catalog")]
 
 
-def _slot_kdps(config, bundle: Path, slot, arch: str) -> list:
-    """The shipped KDPs of ``slot`` on ``arch``: its packs built for every arch or for
-    ``arch``."""
-    return [
-        bundle / "artifacts" / f"{config.kdp_stem(p)}.kdp.json"
-        for p in config.packs
-        if p.slot == slot.name and (not p.arch or arch in p.arch)
-    ]
-
-
 def test_a_slots_kdps_are_its_packs_for_the_arch():
     def pack(name, slot, arch):
         return SimpleNamespace(name=name, slot=slot, arch=arch)
@@ -808,7 +808,7 @@ def test_a_slots_kdps_are_its_packs_for_the_arch():
         kdp_stem=lambda p: p.name,
     )
     slot = SimpleNamespace(name="main")
-    kdps = _slot_kdps(config, Path("b"), slot, "gfx942")
+    kdps = slot_kdps(config, Path("b"), slot, "gfx942")
     assert [k.name for k in kdps] == ["main_gfx942.kdp.json", "main_any.kdp.json"]
 
 
@@ -882,6 +882,8 @@ class TestShippedSlotRankers:
         pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
         for slot, arch, kdps in _present_slot_kdps(config, bundle, "trained_codegen"):
             trained = slot.trained_codegen[arch]
+            if trained["basis"] == "stale":
+                continue
             shipped = codegen_fingerprint.codegen_fingerprints(
                 [json.loads(k.read_text()) for k in kdps],
                 arch,
