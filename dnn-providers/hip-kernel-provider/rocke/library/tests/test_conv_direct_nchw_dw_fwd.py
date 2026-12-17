@@ -272,6 +272,7 @@ def test_validation_refusals():
     for prob, why in (
         (_problem(cpg=2, kpg=2), "depthwise"),
         (_problem(groups=2, cpg=1, kpg=2), "depthwise"),
+        (_problem(groups=2, cpg=2, kpg=1), "depthwise"),
         (_problem(stride=3), "stride"),
         (_problem(dil_h=2, dil_w=2), "dilation"),
         (_problem(dtype="fp32"), "dtype"),
@@ -289,6 +290,17 @@ def test_validation_refusals():
         spec = dw.DirectNchwDwFwdSpec(problem=_problem(), **knobs)
         ok, _ = dw.is_valid_direct_nchw_dw_fwd_spec(spec, _ARCH)
         assert ok == (knobs.get("planes") == 3), knobs
+
+
+def test_the_forward_builder_refuses_the_backward_specs():
+    """The dgrad and wgrad specs subclass the forward one, so each has its own
+    builder; the forward builder refuses them instead of emitting a forward
+    kernel under their names."""
+    from kernels.common import conv_direct_nchw_dw_bwd as dwb
+
+    for cls in (dwb.DirectNchwDwDgradSpec, dwb.DirectNchwDwWgradSpec):
+        with pytest.raises(TypeError, match="expected a DirectNchwDwFwdSpec"):
+            dw.build_direct_conv_nchw_dw_fwd(cls(problem=_problem()), _ARCH)
 
 
 def test_layout_and_per_axis_padding():

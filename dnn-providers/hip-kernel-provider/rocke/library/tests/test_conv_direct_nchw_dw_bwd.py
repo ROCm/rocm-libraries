@@ -382,7 +382,7 @@ def test_validation_refusals():
     s2 = _problem(stride=2)
     for knobs, why in (
         (dict(dg, vec=4), "vec / stride"),
-        (dict(dg, rows=1), "multiples of the stride"),
+        (dict(dg, rows=1), "a multiple of the stride"),
     ):
         ok, msg = dw.is_valid_direct_nchw_dw_fwd_spec(
             dwb.DirectNchwDwDgradSpec(problem=s2, **knobs), _ARCH

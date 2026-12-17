@@ -452,7 +452,16 @@ def build_direct_conv_nchw_dw_fwd(
     spec: DirectNchwDwFwdSpec, arch: str = "gfx950"
 ) -> KernelDef:
     """Build the IR of one native-NCHW depthwise forward kernel (see the
-    module docstring), or of the depthwise dgrad when ``spec.dgrad``."""
+    module docstring). The dgrad and wgrad specs subclass the forward one but
+    have their own builders, so they are refused here."""
+    if type(spec) is not DirectNchwDwFwdSpec:
+        raise TypeError("expected a DirectNchwDwFwdSpec")
+    return _build_window_kernel(spec, arch)
+
+
+def _build_window_kernel(spec: DirectNchwDwFwdSpec, arch: str) -> KernelDef:
+    """The output-window kernel of the depthwise forward, and of the depthwise
+    dgrad when ``spec.dgrad`` (its stride phases)."""
     ok, why = is_valid_direct_nchw_dw_fwd_spec(spec, arch)
     if not ok:
         raise ValueError(f"invalid {type(spec).__name__} for {arch}: {why}")

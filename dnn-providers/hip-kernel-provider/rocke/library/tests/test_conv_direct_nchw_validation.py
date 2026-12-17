@@ -124,6 +124,18 @@ def test_a_problem_outside_the_family_is_refused(family, change, needle):
     assert validate_direct_spec(variant, spec, _ARCH) == (False, why)
 
 
+@pytest.mark.parametrize("family", sorted(_FAMILIES))
+@pytest.mark.parametrize("cpg, kpg", [(32, 1), (1, 32)])
+def test_a_grouped_binary_refuses_one_channel_on_either_side(family, cpg, kpg):
+    # The grouped binaries take more than one input AND output channel per
+    # group: each side alone at 1 is refused.
+    _, is_valid, variant = _FAMILIES[family]
+    spec = _spec(family, _problem(groups=2, cpg=cpg, kpg=kpg), grouped=True)
+    ok, why = is_valid(spec, _ARCH)
+    assert (ok, why) == (False, "grouped: depthwise (1 channel per group) not served")
+    assert validate_direct_spec(variant, spec, _ARCH) == (False, why)
+
+
 @pytest.mark.parametrize(
     "family, knob",
     [(f, k) for f in sorted(_DIVISOR_KNOBS) for k in _DIVISOR_KNOBS[f]],

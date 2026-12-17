@@ -60,8 +60,8 @@ from kernels.common.conv_direct_nchw_common import OOB_BASE
 from kernels.common.conv_direct_nchw_dw_fwd import (
     _V,
     DirectNchwDwFwdSpec,
+    _build_window_kernel,
     _stage_window,
-    build_direct_conv_nchw_dw_fwd,
     is_valid_direct_nchw_dw_fwd_spec,
 )
 
@@ -131,8 +131,9 @@ class DirectNchwDwDgradSpec(DirectNchwDwFwdSpec):
     def validate(self) -> None:
         super().validate()
         S = self.S
-        if self.rows % S or self.vec % S:
-            raise ValueError(f"rows and vec must be multiples of the stride {S}")
+        # vec (4 or 8) is always a multiple of the stride (1 or 2).
+        if self.rows % S:
+            raise ValueError(f"rows must be a multiple of the stride {S}")
         if self.x_col_step % _V:
             raise ValueError(
                 f"vec / stride must be a multiple of {_V} (whole 16-byte LDS reads)"
@@ -151,7 +152,7 @@ def build_direct_conv_nchw_dw_dgrad(
     """Build the IR of one native-NCHW depthwise dgrad kernel."""
     if not isinstance(spec, DirectNchwDwDgradSpec):
         raise TypeError("expected a DirectNchwDwDgradSpec")
-    return build_direct_conv_nchw_dw_fwd(spec, arch)
+    return _build_window_kernel(spec, arch)
 
 
 # ---------------------------------------------------------------------------

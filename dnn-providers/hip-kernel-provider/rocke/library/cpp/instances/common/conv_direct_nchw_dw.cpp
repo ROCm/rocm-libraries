@@ -373,10 +373,10 @@ bool validate(const Spec& s, char* reason, size_t cap)
     if(s.kind == Kind::Dgrad)
     {
         int S = p->stride;
-        if(s.rows % S != 0 || s.vec % S != 0)
+        /* vec (4 or 8) is always a multiple of the stride (1 or 2). */
+        if(s.rows % S != 0)
         {
-            rocke_spec_set_reasonf(
-                reason, cap, "rows and vec must be multiples of the stride %d", S);
+            rocke_spec_set_reasonf(reason, cap, "rows must be a multiple of the stride %d", S);
             return false;
         }
         if(g.x_col_step % kV != 0)
