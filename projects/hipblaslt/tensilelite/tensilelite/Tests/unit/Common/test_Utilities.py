@@ -23,6 +23,7 @@
 ################################################################################
 
 import os
+from copy import deepcopy
 
 import pytest
 from unittest.mock import mock_open, patch
@@ -33,6 +34,7 @@ from tensilelite.Common import Utilities as UtilitiesModule
 from tensilelite.Common.Utilities import (
     ClientExecutionLock,
     ProgressBar,
+    assignParameterWithDefault,
     ceilDivide,
     clusterEnabled,
     choose_multiplier,
@@ -126,6 +128,48 @@ class TestHasParam:
     ])
     def test_absent_param_returns_false(self, structure):
         assert hasParam("Foo", structure) is False
+
+
+class TestAssignParameterWithDefault:
+    @pytest.mark.parametrize("value", [False, 0, 1.25, "kernel", None])
+    def test_opt_in_shares_exact_scalars(self, value):
+        source = {"explicit": value}
+        defaults = {"explicit": object(), "fallback": value}
+        assigned = {}
+
+        with patch.object(UtilitiesModule, "deepcopy", wraps=deepcopy) as copy_value:
+            for key in defaults:
+                assignParameterWithDefault(assigned, key, source, defaults, shareImmutableScalars=True)
+            copy_value.assert_not_called()
+            assert list(assigned) == list(defaults)
+            assert assigned["explicit"] is value
+            assert assigned["fallback"] is value
+
+            assignParameterWithDefault(assigned, "explicit", source, defaults)
+            copy_value.assert_called_once_with(value)
+
+    def test_scalar_subclass_uses_deepcopy_hook(self):
+        class CopyableInt(int):
+            def __deepcopy__(self, memo):
+                return type(self)(self + 1)
+
+        assigned = {}
+        source = {"value": CopyableInt(1)}
+        assignParameterWithDefault(assigned, "value", source, {}, shareImmutableScalars=True)
+
+        assert type(assigned["value"]) is CopyableInt
+        assert assigned["value"] == 2
+        assert source["value"] == 1
+
+    def test_nested_defaults_are_copied_per_assignment(self):
+        defaults = {"value": [[1]]}
+        first, second = {}, {}
+        for assigned in (first, second):
+            assignParameterWithDefault(assigned, "value", {}, defaults, shareImmutableScalars=True)
+
+        assert first == second == defaults
+        first["value"][0].append(2)
+        assert defaults["value"] == second["value"] == [[1]]
 
 
 class TestRoundUp:

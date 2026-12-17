@@ -633,11 +633,17 @@ def ClientExecutionLock(lockPath: str):
     return filelock.FileLock(lockPath)
 
 
-def assignParameterWithDefault(destinationDictionary, key, sourceDictionary, defaultDictionary):
-    if key in sourceDictionary:
-        destinationDictionary[key] = deepcopy(sourceDictionary[key])
-    else:
-        destinationDictionary[key] = deepcopy(defaultDictionary[key])
+def assignParameterWithDefault(
+    destinationDictionary, key, sourceDictionary, defaultDictionary, *, shareImmutableScalars=False
+):
+    value = sourceDictionary[key] if key in sourceDictionary else defaultDictionary[key]
+    if shareImmutableScalars:
+        valueType = type(value)
+        # Use identity checks so subclasses retain their deepcopy behavior.
+        if valueType is bool or valueType is int or valueType is float or valueType is str or value is None:
+            destinationDictionary[key] = value
+            return
+    destinationDictionary[key] = deepcopy(value)
 
 
 def isRhel8() -> bool:

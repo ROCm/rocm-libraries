@@ -1173,13 +1173,16 @@ class Solution(collections.abc.Mapping):
     if "InternalSupportParams" in config:
       self["InternalSupportParams"] = {}
       for key in defaultInternalSupportParams:
-        assignParameterWithDefault(self["InternalSupportParams"], key, config["InternalSupportParams"], defaultInternalSupportParams)
+        assignParameterWithDefault(
+          self["InternalSupportParams"], key, config["InternalSupportParams"],
+          defaultInternalSupportParams, shareImmutableScalars=True,
+        )
     else:
       self["InternalSupportParams"] = dict(defaultInternalSupportParams)
 
     # Assign solution state from config, filling missing from the defaultSolution
     for key in defaultSolution:
-      assignParameterWithDefault(self._state, key, config, defaultSolution)
+      assignParameterWithDefault(self._state, key, config, defaultSolution, shareImmutableScalars=True)
 
     if 'ISA' not in self._state:
       if 'ISA' in config:
