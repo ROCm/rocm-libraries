@@ -308,4 +308,4 @@ TEST_P(GPU_HipdnnConvWorkspace_FP32, ConvFallbackWarnsOnceWhileBatchNormScratchS
 }
 #endif
 
-INSTANTIATE_TEST_SUITE_P(Quick, GPU_HipdnnConvWorkspace_FP32, ::testing::Values(0));
+INSTANTIATE_TEST_SUITE_P(Standard, GPU_HipdnnConvWorkspace_FP32, ::testing::Values(0));

@@ -283,4 +283,4 @@ TEST_P(GPU_HipdnnTeardown_FP32, ConcurrentForwardCreateDestroyAndHandleReuse)
     EXPECT_FALSE(failed.load());
 }
 
-INSTANTIATE_TEST_SUITE_P(Quick, GPU_HipdnnTeardown_FP32, ::testing::Values(0));
+INSTANTIATE_TEST_SUITE_P(Standard, GPU_HipdnnTeardown_FP32, ::testing::Values(0));

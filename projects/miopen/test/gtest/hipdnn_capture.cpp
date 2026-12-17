@@ -1439,4 +1439,4 @@ TEST_P(GPU_HipdnnCapture_FP32, MultiStreamCaptureAndReplayOnSharedHandle)
     CheckMatchesCpuReference(xB, wB, yB);
 }
 
-INSTANTIATE_TEST_SUITE_P(Quick, GPU_HipdnnCapture_FP32, ::testing::Values(0));
+INSTANTIATE_TEST_SUITE_P(Standard, GPU_HipdnnCapture_FP32, ::testing::Values(0));
