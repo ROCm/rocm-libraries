@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include "stinkytofu/codegen/ScalarMath.hpp"
 
 using namespace stinkytofu;
@@ -28,36 +30,300 @@ void expectStep(const MathStep& s, logical::Opcode op, std::optional<MathReg> ds
 
 enum : MathReg { Q, N, R, G, T, W, S };
 
+constexpr uint32_t M32 = 0xFFFFFFFFu;
+
+// Runs a sequence on 32-bit registers, SCC as the ISA sets it; register handles are indices.
+uint32_t run(const MathSequence& seq, std::vector<uint32_t>& regs) {
+    bool scc = false;
+    for (const auto& s : seq) {
+        auto src = [&](size_t i) -> uint64_t {
+            const auto& o = s.srcs.at(i);
+            return o.isImm ? o.imm : regs.at(o.reg);
+        };
+        uint64_t v = 0;
+        switch (s.opcode) {
+            case logical::SMovB32:
+                v = src(0);
+                break;
+            case logical::SAddU32:
+                v = src(0) + src(1);
+                scc = v >> 32;
+                break;
+            case logical::SAddCU32:
+                v = src(0) + src(1) + scc;
+                scc = v >> 32;
+                break;
+            case logical::SSubU32:
+                v = src(0) - src(1);
+                scc = src(1) > src(0);
+                break;
+            case logical::SMulI32:
+                v = src(0) * src(1);
+                break;
+            case logical::SMulHIU32:
+                v = (src(0) * src(1)) >> 32;
+                break;
+            case logical::SLShiftRightB32:
+                v = src(0) >> (src(1) & 31);
+                scc = v != 0;
+                break;
+            case logical::SAndB32:
+                v = src(0) & src(1);
+                scc = v != 0;
+                break;
+            case logical::SCmpLtU32:
+                scc = src(0) < src(1);
+                break;
+            default:
+                ADD_FAILURE() << "not modelled: " << logical::getOpcodeName(s.opcode);
+        }
+        if (s.dst) regs.at(*s.dst) = static_cast<uint32_t>(v);
+    }
+    return regs.at(Q);
+}
+
+// The divisors of the exactness tests: 1..2048 and edge divisors up to 2^32 - 1.
+std::vector<uint32_t> wideDivisors() {
+    std::vector<uint32_t> ds;
+    for (uint32_t d = 1; d <= 2048; ++d) ds.push_back(d);
+    for (unsigned k = 11; k < 32; ++k)
+        for (uint64_t d : {(uint64_t(1) << k) - 1, uint64_t(1) << k, (uint64_t(1) << k) + 1})
+            ds.push_back(uint32_t(d));
+    for (unsigned k = 0; k < 30; ++k) ds.push_back(3u << k), ds.push_back(5u << k);
+    // 0x8002A557 and 0xA9735A1D take the 33-bit magic with shift 64.
+    for (uint32_t d :
+         {0x7FFFFFFFu, 0x80000001u, 0x8002A557u, 0x9E3779B1u, 0xA9735A1Du, 0xFFFFFFFBu, M32})
+        ds.push_back(d);
+    std::sort(ds.begin(), ds.end());
+    ds.erase(std::unique(ds.begin(), ds.end()), ds.end());
+    return ds;
+}
+
+// k*d - 1, k*d, k*d + 1 near 0, 2^31 and 2^32 - 1, and random values.
+std::vector<uint32_t> numerators(uint32_t d, uint64_t& rng) {
+    std::vector<uint32_t> ns;
+    for (uint64_t base : {uint64_t(0), uint64_t(1) << 31, uint64_t(M32)})
+        for (int64_t k = int64_t(base / d) - 1; k <= int64_t(base / d) + 1; ++k)
+            for (int64_t o : {-1, 0, 1})
+                if (int64_t v = k * int64_t(d) + o; v >= 0 && v <= int64_t(M32))
+                    ns.push_back(uint32_t(v));
+    for (int i = 0; i < 16; ++i) {
+        rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+        ns.push_back(uint32_t(rng >> 32));
+    }
+    return ns;
+}
+
 }  // namespace
 
+TEST(ScalarMathTest, ExactMagicProof) {
+    // n / 3 = mulhi(n, 0xAAAAAAAB) >> 1; one more or one less is not proven.
+    EXPECT_TRUE(isExactMagic(0xAAAAAAABu, 3, 32, 33));
+    EXPECT_FALSE(isExactMagic(0xAAAAAAAAu, 3, 32, 33));
+    EXPECT_FALSE(isExactMagic(0xAAAAAAACu, 3, 32, 33));
+    // Today's magic for 320 (2^33 / 320 + 1, shift 33) is proven for 26-bit n, not 32-bit.
+    EXPECT_FALSE(isExactMagic((1ull << 33) / 320 + 1, 320, 32, 33));
+    EXPECT_TRUE(isExactMagic((1ull << 33) / 320 + 1, 320, 26, 33));
+    // 33-bit magics: 7 (shift 35) and 2^32 - 1 (shift 64).
+    EXPECT_TRUE(isExactMagic((1ull << 32) + 0x24924925u, 7, 32, 35));
+    EXPECT_FALSE(isExactMagic((1ull << 32) + 0x24924924u, 7, 32, 35));
+    EXPECT_TRUE(isExactMagic((1ull << 32) + 2, M32, 32, 64));
+    EXPECT_FALSE(isExactMagic((1ull << 32) + 1, M32, 32, 64));
+    // Outside the domain.
+    EXPECT_FALSE(isExactMagic(1ull << 33, 3, 32, 33));
+    EXPECT_FALSE(isExactMagic(0xAAAAAAABu, 0, 32, 33));
+    EXPECT_FALSE(isExactMagic(0xAAAAAAABu, 3, 0, 33));
+    EXPECT_FALSE(isExactMagic(0xAAAAAAABu, 3, 32, 31));
+    EXPECT_FALSE(isExactMagic(0xAAAAAAABu, 3, 32, 65));
+}
+
+TEST(ScalarMathTest, DivideFormPerDivisor) {
+    using L = logical::Opcode;
+    auto shr = logical::SLShiftRightB32;
+    auto hi = logical::SMulHIU32;
+    auto ops = [](uint32_t d) {
+        auto seq = scalarStaticDivideUInt32(Q, R, N, d, T, false);
+        EXPECT_TRUE(seq) << d;
+        return seq ? opcodes(*seq) : std::vector<L>{};
+    };
+    EXPECT_EQ(ops(16), (std::vector<L>{shr}));
+    EXPECT_EQ(ops(641), (std::vector<L>{hi}));           // 641 * 6700417 = 2^32 + 1
+    EXPECT_EQ(ops(96), (std::vector<L>{shr, hi}));       // pre-shift: (n >> 5) / 3
+    EXPECT_EQ(ops(3), (std::vector<L>{hi, shr}));        // no pre-shift
+    EXPECT_EQ(ops(10), (std::vector<L>{hi, shr}));       // shorter than (n >> 1) / 5
+    EXPECT_EQ(ops(14), (std::vector<L>{shr, hi, shr}));  // (n >> 1) / 7
+    EXPECT_EQ(ops(M32), (std::vector<L>{hi, shr}));
+    EXPECT_EQ(ops(7), (std::vector<L>{hi, logical::SSubU32, shr, logical::SAddU32, shr}));
+    EXPECT_EQ(ops(0x8002A557u), ops(7));  // above 2^31 too
+
+    auto d96 = scalarStaticDivideUInt32(Q, R, N, 96, T, true);
+    ASSERT_TRUE(d96);
+    ASSERT_EQ(d96->size(), 4u);
+    expectStep((*d96)[0], shr, Q, {Op::Reg(N), Op::Imm(5)});
+    expectStep((*d96)[1], hi, Q, {Op::Reg(Q), Op::Imm(0x55555556)});
+    expectStep((*d96)[2], logical::SMulI32, T, {Op::Reg(Q), Op::Imm(96)});
+    expectStep((*d96)[3], logical::SSubU32, R, {Op::Reg(N), Op::Reg(T)});
+    auto d320 = scalarStaticDivideUInt32(Q, R, N, 320, T, false);
+    ASSERT_TRUE(d320);
+    ASSERT_EQ(d320->size(), 2u);
+    expectStep((*d320)[0], shr, Q, {Op::Reg(N), Op::Imm(6)});
+    expectStep((*d320)[1], hi, Q, {Op::Reg(Q), Op::Imm(0x33333334)});
+    auto d3 = scalarStaticDivideUInt32(Q, R, N, 3, T, false);
+    ASSERT_TRUE(d3);
+    ASSERT_EQ(d3->size(), 2u);
+    expectStep((*d3)[0], hi, Q, {Op::Reg(N), Op::Imm(0xAAAAAAAB)});
+    expectStep((*d3)[1], shr, Q, {Op::Reg(Q), Op::Imm(1)});
+    auto d7 = scalarStaticDivideUInt32(Q, R, N, 7, T, false);
+    ASSERT_TRUE(d7);
+    ASSERT_EQ(d7->size(), 5u);
+    expectStep((*d7)[0], hi, T, {Op::Reg(N), Op::Imm(0x24924925)});
+    expectStep((*d7)[1], logical::SSubU32, Q, {Op::Reg(N), Op::Reg(T)});
+    expectStep((*d7)[2], shr, Q, {Op::Reg(Q), Op::Imm(1)});
+    expectStep((*d7)[3], logical::SAddU32, Q, {Op::Reg(Q), Op::Reg(T)});
+    expectStep((*d7)[4], shr, Q, {Op::Reg(Q), Op::Imm(2)});
+    auto d16 = scalarStaticDivideUInt32(Q, R, N, 16, T, true);
+    ASSERT_TRUE(d16);
+    ASSERT_EQ(d16->size(), 2u);
+    expectStep((*d16)[0], shr, Q, {Op::Reg(N), Op::Imm(4)});
+    expectStep((*d16)[1], logical::SAndB32, R, {Op::Imm(15), Op::Reg(N)});
+    auto move = scalarStaticDivideUInt32(Q, R, N, 1, T, false);
+    ASSERT_TRUE(move);
+    ASSERT_EQ(move->size(), 1u);
+    expectStep((*move)[0], logical::SMovB32, Q, {Op::Reg(N)});
+    auto none = scalarStaticDivideUInt32(Q, R, Q, 1, T, false);
+    ASSERT_TRUE(none);
+    EXPECT_TRUE(none->empty());
+}
+
+TEST(ScalarMathTest, DivideIsExactForEveryForm) {
+    uint64_t rng = 1;
+    unsigned wide = 0;
+    for (uint32_t d : wideDivisors()) {
+        auto qr = scalarStaticDivideUInt32(Q, R, N, d, T, true);
+        auto inPlace = scalarStaticDivideUInt32(Q, R, Q, d, T, false);
+        ASSERT_TRUE(qr && inPlace) << d;
+        ASSERT_LE(qr->size(), 7u) << d;
+        wide += d <= 2048 && inPlace->size() == 5;
+        for (uint32_t n : numerators(d, rng)) {
+            std::vector<uint32_t> regs{0xDEAD, n, 0xDEAD, 0, 0xDEAD, 0, 0};
+            ASSERT_EQ(run(*qr, regs), n / d) << n << " / " << d;
+            ASSERT_EQ(regs[R], n % d) << n << " % " << d;
+            ASSERT_EQ(regs[N], n);
+            std::vector<uint32_t> self{n, 0, 0, 0, 0xDEAD, 0, 0};
+            ASSERT_EQ(run(*inPlace, self), n / d) << n << " / " << d << " in place";
+        }
+    }
+    EXPECT_EQ(wide, 348u);  // the odd divisors in 1..2048 with no proven 32-bit magic
+}
+
+TEST(ScalarMathTest, DivideChecks) {
+    EXPECT_FALSE(scalarStaticDivideUInt32(Q, R, N, 0, T, false));
+    EXPECT_FALSE(scalarStaticDivideUInt32(Q, R, N, 7, Q, false));  // tmp is q
+    EXPECT_FALSE(scalarStaticDivideUInt32(Q, R, N, 7, N, false));  // tmp is n
+    EXPECT_FALSE(scalarStaticDivideUInt32(Q, R, Q, 96, T, true));  // q is n with remainder
+    EXPECT_FALSE(scalarStaticDivideUInt32(Q, Q, N, 96, T, true));  // r is q
+    EXPECT_TRUE(scalarStaticDivideUInt32(Q, N, N, 96, T, true));   // r may be n
+    EXPECT_TRUE(scalarStaticDivideUInt32(Q, Q, Q, 7, T, false));   // r is unused
+}
+
+TEST(ScalarMathTest, CeilDivideUInt32) {
+    using L = logical::Opcode;
+    auto pow2 = scalarStaticCeilDivideUInt32(Q, N, 16, T);
+    ASSERT_TRUE(pow2);
+    ASSERT_EQ(pow2->size(), 3u);
+    expectStep((*pow2)[0], logical::SLShiftRightB32, Q, {Op::Reg(N), Op::Imm(4)});
+    expectStep((*pow2)[1], logical::SAndB32, T, {Op::Imm(15), Op::Reg(N)});
+    expectStep((*pow2)[2], logical::SAddCU32, Q, {Op::Reg(Q), Op::Imm(0)});
+    auto d96 = scalarStaticCeilDivideUInt32(Q, N, 96, T);
+    ASSERT_TRUE(d96);
+    ASSERT_EQ(d96->size(), 5u);
+    expectStep((*d96)[2], logical::SMulI32, T, {Op::Reg(Q), Op::Imm(96)});
+    expectStep((*d96)[3], logical::SCmpLtU32, std::nullopt, {Op::Reg(T), Op::Reg(N)});
+    expectStep((*d96)[4], logical::SAddCU32, Q, {Op::Reg(Q), Op::Imm(0)});
+    auto d7 = scalarStaticCeilDivideUInt32(Q, N, 7, T);
+    ASSERT_TRUE(d7);
+    EXPECT_EQ(opcodes(*d7),
+              (std::vector<L>{logical::SMulHIU32, logical::SSubU32, logical::SLShiftRightB32,
+                              logical::SAddU32, logical::SLShiftRightB32, logical::SMulI32,
+                              logical::SCmpLtU32, logical::SAddCU32}));
+    auto move = scalarStaticCeilDivideUInt32(Q, N, 1, T);
+    ASSERT_TRUE(move);
+    EXPECT_EQ(opcodes(*move), (std::vector<L>{logical::SMovB32}));
+    auto none = scalarStaticCeilDivideUInt32(Q, Q, 1, T);
+    ASSERT_TRUE(none);
+    EXPECT_TRUE(none->empty());
+
+    uint64_t rng = 2;
+    for (uint32_t d : wideDivisors()) {
+        auto seq = scalarStaticCeilDivideUInt32(Q, N, d, T);
+        ASSERT_TRUE(seq) << d;
+        for (uint32_t n : numerators(d, rng)) {
+            std::vector<uint32_t> regs{0xDEAD, n, 0, 0, 0xDEAD, 0, 0};
+            ASSERT_EQ(run(*seq, regs), n / d + (n % d != 0)) << n << " / " << d;
+        }
+    }
+
+    EXPECT_FALSE(scalarStaticCeilDivideUInt32(Q, N, 0, T));
+    EXPECT_FALSE(scalarStaticCeilDivideUInt32(Q, Q, 16, T));  // q is n
+    EXPECT_FALSE(scalarStaticCeilDivideUInt32(Q, N, 96, Q));  // tmp is q
+    EXPECT_FALSE(scalarStaticCeilDivideUInt32(Q, N, 16, N));  // tmp is n
+}
+
 TEST(ScalarMathTest, CeilDivideIsAddThenShift) {
-    auto seq = scalarStaticCeilDivideUInt31(Q, N, 16);
+    auto seq = scalarStaticCeilDivideUInt31(Q, N, 16, T);
     ASSERT_TRUE(seq);
     ASSERT_EQ(seq->size(), 2u);
     expectStep((*seq)[0], logical::SAddU32, Q, {Op::Reg(N), Op::Imm(15)});
     expectStep((*seq)[1], logical::SLShiftRightB32, Q, {Op::Reg(Q), Op::Imm(4)});
-    auto top = scalarStaticCeilDivideUInt31(Q, Q, 1u << 31);
+    auto top = scalarStaticCeilDivideUInt31(Q, Q, 1u << 31, T);
     ASSERT_TRUE(top);
     EXPECT_EQ((*top)[0].srcs[1], Op::Imm(0x7FFFFFFF));
     EXPECT_EQ((*top)[1].srcs[1], Op::Imm(31));
 }
 
 TEST(ScalarMathTest, CeilDivideByOneIsAMove) {
-    auto move = scalarStaticCeilDivideUInt31(Q, N, 1);
+    auto move = scalarStaticCeilDivideUInt31(Q, N, 1, T);
     ASSERT_TRUE(move);
     ASSERT_EQ(move->size(), 1u);
     expectStep((*move)[0], logical::SMovB32, Q, {Op::Reg(N)});
-    auto none = scalarStaticCeilDivideUInt31(Q, Q, 1);
+    auto none = scalarStaticCeilDivideUInt31(Q, Q, 1, T);
     ASSERT_TRUE(none);
     EXPECT_TRUE(none->empty());
 }
 
-TEST(ScalarMathTest, CeilDivideRejectsOtherDivisors) {
-    for (uint32_t d : {0u, 3u, 96u, 0xFFFFFFFFu}) {
-        auto seq = scalarStaticCeilDivideUInt31(Q, N, d);
-        ASSERT_FALSE(seq) << d;
-        EXPECT_NE(seq.getError().find("power of two"), std::string::npos);
+TEST(ScalarMathTest, CeilDivideUInt31OtherDivisorsAddThenDivide) {
+    auto d96 = scalarStaticCeilDivideUInt31(Q, N, 96, T);
+    ASSERT_TRUE(d96);
+    ASSERT_EQ(d96->size(), 3u);
+    expectStep((*d96)[0], logical::SAddU32, Q, {Op::Reg(N), Op::Imm(95)});
+    expectStep((*d96)[1], logical::SLShiftRightB32, Q, {Op::Reg(Q), Op::Imm(5)});
+    expectStep((*d96)[2], logical::SMulHIU32, Q, {Op::Reg(Q), Op::Imm(0x55555556)});
+    auto d7 = scalarStaticCeilDivideUInt31(Q, N, 7, T);
+    ASSERT_TRUE(d7);
+    ASSERT_EQ(d7->size(), 6u);
+    expectStep((*d7)[1], logical::SMulHIU32, T, {Op::Reg(Q), Op::Imm(0x24924925)});
+
+    uint64_t rng = 3;
+    for (uint32_t d : wideDivisors()) {
+        auto seq = scalarStaticCeilDivideUInt31(Q, N, d, T);
+        auto inPlace = scalarStaticCeilDivideUInt31(Q, Q, d, T);
+        ASSERT_TRUE(seq && inPlace) << d;
+        for (uint32_t n : numerators(d, rng)) {
+            std::vector<uint32_t> regs{0xDEAD, n, 0, 0, 0xDEAD, 0, 0};
+            std::vector<uint32_t> self{n, 0, 0, 0, 0xDEAD, 0, 0};
+            uint32_t got = run(*seq, regs);
+            ASSERT_EQ(run(*inPlace, self), got) << n << " / " << d;
+            if (uint64_t(n) + d - 1 <= M32)
+                ASSERT_EQ(got, n / d + (n % d != 0)) << n << " / " << d;
+            else  // n + divisor-1 wraps: ceil(wrapped / d)
+                ASSERT_EQ(got, uint32_t(n + d - 1) / d) << n << " / " << d;
+        }
     }
+    std::vector<uint32_t> top{0, M32 - 94, 0, 0, 0, 0, 0};  // 2^32 - 95 + 95 wraps to 0
+    EXPECT_EQ(run(*d96, top), 0u);
+
+    EXPECT_FALSE(scalarStaticCeilDivideUInt31(Q, N, 0, T));
+    EXPECT_FALSE(scalarStaticCeilDivideUInt31(Q, N, 7, Q));  // tmp is q
 }
 
 TEST(ScalarMathTest, EdgeTile) {

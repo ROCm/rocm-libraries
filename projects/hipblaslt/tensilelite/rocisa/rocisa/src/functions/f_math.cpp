@@ -407,8 +407,17 @@ namespace rocisa
                 case stinkytofu::logical::SAddCU32:
                     module->addT<SAddCU32>(dst, src(0), src(1), s.comment);
                     break;
+                case stinkytofu::logical::SSubU32:
+                    module->addT<SSubU32>(dst, src(0), src(1), s.comment);
+                    break;
                 case stinkytofu::logical::SMulI32:
                     module->addT<SMulI32>(dst, src(0), src(1), s.comment);
+                    break;
+                case stinkytofu::logical::SMulHIU32:
+                    module->addT<SMulHIU32>(dst, src(0), src(1), s.comment);
+                    break;
+                case stinkytofu::logical::SAndB32:
+                    module->addT<SAndB32>(dst, src(0), src(1), s.comment);
                     break;
                 case stinkytofu::logical::SMinU32:
                     module->addT<SMinU32>(dst, src(0), src(1), s.comment);
@@ -437,6 +446,29 @@ namespace rocisa
         }
     } // namespace
 
+    namespace
+    {
+        void checkTmpPair(const char*               fn,
+                          const ContinuousRegister& tmpSgprRes,
+                          const std::vector<RC>&    regs)
+        {
+            if(tmpSgprRes.size < 2)
+                throw std::runtime_error(std::string(fn) + ": tmpSgprRes needs 2 SGPRs");
+            for(int i = 0; i < 2; ++i)
+                checkDistinct(
+                    fn, "tmpSgprRes must not hold q or n", sgpr(tmpSgprRes.idx + i), regs);
+        }
+
+        // Today's divides take the divisor as an int.
+        int todayDivisor(const char* fn, uint32_t divisor)
+        {
+            if(divisor > 0x7FFFFFFFu)
+                throw std::runtime_error(std::string(fn)
+                                         + ": divisor must be below 2^31 without StinkyTofu");
+            return static_cast<int>(divisor);
+        }
+    } // namespace
+
     std::shared_ptr<Module> scalarStaticCeilDivideUInt31(const RC&                 qReg,
                                                          const RC&                 nReg,
                                                          int                       divisor,
@@ -444,15 +476,70 @@ namespace rocisa
     {
         const char* fn = "scalarStaticCeilDivideUInt31";
         MathRegs    regs;
-        auto        seq = checked(stm::scalarStaticCeilDivideUInt31(
-            regs(qReg), regs(nReg), nonNegative(fn, "divisor", divisor)));
+        auto        seq = checked(stm::scalarStaticCeilDivideUInt31(regs(qReg),
+                                                             regs(nReg),
+                                                             nonNegative(fn, "divisor", divisor),
+                                                             regs(sgpr(tmpSgprRes.idx))));
         checkDistinct(fn, "q must not be n", qReg, {nReg});
         checkDistinct(fn, "tmpSgprRes must not be q", sgpr(tmpSgprRes.idx), {qReg});
+        if((divisor & (divisor - 1)) != 0)
+            checkTmpPair(fn, tmpSgprRes, {qReg, nReg});
         if(isStinkyTofuTarget())
             return replay(fn, seq, regs);
-        // Today: s_lshr_b32 q, n, k ; s_and_b32 tmp, divisor-1, n ; s_addc_u32 q, q, 0.
+        // Today: s_lshr_b32 q, n, k ; s_and_b32 tmp, divisor-1, n ; s_addc_u32 q, q, 0, or
+        // scalarStaticCeilDivide's magic divide when divisor is not a power of two.
         auto module = scalarStaticCeilDivide(qReg, nReg, divisor, tmpSgprRes);
         module->name = fn;
+        return module;
+    }
+
+    std::shared_ptr<Module> scalarStaticDivideUInt32(const RC&                 qReg,
+                                                     const RC&                 rReg,
+                                                     const RC&                 nReg,
+                                                     uint32_t                  divisor,
+                                                     const ContinuousRegister& tmpSgprRes,
+                                                     bool                      doRemainder)
+    {
+        const char* fn = "scalarStaticDivideUInt32";
+        MathRegs    regs;
+        auto        seq = checked(stm::scalarStaticDivideUInt32(regs(qReg),
+                                                         regs(rReg),
+                                                         regs(nReg),
+                                                         divisor,
+                                                         regs(sgpr(tmpSgprRes.idx)),
+                                                         doRemainder));
+        checkTmpPair(fn, tmpSgprRes, {qReg, nReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Old targets keep today's sequence and its limit.
+        auto module = scalarStaticDivideAndRemainder(
+            qReg, rReg, nReg, todayDivisor(fn, divisor), tmpSgprRes, doRemainder ? 1 : 0);
+        module->name = fn;
+        return module;
+    }
+
+    std::shared_ptr<Module> scalarStaticCeilDivideUInt32(const RC&                 qReg,
+                                                         const RC&                 nReg,
+                                                         uint32_t                  divisor,
+                                                         const RC&                 rReg,
+                                                         const ContinuousRegister& tmpSgprRes)
+    {
+        const char* fn = "scalarStaticCeilDivideUInt32";
+        MathRegs    regs;
+        auto        seq = checked(stm::scalarStaticCeilDivideUInt32(
+            regs(qReg), regs(nReg), divisor, regs(rReg)));
+        checkDistinct(fn, "q must not be n", qReg, {nReg});
+        checkDistinct(fn, "r must not be q or n", rReg, {qReg, nReg});
+        checkTmpPair(fn, tmpSgprRes, {qReg, nReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs); // r is the scratch, tmpSgprRes stays unused
+        // Today: KernelWriterAssembly.calculateWG. The divide stays a nested module and the
+        // compare and add follow it, so s_delay_alu placement does not move.
+        auto module = std::make_shared<Module>(fn);
+        module->add(scalarStaticDivideAndRemainder(
+            qReg, rReg, nReg, todayDivisor(fn, divisor), tmpSgprRes, 1));
+        module->addT<SCmpGtU32>(rReg, 0, "Check if remainder > 0");
+        module->addT<SAddCU32>(qReg, qReg, 0, "Increment if remainder > 0");
         return module;
     }
 
@@ -1098,6 +1185,21 @@ void math_func(nb::module_ m)
           nb::arg("qReg"),
           nb::arg("nReg"),
           nb::arg("divisor"),
+          nb::arg("tmpSgprRes"));
+    m.def("scalarStaticDivideUInt32",
+          &rocisa::scalarStaticDivideUInt32,
+          nb::arg("qReg"),
+          nb::arg("rReg"),
+          nb::arg("nReg"),
+          nb::arg("divisor"),
+          nb::arg("tmpSgprRes"),
+          nb::arg("doRemainder"));
+    m.def("scalarStaticCeilDivideUInt32",
+          &rocisa::scalarStaticCeilDivideUInt32,
+          nb::arg("qReg"),
+          nb::arg("nReg"),
+          nb::arg("divisor"),
+          nb::arg("rReg"),
           nb::arg("tmpSgprRes"));
     m.def("scalarStaticIsEdgeTileUInt31",
           &rocisa::scalarStaticIsEdgeTileUInt31,

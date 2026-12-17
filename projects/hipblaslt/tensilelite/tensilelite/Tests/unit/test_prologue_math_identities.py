@@ -8,7 +8,9 @@ expands to today's sequence on a target that does not go through StinkyTofu (gfx
 to StinkyTofu's short sequence on gfx1250. Both expansions run through asm_interpreter on wide
 input sets: today's must equal exact math for every input, the short one exact math and today's
 inside its range, and a second test runs a counter-example outside the range. Identities
-without a function (A3, A6, A11, A12, A13) compare u32 models of both sides. No GPU.
+without a function (A3, A6, A11, A12, A13) compare u32 models of both sides. The UInt32 constant
+divides must be exact on gfx1250 for every tested numerator and divisor; on gfx950 they are
+today's magic divide, exact only below its limit, which one test records. No GPU.
 """
 
 import functools
@@ -21,11 +23,15 @@ import pytest
 
 from asm_interpreter import Program
 from rocisa import rocIsa
+from rocisa.asmpass import rocIsaPass, rocIsaPassOption
+from rocisa.code import KernelBody, Module, RegSet
 from rocisa.container import ContinuousRegister, sgpr, vgpr
 from rocisa.functions import (isStinkyTofuTarget, scalarEvenSplitCount, scalarEvenSplitStart,
-                              scalarStaticCeilDivideUInt31, scalarStaticIsEdgeTileFromOffsetUInt31,
-                              scalarStaticIsEdgeTileUInt31, scalarStaticPaddedOffset,
-                              vectorStaticAlignDown)
+                              scalarStaticCeilDivideUInt31, scalarStaticCeilDivideUInt32,
+                              scalarStaticDivideAndRemainder, scalarStaticDivideUInt32,
+                              scalarStaticIsEdgeTileFromOffsetUInt31, scalarStaticIsEdgeTileUInt31,
+                              scalarStaticPaddedOffset, vectorStaticAlignDown)
+from rocisa.instruction import SAddCU32, SCmpGtU32, SMovB32, SMulI32
 from tensilelite.Components.TileDecode import udiv32, udiv32Reciprocal, udiv32WithReciprocal
 
 pytestmark = pytest.mark.unit
@@ -93,7 +99,22 @@ def has_scmpk():
 @_cached
 def _ceil_prog(isa, divisor):
     _target(isa)
-    return Program(scalarStaticCeilDivideUInt31(S("Q"), S("N"), divisor, ContinuousRegister(TMP, 1)))
+    tmp = ContinuousRegister(TMP, 1 if divisor & (divisor - 1) == 0 else 2)
+    return Program(scalarStaticCeilDivideUInt31(S("Q"), S("N"), divisor, tmp))
+
+
+@_cached
+def _div_u32_prog(isa, divisor, remainder=True, n="N"):
+    _target(isa)
+    return Program(scalarStaticDivideUInt32(S("Q"), S("R"), S(n), divisor,
+                                            ContinuousRegister(TMP, 2), remainder))
+
+
+@_cached
+def _ceil_u32_prog(isa, divisor):
+    _target(isa)
+    return Program(scalarStaticCeilDivideUInt32(S("Q"), S("N"), divisor, S("R"),
+                                                ContinuousRegister(TMP, 2)))
 
 
 @_cached
@@ -147,6 +168,19 @@ def _udiv32_prog():
 
 def ceil_emitted(isa, n, k):
     return _ceil_prog(isa, 1 << k).run({"sN": n})["sQ"]
+
+
+def ceil31_emitted(isa, n, d):
+    return _ceil_prog(isa, d).run({"sN": n})["sQ"]
+
+
+def div_u32_emitted(isa, n, d):
+    out = _div_u32_prog(isa, d).run({"sN": n})
+    return out["sQ"], out["sR"]
+
+
+def ceil_u32_emitted(isa, n, d):
+    return _ceil_u32_prog(isa, d).run({"sN": n})["sQ"]
 
 
 def edge_emitted(isa, wg, size, mt, nwg=None):
@@ -258,9 +292,30 @@ def test_sequences_of_both_targets():
     magic = ["s_mul_hi_u32", "s_mul_i32", "s_lshr_b64", "s_mov_b32", "s_mul_i32", "s_sub_u32"]
     edge_tail = ["s_add_u32", "s_cmp_ge_u32", "s_cselect_b32"] + cmp
     pad = ["s_mul_i32", "s_lshr_b32", "s_mul_i32", "s_add_u32"]
+    rem = ["s_mul_i32", "s_sub_u32"]
+    wide = ["s_mul_hi_u32", "s_sub_u32", "s_lshr_b32", "s_add_u32", "s_lshr_b32"]  # 33-bit magic
+    ceil_tail = ["s_mul_i32", "s_cmp_lt_u32", "s_addc_u32"]
+    today_ceil = ["s_cmp_gt_u32", "s_addc_u32"]  # calculateWG: + (remainder > 0)
+    today_ceil31 = ["s_mul_hi_u32", "s_mul_i32", "s_lshr_b64", "s_mul_i32", "s_cmp_lg_u32",
+                    "s_addc_u32"]
     expect = {  # name: (gfx1250, gfx950)
         "ceil 16": (["s_add_u32", "s_lshr_b32"], ["s_lshr_b32", "s_and_b32", "s_addc_u32"]),
         "ceil 1": (["s_mov_b32"], ["s_lshr_b32", "s_and_b32", "s_addc_u32"]),
+        "ceil 96": (["s_add_u32", "s_lshr_b32", "s_mul_hi_u32"], today_ceil31),
+        "ceil 7": (["s_add_u32"] + wide, today_ceil31),
+        "div 16": (["s_lshr_b32", "s_and_b32"], ["s_lshr_b32", "s_and_b32"]),
+        "div 1": (["s_mov_b32", "s_and_b32"], ["s_lshr_b32", "s_and_b32"]),
+        "div 96": (["s_lshr_b32", "s_mul_hi_u32"] + rem, magic),  # (n >> 5) / 3
+        "div 3": (["s_mul_hi_u32", "s_lshr_b32"] + rem, magic),
+        "div 14": (["s_lshr_b32", "s_mul_hi_u32", "s_lshr_b32"] + rem, magic),  # (n >> 1) / 7
+        "div 7": (wide + rem, magic),
+        "div 96 q": (["s_lshr_b32", "s_mul_hi_u32"], magic[:4]),
+        "ceil32 16": (["s_lshr_b32", "s_and_b32", "s_addc_u32"],
+                      ["s_lshr_b32", "s_and_b32"] + today_ceil),
+        "ceil32 1": (["s_mov_b32"], ["s_lshr_b32", "s_and_b32"] + today_ceil),
+        "ceil32 96": (["s_lshr_b32", "s_mul_hi_u32"] + ceil_tail, magic + today_ceil),
+        "ceil32 320": (["s_lshr_b32", "s_mul_hi_u32"] + ceil_tail, magic + today_ceil),
+        "ceil32 7": (wide + ceil_tail, magic + today_ceil),
         "edge 16": (["s_add_u32", "s_lshl_b32", "s_cmp_gt_u32"], ["s_and_b32"] + edge_tail),
         "edge 96": (["s_add_u32", "s_mul_i32", "s_cmp_gt_u32"], magic + edge_tail),
         "edge 1": (["s_add_u32", "s_cmp_gt_u32"], ["s_and_b32"] + edge_tail),
@@ -281,6 +336,14 @@ def test_sequences_of_both_targets():
     for isa, which in ((NEW, 0), (OLD, 1)):
         got = {
             "ceil 16": _ceil_prog(isa, 16), "ceil 1": _ceil_prog(isa, 1),
+            "ceil 96": _ceil_prog(isa, 96), "ceil 7": _ceil_prog(isa, 7),
+            "div 16": _div_u32_prog(isa, 16), "div 1": _div_u32_prog(isa, 1),
+            "div 96": _div_u32_prog(isa, 96), "div 3": _div_u32_prog(isa, 3),
+            "div 14": _div_u32_prog(isa, 14), "div 7": _div_u32_prog(isa, 7),
+            "div 96 q": _div_u32_prog(isa, 96, False),
+            "ceil32 16": _ceil_u32_prog(isa, 16), "ceil32 1": _ceil_u32_prog(isa, 1),
+            "ceil32 96": _ceil_u32_prog(isa, 96), "ceil32 320": _ceil_u32_prog(isa, 320),
+            "ceil32 7": _ceil_u32_prog(isa, 7),
             "edge 16": _edge_prog(isa, 16), "edge 96": _edge_prog(isa, 96),
             "edge 1": _edge_prog(isa, 1), "edge offset 16": _edge_prog(isa, 16, True),
             "start": _start_prog(isa), "count": _count_prog(isa),
@@ -302,9 +365,15 @@ def test_generation_time_checks(isa):
     """Conditions known at generation time are checked on every target, not put in the name."""
     _target(isa)
     tmp1, tmp2, tmp4 = (ContinuousRegister(TMP, n) for n in (1, 2, 4))
-    for divisor in (0, -4, 3, 96):
-        with pytest.raises(RuntimeError, match="power of two|negative"):
+    for divisor in (0, -4):
+        with pytest.raises(RuntimeError, match="must not be 0|negative"):
             scalarStaticCeilDivideUInt31(S("Q"), S("N"), divisor, tmp1)
+    with pytest.raises(RuntimeError, match="must not be 0"):
+        scalarStaticDivideUInt32(S("Q"), S("R"), S("N"), 0, tmp2, True)
+    with pytest.raises(RuntimeError, match="must not be 0"):
+        scalarStaticCeilDivideUInt32(S("Q"), S("N"), 0, S("R"), tmp2)
+    with pytest.raises(TypeError):  # the UInt32 divisor is unsigned
+        scalarStaticCeilDivideUInt32(S("Q"), S("N"), -4, S("R"), tmp2)
     for alignment in (0, -128, 3, 96):
         with pytest.raises(RuntimeError, match="power of two|negative"):
             vectorStaticAlignDown(V("Y"), V("X"), alignment, S("T"))
@@ -320,6 +389,19 @@ def test_generation_time_checks(isa):
     bad = [
         lambda: scalarStaticCeilDivideUInt31(S("Q"), S("Q"), 16, tmp1),
         lambda: scalarStaticCeilDivideUInt31(S(TMP), S("N"), 16, tmp1),
+        lambda: scalarStaticCeilDivideUInt31(S("Q"), S("N"), 96, tmp1),  # needs 2 SGPRs
+        lambda: scalarStaticCeilDivideUInt31(S("Q"), S(TMP + 1), 96, tmp2),
+        lambda: scalarStaticDivideUInt32(S("Q"), S("R"), S("N"), 16, tmp1, False),
+        lambda: scalarStaticDivideUInt32(S("Q"), S("R"), S("Q"), 96, tmp2, True),  # q is n
+        lambda: scalarStaticDivideUInt32(S("Q"), S("Q"), S("N"), 96, tmp2, True),  # r is q
+        lambda: scalarStaticDivideUInt32(S(TMP + 1), S("R"), S("N"), 96, tmp2, False),
+        lambda: scalarStaticDivideUInt32(S("Q"), S("R"), S(TMP), 16, tmp2, False),
+        lambda: scalarStaticCeilDivideUInt32(S("Q"), S("Q"), 16, S("R"), tmp2),
+        lambda: scalarStaticCeilDivideUInt32(S("Q"), S("N"), 16, S("Q"), tmp2),
+        lambda: scalarStaticCeilDivideUInt32(S("Q"), S("N"), 96, S("N"), tmp2),
+        lambda: scalarStaticCeilDivideUInt32(S("Q"), S("N"), 96, S("R"), tmp1),
+        lambda: scalarStaticCeilDivideUInt32(S("Q"), S(TMP + 1), 96, S("R"), tmp2),
+        lambda: scalarStaticCeilDivideUInt32(S(TMP), S("N"), 96, S("R"), tmp2),
         lambda: scalarStaticIsEdgeTileUInt31(tmp2, S(TMP + 1), S("NWG"), S("Size"), 16),
         lambda: scalarStaticIsEdgeTileUInt31(tmp2, S("WG"), S("NWG"), S(TMP), 16),
         lambda: scalarStaticIsEdgeTileUInt31(tmp1, S("WG"), S("NWG"), S("Size"), 16),
@@ -806,3 +888,228 @@ def test_a13_srd_num_records_fold():
         for word1 in _EDGES + _RANDOM[:20]:
             assert _srd_shift_today(c, word1) == _srd_shift_folded(c, word1), (c, word1)
     assert _srd_shift_folded(_BUFFER_OOB, M32) == (0x1FFFFE0, 0x1FFFFFF)  # OR term is 0 here
+
+
+# The UInt32 constant divides, on 1..2048 and edge divisors up to 2^32 - 1; 0x8002A557 and
+# 0xA9735A1D take the 33-bit magic with shift 64. gfx950 keeps today's magic divide
+# (magic 2^33/d + 1, shift 33), exact only while n * (magic*d - 2^33) < 2^33.
+_EDGE_DIVISORS = frozenset({(1 << k) + o for k in range(1, 32) for o in (-1, 1)} |
+                           {m << k for m in (3, 5) for k in range(30)} |
+                           {96, 160, 192, 320, 384, 768, 0x7FFFFFFF, 0x80000001, 0x8002A557,
+                            0x9E3779B1, 0xA9735A1D, M32 - 4, M32})
+_WIDE_DIVISORS = sorted(set(range(1, 2049)) | _EDGE_DIVISORS)
+_INT_MAX = 0x7FFFFFFF
+
+
+@_cached
+def _divisors_and_numerators(top=M32):
+    """(d, ns) for d <= top: k*d - 1, k*d, k*d + 1 near 0, 2^31 and 2^32 - 1, random values,
+    and _EDGES plus more random values for an edge divisor."""
+    rng = random.Random(32)
+    out = []
+    for d in _WIDE_DIVISORS:
+        ns = {k * d + o for base in (0, 1 << 31, M32) for k in range(base // d - 1, base // d + 2)
+              for o in (-1, 0, 1)}
+        ns |= {rng.getrandbits(32) for _ in range(8)}
+        if d in _EDGE_DIVISORS:
+            ns |= set(_EDGES) | set(_RANDOM[:200])
+        if d <= top:
+            out.append((d, sorted(n for n in ns if 0 <= n <= M32)))
+    return out
+
+
+def _today_magic(d):
+    return (1 << 33) // d + 1
+
+
+def _divide_today(n, d):
+    """scalarStaticDivideAndRemainder: q = (n * magic) >> 33 of the 64-bit product, r = n - q*d."""
+    if d & (d - 1) == 0:
+        return n >> (d.bit_length() - 1), n & (d - 1)
+    q = (n * _today_magic(d)) >> 33
+    return q, sub(n, mul(q, d))
+
+
+def _ceil_today(n, d):
+    """calculateWG: the divide, then s_cmp_gt_u32 r, 0 ; s_addc_u32 q, q, 0."""
+    q, r = _divide_today(n, d)
+    return add(q, int(r > 0))
+
+
+def _ceil31_today(n, d):
+    """scalarStaticCeilDivide: shift and carry for a power of two, else q + (q*d != n)."""
+    if d & (d - 1) == 0:
+        return _ceil_shift(n, d.bit_length() - 1)
+    q = (n * _today_magic(d)) >> 33
+    return add(q, int(mul(q, d) != n))
+
+
+def _today_proven(n, d):
+    """Today's magic is exact at n when n * (magic*d - 2^33) < 2^33, or d is a power of two."""
+    return d & (d - 1) == 0 or n * (_today_magic(d) * d - (1 << 33)) < 1 << 33
+
+
+def test_uint32_divides_exact_on_gfx1250():
+    """UInt32 divide, remainder and ceil on gfx1250 equal exact math for every tested n and
+    divisor up to 2^32 - 1; no precondition."""
+    for d, ns in _divisors_and_numerators():
+        for n in ns:
+            assert div_u32_emitted(NEW, n, d) == divmod(n, d), (n, d)
+            assert ceil_u32_emitted(NEW, n, d) == -(-n // d), (n, d)
+
+
+def test_uint32_divides_on_gfx950_are_todays_sequence():
+    """gfx950 keeps today's magic divide: its model for every n, exact math where it is proven."""
+    proven = unproven = 0
+    for d, ns in _divisors_and_numerators(_INT_MAX):
+        for n in ns:
+            qr, ceil = div_u32_emitted(OLD, n, d), ceil_u32_emitted(OLD, n, d)
+            assert (qr, ceil) == (_divide_today(n, d), _ceil_today(n, d)), (n, d)
+            if _today_proven(n, d):
+                proven += 1
+                assert (qr, ceil) == (divmod(n, d), -(-n // d)), (n, d)
+            else:
+                unproven += 1
+    assert proven and unproven
+
+
+def test_today_magic_divide_limit_d320():
+    """Today's divide by 320 (magic 26843546, shift 33) is first wrong at n = 67,109,119 and stays
+    so on gfx950: q 209716 for 209715, r 2^32 - 1 for 319, ceil 209717 for 209716. gfx1250 is exact."""
+    d, n = 320, 67_109_119
+    assert _today_magic(d) == 26_843_546 and divmod(n, d) == (209_715, 319)
+    assert div_u32_emitted(OLD, n, d) == _divide_today(n, d) == (209_716, M32)
+    assert ceil_u32_emitted(OLD, n, d) == _ceil_today(n, d) == 209_717
+    assert div_u32_emitted(NEW, n, d) == (209_715, 319) and ceil_u32_emitted(NEW, n, d) == 209_716
+    # The first: below it the remainder-319 numerators, where the error shows first, are right.
+    assert all(_divide_today(m, d)[0] == m // d for m in range(319, n, d))
+    assert div_u32_emitted(OLD, n - d, d) == divmod(n - d, d)
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_ceil_uint31_any_divisor(isa):
+    """UInt31 ceil for any divisor: gfx1250 is exact while n + d - 1 < 2^32 (above, n + d - 1
+    wraps); gfx950 is today's shift and carry or magic divide, exact where that is proven."""
+    for d, ns in _divisors_and_numerators(_INT_MAX):
+        for n in ns:
+            got = ceil31_emitted(isa, n, d)
+            if isa == NEW:
+                assert got == (-(-n // d) if n + d - 1 <= M32 else add(n, d - 1) // d), (n, d)
+            else:
+                assert got == _ceil31_today(n, d), (n, d)
+                if _today_proven(n, d):
+                    assert got == -(-n // d), (n, d)
+
+
+def test_ceil_uint31_counterexample_above_the_range():
+    """UInt31 outside n <= 2^32 - d on gfx1250: d 96, n 2^32 - 95 wraps n + 95 to 0 and gives 0
+    for 44739242; UInt32 gives 44739242. Same for d 7 (33-bit magic), n 2^32 - 6."""
+    for d, n, ceil in ((96, (1 << 32) - 95, 44_739_242), (7, (1 << 32) - 6, 613_566_756)):
+        assert -(-n // d) == ceil and add(n, d - 1) == 0
+        assert ceil31_emitted(NEW, n, d) == 0 and ceil_u32_emitted(NEW, n, d) == ceil
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_uint32_quotient_in_place(isa):
+    """Without the remainder q may be n on both targets."""
+    for d in (1, 3, 7, 16, 96, 320, _INT_MAX):
+        prog = _div_u32_prog(isa, d, False, "Q")
+        for n in _EDGES:
+            want = n // d if isa == NEW else _divide_today(n, d)[0]
+            assert prog.run({"sQ": n})["sQ"] == want, (n, d)
+
+
+def test_old_targets_take_divisors_below_2_31():
+    """Today's divides take an int divisor: gfx950 refuses 2^31 and above, gfx1250 takes them."""
+    for d in (1 << 31, 0x80000001, M32):
+        _target(OLD)
+        with pytest.raises(RuntimeError, match=r"below 2\^31"):
+            scalarStaticDivideUInt32(S("Q"), S("R"), S("N"), d, ContinuousRegister(TMP, 2), True)
+        with pytest.raises(RuntimeError, match=r"below 2\^31"):
+            scalarStaticCeilDivideUInt32(S("Q"), S("N"), d, S("R"), ContinuousRegister(TMP, 2))
+        assert div_u32_emitted(NEW, M32, d) == divmod(M32, d)
+
+
+# KernelWriterAssembly.calculateWG: NumWorkGroups0/1 = ceil(SizesFree+0/1 / MacroTile0/1), with
+# r and the tmp pair from the SGPR pool.
+_WG = (("NumWorkGroups0", "SizesFree+0"), ("NumWorkGroups1", "SizesFree+1"))
+_WG_R, _WG_TMP = 47, ContinuousRegister(TMP, 2)
+_MACRO_TILES = [(16, 16), (32, 64), (256, 256), (1, 2), (96, 160), (192, 320), (48, 272),
+                (384, 768), (3, 7)]
+_OLD_ISAS = [(9, 0, 10), (9, 4, 2), (9, 5, 0), (11, 0, 0), (12, 0, 0), (12, 0, 1)]
+
+
+def _wg_today(module, mts):
+    """calculateWG before scalarStaticCeilDivideUInt32, verbatim."""
+    for (q, n), mt in zip(_WG, mts):
+        module.add(scalarStaticDivideAndRemainder(qReg=q, rReg=_WG_R, dReg=n, divisor=mt,
+                                                  tmpSgprRes=_WG_TMP, doRemainder=1))
+        module.add(SCmpGtU32(src0=sgpr(_WG_R), src1=0, comment="Check if remainder > 0"))
+        module.add(SAddCU32(dst=sgpr(q), src0=sgpr(q), src1=0, comment="Increment if remainder > 0"))
+
+
+def _wg_now(module, mts, attach=Module.appendModule):
+    """calculateWG with scalarStaticCeilDivideUInt32, added with appendModule as it does."""
+    for (q, n), mt in zip(_WG, mts):
+        attach(module, scalarStaticCeilDivideUInt32(qReg=sgpr(q), nReg=sgpr(n), divisor=mt,
+                                                    rReg=sgpr(_WG_R), tmpSgprRes=_WG_TMP))
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_calculate_wg_text_unchanged_on_old_targets(isa):
+    """Targets without StinkyTofu: the workgroup counts print as calculateWG printed them, with
+    the same items directly in the calculateWG module."""
+    _target(isa)
+    for mts in _MACRO_TILES:
+        today, now = Module("Calculate Workgroup"), Module("Calculate Workgroup")
+        _wg_today(today, mts)
+        _wg_now(now, mts)
+        assert str(now) == str(today), mts
+        assert [type(i).__name__ for i in now.items()] == [type(i).__name__ for i in today.items()]
+
+
+def _wg_after_kernel_pass(isa, build):
+    """calculateWG between an SALU write of r and an SALU read of the counts, after the kernel
+    pass that places s_delay_alu (per module, from the direct items)."""
+    _target(isa)
+    wg = Module("Calculate Workgroup")
+    for i, name in enumerate(("NumWorkGroups0", "NumWorkGroups1", "SizesFree")):
+        wg.add(RegSet("s", "sgpr" + name, 10 + 2 * i))
+    wg.add(SMovB32(dst=sgpr(_WG_R), src=5))
+    build(wg, (96, 160))
+    wg.add(SMulI32(dst=sgpr(_WG_R), src0=sgpr("NumWorkGroups0"), src1=sgpr("NumWorkGroups1")))
+    body = Module("body")
+    body.add(wg)
+    kb = KernelBody("k")
+    kb.setGprs(totalVgprs=64, totalAgprs=0, totalSgprs=64)
+    kb.addBody(body)
+    opt = rocIsaPassOption()
+    opt.insertDelayAlu = True
+    opt.getCycles = False
+    rocIsaPass(kb, opt)
+    return str(body)
+
+
+@pytest.mark.parametrize("isa", [(9, 5, 0), (11, 0, 0), (12, 0, 0)])
+def test_calculate_wg_delay_alu_unchanged(isa):
+    """appendModule keeps calculateWG's nesting, so s_delay_alu lands where it did; adding the
+    ceil as one module would move it on targets with s_delay_alu (gfx11, gfx120x)."""
+    today = _wg_after_kernel_pass(isa, _wg_today)
+    assert _wg_after_kernel_pass(isa, _wg_now) == today
+    nested = _wg_after_kernel_pass(isa, functools.partial(_wg_now, attach=Module.add))
+    has_delay = bool(_target(isa).getAsmCaps().get("s_delay_alu", 0))
+    assert ("s_delay_alu" in today) == has_delay
+    assert (nested != today) == has_delay
+
+
+def test_calculate_wg_counts_on_gfx1250():
+    """gfx1250: the workgroup counts are ceil(size / MT) for every tested u32 size."""
+    _target(NEW)
+    for mts in ((96, 160), (16, 7), (256, 320), (1, 3)):
+        wg = Module("Calculate Workgroup")
+        _wg_now(wg, mts)
+        prog = Program(wg)
+        for s0, s1 in zip(_U32, reversed(_U32)):
+            out = prog.run({"s[sgprSizesFree+0]": s0, "s[sgprSizesFree+1]": s1})
+            assert (out["sNumWorkGroups0"], out["sNumWorkGroups1"]) == (
+                -(-s0 // mts[0]), -(-s1 // mts[1])), (s0, s1, mts)

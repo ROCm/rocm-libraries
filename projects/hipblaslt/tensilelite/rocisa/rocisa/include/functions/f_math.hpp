@@ -1058,12 +1058,35 @@ namespace rocisa
     // True when the current kernel's ISA (rocIsa::setKernel) has a StinkyTofu pipeline.
     bool isStinkyTofuTarget();
 
-    // q = ceil(n / divisor), divisor a power of two; UInt31: n <= 2^32 - divisor.
-    // tmpSgprRes: 1 SGPR, not q. q must not be n. Clobbers SCC.
+    // q = ceil(n / divisor); UInt31: n <= 2^32 - divisor. tmpSgprRes: 1 SGPR, not q; when
+    // divisor is not a power of two 2 SGPRs, neither q nor n. q must not be n. Clobbers SCC.
     std::shared_ptr<Module>
         scalarStaticCeilDivideUInt31(const std::shared_ptr<RegisterContainer>& qReg,
                                      const std::shared_ptr<RegisterContainer>& nReg,
                                      int                                       divisor,
+                                     const ContinuousRegister&                 tmpSgprRes);
+
+    // q = n / divisor and, with doRemainder, r = n % divisor; UInt32: exact for every n.
+    // Old targets keep today's scalarStaticDivideAndRemainder (exact below its magic's limit,
+    // divisor < 2^31). tmpSgprRes: 2 SGPRs, neither q nor n; with doRemainder q must not be n
+    // and r must not be q. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticDivideUInt32(const std::shared_ptr<RegisterContainer>& qReg,
+                                 const std::shared_ptr<RegisterContainer>& rReg,
+                                 const std::shared_ptr<RegisterContainer>& nReg,
+                                 uint32_t                                  divisor,
+                                 const ContinuousRegister&                 tmpSgprRes,
+                                 bool                                      doRemainder);
+
+    // q = ceil(n / divisor); UInt32 as scalarStaticDivideUInt32. Old targets keep today's
+    // divide into q and r, then + (r > 0), nested as calculateWG has it: add with appendModule.
+    // r and tmpSgprRes (2 SGPRs) must not hold q or n; q must not be n. Clobbers SCC, r and
+    // tmpSgprRes.
+    std::shared_ptr<Module>
+        scalarStaticCeilDivideUInt32(const std::shared_ptr<RegisterContainer>& qReg,
+                                     const std::shared_ptr<RegisterContainer>& nReg,
+                                     uint32_t                                  divisor,
+                                     const std::shared_ptr<RegisterContainer>& rReg,
                                      const ContinuousRegister&                 tmpSgprRes);
 
     // SCC = (wg + 1) * macroTile > size; UInt31: wg < nwg = ceil(size / macroTile) and

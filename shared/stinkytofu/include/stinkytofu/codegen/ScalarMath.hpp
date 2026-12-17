@@ -50,10 +50,33 @@ struct MathStep {
 
 using MathSequence = std::vector<MathStep>;
 
-/// q = ceil(n / divisor) for n <= 2^32 - divisor (any n < 2^31): s_add_u32, s_lshr_b32.
-/// divisor is a power of two; 1 is a move, or nothing when q is n. q may be n.
+/// The proof behind the constant divides: floor(x * m / 2^shift) == x / d for every
+/// x < 2^bits when 0 <= m*d - 2^shift and (m*d - 2^shift) * (2^bits - 1) < 2^shift.
+/// False outside m < 2^33, 1 <= bits <= 32, 32 <= shift <= 64.
+STINKYTOFU_EXPORT bool isExactMagic(uint64_t m, uint32_t d, unsigned bits, unsigned shift);
+
+/// q = n / divisor and, with doRemainder, r = n % divisor, exact for every 32-bit n. A power of
+/// two is a shift (and s_and_b32); otherwise the shortest magic multiply isExactMagic proves:
+/// mulhi by a 32-bit magic with an optional shift before and after, else a 33-bit magic in 5
+/// instructions. The remainder adds s_mul_i32, s_sub_u32. tmp must not be q or n; with
+/// doRemainder q must not be n and r must not be q.
+STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticDivideUInt32(MathReg q, MathReg r, MathReg n,
+                                                                  uint32_t divisor, MathReg tmp,
+                                                                  bool doRemainder);
+
+/// q = ceil(n / divisor), exact for every 32-bit n. A power of two is s_lshr_b32, s_and_b32,
+/// s_addc_u32; otherwise q = n / divisor, then q += (q * divisor < n). 1 is a move, or
+/// nothing when q is n; otherwise q must not be n. tmp must not be q or n.
+STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticCeilDivideUInt32(MathReg q, MathReg n,
+                                                                      uint32_t divisor,
+                                                                      MathReg tmp);
+
+/// q = ceil(n / divisor) for n <= 2^32 - divisor (any n < 2^31): s_add_u32 q, n, divisor-1,
+/// then s_lshr_b32 for a power of two, else scalarStaticDivideUInt32 of q in place. 1 is a
+/// move, or nothing when q is n. q may be n; tmp (used by a 33-bit magic) must not be q.
 STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticCeilDivideUInt31(MathReg q, MathReg n,
-                                                                      uint32_t divisor);
+                                                                      uint32_t divisor,
+                                                                      MathReg tmp);
 
 /// SCC = (wg + 1) * macroTile > size: workgroup wg holds an edge tile. Valid for
 /// wg < ceil(size / macroTile) and size <= 2^32 - macroTile. tmp must not be size.
