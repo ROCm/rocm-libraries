@@ -80,7 +80,7 @@ metric, bound in the UED's role map as `"gfx942": [<tflops id>]` beside the nati
 `heuristics/7bd1634d-b1dc-4486-a2e6-7e576b327258/sort_kernel_catalog/gfx942/tflops/`:
 `heuristic.uhd.json` in git, `model.bin` in DVC (`model.bin.dvc`).
 
-- Trained on 1050 SDPA graphs (942 trained, 108 held out) over the 380-kernel catalog: bottom-right
+- Trained on 2800 SDPA graphs (2519 trained, 281 held out) over the 380-kernel catalog: bottom-right
   and top-left causal and full attention, every kernel of the graph's cell timed on gfx942
   (`hipdnn_corpus_gen`, `hipdnn_bench`, `uhd_gen`; the `hipdnn-uhd` skill). `sdpa_fwd` allows
   bottom-right alignment only for Sq < Skv, so equal-length bottom-right prefill came in through
@@ -88,9 +88,9 @@ metric, bound in the UED's role map as `"gfx942": [<tflops id>]` beside the nati
   facet), so the lookahead kernels' rankings are extrapolated. `TRAINING.md` beside the model
   records the commands, seeds, shape lists, held-out split, device and toolchain, so a retrain can
   reproduce the model or be compared with it.
-- Validated on the held-out graphs (never trained on): mean top-1 regret 4.5% against 25.4% for
-  static order and 8.7% for the ranker it replaces. Stage V on gfx942 (`decide.py l2 --baseline
-  model`, 200 held-out graphs against that ranker): the runtime reads the model, no winner record
+- Validated on the held-out graphs (never trained on): lower mean top-1 regret than static order
+  and than the ranker it replaces. Stage V on gfx942 (`decide.py l2`, 200 held-out graphs against
+  that ranker and against the native scorer): the runtime reads the model, no winner record
   decides, and the regret gate passes. The PR that shipped it gives the measured ratios.
 - The engine config binds the ids (`engine.heuristics`) and records what they were trained
   on: the catalog fingerprint (`engine.trained_catalog_sha256`,

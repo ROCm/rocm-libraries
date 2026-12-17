@@ -1,6 +1,6 @@
 # How this ranker was trained
 
-The `sort_kernel_catalog` `tflops` model `364c8def-0f95-41fe-bab5-6ab83dbe9769` of
+The `sort_kernel_catalog` `tflops` model `fb08a53c-dd4c-47f9-9719-50ce1dffbc68` of
 `hipkernel:Gfx942AttentionUnified2D` (`heuristic.uhd.json` here, `model.bin` in DVC). Everything a
 retrain needs to reproduce it, or to compare a new model with it. The commands use the
 `hipdnn-uhd` skill's tools ([`projects/hipdnn/tools/ai/skills/hipdnn-uhd`](../../../../../../../../../../../../../projects/hipdnn/tools/ai/skills/hipdnn-uhd/SKILL.md)); `<build>` is a hipDNN
@@ -23,7 +23,7 @@ and `<root>` the build's gfx942 descriptor root.
 - **Catalog:** the 380 kernels of `artifacts/gfx942_attention_unified_2d.kdp.json` (bottom-right
   causal, top-left causal, full attention, and bottom-right causal with a 128-key lookahead),
   catalog fingerprint `ab5a0278…` (`engine.trained_catalog_sha256`).
-- **Kernel code:** codegen fingerprint `ecb9a2eb…` at `llvm24` (`engine.trained_codegen`,
+- **Kernel code:** codegen fingerprint `7a617245…` at `llvm24` (`engine.trained_codegen`,
   [`tools/codegen_fingerprint.py`](../../../../../../../../../../../../../projects/hipdnn/tools/IngestorGenerator/tools/codegen_fingerprint.py)): the LLVM IR the 380 kernels lower to. A change to either
   fingerprint needs a retrain; [`tests/test_trained_rankers.py`](../../../../../../../../../../../../../projects/hipdnn/tools/IngestorGenerator/tests/test_trained_rankers.py) fails until it is done.
 - **Device:** one gfx942 device with 304 CUs and 64 KiB of LDS, the only device in the data, so
@@ -61,9 +61,8 @@ each regime; `eval_slice.py holdout set-000{1,2,3}/eval_slice.json --out holdout
 
 ## Timings and training
 
-Every kernel of each graph's cell, timed by `hipdnn_bench` on the device above: all of set-0001,
-`--shard 0/2` of set-0003 and `--shard 0/4` of set-0002, 1050 graphs and 4833 rows, of which 942
-graphs were trained on and 108 held out.
+Every kernel of each graph's cell, timed by `hipdnn_bench` on the device above: every graph of
+the three sets, 2800 graphs and 12944 rows, of which 2519 graphs were trained on and 281 held out.
 
 ```
 python -m uhd_gen generate --graphs set-000N/sdpa_fwd --collect-only [--shard K/N] \
@@ -85,13 +84,15 @@ reads no attention scale (`scale_bits`, `attn_scale_value`: a second head size),
 `graph.tensors[N]`, `tensor_count`, `logical_bytes` or `arithmetic_intensity` (they change when
 K and V are one tensor), and no KMD band field (a graph's candidates share one band, and those
 fields are not UED knobs). `uhd_gen`'s defaults otherwise: LightGBM, early stopping after 50
-rounds (397 trees), log-tflops target, rows grouped by graph and device. The dataset is not kept
-in the repository; its training input's sha256 was `5768624483294ce3…`.
+rounds (498 trees), log-tflops target, rows grouped by graph and device. The dataset is not kept
+in the repository; its training input's sha256 was `79cbad9bec81c751…`.
 
 ## Validation
 
-- Offline: `uhd_gen evaluate` on the 108 held-out graphs' stored timings: mean top-1 regret 4.5%
-  (static order 25.4%, the previous ranker `a1332ef3…` 8.7%).
-- On the device: Stage V (`validate_l2.py`, `decide.py l2 --baseline model`) on 200 held-out
-  graphs (`eval_slice.py sample ... --count 200`), against the previous ranker in the build's
-  descriptor root: every gate passes. The pull request that shipped the model gives the timings.
+- Offline: `uhd_gen evaluate` on the 281 held-out graphs' stored timings: lower mean top-1 regret
+  than static order and than the previous ranker `364c8def…`.
+- On the device: Stage V (`validate_l2.py`, `decide.py l2`) on 200 held-out graphs
+  (`eval_slice.py sample ... --count 200`), once against the previous ranker in the build's
+  descriptor root (`--baseline model`) and once against the native scorer (`--baseline native`,
+  the gfx942 binding removed from a copy of the root): every gate passes both times. The pull
+  request that shipped the model gives the timings.

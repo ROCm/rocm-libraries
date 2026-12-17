@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "364c8def-0f95-41fe-bab5-6ab83dbe9769",
+  "id": "fb08a53c-dd4c-47f9-9719-50ce1dffbc68",
   "name": "Generated UHD",
   "adapter": "tree_data",
   "features_signature": [
@@ -77,23 +77,7 @@
         "revision": "1.0"
       }
     ],
-    "feature_semantics_revision": 2,
-    "x-restamps": [
-      {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 2 feature(s) revision(s) 2-2 changed (graph.flops, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.flops",
-          "graph.nodes[0].flops"
-        ]
-      }
-    ]
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -103,6 +87,6 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "e0133965232f33fb820dcb0b7d765eb8c808d95602902850b461a6654bea6abb"
+    "hash": "d045c75aac3f4aeeeda16c70028a907b8e65ac6e47104ff9cd2cbb46961eee40"
   }
 }

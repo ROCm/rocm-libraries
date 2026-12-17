@@ -175,7 +175,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 ## Models
 
 One trained model (UHD), the L2 `sort_kernel_catalog` kernel ranker
-`c50e154c-f4b4-48cb-9718-b1e9d5c7b32b` (ranks this catalog's kernels and picks the one to run), is
+`b144ba5f-9b88-4ebf-aba8-5c15a162647b` (ranks this catalog's kernels and picks the one to run), is
 bound in the UED for gfx942; other architectures keep the native selector. It is tracked at
 `heuristics/a74a5afb-30c0-41c2-8006-501d2961f808/sort_kernel_catalog/gfx942/tflops/` (the UED id,
 role, arch and metric): `heuristic.uhd.json`, `model.bin.dvc` and `.gitignore` in git, `model.bin`
@@ -212,11 +212,11 @@ one gfx942 device with the 440-entry catalog compiled by CI's COMGR:
   4294967296` sets for this engine, 200 graphs (`--seed 1`), 1800 graphs (`--seed 2`) and 400
   windowed graphs (`--seed 3`, `--keep q.window=local_128 --keep q.window=local_1024`), each
   excluding the earlier ones and with its evaluation slice (a tenth of each regime) held out of
-  training. Every graph of the first and third and half of the second (`--shard 0/2`) were timed.
+  training. Every graph of the three sets (2400) was timed.
 - Every catalog kernel of each graph's cell timed (`uhd_gen generate --collect-only --role
   sort_kernel_catalog`), then trained with `--metric tflops` and an explicit `--feature-signature`
   reading the features above.
-- Validated on the held-out graphs with Stage V (`validate_l2.py` against the native scorer, or
+- Validated on the held-out graphs with Stage V (`validate_l2.py` against the native scorer and
   against the ranker it replaces), then
   installed with `uhd_gen promote`, `model.bin` pushed with `dvc push -r ingestor`, and the id and
   the catalog fingerprint (`tools/catalog_fingerprint.py <this
