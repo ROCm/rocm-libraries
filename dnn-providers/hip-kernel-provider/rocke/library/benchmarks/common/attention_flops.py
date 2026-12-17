@@ -11,25 +11,34 @@ def attended_pairs(
     *,
     causal: bool,
     sliding_window: int = 0,
+    right_bound: int = -1,
+    align: str = "bottom_right",
 ) -> int:
-    """Return logical query/key pairs under right-aligned mask semantics."""
+    """Return logical query/key pairs under ``align`` (``bottom_right`` or
+    ``top_left``) diagonal-band mask semantics.
+
+    ``sliding_window`` (``left``, counting the diagonal; ``0`` = unbounded) and
+    ``right_bound`` (``-1`` = unbounded; overridden to ``0`` when ``causal`` is
+    true and ``right_bound < 0``) match hipDNN / cuDNN band semantics.
+    """
     sq = int(seqlen_q)
     sk = int(seqlen_k)
     window = int(sliding_window)
+    right = 0 if (causal and right_bound < 0) else int(right_bound)
     if sq <= 0 or sk <= 0:
         return 0
-    if not causal and window <= 0:
+    if right < 0 and window <= 0:
         return sq * sk
+    if align not in ("bottom_right", "top_left"):
+        raise ValueError(f"align must be 'bottom_right' or 'top_left', got {align!r}")
 
-    offset = sk - sq
+    offset = sk - sq if align == "bottom_right" else 0
     total = 0
     for qi in range(sq):
-        last = qi + offset if causal else sk - 1
+        diag = qi + offset
+        last = diag + right if right >= 0 else sk - 1
         last = min(sk - 1, max(-1, last))
-        if window > 0:
-            first = max(0, qi + offset - window + 1)
-        else:
-            first = 0
+        first = max(0, diag - window + 1) if window > 0 else 0
         if last >= first:
             total += last - first + 1
     return total

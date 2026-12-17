@@ -26,18 +26,23 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 
 | Module | Contents |
 |---|---|
-| `spec.py` | `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
-| `schema_v1.json` | The same format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
+| `spec.py` | Form A: `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
+| `request_input.py` | Form B: `RequestDoc`, `load_request`, `from_request`, `request_identity`, `request_document`. Passes full rocKE requests directly without tailoring. |
+| `inputs.py` | Unified `load_input` / `load_inputs` accepting Form A specs, Form B request documents, and mixed spec lists. |
+| `schema_v1.json` | The Form A format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
 | `target.py` | The arch (an argument, else `target`, else the device) and CU count (an argument, else `target`, else unset: dispatch resolves it). |
-| `tailor.py` | `tailor(spec)` -> `{"fwd": Tailored, "bwd": Tailored}` (request, scale, declines). |
+| `tailor.py` | `tailor(spec_or_doc)` -> `{"fwd": Tailored, "bwd": Tailored}` (request, scale, declines, filled). |
 | `tailor_fwd.py` | The forward problem as an `AttentionRequest` (see [Forward](#forward)). |
 | `tailor_bwd.py` | The backward problem as an `AttentionBwdRequest` (see [Backward](#backward)). |
-| `explain.py` | `explain(spec)` / `supports(spec)` (and `_fwd` / `_bwd`, and `explain_hipdnn_fwd` / `explain_hipdnn_bwd` for a hipDNN graph): the candidate, path, kernel and kernel id each dispatcher picks, or why every candidate declines. CPU only. |
+| `explain.py` | `explain(spec_or_doc)` / `supports(spec_or_doc)` (and `_fwd` / `_bwd`, and `explain_hipdnn_fwd` / `explain_hipdnn_bwd` for a hipDNN graph): the candidate, path, kernel and kernel id each dispatcher picks, or why every candidate declines. CPU only. |
 | `from_hipdnn.py` | hipDNN `SdpaAttributes` / `SdpaBackwardAttributes` nodes as specs (see [From hipDNN](#from-hipdnn)). |
-| `run.py` | `run(spec)`: launch, check against the float64 reference, time (see [Run it](#run-it)). GPU. |
-| `cli.py` | `rocke-attention-spec validate \| explain \| run`. |
-| `features.py` | Generates [`FEATURES.md`](FEATURES.md), what each arch serves. |
-| `examples/` | Example specs; every one is loaded by the tests, and every one except `softcap_sinks` (no gfx942 / gfx950 forward kernel serves softcap) is run by the GPU tests. |
+| `run.py` | `run(spec_or_doc)`: launch, check against the float64 reference, time (see [Run it](#run-it)). GPU. |
+| `cli.py` | `rocke-attention-spec validate \| explain \| tailor \| run`. |
+| `features.py` | Generates [`FEATURES.md`](FEATURES.md) from Form A specs, showing what each arch serves. |
+| `examples/` | Form A and Form B (`request_*.json`) example files; every one is loaded by the tests, and every one except `softcap_sinks` (no gfx942 / gfx950 forward kernel serves softcap) is run by the GPU tests. |
+The attention benchmark harness (`rocke-attention-bench`) runs spec lists through
+`run()`. Converters turn the older benchmark shape files into spec lists. See
+[benchmarks/specs/](../../benchmarks/specs/README.md).
 
 ## Fields
 
@@ -404,6 +409,31 @@ the offsets). `run` checks every direction it will launch for these before it
 launches any, so a `fwd` + `bwd` spec on a paged cache fails before the
 forward runs. `FEATURES.md` shows what dispatch serves, not what `run` can
 launch.
+
+## Two input forms (Form A vs Form B)
+
+Every entry point (`tailor`, `explain`, `run`, `rocke-attention-spec`, and `rocke-attention-bench`) accepts either form through `inputs.load_input` / `load_inputs`:
+
+- **Form A (minimal spec, `spec.py`)**: describes the mathematical attention problem; rocKE tailors the internal request.
+- **Form B (full request, `request_input.py`)**: supplies the full `AttentionRequest` and/or `AttnBwdRequest` / `AttnBwdUnifiedRequest` directly under `"request"`. rocKE validates and uses it as given: it fills no defaults, forces no `emit_lse`, and derives no FP8 flags. Only unset target fields (`arch` left empty, `num_cus` left at its default) are filled when resolved, and every field filled that way is listed in `filled`.
+
+Bridge between the two forms:
+
+```bash
+rocke-attention-spec tailor examples/train_step.json --arch gfx950 --num-cus 256
+```
+
+`tailor` prints the Form B JSON document for a Form A spec (see `examples/request_train_step.json` and `examples/request_decode_paged.json`). A user can edit that JSON and feed it back into `validate`, `explain`, `run`, or `rocke-attention-bench`.
+
+| Form B key | Meaning |
+|---|---|
+| `schema_version` | `1` |
+| `request.fwd` | `{"type": "AttentionRequest", "scale": <float>, "fields": {...}, "runtime": {...}}`; `mask_type` uses enum member names (`NO_MASK`, `TOP_LEFT_CAUSAL`, `BOTTOM_RIGHT_CAUSAL`, `SLIDING_WINDOW`). |
+| `request.bwd` | `{"type": "AttnBwdRequest" \| "AttnBwdUnifiedRequest", "arch": "...", "algorithm": "auto", "spec_id": "auto", "fields": {...}, "runtime": {...}}`. |
+| `runtime` | Required `seq_lens_q` / `seq_lens_kv` for ragged, paged, THD, or unified requests (validated against request bounds); rejected for dense requests. Optional `layout` (`bshd`/`bhsd`/`ragged`/`paged`/`paged_varlen`) tells `run()` how to pack band-arch requests whose `AttentionRequest.layout` is `"auto"`. |
+| `id`, `label`, `labels`, `inputs` | Optional metadata and data-generation hints (`inputs.seed`), allowed alongside `request`. Mixing `request` with Form A problem fields is an error. |
+
+`request_identity(doc, direction)` hashes `{"form": "request", ...}` and is disjoint from `spec_identity()`. In `rocke_attention_specs/v1` lists, `defaults` apply to Form A entries only; Form B entries are accepted as-is in mixed lists. In `rocke-attention-bench --mode sweep`, sweep pins replace `algorithm`, `spec_id`, `tuning_id`, and `tuning_knobs` on the given Form B request.
 
 ## Why was my spec declined?
 

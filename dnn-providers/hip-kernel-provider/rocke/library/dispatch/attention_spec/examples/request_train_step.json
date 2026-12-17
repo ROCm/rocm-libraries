@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "id": "train_step",
+  "label": "One training step: forward then backward",
+  "request": {
+    "fwd": {
+      "type": "AttentionRequest",
+      "scale": 0.08838834764831843,
+      "fields": {
+        "batch": 4,
+        "nhead_q": 32,
+        "nhead_k": 8,
+        "seqlen_q": 1024,
+        "seqlen_k": 1024,
+        "hdim_q": 128,
+        "hdim_v": 128,
+        "arch": "gfx950",
+        "mask_type": "TOP_LEFT_CAUSAL",
+        "num_cus": 256,
+        "dtype": "bf16",
+        "emit_lse": true
+      }
+    },
+    "bwd": {
+      "type": "AttnBwdRequest",
+      "arch": "gfx950",
+      "fields": {
+        "b": 4,
+        "h_q": 32,
+        "h_k": 8,
+        "h_v": 8,
+        "s_q": 1024,
+        "s_kv": 1024,
+        "d_qk": 128,
+        "d_v": 128,
+        "dtype": "bf16",
+        "strides": {
+          "dk": [
+            1048576,
+            128,
+            1024,
+            1
+          ],
+          "do": [
+            4194304,
+            128,
+            4096,
+            1
+          ],
+          "dq": [
+            4194304,
+            128,
+            4096,
+            1
+          ],
+          "dv": [
+            1048576,
+            128,
+            1024,
+            1
+          ],
+          "k": [
+            1048576,
+            128,
+            1024,
+            1
+          ],
+          "o": [
+            4194304,
+            128,
+            4096,
+            1
+          ],
+          "q": [
+            4194304,
+            128,
+            4096,
+            1
+          ],
+          "v": [
+            1048576,
+            128,
+            1024,
+            1
+          ]
+        },
+        "right_bound": 0,
+        "bottom_right": true,
+        "scale": 0.08838834764831843,
+        "num_cus": 256
+      }
+    }
+  }
+}
