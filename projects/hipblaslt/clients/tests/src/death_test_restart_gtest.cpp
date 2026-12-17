@@ -5,6 +5,8 @@
 // hipblaslt-test by name, with its directory on PATH, argv[0] has no directory
 // in it, and the death tests must still find the binary.
 
+#include "hipblaslt_data.hpp"
+
 #include <gtest/gtest.h>
 
 #include <cerrno>
@@ -28,11 +30,15 @@ extern char** environ;
 
 namespace
 {
-    // Runs only in the copy that smoke_DeathTestsRunWhenStartedByBareName starts.
+    // Runs only in the copy that smoke_DeathTestsRunWhenStartedByBareName starts,
+    // which gets a --data path with "/./" in it. The death test's process exits 1
+    // if it fell back to the default data file instead.
     TEST(DeathTestRestart, DISABLED_DeathTestChildStarts)
     {
         GTEST_FLAG_SET(death_test_style, "threadsafe");
-        EXPECT_EXIT(std::exit(0), ::testing::ExitedWithCode(0), "");
+        EXPECT_EXIT(std::exit(HipBlasLt_TestData::get_filename().find("/./") == std::string::npos),
+                    ::testing::ExitedWithCode(0),
+                    "");
     }
 
     TEST(DeathTestRestart, smoke_DeathTestsRunWhenStartedByBareName)
@@ -41,12 +47,28 @@ namespace
         const auto      exe = std::filesystem::read_symlink("/proc/self/exe", ec);
         ASSERT_FALSE(ec) << ec.message();
 
+        // The copy registers every data-driven test before it applies the
+        // filter, so it needs the data file this process reads. It gets that
+        // file under a second spelling, so its death test can tell the --data
+        // option apart from the default file.
+        if(HipBlasLt_TestData::get_filename() == "/dev/stdin")
+            GTEST_SKIP() << "the test data came from standard input, which can't be read again";
+        const auto data = std::filesystem::absolute(HipBlasLt_TestData::get_filename(), ec);
+        ASSERT_FALSE(ec) << ec.message();
+        std::string dataFile = (data.parent_path() / "." / data.filename()).string();
+
         // No directory holds a file of this name, so the outcome does not depend
         // on the working directory.
         std::string bareName     = "hipblaslt-test-started-by-bare-name";
+        std::string dataOption   = "--data";
         std::string alsoDisabled = "--gtest_also_run_disabled_tests";
         std::string filter       = "--gtest_filter=DeathTestRestart.DISABLED_DeathTestChildStarts";
-        char*       argv[]       = {bareName.data(), alsoDisabled.data(), filter.data(), nullptr};
+        char*       argv[]       = {bareName.data(),
+                                    dataOption.data(),
+                                    dataFile.data(),
+                                    alsoDisabled.data(),
+                                    filter.data(),
+                                    nullptr};
 
         // The GTEST_ variables include CI's sharding, which could assign the
         // child's one test to another shard.
