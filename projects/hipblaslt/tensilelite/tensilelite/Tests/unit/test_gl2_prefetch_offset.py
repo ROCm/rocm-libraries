@@ -748,6 +748,7 @@ def _make_kernel(cfg):
     kernel = {
         "ProblemType": {
             "UseScaleAlphaVec": 0,
+            "FusedA2A": "Disabled",
             "Batched": cfg.batched,
             "StridedBatched": cfg.batched,
             "IndicesBatch": [2] if cfg.batched else [],

@@ -7,10 +7,19 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Added
 
 * gfx1251 support.
+* Added virtual shared memory as a fallback option in `rocprim::device_reduce_by_key` when it exceeds shared memory capacity.
+* Added support for partial `rocprim::warp_scan::inclusive_scan`, `rocprim::warp_scan::exclusive_scan` and `rocprim::warp_scan::scan`.
+* Added `rocprim::warp_scan::scan` variant without initial value.
+* Added support for predicated `rocprim::device_transform`.
+* Added support for nullary transform `rocprim::device_generate`.
 
 ### Changed
 
 * Temporary storage size now includes padding so its pointers are aligned.
+
+### Optimizations
+
+* Reduced branching in `device_search` and `device_find_end`.
 
 ### Resolved issues
 

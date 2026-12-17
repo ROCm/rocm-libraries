@@ -26,6 +26,7 @@ target_sources(tensilelite-host
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes_BFloat16.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes_BFloat6.hpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes_ComplexLowPrecision.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes_E5M3.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes_E8.hpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tensile/DataTypes_Float4.hpp"

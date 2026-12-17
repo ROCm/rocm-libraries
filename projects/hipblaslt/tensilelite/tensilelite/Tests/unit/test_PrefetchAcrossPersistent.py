@@ -467,6 +467,7 @@ _CLASSIC_KERNEL_BASE = {
     "GuaranteeNoPartialA": False,
     "GuaranteeNoPartialB": False,
     "HalfPLR": 0,
+    "_HalfPLR": 0,
     "NoTailLoop": False,
     "PrefetchGlobalRead": 2,
     "PrefetchGL2": 0,
@@ -519,11 +520,14 @@ def _setup_new_tile_tdm_kernel(prefetch_across_persistent=1, **overrides):
 
 def _pap_wrapper_kernel(**overrides):
     overrides.setdefault("TileProcessingStrategy", "StreamK")
-    return _classic_kernel(
+    kernel = _classic_kernel(
         PrefetchAcrossPersistent=1,
         SpaceFillingAlgo=[],
         **overrides,
     )
+    # Off UseLoopModel the derived value is the request; the scaffold reads the former.
+    kernel["_HalfPLR"] = kernel["HalfPLR"]
+    return kernel
 
 
 def _tensor_parameters(*, with_mx=False, with_metadata=False):
@@ -1555,7 +1559,10 @@ def test_default_grouping_is_not_rejected():
     assert tdmPapRejectReason(_ks(fuse=0)) is None
 
 
-@pytest.mark.parametrize("decline", [{"NumWaves": 1}, {"TDMSplit": True},
+# The split is not a decline: `TDMSplitA`/`TDMSplitB` are per operand, so a split alone leaves
+# the row standing and its set still shares -- `test_scale_less_types_share_nothing` covers the
+# case that does collapse.
+@pytest.mark.parametrize("decline", [{"NumWaves": 1},
                                      {"UseSubtileImpl": True}, {"TDMInst": 1}])
 def test_declined_grouping_answers_with_the_fallback(decline):
     """A grouping TDMFuse asked for but the predicates declined shares nothing."""
@@ -2475,8 +2482,12 @@ def test_cluster_pap_hands_off_the_prefetch_bank_across_the_cluster(
 def test_pap_local_split_u_reduction_follows_the_compute_banks(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, wave_group):
     """PAP's next-tile banks are live during the epilogue, so the LocalSplitU
-    reduction is based past them instead of at LDS 0."""
-    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1)
+    reduction is based past them instead of at LDS 0.
+
+    The LDS this needs is over 32 KiB, which turns the store batch limit off by default and lets the epilogue grow
+    the register pool past what the workgroup gets on gfx1250 (Occupancy limit with 8 waves), so the batch is capped
+    at 16 elements."""
+    common = dict(mi=_MI_W4[:-2] + wave_group, PrefetchAcrossPersistent=1, NumElementsPerBatchStore=16)
     ref, _ = _derive(gfx1250_iim, assembler, capsys, **common)
     sol, asm = _emit_asm(gfx1250_iim, assembler, LocalSplitU=2, WorkGroup=[16, 16, 2], **common)
     assert sol.get("Valid") and asm, capsys.readouterr().out
