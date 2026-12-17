@@ -9,10 +9,11 @@ copies and reads back, so the same buffer_loads can fill the operand VGPRs
 without the LDS round trip.
 
 Block addresses on the pre-shuffled tensor:
-  tile row block  -> blockRow * 16 * StrideA0I   (one block row holds 16 rows); wave w owns
-                     blocks [w * tilesPerWave, (w + 1) * tilesPerWave), except under the "modtile"
+  tile row block  -> blockRow * 16 * StrideA0I   (one block row holds 16 rows); the wave at M position
+                     w owns blocks [w * tilesPerWave, (w + 1) * tilesPerWave), except under the "modtile"
                      ownership of an odd tile count, where it owns tilesPerWave - 1 blocks from
-                     w * (tilesPerWave - 1) and the mod block at W * (tilesPerWave - 1) + w
+                     w * (tilesPerWave - 1) and the mod block at W * (tilesPerWave - 1) + w.  Waves along
+                     N at the same M position load the same blocks into their own registers.
   K window        -> window * mmaTileBytes
   half of a tile  -> half * wavefrontSize * 16
 
@@ -126,7 +127,7 @@ def _emitWaveRowBlocks(writer, module, kernel, regs: DtvAOffsets, modTile: bool)
     return None
   numTiles = len(regs.voffsets)
   waveRow = writer.vgprPool.checkOut(1, tag="initDtvOffsets_waveRow")
-  # M waves are the fastest wave index, as in the LDS read partition of A.
+  # M waves are the fastest wave index, as in the LDS read partition of A, so the mask drops the N position.
   module.add(VLShiftRightB32(dst=vgpr(waveRow), shiftHex=hex(kernel["WavefrontSize"].bit_length() - 1),
                              src=vgpr("Serial"), comment="A DTV: wave id"))
   module.add(VAndB32(dst=vgpr(waveRow), src0=hex(numWavesM - 1), src1=vgpr(waveRow),

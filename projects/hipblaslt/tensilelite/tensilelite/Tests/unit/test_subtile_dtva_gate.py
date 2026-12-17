@@ -25,7 +25,6 @@ _PGR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1, 2 or 3"
 _PLR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1, 2 or 3"
 _DUAL_PERIOD = "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
 _PAP = "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
-_WAVES_N = "UseSubtileImpl=1 DirectToVgprA requires MIWaveGroup[1] == 1"
 _POW2_WAVES = "UseSubtileImpl=1 DirectToVgprA requires a power-of-two number of waves along M"
 _DYNAMIC_SK = "UseSubtileImpl=1 DirectToVgprA supports only the static-grid StreamK (StreamK 3)"
 _LSU = "UseSubtileImpl=1 DirectToVgprA is not supported with LocalSplitU>1"
@@ -79,8 +78,8 @@ _REFUSALS = {
     "dual-period": (dict(dualPeriod=True), _DUAL_PERIOD),
     "pap": (dict(PrefetchAcrossPersistent=1), _PAP),
     "pap-derived": (dict(_PrefetchAcrossPersistentEnabled=True), _PAP),
-    "waves-n": (dict(MIWaveGroup=[2, 2]), _WAVES_N),
     "waves-m-3": (dict(MIWaveGroup=[3, 1]), _POW2_WAVES),
+    "waves-m-3-with-n-waves": (dict(MIWaveGroup=[3, 2]), _POW2_WAVES),
     "streamk-dynamic": (dict(StreamK=4), _DYNAMIC_SK),
     "streamk-hybrid": (dict(StreamK=5), _DYNAMIC_SK),
     "local-split-u": (dict(LocalSplitU=2), _LSU),
@@ -118,6 +117,13 @@ def test_depthu_128_is_only_the_dual_period_schedule_which_is_refused():
 @pytest.mark.parametrize("tileM", [1, 2, 3, 4, 5])
 def test_any_tile_count_and_power_of_two_waves_are_accepted(waveM, tileM):
     assert _refusal(MIWaveGroup=[waveM, 1], MIWaveTile=[tileM, 2]) is None
+
+
+# Waves along N at the same M position load the same A rows, so any N wave count is accepted.
+@pytest.mark.parametrize("waveM", [1, 2, 4])
+@pytest.mark.parametrize("waveN", [2, 3, 4])
+def test_waves_along_n_are_accepted(waveM, waveN):
+    assert _refusal(MIWaveGroup=[waveM, waveN]) is None
 
 
 @pytest.mark.parametrize("tileM", [1, 2, 3, 5])
@@ -164,8 +170,7 @@ def test_reasons_are_reported_in_a_fixed_order():
         (_PLR, dict(PrefetchLocalRead=1)),
         (_DUAL_PERIOD, dict(dualPeriod=False)),
         (_PAP, dict(PrefetchAcrossPersistent=0)),
-        (_WAVES_N, dict(MIWaveGroup=[3, 1])),
-        (_POW2_WAVES, dict(MIWaveGroup=[2, 1])),
+        (_POW2_WAVES, dict(MIWaveGroup=[2, 2])),
         (_LSU, dict(LocalSplitU=1)),
         # A persistent kernel resolves GlobalSplitU to 0 itself, so it skips the GlobalSplitU reason.
         (_GSU, dict(GlobalSplitU=1, StreamK=4)),
@@ -247,7 +252,6 @@ def test_pgr3_adds_a_third_lds_buffer_of_b_and_the_scales_only(gp_gfx950, gfx950
 _SOLUTION_REFUSALS = {
     "dtvb": (dict(DirectToVgprB=True), _DTVB),
     "plr-0": (dict(PrefetchLocalRead=0), _PLR),
-    "waves-n": (dict(mi=[16, 16, 128, 1, 1, 2, 2, 2, 2]), _WAVES_N),
     "depthu-128-is-dual-period": (dict(depthU=128, PrefetchGlobalRead=2, mi=[16, 16, 128, 1, 1, 3, 2, 2, 1]), _DEPTHU),
 }
 
@@ -284,6 +288,31 @@ def test_odd_and_single_tiles_along_m_are_valid(gp_gfx950, gfx950_iim, assembler
     assert sol["Valid"], out
     assert (sol["MacroTile0"], sol["MacroTile1"]) == macroTile
     assert sol["DirectToVgprA"] is True
+
+
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+@pytest.mark.parametrize("mi, macroTile", [
+    ([16, 16, 128, 1, 1, 2, 2, 1, 2], (32, 64)),
+    ([16, 16, 128, 1, 1, 2, 2, 2, 2], (64, 64)),
+    ([16, 16, 128, 1, 1, 2, 2, 4, 2], (128, 64)),
+    ([16, 16, 128, 1, 1, 3, 1, 2, 2], (96, 32)),
+    ([16, 16, 128, 1, 1, 1, 1, 1, 4], (16, 64)),
+], ids=["WG1x2", "WG2x2", "WG4x2", "WG2x2-modtile", "WG1x4"])
+def test_waves_along_n_are_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, mi, macroTile):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, mi=mi)
+    assert sol["Valid"], out
+    assert (sol["MacroTile0"], sol["MacroTile1"]) == macroTile
+    assert sol["DirectToVgprA"] is True
+
+
+def test_direct_to_vgpr_a_skips_the_lds_global_read_checks_of_a(gp_gfx950, gfx950_iim, assembler, capsys):
+    # MT16x64 on 1x4 waves: the cooperative LDS global read of A hits the subtile GR K-partition bug, the direct one has none.
+    mi = [16, 16, 128, 1, 1, 1, 1, 1, 4]
+    sol, out = _solve(gfx950_iim, assembler, capsys, mi=mi)
+    assert sol["Valid"], out
+    sta, out = _solve(gfx950_iim, assembler, capsys, mi=mi, DirectToVgprA=False)
+    assert sta["Valid"] is False
+    assert "K-partition bug on tensor A" in out
 
 
 @pytest.mark.parametrize("asem", [128, 256])

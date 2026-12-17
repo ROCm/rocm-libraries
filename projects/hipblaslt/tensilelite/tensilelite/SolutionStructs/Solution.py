@@ -1251,7 +1251,8 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
     Only the subset the emitters implement is accepted: pre-shuffled MXFP8 A on gfx950, TN, MI 16x16x128,
     DepthU 256, 512 or 1024 as a single DepthU per K iteration, PrefetchGlobalRead of 1, 2 or 3, PrefetchLocalRead
     of 1, 2 or 3 (A has no local reads, so it only deepens B and the scales), any MIWaveTile[0] with a
-    power-of-two number of M waves and none along N, a K tail of whole 128-K windows, and static-grid
+    power-of-two number of M waves and any number along N (waves at the same M position load the same A
+    rows into their own registers), a K tail of whole 128-K windows, and static-grid
     StreamK or persistent data-parallel kernels (which resolve GlobalSplitU to 0 themselves), but no
     LocalSplitU, GlobalSplitU, dynamic or hybrid work assignment. B and the scales never load directly into VGPRs. Everything else is refused with its own reason rather than
     accepted and ignored.
@@ -1291,8 +1292,6 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
         return "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
     if _prefetchAcrossPersistentEnabled(state):
         return "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
-    if state["MIWaveGroup"][1] != 1:
-        return "UseSubtileImpl=1 DirectToVgprA requires MIWaveGroup[1] == 1 (no waves along N)"
     waveM = state["MIWaveGroup"][0]
     if waveM & (waveM - 1) != 0:
         return "UseSubtileImpl=1 DirectToVgprA requires a power-of-two number of waves along M"

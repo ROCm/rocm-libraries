@@ -83,11 +83,11 @@ def _writer(modTile=None):
     return SimpleNamespace(vgprPool=_Pool(40), sgprPool=_Pool(60), states=states, db={"AssertOnSgprOverflow": False})
 
 
-def _init(numWavesM=2, numTiles=2, soffsets=None, writer=None):
+def _init(numWavesM=2, numTiles=2, soffsets=None, writer=None, numWavesN=1):
     writer = writer or _writer()
     tileInfo = SimpleNamespace(mmaTileShape=[16, 128], localMMATileGrid=[numTiles, 2])
     regs = DtvAOffsets(voffsets=[10 + t for t in range(numTiles)], soffsets=soffsets or {})
-    kernel = {"WavefrontSize": WAVEFRONT, "MIWaveGroup": [numWavesM, 1]}
+    kernel = {"WavefrontSize": WAVEFRONT, "MIWaveGroup": [numWavesM, numWavesN]}
     module = initDtvOffsets(writer, kernel, tileInfo, regs)
     return [str(inst).strip() for inst in module.flatitems()]
 
@@ -124,6 +124,18 @@ def test_init_of_several_waves_keeps_the_wave_id_arithmetic():
     lines = _init(numWavesM=4)
     assert any(line.startswith("v_lshrrev_b32") for line in lines)
     assert any("v_and_b32" in line and ", 0x3, " in line for line in lines)
+
+
+@pytest.mark.parametrize("numWavesM", [1, 2, 4])
+@pytest.mark.parametrize("numWavesN", [2, 4])
+def test_init_is_the_same_for_every_wave_count_along_n(numWavesM, numWavesN):
+    # M waves are the fastest wave index, so the mask keeps the M position and waves along N load the same rows.
+    assert _init(numWavesM=numWavesM, numWavesN=numWavesN) == _init(numWavesM=numWavesM)
+
+
+def test_init_under_the_modtile_ownership_is_the_same_for_waves_along_n():
+    withN = _init(numWavesM=2, numTiles=3, writer=_writer(modTile=(2, 3)), numWavesN=2)
+    assert withN == _init(numWavesM=2, numTiles=3, writer=_writer(modTile=(2, 3)))
 
 
 def test_init_sets_each_soffset_constant_once():
