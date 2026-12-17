@@ -704,9 +704,29 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/0254c8bbfe0d47d2356a662ceb74caa540ae56d381b651c9deee2572efac31aa",
+    "selector_revision": "generic-untuned-v1/0bde0c85d70bc91296ebc582233f62c354e92912d8a220c16564efbef3cd5526",
     "codegen_revision": "generic-codegen-v1/248c14a786f93b2f74d31a132cf3074705348cda4fdf75640c6d9050b92b53c2",
-    "feature_semantics_revision": 2
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/0254c8bbfe0d47d2356a662ceb74caa540ae56d381b651c9deee2572efac31aa",
+        "to": "generic-untuned-v1/0bde0c85d70bc91296ebc582233f62c354e92912d8a220c16564efbef3cd5526",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "`rankers` changed",
+            "rule": null,
+            "count": 1
+          }
+        ],
+        "reason": "Only sibling-arch entries in rankers.tflops changed when merging parallel per-arch CDNA L2 ranker packets; this arch's own L2 ranker, kernels, KMDs, UMDs, knobs, and dispatches are bit-for-bit identical to the Stage-V-validated training selector document.",
+        "unproven": [
+          "1 change(s) in 1 group(s) are not covered by a rule of this tool"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {
