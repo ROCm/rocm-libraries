@@ -47,6 +47,11 @@ namespace hipdnn {
 // MIOPEN_LOG_LEVEL hides errors.
 bool IsAvailable();
 
+// Checks HIP stream capture before first-time hipDNN backend initialization so
+// a cold capture fails with miopenStatusUnsupportedOp instead of calling
+// fe::createHipdnnHandle() during capture. Returns nullopt when available.
+std::optional<miopenStatus_t> EnsureAvailableForCall(miopenHandle_t handle);
+
 // Drops whatever hipDNN state was created for this MIOpen handle. Called from
 // the miopenDestroy stub on both routes, because a handle can be destroyed after
 // MIOPEN_DISABLE_HIPDNN_FOR took its entry points back off the hipDNN path.
@@ -277,6 +282,68 @@ AcquireGraphWith(Cache& cache,
 // `ensureWorkspace(bytes)` returns a buffer owned by the handle or null, `execute` runs the
 // graph on the given workspace, `recordEnd` marks the end of the work and returns whether it
 // worked, and `failureOf` turns what hipDNN returned into a recorded failure, or nullopt.
+// Reusable state machine for HandleState's workspace buffer, split out so host
+// unit tests can exercise capture pinning and retired-buffer retention directly.
+struct WorkspaceBufferState
+{
+    void* buffer          = nullptr;
+    size_t size           = 0;
+    bool pinnedForCapture = false;
+    std::vector<void*> retiredCaptureBuffers;
+
+    template <typename Alloc, typename SyncOld, typename Free>
+    bool Ensure(size_t bytes, bool capturing, Alloc&& alloc, SyncOld&& syncOld, Free&& freeFn)
+    {
+        if(bytes <= size && (bytes == 0 || buffer != nullptr))
+        {
+            if(capturing && bytes > 0)
+                pinnedForCapture = true;
+            return true;
+        }
+        if(capturing)
+            return false;
+
+        void* grown = alloc(bytes);
+        if(grown == nullptr)
+            return false;
+
+        if(buffer != nullptr)
+        {
+            if(pinnedForCapture)
+            {
+                // Keep buffers referenced by earlier captured graphs alive until miopenDestroy.
+                retiredCaptureBuffers.push_back(buffer);
+                pinnedForCapture = false;
+            }
+            else
+            {
+                syncOld();
+                freeFn(buffer);
+            }
+        }
+        buffer = grown;
+        size   = bytes;
+        return true;
+    }
+
+    template <typename SyncOld, typename Free>
+    void Destroy(SyncOld&& syncOld, Free&& freeFn)
+    {
+        if(buffer != nullptr || !retiredCaptureBuffers.empty())
+            syncOld();
+        if(buffer != nullptr)
+        {
+            freeFn(buffer);
+            buffer = nullptr;
+            size   = 0;
+        }
+        for(void* retired : retiredCaptureBuffers)
+            freeFn(retired);
+        retiredCaptureBuffers.clear();
+        pinnedForCapture = false;
+    }
+};
+
 template <typename Prepare,
           typename QueryWorkspace,
           typename OnFallback,
@@ -287,6 +354,7 @@ template <typename Prepare,
 miopenStatus_t RunGraphWith(std::mutex& mutex,
                             void* callerWorkspace,
                             size_t callerWorkspaceSize,
+                            bool capturing,
                             Prepare&& prepare,
                             QueryWorkspace&& queryWorkspace,
                             OnFallback&& onFallback,
@@ -308,17 +376,27 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
     if(needed > 0 &&
        (callerWorkspace == nullptr || callerWorkspaceSize < static_cast<size_t>(needed)))
     {
-        const size_t provided = callerWorkspace == nullptr ? size_t{0} : callerWorkspaceSize;
-        onFallback(provided, static_cast<size_t>(needed));
+        if(!capturing)
+        {
+            const size_t provided = callerWorkspace == nullptr ? size_t{0} : callerWorkspaceSize;
+            onFallback(provided, static_cast<size_t>(needed));
+        }
         workspace = ensureWorkspace(static_cast<size_t>(needed));
         if(workspace == nullptr)
+        {
+            if(capturing)
+                return RecordFailure(
+                    miopenStatusUnsupportedOp,
+                    "cannot grow the hipDNN workspace buffer during HIP stream capture; "
+                    "pass a large enough workspace or run a warm-up call before capture");
             return RecordFailure(miopenStatusAllocFailed, "hipDNN workspace allocation failed");
+        }
     }
 
     const auto executed = CallInsideHipdnn([&] { return execute(workspace); });
-    // Recorded even when execute failed, because it may have queued work first, so it comes
-    // before the failure is reported.
-    const bool recorded = recordEnd();
+    // Skip recording lastWork during capture so we do not inject wrapper-internal
+    // event nodes into the user's captured graph.
+    const bool recorded = capturing ? true : recordEnd();
     if(const auto failure = FailureOfGuardedCall(executed, failureOf))
         return *failure;
     if(!recorded)
@@ -328,6 +406,37 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
 
     ClearForwardedFailure();
     return miopenStatusSuccess;
+}
+
+template <typename Prepare,
+          typename QueryWorkspace,
+          typename OnFallback,
+          typename EnsureWorkspace,
+          typename Execute,
+          typename RecordEnd,
+          typename FailureOf>
+miopenStatus_t RunGraphWith(std::mutex& mutex,
+                            void* callerWorkspace,
+                            size_t callerWorkspaceSize,
+                            Prepare&& prepare,
+                            QueryWorkspace&& queryWorkspace,
+                            OnFallback&& onFallback,
+                            EnsureWorkspace&& ensureWorkspace,
+                            Execute&& execute,
+                            RecordEnd&& recordEnd,
+                            FailureOf&& failureOf)
+{
+    return RunGraphWith(mutex,
+                        callerWorkspace,
+                        callerWorkspaceSize,
+                        /*capturing=*/false,
+                        std::forward<Prepare>(prepare),
+                        std::forward<QueryWorkspace>(queryWorkspace),
+                        std::forward<OnFallback>(onFallback),
+                        std::forward<EnsureWorkspace>(ensureWorkspace),
+                        std::forward<Execute>(execute),
+                        std::forward<RecordEnd>(recordEnd),
+                        std::forward<FailureOf>(failureOf));
 }
 
 template <typename Prepare,

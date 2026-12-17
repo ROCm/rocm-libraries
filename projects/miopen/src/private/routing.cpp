@@ -423,15 +423,16 @@ Route Dispatch(const char* entryPoint)
     RouteDecision decision = ResolveRouteWithReason(
         mode, entryPoint, DefaultForwardingSet(), GetDisabledSet(), /*hipdnnAvailable=*/true);
 
-    // Probed here rather than passed in, so a process that forwards nothing never
-    // loads the hipDNN backend and never prints its diagnostics.
-    if(decision.reason == RouteReason::InForwardingSet && !hipdnn::IsAvailable())
-        decision.reason = RouteReason::HipdnnUnavailable;
-
     // Once per entry point, not once per call: the dispatch macro caches the
-    // result, so this costs nothing in a hot loop.
+    // result, so this costs nothing in a hot loop. Only probe availability here
+    // when emitting the trace line; otherwise the forwarded call checks HIP
+    // stream capture before loading the backend so cold capture fails cleanly.
     if(RouteTraceEnabled())
+    {
+        if(decision.reason == RouteReason::InForwardingSet && !hipdnn::IsAvailable())
+            decision.reason = RouteReason::HipdnnUnavailable;
         ReportRouteDecision(entryPoint, mode, decision, std::cerr);
+    }
 
     return decision.route;
 }

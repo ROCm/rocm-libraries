@@ -242,6 +242,14 @@ What changes when a call is forwarded
   Batch normalization functions have no workspace argument, so every forwarded batch normalization
   call that needs scratch uses that handle-owned buffer without warning. That memory does not come
   from the allocator set with ``miopenSetAllocator``.
+* **HIP graph capture.** Run a warm-up call for every handle and shape before calling
+  ``hipStreamBeginCapture`` (including any call that uses the handle-owned workspace or batch
+  normalization scratch). Cold handles, uncached plans, un-warmed engines without native
+  graph-capture support, and workspace growth during capture fail with
+  ``miopenStatusUnsupportedOp`` instead of invalidating the capture. Handle-owned buffers used in a
+  captured graph are kept alive until ``miopenDestroy`` even if a later call grows the buffer.
+  Ensure any earlier eager work on the handle completes before replaying a captured graph, and do
+  not replay two captured graphs created on the same handle concurrently on different streams.
 * **Device.** A forwarded call runs on the GPU the handle was created on, as MIOpen's own calls
   do, whichever GPU is current when you make the call. This holds for a handle with no stream or
   on the default stream (``hipStreamLegacy`` or ``hipStreamPerThread``). A handle with any other

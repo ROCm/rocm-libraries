@@ -1785,6 +1785,139 @@ TEST_P(CPU_WrapperRoutingReentry_NONE, RunGraphCallsOnFallbackOnlyWhenCallerWork
     EXPECT_EQ(fallbackCalls, 2);
 }
 
+TEST_P(CPU_WrapperRoutingReentry_NONE, WorkspaceBufferRetainsCapturePinnedBuffersUntilDestroy)
+{
+    hipdnn::WorkspaceBufferState state;
+    uintptr_t nextAddr = 0x10000;
+    int allocs         = 0;
+    int syncs          = 0;
+    std::vector<void*> freed;
+
+    const auto alloc = [&](size_t) -> void* {
+        ++allocs;
+        void* p = reinterpret_cast<void*>(nextAddr);
+        nextAddr += 0x10000;
+        return p;
+    };
+    const auto sync = [&] { ++syncs; };
+    const auto free = [&](void* p) { freed.push_back(p); };
+
+    // Initial non-capturing allocation of 1024 bytes -> P1.
+    ASSERT_TRUE(state.Ensure(1024, /*capturing=*/false, alloc, sync, free));
+    void* const p1 = state.buffer;
+    EXPECT_EQ(allocs, 1);
+    EXPECT_FALSE(state.pinnedForCapture);
+
+    // Capturing reuse within 1024 bytes: zero alloc/sync/free, pins P1.
+    ASSERT_TRUE(state.Ensure(512, /*capturing=*/true, alloc, sync, free));
+    EXPECT_EQ(state.buffer, p1);
+    EXPECT_EQ(allocs, 1);
+    EXPECT_EQ(syncs, 0);
+    EXPECT_TRUE(freed.empty());
+    EXPECT_TRUE(state.pinnedForCapture);
+
+    // Capturing growth above 1024 bytes: fails without touching alloc/sync/free.
+    EXPECT_FALSE(state.Ensure(2048, /*capturing=*/true, alloc, sync, free));
+    EXPECT_EQ(state.buffer, p1);
+    EXPECT_EQ(allocs, 1);
+    EXPECT_EQ(syncs, 0);
+    EXPECT_TRUE(freed.empty());
+
+    // Non-capturing growth to 2048 bytes: retains P1 in retiredCaptureBuffers instead of freeing.
+    ASSERT_TRUE(state.Ensure(2048, /*capturing=*/false, alloc, sync, free));
+    void* const p2 = state.buffer;
+    EXPECT_NE(p2, p1);
+    EXPECT_EQ(allocs, 2);
+    EXPECT_EQ(syncs, 0);
+    EXPECT_TRUE(freed.empty());
+    ASSERT_EQ(state.retiredCaptureBuffers.size(), 1u);
+    EXPECT_EQ(state.retiredCaptureBuffers[0], p1);
+    EXPECT_FALSE(state.pinnedForCapture);
+
+    // Non-capturing growth to 4096 bytes while P2 was never captured: syncs and frees P2
+    // immediately.
+    ASSERT_TRUE(state.Ensure(4096, /*capturing=*/false, alloc, sync, free));
+    void* const p3 = state.buffer;
+    EXPECT_EQ(syncs, 1);
+    ASSERT_EQ(freed.size(), 1u);
+    EXPECT_EQ(freed[0], p2);
+
+    // Destroy syncs once and frees both P3 and retained P1.
+    state.Destroy(sync, free);
+    EXPECT_EQ(syncs, 2);
+    ASSERT_EQ(freed.size(), 3u);
+    EXPECT_EQ(freed[1], p3);
+    EXPECT_EQ(freed[2], p1);
+    EXPECT_EQ(state.buffer, nullptr);
+    EXPECT_TRUE(state.retiredCaptureBuffers.empty());
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE,
+       RunGraphUnderCaptureSkipsRecordEndAndRejectsGrowthWithUnsupportedOp)
+{
+    const graph_steps::SilencedStderr silenced;
+    std::mutex mutex;
+    int fallbackWarnings = 0;
+    int recordedEnds     = 0;
+    int executions       = 0;
+
+    // Pre-warmed buffer fits during capture: runs execute, skips warning and skips recordEnd.
+    const miopenStatus_t okStatus = hipdnn::RunGraphWith(
+        mutex,
+        nullptr,
+        0,
+        /*capturing=*/true,
+        []() -> std::optional<miopenStatus_t> { return std::nullopt; },
+        [](int64_t& out) {
+            out = 1024;
+            return 0;
+        },
+        [&](size_t, size_t) { ++fallbackWarnings; },
+        [](size_t) -> void* { return reinterpret_cast<void*>(0x2000); },
+        [&](void*) {
+            ++executions;
+            return 0;
+        },
+        [&] {
+            ++recordedEnds;
+            return true;
+        },
+        graph_steps::FailureOf);
+    EXPECT_EQ(okStatus, miopenStatusSuccess);
+    EXPECT_EQ(executions, 1);
+    EXPECT_EQ(fallbackWarnings, 0);
+    EXPECT_EQ(recordedEnds, 0);
+
+    // Buffer too small during capture: returns miopenStatusUnsupportedOp without executing or
+    // warning.
+    const miopenStatus_t failStatus = hipdnn::RunGraphWith(
+        mutex,
+        nullptr,
+        0,
+        /*capturing=*/true,
+        []() -> std::optional<miopenStatus_t> { return std::nullopt; },
+        [](int64_t& out) {
+            out = 2048;
+            return 0;
+        },
+        [&](size_t, size_t) { ++fallbackWarnings; },
+        [](size_t) -> void* { return nullptr; },
+        [&](void*) {
+            ++executions;
+            return 0;
+        },
+        [&] {
+            ++recordedEnds;
+            return true;
+        },
+        graph_steps::FailureOf);
+    EXPECT_EQ(failStatus, miopenStatusUnsupportedOp);
+    EXPECT_EQ(executions, 1);
+    EXPECT_EQ(fallbackWarnings, 0);
+    EXPECT_EQ(recordedEnds, 0);
+    hipdnn::ClearForwardedFailure();
+}
+
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingReentry_NONE, ::testing::Values(0));
 
 // ---------------------------------------------------------------------------

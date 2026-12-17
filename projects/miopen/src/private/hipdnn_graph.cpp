@@ -93,6 +93,7 @@ uint64_t NextHandleStateId()
 // Constant-initialized flag so ReleaseHandle takes no locks and allocates no maps
 // in processes that never forwarded a call.
 std::atomic<bool> g_hasForwardingState{false};
+std::atomic<bool> g_backendInitialized{false};
 
 // Everything hipDNN needs that is tied to one MIOpen handle. Reusing one
 // workspace across calls is safe only because the calls are ordered under
@@ -107,8 +108,7 @@ struct HandleState
     // instead of the old stream, which the caller may have destroyed.
     hipEvent_t lastWork   = nullptr;
     bool lastWorkRecorded = false;
-    void* workspace       = nullptr;
-    size_t workspaceSize  = 0;
+    WorkspaceBufferState workspaceBuffer;
     // Protected by PlanMutex(): stops an in-flight AcquireGraph from inserting
     // a plan after ReleaseHandle erased this handle's entries.
     bool released = false;
@@ -119,34 +119,32 @@ struct HandleState
         ScopedDevice scopedDevice;
         if(device >= 0)
             static_cast<void>(scopedDevice.Set(device));
-        if(workspace != nullptr)
-        {
-            // Wait for queued work using the handle-owned workspace before freeing it.
-            if(lastWork != nullptr && lastWorkRecorded)
-                static_cast<void>(hipEventSynchronize(lastWork));
-            static_cast<void>(hipFree(workspace));
-        }
+        workspaceBuffer.Destroy(
+            [&] {
+                if(lastWork != nullptr && lastWorkRecorded)
+                    static_cast<void>(hipEventSynchronize(lastWork));
+            },
+            [](void* ptr) { static_cast<void>(hipFree(ptr)); });
         if(lastWork != nullptr)
             static_cast<void>(hipEventDestroy(lastWork));
     }
 
-    bool EnsureWorkspace(size_t bytes)
+    bool EnsureWorkspace(size_t bytes, bool capturing)
     {
-        if(bytes <= workspaceSize)
-            return true;
-        void* grown = nullptr;
-        if(hipMalloc(&grown, bytes) != hipSuccess)
-            return false;
-        // Work queued by an earlier call may still be using the old buffer.
-        // hipFree happens to wait for it, but that is not a documented promise.
-        if(workspace != nullptr)
-        {
-            static_cast<void>(hipStreamSynchronize(stream));
-            static_cast<void>(hipFree(workspace));
-        }
-        workspace     = grown;
-        workspaceSize = bytes;
-        return true;
+        return workspaceBuffer.Ensure(
+            bytes,
+            capturing,
+            [](size_t allocBytes) -> void* {
+                void* grown = nullptr;
+                return hipMalloc(&grown, allocBytes) == hipSuccess ? grown : nullptr;
+            },
+            [&] {
+                if(lastWork != nullptr && lastWorkRecorded)
+                    static_cast<void>(hipEventSynchronize(lastWork));
+                else
+                    static_cast<void>(hipStreamSynchronize(stream));
+            },
+            [](void* ptr) { static_cast<void>(hipFree(ptr)); });
     }
 };
 
@@ -187,6 +185,13 @@ std::pair<std::shared_ptr<HandleState>, miopenStatus_t> CreateHandleState(hipStr
     return {std::move(state), miopenStatusSuccess};
 }
 
+std::shared_ptr<HandleState> LookupHandleState(miopenHandle_t handle)
+{
+    const std::lock_guard<std::mutex> lock(HandleMapMutex());
+    const auto found = HandleMap().find(handle);
+    return found != HandleMap().end() ? found->second : nullptr;
+}
+
 // Created on first forwarded call rather than in miopenCreate, so a process that
 // never forwards never pays for hipdnnCreate.
 std::pair<std::shared_ptr<HandleState>, miopenStatus_t>
@@ -196,12 +201,8 @@ AcquireHandleState(miopenHandle_t handle, hipStream_t stream, int device)
     // the one that loses is dropped and the loop finds the winner's.
     for(;;)
     {
-        {
-            const std::lock_guard<std::mutex> lock(HandleMapMutex());
-            const auto found = HandleMap().find(handle);
-            if(found != HandleMap().end())
-                return {found->second, miopenStatusSuccess};
-        }
+        if(auto existing = LookupHandleState(handle))
+            return {std::move(existing), miopenStatusSuccess};
 
         auto [created, status] = CreateHandleState(stream, device);
         if(created == nullptr)
@@ -212,7 +213,26 @@ AcquireHandleState(miopenHandle_t handle, hipStream_t stream, int device)
     }
 }
 
-using GraphPtr = std::shared_ptr<fe::graph::Graph>;
+struct CachedGraph
+{
+    fe::graph::Graph graph;
+    bool captureSafeOnFirstExecute = false;
+    std::atomic<bool> warmedUp{false};
+};
+
+using GraphPtr = std::shared_ptr<CachedGraph>;
+
+bool GraphSupportsCaptureOnFirstExecute(const fe::graph::Graph& graph)
+{
+    int64_t engineId = 0;
+    if(!graph.get_execution_plan_engine_id(engineId).is_good())
+        return false;
+    std::vector<fe::BehaviorNote> notes;
+    if(!graph.get_behavior_notes_for_engine(engineId, notes).is_good())
+        return false;
+    return std::find(notes.begin(), notes.end(), fe::BehaviorNote::SUPPORTS_GRAPH_CAPTURE) !=
+           notes.end();
+}
 
 // Never freed, like HandleMap.
 std::mutex& PlanMutex()
@@ -310,19 +330,29 @@ fe::Error BuildBenchmarked(fe::graph::Graph& graph, hipdnnHandle_t hipdnnHandle)
     return error;
 }
 
+GraphPtr LookupCachedGraph(const PlanKey& key)
+{
+    const std::lock_guard<std::mutex> lock(PlanMutex());
+    const auto* cached = PlanCache().Find(key);
+    return cached != nullptr ? *cached : nullptr;
+}
+
 // Both ways of building run inside AcquireGraphWith's hipDNN call, so the benchmarked build,
 // with its engine and plan calls, is marked and checked for re-entry like Graph::build.
 std::pair<GraphPtr, miopenStatus_t>
 AcquireGraph(HandleState& state, const PlanKey& key, const PopulateGraphFn& populate)
 {
-    return AcquireGraphWith<fe::graph::Graph>(
+    return AcquireGraphWith<CachedGraph>(
         PlanCache(),
         PlanMutex(),
         key,
-        populate,
-        [&](fe::graph::Graph& graph) {
-            return key.benchmark ? BuildBenchmarked(graph, *state.hipdnnHandle)
-                                 : graph.build(*state.hipdnnHandle);
+        [&populate](CachedGraph& entry) { return populate(entry.graph); },
+        [&](CachedGraph& entry) {
+            fe::Error error = key.benchmark ? BuildBenchmarked(entry.graph, *state.hipdnnHandle)
+                                            : entry.graph.build(*state.hipdnnHandle);
+            if(error.is_good())
+                entry.captureSafeOnFirstExecute = GraphSupportsCaptureOnFirstExecute(entry.graph);
+            return error;
         },
         FailureOfHipdnnResult,
         [&state] { return !state.released; });
@@ -357,6 +387,7 @@ struct GraphRun
 // and one scratch after it, so each run sees the scratch at the same address.
 miopenStatus_t RunGraphs(HandleState& state,
                          hipStream_t stream,
+                         bool capturing,
                          const std::vector<GraphRun>& runs,
                          void* callerWorkspace,
                          size_t callerWorkspaceSize,
@@ -366,19 +397,25 @@ miopenStatus_t RunGraphs(HandleState& state,
     // With scratch, the scratch follows the graph's workspace in the handle's own buffer, so
     // the caller's workspace is not offered and the query reports the whole buffer: the
     // largest workspace, aligned, then the scratch.
-    size_t scratchOffset = 0;
-    return RunGraphWith(
+    size_t scratchOffset        = 0;
+    const miopenStatus_t status = RunGraphWith(
         state.mutex,
         scratchBytes > 0 ? nullptr : callerWorkspace,
         scratchBytes > 0 ? size_t{0} : callerWorkspaceSize,
+        capturing,
         [&]() -> std::optional<miopenStatus_t> {
             if(state.stream == stream)
                 return std::nullopt;
-            if(state.lastWorkRecorded &&
+            // During capture, skip hipEventQuery (forbidden in Global capture mode) and
+            // hipStreamWaitEvent (would bake a cross-stream wait node into the graph);
+            // graph recording launches no GPU work on the workspace buffer.
+            if(!capturing && state.lastWorkRecorded &&
                hipStreamWaitEvent(stream, state.lastWork, 0) != hipSuccess)
+            {
                 return RecordFailure(miopenStatusInternalError,
                                      "could not make the MIOpen handle's new stream wait for the "
                                      "hipDNN work queued on its old stream");
+            }
             if(!fe::setHipdnnHandleStream(state.hipdnnHandle, stream).is_good())
                 return RecordFailure(miopenStatusInternalError,
                                      "could not move the hipDNN handle to the MIOpen handle's "
@@ -391,7 +428,8 @@ miopenStatus_t RunGraphs(HandleState& state,
             for(const GraphRun& run : runs)
             {
                 int64_t runNeeded = 0;
-                if(fe::Error error = run.graph->get_workspace_size(runNeeded); !error.is_good())
+                if(fe::Error error = run.graph->graph.get_workspace_size(runNeeded);
+                   !error.is_good())
                     return error;
                 needed = std::max(needed, runNeeded);
             }
@@ -407,7 +445,7 @@ miopenStatus_t RunGraphs(HandleState& state,
                 WarnUndersizedWorkspace(callerSize, neededBytes);
         },
         [&](size_t bytes) -> void* {
-            return state.EnsureWorkspace(bytes) ? state.workspace : nullptr;
+            return state.EnsureWorkspace(bytes, capturing) ? state.workspaceBuffer.buffer : nullptr;
         },
         [&](void* workspace) -> fe::Error {
             void* const scratch =
@@ -419,7 +457,7 @@ miopenStatus_t RunGraphs(HandleState& state,
                 // A failed run stops the sequence; RunGraphWith records the end of whatever
                 // work was queued before the failure is reported.
                 if(fe::Error error =
-                       run.graph->execute(*state.hipdnnHandle, *run.variantPack, workspace);
+                       run.graph->graph.execute(*state.hipdnnHandle, *run.variantPack, workspace);
                    !error.is_good())
                     return error;
             }
@@ -427,6 +465,13 @@ miopenStatus_t RunGraphs(HandleState& state,
         },
         [&] { return RecordLastWork(state); },
         FailureOfHipdnnResult);
+
+    if(status == miopenStatusSuccess && !capturing)
+    {
+        for(const GraphRun& run : runs)
+            run.graph->warmedUp.store(true, std::memory_order_release);
+    }
+    return status;
 }
 
 // One graph to look up or build, then run.
@@ -472,9 +517,28 @@ miopenStatus_t RunCachedRequests(miopenHandle_t handle,
         return RecordFailure(miopenStatusInternalError,
                              "could not make the MIOpen handle's device current");
 
-    auto [state, acquired] = AcquireHandleState(handle, stream, device);
-    if(state == nullptr)
-        return acquired;
+    hipStreamCaptureStatus captureStatus = hipStreamCaptureStatusNone;
+    if(hipStreamIsCapturing(stream, &captureStatus) != hipSuccess)
+        return RecordFailure(miopenStatusInternalError,
+                             "could not query HIP stream capture status");
+    const bool capturing = captureStatus != hipStreamCaptureStatusNone;
+
+    std::shared_ptr<HandleState> state;
+    if(capturing)
+    {
+        state = LookupHandleState(handle);
+        if(state == nullptr)
+            return RecordFailure(miopenStatusUnsupportedOp,
+                                 "cannot initialize hipDNN forwarding state during HIP stream "
+                                 "capture; warm up the handle before capture");
+    }
+    else
+    {
+        auto [acquiredState, acquiredStatus] = AcquireHandleState(handle, stream, device);
+        if(acquiredState == nullptr)
+            return acquiredStatus;
+        state = std::move(acquiredState);
+    }
 
     // Every graph is built before any runs, so a sequence that cannot be built
     // does no work.
@@ -482,16 +546,41 @@ miopenStatus_t RunCachedRequests(miopenHandle_t handle,
     runs.reserve(requests.size());
     for(const GraphRequest& request : requests)
     {
-        PlanKey key          = *request.key;
-        key.handleStateId    = state->id;
-        auto [graph, status] = AcquireGraph(*state, key, *request.populate);
-        if(graph == nullptr)
-            return status;
+        PlanKey key       = *request.key;
+        key.handleStateId = state->id;
+        GraphPtr graph;
+        if(capturing)
+        {
+            graph = LookupCachedGraph(key);
+            if(graph == nullptr)
+                return RecordFailure(miopenStatusUnsupportedOp,
+                                     "cannot build a hipDNN execution plan during HIP stream "
+                                     "capture; warm up this shape before capture");
+            if(!graph->captureSafeOnFirstExecute &&
+               !graph->warmedUp.load(std::memory_order_acquire))
+                return RecordFailure(miopenStatusUnsupportedOp,
+                                     "the selected hipDNN engine cannot run its first execution "
+                                     "during HIP stream capture; run this problem once before "
+                                     "capture");
+        }
+        else
+        {
+            auto [acquiredGraph, status] = AcquireGraph(*state, key, *request.populate);
+            if(acquiredGraph == nullptr)
+                return status;
+            graph = std::move(acquiredGraph);
+        }
         runs.push_back({graph, request.variantPack, request.bindScratch});
     }
 
-    return RunGraphs(
-        *state, stream, runs, workspace, workspaceSize, scratchBytes, warnOnWorkspaceFallback);
+    return RunGraphs(*state,
+                     stream,
+                     capturing,
+                     runs,
+                     workspace,
+                     workspaceSize,
+                     scratchBytes,
+                     warnOnWorkspaceFallback);
 }
 
 } // namespace
@@ -696,15 +785,35 @@ bool IsAvailable()
         // message goes last because it ends in an empty "Backend error: " when no
         // backend was loaded.
         auto [handle, error] = fe::createHipdnnHandle();
-        if(error.is_good() && handle != nullptr)
-            return true;
-        if(ErrorLoggingEnabled())
+        const bool ok        = error.is_good() && handle != nullptr;
+        if(!ok && ErrorLoggingEnabled())
             std::cerr << "[MIOpen] hipDNN forwarding is unavailable (if hipDNN gives no reason, "
                          "set HIPDNN_LOG_LEVEL=error): " +
                              error.get_message() + "\n";
-        return false;
+        g_backendInitialized.store(true, std::memory_order_release);
+        return ok;
     }();
     return available;
+}
+
+std::optional<miopenStatus_t> EnsureAvailableForCall(miopenHandle_t handle)
+{
+    if(!g_backendInitialized.load(std::memory_order_acquire))
+    {
+        hipStream_t stream = nullptr;
+        if(miopenGetStream_impl(handle, &stream) == miopenStatusSuccess)
+        {
+            hipStreamCaptureStatus status = hipStreamCaptureStatusNone;
+            if(hipStreamIsCapturing(stream, &status) == hipSuccess &&
+               status != hipStreamCaptureStatusNone)
+                return RecordFailure(miopenStatusUnsupportedOp,
+                                     "cannot initialize hipDNN forwarding state during HIP stream "
+                                     "capture; warm up the handle before capture");
+        }
+    }
+    if(!IsAvailable())
+        return RecordFailure(miopenStatusInternalError, "hipDNN forwarding is unavailable");
+    return std::nullopt;
 }
 
 void ReleaseHandle(miopenHandle_t handle) noexcept
