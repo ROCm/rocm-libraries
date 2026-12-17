@@ -598,6 +598,54 @@ def test_the_run_alone_process_imports_only_the_run_alone_tests_modules(tmp_path
 
 
 @starts_two_workers
+def test_the_run_alone_process_keeps_where_the_ci_shard_placed_a_costed_test(
+    tmp_path,
+):
+    """The run-alone process runs without the variables a CI shard is taken
+    from: the CI shard placed its tests over the whole selection, and the
+    costed keys of the one file it collects would place one elsewhere."""
+    tree = _write_tree(
+        tmp_path,
+        """
+        import pytest
+
+        @pytest.mark.parametrize("index", range(8))
+        def test_shares(index):
+            pass
+
+        @pytest.mark.rocke_shard_cost(10)
+        @pytest.mark.parametrize("size", ["small"])
+        def test_heavy(size):
+            pass
+        """,
+    )
+    (tree / "test_needs_the_device.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+            @pytest.mark.rocke_run_alone
+            @pytest.mark.rocke_shard_cost(1)
+            def test_alone():
+                pass
+            """
+        ),
+        encoding="utf-8",
+    )
+    heavy, alone = "test_cases.py[small]", "test_needs_the_device.py::test_alone"
+    # Both keys' hash shard of two is shard 0, which the heavier key takes, so
+    # the whole selection puts the run-alone test in shard 1; its own file
+    # alone would leave it in shard 0.
+    assert ci_shard.place_keys([heavy, alone], 2, {heavy: 10, alone: 1})[alone] == 1
+    assert ci_shard.place_keys([alone], 2, {alone: 1})[alone] == 0
+    one = _run(tree, tmp_path / "one", shard="1/2")
+    split = _run(tree, tmp_path / "split", WORKERS_OPTION, str(_WORKERS), shard="1/2")
+    assert one.returncode == split.returncode == 0, split.stdout[-3000:]
+    assert _ran(tmp_path / "one")["test_alone"] == 1
+    assert _ran(tmp_path / "split") == _ran(tmp_path / "one")
+
+
+@starts_two_workers
 def test_a_reported_run_alone_test_the_process_does_not_keep_fails_the_run(
     tmp_path,
 ):
