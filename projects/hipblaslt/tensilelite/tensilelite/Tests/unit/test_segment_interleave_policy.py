@@ -297,12 +297,6 @@ def test_mxsa_split_with_contiguous_or_whole_b(derive, pad, pgr, streamk, mode):
     assert sol["Valid"], out
     off, out = derive(0, **overrides)
     assert off["Valid"], out
-    if mode == -1 and streamk == 0:
-        # Split B makes the one-buffer component smaller than a segment;
-        # auto retains its aligned-layout exclusion and restores ordinary LDS.
-        assert not sol["_WaveTileContiguousB"] and sol["LDSSegmentInterleave"] == 0
-        assert _lds_configuration(sol) == _lds_configuration(off)
-        return
     o = sol["LDSSegInterleaveOffsets"]
     # Persistent kernels retain whole B; ordinary GEMM now selects WTCB and splits B.
     assert sol["_WaveTileContiguousB"] is (streamk == 0)
@@ -445,24 +439,62 @@ def test_mixed_fp4_selects_paired_b_placement(derive, pgr, a, b):
 
 
 @pytest.mark.parametrize("pgr", [1, 2])
-def test_auto_aligned_layout_matches_off(derive, pgr):
+def test_auto_aligned_layout_keeps_paired_b_within_budget(derive, pgr):
     overrides = dict(mi=[16, 16, 128, 1, 1, 4, 4, 2, 2],
                      VectorWidthA=4, VectorWidthB=1, HalfPLR=0, PrefetchGlobalRead=pgr)
     off, out = derive(0, **overrides)
     assert off["Valid"], out
     auto, out = derive(-1, **overrides)
     assert auto["Valid"], out
-    assert _lds_configuration(auto) == _lds_configuration(off)
     forced, out = derive(1, **overrides)
     assert forced["Valid"], out
-    # WTA == VWA, WTB > VWB: forced mode now selects paired B. Auto retains
-    # its existing aligned-layout exclusion, before the full LDS budget check.
     assert forced["_WaveTileContiguousB"]
     assert forced["LDSSegInterleaveOffsets"]["pairedBuffers"]
     assert not forced["LDSSegInterleaveOffsets"].get("aBaseline")
     assert not forced["LDSSegInterleaveOffsets"].get("bBaseline")
     # Existing A/B split pairs: A half=16640, B half=17408, component stride=80384.
-    assert forced["LdsNumBytes"] == 148480
+    assert forced["LdsNumBytes"] == 148480 < off["LdsNumBytes"]
+    assert auto._state == forced._state
+
+
+@pytest.mark.parametrize("mx", [False, True])
+def test_aligned_b_auto_accepts_equal_budget_but_rejects_growth(derive, mx):
+    from tensilelite.SolutionStructs.segment_interleave import evaluate
+
+    params = dict(mi=[16, 16, 128, 1, 1, 4, 4, 2, 2], DepthU=128,
+                  VectorWidthA=4, VectorWidthB=2, HalfPLR=0, TDMIterateMode=0)
+    if mx:
+        params["ProblemType"] = {"MXBlockA": 32, "MXBlockB": 32}
+    off, out = derive(0, **params)
+    assert off["Valid"], out
+    forced, out = derive(1, **params)
+    assert forced["Valid"], out
+    assert evaluate(forced._state)["aligned"]
+    assert forced["_WaveTileContiguousB"]
+    assert forced["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    auto, out = derive(-1, **params)
+    assert auto["Valid"], out
+    if mx:
+        assert forced["LdsNumBytes"] > off["LdsNumBytes"]
+        assert auto._state == off._state
+    else:
+        assert forced["LdsNumBytes"] == off["LdsNumBytes"]
+        assert auto._state == forced._state
+
+
+def test_auto_aligned_original_mapping_still_matches_off(derive):
+    from tensilelite.SolutionStructs.segment_interleave import evaluate
+
+    params = dict(mi=[16, 16, 128, 1, 1, 4, 4, 2, 2],
+                  VectorWidthA=4, VectorWidthB=4, HalfPLR=0)
+    forced, out = derive(1, **params)
+    assert forced["Valid"], out
+    assert not forced["_WaveTileContiguousA"] and not forced["_WaveTileContiguousB"]
+    assert evaluate(forced._state)["aligned"]
+    off, out = derive(0, **params)
+    assert off["Valid"], out
+    auto, out = derive(-1, **params)
+    assert auto["Valid"], out
     assert auto._state == off._state
 
 
@@ -1725,6 +1757,9 @@ def test_contiguous_a_mxsa_split_budget_keeps_auto_fallback_intact(derive, sourc
     assert forced["Valid"], out
     assert forced["LDSSegInterleaveOffsets"]["mxsSplitA"]
     assert forced["LdsNumBytes"] > ordinary["LdsNumBytes"]
+    automatic, out = derive(-1, **params)
+    assert automatic["Valid"], out
+    assert automatic._state == ordinary._state
     params["MaxLDS"] = ordinary["LdsNumBytes"]
     automatic, out = derive(-1, **params)
     assert automatic["Valid"], out
@@ -1733,10 +1768,9 @@ def test_contiguous_a_mxsa_split_budget_keeps_auto_fallback_intact(derive, sourc
     for mode, rotate in ((1, 0), (1, 1), (-1, 1)):
         rejected, out = derive(mode, LDSSegmentBRotate=rotate, **params)
         assert not rejected["Valid"]
-        if mode == 1:
-            assert "requires paired LDS placement: layout exceeds MaxLDS" in out
-        else:
-            assert "LDSSegmentBRotate: needs LDSSegmentInterleave=1" in out
+        assert "requires paired LDS placement: layout exceeds MaxLDS" in out
+        if mode == -1:
+            assert "LDSSegmentBRotate requires active interleave" in out
 
 
 @pytest.mark.parametrize("source_swap,tile,width,depth_u,half_plr,mt", [

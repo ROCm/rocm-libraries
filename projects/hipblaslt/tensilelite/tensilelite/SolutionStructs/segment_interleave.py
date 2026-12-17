@@ -536,7 +536,6 @@ def _evaluate_brotate_1x4(state):
 def evaluate(state):
     pt = state["ProblemType"]
     # Tri-state knob: -1 = auto (default), 0 = force baseline, 1 = force on where applicable.
-    # Auto takes only the no-trade-off tight branch; the LDS-growing aligned branch needs 1.
     mode = state.get("LDSSegmentInterleave", -1)
     if mode == 0:                                              return _no("parameter off")
     # Swizzled operands interleave: the TDM write already places component c at ldsBase + c*writeStrideBytes,
@@ -616,12 +615,13 @@ def evaluate(state):
     if _swzB and bWhole:                                      return _no("swizzle-B LSI: B-not-readable (bcontig) path unsupported")
     offsets, end, aligned = _component_offsets(state, bWhole, _portSplit)
     if aligned:
-        # Auto retains its existing rule: segment gaps require an explicit request.
         if (state.get("PrefetchGlobalRead") != 2
                 and (state.get("TDMSplit") or state.get("PrefetchGlobalRead") != 1)):
             reason = "bcontig: aligned layout needs" if bWhole else "aligned: needs"
             return _no(reason + " PGR=2 with TDMSplit, otherwise PGR=1 or 2")
-        if mode == -1:
+        # For contiguous A/B, auto checks the final paired LDS usage against
+        # the ordinary layout. A gap in one buffer can disappear after pairing.
+        if mode == -1 and not (state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")):
             return _no("auto: skip aligned (LDS growth)")
     if bWhole:
         reason = "bcontig-aligned" if aligned else "bcontig"
