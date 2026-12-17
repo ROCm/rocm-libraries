@@ -5,6 +5,7 @@
 
 #include "stinkytofu/transforms/asm/GirFrameDumpPass.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -14,6 +15,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -24,6 +26,7 @@
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
+#include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 
 namespace {
 using namespace stinkytofu;
@@ -59,12 +62,46 @@ const char* hazardName(GirHazardKind kind) {
     return "?";
 }
 
-class GirFrameDumpPass final : public Pass {
+/// Appends records about a function's GIR frame to a file, `-` meaning stdout, for every function
+/// that has a frame. Changes no IR. Appended: one kernel can analyse more than one region function,
+/// and a function's coverage records follow its dump section.
+class GirFrameRecordPass : public Pass {
+   public:
+    explicit GirFrameRecordPass(std::string path) : path(std::move(path)) {}
+
+    PreservedAnalyses run(Function& function, PassContext& ctx, AnalysisManager& AM) final {
+        if (path.empty()) return PreservedAnalyses::all();
+        const auto& frames = AM.getResult<GirFrameAnalysis>(function);
+        if (frames.empty()) return PreservedAnalyses::all();
+        const auto& hazards = AM.getResult<GirFrameHazardAnalysis>(function);
+        if (path == "-") {
+            write(std::cout, function, ctx, frames, hazards);
+            return PreservedAnalyses::all();
+        }
+        std::ofstream out(path, std::ios::out | std::ios::app);
+        if (out)
+            write(out, function, ctx, frames, hazards);
+        else
+            std::cerr << "[StinkyTofu] WARNING: " << getName() << " cannot write to " << path
+                      << "\n";
+        return PreservedAnalyses::all();
+    }
+
+   protected:
+    virtual void write(std::ostream& out, Function& function, PassContext& ctx,
+                       const GirFrameAnalysis::Result& frames,
+                       const GirFrameHazardAnalysis::Result& hazards) const = 0;
+
+   private:
+    std::string path;
+};
+
+class GirFrameDumpPass final : public GirFrameRecordPass {
    public:
     static char ID;
 
     GirFrameDumpPass(std::string path, int64_t actionTagCount)
-        : path(std::move(path)), actionTagCount(actionTagCount) {}
+        : GirFrameRecordPass(std::move(path)), actionTagCount(actionTagCount) {}
 
     const char* getName() const override {
         return "GIR Frame Dump";
@@ -74,29 +111,10 @@ class GirFrameDumpPass final : public Pass {
         return &ID;
     }
 
-    PreservedAnalyses run(Function& function, PassContext& ctx, AnalysisManager& AM) override {
-        if (path.empty()) return PreservedAnalyses::all();
-        const auto& frames = AM.getResult<GirFrameAnalysis>(function);
-        if (frames.empty()) return PreservedAnalyses::all();
-        const auto& hazards = AM.getResult<GirFrameHazardAnalysis>(function);
-        if (path == "-") {
-            dump(std::cout, function, ctx, frames, hazards);
-            return PreservedAnalyses::all();
-        }
-        // Appended: one kernel can analyse more than one region function.
-        std::ofstream out(path, std::ios::out | std::ios::app);
-        if (!out)
-            std::cerr << "[StinkyTofu] WARNING: cannot write the GIR frame dump to " << path
-                      << "\n";
-        else
-            dump(out, function, ctx, frames, hazards);
-        return PreservedAnalyses::all();
-    }
-
    private:
-    void dump(std::ostream& out, Function& function, PassContext& ctx,
-              const GirFrameAnalysis::Result& frames,
-              const GirFrameHazardAnalysis::Result& hazards) const {
+    void write(std::ostream& out, Function& function, PassContext& ctx,
+               const GirFrameAnalysis::Result& frames,
+               const GirFrameHazardAnalysis::Result& hazards) const override {
         out << "gir-frame-dump side=backend function=" << function.getName()
             << " num_waves=" << ctx.getGemmTileConfig().NumWaves
             << " action_tag_count=" << actionTagCount << "\n";
@@ -161,11 +179,85 @@ class GirFrameDumpPass final : public Pass {
         out << "contract-end\n";
     }
 
-    std::string path;
     int64_t actionTagCount = -1;
 };
 
 char GirFrameDumpPass::ID = 0;
+
+/// Where an instruction sits, `(block position, index among the block's instructions)`, and the
+/// `label:index` a record names it by.
+struct Places {
+    std::unordered_map<const StinkyInstruction*, std::pair<size_t, size_t>> position;
+    std::unordered_map<const StinkyInstruction*, std::string> name;
+
+    explicit Places(Function& function) {
+        size_t blockPosition = 0;
+        for (BasicBlock& block : function) {
+            size_t index = 0;
+            for (IRBase& node : block) {
+                const auto* inst = dyn_cast<StinkyInstruction>(&node);
+                if (!inst) continue;
+                position.emplace(inst, std::make_pair(blockPosition, index));
+                name.emplace(inst, labelOf(&block) + ":" + std::to_string(index));
+                ++index;
+            }
+            ++blockPosition;
+        }
+    }
+};
+
+class GirFrameCoverageDumpPass final : public GirFrameRecordPass {
+   public:
+    static char ID;
+
+    using GirFrameRecordPass::GirFrameRecordPass;
+
+    const char* getName() const override {
+        return "GIR Frame Coverage Dump";
+    }
+
+    PassID getPassID() const override {
+        return &ID;
+    }
+
+   private:
+    void write(std::ostream& out, Function& function, PassContext&,
+               const GirFrameAnalysis::Result& frames,
+               const GirFrameHazardAnalysis::Result& hazards) const override {
+        const Places places(function);
+        // Only cross-agent hazards need a barrier: one wave orders its own touches by counters.
+        const GirPlanFenceCoverage coverage = buildGirPlanFenceCoverage(frames, hazards);
+        for (size_t index = 0; index < hazards.hazards.size(); ++index) {
+            const GirFrameHazard& hazard = hazards.hazards[index];
+            if (!hazard.crossAgent) continue;
+            const GirHazardFenceCover& cover = coverage.byHazard[index];
+            std::map<std::pair<size_t, size_t>, std::string> named;
+            for (const GirHazardFenceOwner& owner : cover.owners)
+                named.emplace(places.position.at(owner.anchor), places.name.at(owner.anchor));
+            std::string list;
+            for (const auto& [_position, name] : named) list += (list.empty() ? "" : ",") + name;
+            out << "coverage kind=" << hazardName(hazard.kind)
+                << " prod=" << external(hazard.producerAction)
+                << " cons=" << external(hazard.consumerAction) << " gap=" << hazard.gap
+                << " storage=" << hazard.storage << " paths=" << (cover.hasHazardPath ? 1 : 0)
+                << " unfenced=" << (cover.hasUnfencedPath ? 1 : 0)
+                << " fences=" << (list.empty() ? "-" : list) << "\n";
+        }
+
+        const GirRawPlacementPlan raw = computeGirRawPlacementPlan(function, frames, hazards);
+        std::map<std::pair<size_t, size_t>, const StinkyInstruction*> markers;
+        for (const StinkyInstruction* marker : raw.markers)
+            markers.emplace(places.position.at(marker), marker);
+        for (const auto& [_position, marker] : markers) {
+            const auto* action = marker->getModifier<GirActionData>();
+            out << "raw-fence at=" << places.name.at(marker)
+                << " tensor=" << (raw.tensorMarkers.count(marker) ? 1 : 0)
+                << " action=" << (action ? external(action->actionId) : std::string("-")) << "\n";
+        }
+    }
+};
+
+char GirFrameCoverageDumpPass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
@@ -176,5 +268,13 @@ std::unique_ptr<Pass> createGirFrameDumpPass(std::string path, int64_t actionTag
 std::unique_ptr<Pass> createGirFrameDumpPass(const StinkyAsmModule& module) {
     return createGirFrameDumpPass(module.getModuleOptions().GirFrameDumpPath,
                                   module.getPluginDataI64("gir.action_tag_count", -1));
+}
+
+std::unique_ptr<Pass> createGirFrameCoverageDumpPass(std::string path) {
+    return std::make_unique<GirFrameCoverageDumpPass>(std::move(path));
+}
+
+std::unique_ptr<Pass> createGirFrameCoverageDumpPass(const StinkyAsmModule& module) {
+    return createGirFrameCoverageDumpPass(module.getModuleOptions().GirFrameDumpPath);
 }
 }  // namespace stinkytofu

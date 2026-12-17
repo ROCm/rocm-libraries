@@ -138,6 +138,7 @@ const std::vector<PassInfo> availablePasses = {
     {"StinkyRemoveNopPass", [](const auto&) { return createStinkyRemoveNopPass(); }},
     {"GirFencePlacementPass", [](const auto&) { return createGirFencePlacementPass(); }},
     {"GirFrameDumpPass", [](const auto&) { return createGirFrameDumpPass("-"); }},
+    {"GirFrameCoverageDumpPass", [](const auto&) { return createGirFrameCoverageDumpPass("-"); }},
     {"GirFrameEdgeCheckPass", [](const auto&) { return createGirFrameEdgeCheckPass(); }},
     {"RemoveDscntPass", [](const auto&) { return createRemoveDscntPass(); }},
     {"StinkyWaitCntInsertionPass",
