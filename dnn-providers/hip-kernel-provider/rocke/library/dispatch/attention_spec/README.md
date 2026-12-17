@@ -26,15 +26,23 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 
 | Module | Contents |
 |---|---|
-| `spec.py` | `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
-| `schema_v1.json` | The same format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
-| `tailor_bwd.py` | `tailor_bwd(spec)`: the backward problem as an `AttentionBwdRequest` (see [Backward](#backward)). |
-| `explain.py` | `explain_bwd(spec)` / `supports_bwd(spec)` (and `explain_hipdnn_bwd(graph, arch)`): the candidate, route and kernel id the backward dispatcher picks, or why every candidate declines. CPU only. |
-| `from_hipdnn.py` | `spec_from_hipdnn_bwd(node, tensors, arch)`: a hipDNN `SdpaBackwardAttributes` node as a spec (see [From hipDNN](#from-hipdnn)). |
-| `examples/` | Example specs; every one is loaded by the tests. |
-
-Forward tailoring, `run`, the CLI and the attention benchmark harness build on
-this package too.
+| `spec.py` | Form A: `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
+| `request_input.py` | Form B: `RequestDoc`, `load_request`, `from_request`, `request_identity`, `request_document`. Passes full rocKE requests directly without tailoring. |
+| `inputs.py` | Unified `load_input` / `load_inputs` accepting Form A specs, Form B request documents, and mixed spec lists. |
+| `schema_v1.json` | The Form A format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
+| `target.py` | The arch (an argument, else `target`, else the device) and CU count (an argument, else `target`, else unset: dispatch resolves it). |
+| `tailor.py` | `tailor(spec_or_doc)` -> `{"fwd": Tailored, "bwd": Tailored}` (request, scale, declines, filled). |
+| `tailor_fwd.py` | The forward problem as an `AttentionRequest` (see [Forward](#forward)). |
+| `tailor_bwd.py` | The backward problem as an `AttentionBwdRequest` (see [Backward](#backward)). |
+| `explain.py` | `explain(spec_or_doc)` / `supports(spec_or_doc)` (and `_fwd` / `_bwd`, and `explain_hipdnn_fwd` / `explain_hipdnn_bwd` for a hipDNN graph): the candidate, path, kernel and kernel id each dispatcher picks, or why every candidate declines. CPU only. |
+| `from_hipdnn.py` | hipDNN `SdpaAttributes` / `SdpaBackwardAttributes` nodes as specs (see [From hipDNN](#from-hipdnn)). |
+| `run.py` | `run(spec_or_doc)`: launch, check against the float64 reference, time (see [Run it](#run-it)). GPU. |
+| `cli.py` | `rocke-attention-spec validate \| explain \| tailor \| run`. |
+| `features.py` | Generates [`FEATURES.md`](FEATURES.md) from Form A specs, showing what each arch serves. |
+| `examples/` | Form A and Form B (`request_*.json`) example files; every one is loaded by the tests, and every one except `softcap_sinks` (no gfx942 / gfx950 forward kernel serves softcap) is run by the GPU tests. |
+The attention benchmark harness (`rocke-attention-bench`) runs spec lists through
+`run()`. Converters turn the older benchmark shape files into spec lists. See
+[benchmarks/specs/](../../benchmarks/specs/README.md).
 
 ## Fields
 
@@ -69,7 +77,7 @@ this package too.
 | `fp8` | `{"kv": true}` = K and V stored as FP8; FNUZ vs OCP follows the arch | off |
 | `fwd` | `{"lse": true}` also writes the row log-sum-exp | `lse` false |
 | `bwd` | `{"deterministic": bool, "dbias": bool}`; `dbias` needs a `bias` | both false |
-| `target` | `{"arch": "gfx950", "num_cus": 256}`; `arch` is stored canonical, as `canonical_arch` stores it (`GFX950:sramecc+` → `gfx950`) | detected by `run()`; required for GPU-less `explain`, CPU tests and benchmarks |
+| `target` | `{"arch": "gfx950", "num_cus": 256}`; `arch` is stored canonical, as `canonical_arch` stores it (`GFX950:sramecc+` → `gfx950`) | `arch` is detected from the device (`target.py`); `num_cus` stays unset and dispatch resolves it, each candidate family its own way: the unified candidates take the live count on a matching gfx942 / gfx950 box (gfx950's floored at 120 for partitioned devices, `dispatch.attention.common._resolve_num_cus`), else the placeholder 120; the opt-in dense candidates take their persistent-grid size (304 on gfx942, 256 on gfx950); RDNA takes 2x the WGPs on a matching box, else the 40-CU reference part. That count drives 2D / 3D routing, so give both for GPU-less `explain`, CPU tests, benchmarks and reproducible routing |
 | `expert` | `{"algorithm", "spec_id", "tuning_id", "knobs"}`: kernel pins, for benchmarks only | none |
 | `id`, `label` | Free text | none |
 | `labels` | Free-form object (`model`, `variant`, `suite`, `priority`, `requires_arch`, ...) | none |
@@ -185,7 +193,7 @@ What the tailoring layer derives, so that a user does not set it:
 | `mask_type`, `sliding_window`, `right_bound`, `diagonal_alignment` (band arches); `window_left/right/window_bottom_right` (RDNA); `left_bound`, `right_bound`, `bottom_right` (backward) | `mask` |
 | `tensor_layout`, `layout`, `kv_layout`, stride dicts | `layout`, `varlen`, `kv_cache` |
 | `kv_block_size`, `seqused_q`, `max_total_q/kv`, ragged offsets | `kv_cache.page_size`, `varlen` |
-| `num_cus`, `num_xcds`, `target_ctas` | `target`, or detected from the device |
+| `num_cus` | `target`, else unset (dispatch resolves it); `num_xcds` and `target_ctas` are not tailored |
 | `use_fp8`, `fp8_fnuz` | `fp8.kv` + the arch |
 | `emit_lse`, LSE dims/strides | `fwd.lse` (forced on when the spec also runs backward) |
 | `use_attn_bias`, `attn_bias_dtype`, `want_dbias` | `bias`, `bwd.dbias` |
@@ -198,13 +206,61 @@ A spec feature that no kernel implements (today: `dropout` on forward,
 `packed_qkv` on forward) is accepted by the format and declined by `supports()`
 with a `field: reason` message, never silently dropped.
 
+## Forward
+
+```python
+from dispatch.attention_spec.tailor import tailor
+from dispatch.attention_spec.explain import explain
+
+tailor(spec)["fwd"].request   # AttentionRequest
+explain(spec, arch="gfx950")  # {"fwd": {"supported", "selected": {"candidate", "path", "kernel", ...}, ...}}
+```
+
+The request is the one today's callers build, so dispatch picks the same kernel:
+on the band arches, for every hipDNN forward golden the spec can hold, the spec
+is supported exactly when the unified gate of rocKE's Python `dispatch.sdpa`
+route admits it, and then selects the same candidate and path and names the
+same `auto` launch kernel. `dispatch.sdpa` registers no RDNA candidate; there
+`selected` is what `dispatch_attention` picks.
+That route is not the C++ ingestor packs shipped hipDNN graphs run; on the RDNA
+arches those run a prebuilt catalog object, so a supported `explain_hipdnn_fwd`
+result there carries a `notes` entry saying `selected.kernel` is not that engine's kernel.
+
+`explain` reports a spec as supported only when the selected kernel keeps the
+keys the spec's mask names (the check the `dispatch.sdpa` gates make). Off gfx950 the
+unified kernels are bottom-right causal only, so there full attention, and any
+band that keeps other keys, is a `mask:` decline; the opt-in dense kernels
+(`expert` pins) serve some of them. `selected.kernel` is the kernel the launch
+runs: for the generic unified route, the one `run_unified_attention_torch`'s
+`auto` route picks (`auto_launch_path`), which can differ from `path` (FP8 K/V
+prefill with no tiled 2D kernel runs split-KV); a pinned tuning spec names its
+own.
+
+| Spec | `AttentionRequest` |
+|---|---|
+| shape | `batch`, `nhead_q/k`, `seqlen_q/k` (varlen: the maxima), `hdim_q/v` |
+| layout, gfx942 / gfx950 / gfx1250 | always `layout="auto"`: the production unified candidates' own ABI (packed Q, paged K/V), which dense and varlen tensors reach through the unified binding. Paged adds `kv_block_size`. An explicit layout would decline those candidates. |
+| layout, RDNA | `dense` (+ `tensor_layout` `bshd` / `bhsd`), `ragged`, or `paged` |
+| mask, gfx942 / gfx950 / gfx1250 | `mask_type` + `sliding_window = left` (`left: null` -> `sliding_window = 0`), `right_bound` (`right: null` -> `-1`), `diagonal_alignment`, as hipDNN's lowering does (`bind_shared.band_request_fields`). Bottom-right causal on a square problem with fixed lengths is `TOP_LEFT_CAUSAL`, as hipDNN classifies it. |
+| mask, RDNA | `mask_type`, or a window as the explicit `window_left = left - 1` (FlashAttention's window; `null` -> `-1`), `window_right` (`null` -> `-1`), `window_bottom_right`. See the RDNA section of [dispatch/attention/README.md](../attention/README.md#rdna-wmma-inference-gfx11-and-gfx12) for how those kernels read a mask. |
+| `fp8.kv` | `use_fp8`, `fp8_fnuz` from the arch (gfx908 / gfx90a / gfx942 FNUZ, others OCP; `fp8_is_fnuz`) |
+| `softcap`, `alibi`, `sinks`, `bias` | `use_softcap`, `use_alibi`, `use_sinks`, `use_attn_bias` + `attn_bias_dtype` |
+| `fwd.lse`, or a `bwd` block | `emit_lse` |
+| `target` | `arch`, `num_cus` (unset: 0, which dispatch resolves per candidate family; `explain` reports it as `null`) |
+| `expert` | `algorithm`, `spec_id`, `tuning_id`, `tuning_knobs` |
+| `dropout`, `packed_qkv` | no kernel: a `field: NOT_YET_IMPLEMENTED: reason` decline |
+
+The production unified route on gfx942 / gfx950 / gfx1250 declares neither
+softcap, ALiBi nor an additive bias, so those specs are declined there (RDNA
+serves them).
+
 ## Backward
 
 ```python
 from dispatch.attention_spec.tailor_bwd import tailor_bwd
 from dispatch.attention_spec.explain import explain_bwd
 
-req = tailor_bwd(spec)                    # AttentionBwdRequest; arch from target.arch or arch=
+req = tailor_bwd(spec)                    # AttentionBwdRequest; arch: arch=, else target.arch, else the device (target.py)
 info = explain_bwd(spec, arch="gfx950")  # {"supported", "reason", "selected": {"candidate", "route", ...}, ...}
 ```
 
@@ -226,7 +282,14 @@ stride means BHSD, so tailoring always writes them.
 
 ## From hipDNN
 
-`spec_from_hipdnn_bwd(node, tensors, arch)` (or `spec_from_hipdnn_bwd_graph(graph,
+Forward: `spec_from_hipdnn(node, tensors, arch)` (or `spec_from_hipdnn_graph`)
+reads an `SdpaAttributes` node through `dispatch.sdpa.from_hipdnn` and returns
+`(spec, unsupported)` with only a `fwd` block (`spec_from_sdpa_request` maps an
+`SdpaRequest` directly). hipDNN's page tables, block masks, FP8 scale tensors,
+max / sum-exp outputs and implementation hints are listed as unsupported, as are
+the run-time lengths and scale tensors below.
+
+Backward: `spec_from_hipdnn_bwd(node, tensors, arch)` (or `spec_from_hipdnn_bwd_graph(graph,
 arch)`) returns `(spec, unsupported)`. The spec has only a `bwd` block and
 `target.arch`, always carries `scale` (hipDNN's default is 1.0, not 1/sqrt(d)),
 and takes the mask through hipDNN's own resolver. `unsupported` lists, as
@@ -239,9 +302,167 @@ which then declines; `explain_hipdnn_bwd(graph, arch)` does both steps in one
 call. A key hipDNN does not write, or a node
 hipDNN's frontend would reject, raises `ValueError`.
 
+## Run it
+
+```
+rocke-attention-spec validate examples/*.json                 # no GPU
+rocke-attention-spec explain examples/train_step.json --arch gfx950   # no GPU
+rocke-attention-spec run examples/train_step.json --check --iters 20  # GPU
+```
+
+Every command takes one spec or a spec-list file (each entry is handled) and
+`--json`. Exit status: 0 = every spec validates / is served / passes, 1 = one is
+declined, cannot run yet, has no block for `run --direction`, or fails
+`--check`, 2 = an invalid file (including a duplicate key or a top level that
+is not an object). `run` launches on the local GPU only: a `--arch` or
+`target.arch` other than the device's is refused (exit 1); `explain` answers for
+any arch.
+
+```python
+from dispatch.attention_spec.run import run
+
+results = run(spec, check=True, iters=20)  # {"fwd": DirectionRun, "bwd": DirectionRun}
+results["fwd"].candidate, results["fwd"].kernels, results["fwd"].us
+results["fwd"].max_abs, results["fwd"].passed      # against the float64 reference
+results["fwd"].outputs["out"]                      # numpy, logical layout
+```
+
+`run(spec, tensors)` takes **logical** host arrays (numpy) by name, in the
+shapes the spec describes, and packs them into whatever the selected kernel
+reads (token-major Q, a paged K/V cache, the backward's strided views); missing
+inputs are random (`seed`, else `inputs.seed`). `tensors` takes inputs only:
+`q`, `k`, `v`, `sinks` (a spec with sinks) and, on a backward run, `do`, `out`,
+`lse`; a name the run does not read (a typo, `sinks` on a spec without sinks, a
+backward input on a forward run, an output such as `dq`) is a `ValueError`.
+Outputs come back on `DirectionRun.outputs` in the same shapes.
+
+Notation: `B` = `batch`; `Sq` / `Skv` = `seq_len.q` / `seq_len.kv`; `Hq` / `Hkv`
+= `heads.q` / `heads.kv`; `Dqk` = `head_dim.qk`, `Dv` = `head_dim.v`; `Tq` /
+`Tkv` = the sum of `varlen.seq_lens_q` / `seq_lens_kv`; `max_kv` = the longest
+KV sequence (`Skv`, or the largest varlen KV length; not `Tkv`). The LSE is the
+natural log of each query row's softmax denominator.
+
+| Name | Dense `bshd` | Dense `bhsd` | Varlen |
+|---|---|---|---|
+| `q`, `dq` (output) | `[B, Sq, Hq, Dqk]` | `[B, Hq, Sq, Dqk]` | `[Tq, Hq, Dqk]` |
+| `k`, `dk` (output) | `[B, Skv, Hkv, Dqk]` | `[B, Hkv, Skv, Dqk]` | `[Tkv, Hkv, Dqk]` |
+| `v` | `[B, Skv, Hkv, Dv]` | `[B, Hkv, Skv, Dv]` | `[Tkv, Hkv, Dv]` |
+| `dv` (output) | `[B, Skv, Hkv, Dv]` | `[B, Hkv, Skv, Dv]` | `[Tkv, Hkv, Dv]` |
+| `out`, `do` | `[B, Sq, Hq, Dv]` | `[B, Hq, Sq, Dv]` | `[Tq, Hq, Dv]` |
+| `lse` | `[B, Hq, Sq]` | `[B, Hq, Sq]` | `[Tq, Hq]` |
+| `sinks` | `[Hq]` | `[Hq]` | `[Hq]` |
+
+A paged spec takes the same logical K / V; `run` writes them into a cache
+through a shuffled block table with a spare column (not hipDNN's identity
+table), so `--check` also covers the kernel's table indirection.
+
+Inputs are rounded to the storage type first, so the reference sees the values
+the kernel reads. A spec with both blocks runs forward, then backward on the
+forward's own O and LSE. `--check` passes O and the gradients when, over the
+reference's finite cells, `max|got - ref| <= atol + r * max|ref|`: the
+norm-relative bound of the hipDNN backward tests, with their `atol` / `rtol`
+per dtype. [`tests/sdpa/bwd_cases.py`](../../tests/sdpa/bwd_cases.py) owns the
+values (`TOLERANCE_BWD`, `ROW_FLOOR_BWD`, `kv_growth`), and
+`test_run_layout.py` fails if `run.py`'s copies differ. Forward, `r = rtol` (O
+is a softmax-weighted average, its error does not grow with the KV length);
+backward, `r = min(rtol * g, 1/2)` with that test's KV growth `g`. FP8 K/V takes the values of the spec's `dtype`: the reference reads the
+same rounded K/V. An all-zero output therefore fails at any KV length unless
+`max|ref| <= 2 * atol`. On top of that tensor-wide bound, as `compare_bwd` does,
+each row (a query row of O / dQ, a key row of dK / dV; per head, over the head
+dim) must hold `max|got - ref| <= atol + r * max(max|ref_row|, f * max|ref|)`
+(`f` = `ROW_FLOOR_BWD`), which catches an error confined to one row, such as a
+dropped key zeroing a dK / dV row; and a query row the mask leaves no key
+(without sinks) must hold `|O|, |dQ| <= atol`. The LSE is graded per element,
+as the hipDNN forward tests grade it, `|got - ref| <= atol + rtol * |ref|` in
+every cell with no KV growth (`TOLERANCE_LSE` in
+[`tests/sdpa/helpers.py`](../../tests/sdpa/helpers.py) owns the values); an empty row's `-inf` LSE (without sinks) must come back as
+`-inf`. `DirectionRun.tolerance` holds each output's tensor-wide bound (the
+LSE's worst cell's) and `DirectionRun.problems` names each failed check.
+
+The forward takes the backward test values without a forward calibration of
+its own. In the gfx950 run of `test_run_numeric.py` (the example specs and the
+packing cases) on this change, the largest error is 0.15 of its tensor-wide
+bound and 0.2 of its row bound, forward and backward alike: about 5x headroom,
+so a false failure needs an error several times what those kernels show. The
+blind spot is the other side: any error under the bounds passes, and they are
+wide at long KV. An all-zero output passes when `max|ref| <= 2 * atol`. On a
+random bf16 problem at KV 32K, a kernel that drops the last 1% of the keys
+stays under both the O and the LSE bound, and an LSE off by 0.1 passes (the
+LSE there is about 10, so its bound is about 0.11).
+
+`run` launches the forward through the same route production uses (unified
+2D / 3D with `backend="auto"`, as hipDNN's SDPA binding; dense and tuned
+unified kernels when `expert` pins one) and the general backward. A unified
+launch that takes the scalar fallback reports `path="scalar"` and
+`fallback=True`. On split-KV, `run` prepares the execution once and reuses its
+workspace across timed launches, so its time leaves out the per-launch
+workspace allocation hipDNN's SDPA binding still pays. Not run yet, with a
+`NotRunnable` (a `NotImplementedError`) naming the field (`explain` still
+answers): `alibi`, `bias`, `packed_qkv` and explicit strides, paged backward,
+FNUZ FP8 K/V (gfx942; `DeviceArray` has no FNUZ element type yet), the RDNA
+WMMA kernels (their packing has not run on RDNA hardware yet), the gfx1250
+WMMA and strided-decode candidates, a dense kernel on paged or bhsd tensors
+(`run` builds bshd and varlen tensors for dense kernels only), and a varlen
+spec whose dense selection builds a non-varlen kernel spec (a dispatch gap:
+the dense candidates admit a ragged request, and their runner then refuses
+the offsets). `run` checks every direction it will launch for these before it
+launches any, so a `fwd` + `bwd` spec on a paged cache fails before the
+forward runs. `FEATURES.md` shows what dispatch serves, not what `run` can
+launch.
+
+## Two input forms (Form A vs Form B)
+
+Every entry point (`tailor`, `explain`, `run`, `rocke-attention-spec`, and `rocke-attention-bench`) accepts either form through `inputs.load_input` / `load_inputs`:
+
+- **Form A (minimal spec, `spec.py`)**: describes the mathematical attention problem; rocKE tailors the internal request.
+- **Form B (full request, `request_input.py`)**: supplies the full `AttentionRequest` and/or `AttnBwdRequest` / `AttnBwdUnifiedRequest` directly under `"request"`. rocKE validates and uses it as given: it fills no defaults, forces no `emit_lse`, and derives no FP8 flags. Only unset target fields (`arch` left empty, `num_cus` left at its default) are filled when resolved, and every field filled that way is listed in `filled`.
+
+Bridge between the two forms:
+
+```bash
+rocke-attention-spec tailor examples/train_step.json --arch gfx950 --num-cus 256
+```
+
+`tailor` prints the Form B JSON document for a Form A spec (see `examples/request_train_step.json` and `examples/request_decode_paged.json`). A user can edit that JSON and feed it back into `validate`, `explain`, `run`, or `rocke-attention-bench`.
+
+| Form B key | Meaning |
+|---|---|
+| `schema_version` | `1` |
+| `request.fwd` | `{"type": "AttentionRequest", "scale": <float>, "fields": {...}, "runtime": {...}}`; `mask_type` uses enum member names (`NO_MASK`, `TOP_LEFT_CAUSAL`, `BOTTOM_RIGHT_CAUSAL`, `SLIDING_WINDOW`). |
+| `request.bwd` | `{"type": "AttnBwdRequest" \| "AttnBwdUnifiedRequest", "arch": "...", "algorithm": "auto", "spec_id": "auto", "fields": {...}, "runtime": {...}}`. |
+| `runtime` | Required `seq_lens_q` / `seq_lens_kv` for ragged, paged, THD, or unified requests (validated against request bounds); rejected for dense requests. Optional `layout` (`bshd`/`bhsd`/`ragged`/`paged`/`paged_varlen`) tells `run()` how to pack band-arch requests whose `AttentionRequest.layout` is `"auto"`. |
+| `id`, `label`, `labels`, `inputs` | Optional metadata and data-generation hints (`inputs.seed`), allowed alongside `request`. Mixing `request` with Form A problem fields is an error. |
+
+`request_identity(doc, direction)` hashes `{"form": "request", ...}` and is disjoint from `spec_identity()`. In `rocke_attention_specs/v1` lists, `defaults` apply to Form A entries only; Form B entries are accepted as-is in mixed lists. In `rocke-attention-bench --mode sweep`, sweep pins replace `algorithm`, `spec_id`, `tuning_id`, and `tuning_knobs` on the given Form B request.
+
+## Why was my spec declined?
+
+`explain` (or `rocke-attention-spec explain FILE --arch ARCH --json`) gives every
+candidate's reason; [`FEATURES.md`](FEATURES.md) shows what each arch serves.
+The usual causes:
+
+| Reason contains | Meaning | What to do |
+|---|---|---|
+| `layout: NOT_YET_IMPLEMENTED: no forward kernel reads a packed QKV tensor` | No forward kernel reads `packed_qkv`. | Use `bshd` / `bhsd`, or run backward only. |
+| `dropout: NOT_YET_IMPLEMENTED` (forward), `DROPOUT: NOT_YET_IMPLEMENTED` (backward) | No kernel implements dropout, in either direction. | Drop it. |
+| `cannot serve features ['softcap']` (or `alibi`, `attn_bias`) on gfx942 / gfx950 / gfx1250 | The production unified kernels do not implement it. | RDNA serves it; otherwise none does yet. |
+| `mask: ... computes left=None right=0 bottom_right for the spec's full attention` | The arch's unified kernels are causal only (gfx942, gfx1250). | Use a causal mask, or pin the dense kernel the `opt-in` reason names (gfx942). |
+| `hdim_q=... not in ...` | No kernel is built for that head size. | See the head-size rows in `FEATURES.md`. |
+| `kv_block_size=... not in ...` | The page size is not one the paged kernels take. | Use a page size the kernels list (16 is the default). |
+| `opt-in: pin algorithm=... and spec_id=...` | A tuning kernel that serves only when `expert` pins it. | Ignore it, or pin it in `expert` to benchmark that kernel. |
+| `not representable as a spec: ...` | A hipDNN graph field the spec cannot hold (`from_hipdnn`'s `unsupported`). | The field is named; hipDNN's own route may still serve it. |
+
+Not a decline: `target.arch: required to tailor without a device` is a
+`SpecError` (no arch given and no device; pass `--arch` or set `target.arch`).
+`explain` exits 2 for it, `run` exits 1 (as for a device whose
+arch is not the target's).
+
 ## Changing the format
 
 A new field needs: the dataclass field and its validation in `spec.py`, the
-property in `schema_v1.json`, a row in the tables above, its tailoring, and a test.
+property in `schema_v1.json`, a row in the tables above, its tailoring, a row in
+`features.py` (then regenerate `FEATURES.md`), and a test.
 `tests/dispatch/attention_spec/test_spec.py` fails if `spec.py` and the schema
-disagree on the field names.
+disagree on the field names; `test_features.py` fails if `FEATURES.md` is
+stale; `test_readme.py` fails if a "Reason contains"
+cell above stops matching what `explain` says.

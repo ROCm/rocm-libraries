@@ -27,6 +27,7 @@ from dispatch.attention.gfx1151 import (
     _make_auto_candidate,
     _resolve_num_cus,
     _window_bounds,
+    _wmma_request_refusal,
     mask_arguments,
     prefill_head_buckets,
     rdna_attention_use_decode,
@@ -436,6 +437,246 @@ class TestRdnaAttentionSelection(unittest.TestCase):
             fields.update(changes)
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 dispatch_attention(_request(**fields))
+
+    def test_band_fields_are_translated_into_the_window_arguments(self):
+        """``right_bound`` / ``diagonal_alignment`` (the band arches' cuDNN
+        vocabulary) become the kernels' window arguments, so the RDNA kernels
+        compute the band ``normalize_band`` names: a right bound is kept, an
+        unbounded right side stays unbounded (not the legacy causal window),
+        and the alignment picks the diagonal."""
+        sw = AttentionMaskType.SLIDING_WINDOW
+        for changes, bounds in (
+            (dict(mask_type=sw, sliding_window=32, right_bound=4), (False, 31, 4)),
+            (
+                dict(
+                    mask_type=sw, sliding_window=32, right_bound=4, diagonal_alignment=1
+                ),
+                (True, 31, 4),
+            ),
+            # Right side unbounded in the band vocabulary.
+            (
+                dict(mask_type=sw, sliding_window=32, diagonal_alignment=0),
+                (False, 31, -1),
+            ),
+            (
+                dict(mask_type=sw, sliding_window=32, diagonal_alignment=1),
+                (True, 31, -1),
+            ),
+            (dict(mask_type=sw, sliding_window=32, right_bound=0), (False, 31, 0)),
+            (dict(right_bound=4), (False, -1, 4)),
+            # The causal kinds keep their right bound of 0 and own alignment.
+            (
+                dict(mask_type=AttentionMaskType.TOP_LEFT_CAUSAL, right_bound=0),
+                (False, -1, 0),
+            ),
+            (
+                dict(
+                    mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                    right_bound=0,
+                    diagonal_alignment=1,
+                ),
+                (True, -1, 0),
+            ),
+            # No bound on either side: full attention, the alignment is moot.
+            (dict(diagonal_alignment=1), (True, -1, -1)),
+            # Without the band fields the legacy window is unchanged: causal.
+            (dict(mask_type=sw, sliding_window=32), (False, 31, 0)),
+        ):
+            with self.subTest(changes=changes):
+                request = _request(layout="dense", **changes)
+                self.assertEqual(mask_arguments(request), bounds)
+                self.assertEqual(dispatch_attention(request).candidate.name, PREFILL)
+
+    def test_band_fields_that_name_no_band_are_declined(self):
+        """The values ``normalize_band`` rejects are refused here too, not
+        silently replaced by another mask."""
+        for changes, reason in (
+            (
+                dict(mask_type=AttentionMaskType.TOP_LEFT_CAUSAL, diagonal_alignment=1),
+                "contradicts mask_type TOP_LEFT_CAUSAL",
+            ),
+            (
+                dict(
+                    mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                    diagonal_alignment=0,
+                ),
+                "contradicts mask_type BOTTOM_RIGHT_CAUSAL",
+            ),
+            (
+                dict(mask_type=AttentionMaskType.TOP_LEFT_CAUSAL, right_bound=4),
+                "the causal mask kinds fix it at 0",
+            ),
+            (
+                dict(mask_type=AttentionMaskType.SLIDING_WINDOW, right_bound=0),
+                "names a band",
+            ),
+            (
+                dict(mask_type=AttentionMaskType.SLIDING_WINDOW, diagonal_alignment=1),
+                "at least one finite bound",
+            ),
+            (dict(right_bound=-2), "right_bound must be >= -1"),
+            (dict(diagonal_alignment=2), "diagonal_alignment must be 0"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(
+                ValueError, reason
+            ):
+                dispatch_attention(_request(layout="dense", **changes))
+
+    def test_bindings_refuse_band_fields_that_name_no_band(self):
+        """A request bound directly skips candidate support, so the binding
+        refuses the same band fields before it computes the mask."""
+        from dispatch.attention.bindings import (
+            bind_rdna_decode_torch,
+            bind_rdna_prefill_torch,
+        )
+
+        request = _request(
+            layout="dense",
+            mask_type=AttentionMaskType.TOP_LEFT_CAUSAL,
+            right_bound=4,
+        )
+        for bind in (bind_rdna_prefill_torch, bind_rdna_decode_torch):
+            with self.subTest(bind=bind.__name__), self.assertRaisesRegex(
+                ValueError, "the causal mask kinds fix it at 0"
+            ):
+                bind(request, None, {})
+
+    def test_bindings_refuse_what_candidate_support_refuses(self):
+        """Every mask request dispatch declines is refused by the bindings too:
+        the band fields mixed with the explicit ``window_*`` ones (whose
+        alignment would otherwise win over ``window_bottom_right``), and a
+        window with no finite bound."""
+        from dispatch.attention.bindings import (
+            bind_rdna_decode_torch,
+            bind_rdna_prefill_torch,
+        )
+
+        sw = AttentionMaskType.SLIDING_WINDOW
+        for changes, reason in (
+            (dict(mask_type=sw, window_left=8, right_bound=4), "must stay unset"),
+            (
+                dict(
+                    mask_type=sw,
+                    window_left=8,
+                    window_bottom_right=True,
+                    diagonal_alignment=0,
+                ),
+                "must stay unset",
+            ),
+            (dict(mask_type=sw), "at least one finite bound"),
+        ):
+            request = _request(layout="dense", **changes)
+            with self.subTest(changes=changes), self.assertRaisesRegex(
+                ValueError, reason
+            ):
+                dispatch_attention(request)
+            for bind in (bind_rdna_prefill_torch, bind_rdna_decode_torch):
+                with self.subTest(changes=changes, bind=bind.__name__):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        bind(request, None, {})
+
+    def test_band_fields_keep_the_keys_normalize_band_keeps(self):
+        """Key by key, the translated window arguments keep exactly the keys of
+        the band ``normalize_band`` names for the same fields on gfx950 (every
+        band kind has a kernel there), on square, wide, tall and decode shapes;
+        and a band it rejects is declined here too."""
+        from dispatch.attention.common import normalize_band
+        from dispatch.sdpa.bind_shared import kept_keys
+
+        kinds = (
+            AttentionMaskType.NO_MASK,
+            AttentionMaskType.SLIDING_WINDOW,
+            AttentionMaskType.TOP_LEFT_CAUSAL,
+            AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        )
+        compared = 0
+        for sq, sk in ((64, 64), (32, 96), (96, 32), (1, 128)):
+            for kind in kinds:
+                for window in (0, 1, 5, 32):
+                    for right in (-1, 0, 3):
+                        for alignment in (None, 0, 1):
+                            fields = dict(
+                                seqlen_q=sq,
+                                seqlen_k=sk,
+                                mask_type=kind,
+                                sliding_window=window,
+                                right_bound=right,
+                                diagonal_alignment=alignment,
+                            )
+                            if right == -1 and alignment is None:
+                                continue  # not the band vocabulary
+                            request = _request(layout="dense", **fields)
+                            try:
+                                band = normalize_band(
+                                    dataclasses.replace(request, arch="gfx950")
+                                )
+                            except ValueError:
+                                with self.subTest(**fields), self.assertRaises(
+                                    ValueError
+                                ):
+                                    dispatch_attention(request)
+                                continue
+                            bottom_right, left, right_arg = mask_arguments(request)
+                            ours = kept_keys(sq, sk, not bottom_right, left, right_arg)
+                            theirs = kept_keys(
+                                sq,
+                                sk,
+                                band.top_left,
+                                -1 if band.left_bound is None else band.left_bound - 1,
+                                band.kernel_right_bound,
+                            )
+                            with self.subTest(**fields):
+                                for a, b in zip(ours, theirs):
+                                    self.assertEqual(a.tolist(), b.tolist())
+                            compared += 1
+        self.assertGreater(compared, 100)
+
+    def test_bounds_that_would_wrap_are_unbounded(self):
+        """A bound of ``seqlen_q + seqlen_k`` or more reaches past every key and
+        is passed as -1, so ``2**31 - 1`` cannot wrap in the kernels' int32
+        index math. Any smaller bound is passed as given."""
+        sw = AttentionMaskType.SLIDING_WINDOW
+        big = 2**31 - 1
+        edge = 512 + 512  # the default request is 512 x 512
+        for changes, bounds in (
+            (dict(mask_type=sw, sliding_window=32, right_bound=big), (False, 31, -1)),
+            (dict(right_bound=big), (False, -1, -1)),
+            (dict(mask_type=sw, window_left=big, window_right=0), (False, -1, 0)),
+            (dict(right_bound=edge - 1), (False, -1, edge - 1)),
+            (dict(right_bound=edge), (False, -1, -1)),
+            (
+                dict(mask_type=sw, sliding_window=4096, right_bound=4096),
+                (False, -1, -1),  # both sides past every key: the same keys
+            ),
+            (dict(mask_type=sw, sliding_window=2, right_bound=0), (False, 1, 0)),
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(
+                    mask_arguments(_request(layout="dense", **changes)), bounds
+                )
+
+    def test_lengths_whose_indices_could_wrap_are_refused(self):
+        """Lengths summing to ``2**30`` or more are refused rather than run:
+        the kernels' int32 window indices could wrap there, turning a narrow
+        window into full attention."""
+        sw = AttentionMaskType.SLIDING_WINDOW
+        half = 2**29
+        for sq, sk, refused in ((half, half, True), (half, half - 1, False)):
+            req = _request(
+                layout="dense",
+                seqlen_q=sq,
+                seqlen_k=sk,
+                mask_type=sw,
+                sliding_window=2,
+                right_bound=0,
+            )
+            with self.subTest(sq=sq, sk=sk):
+                refusal = _wmma_request_refusal(req)
+                if refused:
+                    self.assertIn("seqlen_q + seqlen_k must be below 2**30", refusal)
+                else:
+                    self.assertIsNone(refusal)
+                    self.assertEqual(mask_arguments(req), (False, 1, 0))
 
     def test_lse_reuses_the_same_code_object(self):
         for make in (_request, _decode_request):

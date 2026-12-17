@@ -1251,23 +1251,9 @@ def _run_prod(shape, data, sw, is_fp8, bench, *, warmup, iters, backend="auto"):
 
     # Report the tiling-level kernel name (includes num_warps / tile_size / etc.)
     # so the benchmark output is comparable to the pre-dispatcher baseline.
-    if run_backend == "tiled":
-        from kernels import supports_native_unified_attention_tiled
-        from kernels.common.attention_unified import _tiled_spec_from_problem
+    from dispatch.attention.common import unified_kernel_name
 
-        ok_t, _ = supports_native_unified_attention_tiled(problem, "gfx942")
-        instance_name = (
-            _tiled_spec_from_problem(problem, "gfx942").kernel_name()
-            if ok_t
-            else "scalar"
-        )
-    elif run_backend == "3d":
-        from kernels import supports_native_unified_attention_3d_tiled
-
-        ok_3d, _ = supports_native_unified_attention_3d_tiled(problem, "gfx942")
-        instance_name = "3d" if ok_3d else "scalar"
-    else:
-        instance_name = "scalar"
+    instance_name = unified_kernel_name(problem, dispatched_path, "gfx942")
 
     def call_once():
         run_unified_attention_torch(

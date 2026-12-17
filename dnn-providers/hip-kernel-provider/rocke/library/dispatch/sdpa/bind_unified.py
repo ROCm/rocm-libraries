@@ -45,10 +45,9 @@ from dispatch.attention import (
     ATTENTION_ROUTE_REGISTRY,
     UNIFIED_ALGORITHMS,
     UNIFIED_HEAD_SIZES,
-    attention_band,
     attention_problem,
 )
-from dispatch.attention.common import Alignment, AttentionBand
+from dispatch.attention.common import AttentionBand
 
 from .bind_shared import (
     ELEMENT_TYPES,
@@ -56,6 +55,7 @@ from .bind_shared import (
     asked_band,
     band_text,
     check_dtype,
+    computed_band,
     declined_table,
     keeps_asked_keys,
     launch_stream,
@@ -141,21 +141,8 @@ _DECLINED = declined_table(
 
 
 def _computed_band(req: SdpaRequest) -> AttentionBand:
-    """The band the unified kernels compute for ``req``.
-
-    Read from ``attention_band``, which is what ``attention_problem`` hands
-    every unified route candidate, not from ``normalize_band``: outside the
-    band arches the problem is always built bottom-right causal, whatever band
-    the request names. ``normalize_band`` raises for a band the band arches
-    cannot serve.
-    """
-    attn = to_attention_request(req)
-    band = attention_band(attn)
-    return AttentionBand(
-        left_bound=attn.sliding_window if attn.sliding_window > 0 else None,
-        right_bound=None if band.kernel_right_bound < 0 else band.kernel_right_bound,
-        alignment=Alignment.TOP_LEFT if band.top_left else Alignment.BOTTOM_RIGHT,
-    )
+    """The band the unified kernels compute for ``req`` (:func:`computed_band`)."""
+    return computed_band(to_attention_request(req))
 
 
 def _band_reject(req: SdpaRequest) -> tuple[bool, str] | None:

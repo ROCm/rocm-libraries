@@ -111,6 +111,7 @@ __all__ = [
     "attn_bwd_workspace_bytes",
     "attn_bwd_workspace_layout",
     "dense_bwd_eligibility",
+    "lse_kernarg_strides",
     "shipped_policy",
 ]
 
@@ -1297,13 +1298,17 @@ def _band_ok(req: AttnBwdRequest) -> tuple[bool, str]:
     return True, ""
 
 
-def _lse_kernarg_strides(req: AttnBwdRequest) -> tuple[int, int, int]:
+def lse_kernarg_strides(req: AttnBwdRequest) -> tuple[int, int, int]:
     """``(l_b, l_h, l_t)`` element strides of the LSE as the prep reads them
-    (see :func:`_lse_layout`); raises for a form the predicate declines."""
+    (see :func:`_lse_layout`); raises for a form the predicate declines. A
+    caller that builds the LSE buffer lays it out in these strides."""
     why, strides = _lse_layout(req)
     if why is not None:
         raise ValueError(f"LSE_FORMAT: {why}")
     return strides
+
+
+_lse_kernarg_strides = lse_kernarg_strides
 
 
 _I64_LIMIT = 2**63

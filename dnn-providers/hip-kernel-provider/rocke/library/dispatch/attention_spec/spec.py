@@ -75,6 +75,7 @@ __all__ = [
     "Strides",
     "Target",
     "Varlen",
+    "decode_spec_json",
     "load_spec",
     "load_spec_list",
     "spec_identity",
@@ -610,7 +611,7 @@ class BwdBlock:
 @dataclass(frozen=True)
 class Target:
     """The device. Needed for GPU-less explain, CPU tests and reproducible benchmarks;
-    ``run()`` detects it when absent. ``arch`` is stored canonical, exactly as
+    tailoring detects it when absent. ``arch`` is stored canonical, exactly as
     ``dispatch.attention.common.canonical_arch`` would store it (``GFX950:sramecc+``
     → ``gfx950``, ``gfx1250-strict`` → ``gfx1250``)."""
 
@@ -882,6 +883,14 @@ class AttentionSpec:
         return self.varlen.max_kv if self.varlen is not None else self.seq_len.kv  # type: ignore[union-attr,return-value]
 
     @property
+    def fixed_lengths(self) -> bool:
+        """Every sequence is exactly ``max_seq_q`` x ``max_seq_kv`` long: no
+        varlen lengths and no KV cache (a paged cache's per-sequence context is
+        a runtime length). Only then do top-left and bottom-right alignment
+        keep the same keys on a square problem."""
+        return self.varlen is None and self.kv_cache is None
+
+    @property
     def softmax_scale(self) -> float:
         """``scale`` if given, else 1/sqrt(head_dim.qk)."""
         return (
@@ -1047,6 +1056,13 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _reject_constant(name: str) -> None:
     raise SpecError("", f"{name} is not valid JSON")
+
+
+def decode_spec_json(text: str, origin: str = "<string>") -> Any:
+    """``text`` decoded as a spec file is: strict JSON (no NaN / Infinity) with
+    no duplicate key; :class:`SpecError` naming ``origin`` otherwise. Returns
+    the decoded value, not yet checked to be a spec."""
+    return _decode(text, origin)
 
 
 def _decode(text: str, origin: str) -> Any:

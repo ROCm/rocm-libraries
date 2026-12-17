@@ -32,7 +32,7 @@ from rocke.runtime.device_array import (
 from rocke.runtime.torch_interop import resolve_stream
 
 from dispatch.attention import AttentionMaskType, AttentionRequest
-from dispatch.attention.common import Alignment, AttentionBand
+from dispatch.attention.common import Alignment, AttentionBand, attention_band
 
 if TYPE_CHECKING:
     from .common import SdpaRequest, SdpaTensor
@@ -41,11 +41,14 @@ __all__ = [
     "ELEMENT_TYPES",
     "Operand",
     "asked_band",
+    "band_request_fields",
     "band_text",
     "check_dtype",
+    "computed_band",
     "declined_table",
     "host_ints",
     "keeps_asked_keys",
+    "keeps_band_keys",
     "kept_keys",
     "launch_stream",
     "nonfinite_scale_reject",
@@ -74,6 +77,31 @@ ELEMENT_TYPES = {
 _KERNEL_ALIGNMENT = 16
 
 
+def band_request_fields(
+    mask_type: AttentionMaskType, left: int, right: int, bottom_right: bool
+) -> dict:
+    """The ``AttentionRequest`` mask fields of a cuDNN / hipDNN band.
+
+    ``left`` keeps that many keys ending at the diagonal, which is what
+    ``sliding_window = left`` sees (``-1`` or 0: unbounded); ``right`` is
+    ``right_bound`` (``-1`` unbounded). Only ``SLIDING_WINDOW`` carries the
+    bounds and alignment; the causal kinds and ``NO_MASK`` name their own.
+    """
+    if mask_type != AttentionMaskType.SLIDING_WINDOW:
+        return {
+            "mask_type": mask_type,
+            "sliding_window": 0,
+            "right_bound": -1,
+            "diagonal_alignment": None,
+        }
+    return {
+        "mask_type": mask_type,
+        "sliding_window": left if left > 0 else 0,
+        "right_bound": right,
+        "diagonal_alignment": 1 if bottom_right else 0,
+    }
+
+
 def to_attention_request(req: SdpaRequest) -> AttentionRequest:
     """The ``AttentionRequest`` the attention candidates admit for ``req``.
 
@@ -93,7 +121,6 @@ def to_attention_request(req: SdpaRequest) -> AttentionRequest:
     else:
         mask_type = AttentionMaskType.NO_MASK
 
-    is_window = mask_type == AttentionMaskType.SLIDING_WINDOW
     return AttentionRequest(
         batch=req.batch,
         nhead_q=req.h_q,
@@ -104,11 +131,8 @@ def to_attention_request(req: SdpaRequest) -> AttentionRequest:
         hdim_v=req.d_v,
         arch=req.arch,
         dtype=req.dtype,
-        mask_type=mask_type,
-        sliding_window=req.left_bound if is_window and req.left_bound > 0 else 0,
-        right_bound=req.right_bound if is_window else -1,
-        diagonal_alignment=(
-            (1 if req.diagonal == "bottom_right" else 0) if is_window else None
+        **band_request_fields(
+            mask_type, req.left_bound, req.right_bound, req.diagonal == "bottom_right"
         ),
         use_sinks=req.sink_token is not None,
         use_alibi=req.alibi,
@@ -147,14 +171,34 @@ def asked_band(req: SdpaRequest) -> AttentionBand:
 
 
 def keeps_asked_keys(req: SdpaRequest, band: AttentionBand) -> bool:
-    """Whether a kernel computing ``band`` keeps the keys ``req`` asks for.
+    """Whether a kernel computing ``band`` keeps the keys ``req`` asks for
+    (:func:`keeps_band_keys`; padded and ragged requests have per-sequence
+    lengths)."""
+    return keeps_band_keys(
+        asked_band(req),
+        band,
+        req.s_q,
+        req.s_kv,
+        fixed_lengths=not ({"padded", "ragged"} & req.features()),
+    )
+
+
+def keeps_band_keys(
+    asked: AttentionBand,
+    band: AttentionBand,
+    s_q: int,
+    s_kv: int,
+    *,
+    fixed_lengths: bool,
+) -> bool:
+    """Whether a kernel computing ``band`` keeps the keys ``asked`` names on an
+    ``s_q`` x ``s_kv`` problem.
 
     Bands that differ in form but keep the same keys are equal: full vs
     bottom-right causal at ``s_q == 1`` always, and any other pair (e.g.
-    top-left vs bottom-right at ``s_q == s_kv``) only for fixed lengths, since
-    with per-sequence lengths the diagonal moves per batch.
+    top-left vs bottom-right at ``s_q == s_kv``) only for ``fixed_lengths``,
+    since with per-sequence lengths the diagonal moves per batch.
     """
-    asked = asked_band(req)
     if (band.left_bound, band.right_bound) == (
         asked.left_bound,
         asked.right_bound,
@@ -164,21 +208,19 @@ def keeps_asked_keys(req: SdpaRequest, band: AttentionBand) -> bool:
     # sequence, whatever its length, so it is full attention.
     if (
         asked.is_full
-        and req.s_q == 1
+        and s_q == 1
         and band.left_bound is None
         and band.right_bound == 0
         and band.alignment == Alignment.BOTTOM_RIGHT
     ):
         return True
-
-    features = req.features()
-    if "padded" in features or "ragged" in features:
+    if not fixed_lengths:
         return False
 
     def kept(b: AttentionBand):
         return kept_keys(
-            req.s_q,
-            req.s_kv,
+            s_q,
+            s_kv,
             b.alignment == Alignment.TOP_LEFT,
             -1 if b.left_bound is None else b.left_bound - 1,
             -1 if b.right_bound is None else b.right_bound,
@@ -186,6 +228,24 @@ def keeps_asked_keys(req: SdpaRequest, band: AttentionBand) -> bool:
 
     (first_a, last_a), (first_b, last_b) = kept(band), kept(asked)
     return np.array_equal(first_a, first_b) and np.array_equal(last_a, last_b)
+
+
+def computed_band(attn: AttentionRequest) -> AttentionBand:
+    """The band the unified route's kernels compute for ``attn``.
+
+    Read from ``attention_band``, which is what ``attention_problem`` hands
+    every unified route candidate, not from ``normalize_band``: outside the
+    band arches the problem is always built bottom-right causal, whatever band
+    the request names, while the left bound is the request's
+    ``sliding_window``. Raises ``ValueError`` for a band the band arches cannot
+    serve.
+    """
+    band = attention_band(attn)
+    return AttentionBand(
+        left_bound=attn.sliding_window if attn.sliding_window > 0 else None,
+        right_bound=None if band.kernel_right_bound < 0 else band.kernel_right_bound,
+        alignment=Alignment.TOP_LEFT if band.top_left else Alignment.BOTTOM_RIGHT,
+    )
 
 
 def band_text(b: AttentionBand) -> str:

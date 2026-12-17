@@ -65,6 +65,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "SDPA_DENSE_FEATURES",
+    "dense_spec_band",
     "sdpa_dense_admits",
     "sdpa_dense_bind",
     "sdpa_dense_candidates",
@@ -145,7 +146,7 @@ def _dense_candidates(arch: str) -> tuple[KernelCandidate, ...]:
     )
 
 
-def _spec_band(kernel_spec) -> AttentionBand:
+def dense_spec_band(kernel_spec) -> AttentionBand:
     """The band a dense kernel spec computes: ``q - k < sliding_window`` and,
     when causal, ``k <= d + right_bound``, on the top-left diagonal unless the
     spec shifts plain causal bottom-right."""
@@ -219,7 +220,7 @@ def _dense_served(
         ok, why = candidate.admits(probe)
         if ok:
             spec = candidate.select_spec(probe)
-            band = _spec_band(spec.kernel_spec)
+            band = dense_spec_band(spec.kernel_spec)
             if keeps_asked_keys(req, band):
                 served.append((candidate, probe, spec))
                 continue

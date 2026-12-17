@@ -915,8 +915,17 @@ def _rdna_validate_and_collect(
 ) -> Dict[str, Any]:
     """Validate one launch and collect the runtime arguments both RDNA kernels
     share (pointers, shape, mask, strides, feature operands)."""
-    from .gfx1151 import mask_arguments
+    from .gfx1151 import _wmma_request_errors, _wmma_request_refusal, mask_arguments
 
+    # A bound request skips candidate support, so refuse here too what the
+    # candidates' support refuses (contradictory or mixed mask fields, a window
+    # with no bound, ...) rather than launch a different mask.
+    errors = _wmma_request_errors(request)
+    if errors:
+        raise ValueError("; ".join(errors))
+    refusal = _wmma_request_refusal(request)
+    if refusal is not None:
+        raise ValueError(refusal)
     view = _rdna_view(spec)
     layout = view.layout
     if layout not in ("dense", "ragged", "paged"):

@@ -50,7 +50,11 @@ from dispatch.attention_spec.spec import (
 )
 
 _PACKAGE = Path(attention_spec.__file__).resolve().parent
-_EXAMPLES = sorted((_PACKAGE / "examples").glob("*.json"))
+_EXAMPLES = sorted(
+    p
+    for p in (_PACKAGE / "examples").glob("*.json")
+    if not p.name.startswith("request_")
+)
 _SCHEMA = json.loads((_PACKAGE / "schema_v1.json").read_text())
 
 

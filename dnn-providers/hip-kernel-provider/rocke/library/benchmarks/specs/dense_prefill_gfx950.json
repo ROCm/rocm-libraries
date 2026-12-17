@@ -1,0 +1,916 @@
+{
+ "schema": "rocke_attention_specs/v1",
+ "meta": {
+  "source": "benchmarks/gfx950/attention/prefill/benchmark_dense_prefill_live.py"
+ },
+ "specs": [
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_gqa_causal_S2048",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "causal",
+    "variant": "gqa_causal"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_gqa_causal_S4096",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "causal",
+    "variant": "gqa_causal"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_gqa_causal_S8192",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "causal",
+    "variant": "gqa_causal"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 16,
+    "kv": 16
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_mha_H16_S4096",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "mha",
+    "variant": "mha"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 16,
+    "kv": 16
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_mha_H16_S8192",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "mha",
+    "variant": "mha"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_mha_H32_S4096",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "mha",
+    "variant": "mha"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_mha_H32_S8192",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "mha",
+    "variant": "mha"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S4096_full-causal",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 512,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S4096_W512",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 1024,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S4096_W1024",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 2048,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S4096_W2048",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 4096,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S4096_W4096",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S8192_full-causal",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 512,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S8192_W512",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 1024,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S8192_W1024",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 2048,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S8192_W2048",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 4096,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_swa_S8192_W4096",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "swa",
+    "variant": "swa"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 4,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_varlen_B4_total8192_full-causal",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "varlen",
+    "variant": "varlen"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 4,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 1024,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_varlen_B4_total8192_W1024",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "varlen",
+    "variant": "varlen"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "varlen": {
+    "seq_lens_q": [
+     512,
+     1024,
+     2048,
+     4096
+    ],
+    "seq_lens_kv": [
+     512,
+     1024,
+     2048,
+     4096
+    ]
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_varlen_B4_total7680_full-causal",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "varlen",
+    "variant": "varlen"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "varlen": {
+    "seq_lens_q": [
+     512,
+     1024,
+     2048,
+     4096
+    ],
+    "seq_lens_kv": [
+     512,
+     1024,
+     2048,
+     4096
+    ]
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 1024,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_varlen_B4_total7680_W1024",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "varlen",
+    "variant": "varlen"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "varlen": {
+    "seq_lens_q": [
+     256,
+     512,
+     768,
+     1024,
+     1536,
+     2048
+    ],
+    "seq_lens_kv": [
+     256,
+     512,
+     768,
+     1024,
+     1536,
+     2048
+    ]
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_varlen_B6_total6144_full-causal",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "varlen",
+    "variant": "varlen"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "varlen": {
+    "seq_lens_q": [
+     256,
+     512,
+     768,
+     1024,
+     1536,
+     2048
+    ],
+    "seq_lens_kv": [
+     256,
+     512,
+     768,
+     1024,
+     1536,
+     2048
+    ]
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 1024,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_varlen_B6_total6144_W1024",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "varlen",
+    "variant": "varlen"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 8,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_varlen_B8_total8192_full-causal",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "varlen",
+    "variant": "varlen"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 8,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 1024,
+    "right": 0,
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_grid",
+    "spec_id": "gfx950_dense_grid"
+   },
+   "id": "dense_varlen_B8_total8192_W1024",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "varlen",
+    "variant": "varlen"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_persist",
+    "spec_id": "gfx950_dense_persist"
+   },
+   "id": "dense_persistent_S2048",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "persistent",
+    "variant": "persistent"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_persist",
+    "spec_id": "gfx950_dense_persist"
+   },
+   "id": "dense_persistent_S4096",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "persistent",
+    "variant": "persistent"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "causal",
+    "align": "top_left"
+   },
+   "fwd": {},
+   "expert": {
+    "algorithm": "attention_dense_persist",
+    "spec_id": "gfx950_dense_persist"
+   },
+   "id": "dense_persistent_S8192",
+   "labels": {
+    "suite": "dense_prefill",
+    "mode": "persistent",
+    "variant": "persistent"
+   }
+  }
+ ]
+}

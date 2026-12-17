@@ -36,6 +36,14 @@ AttentionRequest
          grid / block / signature / kernel_id
 ```
 
+To describe a problem without building an `AttentionRequest` by hand, write an
+attention spec (a small JSON file) and let
+[`../attention_spec/`](../attention_spec/README.md) tailor it into the requests:
+`rocke-attention-spec explain FILE --arch ARCH` shows which candidate each
+direction selects and why the others decline, `rocke-attention-spec run FILE
+--check` launches it, and [`FEATURES.md`](../attention_spec/FEATURES.md) lists
+what each arch serves.
+
 Call `candidate.admits(request)`, not the private `_supports` callback.
 `admits` always applies both the declared `Capability` and the residual support
 predicate.
@@ -472,7 +480,20 @@ FP16/BF16 Q/O and head widths that are multiples of 8 up to 256 (Q/K and V/O
 widths may differ) are supported. Legacy `sliding_window` remains the left
 width; `window_right` supplies an optional runtime right bound, while
 `window_bottom_right=True` bottom-right-aligns a `SLIDING_WINDOW` request.
-Masks are runtime arguments: one prefill object per mask class (`none`, or
+The band arches' cuDNN fields are translated, not dropped
+(`gfx1151.mask_arguments`). An explicit `window_*` field and the causal kinds
+take precedence (`gfx1151._window_bounds`); otherwise `right_bound` is read only
+when `diagonal_alignment` is set or `right_bound != -1`, and then as
+`normalize_band` reads it: the right bound, `-1` unbounded; `diagonal_alignment`
+picks the diagonal. A request that sets only `sliding_window` keeps the legacy
+causal right side. A bound of `seqlen_q + seqlen_k` or more is passed as
+unbounded (it keeps the same keys), and lengths summing to `2**30` or more are
+refused, so the kernels' int32 window indices cannot wrap. The band fields that name no band are declined by
+`dispatch.attention.common.band_field_error`, the rules `normalize_band` applies
+(see `gfx1151._band_field_refusal`); the bindings raise on the same request
+and mask refusals (`_wmma_request_errors`, `_wmma_request_refusal`) before
+launch. Masks are runtime arguments: one prefill object per
+mask class (`none`, or
 `causal` for every causal/window request) and one decode object serve every
 bound. `use_attn_bias=True` adds the `attn_bias` feature and requires an
 `attn_bias` tensor `[B|1, H|1, Sq|1, Sk]` with a unit-stride key dimension;
