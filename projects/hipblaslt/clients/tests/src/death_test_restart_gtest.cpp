@@ -85,16 +85,28 @@ namespace
         ASSERT_GE(logFd, 0) << std::strerror(errno);
 
         // posix_spawn, not fork, because forking after HIP initialization is unsafe.
+        // The copy gets its own process group, so a timeout can also stop the
+        // process its death test starts.
         posix_spawn_file_actions_t actions;
+        posix_spawnattr_t          attr;
         pid_t                      pid     = 0;
         int                        spawned = posix_spawn_file_actions_init(&actions);
         if(spawned == 0)
         {
-            spawned = posix_spawn_file_actions_adddup2(&actions, logFd, STDOUT_FILENO);
+            spawned = posix_spawnattr_init(&attr);
             if(spawned == 0)
-                spawned = posix_spawn_file_actions_adddup2(&actions, logFd, STDERR_FILENO);
-            if(spawned == 0)
-                spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, envp.data());
+            {
+                spawned = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+                if(spawned == 0)
+                    spawned = posix_spawnattr_setpgroup(&attr, 0);
+                if(spawned == 0)
+                    spawned = posix_spawn_file_actions_adddup2(&actions, logFd, STDOUT_FILENO);
+                if(spawned == 0)
+                    spawned = posix_spawn_file_actions_adddup2(&actions, logFd, STDERR_FILENO);
+                if(spawned == 0)
+                    spawned = posix_spawn(&pid, exe.c_str(), &actions, &attr, argv, envp.data());
+                posix_spawnattr_destroy(&attr);
+            }
             posix_spawn_file_actions_destroy(&actions);
         }
         close(logFd);
@@ -110,7 +122,7 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if(waited == 0)
         {
-            kill(pid, SIGKILL);
+            kill(-pid, SIGKILL);
             waitpid(pid, &status, 0);
         }
 
