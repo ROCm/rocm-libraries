@@ -311,8 +311,9 @@ TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanNhwc)
 }
 
 // Spatial extents that need more than 65,535 blocks on grid Y (256 positions per block
-// channels-first, 128 for two channels channels-last), so the launch caps grid Y and the
-// kernel loops over the rest. Every element is compared, so a skipped position fails.
+// channels-first, 128 for two channels channels-last, 1 for 256 channels channels-last), so the
+// launch caps grid Y and the kernel loops over the rest. Every element is compared, so a skipped
+// position fails.
 TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNcl)
 {
     SKIP_IF_NO_DEVICES();
@@ -327,6 +328,15 @@ TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNlc)
 
     runPlanExecuteVsCpuRef<float, float, float, float>(
         {1, 2, int64_t{65537} * 128}, TensorLayout::NLC, batchnorm::getToleranceInference<float>());
+}
+
+// A 256 x 1 block, wider on X than on Y, so a spatial stride built from the wrong block axis fails.
+TEST(TestGpuBatchnormFwdInfPlanDevice, ExecutePlanSpatialAboveGridYCapNlcWideBlock)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runPlanExecuteVsCpuRef<float, float, float, float>(
+        {1, 256, 65536}, TensorLayout::NLC, batchnorm::getToleranceInference<float>());
 }
 
 // ============================================================================
@@ -405,4 +415,50 @@ TEST(TestGpuBatchnormFwdInfPlanBuilder, IsNotApplicableForShapesTheReferenceReje
             builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap())) << shape.name;
     }
+
+    // Swap one tensor of a valid graph for a rejected one, so the gate must check each tensor
+    // under its own uid (y is uid 2, the inverse variance uid 6).
+    const std::vector<int64_t> ioDims = {1, 3, 2, 2};
+    const std::vector<int64_t> channelDims = {1, 3, 1, 1};
+    const std::vector<int64_t> nchwStrides = {12, 4, 2, 1};
+    const std::vector<int64_t> nhwcStrides = {12, 1, 6, 3};
+    const std::vector<int64_t> channelStrides = {3, 1, 1, 1};
+    const auto makeBuilder = [&](const std::vector<int64_t>& ioStrides,
+                                 const std::vector<int64_t>& statDims,
+                                 const std::vector<int64_t>& statStrides) {
+        return createValidBatchnormInferenceGraph(1,
+                                                  2,
+                                                  3,
+                                                  4,
+                                                  5,
+                                                  6,
+                                                  ioDims,
+                                                  statDims,
+                                                  ioStrides,
+                                                  statStrides,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT);
+    };
+    const auto validBuilder = makeBuilder(nchwStrides, channelDims, channelStrides);
+    const auto channelLastBuilder = makeBuilder(nhwcStrides, channelDims, channelStrides);
+    const auto perActivationBuilder = makeBuilder(nchwStrides, ioDims, nchwStrides);
+    const auto validGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        validBuilder.GetBufferPointer(), validBuilder.GetSize());
+    const auto channelLastGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        channelLastBuilder.GetBufferPointer(), channelLastBuilder.GetSize());
+    const auto perActivationGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        perActivationBuilder.GetBufferPointer(), perActivationBuilder.GetSize());
+    ASSERT_TRUE(patient.isApplicable(validGraph.getNode(0), validGraph.getTensorMap()));
+
+    auto yChannelLast = validGraph.getTensorMap();
+    yChannelLast[2] = channelLastGraph.getTensorMap().at(2);
+    EXPECT_FALSE(patient.isApplicable(validGraph.getNode(0), yChannelLast))
+        << "y channel-last, x channel-first";
+
+    auto perActivationInvVariance = validGraph.getTensorMap();
+    perActivationInvVariance[6] = perActivationGraph.getTensorMap().at(6);
+    EXPECT_FALSE(patient.isApplicable(validGraph.getNode(0), perActivationInvVariance))
+        << "per-activation inverse variance only";
 }
