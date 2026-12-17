@@ -28,6 +28,7 @@ from kernels.conv.direct_variants import (
     DIRECT_DGRAD_SMALLC_WMMA as _DGRAD_SMALLC,
     DIRECT_DGRAD_WMMA as _DGRAD_WMMA,
     DIRECT_DEPTHWISE_TILED_DGRAD as _DW_TILED_DGRAD,
+    DIRECT_DEPTHWISE_SPATIAL_DGRAD as _DW_SPATIAL_DGRAD,
     DIRECT_DW_FWD_WMMA as _DW_FWD_WMMA,
     DIRECT_FWD_GSTREAM_WMMA as _FWD_GSTREAM,
     DIRECT_FWD_TAPOUTER_WMMA as _FWD_TAPOUTER,
@@ -192,6 +193,12 @@ DW_BLOCK_WAVES = (1, 2, 4)
 # few-channel maps with a small batch (C3 480x640, N 7) put < 1 wave per CU
 # on the whole-image walk.
 DW_SPATIAL_BLOCK_H = (16, 32, 64)
+# Row tiles of the small-group spatial kernel on grid y (row_tile output rows
+# per block; the alternative to block_h's grid-z tiles): a few-image launch of
+# whole-image blocks leaves most SIMDs idle (C=3 640-wide, N7: 112 blocks); the
+# KH - stride halo rows each block re-reads cost ~(KH - 1) / row_tile more
+# input traffic.
+DW_SPATIAL_ROW_TILE = (128, 160)
 # Output-stationary depthwise forward. Widths and heights of 7 and 14 tile the
 # 7/14/28/56-wide feature maps of the common CNN stages without a ragged edge;
 # the spec validator drops the tiles that overflow the register budget and the
@@ -211,6 +218,17 @@ DW_FWD_CPL_GRID = (
     (4, (4,), (1, 2)),
 )
 DW_TILED_CPL = 2
+# Packed row-streaming forward with stride_skip (stride > 1 only): output-row
+# accumulators only, so the wider tiles that cut the column halo re-read fit.
+DW_FWD_SS_GRID = (
+    (2, (2, 4, 7), (1, 2, 4)),
+    (4, (4,), (1, 2)),
+)
+# Packed row-streaming forward in row blocks (cpl 2; stride_skip at stride >
+# 1): (block_h values, block_w values, block_waves values). Few-image or
+# short-map launches of whole-image blocks hide too little of the row
+# stream's latency.
+DW_FWD_ROWBLOCK_GRID = ((14,), (4,), (1,))
 
 # Column-streamed depthwise forward. It keeps only ``block_h*block_w + KH`` f32
 # live per lane instead of ``KH*KW + KH*block_w``, so its sweet spot sits at far
@@ -253,7 +271,9 @@ DW_WIN_PAIR_WAVES = (2,)
 DW_WIN_UNROLL_BUDGET = 1 << 14
 # Toeplitz MFMA form: "same"-padded filters, images folded 1/2/4 per tile,
 # 4- and 8-wave blocks, and row tiles that keep up to 16-row maps whole or
-# chunk taller ones.
+# chunk taller ones. The wave32 WMMA form also takes 3x3, for the narrow
+# (16-channel) and 30x30 depthwise dgrad layers where the scalar windowed form
+# loses to it (see _dw_win_policy_reason).
 DW_WIN_MFMA_FILTERS = (5, 7, 9)
 DW_WIN_MFMA_FOLDS = (1, 2, 4)
 DW_WIN_MFMA_WAVES = (4, 8)
@@ -496,6 +516,7 @@ DGRAD_WMMA_KNOBS = (
     (1, 4, 1, 4, 32, 1, 32, 3, True),
     (1, 4, 1, 8, 16, 2, 32, 2, False),
     (1, 4, 1, 8, 16, 2, 32, 2, True),
+    (1, 4, 2, 2, 8, 2, 32, 2, True),
     (1, 4, 2, 4, 16, 1, 32, 2, False),
     (1, 4, 2, 8, 16, 2, 32, 2, False),
     (1, 4, 2, 8, 16, 2, 32, 2, True),
@@ -516,12 +537,14 @@ DGRAD_WMMA_KNOBS = (
     (1, 4, 8, 4, 16, 1, 32, 2, True),
     (1, 4, 8, 4, 32, 1, 32, 2, True),
     (1, 4, 8, 4, 64, 1, 32, 2, True),
+    (1, 7, 2, 7, 28, 1, 32, 2, False),
     (1, 8, 1, 2, 8, 4, 32, 2, False),
     (1, 8, 1, 2, 8, 4, 32, 2, True),
     (1, 8, 1, 2, 8, 4, 32, 3, False),
     (1, 8, 1, 2, 8, 4, 32, 3, True),
     (1, 8, 1, 4, 16, 2, 32, 2, False),
     (1, 8, 1, 4, 16, 2, 32, 2, True),
+    (1, 8, 2, 2, 8, 4, 32, 2, True),
     (1, 8, 2, 4, 16, 2, 32, 2, False),
     (1, 8, 2, 4, 16, 2, 32, 2, True),
     (2, 2, 2, 4, 16, 1, 64, 2, True),
@@ -687,6 +710,8 @@ DGRAD_WMMA_STRIDED_KNOBS = (
     (2, 2, 2, 6, 16, 2, 64, 2, False),
     (2, 4, 2, 6, 16, 2, 64, 2, False),
     (4, 2, 2, 6, 16, 1, 32, 2, False),
+    (1, 4, 2, 2, 8, 2, 32, 2, False),
+    (1, 4, 2, 2, 8, 2, 32, 2, True),
 )
 # 2x2 stride 2 (patch merge): every phase is a 1x1, all four share one B
 # fragment, so wider channel blocks pay off.
@@ -739,6 +764,8 @@ FWD_WMMA_KNOBS = (
     (1, 2, 1, 4, 32, 1, 32, 3, True, False, False, False, False),
     (1, 4, 1, 4, 16, 1, 32, 2, True, False, False, False, False),
     (1, 4, 1, 4, 32, 1, 32, 3, True, False, False, False, False),
+    (1, 4, 2, 2, 8, 2, 32, 2, False, False, False, False, False),
+    (1, 4, 2, 2, 8, 2, 32, 2, True, False, False, False, False),
     (1, 4, 2, 4, 16, 1, 32, 2, True, False, False, False, False),
     (1, 4, 4, 4, 16, 1, 32, 2, True, False, False, False, False),
     (1, 4, 4, 4, 16, 1, 64, 2, True, True, False, False, False),
@@ -751,6 +778,8 @@ FWD_WMMA_KNOBS = (
     (1, 4, 4, 6, 32, 1, 32, 2, True, True, False, False, False),
     (1, 4, 4, 6, 32, 1, 32, 2, True, True, True, False, False),
     (1, 5, 4, 5, 40, 1, 32, 2, True, True, True, False, False),
+    (1, 7, 2, 7, 28, 1, 32, 2, True, False, False, False, False),
+    (1, 8, 2, 2, 8, 4, 32, 2, True, False, False, False, False),
     (1, 8, 4, 6, 24, 4, 32, 2, True, True, True, False, False),
     (1, 8, 4, 6, 32, 1, 32, 2, True, True, True, False, False),
     (1, 8, 4, 8, 16, 1, 32, 2, True, True, True, False, False),
@@ -2650,6 +2679,16 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         + tuple(
             DirectCaps(KH=k, PAD=_same_pad(k), stride=2, cpg=1, kpg=1)
             for k in (3, 5, 7)
+        ),
+    ),
+    # Small-group stride-1 depthwise dgrad as a rotated-filter forward pass on
+    # the spatial kernel (lanes over channels x columns, groups <= wave size):
+    # the few-channel layers the one-channel-per-lane kernels leave idle.
+    _DW_SPATIAL_DGRAD: (
+        "dgrad",
+        tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=1, cpg=1, kpg=1)
+            for k in _DEPTHWISE_FILTERS
         ),
     ),
     # Large-filter stride-1 depthwise dgrad as a rotated-filter forward pass
@@ -5115,11 +5154,31 @@ def _knob_grid_base(
             for cpl, bws, waves_list in DW_FWD_CPL_GRID:
                 for bw, waves in itertools.product(bws, waves_list):
                     yield dict(block_w=bw, block_waves=waves, cpl=cpl)
-    elif variant == "direct_depthwise_spatial":
+            if caps is None or caps.stride > 1:
+                for cpl, bws, waves_list in DW_FWD_SS_GRID:
+                    for bw, waves in itertools.product(bws, waves_list):
+                        yield dict(
+                            block_w=bw, block_waves=waves, cpl=cpl, stride_skip=True
+                        )
+            ss = {} if caps is not None and caps.stride == 1 else {"stride_skip": True}
+            for bh, bw, waves in itertools.product(*DW_FWD_ROWBLOCK_GRID):
+                yield dict(block_w=bw, block_waves=waves, cpl=2, block_h=bh, **ss)
+    elif variant in ("direct_depthwise_spatial", _DW_SPATIAL_DGRAD):
+        # The spatial dgrad and the row_tile rows are measured on the wave32
+        # (gfx1250-class) targets only; the packaged forward spatial variant
+        # takes no row_tile knob on the wave64 ones. The block_h rows serve
+        # the forward variant on every target.
+        wave32 = _dw_fwd_cpl_arch(arch)
+        if variant == _DW_SPATIAL_DGRAD and not wave32:
+            return
         for waves in DW_BLOCK_WAVES:
             yield dict(block_waves=waves)
-        for bh, waves in itertools.product(DW_SPATIAL_BLOCK_H, DW_BLOCK_WAVES[:2]):
-            yield dict(block_waves=waves, block_h=bh)
+        if variant == "direct_depthwise_spatial":
+            for bh, waves in itertools.product(DW_SPATIAL_BLOCK_H, DW_BLOCK_WAVES[:2]):
+                yield dict(block_waves=waves, block_h=bh)
+        if wave32:
+            for rt, waves in itertools.product(DW_SPATIAL_ROW_TILE, DW_BLOCK_WAVES):
+                yield dict(block_waves=waves, row_tile=rt)
     elif variant == "direct_depthwise_tiled":
         for bw, bh, waves, unroll in itertools.product(
             DW_TILED_BLOCK_W, DW_TILED_BLOCK_H, DW_TILED_BLOCK_WAVES, DW_TILED_UNROLL
@@ -6135,10 +6194,12 @@ def _dw_win_policy_reason(
         if caps.cpg > 1 or caps.stride == 2:
             return None
         if wave_size == 32:
-            # the wave32 WMMA form (gfx1250) keeps its 'same'-padded scope;
-            # the 3x3 and valid 7x7 cells are the wave64 MFMA's (gfx950)
-            if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
-                return "the WMMA form is cached for 'same'-padded 5x5..9x9 only"
+            # the wave32 WMMA form (gfx1250) keeps its 'same'-padded scope,
+            # 3x3 included; the valid 7x7 cells are the wave64 MFMA's (gfx950)
+            if caps.KH not in DW_WIN_MFMA_FILTERS + (3,) or caps.PAD != _same_pad(
+                caps.KH
+            ):
+                return "the WMMA form is cached for 'same'-padded 3x3..9x9 only"
             return None
         if (caps.KH, caps.PAD) in DW_WIN_MFMA_VALID_CAPS:
             return None
@@ -6886,7 +6947,7 @@ def probe_problem(
             pad_w=caps.pad_w,
         )
     n_images = 1
-    if variant == "direct_depthwise_spatial":
+    if variant in ("direct_depthwise_spatial", _DW_SPATIAL_DGRAD):
         groups = 8
     elif variant == "direct_grouped_dgrad_fused":
         # Its rows share channel counts with the dense MFMA dgrad rows but
