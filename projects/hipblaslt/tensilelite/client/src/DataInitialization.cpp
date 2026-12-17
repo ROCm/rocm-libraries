@@ -3404,17 +3404,43 @@ namespace TensileLite
                         = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtileSwizzle);
                     const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
 
-                    // Stage the swizzled layout from the current CPU source data
-                    // and upload it. Each slow-path call stages fresh — the GPU
-                    // fast path skips this function entirely on subsequent evals.
-                    Tensor staged
-                        = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
-                    invalidateGPUValid(p);
-                    ptr = copyInputBuffers(desc,
-                                           p.gpuInput.valid.get(),
-                                           staged.as<void>(),
-                                           geom.totalNative,
-                                           hipMemcpyHostToDevice);
+                    // Per-instance cache keyed by (tensor, epoch, geometry). A hit
+                    // means the staging was built from the current source data and
+                    // the same layout — safe to re-upload without restaging.
+                    SwizzleCacheKey swizzleKey{i,
+                                               m_inputEpoch,
+                                               toBitWidth(desc.dataType()),
+                                               geom.unrolledSize,
+                                               geom.tiledSize,
+                                               geom.numBatch,
+                                               geom.batchStride,
+                                               geom.srcLd,
+                                               geom.padUnitK};
+
+                    auto cacheIt = m_swizzleCache.find(swizzleKey);
+                    if(cacheIt != m_swizzleCache.end())
+                    {
+                        // Cache hit: re-upload the existing staging.
+                        invalidateGPUValid(p);
+                        ptr = copyInputBuffers(desc,
+                                               p.gpuInput.valid.get(),
+                                               cacheIt->second.as<void>(),
+                                               geom.totalNative,
+                                               hipMemcpyHostToDevice);
+                    }
+                    else
+                    {
+                        // Cache miss: stage from current CPU data, upload, and cache.
+                        Tensor staged
+                            = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
+                        invalidateGPUValid(p);
+                        ptr = copyInputBuffers(desc,
+                                               p.gpuInput.valid.get(),
+                                               staged.as<void>(),
+                                               geom.totalNative,
+                                               hipMemcpyHostToDevice);
+                        m_swizzleCache.emplace(swizzleKey, std::move(staged));
+                    }
                 }
                 else if(needMXSwizzle)
                 {

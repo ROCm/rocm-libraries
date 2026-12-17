@@ -503,14 +503,18 @@ namespace TensileLite
                     : !m_problemDependentData;
 
                 // With output validation enabled, use the slow path for rotation
-                // mode 1 so D is reset in extra slots as well as slot 0. Otherwise
-                // stale output can mask a missed write. Timing-only runs don't need
-                // this reset and can still reuse unchanged inputs.
+                // mode 1 when extra output slots exist, so D is reset in those
+                // slots as well as slot 0. A positive budget that produces only
+                // slot 0 does not need the slow path (resetOutput handles slot 0).
+                // Timing-only runs don't need this reset and can still reuse
+                // unchanged inputs.
+                bool const hasExtraRotatingSlots = m_rotatingMode == 1
+                                                   && m_rm
+                                                   && m_rm->getRotatingMemory().size() > 1;
                 bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
                                               && inputsUnchanged
                                               && !(m_verifyUploadSkip && swizzled)
-                                              && !(m_rotatingMode == 1
-                                                   && m_rotatingBuffer > 0
+                                              && !(hasExtraRotatingSlots
                                                    && m_elementsToValidate != 0);
 
                 if(m_gpuInit && fastPathEligible)
@@ -1337,6 +1341,7 @@ namespace TensileLite
                 m_gpuSwizzledReadyForProblem = false;
                 m_gpuMxScaleFormat           = -1;
                 m_gpuSwizzlePadTo64          = true;
+                m_swizzleCache.clear();
             }
             virtual void postProblem() override {}
             virtual void preSolution(ContractionSolution* const solution) override
@@ -1754,6 +1759,19 @@ namespace TensileLite
             // can restage with the correct layout.
             bool                          m_gpuSwizzlePadTo64          = true;
 
+            // Per-instance tensor-swizzle staging cache. Keys include the input
+            // epoch so a geometry revisit with regenerated source data is a miss.
+            // Instance-scoped (not thread-local) so split-device instances don't
+            // contaminate each other. Cleared in preProblem() when source data
+            // may change. The GPU fast path skips copySwizzledToGPUBuffer()
+            // entirely; this cache provides within-problem reuse on the slow path
+            // (e.g. gfx950 MX, where the fast path is excluded).
+            using SwizzleCacheKey = std::tuple<size_t, InputEpoch, uint8_t,
+                                               uint64_t, uint64_t, uint64_t,
+                                               uint64_t, uint64_t, uint64_t>;
+            using SwizzleCacheVal = ::Tensor::Manipulation::Tensor;
+            std::map<SwizzleCacheKey, SwizzleCacheVal> m_swizzleCache;
+
             // True when this device swizzles MX scales (gfx950 or gfx1250 layout).
             bool mxScalesSwizzledByArch() const
             {
@@ -1781,7 +1799,7 @@ namespace TensileLite
             bool m_mxPreswizzledB = false;
 
             // Scale descriptor most recently swizzled into gpuInput.valid, per
-            // tensor index. The MX equivalent of g_swizzleCache.
+            // tensor index. The MX equivalent of m_swizzleCache.
             std::map<size_t, TensorDescriptor> m_mxSwizzledDescriptor;
             InputEpoch                         m_inputEpoch = 0;
 
