@@ -19,7 +19,7 @@
 #include "ck_tile/core/arch/workgroup_barrier.hpp"
 #include "ck_tile/core/arch/amd_tdm_descriptor.hpp"
 #include "ck_tile/ops/gemm/kernel/wavelet_utils.hpp"
-#include "ck_tile/ops/epilogue/tdm_epilogue.hpp"
+#include "ck_tile/ops/gemm/pipeline/tile_gemm_traits.hpp"
 
 namespace ck_tile {
 
@@ -534,6 +534,11 @@ struct UniversalGemmKernel
     /// Kernels that host them take a dedicated TDM path.
     static constexpr bool kIsTdmPipeline = has_skip_check_valid_launch_params::value;
 
+    // Only pipelines that rebase their input windows may use tile-local size checks.
+    static constexpr bool kTdmWideA = kIsTdmPipeline && detail::gemm_wide_a_v<GemmPipeline>;
+    static constexpr bool kTdmWideB = kIsTdmPipeline && detail::gemm_wide_b_v<GemmPipeline>;
+    static constexpr bool kTdmWide  = kTdmWideA || kTdmWideB;
+
     /// True for the TDM and named-barrier pipelines, which only run on gfx125
     /// (pipeline_requires_gfx125_v, shared with the dispatcher's kernel selection).
     /// IsSupportedArgument rejects them on any other device.
@@ -546,7 +551,10 @@ struct UniversalGemmKernel
     /// through kIsPlainGemmOnlyPipeline, which it implies, and directly in the batched, Stream-K
     /// and MX kernels, which accept plain-GEMM-only pipelines.
     static constexpr bool kIsGemmKernelOnlyPipeline = []() {
-        if constexpr(is_detected<has_gemm_kernel_only, GemmPipeline>{})
+        // Wide covers plain GEMM only, not e.g. the batched kernel's i32 batch offsets.
+        if constexpr(kTdmWide)
+            return true;
+        else if constexpr(is_detected<has_gemm_kernel_only, GemmPipeline>{})
             return static_cast<bool>(GemmPipeline::kGemmKernelOnly);
         else
             return false;
@@ -570,7 +578,7 @@ struct UniversalGemmKernel
     /// (comp_tdm_ra with TdmMultiDEpilogue). GemmMultiDKernel accepts it; every other kernel that
     /// rejects kIsPlainGemmOnlyPipeline still does.
     static constexpr bool kPipelineSupportsMultiD = []() {
-        if constexpr(is_detected<has_supports_multi_d, GemmPipeline>{})
+        if constexpr(!kTdmWide && is_detected<has_supports_multi_d, GemmPipeline>{})
             return static_cast<bool>(GemmPipeline::kSupportsMultiD);
         else
             return false;
@@ -581,7 +589,7 @@ struct UniversalGemmKernel
     /// True for a kIsGemmKernelOnlyPipeline that is also validated in the Stream-K kernel
     /// (comp_tdm_ra). StreamKKernel accepts it; the batched and MX kernels still reject it.
     static constexpr bool kPipelineSupportsStreamK = []() {
-        if constexpr(is_detected<has_supports_stream_k, GemmPipeline>{})
+        if constexpr(!kTdmWide && is_detected<has_supports_stream_k, GemmPipeline>{})
             return static_cast<bool>(GemmPipeline::kSupportsStreamK);
         else
             return false;
@@ -669,6 +677,55 @@ struct UniversalGemmKernel
                 return false;
             }
         }
+        return true;
+    }
+
+    /// @brief The A, B, D and E sizes for a TDM pipeline: the 32-bit view the kernel builds of
+    ///        each must stay under 2^31 elements and 2^31 bytes.
+    /// @details TDM pipelines take no LargeTensors. A view spans one tile instead of the whole
+    ///          tensor where the tensor is rebased per tile at a 64-bit offset: A by WideA, B by
+    ///          WideB (the pipeline's TdmGemmTraits), E by an epilogue that rebases E
+    ///          (EpilogueRebasesE: any E size), and A and E by a derived kernel's M offsetting
+    ///          (ClampMToOffsettedTile). WideA leaves E whole. D is never rebased.
+    CK_TILE_HOST static bool IsTdmTensorSizeSupported(const KernelArgs& kargs)
+    {
+        const index_t m_extent = SelfType::ClampMToOffsettedTile(kargs.M, 0);
+        const index_t a_rows = kTdmWideA ? std::min(kargs.M, TilePartitioner::MPerBlock) : m_extent;
+        const index_t b_cols = kTdmWideB ? std::min(kargs.N, TilePartitioner::NPerBlock)
+                                         : SelfType::ClampNToOffsettedTile(kargs.N, 0);
+
+        bool large_a = false, large_b = false, large_d = false;
+        static_for<0, NumATensor, 1>{}([&](auto i) {
+            using AiLayout   = remove_cvref_t<std::tuple_element_t<i.value, AsLayout>>;
+            using AiDataType = remove_cvref_t<std::tuple_element_t<i.value, AsDataType>>;
+            large_a =
+                large_a || IsLargeTensor<AiLayout, AiDataType>(a_rows, kargs.K, kargs.stride_As[i]);
+        });
+        static_for<0, NumBTensor, 1>{}([&](auto i) {
+            using BiLayout   = remove_cvref_t<std::tuple_element_t<i.value, BsLayout>>;
+            using BiDataType = remove_cvref_t<std::tuple_element_t<i.value, BsDataType>>;
+            large_b =
+                large_b || IsLargeTensor<BiLayout, BiDataType>(kargs.K, b_cols, kargs.stride_Bs[i]);
+        });
+        static_for<0, NumDTensor, 1>{}([&](auto i) {
+            using DiLayout   = remove_cvref_t<std::tuple_element_t<i.value, DsLayout>>;
+            using DiDataType = remove_cvref_t<std::tuple_element_t<i.value, DsDataType>>;
+            large_d          = large_d ||
+                      IsLargeTensor<DiLayout, DiDataType>(kargs.M, kargs.N, kargs.stride_Ds[i]);
+        });
+        bool large_e = false;
+        if constexpr(!EpilogueRebasesE)
+            large_e = IsLargeTensor<CLayout, EDataType>(m_extent, kargs.N, kargs.stride_E);
+
+        if(large_a)
+            return RejectTdm("GEMM", "needs WideA (TdmGemmTraits) for A past 2^31");
+        if(large_b)
+            return RejectTdm("GEMM", "needs WideB (TdmGemmTraits) for B past 2^31");
+        if(large_d)
+            return RejectTdm("GEMM", "does not support a D tensor past 2^31");
+        if(large_e)
+            return RejectTdm("GEMM",
+                             "needs an epilogue that rebases E (kRebasesE) for E past 2^31");
         return true;
     }
 
@@ -843,7 +900,12 @@ struct UniversalGemmKernel
         // for pipelines that bound-clip on real descriptor extents (TDM), so the divisibility
         // and vector-alignment checks do not apply to them; it is not an opt-out from memory
         // safety. Skipping this one lets a TDM pipeline form a wrapped global address and fault.
-        if constexpr(!UseLargeTensorGlobalLoad())
+        if constexpr(kIsTdmPipeline)
+        {
+            if(!IsTdmTensorSizeSupported(kargs))
+                return false;
+        }
+        else if constexpr(!UseLargeTensorGlobalLoad())
         {
             // A and E are addressed through descriptors a derived kernel may restrict to a
             // single M tile, and B through ones it may restrict to a single N tile; D is not, so
