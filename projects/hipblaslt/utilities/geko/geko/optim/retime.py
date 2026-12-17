@@ -24,6 +24,9 @@ TensileLite client job, because a winner only exists as a library-logic solution
 
 A winner with DirectStoreEpilogue is only re-timed at the DataParallel pairs: TensileLite rejects the
 parameter with StreamK, so those variants are dropped (reason recorded) and the parameter is kept.
+
+A winner with DirectToVgprA keeps it in every variant: the variants are copies of the winner that only change the
+strategy and XCC, and TensileLite decides whether each is accepted.
 """
 
 from __future__ import annotations

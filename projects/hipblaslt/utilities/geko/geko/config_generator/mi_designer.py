@@ -40,6 +40,8 @@ SWIZZLE_LANE_ELEMENTS = 16
 # PrefetchGlobalRead 3 keeps three LDS buffers; gfx950 has 160 KiB of LDS.
 PGR3_LDS_BUFFERS = 3
 LDS_BYTES = 160 * 1024
+# DepthU values TL's subtileDirectToVgprRefusal accepts.
+DTVA_DEPTHU_VALUES = (256, 512, 1024)
 
 
 @dataclass(frozen=True)
@@ -592,6 +594,36 @@ class MIDesign:
             and mfma_cand.LSU == 1
             and not has_gsu)
 
+  def _has_direct_to_vgpr_a_group(self, mfma_cand: MFMACandidate, depthu: int, dual_period: bool) -> bool:
+    """Whether this MI group at this DepthU also gets a DirectToVgprA twin.
+
+    Necessary conditions of TL's subtileDirectToVgprRefusal (Solution.py) that MIDesign can see: the subtile
+    path on gfx950 with pre-shuffled MXFP8 TN A, the 16x16x128 instruction, a power-of-two number of M waves,
+    no LocalSplitU, and a single non-dual-period DepthU of 256, 512 or 1024. The knob DIRECT_TO_VGPR_A turns
+    the twins on.
+
+    Everything that depends on the other fork parameters or the sizes is left to TL, which rejects what does
+    not fit: PrefetchGlobalRead 0, the strategy, GlobalSplitU, PrefetchAcrossPersistent, AssertSummationElementMultiple,
+    and the VGPR budget (an unschedulable kernel is dropped by the tuning build).
+
+    Twins keep the cost weight of their base group, which depends on the tile geometry only.
+    """
+    if not self.config.get("DIRECT_TO_VGPR_A"):
+      return False
+    mfma = mfma_cand.mfma
+    return (self._subtile_enabled
+            and self._mx_enabled
+            and self._gt.swizzle_a
+            and self.config["ARCH"].startswith("gfx950")
+            and self._gt.data_type in F8_DATA_TYPES
+            and self._gt.transA == "T" and self._gt.transB == "N"
+            and (mfma.M, mfma.N, mfma.K) == (16, 16, 128)
+            and mfma.waveM & (mfma.waveM - 1) == 0
+            and mfma_cand.LSU == 1
+            and depthu in DTVA_DEPTHU_VALUES
+            and not dual_period
+            and not self._is_multi_du(mfma_cand, depthu, dual_period))
+
   def _deep_plr_values(self, mfma_cand: MFMACandidate, depthu: int, dual_period: bool) -> Optional[List[int]]:
     """PrefetchLocalRead values this MI group keeps, or None to keep the global fork.
 
@@ -759,7 +791,8 @@ class MIDesign:
         # One group per pinned PrefetchLocalRead value: Ductile expands a list-valued group entry into
         # several group entries, which would no longer match the one cost weight per group.
         # Likewise PrefetchGlobalRead 3 is a group of its own next to the one that keeps the global PGR values,
-        # and a DirectStoreEpilogue twin follows each group it applies to.
+        # and a DirectStoreEpilogue and a DirectToVgprA twin follow each group they apply to. The two twins are
+        # independent: no group sets both, which keeps the space linear in the number of features.
         direct_store_twin = self._has_direct_store_group(mfma_cand)
         pinned = []
         for depthu, pin_pgr in depthu_to_emit:
@@ -768,10 +801,12 @@ class MIDesign:
             if depthu is not None and self._has_pgr3_group(mfma_cand, depthu, pin_pgr):
                 entries += [(depthu, pin_pgr, plr, True) for plr in plr_pins]
             for entry in entries:
-                pinned.append(entry + (False,))
+                pinned.append(entry + (False, False))
                 if direct_store_twin:
-                    pinned.append(entry + (True,))
-        for depthu, pin_pgr, plr_value, pgr3, direct_store in pinned:
+                    pinned.append(entry + (True, False))
+                if depthu is not None and self._has_direct_to_vgpr_a_group(mfma_cand, depthu, pin_pgr):
+                    pinned.append(entry + (False, True))
+        for depthu, pin_pgr, plr_value, pgr3, direct_store, direct_to_vgpr_a in pinned:
             plr_values = None if plr_value is None else [plr_value]
             mfma_dict = dict(base_mfma_dict)  # Copy base dict
 
@@ -786,6 +821,8 @@ class MIDesign:
                 mfma_dict["PrefetchLocalRead"] = plr_values
             if direct_store:
                 mfma_dict["DirectStoreEpilogue"] = [True]
+            if direct_to_vgpr_a:
+                mfma_dict["DirectToVgprA"] = [True]
 
             log_output += "# - MatrixInstruction: [{:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}] # {}\n".format(mfma_cand.mfma.M, mfma_cand.mfma.N, mfma_cand.mfma.K, mfma_cand.mfma.B, mfma_cand.mfma.MIBlockM, mfma_cand.mfma.waveTileM, mfma_cand.mfma.waveTileN, mfma_cand.mfma.waveM, mfma_cand.mfma.waveN, comment)
             if mfma_cand.LSU > 1:
@@ -802,6 +839,8 @@ class MIDesign:
                 log_output += f"#   PrefetchLocalRead: {plr_values}\n"
             if direct_store:
                 log_output += "#   DirectStoreEpilogue: [True]\n"
+            if direct_to_vgpr_a:
+                log_output += "#   DirectToVgprA: [True]\n"
 
             if mfma_dict not in mi_groups: # This is to avoid duplicate MIs in StreamK.
                 mi_groups.append(mfma_dict)
@@ -822,6 +861,8 @@ class MIDesign:
                     meta["PrefetchLocalRead"] = plr_values
                 if direct_store:
                     meta["DirectStoreEpilogue"] = True
+                if direct_to_vgpr_a:
+                    meta["DirectToVgprA"] = True
                 metadata.append(meta)
 
     with open(mi_log_path,'w') as out:

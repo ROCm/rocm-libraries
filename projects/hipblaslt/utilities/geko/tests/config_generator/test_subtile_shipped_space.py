@@ -67,7 +67,7 @@ def _subtile_space(
 ) -> Dict[str, Any]:
     """Fork parameters (with their Groups) of an MXFP8 TN gfx950 subtile config.
 
-    extra_config overrides or adds input-config keys, e.g. DIRECT_STORE_EPILOGUE or MX_A_2D.
+    extra_config overrides or adds input-config keys, e.g. DIRECT_STORE_EPILOGUE, DIRECT_TO_VGPR_A or MX_A_2D.
     """
     monkeypatch.setattr(base_optimization_param, "load_tensile_metadata", lambda: {})
     cfg = {
@@ -184,3 +184,10 @@ def test_direct_to_lds_is_not_a_search_dimension(large_space: Dict[str, Any]) ->
     entries = [entry for dimension in large_space["Groups"].values for entry in dimension if "DirectToLds" in entry]
     assert len(entries) == 1
     assert entries[0]["DirectToLds"].values == [1]
+
+
+@pytest.mark.cg_components
+def test_direct_to_vgpr_a_is_not_searched_without_the_knob(large_space: Dict[str, Any]) -> None:
+    """The shipped subtile logic has no DirectToVgprA kernel, and the default space must not add one."""
+    assert not large_space["DirectToVgprA"].active
+    assert not any("DirectToVgprA" in group for group in large_space["Groups"].values[0])

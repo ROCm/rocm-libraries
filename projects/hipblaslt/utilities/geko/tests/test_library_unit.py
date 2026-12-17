@@ -706,3 +706,24 @@ def test_fallback_solution_keyer_tells_a_direct_store_solution_from_its_plain_tw
     keyer = lib._solution_keyer()
     plain = deepcopy(lib.solutions[0])
     assert keyer({**plain, "DirectStoreEpilogue": True}) != keyer(plain)
+
+
+def test_solution_keyer_tells_a_direct_to_vgpr_a_solution_from_its_plain_twin(tensilelite_sys_path) -> None:
+    from geko import library
+
+    lib = library.load_library(Path(__file__).parent / "test_data" / "retime_subtile_winner_1001.yaml")
+    plain = deepcopy(lib.solutions[0])
+    plain["DirectToVgprA"] = False
+    direct = deepcopy(lib.solutions[0])
+    direct["DirectToVgprA"] = True
+    keyer = lib._solution_keyer()
+    assert keyer(plain) == keyer(lib.solutions[0])
+    assert keyer(direct) != keyer(plain)
+
+
+def test_fallback_solution_keyer_tells_a_direct_to_vgpr_a_solution_from_its_plain_twin(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "tensilelite.Common.GlobalParameters", None)
+    lib = _mk_lib()
+    keyer = lib._solution_keyer()
+    plain = deepcopy(lib.solutions[0])
+    assert keyer({**plain, "DirectToVgprA": True}) != keyer(plain)

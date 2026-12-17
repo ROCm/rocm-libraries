@@ -73,6 +73,7 @@ def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     assert overrides["LIBRARY_TYPE"] == "OOB"
     assert overrides["GSU_PER_MI"] is False
     assert overrides["DIRECT_STORE_EPILOGUE"] is False
+    assert overrides["DIRECT_TO_VGPR_A"] is False
     assert overrides["DATA_INIT"] is None
     assert overrides["ROTATING_BUFFER"] is None
 
@@ -136,6 +137,7 @@ def test_configure_applies_overrides_below_explicit_args(tmp_path: Path, monkeyp
         ("EPILOGUES", "0", True),
         ("FINAL_RETIME", "0", True),
         ("DIRECT_STORE_EPILOGUE", "1", False),
+        ("DIRECT_TO_VGPR_A", "1", False),
         ("LIBRARY_TYPE", "Equality", "OOB"),
     ],
 )
@@ -162,3 +164,21 @@ def test_direct_store_epilogue_is_forwarded_from_the_list_yaml(tmp_path: Path) -
 def test_direct_store_epilogue_rejects_a_non_boolean(value) -> None:
     with pytest.raises(ValueError, match="DIRECT_STORE_EPILOGUE"):
         apply_input_config_defaults({"ARCH": "gfx950", "DIRECT_STORE_EPILOGUE": value})
+
+
+def test_direct_to_vgpr_a_is_a_forwarded_key_off_by_default() -> None:
+    assert "DIRECT_TO_VGPR_A" in LIST_FORWARDED_KEYS
+    assert "DIRECT_TO_VGPR_A" not in ENV_UPDATABLE_KEYS
+    assert all(defaults["DIRECT_TO_VGPR_A"] is False for defaults in CONFIG_DEFAULTS_BY_ARCH.values())
+
+
+def test_direct_to_vgpr_a_is_forwarded_from_the_list_yaml(tmp_path: Path) -> None:
+    path = _write(tmp_path, {**_TN, "DataType": "F8", "MX_BLOCK": 32, "DIRECT_TO_VGPR_A": True})
+    _, overrides = _rows_from_gemm_config_yaml(path, "gfx1250-strict")
+    assert overrides["DIRECT_TO_VGPR_A"] is True
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_direct_to_vgpr_a_rejects_a_non_boolean(value) -> None:
+    with pytest.raises(ValueError, match="DIRECT_TO_VGPR_A"):
+        apply_input_config_defaults({"ARCH": "gfx950", "DIRECT_TO_VGPR_A": value})

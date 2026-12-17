@@ -305,6 +305,9 @@ SUBTILE_ACTIVE_PARAMS = frozenset({
     "AssertFree1ElementMultiple",
 })
 
+# Searched only when an MI group twin sets it (DIRECT_TO_VGPR_A); the base groups keep False.
+SUBTILE_DTVA_PARAMS = frozenset({"DirectToVgprA"})
+
 
 def _mi_base_is_16x16(entry: Dict[str, ForkParameter]) -> bool:
     """True if the MI group uses a 16x16 MFMA base."""
@@ -354,8 +357,12 @@ class GFX950SubtilePostProcessor(BasePostProcessor):
         The YAML writer emits active=False params as commented-out lines,
         narrowing the search space to verified subtile axes.
         """
+        active_params = SUBTILE_ACTIVE_PARAMS
+        # Active only next to the DirectToVgprA twins, so that the written space is unchanged without them.
+        if any("DirectToVgprA" in entry for entry in mi_groups):
+            active_params = active_params | SUBTILE_DTVA_PARAMS
         for name, fp in fork_params.items():
-            if name not in SUBTILE_ACTIVE_PARAMS:
+            if name not in active_params:
                 fp.active = False
         return fork_params, mi_groups
 

@@ -580,6 +580,9 @@ _CONFIG_OPTIONAL_COMMON = {
     # Add a DirectStoreEpilogue twin of every eligible gfx950 MXFP8 subtile MI group. Only
     # effective in the subtile search space; TensileLite still validates the other conditions.
     "DIRECT_STORE_EPILOGUE": False,
+    # Add a DirectToVgprA twin of every eligible gfx950 swizzled-A MXFP8 subtile MI group. Only
+    # effective in the subtile search space; TensileLite still validates the other conditions.
+    "DIRECT_TO_VGPR_A": False,
     # Overrides for the DataInit* entries of the emitted GlobalParameters, e.g.
     # {"DataInitTypeD": 2} to initialise buffers like a hand-written Tensile config.
     # Keys must be Tensile DataInitType* names or DataInitSeed; values are integers.
@@ -616,6 +619,7 @@ LIST_FORWARDED_KEYS = (
     "FINAL_RETIME",
     "GSU_PER_MI",
     "DIRECT_STORE_EPILOGUE",
+    "DIRECT_TO_VGPR_A",
     "DATA_INIT",
     "ROTATING_BUFFER",
     "CLUSTER",

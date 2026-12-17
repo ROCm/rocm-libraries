@@ -790,3 +790,49 @@ def test_a_switched_direct_store_winner_keeps_the_parameter(fake_policy) -> None
 
 def test_a_direct_store_winner_is_still_retimable() -> None:
     assert retime.is_retimable(_direct_store_solution(_load()))
+
+
+# ---------------------------------------------------------------------------
+# DirectToVgprA winners
+# ---------------------------------------------------------------------------
+
+
+def _direct_to_vgpr_a_solution(lib: library.Library) -> dict:
+    solution = copy.deepcopy(lib.solutions[0])
+    solution["DirectToVgprA"] = True
+    return solution
+
+
+def test_every_variant_of_a_direct_to_vgpr_a_winner_keeps_the_parameter(fake_policy) -> None:
+    lib = _load()
+    solution = _direct_to_vgpr_a_solution(lib)
+    before = copy.deepcopy(solution)
+    variants = retime.make_variants(solution, lib.default_solution)
+    assert _pairs(variants) == list(RETIME_VARIANTS)
+    # TensileLite, not the re-time pass, decides which strategies a direct-to-VGPR A kernel accepts.
+    assert all(v.state is not None and v.reason == "" for v in variants)
+    assert all(v.state["DirectToVgprA"] is True for v in variants)
+    assert next(v for v in variants if v.baseline).state == solution
+    assert solution == before
+
+
+def test_a_direct_to_vgpr_a_winner_keeps_the_parameter_with_the_real_policy(tensilelite_sys_path) -> None:
+    lib = _load()
+    variants = retime.make_variants(_direct_to_vgpr_a_solution(lib), lib.default_solution)
+    usable = [v for v in variants if v.state is not None]
+    assert usable
+    assert all(v.state["DirectToVgprA"] is True for v in usable)
+
+
+def test_a_switched_direct_to_vgpr_a_winner_keeps_the_parameter(fake_policy) -> None:
+    lib = _load()
+    lib.solutions[0] = _direct_to_vgpr_a_solution(lib)
+    chosen = _variant_measurement(("DataParallel", 2), lib)
+    assert retime.apply_choice(lib, 0, chosen, 0)
+    written = lib.solutions[lib.sizes[0][1][0]]
+    assert written["DirectToVgprA"] is True
+    assert (written["TileProcessingStrategy"], written["WorkGroupMappingXCC"]) == ("DataParallel", 2)
+
+
+def test_a_direct_to_vgpr_a_winner_is_still_retimable() -> None:
+    assert retime.is_retimable(_direct_to_vgpr_a_solution(_load()))

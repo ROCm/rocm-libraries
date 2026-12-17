@@ -23,6 +23,7 @@ from geko.config_generator.load_input_config import (
     resolve_mx_defaults,
     validate_swizzle_arch_support,
 )
+from geko.config_generator.shared_utils import ForkParameter
 from geko.constants import GEMM_FIELDS, GEMM_LOG_FIELDS, SWIZZLE_FIELDS
 from geko.library import Library
 from geko.schemas import GemmConfig, GemmType
@@ -583,6 +584,33 @@ def test_subtile_post_processor_keeps_the_swizzle_asserts_active() -> None:
     params, _ = get_post_processor(config).apply(params, [], (1152, 256, 1, 5120))
     for name in ("AssertSummationElementMultiple", "AssertFree0ElementMultiple"):
         assert params[name].active
+
+
+def _post_process(mi_groups: list, swizzle_a: bool = True) -> dict:
+    config = _section_config(swizzle_a=swizzle_a) | {"StreamK": True}
+    params, _ = get_optimization_params(config).generate_for_size((1152, 256, 1, 5120))
+    params, _ = get_post_processor(config).apply(params, mi_groups, (1152, 256, 1, 5120))
+    return params
+
+
+def _mi_entry(**extra: ForkParameter) -> dict:
+    return {"MatrixInstruction": ForkParameter(name="MatrixInstruction", values=[16, 16, 128, 1, 1, 1, 1, 1, 1]), **extra}
+
+
+def test_subtile_post_processor_keeps_direct_to_vgpr_a_inactive_without_a_twin() -> None:
+    assert not _post_process([_mi_entry()])["DirectToVgprA"].active
+
+
+def test_subtile_post_processor_activates_direct_to_vgpr_a_next_to_a_twin() -> None:
+    twin = _mi_entry(DirectToVgprA=ForkParameter(name="DirectToVgprA", values=[True]))
+    params = _post_process([_mi_entry(), twin])
+    assert params["DirectToVgprA"].active and params["DirectToVgprA"].values == [False]
+    assert not params["DirectToVgprB"].active
+
+
+def test_list_yaml_swizzle_a_forwards_direct_to_vgpr_a(tmp_path: Path) -> None:
+    _, overrides = cli._rows_from_gemm_config_yaml(_write_cfg(tmp_path, SWIZZLE_A=True, DIRECT_TO_VGPR_A=True), "gfx950")
+    assert overrides["DIRECT_TO_VGPR_A"] is True
 
 
 # ---------------------------------------------------------------------------
