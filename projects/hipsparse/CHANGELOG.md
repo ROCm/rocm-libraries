@@ -7,7 +7,7 @@ Documentation for hipSPARSE is available at
 ## (Unreleased) hipSPARSE 4.10.0
 
 ### Changed
-* Linux `Release` builds now strip the host symbol table from the shared library by default. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip this step. To keep the symbol table in other `Release` builds, pass `-DHIPSPARSE_STRIP_SYMBOLS=OFF` to CMake.
+* Linux `Release` builds now strip the host symbol table (`.symtab`) and any host DWARF debug sections from the shared library by default. Dynamic exports (`.dynsym`) are unchanged. To keep the symbols and debug information, pass `-DHIPSPARSE_STRIP_SYMBOLS=OFF` to CMake. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip stripping.
 
 ### Resolved issues
 * With the ROCm backend, `hipsparseSpMM_bufferSize`, `hipsparseSpMM_preprocess`, and `hipsparseSpMM` now return `HIPSPARSE_STATUS_NOT_SUPPORTED` for a BSR matrix when the batch count of A, B, or C is not 1. Previously, all three calls could return `HIPSPARSE_STATUS_SUCCESS` even when `hipsparseSpMM` computed only the first batch. The `hipsparseSpMM` documentation no longer lists Blocked ELL as supporting batched computation.

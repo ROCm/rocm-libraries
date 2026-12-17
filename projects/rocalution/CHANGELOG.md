@@ -5,7 +5,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Changed
-* Linux `Release` builds now strip the host symbol table from each shared library by default, including `librocalution_hip.so` when the HIP backend is enabled. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip this step. To keep the symbol tables in other `Release` builds, pass `-DROCALUTION_STRIP_SYMBOLS=OFF` to CMake.
+* Linux `Release` builds now strip the host symbol table (`.symtab`) and any host DWARF debug sections from each shared library by default, including `librocalution_hip.so` when the HIP backend is enabled. Dynamic exports (`.dynsym`) are unchanged. To keep the symbols and debug information, pass `-DROCALUTION_STRIP_SYMBOLS=OFF` to CMake. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip stripping.
 
 ### Resolved issues
 * Fixed `install.sh --relwithdebinfo` (`-k`) dropping the requested build type. CMake now configures `RelWithDebInfo` instead of falling back to `Release`.
