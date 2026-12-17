@@ -22,6 +22,8 @@
  * ************************************************************************ */
 #include "functions/argument.hpp"
 
+#include "../python_item_factory.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/shared_ptr.h>
@@ -32,39 +34,38 @@ namespace nb = nanobind;
 
 void argument_func(nb::module_ m)
 {
+    using rocisa::detail::PythonItemFactory;
+
     nb::class_<rocisa::ArgumentLoader>(m, "ArgumentLoader")
         .def(nb::init<>())
         .def("resetOffset", &rocisa::ArgumentLoader::resetOffset)
         .def("setOffset", &rocisa::ArgumentLoader::setOffset)
         .def("getOffset", &rocisa::ArgumentLoader::getOffset)
         .def("loadKernArg",
-             nb::overload_cast<int, int, std::optional<InstructionInput>, int, bool>(
-                 &rocisa::ArgumentLoader::loadKernArg<int, int>),
-             nb::arg("dst"),
-             nb::arg("srcAddr"),
-             nb::arg("sgprOffset") = std::nullopt,
-             nb::arg("dword")      = 1,
-             nb::arg("writeSgpr")  = true)
-        .def(
-            "loadKernArg",
-            nb::overload_cast<std::string, std::string, std::optional<InstructionInput>, int, bool>(
-                &rocisa::ArgumentLoader::loadKernArg<std::string, std::string>),
-            nb::arg("dst"),
-            nb::arg("srcAddr"),
-            nb::arg("sgprOffset") = std::nullopt,
-            nb::arg("dword")      = 1,
-            nb::arg("writeSgpr")  = true)
-        .def("loadKernArg",
-             nb::overload_cast<int, std::string, std::optional<InstructionInput>, int, bool>(
-                 &rocisa::ArgumentLoader::loadKernArg<int, std::string>),
+             &rocisa::ArgumentLoader::loadKernArgWithFactory<PythonItemFactory, int, int>,
              nb::arg("dst"),
              nb::arg("srcAddr"),
              nb::arg("sgprOffset") = std::nullopt,
              nb::arg("dword")      = 1,
              nb::arg("writeSgpr")  = true)
         .def("loadKernArg",
-             nb::overload_cast<std::string, int, std::optional<InstructionInput>, int, bool>(
-                 &rocisa::ArgumentLoader::loadKernArg<std::string, int>),
+             &rocisa::ArgumentLoader::loadKernArgWithFactory<PythonItemFactory,
+                                                            std::string,
+                                                            std::string>,
+             nb::arg("dst"),
+             nb::arg("srcAddr"),
+             nb::arg("sgprOffset") = std::nullopt,
+             nb::arg("dword")      = 1,
+             nb::arg("writeSgpr")  = true)
+        .def("loadKernArg",
+             &rocisa::ArgumentLoader::loadKernArgWithFactory<PythonItemFactory, int, std::string>,
+             nb::arg("dst"),
+             nb::arg("srcAddr"),
+             nb::arg("sgprOffset") = std::nullopt,
+             nb::arg("dword")      = 1,
+             nb::arg("writeSgpr")  = true)
+        .def("loadKernArg",
+             &rocisa::ArgumentLoader::loadKernArgWithFactory<PythonItemFactory, std::string, int>,
              nb::arg("dst"),
              nb::arg("srcAddr"),
              nb::arg("sgprOffset") = std::nullopt,

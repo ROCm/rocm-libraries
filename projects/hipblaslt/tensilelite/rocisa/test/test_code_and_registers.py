@@ -9,10 +9,11 @@ import copy
 import pytest
 
 from rocisa import instruction as I
-from rocisa.code import Macro, Module, RegSet, SrdUpperValue, StructuredModule, ValueSet
+from rocisa.code import Macro, Module, RegSet, SrdUpperValue, StructuredModule, TextBlock, ValueSet
 from rocisa.container import (GLOBALModifiers, Holder, RegName, accvgpr, mgpr, replaceHolder,
                               sgpr, vgpr)
 from rocisa.enum import InstType
+from rocisa.functions import ArgumentLoader
 
 pytestmark = pytest.mark.usefixtures("use_isa")
 
@@ -48,6 +49,28 @@ def test_macro_and_module_copy():
     assert mod.itemsSize() == 2
     mod.setItems([I.SNop(waitState=2)])
     assert str(mod) == "s_nop 2\n"
+
+
+@pytest.mark.parametrize("dst,src", [(0, 8), ("Out", 8), (0, "Args"), ("Out", "Args")])
+def test_kernel_argument_loads_keep_their_type_and_offset(dst, src):
+    loader = ArgumentLoader()
+    loader.setOffset(16)
+    for width, inst in [(1, I.SLoadB32), (2, I.SLoadB64), (4, I.SLoadB128),
+                        (8, I.SLoadB256), (16, I.SLoadB512)]:
+        offset = loader.getOffset()
+        assert type(loader.loadKernArg(dst, src, sgprOffset=0, dword=width)) is inst
+        assert loader.getOffset() == offset
+        assert type(loader.loadKernArg(dst, src, dword=width)) is inst
+        assert loader.getOffset() == offset + 4 * width
+
+    offset = loader.getOffset()
+    with pytest.raises(ValueError, match="Invalid dword size"):
+        loader.loadKernArg(dst, src, dword=3)
+    assert loader.getOffset() == offset
+    skipped = loader.loadKernArg(dst, src, writeSgpr=False)
+    assert type(skipped) is TextBlock
+    assert str(skipped) == "Move offset by 4\n"
+    assert loader.getOffset() == offset + 4
 
 
 def test_gpr_constructors():

@@ -23,8 +23,10 @@
 #pragma once
 #include "code.hpp"
 #include "instruction/mem.hpp"
+#include "item_factory.hpp"
 
 #include <memory>
+#include <utility>
 
 namespace rocisa
 {
@@ -64,8 +66,19 @@ namespace rocisa
                                           int                             dword      = 1,
                                           bool                            writeSgpr  = true)
         {
-            std::shared_ptr<Item> item = nullptr;
-            int                   size = dword * 4;
+            return loadKernArgWithFactory<detail::SharedItemFactory, DST&, SRC&>(
+                dst, srcAddr, std::move(sgprOffset), dword, writeSgpr);
+        }
+
+        template <typename Factory, typename DST, typename SRC>
+        typename Factory::Result loadKernArgWithFactory(DST                             dst,
+                                                        SRC                             srcAddr,
+                                                        std::optional<InstructionInput> sgprOffset,
+                                                        int                             dword,
+                                                        bool                            writeSgpr)
+        {
+            typename Factory::Result item;
+            int                      size = dword * 4;
 
             if(writeSgpr)
             {
@@ -86,34 +99,34 @@ namespace rocisa
                 auto srcSgpr = sgpr(srcAddr, 2);
                 // Determine the appropriate SLoadBX based on dword size
                 item = [this, dword, &dstSgpr, &srcSgpr, &sgprOffset, &comment]()
-                    -> std::shared_ptr<Item> {
+                    -> typename Factory::Result {
                     auto offset = sgprOffset ? *sgprOffset : this->kernArgOffset;
                     switch(dword * 32)
                     {
                     case 512:
-                        return std::make_shared<SLoadB512>(
+                        return Factory::template make<SLoadB512>(
                             dstSgpr, srcSgpr, offset, std::nullopt, comment);
                     case 256:
-                        return std::make_shared<SLoadB256>(
+                        return Factory::template make<SLoadB256>(
                             dstSgpr, srcSgpr, offset, std::nullopt, comment);
                     case 128:
-                        return std::make_shared<SLoadB128>(
+                        return Factory::template make<SLoadB128>(
                             dstSgpr, srcSgpr, offset, std::nullopt, comment);
                     case 64:
-                        return std::make_shared<SLoadB64>(
+                        return Factory::template make<SLoadB64>(
                             dstSgpr, srcSgpr, offset, std::nullopt, comment);
                     case 32:
-                        return std::make_shared<SLoadB32>(
+                        return Factory::template make<SLoadB32>(
                             dstSgpr, srcSgpr, offset, std::nullopt, comment);
                     default:
                         throw std::invalid_argument("Invalid dword size");
-                        return nullptr; // This line is unreachable but added to satisfy the compiler
                     }
                 }();
             }
             else
             {
-                item = std::make_shared<TextBlock>("Move offset by " + std::to_string(size) + "\n");
+                item = Factory::template make<TextBlock>(
+                    "Move offset by " + std::to_string(size) + "\n");
             }
 
             kernArgOffset += sgprOffset ? 0 : size;
