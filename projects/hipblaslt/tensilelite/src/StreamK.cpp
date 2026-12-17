@@ -455,7 +455,7 @@ namespace TensileLite
         // makes workers straddle tile boundaries and creates extra fixups.
         // A single tile, exact K division and whole tiles need no change.
         if(!solution.sizeMapping.hasStaticAssignment()
-           || (!solution.customKernel.name.empty() && !solution.customKernel.generated)
+           || solution.isHandwrittenCustomKernel()
            || solution.sizeMapping.useSubtileImpl || solution.problemType.useGradient
            || solution.problemType.sparse || problem.groupedGemm()
            || launch.reduction != origami::reduction_t::tree

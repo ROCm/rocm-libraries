@@ -659,7 +659,7 @@ namespace TensileLite
         {
             if(!launch.clusterSchedule.enabled || launch.argsVersion != 2
                || (launch.reduction == origami::reduction_t::parallel
-                   && (handwrittenCustomKernel() || problemType.sparse
+                   && (isHandwrittenCustomKernel() || problemType.sparse
                        || problemType.useGradient || sizeMapping.useSubtileImpl)))
                 throw std::runtime_error("Invalid resolved StreamK cluster schedule");
             // In-kernel fixup and whole-block fallbacks require a flag buffer.
@@ -1108,7 +1108,7 @@ namespace TensileLite
 
                 // Hand-written custom kernels still use totalIters; Tensile-generated
                 // kernels follow the legacy non-custom layout.
-                if(!customKernel.name.empty() && !customKernel.generated)
+                if(isHandwrittenCustomKernel())
                 {
                     args.template append<uint32_t>("totalIters", staticStreamkArgs.totalIters);
                 }
@@ -2516,7 +2516,7 @@ namespace TensileLite
         // Batch offset support for General Batched GEMM (SupportUserArgs kernels).
         // Appended at the tail, after the dstD/Synchronizer block, to match the
         // kernel signature order (see Signature.py).
-        if(!problemType.groupedGemm && (customKernel.name.empty() || customKernel.generated))
+        if(!problemType.groupedGemm && !isHandwrittenCustomKernel())
         {
             rv.args.append<int64_t>("batchOffsetD", inputs.batchOffsetD);
             rv.args.append<int64_t>("batchOffsetC", inputs.batchOffsetC);
@@ -4418,8 +4418,7 @@ namespace TensileLite
         }
         // Adding the batchmode kernel argument for post GSU kernel to determine
         // how to index the batch dimension in Strided Batch versus General Batched.
-        if(problemType.groupedGemm == false
-           && (customKernel.name.empty() || customKernel.generated))
+        if(problemType.groupedGemm == false && !isHandwrittenCustomKernel())
         {
             ContractionProblemGemm::BATCHMODE batchMode = problem.batchMode();
             args.template append<uint32_t>("batchMode", static_cast<uint32_t>(batchMode));
@@ -5094,7 +5093,7 @@ namespace TensileLite
 
     void ContractionSolution::validateStreamKClusterDescriptor() const
     {
-        if(handwrittenCustomKernel())
+        if(isHandwrittenCustomKernel())
             throw std::runtime_error("External custom kernels do not support StreamK scheduling ABI 2");
     }
 
@@ -5320,7 +5319,7 @@ namespace TensileLite
         else if(sizeMapping.isStreamK() || customStreamK)
         {
             size_t tiles         =  0;
-            if (customKernel.name.empty() || customKernel.generated)
+            if (!isHandwrittenCustomKernel())
                 tiles = problem.getNumTiles(sizeMapping, 1);
             else
             {
@@ -5442,7 +5441,7 @@ namespace TensileLite
         // fully validated through generateCustomCall — go through the proven
         // generateSingleCall path restored from develop, so their launch
         // arguments stay byte-identical to develop.
-        if(handwrittenCustomKernel())
+        if(isHandwrittenCustomKernel())
         {
             if(debug)
                 rv.push_back(generateCustomCall<true>(problem, inputs, hardware, launch, gsuSettings));
@@ -5881,7 +5880,7 @@ namespace TensileLite
         // selected for non-grouped GSU>1 multi-buffer runs.  Treat those as
         // SplitK for workspace sizing only; keep grouped GEMM on its existing
         // path to avoid changing grouped solution selection/host-arg sizing.
-        bool useLegacyWorkspaceLogic = customKernel.name.empty() || customKernel.generated;
+        bool useLegacyWorkspaceLogic = !isHandwrittenCustomKernel();
         bool inferSplitKWorkspaceForCustom = !useLegacyWorkspaceLogic
                                              && !problem.groupedGemm()
                                              && customKernel.workspaceType == CustomWorkspaceType::None
@@ -6027,8 +6026,7 @@ namespace TensileLite
         size_t tileSize      = 0;
         size_t workspaceSizePerElemBias = 0;
         bool inferWorkspaceSizeForCustom = !problem.groupedGemm()
-                                           && !customKernel.name.empty()
-                                           && !customKernel.generated
+                                           && isHandwrittenCustomKernel()
                                            && customKernel.workspaceType == CustomWorkspaceType::None
                                            && customKernel.workspaceSizePerElemC == 0
                                            && sizeMapping.globalAccumulation != 0
@@ -6040,7 +6038,7 @@ namespace TensileLite
             workspaceSizePerElemBias = 0;
         }
         // Generated kernels still rely on sizeMapping for workspace sizing.
-        else if(customKernel.name.empty() || customKernel.generated)
+        else if(!isHandwrittenCustomKernel())
         {
             tileSize = sizeMapping.macroTile.x * sizeMapping.macroTile.y * sizeMapping.workspaceSizePerElemC;
             workspaceSizePerElemBias = sizeMapping.workspaceSizePerElemBias;
@@ -6155,7 +6153,7 @@ namespace TensileLite
                                                              Hardware const& hardware) const
     {
         if(usesStreamKSpatialCluster()
-           && (handwrittenCustomKernel()
+           && (isHandwrittenCustomKernel()
                || problemType.sparse || problemType.useGradient || sizeMapping.useSubtileImpl
                || problemType.useInitialStridesCD
                || problem.batchMode() != ContractionProblemGemm::BATCHMODE::STRIDED))
@@ -6170,7 +6168,7 @@ namespace TensileLite
         // Handwritten custom kernels only support single-kernel (tree) reduction.
         // Tensile-generated kernels also set customKernel.name, with generated=true,
         // and still go through origami reduction selection.
-        if(handwrittenCustomKernel())
+        if(isHandwrittenCustomKernel())
         {
             reductionStrat = origami::reduction_t::tree;
         }
@@ -6399,7 +6397,7 @@ namespace TensileLite
         return false;
     }
 
-    bool ContractionSolution::handwrittenCustomKernel() const
+    bool ContractionSolution::isHandwrittenCustomKernel() const
     {
         return !customKernel.name.empty() && !customKernel.generated;
     }
@@ -6418,7 +6416,7 @@ namespace TensileLite
         // a whole-tile loop; atomic fixup is refused under uniform summation order
         // anyway.
         if(!sizeMapping.isStreamK() || sizeMapping.streamKAtomic != 0
-           || usesStreamKSpatialCluster() || handwrittenCustomKernel())
+           || usesStreamKSpatialCluster() || isHandwrittenCustomKernel())
             return false;
         if(sizeMapping.hasStaticAssignment())
             return true;
@@ -6432,7 +6430,7 @@ namespace TensileLite
 
     bool ContractionSolution::usesRocRollerStreamK() const
     {
-        if(!handwrittenCustomKernel())
+        if(!isHandwrittenCustomKernel())
             return false;
         if(customKernel.grid.x == CustomGridSize::RocRollerStreamKGrid
            || customKernel.grid.y == CustomGridSize::RocRollerStreamKGrid
@@ -6684,7 +6682,7 @@ namespace TensileLite
             return sk;
 
         size_t tiles = 0;
-        if(handwrittenCustomKernel())
+        if(isHandwrittenCustomKernel())
         {
             dim3 dimTiles;
             calculateTiles(dimTiles, problem);
@@ -7166,7 +7164,7 @@ namespace TensileLite
                 return refuse("RocRollerStreamKSplit",
                               "rocRoller Stream-K splits output tiles unevenly");
         }
-        else if(handwrittenCustomKernel() && !customKernel.uniformSummationOrder)
+        else if(isHandwrittenCustomKernel() && !customKernel.uniformSummationOrder)
         {
             return refuse("CustomKernel",
                           "custom kernel " + customKernel.name
@@ -7354,13 +7352,13 @@ namespace TensileLite
         //
         // A handwritten custom kernel is one with a non-empty customKernel.name
         // that the generator did not produce (customKernel.generated == false);
-        // see handwrittenCustomKernel(). Those are frozen assembly and may bake
+        // see isHandwrittenCustomKernel(). Those are frozen assembly and may bake
         // a literal stagger into the loop, which no host-side clamp can undo.
         //
         // The CustomKernel clause at the top of this function admits only the
         // handwritten kernels that declare customKernel.uniformSummationOrder;
         // this still refuses one of those whose stagger is compiled in.
-        if(handwrittenCustomKernel() && sizeMapping.staggerU != 0)
+        if(isHandwrittenCustomKernel() && sizeMapping.staggerU != 0)
             return refuse("CompiledInStaggerU",
                           "this kernel has a compiled-in StaggerU="
                               + std::to_string(sizeMapping.staggerU)
@@ -7657,7 +7655,7 @@ namespace TensileLite
                 = self.sizeMapping.isStreamK() && self.sizeMapping.hasStaticAssignment()
                           && self.sizeMapping.clusterDim.y == 1
                           && self.sizeMapping.clusterDim.x > 1
-                          && (self.customKernel.name.empty() || self.customKernel.generated)
+                          && !self.isHandwrittenCustomKernel()
                       ? self.sizeMapping.clusterDim.x : 1;
             auto alignWorkerGrid = [clusterWidth, &self](size_t workers) {
                 if(clusterWidth > 1 && workers < clusterWidth)
@@ -7968,7 +7966,7 @@ namespace TensileLite
         in.kGranularity = skKGranularity();
         // Handwritten kernels size their workspace from their own metadata, which
         // holds no split partials, so they keep every tile whole, overrides included.
-        const bool    handwritten = handwrittenCustomKernel();
+        const bool    handwritten = isHandwrittenCustomKernel();
         AMDGPU const* pAMDGPU     = dynamic_cast<AMDGPU const*>(&hardware);
         if(pAMDGPU != nullptr)
         {
@@ -8051,7 +8049,7 @@ namespace TensileLite
     bool ContractionSolution::streamKDynamicSizesPartials(bool effectiveDynamic) const
     {
         return StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic)
-               && !handwrittenCustomKernel();
+               && !isHandwrittenCustomKernel();
     }
 
     origami::reduction_t ContractionSolution::streamKLaunchReduction(

@@ -4147,8 +4147,7 @@ namespace
             log_error(caller, "custom kernels do not support batch_mode=POINTER_ARRAY");
             return rocblaslt_status_invalid_value;
         }
-        if(solution.customKernel.name.empty() || solution.customKernel.generated
-           || (*solution.problemPredicate)(problem))
+        if(!solution.isHandwrittenCustomKernel() || (*solution.problemPredicate)(problem))
             return rocblaslt_status_success;
         if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
         {
@@ -8641,7 +8640,7 @@ inline bool isCustomKernelForPointerArray(TensileLite::ContractionProblemGemm co
                                           TensileLite::ContractionSolution const&    solution)
 {
     return problem.batchMode() == TensileLite::ContractionProblemGemm::BATCHMODE::POINTER_ARRAY
-           && !solution.customKernel.name.empty() && !solution.customKernel.generated;
+           && solution.isHandwrittenCustomKernel();
 }
 
 // Counted, and reported once. Runs in an exception handler, so must not throw.
@@ -9033,8 +9032,7 @@ static rocblaslt_status
             for(auto const& entry : library->solutions)
             {
                 const auto& solution = entry.second;
-                if(!solution || solution->customKernel.name.empty()
-                   || solution->customKernel.generated)
+                if(!solution || !solution->isHandwrittenCustomKernel())
                     continue;
                 if(solution->customKernel.unroll <= 0)
                 {
