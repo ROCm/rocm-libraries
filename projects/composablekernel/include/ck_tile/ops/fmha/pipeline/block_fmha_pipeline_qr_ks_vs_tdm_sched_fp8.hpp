@@ -122,6 +122,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     static constexpr bool kLdsSegSplit         = Features::kLdsSegSplit;
     static constexpr bool kUnpinnedMaskWidth   = Features::kUnpinnedMaskWidth;
     static constexpr bool kBiasViaTdm          = Features::kBiasViaTdm;
+    static constexpr bool kVgprScaleOperands   = Features::kVgprScaleOperands;
 
     static constexpr index_t kAlignmentQ    = Policy::template GetAlignmentQ<Problem>();
     static constexpr index_t kAlignmentK    = Policy::template GetAlignmentK<Problem>();
@@ -887,9 +888,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 QuantScale::MakeKVDescaleResource(v_descale_ptr, kv_last, block_scale_size_kv);
             if constexpr(kHasSink)
             {
-                QuantScale::LoadKVDescalesAt(
+                QuantScale::template LoadKVDescalesAt<kVgprScaleOperands>(
                     k_descale_res, kv_scale_origin, block_scale_size_kv, k_descales);
-                QuantScale::LoadKVDescalesAt(
+                QuantScale::template LoadKVDescalesAt<kVgprScaleOperands>(
                     v_descale_res, kv_scale_origin, block_scale_size_kv, v_descales);
             }
             else
@@ -1062,9 +1063,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         kv_scale_origin    = next < num_sink_loop ? kN0 * next + kv_load_start
                                                                   : kN0 * (next - num_sink_loop) +
                                                                      logical_seqlen_k_start;
-                        QuantScale::LoadKVDescalesAt(
+                        QuantScale::template LoadKVDescalesAt<kVgprScaleOperands>(
                             k_descale_res, kv_scale_origin, block_scale_size_kv, k_descales);
-                        QuantScale::LoadKVDescalesAt(
+                        QuantScale::template LoadKVDescalesAt<kVgprScaleOperands>(
                             v_descale_res, kv_scale_origin, block_scale_size_kv, v_descales);
                     }
                     else
@@ -1095,7 +1096,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     k_su0_tile,
                     pinned(k_lds_su0_read_window, number<kNextKBase>{}, number<1>{}));
                 if constexpr(kNormalizeQuantizedP)
-                    QuantScale::template AccumulateQuantizedMass<decltype(gemm_1)>(
+                    QuantScale::template AccumulateQuantizedMass<decltype(gemm_1),
+                                                                 kVgprScaleOperands>(
                         p_tile,
                         kQuantizedRowSum ? l : l_quant,
                         pv_output_scale_m0,

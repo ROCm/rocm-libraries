@@ -104,14 +104,20 @@ struct FmhaTdmSchedFp8QuantScale
             res, kv / block_scale_size_kv * static_cast<index_t>(sizeof(float)));
     }
 
+    // kVectorLoad reads into VGPRs, so no scalar-load wait lands where the values are consumed.
+    template <bool kVectorLoad>
     CK_TILE_DEVICE static void LoadKVDescalesAt(const int32x4_t& res,
                                                 index_t kv_tile_start,
                                                 index_t block_scale_size_kv,
                                                 KVDescales& descales)
     {
         static_for<0, kKVScaleGroups, 1>{}([&](auto g) {
-            descales(g) =
-                LoadKVDescale(res, kv_tile_start + g * kKVScaleAlign, block_scale_size_kv);
+            const index_t kv = kv_tile_start + g * kKVScaleAlign;
+            if constexpr(kVectorLoad)
+                descales(g) = llvm_amdgcn_raw_buffer_load_fp32(
+                    res, kv / block_scale_size_kv * static_cast<index_t>(sizeof(float)), 0, 0);
+            else
+                descales(g) = LoadKVDescale(res, kv, block_scale_size_kv);
         });
     }
 
@@ -344,7 +350,7 @@ struct FmhaTdmSchedFp8QuantScale
     }
 
     // Rescales row_sum like l and adds all-ones-WMMA row sums of the fp8 P, truncated like gemm_1.
-    template <typename Gemm1, typename PTile, typename RowTile>
+    template <typename Gemm1, bool kVgprOnes, typename PTile, typename RowTile>
     CK_TILE_DEVICE static void
     AccumulateQuantizedMass(const PTile& p_tile, RowTile& row_sum, float scale_m0, float scale_m1)
     {
@@ -356,9 +362,25 @@ struct FmhaTdmSchedFp8QuantScale
         constexpr auto a_warp_y_lengths =
             to_sequence(AWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
         constexpr auto a_warp_y_index_zeros = uniform_sequence_gen_t<AWarpDstr::NDimY, 0>{};
-        // Four fp8 1.0 bytes per dword.
-        const int32x8_t ones = int32x8_t{} + 0x38383838;
-        auto& lq             = row_sum.get_thread_buffer();
+        // Four fp8 1.0 bytes per dword; kVgprOnes builds it in VGPRs, as an SGPR copy gets spilled.
+        constexpr int32_t kOnes = 0x38383838;
+        const int32x8_t ones    = [] {
+            if constexpr(kVgprOnes)
+            {
+                using Pins = FmhaTdmSchedFp8Pins;
+                return int32x8_t{Pins::PinToVgpr(kOnes),
+                                 Pins::PinToVgpr(kOnes),
+                                 Pins::PinToVgpr(kOnes),
+                                 Pins::PinToVgpr(kOnes),
+                                 Pins::PinToVgpr(kOnes),
+                                 Pins::PinToVgpr(kOnes),
+                                 Pins::PinToVgpr(kOnes),
+                                 Pins::PinToVgpr(kOnes)};
+            }
+            else
+                return int32x8_t{} + kOnes;
+        }();
+        auto& lq = row_sum.get_thread_buffer();
         static_for<0, Geometry::kPvMIter, 1>{}([&](auto m_iter) {
             AWarpTensor a_warp_tensor;
             a_warp_tensor.get_thread_buffer() = p_tile.get_y_sliced_thread_data(
