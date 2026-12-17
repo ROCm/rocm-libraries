@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "decode_paged",
+  "label": "Paged decode, one query token, 8K cached keys",
+  "request": {
+    "fwd": {
+      "type": "AttentionRequest",
+      "scale": 0.08838834764831843,
+      "fields": {
+        "batch": 16,
+        "nhead_q": 32,
+        "nhead_k": 8,
+        "seqlen_q": 1,
+        "seqlen_k": 8192,
+        "hdim_q": 128,
+        "hdim_v": 128,
+        "arch": "gfx950",
+        "mask_type": "BOTTOM_RIGHT_CAUSAL",
+        "num_cus": 256,
+        "dtype": "bf16"
+      },
+      "runtime": {
+        "layout": "paged",
+        "seq_lens_q": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "seq_lens_kv": [
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192,
+          8192
+        ]
+      }
+    }
+  }
+}

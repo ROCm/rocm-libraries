@@ -55,12 +55,16 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from benchmarks.common.attention_flops import attended_pairs
-from dispatch.attention_spec.cli import load_specs
+from dispatch.attention_spec.inputs import SpecOrRequest, load_input, load_inputs
+from dispatch.attention_spec.request_input import (
+    RequestDoc,
+    request_identity,
+    resolve_request_target,
+)
 from dispatch.attention_spec.spec import (
     AttentionSpec,
     Expert,
     SpecError,
-    load_spec,
     spec_identity,
 )
 
@@ -86,25 +90,54 @@ BWD_FLOPS_MODEL = "2*Hq*(3*Dqk+2*Dv)*pairs"
 # ----------------------------------------------------------------- the jobs
 
 
+def _pin_request_doc(
+    doc: RequestDoc, direction: str, pins: Mapping[str, Any]
+) -> RequestDoc:
+    """Replace ``algorithm`` / ``spec_id`` / ``tuning_id`` / ``tuning_knobs`` on a Form B doc."""
+    if direction == "fwd":
+        assert doc.fwd is not None
+        req = doc.fwd.request
+        updates: dict[str, Any] = {}
+        for key in ("algorithm", "spec_id", "tuning_id"):
+            if pins.get(key) is not None:
+                updates[key] = pins[key]
+        if pins.get("knobs") is not None:
+            updates["tuning_knobs"] = tuple(sorted(pins["knobs"].items()))
+        new_req = dataclasses.replace(req, **updates) if updates else req
+        return dataclasses.replace(
+            doc, fwd=dataclasses.replace(doc.fwd, request=new_req)
+        )
+    assert doc.bwd is not None
+    req = doc.bwd.request
+    updates = {}
+    for key in ("algorithm", "spec_id"):
+        if pins.get(key) is not None:
+            updates[key] = pins[key]
+    new_req = dataclasses.replace(req, **updates) if updates else req
+    return dataclasses.replace(doc, bwd=dataclasses.replace(doc.bwd, request=new_req))
+
+
 @dataclass(frozen=True)
 class Job:
-    """One (spec, direction) to run; ``pins`` is the sweep configuration."""
+    """One (spec-or-request, direction) to run; ``pins`` is the sweep configuration."""
 
     name: str
-    spec: AttentionSpec
+    spec: SpecOrRequest
     direction: str
     pins: Mapping[str, Any] | None = None
     offered: str | None = None  # the kernel the sweep offered for these pins
     is_shipped: bool | None = None
     declined_reason: str | None = None
 
-    def run_spec(self) -> AttentionSpec:
+    def run_spec(self) -> SpecOrRequest:
         if self.pins is None:
             return self.spec
+        if isinstance(self.spec, RequestDoc):
+            return _pin_request_doc(self.spec, self.direction, self.pins)
         return dataclasses.replace(self.spec, expert=Expert(**self.pins))
 
 
-def _matches(spec: AttentionSpec, ids: Sequence[str], labels: Mapping[str, str]):
+def _matches(spec: SpecOrRequest, ids: Sequence[str], labels: Mapping[str, str]):
     if ids and not any(i in str(spec.id) for i in ids):
         return False
     have = spec.labels or {}
@@ -118,11 +151,12 @@ def iter_jobs(
     ids: Sequence[str] = (),
     labels: Mapping[str, str] | None = None,
 ) -> list[Job]:
-    """One job per (spec, direction) of ``files``, in file order. ``direction``
-    ``fwd`` / ``bwd`` keeps that direction; ``None`` / ``both`` keeps all."""
+    """One job per (spec-or-request, direction) of ``files``, in file order.
+    ``direction`` ``fwd`` / ``bwd`` keeps that direction; ``None`` / ``both``
+    keeps all."""
     jobs = []
     for file in files:
-        for name, spec in load_specs(file):
+        for name, spec in load_inputs(file):
             if not _matches(spec, ids, labels or {}):
                 continue
             for d in spec.directions:
@@ -283,6 +317,59 @@ def _kernel(spec: Any) -> str:
 # ------------------------------------------------------------------ metrics
 
 
+def _request_pairs_and_dims(
+    doc: RequestDoc, direction: str
+) -> tuple[int, int, int, int]:
+    """``(pairs, hq, dqk, dv)`` for a Form B :class:`RequestDoc`."""
+    from dispatch.attention_spec.run import request_reference_band
+    from dispatch.attention_spec.tailor import Tailored
+
+    if direction == "fwd":
+        assert doc.fwd is not None
+        entry = doc.fwd
+        req = entry.request
+        rt = entry.runtime
+        if rt is not None and rt.seq_lens_q is not None and rt.seq_lens_kv is not None:
+            seqs = list(zip(rt.seq_lens_q, rt.seq_lens_kv))
+        else:
+            seqs = [(req.seqlen_q, req.seqlen_k)] * req.batch
+        t = Tailored("fwd", req, entry.scale, source="request", doc=doc, runtime=rt)
+        band = request_reference_band(t)
+        hq, dqk, dv = req.nhead_q, req.hdim_q, req.hdim_v
+    else:
+        assert doc.bwd is not None
+        entry = doc.bwd
+        req = entry.request
+        p = req.problem
+        rt = entry.runtime
+        if rt is not None and rt.seq_lens_q is not None and rt.seq_lens_kv is not None:
+            seqs = list(zip(rt.seq_lens_q, rt.seq_lens_kv))
+        else:
+            seqs = [(p.s_q, p.s_kv)] * p.b
+        t = Tailored(
+            "bwd", req, p.resolved_scale(), source="request", doc=doc, runtime=rt
+        )
+        band = request_reference_band(t)
+        hq, dqk, dv = p.h_q, p.d_qk, p.d_v
+
+    left_w = int(band["left_bound"])
+    window = 0 if left_w < 0 else left_w + 1
+    right = int(band["right_bound"])
+    align = "top_left" if band["top_left"] else "bottom_right"
+    pairs = sum(
+        attended_pairs(
+            sq,
+            skv,
+            causal=False,
+            sliding_window=window,
+            right_bound=right,
+            align=align,
+        )
+        for sq, skv in seqs
+    )
+    return pairs, hq, dqk, dv
+
+
 def _spec_pairs(spec: AttentionSpec) -> int:
     """Total attended query-key pairs across the batch via ``attended_pairs``."""
     mask = spec.mask
@@ -312,7 +399,7 @@ def _spec_pairs(spec: AttentionSpec) -> int:
     )
 
 
-def spec_attention_flops(spec: AttentionSpec, direction: str) -> float:
+def spec_attention_flops(spec: SpecOrRequest, direction: str) -> float:
     """Matmul FLOPs of one ``direction`` launch.
 
     Forward counts the two matmuls (``Q@K^T`` + ``P@V``):
@@ -321,11 +408,14 @@ def spec_attention_flops(spec: AttentionSpec, direction: str) -> float:
     ``dS^T@Q``, ``P^T@dO``): ``2 * Hq * (3 * D_qk + 2 * D_v) * pairs``
     (equals ``2.5x`` forward when ``D_qk == D_v``).
     """
-    pairs = _spec_pairs(spec)
-    dqk, dv = spec.head_dim.qk, spec.head_dim.v
+    if isinstance(spec, RequestDoc):
+        pairs, hq, dqk, dv = _request_pairs_and_dims(spec, direction)
+    else:
+        pairs = _spec_pairs(spec)
+        hq, dqk, dv = spec.heads.q, spec.head_dim.qk, spec.head_dim.v
     if direction == "bwd":
-        return 2.0 * spec.heads.q * (3 * dqk + 2 * dv) * pairs
-    return 2.0 * spec.heads.q * (dqk + dv) * pairs
+        return 2.0 * hq * (3 * dqk + 2 * dv) * pairs
+    return 2.0 * hq * (dqk + dv) * pairs
 
 
 def _spread_pct(samples: Sequence[float]) -> float | None:
@@ -366,7 +456,7 @@ class Options:
         return dataclasses.asdict(self) | {"baselines": list(self.baselines)}
 
 
-def _effective_seed(spec: AttentionSpec, opts: Options) -> int:
+def _effective_seed(spec: SpecOrRequest, opts: Options) -> int:
     if opts.seed is not None:
         return int(opts.seed)
     if spec.inputs is not None and spec.inputs.seed is not None:
@@ -377,6 +467,19 @@ def _effective_seed(spec: AttentionSpec, opts: Options) -> int:
 def _row_pins(job: Job) -> dict[str, Any] | None:
     if job.pins is not None:
         return dict(job.pins)
+    if isinstance(job.spec, RequestDoc):
+        entry = job.spec.fwd if job.direction == "fwd" else job.spec.bwd
+        assert entry is not None
+        req = entry.request
+        out: dict[str, Any] = {}
+        for key in ("algorithm", "spec_id", "tuning_id"):
+            val = getattr(req, key, "auto")
+            if val and val != "auto":
+                out[key] = val
+        knobs = getattr(req, "tuning_knobs", ())
+        if knobs:
+            out["knobs"] = dict(knobs)
+        return out or None
     if job.spec.expert is not None:
         return job.spec.expert.to_json()
     return None
@@ -386,10 +489,35 @@ def _row_skeleton(job: Job, opts: Options) -> dict[str, Any]:
     from dispatch.attention_spec.target import resolve_target
 
     spec = job.spec
-    try:
-        arch, num_cus = resolve_target(spec, opts.arch, opts.num_cus)
-    except SpecError:
-        arch, num_cus = opts.arch, opts.num_cus
+    if isinstance(spec, RequestDoc):
+        try:
+            resolved = resolve_request_target(
+                spec, arch=opts.arch, num_cus=opts.num_cus
+            )
+            entry = resolved.fwd if job.direction == "fwd" else resolved.bwd
+            assert entry is not None
+            arch = entry.request.arch
+            num_cus = (
+                (entry.request.num_cus or None)
+                if job.direction == "fwd"
+                else entry.request.problem.num_cus
+            )
+        except SpecError:
+            arch, num_cus = opts.arch, opts.num_cus
+        identity_fields = {
+            "form": "request",
+            "request_identity": request_identity(spec, job.direction),
+            "request": spec.normalized(job.direction),
+        }
+    else:
+        try:
+            arch, num_cus = resolve_target(spec, opts.arch, opts.num_cus)
+        except SpecError:
+            arch, num_cus = opts.arch, opts.num_cus
+        identity_fields = {
+            "spec_identity": spec_identity(spec, job.direction),
+            "spec": spec.normalized(job.direction),
+        }
     row: dict[str, Any] = {
         "schema": ROW_SCHEMA,
         "name": job.name,
@@ -401,8 +529,7 @@ def _row_skeleton(job: Job, opts: Options) -> dict[str, Any]:
         "checked": bool(opts.check),
         "is_shipped": job.is_shipped,
         "flops_model": BWD_FLOPS_MODEL if job.direction == "bwd" else FWD_FLOPS_MODEL,
-        "spec_identity": spec_identity(spec, job.direction),
-        "spec": spec.normalized(job.direction),
+        **identity_fields,
         "target": {"arch": arch, "num_cus": num_cus},
         "pins": _row_pins(job),
         "offered": job.offered,
@@ -558,7 +685,7 @@ def _child_main() -> int:
     options["baselines"] = tuple(options["baselines"])
     job = Job(
         payload["name"],
-        load_spec(payload["spec"]),
+        load_input(payload["spec"]),
         payload["direction"],
         payload["pins"],
         payload["offered"],
