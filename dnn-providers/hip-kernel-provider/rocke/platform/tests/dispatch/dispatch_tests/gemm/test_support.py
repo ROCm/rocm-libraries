@@ -122,7 +122,7 @@ class TestGemmSupportPredicates(unittest.TestCase):
         q = support_query_from_universal_spec(rdna.spec, arch="gfx1151")
         ok, why = gemm_config_supported(replace(q, pipeline="compv4"))
         self.assertFalse(ok)
-        self.assertIn("WMMA path supports only the 'mem' pipeline", why)
+        self.assertIn("WMMA path supports only the 'mem' or 'wmma_v1' pipeline", why)
         ok, why = gemm_config_supported(replace(q, epilogue="cshuffle"))
         self.assertFalse(ok)
         self.assertIn("WMMA path supports only the 'default' epilogue", why)
@@ -194,6 +194,41 @@ class TestGemmSupportPredicates(unittest.TestCase):
                                 )
                                 v_ok, v_why = is_valid_spec(spec, arch)
                                 self.assertEqual(d_ok, v_ok, f"{d_why} | {v_why}")
+
+    def test_wmma_pipelines_and_traits_agree_with_the_gemm_validator(self):
+        # Every pipeline, and every trait the WMMA path refuses, on a spec that is
+        # otherwise valid on each WMMA arch: dispatch and is_valid_spec give the
+        # same verdict, and each pipeline and trait is decided by the shared rule.
+        from typing import get_args
+
+        from rocke.instances.common.gemm_universal import (
+            WMMA_PIPELINES,
+            WMMA_REFUSED_TRAITS,
+            Pipeline,
+            is_valid_spec,
+        )
+
+        outcomes = set()
+        for arch in _wmma_arches():
+            atom = min(ArchTarget.from_gfx(arch).gemm.wmma_atoms)
+            base = _wmma_spec("fp16", (128, 128, 128), atom, "default")
+            variants = [("pipeline", p, {"pipeline": p}) for p in get_args(Pipeline)]
+            variants += [("trait", t, {t: True}) for t in WMMA_REFUSED_TRAITS]
+            for kind, name, change in variants:
+                spec = replace(base, trait=replace(base.trait, **change))
+                with self.subTest(arch=arch, **{kind: name}):
+                    d_ok, d_why = gemm_config_supported(
+                        support_query_from_universal_spec(spec, arch=arch)
+                    )
+                    v_ok, v_why = is_valid_spec(spec, arch)
+                    self.assertEqual(d_ok, v_ok, f"{d_why} | {v_why}")
+                    expected = name in WMMA_PIPELINES if kind == "pipeline" else False
+                    self.assertEqual(d_ok, expected, d_why)
+                    if not expected:
+                        self.assertIn(name, d_why)
+                    outcomes.add(d_ok)
+        # Both outcomes occur, so the loop above is not vacuous.
+        self.assertEqual(outcomes, {True, False})
 
     def test_request_shape_support_respects_padding_flags(self):
         for arch in COVERED_ARCHES:

@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from typing import Tuple
 
 from ...core.arch import ArchTarget
-from ...instances.common.gemm_universal import UniversalGemmSpec
+from ...instances.common.gemm_universal import (
+    WMMA_PIPELINES,
+    WMMA_REFUSED_TRAITS,
+    UniversalGemmSpec,
+)
 from .common import GemmRequest, normalize_dtype
 
 
@@ -46,6 +50,7 @@ class GemmSupportQuery:
     dtl_prefetch: bool = False
     active_tile_skip: bool = False
     chiplet_swizzle: bool = False
+    lds_swizzle: bool = False
 
 
 def support_query_from_universal_spec(
@@ -78,6 +83,7 @@ def support_query_from_universal_spec(
         dtl_prefetch=tr.dtl_prefetch,
         active_tile_skip=tr.active_tile_skip,
         chiplet_swizzle=tr.chiplet_swizzle,
+        lds_swizzle=tr.lds_swizzle,
     )
 
 
@@ -201,9 +207,9 @@ def gemm_config_supported(q: GemmSupportQuery) -> Tuple[bool, str]:
 
     if family == "wmma":
         # The WMMA atoms and the cshuffle epilogue come from the arch table
-        # (``ArchTarget.gemm``), the same source as the universal GEMM's
-        # ``is_valid_spec``, so dispatch never admits less than the kernel does
-        # for want of its own copy of the rule.
+        # (``ArchTarget.gemm``), and the pipelines and refused traits from the
+        # universal GEMM module, the same sources as its ``is_valid_spec``, so
+        # dispatch and the kernel never disagree for want of a copy of the rule.
         atoms = target.gemm.wmma_atoms
         if tuple(q.warp_tile) not in atoms:
             supported = ", ".join(f"{m}x{n}x{k}" for (m, n, k) in sorted(atoms))
@@ -211,24 +217,19 @@ def gemm_config_supported(q: GemmSupportQuery) -> Tuple[bool, str]:
                 False,
                 f"WMMA path supports only {supported or 'no atom'}, got {q.warp_tile}",
             )
-        if q.pipeline != "mem":
+        if q.pipeline not in WMMA_PIPELINES:
+            supported = " or ".join(repr(p) for p in WMMA_PIPELINES)
             return (
                 False,
-                f"WMMA path supports only the 'mem' pipeline, got {q.pipeline!r}",
+                f"WMMA path supports only the {supported} pipeline, got {q.pipeline!r}",
             )
         if q.epilogue != "default" and not target.gemm.wmma_cshuffle:
             return (
                 False,
                 f"WMMA path supports only the 'default' epilogue, got {q.epilogue!r}",
             )
-        for flag, label in (
-            (q.preshuffle_b, "preshuffle_b"),
-            (q.direct_to_lds, "direct_to_lds"),
-            (q.dtl_prefetch, "dtl_prefetch"),
-            (q.active_tile_skip, "active_tile_skip"),
-            (q.chiplet_swizzle, "chiplet_swizzle"),
-        ):
-            if flag:
+        for label in WMMA_REFUSED_TRAITS:
+            if getattr(q, label):
                 return False, f"WMMA path does not support {label} on {q.arch}"
 
     lds_used = _lds_bytes(q)
