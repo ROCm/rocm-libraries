@@ -652,7 +652,8 @@ try
         ("abstol",
          value<double>()->default_value(0),
             "Tolerance at which convergence is accepted.\n"
-            "                           Relative to the Frobenius norm of the matrix in iterative Jacobi functions, absolute in partial eigenvalue decomposition functions.\n"
+            "                           Used to assess the relative weight of the off-diagonal elements of a matrix in iterative Jacobi functions,\n" 
+            "                           or the absolute width of the interval where an eigenvalue is located in partial eigenvalue decomposition functions.\n"
             "                           ")
 
         ("direct",
