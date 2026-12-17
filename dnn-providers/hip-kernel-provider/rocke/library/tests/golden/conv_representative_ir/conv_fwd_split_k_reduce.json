@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "02c580e5cd707055e8364424081b7e5e1e48525fbded6ec512b4af1392a6ee01",
+  "fingerprint": "30ee9950646bed9604c89145bc56ebc3fa472d91c70d0a78b51fd8122aeab04f",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -69,18 +69,18 @@
       "cases": {
         "conv_fwd_split_k_reduce/gfx1250/bf16_v4": {
           "arch": "gfx1250",
-          "bytes": 3467,
+          "bytes": 3457,
           "family": "conv_fwd_split_k_reduce",
           "kernel_name": "conv_fwd_splitk_reduce_v4_b256_bf16",
-          "sha256": "dd40f22abe6adfc613f1c40386f0dcab0e64d60e40082466c83b5a848f5187cc",
+          "sha256": "be689502b54434c8564ddf1e445f3fd788758611a4976534795a4207ad70979a",
           "status": "ok"
         },
         "conv_fwd_split_k_reduce/gfx1250/fp16_v2_s4": {
           "arch": "gfx1250",
-          "bytes": 2948,
+          "bytes": 2938,
           "family": "conv_fwd_split_k_reduce",
           "kernel_name": "conv_fwd_splitk_reduce_v2_b256_s4_fp16",
-          "sha256": "6a079f32cd0ffdfbe9b1f7a9bdcfc3a3a7b1f206984476699372813c9a8c213f",
+          "sha256": "0992d2375094aba456c524bf27b07d66b9206828bd4e3961e39ba2a3a0419240",
           "status": "ok"
         }
       },

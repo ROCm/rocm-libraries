@@ -70,6 +70,8 @@ add_library(hostnumerics STATIC
     src/comparison_metrics.cpp
     src/mx.cpp
     src/comparison_sentinel.cpp
+    src/reference_validation.cpp
+    src/two_of_four_metadata.cpp
 )
 add_library(roc::hostnumerics ALIAS hostnumerics)
 target_link_libraries(hostnumerics PUBLIC roc::hostnumerics-core)
@@ -80,6 +82,7 @@ target_sources(hostnumerics
         FILES
             include/roc/hostnumerics/comparison.hpp
             include/roc/hostnumerics/mx.hpp
+            include/roc/hostnumerics/two_of_four_metadata.hpp
 )
 set_target_properties(hostnumerics
     PROPERTIES
