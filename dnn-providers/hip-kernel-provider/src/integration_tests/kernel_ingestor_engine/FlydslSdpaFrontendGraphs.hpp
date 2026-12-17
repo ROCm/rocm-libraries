@@ -147,6 +147,23 @@ struct FrontendSdpaSpec
     /// O's absolute tolerance, with no relative one, over the dtype's forward SDPA tolerance
     /// (an external bound such as AOTriton's on test_sm_scale_magnitude).
     std::optional<float> outputAbsoluteTolerance;
+    /// Use cu_seq_len_q / cu_seq_len_kv (INT32 [B + 1, 1, 1, 1]) instead of seq_len_q / seq_len_kv.
+    bool useCuSeqLenQ = false;
+    bool useCuSeqLenKv = false;
+    /// Assign five distinct ragged offset tables (Q, K, V, O, Stats) instead of sharing Q/O and K/V.
+    bool separateFiveRaggedTables = false;
+    /// Per-operand ragged offset multipliers; unset uses the tensor's sequence stride.
+    std::optional<int64_t> raggedMultiplierQ;
+    std::optional<int64_t> raggedMultiplierK;
+    std::optional<int64_t> raggedMultiplierV;
+    std::optional<int64_t> raggedMultiplierO;
+    std::optional<int64_t> raggedMultiplierStats;
+    /// When packed, lay out stats head-major (H, T) with stride_s = 1 instead of (T, H).
+    bool statsHeadMajor = false;
+    /// When > 0, override the bias tensor's query-row stride (elements) to exercise >2 GiB slabs.
+    int64_t biasStrideQ = 0;
+    /// When seqQ == 1 and seqKv == 1, set sequence strides on Q/K/V/O to 0 (dense S==1 edge case).
+    bool zeroSeqStride = false;
 };
 
 /// The graph and its tensors, by role.
@@ -163,6 +180,14 @@ struct FrontendSdpaGraph
     std::shared_ptr<hipdnn_frontend::graph::TensorAttributes> rngDump;
     std::shared_ptr<hipdnn_frontend::graph::TensorAttributes> offsetsQ;
     std::shared_ptr<hipdnn_frontend::graph::TensorAttributes> offsetsKv;
+    std::shared_ptr<hipdnn_frontend::graph::TensorAttributes> offsetsV;
+    std::shared_ptr<hipdnn_frontend::graph::TensorAttributes> offsetsO;
+    std::shared_ptr<hipdnn_frontend::graph::TensorAttributes> offsetsStats;
+    int64_t scaleQ = 1;
+    int64_t scaleK = 1;
+    int64_t scaleV = 1;
+    int64_t scaleO = 1;
+    int64_t scaleStats = 1;
     /// What the lane fills them with.
     std::vector<int32_t> seqLensQ;
     std::vector<int32_t> seqLensKv;
@@ -188,6 +213,9 @@ inline constexpr int64_t RNG_DUMP_UID = 11;
 inline constexpr int64_t BIAS_UID = 12;
 inline constexpr int64_t OFFSETS_Q_UID = 13;
 inline constexpr int64_t OFFSETS_KV_UID = 14;
+inline constexpr int64_t OFFSETS_V_UID = 15;
+inline constexpr int64_t OFFSETS_O_UID = 16;
+inline constexpr int64_t OFFSETS_STATS_UID = 17;
 
 /// The FlyDSL SDPA forward engines (their descriptors' names); whichever the backend ranks first
 /// serves a lane case.
@@ -454,53 +482,74 @@ inline FrontendSdpaGraph buildFrontendSdpaGraph(const FrontendSdpaSpec& spec)
 {
     using hipdnn_frontend::DataType;
     using namespace frontend_sdpa_detail;
-    auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
+    const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name(spec.name)
         .set_io_data_type(spec.dataType)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    auto q = detail::makeSdpaTensor(Q_UID,
-                                    "Q",
-                                    spec.dataType,
-                                    spec.batch,
-                                    spec.queryHeads,
-                                    spec.seqQ,
-                                    spec.headSize,
-                                    SdpaLayout::BSHD);
-    auto k = detail::makeSdpaTensor(K_UID,
-                                    "K",
-                                    spec.dataType,
-                                    spec.batch,
-                                    spec.kvHeads,
-                                    spec.seqKv,
-                                    spec.headSize,
-                                    SdpaLayout::BSHD);
+    const auto q = detail::makeSdpaTensor(Q_UID,
+                                          "Q",
+                                          spec.dataType,
+                                          spec.batch,
+                                          spec.queryHeads,
+                                          spec.seqQ,
+                                          spec.headSize,
+                                          SdpaLayout::BSHD);
+    const auto k = detail::makeSdpaTensor(K_UID,
+                                          "K",
+                                          spec.dataType,
+                                          spec.batch,
+                                          spec.kvHeads,
+                                          spec.seqKv,
+                                          spec.headSize,
+                                          SdpaLayout::BSHD);
     const int64_t valueHeadSize = spec.valueHeadSize.value_or(spec.headSize);
-    auto v = detail::makeSdpaTensor(V_UID,
-                                    "V",
-                                    spec.dataType,
-                                    spec.batch,
-                                    spec.valueHeads.value_or(spec.kvHeads),
-                                    spec.seqKv,
-                                    valueHeadSize,
-                                    SdpaLayout::BSHD);
+    const auto v = detail::makeSdpaTensor(V_UID,
+                                          "V",
+                                          spec.dataType,
+                                          spec.batch,
+                                          spec.valueHeads.value_or(spec.kvHeads),
+                                          spec.seqKv,
+                                          valueHeadSize,
+                                          SdpaLayout::BSHD);
 
     FrontendSdpaGraph result;
     result.spec = spec;
     const bool packed = !spec.packedLensQ.empty();
+    if(spec.zeroSeqStride && spec.seqQ == 1 && spec.seqKv == 1)
+    {
+        q->set_stride({spec.queryHeads * spec.headSize, spec.headSize, 0, 1});
+        k->set_stride({spec.kvHeads * spec.headSize, spec.headSize, 0, 1});
+        v->set_stride(
+            {spec.valueHeads.value_or(spec.kvHeads) * valueHeadSize, valueHeadSize, 0, 1});
+    }
     if(packed)
     {
+        const int64_t qSeqStride = spec.queryHeads * spec.headSize;
+        const int64_t kSeqStride = spec.kvHeads * spec.headSize;
+        const int64_t vSeqStride = spec.valueHeads.value_or(spec.kvHeads) * valueHeadSize;
+        const int64_t mulQ = spec.raggedMultiplierQ.value_or(qSeqStride);
+        const int64_t mulK = spec.raggedMultiplierK.value_or(kSeqStride);
+        const int64_t mulV = spec.raggedMultiplierV.value_or(vSeqStride);
+        result.scaleQ = qSeqStride / mulQ;
+        result.scaleK = kSeqStride / mulK;
+        result.scaleV = vSeqStride / mulV;
         result.offsetsQ
             = packedTensor(OFFSETS_Q_UID, "OffsetsQ", DataType::INT32, {spec.batch + 1, 1, 1, 1});
         result.offsetsKv
             = packedTensor(OFFSETS_KV_UID, "OffsetsKv", DataType::INT32, {spec.batch + 1, 1, 1, 1});
-        q->set_ragged_offset(result.offsetsQ)
-            .set_ragged_offset_multiplier(spec.queryHeads * spec.headSize);
-        k->set_ragged_offset(result.offsetsKv)
-            .set_ragged_offset_multiplier(spec.kvHeads * spec.headSize);
-        v->set_ragged_offset(result.offsetsKv)
-            .set_ragged_offset_multiplier(spec.valueHeads.value_or(spec.kvHeads) * valueHeadSize);
+        const bool needSeparateV
+            = spec.separateFiveRaggedTables || (result.scaleV != result.scaleK);
+        if(needSeparateV)
+        {
+            result.offsetsV = packedTensor(
+                OFFSETS_V_UID, "OffsetsV", DataType::INT32, {spec.batch + 1, 1, 1, 1});
+        }
+        q->set_ragged_offset(result.offsetsQ).set_ragged_offset_multiplier(mulQ);
+        k->set_ragged_offset(result.offsetsKv).set_ragged_offset_multiplier(mulK);
+        v->set_ragged_offset(needSeparateV ? result.offsetsV : result.offsetsKv)
+            .set_ragged_offset_multiplier(mulV);
     }
 
     hipdnn_frontend::graph::SdpaAttributes attributes;
@@ -525,13 +574,33 @@ inline FrontendSdpaGraph buildFrontendSdpaGraph(const FrontendSdpaSpec& spec)
     {
         if(!spec.seqLensQ.empty())
         {
-            result.seqLenQ
-                = packedTensor(SEQ_LEN_Q_UID, "SeqLenQ", DataType::INT32, {spec.batch, 1, 1, 1});
-            attributes.set_seq_len_q(result.seqLenQ);
+            const int64_t qLenDim = spec.useCuSeqLenQ ? spec.batch + 1 : spec.batch;
+            result.seqLenQ = packedTensor(SEQ_LEN_Q_UID,
+                                          spec.useCuSeqLenQ ? "CuSeqLenQ" : "SeqLenQ",
+                                          DataType::INT32,
+                                          {qLenDim, 1, 1, 1});
+            if(spec.useCuSeqLenQ)
+            {
+                attributes.set_cu_seq_len_q(result.seqLenQ);
+            }
+            else
+            {
+                attributes.set_seq_len_q(result.seqLenQ);
+            }
         }
-        result.seqLenKv
-            = packedTensor(SEQ_LEN_KV_UID, "SeqLenKv", DataType::INT32, {spec.batch, 1, 1, 1});
-        attributes.set_seq_len_kv(result.seqLenKv);
+        const int64_t kvLenDim = spec.useCuSeqLenKv ? spec.batch + 1 : spec.batch;
+        result.seqLenKv = packedTensor(SEQ_LEN_KV_UID,
+                                       spec.useCuSeqLenKv ? "CuSeqLenKv" : "SeqLenKv",
+                                       DataType::INT32,
+                                       {kvLenDim, 1, 1, 1});
+        if(spec.useCuSeqLenKv)
+        {
+            attributes.set_cu_seq_len_kv(result.seqLenKv);
+        }
+        else
+        {
+            attributes.set_seq_len_kv(result.seqLenKv);
+        }
         attributes.set_padding_mask(spec.paddingMask);
     }
     if(spec.biasDataType.has_value())
@@ -540,7 +609,13 @@ inline FrontendSdpaGraph buildFrontendSdpaGraph(const FrontendSdpaSpec& spec)
             = spec.biasDims.empty()
                   ? std::vector<int64_t>{spec.batch, spec.queryHeads, spec.seqQ, spec.seqKv}
                   : spec.biasDims;
-        attributes.set_bias(packedTensor(BIAS_UID, "Bias", *spec.biasDataType, dims));
+        const auto bias = packedTensor(BIAS_UID, "Bias", *spec.biasDataType, dims);
+        if(spec.biasStrideQ > 0)
+        {
+            const int64_t hStride = dims[2] * spec.biasStrideQ;
+            bias->set_stride({dims[1] * hStride, hStride, spec.biasStrideQ, 1});
+        }
+        attributes.set_bias(bias);
     }
     if(spec.dropout.has_value())
     {
@@ -580,11 +655,23 @@ inline FrontendSdpaGraph buildFrontendSdpaGraph(const FrontendSdpaSpec& spec)
         .set_data_type(spec.dataType)
         .set_dim({spec.batch, spec.queryHeads, spec.seqQ, valueHeadSize})
         .set_stride(
-            detail::sdpaStrides(SdpaLayout::BSHD, spec.queryHeads, spec.seqQ, valueHeadSize));
+            spec.zeroSeqStride && spec.seqQ == 1 && spec.seqKv == 1
+                ? std::vector<int64_t>{spec.queryHeads * valueHeadSize, valueHeadSize, 0, 1}
+                : detail::sdpaStrides(SdpaLayout::BSHD, spec.queryHeads, spec.seqQ, valueHeadSize));
     if(packed)
     {
-        result.output->set_ragged_offset(result.offsetsQ)
-            .set_ragged_offset_multiplier(spec.queryHeads * valueHeadSize);
+        const int64_t oSeqStride = spec.queryHeads * valueHeadSize;
+        const int64_t mulO = spec.raggedMultiplierO.value_or(oSeqStride);
+        result.scaleO = oSeqStride / mulO;
+        const bool needSeparateO
+            = spec.separateFiveRaggedTables || (result.scaleO != result.scaleQ);
+        if(needSeparateO)
+        {
+            result.offsetsO = packedTensor(
+                OFFSETS_O_UID, "OffsetsO", DataType::INT32, {spec.batch + 1, 1, 1, 1});
+        }
+        result.output->set_ragged_offset(needSeparateO ? result.offsetsO : result.offsetsQ)
+            .set_ragged_offset_multiplier(mulO);
     }
     if(spec.withStats)
     {
@@ -597,10 +684,28 @@ inline FrontendSdpaGraph buildFrontendSdpaGraph(const FrontendSdpaSpec& spec)
             .set_stride({spec.queryHeads * spec.seqQ, spec.seqQ, 1, 1});
         if(packed)
         {
-            // Token-major [T, Hq] through Q's table.
-            result.stats->set_stride({spec.seqQ * spec.queryHeads, 1, spec.queryHeads, 1})
-                .set_ragged_offset(result.offsetsQ)
-                .set_ragged_offset_multiplier(spec.queryHeads);
+            const int64_t statsSeqStride = spec.statsHeadMajor ? 1 : spec.queryHeads;
+            const int64_t mulStats = spec.raggedMultiplierStats.value_or(statsSeqStride);
+            result.scaleStats = statsSeqStride / mulStats;
+            const bool needSeparateStats
+                = spec.separateFiveRaggedTables || (result.scaleStats != result.scaleQ);
+            if(needSeparateStats)
+            {
+                result.offsetsStats = packedTensor(
+                    OFFSETS_STATS_UID, "OffsetsStats", DataType::INT32, {spec.batch + 1, 1, 1, 1});
+            }
+            if(spec.statsHeadMajor)
+            {
+                const int64_t totalTokens = spec.batch * spec.seqQ;
+                result.stats->set_stride({spec.queryHeads * totalTokens, totalTokens, 1, 1});
+            }
+            else
+            {
+                result.stats->set_stride({spec.seqQ * spec.queryHeads, 1, spec.queryHeads, 1});
+            }
+            result.stats
+                ->set_ragged_offset(needSeparateStats ? result.offsetsStats : result.offsetsQ)
+                .set_ragged_offset_multiplier(mulStats);
         }
     }
     return result;
@@ -697,20 +802,49 @@ protected:
         {
             if(uid == SEQ_LEN_Q_UID && _current != nullptr)
             {
-                tensor->fillWithData(_current->seqLensQ.data(),
-                                     _current->seqLensQ.size() * sizeof(int32_t));
+                const auto data = _current->spec.useCuSeqLenQ ? tokenOffsets(_current->seqLensQ)
+                                                              : _current->seqLensQ;
+                tensor->fillWithData(data.data(), data.size() * sizeof(int32_t));
             }
             else if(uid == SEQ_LEN_KV_UID && _current != nullptr)
             {
-                tensor->fillWithData(_current->seqLensKv.data(),
-                                     _current->seqLensKv.size() * sizeof(int32_t));
+                const auto data = _current->spec.useCuSeqLenKv ? tokenOffsets(_current->seqLensKv)
+                                                               : _current->seqLensKv;
+                tensor->fillWithData(data.data(), data.size() * sizeof(int32_t));
             }
-            else if((uid == OFFSETS_Q_UID || uid == OFFSETS_KV_UID) && _current != nullptr)
+            else if((uid == OFFSETS_Q_UID || uid == OFFSETS_KV_UID || uid == OFFSETS_V_UID
+                     || uid == OFFSETS_O_UID || uid == OFFSETS_STATS_UID)
+                    && _current != nullptr)
             {
                 const auto& spec = _current->spec;
-                const auto offsets = uid == OFFSETS_Q_UID
-                                         ? tokenTable(spec.packedOriginsQ, spec.packedLensQ)
-                                         : tokenTable(spec.packedOriginsKv, spec.packedLensKv);
+                const bool isKv = (uid == OFFSETS_KV_UID || uid == OFFSETS_V_UID);
+                auto offsets = isKv ? tokenTable(spec.packedOriginsKv, spec.packedLensKv)
+                                    : tokenTable(spec.packedOriginsQ, spec.packedLensQ);
+                int64_t scale = 1;
+                if(uid == OFFSETS_Q_UID)
+                {
+                    scale = _current->scaleQ;
+                }
+                else if(uid == OFFSETS_KV_UID)
+                {
+                    scale = _current->scaleK;
+                }
+                else if(uid == OFFSETS_V_UID)
+                {
+                    scale = _current->scaleV;
+                }
+                else if(uid == OFFSETS_O_UID)
+                {
+                    scale = _current->scaleO;
+                }
+                else if(uid == OFFSETS_STATS_UID)
+                {
+                    scale = _current->scaleStats;
+                }
+                for(auto& entry : offsets)
+                {
+                    entry = static_cast<int32_t>(static_cast<int64_t>(entry) * scale);
+                }
                 tensor->fillWithData(offsets.data(), offsets.size() * sizeof(int32_t));
             }
             else if((uid == SEED_UID || uid == OFFSET_UID) && _current != nullptr
@@ -719,6 +853,44 @@ protected:
                 const int64_t value
                     = uid == SEED_UID ? _current->dropout->seed : _current->dropout->offset;
                 tensor->fillWithData(&value, sizeof(value));
+            }
+            else if(uid == BIAS_UID && _current != nullptr && _current->spec.biasStrideQ > 0)
+            {
+                const auto& spec = _current->spec;
+                const auto biasType = spec.biasDataType.value_or(spec.dataType);
+                const size_t totalBytes = tensor->elementSpace() * tensor->elementSize();
+                std::memset(tensor->rawHostData(), 0, totalBytes);
+                uint32_t rng = seed + static_cast<unsigned int>(uid);
+                for(int64_t r = 0; r < spec.seqQ; ++r)
+                {
+                    for(int64_t c = 0; c < spec.seqKv; ++c)
+                    {
+                        rng = rng * 1664525U + 1013904223U;
+                        const float val
+                            = static_cast<float>(static_cast<int32_t>((rng >> 16) % 17U) - 8)
+                              * 0.125F;
+                        const auto idx = static_cast<size_t>(r * spec.biasStrideQ + c);
+                        if(biasType == hipdnn_frontend::DataType::FLOAT)
+                        {
+                            static_cast<float*>(tensor->rawHostData())[idx] = val;
+                        }
+                        else if(biasType == hipdnn_frontend::DataType::HALF)
+                        {
+                            const hipdnn_data_sdk::types::half converted(val);
+                            uint16_t bits = 0;
+                            std::memcpy(&bits, &converted, sizeof(bits));
+                            static_cast<uint16_t*>(tensor->rawHostData())[idx] = bits;
+                        }
+                        else
+                        {
+                            const hipdnn_data_sdk::types::bfloat16 converted(val);
+                            uint16_t bits = 0;
+                            std::memcpy(&bits, &converted, sizeof(bits));
+                            static_cast<uint16_t*>(tensor->rawHostData())[idx] = bits;
+                        }
+                    }
+                }
+                tensor->markHostModified();
             }
             else
             {

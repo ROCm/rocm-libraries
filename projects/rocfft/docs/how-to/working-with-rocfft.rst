@@ -312,6 +312,15 @@ output buffers are provided, and the results are written into the output buffer.
 
    rocFFT can often overwrite the input buffers on real inverse (complex-to-real) transforms,
    even if they are requested as not in-place. By doing this, rocFFT is better able to optimize the FFT.
+   Where the input layout is described by a :ref:`field<input_output_fields>`, this applies to the
+   buffers of the individual bricks.
+
+   Transforms of all other types leave the input buffers of a not in-place transform unmodified.
+
+   Setting :doc:`load or store callbacks <./load-store-callbacks>` does not change any of the
+   above. Note, however, that these statements describe rocFFT's own writes only: a callback is
+   free to write through the ``callback_data`` pointer it is given, so a callback handed the
+   address of an input buffer can modify it.
 
 .. _stridesdistances:
 
@@ -364,7 +373,8 @@ input/output buffers are :math:`2N` elements long, even if only :math:`N` even-i
 elements are being transformed. No more than :math:`2N` elements of temporary data are written
 to the buffers during the transform.
 
-These policies apply to both input and output buffers, because not in-place transforms might overwrite input data.
+These policies apply to output buffers, and to input buffers wherever the transform is permitted to
+write to them at all - that is, in-place transforms and not in-place complex-to-real transforms.
 See :ref:`resultplacement` for more information.
 
 .. _input_output_fields:
@@ -428,9 +438,38 @@ The workflow for using fields is as follows:
    :cpp:func:`rocfft_plan_description_add_infield` and
    :cpp:func:`rocfft_plan_description_add_outfield`.
 
-   For in-place transforms, only call
-   :cpp:func:`rocfft_plan_description_add_infield`. Do not call
-   :cpp:func:`rocfft_plan_description_add_outfield`.
+   If a field is set for only the input (resp. output), the output (resp.
+   input) is a single buffer on the device that is current when the plan
+   is created, laid out as specified by the output (resp. input) parameters
+   given to :cpp:func:`rocfft_plan_description_set_data_layout` (or the
+   corresponding default layout if that function was not called).
+
+   :ref:`Multi-process transforms <distributed-transforms>` require both an
+   input field and an output field, because the device that is current when
+   the plan is created is specific to each process.
+
+   For in-place transforms, the input and output data share the buffers
+   passed to :cpp:func:`rocfft_execute` as input pointers. The buffer at a
+   given position holds the input brick that was added at that position and
+   receives the output brick that was added at the same position. These two
+   bricks must reside on the same device, and the buffer must be large enough
+   for either of them. The input and output fields are not required to have
+   the same number of bricks.
+
+   If a field is set for only the input or only the output of an in-place
+   transform, the single buffer of the other side is the buffer passed for
+   the first brick of that field. In that case:
+
+   * The first brick of the field must reside on the device that is current
+     when the plan is created.
+   * The buffer passed for that brick must be large enough for the entire
+     data of the side without a field, and not only for the brick itself.
+
+   .. note::
+
+      In future releases, additional requirements might apply to the layouts
+      of bricks for in-place transforms that use fields, for example to the
+      layouts of the input and output bricks that share a buffer.
 
 #. Deallocate the field by calling :cpp:func:`rocfft_field_destroy`.
 
@@ -448,8 +487,9 @@ The workflow for using fields is as follows:
 
 .. important::
 
-   For in-place transforms, pass a non-empty array of input pointers. The
-   array of output pointers is ignored and may be null.
+   For in-place transforms, pass a non-empty array of input pointers, with one
+   pointer for each brick of the input or output field, whichever has more
+   bricks. The array of output pointers is ignored and may be null.
 
 Transforms of real data
 =======================

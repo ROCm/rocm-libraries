@@ -16,7 +16,7 @@ from dispatch.gdn import (
     gdn_candidates,
 )
 from dispatch.gdn.gfx950 import ARCH, CONFIGURED_TILES, auto_tile, make_spec
-from kernels.gfx950.gdn_decode import is_valid_spec
+from dispatch.gdn.rules import is_dispatchable_spec
 from rocke.dispatch.core import stable_json_hash
 
 
@@ -50,19 +50,20 @@ def test_configured_count_and_identity_are_stable_and_unique():
     )
 
 
-def test_legal_d128_count_is_54_and_validator_is_authority():
+def test_dispatchable_d128_count_is_54_and_dispatch_admission_is_authority():
     req = _req()
     results = _legal_results(req)
     expected = {
         tile
         for tile in CONFIGURED_TILES
-        if is_valid_spec(make_spec(req, tile), arch=ARCH)[0]
+        if is_dispatchable_spec(make_spec(req, tile), arch=ARCH)[0]
     }
     assert len(expected) == 54
     assert {_tile(result.spec) for result in results} == expected
     assert len(results) == 54
     assert all(
-        is_valid_spec(result.spec.kernel_spec, arch=ARCH)[0] for result in results
+        is_dispatchable_spec(result.spec.kernel_spec, arch=ARCH)[0]
+        for result in results
     )
 
 
@@ -130,7 +131,7 @@ def test_gdn_auto_ignores_custom_rankers_when_default_is_legal():
 
 def test_d64_auto_falls_back_to_a_validator_approved_candidate():
     result = dispatch_gdn_decode(_req(head_k_dim=64))
-    assert is_valid_spec(result.spec.kernel_spec, arch=ARCH)[0]
+    assert is_dispatchable_spec(result.spec.kernel_spec, arch=ARCH)[0]
 
 
 def test_registry_and_benchmark_enumeration_have_identity_bijection():

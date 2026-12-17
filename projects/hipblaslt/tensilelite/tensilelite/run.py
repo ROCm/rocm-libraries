@@ -149,6 +149,7 @@ def executeStepsInConfig(
                 buildOnly,
                 solutionPoolFiles,
                 archNames=archNames,
+                hasLibraryLogic="LibraryLogic" in config,
             )
         flush_timing_buffer()
         print1("")
@@ -275,6 +276,13 @@ def addCommonArguments(argParser):
         help="Run the benchmark flow GPU-less for a target arch (requires --gpu-targets): spoof ISA "
              "detection, skip the GPU clock-frequency probe, and stub the client launch with a "
              "synthetic results CSV. For CPU-only CI/coverage; perf numbers are synthetic.")
+    scheduleGroup = argParser.add_mutually_exclusive_group()
+    scheduleGroup.add_argument("--dump-gir-schedule", dest="GIRScheduleDumpPath",
+        metavar="DIR", default="",
+        help="Write one compact, editable GIR schedule YAML per true-SIA0 kernel")
+    scheduleGroup.add_argument("--load-gir-schedule", dest="GIRScheduleLoadPath",
+        metavar="DIR", default="",
+        help="Apply edited GIR schedule YAML files from DIR to true-SIA0 kernels")
     # extend (not store): repeated --global-parameters accumulate instead of the last
     # occurrence clobbering earlier ones.
     argParser.add_argument("--global-parameters", nargs="+", type=splitExtraParameters,
@@ -306,6 +314,13 @@ def argUpdatedGlobalParameters(args):
     if args.MXScaleFormat:
         print1("# Command-line override: MXScaleFormat")
         rv["MXScaleFormat"] = args.MXScaleFormat
+
+    if getattr(args, "GIRScheduleDumpPath", ""):
+        rv["GIRScheduleDumpPath"] = os.path.abspath(
+            os.path.expanduser(args.GIRScheduleDumpPath))
+    if getattr(args, "GIRScheduleLoadPath", ""):
+        rv["GIRScheduleLoadPath"] = os.path.abspath(
+            os.path.expanduser(args.GIRScheduleLoadPath))
 
     for key, value in args.global_parameters:
         rv[key] = value
@@ -840,8 +855,8 @@ def main(argv=None):
             config["GlobalParameters"].get("Architecture", ""), isaList, archNames
         )
 
-    if IsaVersion(9, 5, 0) in isaList or IsaVersion(12, 5, 0) in isaList:
-        printWarning("HardwareMonitor currently disabled for gfx950 and gfx1250")
+    if IsaVersion(9, 5, 0) in isaList or IsaVersion(12, 5, 0) in isaList or IsaVersion(12, 5, 1) in isaList:
+        printWarning("HardwareMonitor currently disabled for gfx950, gfx1250, and gfx1251")
         globalParameters["HardwareMonitor"] = False
 
     isaInfoMap = makeIsaInfoMap(isaList, cxxCompiler)

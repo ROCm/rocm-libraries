@@ -15,10 +15,7 @@ GlobalParameters:
   DataInitTypeBeta: 2
   BoundsCheck: 0
   KeepBuildTmp: True
-  CpuThreads: 1
   RotatingBufferSize: 0
-  Architecture: gfx1250
-  ISA: [[12, 5, 0]]
   PrintSolutionRejectionReason: True
 
 BenchmarkProblems:
@@ -60,6 +57,7 @@ BenchmarkProblems:
         # Clustered launch (ClusterDim != [1,1]) automatically enables both the
         # cluster-scope barrier and TDM multicast for subtile; both are derived.
         - ClusterDim: [[2, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkFinalParameters:
@@ -110,6 +108,7 @@ BenchmarkProblems:
         - GlobalSplitU: [1]
         - PreloadKernArgs: [False]
         - ClusterDim: [[2, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkFinalParameters:
@@ -156,6 +155,7 @@ BenchmarkProblems:
         - GlobalSplitU: [1]
         - PreloadKernArgs: [False]
         - ClusterDim: [[2, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkFinalParameters:
@@ -203,6 +203,7 @@ BenchmarkProblems:
         - GlobalSplitU: [1]
         - PreloadKernArgs: [False]
         - ClusterDim: [[2, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkFinalParameters:

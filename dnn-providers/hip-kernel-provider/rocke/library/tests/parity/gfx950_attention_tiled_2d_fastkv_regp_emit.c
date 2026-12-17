@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx950_attention_tiled_2d_fastkv_regp.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -90,6 +91,12 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
     case 9:
         s->use_i64_kv_addr = true;
         break;
+    case 10:
+        /* Additive bias with mask-once off, so the fastKV builder's own
+         * reject fires (the .py's _EXPECTED_REJECTIONS pins the reason). */
+        s->use_transposed_mask_once = false;
+        s->use_additive_bias = true;
+        break;
     default:
         return -1;
     }
@@ -98,6 +105,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

@@ -50,9 +50,9 @@ const std::vector<SplitRuleRow> SPLIT_RULE_TABLE = {
 TEST(TestGfx942AttentionUnified3dSplitRule, MatchesRockeOnEveryGeneratedRow)
 {
     // 5 batches x 2 KV heads x 5 GQA x 8 seqlen_k x 3 D x 3 blocks at each of 304, 228, 76
-    // and 38 CUs, + 9 at 80, + 10 pinned edges at 304. Only these sampled points are
+    // and 38 CUs, + 9 at 80, + 11 pinned edges at 304. Only these sampled points are
     // checked.
-    ASSERT_EQ(std::size(SPLIT_RULE_TABLE), 14419u);
+    ASSERT_EQ(std::size(SPLIT_RULE_TABLE), 14420u);
     for(const auto& r : SPLIT_RULE_TABLE)
     {
         EXPECT_EQ(gfx942SplitRuleSegments(
@@ -95,6 +95,9 @@ TEST(TestGfx942AttentionUnified3dSplitRule, BranchAnchors)
     EXPECT_EQ(gfx942SplitRuleSegments(1, 4, 1, 128, 16, 4096, 304), 64);
     // qpk 8 on select_3d: block_q 2, num_2d = (3 // 2 + 3) * 4 = 16 -> 128.
     EXPECT_EQ(gfx942SplitRuleSegments(3, 32, 4, 64, 32, 131072, 304), 128);
+    // Workspace cap: select_3d's floor of 8 at D256 block 32 gives segm_output
+    // 16384 * 128 * 8 * 256 = 2^32 elements, past i32; 4 segments give exactly 2^31.
+    EXPECT_EQ(gfx942SplitRuleSegments(16384, 128, 8, 256, 32, 131072, 304), 4);
 }
 
 TEST(TestGfx942AttentionUnified3dSplitRule, RefusesInvalidInputs)

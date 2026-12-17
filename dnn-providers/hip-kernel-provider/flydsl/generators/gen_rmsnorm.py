@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -44,7 +43,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import RMSNORM_SMALL_N_THRESHOLD, Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._parallel import compile_all
@@ -139,8 +138,10 @@ def _assert_threshold_mirror(kernel_module) -> None:
         )
 
 
-def _build_one(kernel_module, torch, instance: Instance, dump_dir: Path) -> bytes:
+def _build_one(kernel_module, torch, instance: Instance) -> bytes:
     """Compile one instance and return its code object."""
+    import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
+
     import_n = instance.knobs["N"]
     trace_n = _GENERIC_TRACE_N if import_n is None else import_n
     torch_dtype = {
@@ -149,7 +150,6 @@ def _build_one(kernel_module, torch, instance: Instance, dump_dir: Path) -> byte
         "f32": torch.float32,
     }[instance.dtype]
 
-    env.set_dump_dir(dump_dir)
     weight_dtype = "f32" if instance.knobs["scale_f32"] else instance.dtype
     launch = kernel_module.build_rmsnorm_module(
         import_n,
@@ -169,12 +169,11 @@ def _build_one(kernel_module, torch, instance: Instance, dump_dir: Path) -> byte
     y = torch.zeros((_TRACE_M, trace_n), dtype=torch_dtype)
     if instance.knobs["store_rstd"]:
         rstd = torch.zeros((_TRACE_M,), dtype=torch.float32)
-        launch(x, gamma, y, rstd, _TRACE_M)
+        cf = flyc.compile(launch, x, gamma, y, rstd, _TRACE_M, compile_only=True)
     else:
-        launch(x, gamma, y, _TRACE_M)
+        cf = flyc.compile(launch, x, gamma, y, _TRACE_M, compile_only=True)
 
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+    return hsaco_from_compiled(cf, instance.name)
 
 
 def _compile(task: tuple) -> bytes:
@@ -183,16 +182,14 @@ def _compile(task: tuple) -> bytes:
 
     from kernels.norm import rmsnorm_kernel  # noqa: PLC0415
 
-    instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(rmsnorm_kernel, torch, instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    (instance,) = task
+    try:
+        return _build_one(rmsnorm_kernel, torch, instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
-def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
+def generate(arch: str, out_root: Path) -> Path:
     env.assert_flydsl_version()
     env.prepare(arch)
 
@@ -208,7 +205,7 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
 
     blobs = compile_all(
         _compile,
-        [(instance, keep_ir) for instance in instances],
+        [(instance,) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
@@ -267,16 +264,10 @@ def main(argv: list[str] | None = None) -> int:
         help="FlyDSL content root to write <op>/<arch>/ under "
         f"(default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep each instance's IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
 
     try:
-        generate(args.arch, args.out_dir, args.keep_ir)
+        generate(args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
