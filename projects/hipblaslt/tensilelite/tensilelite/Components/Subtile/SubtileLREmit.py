@@ -34,7 +34,6 @@ from .SubtileGeometry import (
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
 from .SubtileScaleEmit import emitScaleLRLDSSwap
-from ...Common.Utilities import SWIZZLE_FP6_LANE_BYTES
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
 
@@ -525,8 +524,8 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   for tileInfo in (tileInfoA, tileInfoB):
     for off in tileInfo.sharedVgprLROffset:
       if tileInfo.isPreShuffledFp6:
-        module.add(VMulU32U24(dst=vgpr(off), src0=SWIZZLE_FP6_LANE_BYTES, src1=vgpr(laneId),
-                   comment=f"{tileInfo.tc}: pre-shuffled operand = {SWIZZLE_FP6_LANE_BYTES} * lane"))
+        module.add(VMulU32U24(dst=vgpr(off), src0=24, src1=vgpr(laneId),
+                   comment=f"{tileInfo.tc}: pre-shuffled operand = 24 * lane"))
       else:
         module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)

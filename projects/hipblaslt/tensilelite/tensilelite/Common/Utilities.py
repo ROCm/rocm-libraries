@@ -833,7 +833,6 @@ SWIZZLE_DTL_OFFSET12_MAX = 4095
 # panel is 12 * K bytes, which plays the part of a leading dimension.
 SWIZZLE_FP6_BLOCK_K = 128
 SWIZZLE_FP6_BLOCK_BYTES = SWIZZLE_BLOCK_ROWS * SWIZZLE_FP6_BLOCK_K * 6 // 8
-SWIZZLE_FP6_LANE_BYTES = 32 * 6 // 8
 
 
 def swizzleTensorMaxDepthU(rowsPerBlock: int, bpe: float) -> int:
