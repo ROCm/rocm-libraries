@@ -85,15 +85,7 @@ struct HandleHolderForExit
     }
 };
 
-struct StreamGuard
-{
-    hipStream_t handle = nullptr;
-    ~StreamGuard()
-    {
-        if(handle != nullptr)
-            static_cast<void>(hipStreamDestroy(handle));
-    }
-};
+using OwnedStream = Owned<hipStream_t, hipStreamDestroy>;
 
 } // namespace
 
@@ -161,7 +153,7 @@ TEST_P(GPU_HipdnnTeardown_FP32, StaticDestructorDestroysHandleAtExit)
 
 TEST_P(GPU_HipdnnTeardown_FP32, DestroyHandleWhileQueuedWorkUsesFallbackWorkspace)
 {
-    StreamGuard stream;
+    OwnedStream stream;
     ASSERT_EQ(hipStreamCreateWithFlags(&stream.handle, hipStreamNonBlocking), hipSuccess);
 
     tensor<float> x{4, 16, 16, 16};

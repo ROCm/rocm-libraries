@@ -42,18 +42,6 @@ namespace fe = hipdnn_frontend;
 // GlobalKnobDefines.hpp defines it; the frontend's copy is in a detail namespace.
 constexpr const char* kBenchmarkingKnob = "global.benchmarking";
 
-struct PlanKeyHash
-{
-    size_t operator()(const PlanKey& key) const
-    {
-        size_t seed = std::hash<const void*>{}(key.handle);
-        seed ^= std::hash<uint64_t>{}(key.handleStateId) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        for(const int64_t value : key.problem)
-            seed ^= static_cast<size_t>(value) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        return key.benchmark ? ~seed : seed;
-    }
-};
-
 class ScopedDevice
 {
 public:
@@ -217,8 +205,7 @@ AcquireHandleState(miopenHandle_t handle, hipStream_t stream, int device)
 struct CachedGraph
 {
     fe::graph::Graph graph;
-    bool captureSafeOnFirstExecute = false;
-    std::atomic<bool> warmedUp{false};
+    CaptureWarmupState warmup;
 };
 
 using GraphPtr = std::shared_ptr<CachedGraph>;
@@ -352,7 +339,8 @@ AcquireGraph(HandleState& state, const PlanKey& key, const PopulateGraphFn& popu
             fe::Error error = key.benchmark ? BuildBenchmarked(entry.graph, *state.hipdnnHandle)
                                             : entry.graph.build(*state.hipdnnHandle);
             if(error.is_good())
-                entry.captureSafeOnFirstExecute = GraphSupportsCaptureOnFirstExecute(entry.graph);
+                entry.warmup.captureSafeOnFirstExecute =
+                    GraphSupportsCaptureOnFirstExecute(entry.graph);
             return error;
         },
         FailureOfHipdnnResult,
@@ -470,7 +458,7 @@ miopenStatus_t RunGraphs(HandleState& state,
     if(status == miopenStatusSuccess && !capturing)
     {
         for(const GraphRun& run : runs)
-            run.graph->warmedUp.store(true, std::memory_order_release);
+            run.graph->warmup.MarkWarmedUp();
     }
     return status;
 }
@@ -557,8 +545,7 @@ miopenStatus_t RunCachedRequests(miopenHandle_t handle,
                 return RecordFailure(miopenStatusUnsupportedOp,
                                      "cannot build a hipDNN execution plan during HIP stream "
                                      "capture; warm up this shape before capture");
-            if(!graph->captureSafeOnFirstExecute &&
-               !graph->warmedUp.load(std::memory_order_acquire))
+            if(!graph->warmup.ReadyForCapture())
                 return RecordFailure(miopenStatusUnsupportedOp,
                                      "the selected hipDNN engine cannot run its first execution "
                                      "during HIP stream capture; run this problem once before "

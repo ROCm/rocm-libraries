@@ -197,6 +197,34 @@ struct PlanKey
     }
 };
 
+struct PlanKeyHash
+{
+    size_t operator()(const PlanKey& key) const
+    {
+        size_t seed = std::hash<const void*>{}(key.handle);
+        seed ^= std::hash<uint64_t>{}(key.handleStateId) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        for(const int64_t value : key.problem)
+            seed ^= static_cast<size_t>(value) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return key.benchmark ? ~seed : seed;
+    }
+};
+
+// Tracks whether a cached graph may execute for the first time during HIP
+// stream capture (engines lacking SUPPORTS_GRAPH_CAPTURE must run once outside
+// capture first).
+struct CaptureWarmupState
+{
+    bool captureSafeOnFirstExecute = false;
+    std::atomic<bool> warmedUp{false};
+
+    bool ReadyForCapture() const noexcept
+    {
+        return captureSafeOnFirstExecute || warmedUp.load(std::memory_order_acquire);
+    }
+
+    void MarkWarmedUp() noexcept { warmedUp.store(true, std::memory_order_release); }
+};
+
 // Records a forwarded failure for miopenGetErrorString and
 // miopenGetLastForwardedError to report, writes `reason` to stderr unless
 // MIOPEN_LOG_LEVEL hides errors, and returns `status`.

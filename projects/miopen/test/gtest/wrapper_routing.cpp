@@ -1918,6 +1918,39 @@ TEST_P(CPU_WrapperRoutingReentry_NONE,
     hipdnn::ClearForwardedFailure();
 }
 
+TEST_P(CPU_WrapperRoutingReentry_NONE,
+       CaptureWarmupStateRequiresWarmupUnlessEngineSupportsFirstExecuteCapture)
+{
+    hipdnn::CaptureWarmupState engineNeedsWarmup;
+    EXPECT_FALSE(engineNeedsWarmup.ReadyForCapture());
+    engineNeedsWarmup.MarkWarmedUp();
+    EXPECT_TRUE(engineNeedsWarmup.ReadyForCapture());
+
+    hipdnn::CaptureWarmupState engineCaptureSafe;
+    engineCaptureSafe.captureSafeOnFirstExecute = true;
+    EXPECT_TRUE(engineCaptureSafe.ReadyForCapture());
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, PlanKeyDistinguishesReusedHandleAddressByHandleStateId)
+{
+    auto* const reusedHandle = reinterpret_cast<miopenHandle_t>(0x12340);
+    const hipdnn::PlanKey firstKey{
+        reusedHandle, 1, {static_cast<int64_t>(hipdnn::GraphKind::ConvFprop), 1, 2}, false};
+    const hipdnn::PlanKey reusedKey{
+        reusedHandle, 2, {static_cast<int64_t>(hipdnn::GraphKind::ConvFprop), 1, 2}, false};
+
+    EXPECT_FALSE(firstKey == reusedKey);
+
+    miopen::wrapper::LruCache<hipdnn::PlanKey, int, hipdnn::PlanKeyHash> cache(4);
+    cache.Insert(firstKey, 101);
+    EXPECT_EQ(cache.Find(reusedKey), nullptr);
+    cache.Insert(reusedKey, 202);
+    ASSERT_NE(cache.Find(firstKey), nullptr);
+    ASSERT_NE(cache.Find(reusedKey), nullptr);
+    EXPECT_EQ(*cache.Find(firstKey), 101);
+    EXPECT_EQ(*cache.Find(reusedKey), 202);
+}
+
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingReentry_NONE, ::testing::Values(0));
 
 // ---------------------------------------------------------------------------
