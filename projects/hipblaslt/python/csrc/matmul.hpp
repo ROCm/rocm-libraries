@@ -9,6 +9,7 @@
 #include <hipblaslt/hipblaslt.h>
 #include <nanobind/nanobind.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>

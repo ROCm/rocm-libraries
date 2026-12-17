@@ -91,6 +91,12 @@ def test_a_missing_function_in_an_older_library_is_explained():
         )
         is None
     )
+    assert (
+        hipblaslt._loader.explain_core_import_error(
+            ImportError("/x/_core.so: undefined symbol:"), info
+        )
+        is None
+    )
 
 
 def test_a_missing_hip_function_isnt_blamed_on_hipblaslt():

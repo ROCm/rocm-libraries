@@ -1137,11 +1137,12 @@ def explain_core_import_error(
     it needs, which means that library is older than the one the bindings were built against.
     None for any other import error."""
     text = str(error)
-    symbol = (
-        text.split("undefined symbol:", 1)[1].split()[0]
+    after = (
+        text.split("undefined symbol:", 1)[1].split()
         if "undefined symbol:" in text
-        else None
+        else []
     )
+    symbol = after[0] if after else None
     if symbol is not None:
         if "hipblaslt" not in symbol.lower():
             return None  # another library's function: the original error says which
