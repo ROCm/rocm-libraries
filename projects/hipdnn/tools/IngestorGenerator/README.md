@@ -1180,11 +1180,12 @@ request that records the value, not in the tree. A model that fails needs a retr
 binding removed; so does any other move.
 
 The model passes when, on at least 30 graphs where it has a choice, the mean of its per-graph
-ratio (model median over native median) is at most 1.0 plus the measured noise slack, and at
-most 5% of those graphs are more than 10% slower than the native scorer's choice. Report the
-mean ratio, the count over 10% and the worst graph in the pull request; reviewers judge
-whether the sample and the worst cases are enough. A model within these numbers may still be
-marked stale (below) when a reviewer judges a worst case too costly.
+ratio (model median over native median) is at most 1.005 (the noise slack the `hipdnn-uhd`
+skill's `decide.py` allows), and at most 5% of those graphs are more than 10% slower than the
+native scorer's choice. Report the mean ratio, the count over 10% and the worst graph in the
+pull request; reviewers judge whether the sample and the worst cases are enough. A model
+within these numbers may still be marked stale (below) when a reviewer judges a worst case too
+costly.
 
 #### During development and at release
 

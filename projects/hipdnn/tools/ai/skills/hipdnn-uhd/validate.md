@@ -112,8 +112,8 @@ the ranker's arch binding, which leaves the native scorer. Run both arms with
 `HIPDNN_DESCRIPTOR_DIR` on each tree, interleaved over several rounds per graph, and compare
 per-graph medians. Use a build whose code objects are those of the new commit, and graphs
 where the ranker has a choice (above). It passes when, on at least 30 such graphs, the mean
-per-graph ratio (model median over native median) is at most 1.0 plus the noise slack and at
-most 5% of the graphs are more than 10% slower than native; report the mean, the count over
+per-graph ratio (model median over native median) is at most 1.005 (`decide.py`'s
+`CATALOG_REGRET_SLACK`) and at most 5% of the graphs are more than 10% slower than native; report the mean, the count over
 10% and the worst graph. For a rocke catalog, what to record is in the IngestorGenerator
 README, "Trained rankers and catalog changes": `basis: revalidated` when it passes, else a
 retrain, or `basis: stale` (`tools/ranker_records.py mark-stale`) until one is done. A release
