@@ -1,21 +1,23 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""``rocke-attention-spec``: validate, explain and run attention spec files.
+"""``rocke-attention-spec``: validate, explain, tailor and run attention spec files.
 
 ::
 
     rocke-attention-spec validate FILE...
     rocke-attention-spec explain FILE... [--arch gfx950] [--num-cus N] [--json]
+    rocke-attention-spec tailor FILE... [--arch gfx950] [--num-cus N] [--out FILE]
     rocke-attention-spec run FILE... [--check] [--iters N] [--batches N]
                          [--direction fwd|bwd|both] [--arch ...] [--json]
 
-``FILE`` is one spec or a ``rocke_attention_specs/v1`` spec list (every entry is
-handled). ``validate`` and ``explain --arch`` need no GPU; ``run`` launches on
-the local GPU only. Exit status: 0 when every spec validates / is supported /
-runs (and passes ``--check``), 1 when one is declined, cannot run, has no
-block for ``--direction`` or fails its check, 2 for an invalid file or usage
-error.
+``FILE`` is one Form A spec, one Form B request document, or a
+``rocke_attention_specs/v1`` list (containing either or both forms).
+``validate``, ``tailor`` and ``explain --arch`` need no GPU; ``run`` launches
+on the local GPU only. Exit status: 0 when every entry validates / tailors /
+is supported / runs (and passes ``--check``), 1 when one is declined, cannot
+run, has no block for ``--direction`` or fails its check, 2 for an invalid file
+or usage error.
 """
 
 from __future__ import annotations
@@ -24,50 +26,27 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Iterator, Sequence
 
-from .spec import (
-    SPEC_LIST_SCHEMA,
-    AttentionSpec,
-    SpecError,
-    decode_spec_json,
-    load_spec,
-    load_spec_list,
-)
+from .inputs import SpecOrRequest, load_inputs
+from .request_input import RequestDoc, request_document
+from .spec import SPEC_LIST_SCHEMA, SpecError
 
 __all__ = ["load_specs", "main"]
 
 EXIT_OK, EXIT_FAILED, EXIT_INVALID = 0, 1, 2
 
 
-def load_specs(path: str | Path) -> list[tuple[str, AttentionSpec]]:
-    """``(name, spec)`` for every spec in ``path`` (one spec or a spec list).
+def load_specs(path: str | Path) -> list[tuple[str, SpecOrRequest]]:
+    """``(name, item)`` for every Form A spec or Form B request in ``path``.
 
-    ``name`` is ``FILE`` for a single spec and ``FILE[i]`` (or ``FILE:id``) for
-    a spec-list entry. The file is decoded as :func:`.spec.load_spec` decodes
-    it (a duplicate key is an error). Raises :class:`SpecError` for an invalid
-    file, including one whose top level is not a JSON object.
+    ``name`` is ``FILE`` for a single document and ``FILE[i]`` (or ``FILE:id``)
+    for a list entry. Decoded with strict JSON (duplicate keys rejected).
     """
-    path = Path(path)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise SpecError("", f"cannot read {path}: {exc.strerror or exc}") from None
-    obj = decode_spec_json(text, str(path))
-    if not isinstance(obj, Mapping):
-        raise SpecError(
-            "", f"{path}: the top level must be a JSON object, got {type(obj).__name__}"
-        )
-    if obj.get("schema") == SPEC_LIST_SCHEMA:
-        specs = load_spec_list(obj).specs
-        return [
-            (f"{path}:{s.id}" if s.id is not None else f"{path}[{i}]", s)
-            for i, s in enumerate(specs)
-        ]
-    return [(str(path), load_spec(obj))]
+    return load_inputs(path)
 
 
-def _specs(files: Sequence[str]) -> Iterator[tuple[str, AttentionSpec]]:
+def _specs(files: Sequence[str]) -> Iterator[tuple[str, SpecOrRequest]]:
     for file in files:
         yield from load_specs(file)
 
@@ -197,6 +176,31 @@ def _cmd_run(args) -> int:
     return status
 
 
+def _cmd_tailor(args) -> int:
+    from .tailor import tailor
+
+    docs: list[dict[str, Any]] = []
+    for name, item in _specs(args.files):
+        if isinstance(item, RequestDoc):
+            raise SpecError(
+                "request",
+                f"{name}: already a Form B request document; tailor takes Form A specs",
+            )
+        tailored = tailor(item, arch=args.arch, num_cus=args.num_cus)
+        docs.append(request_document(tailored, spec=item))
+    payload: Any = (
+        docs[0]
+        if len(docs) == 1
+        else {"schema": SPEC_LIST_SCHEMA, "meta": {"form": "request"}, "specs": docs}
+    )
+    text = json.dumps(payload, indent=2) + "\n"
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
 def _nonnegative(text: str) -> int:
     value = int(text)
     if value < 0:
@@ -214,28 +218,44 @@ def _positive(text: str) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rocke-attention-spec",
-        description="Validate, explain and run rocKE attention spec files.",
+        description="Validate, explain, tailor and run rocKE attention spec files.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def command(name: str, help_text: str) -> argparse.ArgumentParser:
+    def command(
+        name: str, help_text: str, *, with_json: bool = True
+    ) -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_text, description=help_text)
         p.add_argument(
-            "files", nargs="+", metavar="FILE", help="spec or spec-list file"
+            "files", nargs="+", metavar="FILE", help="spec, request or list file"
         )
-        p.add_argument("--json", action="store_true", help="print JSON")
+        if with_json:
+            p.add_argument("--json", action="store_true", help="print JSON")
         return p
 
-    command("validate", "Check that every spec loads (no GPU).")
+    command("validate", "Check that every spec or request loads (no GPU).")
     for name, help_text in (
         ("explain", "Show the tailored request and the kernel dispatch selects."),
-        ("run", "Launch every spec on the current GPU."),
+        ("run", "Launch every spec or request on the current GPU."),
     ):
         p = command(name, help_text)
         p.add_argument("--arch", help="target arch (default: spec target, else device)")
         p.add_argument(
             "--num-cus", type=_positive, help="CU count (default: as dispatch)"
         )
+    tailor_p = command(
+        "tailor",
+        "Print the Form B request document for each Form A spec (no GPU).",
+        with_json=False,
+    )
+    tailor_p.add_argument(
+        "--arch", help="target arch (default: spec target, else device)"
+    )
+    tailor_p.add_argument(
+        "--num-cus", type=_positive, help="CU count (default: as dispatch)"
+    )
+    tailor_p.add_argument("--out", help="write Form B JSON here instead of stdout")
+
     run_p = sub.choices["run"]
     run_p.add_argument("--check", action="store_true", help="compare to the reference")
     run_p.add_argument("--iters", type=_nonnegative, default=0, help="timed launches")
@@ -261,7 +281,12 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    handler = {"validate": _cmd_validate, "explain": _cmd_explain, "run": _cmd_run}
+    handler = {
+        "validate": _cmd_validate,
+        "explain": _cmd_explain,
+        "tailor": _cmd_tailor,
+        "run": _cmd_run,
+    }
     try:
         return handler[args.command](args)
     except SpecError as exc:

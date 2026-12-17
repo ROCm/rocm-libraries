@@ -84,6 +84,8 @@ _MAX_VARLEN_SEQS = 3
 def _examples():
     out = []
     for path in sorted(EXAMPLES.glob("*.json")):
+        if path.name.startswith("request_"):
+            continue
         if path.name.startswith("spec_list"):
             out += [(f"{path.stem}:{s.id}", s) for s in load_spec_list(path).specs]
         else:
@@ -91,7 +93,17 @@ def _examples():
     return out
 
 
+def _request_examples():
+    from dispatch.attention_spec.request_input import load_request
+
+    return [
+        (path.stem, load_request(path))
+        for path in sorted(EXAMPLES.glob("request_*.json"))
+    ]
+
+
 CASES = _examples()
+REQUEST_CASES = _request_examples()
 
 
 def _selection(spec) -> dict:
@@ -204,6 +216,38 @@ class TestExamples:
 
     def test_matches_the_reference(self, name, spec):
         _assert_passed(name, _run(name, _checked_size(spec), check=True))
+
+
+@pytest.mark.parametrize("name, doc", REQUEST_CASES, ids=[n for n, _ in REQUEST_CASES])
+def test_request_examples_match_the_reference(name, doc):
+    """Form B example documents launch on their pinned arch and pass ``--check``."""
+    from dispatch.attention_spec.run import run
+
+    target_arch = doc.fwd.request.arch if doc.fwd is not None else doc.bwd.request.arch
+    if target_arch and target_arch != _ARCH:
+        pytest.skip(f"{name} targets {target_arch}, device is {_ARCH}")
+    if doc.fwd is not None and doc.fwd.request.seqlen_q == 1:
+        _assert_passed(name, run(doc, check=True))
+        return
+    # Large training example: verify finite launch at full size, then check a shrunk copy.
+    for direction, res in run(doc).items():
+        for out in _OUTPUTS[direction]:
+            values = res.outputs.get(out)
+            if values is None:
+                continue
+            if out == "lse":
+                values = values[~np.isneginf(values)]
+            assert np.isfinite(values).all(), f"{name} [{direction}] {out}"
+    # Shrink the companion Form A spec and tailor it to Form B for float64 reference check.
+    from dispatch.attention_spec.request_input import load_request, request_document
+    from dispatch.attention_spec.tailor import tailor
+
+    base_name = name.removeprefix("request_")
+    small_spec = _checked_size(load_spec(EXAMPLES / f"{base_name}.json"))
+    small_doc = load_request(
+        request_document(tailor(small_spec, arch=_ARCH, num_cus=256), spec=small_spec)
+    )
+    _assert_passed(name, run(small_doc, check=True))
 
 
 def test_a_training_step_feeds_forward_into_backward():

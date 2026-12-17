@@ -245,7 +245,7 @@ class TestCombined:
         sorted(
             p.stem
             for p in EXAMPLES.glob("*.json")
-            if not p.stem.startswith("spec_list")
+            if not p.stem.startswith(("spec_list", "request_"))
         ),
     )
     def test_examples_explain(self, name, arch):
