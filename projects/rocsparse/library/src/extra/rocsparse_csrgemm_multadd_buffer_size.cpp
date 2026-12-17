@@ -66,8 +66,9 @@ rocsparse_status rocsparse::csrgemm_multadd_buffer_size_core(rocsparse_handle   
         (rocsparse::primitives::find_max_buffer_size<I, I>(handle, m, &rocprim_size)));
     rocprim_max = rocsparse::max(rocprim_max, rocprim_size);
 
+    const size_t row_ptr_count = rocsparse::csrgemm_row_ptr_count(m);
     RETURN_IF_ROCSPARSE_ERROR((rocsparse::primitives::exclusive_scan_buffer_size<I, I>(
-        handle, static_cast<I>(0), m + 1, &rocprim_size)));
+        handle, static_cast<I>(0), row_ptr_count, &rocprim_size)));
     rocprim_max = rocsparse::max(rocprim_max, rocprim_size);
 
     uint32_t startbit = 0;
@@ -86,7 +87,7 @@ rocsparse_status rocsparse::csrgemm_multadd_buffer_size_core(rocsparse_handle   
     // Row lengths of C in the nnz stage, a fourth array of m entries in the
     // compute and symbolic stages
     *buffer_size += rocsparse::max(((sizeof(J) * m - 1) / 256 + 1) * 256,
-                                   ((sizeof(I) * (m + 1) - 1) / 256 + 1) * 256);
+                                   ((sizeof(I) * row_ptr_count - 1) / 256 + 1) * 256);
 
     // Permutation arrays
     *buffer_size += ((sizeof(J) * m - 1) / 256 + 1) * 256;

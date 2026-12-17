@@ -240,10 +240,9 @@ rocsparse_status rocsparse_zcsrgemm_buffer_size(rocsparse_handle                
 *  the algorithm allocates additional device memory during the call.
 *  \ref rocsparse_status_memory_error is returned if it cannot be allocated.
 *  \note
-*  This function supports unsorted CSR matrices as input, while output will be sorted.
-*  Note that matrices B and D can only be unsorted up to 8192 intermediate
-*  products per row. If this number is exceeded, \ref rocsparse_status_requires_sorted_storage
-*  will be returned.
+*  The hash table for each row is sized by the number of intermediate products
+*  plus the entries of \f$D\f$ being added, before combining equal columns. If a
+*  row requires the bitmap algorithm, \f$B\f$ and, if added, \f$D\f$ must be sorted.
 *  \note
 *  This function is blocking with respect to the host.
 *  \note
@@ -252,7 +251,10 @@ rocsparse_status rocsparse_zcsrgemm_buffer_size(rocsparse_handle                
 *  \note
 *  Currently, only \ref rocsparse_matrix_type_general is supported.
 *  \note
-*  Passing the same array for \p csr_row_ptr_C and \p csr_row_ptr_D is not supported.
+*  Passing the same array for \p csr_row_ptr_C and \p csr_row_ptr_D is not supported
+*  for multiply-add (see \ref rocsparse_status_invalid_value below). If \f$D\f$ is
+*  empty and only the product is computed, its row offsets replace those of \f$D\f$
+*  in the shared array.
 *  \note
 *  This routine does not support execution in a hipGraph context.
 *
@@ -330,13 +332,13 @@ rocsparse_status rocsparse_zcsrgemm_buffer_size(rocsparse_handle                
 *          \p csr_col_ind_A, \p descr_B, \p csr_row_ptr_B, \p csr_col_ind_B,
 *          \p descr_D, \p csr_row_ptr_D, \p csr_col_ind_D, \p descr_C,
 *          \p csr_row_ptr_C, \p nnz_C, \p info_C, or \p temp_buffer is invalid.
-*  \retval rocsparse_status_invalid_value \p alpha and \p beta passed to the buffer size
-*          function were not null, and the same array is passed for \p csr_row_ptr_C and
-*          \p csr_row_ptr_D.
+*  \retval rocsparse_status_invalid_value the same array is passed for \p csr_row_ptr_C
+*          and \p csr_row_ptr_D, and in the buffer size call, \p alpha and \p beta were
+*          not null and \p k, \p nnz_A, \p nnz_B, and \p nnz_D were all nonzero.
 *  \retval rocsparse_status_memory_error additional buffer for long rows could not be
 *          allocated.
-*  \retval rocsparse_status_requires_sorted_storage \f$B\f$ or \f$D\f$ is unsorted and
-*          a row of \f$C\f$ has a hash table that does not fit in shared memory.
+*  \retval rocsparse_status_requires_sorted_storage a row requires the bitmap
+*          algorithm and \f$B\f$ or \f$D\f$ (if added) is unsorted.
 *  \retval rocsparse_status_not_implemented
 *          \p trans_A != \ref rocsparse_operation_none,
 *          \p trans_B != \ref rocsparse_operation_none, or
@@ -413,20 +415,23 @@ rocsparse_status rocsparse_csrgemm_nnz(rocsparse_handle          handle,
 *  rocsparse_scsrgemm_buffer_size(), rocsparse_dcsrgemm_buffer_size(),
 *  rocsparse_ccsrgemm_buffer_size(), and rocsparse_zcsrgemm_buffer_size(), respectively.
 *
-*  \note If \f$\alpha == 0\f$, then \f$C = \beta \cdot D\f$ will be computed.
-*  \note If \f$\beta == 0\f$, then \f$C = \alpha \cdot op(A) \cdot op(B)\f$ will be computed.
-*  \note \f$\alpha == beta == 0\f$ is invalid.
+*  \note In the buffer size call, a null \p alpha pointer omits the product and a
+*  null \p beta pointer omits \f$D\f$. The pointers cannot both be null. A pointer
+*  to a zero scalar does not omit the term from the sparsity pattern.
 *  \note Currently, only \p trans_A == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \p trans_B == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \ref rocsparse_matrix_type_general is supported.
-*  \note Note that for rows of \f$C\f$ whose hash table does not fit in shared
-*  memory, the algorithm allocates additional device memory during the call.
+*  \note When computing the product, the output columns are sorted. If the hash
+*  table for a row of \f$C\f$ does not fit in shared memory, that row uses the
+*  bitmap algorithm. In that case \f$B\f$ and, if added, \f$D\f$ must be sorted.
+*  The bitmap algorithm allocates additional device memory during the call.
 *  \ref rocsparse_status_memory_error is returned if it cannot be allocated.
-*  \note
-*  This function supports unsorted CSR matrices as input, while output will be sorted.
-*  Note that matrices B and D can only be unsorted up to 4096 non-zero entries
-*  per row. If this number is exceeded, \ref rocsparse_status_requires_sorted_storage
-*  will be returned.
+*  Scaling \f$D\f$ alone preserves its column order.
+*  \note When adding or scaling a nonempty \f$D\f$, sharing \p csr_col_ind_C
+*  and \p csr_col_ind_D requires matching index bases and sparsity patterns.
+*  For multiply-add with separate value arrays, \f$D\f$ must also be sorted.
+*  Otherwise, sorting the shared columns would reorder them without moving
+*  the corresponding values of \f$D\f$.
 *  \note
 *  This function is blocking with respect to the host.
 *  \note
@@ -520,10 +525,15 @@ rocsparse_status rocsparse_csrgemm_nnz(rocsparse_handle          handle,
 *          is valid, \p descr_D, \p csr_val_D, \p csr_row_ptr_D, or \p csr_col_ind_D are
 *          invalid if \p beta is valid, or \p csr_val_C, \p csr_row_ptr_C,
 *          \p csr_col_ind_C, \p info_C, or \p temp_buffer are invalid.
+*  \retval rocsparse_status_invalid_value a nonempty \f$D\f$ is added or scaled,
+*          \p csr_col_ind_C and \p csr_col_ind_D are the same array, and
+*          \p descr_C and \p descr_D specify different index bases.
 *  \retval rocsparse_status_memory_error additional buffer for long rows could not be
 *          allocated.
-*  \retval rocsparse_status_requires_sorted_storage \f$B\f$ or \f$D\f$ is unsorted and
-*          a row of \f$C\f$ has a hash table that does not fit in shared memory.
+*  \retval rocsparse_status_requires_sorted_storage a row requires the bitmap
+*          algorithm and \f$B\f$ or \f$D\f$ (if added) is unsorted; or, for
+*          multiply-add, \f$C\f$ shares the columns but not the values of an
+*          unsorted \f$D\f$.
 *  \retval rocsparse_status_not_implemented
 *          \p trans_A != \ref rocsparse_operation_none,
 *          \p trans_B != \ref rocsparse_operation_none, or
@@ -816,6 +826,11 @@ rocsparse_status rocsparse_zcsrgemm(rocsparse_handle                handle,
 *  rocsparse_scsrgemm_buffer_size(), rocsparse_dcsrgemm_buffer_size(),
 *  rocsparse_ccsrgemm_buffer_size(), and rocsparse_zcsrgemm_buffer_size(), respectively.
 *
+*  \note When adding \f$D\f$, sharing \p csr_col_ind_C and \p csr_col_ind_D
+*  requires matching index bases and sparsity patterns. For multiply-add,
+*  \f$D\f$ must also be sorted and free of duplicate entries, even for short
+*  rows: the numeric step pairs the shared columns with the original values
+*  of \f$D\f$.
 *  \note Currently, only \p trans_A == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \p trans_B == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \ref rocsparse_matrix_type_general is supported.
@@ -903,10 +918,15 @@ rocsparse_status rocsparse_zcsrgemm(rocsparse_handle                handle,
 *          \p csr_row_ptr_B, \p csr_col_ind_B, \p descr_D, \p csr_row_ptr_D, \p csr_col_ind_D
 *          \p csr_row_ptr_C,
 *          \p csr_col_ind_C, \p info_C, or \p temp_buffer is invalid.
+*  \retval rocsparse_status_invalid_value \f$D\f$ is added, \p csr_col_ind_C and
+*          \p csr_col_ind_D are the same array, and \p descr_C and \p descr_D
+*          specify different index bases.
 *  \retval rocsparse_status_memory_error additional buffer for long rows could not be
 *          allocated.
-*  \retval rocsparse_status_requires_sorted_storage \f$B\f$ or \f$D\f$ is unsorted and
-*          a row of \f$C\f$ has a hash table that does not fit in shared memory.
+*  \retval rocsparse_status_requires_sorted_storage a row requires the bitmap
+*          algorithm and \f$B\f$ or \f$D\f$ (if added) is unsorted; or, for
+*          multiply-add, \p csr_col_ind_C and \p csr_col_ind_D are the same
+*          array and \f$D\f$ is unsorted.
 *  \retval rocsparse_status_not_implemented
 *          \p trans_A != \ref rocsparse_operation_none,
 *          \p trans_B != \ref rocsparse_operation_none, or
@@ -1099,16 +1119,16 @@ rocsparse_status rocsparse_csrgemm_symbolic(rocsparse_handle          handle,
 *  rocsparse_scsrgemm_buffer_size(), rocsparse_dcsrgemm_buffer_size(),
 *  rocsparse_ccsrgemm_buffer_size(), and rocsparse_zcsrgemm_buffer_size(), respectively.
 *
-*  \note If \f$\alpha == 0\f$, then \f$C = \beta \cdot D\f$ will be computed.
-*  \note If \f$\beta == 0\f$, then \f$C = \alpha \cdot op(A) \cdot op(B)\f$ will be computed.
-*  \note \f$\alpha == beta == 0\f$ is invalid.
+*  \note In the buffer size call, a null \p alpha pointer omits the product and a
+*  null \p beta pointer omits \f$D\f$. The pointers cannot both be null. A pointer
+*  to a zero scalar does not omit the term from the sparsity pattern.
 *  \note Currently, only \p trans_A == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \p trans_B == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \ref rocsparse_matrix_type_general is supported.
 *  \note Note that for rows of \f$C\f$ whose hash table does not fit in shared
 *  memory, the algorithm allocates additional device memory during the call.
 *  \ref rocsparse_status_memory_error is returned if it cannot be allocated. Such
-*  rows also need \f$B\f$, \f$D\f$ and \f$C\f$ to be sorted; otherwise
+*  rows also need \f$B\f$, \f$C\f$ and, if added, \f$D\f$ to be sorted; otherwise
 *  \ref rocsparse_status_requires_sorted_storage is returned.
 *  \note This function is blocking with respect to the host.
 *  \note
@@ -1206,9 +1226,8 @@ rocsparse_status rocsparse_csrgemm_symbolic(rocsparse_handle          handle,
 *          \p csr_col_ind_C, \p info_C, or \p temp_buffer is invalid.
 *  \retval rocsparse_status_memory_error additional buffer for long rows could not be
 *          allocated.
-*  \retval rocsparse_status_requires_sorted_storage \f$B\f$, \f$D\f$ or \f$C\f$ is
-*          unsorted and a row of \f$C\f$ has a hash table that does not fit in shared
-*          memory.
+*  \retval rocsparse_status_requires_sorted_storage a row requires the bitmap
+*          algorithm and \f$B\f$, \f$C\f$ or \f$D\f$ (if added) is unsorted.
 *  \retval rocsparse_status_not_implemented
 *          \p trans_A != \ref rocsparse_operation_none,
 *          \p trans_B != \ref rocsparse_operation_none, or

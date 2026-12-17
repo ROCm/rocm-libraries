@@ -172,6 +172,15 @@ rocsparse_status rocsparse::bsrgemm_multadd_core(rocsparse_handle          handl
 {
     ROCSPARSE_ROUTINE_TRACE;
 
+    // Sorting shared block columns must not separate them from D's values.
+    if(nnzb_D != 0 && bsr_col_ind_C == bsr_col_ind_D && bsr_val_C != bsr_val_D
+       && descr_D->storage_mode == rocsparse_storage_mode_unsorted)
+    {
+        RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+            rocsparse_status_requires_sorted_storage,
+            "C and D share block column indices but not values and D is unsorted");
+    }
+
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::bsrgemm_calc_template_dispatch(handle,
                                                                         dir,
                                                                         trans_A,

@@ -797,6 +797,82 @@ namespace
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         expect_bsr_equal<float>(pC.host(), iC.host(), vC.host(), want, dir, 0, !bsr);
     }
+
+    // The legacy compute calls receive C's column array for the first time.
+    // A and B each have one all-ones block, D has one block of threes.
+    void gemm_shared_columns(rocsparse_handle     handle,
+                             bool                 bsr,
+                             Mode                 mode,
+                             rocsparse_index_base base_C,
+                             rocsparse_index_base base_D)
+    {
+        SCOPED_TRACE(testing::Message() << "bsr=" << bsr << " mode=" << int(mode)
+                                        << " C=" << base_C << " D=" << base_D);
+        const float           alpha = 1.0f, beta = 2.0f;
+        const rocsparse_int   bd    = bsr ? 2 : 1;
+        const rocsparse_int   c     = base_C, d = base_D;
+        const size_t          count = bd * bd;
+        MatDescrH             dAB, dC(base_C), dD(base_D);
+        MatInfoH              info;
+        DevBuf<rocsparse_int> pAB(std::vector<rocsparse_int>{0, 1});
+        DevBuf<rocsparse_int> iAB(std::vector<rocsparse_int>{0});
+        DevBuf<rocsparse_int> pD(std::vector<rocsparse_int>{d, d + 1});
+        DevBuf<rocsparse_int> iD(std::vector<rocsparse_int>{d});
+        DevBuf<rocsparse_int> pC(std::vector<rocsparse_int>{c, c + 1});
+        DevBuf<rocsparse_int> iC(std::vector<rocsparse_int>{-1});
+        DevBuf<float>         vAB(std::vector<float>(count, 1.0f));
+        DevBuf<float>         vD(std::vector<float>(count, 3.0f));
+        DevBuf<float>         vC(std::vector<float>(count, -1.0f));
+        ASSERT_TRUE(dAB.d && dC.d && dD.d && info.i);
+        ASSERT_TRUE(pAB.ptr && iAB.ptr && pC.ptr && iC.ptr && pD.ptr && iD.ptr);
+        ASSERT_TRUE(vAB.ptr && vC.ptr && vD.ptr);
+
+        GemmArgs g;
+        g.handle = handle;
+        g.bsr    = bsr;
+        g.bd     = bd;
+        g.mb = g.nb = g.kb = 1;
+        g.nA = g.nB = g.nD = 1;
+        g.alpha = mode == Mode::add ? nullptr : &alpha;
+        g.beta  = mode == Mode::mult ? nullptr : &beta;
+        g.dA = g.dB = dAB.d;
+        g.pA = g.pB = pAB.ptr;
+        g.iA = g.iB = iAB.ptr;
+        g.vA = g.vB = vAB.ptr;
+        g.dC        = dC.d;
+        g.pC        = pC.ptr;
+        g.iC        = iD.ptr;
+        g.vC        = vC.ptr;
+        g.dD        = dD.d;
+        g.pD        = pD.ptr;
+        g.iD        = iD.ptr;
+        g.vD        = vD.ptr;
+        g.info      = info.i;
+
+        size_t bsz = 0;
+        ASSERT_EQ(gemm_buffer_size(g, &bsz), rocsparse_status_success);
+        DevBuf<char> buffer(bsz);
+        ASSERT_TRUE(buffer.ptr);
+        g.buffer = buffer.ptr;
+
+        if(g.beta && c != d)
+        {
+            ASSERT_EQ(gemm_compute(g), rocsparse_status_invalid_value);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            EXPECT_EQ(iD.host(), std::vector<rocsparse_int>{d});
+            EXPECT_EQ(vC.host(), std::vector<float>(count, -1.0f));
+            // Different bases are valid when columns are separate.
+            g.iC = iC.ptr;
+        }
+        ASSERT_EQ(gemm_compute(g), rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_EQ(g.iC == iD.ptr ? iD.host() : iC.host(), std::vector<rocsparse_int>{c});
+        if(g.beta)
+            EXPECT_EQ(iD.host(), std::vector<rocsparse_int>{d});
+        EXPECT_EQ(vD.host(), std::vector<float>(count, 3.0f));
+        const float value = (g.alpha ? static_cast<float>(bd) : 0.0f) + (g.beta ? 6.0f : 0.0f);
+        EXPECT_EQ(vC.host(), std::vector<float>(count, value));
+    }
 }
 
 TEST_F(ExtraGemm, argument_errors)
@@ -808,4 +884,14 @@ TEST_F(ExtraGemm, argument_errors)
             if(HasFatalFailure())
                 return;
         }
+}
+
+TEST_F(ExtraGemm, compute_shared_columns)
+{
+    const auto Z = rocsparse_index_base_zero, O = rocsparse_index_base_one;
+    for(bool bsr : {false, true})
+        for(Mode mode : {Mode::multadd, Mode::add, Mode::mult})
+            for(auto base_D : {Z, O})
+                for(auto base_C : {Z, O})
+                    ASSERT_NO_FATAL_FAILURE(gemm_shared_columns(handle, bsr, mode, base_C, base_D));
 }

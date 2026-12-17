@@ -595,15 +595,17 @@ TEST_F(ExtraCsrgemm, scsrgemm_multadd_f32)
     EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
 }
 
-// C = A * B + D with the row pointer of D passed as that of C, which only
-// rocsparse_spgemm supports: rejected, and the row pointer of D is left as it is.
-TEST_F(ExtraCsrgemm, nnz_shared_row_ptr_C_D)
+// With nonempty D, multadd rejects the shared row pointer without changing it.
+// With empty D, only A * B is computed and its offsets replace the zeros.
+static void check_csrgemm_shared_row_ptr(rocsparse_handle handle, bool empty_D)
 {
     const rocsparse_int              m = 3, n = 3, k = 3, nnz = 3;
+    const rocsparse_int              nnz_D = empty_D ? 0 : nnz;
     const std::vector<rocsparse_int> h_row_ptr{0, 1, 2, 3};
+    const std::vector<rocsparse_int> zeros(m + 1, 0);
     device_vector<rocsparse_int>     row_ptr{h_row_ptr};
     device_vector<rocsparse_int>     col_ind{std::vector<rocsparse_int>{0, 1, 2}};
-    device_vector<rocsparse_int>     row_ptr_D{h_row_ptr};
+    device_vector<rocsparse_int>     row_ptr_D{empty_D ? zeros : h_row_ptr};
     ASSERT_TRUE(row_ptr.ptr && col_ind.ptr && row_ptr_D.ptr);
 
     rocsparse_mat_descr descr = nullptr;
@@ -632,12 +634,12 @@ TEST_F(ExtraCsrgemm, nnz_shared_row_ptr_C_D)
                                                          col_ind,
                                                          &beta,
                                                          descr,
-                                                         nnz,
+                                                         nnz_D,
                                                          row_ptr_D,
                                                          col_ind,
                                                          info,
                                                          &buffer_size);
-    if(st == rocsparse_status_not_implemented)
+    if(!empty_D && st == rocsparse_status_not_implemented)
     {
         EXPECT_EQ(rocsparse_destroy_mat_info(info), rocsparse_status_success);
         EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
@@ -664,7 +666,7 @@ TEST_F(ExtraCsrgemm, nnz_shared_row_ptr_C_D)
                                     row_ptr,
                                     col_ind,
                                     descr,
-                                    nnz,
+                                    nnz_D,
                                     row_ptr_D,
                                     col_ind,
                                     descr,
@@ -672,19 +674,24 @@ TEST_F(ExtraCsrgemm, nnz_shared_row_ptr_C_D)
                                     &nnz_C,
                                     info,
                                     buffer.ptr),
-              rocsparse_status_invalid_value);
+              empty_D ? rocsparse_status_success : rocsparse_status_invalid_value);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-
-    std::vector<rocsparse_int> after(h_row_ptr.size());
-    ASSERT_EQ(hipMemcpy(after.data(),
-                        row_ptr_D.ptr,
-                        after.size() * sizeof(rocsparse_int),
-                        hipMemcpyDeviceToHost),
-              hipSuccess);
-    EXPECT_EQ(after, h_row_ptr);
+    if(empty_D)
+        EXPECT_EQ(nnz_C, nnz);
+    EXPECT_EQ(to_host(row_ptr_D), h_row_ptr);
 
     EXPECT_EQ(rocsparse_destroy_mat_info(info), rocsparse_status_success);
     EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
+}
+
+TEST_F(ExtraCsrgemm, nnz_shared_row_ptr_C_D)
+{
+    check_csrgemm_shared_row_ptr(handle, false);
+}
+
+TEST_F(ExtraCsrgemm, nnz_shared_row_ptr_C_D_empty_D)
+{
+    check_csrgemm_shared_row_ptr(handle, true);
 }
 
 TEST_F(ExtraCsrgemm, bad_args)

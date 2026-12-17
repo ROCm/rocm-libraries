@@ -327,8 +327,10 @@ namespace rocsparse
 
             if(bsr_row_ptr_C != nullptr)
             {
-                RETURN_IF_ROCSPARSE_ERROR(rocsparse::valset(
-                    handle, mb + 1, static_cast<I>(descr_C->base), bsr_row_ptr_C));
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse::valset(handle,
+                                                            static_cast<int64_t>(mb) + 1,
+                                                            static_cast<I>(descr_C->base),
+                                                            bsr_row_ptr_C));
             }
 
             return rocsparse_status_success;

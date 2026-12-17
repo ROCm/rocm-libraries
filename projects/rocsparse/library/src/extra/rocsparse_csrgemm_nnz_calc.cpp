@@ -89,8 +89,9 @@ rocsparse_status rocsparse::csrgemm_nnz_calc(rocsparse_handle          handle,
 
     // Row lengths of C. They cannot be accumulated in csr_row_ptr_C, which may
     // be csr_row_ptr_D: the kernels below read csr_row_ptr_D up to the last one.
-    I* row_nnz = reinterpret_cast<I*>(buffer);
-    buffer += ((sizeof(I) * (m + 1) - 1) / 256 + 1) * 256;
+    const size_t row_ptr_count = rocsparse::csrgemm_row_ptr_count(m);
+    I*           row_nnz       = reinterpret_cast<I*>(buffer);
+    buffer += ((sizeof(I) * row_ptr_count - 1) / 256 + 1) * 256;
 
     // rocprim buffer
     size_t rocprim_size;
@@ -741,22 +742,22 @@ rocsparse_status rocsparse::csrgemm_nnz_calc(rocsparse_handle          handle,
 
     // C may share its row pointer with D, which rocsparse_spgemm allows when C
     // and D have the same sparsity pattern.
-    const bool in_place = add && (csr_row_ptr_C == csr_row_ptr_D);
+    const bool shared_row_ptr = add && (csr_row_ptr_C == csr_row_ptr_D);
 
     // Exclusive sum to obtain row pointers of C
     rocprim_buffer = reinterpret_cast<void*>(buffer);
     RETURN_IF_ROCSPARSE_ERROR((rocsparse::primitives::exclusive_scan_buffer_size<I, I>(
-        handle, static_cast<I>(descr_C->base), m + 1, &rocprim_size)));
+        handle, static_cast<I>(descr_C->base), row_ptr_count, &rocprim_size)));
     RETURN_IF_ROCSPARSE_ERROR(
         rocsparse::primitives::exclusive_scan(handle,
                                               row_nnz,
-                                              in_place ? row_nnz : csr_row_ptr_C,
+                                              shared_row_ptr ? row_nnz : csr_row_ptr_C,
                                               static_cast<I>(descr_C->base),
-                                              m + 1,
+                                              row_ptr_count,
                                               rocprim_size,
                                               rocprim_buffer));
 
-    if(in_place)
+    if(shared_row_ptr)
     {
         // Every row of C contains the row of D, so both have the same pattern
         // exactly when they have the same number of non-zeros (D without
@@ -774,7 +775,7 @@ rocsparse_status rocsparse::csrgemm_nnz_calc(rocsparse_handle          handle,
         }
 
         RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
-            csr_row_ptr_C, row_nnz, sizeof(I) * (m + 1), hipMemcpyDeviceToDevice, stream));
+            csr_row_ptr_C, row_nnz, sizeof(I) * row_ptr_count, hipMemcpyDeviceToDevice, stream));
     }
 
     // Store nnz of C

@@ -118,8 +118,9 @@ namespace rocsparse
         J       lo = std::numeric_limits<J>::max();
         int64_t hi = 0;
 
-        for(I a = row_begin_A + static_cast<I>(piece * BLOCKSIZE + threadIdx.x); a < row_end_A;
-            a += static_cast<I>(npiece * BLOCKSIZE))
+        // A strided loop can step past INT32_MAX even for valid i32 row offsets.
+        for(int64_t a = row_begin_A + piece * BLOCKSIZE + threadIdx.x; a < row_end_A;
+            a += npiece * BLOCKSIZE)
         {
             const J col_A = csr_col_ind_A[a] - idx_base_A;
 
@@ -358,8 +359,7 @@ namespace rocsparse
         const int64_t nwf = BLOCKSIZE / WFSIZE;
         const int64_t wf  = threadIdx.x / WFSIZE;
 
-        for(I a = row_begin_A + static_cast<I>(piece * nwf + wf); a < row_end_A;
-            a += static_cast<I>(npiece * nwf))
+        for(int64_t a = row_begin_A + piece * nwf + wf; a < row_end_A; a += npiece * nwf)
         {
             const J col_A = csr_col_ind_A[a] - idx_base_A;
 
@@ -686,8 +686,10 @@ namespace rocsparse
         const I row_begin_C = csr_row_ptr_C[row] - idx_base_C;
         const I row_end_C   = csr_row_ptr_C[row + 1] - idx_base_C;
 
-        for(I k = row_begin_C + blockIdx.y * BLOCKSIZE + threadIdx.x; k < row_end_C;
-            k += static_cast<I>(gridDim.y) * BLOCKSIZE)
+        const int64_t piece  = blockIdx.y;
+        const int64_t npiece = gridDim.y;
+        for(int64_t k = row_begin_C + piece * BLOCKSIZE + threadIdx.x; k < row_end_C;
+            k += npiece * BLOCKSIZE)
         {
             csr_val_C[k] = static_cast<T>(0);
         }
@@ -714,8 +716,10 @@ namespace rocsparse
         const I row_begin_C = csr_row_ptr_C[row] - idx_base_C;
         const I row_end_C   = csr_row_ptr_C[row + 1] - idx_base_C;
 
-        for(I k = row_begin_C + blockIdx.y * BLOCKSIZE + threadIdx.x; k < row_end_C;
-            k += static_cast<I>(gridDim.y) * BLOCKSIZE)
+        const int64_t piece  = blockIdx.y;
+        const int64_t npiece = gridDim.y;
+        for(int64_t k = row_begin_C + piece * BLOCKSIZE + threadIdx.x; k < row_end_C;
+            k += npiece * BLOCKSIZE)
         {
             csr_val_C[k] = beta * csr_val_C[k];
         }
@@ -803,7 +807,7 @@ namespace rocsparse
             const I row_begin_B = csr_row_ptr_B[col_A] - idx_base_B;
             const I row_end_B   = csr_row_ptr_B[col_A + 1] - idx_base_B;
 
-            for(I k = row_begin_B + lid; k < row_end_B; k += WFSIZE)
+            for(int64_t k = static_cast<int64_t>(row_begin_B) + lid; k < row_end_B; k += WFSIZE)
             {
                 const J col_B = csr_col_ind_B[k] - idx_base_B;
 
@@ -871,8 +875,8 @@ namespace rocsparse
         const I row_begin_D = csr_row_ptr_D[row] - idx_base_D;
         const I row_end_D   = csr_row_ptr_D[row + 1] - idx_base_D;
 
-        for(I k = row_begin_D + static_cast<I>(piece * BLOCKSIZE + threadIdx.x); k < row_end_D;
-            k += static_cast<I>(npiece * BLOCKSIZE))
+        for(int64_t k = row_begin_D + piece * BLOCKSIZE + threadIdx.x; k < row_end_D;
+            k += npiece * BLOCKSIZE)
         {
             const J col_D = csr_col_ind_D[k] - idx_base_D;
 

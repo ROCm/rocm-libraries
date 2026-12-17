@@ -70,9 +70,9 @@ namespace rocsparse
     ROCSPARSE_KERNEL(BLOCKSIZE)
     void csrgemm_numeric_copy_scale_kernel(I size,
                                            ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, alpha),
-                                           const T* __restrict__ in,
-                                           T* __restrict__ out,
-                                           bool is_host_mode)
+                                           const T* in,
+                                           T*       out,
+                                           bool     is_host_mode)
     {
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
         rocsparse::csrgemm_numeric_copy_scale_device<BLOCKSIZE>(size, alpha, in, out);

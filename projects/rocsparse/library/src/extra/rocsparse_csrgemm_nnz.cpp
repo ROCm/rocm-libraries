@@ -429,8 +429,8 @@ rocsparse_status rocsparse::csrgemm_nnz_template(rocsparse_handle          handl
         }
         if(csr_row_ptr_C != nullptr)
         {
-            RETURN_IF_ROCSPARSE_ERROR(
-                rocsparse::valset(handle, m + 1, static_cast<I>(descr_C->base), csr_row_ptr_C));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::valset(
+                handle, static_cast<int64_t>(m) + 1, static_cast<I>(descr_C->base), csr_row_ptr_C));
         }
         return rocsparse_status_success;
     }

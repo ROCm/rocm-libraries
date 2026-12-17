@@ -58,10 +58,10 @@ namespace rocsparse
                                           const J* __restrict__ csr_col_ind_B,
 
                                           const I* __restrict__ csr_row_ptr_D,
-                                          const J* __restrict__ csr_col_ind_D,
+                                          const J* csr_col_ind_D,
 
                                           const I* __restrict__ csr_row_ptr_C,
-                                          J* __restrict__ csr_col_ind_C,
+                                          J* csr_col_ind_C,
 
                                           rocsparse_index_base idx_base_A,
                                           rocsparse_index_base idx_base_B,
@@ -129,9 +129,9 @@ namespace rocsparse
                                              const I* __restrict__ csr_row_ptr_B,
                                              const J* __restrict__ csr_col_ind_B,
                                              const I* __restrict__ csr_row_ptr_D,
-                                             const J* __restrict__ csr_col_ind_D,
+                                             const J* csr_col_ind_D,
                                              const I* __restrict__ csr_row_ptr_C,
-                                             J* __restrict__ csr_col_ind_C,
+                                             J*                   csr_col_ind_C,
                                              rocsparse_index_base idx_base_A,
                                              rocsparse_index_base idx_base_B,
                                              rocsparse_index_base idx_base_C,
