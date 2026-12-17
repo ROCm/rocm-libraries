@@ -152,15 +152,21 @@ if(NOT WIN32)
 endif()
 
 target_compile_options(hip_kernel_provider PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+# Prefer the adjacent install/prefix lib/ directory so plain `cmake --install` trees stay
+# relocatable without hardcoding ${ROCM_PATH}/lib. TheRock overwrites INSTALL_RPATH via its
+# global post-subproject hook.
+set(_hkp_plugin_build_with_install_rpath FALSE)
+if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hkp_plugin_build_with_install_rpath TRUE)
+endif()
 set_target_properties(
     hip_kernel_provider
     PROPERTIES CXX_VISIBILITY_PRESET hidden
                LIBRARY_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                RUNTIME_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                ARCHIVE_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
-               INSTALL_RPATH "${ROCM_PATH}/lib"
-               INSTALL_RPATH_USE_LINK_PATH TRUE
-               BUILD_WITH_INSTALL_RPATH TRUE
+               INSTALL_RPATH "\$ORIGIN/../.."
+               BUILD_WITH_INSTALL_RPATH ${_hkp_plugin_build_with_install_rpath}
 )
 
 # Set RPATH origin for TheRock integration
