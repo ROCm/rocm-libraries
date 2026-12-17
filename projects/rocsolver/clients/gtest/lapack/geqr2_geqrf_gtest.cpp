@@ -186,6 +186,10 @@ class GEQRF_IDENTITY : public GEQR2_GEQRF<true, rocblas_int>
 {
 };
 
+class GEQRF_TRSM_IDENTITY : public GEQR2_GEQRF<true, rocblas_int, 1>
+{
+};
+
 // non-batch tests
 
 TEST_P(GEQR2, __float)
@@ -757,6 +761,54 @@ INSTANTIATE_TEST_SUITE_P(checkin_lapack,
 // Exercises the trmm path's degenerate-tau code path.
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          GEQRF_IDENTITY,
+                         Values(geqrf_tuple<rocblas_int>{{4, 4}, 4},
+                                geqrf_tuple<rocblas_int>{{16, 20}, 16},
+                                geqrf_tuple<rocblas_int>{{64, 64}, 64}));
+
+// Identity matrix tests for trsm path (tau = 2 for all reflectors; validates trsm path's degenerate case)
+
+TEST_P(GEQRF_TRSM_IDENTITY, __float)
+{
+    run_identity_tests<false, false, float>();
+}
+
+TEST_P(GEQRF_TRSM_IDENTITY, __double)
+{
+    run_identity_tests<false, false, double>();
+}
+
+TEST_P(GEQRF_TRSM_IDENTITY, __float_complex)
+{
+    run_identity_tests<false, false, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM_IDENTITY, __double_complex)
+{
+    run_identity_tests<false, false, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_TRSM_IDENTITY, batched__float)
+{
+    run_identity_tests<true, true, float>();
+}
+
+TEST_P(GEQRF_TRSM_IDENTITY, batched__double)
+{
+    run_identity_tests<true, true, double>();
+}
+
+TEST_P(GEQRF_TRSM_IDENTITY, batched__float_complex)
+{
+    run_identity_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM_IDENTITY, batched__double_complex)
+{
+    run_identity_tests<true, true, rocblas_double_complex>();
+}
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         GEQRF_TRSM_IDENTITY,
                          Values(geqrf_tuple<rocblas_int>{{4, 4}, 4},
                                 geqrf_tuple<rocblas_int>{{16, 20}, 16},
                                 geqrf_tuple<rocblas_int>{{64, 64}, 64}));
