@@ -302,6 +302,11 @@ def _b_rotate_1xn(state):
     lsu = state.get("LocalSplitU", 1)
     return (wg == [1, 4] and lsu == 1) or (wg == [1, 2] and lsu == 2)
 
+def _b_rotate_mx1(state):
+    wg = list(state["MIWaveGroup"])
+    lsu = state.get("LocalSplitU", 1)
+    return (wg == [4, 1] and lsu == 1) or (wg == [2, 1] and lsu == 2)
+
 def b_rotate_mid_group(state):
     if not state.get("LDSSegmentBRotate") or not (list(state["MIWaveGroup"]) == [2, 2] or _b_rotate_1xn(state)):
         return 0
@@ -663,7 +668,7 @@ def evaluate(state):
     wgM, wgN = state["MIWaveGroup"][0], state["MIWaveGroup"][1]
     # [4,1] + B-rotate: B must be split into two components for the rotate, so reuse the [2,2]
     # [A0][B0][A1][B1] layout below (A is still split per wave pair by LocalRead/LraTileAssignment).
-    bRotate41 = (mode == 1 and state.get("LDSSegmentBRotate") and [wgM, wgN] == [4, 1]
+    bRotate41 = (mode == 1 and state.get("LDSSegmentBRotate") and ([wgM, wgN] == [4, 1] or _b_rotate_mx1(state))
                  and not state.get("TDMSplit"))
     abSplit = bool(state.get("_abSplit"))
     # [1,4] + B-rotate: split B by vIdx with A kept whole (see _evaluate_brotate_1x4).
@@ -783,8 +788,8 @@ def b_rotate_reason(state):
     if baseB < S - SEG:                                       return "ldsBaseB below S - 64K"
     if state.get("NumLdsBlk") != 2 or state.get("1LDSBuffer") != 0:
         return "needs 2 LDS buffers"
-    if list(state["MIWaveGroup"]) not in ([2, 2], [4, 1], [1, 4], [1, 2]) or state["NumWaves"] != 4 or state["WavefrontSize"] != 32:
-        return "needs MIWaveGroup [2,2], [4,1], [1,4] or [1,2] with LocalSplitU=2, 4 waves, wave32"
+    if list(state["MIWaveGroup"]) not in ([2, 2], [4, 1], [1, 4], [1, 2], [2, 1]) or state["NumWaves"] != 4 or state["WavefrontSize"] != 32:
+        return "needs MIWaveGroup [2,2], [4,1], [1,4], or [1,2] / [2,1] with LocalSplitU=2, 4 waves, wave32"
     if is14 and (baseB + fB - 1) // SEG >= (baseB + S) // SEG:
         return "[1,4]: B components must lie in different 64K segments"
     fA = _footprint(state, "A")
@@ -841,7 +846,8 @@ def b_rotate_reason(state):
         v = state.get(key)
         # -1 (auto) means unresolved/off for the tri-state knobs; only a positive value enables.
         if v is True or (isinstance(v, int) and v > 0):      return "%s not supported" % key
-    if state.get("LocalSplitU", 1) > 1 and not is14:          return "LocalSplitU>1 needs MIWaveGroup [1,2] with LocalSplitU=2"
+    if list(state["MIWaveGroup"]) == [2, 1] and not _b_rotate_mx1(state): return "MIWaveGroup [2,1] needs LocalSplitU=2"
+    if state.get("LocalSplitU", 1) > 1 and not is14 and not _b_rotate_mx1(state):          return "LocalSplitU>1 needs MIWaveGroup [1,2] or [2,1] with LocalSplitU=2"
     if state.get("NumWaveSplitK", 1) > 1:                     return "NumWaveSplitK>1 not supported"
     return None
 
