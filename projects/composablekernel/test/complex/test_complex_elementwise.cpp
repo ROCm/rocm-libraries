@@ -18,6 +18,7 @@ using ck::complex_t;
 using ck::index_t;
 using ck::tensor_operation::element_wise::ComplexConjugate;
 using ck::tensor_operation::element_wise::ComplexScale;
+using ck::tensor_operation::element_wise::Scale;
 
 template <typename T, typename Op>
 using Unary = ck::tensor_operation::device::DeviceElementwiseImpl<ck::Tuple<complex_t<T>>,
@@ -126,6 +127,21 @@ TYPED_TEST(ComplexElementwise, ScaleKeepsThePrecisionOfTheFactor)
     for(std::size_t i = 0; i < x.size(); ++i)
     {
         expect_same(y[i], scale * x[i], i);
+    }
+}
+
+// A real factor multiplies each part: 2 * (inf + 1i) is (inf, 2), not (inf, NaN).
+TYPED_TEST(ComplexElementwise, RealFactorMultipliesEachPart)
+{
+    const auto x = special_pairs<TypeParam>();
+    for(const float scale : {2.f, 0.f, -0.75f})
+    {
+        const auto y = run(x, Scale{scale});
+        for(std::size_t i = 0; i < x.size(); ++i)
+        {
+            const TypeParam s = scale;
+            expect_same(y[i], complex_t<TypeParam>{s * x[i].real, s * x[i].imag}, i);
+        }
     }
 }
 
