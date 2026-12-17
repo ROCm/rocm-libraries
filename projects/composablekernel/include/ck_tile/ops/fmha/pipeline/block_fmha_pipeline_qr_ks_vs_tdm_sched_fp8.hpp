@@ -7,7 +7,6 @@
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
-#include "ck_tile/ops/fmha/detail/fmha_fwd_kernel_path_markers.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_sched_fp8_policy.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_executor.hpp"
@@ -88,6 +87,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     static constexpr bool kHasSink           = Problem::kHasSink;
     static constexpr bool kEnableVirtualSink = EnableVirtualSink_;
     static constexpr auto QScaleEnum         = Problem::QScaleEnum;
+    static constexpr float kLog2e            = detail::kFmhaTdmLog2e;
+    static constexpr float kInvLog2e         = detail::kFmhaTdmInvLog2e;
     // Query rows fold the heads of one KV head: row = g * seqlen_q + s.
     static constexpr bool kMergeHeads = Problem::kMergeNumHeadGroupsSeqLenQ;
 
@@ -161,8 +162,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     static constexpr bool kTakesMxDescales = QScaleEnum == BlockAttentionQuantScaleEnum::MX;
     static constexpr bool kSupportsMergedQueryHeads = true;
     static constexpr bool kRequiresExactHeadDims    = true;
-    static constexpr auto kCausalTileOrder = detail::FmhaFwdCausalTileOrder::kGlobalLongestFirst;
-    static constexpr index_t kBlockPerCu   = Policy::kBlockPerCu;
+    static constexpr bool kUsesGlobalCausalOrder    = true;
+    static constexpr index_t kBlockPerCu            = Policy::kBlockPerCu;
 
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
     using QKBlockGemm = remove_cvref_t<decltype(Policy::template GetQKBlockGemm<Problem>())>;
@@ -294,11 +295,6 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 offsets |= bits(kargs.batch_stride_q_descale) | bits(kargs.batch_stride_k_descale);
             if(offsets % kMxQkScaleAlign != 0)
                 return reject("MX Q/K descale pointers and strides must align to a scale row.");
-            if constexpr(kIsGroupMode)
-            {
-                if(kargs.seqstart_v_scale_ptr == nullptr)
-                    return reject("group mode MX needs seqstart_v_scale_ptr.");
-            }
         }
         return true;
     }
@@ -660,13 +656,6 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         const auto kv_load_start =
             (sink_seq_end == 0 && logical_seqlen_k_start > 0) ? logical_seqlen_k_start : 0;
 
-        // Never read (bias goes through TDM); kept since dropping it shifts the SGPR allocation.
-        const auto bias_origin = bias_dram_block_window_tmp.get_window_origin();
-        auto bias_dram_window =
-            make_tile_window(bias_dram_block_window_tmp.get_bottom_tensor_view(),
-                             bias_dram_block_window_tmp.get_window_lengths(),
-                             {bias_origin.at(number<0>{}), kv_load_start},
-                             gemm_0.MakeCBlockTile().get_tile_distribution());
         // Bias by TDM: tensor base, row stride, real extents, and the column of the next tile.
         [[maybe_unused]] const float* bias_base = nullptr;
         [[maybe_unused]] index_t bias_stride    = 0;
@@ -851,7 +840,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         // Begin waits for its V with that tile's bias and the next K still in flight.
         constexpr index_t kTdmIssuedAfterV0 = 1 + kBiasTdmOps;
         // A bias tile is read with the next K and V transfers still in flight.
-        [[maybe_unused]] constexpr index_t kTdmIssuedAfterBias = 2;
+        constexpr index_t kTdmIssuedAfterBias = 2;
 
         [[maybe_unused]] array<int32_t, Geometry::kQkMIter * QuantScale::kMxQkScaleDwords> q_scales;
         // Masked Q: per K half Q scales that zero the other row band's half.
@@ -949,8 +938,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
 
         // dscnt 0 + barrier retires every wavefront's Q reads before the iteration-0 V1 write.
         __builtin_amdgcn_sched_barrier(0);
+        // IssueMxScalesToLds issues raw async loads without an asyncmark, so s_wait_asynccnt
+        // (a wait_asyncmark when the compiler has it) would not wait for them: use the counter.
         if constexpr(kMx)
-            s_wait_asynccnt<0>();
+            __builtin_amdgcn_s_wait_asynccnt(0);
         s_wait_tensorcnt_barrier<kTdmIssuedAfterK0, 0>();
         if constexpr(kMx)
         {
@@ -1752,18 +1743,6 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     s_wait_dscnt<0>();
                     issue_bias();
                 }
-                else
-                {
-                    if constexpr(kHasSink)
-                    {
-                        if(i_total_loops == num_sink_loop - 1)
-                        {
-                            move_tile_window(bias_dram_window,
-                                             {0, logical_seqlen_k_start - sink_seq_end});
-                        }
-                    }
-                    move_tile_window(bias_dram_window, {0, kN0});
-                }
             };
 
             auto run_softmax = [&] {
@@ -1845,35 +1824,43 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             };
 
             auto load_next_k = [&]() {
-                // Fixed boundary: the next K TDM transfer follows softmax.
-                if constexpr(kMx)
-                    s_wait_asynccnt<0>();
-                block_sync_lds<v_lds_insts>();
-                if constexpr(kMx)
-                {
-                    Pins::CompilerMemoryFence();
-                    QuantScale::ReadMxScalesFromLds(QuantScale::MxScaleLanePtr(mx_k_read),
-                                                    k_scales);
-                    QuantScale::PadMxKScales(k_scales);
-                    QuantScale::ReadMxScalesFromLds(QuantScale::MxScaleLanePtr(mx_v_read),
-                                                    v_scales);
-                }
-                // The K transfer here feeds iteration i+2, beyond the already prefetched K1.
-                if constexpr(kHasSink)
-                {
-                    if(i_total_loops == num_sink_loop - 2 && i_total_loops + 2 < num_total_loop)
-                        move_tile_window(k_dram_window, {logical_seqlen_k_start - sink_seq_end, 0});
-                }
-                move_tile_window(k_dram_window, {kN0, 0});
-                if constexpr(kLdsSegSplit)
-                    k_lds_write_window.set_bottom_tensor_view_data_ptr(
-                        k_seg(k_lds_cur_ptr, seg_write));
-                else
-                    k_lds_write_window.set_bottom_tensor_view_data_ptr(k_lds_cur_ptr);
-                if constexpr(kTdmGroupLoads)
-                    k_dram_window.tdm_load_to_lds_from_groups(tdm_groups_k, k_lds_write_window);
-                else
-                    LoadTileTdmInLoop(tdm_config_k, k_lds_write_window, k_dram_window);
+                Schedule::template RunNextK<Mode>(
+                    [&]() { s_wait_tensorcnt<Policy::kVPrefetchTensorCount>(); },
+                    [&]() {
+                        // Fixed boundary: the next K TDM transfer follows softmax.
+                        if constexpr(kMx) // raw async scale loads, as above
+                            __builtin_amdgcn_s_wait_asynccnt(0);
+                        block_sync_lds<v_lds_insts>();
+                        if constexpr(kMx)
+                        {
+                            Pins::CompilerMemoryFence();
+                            QuantScale::ReadMxScalesFromLds(QuantScale::MxScaleLanePtr(mx_k_read),
+                                                            k_scales);
+                            QuantScale::PadMxKScales(k_scales);
+                            QuantScale::ReadMxScalesFromLds(QuantScale::MxScaleLanePtr(mx_v_read),
+                                                            v_scales);
+                        }
+                        // The K transfer here feeds iteration i+2, beyond the already prefetched
+                        // K1.
+                        if constexpr(kHasSink)
+                        {
+                            if(i_total_loops == num_sink_loop - 2 &&
+                               i_total_loops + 2 < num_total_loop)
+                                move_tile_window(k_dram_window,
+                                                 {logical_seqlen_k_start - sink_seq_end, 0});
+                        }
+                        move_tile_window(k_dram_window, {kN0, 0});
+                        if constexpr(kLdsSegSplit)
+                            k_lds_write_window.set_bottom_tensor_view_data_ptr(
+                                k_seg(k_lds_cur_ptr, seg_write));
+                        else
+                            k_lds_write_window.set_bottom_tensor_view_data_ptr(k_lds_cur_ptr);
+                        if constexpr(kTdmGroupLoads)
+                            k_dram_window.tdm_load_to_lds_from_groups(tdm_groups_k,
+                                                                      k_lds_write_window);
+                        else
+                            LoadTileTdmInLoop(tdm_config_k, k_lds_write_window, k_dram_window);
+                    });
             };
 
             auto advance_iteration = [&]() {
@@ -2013,7 +2000,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     constexpr auto i_idx = make_tuple(idx0);
                     if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS)
                     {
-                        lse_acc(i_idx) = m_[i_idx] / C_LOG2E + log(l_[i_idx]);
+                        lse_acc(i_idx) = m_[i_idx] * kInvLog2e + log(l_[i_idx]);
                     }
                     else
                     {
@@ -2043,7 +2030,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 auto lse_acc =
                     make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
                 const float sink_natural = sink_v * scale_s;
-                const float sink_log2    = sink_natural * C_LOG2E;
+                const float sink_log2    = sink_natural * kLog2e;
                 sweep_tile_span(o_spans[I0], [&](auto idx0) {
                     constexpr auto i_idx         = make_tuple(idx0);
                     const float row_sink_natural = [&] {
@@ -2053,8 +2040,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         else
                             return sink_natural;
                     }();
-                    const float row_sink_log2 =
-                        kMergeHeads ? row_sink_natural * C_LOG2E : sink_log2;
+                    const float row_sink_log2 = kMergeHeads ? row_sink_natural * kLog2e : sink_log2;
                     float output_scale;
                     float merged_lse;
                     if(__builtin_isnan(row_sink_natural))
@@ -2078,7 +2064,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         const float sink_weight = SplitSoftmax::Exp2(row_sink_log2 - merged_max);
                         const float merged_sum = __builtin_fmaf(l[i_idx], real_weight, sink_weight);
                         output_scale           = real_weight / merged_sum;
-                        merged_lse             = merged_max / C_LOG2E + log(merged_sum);
+                        merged_lse             = merged_max * kInvLog2e + log(merged_sum);
                     }
                     if constexpr(kStoreLSE)
                         lse_acc(i_idx) = merged_lse;

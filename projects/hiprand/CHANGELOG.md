@@ -8,6 +8,14 @@ Documentation for hipRAND is available at
 ### Added
 
 * gfx1251 support.
+* Added `CODE_COVERAGE` summary if `BUILD_TEST=ON`.
+
+### Changed
+* Renamed the CMake option `CODE_COVERAGE` to `HIPRAND_ENABLE_COVERAGE`.
+
+### Changed
+
+* Documented that `hiprandSetStream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
 
 ## hipRAND 3.4.0 for ROCm 7.14
 

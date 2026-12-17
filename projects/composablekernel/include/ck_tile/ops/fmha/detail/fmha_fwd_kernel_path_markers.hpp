@@ -17,7 +17,7 @@ namespace detail {
 //   of being transposed to (hdim_v, seqlen_k).
 // - kUsesTdmAffineDramPath: K/V views stay unpadded; the TDM box clamp
 //   zero-fills reads past their bounds.
-// A pipeline that declares neither takes neither path.
+// A pipeline that declares neither gets Fallback<T>::value.
 template <typename T>
 using has_untransposed_v_kernel_path = decltype(T::kUsesUntransposedVKernelPath);
 
@@ -25,19 +25,51 @@ template <typename T>
 using has_tdm_affine_dram_path = decltype(T::kUsesTdmAffineDramPath);
 
 template <typename T>
+using has_batch_local_causal_order = decltype(T::kUsesBatchLocalCausalOrder);
+
+template <typename T>
+struct kernel_path_off_by_default : std::false_type
+{
+};
+
+template <typename T, template <typename> class Fallback = kernel_path_off_by_default>
 inline constexpr bool uses_untransposed_v_kernel_path_v = []() {
     if constexpr(is_detected<has_untransposed_v_kernel_path, T>::value)
         return static_cast<bool>(T::kUsesUntransposedVKernelPath);
     else
-        return false;
+        return Fallback<T>::value;
 }();
 
-template <typename T>
+template <typename T, template <typename> class Fallback = kernel_path_off_by_default>
 inline constexpr bool uses_tdm_affine_dram_path_v = []() {
     if constexpr(is_detected<has_tdm_affine_dram_path, T>::value)
         return static_cast<bool>(T::kUsesTdmAffineDramPath);
     else
+        return Fallback<T>::value;
+}();
+
+// kUsesFixedSegmentedLdsArena: the pipeline takes its K0/K1/V0/V1 LDS buffers as fixed
+// segments of one arena sized by its policy.
+template <typename T>
+using has_fixed_segmented_lds_arena = decltype(T::kUsesFixedSegmentedLdsArena);
+
+template <typename T>
+inline constexpr bool uses_fixed_segmented_lds_arena_v = []() {
+    if constexpr(is_detected<has_fixed_segmented_lds_arena, T>::value)
+        return static_cast<bool>(T::kUsesFixedSegmentedLdsArena);
+    else
         return false;
+}();
+
+// Opt-in marker for pipelines that use batch-local causal workgroup order
+// (Path::BatchCausal). Subclasses that change Pipeline::name (e.g. qr_tdm_pingpong)
+// fail closed unless they declare kUsesBatchLocalCausalOrder = true.
+template <typename T, template <typename> class Fallback = kernel_path_off_by_default>
+inline constexpr bool uses_batch_local_causal_order_v = []() {
+    if constexpr(is_detected<has_batch_local_causal_order, T>::value)
+        return static_cast<bool>(T::kUsesBatchLocalCausalOrder);
+    else
+        return Fallback<T>::value;
 }();
 
 template <typename Pipeline, typename = void>
@@ -53,6 +85,20 @@ struct uses_qr_tdm_lds_arena<Pipeline, std::void_t<decltype(Pipeline::kUsesLdsAr
 
 template <typename Pipeline>
 inline constexpr bool uses_qr_tdm_lds_arena_v = uses_qr_tdm_lds_arena<Pipeline>::value;
+
+template <typename Pipeline, typename = void>
+struct uses_tdm_o_store : std::false_type
+{
+};
+
+template <typename Pipeline>
+struct uses_tdm_o_store<Pipeline, std::void_t<decltype(Pipeline::kTdmOStore)>>
+    : std::bool_constant<Pipeline::kTdmOStore>
+{
+};
+
+template <typename Pipeline>
+inline constexpr bool uses_tdm_o_store_v = uses_tdm_o_store<Pipeline>::value;
 
 // Opt-in markers read by FmhaFwdKernel (absent: false); a derived pipeline overrides unsupported.
 template <template <typename> class Marker, typename T>
@@ -86,35 +132,12 @@ using splits_output_store_by_alignment_marker =
 // The kernel stores O from the K0 LDS slot with async LDS-to-global stores.
 template <typename T>
 using uses_async_lds_output_store_marker = std::bool_constant<T::kUsesAsyncLdsOutputStore>;
-// Reads K/V in the vectorized paged layout; FmhaFwdSplitKVKernel requires it for those pages.
+// Adds the XCD causal remap, where it was measured, to the batch-local causal order.
 template <typename T>
-using reads_vectorized_kv_pages_marker = std::bool_constant<T::kReadsVectorizedKVPages>;
+using uses_xcd_causal_order_marker = std::bool_constant<T::kUsesXcdCausalOrder>;
 // Pipeline::IsSupportedKargs(kargs) adds host-side argument checks of its own.
 template <typename T, typename Kargs>
 using has_kargs_check = decltype(T::IsSupportedKargs(std::declval<const Kargs&>()));
-
-// Order in which FmhaFwdKernel visits causal tiles (Pipeline::kCausalTileOrder).
-enum class FmhaFwdCausalTileOrder
-{
-    kDefault,            // generic workgroup mapping
-    kBatchLocal,         // batch-local causal order
-    kBatchLocalXcd,      // batch-local, plus the XCD causal remap where measured
-    kGlobalLongestFirst, // longest tiles across all batches and heads first
-};
-
-template <typename T>
-using has_causal_tile_order = decltype(T::kCausalTileOrder);
-
-// Pipelines staging K/V in the qr_tdm LDS arena default to the batch-local order.
-template <typename T>
-inline constexpr FmhaFwdCausalTileOrder causal_tile_order_v = []() {
-    if constexpr(is_detected<has_causal_tile_order, T>::value)
-        return static_cast<FmhaFwdCausalTileOrder>(T::kCausalTileOrder);
-    else if constexpr(uses_qr_tdm_lds_arena_v<T>)
-        return FmhaFwdCausalTileOrder::kBatchLocal;
-    else
-        return FmhaFwdCausalTileOrder::kDefault;
-}();
 
 // Whether the K/V views take the NT_HT cache hint on gfx1250 (see
 // FmhaFwdKernel::kKVCoherence): TDM pipelines that stage K/V in their LDS arena,

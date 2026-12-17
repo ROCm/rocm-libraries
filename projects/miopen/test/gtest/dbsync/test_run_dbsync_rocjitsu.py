@@ -459,9 +459,7 @@ class Main(unittest.TestCase):
 
 
 class MainChecksRegistrationBeforeTheRun(unittest.TestCase):
-    """main() with the rocjitsu build, the listing and the gtest run replaced by fakes, to see
-    the order of the steps and what a binary that does not register the param leads to.
-    """
+    """Exercise registration checks before running the workload, using fake gtest calls."""
 
     def run_main(self, listed):
         calls = []
@@ -472,6 +470,9 @@ class MainChecksRegistrationBeforeTheRun(unittest.TestCase):
             (dist / "bin" / "miopen_gtest").write_text("")
             (dist / "lib").mkdir()
             (dist / "lib" / "libMIOpenCKGroupedConv_gfx1250.so").write_text("")
+            (dist / "bin" / "mirage").touch()
+            (dist / "lib" / "librocjitsu.so").touch()
+            (dist / "share" / "rocjitsu" / "configs").mkdir(parents=True)
             env = {
                 "AMDGPU_FAMILIES": "gfx125X-dcgpu",
                 "TEST_TYPE": "standard",
@@ -492,12 +493,7 @@ class MainChecksRegistrationBeforeTheRun(unittest.TestCase):
 
             patches = [
                 mock.patch.dict(os.environ, env),
-                mock.patch.object(runner, "ensure_build_tools"),
-                mock.patch.object(
-                    runner,
-                    "build_rocjitsu",
-                    return_value=(Path(tmp) / "rocjitsu", Path(tmp) / "src"),
-                ),
+                mock.patch.object(runner, "run"),
                 mock.patch.object(runner, "write_config"),
                 mock.patch.object(runner, "list_registered_params", fake_list),
                 mock.patch.object(runner, "run_capture_fdb", fake_run),

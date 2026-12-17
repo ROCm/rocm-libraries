@@ -102,9 +102,10 @@ namespace rocisa
                         if(auto addInst = std::dynamic_pointer_cast<SAddI32>(inst))
                             if(addInst->comment == "target branch offset")
                             {
-                                auto        namePtr = std::get_if<std::string>(&addInst->srcs[0]);
-                                std::string name    = *namePtr;
-                                if(std::find(labelLeft, labels.end(), name) != labels.end())
+                                // Only a label name (string operand) can refer to a duplicate.
+                                auto namePtr = std::get_if<std::string>(&addInst->srcs[0]);
+                                if(namePtr
+                                   && std::find(labelLeft, labels.end(), *namePtr) != labels.end())
                                 {
                                     replaceLabel = true;
                                     break;
@@ -122,7 +123,9 @@ namespace rocisa
                                     // The label is generated in the format of XXXX_1, XXXX_2
                                     // and string.rpartition  returns('XXXX', '_', '1').
                                     // We only need the first string.
-                                    auto namePtr      = std::get_if<std::string>(&addInst->srcs[0]);
+                                    auto namePtr = std::get_if<std::string>(&addInst->srcs[0]);
+                                    if(!namePtr)
+                                        continue;
                                     std::string name  = *namePtr;
                                     int         numUS = std::count(name.begin(), name.end(), '_');
                                     if(numUnderScores == numUS)

@@ -1298,6 +1298,11 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                                          // 30-WGP parts instead of failing on a missing file.
                                          std::make_pair("gfx1101", 27),
                                          std::make_pair("gfx1102", 0),
+                                         // Only one gfx1150 configuration ships a system DB
+                                         // (gfx115010). 8 makes StaticFDBSync skip the other
+                                         // gfx1150 configurations instead of failing on a missing
+                                         // file.
+                                         std::make_pair("gfx1150", 8),
                                          std::make_pair("gfx1151", 0),
                                          std::make_pair("gfx1200", 0),
                                          // Only the 64-CU (32-WGP) gfx1201 ships a system DB

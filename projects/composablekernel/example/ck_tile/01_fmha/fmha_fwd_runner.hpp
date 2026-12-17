@@ -558,13 +558,15 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         bool store_max_logits                   = false,
                         const fmha_fwd_kv_options& kv           = {},
                         const fmha_fwd_splitkv_options& splitkv = {},
-                        const fmha_fwd_dynq_options& dynq       = {},
-                        double alpha_k                          = 2)
+                        const fmha_fwd_dynq_options& dynq       = {})
 {
     using TypeConfig = FmhaFwdTypeConfig<DataTypeConfig>;
 
-    if(selected_kernel_name != nullptr)
-        selected_kernel_name->clear();
+    // The gain check below needs to know which kernel ran.
+    std::string own_kernel_name;
+    if(selected_kernel_name == nullptr)
+        selected_kernel_name = &own_kernel_name;
+    selected_kernel_name->clear();
 
     constexpr bool is_mx =
         ck_tile::is_any_of<DataTypeConfig, FmhaFwdMxFp8, FmhaFwdMxFp8Bf16, FmhaFwdMxFp4>::value;
@@ -925,7 +927,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
         std::cerr << "The value of qscale_str cannot be 'mx' for non-MX data types" << std::endl;
         return fwd_result::invalid_args;
     }
-    // Row-major MXFP8 V is served by gfx1250 qr_tdm_sched; packed MXFP4 V stays col-major.
+    // Row-major MXFP8 V is served by gfx1250 qr_tdm and qr_tdm_sched; packed MXFP4 V stays
+    // col-major.
     if(is_mx && is_v_rowmajor && std::is_same_v<DataTypeConfig, FmhaFwdMxFp4>)
     {
         std::cerr << "The value of is_v_rowmajor must be 'false' for MXFP4" << std::endl;
@@ -2653,7 +2656,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
         fmha_fwd_traits fmha_traits;
         init_traits(fmha_traits);
 
-        fmha_fwd_args fmha_args;
+        fmha_fwd_args fmha_args{}; // zero block_scale_size_q/kv: tile constraints read them
         init_args(fmha_args);
 
         return fmha_fwd(fmha_traits, fmha_args, sc);
@@ -2741,7 +2744,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 fmha_fwd_traits fmha_traits;
                 init_traits(fmha_traits);
 
-                fmha_fwd_args fmha_args;
+                fmha_fwd_args fmha_args{};
                 init_args(fmha_args);
 
                 fwd_ave_time = fmha_fwd_head_grouping::run_fwd_head_grouped<QDataType,
@@ -3916,6 +3919,21 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     have_absmag = true;
                 }
             }
+            else if(supports_qscale && qscale.type == quant_scale_enum::no_scale && !(p_drop > 0))
+            {
+                // The device casts P before the final normalization. Casting the already
+                // normalized softmax on the host lands on a different, subnormal fp8 grid and
+                // drifts from exact attention, so use fp32 P. No condition scale: no_scale keeps
+                // the stock tolerance.
+                ck_tile::
+                    reference_batched_gemm<SMPLComputeDataType, VDataType, OaccDataType, ODataType>(
+                        p_host_ref_f32,
+                        v_host_ref,
+                        o_host_ref,
+                        ck_tile::identity{},
+                        ck_tile::identity{},
+                        oacc_element_func);
+            }
             else
             {
                 ck_tile::reference_batched_gemm<PDataType, VDataType, OaccDataType, ODataType>(
@@ -3925,11 +3943,10 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     ck_tile::identity{},
                     ck_tile::identity{},
                     oacc_element_func);
-                // No condition scale here: without a descale the reference itself
-                // quantizes P, so both sides deviate from exact independently, and the
-                // near-argmax softmax this path produces drives P subnormal. The
-                // derived bound below models a quantized-descale path, so no_scale
-                // keeps the original tolerance.
+                // No condition scale here: dropout and other configs without a descale quantize
+                // P on the host, so both sides deviate from exact independently. The derived
+                // bound below models a quantized-descale path, so these keep the original
+                // tolerance.
             }
 
             ck_tile::HostTensor<ODataType> o_host_result({nhead, real_seqlen_q, hdim_v});
@@ -4067,7 +4084,13 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     const double alpha_rows = static_cast<double>(
                         mask.type == mask_enum::no_mask ? real_seqlen_q
                                                         : std::min(real_seqlen_q, real_seqlen_k));
-                    // 1/12 is RNE's variance; SR kernels' P has ~1/6, so few-row cases use k=3.
+                    // qr_tdm_sched rounds P stochastically, so at most 16 rows take the wider k=3.
+                    const bool stochastic_p =
+                        (qscale.type == quant_scale_enum::pertensor ||
+                         qscale.type == quant_scale_enum::perhead ||
+                         qscale.type == quant_scale_enum::blockscale) &&
+                        selected_kernel_name->find("_qr_tdm_sched_") != std::string::npos;
+                    const double alpha_k = stochastic_p && alpha_rows <= 16 ? 3 : 2;
                     const double alpha_tol =
                         alpha_k * std::sqrt(u_p * u_p / (12 * alpha_rows) +
                                             u_o * u_o / (12 * alpha_rows * hdim_v));

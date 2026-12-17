@@ -7,6 +7,7 @@
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 
 #include <array>
@@ -105,6 +106,8 @@ struct GpuSdpaFwdCommon
     bool topLeftAlignment = true;
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenQ = nullptr;
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr;
+    bool seqLenQIsCumulative = false;
+    bool seqLenKvIsCumulative = false;
     /// Paged K / V (cuDNN): k / v are containers [blocks, H, blockSize, D] addressed through an
     /// INT32 [B, 1, T, 1] page table; pagedMaxSeqKv is the logical key extent. Needs padding.
     hipdnn_data_sdk::utilities::TensorBase<int32_t>* pageTableK = nullptr;
@@ -165,10 +168,14 @@ struct GpuSdpaFwdOptions : GpuSdpaFwdCommon
         return *this;
     }
     GpuSdpaFwdOptions& setSeqLens(hipdnn_data_sdk::utilities::TensorBase<int32_t>* q,
-                                  hipdnn_data_sdk::utilities::TensorBase<int32_t>* kv)
+                                  hipdnn_data_sdk::utilities::TensorBase<int32_t>* kv,
+                                  bool qCumulative = false,
+                                  bool kvCumulative = false)
     {
         seqLenQ = q;
         seqLenKv = kv;
+        seqLenQIsCumulative = qCumulative;
+        seqLenKvIsCumulative = kvCumulative;
         return *this;
     }
     GpuSdpaFwdOptions& setPaged(hipdnn_data_sdk::utilities::TensorBase<int32_t>* tableK,
@@ -451,8 +458,16 @@ public:
         {
             const auto batch = q.dims[0];
             const auto headsPerK = q.dims[1] / k.dims[1];
-            auto qd = dequantize(
-                q, options.descaleQ, batch, k.dims[1], headsPerK, options.seqLenQ, nullptr, 0, "Q");
+            auto qd = dequantize(q,
+                                 options.descaleQ,
+                                 batch,
+                                 k.dims[1],
+                                 headsPerK,
+                                 options.seqLenQ,
+                                 nullptr,
+                                 0,
+                                 "Q",
+                                 options.seqLenQIsCumulative);
             auto kd = dequantize(k,
                                  options.descaleK,
                                  batch,
@@ -461,7 +476,8 @@ public:
                                  options.seqLenKv,
                                  options.pageTableK,
                                  options.pagedMaxSeqKv,
-                                 "K");
+                                 "K",
+                                 options.seqLenKvIsCumulative);
             auto vd = dequantize(v,
                                  options.descaleV,
                                  batch,
@@ -470,7 +486,8 @@ public:
                                  options.seqLenKv,
                                  options.pageTableV,
                                  options.pagedMaxSeqKv,
-                                 "V");
+                                 "V",
+                                 options.seqLenKvIsCumulative);
             auto plain = options;
             plain.descaleQ = nullptr;
             plain.descaleK = nullptr;
@@ -568,15 +585,26 @@ public:
         int64_t seqLenKvStride = 0;
         if(options.seqLenQ != nullptr)
         {
-            for(auto* len : {options.seqLenQ, options.seqLenKv})
-            {
-                if(static_cast<int64_t>(len->elementCount()) != batch || len->dims().empty()
-                   || len->dims()[0] != batch)
+            const auto checkSeqLen = [&](hipdnn_data_sdk::utilities::TensorBase<int32_t>* len,
+                                         bool isCumulative,
+                                         const char* name) {
+                if(isCumulative)
+                {
+                    if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(*len, batch))
+                    {
+                        throw std::invalid_argument(std::string("GpuFpReferenceSdpa: ") + name
+                                                    + " must be [B + 1, 1, 1, 1] with stride 1");
+                    }
+                }
+                else if(static_cast<int64_t>(len->elementCount()) != batch || len->dims().empty()
+                        || len->dims()[0] != batch)
                 {
                     throw std::invalid_argument(
                         "GpuFpReferenceSdpa: seq_len tensors must hold one value per batch");
                 }
-            }
+            };
+            checkSeqLen(options.seqLenQ, options.seqLenQIsCumulative, "cu_seq_len_q");
+            checkSeqLen(options.seqLenKv, options.seqLenKvIsCumulative, "cu_seq_len_kv");
             seqLenQPtr = static_cast<const int32_t*>(options.seqLenQ->memory().deviceData());
             seqLenKvPtr = static_cast<const int32_t*>(options.seqLenKv->memory().deviceData());
             seqLenQStride = options.seqLenQ->strides()[0];
@@ -636,7 +664,9 @@ public:
                            options.descaleS.value_or(1.0F),
                            singleElement(options.amaxS, "amaxS")},
             blockMaskPointer(options.blockMask, batch, numHeads, seqQ, seqKv),
-            options.blockMask != nullptr ? options.blockMask->strides() : std::vector<int64_t>{});
+            options.blockMask != nullptr ? options.blockMask->strides() : std::vector<int64_t>{},
+            options.seqLenQIsCumulative,
+            options.seqLenKvIsCumulative);
 
         for(auto* stats : {options.lse, options.rowMax, options.rowSumExp, options.amaxS})
         {
@@ -1034,7 +1064,8 @@ private:
                                   const int32_t* seqLen,
                                   int64_t seqLenStride,
                                   const SdpaPagedSide& paged,
-                                  const char* inType);
+                                  const char* inType,
+                                  bool seqLenIsCumulative = false);
 
     // fp8 dequantization on the device: a packed float copy of x * descale, with a FLOAT scalar
     // or [B, H_kv, 1, 1] descale; head h of x uses KV head h / headsPerKv. A per-head descale is
@@ -1052,7 +1083,8 @@ private:
                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLen,
                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* pageTable,
                    int64_t pagedMaxSeq,
-                   const char* name)
+                   const char* name,
+                   bool seqLenIsCumulative = false)
     {
         const bool paged = pageTable != nullptr;
         const float* descalePtr = nullptr;
@@ -1079,8 +1111,16 @@ private:
         int64_t seqLenStride = 0;
         if(seqLen != nullptr)
         {
-            if(static_cast<int64_t>(seqLen->elementCount()) != batch || seqLen->dims().empty()
-               || seqLen->dims()[0] != batch)
+            if(seqLenIsCumulative)
+            {
+                if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(*seqLen, batch))
+                {
+                    throw std::invalid_argument(std::string("GpuFpReferenceSdpa: cu_seq_len for ")
+                                                + name + " must be [B + 1, 1, 1, 1] with stride 1");
+                }
+            }
+            else if(static_cast<int64_t>(seqLen->elementCount()) != batch || seqLen->dims().empty()
+                    || seqLen->dims()[0] != batch)
             {
                 throw std::invalid_argument(
                     "GpuFpReferenceSdpa: seq_len tensors must hold one value per batch");
@@ -1111,7 +1151,8 @@ private:
                           seqLenPtr,
                           seqLenStride,
                           pagedSideArgs,
-                          detail::hipRtcTypeName(x.type));
+                          detail::hipRtcTypeName(x.type),
+                          seqLenIsCumulative);
         out.memory().markDeviceModified();
         return out;
     }
@@ -1238,7 +1279,9 @@ private:
                               bool alibi = false,
                               const SdpaFp8Softmax& fp8 = {},
                               const uint8_t* blockMask = nullptr,
-                              const std::vector<int64_t>& blockMaskStrides = {});
+                              const std::vector<int64_t>& blockMaskStrides = {},
+                              bool seqLenQIsCumulative = false,
+                              bool seqLenKvIsCumulative = false);
 
     // cuDNN block-sparse mask on the device, after checking its shape (CpuFpReferenceSdpa's
     // validateBlockMask): UINT8 [B, H, ceil(Sq / 128), ceil(ceil(Skv / 128) / 8)].
