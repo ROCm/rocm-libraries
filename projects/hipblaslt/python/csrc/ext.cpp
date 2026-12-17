@@ -100,6 +100,8 @@ namespace
         check_scale_type(desc, caller);
         Scalar alpha_s = scalar(alpha, desc.scale_type(), "alpha", caller);
         Scalar beta_s  = scalar(beta, desc.scale_type(), "beta", caller);
+        // Another thread can't change the descriptor or layouts between the checks and the call.
+        auto held = lock_all({&desc.mutex(), &a.mutex(), &b.mutex(), &c.mutex(), &d.mutex()});
         check_pointer_mode(desc, caller);
         check_layout(a, "A", caller);
         check_layout(b, "B", caller);

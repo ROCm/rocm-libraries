@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -68,6 +69,10 @@ namespace hipblaslt_py
         }
     };
 
+    // Lock every object a call uses, in address order, with the GIL released. Hold the result
+    // while hipBLASLt uses them; nothing waits for one of these locks while holding the GIL.
+    std::vector<std::unique_lock<std::mutex>> lock_all(std::vector<std::mutex*> mutexes);
+
     // Raise unless alpha and beta are read from the host, as Python numbers have to be.
     void check_pointer_mode(const MatmulDesc& desc, const char* caller);
 
@@ -87,7 +92,8 @@ namespace hipblaslt_py
                           const MatrixLayout& ld,
                           const char*         caller);
 
-    // Raise if an AUX-using epilogue's implied stride overflows the 32 bits the kernel takes.
+    // Raise if the AUX stride hipBLASLt computes from EPILOGUE_AUX_LD doesn't fit: 32 bits for an
+    // epilogue that uses AUX, a signed 64 bits for any other.
     void check_aux_stride(const MatmulDesc& desc, const MatrixLayout& d, const char* caller);
 
     // Raise unless the descriptor's scale type is the one its compute type reads alpha and beta

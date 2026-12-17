@@ -59,7 +59,8 @@ def all_algos_for(
 ) -> list[_core.HeuristicResult]:
     """Every solution for the problem type these descriptors describe (transposes, data types and
     compute type; not the sizes). Check one with ext.matmul_is_algo_supported() before running
-    it."""
+    it. matmul() and the check take single GEMMs, so GROUPED_GEMM solutions are for listing only.
+    """
     attr = _core.MatrixLayoutAttr.TYPE
     return _core.ext.get_all_algos(
         handle,
@@ -82,7 +83,6 @@ def find_algo_by_uid(
     b: _core.MatrixLayout,
     c: _core.MatrixLayout,
     d: _core.MatrixLayout,
-    gemm_type: _core.GemmType = _core.GemmType.GEMM,
 ) -> _core.HeuristicResult:
     """The shipped solution with this SolutionUID (an int, or "0u..." text), checked against this
     problem and ready for matmul().
@@ -103,9 +103,7 @@ def find_algo_by_uid(
             "find_algo_by_uid: UID 0 means a solution has no UID, so it can't name one"
         )
     matches = [
-        r
-        for r in all_algos_for(handle, desc, a, b, c, d, gemm_type)
-        if r.algo.solution_uid == uid
+        r for r in all_algos_for(handle, desc, a, b, c, d) if r.algo.solution_uid == uid
     ]
     if not matches:
         raise LookupError(

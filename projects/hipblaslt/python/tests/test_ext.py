@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 import hipblaslt
-from test_matmul import Problem
+from test_matmul import Problem, _stream
 
 c = hipblaslt._core
 
@@ -73,6 +73,22 @@ def test_find_algo_by_uid_checks_its_uid_before_listing():
         hipblaslt.find_algo_by_uid(None, 3.0, None, None, None, None, None)
     with pytest.raises(ValueError, match="isn't a 64-bit unsigned UID"):
         hipblaslt.find_algo_by_uid(None, 2**64, None, None, None, None, None)
+
+
+def test_find_algo_by_uid_lists_only_single_gemm_solutions(monkeypatch):
+    # The support check it ends with, and matmul(), take single GEMMs, so it never lists grouped
+    # solutions.
+    seen = []
+    monkeypatch.setattr(
+        hipblaslt._ext, "all_algos_for", lambda *a, **k: seen.append((a, k)) or []
+    )
+    with pytest.raises(LookupError, match="no solution"):
+        hipblaslt.find_algo_by_uid(None, 7, None, None, None, None, None)
+    assert seen == [((None,) * 6, {})]
+    with pytest.raises(TypeError, match="gemm_type"):
+        hipblaslt.find_algo_by_uid(
+            None, 7, None, None, None, None, None, gemm_type=c.GemmType.GROUPED_GEMM
+        )
 
 
 def test_a_missing_function_in_an_older_library_is_explained():
@@ -676,3 +692,60 @@ def test_an_emulated_fixedpoint_recommendation_is_refused_at_another_size(handle
     assert results, "no COMPUTE_32F_EMULATED_FIXEDPOINT recommendation"
     with pytest.raises(ValueError, match="A's rows has changed since"):
         big.run(handle, results[0])
+
+
+@pytest.mark.gpu
+def test_the_support_check_waits_for_a_matmul_using_the_descriptor(handle):
+    # A matmul holds its descriptor and layouts until its stream is done, so the check can't read
+    # them while another thread's GEMM uses them.
+    import ctypes
+    import threading
+    import time
+
+    p = Problem(np.float16, 64, 64, 64, seed=3)
+    (r,) = _supported(handle, p, _listed(handle, p), 1)
+    n = r.algo.checked_workspace
+    ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
+    other = c.Handle()
+    hip, stream = _stream()
+    gate = threading.Event()
+    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(lambda _: gate.wait(30))
+    answers, errors = {}, []
+
+    def run(fn):
+        try:
+            answers[fn.__name__] = fn()
+        except Exception as e:  # reported below
+            errors.append(e)
+
+    def gemm():
+        c.matmul(other, p.desc, 1.0, p.da, p.la, p.db, p.lb, 0.0, p.dc, p.lc,
+                 p.dd, p.ld, r, ws, stream.value)  # fmt: skip
+
+    def check():
+        return c.ext.matmul_is_algo_supported(
+            handle, p.desc, 1.0, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
+        )
+
+    worker = threading.Thread(target=run, args=(gemm,))
+    checker = threading.Thread(target=run, args=(check,))
+    try:
+        assert hip.hipLaunchHostFunc(stream, callback, None) == 0
+        worker.start()
+        deadline = time.monotonic() + 30
+        while not other.in_use:
+            assert time.monotonic() < deadline and worker.is_alive(), errors
+            time.sleep(0.01)
+        checker.start()
+        checker.join(0.5)
+        assert checker.is_alive(), "the check didn't wait for the matmul"
+        gate.set()
+        worker.join(30)
+        checker.join(30)
+    finally:
+        gate.set()
+        hip.hipStreamSynchronize(stream)
+        hip.hipStreamDestroy(stream)
+        other.close()
+    assert not errors, errors
+    assert answers["check"] == n
