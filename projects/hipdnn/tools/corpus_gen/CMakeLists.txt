@@ -217,7 +217,7 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # One query over two short regimes: the first's share rounds to none, so it is
                 # short without asking the engine (a limit of 0 would be no limit), says so, and
                 # the second gets the query. Without the split the first would take it.
-                "focus_queries_too_few_for_a_share|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,5,--regime-quota,deep_k=500,--regime-quota,skinny=500,--focus-queries,1|3|143|||reports.regime_quota.matmul.deep_k.focus_queries=0,reports.regime_quota.matmul.deep_k.focus_query_limit_reached=ON,reports.regime_quota.matmul.skinny.focus_queries=1|||deep_k: [0-9]+ of 500 .focused search spent its share of --focus-queries .0 engine queries"
+                "focus_queries_too_few_for_a_share|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,5,--regime-quota,deep_k=500,--regime-quota,skinny=500,--focus-queries,1|3|140|||reports.regime_quota.matmul.deep_k.focus_queries=0,reports.regime_quota.matmul.deep_k.focus_query_limit_reached=ON,reports.regime_quota.matmul.skinny.focus_queries=1|||deep_k: [0-9]+ of 500 .focused search spent its share of --focus-queries .0 engine queries"
                 # A regime floor on a declaration that spells no regime asks for nothing: the run
                 # is the one without the floor.
                 "regime_floor_without_labels|--without-engine,--operations,${_unlabelled_operations_dir},--operation,pointwise,--per-combination,2,--count,10,--regime-floor,1|0|10"

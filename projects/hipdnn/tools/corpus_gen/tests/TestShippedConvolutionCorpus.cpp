@@ -14,14 +14,18 @@
 #include <hipdnn_corpus_gen/ProblemSpace.hpp>
 #include <hipdnn_corpus_gen/RegimeFocus.hpp>
 #include <hipdnn_corpus_gen/RegimeLabel.hpp>
+#include <hipdnn_corpus_gen/WorkloadSampling.hpp>
 
 #include "OperationsDir.hpp"
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -106,7 +110,7 @@ struct SeededConvCorpus
 
 const std::vector<SeededConvCorpus>& geometricCorpora20Seed11()
 {
-    static const auto CORPORA = [] {
+    static const auto s_corpora = [] {
         std::vector<SeededConvCorpus> out;
         out.reserve(CONVOLUTION_OPERATIONS.size());
         for(const auto* operation : CONVOLUTION_OPERATIONS)
@@ -118,7 +122,7 @@ const std::vector<SeededConvCorpus>& geometricCorpora20Seed11()
         }
         return out;
     }();
-    return CORPORA;
+    return s_corpora;
 }
 
 } // namespace
@@ -329,6 +333,80 @@ TEST(TestShippedConvolutionCorpus, TheGroupedDepthwiseAndVolumetricPatchRegimesA
     EXPECT_GE(static_cast<double>(allNearbyNonDense) / static_cast<double>(allNearbyTotal), 0.20)
         << "convolution neighbourhood non-dense share fell back toward the old dense skew ("
         << allNearbyNonDense << "/" << allNearbyTotal << ")";
+}
+
+TEST(TestShippedConvolutionCorpus, NeighbourhoodPreservesDenseGroupedAndDepthwiseRegimes)
+{
+    // Directly exercise the four shipped convolution declarations (reusing the cached parsed
+    // metadata) so removing align_to, keep_above_align, tie_when_equal, or the conditional groups
+    // mirror from any shipped JSON fails immediately.
+    std::mt19937_64 rng(23);
+    for(const auto& entry : geometricCorpora20Seed11())
+    {
+        const auto& operation = entry.operation;
+        const auto& metadata = entry.metadata;
+
+        const ProblemPoint dense{{"N", int64_t{4}},
+                                 {"C", int64_t{64}},
+                                 {"K", int64_t{64}},
+                                 {"groups", int64_t{1}},
+                                 {"H", int64_t{28}},
+                                 {"W", int64_t{28}}};
+        for(int i = 0; i < 60; ++i)
+        {
+            const auto moved = detail::perturbWithinNeighbourhood(metadata, dense, rng);
+            EXPECT_EQ(at(moved, "groups"), 1) << operation;
+            EXPECT_EQ(at(moved, "C") % 8, 0) << operation;
+            EXPECT_EQ(at(moved, "K") % 8, 0) << operation;
+        }
+
+        for(const auto& [anchorC, anchorK, anchorG] :
+            std::vector<std::tuple<int64_t, int64_t, int64_t>>{{128, 128, 32}, {240, 240, 10}})
+        {
+            const ProblemPoint grouped{{"N", int64_t{4}},
+                                       {"C", anchorC},
+                                       {"K", anchorK},
+                                       {"groups", anchorG},
+                                       {"H", int64_t{28}},
+                                       {"W", int64_t{28}}};
+            for(int i = 0; i < 120; ++i)
+            {
+                const auto moved = detail::perturbWithinNeighbourhood(metadata, grouped, rng);
+                const auto c = at(moved, "C");
+                const auto k = at(moved, "K");
+                const auto g = at(moved, "groups");
+                EXPECT_EQ(g, anchorG) << operation;
+                EXPECT_GT(c, g) << operation << " grouped anchor collapsed into depthwise";
+                EXPECT_EQ(c % g, 0) << operation;
+                EXPECT_EQ(k % g, 0) << operation;
+            }
+        }
+
+        for(const int64_t width : {int64_t{16}, int64_t{96}})
+        {
+            const ProblemPoint depthwise{{"N", int64_t{4}},
+                                         {"C", width},
+                                         {"K", width},
+                                         {"groups", width},
+                                         {"H", int64_t{28}},
+                                         {"W", int64_t{28}}};
+            std::set<int64_t> seen;
+            for(int i = 0; i < 120; ++i)
+            {
+                const auto moved = detail::perturbWithinNeighbourhood(metadata, depthwise, rng);
+                const auto c = at(moved, "C");
+                const auto k = at(moved, "K");
+                const auto g = at(moved, "groups");
+                EXPECT_EQ(c % 8, 0) << operation;
+                EXPECT_LE(std::abs(c - width), 32) << operation;
+                EXPECT_EQ(g, c) << operation << " depthwise groups drifted from C";
+                EXPECT_EQ(k, c) << operation << " depthwise K drifted from C";
+                seen.insert(c);
+            }
+            EXPECT_EQ(seen.count(width - 8), 1U) << operation;
+            EXPECT_EQ(seen.count(width + 8), 1U) << operation;
+        }
+    }
 }
 
 } // namespace hipdnn_corpus_gen
