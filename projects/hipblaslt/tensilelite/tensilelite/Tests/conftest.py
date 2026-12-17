@@ -107,12 +107,26 @@ def _pin_worker(worker_id):
         os.environ["HIP_VISIBLE_DEVICES"] = pin
 
 
-def pytest_configure(config):
-    """Pin a pytest-xdist worker to its GPU, and check ``--require-gpu`` in the controller.
+@pytest.hookimpl(trylast=True)
+def pytest_sessionstart(session):
+    """Pin a pytest-xdist worker to its GPU before collection.
 
-    A worker is pinned here, not in a session fixture, so that collection already sees its
-    ``HIP_VISIBLE_DEVICES`` or emulator memfile: the unit conftest probes the GPU while
-    collecting, and HIP reads ``HIP_VISIBLE_DEVICES`` only once.
+    Not in a session fixture: collection must already see the worker's ``HIP_VISIBLE_DEVICES``
+    or emulator memfile, because the unit conftest probes the GPU while collecting and HIP
+    reads ``HIP_VISIBLE_DEVICES`` only once.
+
+    Not in ``pytest_configure`` either, and ``trylast``: pytest-cov starts a worker's coverage
+    in its own ``pytest_sessionstart``, and pinning can import ``tensilelite.ParallelExecution``
+    (``pinned_gpu`` asks it for the GPU count). Imported before coverage started, that module's
+    import-time lines went unrecorded, and the coverage ratchet failed on
+    ``ParallelExecution.py`` (94.48% in the baseline, 86.43% measured).
+    """
+    if hasattr(session.config, "workerinput"):
+        _pin_worker(session.config.workerinput["workerid"])
+
+
+def pytest_configure(config):
+    """Check ``--require-gpu`` in the controller (workers are pinned in ``pytest_sessionstart``).
 
     ``--require-gpu`` fails the run up front when hip-python or a GPU is missing. It is
     registered here, in the conftest every run under ``Tests`` loads, so the flag works with
@@ -121,7 +135,6 @@ def pytest_configure(config):
     message.
     """
     if hasattr(config, "workerinput"):
-        _pin_worker(config.workerinput["workerid"])
         return
     if not config.getoption("--require-gpu"):
         return
@@ -190,7 +203,7 @@ def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id, pytestconfig):
     from client_lock import client_lock_path
 
     # On real hardware, workers avoid GPU contention only when
-    # pytest_configure gave them distinct GPUs; with more workers than
+    # pytest_sessionstart gave them distinct GPUs; with more workers than
     # GPUs (e.g. one GPU pinned via ROCR_VISIBLE_DEVICES) several workers share
     # one, so the lock is keyed by GPU id.
     return client_lock_path(
@@ -287,7 +300,7 @@ def commSkipMark(config, devices):
 
     if hasattr(config, "workerinput"):
         return pytest.mark.skip(
-            reason=f"comm tests need {devices} devices; pytest_configure pins each "
+            reason=f"comm tests need {devices} devices; pytest_sessionstart pins each "
                    "xdist worker to one")
 
     count = visibleDeviceCount()
@@ -309,7 +322,7 @@ def dpxSkipMark(config):
 
     if hasattr(config, "workerinput"):
         return pytest.mark.skip(
-            reason="dpx tests need two partitions of one GPU; pytest_configure pins each "
+            reason="dpx tests need two partitions of one GPU; pytest_sessionstart pins each "
                    "xdist worker to one")
 
     from gpu_detection import has_dpx
