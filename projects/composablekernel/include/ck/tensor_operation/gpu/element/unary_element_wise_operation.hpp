@@ -690,6 +690,25 @@ struct Scale
     float scale_;
 };
 
+// Multiplies complex numbers by a complex factor the full complex product
+// Scale can't do this because it stores a float.
+template <typename T>
+struct ComplexScale
+{
+    static constexpr const char* name = "ComplexScale";
+
+    __host__ __device__ ComplexScale(complex_t<T> scale = complex_t<T>{T{1}, T{0}}) : scale_(scale)
+    {
+    }
+
+    __host__ __device__ void operator()(complex_t<T>& y, const complex_t<T>& x) const
+    {
+        y = scale_ * x;
+    }
+
+    complex_t<T> scale_;
+};
+
 struct ComplexConjugate
 {
     static constexpr const char* name = "ComplexConjugate";
