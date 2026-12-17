@@ -2572,6 +2572,8 @@ class local_matrix_qr : public TypedBackendTest<P>
 protected:
     using T = typename P::value_type;
 
+    static constexpr T small_subdiagonal = std::is_same_v<real_t<T>, float> ? T(1e-4) : T(1e-9);
+
     void check_solve_and_inverse(const Csr<T>& ref, const std::vector<T>& expected)
     {
         const int n = ref.n;
@@ -2601,8 +2603,7 @@ TYPED_TEST(local_matrix_qr, distinguishes_a_small_subdiagonal_from_zero)
     using R = real_t<T>;
     // The small nonzero entry gives a reflector whose coefficient rounds to 2.
     // With a zero entry or one whose square underflows, no reflection is applied.
-    const T small = std::is_same_v<R, float> ? T(1e-4) : T(1e-9);
-    for(T entry : {T(0), T(std::numeric_limits<R>::min()), small})
+    for(T entry : {T(0), T(std::numeric_limits<R>::min()), this->small_subdiagonal})
     {
         SCOPED_TRACE(entry);
         this->check_solve_and_inverse(from_dense<T>(2, 2, {1, 0, entry, 1}), {1, T(1) - entry});
@@ -2620,6 +2621,19 @@ TYPED_TEST(local_matrix_qr, applies_the_adjoint_of_q_to_the_right_hand_side)
     // For complex T the entries have different phases, including below the diagonal.
     const auto ref = from_dense(3, 3, from_ints<T>({6, 1, -2, -2, 7, 1, 1, 2, 8}));
     this->check_solve_and_inverse(ref, from_ints<T>({1, -2, 3}));
+}
+
+TYPED_TEST(local_matrix_qr, spai_recovers_the_inverse_on_a_lower_triangular_pattern)
+{
+    using T = typename TypeParam::value_type;
+    // The exact inverse fits the pattern. SPAI solves the first column by QR.
+    for(T entry : {this->small_subdiagonal, from_int<T>(1)})
+    {
+        SCOPED_TRACE(entry);
+        auto A = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 0, entry, 1}));
+        A->SPAI();
+        expect_near(dense(csr_of(*A)), std::vector<T>{1, 0, -entry, 1});
+    }
 }
 
 TEST_P(local_matrix_formats, qr_decomposition_solves_and_inverts)
