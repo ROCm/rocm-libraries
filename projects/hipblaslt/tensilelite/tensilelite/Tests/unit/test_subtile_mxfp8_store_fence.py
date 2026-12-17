@@ -146,3 +146,33 @@ def test_serial_fused_store_aligns_every_line_a_wave_holds(gp_gfx950, gfx950_iim
     assert _stores(body, "dwordx4") == pairs * tiles_n, "an aligned line is two stores, as its two pairs were"
     assert len(re.findall(r"\bnt\b", "\n".join(l.split("//")[0] for l in body.split("\n")
                                                  if "buffer_store_dwordx4" in l))) == pairs * tiles_n
+
+
+# ---------------------------------------------------------------- fused store, half-line waves
+
+_HALF_LINE_WAVES = [
+    [16, 16, 128, 1, 1, 6, 4, 2, 2],     # woven fused store
+    [16, 16, 128, 1, 1, 6, 4, 4, 1],     # serial fused store (macrotile 384)
+    [16, 16, 128, 1, 1, 10, 4, 2, 2],    # serial fused store (macrotile 320)
+]
+
+
+@pytest.mark.parametrize("mi", _HALF_LINE_WAVES)
+def test_fused_store_does_not_align_when_every_other_wave_starts_mid_line(gp_gfx950, gfx950_iim, assembler, mi):
+    """MIWaveTile[0] % 4 == 2: the fused store's one body would blend halves of different lines
+    in every other wave, which measured slower than no align.  The plain store of the same
+    kernel has a body per line-start parity and keeps the align."""
+    tiles_m, tiles_n = mi[5], mi[6]
+    src = _emit(gfx950_iim, assembler, mi, GlobalSplitUAlgorithm="SingleBuffer", NonTemporalD=4)
+    body = _fused_store_body(src)
+    assert _blends(body) == 0
+    assert _stores(body, "dwordx4") == (tiles_m // 2) * tiles_n
+    assert wide_store_hazards(src) == []
+    assert "subtile_cacheline_align_midline" in src, "the plain store lost its per-wave align"
+    assert _blends(src) > 0
+
+
+@pytest.mark.parametrize("mi", [[16, 16, 128, 1, 1, 4, 4, 2, 2], [16, 16, 128, 1, 1, 8, 4, 2, 2]])
+def test_fused_store_still_aligns_when_every_wave_starts_on_a_line(gp_gfx950, gfx950_iim, assembler, mi):
+    src = _emit(gfx950_iim, assembler, mi, GlobalSplitUAlgorithm="SingleBuffer", NonTemporalD=4)
+    assert _blends(_fused_store_body(src)) > 0

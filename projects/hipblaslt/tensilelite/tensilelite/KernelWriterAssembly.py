@@ -22407,7 +22407,12 @@ class KernelWriterAssembly(KernelWriter):
         #        plsin scalar and col128 windows never share an offset.  In the default
         #        path only one feature is live, so the window does not grow beyond that
         #        feature's own need.
-        from .Components.GlobalWriteBatch import plsinStorePermlane16Active, storeCachelineAlignEnabled
+        from .Components.GlobalWriteBatch import plsinStorePermlane16Active, storeCachelineAlignEnabled, \
+            fusedStoreCachelineAlignEnabled
+        # The fused store of an mxfp8 kernel with MIWaveTile[0] % 4 == 2 does not align
+        # (fusedStoreCachelineAlignEnabled), so that arm does not take the align's registers.
+        alignThisArm = (fusedStoreCachelineAlignEnabled(kernel) if self.states.subtileFusedFullTileStore
+                        else storeCachelineAlignEnabled(kernel))
         # Running cursor over the cvt block.  +0..+6 are the shared staging window; each
         # active feature appends its own disjoint sub-window, so no two offsets collide.
         base = 7 if kernel.get("UseSubtileImpl") else 4
@@ -22436,11 +22441,11 @@ class KernelWriterAssembly(KernelWriter):
         # The woven store cacheline align defers a pair's buffer_store past the next pair's prep, so
         # that pair's address has to outlive the next Phase1: one more address register.
         pairAddrRing = self.vgprPool.checkOut(1, tag="subtilePairAddrRing") \
-                       if (permForRing and storeCachelineAlignEnabled(kernel)) else -1
+                       if (permForRing and alignThisArm) else -1
         # The store cacheline align blends in place and needs one temp. Nothing more: any further
         # register here comes off the store batch and can drop it to single elements.
         cachelineAlignTmp = self.vgprPool.checkOut(1, tag="subtileCachelineAlignTmp") \
-                  if (permForRing and storeCachelineAlignEnabled(kernel)) else -1
+                  if (permForRing and alignThisArm) else -1
         cvtVgprStruct = self.BF16CVTVgprStruct(vgprBf16Temp=cvtVgpr, vgprBf16Mask=(cvtVgpr+1), \
                                                vgprFp32Nan=(cvtVgpr+2), vgprBf16Inc=(cvtVgpr+3), \
                                                vgprPermAddr=(cvtVgpr+4) if kernel.get("UseSubtileImpl") else -1, \

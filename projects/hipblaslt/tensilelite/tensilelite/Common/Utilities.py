@@ -171,6 +171,28 @@ def storeCachelineAlignEnabled(kernel) -> bool:
     return miWaveTile is None or miWaveTile[0] >= 4
 
 
+def fusedStoreCachelineAlignEnabled(kernel) -> bool:
+    """storeCachelineAlignEnabled, for the fused post-loop store (woven, staged, serial).
+
+    The fused store has one body and pairs pair 0 with pair 1, 2 with 3, ... of a wave's
+    column. A wave of MIWaveTile[0] tiles with MIWaveTile[0] % 4 == 2 is an odd number of
+    half lines tall, so every other wave starts mid-line and its blends join halves of two
+    different lines. On the mxfp8 kernels of mxfp8Gfx950SubtileStore that leaves the align
+    slower than no align on the fused store (-0.75% on large shallow shapes, -0.5% on small
+    ones, ten shipped 6- and 10-tile kernels, non-temporal stores), and making the pairing
+    right per wave did not change that. So it is off there. The plain store of the same
+    kernel keeps it: it has a body per line-start parity and gains from it.
+
+    MXF4 is not asked: its fused stores keep the align at every tile count, as they ship.
+    """
+    if not storeCachelineAlignEnabled(kernel):
+        return False
+    miWaveTile = kernel.get("MIWaveTile")
+    if mxfp8Gfx950SubtileStore(kernel) and miWaveTile is not None and miWaveTile[0] % 4 == 2:
+        return False
+    return True
+
+
 def isMxf4SubtilePath(kernel) -> bool:
     """Scope gate for the MXF4 subtile optimizations: TN, subtile, MXF4->bf16.
 

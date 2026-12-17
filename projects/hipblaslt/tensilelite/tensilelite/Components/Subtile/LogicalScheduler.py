@@ -46,7 +46,7 @@ from rocisa.instruction import Instruction, \
 
 from ...Common.GlobalParameters import globalParameters
 from ...Common import isMxf4SubtilePath, persistentSpatialCluster, plsinBlockSchedTile
-from ...Common.Utilities import storeCachelineAlignEnabled
+from ...Common.Utilities import fusedStoreCachelineAlignEnabled
 from .SubtileScaleEmit import SCALE_SUBTILES_PER_GROUP
 
 
@@ -7378,7 +7378,7 @@ class LogicalScheduler:
     def _wovenCachelineAlignOn(self):
         """StoreCachelineAlign on the woven fused store: turns on the dead-register pack lease,
         the banded terminal-MFMA order and the deferred (staggered) store it needs."""
-        return bool(self._kernel and storeCachelineAlignEnabled(self._kernel))
+        return bool(self._kernel and fusedStoreCachelineAlignEnabled(self._kernel))
 
     def _planCapturedTerminalMfmas(self, emitted_3d, captures, storeModule,
                                    requiredCycles, applyMoves=True):

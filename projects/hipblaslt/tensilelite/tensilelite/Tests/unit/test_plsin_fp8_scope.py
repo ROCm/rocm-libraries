@@ -23,6 +23,7 @@ from tensilelite.Common.Utilities import (
     isPlsinSubtilePath,
     plsinBlockSchedTile,
     plsinDataTypes,
+    fusedStoreCachelineAlignEnabled,
     mxfp8Gfx950SubtileStore,
     plsinFp8Operand,
     plsinStoreDataTypes,
@@ -400,6 +401,24 @@ class TestStoreCachelineAlignOnFp8:
             for mt0, mt1 in ((256, 256), (128, 64), (64, 64)):
                 assert storeCachelineAlignEnabled(
                     self._k(plsin=plsin, mt0=mt0, mt1=mt1)) is True
+
+    @pytest.mark.parametrize("tiles, fused", [(4, True), (8, True), (12, True), (5, True), (9, True),
+                                              (6, False), (10, False), (14, False)])
+    def test_fused_store_align_is_off_where_every_other_wave_starts_mid_line(self, tiles, fused):
+        """MIWaveTile[0] % 4 == 2 on mxfp8: off on the fused store, still on for the kernel."""
+        k = dict(self._k(), MIWaveTile=[tiles, 4])
+        assert storeCachelineAlignEnabled(k) is True
+        assert fusedStoreCachelineAlignEnabled(k) is fused
+
+    @pytest.mark.parametrize("tiles", [4, 6, 10])
+    def test_fused_store_align_of_fp4_does_not_depend_on_the_tile_count(self, tiles):
+        k = dict(self._k(dtA=FP4, dtB=FP4), MIWaveTile=[tiles, 4])
+        assert fusedStoreCachelineAlignEnabled(k) is True
+
+    def test_fused_store_align_is_off_wherever_the_align_is_off(self):
+        k = dict(self._k(), StoreCachelineAlign=False)
+        assert fusedStoreCachelineAlignEnabled(k) is False
+        assert fusedStoreCachelineAlignEnabled(dict(self._k(), MIWaveTile=[2, 8])) is False
 
     def test_a_wave_two_tiles_tall_has_nothing_to_align(self):
         assert storeCachelineAlignEnabled(dict(self._k(), MIWaveTile=[2, 8])) is False

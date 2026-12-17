@@ -47,7 +47,8 @@ from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultipl
 from ..Common import DataDirection, SemanticVersion, isSubtileMultiDU, \
     isMxf4SubtilePath, lsuPublishedVgprs, plsinStoreScope
 from ..Common.DataType import DataType
-from ..Common.Utilities import mxfp8Gfx950SubtileStore, storeCachelineAlignEnabled  # also imported from here by other modules
+from ..Common.Utilities import fusedStoreCachelineAlignEnabled, mxfp8Gfx950SubtileStore, \
+    storeCachelineAlignEnabled  # also imported from here by other modules
 from .Subtile import SubtileModTileStore
 from .Subtile.SubtileScaleEmit import isModSlot, modTileDim, modTileDistance, modTileRequire
 from ..Component import GlobalWriteComponents
@@ -5320,9 +5321,9 @@ class GlobalWriteBatchWriter:
     """Pair-in-column index parity (0/1) of the pair holding the FIRST half of a 128B line.
     Fixed 0: correct for every wave when MIWaveTile[0] % 4 == 0. Where that does not hold
     the plain interior body selects it per wave (_cachelineAlignLineStartSelector). The
-    fused arms (woven, staged, serial) have one store body and keep 0, so there the waves
-    that start mid-line blend two halves of different lines: correct, and no line is
-    stored whole in those waves."""
+    fused arms (woven, staged, serial) have one store body and keep 0; on mxfp8 they do not
+    align at all when MIWaveTile[0] % 4 == 2, where every other wave starts mid-line
+    (fusedStoreCachelineAlignEnabled)."""
     return 0
 
   HALF_LINE_BYTES = 64   # a paired 16-bit store: two MFMA tiles in M, half a 128B line
@@ -5437,7 +5438,7 @@ class GlobalWriteBatchWriter:
     """Store cacheline align on the STAGED fused store (block-scheduled tiles). Needs the 2-quad pack
     ring (one hold quad per stage parity) and the cacheline align temp, and no register beyond those."""
     c = self.cvtVgprStruct
-    return (storeCachelineAlignEnabled(self.kernel)
+    return (fusedStoreCachelineAlignEnabled(self.kernel)
             and bool(getattr(self.parentWriter.states, "subtileStoreStages", 0))
             and self._fusedFullTileNoGuards()
             and getattr(self, "_permlane16Active", False)
@@ -5451,7 +5452,7 @@ class GlobalWriteBatchWriter:
     c = self.cvtVgprStruct
     states = self.parentWriter.states
     # mxfp8 only: an MXF4 kernel on this arm keeps the ordinary paired store it ships with.
-    return (storeCachelineAlignEnabled(self.kernel) and mxfp8Gfx950SubtileStore(self.kernel)
+    return (fusedStoreCachelineAlignEnabled(self.kernel) and mxfp8Gfx950SubtileStore(self.kernel)
             and bool(self._weaveMode) and self._weaveMfmaGroups() is None
             and not getattr(states, "subtileStoreStages", 0)
             and self._fusedFullTileNoGuards()
@@ -5577,7 +5578,7 @@ class GlobalWriteBatchWriter:
     # the planner in the first emit pass and keyed by pairIdx; only pairs whose drain
     # position has >=1 fully-retired aligned quad are present. Correctness hinges on the
     # leased quad being genuinely dead here (no woven MFMA at this pair or later reads it).
-    if pairIdx is not None and storeCachelineAlignEnabled(self.kernel):
+    if pairIdx is not None and fusedStoreCachelineAlignEnabled(self.kernel):
       _lease = getattr(self.parentWriter.states, "subtileWovenPackPlan", None)
       if _lease and pairIdx in _lease:
         return _lease[pairIdx]   # a retired operand VGPR base
@@ -5626,7 +5627,7 @@ class GlobalWriteBatchWriter:
     return (self._weaveMode
             and self._fusedFullTileNoGuards()
             and getattr(self, "_permlane16Active", False)
-            and bool(storeCachelineAlignEnabled(self.kernel)))
+            and bool(fusedStoreCachelineAlignEnabled(self.kernel)))
 
   PLAIN_ADDR = "plain"   # pending-store address slot: no register, computed at the store
 
@@ -5756,7 +5757,7 @@ class GlobalWriteBatchWriter:
     """True when the held pair A and the just-prepared pair B are the two halves of the
     same 128B lines in this wave, so the staggered store can DPP cacheline-align them.
     Anything else keeps the plain deferred store."""
-    if not storeCachelineAlignEnabled(self.kernel) or pendA is None or pendB is None:
+    if not fusedStoreCachelineAlignEnabled(self.kernel) or pendA is None or pendB is None:
       return False
     addrA, tt0A, _fA, qA, aA, idxA, metaA = pendA
     addrB, tt0B, _fB, qB, aB, idxB, metaB = pendB
