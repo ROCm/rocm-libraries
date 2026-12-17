@@ -77,13 +77,14 @@
 /**
  * @file TestLazyEngineSelection.cpp
  * @brief The cross-cutting cases of RFC 0028 § 7.1 over the engines this build ships: the
- *        census of the production root, the mis-tag guard (the admitted ids with the
- *        operation gate equal those without it and those of the real engines, for every
- *        shipped engine, every architecture its packs claim and a corpus of graphs), parity
- *        of the three applicability paths, concurrent first use of a shared Container, a
- *        by-id call that completes only the engine it names, host-only by-id completion of
- *        every shipped engine on every architecture it claims (Linux), a plan restore that
- *        completes nothing, and a declined engine that leaves every other engine as it was.
+ *        census of the production root, a plugin load that reads none of its descriptors but
+ *        the UEDs, the mis-tag guard (the admitted ids with the operation gate equal those
+ *        without it and those of the real engines, for every shipped engine, every
+ *        architecture its packs claim and a corpus of graphs), parity of the three
+ *        applicability paths, concurrent first use of a shared Container, a by-id call that
+ *        completes only the engine it names, host-only by-id completion of every shipped
+ *        engine on every architecture it claims (Linux), a plan restore that completes
+ *        nothing, and a declined engine that leaves every other engine as it was.
  *
  * The shipped engines are the UED records whose file lies under the production root the
  * binary adds (main.cpp, HIPKERNELPROVIDER_ADDITIVE_PRODUCT_DESCRIPTOR_RELDIR). The unit-root
@@ -424,7 +425,7 @@ flatbuffers::FlatBufferBuilder buildPreluGraph(bool backward)
         attributes.in_1_tensor_uid = in1;
         attributes.in_2_tensor_uid = mask;
         attributes.out_0_tensor_uid = out;
-        addNode(std::move(attributes));
+        addNode(attributes);
         if(out >= MASK)
         {
             addTensor(out, dims, true);
@@ -449,7 +450,7 @@ flatbuffers::FlatBufferBuilder buildPreluGraph(bool backward)
         reduction.in_tensor_uid = 13;
         reduction.out_tensor_uid = DALPHA;
         reduction.is_deterministic = true;
-        addNode(std::move(reduction));
+        addNode(reduction);
     }
     else
     {
@@ -727,6 +728,78 @@ TEST_F(TestLazyShippedEngineSelection, TheEnginesLoadedFromTheProductionRootAreE
         RecordProperty("not_cross_checked", notCrossChecked);
         std::cout << "not cross-checked: " << notCrossChecked << '\n';
     }
+}
+
+// RFC 0028 § 3.1 and § 7.1 (zero-non-UED-at-load): plugin load opens no descriptor file of the
+// shipped tree but its UEDs, and builds no descriptor index. What plugin load constructs (the
+// lazy runtime, whose UED stage walks every root, and a Container with every engine of its
+// table) runs under an INFO recorder, and no recorded line may name a non-UED descriptor file
+// under the production root. A read is seen through what the loader logs: the eager load names
+// every file it reads, a healthy one at INFO ("loaded"), and the positive control at the end
+// requires that of every file checked here, so the check can fail for each of them. A read
+// that logs nothing and builds no index is not seen.
+TEST_F(TestLazyShippedEngineSelection, PluginLoadOpensNoShippedDescriptorButTheUeds)
+{
+    const auto root = productionRoot();
+    if(!root)
+    {
+        GTEST_SKIP() << NO_PRODUCTION_ROOT;
+    }
+
+    // The loader's own walk decides what is a descriptor file; it opens none of them. Logged
+    // paths are quoted and escaped, so a file is matched by its name.
+    std::set<std::string> others;
+    for(const auto& [path, type] : hipdnn_plugin_sdk::ingestor::detail::descriptorFilesUnder(*root))
+    {
+        if(type->suffix != hipdnn_plugin_sdk::ingestor::detail::SUFFIX_UED)
+        {
+            others.insert(path.filename().string());
+        }
+    }
+    ASSERT_FALSE(others.empty()) << "the production root " << *root
+                                 << " stages no descriptor file but UEDs";
+    const auto named = [&others](const auto& logs) {
+        std::set<std::string> found;
+        for(const auto& log : logs)
+        {
+            for(const auto& name : others)
+            {
+                if(log.message.find(name) != std::string::npos)
+                {
+                    found.insert(name);
+                }
+            }
+        }
+        return found;
+    };
+
+    auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    // What plugin load runs, whatever an earlier case left: the native symbols, then the UED
+    // stage over every root.
+    resetLazyRuntimeForTesting();
+    const auto runtime = lazyRuntime();
+    {
+        const Container container;
+    }
+    const auto atLoad = named(recorder.getRecordedLogs());
+    EXPECT_TRUE(atLoad.empty()) << "plugin load named " << atLoad.size()
+                                << " non-UED descriptor file(s) under " << *root << ": "
+                                << joined(atLoad);
+    EXPECT_FALSE(runtime->catalog().indexBuilt()) << "plugin load built the descriptor index";
+
+    // Positive control: the eager load reads every one of them and names it.
+    recorder.clearLogs();
+    static_cast<void>(hipdnn_plugin_sdk::ingestor::loadDescriptorCatalog(*root));
+    const auto eager = named(recorder.getRecordedLogs());
+    std::set<std::string> unnamed;
+    std::set_difference(others.begin(),
+                        others.end(),
+                        eager.begin(),
+                        eager.end(),
+                        std::inserter(unnamed, unnamed.end()));
+    EXPECT_TRUE(unnamed.empty()) << "the eager load logged no line naming " << unnamed.size()
+                                 << " of the " << others.size()
+                                 << " non-UED descriptor file(s): " << joined(unnamed);
 }
 
 // The per-shard cross-check on a synthetic root: a shard the packer names must stage exactly
