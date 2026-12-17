@@ -31,7 +31,6 @@
 #include <algorithm>
 #include <cmath>
 #include <csignal>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -1006,21 +1005,29 @@ namespace
         return f();
     }
 
-    template <typename T>
-    std::vector<double> recorded_residuals(const Iterative<T>& solver)
+    std::vector<double> read_residuals(const ScopedTempFile& file)
     {
-        const std::string file = temp_file("txt");
-        quietly([&] { solver.RecordHistory(file); });
-        std::ifstream       in(file);
+        std::ifstream in(file.path());
+        EXPECT_TRUE(in.is_open());
         std::vector<double> history;
         double              sample;
         while(in >> sample)
         {
             history.push_back(sample);
         }
-        in.close();
-        std::remove(file.c_str());
         return history;
+    }
+
+    template <typename T>
+    std::vector<double> recorded_residuals(const Iterative<T>& solver)
+    {
+        const ScopedTempFile file("txt");
+        if(file.path().empty())
+        {
+            return {};
+        }
+        quietly([&] { solver.RecordHistory(file.path()); });
+        return read_residuals(file);
     }
 
     template <typename T>
@@ -2114,25 +2121,15 @@ TYPED_TEST(complex_solvers, converge_with_the_l1_and_linf_residual_norms)
 
 TYPED_TEST(solvers, residual_history_file_holds_the_residuals_of_the_last_solve)
 {
-    using T                     = typename TypeParam::value_type;
-    const Csr<T>           ref  = nonsymmetric<T>(8);
-    const GmresSequence<T> s    = gmres_sequence(ref, 3);
-    auto                   A    = this->make(ref);
-    const Method<T>        m    = with_basis<GMRES<T>>("GMRES", 30);
-    const std::string      file = temp_file("txt");
+    using T                    = typename TypeParam::value_type;
+    const Csr<T>           ref = nonsymmetric<T>(8);
+    const GmresSequence<T> s   = gmres_sequence(ref, 3);
+    auto                   A   = this->make(ref);
+    const Method<T>        m   = with_basis<GMRES<T>>("GMRES", 30);
+    const ScopedTempFile   file("txt");
+    ASSERT_FALSE(file.path().empty());
     // The file holds 7 significant digits, and in float the residuals their rounding
     const double tolerance = std::max(1e-6, loose_tol<T>(1e-10));
-
-    auto read = [&]() {
-        std::ifstream       in(file);
-        std::vector<double> r;
-        double              v;
-        while(in >> v)
-        {
-            r.push_back(v);
-        }
-        return r;
-    };
 
     auto solver = m.make();
     solver->Init(0.0, 0.0, 1e8, 3);
@@ -2140,12 +2137,11 @@ TYPED_TEST(solvers, residual_history_file_holds_the_residuals_of_the_last_solve)
     set_up(*solver, m, *A, nullptr);
     solve(*solver, *A, s.b, Vec<T>(8, 0));
     testing::internal::CaptureStdout();
-    solver->RecordHistory(file);
+    solver->RecordHistory(file.path());
     EXPECT_NE(testing::internal::GetCapturedStdout().find("Writing residual history"),
               std::string::npos);
 
-    const std::vector<double> written = read();
-    std::remove(file.c_str());
+    const std::vector<double> written = read_residuals(file);
     ASSERT_GE(written.size(), 3u);
     for(size_t j = 0; j < 3; ++j)
     {
@@ -2158,11 +2154,8 @@ TYPED_TEST(solvers, residual_history_file_holds_the_residuals_of_the_last_solve)
     expect_near(out.x,
                 min_residual_iterate(s.D, s.b, s.x[2], 1, identity<T>, identity<T>),
                 loose_tol<T>(1e-10));
-    testing::internal::CaptureStdout();
-    solver->RecordHistory(file);
-    testing::internal::GetCapturedStdout();
-    const std::vector<double> second = read();
-    std::remove(file.c_str());
+    quietly([&] { solver->RecordHistory(file.path()); });
+    const std::vector<double> second = read_residuals(file);
     ASSERT_GE(second.size(), 1u);
 
     EXPECT_EQ(written.size(), 4u);
@@ -2173,9 +2166,8 @@ TYPED_TEST(solvers, residual_history_file_holds_the_residuals_of_the_last_solve)
     solver->InitMaxIter(0);
     const Outcome<T> initial = solve(*solver, *A, s.b, s.x[0]);
     EXPECT_EQ(initial.iterations, 0);
-    quietly([&] { solver->RecordHistory(file); });
-    const std::vector<double> third = read();
-    std::remove(file.c_str());
+    quietly([&] { solver->RecordHistory(file.path()); });
+    const std::vector<double> third = read_residuals(file);
     ASSERT_EQ(third.size(), 1u);
     EXPECT_NEAR(third[0], s.res[0], tolerance * s.res[0]);
 }

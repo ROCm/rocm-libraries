@@ -27,7 +27,6 @@
 // of the Local* objects and of the solvers on them
 
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <memory>
@@ -61,37 +60,65 @@ namespace rocalution_unit
         return A;
     }
 
+    // RSIO and RecordHistory reopen files by name. Reserve a different name
+    // even for concurrent runs of the same typed test.
+    class ScopedTempFile
+    {
+    public:
+        explicit ScopedTempFile(const std::string& extension)
+            : path_(temp_file(extension + ".XXXXXX"))
+        {
+            const int fd = ::mkstemp(path_.data());
+            if(fd == -1)
+            {
+                ADD_FAILURE() << "Could not reserve temporary file " << path_;
+                path_.clear();
+                return;
+            }
+            if(::close(fd) != 0)
+            {
+                ADD_FAILURE() << "Could not close temporary file " << path_;
+                EXPECT_EQ(::unlink(path_.c_str()), 0);
+                path_.clear();
+            }
+        }
+
+        ~ScopedTempFile()
+        {
+            if(!path_.empty())
+            {
+                EXPECT_EQ(::unlink(path_.c_str()), 0);
+            }
+        }
+
+        ScopedTempFile(const ScopedTempFile&)            = delete;
+        ScopedTempFile& operator=(const ScopedTempFile&) = delete;
+
+        const std::string& path() const
+        {
+            return path_;
+        }
+
+    private:
+        std::string path_;
+    };
+
     // CSR conversion would put the single entry at (0,0) in ELL. Read a
     // zero-width HYB file to exercise the COO-only path on either backend.
     template <typename T>
     std::unique_ptr<rocalution::LocalMatrix<T>> make_coo_only_hyb(Backend b, int n, T value)
     {
-        // RSIO reopens the file by name. Only clean up a name we reserved.
-        std::string file = temp_file("rsio.XXXXXX");
-        const int   fd   = ::mkstemp(file.data());
-        if(fd == -1)
-        {
-            return nullptr;
-        }
-        struct UnlinkOnExit
-        {
-            const std::string& path;
-            ~UnlinkOnExit()
-            {
-                EXPECT_EQ(::unlink(path.c_str()), 0);
-            }
-        } cleanup{file};
-
-        const int index = 0;
-        if(::close(fd) != 0
+        const ScopedTempFile file("rsio");
+        const int            index = 0;
+        if(file.path().empty()
            || !rocalution::write_matrix_hyb_rocsparseio<T, int>(
-               n, n, 1, &index, &index, &value, 0, nullptr, nullptr, file.c_str()))
+               n, n, 1, &index, &index, &value, 0, nullptr, nullptr, file.path().c_str()))
         {
             return nullptr;
         }
 
         auto A = std::make_unique<rocalution::LocalMatrix<T>>();
-        A->ReadFileRSIO(file);
+        A->ReadFileRSIO(file.path());
         if(b == Backend::Accelerator)
         {
             A->MoveToAccelerator();
@@ -154,15 +181,19 @@ namespace rocalution_unit
         EXPECT_EQ(solver.GetAmaxResidualIndex(), -1);
         EXPECT_EQ(solver.GetSolverStatus(), 0);
 
-        const std::string file = temp_file("txt");
+        const ScopedTempFile file("txt");
+        ASSERT_FALSE(file.path().empty());
+        // An empty history must truncate the file, not just leave it untouched.
+        std::ofstream previous(file.path());
+        previous << "1\n";
+        previous.close();
+        ASSERT_TRUE(previous);
         testing::internal::CaptureStdout();
-        solver.RecordHistory(file);
+        solver.RecordHistory(file.path());
         testing::internal::GetCapturedStdout();
-        std::ifstream in(file, std::ios::ate);
+        std::ifstream in(file.path(), std::ios::ate);
         ASSERT_TRUE(in.is_open());
         EXPECT_EQ(in.tellg(), 0);
-        in.close();
-        std::remove(file.c_str());
     }
 
     // Host copy in CSR, with the explicit zeros that the conversion keeps
