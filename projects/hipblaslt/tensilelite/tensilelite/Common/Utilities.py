@@ -290,20 +290,11 @@ def isSubtileSwizzledTensor(kernel, tc) -> bool:
 
 
 def isSubtileSwizzledMxf4Tensor(kernel, tc) -> bool:
-    """Scope gate for the subtile global read of a host-swizzled A or B (operand tc).
+    """Whether operand tc is host-swizzled (SwizzleTensor) on the MXF4 subtile path.
 
-    Named off SwizzleTensorA/B, the parameters this reads downstream: the scale
-    blocks have their own swizzle (HasMXScaleSwizzle, graTileAssignmentScaleSwizzled)
-    on a separate layout and a separate read, and nothing here applies to it.
-
-    isMxf4SubtilePath narrowed to an operand with SwizzleTensor<tc>. Nothing
-    about reading a pre-swizzled operand is tied to MXF4 or to a bf16 output --
-    the layout and the K step are functions of the element size
-    and the matrix instruction, so MXFP8 and BF16 would work the same way. They
-    are simply untuned and untested here, and out of scope for this change, so
-    the narrower gate stands in. Widening is then one edit in one place rather
-    than three, and it will not disturb the store and schedule work, which is
-    genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
+    The swizzled read depends only on the element size and the matrix
+    instruction; it is gated on isMxf4SubtilePath because MXF4 is the type
+    validated on it.  The MX scale blocks have their own swizzle.
     """
     try:
         swizzled = bool(kernel["ProblemType"].get("SwizzleTensor%s" % tc))
