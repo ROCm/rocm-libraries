@@ -1,10 +1,6 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// The TensileLite client stages a pre-shuffled fp6 operand through the generic swizzle
-// (SwizzleStaging.hpp) in the layout the gfx950 subtile kernels read: for each 16-row panel,
-// its 128-K steps in turn, each every MFMA lane's 24 B in lane order.
-
 #include <gtest/gtest.h>
 
 #include <Tensile/DataTypes.hpp>

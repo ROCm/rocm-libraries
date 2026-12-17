@@ -34,7 +34,7 @@ from .SubtileGeometry import (
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
 from .SubtileScaleEmit import emitScaleLRLDSSwap
-from ...Common.Utilities import TILE16_LANE_BYTES
+from ...Common.Utilities import SWIZZLE_FP6_LANE_BYTES
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
 
@@ -523,11 +523,10 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(2), src=vgpr(tmp), comment=f"row in block * {groups * groupBytes}"))
   module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment="canonical fp6 operand"))
   for tileInfo in (tileInfoA, tileInfoB):
-    off0, off1 = tileInfo.sharedVgprLROffset
-    for off in (off0, off1):
+    for off in tileInfo.sharedVgprLROffset:
       if tileInfo.isPreShuffledFp6:
-        module.add(VMulU32U24(dst=vgpr(off), src0=TILE16_LANE_BYTES, src1=vgpr(laneId),
-                   comment=f"{tileInfo.tc}: pre-shuffled operand = {TILE16_LANE_BYTES} * lane"))
+        module.add(VMulU32U24(dst=vgpr(off), src0=SWIZZLE_FP6_LANE_BYTES, src1=vgpr(laneId),
+                   comment=f"{tileInfo.tc}: pre-shuffled operand = {SWIZZLE_FP6_LANE_BYTES} * lane"))
       else:
         module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)
@@ -822,7 +821,7 @@ def _lraTileAssignment_legacy(writer, kernel):
       else:
         _lraTileAssignment_rowMajorSingle(writer, kernel, module, ti)
     return module
-  if tileInfoA.isFp6:  # fp6 (canonical or pre-shuffled); also bpe == 1
+  if tileInfoA.isFp6:  # fp6; also bpe == 1
     return _lraTileAssignment_fp6(writer, kernel, module)
   if sharedSwizzleBpe(tileInfoA) == 1:  # FP8: block-swap swizzle, no VPermlane16Swap
     return _lraTileAssignment_fp8_legacy(writer, kernel, module)

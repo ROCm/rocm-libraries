@@ -110,7 +110,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import complexWmmaSplitSupported, TILE16_ROWS, isSubtileSwizzledFp6Tensor, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import complexWmmaSplitSupported, isSubtileSwizzledFp6Tensor, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
 def _oneSidedMX(state):
@@ -2501,9 +2501,8 @@ class Solution(collections.abc.Mapping):
                    "UseSubtileImpl=1 fp6 requires both operands 6-bit")
             return
           if state["ProblemType"][f"SwizzleTensor{tc}"]:
-            # Any macro tile reads the fp6 pre-shuffle, but the tensor must be whole 16-row panels.
             key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
-            state[key] = max(state[key], TILE16_ROWS)
+            state[key] = max(state[key], SWIZZLE_BLOCK_ROWS)
           # No fp6 tail loop yet: only take K that is a whole number of DepthU.
           if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
             state["AssertSummationElementMultiple"] = state["DepthU"]
@@ -7281,7 +7280,7 @@ class Solution(collections.abc.Mapping):
       for tc in ("A", "B",):
         swizzleTcIsTDM = swizzleAIsTDM if tc == "A" else swizzleBIsTDM
         if state["ProblemType"][f"SwizzleTensor{tc}"] and not swizzleTcIsTDM:
-          # A pre-shuffled fp6 operand has its own layout; the 16-row interleave rules below do not apply.
+          # swizzleGeometry's lane size does not model fp6's 24 B lane.
           if isSubtileSwizzledFp6Tensor(state, tc):
             continue
           if not state["EnableMatrixInstruction"]:

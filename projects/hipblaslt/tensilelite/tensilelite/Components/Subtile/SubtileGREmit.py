@@ -53,7 +53,7 @@ from rocisa.code import Label
 from rocisa.functions import vectorMultiplyBpe
 from ...Common import INDEX_CHARS
 from ...SolutionStructs.Utilities import isSubtileIterateMode as _isSubtileIterateMode
-from ...Common.Utilities import isMxf4SubtilePath, SWIZZLE_DTL_OFFSET12_MAX, TILE16_BYTES, TILE16_K, TILE16_ROWS
+from ...Common.Utilities import isMxf4SubtilePath, SWIZZLE_BLOCK_ROWS, SWIZZLE_FP6_BLOCK_BYTES, SWIZZLE_FP6_BLOCK_K
 from ...Common.DataType import DataType
 
 
@@ -261,7 +261,6 @@ def _allocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
   sgprLimit = writer.states.regCaps["MaxSgpr"] - tmpSgprBuffer
 
   for reg_idx in range(perpDimSize):
-    # A pre-shuffled fp6 operand's offsets are computed per load (_grComputeOffsetsPreShuffledFp6).
     useSgpr = not ti.isPreShuffledFp6 and writer.sgprPool.size() < sgprLimit
     if useSgpr:
       rl = RegList(writer.sgprPool, RegisterType.Sgpr)
@@ -903,8 +902,8 @@ def _grComputeOffsetsPreShuffledFp6(module, writer, kernel, tileInfo, laneId, ro
   loadRows = int(math.ceil(rowsPerTile * tileInfo.loadRatioGR))
   rowStep = int(math.ceil(tileInfo.numGRPerSubtile * tileInfo.loadRatioGR * rowsPerTile))
   chunkBytes = tileInfo.loadWidthGR
-  secondShift = TILE16_BYTES // chunkBytes - kernel["WavefrontSize"]
-  assert rowsPerTile == TILE16_ROWS and loadRows % rowsPerLoad == 0 and rowStep % rowsPerLoad == 0
+  secondShift = SWIZZLE_FP6_BLOCK_BYTES // chunkBytes - kernel["WavefrontSize"]
+  assert rowsPerTile == SWIZZLE_BLOCK_ROWS and loadRows % rowsPerLoad == 0 and rowStep % rowsPerLoad == 0
   assert secondShift == 32
 
   v = writer.vgprPool.checkOut(2, tag="_grComputeOffsetsPreShuffledFp6_v")
@@ -1846,11 +1845,9 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
   regList = tileInfo.localSubtilesRegister[regListIdx]
   useSgpr = regList.is_sgpr
 
-  isPreShuffledFp6 = tileInfo.isPreShuffledFp6
-  if isPreShuffledFp6:
-    assert int(tileInfo.mmaTileShape[1] * tileInfo.subtileShape[1]) == TILE16_K
-    # Past the 12-bit immediate the K step rides in soffset (Fp6KStepBytes).
-    offsetK = sId1 * TILE16_BYTES
+  if tileInfo.isPreShuffledFp6:
+    assert int(tileInfo.mmaTileShape[1] * tileInfo.subtileShape[1]) == SWIZZLE_FP6_BLOCK_K
+    offsetK = sId1 * SWIZZLE_FP6_BLOCK_BYTES
   else:
     offsetK = _globalKBytes(tileInfo, sId1)
     if tileInfo.isPreShuffled:
@@ -1900,7 +1897,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
       module.add(SAddU32(dst=sgpr(kWindowSoffset), src0=sgpr(kWindowSoffset),
                  src1=baseSoffset, comment="%s: + subtile-row M soffset" % tc))
   fp6StepSoffset = None
-  if isPreShuffledFp6 and offsetK > SWIZZLE_DTL_OFFSET12_MAX:
+  if tileInfo.isPreShuffledFp6 and offsetK > SWIZZLE_DTL_OFFSET12_MAX:
     fp6StepSoffset = sgpr("Fp6KStepBytes%s%u" % (tc, sId1))
   for i in range(tileInfo.numGRPerSubtile):
     if isTLU1:
