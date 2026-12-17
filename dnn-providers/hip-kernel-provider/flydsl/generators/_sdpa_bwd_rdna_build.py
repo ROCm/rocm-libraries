@@ -462,7 +462,9 @@ def geometry_of(built: cdna.Built) -> dict:
         "waves_per_eu": waves_per_eu,
         "block_threads": threads,
         "bias_stage_resolved": (
-            (knobs.bias_stage or "direct") if spec.cls == "bias" else "na"
+            (getattr(knobs, "bias_stage", None) or "direct")
+            if spec.cls == "bias"
+            else "na"
         ),
     }
 

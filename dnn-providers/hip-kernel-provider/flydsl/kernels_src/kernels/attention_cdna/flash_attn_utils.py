@@ -7813,10 +7813,17 @@ class DualwaveStoreHelper(DualwaveKernelContext):
 
     def _store_final_o_row(self, v_o, q_row):
         o_base = self._final_o_base(q_row)
-        row_live = q_row < self.seqlen_q_v if self.varlen_flags is not None else None
+        row_live = (
+            q_row < self.seqlen_q_v
+            if getattr(self, "varlen_flags", None) is not None
+            else None
+        )
         for dc in range_constexpr(self.traits.D_CHUNKS):
             for g in range_constexpr(2):
-                self._store_final_o_128(v_o, dc, g, o_base, row_live=row_live)
+                if row_live is not None:
+                    self._store_final_o_128(v_o, dc, g, o_base, row_live=row_live)
+                else:
+                    self._store_final_o_128(v_o, dc, g, o_base)
 
     def _store_splitk_partial_o_quad(
         self, v_o, dc, g, local_opart_row_base, opart_rsrc
