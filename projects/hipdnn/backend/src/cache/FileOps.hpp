@@ -152,13 +152,16 @@ FileError readAll(const FileHandle& file, uint64_t maxBytes, std::vector<uint8_t
 
 /// Renames @p from over @p to, replacing it atomically. On Windows a POSIX-semantics replacing
 /// rename, falling back to MoveFileExW where that is not supported. On Windows a sharing
-/// violation or access denied is BUSY: it comes from the destination (open by a reader, pending
-/// deletion), not from a read-only medium. READ_ONLY means the medium refused the write.
+/// violation or access denied means that another process holds one of the files open without
+/// delete sharing (an antivirus scanner or an indexer, often just after the file was written) or
+/// that the destination is pending deletion, not that the medium is read-only. Those are retried
+/// with the delays Git for Windows uses, about 0.1 s at most, and then reported as BUSY.
+/// READ_ONLY means the medium refused the write.
 FileError replaceFile(const std::filesystem::path& from, const std::filesystem::path& to) noexcept;
 
 /// Creates @p newName as a hard link to @p existing. EXISTS if @p newName exists; NOT_SUPPORTED
 /// if the file system has no hard links or the names are on different devices. Error mapping
-/// otherwise as for replaceFile().
+/// otherwise as for replaceFile(), without its retries.
 FileError linkFile(const std::filesystem::path& existing,
                    const std::filesystem::path& newName) noexcept;
 

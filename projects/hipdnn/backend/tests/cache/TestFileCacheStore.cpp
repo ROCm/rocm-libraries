@@ -1234,8 +1234,8 @@ TEST_F(TestFileCacheStore, ReplaceFailsCleanlyWhileAForeignReaderDeniesDeleteSha
             const auto foreign = openSharing(store.entryPath(address), share);
             ASSERT_TRUE(foreign.valid());
 
-            // A sharing violation is a failed write: no hang, no torn entry, no temp file, and
-            // the store stays writable.
+            // A sharing violation that outlasts replaceFile()'s retries is a failed write: no
+            // hang, no torn entry, no temp file, and the store stays writable.
             EXPECT_EQ(store.put(address, bytesOf("new value"), PutMode::REPLACE),
                       StoreStatus::FAILED);
             EXPECT_TRUE(filesEndingWith(_root, ".tmp").empty());
@@ -1248,6 +1248,41 @@ TEST_F(TestFileCacheStore, ReplaceFailsCleanlyWhileAForeignReaderDeniesDeleteSha
             }
         }
         EXPECT_EQ(store.put(address, bytesOf("new value"), PutMode::REPLACE), StoreStatus::OK);
+    }
+}
+
+TEST_F(TestFileCacheStore, ReplaceRetriesWhileAForeignHandleBrieflyDeniesDeleteSharing)
+{
+    // Antivirus scanners and indexers open a file just written for a moment, without delete
+    // sharing. A replace that meets such a handle on either file must succeed once it closes.
+    // The handle closes about 5 ms after the replace starts: after its first attempt, which
+    // follows at once, and well inside the retry window.
+    const auto source = _root / "source";
+    const auto destination = _root / "destination";
+    for(const bool holdSource : {false, true})
+    {
+        SCOPED_TRACE(holdSource ? "source held" : "destination held");
+        writeFile(destination, "old value");
+        writeFile(source, "new value");
+        auto foreign = openSharing(holdSource ? source : destination,
+                                   static_cast<DWORD>(FILE_SHARE_READ | FILE_SHARE_WRITE));
+        ASSERT_TRUE(foreign.valid());
+
+        std::thread scanner([&foreign] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            foreign.close();
+        });
+        const auto replaced = file_ops::replaceFile(source, destination);
+        scanner.join();
+
+        EXPECT_EQ(replaced, file_ops::FileError::OK);
+        EXPECT_FALSE(fs::exists(source));
+        file_ops::FileHandle reader;
+        ASSERT_EQ(file_ops::openForRead(destination, reader), file_ops::FileError::OK);
+        std::vector<uint8_t> out;
+        EXPECT_EQ(file_ops::readAll(reader, FileCacheStore::MAX_ENTRY_BYTES, out),
+                  file_ops::FileError::OK);
+        EXPECT_EQ(out, bytesOf("new value"));
     }
 }
 

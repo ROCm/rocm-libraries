@@ -251,6 +251,27 @@ bool isUnsupportedInfoClass(DWORD error) noexcept
            || error == ERROR_INVALID_FUNCTION;
 }
 
+/// True for the errors a rename gets while another process has one of its files open without
+/// delete sharing, as antivirus scanners and indexers do for a moment after a file is written,
+/// or while the destination waits, pending deletion, for its last handle to close. Both clear
+/// when the other process closes the file. Access denied can also last (a directory in the
+/// way); that costs one retry window. Git for Windows treats the same two errors as a file in
+/// use (is_file_in_use_error() in compat/mingw.c).
+bool isFileInUseError(DWORD error) noexcept
+{
+    return error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+}
+
+/// The sleeps, in milliseconds, before each retry of a replace that found a file in use.
+/// Sleep(0) first gives up the time slice so the other process can finish. The five retries ask
+/// for 71 ms of sleep in all; with the default 15.6 ms timer tick that is roughly 50 to 110 ms.
+/// A file held longer is a failed write, never a hang. Git for Windows retries renames on the
+/// same schedule, and its POSIX-semantics rename does so because "other applications may not
+/// set FILE_SHARE_DELETE":
+/// https://github.com/git/git/blob/2b8f67cf026274450a444a363100d33b45040298/compat/mingw.c#L243
+/// https://github.com/git/git/blob/2b8f67cf026274450a444a363100d33b45040298/compat/mingw.c#L2608
+constexpr std::array<DWORD, 5> REPLACE_RETRY_DELAYS_MS{0, 1, 10, 20, 40};
+
 HANDLE openForDelete(const std::filesystem::path& file) noexcept
 {
     std::wstring target;
@@ -316,6 +337,21 @@ DWORD posixRename(const std::filesystem::path& from, const std::filesystem::path
     const DWORD error = renamed ? ERROR_SUCCESS : GetLastError();
     CloseHandle(handle);
     return error;
+}
+
+/// The classic replacing move, where the POSIX-semantics rename is not supported. It fails with
+/// a sharing violation or access denied while any other handle holds @p to open, even one with
+/// delete sharing. Returns the Win32 error, or ERROR_SUCCESS.
+DWORD moveReplacing(const std::filesystem::path& from, const std::filesystem::path& to)
+{
+    const auto fromPath = extendedPath(from);
+    const auto toPath = extendedPath(to);
+    if(MoveFileExW(
+           fromPath.c_str(), toPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        return ERROR_SUCCESS;
+    }
+    return GetLastError();
 }
 
 } // namespace
@@ -509,43 +545,36 @@ FileError readAll(const FileHandle& file, uint64_t maxBytes, std::vector<uint8_t
 
 FileError replaceFile(const std::filesystem::path& from, const std::filesystem::path& to) noexcept
 {
-    DWORD error = ERROR_SUCCESS;
-    try
+    auto usePosixRename = true;
+    size_t retries = 0;
+    while(true)
     {
-        error = posixRename(from, to);
+        DWORD error = ERROR_SUCCESS;
+        try
+        {
+            error = usePosixRename ? posixRename(from, to) : moveReplacing(from, to);
+        }
+        catch(...)
+        {
+            return FileError::OTHER;
+        }
+        if(error == ERROR_SUCCESS)
+        {
+            return FileError::OK;
+        }
+        if(usePosixRename && isUnsupportedInfoClass(error))
+        {
+            // Older Windows, FAT and exFAT, some SMB servers.
+            usePosixRename = false;
+            continue;
+        }
+        if(!isFileInUseError(error) || retries == REPLACE_RETRY_DELAYS_MS.size())
+        {
+            return classifyTargetError(error);
+        }
+        Sleep(REPLACE_RETRY_DELAYS_MS[retries]);
+        ++retries;
     }
-    catch(...)
-    {
-        return FileError::OTHER;
-    }
-    if(error == ERROR_SUCCESS)
-    {
-        return FileError::OK;
-    }
-    if(!isUnsupportedInfoClass(error))
-    {
-        return classifyTargetError(error);
-    }
-    // Older Windows, FAT and exFAT, some SMB servers. This move fails with a sharing violation
-    // or access denied while a reader holds the destination open; both are BUSY, which the
-    // caller reports as a failed write.
-    std::wstring fromPath;
-    std::wstring toPath;
-    try
-    {
-        fromPath = extendedPath(from);
-        toPath = extendedPath(to);
-    }
-    catch(...)
-    {
-        return FileError::OTHER;
-    }
-    if(MoveFileExW(
-           fromPath.c_str(), toPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    {
-        return FileError::OK;
-    }
-    return classifyTargetError(GetLastError());
 }
 
 FileError linkFile(const std::filesystem::path& existing,

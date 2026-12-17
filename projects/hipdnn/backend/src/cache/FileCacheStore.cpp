@@ -531,9 +531,10 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
             markReadOnly();
             return StoreStatus::READ_ONLY;
         }
-        // Everything else, including BUSY (a Windows reader holding the entry open without
-        // delete sharing), is a failed write; the core decides whether an equivalent entry
-        // already there makes it harmless (§8.8).
+        // Everything else, including BUSY (on Windows, another process still holding the entry
+        // or the temp file open without delete sharing after replaceFile's retries), is a failed
+        // write; the core decides whether an equivalent entry already there makes it harmless
+        // (§8.8).
         return StoreStatus::FAILED;
     }
 
