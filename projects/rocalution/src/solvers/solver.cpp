@@ -475,26 +475,34 @@ namespace rocalution
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
-    double IterativeLinearSolver<OperatorType, VectorType, ValueType>::ComputeResidual_(
-        const VectorType& rhs, const VectorType& x, VectorType* residual, int pending)
+    ValueType IterativeLinearSolver<OperatorType, VectorType, ValueType>::ResidualNorm_(
+        const VectorType& residual, ResidualCheck check)
     {
-        this->op_->Apply(x, residual);
-        residual->ScaleAdd(static_cast<ValueType>(-1), rhs);
-        const double norm = std::abs(this->Norm_(*residual));
-
-        // Amax can skip NaNs. Check any proposed stop, including the iteration
-        // limit, and apparent zeros even before the minimum iteration count.
-        if(this->res_norm_type_ == 3 && (norm == 0 || this->iter_ctrl_.WouldStop(norm, pending)))
+        const ValueType norm = this->Norm_(residual);
+        // Always check initial and confirmation measurements. Amax can skip
+        // NaNs and return a finite value that would not itself trigger a stop.
+        if(this->res_norm_type_ == 3
+           && (check == CheckAlways || norm == ValueType(0)
+               || this->iter_ctrl_.WouldStop(std::abs(norm), 1)))
         {
             // Some backends return NaN directly. Otherwise a sum of finite
             // magnitudes can overflow, but cannot be NaN.
-            if(std::isnan(norm) || std::isnan(std::abs(residual->Asum())))
+            if(std::isnan(std::abs(norm)) || std::isnan(std::abs(residual.Asum())))
             {
                 this->index_ = -1;
-                return std::numeric_limits<double>::quiet_NaN();
+                return static_cast<ValueType>(std::numeric_limits<double>::quiet_NaN());
             }
         }
         return norm;
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
+    double IterativeLinearSolver<OperatorType, VectorType, ValueType>::ComputeResidual_(
+        const VectorType& rhs, const VectorType& x, VectorType* residual, ResidualCheck check)
+    {
+        this->op_->Apply(x, residual);
+        residual->ScaleAdd(static_cast<ValueType>(-1), rhs);
+        return std::abs(this->ResidualNorm_(*residual, check));
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
@@ -770,7 +778,7 @@ namespace rocalution
             this->op_->Apply(*x, &this->x_res_);
             this->x_res_.ScaleAdd(static_cast<ValueType>(-1), rhs);
 
-            ValueType res = this->Norm_(this->x_res_);
+            const ValueType res = this->ResidualNorm_(this->x_res_);
 
             if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
             {
@@ -786,7 +794,8 @@ namespace rocalution
                 // x = x + omega * x_old
                 x->AddScale(this->x_old_, this->omega_);
 
-                const double norm = this->ComputeResidual_(rhs, *x, &this->x_res_, 1);
+                const double norm
+                    = this->ComputeResidual_(rhs, *x, &this->x_res_, this->CheckOnStop);
                 if(this->iter_ctrl_.CheckResidual(norm, this->index_))
                 {
                     break;
@@ -853,7 +862,7 @@ namespace rocalution
             // x^(k+1) = x^k + omega * (rhs - Ax^k)
 
             // inital residual x_res = rhs
-            ValueType res = this->Norm_(rhs);
+            const ValueType res = this->ResidualNorm_(rhs);
 
             if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
             {
@@ -870,7 +879,8 @@ namespace rocalution
 
             while(true)
             {
-                const double norm = this->ComputeResidual_(rhs, *x, &this->x_res_, 1);
+                const double norm
+                    = this->ComputeResidual_(rhs, *x, &this->x_res_, this->CheckOnStop);
                 if(this->iter_ctrl_.CheckResidual(norm, this->index_))
                 {
                     break;

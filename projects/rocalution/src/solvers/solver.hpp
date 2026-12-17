@@ -404,13 +404,21 @@ namespace rocalution
         /** \brief Computes the vector norm */
         ValueType Norm_(const VectorType& vec);
 
-        /** \brief Recompute rhs - A x and its norm. Pass pending = 1 for a new
-         * iteration or 0 to recheck an already counted iteration.
-         */
+        // Only ordinary FixedPoint iterations can defer the extra Linf reduction.
+        enum ResidualCheck
+        {
+            CheckAlways,
+            CheckOnStop
+        };
+
+        /** \brief Measure a residual, checking for NaNs skipped by Amax. */
+        ValueType ResidualNorm_(const VectorType& residual, ResidualCheck check = CheckAlways);
+
+        /** \brief Recompute rhs - A x and measure its norm. */
         double ComputeResidual_(const VectorType& rhs,
                                 const VectorType& x,
                                 VectorType*       residual,
-                                int               pending);
+                                ResidualCheck     check = CheckAlways);
     };
 
     /** \ingroup solver_module

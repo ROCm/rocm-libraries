@@ -3243,10 +3243,13 @@ namespace
     class CopySolver : public rocalution::Solver<Operator, Vector<T>, T>
     {
     public:
+        int calls = 0;
+
         void Print(void) const override {}
 
         void Solve(const Vector<T>& rhs, Vector<T>* x) override
         {
+            ++calls;
             x->CopyFrom(rhs);
         }
 
@@ -3534,6 +3537,66 @@ TYPED_TEST(solver_breakdown, qmrcgstab_keeps_the_first_half_step_when_omega_is_z
         expect_near(out.x, Vec<T>{T(0.5), 0}, tol<T>());
         EXPECT_NEAR(out.residual, std::sqrt(0.5), tol<T>());
     }
+}
+
+TYPED_TEST(solvers, qmrcgstab_rejects_a_nonfinite_first_half_step_before_counting_it)
+{
+    using T = typename TypeParam::value_type;
+    // alpha = 1/d is finite, but the second component of r is -8/d.
+    // This gives tau1 = Inf * 0 even though eta1 is finite (zero).
+    const T d = std::numeric_limits<T>::min();
+    auto    A = this->make(from_dense(2, 2, Vec<T>{d, 0, 8, 1}));
+    for(bool precond : {false, true})
+    {
+        SCOPED_TRACE(precond);
+        CopySolver<T> identity;
+        QMRCGStab<T>  solver;
+        solver.Init(0, 0, 1e8, 1);
+        solver.RecordResidualHistory();
+        set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
+        const Outcome<T> out = solve(solver, *A, {1, 0}, {0, 0});
+        EXPECT_EQ(out.x, Vec<T>(2, 0));
+        EXPECT_EQ(out.status, 0);
+        EXPECT_EQ(out.iterations, 0);
+        EXPECT_EQ(out.residual, 1);
+        EXPECT_EQ(recorded_residuals(solver), std::vector<double>{1});
+        EXPECT_EQ(identity.calls, precond ? 1 : 0);
+    }
+}
+
+TYPED_TEST(solvers, qmrcgstab_checks_for_nan_on_every_infinity_norm_confirmation)
+{
+    using T    = typename TypeParam::value_type;
+    auto check = [&](const Csr<T>& ref, const Vec<T>& b, double rel) {
+        auto A = this->make(ref);
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(precond);
+            SCOPED_TRACE(rel);
+            CopySolver<T> identity;
+            QMRCGStab<T>  solver;
+            solver.Init(0, rel, 1e8, 10);
+            solver.SetResidualNorm(3);
+            set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
+            const Outcome<T> out = solve(solver, *A, b, Vec<T>(b.size(), 0));
+            EXPECT_EQ(out.iterations, 1);
+            EXPECT_EQ(out.status, 0);
+            EXPECT_TRUE(std::isnan(out.residual));
+            EXPECT_EQ(solver.GetAmaxResidualIndex(), -1);
+            // Forming v and t each requires one solve. Do not start another step.
+            EXPECT_EQ(identity.calls, precond ? 2 : 0);
+        }
+    };
+
+    // In both cases two entries of x overflow and A x contains Inf - Inf.
+    // Amax can skip the NaNs and return a finite value above the tolerance.
+    const T d = std::numeric_limits<T>::min();
+    // t.t underflows to zero, forcing confirmation after the first half-step.
+    check(from_dense(3, 3, Vec<T>{2 * d, 0, 0, 0, 2 * d, -d, 0, -d, 2 * d}), {1, 8, 8}, 0);
+    // The full-step estimate is below 0.5, but a finite component exceeds 0.5.
+    check(from_dense(4, 4, Vec<T>{2 * d, -d, 0, 0, 2 * d, -d, 0, 0, 0, 0, d, 1, 0, 0, d, 1}),
+          {8, 8, 1, 0},
+          1.0 / 16);
 }
 
 TYPED_TEST(solvers, qmrcgstab_keeps_the_half_step_when_the_direction_scale_overflows)
@@ -4058,6 +4121,7 @@ TYPED_TEST(solver_breakdown, linf_skips_extra_reductions_for_nonzero_norms_befor
     };
     struct Probe : FixedPoint<T>
     {
+        using Iterative<T>::CheckOnStop;
         using Iterative<T>::ComputeResidual_;
         using Iterative<T>::iter_ctrl_;
     };
@@ -4081,19 +4145,49 @@ TYPED_TEST(solver_breakdown, linf_skips_extra_reductions_for_nonzero_norms_befor
         SCOPED_TRACE(step);
         const double expected = std::ldexp(1.0, -step);
         x->SetValues(T(1 - expected));
-        const double norm = solver.ComputeResidual_(*b, *x, &residual, 1);
+        residual.sums     = 0;
+        const double norm = solver.ComputeResidual_(*b, *x, &residual, Probe::CheckOnStop);
         EXPECT_EQ(norm, expected);
         EXPECT_EQ(residual.sums, step == 4 ? 1 : 0);
         EXPECT_EQ(solver.iter_ctrl_.CheckResidual(norm), step == 4);
 
-        // Rechecking step three must not borrow step four's eligibility.
-        if(step >= 3)
-        {
-            EXPECT_EQ(solver.ComputeResidual_(*b, *x, &residual, 0), expected);
-            EXPECT_EQ(residual.sums, step == 4 ? 2 : 0);
-        }
+        // A confirmation must check for NaNs even before the minimum.
+        EXPECT_EQ(solver.ComputeResidual_(*b, *x, &residual), expected);
+        EXPECT_EQ(residual.sums, step == 4 ? 2 : 1);
     }
     EXPECT_EQ(solver.GetSolverStatus(), 2);
+}
+
+TYPED_TEST(solvers, fixed_point_and_qmrcgstab_reject_nan_in_the_initial_infinity_norm)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(diagonal(Vec<T>{1, 1}));
+    auto b  = make_local_vector(*A, Vec<T>{std::numeric_limits<T>::quiet_NaN(), 0});
+    for(const Method<T>& m : {fixed_point<T>(), method<QMRCGStab<T>>("QMRCGStab")})
+    {
+        for(bool precond : {false, true})
+        {
+            if(m.needs_preconditioner && !precond)
+            {
+                continue;
+            }
+            SCOPED_TRACE(m.name);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            auto          solver = m.make();
+            solver->Init(0, 0, 1e8, 2, 4);
+            solver->SetResidualNorm(3);
+            set_up(*solver, m, *A, precond ? &identity : nullptr);
+            auto x = make_local_vector(*A, Vec<T>{1, 2});
+            solver->SolveZeroSol(*b, x.get());
+            EXPECT_EQ(values_of(*x), Vec<T>(2, 0));
+            EXPECT_EQ(solver->GetIterationCount(), 0);
+            EXPECT_EQ(solver->GetSolverStatus(), 0);
+            EXPECT_TRUE(std::isnan(solver->GetCurrentResidual()));
+            EXPECT_EQ(solver->GetAmaxResidualIndex(), -1);
+            EXPECT_EQ(identity.calls, 0);
+        }
+    }
 }
 
 TYPED_TEST(solvers, fixed_point_does_not_accept_a_nan_residual_in_the_infinity_norm)
@@ -4128,6 +4222,16 @@ TYPED_TEST(solvers, fixed_point_does_not_accept_a_nan_residual_in_the_infinity_n
         EXPECT_TRUE(std::isnan(solver.GetCurrentResidual()));
         EXPECT_EQ(solver.GetAmaxResidualIndex(), -1);
         EXPECT_EQ(jacobi.calls, 1);
+
+        // The same residual is now the initial residual, even for a mixed
+        // vector whose finite component exceeds the absolute tolerance.
+        solver.Solve(*b, x.get());
+        EXPECT_EQ(solver.GetSolverStatus(), 0);
+        EXPECT_EQ(solver.GetIterationCount(), 0);
+        EXPECT_TRUE(std::isnan(solver.GetCurrentResidual()));
+        EXPECT_EQ(solver.GetAmaxResidualIndex(), -1);
+        EXPECT_EQ(jacobi.calls, 1);
+
         jacobi.calls = 0;
         solver.SolveZeroSol(*b, x.get());
         EXPECT_EQ(solver.GetSolverStatus(), 0);

@@ -249,7 +249,7 @@ namespace rocalution
                                                                             const VectorType& x)
     {
         // Use t so that a rejected estimate leaves r0 and r intact.
-        const double norm = this->ComputeResidual_(rhs, x, &this->t_, 1);
+        const double norm = this->ComputeResidual_(rhs, x, &this->t_);
         return this->iter_ctrl_.CheckResidual(norm, this->index_);
     }
 
@@ -307,7 +307,7 @@ namespace rocalution
         r->CopyFrom(*r0);
 
         // initial residual
-        tau2            = this->Norm_(*r0);
+        tau2            = this->ResidualNorm_(*r0);
         double res_norm = std::abs(tau2);
 
         if(this->iter_ctrl_.InitResidual(res_norm, this->index_) == false)
@@ -397,7 +397,8 @@ namespace rocalution
 
             // d = p + theta2 * theta2 * eta2 / alpha * d
             const ValueType scale1 = theta2sq * eta2 / alpha;
-            if(!rocalution_is_finite(scale1) || !rocalution_is_finite(eta1))
+            if(!rocalution_is_finite(tau1) || !rocalution_is_finite(scale1)
+               || !rocalution_is_finite(eta1))
             {
                 LOG_INFO("QMRCGStab breakdown in the first direction update");
                 break;
@@ -466,7 +467,7 @@ namespace rocalution
         // All breaks precede the next update, so a confirmed residual is still current.
         if(!residual_confirmed)
         {
-            res_norm = this->ComputeResidual_(rhs, *x, t, 0);
+            res_norm = this->ComputeResidual_(rhs, *x, t);
             this->iter_ctrl_.ConfirmResidual(res_norm, this->index_);
         }
 
@@ -508,7 +509,7 @@ namespace rocalution
         r->CopyFrom(*r0);
 
         // initial residual
-        tau2            = this->Norm_(*r0);
+        tau2            = this->ResidualNorm_(*r0);
         double res_norm = std::abs(tau2);
 
         if(this->iter_ctrl_.InitResidual(res_norm, this->index_) == false)
@@ -603,7 +604,8 @@ namespace rocalution
 
             // d = p + theta2 * theta2 * eta2 / alpha * d
             const ValueType scale1 = theta2sq * eta2 / alpha;
-            if(!rocalution_is_finite(scale1) || !rocalution_is_finite(eta1))
+            if(!rocalution_is_finite(tau1) || !rocalution_is_finite(scale1)
+               || !rocalution_is_finite(eta1))
             {
                 LOG_INFO("QMRCGStab breakdown in the first direction update");
                 break;
@@ -675,7 +677,7 @@ namespace rocalution
         // All breaks precede the next update, so a confirmed residual is still current.
         if(!residual_confirmed)
         {
-            res_norm = this->ComputeResidual_(rhs, *x, t, 0);
+            res_norm = this->ComputeResidual_(rhs, *x, t);
             this->iter_ctrl_.ConfirmResidual(res_norm, this->index_);
         }
 
