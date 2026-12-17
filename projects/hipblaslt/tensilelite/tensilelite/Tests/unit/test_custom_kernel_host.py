@@ -1,17 +1,20 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Host-side custom-kernel plumbing coverage: the pure/near-pure helpers the
-custom-kernel path adds across Solution, Naming, BenchmarkProblems, and the
-Toolchain assembler.
+"""Host-side custom-kernel coverage across Solution, Naming, BenchmarkProblems,
+and the Toolchain assembler.
 
 These live in a direct ``Tests/unit`` module (not under ``characterization/``)
 so the coverage lane credits them against the changed source lines.
 """
 
+from copy import deepcopy
+from types import SimpleNamespace
+
 import pytest
 
 from tensilelite.BenchmarkProblems import _hashableProblemTypeKV
+from tensilelite.Common import IsaVersion
 from tensilelite.Common.DataType import DataType
 from tensilelite.Contractions import CustomKernel
 from tensilelite.Common.Utilities import deriveWaveParams
@@ -25,6 +28,83 @@ from tensilelite.SolutionStructs.Solution import (
 from tensilelite.Toolchain.Component import Assembler
 
 pytestmark = pytest.mark.unit
+
+
+# --------------------------------------------------------------------------- #
+# Solution constructor: handwritten descriptor reuse
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def handwritten_descriptor():
+    descriptor = _ck_state()["CustomKernel"]
+    descriptor.update(macrotile=[0, 0, 0], grid=["TilesX", "TilesY", "Batch"], args=[])
+    return descriptor
+
+
+def _construct_custom_kernel(descriptor, width=128, *, data_type="S", **over):
+    isa = IsaVersion(9, 4, 2)
+    config = {
+        "ISA": isa,
+        "CustomKernel": descriptor,
+        "MacroTile0": width,
+        "MacroTile1": 256,
+        "DepthU": 64,
+        "ProblemType": {"DataType": data_type},
+        **over,
+    }
+    return Solution(
+        config,
+        splitGSU=False,
+        printSolutionRejectionReason=True,
+        printIndexAssignmentInfo=False,
+        assembler=SimpleNamespace(code_object_version="5"),
+        isaInfoMap={isa: SimpleNamespace(asmCaps={"SupportedISA": True})},
+    )
+
+
+def test_solution_reuses_handwritten_descriptor_with_different_fallback_widths(handwritten_descriptor):
+    original = deepcopy(handwritten_descriptor)
+    widths = (128, 256)
+    solutions = [_construct_custom_kernel(handwritten_descriptor, width) for width in widths]
+
+    for solution, width in zip(solutions, widths):
+        assert solution["Valid"]
+        assert solution["MacroTile0"] == width
+        assert solution["CustomKernel"]["macrotile"] == [width, 256, 64]
+    assert handwritten_descriptor == original
+
+
+def test_solution_preserves_handwritten_descriptor_on_gsu_rejection_and_retry(handwritten_descriptor):
+    original = deepcopy(handwritten_descriptor)
+    with pytest.raises(RuntimeError, match="GlobalSplitU 4.*one GSU slice per tile"):
+        _construct_custom_kernel(handwritten_descriptor, 128, GlobalSplitU=4)
+    assert handwritten_descriptor == original
+
+    retry = _construct_custom_kernel(handwritten_descriptor, 256, GlobalSplitU=1)
+    assert retry["Valid"]
+    assert retry["MacroTile0"] == 256
+    assert retry["CustomKernel"]["macrotile"] == [256, 256, 64]
+    assert handwritten_descriptor == original
+
+
+def test_solution_sizes_handwritten_streamk_workspace_for_each_compute_type(handwritten_descriptor):
+    handwritten_descriptor.update(macrotile=[128, 256, 64], grid=["StreamKWithBatch", "One", "One"])
+    original = deepcopy(handwritten_descriptor)
+    solutions = [
+        _construct_custom_kernel(
+            handwritten_descriptor, data_type=data_type, TileProcessingStrategy="StreamK", StreamKAtomic=0
+        )
+        for data_type in ("S", "D")
+    ]
+
+    for solution, expected_bytes in zip(solutions, (4, 8)):
+        assert solution["Valid"]
+        assert solution["_GlobalAccumulation"] == "PartialsBuffer"
+        assert solution["_WorkspaceSizePerElemC"] == expected_bytes
+        assert solution["CustomKernel"]["workspaceType"] == "StreamKWithReduction"
+        assert solution["CustomKernel"]["workspaceSizePerElemC"] == expected_bytes
+    assert handwritten_descriptor == original
 
 
 # --------------------------------------------------------------------------- #

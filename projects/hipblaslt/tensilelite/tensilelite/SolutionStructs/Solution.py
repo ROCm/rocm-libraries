@@ -1260,6 +1260,9 @@ class Solution(collections.abc.Mapping):
         and self._state["CustomKernel"].get("name", "")
         and not self._state["CustomKernel"].get("generated", False))
     if isHandwrittenCustomKernel:
+      # The caller may reuse this descriptor. Derivation replaces the tile
+      # list and workspace fields, so only the mapping needs a private copy.
+      self._state["CustomKernel"] = dict(self._state["CustomKernel"])
       Solution._assignCustomKernelParameters(self._state)
       self._name = self._state["CustomKernel"]["name"]
       validateHostPreSwizzle128x4(self._state, True, printSolutionRejectionReason)
