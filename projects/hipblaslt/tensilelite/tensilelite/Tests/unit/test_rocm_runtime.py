@@ -792,6 +792,69 @@ def fresh_warnings(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("selection", "incompatible"),
+    [
+        ("override", None),
+        ("binding", None),
+        ("rocm", None),
+        ("local", None),
+        ("local", "rocm revision"),
+        ("local", "rocm version"),
+        ("override", "override revision"),
+        ("binding", "binding revision"),
+    ],
+)
+def test_local_client_fallback_preserves_runtime_precedence(
+    tmp_path, monkeypatch, selection, incompatible
+):
+    rocm_bin = tmp_path / "rocm" / "bin"
+    local = client_binding.built_client_path(tmp_path / "build_tmp")
+    clients = {
+        "override": tmp_path / "override",
+        "binding": tmp_path / "bound",
+        "rocm": rocm_bin / client_binding.client_executable_name(),
+        "local": local,
+    }
+    for kind, client in clients.items():
+        if kind == "rocm" and selection == "local" and incompatible is None:
+            continue
+        client.parent.mkdir(parents=True, exist_ok=True)
+        client.touch()
+
+    monkeypatch.delenv("TENSILELITE_CLIENT", raising=False)
+    if selection == "override":
+        monkeypatch.setenv("TENSILELITE_CLIENT", str(clients["override"]))
+    bound = clients["binding"] if selection in {"override", "binding"} else None
+    monkeypatch.setattr(client_binding, "read_binding", lambda _: bound)
+    monkeypatch.setattr(_runtime, "_client", None)
+    monkeypatch.setattr(_runtime, "current_installation", lambda: _package(tmp_path))
+    monkeypatch.setattr(
+        _runtime, "_installation", _rocm.SystemRocm(
+            path=rocm_bin.parent, version="7.2.4", source="test",
+            executable_search_paths=(rocm_bin,), identity_kind="base",
+        ),
+    )
+
+    def validate_client(path, _):
+        if incompatible:
+            kind, mismatch = incompatible.split()
+            if path == clients[kind]:
+                if mismatch == "revision":
+                    raise client_binding.ClientBindingError("incompatible source revision")
+                return "6.4.0 base"
+        assert path == clients[selection]
+        return "7.2.4 base"
+
+    monkeypatch.setattr(_runtime, "validate_client", validate_client)
+    monkeypatch.setattr(client_binding, "validate_client", validate_client)
+    if incompatible and selection != "local":
+        with pytest.raises(_rocm.TensileLiteRuntimeError, match="incompatible source revision"):
+            _runtime.client_executable(fallback=local)
+    else:
+        assert _runtime.client_executable(fallback=local) == clients[selection]
+
+
+@pytest.mark.parametrize(
     ("build_rocm", "selected", "kind"),
     [
         ("7.12.0 full", "7.12.0", "full"),
