@@ -2021,7 +2021,7 @@ def test_a_schedule_that_cannot_serve_the_scheme_is_not_a_register_limit():
 
 # ---------------------------------------------------------------------------
 # The emitted order of a loop section is checked when the kernel is generated:
-# read, wait, fix-up, use (LogicalScheduler.checkScaleFixOrder).
+# read, wait, fix-up, use (FinalOrderRules.ScaleFixOrder, on the region alone).
 # ---------------------------------------------------------------------------
 def _order_items():
     """Instruction builders for a section with two scale registers (v3, v5), selector v9."""
@@ -2059,13 +2059,15 @@ def _order_items():
 
 
 def _order_check(names):
+    """The rule on one region as the generator checks it when the region is emitted: entered with nothing in flight."""
     from rocisa.code import Module
-    import tensilelite.Components.Subtile.LogicalScheduler as LS
+    from tensilelite.Components.Subtile.FinalOrderCheck import ENTRY_DRAINED, EmittedFlow, checkFinalOrder
+    from tensilelite.Components.Subtile.FinalOrderRules import ScaleFixOrder
     items = _order_items()
     module = Module("section")
     for name in names.split():
         module.add(items[name]())
-    LS.checkScaleFixOrder(module, {9}, "some_kernel: MAINLOOP_C0")
+    checkFinalOrder(EmittedFlow(module, name="MAINLOOP_C0", entry=ENTRY_DRAINED), [ScaleFixOrder({9})], kernel="some_kernel")
 
 
 @pytest.mark.parametrize("order", [

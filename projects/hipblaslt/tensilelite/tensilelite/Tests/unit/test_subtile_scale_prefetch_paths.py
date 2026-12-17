@@ -1,13 +1,13 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""LogicalScheduler.checkScalePrefetchPaths: a scale register read in one body and used in another.
+"""FinalOrderRules.ScalePrefetchPaths: a scale register read in one body and used in another.
 
 A dual-period MXFP8 kernel that prefetches its entry scales (even tiles, and
 odd tiles on "modtile" or on "perm" with 7 tiles or more) reads them in the
 tail of C1 for the next C0, seeds them in the preloop, and loads the next
-epoch in an exit body for its NLL.  The check follows every scale read over
-the control-flow graph of the preloop, the loop and the exits to its first
-consumer, and a register that a fix-up names on to its next read.
+epoch in an exit body for its NLL.  The rule follows every scale read over
+the paths of the preloop, the loop and the exits (FinalOrderCheck) to its
+first consumer, and a register that a fix-up names on to its next read.
 
 These tests pin, on instruction lists built by hand and on the final order of
 real kernels:
@@ -20,7 +20,7 @@ real kernels:
     source register as read and used once, both registers of a fix-up from
     one state of the scale buffer, and a read on every path into a fix-up;
   * that a path may not leave the module with a read in flight;
-  * that the check runs for every kernel that prefetches, even tiles
+  * that the rule runs for every kernel that prefetches, even tiles
     included, and refuses mutations of a real kernel with the path named;
   * that the loops of the fused-store arms are walked under their own
     names, that an indirect call leaves only a full drain, and that a
@@ -86,10 +86,11 @@ def _builders():
 
 
 def _check(spec, failures=None):
-    """Run the check on 'REGION: names | REGION: names ...'; a region named '-' is code between the regions.
+    """Run the rule on 'REGION: names | REGION: names ...'; a region named '-' is code between the regions.
     The reads named next* are the ones placed for the next epoch."""
     from rocisa.code import Module
-    from tensilelite.Components.Subtile.LogicalScheduler import checkScalePrefetchPaths
+    from tensilelite.Components.Subtile.FinalOrderCheck import EmittedFlow, checkFinalOrder
+    from tensilelite.Components.Subtile.FinalOrderRules import ScalePrefetchPaths
     build = _builders()
     top = Module("MainAndExitLoops")
     regions, nextEpoch = {}, []
@@ -105,8 +106,8 @@ def _check(spec, failures=None):
             target.add(inst)
             if item.startswith("next"):
                 nextEpoch.append(inst)
-    return checkScalePrefetchPaths(top, {_SELECTOR}, "some_kernel: scale prefetch (final order)", regions,
-                                   {id(inst) for inst in nextEpoch}, failures=failures)
+    rule = ScalePrefetchPaths({_SELECTOR}, {id(inst) for inst in nextEpoch}, failures=failures)
+    return checkFinalOrder(EmittedFlow(top, regions), [rule], kernel="some_kernel")["scalePrefetchPaths"]
 
 
 def _refused(spec, pattern):
@@ -183,7 +184,8 @@ def test_path_that_leaves_the_module_with_the_read_in_flight_is_refused():
 def test_a_body_of_any_name_is_walked():
     """The walk goes by instruction: a region the caller did not name is held to the same rules."""
     from rocisa.code import Module
-    from tensilelite.Components.Subtile.LogicalScheduler import checkScalePrefetchPaths
+    from tensilelite.Components.Subtile.FinalOrderCheck import EmittedFlow, checkFinalOrder
+    from tensilelite.Components.Subtile.FinalOrderRules import ScalePrefetchPaths
     from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
     build = _builders()
     top, loop, tail = Module("MainAndExitLoops"), Module("MAINLOOP_C1"), Module("SomeOtherBody")
@@ -193,7 +195,7 @@ def test_a_body_of_any_name_is_walked():
     top.add(loop)
     top.add(tail)
     with pytest.raises(OddScaleSchemeError, match=r"v3 is read before its read .* \[SomeOtherBody\] \(path: MAINLOOP_C1 -> SomeOtherBody\)"):
-        checkScalePrefetchPaths(top, {_SELECTOR}, "some_kernel", {id(loop): "MAINLOOP_C1"})
+        checkFinalOrder(EmittedFlow(top, {id(loop): "MAINLOOP_C1"}), [ScalePrefetchPaths({_SELECTOR})], kernel="some_kernel")
 
 
 def test_next_epoch_read_ahead_of_a_consumer_of_the_old_epoch_is_refused():
