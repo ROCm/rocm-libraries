@@ -130,7 +130,9 @@ def test_run_worker_flow_updates_config_and_timing(monkeypatch: pytest.MonkeyPat
     cfg.write_text("Device: 0\n", encoding="utf-8")
 
     monkeypatch.setattr(ocore, "list_optimization_configs", lambda _p, *_a: [str(cfg)])
-    monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *_a, **_k: None)
+    client = tmp_path / "build with spaces" / "tensilelite-client"
+    monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *_a, **_k: client)
+    monkeypatch.setenv("TENSILELITE_CLIENT", str(tmp_path / "other-client"))
     monkeypatch.setattr(ocore, "parse_devices", lambda d: list(d))
     state = {"n": 0}
 
@@ -149,7 +151,11 @@ def test_run_worker_flow_updates_config_and_timing(monkeypatch: pytest.MonkeyPat
         def __init__(self):
             self.returncode = 0
 
-    monkeypatch.setattr(ocore.subprocess, "Popen", lambda *a, **k: _Proc())
+    def popen(*_a, env, **_k):
+        assert env["TENSILELITE_CLIENT"] == str(client)
+        return _Proc()
+
+    monkeypatch.setattr(ocore.subprocess, "Popen", popen)
 
     class _Runner:
         def __init__(self, items, worker_impl, devices, n_slots, estimate_workload_fn, job_logger_fn, **_kw):

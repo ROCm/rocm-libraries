@@ -20,7 +20,7 @@ python3 scripts/config_generator.py [--hipblaslt PATH] [--config PATH] [--output
 - **`--verbose` / `-v`:** `0` = WARNING, `1` = INFO (default `1`).
 - **`--no-shell-scripts`:** emit YAML and config log only (skip per-entity `.sh` and `run_*_all.sh`).
 
-TensileLite is consumed through its installed Python package. When shell scripts are enabled (default), the driver may build and bind the TensileLite client via `geko.utils.build_tensilelite_client` (optional YAML key `BUILD_DIR` overrides the build directory). YAML-only runs (`write_shell_scripts=False`) skip the client build.
+Before running GEKO, [install TensileLite and rocisa](../../README.md#3-install-tensilelite-and-rocisa) in the active Python environment from the selected checkout. When shell scripts are enabled (default), GEKO builds or reuses the native client and pins its path in each generated script. YAML-only runs (`write_shell_scripts=False`) skip the client build. If you override `BUILD_DIR` or the output directory, place it outside the checkout or under a Git-ignored path so generated files don't change the source revision used by the build cache. Use different build directories for concurrent runs with different build inputs.
 
 ### Python API
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -148,6 +149,45 @@ def test_require_tensilelite_checkout_checks_package_identity(monkeypatch, tmp_p
             utils.require_tensilelite_checkout(tmp_path)
 
 
+@pytest.mark.parametrize("origin", ["local editable", "local wheel", "unknown", "other checkout"])
+def test_require_tuning_checkout_checks_known_rocisa_source(monkeypatch, tmp_path, origin):
+    monkeypatch.setattr(utils, "require_tensilelite_checkout", lambda _: None)
+    if origin == "unknown":
+        direct_url = None
+    else:
+        source = tmp_path / "tensilelite" / "rocisa"
+        if origin == "other checkout":
+            source = tmp_path / "other" / "tensilelite" / "rocisa"
+        direct_url = json.dumps({
+            "url": source.as_uri(), "dir_info": {"editable": True} if origin == "local editable" else {}
+        })
+    monkeypatch.setattr(
+        utils.metadata, "distribution", lambda _: SimpleNamespace(read_text=lambda _: direct_url)
+    )
+    if origin == "other checkout":
+        with pytest.raises(ImportError, match="using rocisa installed from"):
+            utils.require_tuning_checkout(tmp_path)
+    else:
+        utils.require_tuning_checkout(tmp_path)
+
+
+def test_client_cache_distinguishes_therock_nightlies(tmp_path):
+    source = Path(utils.__file__).resolve().parents[3] / "tensilelite"
+    if not (source / "tensilelite" / "_build_rocm.py").is_file():
+        pytest.skip("requires a TensileLite checkout next to GEKO")
+    (tmp_path / ".info").mkdir()
+    (tmp_path / ".info" / "version").write_text("7.12.0")
+    manifest = tmp_path / "share" / "therock" / "therock_manifest.json"
+    manifest.parent.mkdir(parents=True)
+    env = {**os.environ, "ROCM_PATH": str(tmp_path)}
+    manifest.write_text(json.dumps({"rocm_package_version": "7.12.0a20261216"}))
+    one = utils._client_build_key(source, "revision", "gfx942", env)
+    manifest.write_text(json.dumps({"rocm_package_version": "7.12.0a20261217"}))
+    two = utils._client_build_key(source, "revision", "gfx942", env)
+    assert one and "7.12.0a20261216 full" in one
+    assert two and "7.12.0a20261217 full" in two
+
+
 def test_build_tensilelite_client_raises_without_invoke(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     hip = tmp_path / "hip"
     (hip / "tensilelite").mkdir(parents=True)
@@ -172,6 +212,13 @@ def client_filename(request, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         return str(Path(cmd[-1]) / "tensilelite" / "client" / name) + "\n"
 
     monkeypatch.setattr(utils.subprocess, "check_output", _client_path)
+
+    def rocm_identity(cmd, **_):
+        assert Path(cmd[1]).name == "_build_rocm.py"
+        version = (Path(cmd[2]) / ".info" / "version").read_text()
+        return SimpleNamespace(returncode=0, stdout=f"{version} base\n")
+
+    monkeypatch.setattr(utils.subprocess, "run", rocm_identity)
     monkeypatch.setattr(
         utils, "require_tensilelite_checkout", lambda _: SimpleNamespace(source_revision="revision")
     )
@@ -221,7 +268,7 @@ def test_build_tensilelite_client_build_and_cached_paths(
         utils.sys.executable,
         "-m",
         "tensilelite_configure_client",
-        "--ensure-client",
+        "--check-client",
         str(client),
     ]
     assert [cmd for cmd, _, _ in calls] == [build, bind, bind]

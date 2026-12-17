@@ -265,6 +265,10 @@ For generator commands, `python -m tensilelite <command>` is equivalent to the
 installed launcher. If you used `--prebuilt-client`, bind the executable with
 `tensilelite-configure-client --client <path>` before running.
 
+For a single invocation, set `TENSILELITE_CLIENT` to an absolute executable
+path. It takes precedence over the saved binding and the ROCm default without
+changing either. TensileLite still validates the client's source and build ROCm.
+
 ## Verify Stinky instruction bytes in an ELF object
 
 The installed `tensilelite verify-stinky-elf-text kernel.s kernel.o` command

@@ -697,7 +697,7 @@ def test_run_optimize_requires_optimizations_dir(tmp_path: Path) -> None:
 
 
 def test_run_optimize_raises_for_no_completed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(pipeline, "require_tensilelite_checkout", lambda _: None)
+    monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"
@@ -746,10 +746,10 @@ def test_run_optimize_checks_installation_before_tuning(
     monkeypatch.setattr(pipeline.optim, "run", run)
     remove_codec(monkeypatch)
     if checkout_ok:
-        monkeypatch.setattr(pipeline, "require_tensilelite_checkout", lambda _: None)
+        monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     else:
         monkeypatch.setattr(
-            pipeline, "require_tensilelite_checkout", MagicMock(side_effect=ImportError("wrong checkout"))
+            pipeline, "require_tuning_checkout", MagicMock(side_effect=ImportError("wrong checkout"))
         )
 
     with pytest.raises(ImportError, match="needs the tensilelite package" if checkout_ok else "wrong checkout"):
@@ -760,7 +760,7 @@ def test_run_optimize_checks_installation_before_tuning(
 
 
 def test_run_optimize_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(pipeline, "require_tensilelite_checkout", lambda _: None)
+    monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"
@@ -795,7 +795,7 @@ def test_run_optimize_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch,
 
 
 def test_run_optimize_success_without_analysis_result(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(pipeline, "require_tensilelite_checkout", lambda _: None)
+    monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"
@@ -829,7 +829,7 @@ def test_run_optimize_success_without_analysis_result(monkeypatch: pytest.Monkey
 
 
 def test_run_optimize_skips_cleanup_when_not_needed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(pipeline, "require_tensilelite_checkout", lambda _: None)
+    monkeypatch.setattr(pipeline, "require_tuning_checkout", lambda _: None)
     hip = tmp_path / "hip"
     hip.mkdir()
     workdir = tmp_path / "w"

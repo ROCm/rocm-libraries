@@ -11,9 +11,12 @@ import subprocess
 import sys
 
 from datetime import datetime, timezone
+from importlib import metadata
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, List
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 if TYPE_CHECKING:
     from _tensilelite_client_binding import Installation
@@ -95,20 +98,44 @@ def require_tensilelite_checkout(hipblaslt_path: str | Path) -> Installation:
         raise ImportError(f"Cannot identify the active TensileLite installation. {exc} {hint}") from exc
 
 
+def require_tuning_checkout(hipblaslt_path: str | Path) -> None:
+    """Reject locally installed rocisa from another checkout before tuning."""
+    require_tensilelite_checkout(hipblaslt_path)
+    try:
+        direct_url = metadata.distribution("rocisa").read_text("direct_url.json")
+        origin = json.loads(direct_url) if direct_url is not None else {}
+        url = urlparse(origin["url"]) if "dir_info" in origin else None
+    except (metadata.PackageNotFoundError, OSError, UnicodeError, KeyError, TypeError, ValueError):
+        # Older and published wheels may not identify a source directory.
+        return
+    if url is not None and url.scheme == "file":
+        path = (f"//{url.netloc}" if url.netloc not in ("", "localhost") else "") + url.path
+        actual = Path(url2pathname(path)).resolve()
+        expected = (Path(hipblaslt_path) / "tensilelite" / "rocisa").resolve()
+        if actual != expected:
+            raise ImportError(
+                f"GEKO is using rocisa installed from {actual}, not {expected}. "
+                f'Reinstall it before starting GEKO: {sys.executable} -m pip install "{expected}"'
+            )
+
+
 def _client_build_key(
-    source_revision: str | None, gpu_targets: str | None, rocm_env: dict[str, str]
+    tensilelite_path: Path, source_revision: str | None, gpu_targets: str | None, rocm_env: dict[str, str]
 ) -> str | None:
     if source_revision is None or not gpu_targets or not rocm_env["ROCM_PATH"].strip():
         # An unknown source or auto-detected GPU may change on the next run.
         return None
-    root = Path(rocm_env["ROCM_PATH"]).expanduser().resolve()
-    try:
-        version = (root / ".info" / "version").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeError):
+    root = Path(rocm_env["ROCM_PATH"]).resolve()
+    result = subprocess.run(
+        [sys.executable, str(tensilelite_path / "tensilelite" / "_build_rocm.py"), str(root)],
+        capture_output=True,
+        text=True,
+        env=rocm_env,
+    )
+    identity = result.stdout.strip()
+    if result.returncode or not identity.endswith((" full", " base")):
         return None
-    if not version:
-        return None
-    return json.dumps([source_revision, str(root), version, gpu_targets])
+    return json.dumps([source_revision, str(root), identity, gpu_targets])
 
 
 def build_tensilelite_client(
@@ -116,7 +143,7 @@ def build_tensilelite_client(
     build_dir: str | Path | None = None,
     gpu_targets: str | None = None,
 ) -> Path:
-    """Build or reuse and bind the native client for the installed checkout.
+    """Build or reuse and validate the native client for the installed checkout.
 
     Args:
         hipblaslt_path (str | Path): Path to hipBLASLt installation directory.
@@ -162,12 +189,12 @@ def build_tensilelite_client(
         ).strip()
     )
     key_path = build_dir / "hash.txt"
-    build_key = _client_build_key(installation.source_revision, gpu_targets, rocm_env)
-    bind = [
+    build_key = _client_build_key(tensilelite_path, installation.source_revision, gpu_targets, rocm_env)
+    validate = [
         sys.executable,
         "-m",
         "tensilelite_configure_client",
-        "--ensure-client",
+        "--check-client",
         str(client_path),
     ]
     try:
@@ -176,7 +203,7 @@ def build_tensilelite_client(
         cached_key = None
     if build_key is not None and build_key == cached_key and client_path.is_file():
         try:
-            run_silent_command(bind, env=rocm_env)
+            run_silent_command(validate, env=rocm_env)
         except ValueError as exc:
             logger.warning("Cached TensileLite client failed validation; rebuilding: %s", exc)
         else:
@@ -191,7 +218,7 @@ def build_tensilelite_client(
     if gpu_targets:
         cmd.extend(["--gpu-targets", gpu_targets])
     run_silent_command(cmd, cwd=tensilelite_path, env=rocm_env)
-    run_silent_command(bind, env=rocm_env)
+    run_silent_command(validate, env=rocm_env)
     if build_key is not None:
         key_path.write_text(build_key, encoding="utf-8")
     return client_path

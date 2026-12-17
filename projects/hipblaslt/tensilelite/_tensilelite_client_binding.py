@@ -156,7 +156,10 @@ def selected_client(
     default_client: Callable[[], ClientCandidate],
     installation: Installation,
 ) -> ClientCandidate:
-    """Select the explicit client binding or delegate to default lookup."""
+    """Select a process override, an explicit binding, or the default client."""
+    override = os.environ.get("TENSILELITE_CLIENT")
+    if override is not None:
+        return ClientCandidate(Path(override), "TENSILELITE_CLIENT")
     configured = read_binding(installation)
     if configured is not None:
         return ClientCandidate(configured, "explicit TensileLite client binding")

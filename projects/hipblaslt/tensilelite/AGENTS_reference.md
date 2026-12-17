@@ -66,13 +66,16 @@ make co TENSILE_OUT=tensile-out ARCH="gfx1100" WAVE=32  # gfx11 explicit
 
 `scripts/memwatch.py` runs a command and samples RSS/PSS/USS of every process in
 its tree from `/proc` (parent, joblib workers, assembler, linker, bundler),
-reporting peaks per process class and per build phase. Put the complete
-"Device lib build command" printed by CMake after `--`, preserving its
-`cmake -E env` prefix, environment settings, and staged Python executable:
+reporting peaks per process class and per build phase. Run the build with
+`cmake --build <build-dir> --verbose` and look for the actual `create-library`
+invocation. The configure-time "Device lib build command" is a diagnostic: it
+can contain unevaluated CMake expressions and omit shell quoting. Wrap the
+generator invocation with memwatch, keeping its environment settings, staged
+Python, quoted arguments, and working directory:
 
 ```bash
-python scripts/memwatch.py --out mem.json --csv timeline.csv --log tcl.log -- \
-    cmake -E env ... /path/to/staged/python -m tensilelite create-library ...
+/path/to/python /path/to/scripts/memwatch.py --out mem.json --csv timeline.csv --log tcl.log -- \
+    cmake -E env ... "/path/to/staged python" -m tensilelite create-library ...
 ```
 
 Summed PSS is the number to compare: summed RSS double-counts pages shared

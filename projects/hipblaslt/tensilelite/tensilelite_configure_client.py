@@ -24,8 +24,14 @@ def configure(client: Path, *, ensure: bool = False) -> Path:
     installation = current_installation()
     client = Path(os.path.abspath(client.expanduser()))
     validate_client(client, installation)
-    if ensure and read_binding(installation) == client:
-        return client
+    if ensure:
+        try:
+            if read_binding(installation) == client:
+                return client
+        except ClientBindingError:
+            # The replacement has already been validated; a bad old binding
+            # does not prevent recovering it with an atomic rewrite.
+            pass
     destination = binding_path(installation)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -49,11 +55,14 @@ def main(argv: list[str] | None = None) -> int:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--client", type=Path, help="absolute tensilelite-client executable")
     action.add_argument("--ensure-client", type=Path, help=argparse.SUPPRESS)
+    action.add_argument("--check-client", type=Path, help=argparse.SUPPRESS)
     action.add_argument("--reset", action="store_true", help="remove this installation's binding")
     args = parser.parse_args(argv)
     try:
         if args.reset:
             reset()
+        elif args.check_client is not None:
+            validate_client(args.check_client, current_installation())
         else:
             configure(args.client or args.ensure_client, ensure=args.ensure_client is not None)
     except ClientBindingError as exc:

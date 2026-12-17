@@ -286,7 +286,7 @@ def run(
         logger.info("No optimizations to run")
         return
 
-    build_tensilelite_client(
+    client_path = build_tensilelite_client(
         hipblaslt_path,
         build_dir=client_build_dir,
         gpu_targets=_gpu_targets_from_configs(configs),
@@ -342,6 +342,7 @@ def run(
             tuning_config = yaml.safe_load(content)
             env = os.environ.copy()
             env.update(runtime_env((tuning_config.get("LibraryLogic") or {}).get("ArchitectureName")))
+            env["TENSILELITE_CLIENT"] = str(client_path)
             cu_count = HARDWARE_MAP.get(tuning_config.get("Backend", {}).get("Arch"), {}).get("CUs")
             if cu_count is not None:
                 env["CU"] = str(cu_count)

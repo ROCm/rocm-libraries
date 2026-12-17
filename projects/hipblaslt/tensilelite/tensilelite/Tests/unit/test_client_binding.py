@@ -353,6 +353,36 @@ def test_ensure_revalidates_an_unchanged_client(tmp_path, monkeypatch):
     assert validated == [(client, installation)]
 
 
+def test_ensure_repairs_a_malformed_binding(tmp_path, monkeypatch):
+    monkeypatch.setattr(binding, "user_root", lambda: tmp_path / "home")
+    installation = _installation(tmp_path)
+    path = binding.binding_path(installation)
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+    client = tmp_path / "client"
+    monkeypatch.setattr(configure_client, "current_installation", lambda: installation)
+    monkeypatch.setattr(configure_client, "validate_client", lambda *_: None)
+
+    assert configure_client.configure(client, ensure=True) == client
+    assert binding.read_binding(installation) == client
+
+
+def test_check_client_does_not_read_or_update_binding(tmp_path, monkeypatch):
+    monkeypatch.setattr(binding, "user_root", lambda: tmp_path / "home")
+    installation = _installation(tmp_path)
+    client = tmp_path / "client"
+    path = binding.binding_path(installation)
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+    validated = []
+    monkeypatch.setattr(configure_client, "current_installation", lambda: installation)
+    monkeypatch.setattr(configure_client, "validate_client", lambda *args: validated.append(args))
+
+    assert configure_client.main(["--check-client", str(client)]) == 0
+    assert validated == [(client, installation)]
+    assert path.read_text(encoding="utf-8") == "{"
+
+
 def test_ensure_rejects_a_stale_client_at_the_unchanged_path(tmp_path, monkeypatch):
     installation = _installation(tmp_path)
     client = (tmp_path / "client").absolute()
@@ -397,6 +427,24 @@ def test_configured_binding_is_exclusive_even_when_missing(tmp_path, monkeypatch
     selected = binding.selected_client(default_client, installation)
 
     assert selected == binding.ClientCandidate(configured, "explicit TensileLite client binding")
+
+
+def test_process_client_override_ignores_saved_binding(tmp_path, monkeypatch):
+    monkeypatch.setattr(binding, "user_root", lambda: tmp_path / "home")
+    installation = _installation(tmp_path)
+    path = binding.binding_path(installation)
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+    client = tmp_path / "a different client"
+    monkeypatch.setenv("TENSILELITE_CLIENT", str(client))
+
+    def default_client():
+        pytest.fail("the process override must take precedence over defaults")
+
+    assert binding.selected_client(default_client, installation) == binding.ClientCandidate(
+        client, "TENSILELITE_CLIENT"
+    )
+    assert path.read_text(encoding="utf-8") == "{"
 
 
 @pytest.mark.parametrize(

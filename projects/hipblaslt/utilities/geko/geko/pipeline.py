@@ -32,7 +32,7 @@ from geko.config_generator.constants import VALID_BACKENDS
 from geko.constants import SUPPORTED_ARCH, canonical_arch
 from geko.library.uid_uniqueness import require_solution_id_gen
 from geko.schemas import GemmConfig, RunState
-from geko.utils import parse_devices, require_tensilelite_checkout
+from geko.utils import parse_devices, require_tuning_checkout
 
 
 def _prepare_workflow_context(
@@ -551,7 +551,7 @@ def run_optimize(
     if not input_dir.is_dir():
         raise FileNotFoundError(f"Optimizations directory not found: {input_dir}")
 
-    require_tensilelite_checkout(hipblaslt_path)
+    require_tuning_checkout(hipblaslt_path)
     require_solution_id_gen()
 
     _set_log_level(verbose)

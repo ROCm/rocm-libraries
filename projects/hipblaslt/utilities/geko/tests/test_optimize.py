@@ -69,7 +69,7 @@ class TestPipelineFast:
 
     def test_main_completes_with_mocks(self, tmp_path, monkeypatch):
         """Full control-flow: validation, state flags, mocked run → merge → analyze."""
-        monkeypatch.setattr(pipeline_mod, "require_tensilelite_checkout", lambda _: None)
+        monkeypatch.setattr(pipeline_mod, "require_tuning_checkout", lambda _: None)
         install_codec(monkeypatch)
         hip = tmp_path / "hipblaslt_stub"
         hip.mkdir()

@@ -275,6 +275,10 @@ the native build inputs; GEKO checks that it matches the editable TensileLite
 installation. Use a separate environment for each checkout you tune, or
 reinstall both packages before switching checkouts.
 
+Keep the GEKO working and client build directories outside the checkout or
+under Git-ignored paths so generated files don't invalidate the client cache.
+Concurrent runs with different build inputs should use separate build directories.
+
 ### 4. Install GEKO Framework
 
 GEKO uses a `pyproject.toml` build, `tox.ini` for test environments, and a

@@ -302,19 +302,15 @@ def write_run_script(
             (geko.constants.runtime_env), set on the command line.
     """
     command = "tensilelite run"
-    environment = ""
+    env_prefix = ''.join(f'{name}={value} ' for name, value in (extra_env or {}).items())
     if client_path:
         client = Path(client_path).resolve()
         python = shell_word(sys.executable)
-        environment = (
-            f"{python} -m tensilelite_configure_client --ensure-client "
-            f"{shell_word(client)} && "
-        )
+        env_prefix += f"TENSILELITE_CLIENT={shell_word(client)} "
         command = f"{python} -m tensilelite run"
 
-    env_prefix = ''.join(f'{name}={value} ' for name, value in (extra_env or {}).items())
     run_command = (
-        f'{environment}{env_prefix}{command} $YAML $WORK_DIR 2>&1 | tee $OUT'
+        f'{env_prefix}{command} $YAML $WORK_DIR 2>&1 | tee $OUT'
     )
 
     content = _RUN_SCRIPT_TEMPLATE.format(
