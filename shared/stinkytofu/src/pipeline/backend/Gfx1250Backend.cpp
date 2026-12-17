@@ -119,7 +119,12 @@ void addGfx1250RegionPasses(PassManager& pm, const StinkyAsmModule& module, OptL
         pm.addPass(createGirFrameEdgeCheckPass(module));
         // Observe ends here. Scheduling, dependencies, barrier pairing and waits all change
         // once a contract is present, so it is gone before any of them runs.
-        if (girFrameMode == GirFrameMode::Observe) pm.addPass(createGirFrameContractDropPass());
+        if (girFrameMode == GirFrameMode::Observe) {
+            // What the GIR passes would synchronize, next to the barriers the code already has.
+            if (!module.getModuleOptions().GirFrameDumpPath.empty())
+                pm.addPass(createGirFrameCoverageDumpPass(module));
+            pm.addPass(createGirFrameContractDropPass());
+        }
     }
     // Removal and insertion are separable: keeping the incoming waits lets a producer that already
     // derived them hand them over, and insertion CREDITS them (`observedWaitDrains`) rather than

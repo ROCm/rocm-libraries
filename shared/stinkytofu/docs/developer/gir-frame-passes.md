@@ -15,6 +15,7 @@ rotation and control-flow facts while instruction modifiers supply the accesses.
 | --- | --- |
 | `GirFrameContractImportPass`, `GirFrameContractDropPass` | `src/transforms/asm/GirFrameContractImportPass.cpp` |
 | `GirFrameEdgeCheckPass` | `src/transforms/asm/GirFrameEdgeCheckPass.cpp` |
+| `GirFrameDumpPass`, `GirFrameCoverageDumpPass` | `src/transforms/asm/GirFrameDumpPass.cpp` |
 | `GirFrameAnalysis` | `src/analysis/asm/GirFrameAnalysis.cpp` |
 | `GirFrameHazardAnalysis` | same file, `GirFrameHazardAnalysis::run` |
 | Split-fence window constraints | same file, `buildGirFenceWindowConstraints` |
@@ -36,7 +37,8 @@ STINKYTOFU_EXPORT std::unique_ptr<Pass> createGirFencePlacementPass();
 flowchart TD
   imp["GirFrameContractImportPass"] --> dump["GirFrameDumpPass (with GirFrameDumpPath)"]
   dump --> edge["GirFrameEdgeCheckPass"]
-  edge -->|Observe| drop["GirFrameContractDropPass, then the same passes as Off"]
+  edge -->|Observe| cover["GirFrameCoverageDumpPass (with GirFrameDumpPath)"]
+  cover --> drop["GirFrameContractDropPass, then the same passes as Off"]
   edge -->|Own| region["addGfx1250RegionPasses (peepholes, wait removal, ...)"]
   region --> fence["GirFencePlacementPass"]
   fence --> dep["StinkyBuildImplicitDependencyPass (barrier memory tokens)"]
@@ -57,6 +59,27 @@ not one of them is fatal under Own: a branch GIR has no edge for would otherwise
 leave the frame unchanged on that path. Under Observe it is a warning, since the
 contract is dropped before anything reads it. It runs after the dump so the dump
 is still written.
+
+`GirFrameCoverageDumpPass` runs under Observe only, after the edge check, when
+`GirFrameDumpPath` is set. It appends to the function's dump section what the
+GIR passes would synchronize next to what the code already does:
+
+- a `coverage` record for every cross-agent hazard, from
+  `buildGirPlanFenceCoverage` over the barriers the code holds: the barrier that
+  covers it on each path (`fences`, as `label:index`) and whether a path reaches
+  the consumer with none (`unfenced=1`);
+- a `raw-fence` record for every RAW publication point
+  `computeGirRawPlacementPlan` names (`tensor=1` when it would wait on the tensor
+  counter).
+
+```text
+coverage kind=RAW prod=10 cons=11 gap=1 storage=0 paths=1 unfenced=0 fences=loop:0
+raw-fence at=loop:2 tensor=1 action=11
+```
+
+It only reads the analyses and records no `GirFenceCoverage`, so the drop still
+leaves the kernel exactly as with Off. An uncovered cross-agent hazard means the
+frame and the kernel's own barriers disagree.
 
 Fence placement runs before wait insertion. `StinkyWaitCntInsertionPass` then
 emits register def-use waits and, with `girFrameWaits`, adds the GIR waits last
@@ -79,11 +102,11 @@ The `GirFrameMode` module option (`ModuleOptions::girFrameMode()`) selects one
 of three modes:
 
 - **Off** (0): no contract is imported.
-- **Observe** (1): the contract is imported, dumped and its edges checked, then
-  `GirFrameContractDropPass` removes it. A contract on the function changes
-  scheduler region cuts, DAG edges, barrier pairing and waits by its presence
-  alone, so nothing after the drop may see it, and the kernel comes out exactly
-  as with Off.
+- **Observe** (1): the contract is imported, dumped and its edges checked, its
+  coverage dumped, then `GirFrameContractDropPass` removes it. A contract on the
+  function changes scheduler region cuts, DAG edges, barrier pairing and waits
+  by its presence alone, so nothing after the drop may see it, and the kernel
+  comes out exactly as with Off.
 - **Own** (2): GIR owns LDS ordering, as below.
 
 TensileLite sets Own for UseLoopModel kernels and for the legacy 3-LDS TDM
