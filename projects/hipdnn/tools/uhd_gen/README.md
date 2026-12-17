@@ -126,11 +126,12 @@ as a contract break rather than as a better model.
 **The test is variance in this corpus, never the column's name.** A rule of the form
 "single-arch runs must not pass `device.*`" is wrong here:
 `GenericPlanBuilder::candidateFeatures` deliberately supports merging a sweep across
-several boards of one architecture, and gfx942 spans MI300X and MI325X, whose
-`total_global_mem`, `memory_clock_rate` and `peak_memory_bandwidth` genuinely differ. The
-8 `$device.*` fields `deviceFeatureValues` publishes therefore behave differently
-depending on what was collected: a single-board corpus loses all 8, and a corpus merged
-across those two boards keeps those 3 and loses the other 5.
+several boards or partition modes of one architecture, and gfx942 spans boards and partitions
+whose `total_global_mem`, `memory_clock_rate`, `peak_memory_bandwidth`, `clock_rate`,
+`l2_cache_size`, `xcd_count` and `physical_cu_count` genuinely differ. The
+13 `$device.*` fields `deviceFeatureValues` publishes therefore behave differently
+depending on what was collected: a single-board corpus loses all 13, and a corpus merged
+across those two boards keeps the ones that vary and loses the rest.
 
 Every drop is named with its value because constancy is measured against the corpus that
 was collected, and a CSV cannot tell two opposite situations apart. rocKE's attention

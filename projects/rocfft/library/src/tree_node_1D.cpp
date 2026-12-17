@@ -414,6 +414,8 @@ void CC1DNode::AssignParams_internal()
             }
             auto c2c_layout = data_set_t::full_range(
                 col2colPlan->length, col2col_strides, col2colPlan->batch, tmp);
+            c2c_layout.set_array_type(rocfft_array_type_complex_interleaved);
+            c2c_layout.set_precision(precision);
             for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
                 col2colPlan->blue->set_conv_buffer_layout(io, c2c_layout);
         }
@@ -449,8 +451,11 @@ void CC1DNode::AssignParams_internal()
                     row2col_strides[i] = tmp;
                     tmp *= lens[i];
                 }
-                row2colPlan->blue->set_conv_buffer_layout(
-                    io, data_set_t::full_range(lens, row2col_strides, row2colPlan->batch, tmp));
+                auto r2c_layout
+                    = data_set_t::full_range(lens, row2col_strides, row2colPlan->batch, tmp);
+                r2c_layout.set_array_type(rocfft_array_type_complex_interleaved);
+                r2c_layout.set_precision(precision);
+                row2colPlan->blue->set_conv_buffer_layout(io, std::move(r2c_layout));
             }
         }
     }

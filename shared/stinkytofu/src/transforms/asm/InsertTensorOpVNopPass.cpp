@@ -9,36 +9,10 @@
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
-#include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 
 namespace {
 using namespace stinkytofu;
-
-bool isVNop(const IRBase* node) {
-    const auto* inst = dyn_cast<StinkyInstruction>(node);
-    return inst != nullptr && inst->getUnifiedOpcode() == GFX::v_nop;
-}
-
-/// The next instruction to issue from \p it in \p bbIt on, in layout order: labels, other
-/// pseudo instructions and directives emit nothing. nullptr at the end of the function.
-const StinkyInstruction* nextIssued(Function& func, BasicBlockList::iterator bbIt,
-                                    IRList::iterator it) {
-    for (;;) {
-        for (; it != bbIt->end(); ++it) {
-            const auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
-            if (inst != nullptr && !isPseudoInst(inst)) return inst;
-        }
-        if (++bbIt == func.end()) return nullptr;
-        it = bbIt->begin();
-    }
-}
-
-/// The instructions after which the MI400 guide asks for a second v_nop.
-bool needsSecondVNop(const StinkyInstruction& inst) {
-    const auto op = inst.getUnifiedOpcode();
-    return op == GFX::s_wait_alu || op == GFX::s_delay_alu || op == GFX::s_set_vgpr_msb;
-}
 
 class InsertTensorOpVNopPass : public Pass {
    public:
@@ -53,26 +27,20 @@ class InsertTensorOpVNopPass : public Pass {
     }
 
     PreservedAnalyses run(Function& func, PassContext& passCtx, AnalysisManager& /*AM*/) override {
-        if (!passCtx.getHWModel().tensor.vNopAfterTensorOp) return PreservedAnalyses::all();
+        if (!passCtx.getAsmCapsConfig().requiresVNopAfterTensorOp) {
+            return PreservedAnalyses::all();
+        }
         const auto arch = passCtx.getGemmTileConfig().arch;
         const HwInstDesc* nopDesc =
             getMCIDByUOp(GFX::v_nop, getGfxArchID(arch[0], arch[1], arch[2]));
 
         bool changed = false;
-        // Inserts v_nop before \p pos and returns its position.
-        auto insertVNop = [&](BasicBlock& bb, IRList::iterator pos) {
-            changed = true;
-            return bb.insertIR(pos, IRBase::createIR<StinkyInstruction>(nopDesc));
-        };
-        for (auto bbIt = func.begin(); bbIt != func.end(); ++bbIt) {
-            BasicBlock& bb = *bbIt;
+        for (BasicBlock& bb : func) {
             for (auto it = bb.begin(); it != bb.end(); ++it) {
                 const auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
-                if (inst == nullptr || !isTensorOp(*inst)) continue;
-                ++it;
-                if (it == bb.end() || !isVNop(it.getNodePtr())) it = insertVNop(bb, it);
-                const StinkyInstruction* next = nextIssued(func, bbIt, std::next(it));
-                if (next != nullptr && needsSecondVNop(*next)) it = insertVNop(bb, std::next(it));
+                if (inst == nullptr || !tensorOpVNopPending(*inst)) continue;
+                it = bb.insertIR(std::next(it), IRBase::createIR<StinkyInstruction>(nopDesc));
+                changed = true;
             }
         }
         return changed ? preserveCFGAnalyses() : PreservedAnalyses::all();
@@ -83,6 +51,19 @@ char InsertTensorOpVNopPass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
+bool tensorOpVNopPending(const StinkyInstruction& inst) {
+    if (!isTensorOp(inst)) return false;
+    IRBase* next = inst.getNext();
+    const auto* nextInst = next != nullptr ? dyn_cast<StinkyInstruction>(next) : nullptr;
+    return nextInst == nullptr || nextInst->getUnifiedOpcode() != GFX::v_nop;
+}
+
+int trailingVNops(const StinkyInstruction& inst, const PassContext& passCtx) {
+    const bool pending =
+        passCtx.getAsmCapsConfig().requiresVNopAfterTensorOp && tensorOpVNopPending(inst);
+    return pending ? 1 : 0;
+}
+
 std::unique_ptr<Pass> createInsertTensorOpVNopPass() {
     return std::make_unique<InsertTensorOpVNopPass>();
 }

@@ -19,6 +19,7 @@ import sys
 import pytest
 import yaml
 
+from codegen_harness import canonicalize_asm, normalize_cluster_barrier_labels
 from config_harness import emit_kernels_from_config
 
 
@@ -82,11 +83,11 @@ def _config(fused=True, cls=True, extra=()):
 def _emit(tmp_path, config, name):
     path = tmp_path / name
     path.write_text(yaml.safe_dump(config))
-    results = emit_kernels_from_config(path, limit=1, arch="gfx1250")
+    results = emit_kernels_from_config(path, limit=1, arch="gfx1250", canonical=False)
     assert len(results) == 1
     _, assembly, error = results[0]
     assert error == 0
-    return assembly
+    return canonicalize_asm(normalize_cluster_barrier_labels(assembly))
 
 
 def _solution_module():
@@ -98,18 +99,14 @@ def _capability(monkeypatch, value):
     monkeypatch.setattr(_solution_module(), "_supportPureGemmArgBit", lambda state: value)
 
 
-# getUniqueNamePrefix labels end in a random 16-character suffix.
-_UNIQUE = re.compile(r"(?<=_)[A-Za-z0-9]{16}(?=_|:|$|\s)")
-
-
 def _code(asm):
-    """Instruction / label lines without comments, metadata and unique-label suffixes."""
+    """Instruction / label lines without comments and metadata."""
     out = []
     for line in asm.splitlines():
         line = line.split("//")[0].strip()
         if not line or line.startswith((".", "/*", "*")):
             continue
-        out.append(_UNIQUE.sub("U", line))
+        out.append(line)
     return out
 
 

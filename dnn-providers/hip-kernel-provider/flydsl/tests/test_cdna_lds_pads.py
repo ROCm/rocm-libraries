@@ -78,12 +78,19 @@ def test_the_plain_256_prefill_objects_stage_k_in_chunks_with_the_pads(
     ]
     assert plain, arch
     for instance in plain:
-        assert instance.knobs["k_chunk"] == 128, instance.name
-        assert instance.knobs["kv_gpfetch"] == 0, instance.name
-        assert (
-            build._lds_pads(build._as_built("sdpa_cdna", instance), arch) == {}
-        ), instance.name
-    # Each class, causal and not, in both dtypes; and the non-causal key-aligned build.
+        if instance.knobs.get("block_n", 64) == 32:
+            assert instance.knobs["k_chunk"] == 0, instance.name
+            assert instance.knobs["kv_gpfetch"] == 1, instance.name
+            assert (
+                build._lds_pads(build._as_built("sdpa_cdna", instance), arch)
+                == UNPADDED
+            ), instance.name
+        else:
+            assert instance.knobs["k_chunk"] == 128, instance.name
+            assert instance.knobs["kv_gpfetch"] == 0, instance.name
+            assert (
+                build._lds_pads(build._as_built("sdpa_cdna", instance), arch) == {}
+            ), instance.name
     classes = {(i.dtype, i.knobs["causal"], i.knobs["kv_align"]) for i in plain}
     assert classes == {
         (dtype, causal, align)
