@@ -31,8 +31,10 @@
 #include "twiddles.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <thread>
 
