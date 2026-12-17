@@ -37,6 +37,14 @@ namespace TensileLite
 {
     namespace Serialization
     {
+        // The serialized internalArgsSupport map. It also carries the persistent
+        // loop argument layout, which a solution takes only through Create().
+        struct InternalArgsSupportRecord
+        {
+            ContractionSolution::InternalArgsSupport support;
+            int                                      persistentLoopArgsVersion = 0;
+        };
+
         template <typename IO>
         struct MappingTraits<ContractionSolution, IO>
         {
@@ -51,7 +59,7 @@ namespace TensileLite
                 mapFields(io, s, true);
             }
 
-            static void mapFields(IO& io, ContractionSolution& s, bool mapDescriptor)
+            static void mapFields(IO& io, ContractionSolution& s, bool writing)
             {
                 iot::mapRequired(io, "name", s.solutionName);
                 iot::mapRequired(io, "kernelName", s.kernelName);
@@ -68,13 +76,16 @@ namespace TensileLite
                 iot::mapOptional(io, "linearModel", s.linearModel);
 
                 iot::mapRequired(io, "sizeMapping", s.sizeMapping);
-                if(mapDescriptor)
+                if(writing)
                 {
-                    // Only reached when writing: reads build the descriptor first, in Create().
+                    // Reads take these two first, for Create(). The mapping traits take a
+                    // mutable value, so the descriptor is copied rather than cast.
                     CustomKernel descriptor = s.getCustomKernel();
                     iot::mapOptional(io, "customKernel", descriptor);
+                    InternalArgsSupportRecord internalArgsSupport{
+                        s.internalArgsSupport, s.persistentLoopArgsVersion()};
+                    iot::mapRequired(io, "internalArgsSupport", internalArgsSupport);
                 }
-                iot::mapRequired(io, "internalArgsSupport", s.internalArgsSupport);
                 iot::mapRequired(io, "problemType", s.problemType);
             }
 
@@ -96,10 +107,11 @@ namespace TensileLite
                 CustomKernel descriptor;
                 iot::mapOptional(io, "customKernel", descriptor);
                 // Create() checks the descriptor's scheduling arguments against this version.
-                ContractionSolution::InternalArgsSupport internalArgsSupport;
-                iot::mapOptional(io, "internalArgsSupport", internalArgsSupport);
+                InternalArgsSupportRecord internalArgsSupport;
+                iot::mapRequired(io, "internalArgsSupport", internalArgsSupport);
                 auto solution = ContractionSolution::Create(
                     std::move(descriptor), internalArgsSupport.persistentLoopArgsVersion);
+                solution->internalArgsSupport = internalArgsSupport.support;
                 MappingTraits<ContractionSolution, IO>::mapFields(io, *solution, false);
                 // mapFields has read the problem type, which the checks need.
                 solution->validateKernelArgumentDescriptor();
@@ -293,13 +305,15 @@ namespace TensileLite
         };
 
         template <typename IO>
-        struct MappingTraits<ContractionSolution::InternalArgsSupport, IO>
+        struct MappingTraits<InternalArgsSupportRecord, IO>
         {
             using iot = IOTraits<IO>;
-            static void mapping(IO& io, ContractionSolution::InternalArgsSupport& s)
+            static void mapping(IO& io, InternalArgsSupportRecord& record)
             {
+                auto& s = record.support;
                 iot::mapRequired(io, "version", s.version);
-                iot::mapOptional(io, "persistentLoopArgsVersion", s.persistentLoopArgsVersion, 0);
+                iot::mapOptional(
+                    io, "persistentLoopArgsVersion", record.persistentLoopArgsVersion, 0);
                 iot::mapRequired(io, "gsu", s.gsu);
                 iot::mapRequired(io, "wgm", s.wgm);
                 iot::mapRequired(io, "staggerU", s.staggerU);

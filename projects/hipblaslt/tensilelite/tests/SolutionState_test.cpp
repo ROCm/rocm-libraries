@@ -499,7 +499,7 @@ TEST(SolutionState, RecordFromDerivedState)
     EXPECT_TRUE(size.BufferStore);
     EXPECT_FALSE(type.stochasticRounding);
 
-    EXPECT_EQ(solution->internalArgsSupport.persistentLoopArgsVersion, 0);
+    EXPECT_EQ(solution->persistentLoopArgsVersion(), 0);
     EXPECT_EQ(onlyDirect<Predicates::Contraction::SizeEqual>(solution->problemPredicate), nullptr);
 }
 
@@ -595,7 +595,7 @@ TEST(SolutionState, ClusterStreamKAcceptsPersistentLoopArgsVersion2)
     EXPECT_EQ(solution->sizeMapping.tileProcessingStrategy, TileProcessingStrategy::StreamK);
     EXPECT_EQ(solution->sizeMapping.workAssignment, StreamK::WorkAssignment::StaticGrid);
     EXPECT_EQ(solution->sizeMapping.clusterDim, TensileLite::dim3(2, 1, 1));
-    EXPECT_EQ(solution->internalArgsSupport.persistentLoopArgsVersion, 2);
+    EXPECT_EQ(solution->persistentLoopArgsVersion(), 2);
     EXPECT_EQ(solution->internalArgsSupport.version, 3);
 }
 
@@ -608,7 +608,7 @@ TEST(SolutionState, DataParallelAcceptsPersistentLoopArgsVersion1)
     auto solution                     = build(options);
     EXPECT_EQ(solution->sizeMapping.tileProcessingStrategy, TileProcessingStrategy::DataParallel);
     EXPECT_EQ(solution->sizeMapping.workAssignment, StreamK::WorkAssignment::StaticGrid);
-    EXPECT_EQ(solution->internalArgsSupport.persistentLoopArgsVersion, 1);
+    EXPECT_EQ(solution->persistentLoopArgsVersion(), 1);
     EXPECT_EQ(solution->internalArgsSupport.version, 3);
 }
 

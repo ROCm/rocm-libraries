@@ -1756,26 +1756,28 @@ namespace TensileLite
         }
 
         // Contractions.InternalArgsSupport.FromOriginalState.
-        ContractionSolution::InternalArgsSupport internalArgsSupportFromState(Dict const& d)
+        Serialization::InternalArgsSupportRecord internalArgsSupportFromState(Dict const& d)
         {
             auto isp    = d.dict("InternalSupportParams");
             bool useSFC = isp.truthy("UseSFC")
                           || (d.has("SpaceFillingAlgo") && !d["SpaceFillingAlgo"].list().empty());
-            ContractionSolution::InternalArgsSupport rv;
-            rv.version                   = isp.integer("KernArgsVersion");
+            Serialization::InternalArgsSupportRecord rv;
+            auto&                                    s = rv.support;
+
+            s.version                    = isp.integer("KernArgsVersion");
             rv.persistentLoopArgsVersion = isp.integer("PersistentLoopArgsVersion", 0);
-            rv.gsu                       = isp.truthy("SupportUserGSU");
-            rv.wgm                       = isp.truthy("SupportCustomWGM");
-            rv.staggerU                  = isp.truthy("SupportCustomStaggerU");
-            rv.perTileExtraIters         = isp.truthy("SupportStreamKPerTileExtraIters", false);
-            rv.arrivalFixup              = isp.truthy("SupportStreamKArrivalFixup", false);
-            rv.dynamicUnevenParts        = isp.truthy("SupportStreamKDynamicUnevenParts", false);
-            rv.dynamicParallel           = isp.truthy("SupportStreamKDynamicParallel", false);
-            rv.occupancyProbe            = isp.truthy("SupportOccupancyProbe", false);
-            rv.pureGemmArgBit            = isp.truthy("SupportPureGemmArgBit", false);
-            rv.groupedNativeArgs         = isp.truthy("SupportGroupedNativeArgs", false);
-            rv.useUniversalArgs          = isp.truthy("UseUniversalArgs");
-            rv.useSFC                    = useSFC;
+            s.gsu                        = isp.truthy("SupportUserGSU");
+            s.wgm                        = isp.truthy("SupportCustomWGM");
+            s.staggerU                   = isp.truthy("SupportCustomStaggerU");
+            s.perTileExtraIters          = isp.truthy("SupportStreamKPerTileExtraIters", false);
+            s.arrivalFixup               = isp.truthy("SupportStreamKArrivalFixup", false);
+            s.dynamicUnevenParts         = isp.truthy("SupportStreamKDynamicUnevenParts", false);
+            s.dynamicParallel            = isp.truthy("SupportStreamKDynamicParallel", false);
+            s.occupancyProbe             = isp.truthy("SupportOccupancyProbe", false);
+            s.pureGemmArgBit             = isp.truthy("SupportPureGemmArgBit", false);
+            s.groupedNativeArgs          = isp.truthy("SupportGroupedNativeArgs", false);
+            s.useUniversalArgs           = isp.truthy("UseUniversalArgs");
+            s.useSFC                     = useSFC;
             return rv;
         }
 
@@ -1840,11 +1842,9 @@ namespace TensileLite
         Dict d{Value(state, "")};
         // Create() checks the descriptor's scheduling arguments against this version.
         auto const internalArgsSupport = internalArgsSupportFromState(d);
-        auto       rv                  = d.has("CustomKernel")
-                                             ? ContractionSolution::Create(
-                                                   customKernelFromState(d["CustomKernel"]),
-                                                   internalArgsSupport.persistentLoopArgsVersion)
-                                             : std::make_shared<ContractionSolution>();
+        auto       rv                  = ContractionSolution::Create(
+            d.has("CustomKernel") ? customKernelFromState(d["CustomKernel"]) : CustomKernel{},
+            internalArgsSupport.persistentLoopArgsVersion);
 
         if(d.has("SolutionNameMin"))
             rv->solutionName = d.text("SolutionNameMin");
@@ -1872,7 +1872,7 @@ namespace TensileLite
 
         rv->sizeMapping = sizeMappingFromState(d, rv->sizeMapping);
 
-        rv->internalArgsSupport = internalArgsSupport;
+        rv->internalArgsSupport = internalArgsSupport.support;
         rv->validateKernelArgumentDescriptor();
 
         if(auto const* ideals = d.find("Ideals"))

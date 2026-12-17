@@ -3604,9 +3604,10 @@ namespace
     // obstacle helper, would otherwise dereference HipAMDGPU::analyticalHardware
     // on this mock.
     std::shared_ptr<TensileLite::ContractionSolution>
-        probeSolution(TensileLite::CustomKernel descriptor = {})
+        probeSolution(TensileLite::CustomKernel descriptor = {}, int persistentLoopArgsVersion = 0)
     {
-        auto solution = TensileLite::ContractionSolution::Create(std::move(descriptor));
+        auto solution = TensileLite::ContractionSolution::Create(
+            std::move(descriptor), persistentLoopArgsVersion);
         solution->kernelName                     = "row_uniformity_probe_kernel";
         solution->sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
         solution->sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
@@ -5264,11 +5265,11 @@ namespace
     std::shared_ptr<TensileLite::ContractionSolution>
         probeClusterSolution(const TensileLite::dim3& clusterDim)
     {
-        auto solution                                           = probeSolution();
-        solution->sizeMapping.clusterDim                        = clusterDim;
-        solution->sizeMapping.workspaceSizePerElemC             = 4;
-        solution->internalArgsSupport.version                   = 3;
-        solution->internalArgsSupport.persistentLoopArgsVersion = 2;
+        constexpr int clusterStreamKArgsVersion     = 2;
+        auto solution                               = probeSolution({}, clusterStreamKArgsVersion);
+        solution->sizeMapping.clusterDim            = clusterDim;
+        solution->sizeMapping.workspaceSizePerElemC = 4;
+        solution->internalArgsSupport.version       = 3;
         return solution;
     }
 

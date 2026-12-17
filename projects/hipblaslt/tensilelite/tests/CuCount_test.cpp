@@ -1376,7 +1376,8 @@ TEST_P(DataParallelLaunchLimitsTest, PackedGridFitsHipWorkItemLimit)
     auto const& [layoutVersion, param] = GetParam();
     auto hw = makeGfx950AnalyticalHardware();
     auto device = makeHipDeviceWithAnalytical(hw);
-    ContractionSolution solution;
+    auto solutionPtr = ContractionSolution::Create({}, layoutVersion);
+    auto& solution = *solutionPtr;
     // MI16x16x4 with MIWaveGroup=[2,2] derives this 32x32, 256-thread
     // geometry. The additional workgroup sizes check the HIP limit's scaling.
     initBenchStreamK5Solution(solution, TensileLite::dim3(32, 32, 1), 16);
@@ -1389,7 +1390,6 @@ TEST_P(DataParallelLaunchLimitsTest, PackedGridFitsHipWorkItemLimit)
     solution.sizeMapping.globalSplitU = 0;
     solution.sizeMapping.globalAccumulation = 0;
     solution.internalArgsSupport.version = 3;
-    solution.internalArgsSupport.persistentLoopArgsVersion = layoutVersion;
     solution.internalArgsSupport.useUniversalArgs = true;
 
     const size_t threads = threadsPerWorkGroup(solution);

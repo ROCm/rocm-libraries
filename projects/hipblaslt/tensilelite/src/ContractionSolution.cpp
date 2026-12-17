@@ -930,7 +930,7 @@ namespace TensileLite
         if(sizeMapping.isPersistentDataParallel())
         {
             const uint32_t itersPerTile = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
-            if(internalArgsSupport.persistentLoopArgsVersion == 1)
+            if(m_persistentLoopArgsVersion == 1)
             {
                 args.template append<uint32_t>("ItersPerTile", itersPerTile);
                 args.template append<uint32_t>("PersistentGrid", launch.grid);
@@ -2803,7 +2803,7 @@ namespace TensileLite
                                                  "] launches one GSU slice per tile"));
 
         bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
-        if(internalArgsSupport.persistentLoopArgsVersion == 1 && enableCluster)
+        if(m_persistentLoopArgsVersion == 1 && enableCluster)
         {
             // DataParallel version-1 cluster kernels fold hardware clusters into
             // cluster ranks. Match the generated-kernel launch.
@@ -3125,7 +3125,7 @@ namespace TensileLite
                     rv.args.append("alpha", inputs.alpha, problem.alphaType());
                     break;
                 case CustomArgSemantic::Beta:
-                    if(internalArgsSupport.persistentLoopArgsVersion == 1 && !problemType.useBeta)
+                    if(m_persistentLoopArgsVersion == 1 && !problemType.useBeta)
                         rv.args.append("beta", 0.0f, problem.betaType());
                     else
                         rv.args.append("beta", inputs.beta, problem.betaType());
@@ -4943,7 +4943,7 @@ namespace TensileLite
     void ContractionSolution::validatePersistentLoopArgsVersion() const
     {
         sizeMapping.validateExecutionPolicy();
-        const int version = internalArgsSupport.persistentLoopArgsVersion;
+        const int version = m_persistentLoopArgsVersion;
         const int outerVersion = internalArgsSupport.version;
         if(outerVersion < 0 || outerVersion > 3)
             throw std::runtime_error("Unsupported kernel argument protocol version");
@@ -5144,7 +5144,7 @@ namespace TensileLite
             solution = scanCustomKernelArgs(descriptor, persistentLoopArgsVersion);
         else
             solution = makeSolution(Generator::Shared);
-        solution->internalArgsSupport.persistentLoopArgsVersion = persistentLoopArgsVersion;
+        solution->m_persistentLoopArgsVersion = persistentLoopArgsVersion;
         solution->m_customKernel = std::move(descriptor);
         return solution;
     }
@@ -5159,7 +5159,7 @@ namespace TensileLite
         launch.tileProcessingStrategy = sizeMapping.tileProcessingStrategy;
         launch.workAssignment = sizeMapping.workAssignment;
         launch.effectiveWorkAssignment = sizeMapping.workAssignment;
-        launch.argsVersion = internalArgsSupport.persistentLoopArgsVersion;
+        launch.argsVersion = m_persistentLoopArgsVersion;
         if(!sizeMapping.isPersistent())
             return launch;
         // Retain the legacy DP tile count used by prediction and diagnostics;
@@ -6649,7 +6649,7 @@ namespace TensileLite
         sk.effectiveWorkAssignment = sizeMapping.hasDynamicAssignment() || effectiveDynamic
                                         ? StreamK::WorkAssignment::DynamicWorkQueue : StreamK::WorkAssignment::StaticGrid;
         sk.totalTiles = tiles;
-        sk.argsVersion = internalArgsSupport.persistentLoopArgsVersion;
+        sk.argsVersion = m_persistentLoopArgsVersion;
 
         if(StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic))
             sk.dynamicSplit = streamKDynamicDecomposition(problem, hardware, tiles);

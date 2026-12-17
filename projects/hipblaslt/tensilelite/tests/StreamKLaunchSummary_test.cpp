@@ -559,7 +559,6 @@ TEST_P(StreamKArgumentLayoutTest, PacksPartialWorkIntoKernelInvocation)
     solution.sizeMapping.workGroupMapping = 1;
     solution.sizeMapping.workGroupMappingXCC = 1;
     solution.internalArgsSupport.version = outerVersion;
-    solution.internalArgsSupport.persistentLoopArgsVersion = 0;
     solution.internalArgsSupport.useUniversalArgs = true;
 
     // Tree: 1056 tiles, eight K iterations each, grid 64. The two-tile
@@ -1245,7 +1244,6 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
             solution.sizeMapping.workGroupMapping = 1;
             solution.sizeMapping.workGroupMappingXCC = 1;
             solution.internalArgsSupport.version = 3;
-            solution.internalArgsSupport.persistentLoopArgsVersion = 1;
             solution.internalArgsSupport.useUniversalArgs = true;
         };
         CustomKernel descriptor;
