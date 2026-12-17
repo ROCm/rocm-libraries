@@ -28,11 +28,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "unit_test_common.hpp"
@@ -64,18 +66,32 @@ namespace rocalution_unit
     template <typename T>
     std::unique_ptr<rocalution::LocalMatrix<T>> make_coo_only_hyb(Backend b, int n, T value)
     {
-        const std::string file  = temp_file("rsio");
-        const int         index = 0;
-        if(!rocalution::write_matrix_hyb_rocsparseio<T, int>(
+        // RSIO reopens the file by name. Only clean up a name we reserved.
+        std::string file = temp_file("rsio.XXXXXX");
+        const int   fd   = ::mkstemp(file.data());
+        if(fd == -1)
+        {
+            return nullptr;
+        }
+        struct UnlinkOnExit
+        {
+            const std::string& path;
+            ~UnlinkOnExit()
+            {
+                EXPECT_EQ(::unlink(path.c_str()), 0);
+            }
+        } cleanup{file};
+
+        const int index = 0;
+        if(::close(fd) != 0
+           || !rocalution::write_matrix_hyb_rocsparseio<T, int>(
                n, n, 1, &index, &index, &value, 0, nullptr, nullptr, file.c_str()))
         {
-            std::remove(file.c_str());
             return nullptr;
         }
 
         auto A = std::make_unique<rocalution::LocalMatrix<T>>();
         A->ReadFileRSIO(file);
-        std::remove(file.c_str());
         if(b == Backend::Accelerator)
         {
             A->MoveToAccelerator();
