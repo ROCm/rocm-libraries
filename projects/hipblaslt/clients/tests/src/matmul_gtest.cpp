@@ -24,6 +24,7 @@
  *
  *******************************************************************************/
 #include "../../../library/src/amd_detail/rocblaslt/src/include/gemm_scheduling_for_test.hpp"
+#include "../../../library/src/amd_detail/rocblaslt/src/include/solution_lookup_miss_for_test.hpp"
 #include "hipBuffer.hpp"
 #include "hipblaslt/hipblaslt-ext.hpp"
 #include "hipblaslt_arguments.hpp"
@@ -1894,6 +1895,77 @@ namespace
 
     INSTANTIATE_TEST_SUITE_P(SingleAndGrouped, ClientScheduling, ::testing::Bool());
 
+    void checkHybridHeuristicBackfill(hipblasLtHandle_t       handle,
+                                      hipblasLtMatmulDesc_t   desc,
+                                      hipblasLtMatrixLayout_t a,
+                                      hipblasLtMatrixLayout_t b,
+                                      hipblasLtMatrixLayout_t cd,
+                                      uint64_t                workspaceBytes,
+                                      int                     requested)
+    {
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        const auto destroy = std::unique_ptr<std::remove_pointer_t<hipblasLtMatmulPreference_t>,
+                                             decltype(&hipblasLtMatmulPreferenceDestroy)>(
+            pref, hipblasLtMatmulPreferenceDestroy);
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &workspaceBytes,
+                                                        sizeof(workspaceBytes)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        // Force only the ranked lookup to miss. The real size-independent
+        // catalog and the production top-up path still handle every result.
+        struct RankedMiss
+        {
+            RankedMiss()
+            {
+                rocblaslt_testing_set_solution_lookup_miss_for_test(
+                    rocblaslt_testing_solution_lookup_miss_ranked);
+            }
+            ~RankedMiss()
+            {
+                rocblaslt_testing_set_solution_lookup_miss_for_test(
+                    rocblaslt_testing_solution_lookup_miss_none);
+            }
+        } rankedMiss;
+        const float alpha = 1, beta = 0;
+        for(const int32_t mode :
+            {HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF, HIPBLASLT_STREAMK_TILE_SCHEDULING_ON})
+        {
+            SCOPED_TRACE(mode);
+            ASSERT_EQ(
+                hipblasLtMatmulDescSetAttribute(
+                    desc, HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT, &mode, sizeof(mode)),
+                HIPBLAS_STATUS_SUCCESS);
+            std::vector<hipblasLtMatmulHeuristicResult_t> results(requested);
+            int                                           count = 0;
+            ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                          handle, desc, a, b, cd, cd, pref, requested, results.data(), &count),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_GT(count, 0) << "backfill must still return a supported algorithm";
+            ASSERT_LT(count, requested) << "check the entire size-independent result list";
+            bool foundHybrid = false;
+            for(int i = 0; i < count; ++i)
+            {
+                auto&      algo = results[i].algo;
+                const auto name = hipblaslt_ext::getKernelNameFromAlgo(handle, algo);
+                foundHybrid |= name.find("_WAH_") != std::string::npos;
+                if(mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON)
+                {
+                    EXPECT_EQ(name.find("_WAH_"), std::string::npos) << name;
+                    size_t workspace = 0;
+                    EXPECT_EQ(hipblaslt_ext::matmulIsAlgoSupported(
+                                  handle, desc, &alpha, a, b, &beta, cd, cd, algo, workspace),
+                              HIPBLAS_STATUS_SUCCESS)
+                        << name;
+                }
+            }
+            if(mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF)
+                EXPECT_TRUE(foundHybrid) << "backfill must see a Hybrid candidate in static mode";
+        }
+    }
+
     void checkHybridScheduling(hipDeviceProp_t const& properties,
                                int                    device,
                                bool                   mockMismatch,
@@ -2016,6 +2088,8 @@ namespace
                                       workspaceBytes,
                                       nullptr),
                       HIPBLAS_STATUS_INVALID_VALUE);
+            checkHybridHeuristicBackfill(
+                handle, desc, a, b, cd, workspaceBytes, static_cast<int>(algorithms.size()) + 1);
         }
         if(autoMode)
         {
