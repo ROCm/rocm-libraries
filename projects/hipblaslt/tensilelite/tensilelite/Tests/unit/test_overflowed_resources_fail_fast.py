@@ -44,6 +44,7 @@ def _writer(vgprs=128, forceGenerateKernel=False, printSolutionRejectionReason=F
         overflowPendingRA=0,
         postLoopStoreInNll=False,
         plsinDropsOnRegisterOverflow=False,
+        dtvaExitsOnRegisterOverflow=False,
         invalidLSUCode=False,
         doubleVgpr=False,
         kernelName="KernelUnderTest",

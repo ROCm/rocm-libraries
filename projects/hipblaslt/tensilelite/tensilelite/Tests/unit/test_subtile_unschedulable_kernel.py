@@ -153,3 +153,30 @@ def test_direct_to_vgpr_a_that_does_not_fit_is_dropped(restoreGlobals, monkeypat
     assert _codegenResult(**kwargs).err == 0
     monkeypatch.setattr(LogicalScheduler, "getNumVgpr", lambda *args, **kwargs: 10**6)
     assert _codegenResult(**kwargs).err == -2
+
+
+def _dtvaKwargs(asem, **paramsExtra):
+    return dict(
+        mi=[16, 16, 128, 1, 1, 2, 2, 2, 1], workGroup=[32, 4, 1],
+        problemTypeExtra={"SwizzleTensorA": True},
+        paramsExtra={"DirectToLds": 1, "DirectToVgprA": True,
+                     "AssertSummationElementMultiple": asem, "AssertFree0ElementMultiple": 16,
+                     **paramsExtra})
+
+
+def _inflateTailPeaks(monkeypatch):
+    """Make only the K-tail layout overflow, by inflating the tile peaks of its flat allocation."""
+    real = LogicalScheduler._compute_flat_tail_tile_state
+
+    def inflated(self):
+        state, peaks = real(self)
+        return state, {tensor: 100 * peak for tensor, peak in peaks.items()}
+
+    monkeypatch.setattr(LogicalScheduler, "_compute_flat_tail_tile_state", inflated)
+
+
+def test_direct_to_vgpr_a_k_tail_that_does_not_fit_is_dropped(restoreGlobals, monkeypatch):
+    """The tail's A tiles sit beside the main loop's, so the tail layout can be the one that overflows."""
+    assert _codegenResult(**_dtvaKwargs(128)).err == 0
+    _inflateTailPeaks(monkeypatch)
+    assert _codegenResult(**_dtvaKwargs(128)).err == -2

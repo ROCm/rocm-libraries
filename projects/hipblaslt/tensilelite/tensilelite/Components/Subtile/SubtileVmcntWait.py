@@ -60,14 +60,29 @@ def preloopSkipSegments(pgr: int) -> Dict[str, str]:
   return {"PRELOOP@NLL": "SkipToNLL", "PRELOOP@NGLL": "SkipToNGLL"}
 
 
+def _isBranchTo(inst, target: str) -> bool:
+  return "Branch" in type(inst).__name__ and getattr(inst, "labelName", None) == target
+
+
 def truncateAfterBranch(body: list, labelName: str) -> list:
   """The instructions of body up to and including its one branch to label_<labelName>."""
   target = Label(labelName, "").getLabelName()
-  hits = [i for i, inst in enumerate(body) if "Branch" in type(inst).__name__
-          and getattr(inst, "labelName", None) == target]
+  hits = [i for i, inst in enumerate(body) if _isBranchTo(inst, target)]
   if len(hits) != 1:
     raise RuntimeError(f"expected one branch to {target} in the region, found {len(hits)}")
   return body[:hits[0] + 1]
+
+
+def preloopTailSegment(body: list) -> list:
+  """The preloop path that jumps to the tail: from its skip-GR label up to the branch out.
+
+  It takes K < DepthU, skips the prefetch loads and so issues none of the A loads.
+  """
+  target = Label("SkipPreloopGR", "").getLabelName()
+  starts = [i for i, inst in enumerate(body) if isinstance(inst, Label) and inst.getLabelName() == target]
+  if len(starts) != 1:
+    raise RuntimeError(f"expected one {target} label in the preloop, found {len(starts)}")
+  return truncateAfterBranch(body[starts[0]:], "SkipToEnd")
 
 
 def bodyPredecessors(unrollFactor: int, pgr: int) -> Dict[str, List[str]]:
@@ -133,10 +148,22 @@ def _checkCovered(name: str, body: list, aRegisters: frozenset):
       raise RuntimeError(f"{name}: an MFMA reads A with no direct-to-vgpr wait ahead of it in the body")
 
 
+def _isTailOnlyJoin(label, rest: list) -> bool:
+  """Whether label is the preloop's skip-GR label with the branch to the tail behind it.
+
+  The skip enters with K < DepthU and skips the prefetch loads, and the branch to
+  the tail re-tests that, so nothing that joins here reaches the loop or the exits.
+  """
+  skipGR = Label("SkipPreloopGR", "").getLabelName()
+  toTail = Label("SkipToEnd", "").getLabelName()
+  return label.getLabelName() == skipGR and any(_isBranchTo(inst, toTail) for inst in rest)
+
+
 def _checkStraightLine(name: str, body: list):
   # A label inside a walked stretch is a join point, so a branch may skip loads this module would count.
-  if any(isinstance(inst, Label) for inst in body):
-    raise RuntimeError(f"{name}: a label inside the region, the load count past it is not exact")
+  for position, inst in enumerate(body):
+    if isinstance(inst, Label) and not _isTailOnlyJoin(inst, body[position + 1:]):
+      raise RuntimeError(f"{name}: a label inside the region, the load count past it is not exact")
 
 
 def _fewestBehindProducers(bodies, predecessors, name, end, pending, fewest, passed, depth, wait):

@@ -163,6 +163,16 @@ def plsinDropsOnRegisterOverflow(kernel):
   return bool(kernel["UseSubtileImpl"]) and kernel["PrefetchLocalRead"] >= 2
 
 
+def dtvaExitsOnRegisterOverflow(kernel):
+  """Whether a register overflow of this kernel is reported instead of emitting an empty shell.
+
+  A subtile DirectToVgprA kernel holds PrefetchGlobalRead + 1 sets of A registers, which the
+  scheduler's budget check can still miss (the tail's tiles, registers the epilogue takes), so
+  an overflow must not silently remove it from a library.
+  """
+  return bool(kernel["UseSubtileImpl"] and kernel["DirectToVgprA"])
+
+
 def clusterBarrierSplitWaveLoop(kernel):
   # InitCIterWmma clones every chain head and skips v_mov, so the wave-split
   # loop has to stay off or that clone cannot cover the accumulators.
@@ -599,6 +609,8 @@ class StateValues:
   postLoopStoreInNll: bool               = False
   # A PostLoopStoreInNll register overflow drops the kernel instead of exiting (see plsinDropsOnRegisterOverflow).
   plsinDropsOnRegisterOverflow: bool     = False
+  # A DirectToVgprA register overflow exits or raises (see dtvaExitsOnRegisterOverflow).
+  dtvaExitsOnRegisterOverflow: bool      = False
   postLoopStoreInjected: bool            = False
   postLoopSrdDHoisted: bool              = False
   # PostLoopStoreInNll (PLSIN) store/init-weave state. Declared here rather than
@@ -9027,6 +9039,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # just snapshot it and reset the per-kernel "already injected" flag.
     self.states.postLoopStoreInNll = kernel["PostLoopStoreInNll"]
     self.states.plsinDropsOnRegisterOverflow = plsinDropsOnRegisterOverflow(kernel)
+    # Register allocation in force-apply mode may still settle an overflow verdict, so it stays deferred then.
+    self.states.dtvaExitsOnRegisterOverflow = (dtvaExitsOnRegisterOverflow(kernel)
+                                               and self.stinkyTofuRegisterAllocationMode(kernel) < 3)
     self.states.postLoopStoreInjected = False
     # Step 4b-2: set True once SrdD's value is computed before the main loop, so
     # the post-loop store-init emits only the C channel (D already done) instead

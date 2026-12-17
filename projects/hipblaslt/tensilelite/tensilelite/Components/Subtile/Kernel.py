@@ -1748,6 +1748,7 @@ def mainLoop(writer, kernel):
         plr=schedulerPlr,
         doubleBufferTensors=schedulerDoubleBuffer,
         dtvTensors=('A',) if tiA.isDirectToVgpr else (),
+        hasTailLoop=not kernel["NoTailLoop"],
         prefetchNextPartition=schedulerPartitionPrefetch,
         uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
         grLoadsPerAtom=grLoadsPerAtom,

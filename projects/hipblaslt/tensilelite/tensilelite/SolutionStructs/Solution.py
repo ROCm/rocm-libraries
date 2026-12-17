@@ -1250,9 +1250,11 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
 
     Only the subset the emitters implement is accepted: pre-shuffled MXFP8 A on gfx950, TN, MI 16x16x128,
     DepthU 256 as a single DepthU per K iteration, PrefetchGlobalRead of 1 or 2, PrefetchLocalRead of 1, one
-    even-width MIWaveTile[0] with a power-of-two number of M waves and none along N, no K tail and no
-    StreamK, LocalSplitU, GlobalSplitU or persistent kernel. B and the scales never load directly into
-    VGPRs. Everything else is refused with its own reason rather than accepted and ignored.
+    even-width MIWaveTile[0] with a power-of-two number of M waves and none along N, a K tail of whole
+    128-K windows, and static-grid StreamK or persistent data-parallel kernels (which resolve GlobalSplitU
+    to 0 themselves), but no LocalSplitU, GlobalSplitU, dynamic or hybrid work assignment. B and the
+    scales never load directly into VGPRs. Everything else is refused with its own reason rather than
+    accepted and ignored.
 
     The number of partitions is chosen by the kernel writer from the register budget, so it cannot be
     refused here: the subtile scheduler must pin a single partition when DirectToVgprA is set.
@@ -1289,16 +1291,15 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
     waveM = state["MIWaveGroup"][0]
     if waveM & (waveM - 1) != 0:
         return "UseSubtileImpl=1 DirectToVgprA requires a power-of-two number of waves along M"
-    if isStreamK(state):
-        return "UseSubtileImpl=1 DirectToVgprA is not supported with StreamK"
     if state["LocalSplitU"] != 1:
         return "UseSubtileImpl=1 DirectToVgprA is not supported with LocalSplitU>1"
-    if state["GlobalSplitU"] != 1:
+    # A persistent kernel resolves its GlobalSplitU to 0 itself, so only the other kernels carry a real one.
+    if not isPersistent(state) and state["GlobalSplitU"] != 1:
         return "UseSubtileImpl=1 DirectToVgprA is not supported with GlobalSplitU!=1"
-    if isPersistent(state):
-        return "UseSubtileImpl=1 DirectToVgprA is not supported with a persistent kernel"
-    if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
-        return "UseSubtileImpl=1 DirectToVgprA requires AssertSummationElementMultiple to be a multiple of DepthU (no K tail)"
+    if isPersistent(state) and not hasStaticAssignment(state):
+        return "UseSubtileImpl=1 DirectToVgprA supports only the static-grid StreamK (StreamK 3)"
+    if state["AssertSummationElementMultiple"] % state["MatrixInstK"] != 0:
+        return "UseSubtileImpl=1 DirectToVgprA requires AssertSummationElementMultiple to be a multiple of 128 (the matrix instruction K)"
     return None
 
 

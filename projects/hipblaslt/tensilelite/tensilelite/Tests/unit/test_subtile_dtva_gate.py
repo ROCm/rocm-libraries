@@ -28,11 +28,10 @@ _PAP = "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersi
 _WAVES_N = "UseSubtileImpl=1 DirectToVgprA requires MIWaveGroup[1] == 1"
 _EVEN_TILE = "UseSubtileImpl=1 DirectToVgprA requires an even MIWaveTile[0]"
 _POW2_WAVES = "UseSubtileImpl=1 DirectToVgprA requires a power-of-two number of waves along M"
-_STREAMK = "UseSubtileImpl=1 DirectToVgprA is not supported with StreamK"
+_DYNAMIC_SK = "UseSubtileImpl=1 DirectToVgprA supports only the static-grid StreamK (StreamK 3)"
 _LSU = "UseSubtileImpl=1 DirectToVgprA is not supported with LocalSplitU>1"
 _GSU = "UseSubtileImpl=1 DirectToVgprA is not supported with GlobalSplitU!=1"
-_PERSISTENT = "UseSubtileImpl=1 DirectToVgprA is not supported with a persistent kernel"
-_K_TAIL = "UseSubtileImpl=1 DirectToVgprA requires AssertSummationElementMultiple to be a multiple of DepthU"
+_ASEM = "UseSubtileImpl=1 DirectToVgprA requires AssertSummationElementMultiple to be a multiple of 128"
 
 
 def _state(dataType="F8", **overrides):
@@ -82,13 +81,15 @@ _REFUSALS = {
     "odd-tile": (dict(MIWaveTile=[3, 2]), _EVEN_TILE),
     "one-tile": (dict(MIWaveTile=[1, 2]), _EVEN_TILE),
     "waves-m-3": (dict(MIWaveGroup=[3, 1]), _POW2_WAVES),
-    "streamk": (dict(StreamK=3), _STREAMK),
+    "streamk-dynamic": (dict(StreamK=4), _DYNAMIC_SK),
+    "streamk-hybrid": (dict(StreamK=5), _DYNAMIC_SK),
     "local-split-u": (dict(LocalSplitU=2), _LSU),
     "gsu-2": (dict(GlobalSplitU=2), _GSU),
     "gsu-0": (dict(GlobalSplitU=0), _GSU),
-    "persistent": (dict(TileProcessingStrategy="DataParallel", WorkAssignment="StaticGrid"), _PERSISTENT),
-    "k-tail": (dict(AssertSummationElementMultiple=128), _K_TAIL),
-    "k-tail-asem-1": (dict(AssertSummationElementMultiple=1), _K_TAIL),
+    "streamk-dynamic-tps": (dict(TileProcessingStrategy="StreamK", WorkAssignment="DynamicWorkQueue"), _DYNAMIC_SK),
+    "asem-64": (dict(AssertSummationElementMultiple=64), _ASEM),
+    "asem-192": (dict(AssertSummationElementMultiple=192), _ASEM),
+    "asem-1": (dict(AssertSummationElementMultiple=1), _ASEM),
 }
 
 
@@ -112,16 +113,29 @@ def test_e5m2_is_accepted():
     assert _refusal(dataType="B8") is None
 
 
-def test_asem_multiple_of_depthu_is_accepted():
-    assert _refusal(AssertSummationElementMultiple=512) is None
+@pytest.mark.parametrize("asem", [128, 256, 512])
+def test_asem_that_is_a_multiple_of_the_matrix_instruction_k_is_accepted(asem):
+    # A multiple of 128 that is not one of DepthU leaves a K tail of one or more whole 128-K windows.
+    assert _refusal(AssertSummationElementMultiple=asem) is None
+
+
+@pytest.mark.parametrize("overrides", [
+    dict(StreamK=3),
+    dict(StreamK=3, GlobalSplitU=0),
+    dict(TileProcessingStrategy="StreamK", WorkAssignment="StaticGrid", GlobalSplitU=0),
+    dict(TileProcessingStrategy="DataParallel", WorkAssignment="StaticGrid", GlobalSplitU=0),
+    dict(StaggerU=4),
+], ids=["streamk-3", "streamk-3-gsu-0", "tps-streamk-static", "tps-data-parallel", "stagger-u"])
+def test_static_grid_persistent_kernels_and_stagger_u_are_accepted(overrides):
+    assert _refusal(**overrides) is None
 
 
 def test_reasons_are_reported_in_a_fixed_order():
     # Each step fixes the leading fault; the next reason in the order must surface.
     args = dict(DirectToVgprB=True, ISA=(9, 4, 2), ProblemType=_problemType(MXBlockB=0, TransposeA=False),
                 MatrixInstK=64, DepthU=128, PrefetchGlobalRead=3, PrefetchLocalRead=0,
-                PrefetchAcrossPersistent=1, MIWaveGroup=[3, 2], MIWaveTile=[3, 2], StreamK=3, LocalSplitU=2,
-                GlobalSplitU=2, AssertSummationElementMultiple=128, dualPeriod=True, multiDU=True)
+                PrefetchAcrossPersistent=1, MIWaveGroup=[3, 2], MIWaveTile=[3, 2], StreamK=0, LocalSplitU=2,
+                GlobalSplitU=2, AssertSummationElementMultiple=64, dualPeriod=True, multiDU=True)
     fixes = [
         (_DTVB, dict(DirectToVgprB=False)),
         (_GFX950, dict(ISA=(9, 5, 0))),
@@ -137,10 +151,11 @@ def test_reasons_are_reported_in_a_fixed_order():
         (_WAVES_N, dict(MIWaveGroup=[3, 1])),
         (_EVEN_TILE, dict(MIWaveTile=[2, 2])),
         (_POW2_WAVES, dict(MIWaveGroup=[2, 1])),
-        (_STREAMK, dict(StreamK=0)),
         (_LSU, dict(LocalSplitU=1)),
-        (_GSU, dict(GlobalSplitU=1)),
-        (_K_TAIL, dict(AssertSummationElementMultiple=256)),
+        # A persistent kernel resolves GlobalSplitU to 0 itself, so it skips the GlobalSplitU reason.
+        (_GSU, dict(GlobalSplitU=1, StreamK=4)),
+        (_DYNAMIC_SK, dict(StreamK=3)),
+        (_ASEM, dict(AssertSummationElementMultiple=128)),
     ]
     for reason, fix in fixes:
         assert _refusal(**args).startswith(reason)
@@ -149,11 +164,14 @@ def test_reasons_are_reported_in_a_fixed_order():
 
 
 def dtvaParams(gfx950_iim, scale2D=False, **over):
-    """Parameters of the accepted configuration: MT64x32x256 pre-shuffled MXFP8, PGR 1, PLR 1, no K tail."""
+    """Parameters of the accepted configuration: MT64x32x256 pre-shuffled MXFP8, PGR 1, PLR 1, no K tail by default."""
     over = dict(dict(PrefetchGlobalRead=1, PrefetchLocalRead=1, AssertSummationElementMultiple=256,
                      DirectToVgprA=True, GlobalReadVectorWidthA=16, LocalReadVectorWidth=32), **over)
     params = make_params(gfx950_iim, over.pop("mi", _M1_MI), 256, **over)
     params["ProblemType"]["SwizzleTensorA"] = True
+    if "TileProcessingStrategy" in params:
+        # The legacy StreamK key would conflict with the explicit strategy.
+        del params["StreamK"]
     if scale2D:
         params["ProblemType"]["MXBlockA"] = [32, 32]
     return params
@@ -197,7 +215,6 @@ _SOLUTION_REFUSALS = {
     "waves-n": (dict(mi=[16, 16, 128, 1, 1, 2, 2, 2, 2]), _WAVES_N),
     "odd-tile": (dict(mi=[16, 16, 128, 1, 1, 3, 2, 2, 1]), _EVEN_TILE),
     "waves-m-1-tile-1": (dict(mi=[16, 16, 128, 1, 1, 1, 2, 2, 1]), _EVEN_TILE),
-    "k-tail": (dict(AssertSummationElementMultiple=128), _K_TAIL),
 }
 
 
@@ -207,6 +224,46 @@ def test_solution_refuses_with_the_reason(gp_gfx950, gfx950_iim, assembler, caps
     sol, out = _solve(gfx950_iim, assembler, capsys, **over)
     assert sol["Valid"] is False
     assert reason in out
+
+
+@pytest.mark.parametrize("asem", [128, 256])
+def test_k_tail_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, asem):
+    sol, out = _solve(gfx950_iim, assembler, capsys, AssertSummationElementMultiple=asem)
+    assert sol["Valid"], out
+    assert sol["AssertSummationElementMultiple"] == asem
+    assert sol["DirectToVgprA"] is True
+
+
+def test_solution_with_an_assert_below_the_matrix_instruction_k_is_refused(gp_gfx950, gfx950_iim, assembler, capsys):
+    sol, out = _solve(gfx950_iim, assembler, capsys, AssertSummationElementMultiple=64)
+    assert sol["Valid"] is False
+    assert _ASEM in out
+
+
+@pytest.mark.parametrize("over", [
+    dict(StreamK=3),
+    dict(TileProcessingStrategy="StreamK", WorkAssignment="StaticGrid"),
+    dict(TileProcessingStrategy="DataParallel", WorkAssignment="StaticGrid"),
+], ids=["streamk-3", "tps-streamk", "tps-data-parallel"])
+def test_static_grid_persistent_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, over):
+    sol, out = _solve(gfx950_iim, assembler, capsys, **over)
+    assert sol["Valid"], out
+    assert sol["DirectToVgprA"] is True
+    assert sol["GlobalSplitU"] == 0
+
+
+@pytest.mark.parametrize("streamK", [4, 5])
+def test_dynamic_and_hybrid_streamk_solutions_are_refused(gp_gfx950, gfx950_iim, assembler, capsys, streamK):
+    sol, out = _solve(gfx950_iim, assembler, capsys, StreamK=streamK)
+    assert sol["Valid"] is False
+    assert _DYNAMIC_SK in out
+
+
+def test_runtime_stagger_u_is_accepted(gp_gfx950, gfx950_iim, assembler, capsys):
+    # The subtile loop has no stagger code (KernelWriter.staggerUCode is off for UseSubtileImpl), so the value is inert.
+    sol, out = _solve(gfx950_iim, assembler, capsys, StaggerU=4)
+    assert sol["Valid"], out
+    assert sol["DirectToVgprA"] is True
 
 
 def test_solution_without_swizzle_is_refused(gp_gfx950, gfx950_iim, assembler, capsys):

@@ -3301,7 +3301,7 @@ class KernelWriterAssembly(KernelWriter):
       self.states.overflowedResources = verdict
 
   def exitOnPostLoopStoreInNllRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
-    """Exit when a PostLoopStoreInNll kernel overflows its VGPR or SGPR cap.
+    """Exit when a PostLoopStoreInNll or DirectToVgprA kernel overflows its VGPR or SGPR cap.
 
     An overflow is not a build failure: the kernel is emitted as an .if 0 /
     s_endpgm shell and simply disappears from the library, so the only
@@ -3309,6 +3309,9 @@ class KernelWriterAssembly(KernelWriter):
     cap by only 2 registers and does it by freeing a contiguous kernarg run,
     which any change to the kernarg layout or to the store epilogue's peak
     can undo -- so for these kernels make it loud rather than silent.
+    A subtile DirectToVgprA kernel is held to the same rule (dtvaExitsOnRegisterOverflow):
+    its A register sets and its tail's tiles can outgrow what the scheduler's
+    budget check foresaw.
 
     Library builds exit. An error tolerant writer (tuning) raises RuntimeError
     instead, so getSourceFileString drops the candidate (error -2): aborting
@@ -3319,29 +3322,35 @@ class KernelWriterAssembly(KernelWriter):
     early, so stopping early cannot drop such a kernel either.
 
     Raising before the verdict settles costs nothing: no StinkyTofu backend
-    reaches a PLSIN kernel, so it never defers.
+    reaches a PLSIN kernel, so it never defers, and a DirectToVgprA kernel
+    only gets here when force-apply allocation (which could still settle the
+    verdict) is off.
 
     A subtile kernel with PrefetchLocalRead >= 2 is the exception. Its deeper
     operand sets can overflow registers that the partition search could not
     foresee, and no shipped kernel relies on it, so it is rejected as too many
     registers like any search candidate instead of aborting the run.
     """
-    if not self.states.postLoopStoreInNll or self.states.plsinDropsOnRegisterOverflow:
+    # DirectToVgprA kernels are not PostLoopStoreInNll ones (the latter is forced off for them).
+    dtva = self.states.dtvaExitsOnRegisterOverflow
+    if not dtva and (not self.states.postLoopStoreInNll or self.states.plsinDropsOnRegisterOverflow):
       return
+    kind = "DirectToVgprA" if dtva else "PostLoopStoreInNll"
     msg = None
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
-      msg = ("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
+      msg = ("%s kernel %s needs %u VGPRs against a cap of %u. "
              "It would be emitted as an empty shell and silently dropped from "
              "the library."
-             % (self.states.kernelName, totalVgprs,
+             % (kind, self.states.kernelName, totalVgprs,
                 self.states.regCaps["MaxVgpr"]))
     elif totalSgprs > self.states.regCaps["MaxSgpr"]:
-      msg = ("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
+      msg = ("%s kernel %s needs %u SGPRs against a cap of %u. "
              "It would be emitted as an empty shell and silently dropped from "
-             "the library. Re-check the persistent constant park set "
-             "against the current SGPR peak."
-             % (self.states.kernelName, totalSgprs,
-                self.states.regCaps["MaxSgpr"]))
+             "the library.%s"
+             % (kind, self.states.kernelName, totalSgprs,
+                self.states.regCaps["MaxSgpr"],
+                "" if dtva else " Re-check the persistent constant park set "
+                                "against the current SGPR peak."))
     if msg is None:
       return
     if self.errorTolerant:

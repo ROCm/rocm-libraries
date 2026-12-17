@@ -18,7 +18,7 @@ from rocisa.code import Label, Module
 from rocisa.container import MUBUFModifiers, VOP3PModifiers, sgpr, vgpr
 from rocisa.enum import InstType
 from rocisa.instruction import (
-    BufferLoadB128, BufferStoreB128, MXMFMAInstruction, SWaitCnt, VMovB32,
+    BufferLoadB128, BufferStoreB128, MXMFMAInstruction, SCBranchSCC1, SWaitCnt, VMovB32,
 )
 
 from test_subtile_unschedulable_kernel import _codegenResult, restoreGlobals  # noqa: F401
@@ -30,7 +30,7 @@ from tensilelite.Components.Subtile.ScheduleChecks import (
     checkDirectToVgprLoadsRetireBeforeUse, checkDirectToVgprReuseGap,
 )
 from tensilelite.Components.Subtile.SubtileVmcntWait import (
-    MAX_VMCNT, assignExactDtvWaits, bodyPredecessors, flattenBody, truncateAfterBranch,
+    MAX_VMCNT, assignExactDtvWaits, bodyPredecessors, flattenBody, preloopTailSegment, truncateAfterBranch,
 )
 
 pytestmark = pytest.mark.unit
@@ -647,6 +647,117 @@ def test_checks_find_nothing_in_a_sequence_with_no_a():
     body = [ldsLoad(), plainWait(0)]
     assert checkDirectToVgprLoadsRetireBeforeUse(runOrder(body), A_REGISTERS) == 0
     assert checkDirectToVgprReuseGap(runOrder(body), A_REGISTERS, 4) == 0
+
+
+# ---------------------------------------------------------------------------
+# The tail loop.  Its A tiles share no register with the main loop's: the main set
+# of window w is v[tile(0, w)], the tail's is v[TAIL_BASE + 8 w], clear of the accumulators and B.
+# ---------------------------------------------------------------------------
+TAIL_BASE = 128
+
+
+def tailLoads(window):
+    return tileLoads(TAIL_BASE + 8 * window)
+
+
+def tailBody(*, wait=None, reads=(0, 1)):
+    """The tail: the B load, every window's A tile, one drain, then one MFMA per window read."""
+    body = [ldsLoad(), *tailLoads(0), *tailLoads(1), plainWait(0) if wait is None else wait]
+    return body + [mfma(TAIL_BASE + 8 * window) for window in reads]
+
+
+def nllBody():
+    return [dtvWait(0), mfma(tile(0, 0)), mfma(tile(0, 1))]
+
+
+def tailChecker(*entries):
+    """A stand-in for the scheduler holding what emitMainAndExitLoops keeps for the tail."""
+    tiles = [SimpleNamespace(regList=SimpleNamespace(indices=list(range(TAIL_BASE + 8 * w, TAIL_BASE + 8 * w + 8))))
+             for w in range(2)]
+    return SimpleNamespace(
+        _dtvMainARegisters=A_REGISTERS, vgprTilesA=tiles,
+        _dtvTailEntryPaths=[[(f"entry{i}", toModule(f"entry{i}", entry))] for i, entry in enumerate(entries)])
+
+
+def checkTail(body, *entries):
+    LogicalScheduler._checkDtvTail(tailChecker(*(entries or (nllBody(),))), toModule("TAILLOOP", body))
+
+
+def test_a_tail_that_drains_before_its_mfmas_passes_after_the_nll():
+    checkTail(tailBody())
+
+
+def test_the_tail_path_check_holds_for_every_entry():
+    checkTail(tailBody(), nllBody(), [mfma(tile(0, 0))], [])
+
+
+def test_the_tail_check_fires_on_an_a_mfma_with_a_load_in_flight():
+    with pytest.raises(RuntimeError, match="has not retired"):
+        checkTail(tailBody(wait=plainWait(1)))
+    with pytest.raises(RuntimeError, match="has not retired"):
+        checkTail(tailBody(wait=SWaitCnt(dscnt=0, vlcnt=-1, vscnt=-1, comment="lgkm")))
+
+
+def test_the_tail_check_fires_on_a_tail_load_into_a_register_the_nll_still_reads():
+    # The main-loop set is read by the NLL's last MFMAs, so a tail load there must wait the gap out.
+    aliased = [ldsLoad(), *tileLoads(tile(0, 1)), plainWait(0), mfma(tile(0, 1))]
+    with pytest.raises(RuntimeError, match="below"):
+        checkTail(aliased)
+
+
+def test_the_tail_check_fires_on_a_tail_load_too_close_to_an_earlier_tail_mfma():
+    body = [ldsLoad(), *tailLoads(0), plainWait(0), mfma(TAIL_BASE), *tailLoads(0), plainWait(0), mfma(TAIL_BASE)]
+    with pytest.raises(RuntimeError, match="below"):
+        checkTail(body)
+
+
+def test_the_tail_check_needs_an_a_mfma_and_an_a_load_in_the_tail():
+    with pytest.raises(RuntimeError, match="found no A MFMA"):
+        checkTail([ldsLoad(), *tailLoads(0), plainWait(0)])
+    with pytest.raises(RuntimeError, match="found no A load"):
+        checkTail([ldsLoad(), plainWait(0), mfma(tile(0, 0))])
+
+
+def test_a_tagged_wait_in_the_tail_is_refused_not_left_uncounted():
+    with pytest.raises(RuntimeError, match="no wait resolver"):
+        checkTail(tailBody(wait=dtvWait(0)))
+
+
+def test_the_resolver_does_not_need_the_tail():
+    bodies = loopBodies()
+    # The tail is neither a region nor a predecessor: nothing about it is resolved or required.
+    assigned = resolve(bodies)
+    assert {name for name, _index, _count in assigned} == bodies.keys() - {"PRELOOP"}
+    assert not any("TAIL" in name for name in bodyPredecessors(2, 1))
+
+
+def skipGrPreloop(jump=True):
+    body = [*preloop(), Label("SkipPreloopGR", ""), mfma(100)]
+    return body + ([SCBranchSCC1(labelName=Label("SkipToEnd", "").getLabelName(), comment="tail only")]
+                   if jump else []) + [dtvWait(), mfma(tile(0, 0))]
+
+
+def test_the_skip_gr_label_is_a_join_only_the_tail_branch_leaves():
+    # The tail-only entry skips the prefetch, so the label cannot reach the main loop when the branch follows it.
+    bodies = {"PRELOOP": skipGrPreloop()}
+    resolve(bodies, {"PRELOOP": []})
+    # The two loads of the second tile follow the producer of the first.
+    assert bodies["PRELOOP"][-2].vlcnt == 2
+
+
+def test_the_skip_gr_label_without_the_tail_branch_is_still_a_join():
+    with pytest.raises(RuntimeError, match="label inside the region"):
+        resolve({"PRELOOP": skipGrPreloop(jump=False)}, {"PRELOOP": []})
+
+
+def test_the_tail_entry_segment_of_the_preloop_runs_from_the_skip_label_to_the_branch():
+    body = skipGrPreloop()
+    segment = preloopTailSegment(body)
+    assert segment[0] is body[len(preloop())]
+    assert isinstance(segment[-1], SCBranchSCC1)
+    assert not [inst for inst in segment if isinstance(inst, BufferLoadB128)]
+    with pytest.raises(RuntimeError, match="expected one label_SkipPreloopGR"):
+        preloopTailSegment(preloop())
 
 
 # ---------------------------------------------------------------------------

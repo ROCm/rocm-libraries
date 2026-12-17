@@ -314,3 +314,117 @@ def test_preloop_loads_a_without_reading_it_back():
 
 def scheduler_preloop():
     return _scheduler()._preloop_emitted[0][0]
+
+
+# ---- the tail loop ----
+
+_NUM_K = 2
+_A_GROUPS = 2
+
+
+def _tailScheduler(pgr=1):
+    scheduler = _scheduler(pgr)
+    scheduler._kernel = {"MatrixInstK": 128, "enableTDMA": False, "enableTDMB": False,
+                         "ProblemType": {"DataTypeA": SimpleNamespace(isBFloat16=lambda: False)}}
+    scheduler.build_tailloop_pgr0()
+    return scheduler
+
+
+def _tailOps(scheduler):
+    return [em for group in scheduler._tailloop_emitted[0] for em in group]
+
+
+def _tailGrs(scheduler, tensor):
+    return [em.source for em in _tailOps(scheduler) if em.opType == "gr" and em.source.tensor == tensor]
+
+
+def test_tail_gives_every_k_window_its_own_a_tiles():
+    scheduler = _tailScheduler()
+    assert scheduler._flat_tail_peaks["A"] == _NUM_K * _A_GROUPS
+    # The other operands are read one window at a time and keep one set.
+    assert scheduler._flat_tail_peaks["B"] == 2
+
+
+def test_tail_a_loads_cover_every_window_in_its_own_tiles():
+    grs = _tailGrs(_tailScheduler(), "A")
+    assert [gr.tiles.subIterK_start for gr in grs] == list(range(_NUM_K))
+    for window, gr in enumerate(grs):
+        (tileMap,) = gr.vgpr_tile_map
+        assert tileMap == {tile: window * _A_GROUPS + tile for tile in range(_A_GROUPS)}
+
+
+def test_tail_a_loads_follow_the_other_loads_and_precede_the_drain():
+    ops = _tailOps(_tailScheduler())
+    kinds = [(em.opType, getattr(em.source, "tensor", None)) for em in ops]
+    firstA = kinds.index(("gr", "A"))
+    drain = kinds.index(("wait_gr", None))
+    other = [i for i, kind in enumerate(kinds) if kind[0] == "gr" and kind[1] != "A"]
+    assert other and max(other) < firstA
+    assert [i for i, kind in enumerate(kinds) if kind == ("gr", "A")] == list(range(firstA, firstA + _NUM_K))
+    assert firstA + _NUM_K <= drain
+    # The drain is the plain vmcnt(0) the checks understand, not a tagged one.
+    assert not ops[drain].source.dtvA
+
+
+def test_tail_a_mfmas_read_their_window_tiles():
+    scheduler = _tailScheduler()
+    mfmas = [em.source for em in _tailOps(scheduler) if em.opType == "mfma"]
+    assert [m.subIterK for m in mfmas] == list(range(_NUM_K))
+    loaded = [gr.vgpr_tile_map[0] for gr in _tailGrs(scheduler, "A")]
+    for mfma in mfmas:
+        assert mfma.vgpr_tile_maps["A"] == [loaded[mfma.subIterK]]
+    # The windows share no register tile, so no window overwrites one another's operands.
+    ids = [set(tileMap.values()) for tileMap in loaded]
+    assert not ids[0] & ids[1]
+
+
+def test_tail_has_no_a_local_read_and_no_a_k_mask():
+    ops = _tailOps(_tailScheduler())
+    assert not [em for em in ops if em.opType == "lr" and em.source.tensor == "A"]
+    masks = [em.source for em in ops if em.opType == "mask_k"]
+    assert masks
+    assert all("A" not in mask.vgpr_tile_map for mask in masks)
+    assert all("B" in mask.vgpr_tile_map for mask in masks)
+
+
+def _tileInfos():
+    info = SimpleNamespace(mmaTileRegCount=8)
+    return info, info, info, info
+
+
+def _registers(peaks):
+    return sum(peaks[tensor] * 8 for tensor in ("A", "B", "SA", "SB"))
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+def test_tail_peak_counts_the_main_a_tiles_beside_the_tail_a_tiles(pgr):
+    scheduler = _tailScheduler(pgr)
+    main = _registers(scheduler.tile_peaks)
+    tail = _registers(scheduler._flat_tail_peaks)
+    mainA = scheduler.tile_peaks["A"] * 8
+    assert scheduler.getNumVgpr(*_tileInfos()) == max(main, mainA + tail)
+    # Eight registers per tile: the tail needs (4 + 2 + 2 + 2) * 8 = 80 beside the main A tiles, the loop 20 or 24 tiles.
+    assert (main, mainA, tail) == ({1: 160, 2: 192}[pgr], {1: 64, 2: 96}[pgr], 80)
+    assert scheduler.getNumVgpr(*_tileInfos()) == {1: 160, 2: 192}[pgr]
+    # Nothing is allocated at the entry of a tail loop that is not emitted.
+    scheduler.config.hasTailLoop = False
+    assert scheduler.getNumVgpr(*_tileInfos()) == max(main, tail)
+
+
+def _registers_of(tiles):
+    return {reg for tile in tiles for reg in tile.regList.indices}
+
+
+def test_tail_a_tiles_share_no_register_with_the_main_a_tiles(gfx950_rocisa):
+    from rocisa.enum import RegisterType
+    from rocisa.register import RegisterPool
+    scheduler = _tailScheduler()
+    writer = SimpleNamespace(vgprPool=RegisterPool(0, RegisterType.Vgpr, False))
+    info = SimpleNamespace(mmaTileRegCount=8)
+    scheduler.allocVgprTiles(writer, info, info, info, info)
+    mainA = _registers_of(scheduler.vgprTilesA)
+    scheduler._realloc_tail_tiles_flat(writer, scheduler._flat_tail_peaks)
+    tailA = _registers_of(scheduler.vgprTilesA)
+    # The tail's loads may land while the last main-loop MFMAs still read the main A registers.
+    assert len(scheduler.vgprTilesA) == _NUM_K * _A_GROUPS
+    assert not mainA & tailA

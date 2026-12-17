@@ -1,0 +1,246 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# DirectToVgprA under the static-grid StreamK (StreamK 3) and the persistent DataParallel loop (pre-shuffled MXFP8
+# E4M3 A loaded straight into the operand VGPRs, gfx950, UseSubtileImpl). The A tile offsets and the A loads are
+# recomputed per work tile, so nothing of A is in flight across the loop-back; the exact vmcnt waits are resolved
+# per region as in the non-persistent kernel. Dynamic and hybrid StreamK stay refused. Three macro tiles, PGR1 and
+# PGR2, scale modes 1001 and 1020, partial tiles, a split K with a fixup, K tails (AssertSummationElementMultiple
+# 128) and batch. The TileProcessingStrategy groups cover StreamK and persistent DataParallel on a static grid.
+# The 1020 problems avoid (128, 128, 1, 4096) and (144, 255, 1, 640), whose unswizzled kernels already miscompare.
+
+TestParameters:
+  marks: [skip-gfx1250, skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 1
+  KeepBuildTmp: True
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  DataInitTypeA: 16
+  DataInitTypeB: 16
+  DataInitTypeC: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  BoundsCheck: 1
+  MXScaleFormat: 1
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # sk 1001
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
+          - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
+          - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - GlobalSplitUAlgorithm: [SingleBuffer]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - StreamK: [3]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+        - GlobalSplitU: [1]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # partial tiles and a split K (fixup), K tails
+          - Exact: [192, 128, 1, 4224]
+          - Exact: [256, 192, 2, 2688]
+          - Exact: [64, 32, 1, 1024]
+          - Exact: [1152, 64, 1, 5120]
+          - Exact: [208, 100, 1, 3968]
+          # a single K window, one iteration and a few iterations per workgroup
+          - Exact: [128, 128, 1, 128]
+          - Exact: [64, 32, 1, 384]
+          - Exact: [128, 64, 1, 256]
+          - Exact: [128, 64, 3, 640]
+          - Exact: [128, 128, 1, 4096]
+
+  -
+    - # sk 1020
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
+          - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
+          - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - GlobalSplitUAlgorithm: [SingleBuffer]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - StreamK: [3]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+        - GlobalSplitU: [1]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # partial tiles and a split K (fixup), K tails
+          - Exact: [192, 128, 1, 4224]
+          - Exact: [256, 192, 2, 2688]
+          - Exact: [64, 32, 1, 1024]
+          - Exact: [1152, 64, 1, 5120]
+          - Exact: [208, 100, 1, 3968]
+          # a single K window, one iteration and a few iterations per workgroup
+          - Exact: [128, 128, 1, 128]
+          - Exact: [64, 32, 1, 384]
+          - Exact: [128, 64, 1, 256]
+          - Exact: [128, 64, 3, 640]
+
+  -
+    - # tps 1001
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
+          - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
+          - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - WorkAssignment: [StaticGrid]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # partial tiles and a split K (fixup), K tails
+          - Exact: [192, 128, 1, 4224]
+          - Exact: [256, 192, 2, 2688]
+          - Exact: [64, 32, 1, 1024]
+          - Exact: [1152, 64, 1, 5120]
+          - Exact: [208, 100, 1, 3968]
+          # a single K window, one iteration and a few iterations per workgroup
+          - Exact: [128, 128, 1, 128]
+          - Exact: [64, 32, 1, 384]
+          - Exact: [128, 64, 1, 256]
+          - Exact: [128, 64, 3, 640]
+          - Exact: [128, 128, 1, 4096]
+
+  -
+    - # tps 1020
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
+          - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
+          - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - WorkAssignment: [StaticGrid]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # partial tiles and a split K (fixup), K tails
+          - Exact: [192, 128, 1, 4224]
+          - Exact: [256, 192, 2, 2688]
+          - Exact: [64, 32, 1, 1024]
+          - Exact: [1152, 64, 1, 5120]
+          - Exact: [208, 100, 1, 3968]
+          # a single K window, one iteration and a few iterations per workgroup
+          - Exact: [128, 128, 1, 128]
+          - Exact: [64, 32, 1, 384]
+          - Exact: [128, 64, 1, 256]
+          - Exact: [128, 64, 3, 640]

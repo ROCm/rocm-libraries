@@ -32,6 +32,7 @@ def _writer(freeSgprs, assertOnOverflow=False, forceGenerateKernel=False):
         overflowedResources=0,
         overflowPendingRA=0,
         postLoopStoreInNll=False,
+        dtvaExitsOnRegisterOverflow=False,
         kernel={},
         kernelName="KernelUnderTest",
     )
