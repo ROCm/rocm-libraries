@@ -210,7 +210,9 @@ struct PolicyGolden
 };
 
 /// One kernel of the manifest's full enumeration (SCORE_GOLDENS), as its KMD record
-/// carries it, and whether it is its cell's policy arm on either grid kind.
+/// carries it, and whether it is its cell's policy arm on either grid kind (gridPolicy,
+/// persistentPolicy) and, in a bias cell, the arm rocKE serves a bias request over equal
+/// query and key lengths at (biasPolicy).
 struct ScoreGolden
 {
     int cell;
@@ -238,6 +240,7 @@ struct ScoreGolden
     int64_t useAdditiveBias;
     bool gridPolicy;
     bool persistentPolicy;
+    bool biasPolicy;
 };
 
 #include "TestGfx942AttentionDenseScoreGoldens.inc"
@@ -287,41 +290,71 @@ GraphSpec headsGraph(int64_t heads, int64_t kvHeads)
     return spec;
 }
 
-/// One additive-bias cell of the catalog (the emit_lse twin is a separate cell) and the
-/// candidate the cold rank puts first there: rocKE's bias geometry (`_bias_geometry_spec`,
-/// dispatch/attention/gfx942_dense.py) at equal query and key lengths, except fp16 at D64
-/// under a causal mask, which keeps the 256/64 qb_minor policy arm.
+/// One additive-bias cell of the catalog (the emit_lse twin is a separate cell), with the
+/// candidate the cold rank must put first there and the one it must put first over lengths
+/// rocKE keeps the default geometry for. Both come from the generated table, not from a copy
+/// here: the bias policy arm is the arm rocKE serves a bias request over equal query and key
+/// lengths at (`_bias_geometry_spec`, dispatch/attention/gfx942_dense.py, where
+/// `_serves_bias_geometry` accepts the request; the cell default for fp16 at D64 under a causal
+/// mask, which it declines), the default arm is the cell's grid policy arm.
 struct BiasCell
 {
     const char* dtype;
     int64_t headSize;
     bool causal;
+    int64_t emitLse;
     const char* order;
     int64_t blockM;
     int64_t blockN;
+    const char* defaultOrder;
+    int64_t defaultBlockM;
+    int64_t defaultBlockN;
 };
 
-constexpr std::array<BiasCell, 8> BIAS_CELLS{{
-    {"BF16", 64, true, "bt_hkv_minor", 128, 64},
-    {"BF16", 64, false, "qb_minor", 128, 64},
-    {"FP16", 64, true, "qb_minor", 256, 64},
-    {"FP16", 64, false, "qb_minor", 128, 64},
-    {"BF16", 128, true, "bt_hkv_minor", 128, 32},
-    {"BF16", 128, false, "qb_minor", 128, 32},
-    {"FP16", 128, true, "bt_hkv_minor", 128, 32},
-    {"FP16", 128, false, "qb_minor", 128, 32},
-}};
+/// Every bias cell of SCORE_GOLDENS, in table order.
+const std::vector<BiasCell>& biasCells()
+{
+    static const std::vector<BiasCell> cells = [] {
+        std::vector<BiasCell> built;
+        for(const auto& golden : SCORE_GOLDENS)
+        {
+            if(golden.useAdditiveBias != 1 || !golden.biasPolicy)
+            {
+                continue;
+            }
+            const auto fallback = std::find_if(
+                SCORE_GOLDENS.begin(), SCORE_GOLDENS.end(), [&](const ScoreGolden& other) {
+                    return other.cell == golden.cell && other.gridPolicy;
+                });
+            if(fallback == SCORE_GOLDENS.end())
+            {
+                continue;
+            }
+            built.push_back({golden.dtype,
+                             golden.headSize,
+                             golden.causal == 1,
+                             golden.emitLse,
+                             golden.nonpersistDecode,
+                             golden.blockM,
+                             golden.blockN,
+                             fallback->nonpersistDecode,
+                             fallback->blockM,
+                             fallback->blockN});
+        }
+        return built;
+    }();
+    return cells;
+}
 
 /// A bias candidate on the one-workgroup-per-block grid, its body levers at the policy of its
 /// dtype and head size there (what a catalog record carries).
-KernelSpec biasKernel(
-    const BiasCell& cell, int64_t emitLse, int64_t blockM, int64_t blockN, const char* order)
+KernelSpec biasKernel(const BiasCell& cell, int64_t blockM, int64_t blockN, const char* order)
 {
     KernelSpec spec;
     spec.dtype = cell.dtype;
     spec.headSize = cell.headSize;
     spec.causal = cell.causal ? 1 : 0;
-    spec.emitLse = emitLse;
+    spec.emitLse = cell.emitLse;
     spec.blockM = blockM;
     spec.blockN = blockN;
     spec.nonpersistDecode = order;
@@ -334,7 +367,7 @@ KernelSpec biasKernel(
 /// The bias candidates a cell can offer the cold rank: every block order at each of the
 /// catalog's floor tiles (64/64, 256/32, 256/64) and at the 128-row tile with 32 and 64 keys,
 /// so the grid arm and the tile arm each face a rival that differs only in that arm.
-std::vector<KernelSpec> biasCandidates(const BiasCell& cell, int64_t emitLse)
+std::vector<KernelSpec> biasCandidates(const BiasCell& cell)
 {
     std::vector<KernelSpec> pool;
     for(const auto& [blockM, blockN] : {std::pair<int64_t, int64_t>{64, 64},
@@ -345,7 +378,7 @@ std::vector<KernelSpec> biasCandidates(const BiasCell& cell, int64_t emitLse)
     {
         for(const char* order : {"qb_minor", "bt_hkv_minor", "hq_minor_swz"})
         {
-            pool.push_back(biasKernel(cell, emitLse, blockM, blockN, order));
+            pool.push_back(biasKernel(cell, blockM, blockN, order));
         }
     }
     return pool;
@@ -395,23 +428,6 @@ KernelSpec topCandidate(const Graph& graph, const std::vector<KernelSpec>& pool)
     }
     EXPECT_EQ(distinct.size(), pool.size());
     return top == nullptr ? KernelSpec{} : *top;
-}
-
-/// Whether @p golden is the arm BIAS_CELLS names first in its cell (dtype, head size and mask
-/// pick the cell): non-persistent, at that block order and tile.
-bool isBiasPolicyArm(const ScoreGolden& golden)
-{
-    for(const auto& cell : BIAS_CELLS)
-    {
-        if(std::string_view(cell.dtype) == golden.dtype && cell.headSize == golden.headSize
-           && cell.causal == (golden.causal == 1))
-        {
-            return golden.persistent == 0 && golden.blockM == cell.blockM
-                   && golden.blockN == cell.blockN
-                   && std::string_view(golden.nonpersistDecode) == cell.order;
-        }
-    }
-    return false;
 }
 
 } // namespace
@@ -1456,9 +1472,10 @@ TEST(TestGfx942AttentionDenseScore, AMalformedBodyLeverScoresZero)
 // persistent base arm where persistent leads (D128 with no window or one wider than 256 keys,
 // 304 % CUs == 0), the cell default elsewhere. A bias cell ships no persistent kernel (the
 // persistent grid has no bias form), so no CU count moves its lead. Over the base graph's equal
-// query and key lengths a bias cell leads with rocKE's bias geometry (isBiasPolicyArm), which
-// the primary section's swept 128/64 tile (D64, no mask) and the manifest's `also` section
-// enumerate; only fp16 at D64 under a causal mask keeps its cell default.
+// query and key lengths a bias cell leads with its generated bias policy arm (biasPolicy: rocKE's
+// bias geometry, which the primary section's swept 128/64 tile (D64, no mask) and the manifest's
+// `also` section enumerate; the cell default where rocKE declines it, fp16 at D64 under a causal
+// mask).
 TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumeration)
 {
     const auto score
@@ -1491,10 +1508,11 @@ TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumerati
             EXPECT_EQ(distinct.size(), scored.size()) << "cell " << cell << " CUs " << cus;
             if(best->useAdditiveBias == 1)
             {
-                EXPECT_TRUE(isBiasPolicyArm(*best))
+                EXPECT_TRUE(best->biasPolicy)
                     << "cell " << cell << " CUs " << cus << ": the best arm is block "
                     << best->blockM << "/" << best->blockN << " " << best->nonpersistDecode
-                    << "; a stale TestGfx942AttentionDenseScoreGoldens.inc lacks the bias geometry";
+                    << "; it is not the bias policy arm rocKE serves, so the C++ rank or "
+                       "TestGfx942AttentionDenseScoreGoldens.inc is stale";
                 continue;
             }
             const bool persistentLeads = cus == 304 && best->headSize == 128
@@ -1507,39 +1525,37 @@ TEST(TestGfx942AttentionDenseScore, ThePolicyArmLeadsEveryCellOfTheFullEnumerati
     }
 }
 
-// A bias candidate over equal query and key lengths takes rocKE's bias geometry as its cold
-// policy arm: in each of the 16 bias cells (D64 and D128, bf16 and fp16, causal and no mask,
-// LSE on and off) the top-ranked candidate is that block order and tile, whatever else the pool
-// offers, with fp16 at D64 under a causal mask keeping the 256/64 qb_minor arm. A device whose
-// CU count makes persistent lead does not move it: no bias candidate is persistent.
+// A bias candidate over equal query and key lengths takes rocKE's bias policy arm (the
+// generated biasPolicy column) as its cold policy arm: in each of the 16 bias cells (D64 and
+// D128, bf16 and fp16, causal and no mask, LSE on and off) the top-ranked candidate is that
+// block order and tile, whatever else the pool offers. A device whose CU count makes persistent
+// lead does not move it: no bias candidate is persistent.
 TEST(TestGfx942AttentionDenseScore, ABiasCellRanksRockesGeometryFirst)
 {
+    ASSERT_EQ(biasCells().size(), 16U);
     for(const int cus : {0, 304, 228})
     {
-        for(const auto& cell : BIAS_CELLS)
+        for(const auto& cell : biasCells())
         {
             const Graph graph(GFX942_ATTENTION_DENSE, biasCellGraph(cell, 1024, 1024), cus);
-            for(const int64_t emitLse : {int64_t{0}, int64_t{1}})
-            {
-                SCOPED_TRACE(std::string(cell.dtype) + " D" + std::to_string(cell.headSize)
-                             + (cell.causal ? " causal" : " no mask") + " lse "
-                             + std::to_string(emitLse) + " CUs " + std::to_string(cus));
-                const auto top = topCandidate(graph, biasCandidates(cell, emitLse));
-                EXPECT_EQ(top.nonpersistDecode, cell.order);
-                EXPECT_EQ(top.blockM, cell.blockM);
-                EXPECT_EQ(top.blockN, cell.blockN);
-                EXPECT_EQ(top.persistent, 0);
-            }
+            SCOPED_TRACE(std::string(cell.dtype) + " D" + std::to_string(cell.headSize)
+                         + (cell.causal ? " causal" : " no mask") + " lse "
+                         + std::to_string(cell.emitLse) + " CUs " + std::to_string(cus));
+            const auto top = topCandidate(graph, biasCandidates(cell));
+            EXPECT_EQ(top.nonpersistDecode, cell.order);
+            EXPECT_EQ(top.blockM, cell.blockM);
+            EXPECT_EQ(top.blockN, cell.blockN);
+            EXPECT_EQ(top.persistent, 0);
         }
     }
 }
 
 // Over unequal query and key lengths, or a graph the score cannot read them from, rocKE keeps
-// the default geometry for a bias request, and so does the cold rank: the 256/64 qb_minor arm
-// in every bias cell.
+// the default geometry for a bias request, and so does the cold rank: each bias cell's grid
+// policy arm (the generated table's cell default, the 256/64 qb_minor kernel).
 TEST(TestGfx942AttentionDenseScore, ABiasCellKeepsTheDefaultArmsOverUnequalLengths)
 {
-    for(const auto& cell : BIAS_CELLS)
+    for(const auto& cell : biasCells())
     {
         std::vector<GraphSpec> graphs{biasCellGraph(cell, 1024, 2048),
                                       biasCellGraph(cell, 2048, 1024)};
@@ -1548,16 +1564,13 @@ TEST(TestGfx942AttentionDenseScore, ABiasCellKeepsTheDefaultArmsOverUnequalLengt
         for(const auto& graphSpec : graphs)
         {
             const Graph graph(GFX942_ATTENTION_DENSE, graphSpec, 304);
-            for(const int64_t emitLse : {int64_t{0}, int64_t{1}})
-            {
-                SCOPED_TRACE(std::string(cell.dtype) + " D" + std::to_string(cell.headSize)
-                             + (cell.causal ? " causal" : " no mask") + " lse "
-                             + std::to_string(emitLse));
-                const auto top = topCandidate(graph, biasCandidates(cell, emitLse));
-                EXPECT_EQ(top.nonpersistDecode, "qb_minor");
-                EXPECT_EQ(top.blockM, 256);
-                EXPECT_EQ(top.blockN, 64);
-            }
+            SCOPED_TRACE(std::string(cell.dtype) + " D" + std::to_string(cell.headSize)
+                         + (cell.causal ? " causal" : " no mask") + " lse "
+                         + std::to_string(cell.emitLse));
+            const auto top = topCandidate(graph, biasCandidates(cell));
+            EXPECT_EQ(top.nonpersistDecode, cell.defaultOrder);
+            EXPECT_EQ(top.blockM, cell.defaultBlockM);
+            EXPECT_EQ(top.blockN, cell.defaultBlockN);
         }
     }
 }
@@ -1566,22 +1579,22 @@ TEST(TestGfx942AttentionDenseScore, ABiasCellKeepsTheDefaultArmsOverUnequalLengt
 // sliding window keeps the default arms. The score reads the field, not the graph's band.
 TEST(TestGfx942AttentionDenseScore, AWindowedBiasCandidateKeepsTheDefaultArms)
 {
-    for(const auto& cell : BIAS_CELLS)
+    for(const auto& cell : biasCells())
     {
         if(!cell.causal)
         {
             continue;
         }
-        auto pool = biasCandidates(cell, 0);
+        auto pool = biasCandidates(cell);
         for(auto& candidate : pool)
         {
             candidate.slidingWindow = 512;
         }
         const Graph graph(GFX942_ATTENTION_DENSE, biasCellGraph(cell, 1024, 1024), 304);
         const auto top = topCandidate(graph, pool);
-        EXPECT_EQ(top.nonpersistDecode, "qb_minor") << cell.dtype << " D" << cell.headSize;
-        EXPECT_EQ(top.blockM, 256);
-        EXPECT_EQ(top.blockN, 64);
+        EXPECT_EQ(top.nonpersistDecode, cell.defaultOrder) << cell.dtype << " D" << cell.headSize;
+        EXPECT_EQ(top.blockM, cell.defaultBlockM);
+        EXPECT_EQ(top.blockN, cell.defaultBlockN);
     }
 }
 
