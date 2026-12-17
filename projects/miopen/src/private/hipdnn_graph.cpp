@@ -212,14 +212,7 @@ using GraphPtr = std::shared_ptr<CachedGraph>;
 
 bool GraphSupportsCaptureOnFirstExecute(const fe::graph::Graph& graph)
 {
-    int64_t engineId = 0;
-    if(!graph.get_execution_plan_engine_id(engineId).is_good())
-        return false;
-    std::vector<fe::BehaviorNote> notes;
-    if(!graph.get_behavior_notes_for_engine(engineId, notes).is_good())
-        return false;
-    return std::find(notes.begin(), notes.end(), fe::BehaviorNote::SUPPORTS_GRAPH_CAPTURE) !=
-           notes.end();
+    return GraphSupportsCaptureOnFirstExecuteWith(graph, fe::BehaviorNote::SUPPORTS_GRAPH_CAPTURE);
 }
 
 // Never freed, like HandleMap.
@@ -316,13 +309,6 @@ fe::Error BuildBenchmarked(fe::graph::Graph& graph, hipdnnHandle_t hipdnnHandle)
             return error;
     }
     return error;
-}
-
-GraphPtr LookupCachedGraph(const PlanKey& key)
-{
-    const std::lock_guard<std::mutex> lock(PlanMutex());
-    const auto* cached = PlanCache().Find(key);
-    return cached != nullptr ? *cached : nullptr;
 }
 
 // Both ways of building run inside AcquireGraphWith's hipDNN call, so the benchmarked build,
@@ -540,16 +526,11 @@ miopenStatus_t RunCachedRequests(miopenHandle_t handle,
         GraphPtr graph;
         if(capturing)
         {
-            graph = LookupCachedGraph(key);
-            if(graph == nullptr)
-                return RecordFailure(miopenStatusUnsupportedOp,
-                                     "cannot build a hipDNN execution plan during HIP stream "
-                                     "capture; warm up this shape before capture");
-            if(!graph->warmup.ReadyForCapture())
-                return RecordFailure(miopenStatusUnsupportedOp,
-                                     "the selected hipDNN engine cannot run its first execution "
-                                     "during HIP stream capture; run this problem once before "
-                                     "capture");
+            auto [cachedGraph, status] =
+                LookupCaptureReadyGraph<CachedGraph>(PlanCache(), PlanMutex(), key);
+            if(cachedGraph == nullptr)
+                return status;
+            graph = std::move(cachedGraph);
         }
         else
         {

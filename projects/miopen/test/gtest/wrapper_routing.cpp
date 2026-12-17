@@ -1951,6 +1951,115 @@ TEST_P(CPU_WrapperRoutingReentry_NONE, PlanKeyDistinguishesReusedHandleAddressBy
     EXPECT_EQ(*cache.Find(reusedKey), 202);
 }
 
+TEST_P(CPU_WrapperRoutingReentry_NONE,
+       GraphSupportsCaptureOnFirstExecuteWithChecksEngineIdAndBehaviorNotes)
+{
+    struct FakeStatus
+    {
+        bool ok;
+        bool is_good() const { return ok; }
+    };
+    struct FakeGraph
+    {
+        bool engineIdOk = true;
+        bool notesOk    = true;
+        std::vector<int> notes;
+
+        FakeStatus get_execution_plan_engine_id(int64_t& id) const
+        {
+            id = 42;
+            return {engineIdOk};
+        }
+
+        FakeStatus get_behavior_notes_for_engine(int64_t id, std::vector<int>& out) const
+        {
+            EXPECT_EQ(id, 42);
+            out = notes;
+            return {notesOk};
+        }
+    };
+
+    constexpr int kCaptureNote = 7;
+
+    FakeGraph badEngine;
+    badEngine.engineIdOk = false;
+    badEngine.notes      = {kCaptureNote};
+    EXPECT_FALSE(hipdnn::GraphSupportsCaptureOnFirstExecuteWith(badEngine, kCaptureNote));
+
+    FakeGraph badNotes;
+    badNotes.notesOk = false;
+    badNotes.notes   = {kCaptureNote};
+    EXPECT_FALSE(hipdnn::GraphSupportsCaptureOnFirstExecuteWith(badNotes, kCaptureNote));
+
+    FakeGraph withoutNote;
+    withoutNote.notes = {1, 2, 3};
+    EXPECT_FALSE(hipdnn::GraphSupportsCaptureOnFirstExecuteWith(withoutNote, kCaptureNote));
+
+    FakeGraph withNote;
+    withNote.notes = {1, kCaptureNote, 3};
+    EXPECT_TRUE(hipdnn::GraphSupportsCaptureOnFirstExecuteWith(withNote, kCaptureNote));
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE,
+       LookupCaptureReadyGraphRejectsMissingEvictedAndUnwarmedEntries)
+{
+    struct FakeCachedGraph
+    {
+        hipdnn::CaptureWarmupState warmup;
+    };
+
+    const graph_steps::SilencedStderr silenced;
+    std::mutex mutex;
+    miopen::wrapper::
+        LruCache<hipdnn::PlanKey, std::shared_ptr<FakeCachedGraph>, hipdnn::PlanKeyHash>
+            cache(2);
+    auto* const handle = reinterpret_cast<miopenHandle_t>(0x1000);
+    const hipdnn::PlanKey keyA{handle, 1, {1}, false};
+    const hipdnn::PlanKey keyB{handle, 1, {2}, false};
+    const hipdnn::PlanKey keyC{handle, 1, {3}, false};
+
+    // 1. Cold cache miss rejected.
+    auto [missGraph, missStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyA);
+    EXPECT_EQ(missGraph, nullptr);
+    EXPECT_EQ(missStatus, miopenStatusUnsupportedOp);
+
+    // 2. Cached graph whose engine lacks capture-safe-on-first-execute and is un-warmed rejected.
+    auto entryA = std::make_shared<FakeCachedGraph>();
+    cache.Insert(keyA, entryA);
+    auto [coldGraph, coldStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyA);
+    EXPECT_EQ(coldGraph, nullptr);
+    EXPECT_EQ(coldStatus, miopenStatusUnsupportedOp);
+
+    // 3. After warm-up, the same cached graph succeeds under capture.
+    entryA->warmup.MarkWarmedUp();
+    auto [warmGraph, warmStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyA);
+    EXPECT_EQ(warmGraph, entryA);
+    EXPECT_EQ(warmStatus, miopenStatusSuccess);
+
+    // 4. Engine marked captureSafeOnFirstExecute succeeds even before warm-up.
+    auto entryB                              = std::make_shared<FakeCachedGraph>();
+    entryB->warmup.captureSafeOnFirstExecute = true;
+    cache.Insert(keyB, entryB);
+    auto [safeGraph, safeStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyB);
+    EXPECT_EQ(safeGraph, entryB);
+    EXPECT_EQ(safeStatus, miopenStatusSuccess);
+
+    // 5. Inserting a third entry into a 2-slot LRU evicts keyA, which capture then rejects.
+    auto entryC = std::make_shared<FakeCachedGraph>();
+    entryC->warmup.MarkWarmedUp();
+    cache.Insert(keyC, entryC);
+    auto [evictedGraph, evictedStatus] =
+        hipdnn::LookupCaptureReadyGraph<FakeCachedGraph>(cache, mutex, keyA);
+    EXPECT_EQ(evictedGraph, nullptr);
+    EXPECT_EQ(evictedStatus, miopenStatusUnsupportedOp);
+
+    hipdnn::ClearForwardedFailure();
+}
+
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingReentry_NONE, ::testing::Values(0));
 
 // ---------------------------------------------------------------------------

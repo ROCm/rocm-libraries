@@ -14,6 +14,7 @@
 
 #include <miopen/miopen.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -225,10 +226,50 @@ struct CaptureWarmupState
     void MarkWarmedUp() noexcept { warmedUp.store(true, std::memory_order_release); }
 };
 
+// Queries a built graph's selected engine behavior notes for `captureNote`
+// without pulling hipDNN frontend types into this header.
+template <typename Graph, typename NoteType>
+bool GraphSupportsCaptureOnFirstExecuteWith(const Graph& graph, NoteType captureNote)
+{
+    int64_t engineId = 0;
+    if(!graph.get_execution_plan_engine_id(engineId).is_good())
+        return false;
+    std::vector<NoteType> notes;
+    if(!graph.get_behavior_notes_for_engine(engineId, notes).is_good())
+        return false;
+    return std::find(notes.begin(), notes.end(), captureNote) != notes.end();
+}
+
 // Records a forwarded failure for miopenGetErrorString and
 // miopenGetLastForwardedError to report, writes `reason` to stderr unless
 // MIOPEN_LOG_LEVEL hides errors, and returns `status`.
 miopenStatus_t RecordFailure(miopenStatus_t status, std::string_view reason);
+
+// Looks up a cached graph during HIP stream capture and rejects cache misses
+// (including LRU evictions) and engines that require an eager warm-up run.
+template <typename Graph, typename Cache>
+std::pair<std::shared_ptr<Graph>, miopenStatus_t>
+LookupCaptureReadyGraph(Cache& cache, std::mutex& mutex, const PlanKey& key)
+{
+    std::shared_ptr<Graph> graph;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const auto* cached = cache.Find(key);
+        graph              = cached != nullptr ? *cached : nullptr;
+    }
+    if(graph == nullptr)
+        return {nullptr,
+                RecordFailure(miopenStatusUnsupportedOp,
+                              "cannot build a hipDNN execution plan during HIP stream "
+                              "capture; warm up this shape before capture")};
+    if(!graph->warmup.ReadyForCapture())
+        return {nullptr,
+                RecordFailure(miopenStatusUnsupportedOp,
+                              "the selected hipDNN engine cannot run its first execution "
+                              "during HIP stream capture; run this problem once before "
+                              "capture")};
+    return {std::move(graph), miopenStatusSuccess};
+}
 
 // RecordFailure with explicit output: the error line goes to `os` if `log` is set.
 miopenStatus_t
