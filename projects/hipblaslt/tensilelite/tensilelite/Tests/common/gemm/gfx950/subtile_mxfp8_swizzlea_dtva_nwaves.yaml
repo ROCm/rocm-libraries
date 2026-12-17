@@ -11,7 +11,8 @@
 # The last groups are tuned r9s winners with waves along N, at their own sizes (K trimmed for the CPU reference).
 # Combinations that do not build are not listed (the kernel writer drops them with the reason given):
 #   - DepthU 256 tiles with one or two MFMAs per K window (MIWT 1x1, 1x2, 2x1: MT16x32, MT32x32 and MT32x64 on 1x2 and 1x4 waves,
-#     the tuned 4096x32 MT16x32, 8192x32 MT32x32 and 4096x128 MT32x64 2x1 winners): the main-loop A reuse gap is below 4 MFMAs.
+#     the tuned 4096x32 MT16x32, 8192x32 MT32x32 and 4096x128 MT32x64 2x1 winners) are in
+#     subtile_mxfp8_swizzlea_dtva_spare_set.yaml: their main-loop A reuse gap is below 4 MFMAs without the spare A register set.
 #   - MIWaveTile[0] 7 (the tuned 25600x32 MT112x32x512 winner) at any DepthU, MIWaveTile[0] 2 at DepthU 1024 (the tuned
 #     5120x32 MT32x32x1024 2x1 winner), MT128x32 (4x1 on 2x2 waves) with PGR3 (the tuned 25600x32 1020 winner) and DepthU >= 512:
 #     the A operand sets need more than the register file.

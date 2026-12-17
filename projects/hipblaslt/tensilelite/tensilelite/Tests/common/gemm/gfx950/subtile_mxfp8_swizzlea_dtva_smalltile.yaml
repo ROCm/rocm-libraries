@@ -8,7 +8,8 @@
 # no main-loop body reads. K covers tails of 1 to DepthU/128 - 1 windows (640, 1152, 1408, 3712, 3968), whole DepthUs and batches.
 # PrefetchLocalRead 1 and 2 (3 at DepthU 512). Scale modes 1001 (MXBlockA 32) and 1020 (MXBlockA [32, 32]). BoundsCheck 1.
 # Combinations that do not build are dropped with their reason (PrintSolutionRejectionReason), the groups hold the tiles that fit:
-#   - DepthU 256: MT16x16, MT16x32, MT32x16 drop (the main loop reloads a set one body after its last read, 2 to 4 MFMAs, below 4).
+#   - DepthU 256: MT16x16, MT16x32, MT32x16 are in subtile_mxfp8_swizzlea_dtva_spare_set.yaml (the main loop reloads a set one
+#     body after its last read, 2 to 4 MFMAs, below 4, unless it has the spare A register set).
 #   - PGR3 and PLR2/3 together need 12 loop copies without the ring rounding (see LogicalScheduler._dtv_closing_sets): MT16x16 builds.
 #   - MT32x16 (2x1) and MT16x32 on one wave drop at PGR3 (registers, vmcnt limit), DepthU 1024 drops PGR2/PGR3 for most tiles.
 

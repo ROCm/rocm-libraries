@@ -27,8 +27,8 @@
 #     than the register file (operand registers = (PGR + 1) * 8 windows * MIWaveTile[0] * 8) or more than 63 loads in flight.
 #   - PGR3 at DepthU 512 is covered only for MT64x64 (MIWT 1x4); MIWaveTile[0] 3 and 5 with PGR3 do not fit at DepthU 512.
 # Covered at DepthU 256 here: MT48x32 and MT96x32 (MIWT 3x2, 1 and 2 waves), MT32x32 (2x2, 1 wave) and MT32x64 (1x4, 2 waves),
-# PGR1 to PGR3. MT16x16, MT16x32, MT32x16 and MT64x16 drop at DepthU 256 (main-loop A reuse gap of one body, 2 to 4 MFMAs), so they
-# are in no DepthU 256 file. MT64x32, MT128x32 and MT128x64 at DepthU 256 are in subtile_mxfp8_swizzlea_dtva*.yaml.
+# PGR1 to PGR3. MT16x16, MT16x32, MT32x16 and MT64x16 at DepthU 256 (2 to 4 MFMAs per DepthU) need the spare A register set and are in
+# subtile_mxfp8_swizzlea_dtva_spare_set.yaml. MT64x32, MT128x32 and MT128x64 at DepthU 256 are in subtile_mxfp8_swizzlea_dtva*.yaml.
 # K covers a single K window (a tail only), whole DepthUs up to 9 (DepthU 512) or 5 (1024) so that PGR3 (4 loop copies) reaches every
 # preloop skip and loop exit, K tails of 1 to DepthU/128 - 1 windows, M edges (M a multiple of 16 only), N tails and batch 2 and 3.
 # The A waits are counted on the final instruction stream. BoundsCheck: 1 (NaN poison) and RandomNarrow data (DataInitType 16)

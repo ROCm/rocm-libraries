@@ -10,7 +10,8 @@ from functools import singledispatch
 from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
-      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused, UnschedulableKernelError)
+      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused, UnschedulableKernelError,
+      DtvReuseGapError)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath, isMxf8SubtilePath
@@ -1529,6 +1530,18 @@ def _emitDualPeriodTailScalePhase(writer, kernel, unrollIdx, scaleTiA, scaleTiB)
   return module
 
 
+def buildWithSpareSetOnReuseGap(build):
+  """Call build(dtvSpareSet), with the spare A set only when the plain rotation leaves a load too close to a read.
+
+  A DepthU with few MFMAs cannot keep DTV_MIN_MFMA_GAP between the last read of an A register and the load that
+  refills it.  Any other failure, and a second reuse gap, propagate.
+  """
+  try:
+    return build(False)
+  except DtvReuseGapError:
+    return build(True)
+
+
 def mainLoop(writer, kernel):
   module = Module()
   tensorParametersA = writer.tPA
@@ -1726,7 +1739,7 @@ def mainLoop(writer, kernel):
         sizes_ = [full_] + [s_ for s_ in range(1, full_) if s_ % SCALE_SUBTILES_PER_GROUP == 0 and 2 * s_ >= full_]
         candidates = [((s_, other_) if idx_ == 0 else (other_, s_)) for s_ in sizes_]
 
-  def buildSchedule(partSizeM, partSizeN):
+  def buildScheduleWith(partSizeM, partSizeN, dtvSpareSet):
     hasTDM = bool(kernel.get("enableTDMA")) and bool(kernel.get("enableTDMB"))
     grPlacement = (GRPlacementStrategy.BUNCHED if hasTDM
                    else GRPlacementStrategy.SPREAD)
@@ -1748,6 +1761,7 @@ def mainLoop(writer, kernel):
         plr=schedulerPlr,
         doubleBufferTensors=schedulerDoubleBuffer,
         dtvTensors=('A',) if tiA.isDirectToVgpr else (),
+        dtvSpareSet=dtvSpareSet,
         hasTailLoop=not kernel["NoTailLoop"],
         prefetchNextPartition=schedulerPartitionPrefetch,
         uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
@@ -1770,6 +1784,9 @@ def mainLoop(writer, kernel):
     scheduler = LogicalScheduler(cfg)
     scheduler.build()
     return scheduler
+
+  def buildSchedule(partSizeM, partSizeN):
+    return buildWithSpareSetOnReuseGap(lambda dtvSpareSet: buildScheduleWith(partSizeM, partSizeN, dtvSpareSet))
 
   # What a partition has to fit: the loop's tiles and, for a kernel with an
   # odd scale dimension, what the kernel takes on top of them while the loop

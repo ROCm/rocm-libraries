@@ -5,11 +5,11 @@
 # A has no local reads, so the lookahead only deepens the B and scale operand sets and their counted lgkm waits; A keeps its
 # (PGR + 1) * K windows sets. PLR1 and PLR2 run on MT64x32 (WG 2x1) and MT128x32 (WG 4x1) at DepthU 256, and PLR1 to PLR3 on the
 # small tiles at DepthU 512 (PLR3 needs LoopIters >= 3, so DepthU 256 has no PLR3). PGR3 with PLR2/3 needs 12 loop copies of the
-# plain rings; LogicalScheduler._dtv_closing_sets rounds the B and scale rings up by one set so it closes with A's four (MT16x16
+# plain rings; LogicalScheduler._dtv_closing_sets rounds the B and scale rings up so they close with A's four (MT16x16
 # builds). The last groups are tuned winners of the r9s library: 1152x32 MT16x16x512 PGR3 PLR2 and MT16x16x1024 PGR1,
 # 5120x32 MT32x32x1024 (MIWT 1x2) PGR1 PLR2, 1152x2048 MT64x80 (MIWT 2x5) PGR2 PLR2, MT128x96 (2x6) PGR2 and MT32x80x512 (1x5) PGR1.
-# Not covered: MT32x32x1024 MIWT 2x1 on two waves along N (registers, see subtile_mxfp8_swizzlea_dtva_nwaves.yaml), and the
-# tuned 4096x32 MT16x16x256 PGR3 and 8192x32 MT32x32x256 PGR3 (main-loop A reuse gap of one body: 2 and 3 MFMAs below 4).
+# Not covered: MT32x32x1024 MIWT 2x1 on two waves along N (registers, see subtile_mxfp8_swizzlea_dtva_nwaves.yaml). The tuned
+# 4096x32 MT16x16x256 PGR3 and 8192x32 MT32x32x256 PGR3 need the spare A register set (subtile_mxfp8_swizzlea_dtva_spare_set.yaml).
 # Scale modes 1001 (MXBlockA 32) and 1020 (MXBlockA [32, 32]). BoundsCheck 1. Combinations that do not fit are dropped with their reason.
 
 TestParameters:

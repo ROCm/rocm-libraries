@@ -15,9 +15,10 @@ import pytest
 
 from tensilelite.Components.Subtile import LogicalScheduler as scheduler_module
 from tensilelite.Components.Subtile.LogicalScheduler import (
-    LogicalScheduler, ReadGranularity, SchedulerConfig, UnschedulableKernelError, WaitGRCounts,
+    DtvReuseGapError, LogicalScheduler, ReadGranularity, SchedulerConfig, UnschedulableKernelError, WaitGRCounts,
 )
 from tensilelite.Components.Subtile.InstructionEmitter import InstructionEmitter
+from tensilelite.Components.Subtile.Kernel import buildWithSpareSetOnReuseGap
 from tensilelite.Components.Subtile.SubtileDTVEmit import (
     DtvAOffsets, allocDtvOffsetRegs, deallocDtvOffsetRegs, dtvLoadOffsets, dtvLoadsPerDepthU, dtvLoadsPerTile,
     dtvSoffsetBytes, emitDtvLoads, initDtvOffsets,
@@ -913,3 +914,133 @@ def test_a_lookahead_that_needs_more_than_the_unroll_limit_is_an_unschedulable_k
     monkeypatch.setattr(scheduler_module, "MAX_UNROLL", 3)
     with pytest.raises(UnschedulableKernelError, match="main loop needs"):
         _plrScheduler(1, pgr=3, numSubIterK=4)
+
+
+# ---- The spare A set: one more DepthU of A registers for tiles whose DepthU holds too few MFMAs for the reuse gap ----
+
+def _oneTileConfig(**overrides):
+    # MIWaveTile 1x1: a DepthU of two K windows holds two MFMAs, so a load a DepthU after the last read is 2 MFMAs behind it.
+    return _config(numMFMATilesM=1, numMFMATilesN=1, grB=_grans(1, 2), **overrides)
+
+
+def _build(config):
+    scheduler = LogicalScheduler(config)
+    scheduler.build()
+    scheduler.build_preloop()
+    scheduler.build_nll()
+    return scheduler
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+@pytest.mark.parametrize("numSubIterK", [2, 4, 8])
+def test_spare_set_adds_one_depthu_of_a_sets(pgr, numSubIterK):
+    plain = _config(pgr=pgr, numSubIterK=numSubIterK)
+    spare = _config(pgr=pgr, numSubIterK=numSubIterK, dtvSpareSet=True)
+    assert plain._num_operand_sets("A") == (pgr + 1) * numSubIterK
+    assert spare._num_operand_sets("A") == (pgr + 2) * numSubIterK
+    assert spare._num_operand_sets("B") == plain._num_operand_sets("B")
+
+
+def test_spare_set_needs_a_direct_to_vgpr_tensor():
+    with pytest.raises(AssertionError, match="dtvSpareSet requires"):
+        _config(dtvTensors=(), dtvSpareSet=True)
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+def test_spare_set_makes_a_repeat_every_pgr_plus_two_depthus(pgr):
+    scheduler = _build(_oneTileConfig(pgr=pgr, dtvSpareSet=True))
+    assert scheduler.unroll_factor == pgr + 2 and scheduler.tile_peaks["A"] == (pgr + 2) * 2
+
+
+@pytest.mark.parametrize("pgr, plr, unroll", [(1, 1, 3), (1, 2, 3), (2, 2, 4), (3, 1, 5), (3, 2, 5)])
+def test_spare_unroll_stays_within_the_loop_copy_limit(pgr, plr, unroll):
+    # A rotates over pgr + 2 DepthUs; a 3-set ring beside it (2 chunks per DepthU) would need 3 * (pgr + 2) copies,
+    # so the ring is rounded up to the next size that divides them.
+    scheduler = _build(_oneTileConfig(pgr=pgr, plr=plr, dtvSpareSet=True))
+    assert scheduler.unroll_factor == unroll <= scheduler_module.MAX_UNROLL
+
+
+def test_spare_ring_rounding_takes_the_next_divisor_of_the_a_period():
+    # B's 3 sets over 2 chunks do not divide the 10 chunks of A's 5 DepthUs; 4 does not either, 5 does.
+    scheduler = _build(_oneTileConfig(pgr=3, plr=2, dtvSpareSet=True))
+    assert scheduler.tile_peaks["B"] == 5
+
+
+def test_spare_set_does_not_change_the_rounding_of_a_kernel_without_it():
+    scheduler = _plrScheduler(2, pgr=3, numSubIterK=4)
+    assert scheduler.unroll_factor == 4 and scheduler.tile_peaks["B"] == 4 * 2
+
+
+def test_a_depthu_with_two_mfmas_raises_the_reuse_gap_error_without_the_spare_set():
+    with pytest.raises(DtvReuseGapError, match="only 2 MFMAs after its last read, below 4"):
+        _build(_oneTileConfig())
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+def test_spare_set_passes_the_reuse_gap_check_and_the_live_operand_check(pgr):
+    scheduler = _build(_oneTileConfig(pgr=pgr, dtvSpareSet=True))
+    scheduler._check_dtv_loads_avoid_live_operands()
+    scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+def test_a_load_counts_as_issued_after_the_first_mfma_of_its_slot(pgr):
+    # MIWaveTile 1x2: 4 MFMAs per DepthU, but the loads of a slot sit between its two MFMAs: 3 MFMAs behind the last read.
+    with pytest.raises(DtvReuseGapError, match="only 3 MFMAs"):
+        _build(_config(numMFMATilesM=1, numMFMATilesN=2, pgr=pgr))
+    _build(_config(numMFMATilesM=1, numMFMATilesN=2, pgr=pgr, dtvSpareSet=True))
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+def test_a_big_tile_never_needs_the_spare_set(pgr):
+    _build(_config(pgr=pgr))
+
+
+def test_other_unschedulable_kernels_are_not_reuse_gap_errors(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "MAX_UNROLL", 4)
+    with pytest.raises(UnschedulableKernelError, match="main loop needs 5 copies") as info:
+        _build(_oneTileConfig(pgr=3, dtvSpareSet=True))
+    assert not isinstance(info.value, DtvReuseGapError)
+
+
+def test_spare_set_is_built_when_the_plain_rotation_leaves_a_reuse_gap():
+    calls = []
+
+    def build(dtvSpareSet):
+        calls.append(dtvSpareSet)
+        if not dtvSpareSet:
+            raise DtvReuseGapError("gap")
+        return "schedule"
+
+    assert buildWithSpareSetOnReuseGap(build) == "schedule"
+    assert calls == [False, True]
+
+
+def test_plain_rotation_is_built_once_when_it_has_no_reuse_gap():
+    calls = []
+    assert buildWithSpareSetOnReuseGap(lambda dtvSpareSet: calls.append(dtvSpareSet) or "schedule") == "schedule"
+    assert calls == [False]
+
+
+def test_other_failures_do_not_retry_with_the_spare_set():
+    calls = []
+
+    def build(dtvSpareSet):
+        calls.append(dtvSpareSet)
+        raise UnschedulableKernelError("main loop needs 30 copies")
+
+    with pytest.raises(UnschedulableKernelError, match="30 copies"):
+        buildWithSpareSetOnReuseGap(build)
+    assert calls == [False]
+
+
+def test_a_reuse_gap_with_the_spare_set_propagates():
+    calls = []
+
+    def build(dtvSpareSet):
+        calls.append(dtvSpareSet)
+        raise DtvReuseGapError("gap")
+
+    with pytest.raises(DtvReuseGapError):
+        buildWithSpareSetOnReuseGap(build)
+    assert calls == [False, True]

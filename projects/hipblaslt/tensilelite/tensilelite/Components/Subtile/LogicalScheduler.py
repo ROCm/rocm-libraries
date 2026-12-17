@@ -95,6 +95,10 @@ class UnschedulableKernelError(RuntimeError):
     """
 
 
+class DtvReuseGapError(UnschedulableKernelError):
+    """A direct-to-VGPR load overwrites a register fewer than DTV_MIN_MFMA_GAP MFMAs after its last read."""
+
+
 def _checkout_tile(pool, numRegs, tag):
     """Check out one VGPR tile as a single contiguous, min(numRegs, 4)-aligned block (b128-aligned when numRegs >= 4)."""
     from .Kernel import RegisterTileInfo
@@ -440,6 +444,9 @@ class SchedulerConfig:
     doubleBufferTensors: tuple = ()
     # Tensors loaded global->VGPR with no LDS stage.  Empty tuple = legacy behavior.
     dtvTensors: tuple = ()
+    # One more A register group for the rotation, so a load lands a whole DepthU further from the last read of
+    # its registers.  For tiles whose DepthU holds too few MFMAs to cover DTV_MIN_MFMA_GAP.
+    dtvSpareSet: bool = False
     # Whether the kernel emits a tail loop.  Only a direct-to-VGPR tensor's register count depends on it.
     hasTailLoop: bool = True
     # Partition-directed local-read prefetch.  Unlike conventional PLR, the
@@ -728,6 +735,7 @@ class SchedulerConfig:
         self.dtvTensors = tuple(self.dtvTensors)
         if self.dtvTensors:
             self._assertDirectToVgprSupported(data_multi_du)
+        assert not self.dtvSpareSet or self.dtvTensors, "dtvSpareSet requires a direct-to-vgpr tensor"
 
     def _assertDirectToVgprSupported(self, data_multi_du: bool):
         """Reject the schedule shapes direct-to-VGPR A has not been built for."""
@@ -788,10 +796,10 @@ class SchedulerConfig:
 
         A direct-to-VGPR tensor holds one set per K chunk for each of the pgr + 1
         iterations in flight: the load for iteration i + pgr lands while iteration
-        i still reads its own registers.
+        i still reads its own registers.  The spare set adds one more iteration.
         """
         if tensor in self.dtvTensors:
-            return (self.pgr + 1) * (self.numSubIterK // self.lrA.k)
+            return (self.pgr + 1 + int(self.dtvSpareSet)) * (self.numSubIterK // self.lrA.k)
         if tensor in self.doubleBufferTensors:
             return 2
         return 1 if self.plr == 0 else self.lrLookaheadFor(tensor) + 1
@@ -2579,24 +2587,22 @@ class LogicalScheduler:
     def _dtv_closing_sets(self, num_sets, num_k_groups) -> dict:
         """Larger operand rings for the tensors beside a direct-to-VGPR one when theirs would need too many loop copies.
 
-        A repeats every pgr + 1 DepthUs, so a ring that divides the chunks of those DepthUs adds no copies of its
-        own, where one that does not (3 sets over 4 chunks) multiplies them.  One more set is the price, paid only
-        when the plain ring would take the kernel past MAX_UNROLL.  Returns {} when that does not bring the loop
-        within it.
+        A repeats every pgr + 1 DepthUs (pgr + 2 with the spare set), so a ring that divides the chunks of those
+        DepthUs adds no copies of its own, where one that does not (3 sets over 4 chunks) multiplies them.  The ring
+        grows to the next size that divides them, paid only when the plain ring would take the kernel past the unroll
+        bound.  Returns {} when that does not bring the loop within it.
         """
         cfg = self.config
         if not cfg.dtvTensors:
             return {}
         padded = {}
         for tensor, sets in num_sets.items():
-            if tensor in cfg.dtvTensors or sets < 3 or tensor in cfg.doubleBufferTensors:
+            if tensor in cfg.dtvTensors or tensor in cfg.doubleBufferTensors:
                 continue
-            period = num_k_groups[tensor] * (cfg.pgr + 1)
+            period = num_k_groups[tensor] * (cfg.pgr + 1 + int(cfg.dtvSpareSet))
             if period % sets == 0:
                 continue
-            if period % (sets + 1) != 0:
-                return {}
-            padded[tensor] = sets + 1
+            padded[tensor] = next(n for n in range(sets + 1, period + 1) if period % n == 0)
         if self._unroll_for_sets({**num_sets, **padded}, num_k_groups) > MAX_UNROLL:
             return {}
         return padded
@@ -3042,7 +3048,11 @@ class LogicalScheduler:
             self._check_dtv_mfma_gap(tensor, slots)
 
     def _check_dtv_mfma_gap(self, tensor: str, slots: List[SubIterKSlot]):
-        """Walk the bodies twice in issue order, so the loop back edge is covered."""
+        """Walk the bodies twice in issue order, so the loop back edge is covered.
+
+        The emitter spreads a slot's loads between its MFMAs and never ahead of the first one, so a load is
+        counted as issued after the slot's first MFMA only.
+        """
         uf = self.unroll_factor
         last_read = {}   # Tile id -> MFMAs issued up to and including its last reader.
         issued = 0
@@ -3054,15 +3064,15 @@ class LogicalScheduler:
                 for a in mfma.tileA.tileId_list:
                     issued += num_b
                     last_read[mfma.vgpr_tile_maps[tensor][unroll_iter][a]] = issued
-                # The slot's loads follow its MFMAs, as the slot order is MFMA, LR, GR.
+                load_at = issued - (len(mfma.tileA.tileId_list) * num_b - 1)
                 for gr in sorted(slot.grs, key=self._gr_sort_key):
                     if gr.tensor != tensor:
                         continue
                     for tid in gr.vgpr_tile_map[unroll_iter].values():
-                        if tid in last_read and issued - last_read[tid] < DTV_MIN_MFMA_GAP:
-                            raise UnschedulableKernelError(
+                        if tid in last_read and load_at - last_read[tid] < DTV_MIN_MFMA_GAP:
+                            raise DtvReuseGapError(
                                 f"direct-to-vgpr {tensor} load at subIterK {slot.subIterK} of body "
-                                f"{unroll_iter} overwrites tile {tid} only {issued - last_read[tid]} "
+                                f"{unroll_iter} overwrites tile {tid} only {load_at - last_read[tid]} "
                                 f"MFMAs after its last read, below {DTV_MIN_MFMA_GAP}")
 
     # ── Annotate dependencies ─────────────────────────────
