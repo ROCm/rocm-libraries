@@ -279,8 +279,8 @@ def _type_to_hip(t) -> str:
 # the typedefs the handlers reference (``fp16``, ``bf16``, ``fNxM``)
 # resolve, and the AMDGCN builtins we emit (``__builtin_amdgcn_*``,
 # ``__hexp2f``, etc.) are available. The prologue is plain C++ that
-# any modern hipcc / amdclang understands; no <hip/hip_runtime.h>
-# dependency beyond what hipcc auto-injects for ``__global__`` kernels.
+# any modern amdclang++ understands; no <hip/hip_runtime.h>
+# dependency beyond what amdclang++ auto-injects for ``__global__`` kernels.
 HIP_PROLOGUE = """\
 // === rocke lower_hip prologue (auto-generated) ===
 #include <hip/hip_runtime.h>
@@ -2241,7 +2241,7 @@ class _Lowerer:
         """Packed <4 x f32> -> <4 x i8> saturating cvt.
 
         Per-element ``rintf`` + clamp + cast loop; AMDGPU's pattern
-        matcher in hipcc folds the chain into ``v_med3_i32`` plus a
+        matcher in amdclang++ folds the chain into ``v_med3_i32`` plus a
         single ``v_perm_b32`` byte-select on the production path. Same
         semantics as the LLVM lowering's ``llvm.amdgcn.perm`` shape.
         """
@@ -2456,7 +2456,7 @@ class _Lowerer:
         passed ``_name(smem)`` (the SSA name like ``lds_hist6``)
         rather than the actual ``__shared__`` array
         (``lds_hist6_storage`` from ``smem.op.attrs["_storage"]``);
-        the resulting ``hipcc --compile-hip`` failed on
+        the resulting HIP compilation via hipcc failed on
         ``moe_sort_histogram`` with ``use of undeclared identifier
         'lds_hist6'``. Every other smem op in this file routes
         through ``smem.op.attrs["_storage"]`` (see e.g.
@@ -3279,7 +3279,7 @@ def lower_kernel_to_hip(
             sig_args.append(f"{t} {param.name}")
     signature = ", ".join(sig_args)
     # ``extern "C"`` keeps the kernel symbol name unmangled in the
-    # emitted device ELF. Without it, hipcc / clang's C++ name mangler
+    # emitted device ELF. Without it, amdclang++'s C++ name mangler
     # produces something like ``_Z<len><name>P<arg-types>`` which the
     # run_manifest runner cannot look up (it keys off the IR's
     # ``KernelDef.name``).

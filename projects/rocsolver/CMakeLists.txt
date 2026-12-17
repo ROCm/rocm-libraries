@@ -215,6 +215,7 @@ else()
       gfx1201
       gfx1250
       gfx1250-strict
+      gfx1251
     )
     if(BUILD_ADDRESS_SANITIZER)
       set(OPTIONAL_TARGETS_QUERY ${XNACK_PLUS_TARGETS})

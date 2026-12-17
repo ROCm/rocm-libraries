@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "adf0e4ffbbac82bc3a1b438f2a61f5735616603f3f64fbebdc0bfe37ff9c157d",
+  "fingerprint": "897f256789adba595128197fec8ae5af25f7fc8e54ac73673c2e82d95244b48e",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -285,90 +285,90 @@
       "cases": {
         "conv_direct_nongrouped/gfx942/fp16_a32x32x8": {
           "arch": "gfx942",
-          "bytes": 74488,
+          "bytes": 74478,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_fp16_a32x32x8_N1H16W32_g1_c64k64_t8x32x64_ck16_w2x2_a32x32x8_g8_iglp0",
-          "sha256": "65e8662acbd869e5659ad6bc332d2bc4ca9b27276d49ccccd3de8c415113eea1",
+          "sha256": "c3c244fa6cabdb4c5cd81477f5f21438a106288db9a0d30334df656513f009d8",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx942/fp32_a32x32x16_t4x32x64": {
           "arch": "gfx942",
-          "bytes": 107470,
+          "bytes": 107460,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_942_fp32_N1H16W32_g1_c64k64_t4x32x64_ck16_w2x2_a32x32x16_g8_fp32",
-          "sha256": "0b668e265b5370c228628f253ce43802f2a00d288aeac3bcaad468253f971bdf",
+          "sha256": "bcd1d1af0bd91fdfdda4b2993fe000b9acce67c30df4419ce7164a27bc6f2841",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx942/tf32_a32x32x16_t4x32x64": {
           "arch": "gfx942",
-          "bytes": 136167,
+          "bytes": 136157,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_942_tf32_N1H16W32_g1_c64k64_t4x32x64_ck16_w2x2_a32x32x16_g8_tf32",
-          "sha256": "ab974cbdaff80dd04593c95b678fb0a2817b23d434fcefb32ccbf6c6b2bed787",
+          "sha256": "cc9b7e134b32fc0c109931ac505c47fceab4abed7ec46c4118904f3ff41054cc",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx950/bf16_a16x16x32_partial_w": {
           "arch": "gfx950",
-          "bytes": 152884,
+          "bytes": 152874,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_bf16_a16x16x32_partial_w_N2H20W40_g1_c64k64_t8x48x32_ck32_w1x2_a16x16x32_g8_iglp0_bf16",
-          "sha256": "42c40a4a4a1a000ed7114ab78e1dcc4b5b779c3eaf2c45d6e959c3b442cf77be",
+          "sha256": "1efa03478b1cc525a35b6b62afce4a2d13f800473a23da78010f027211299cb2",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx950/bf16_dil1x4_p4": {
           "arch": "gfx950",
-          "bytes": 85448,
+          "bytes": 85438,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_bf16_dil1x4_p4_N1H32W32_g1_c64k64_d1x4_t8x32x64_ck32_w2x2_a32x32x16_g8_iglp0_bf16",
-          "sha256": "129bacd36c688e4ae92b1dbfddeefa31dac3ed07cd703c47c87dd22556221e7d",
+          "sha256": "d52e08b7a9ad972bca20c224a44edd3e255b959a7f1ffa8ebe7686b891ffbdfd",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx950/bf16_dil3x1": {
           "arch": "gfx950",
-          "bytes": 95833,
+          "bytes": 95823,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_bf16_dil3x1_N2H16W32_g1_c64k128_d3x1_t8x32x64_ck32_w2x2_a32x32x16_g8_iglp0_bf16",
-          "sha256": "64185c4d677f6c4fe3279e10d1d6f84acacf575e2a231fe40e33fb831a2a0ede",
+          "sha256": "aa0d736233c5deff6d80d4e5a9bad967e8805130533813d8177290b44cb5f465",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx950/bf16_noswizzle_we3": {
           "arch": "gfx950",
-          "bytes": 82345,
+          "bytes": 82335,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_bf16_noswizzle_we3_N2H16W32_g1_c64k128_t8x32x64_ck32_w2x2_a32x32x16_gnone_we3_bf16",
-          "sha256": "2c6badecbc3eaf65dcd80ccb7dcec6decfd3a7bf406f38736b105b0d945178e3",
+          "sha256": "cdecc4fe44f7d12bebd5e787c61153e350c4c324a400ba0f62d57e0920ae4002",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx950/bf16_t8x32x64_iglp0": {
           "arch": "gfx950",
-          "bytes": 83295,
+          "bytes": 83285,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_bf16_t8x32x64_iglp0_N2H16W32_g1_c64k128_t8x32x64_ck32_w2x2_a32x32x16_g8_iglp0_bf16",
-          "sha256": "e910eaca8e3f34ad5c742f8c39e68b9cb927b15b6172540a06d50b1ae30a7310",
+          "sha256": "f1f9c8ca00bd35513633db64a5083b7d914d23fc284ba12b56960ec60fccd144",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx950/fp16_db_s2": {
           "arch": "gfx950",
-          "bytes": 77221,
+          "bytes": 77211,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_fp16_db_s2_N1H32W64_g1_c64k64_t8x32x64_ck16_w2x2_a32x32x16_g8_db_iglp0",
-          "sha256": "bf69711f57220c4318be535fcee0a2f281eb9f711e6defbc9adcb143ff019dd0",
+          "sha256": "34ef46be31594dbb476be93bdd2f76184384946caa3f60b0f6331007742f9774",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx950/fp32_a32x32x16_t4x32x64": {
           "arch": "gfx950",
-          "bytes": 107470,
+          "bytes": 107460,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_950_fp32_N1H16W32_g1_c64k64_t4x32x64_ck16_w2x2_a32x32x16_g8_fp32",
-          "sha256": "a4da62f602e1da0f95a7eb0eb204192a9ad89f60df13a6957c3b4e2b1a9c8e2d",
+          "sha256": "ed91d6f8cbe5a4537732d06c5f0630ef57b6e5a5b59bb20c390ccba695d415dd",
           "status": "ok"
         },
         "conv_direct_nongrouped/gfx950/tf32_a32x32x16_t4x32x64": {
           "arch": "gfx950",
-          "bytes": 120559,
+          "bytes": 120549,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_950_tf32_N1H16W32_g1_c64k64_t4x32x64_ck16_w2x2_a32x32x16_g8_tf32",
-          "sha256": "d4a5379b5e538637321dad0cde46a8297ef9e69378a5a6d027f4db040c839929",
+          "sha256": "67d8a4c665c77796989f4e72eae34200751ffbcaf1b89b4860ec61442f336ec6",
           "status": "ok"
         }
       },
