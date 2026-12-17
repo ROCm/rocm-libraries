@@ -113,7 +113,7 @@ SHAPE_DEFAULTS: Dict[str, object] = {
 }
 
 _EDGE_KEYS = ("edge_m", "edge_n")
-_WIDE_KEYS = ("wide_a", "wide_b", "wide_e")
+_WIDE_KEYS = _common.WIDE_KEYS
 #: The earlier single traits, still accepted: each sets all the traits it stands for.
 SHAPE_ALIASES: Dict[str, Tuple[str, ...]] = {"edge": _EDGE_KEYS, "wide": _WIDE_KEYS}
 
@@ -948,12 +948,7 @@ def instance_name_suffix(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> st
         suffix += f"_edge{edges}"
     if t["tail_steps"]:
         suffix += f"_tail{t['tail_steps']}"
-    wides = "".join(k[-1] for k in _WIDE_KEYS if t[k])
-    if len(wides) == len(_WIDE_KEYS):
-        suffix += "_wide"
-    elif wides:
-        suffix += f"_wide{wides}"
-    return suffix
+    return suffix + _common.wide_suffix(*(t[k] for k in _WIDE_KEYS))
 
 
 def shape_tuning(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> Dict[str, object]:
