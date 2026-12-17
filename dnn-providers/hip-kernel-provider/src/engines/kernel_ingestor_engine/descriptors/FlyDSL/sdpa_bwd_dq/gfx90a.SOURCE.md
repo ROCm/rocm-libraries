@@ -23,8 +23,8 @@ instance list is untouched.
 | flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
-| rocm_version | `10.2.0` |
-| inputs_sha256 | `1fe4c782dd4a8b7ba6da3a268629856ac286c5e3ba34c57fed35418c7545769a` |
+| rocm_version | `10.3.0` |
+| inputs_sha256 | `23821f7e2bfbcec8c81916aca920d6657a709598c9c420ac77ad46e3c2f56576` |
 
 ## Instances
 
@@ -52,6 +52,7 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 | `sdpa_bwd_dq_bf16_d16_causal1_pad1_flg1_dfbk` | 349 | 71 | 2560 | `c62a7eb50eeb6f39` |
 | `sdpa_bwd_dq_bf16_d16_causal1_dropout1_pad1_flg1_dfbk` | 349 | 75 | 2560 | `4583c9099fc8a822` |
 | `sdpa_bwd_dq_bf16_d16_causal0_pad1_flg1_dfbk` | 349 | 69 | 2560 | `0fe500562df7b69a` |
+| `sdpa_bwd_dq_bf16_d16_causal0_pad1_flg1_dfbk_split1` | 4445 | 69 | 2560 | `c9b757980dc47e9f` |
 | `sdpa_bwd_dq_bf16_d16_causal0_dropout1_pad1_flg1_dfbk` | 349 | 73 | 2560 | `c4a6d406f8f60116` |
 | `sdpa_bwd_dq_bf16_d160_causal0_bias1_pad1_flg1_dfbk_sdb1` | 277 | 165 | 20992 | `b24186aee8512d04` |
 | `sdpa_bwd_dq_bf16_d160_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 277 | 171 | 20992 | `6ab0d91ae7fa5db6` |
@@ -73,8 +74,10 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 | `sdpa_bwd_dq_bf16_d224_causal0_dropout1_pad1_flg1_dfbk` | 245 | 199 | 29184 | `83cb19a31d690735` |
 | `sdpa_bwd_dq_bf16_d256_causal0_bias1_pad1_flg1_dfbk_sdb1` | 229 | 256 | 33280 | `5c889b40a94bc7c4` |
 | `sdpa_bwd_dq_bf16_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 229 | 212 | 33280 | `fc83937a75a956b6` |
+| `sdpa_bwd_dq_bf16_d256_causal1_pad0_fltail_dfbk_nw4_bn32` | 230 | 194 | 33280 | `8036fb710d1e5de0` |
 | `sdpa_bwd_dq_bf16_d256_causal1_pad1_flg1_dfbk` | 229 | 255 | 33280 | `7b3a4b42b116405c` |
 | `sdpa_bwd_dq_bf16_d256_causal1_dropout1_pad1_flg1_dfbk` | 229 | 256 | 33280 | `7507cfac6fd030b9` |
+| `sdpa_bwd_dq_bf16_d256_causal0_pad0_fltail_dfbk_nw4_bn32` | 230 | 192 | 33280 | `e80ef88773cf97f2` |
 | `sdpa_bwd_dq_bf16_d256_causal0_pad1_flg1_dfbk` | 229 | 253 | 33280 | `97f6124f27601225` |
 | `sdpa_bwd_dq_bf16_d256_causal0_dropout1_pad1_flg1_dfbk` | 229 | 256 | 33280 | `c3b66b9f004cd88f` |
 | `sdpa_bwd_dq_bf16_d32_causal0_bias1_pad1_flg1_dfbk_sdb1` | 341 | 103 | 4608 | `715657b465745724` |
@@ -140,6 +143,7 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 | `sdpa_bwd_dq_f16_d16_causal1_pad1_flg1_dfbk` | 349 | 73 | 2560 | `8a57d08c64e8c6c8` |
 | `sdpa_bwd_dq_f16_d16_causal1_dropout1_pad1_flg1_dfbk` | 349 | 79 | 2560 | `3ad6ffdc00cd6293` |
 | `sdpa_bwd_dq_f16_d16_causal0_pad1_flg1_dfbk` | 349 | 71 | 2560 | `23ecf7778f514fa5` |
+| `sdpa_bwd_dq_f16_d16_causal0_pad1_flg1_dfbk_split1` | 4445 | 69 | 2560 | `e5f7f63e573a3a26` |
 | `sdpa_bwd_dq_f16_d16_causal0_dropout1_pad1_flg1_dfbk` | 349 | 75 | 2560 | `c36ad4b59783d3df` |
 | `sdpa_bwd_dq_f16_d160_causal0_bias1_pad1_flg1_dfbk_sdb1` | 277 | 165 | 20992 | `257559b8824b3797` |
 | `sdpa_bwd_dq_f16_d160_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 277 | 173 | 20992 | `7f160d6419b0785a` |
@@ -161,6 +165,7 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 | `sdpa_bwd_dq_f16_d224_causal0_dropout1_pad1_flg1_dfbk` | 245 | 256 | 29184 | `560f841ed36bfdcb` |
 | `sdpa_bwd_dq_f16_d256_causal0_bias1_pad1_flg1_dfbk_sdb1` | 229 | 256 | 33280 | `ba3844e824a74f46` |
 | `sdpa_bwd_dq_f16_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 229 | 215 | 33280 | `88b56d904c7c2821` |
+| `sdpa_bwd_dq_f16_d256_causal1_pad0_fltail_dfbk_nw4_bn32` | 230 | 196 | 33280 | `84d529bf767c2902` |
 | `sdpa_bwd_dq_f16_d256_causal1_pad1_flg1_dfbk` | 229 | 252 | 33280 | `11a0ec83a05eb3d5` |
 | `sdpa_bwd_dq_f16_d256_causal1_dropout1_pad1_flg1_dfbk` | 229 | 256 | 33280 | `7332c5c940643bb7` |
 | `sdpa_bwd_dq_f16_d256_causal0_pad1_flg1_dfbk_nw4_bn16` | 229 | 151 | 16640 | `2aa5c3aa9c337b94` |
@@ -233,18 +238,18 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 | `sdpa_bwd_dq_fp32_d224_causal1_dropout1_pad1_flg1_dfbk_bm32` | 245 | 174 | 51200 | `71cb7c8e3d301a3e` |
 | `sdpa_bwd_dq_fp32_d224_causal0_pad1_flg1_dfbk_bm32` | 245 | 152 | 51200 | `fa3f57a4b654447b` |
 | `sdpa_bwd_dq_fp32_d224_causal0_dropout1_pad1_flg1_dfbk_bm32` | 245 | 169 | 51200 | `119c73b3c13978ae` |
-| `sdpa_bwd_dq_fp32_d256_causal0_bias1_pad1_flg1_dfbk_bm32` | 230 | 165 | 51200 | `a052d73c70883c8f` |
-| `sdpa_bwd_dq_fp32_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_bm32` | 230 | 201 | 51200 | `6db747efc4b05688` |
-| `sdpa_bwd_dq_fp32_d256_causal1_pad1_flg1_dfbk_bm32` | 230 | 157 | 51200 | `5d562c2795c076f9` |
-| `sdpa_bwd_dq_fp32_d256_causal1_dropout1_pad1_flg1_dfbk_bm32` | 230 | 164 | 51200 | `c3d9ac1842a7bb39` |
-| `sdpa_bwd_dq_fp32_d256_causal0_pad1_flg1_dfbk_bm32` | 230 | 153 | 51200 | `41489462dbc3887f` |
-| `sdpa_bwd_dq_fp32_d256_causal0_dropout1_pad1_flg1_dfbk_bm32` | 230 | 168 | 51200 | `fbe128b652fd4b11` |
 | `sdpa_bwd_dq_fp32_d256_causal0_bias1_pad1_flg1_dfbk_bm16` | 229 | 133 | 25600 | `7a2d61f5530c92df` |
+| `sdpa_bwd_dq_fp32_d256_causal0_bias1_pad1_flg1_dfbk_bm32` | 230 | 165 | 51200 | `a052d73c70883c8f` |
 | `sdpa_bwd_dq_fp32_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_bm16` | 229 | 146 | 25600 | `e4f01e091b7a0aa9` |
+| `sdpa_bwd_dq_fp32_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_bm32` | 230 | 201 | 51200 | `6db747efc4b05688` |
 | `sdpa_bwd_dq_fp32_d256_causal1_pad1_flg1_dfbk_bm16` | 229 | 109 | 25600 | `4ee1d5d1bcf3dd1f` |
+| `sdpa_bwd_dq_fp32_d256_causal1_pad1_flg1_dfbk_bm32` | 230 | 157 | 51200 | `5d562c2795c076f9` |
 | `sdpa_bwd_dq_fp32_d256_causal1_dropout1_pad1_flg1_dfbk_bm16` | 229 | 126 | 25600 | `7fbc98d8d560921c` |
+| `sdpa_bwd_dq_fp32_d256_causal1_dropout1_pad1_flg1_dfbk_bm32` | 230 | 164 | 51200 | `c3d9ac1842a7bb39` |
 | `sdpa_bwd_dq_fp32_d256_causal0_pad1_flg1_dfbk_bm16` | 229 | 104 | 25600 | `bef92410750c4914` |
+| `sdpa_bwd_dq_fp32_d256_causal0_pad1_flg1_dfbk_bm32` | 230 | 153 | 51200 | `41489462dbc3887f` |
 | `sdpa_bwd_dq_fp32_d256_causal0_dropout1_pad1_flg1_dfbk_bm16` | 229 | 125 | 25600 | `c51a5436aaf44019` |
+| `sdpa_bwd_dq_fp32_d256_causal0_dropout1_pad1_flg1_dfbk_bm32` | 230 | 168 | 51200 | `fbe128b652fd4b11` |
 | `sdpa_bwd_dq_fp32_d32_causal0_bias1_pad1_flg1_dfbk_bm16` | 341 | 60 | 8448 | `45db1d2167b22ce7` |
 | `sdpa_bwd_dq_fp32_d32_causal0_bias1_dropout1_pad1_flg1_dfbk_bm16` | 341 | 75 | 8448 | `fc190f0bf05053d5` |
 | `sdpa_bwd_dq_fp32_d32_causal1_pad1_flg1_dfbk_bm16` | 341 | 50 | 8448 | `190546631066d6c2` |
@@ -269,11 +274,6 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 | `sdpa_bwd_dq_fp32_d96_causal1_dropout1_pad1_flg1_dfbk_bm16` | 309 | 76 | 25600 | `a14c4a1202e6f5b1` |
 | `sdpa_bwd_dq_fp32_d96_causal0_pad1_flg1_dfbk_bm16` | 309 | 68 | 25600 | `bf1e889c76887636` |
 | `sdpa_bwd_dq_fp32_d96_causal0_dropout1_pad1_flg1_dfbk_bm16` | 309 | 75 | 25600 | `d6ff01647c1ed752` |
-| `sdpa_bwd_dq_bf16_d16_causal0_pad1_flg1_dfbk_split1` | 4445 | 69 | 2560 | `c9b757980dc47e9f` |
-| `sdpa_bwd_dq_f16_d16_causal0_pad1_flg1_dfbk_split1` | 4445 | 69 | 2560 | `e5f7f63e573a3a26` |
-| `sdpa_bwd_dq_bf16_d256_causal0_pad0_fltail_dfbk_nw4_bn32` | 230 | 192 | 33280 | `e80ef88773cf97f2` |
-| `sdpa_bwd_dq_bf16_d256_causal1_pad0_fltail_dfbk_nw4_bn32` | 230 | 194 | 33280 | `8036fb710d1e5de0` |
-| `sdpa_bwd_dq_f16_d256_causal1_pad0_fltail_dfbk_nw4_bn32` | 230 | 196 | 33280 | `84d529bf767c2902` |
 
 ## Companion objects
 
@@ -289,5 +289,6 @@ Objects the instances launch beside their own, named by Spec hash.
 | `07c0c837ec73.hsaco` (`tailzero,fp32;arch=gfx90a`) | `fmha_bwd_tailzero_gfx950_kernel_0` | `dc423a36ebc6cb35` |
 | `259f7bbb356c.hsaco` (`tailzero_hv,f16;arch=gfx90a`) | `fmha_bwd_tailzero_hv_gfx11_kernel_0` | `6574dda08d6fc543` |
 | `a702c0369b5c.hsaco` (`tailzero_hv,bf16;arch=gfx90a`) | `fmha_bwd_tailzero_hv_gfx11_kernel_0` | `6574dda08d6fc543` |
-| `148683d6511d.hsaco` (`split_reduce,f16;arch=gfx90a`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `3d0324c35e04a0c5` |
-| `76157352a184.hsaco` (`split_reduce,bf16;arch=gfx90a`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `ad57f8a3ca7cbc3c` |
+| `148683d6511d.hsaco` (`split_reduce,f16;arch=gfx90a`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `fe01d9eefda56d10` |
+| `76157352a184.hsaco` (`split_reduce,bf16;arch=gfx90a`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `af6063d6ea9ab722` |
+| `1321991aadbc.hsaco` (`split_reduce,fp32;arch=gfx90a`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `5a6eb1e259f6a0d4` |

@@ -25,9 +25,9 @@ instance list is untouched.
 | flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
-| rocm_version | `10.2.0` |
+| rocm_version | `10.3.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `56d18c262aa46236912c6fcf389f78c6a4732819cf3e39f4fc560d595573392f` |
+| inputs_sha256 | `76b5ad9c61496e2ebfbd37b39a731b1bfabbee4d64a7897eab5032d480b26f6d` |
 
 ## Instances
 
@@ -60,6 +60,7 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 | `sdpa_bwd_dq_bf16_d16_causal1_dropout1_pad1_flg1_dfbk` | 131 | 115 | 2560 | `aa3ccc319e9bc94d` |
 | `sdpa_bwd_dq_bf16_d16_causal0_pad1_flg1_dfbk_bm16` | 163 | 122 | 2560 | `250fece956385c8e` |
 | `sdpa_bwd_dq_bf16_d16_causal0_pad1_flg1_dfbk` | 131 | 103 | 2560 | `860abad678f073b7` |
+| `sdpa_bwd_dq_bf16_d16_causal0_pad1_flg1_dfbk_split1` | 4227 | 101 | 2560 | `56c3ccb0e1f9b5df` |
 | `sdpa_bwd_dq_bf16_d16_causal0_dropout1_pad1_flg1_dfbk_bm16` | 163 | 142 | 2560 | `c144b1d9712be632` |
 | `sdpa_bwd_dq_bf16_d16_causal0_dropout1_pad1_flg1_dfbk` | 131 | 105 | 2560 | `c738e868d79e291a` |
 | `sdpa_bwd_dq_bf16_d160_causal0_bias1_pad1_flg1_dfbk_sdb1` | 113 | 247 | 26880 | `c379c5309ef92466` |
@@ -148,6 +149,7 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 | `sdpa_bwd_dq_f16_d16_causal1_dropout1_pad1_flg1_dfbk_bm16` | 163 | 145 | 2560 | `3f87cb8f1863e7e3` |
 | `sdpa_bwd_dq_f16_d16_causal0_pad1_flg1_dfbk` | 131 | 102 | 2560 | `e8998fc18a1fed3a` |
 | `sdpa_bwd_dq_f16_d16_causal0_pad1_flg1_dfbk_bm16` | 163 | 123 | 2560 | `81f5a426cd8420b0` |
+| `sdpa_bwd_dq_f16_d16_causal0_pad1_flg1_dfbk_split1` | 4227 | 101 | 2560 | `3b94fb644dc2a515` |
 | `sdpa_bwd_dq_f16_d16_causal0_dropout1_pad1_flg1_dfbk` | 131 | 104 | 2560 | `2d90cfc581a1b58a` |
 | `sdpa_bwd_dq_f16_d16_causal0_dropout1_pad1_flg1_dfbk_bm16` | 163 | 142 | 2560 | `e322fc19e637906f` |
 | `sdpa_bwd_dq_f16_d160_causal0_bias1_pad1_flg1_dfbk_sdb1` | 113 | 247 | 26880 | `15606d4939f58a14` |
@@ -278,8 +280,6 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 | `sdpa_bwd_dq_fp32_d96_causal1_dropout1_pad1_flg1_dfbk` | 121 | 256 | 14720 | `976da5ddf0f98ebe` |
 | `sdpa_bwd_dq_fp32_d96_causal0_pad1_flg1_dfbk` | 121 | 256 | 14720 | `27735dd17f73ca2d` |
 | `sdpa_bwd_dq_fp32_d96_causal0_dropout1_pad1_flg1_dfbk` | 121 | 256 | 14720 | `9755bd0639f09251` |
-| `sdpa_bwd_dq_bf16_d16_causal0_pad1_flg1_dfbk_split1` | 4227 | 101 | 2560 | `56c3ccb0e1f9b5df` |
-| `sdpa_bwd_dq_f16_d16_causal0_pad1_flg1_dfbk_split1` | 4227 | 101 | 2560 | `3b94fb644dc2a515` |
 
 ## Companion objects
 
@@ -295,5 +295,6 @@ Objects the instances launch beside their own, named by Spec hash.
 | `a3287842cb25.hsaco` (`tailzero,fp32;arch=gfx11-generic`) | `fmha_bwd_tailzero_gfx11_kernel_0` | `bd81688d5603390a` |
 | `d67ff5cddf5b.hsaco` (`tailzero_hv,f16;arch=gfx11-generic`) | `fmha_bwd_tailzero_hv_gfx11_kernel_0` | `f37f28628d0cb0c3` |
 | `623ea7ea652a.hsaco` (`tailzero_hv,bf16;arch=gfx11-generic`) | `fmha_bwd_tailzero_hv_gfx11_kernel_0` | `f37f28628d0cb0c3` |
-| `d52ddcd8e08f.hsaco` (`split_reduce,f16;arch=gfx11-generic`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `9c77321884cd4e5d` |
-| `e4e8dcb76c6e.hsaco` (`split_reduce,bf16;arch=gfx11-generic`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `27bb46bd5b1dd081` |
+| `d52ddcd8e08f.hsaco` (`split_reduce,f16;arch=gfx11-generic`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `845904f209766302` |
+| `e4e8dcb76c6e.hsaco` (`split_reduce,bf16;arch=gfx11-generic`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `d4fd4b6dc7f21c9c` |
+| `c7f37e73646c.hsaco` (`split_reduce,fp32;arch=gfx11-generic`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `7d3422fffe2360fa` |

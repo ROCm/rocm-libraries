@@ -453,7 +453,7 @@ B1_WIDE_DKDV = {
     448: (True, 2, 24, 16),
     512: (True, 4, 16, 16),
 }
-B1_WIDE_DQ = {320: (4, 8, 16), 384: (4, 8, 16), 448: (4, 8, 16), 512: (4, 12, 16)}
+B1_WIDE_DQ = {320: (4, 8, 16), 384: (4, 8, 16), 448: (4, 8, 16), 512: (4, 8, 16)}
 
 
 def test_the_wide_rungs_are_legal_on_gfx12_only_and_the_other_ladders_do_not_move():
@@ -503,9 +503,9 @@ def test_the_wide_rungs_are_legal_on_gfx12_only_and_the_other_ladders_do_not_mov
         transposed_source="derived",
     )
     assert d512.legal and d512.lds_bytes <= TDKDV.LDS_LIMIT
-    # the row is 4 shards x 12 waves; an 8-shard pin needs a wave count of its own
+    # the row is 4 shards x 8 waves; an 8-shard pin uses 8 waves with a 64-col slice
     q512 = TDQ.bwd_dq_knobs("gfx12-generic", "f16", 512, "plain", 0, 1, 512, 512)
-    assert q512.legal and q512.slice == 128 and q512.num_waves == 12
+    assert q512.legal and q512.slice == 128 and q512.num_waves == 8
     q512_8 = TDQ.bwd_dq_knobs(
         "gfx12-generic",
         "f16",

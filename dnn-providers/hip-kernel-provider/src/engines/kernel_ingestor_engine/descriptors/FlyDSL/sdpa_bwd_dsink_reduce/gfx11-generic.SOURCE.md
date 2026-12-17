@@ -25,9 +25,9 @@ instance list is untouched.
 | flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
-| rocm_version | `10.2.0` |
+| rocm_version | `10.3.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `e34813630e05769dccdb53a6773b5fb1de9bb028e09c2760320f6f7fa4e0b272` |
+| inputs_sha256 | `06b6da292b166d2d111db6135a77c882ffedd14cf6dec3c221f14e5ff4d8a3fa` |
 
 ## Instances
 
@@ -36,6 +36,6 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 
 | Instance | Priority | VGPRs | LDS | SHA256 |
 | --- | ---: | ---: | ---: | --- |
-| `sdpa_bwd_dsink_reduce_bf16_d32_causal0_pad0_fltail_dfbk` | 100 | 9 | 0 | `cf40ddb18491918f` |
-| `sdpa_bwd_dsink_reduce_f16_d32_causal0_pad0_fltail_dfbk` | 100 | 9 | 0 | `61aa4168ba16e220` |
-| `sdpa_bwd_dsink_reduce_fp32_d32_causal0_pad0_fltail_dfbk` | 100 | 9 | 0 | `6d58fdca80da1ad3` |
+| `sdpa_bwd_dsink_reduce_bf16_d32_causal0_pad0_fltail_dfbk` | 100 | 25 | 1024 | `9b4cb6dfb3e9286a` |
+| `sdpa_bwd_dsink_reduce_f16_d32_causal0_pad0_fltail_dfbk` | 100 | 25 | 1024 | `31c3bcc2055af676` |
+| `sdpa_bwd_dsink_reduce_fp32_d32_causal0_pad0_fltail_dfbk` | 100 | 25 | 1024 | `98517cf8a4a104bf` |

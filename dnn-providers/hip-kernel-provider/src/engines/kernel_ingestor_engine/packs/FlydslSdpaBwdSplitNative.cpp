@@ -534,17 +534,6 @@ std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& co
     }
     const auto& problem = std::get<bwd::SdpaBwdProblem>(matched);
 
-    if(context.deviceProperties.gcnArchName.rfind("gfx11", 0) == 0
-       && std::max(problem.headDimQk, problem.headDimV) > 256)
-    {
-        native::logDecline(ENGINE_NAME,
-                           "head_size",
-                           "gfx11 objects serve head_dim <= 256 (got Qk "
-                               + std::to_string(problem.headDimQk) + ", V "
-                               + std::to_string(problem.headDimV) + ")");
-        return std::nullopt;
-    }
-
     const auto dtype = dtypeName(problem.dtype);
     if(!dtype.has_value())
     {
@@ -2419,8 +2408,8 @@ LaunchArguments launchArguments(const SplitPlan& plan,
                 workspace, layout.scratchOffset + native::alignedUp(plan.dkWsBytes));
             const int64_t strideDkSplit = plan.strideDkSplit;
             const int64_t strideDvSplit = plan.strideDvSplit;
-            bwd::Strides wsDkStrides = plan.splitDkStrides;
-            bwd::Strides wsDvStrides = plan.splitDvStrides;
+            const bwd::Strides wsDkStrides = plan.splitDkStrides;
+            const bwd::Strides wsDvStrides = plan.splitDvStrides;
             if(plan.u2)
             {
                 auto d = dkdvArguments(DkdvU2Kernargs{});
@@ -3451,16 +3440,20 @@ public:
         const bool isLegacySplitReduce
             = inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
               || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1;
-        native::requireSavedSignatures(
-            inputs,
-            codes,
-            names,
-            signatureOfSlot(SLOT, IS_U2, IS_SINK_TWIN, SPLIT_REDUCE),
-            DQ_U2 ? native::tailzeroHvSignature() : native::tailzeroSignature(),
-            IS_SINK_TWIN ? &dsinkReduceSignature() : nullptr,
-            SPLIT_REDUCE ? (isLegacySplitReduce ? &native::legacySplitReduceSignature()
-                                                : &native::splitReduceSignature())
-                         : nullptr);
+        const std::vector<KernelArgument>* splitReduceSig = nullptr;
+        if constexpr(SPLIT_REDUCE)
+        {
+            splitReduceSig = isLegacySplitReduce ? &native::legacySplitReduceSignature()
+                                                 : &native::splitReduceSignature();
+        }
+        native::requireSavedSignatures(inputs,
+                                       codes,
+                                       names,
+                                       signatureOfSlot(SLOT, IS_U2, IS_SINK_TWIN, SPLIT_REDUCE),
+                                       DQ_U2 ? native::tailzeroHvSignature()
+                                             : native::tailzeroSignature(),
+                                       IS_SINK_TWIN ? &dsinkReduceSignature() : nullptr,
+                                       splitReduceSig);
 
         auto plan = restoredPlan<SLOT, SOURCES, DQ_U2, SPLIT_REDUCE>(inputs);
 

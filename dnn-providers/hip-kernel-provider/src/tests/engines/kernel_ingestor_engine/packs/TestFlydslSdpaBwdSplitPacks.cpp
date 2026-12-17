@@ -189,7 +189,7 @@ struct SplitContent
 };
 
 const SplitContent GFX950_CONTENT{
-    {{{"prep", 108, 36, 36, 36}, {"dkdv", 1335, 561, 498, 276}, {"dq", 954, 369, 368, 217}}},
+    {{{"prep", 108, 36, 36, 36}, {"dkdv", 1359, 569, 506, 284}, {"dq", 958, 371, 370, 217}}},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {"rt", "bk"},
@@ -209,7 +209,7 @@ const SplitContent GFX950_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX11_CONTENT{
-    {{{"prep", 66, 22, 22, 22}, {"dkdv", 258, 96, 96, 66}, {"dq", 244, 89, 89, 66}}},
+    {{{"prep", 66, 22, 22, 22}, {"dkdv", 272, 100, 100, 72}, {"dq", 244, 89, 89, 66}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {"bk"},
@@ -232,7 +232,7 @@ const SplitContent GFX11_CONTENT{
 // dV-only rows (8 per 16-bit dtype, the `dvonly` launch of a dK-only row) not counted as for gfx11. The reduce and
 // tail-zero companions are the RDNA kernels' (the gfx11-named symbols), as the gfx12 tables share the gfx11 builder.
 const SplitContent GFX12_CONTENT{
-    {{{"prep", 84, 30, 30, 24}, {"dkdv", 340, 134, 134, 72}, {"dq", 298, 113, 113, 72}}},
+    {{{"prep", 84, 30, 30, 24}, {"dkdv", 356, 138, 138, 80}, {"dq", 298, 113, 113, 72}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
@@ -255,7 +255,7 @@ const SplitContent GFX12_CONTENT{
 // dkdv's dV-only rows (16, the `dvonly` launch of a dK-only row) not counted since they carry no descriptor row of
 // their own. The tail-zero companions of the 16-bit rows are the gfx11 kernel's, those of the fp32 rows the gfx950 one.
 const SplitContent GFX90A_CONTENT{
-    {{{"prep", 66, 24, 24, 18}, {"dkdv", 262, 98, 98, 66}, {"dq", 241, 91, 90, 60}}},
+    {{{"prep", 66, 24, 24, 18}, {"dkdv", 278, 102, 102, 74}, {"dq", 241, 91, 90, 60}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{32, 64, 96, 128, 160, 192, 224, 256, 512}, false, false},
     {"bk"},
@@ -277,7 +277,7 @@ const SplitContent GFX90A_CONTENT{
 // Row counts of the installed gfx942 content, counted as for gfx90a: the gfx90a inventory with every dkdv row
 // launched head-fastest.
 const SplitContent GFX942_CONTENT{
-    {{{"prep", 66, 24, 24, 18}, {"dkdv", 262, 98, 98, 66}, {"dq", 236, 91, 91, 54}}},
+    {{{"prep", 66, 24, 24, 18}, {"dkdv", 278, 102, 102, 74}, {"dq", 236, 91, 91, 54}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{32, 64, 96, 128, 160, 192, 224, 256, 512}, false, false},
     {"bk"},
@@ -987,9 +987,15 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
     const auto dqSplitKv = expand(
         join(join(join({{"global_buffer", 8, 13}, {"by_value", 8, 2}}, pairs(3)), attentionTail),
              {{"by_value", 4, 1}, {"by_value", 8, 1}}));
-    // Tracks on-disk DVC split_reduce companions (14 args) until Phase 1S regen updates them to 19 args.
-    const auto splitReduce
-        = expand({{"global_buffer", 8, 2}, {"by_value", 4, 5}, {"by_value", 8, 7}});
+    // `_PARAMS["dkdv_split_reduce"]`: 2 pointers, 5 i32 extents, 7 i64 strides, 2 varlen pointers,
+    // 1 i32 varlen_bits, 1 output offset pointer, 1 i64 output offset multiplier (19 total).
+    const auto splitReduce = expand({{"global_buffer", 8, 2},
+                                     {"by_value", 4, 5},
+                                     {"by_value", 8, 7},
+                                     {"global_buffer", 8, 2},
+                                     {"by_value", 4, 1},
+                                     {"global_buffer", 8, 1},
+                                     {"by_value", 8, 1}});
     // `_PARAMS["tailzero"]`: the dQ, dK and dV pointers, the two length pointers, seven i32
     // extents, nine i64 strides and the i32 mask. The V-head variant (`PARAMS_HV`) has eight
     // extents, `Hv` after `Hkv`.

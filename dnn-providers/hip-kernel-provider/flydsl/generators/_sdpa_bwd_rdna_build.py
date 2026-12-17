@@ -897,9 +897,7 @@ def rows_of(
         companions = specs_for("dbias_reduce", arch)
     elif kind == "merged":
         bias_dtypes = {
-            spec.dtype
-            for spec in specs
-            if spec.cls == "bias" and spec.pins.get("store_db", 1) != 0
+            spec.dtype for spec in specs if spec.cls == "bias" and spec.store_db != 0
         }
         companions = [
             c for c in specs_for("dbias_reduce", arch) if c.dtype in bias_dtypes

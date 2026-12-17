@@ -10472,7 +10472,7 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
 
 TEST(TestFlydslSdpaCdnaScore, DecodePrefersNarrowTileWhenPackedQueryFitsIn32Rows)
 {
-    auto makeDecode
+    const auto makeDecode
         = [](int64_t headDim, int64_t blockM, int64_t blockN, int64_t qkMask, int priority) {
               auto kernel
                   = makeCdnaKernel("decode", headDim, 1, "bf16", blockM, 0, 1, 0, headDim, qkMask);

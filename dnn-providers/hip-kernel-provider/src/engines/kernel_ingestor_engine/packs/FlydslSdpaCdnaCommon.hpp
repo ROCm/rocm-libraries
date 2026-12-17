@@ -1588,10 +1588,15 @@ inline int64_t candidateSplits(const SdpaProblem& problem,
     const int64_t units = cu * wgPerCu;
     const int64_t byDevice = std::max<int64_t>(1, units / totalGrid);
     const int64_t tiles = (effectiveKvLen + effectiveSplitTile - 1) / effectiveSplitTile;
-    const int64_t minTiles
-        = (problem.seqLenQ == 1 && totalGrid <= cu)
-              ? 1
-              : ((problem.seqLenQ == 1 && effectiveKvLen < 512) ? 2 : SPLIT_MIN_TILES);
+    int64_t minTiles = SPLIT_MIN_TILES;
+    if(problem.seqLenQ == 1 && totalGrid <= cu)
+    {
+        minTiles = 1;
+    }
+    else if(problem.seqLenQ == 1 && effectiveKvLen < 512)
+    {
+        minTiles = 2;
+    }
     const int64_t byWork = std::max<int64_t>(1, tiles / minTiles);
     const int64_t splitCap = (problem.seqLenQ == 1) ? 64 : 16;
     int64_t splits = std::min({byDevice, byWork, splitCap});
@@ -1989,7 +1994,7 @@ inline bool isPreferredFor(const SdpaProblem& problem, const KernelDefinition& k
 /// packed GQA query rows (`seq_len_q * (num_heads / num_kv_heads)`) fit in 32 rows.
 inline double decodeScore(const MatchContext& context, const KernelDefinition& kernel)
 {
-    double score = static_cast<double>(kernel.priority);
+    auto score = static_cast<double>(kernel.priority);
     const auto* attributes = sdpaNode(context);
     if(attributes == nullptr)
     {

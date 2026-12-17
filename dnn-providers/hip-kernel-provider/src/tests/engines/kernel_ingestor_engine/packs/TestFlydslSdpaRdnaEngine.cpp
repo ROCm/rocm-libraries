@@ -7461,13 +7461,17 @@ TEST(TestFlydslSdpaRdnaF32KernelMatch, ServesTheShippedF32ClassesOnBothFamilies)
                 EXPECT_TRUE(servedOn(biased, arch)) << "both, head_dim " << headDim;
             }
         }
-        // Past the widest tier, and a V head dim of its own: no f32 object.
+        // Past the widest tier: no f32 object. Asymmetric V head dims within the tier are served
+        // by the shipped f32 v_mask=1 objects; V above 256 is declined.
         auto wide = f32Spec();
         wide.headDim = 264;
         EXPECT_FALSE(servedOn(wide, arch));
         auto pair = f32Spec();
         pair.valueHeadDim = 128;
-        EXPECT_FALSE(servedOn(pair, arch));
+        EXPECT_TRUE(servedOn(pair, arch));
+        auto wideV = f32Spec();
+        wideV.valueHeadDim = 264;
+        EXPECT_FALSE(servedOn(wideV, arch));
     }
 }
 
