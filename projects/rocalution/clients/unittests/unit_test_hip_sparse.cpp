@@ -32,6 +32,7 @@
 #include "base/hip/hip_sparse.hpp"
 
 #include <cmath>
+#include <limits>
 
 using namespace rocalution_unit;
 
@@ -621,6 +622,33 @@ TYPED_TEST(hip_sparse_wrapper, csritilu0_history_of_a_converged_factorization)
         EXPECT_EQ(real_niter, history_niter);
         EXPECT_EQ(real_history, history);
     }
+}
+
+TEST(hip_blas, asum_keeps_the_full_vector_length)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([](auto type) {
+        using T = typename decltype(type)::type;
+        // A narrowed length would be negative and request no workspace.
+        // Query mode neither allocates the vector nor launches a kernel.
+        const int64_t n     = static_cast<int64_t>(std::numeric_limits<int>::max()) + 2;
+        size_t        bytes = 0;
+        ASSERT_EQ(rocblas_start_device_memory_size_query(blas_handle()), rocblas_status_success);
+        const auto status = rocalution::rocblasTasum<T>(blas_handle(), n, nullptr, 1, nullptr);
+        ASSERT_EQ(rocblas_stop_device_memory_size_query(blas_handle(), &bytes),
+                  rocblas_status_success);
+        EXPECT_EQ(status, rocblas_status_size_increased);
+        EXPECT_GT(bytes, 0u);
+
+        // Solver Linf validation relies on Asum propagating a trailing NaN.
+        std::vector<T> values((1 << 16) + 1, T(0));
+        values.back() = std::numeric_limits<T>::quiet_NaN();
+        DeviceBuffer<T> x(values);
+        T               sum = 0;
+        ASSERT_EQ(rocalution::rocblasTasum(blas_handle(), values.size(), x.get(), 1, &sum),
+                  rocblas_status_success);
+        EXPECT_TRUE(std::isnan(sum));
+    });
 }
 
 template <typename P>

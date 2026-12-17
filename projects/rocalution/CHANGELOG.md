@@ -15,6 +15,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * Fixed `GetCurrentResidual()` and, for the infinity norm, `GetAmaxResidualIndex()` reporting stale values when a solver stops at the initial residual. This also affected `FixedPoint` with an iteration limit of zero.
 * Fixed distributed solvers aborting when evaluating the infinity norm. `GlobalVector::Amax()` now returns the first global index of the maximum modulus.
 * Fixed `Amax()` truncating lengths and indices of real vectors with more than `INT_MAX` local entries on the accelerator.
+* Fixed `Asum()` truncating the length of real accelerator vectors with more than `INT_MAX` local entries. This could also hide NaNs from infinity-norm residual checks.
 * Fixed `FixedPoint::SolveZeroSol()` and `VariablePreconditioner::SolveZeroSol()` passing the previous contents of the output vector to an iterative preconditioner as its initial guess.
 * Fixed `FixedPoint` smoothers and multigrid preconditioners reporting a residual of `1.0` without measuring one. Their residual history is now empty.
 * Fixed `FixedPoint::Solve()` and `SolveZeroSol()` omitting the last update from the iteration count, residual and maximum residual index at the iteration limit. Smoothing still skips residual checks.

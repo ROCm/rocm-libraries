@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,6 +24,7 @@
 #ifndef ROCALUTION_HIP_HIP_BLAS_HPP_
 #define ROCALUTION_HIP_HIP_BLAS_HPP_
 
+#include <cstdint>
 #include <hip/hip_runtime_api.h>
 #include <rocblas/rocblas.h>
 
@@ -101,10 +102,10 @@ namespace rocalution
     rocblas_status
         rocblasTamax(rocblas_handle handle, int n, const ValueType* x, int incx, int* result);
 
-    // rocblas_asum
+    // Keep the full vector length for the solver's Linf NaN check.
     template <typename ValueType>
-    rocblas_status
-        rocblasTasum(rocblas_handle handle, int n, const ValueType* x, int incx, ValueType* result);
+    rocblas_status rocblasTasum(
+        rocblas_handle handle, int64_t n, const ValueType* x, int64_t incx, ValueType* result);
 
     // rocblas_gemv
     template <typename ValueType>
