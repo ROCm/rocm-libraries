@@ -685,6 +685,12 @@ namespace TensileLite
             return m_customKernel;
         }
 
+        // The persistent loop argument layout Create() was given.
+        int persistentLoopArgsVersion() const
+        {
+            return m_persistentLoopArgsVersion;
+        }
+
         // Validate the descriptor against the execution policy and cluster geometry,
         // after the solution's other metadata is populated. The argument layout was
         // already checked by Create(). Both load paths run it, so a record the
@@ -696,7 +702,7 @@ namespace TensileLite
         // compatibility are checked by validateKernelArgumentDescriptor().
         bool usesStreamKSpatialCluster() const
         {
-            return internalArgsSupport.persistentLoopArgsVersion == 2;
+            return m_persistentLoopArgsVersion == 2;
         }
 
         // Whether this launch packs skTiles = 0 because uniform summation order
@@ -973,7 +979,6 @@ namespace TensileLite
         struct InternalArgsSupport
         {
             int  version            = 0;
-            int  persistentLoopArgsVersion = 0;
             bool gsu                = true;
             bool wgm                = true;
             bool staggerU           = true;
@@ -1222,8 +1227,7 @@ namespace TensileLite
                         CustomCallRequest const&            request,
                         CustomKernelLaunchAttributes const& attributes)
                 : routing(attributes.routing)
-                , usesDataParallelArgsV1(
-                      solution.internalArgsSupport.persistentLoopArgsVersion == 1)
+                , usesDataParallelArgsV1(solution.m_persistentLoopArgsVersion == 1)
                 , startStrideCD(solution.problemType.useInitialStridesCD ? 0 : 1)
                 , descriptorStrideAB(
                       usesDataParallelArgsV1 && solution.problemType.useInitialStridesAB ? 0 : 1)
@@ -1367,6 +1371,7 @@ namespace TensileLite
         }
 
         CustomKernel m_customKernel;
+        int          m_persistentLoopArgsVersion = 0;
         // Read off the descriptor's args by the scan, for handwritten kernels only.
         bool m_hasNumWorkGroupsArg = false;
         bool m_hasInternalArgs     = false;

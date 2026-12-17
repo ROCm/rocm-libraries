@@ -305,7 +305,7 @@ namespace
         auto const& ia = a.internalArgsSupport;
         auto const& ib = b.internalArgsSupport;
         EXPECT_EQ(ia.version, ib.version);
-        EXPECT_EQ(ia.persistentLoopArgsVersion, ib.persistentLoopArgsVersion);
+        EXPECT_EQ(a.persistentLoopArgsVersion(), b.persistentLoopArgsVersion());
         EXPECT_EQ(ia.gsu, ib.gsu);
         EXPECT_EQ(ia.wgm, ib.wgm);
         EXPECT_EQ(ia.staggerU, ib.staggerU);
@@ -404,9 +404,10 @@ namespace
             operation});
     }
 
-    std::shared_ptr<ContractionSolution> makeSolution(int index, CustomKernel descriptor = {})
+    std::shared_ptr<ContractionSolution>
+        makeSolution(int index, CustomKernel descriptor = {}, int persistentLoopArgsVersion = 0)
     {
-        auto s          = ContractionSolution::Create(std::move(descriptor));
+        auto s = ContractionSolution::Create(std::move(descriptor), persistentLoopArgsVersion);
         s->index        = index;
         s->solutionName = concatenate("Solution_", index);
         s->kernelName   = concatenate("Kernel_", index);
@@ -1236,12 +1237,11 @@ TEST(MessagePackWritingTest, ReconstructsRocRollerSolutionWithoutANewWireTag)
 // A problem type the cluster schedule does not support is refused at load.
 TEST(MessagePackWritingTest, ClusterProblemTypeLimitsFailTheLoad)
 {
-    auto solution                                           = makeSolution(7);
-    solution->sizeMapping.tileProcessingStrategy            = TileProcessingStrategy::StreamK;
-    solution->sizeMapping.workAssignment                    = StreamK::WorkAssignment::StaticGrid;
-    solution->sizeMapping.clusterDim                        = {2, 1, 1};
-    solution->internalArgsSupport.version                   = 3;
-    solution->internalArgsSupport.persistentLoopArgsVersion = 2;
+    auto solution                                = makeSolution(7, {}, 2);
+    solution->sizeMapping.tileProcessingStrategy = TileProcessingStrategy::StreamK;
+    solution->sizeMapping.workAssignment         = StreamK::WorkAssignment::StaticGrid;
+    solution->sizeMapping.clusterDim             = {2, 1, 1};
+    solution->internalArgsSupport.version        = 3;
     ASSERT_NO_THROW(solution->validateKernelArgumentDescriptor());
 
     auto reload = [&] {

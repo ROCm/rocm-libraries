@@ -1714,7 +1714,6 @@ namespace
         solution.sizeMapping.CUOccupancy                    = 1;
         solution.internalArgsSupport.version                = 3;
         solution.internalArgsSupport.useUniversalArgs       = true;
-        solution.internalArgsSupport.persistentLoopArgsVersion = 0;
     }
 
     // A handwritten twin of a generated StreamK solution: same sizeMapping, a

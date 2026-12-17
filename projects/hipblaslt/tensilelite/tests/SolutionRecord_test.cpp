@@ -228,7 +228,7 @@ namespace
         auto const& args = solution.internalArgsSupport;
         add("internalArgsSupport.version", jsonNumber(args.version));
         add("internalArgsSupport.persistentLoopArgsVersion",
-            jsonNumber(args.persistentLoopArgsVersion));
+            jsonNumber(solution.persistentLoopArgsVersion()));
         add("internalArgsSupport.gsu", jsonBool(args.gsu));
         add("internalArgsSupport.wgm", jsonBool(args.wgm));
         add("internalArgsSupport.staggerU", jsonBool(args.staggerU));
