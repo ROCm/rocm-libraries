@@ -6,6 +6,8 @@
 
 #include "mx_moe_flatmm.hpp"
 
+#include <sstream>
+
 auto create_args(int argc, char* argv[])
 {
     ck_tile::ArgParser arg_parser;
@@ -28,6 +30,14 @@ auto create_args(int argc, char* argv[])
                 "0",
                 "layer only: 1 runs the layer as one persistent task-queue launch (both GEMMs); "
                 "0 runs two GEMM kernels")
+        .insert(
+            "plan_params",
+            "",
+            "layer, -combine=auto: thresholds of the plan helper, comma-separated, in the order "
+            "of MxMoeLayerPlanParams (atomic_max_pairs, persistent_grid_div, "
+            "persistent_max_experts, per_slot_persistent_min_pairs, "
+            "per_slot_persistent_max_experts, per_slot_persistent_min_inter); fewer values "
+            "keep the defaults of the rest; empty: defaults")
         .insert("max_slices",
                 "0",
                 "layer, persistent, atomic combine: the most K slices a down task may take "
@@ -71,8 +81,26 @@ int main(int argc, char* argv[])
             l.persistent = arg_parser.get_int("persistent") != 0;
             if(arg_parser.get_str("combine") == "auto")
             {
-                const auto plan =
-                    choose_mx_moe_layer_plan(l.experts, l.num_tokens, l.topk, l.hidden, l.inter);
+                MxMoeLayerPlanParams pp;
+                {
+                    int* const fields[] = {&pp.atomic_max_pairs,
+                                           &pp.persistent_grid_div,
+                                           &pp.persistent_max_experts,
+                                           &pp.per_slot_persistent_min_pairs,
+                                           &pp.per_slot_persistent_max_experts,
+                                           &pp.per_slot_persistent_min_inter};
+                    std::stringstream ss(arg_parser.get_str("plan_params"));
+                    std::string v;
+                    for(int i = 0; std::getline(ss, v, ','); ++i)
+                    {
+                        if(i >= 6)
+                            throw std::runtime_error("plan_params: at most 6 values");
+                        if(!v.empty())
+                            *fields[i] = std::stoi(v);
+                    }
+                }
+                const auto plan = choose_mx_moe_layer_plan(
+                    l.experts, l.num_tokens, l.topk, l.hidden, l.inter, pp);
                 l.per_slot   = plan.per_slot;
                 l.persistent = plan.persistent;
                 std::cout << "plan: " << (plan.per_slot ? "per-slot" : "atomic") << ", "

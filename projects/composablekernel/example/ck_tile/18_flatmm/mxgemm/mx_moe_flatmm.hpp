@@ -661,21 +661,38 @@ struct MxMoeLayerPlan
     bool persistent;
 };
 
-// Picks the faster plan for a layer from crossovers measured on gfx1250 with 96 and 256 CUs (7
-// shapes: 8 to 256 experts, top-k 2 to 8, hidden 2048 to 7168, intermediate 768 to 7168; 1 to
-// 1024 tokens; worst pick 14% slower than the best plan with 96 CUs, 8.5% with 256; 1.1% and
-// 0.5% on average):
-// - Atomic combine up to 147456 / grid (token, slot) pairs (512 with 96 CUs, 192 with 256);
-//   past that its atomics cost more than the per-slot store and the combine launch. With fewer
-//   CUs the atomics stay cheaper for longer.
-// - Persistent with the atomic combine when its tasks fit in an eighth of the resident grid (a
-//   launch is saved and idle workgroups take K slices of the down projection), or with at most 8
-//   experts, whose long tasks gain the most from overlapping the two projections.
-// - Persistent with the per-slot combine from 2048 pairs, with at most 8 experts or an
-//   intermediate of 4096 or more.
-// Row tiles are estimated as one per active expert plus one per 32 pairs.
-inline MxMoeLayerPlan
-choose_mx_moe_layer_plan(int experts, int num_tokens, int topk, int hidden, int inter)
+// Thresholds of choose_mx_moe_layer_plan. The defaults are fitted on gfx1250 with 96 CUs and
+// checked with 256 (7 shapes: 8 to 256 experts, top-k 2 to 8, hidden 2048 to 7168, intermediate
+// 768 to 7168; 1 to 1024 tokens): worst pick 14% slower than the best plan with 96 CUs, 11% with
+// 256; 0.8% and 1.0% on average. Other parts may be faster with their own: score_plans.py fits
+// all six from a plan sweep and prints them in this order.
+struct MxMoeLayerPlanParams
+{
+    // Atomic combine up to this many (token, slot) pairs; above it the per-slot store and the
+    // combine launch cost less than the atomics.
+    int atomic_max_pairs = 1536;
+    // Atomic combine, persistent launch: when its tasks fit in 1 / persistent_grid_div of the
+    // resident grid (a launch is saved and idle workgroups take K slices of the down projection),
+    // or with at most persistent_max_experts experts, whose long tasks gain the most from
+    // overlapping the two projections.
+    int persistent_grid_div    = 16;
+    int persistent_max_experts = 8;
+    // Per-slot combine, persistent launch: from per_slot_persistent_min_pairs pairs, with at most
+    // per_slot_persistent_max_experts experts or an intermediate of at least
+    // per_slot_persistent_min_inter.
+    int per_slot_persistent_min_pairs   = 2048;
+    int per_slot_persistent_max_experts = 8;
+    int per_slot_persistent_min_inter   = 7168;
+};
+
+// Picks the faster plan for a layer (combine and launch) from the shape and the token count, with
+// the thresholds of p. Row tiles are estimated as one per active expert plus one per 32 pairs.
+inline MxMoeLayerPlan choose_mx_moe_layer_plan(int experts,
+                                               int num_tokens,
+                                               int topk,
+                                               int hidden,
+                                               int inter,
+                                               const MxMoeLayerPlanParams& p = {})
 {
     using K      = ck_tile::MoeFlatmmKind;
     using F4     = ck_tile::pk_fp4_t;
@@ -686,15 +703,20 @@ choose_mx_moe_layer_plan(int experts, int num_tokens, int topk, int hidden, int 
     using Args   = ck_tile::MoeFlatmmHostArgs<SP, SP, ck_tile::FlatmmScalePointer<-1>>;
     using PKargs = decltype(P::MakeKargs(std::declval<Args>(), std::declval<Args>(), nullptr));
     const int pairs = num_tokens * topk;
-    const int grid  = P::template MaxResidentWorkgroups<PKargs>();
-    if(std::int64_t(pairs) * grid <= 147456)
+    if(pairs <= p.atomic_max_pairs)
     {
+        const int grid      = P::template MaxResidentWorkgroups<PKargs>();
         const int row_tiles = std::min(experts, pairs) + pairs / MXMoeFlatmmConfig::M_Tile;
         const int tasks     = row_tiles * (2 * inter / MXMoeFlatmmConfig::N_Tile +
                                        hidden / MXMoeFlatmmConfig::N_Tile);
-        return {false, experts <= 8 || 8 * tasks <= grid};
+        return {false,
+                experts <= p.persistent_max_experts ||
+                    std::int64_t(p.persistent_grid_div) * tasks <= grid};
     }
-    return {true, pairs >= 2048 && (experts <= 8 || inter >= 4096)};
+    return {true,
+            pairs >= p.per_slot_persistent_min_pairs &&
+                (experts <= p.per_slot_persistent_max_experts ||
+                 inter >= p.per_slot_persistent_min_inter)};
 }
 
 struct MxMoeLayerResult
