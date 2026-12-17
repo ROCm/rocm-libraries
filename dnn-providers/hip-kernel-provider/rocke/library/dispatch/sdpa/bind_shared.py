@@ -32,7 +32,12 @@ from rocke.runtime.device_array import (
 from rocke.runtime.torch_interop import resolve_stream
 
 from dispatch.attention import AttentionMaskType, AttentionRequest
-from dispatch.attention.common import Alignment, AttentionBand, attention_band
+from dispatch.attention.common import (
+    Alignment,
+    AttentionBand,
+    attention_band,
+    band_right_bound,
+)
 
 if TYPE_CHECKING:
     from .common import SdpaRequest, SdpaTensor
@@ -136,6 +141,7 @@ def to_attention_request(req: SdpaRequest) -> AttentionRequest:
         ),
         use_sinks=req.sink_token is not None,
         use_alibi=req.alibi,
+        use_attn_bias=req.bias is not None,
         emit_lse=req.stats is not None,
     )
 
@@ -163,7 +169,7 @@ def asked_band(req: SdpaRequest) -> AttentionBand:
     keeps L keys there, as in hipDNN)."""
     return AttentionBand(
         left_bound=None if req.left_bound < 0 else req.left_bound,
-        right_bound=None if req.right_bound < 0 else req.right_bound,
+        right_bound=band_right_bound(req.right_bound),
         alignment=(
             Alignment.TOP_LEFT if req.diagonal == "top_left" else Alignment.BOTTOM_RIGHT
         ),

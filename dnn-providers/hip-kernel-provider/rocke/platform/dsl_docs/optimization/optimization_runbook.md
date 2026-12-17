@@ -354,6 +354,11 @@ top-level constraint applies verbatim here.
   event-timed loop.
 - Pin GPU clocks if you suspect throttling:
   `sudo rocm-smi --setperflevel high && sudo rocm-smi --setsclk 7`.
+- To compare two code versions, time every arm in ONE process on the same
+  buffers, in a balanced mirrored order, and load the baseline's code object a
+  second time as an A/A' noise control; one process per arm showed offsets as
+  large as the effect being measured (worked example:
+  `library/builders/gfx950/attention/prefill/dense_attention_launch_time_strides_case_study.md`).
 
 ### 2.4 Metadata To Record
 
@@ -511,7 +516,7 @@ Before paying for a full rocprof run, exercise the static probes under
 | Will it fit at the expected occupancy? | `probe_occupancy.py` | ~0.5 s/variant (compile + readelf) |
 | Are the right intrinsics emitted? | `probe_intrinsic_counts.py` | ~0.05 s/variant (lower only) |
 | What is the opcode mix? | `probe_isa_inspect.py` | ~0.5 s/variant (compile + objdump) |
-| Does HIP-debug agree with LLVM-direct? | `probe_lowering_compare.py` | ~10 s/variant (hipcc) |
+| Does HIP-debug agree with LLVM-direct? | `probe_lowering_compare.py` | ~10 s/variant (amdclang++) |
 | Best variant of a sweep? | `probe_config_sweep.py` + your `run_fn` | depends on `run_fn` |
 | Best vs Triton on production shapes? | `probe_targeted_bench.py` | ~0.5 s per (shape, backend) |
 
@@ -1272,6 +1277,15 @@ layout match, independent of the atom's compute throughput.
   arbitrary addresses (lane-contiguous for gfx9 `buffer_load … lds`; gfx1250's
   `global_load_async_to_lds` takes a per-lane LDS address; see Sections 6.3 and 6.4a).
 - If arbitrary swizzle is needed, verify the intrinsic supports it.
+- The LDS destination of a gfx9 `buffer_load ... lds` copy is wave-uniform. Keep
+  the wave's first group offset in one SGPR computed once and add a
+  compile-time group constant per copy: deriving it per row in a VGPR costs a
+  VGPR and a `v_readfirstlane` per issue in the loop. On the gfx950 dense
+  attention grid bodies this paid for the extra address arithmetic of
+  launch-time strides; on gfx942 it did not help every body (on the selection
+  shapes it timed slower on the non-causal bf16 D128 grid, which keeps the
+  per-row form; on held-out shapes that choice shows no measured effect), so
+  time it per body and re-check the schedule (Section 8.5).
 
 ### 8.3 Waits And Barriers
 
@@ -1356,7 +1370,16 @@ top of the main-loop body**, and when you use it **suppress the manual
   exists.
 - Group enough MFMA between waits.
 - Watch scalar ALU address arithmetic (`probe_isa_inspect.py`'s
-  `salu` sub-bucket grows if the address math is not hoisted).
+  `salu` sub-bucket grows if the address math is not hoisted). Hoist what does
+  not depend on the work item, keep the per-lane part in the VGPR offset, and
+  re-check the schedule after any address change: in the gfx942 D128 attention
+  KV loop at LLVM 22, address-code changes moved every softmax exp ahead of the
+  PV MFMAs in some kernels and let them overlap in others that had been
+  serialized. Emitting the PV MFMAs in issue order, each once the P pack it
+  reads exists and in the PV loop order, gave part of the lost overlap back and
+  added overlap where there had been none; each MFMA follows its own pack only
+  with the k-major PV order, since the default order emits most of them after
+  the last pack. The schedule LLVM picks differs between compiler versions.
 
 ### 8.6 Diagnosing the bound: barrier-bound vs schedule-bound
 
@@ -1686,11 +1709,11 @@ near-assembly results (cf. Triton); the work is always in the backend/scheduler.
 **CK Tile is NOT a hand-assembly baseline — there is no ceiling against it.**
 When measuring against CK Tile FMHA / GEMM, remember the comparison is
 IR-frontend vs IR-frontend, not IR vs assembly. CK Tile is C++ templates →
-`hipcc` (clang) → the **same** LLVM AMDGPU backend (same instruction selection,
+`amdclang++` (clang) → the **same** LLVM AMDGPU backend (same instruction selection,
 register allocation, post-RA scheduler) the DSL emits IR into. The DSL's control
 is a strict superset: it *states* the atom, the LDS swizzle, the partial
 `lgkmcnt` waits, the direct-to-LDS async copies, and the scheduling fences that
-hipcc must *infer*. So matching and beating CK Tile everywhere is the correct
+amdclang++ must *infer*. So matching and beating CK Tile everywhere is the correct
 expectation — a gap to CK Tile is undone engineering (a missing technique or a
 selection bug), not an architectural wall. The hand-assembly ceiling above
 applies **only** to full hand-asm targets that bypass the LLVM scheduler
@@ -1755,7 +1778,7 @@ probe_occupancy.py          → readelf notes + occupancy estimate
 To diff a DSL kernel against a **hand-written C++/HIP reference** (a tile-library
 or research kernel you want to match), use
 `utilities/tools/utils/reference_isa_diff.py`: it compiles the reference with
-`hipcc`, extracts the `gfx950` code object from the fatbin (`roc-obj-ls`),
+`amdclang++`, extracts the `gfx950` code object from the fatbin (`roc-obj-ls`),
 disassembles both sides, and prints a semantic histogram + run-length diff
 (`reference_isa()` / `rocke_isa()` / `diff_report()`). This is the only tool that
 introspects a non-DSL reference — the rest of the layer only sees `KernelDef`s.
@@ -2495,6 +2518,9 @@ sweep CSVs.
 - Scalar loads.
 - Excessive barriers.
 - Excessive waits.
+- Serialized LDS operand reads: an `s_waitcnt lgkmcnt(0)` after every `ds_read`
+  feeding an MFMA, often after an unrelated loop-carry change (empirical case
+  study 9).
 - Register spills (`probe_occupancy.py`: `spill > 0`).
 - Low occupancy (`probe_occupancy.py`: `waves_per_cu < 4`).
 - Bank conflicts (`analyze_lds_conflicts.py`).
@@ -2620,6 +2646,9 @@ An optimization is done when:
   good enough.
 - If compiler flags produce wrong answers, remove them even if
   another codebase uses them safely.
+- If paged copies each read their own page id, read one id per page,
+  carry the next tiles' ids in the loop and share one buffer resource per
+  page (empirical case study 9).
 - If attention PV reads V from LDS with narrow loads, a store-side
   transpose that allows wide LDS reads may pay for its extra
   registers (`use_cfvst` on gfx942 bf16 D128).
@@ -3382,7 +3411,7 @@ This sequence costs roughly:
 - step 2: 500 ms × N → typically 5-10 s
 - step 3: 50 ms × N
 - step 4: 500 ms × N
-- step 5: 10 s × N (hipcc dominates)
+- step 5: 10 s × N (amdclang++ dominates)
 - step 6: 1-5 s × N × M shapes
 - step 7: 10-60 s per kernel (rocprof)
 

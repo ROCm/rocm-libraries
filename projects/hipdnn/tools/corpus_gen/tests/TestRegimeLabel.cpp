@@ -492,27 +492,20 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
                                   int64_t depth,
                                   int64_t t) {
         return regimeLabel(metadata,
-                           test::withDefaultCategoricals(metadata,
-                                                         ProblemPoint{{"N", int64_t{8}},
-                                                                      {"C", c},
-                                                                      {"K", k},
-                                                                      {"groups", groups},
-                                                                      {"H", int64_t{56}},
-                                                                      {"W", int64_t{56}},
-                                                                      {"R", r},
-                                                                      {"S", r},
-                                                                      {"pad_h", r / 2},
-                                                                      {"pad_w", r / 2},
-                                                                      {"stride_h", stride},
-                                                                      {"stride_w", stride},
-                                                                      {"dilation_h", int64_t{1}},
-                                                                      {"dilation_w", int64_t{1}},
-                                                                      {"D", depth},
-                                                                      {"T", t},
-                                                                      {"pad_d", t / 2},
-                                                                      {"stride_d", int64_t{1}},
-                                                                      {"dilation_d", int64_t{1}},
-                                                                      {"spatial", spatial}}));
+                           test::convolutionPoint(metadata,
+                                                  {{"C", c},
+                                                   {"K", k},
+                                                   {"groups", groups},
+                                                   {"R", r},
+                                                   {"S", r},
+                                                   {"pad_h", r / 2},
+                                                   {"pad_w", r / 2},
+                                                   {"stride_h", stride},
+                                                   {"stride_w", stride},
+                                                   {"D", depth},
+                                                   {"T", t},
+                                                   {"pad_d", t / 2},
+                                                   {"spatial", spatial}}));
     };
     EXPECT_EQ(conv(64, 256, 1, 1, 1, "2d", 1, 1), "pointwise_dense_2d");
     EXPECT_EQ(conv(3, 768, 1, 16, 16, "2d", 1, 1), "patch_dense_2d");
@@ -524,6 +517,10 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
     EXPECT_EQ(conv(256, 256, 1, 1, 1, "3d", 16, 1), "pointwise_dense_3d");
     EXPECT_EQ(conv(320, 320, 1, 1, 1, "3d", 16, 3), "small_dense_3d");
     EXPECT_EQ(conv(96, 96, 96, 3, 1, "3d", 16, 3), "small_depthwise_3d");
+    // A 1-D problem is its own rank, not a 2-D one: its graph has rank-3 tensors, one dimension
+    // fewer than the same layer one row high, and engines run it on paths of their own.
+    EXPECT_EQ(conv(80, 80, 80, 31, 1, "1d", 1, 1), "large_depthwise_1d");
+    EXPECT_EQ(conv(512, 512, 1, 1, 1, "1d", 1, 1), "pointwise_dense_1d");
 
     // The depthwise label ties groups to C, so its focus searches neither apart; the 3-D rank
     // pins the spatial facet (2-D is `otherwise`, which pins nothing).
@@ -534,6 +531,10 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
     EXPECT_EQ(focus->ties.at("groups"), "C");
     ASSERT_EQ(focus->categoricalPins.count("spatial"), 1U);
     EXPECT_EQ(focus->categoricalPins.at("spatial"), ParameterValue(std::string("3d")));
+    const auto flat = compileRegimeFocus(metadata, "pointwise_dense_1d", error);
+    ASSERT_TRUE(flat.has_value()) << error;
+    ASSERT_EQ(flat->categoricalPins.count("spatial"), 1U);
+    EXPECT_EQ(flat->categoricalPins.at("spatial"), ParameterValue(std::string("1d")));
 }
 
 TEST(TestRegimeFocus, AFloorIsAskedOfEveryRegimeNoQuotaNames)

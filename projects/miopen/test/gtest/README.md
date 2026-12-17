@@ -19,10 +19,9 @@ rename the prefix. A test with no parameters is still a `TEST_P`: use a fixture 
 ## GPU-free database synchronization
 
 TheRock's `miopen-dbsync` component runs the packaged
-`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It builds rocjitsu with
-Ninja, matching the MIOpen component CI naming check. Missing build tools,
-including `ninja-build`, are installed through `sudo apt-get`; the environment
-needs passwordless sudo and network access to the package repositories and GitHub.
+`share/miopen/bin/run_dbsync_rocjitsu.py` on a CPU runner. It launches tests with
+`mirage --in-process`, using the interposer and configs supplied by TheRock's
+`--rocjitsu --mirage` artifacts. It does not build rocjitsu or install packages.
 
 With matching non-ASAN artifacts unpacked into `build`, run once per family:
 
@@ -44,16 +43,17 @@ exactly that `StaticFDBSync` param ran and opened the named SystemDB:
 | `gfx94X-dcgpu` | `gfx942` | 228 | `gfx942_228` | `gfx942e4` |
 | `gfx950-dcgpu` | `gfx950` | 256 | `gfx950_256` | `gfx950100` |
 | `gfx90a` | `gfx90a` | 104 | `gfx90a_104` | `gfx90a68` |
-| `gfx110X-all` | `gfx1100` | 96 | `gfx1100_0` | `gfx110060` |
+| `gfx110X-all` | `gfx1100` | 96 | `gfx1100_48` | `gfx110060` |
 | `gfx110X-all` | `gfx1101` | 54 | `gfx1101_27` | `gfx110136` |
 | `gfx110X-all` | `gfx1102` | 32 | `gfx1102_0` | `gfx110220` |
+| `gfx1150` | `gfx1150` | 16 | `gfx1150_8` | `gfx115010` |
 | `gfx120X-all` | `gfx1200` | 32 | `gfx1200_0` | `gfx120020` |
 | `gfx120X-all` | `gfx1201` | 64 | `gfx1201_32` | `gfx120140` |
 | `gfx125X-dcgpu` | `gfx1250` | 256 | `gfx1250_256` | `gfx1250100` |
 
 The CU column is the physical CU count that the SystemDB name encodes. HIP reports
-WGPs on gfx11 and gfx12, so the gfx1101 and gfx1201 params carry half of it. The
-`gfx1100_0`, `gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
+WGPs on gfx11 and gfx12, so the gfx1100, gfx1101, gfx1150 and gfx1201 params carry half of it. The
+`gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
 why the runner also compares the basename of the find-db that `db_sync.cpp` prints for the run.
 
 One shipped Navi SystemDB is left out on purpose, and the runner prints
@@ -108,6 +108,26 @@ direction:
   `add_gtest_negative_filter`. That function feeds the shard filter, which the parity entries
   do not use, so disabling a shim test through it looks like it worked and changes nothing.
 
+`GPU_HipdnnShimConvDevice_FP32` needs two GPUs. With fewer it skips in both replays, and the
+comparison counts that as agreement, so a green parity entry on a one-GPU runner says nothing
+about it. No CI job runs it today: TheRock's two-GPU runner pool is not enabled for MIOpen, so
+the `ci:run-multi-gpu` label alone does not run it. Run it by hand after changing how a forwarded
+call picks its device.
+
+To run it by hand:
+1. Use a machine with at least two GPUs and a build made with `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`,
+   `MIOPEN_TEST_DISCRETE=OFF` and `BUILD_DEV=OFF`. With `BUILD_DEV=ON` the provider's inner
+   MIOpen handle can be created on a different GPU than the caller's (it picks one from the
+   process id), so the test can fail for a reason that has nothing to do with the change.
+2. Make exactly two GPUs visible, for example `export ROCR_VISIBLE_DEVICES=0,1`.
+3. Run the cases once with forwarding enabled and once disabled:
+   ```sh
+   MIOPEN_HIPDNN_FORWARDING=enabled ./bin/miopen_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
+   MIOPEN_HIPDNN_FORWARDING=disabled ./bin/miopen_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
+   ```
+4. Check that both runs end with `[  PASSED  ] 2 tests.` and no `SKIPPED`. A skip means fewer
+   than two GPUs were visible, and it proves nothing.
+
 To qualify, a shim-surface test must:
 1. Reach compute only through a public `miopen.h` entry point — never through
    `miopen::solver::` or `ProblemDescription` directly.
@@ -155,6 +175,10 @@ family:
   numbers below 17, checked with the `float` threshold.
 - **`int8` input.** There is no tolerance: the result is integer-valued and compared for
   equality.
+- **FP8 and BFP8 convolution** (`hipdnn_shim_conv_settings.cpp`). Inputs are exact powers of two in
+  `{0, 0.25, 0.5, 1}`, and the host exponent bias is matched to the device. Served outputs are
+  checked within `1 * epsilon` (0.125 for FP8, 0.25 for BFP8) rather than `Tolerance<T>()`, which
+  multiplies by 80.
 
 If a new shim test needs a different threshold, add it next to the case that needs it with
 the reason, rather than raising `Tolerance<T>()` for every test.

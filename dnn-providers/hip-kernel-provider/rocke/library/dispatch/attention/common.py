@@ -17,7 +17,10 @@ decision is a PURE function of the problem
 ``UnifiedAttentionProblem.select_path``), so it can be mirrored byte-faithfully
 on the C++ side. Backend coverage is gated by
 :func:`attention_unified.supports_native_unified_attention` (head_size /
-block_size / dtype / feature gate -- also pure).
+block_size / dtype / feature gate -- also pure); for a problem with a
+tiled-only feature (additive bias, the LSE output),
+:func:`_unified_path_coverage` runs that scalar gate with the feature stripped
+and then lets the path's own tiled gate judge the feature.
 
 The structural identity used for selection parity is therefore::
 
@@ -54,15 +57,19 @@ from enum import IntEnum
 from operator import index
 from typing import Any, Tuple
 
+from rocke.helpers.attention_band import I32_FAR, is_sliding_window_below_i32_far
 from rocke.helpers.spec import require_annotated_bool_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
 # ordinals (``mask_type()``), so the ordinals have one home, beside that mapping.
 from kernels.common.attention_mask_type import AttentionMaskType
+from kernels.common.attention_dense_spec import DEFAULT_OFF_DENSE_OPTIONS
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
+    _explicit_path_supported,
     gfx942_3d_kv_needs_i64_addr,
     kv_addr_width_for_builder,
+    supports_native_unified_attention,
     # Re-exported, never redeclared. The kernel owns what it covers; dispatch's
     # job is to state that coverage as a Capability so it can be filtered and
     # queried without probing. Copying the numbers would drift in the one
@@ -80,11 +87,35 @@ FAMILY = "attention_unified"
 # v2: the gfx942 and gfx950 tiled kernels take the head counts and the sliding
 # window as kernargs.
 ATTENTION_ABI_VERSION = "hipkg-attention-unified/v2"
+# The dense candidates' own ABI version, hashed into their tuning ids (the unified
+# ones keep ATTENTION_ABI_VERSION). v3: every dense kernel takes 12 trailing i32
+# Q/K/V/O strides (kernel names unchanged, so the version is what tells an old id
+# from a new argument list).
+DENSE_ATTENTION_ABI_VERSION = "hipkg-attention-unified/v3"
 # The query-side options of a packed request: each is an ``AttentionRequest``
 # field, the feature it reports, and the RDNA WMMA prefill spec field it sets.
 QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
+# Default-off split-KV reduce flags omitted from tuning cache keys and defaults
+# fingerprints while False, so existing stored spec hashes and pins stay valid.
+DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
 # The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
 ATTN_BIAS_DTYPES = ("f32", "q")
+
+
+def f32_bias_refusal(req: AttentionRequest, owner: str) -> str | None:
+    """Why ``owner``'s kernels, which read an fp32 additive bias only, cannot take
+    ``req``'s bias, or None when ``req`` has no bias or an fp32 one.
+
+    A reason string rather than a gate's ``(ok, reason)`` pair: two of its three
+    callers raise it as a ``ValueError``, the third returns it as a refusal.
+    ``req`` is a constructed :class:`AttentionRequest`, so ``attn_bias_dtype`` is
+    already exactly one of :data:`ATTN_BIAS_DTYPES`."""
+    if req.use_attn_bias and req.attn_bias_dtype != "f32":
+        return (
+            f"{owner} failed - attn_bias_dtype={req.attn_bias_dtype!r}, expected "
+            "'f32' (the kernels read an fp32 additive bias only)"
+        )
+    return None
 
 
 _ATTENTION_MASK_ORDINALS = tuple(mask_type.value for mask_type in AttentionMaskType)
@@ -194,8 +225,16 @@ class AttentionRequest(OperatorRequest):
     use_qq_bias: bool = False
     # Dense additive attention bias ``[B|1, H|1, Sq|1, Sk]`` (unit-stride keys)
     # added to the scaled scores; ``attn_bias_dtype`` is exactly one of
-    # ``ATTN_BIAS_DTYPES`` ("f32" or "q", the Q dtype). A candidate must declare
-    # the "attn_bias" feature.
+    # ``ATTN_BIAS_DTYPES`` ("f32" or "q", the Q dtype) on the RDNA WMMA
+    # candidates. A candidate must declare the "attn_bias" feature. The gfx950
+    # unified 2D/3D path also serves this, with an f32 bias only (q_dtype bias
+    # is refused there). Unpinned, the generic unified 2D/3D candidates select
+    # the path and the runner (``run_unified_attention_torch``) builds the
+    # kernel from the problem and takes the bias as ``additive_bias`` plus its
+    # strides, as the SDPA binding does; those candidates have no binding. A
+    # pinned tuning spec declaring attn_bias binds it from
+    # ``tensors["attn_bias"]`` (every gfx950 geometry except the non-transposed
+    # wide32 path declares it; see gfx950_unified.py's _variant_features).
     use_attn_bias: bool = False
     attn_bias_dtype: str = "f32"
     kv_layout: str = "paged"  # "paged" | "strided" (non-paged decode)
@@ -477,6 +516,14 @@ def _request_errors(
     explicit_right = req.window_right is not None and int(req.window_right) >= 0
     if int(req.sliding_window) < 0:
         errors.append("sliding_window must be nonnegative")
+    else:
+        # Refused, where a right bound this far is folded to unbounded
+        # (band_right_bound): the right bound reaches the kernels only through
+        # the normalised band, but every candidate builds its problem or spec
+        # from the request's raw window. Refusing never computes another band.
+        ok, why = is_sliding_window_below_i32_far(int(req.sliding_window))
+        if not ok:
+            errors.append(why)
     for field in ("window_left", "window_right"):
         value = getattr(req, field)
         if value is not None and (int(value) < -1 or int(value) > 0x7FFF_FFFF):
@@ -706,6 +753,14 @@ class AttentionBand:
         return -1 if self.right_bound is None else self.right_bound
 
 
+def band_right_bound(right_bound: int) -> int | None:
+    """A request's ``right_bound`` as ``AttentionBand.right_bound``: ``None``
+    (unbounded) for -1 and for a bound at or past ``I32_FAR`` (2**30), which is past
+    every key; the kernels refuse such a bound, as ``q + right_bound`` would
+    overflow i32."""
+    return None if right_bound < 0 or right_bound >= I32_FAR else right_bound
+
+
 def _implied_alignment(mask_type) -> Alignment:
     """The alignment an unset ``diagonal_alignment`` stands for: the causal kinds
     name their own, NO_MASK / SLIDING_WINDOW default to top-left (hipDNN)."""
@@ -721,8 +776,9 @@ def _implied_alignment(mask_type) -> Alignment:
 
 
 # The attention kernels add a window bound to a query index and the alignment
-# offset in int32; below this length sum no such index can wrap when bounds of
-# ``seqlen_q + seqlen_k`` or more are normalised to unbounded.
+# offset in int32; below this length sum, with both bounds below ``I32_FAR``
+# (``band_right_bound`` folds the right one, ``_request_errors`` refuses the
+# window), no such index can wrap.
 _MAX_LENGTH_SUM = 2**30
 
 
@@ -791,6 +847,10 @@ def normalize_band(
     * ``NO_MASK`` / ``SLIDING_WINDOW`` read the ``(sliding_window, right_bound,
       diagonal_alignment)`` trio as given, so ``NO_MASK`` + window is a non-causal
       left-only band (cuDNN semantics). ``SLIDING_WINDOW`` needs at least one bound.
+      A ``right_bound >= I32_FAR`` (2**30) is past every key and is folded to
+      unbounded (the kernels reject it: ``q + right_bound`` would overflow i32). A
+      window that far is refused by the request checks instead (``_request_errors``
+      says why).
     * Arches without the band kernels serve ``NO_MASK`` by the legacy causal body
       (``_has_no_mask_kernel``); see the known gap above.
     * Full attention ignores the alignment, and with one query row per sequence
@@ -809,13 +869,10 @@ def normalize_band(
     if error is not None:
         raise ValueError(error)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
-    past_every_key = sq + sk
     right = int(req.right_bound)
-    if right >= past_every_key:
-        right = -1
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
-    left_bound = window if 0 < window < past_every_key else None
+    left_bound = window if window > 0 else None
     if mask_type in (
         AttentionMaskType.TOP_LEFT_CAUSAL,
         AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
@@ -829,7 +886,9 @@ def normalize_band(
                 return AttentionBand(left_bound, 0, Alignment.BOTTOM_RIGHT)
             if right != 0:
                 raise ValueError(_BAND_GFX950_ONLY_ERROR)
-        right_bound = None if right < 0 else right
+        # Folded after the arch gate so arches without the band kernels still
+        # refuse it instead of taking the legacy causal body.
+        right_bound = band_right_bound(right)
         align = Alignment.TOP_LEFT if alignment is None else Alignment(int(alignment))
     if left_bound is None and right_bound is None:
         # Full attention: the alignment is moot; one query row sees every key.
@@ -883,6 +942,8 @@ def _problem_with_num_cus(
         dtype=req.dtype.lower(),
         sliding_window=sliding_window,
         use_sinks=bool(req.use_sinks),
+        # fp32 only; _unified_path_coverage refuses attn_bias_dtype="q".
+        use_additive_bias=bool(req.use_attn_bias),
         use_fp8=bool(req.use_fp8),
         fp8_fnuz=bool(req.fp8_fnuz),
         num_cus=int(num_cus),
@@ -891,6 +952,31 @@ def _problem_with_num_cus(
         right_bound=band.kernel_right_bound,
         emit_lse=bool(req.emit_lse),
     )
+
+
+def _unified_path_coverage(
+    req: AttentionRequest, problem: UnifiedAttentionProblem, path: str, arch: str
+) -> tuple[bool, str]:
+    """Whether the unified ``path`` ("2d" / "3d") can run ``problem``.
+
+    The scalar gate knows nothing about the tiled-only features (additive
+    bias, the LSE output), so it judges the problem with both stripped: its
+    other checks (e.g. a q_dtype override) apply whether or not either feature
+    is requested. When the stripped problem passes and either feature is on,
+    the path's tiled gate (``_explicit_path_supported``, shared with the
+    strided-decode candidate) judges the real problem; it limits each feature
+    to the arches and paths that implement it. The unified kernels take an
+    fp32 bias only, which only the request can tell.
+    """
+    if problem.use_additive_bias:
+        refusal = f32_bias_refusal(req, "unified attention")
+        if refusal is not None:
+            return False, refusal
+    base = replace(problem, emit_lse=False, use_additive_bias=False)
+    ok, why = supports_native_unified_attention(base, arch=arch)
+    if ok and (problem.use_additive_bias or problem.emit_lse):
+        return _explicit_path_supported(problem, None, path, arch)
+    return ok, why
 
 
 def attention_problem(req: AttentionRequest) -> UnifiedAttentionProblem:
@@ -995,6 +1081,9 @@ class AttentionSpec:
     # spec_hash either. LSE-off leaves both exactly as before the field existed
     # (see :meth:`identity`).
     emit_lse: bool = False
+    # Additive bias appends four kernel params, so it is a distinct kernel too;
+    # bias-off leaves kernel_name / spec_hash unchanged, like emit_lse.
+    use_additive_bias: bool = False
 
     def __post_init__(self) -> None:
         # identity() and kernel_name() branch on the flags (emit_lse among them),
@@ -1003,11 +1092,13 @@ class AttentionSpec:
         require_annotated_bool_fields(self)
 
     def identity(self) -> dict:
-        """``spec_hash`` payload: every field, except ``emit_lse`` when it is off,
-        so an LSE-off spec keeps the hash that stored caches already hold."""
+        """``spec_hash`` payload: every field, except ``emit_lse`` and
+        ``use_additive_bias`` when they are off, so such a spec keeps the hash
+        that stored caches already hold."""
         payload = asdict(self)
-        if not self.emit_lse:
-            del payload["emit_lse"]
+        for name in ("emit_lse", "use_additive_bias"):
+            if not payload[name]:
+                del payload[name]
         return payload
 
     def kernel_name(self) -> str:
@@ -1033,6 +1124,8 @@ class AttentionSpec:
             parts.append(f"sw{self.sliding_window}")
         if self.emit_lse:
             parts.append("lse")
+        if self.use_additive_bias:
+            parts.append("addb")
         return kernel_name_join(*parts)
 
 
@@ -1135,12 +1228,18 @@ class AttentionTuningSpec:
             # token-major), so those keys and the spec_hash taken over them are the
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
-            # of the same names) are left out the same way while they are off.
+            # of the same names) and the opt-in gfx950 split-KV reduce flag
+            # ``use_scalar_reduce`` are left out the same way while they are off.
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
                 if not (
-                    f.name in ("emit_lse", *QUERY_SIDE_OPTIONS)
+                    f.name
+                    in (
+                        "emit_lse",
+                        *DEFAULT_OFF_REDUCE_OPTIONS,
+                        *QUERY_SIDE_OPTIONS,
+                    )
                     and not getattr(spec, f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")

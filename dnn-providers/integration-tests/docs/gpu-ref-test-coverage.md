@@ -136,6 +136,12 @@ A device test in a suite without the marker lands in quick; `hipdnn_integration_
 runs the quick tier with no visible device (`HIP_VISIBLE_DEVICES=-1`) and fails if a test skips with
 "No devices available".
 
+A device suite instantiated with a `Comprehensive` prefix runs in the comprehensive tier instead. The
+reference data-type agreement and parity suites (`TestGpu<Op>DataTypeAgreementDevice`,
+`TestGpu<Op>DataTypeParityDevice`) use it: each keeps one case per data type it covers under `Standard`
+and runs the rest of its combinations under `Comprehensive`, because every combination compiles its own
+kernels on both references.
+
 ## What was kept, and why
 
 - Every fp32 small-shape case that compiles a distinct kernel: each reduction

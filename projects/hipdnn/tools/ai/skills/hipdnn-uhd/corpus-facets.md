@@ -19,15 +19,19 @@ One `*.opmeta.json` per operation under `projects/hipdnn/tools/corpus_gen/operat
 | elementwise / other | `pointwise`, `pointwise_unary`, `reduction`, `resample_fwd`, `resample_bwd` |
 
 Pick the operation whose graph the engine accepts: for a descriptor engine, its UED's graph
-matcher (`graph_match.native`, plus any `scope: graph` UMD); for an opaque engine, its plan
-builders. The engine name is not evidence: the example `hkp_example:tiled_attention` UED
+matcher (`graph_match`, either a `native` symbol or a `nodes` pattern, plus any `scope: graph`
+UMD); for an opaque engine, its plan builders. A `nodes` pattern names op-schema registry
+opcodes (`convolution`, `sdpa`, `rmsnorm`), not the operation names above: pick the operation
+whose graph has those nodes. The engine name is not evidence: the example
+`hkp_example:tiled_attention` UED
 (`dnn-providers/hip-kernel-provider/descriptor-packaging/examples/descriptors/rocKE/gfx942_tiled_attention/`)
 has `graph_match` `hipkernel.pointwise.graph_match` and its UMD matches
 `hipkernel.pointwise.add_match`, so it serves `pointwise` graphs (two operands, identical
 rank-4 extent, `mode` ADD). `--operation` restricts generation to that one operation.
 
-When the graph-match symbol names no operation (a pack that is not an operation, e.g.
-`attention_dense`), run corpus_gen without `--operation` and a small `--count`: its first
+When the graph matcher names no operation (a `native` symbol for a pack that is not an
+operation, e.g. `attention_dense`, or a `nodes` pattern whose opcodes fit several corpus
+operations), run corpus_gen without `--operation` and a small `--count`: its first
 pass offers a few problems of every operation, and the operations the engine admits are the
 ones it serves.
 
@@ -83,7 +87,16 @@ parameter repeated widens it. Examples:
   and every layout they admit, is
   declared: whether an engine serves it is the engine oracle's decision, not the declaration's.
 - `pointwise` for an fp16 ADD kernel: `--keep q.dtype=fp16 --keep q.mode=ADD`
-  (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP).
+  (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP). Two
+  names of the declarations' own are forward activations, read only by the forward activation
+  readers (`conv_bias_activation`, `matmul_epilogue`, the batchnorm forward activations and
+  a unary pointwise node): `RELU6`, `RELU_FWD` with an upper clip of 6, and `LEAKY_RELU`,
+  `RELU_FWD` with a 0.1 slope below zero; the binary and activation-backward readers refuse
+  them.
+- An activation-free form reads `mode` `RELU_FWD` in `matmul_epilogue`, `batchnorm_inference`
+  and `batchnorm_fwd_training` but `NONE` in `conv_bias_activation`: there
+  `--keep q.mode=RELU_FWD` drops `bias` and `scale_bias`, and keeping them as well takes
+  `--keep q.mode=NONE`.
 
 Keep facets to what the engine **declares** it supports (its UMD/KMD constraints), not to what
 is convenient: every facet narrows the regimes the evaluation can see, and a regime missing
@@ -188,13 +201,13 @@ pack-coverage engine adds its entry there on its branch.
 - Every declaration labels its regimes (`regime_label`, the manifest's `regime` column), so
   coverage, the evaluation slice, sizing and growth read and aim per regime: SDPA by phase,
   context and grouping; convolutions by kernel (`pointwise`, `patch` where the stride equals the
-  filter, `small` up to 3, `large`), grouping (`depthwise`, `grouped`, `dense`) and rank
-  (`2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or N of 16 or
-  less, `deep_k` with K four times the larger or more, `regular`); the layer and RMS norms by
-  rows (`few`, 64 or fewer) and width (`narrow` to 512, `wide` from 8192, `mid`); batchnorm by
-  rank and plane (`small`, 196 points or fewer); pooling by rank and window (`global`,
-  `local`); pointwise by size; reductions by rows and columns. An unlabelled corpus is one
-  regime, which sizing skips and a floor cannot spread.
+  filter and the dilation is 1 on every axis, `small` up to 3, `large`), grouping (`depthwise`,
+  `grouped`, `dense`) and rank (`1d`, `2d`, `3d`), as `small_depthwise_2d`; the matmuls by
+  shape (`skinny` with M or N of 16 or less, `deep_k` with K four times the larger or more,
+  `regular`); the layer and RMS norms by rows (`few`, 64 or fewer) and width (`narrow` to 512,
+  `wide` from 8192, `mid`); batchnorm by rank and plane (`small`, 196 points or fewer); pooling
+  by rank and window (`global`, `local`); pointwise by size; reductions by rows and columns. An
+  unlabelled corpus is one regime, which sizing skips and a floor cannot spread.
 - `--regime-quota` / `--regime-quotas` ask at least n problems in a named regime (a sizing's
   quotas use these); `--regime-floor n` asks n in every regime the operation declares and
   reports a regime the engine does not serve as short, without failing. A regime is reported
@@ -213,9 +226,36 @@ pack-coverage engine adds its entry there on its branch.
   and v2's filter cap of 32, which 11 is inside), so the declarations are their one definition.
   Larger real layers -- RepLKNet's 31x31 depthwise, the 14x14 and 16x16 patch projections,
   wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide
-  convolution -- come from archetypes only. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is an
-  archetype one row high. Convolution `dtype` is `fp32`, `fp16` and `bf16`: no convolution
-  engine serves fp8 or int8.
+  convolution -- come from archetypes only. Convolution `dtype` is `fp32`, `fp16` and `bf16`: no
+  convolution engine serves fp8 or int8.
+- A convolution problem is also drawn across the forms its graph can take beyond the geometry.
+  `padding`, `conv_mode`, `compute` and `storage` (and `mode` in `conv_bias_activation`) are
+  weighted toward the form every engine serves, so each splits a combination's budget rather
+  than multiplying it; `padding`, `conv_mode`, `compute` and `storage` each have a
+  `model_shape_defaults` entry, so a shape file without the column still loads. `spatial` `1d`
+  and the `fusion` values are unweighted: each is combinations of its own.
+  - `spatial` `1d`: rank-3 `[N, C, W]` tensors, the 1-D graph hipDNN takes. The same layer one
+    row high (the form cuDNN and MIOpen take a 1-D convolution in) stays a `2d` problem.
+  - `padding` `asymmetric`: one more pad after, on each axis whose total stays at most "same"
+    (TensorFlow's SAME at stride 2 or with an even filter); at least one axis is asymmetric.
+  - `conv_mode` `CONVOLUTION`: the flipped filter.
+  - `compute` `half`: fp16 accumulate, fp16 operands only.
+  - `storage` `channel_slice` (the activations are channel slices of buffers twice as wide)
+    and `filter_other_layout` (the filter in the other layout from the activations).
+  - `conv_bias_activation` `fusion` `bias` and `scale_bias` (drawn with `mode` `NONE`) and
+    `scale_bias_activation` beside `bias_activation` and `activation` (scale and bias
+    per-channel), and `mode` `RELU6`, `LEAKY_RELU`, `GELU_APPROX_TANH_FWD`, `SOFTPLUS_FWD` and
+    `ABS` beside the six unparameterised activations.
+
+  MIOpen and the AOT engines decline asymmetric padding, `CONVOLUTION` and `half` compute.
+  MIOpen's `conv_fwd`, `conv_bwd_data` and `conv_bwd_weights` also decline
+  `filter_other_layout`, and `channel_slice` in a backward graph with a channels-last
+  non-packed tensor and in a forward graph with more than one group (depthwise included) or
+  3-D channels-last. Its fused builder declines `channel_slice` always, every fusion but
+  `bias_activation` and `activation`, and the activations `LEAKY_RELU`, `GELU_FWD`,
+  `GELU_APPROX_TANH_FWD` and `SWISH_FWD`; MIOpen's fusion solvers decide the others. A corpus
+  they draw files those combinations empty, as it does any combination the engine does not
+  serve.
 - Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
   `--count`; `--no-anchor-scaling` fixes the quotas at the first pass's, and the anchored share
   then falls as exploration fills the set (`matmul` at `--count 2000`: 0.24 against 0.73, its
@@ -266,13 +306,15 @@ pack-coverage engine adds its entry there on its branch.
   the name; the `benchmark` key (the content key, `graph_key` in `hipdnn_bench`) does not: a
   `plain`-form, BSHD, `inv_sqrt_d`, no-window problem has the key of the same graph built
   without those facets. Join sets by `benchmark`, never by name.
-- A `--model-shapes` CSV with no `form`, `layout`, `scale`, `window`, `value_head_dim` or
-  `sink_dtype` column reads as `plain`, `bshd`, `inv_sqrt_d`, `none`, `same` and `fp32`: the
-  operation file's `model_shape_defaults`, one list for all six. `manifest.json`'s
-  `reports.model_shapes[].defaulted` maps each such parameter to the number of rows that took
-  its default. Any other missing column, `alignment` or `generate_stats` included, and a listed
-  column left empty in a row, still refuses the row. A recorded sink row with no `sink_dtype`
-  column becomes a FLOAT-sink graph.
+- A `--model-shapes` CSV may leave out a column the operation file's `model_shape_defaults`
+  lists; every row reads that parameter's default. SDPA defaults `form`, `layout`, `scale`,
+  `window`, `value_head_dim` and `sink_dtype` to `plain`, `bshd`, `inv_sqrt_d`, `none`, `same`
+  and `fp32`; the convolutions default `padding`, `conv_mode`, `compute` and `storage` to
+  `symmetric`, `CROSS_CORRELATION`, `float` and `packed`, and not `layout`, so a convolution
+  file needs its `layout` column. `manifest.json`'s `reports.model_shapes[].defaulted` maps each
+  such parameter to the number of rows that took its default. Any other missing column,
+  `alignment` or `generate_stats` included, and a listed column left empty in a row, still
+  refuses the row. A recorded sink row with no `sink_dtype` column becomes a FLOAT-sink graph.
 - `--include-extremes` takes the served point at each end of every numeric parameter first;
   `--ceiling` is the largest extent searched. Every manifest records `served_extent` (how far
   the search reached; a maximum near the ceiling is marked `at_search_ceiling`).

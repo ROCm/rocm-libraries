@@ -204,10 +204,9 @@ class SdmaPacketEmitter:
     # caller writes the bases into COPY_DW_SRC / COPY_DW_DST and the target
     # into SIGNAL_DW_ADDR per placement.
 
-    def emitBuildCopyPacketUniformV(self, module, pktV, pitchV, sliceV, dstPitchV=None):
-        """COPY_SUBWIN's lane-invariant dwords into pktV, one slice pitch for
-        both sides. pitchV is the src pitch, and the dst pitch too unless
-        dstPitchV is given."""
+    def emitBuildCopyPacketUniformV(self, module, pktV, pitchV, sliceV, dstPitchV, dstSliceV=None):
+        """COPY_SUBWIN's lane-invariant dwords into pktV. The destination takes
+        dstPitchV, and dstSliceV or the source's slice pitch without it."""
         module.add(VMovB32(dst=vgpr(pktV + 0), src=hex(self.copyHeaderDw0),
                            comment="SUBWIN DW0: op=COPY sub_op=RECT elementsize=log2(%dB)"
                                    % (1 << self.packetElementLog2)))
@@ -222,16 +221,17 @@ class SdmaPacketEmitter:
                            comment="SUBWIN DW4: pitch - 1"))
         module.add(VLShiftLeftB32(dst=vgpr(pktV + 4), shiftHex=self.pitchShift, src=vgpr(pktV + 4),
                                   comment="SUBWIN DW4: src_pitch-1 (<< %d)" % self.pitchShift))
-        if dstPitchV is None:
-            module.add(VMovB32(dst=vgpr(pktV + 9), src=vgpr(pktV + 4), comment="SUBWIN DW9: dst_pitch-1"))
-        else:
-            module.add(VAddU32(dst=vgpr(pktV + 9), src0=-1, src1=vgpr(dstPitchV),
-                               comment="SUBWIN DW9: dst pitch - 1"))
-            module.add(VLShiftLeftB32(dst=vgpr(pktV + 9), shiftHex=self.pitchShift, src=vgpr(pktV + 9),
-                                      comment="SUBWIN DW9: dst_pitch-1 (<< %d)" % self.pitchShift))
+        module.add(VAddU32(dst=vgpr(pktV + 9), src0=-1, src1=vgpr(dstPitchV),
+                           comment="SUBWIN DW9: dst pitch - 1"))
+        module.add(VLShiftLeftB32(dst=vgpr(pktV + 9), shiftHex=self.pitchShift, src=vgpr(pktV + 9),
+                                  comment="SUBWIN DW9: dst_pitch-1 (<< %d)" % self.pitchShift))
         module.add(VAddU32(dst=vgpr(pktV + 5), src0=-1, src1=vgpr(sliceV),
                            comment="SUBWIN DW5: src_slice-1"))
-        module.add(VMovB32(dst=vgpr(pktV + 10), src=vgpr(pktV + 5), comment="SUBWIN DW10: dst_slice-1"))
+        if dstSliceV is None:
+            module.add(VMovB32(dst=vgpr(pktV + 10), src=vgpr(pktV + 5), comment="SUBWIN DW10: dst_slice-1"))
+        else:
+            module.add(VAddU32(dst=vgpr(pktV + 10), src0=-1, src1=vgpr(dstSliceV),
+                               comment="SUBWIN DW10: dst_slice-1"))
 
     def emitBuildCopyRectV(self, module, pktV, rectXV, rectYV):
         """DW11 from per-lane rect_x / rect_y VGPRs."""

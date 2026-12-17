@@ -296,6 +296,31 @@ TEST(TestWorkloadSampling, PerturbationActuallyMoves)
     EXPECT_GT(filters.size(), 1U);
 }
 
+TEST(TestWorkloadSampling, AHeldValueStaysWhileTheRestMoves)
+{
+    // A one-row sequence stays one row high; its length, mirroring H, still spreads. Held here
+    // only: the other tests move H from the same anchors.
+    auto metadata = tinyConv();
+    metadata.neighbourhood.at("H").hold = {1};
+    std::mt19937_64 rng(8);
+
+    const ProblemPoint anchor{{"C", int64_t{64}},
+                              {"H", int64_t{1}},
+                              {"W", int64_t{3000}},
+                              {"R", int64_t{1}},
+                              {"pad", int64_t{0}},
+                              {"dtype", std::string{"fp32"}}};
+
+    std::set<int64_t> lengths;
+    for(int i = 0; i < 200; ++i)
+    {
+        const auto moved = detail::perturbWithinNeighbourhood(metadata, anchor, rng);
+        EXPECT_EQ(at(moved, "H"), 1);
+        lengths.insert(at(moved, "W"));
+    }
+    EXPECT_GT(lengths.size(), 1U);
+}
+
 TEST(TestWorkloadSampling, AMirrorFollowsThePerturbedValueNotTheOriginal)
 {
     // W must mirror the perturbed H, not the anchor's.
