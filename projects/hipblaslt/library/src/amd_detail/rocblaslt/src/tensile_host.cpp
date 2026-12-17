@@ -36,20 +36,21 @@
 #include "Debug.hpp"
 #include "OnlineTuner.hpp"
 #include "alpha_mode_logging.hpp"
-#include "include/check_numerics_matrix.hpp"
-#include "rocblaslt-types.h"
-#include "mx_scale_format.hpp"
-#include "rocblaslt_algo_fields.hpp"
-#include "rocblaslt_fused_a2a_peers.hpp"
 #include "candidate_preparation.hpp"
 #include "gemm_scheduling_for_test.hpp"
 #include "get_all_search_type_for_test.hpp"
 #include "grouped_predicate_problem.hpp"
-#include "solution_lookup_miss_for_test.hpp"
+#include "include/check_numerics_matrix.hpp"
+#include "mx_scale_format.hpp"
+#include "rocblaslt-types.h"
+#include "rocblaslt_algo_fields.hpp"
+#include "rocblaslt_fused_a2a_peers.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocblaslt_secure_env.hpp"
+#include "solution_lookup_miss_for_test.hpp"
 #include "tensile_host.hpp"
 #include "tuning_scratch.hpp"
+#include "uid_mapping_arch.hpp"
 
 #ifdef HIPBLASLT_USE_ROCROLLER
 #include "rocroller_host.hpp"
@@ -299,6 +300,31 @@ RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     
 
 namespace
 {
+    /**
+     * The SolutionUID an algo for this solution stores.
+     *
+     * Args:
+     *     solution: The solution the algo names.
+     *
+     * Returns:
+     *     uint64_t. The solution's UID, or 0 for a JIT or a registered local
+     *     kernel, which are not in the shipped UID map, as
+     *     getSolutionUidFromAlgoIndex reports for them.
+     *
+     * Raises:
+     *     None.
+     */
+    uint64_t storedUidOf(const TensileLite::ContractionSolution& solution)
+    {
+        return rocblaslt::algo::storableUid(solution.index, solution.solutionUid);
+    }
+
+    // Complex fp16/bf16 inputs use complex-f32 alpha/beta and accumulation.
+    inline bool isLowpComplex(rocisa::DataType type)
+    {
+        return type == rocisa::DataType::ComplexHalf || type == rocisa::DataType::ComplexBFloat16;
+    }
+
     template <typename T>
     inline const T& read_scalar_from_ptr(const void* ptr)
     {
@@ -343,7 +369,8 @@ namespace
                                 double*          beta)
     {
 
-        if(typeA == rocisa::DataType::ComplexFloat || typeA == rocisa::DataType::ComplexDouble)
+        if(typeA == rocisa::DataType::ComplexFloat || typeA == rocisa::DataType::ComplexDouble
+           || isLowpComplex(typeA))
         {
             if(typeA == rocisa::DataType::ComplexDouble)
             {
@@ -516,6 +543,10 @@ namespace
             return rocisa::DataType::ComplexFloat;
         case HIP_C_64F:
             return rocisa::DataType::ComplexDouble;    
+        case HIP_C_16F:
+            return rocisa::DataType::ComplexHalf;
+        case HIP_C_16BF:
+            return rocisa::DataType::ComplexBFloat16;
         case HIP_R_6F_E2M3:
             return rocisa::DataType::Float6;
         case HIP_R_6F_E3M2:
@@ -559,6 +590,10 @@ namespace
             return HIP_C_32F;
         case rocisa::DataType::ComplexDouble:
             return HIP_C_64F;    
+        case rocisa::DataType::ComplexHalf:
+            return HIP_C_16F;
+        case rocisa::DataType::ComplexBFloat16:
+            return HIP_C_16BF;
         case rocisa::DataType::Float6:
             return static_cast<hipDataType>(HIP_R_6F_E2M3);
         case rocisa::DataType::BFloat6:
@@ -639,8 +674,13 @@ namespace
         return agg;
     }
 
-    rocisa::DataType roc2TensileType(rocblaslt_compute_type type, bool fallback = true)
+    // inputType: complex fp16/bf16 inputs with compute f32 accumulate in complex-f32.
+    rocisa::DataType roc2TensileType(rocblaslt_compute_type type,
+                                     bool                   fallback  = true,
+                                     rocisa::DataType       inputType = rocisa::DataType::None)
     {
+        if(type == rocblaslt_compute_f32 && isLowpComplex(inputType))
+            return rocisa::DataType::ComplexFloat;
         switch(type)
         {
         case rocblaslt_compute_f16: // setting compute_type to f16_r will fallback to f32_r
@@ -974,7 +1014,8 @@ namespace
         bool isComplexInput = (typeATensile == rocisa::DataType::ComplexFloat
                                || typeATensile == rocisa::DataType::ComplexDouble);
 
-        auto alphaBetaType = isComplexInput ? typeATensile : roc2TensileType(typeCompute);
+        auto alphaBetaType = isComplexInput ? typeATensile
+                                            : roc2TensileType(typeCompute, true, typeATensile);
 
         return TensileLite::ContractionProblemGemm::createDefaultProblem(
             (opA != HIPBLAS_OP_N),
@@ -987,7 +1028,7 @@ namespace
             alphaBetaType,
             roc2TensileComputeInputTypeA(typeATensile, typeBTensile, typeCompute),
             roc2TensileComputeInputTypeB(typeATensile, typeBTensile, typeCompute),
-            roc2TensileType(typeCompute),
+            roc2TensileType(typeCompute, true, typeATensile),
             alpha,
             beta,
             false,
@@ -1299,7 +1340,8 @@ namespace
                                             bool           isCpp)
     {
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
-                               || problem.a().dataType() == rocisa::DataType::ComplexDouble);
+                               || problem.a().dataType() == rocisa::DataType::ComplexDouble
+                               || isLowpComplex(problem.a().dataType()));
         const char* int4Encoding = benchInt4Encoding(problem);
         auto s = log_str(
             __func__,
@@ -1440,7 +1482,8 @@ namespace
                                               bool           isCpp)
     {
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
-                               || problem.a().dataType() == rocisa::DataType::ComplexDouble);
+                               || problem.a().dataType() == rocisa::DataType::ComplexDouble
+                               || isLowpComplex(problem.a().dataType()));
 
         log_profile("matmul",
                     "M",
@@ -1559,7 +1602,8 @@ namespace
                                               bool               isCpp)
     {
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
-                               || problem.a().dataType() == rocisa::DataType::ComplexDouble);
+                               || problem.a().dataType() == rocisa::DataType::ComplexDouble
+                               || isLowpComplex(problem.a().dataType()));
                                
         log_profile("matmul",
                     "M",
@@ -2150,7 +2194,7 @@ namespace
         auto b_type       = hipDataType_to_tensile_type(prob.b_type);
         auto c_type       = hipDataType_to_tensile_type(prob.c_type);
         auto d_type       = hipDataType_to_tensile_type(prob.d_type);
-        auto compute_type = roc2TensileType(prob.compute_type, false);
+        auto compute_type = roc2TensileType(prob.compute_type, false, a_type);
 
         // Tensor descriptors for a, b
         TensileLite::TensorDescriptor a, b;
@@ -2551,7 +2595,7 @@ namespace
         auto b_type       = hipDataType_to_tensile_type(prob.b_type);
         auto c_type       = hipDataType_to_tensile_type(prob.c_type);
         auto d_type       = hipDataType_to_tensile_type(prob.d_type);
-        auto compute_type = roc2TensileType(prob.compute_type, false);
+        auto compute_type = roc2TensileType(prob.compute_type, false, a_type);
 
         // Tensile Indices for contraction problem
         TensileLite::ContractionProblemGemm::FreeIndices  freeIndex(2);
@@ -3082,7 +3126,8 @@ namespace
         {
             const rocisa::DataType complex_check_type
                 = (prob.a_type == HIP_C_64F)   ? rocisa::DataType::ComplexDouble
-                  : (prob.a_type == HIP_C_32F) ? rocisa::DataType::ComplexFloat
+                  : (prob.a_type == HIP_C_32F || prob.a_type == HIP_C_16F
+                     || prob.a_type == HIP_C_16BF) ? rocisa::DataType::ComplexFloat
                                                : rocisa::DataType::None;
 
             TensileLite::ConstantVariant visitable_alpha_beta_arg;
@@ -3320,6 +3365,10 @@ namespace
         else if(deviceString.find("gfx1250") != std::string::npos)
         {
             return TensileLite::LazyLoadingInit::gfx1250;
+        }
+        else if(deviceString.find("gfx1251") != std::string::npos)
+        {
+            return TensileLite::LazyLoadingInit::gfx1251;
         }
         return TensileLite::LazyLoadingInit::None;
     }
@@ -3894,7 +3943,8 @@ struct AdaptiveReselectionKey
 struct AdaptiveReselection
 {
     AdaptiveReselectionKey key;
-    int                    solution = -1;
+    int                    solution    = -1;
+    uint64_t               solutionUid = 0;
     // The tagged solution runs at the query hint: at the launch hint, neither
     // the heuristic's pick nor the tagged solution fits the caller's
     // workspace (or keeps uniform summation order).
@@ -5978,7 +6028,7 @@ namespace
                 static_cast<void>(resetSynchronizer());
 
                 rocblaslt_matmul_algo algo{};
-                rocblaslt::algo::setSolution(algo, solution->index);
+                rocblaslt::algo::setSolution(algo, solution->index, storedUidOf(*solution));
                 rocblaslt::algo::setMaxWorkspaceBytes(algo, prob.workspaceSize);
 
                 // Inside the guard, not before it. isSolutionSupported resolves
@@ -6449,7 +6499,8 @@ static rocblaslt_status bindSynchronizers(rocblaslt_handle                      
 
 namespace
 {
-    thread_local int t_lastLaunchedIndex = -1;
+    thread_local int      t_lastLaunchedIndex = -1;
+    thread_local uint64_t t_lastReselectedUid = 0;
 } // namespace
 
 int tuningLastLaunchedIndexForTest()
@@ -6457,6 +6508,13 @@ int tuningLastLaunchedIndexForTest()
     const int index     = t_lastLaunchedIndex;
     t_lastLaunchedIndex = -1;
     return index;
+}
+
+uint64_t adaptiveLastReselectedUidForTest()
+{
+    const uint64_t uid  = t_lastReselectedUid;
+    t_lastReselectedUid = 0;
+    return uid;
 }
 
 void tuningInjectFailureForTest(int stage)
@@ -6504,7 +6562,10 @@ namespace
         AdaptiveReselection choice;
         const bool          pickFits = !picked.empty() && fits(picked[0]);
         if(pickFits)
-            choice.solution = picked[0]->index;
+        {
+            choice.solution    = picked[0]->index;
+            choice.solutionUid = storedUidOf(*picked[0]);
+        }
         else
         {
             choice.solution = key.taggedSolution;
@@ -6580,7 +6641,8 @@ namespace
         // setSolution, not a write of bytes 0-3: the copy would otherwise keep
         // the UID of the solution the caller's algo named, while running another.
         reselectedAlgo = *algo;
-        rocblaslt::algo::setSolution(reselectedAlgo, choice->solution);
+        rocblaslt::algo::setSolution(reselectedAlgo, choice->solution, choice->solutionUid);
+        t_lastReselectedUid = rocblaslt::algo::uid(reselectedAlgo);
         return &reselectedAlgo;
     }
 } // namespace
@@ -7257,7 +7319,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             // The tuner can launch an index other than algo's.
             // setSolution, so the copy does not keep the UID of algo's solution.
             auto loggedAlgo = *algo;
-            rocblaslt::algo::setSolution(loggedAlgo, *solutionIndex);
+            rocblaslt::algo::setSolution(loggedAlgo, *solutionIndex, 0);
             std::string kernel_name   = getKernelNameFromAlgoIndex(handle, loggedAlgo);
             std::string Solution_name = getSolutionNameFromAlgoIndex(handle, loggedAlgo);
 
@@ -8367,7 +8429,8 @@ void _convertToHeuristicResultArray(
     {
         auto solution = solutions[i];
         heuristicResultsArray[i].algo = rocblaslt_matmul_algo{};
-        rocblaslt::algo::setSolution(heuristicResultsArray[i].algo, solution->index);
+        rocblaslt::algo::setSolution(
+            heuristicResultsArray[i].algo, solution->index, storedUidOf(*solution));
         rocblaslt::algo::setMaxWorkspaceBytes(heuristicResultsArray[i].algo, maxWorkSpaceBytes);
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
         heuristicResultsArray[i].workspaceSize = solution->requiredWorkspaceSize(problem, hardware);
@@ -8772,7 +8835,7 @@ static rocblaslt_status
     const std::vector<RocRollerSelectedTile>& ranked
         = rankedAlready != nullptr ? *rankedAlready : rankedStorage;
     // ON asks HasCapability(HasBlockScaling32). rocRoller's architecture files
-    // list that for gfx950 and gfx1250, not gfx942. gfx1250 never routes, and
+    // list that for gfx950 and gfx1250, not gfx942. gfx1250 and gfx1251 never route, and
     // the OFF build does not link the architecture library.
     if((isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType))
        && std::string(handle->properties.gcnArchName).find("gfx950") == std::string::npos)
@@ -9243,7 +9306,8 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
             continue;
         }
         memset(&heuristicResults[i], 0, sizeof(rocblaslt_matmul_heuristic_result));
-        rocblaslt::algo::setSolution(heuristicResults[i].algo, solution->index);
+        rocblaslt::algo::setSolution(
+            heuristicResults[i].algo, solution->index, storedUidOf(*solution));
         rocblaslt::algo::setMaxWorkspaceBytes(heuristicResults[i].algo, maxWorkSpaceBytes);
         heuristicResults[i].state                    = rocblaslt_status_success;
         if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGemm>::value)
@@ -9388,6 +9452,33 @@ static rocblaslt_status validateGemmLibraryAndHardware(const GemmMasterLibraryPt
     return rocblaslt_status_success;
 }
 
+/**
+ * Build the heuristic result for a solution looked up by index or by UID. The
+ * algo carries the solution's build index, which is what every later call on the
+ * algo runs, and the solution's SolutionUID, or none for a solution without one.
+ *
+ * Args:
+ *     solution: The solution found in the library.
+ *     maxWorkSpaceBytes: Workspace limit recorded in the algo.
+ *
+ * Returns:
+ *     A successful result whose algo names the solution.
+ *
+ * Raises:
+ *     None.
+ */
+static rocblaslt_matmul_heuristic_result
+    makeIndexAlgoResult(const TensileLite::ContractionSolution& solution, size_t maxWorkSpaceBytes)
+{
+    rocblaslt_matmul_heuristic_result result;
+    memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
+    rocblaslt::algo::setSolution(result.algo, solution.index, storedUidOf(solution));
+    rocblaslt::algo::setMaxWorkspaceBytes(result.algo, maxWorkSpaceBytes);
+    result.state         = rocblaslt_status_success;
+    result.workspaceSize = 0;
+    return result;
+}
+
 rocblaslt_status
     getSolutionsFromIndex(rocblaslt_handle                                handle,
                           std::vector<int>&                               solutionIndex,
@@ -9428,16 +9519,79 @@ rocblaslt_status
             isOutOfBound = true;
             continue;
         }
-        rocblaslt_matmul_heuristic_result result;
-        memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
-        rocblaslt::algo::setSolution(result.algo, solution->index);
-        rocblaslt::algo::setMaxWorkspaceBytes(result.algo, maxWorkSpaceBytes);
-        result.state                    = rocblaslt_status_success;
-        result.workspaceSize            = 0;
         i++;
-        heuristicResults.push_back(result);
+        heuristicResults.push_back(makeIndexAlgoResult(*solution, maxWorkSpaceBytes));
     }
     if(isOutOfBound)
+        return rocblaslt_status_invalid_value;
+    return rocblaslt_status_success;
+}
+
+rocblaslt_status
+    getSolutionsFromUid(rocblaslt_handle                                handle,
+                        const std::vector<uint64_t>&                    solutionUid,
+                        std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
+                        size_t                                          maxWorkSpaceBytes)
+{
+    GemmMasterLibraryPtr                   library;
+    std::shared_ptr<hipDeviceProp_t>       deviceProp;
+    std::shared_ptr<TensileLite::Hardware> hardware;
+
+    auto adapter = get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+
+    if(rocblaslt_status const st = validateGemmLibraryAndHardware(
+           library,
+           hardware,
+           __func__,
+           "Tensile Hardware is null; cannot resolve solution UIDs (library not "
+           "initialized for this device?)");
+       st != rocblaslt_status_success)
+        return st;
+
+    // Without a loaded map no UID can resolve in this process, which a caller
+    // must be able to tell from a UID that is not in this build.
+    using UidMappingStatus
+        = TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>::UidMappingStatus;
+    if(library->uidMappingStatus() != UidMappingStatus::Loaded)
+    {
+        log_error(__func__,
+                  "no SolutionUID map loaded from",
+                  library->uidMappingPath.empty() ? std::string("(no lazy-load library)")
+                                                  : library->uidMappingPath);
+        return rocblaslt_status_not_supported;
+    }
+
+    // The process loads one library, for the first device it initializes, so
+    // its map cannot name the solutions of a device of another architecture.
+    const std::string& deviceArch = rocblaslt_internal_get_arch_name(handle->device);
+    if(!rocblaslt::uidMappingServesArch(library->uidMappingPath, deviceArch))
+    {
+        log_error(__func__,
+                  "the SolutionUID map",
+                  library->uidMappingPath,
+                  "is for",
+                  rocblaslt::uidMappingArch(library->uidMappingPath),
+                  "and cannot resolve UIDs for a",
+                  deviceArch,
+                  "device");
+        return rocblaslt_status_arch_mismatch;
+    }
+
+    // A UID the library does not know does not stop the others: a caller that
+    // passes several still gets every solution it can have, and learns of the
+    // rest from the status. Zero is never a stored UID, so it is unknown too.
+    bool hasUnknownUid = false;
+    for(auto uid : solutionUid)
+    {
+        auto solution = library->getSolutionByUid(*hardware, uid);
+        if(!solution)
+        {
+            hasUnknownUid = true;
+            continue;
+        }
+        heuristicResults.push_back(makeIndexAlgoResult(*solution, maxWorkSpaceBytes));
+    }
+    if(hasUnknownUid)
         return rocblaslt_status_invalid_value;
     return rocblaslt_status_success;
 }
