@@ -40,13 +40,14 @@ NATIVE_2D_PACK = (
 NATIVE_2D_SIGNATURE = "unified2DKernelSignature"
 
 
-def native_2d_arguments(emit_lse):
+def native_2d_arguments(emit_lse, additive_bias=False):
     """(name, kind) of each argument of the native unified 2D pack's ABI, in order, read
     from `unified2DKernelSignature` in the pack's C++: the list prepare() holds a packaged
     kernel's recorded signature to (requireSignatureMatch) and launch() passes its
     arguments in. It is written in C++, not generated from rocKE, so it is the native
-    side's own account of the order. An LSE kernel (`emit_lse`) appends the
-    `if(emitLse)` entries."""
+    side's own account of the order. A bias kernel (`additive_bias`) appends the
+    `if(additiveBias)` entries, then an LSE kernel (`emit_lse`) the `if(emitLse)` ones.
+    """
     text = NATIVE_2D_PACK.read_text(encoding="utf-8")
     function = re.search(
         rf"\b{NATIVE_2D_SIGNATURE}\(bool emitLse[^)]*\)\s*\{{(?P<body>.*?)\n\}}",
@@ -54,22 +55,16 @@ def native_2d_arguments(emit_lse):
         re.DOTALL,
     )
     assert function, f"{NATIVE_2D_PACK}: no {NATIVE_2D_SIGNATURE}(bool emitLse) body"
-    base, _, lse_branch = function["body"].partition("if(emitLse)")
-    entry = re.compile(r'KernelArgument\{"(\w+)",\s*\w+,\s*\d+,\s*"(\w+)"\}')
+    base, _, tail = function["body"].partition("if(additiveBias)")
+    bias_branch, _, lse_branch = tail.partition("if(emitLse)")
+    entry = re.compile(r'KernelArgument\{"(\w+)",\s*\w+,\s*[\w +]+,\s*"(\w+)"\}')
     arguments = [(name, kind) for kind, name in entry.findall(base)]
+    if additive_bias:
+        arguments += [(name, kind) for kind, name in entry.findall(bias_branch)]
     if emit_lse:
         arguments += [(name, kind) for kind, name in entry.findall(lse_branch)]
     assert arguments, f"{NATIVE_2D_PACK}: {NATIVE_2D_SIGNATURE} lists no arguments"
     return arguments
-
-
-# A bias kernel's: the attn_mask and its batch, head and query-row strides follow.
-PACK_BIAS_ABI = PACK_ABI + [
-    ("additive_bias_ptr", "global_buffer"),
-    ("additive_bias_batch_stride", "by_value"),
-    ("additive_bias_head_stride", "by_value"),
-    ("additive_bias_sq_stride", "by_value"),
-]
 
 
 def _selected_spec(spec_id, head_size):
@@ -241,8 +236,9 @@ def test_a_shipped_bias_kernel_packs_with_the_abi_the_native_pack_marshals(
     archive = kpack.PackedKernelArchive.read(out / ARCH / ks["library"])
     blob = bytes(archive.get_kernel(ks["toc_key"], ARCH))
     assert ks["signature"] == kernel_signature(blob, ks["symbol"], "t")
-    assert [(a["name"], a["kind"]) for a in ks["signature"]] == PACK_BIAS_ABI
-    assert [p.name for p in kernel.params] == [name for name, _ in PACK_BIAS_ABI]
+    recorded = [(a["name"], a["kind"]) for a in ks["signature"]]
+    assert recorded == native_2d_arguments(spec.emit_lse, additive_bias=True)
+    assert recorded == marshalled_signature(kernel)
 
 
 def test_a_spec_the_predicate_refuses_is_refused_at_pack_time(

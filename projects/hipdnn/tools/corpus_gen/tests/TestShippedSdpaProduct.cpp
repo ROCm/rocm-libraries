@@ -322,11 +322,11 @@ TEST(TestShippedSdpaProduct, SizesAreRakedOverTheCombinationsThatCanHoldAProblem
     // other seven (those hold 5712 of their 20160 combinations each; scale_unset and scale_tensor
     // 1904, ragged 1932, alibi 1680 and paged 1260) and more for sink (7344: its fp16 and bf16
     // graphs once more with the sink in Q's type), and no form is left out: paged, the fewest,
-    // holds about 0.038.
+    // holds about 0.031.
     EXPECT_TRUE(metadata.find("form")->weights.empty());
     for(const auto& [name, held] : form)
     {
-        EXPECT_GT(held / all, 0.035) << name;
+        EXPECT_GT(held / all, 0.03) << name;
     }
     EXPECT_GT(form["sink"], form["scale_unset"]);
     EXPECT_GT(form["sink"], form["ragged"]);

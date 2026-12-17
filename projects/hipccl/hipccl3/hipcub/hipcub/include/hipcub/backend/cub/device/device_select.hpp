@@ -305,15 +305,16 @@ public:
                                   NumItemsT            num_items,
                                   hipStream_t          stream = 0)
     {
-        return UniqueByKey(d_temp_storage,
-                           temp_storage_bytes,
-                           d_keys_input,
-                           d_values_input,
-                           d_keys_output,
-                           d_values_output,
-                           d_num_selected_out,
-                           num_items,
-                           stream);
+        return hipCUDAErrorTohipError(
+            ::cub::DeviceSelect::UniqueByKey(d_temp_storage,
+                                             temp_storage_bytes,
+                                             d_keys_input,
+                                             d_values_input,
+                                             d_keys_output,
+                                             d_values_output,
+                                             d_num_selected_out,
+                                             num_items,
+                                             stream));
     }
 };
 
