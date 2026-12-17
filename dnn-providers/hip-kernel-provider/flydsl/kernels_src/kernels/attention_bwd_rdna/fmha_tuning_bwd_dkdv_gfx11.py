@@ -93,6 +93,7 @@ POLICY = {
 # 3 at 256 and 448, 2 at 320) are spelled in every key of the rung. A wide object spells `transposed_source=derived` (`tile` would not fit 64 KiB of LDS at 512).
 POLICY_GFX12 = {
     **POLICY,
+    32: (False, 1, 8, 32),
     64: (False, 1, 4, 32, "derived"),
     96: (False, 1, 8, 16),
     128: (False, 1, 8, 16, "derived"),
@@ -103,7 +104,7 @@ POLICY_GFX12 = {
     320: (True, 1, 16, 32, "derived"),
     384: (True, 1, 16, 64, "derived"),
     448: (True, 2, 24, 48, "derived"),
-    512: (True, 2, 8, 64, "derived"),
+    512: (True, 4, 16, 16, "derived"),
 }
 
 # MFMA16 (wave64): a 16-column pack is 2 VGPRs and a 16-column f32 accumulator 4, so no rung to 256 needs the role split; 4 waves = 256 threads.
@@ -126,6 +127,10 @@ POLICY_MFMA16 = {
     224: (False, 1, 8, 16, "derived"),
     256: (False, 1, 8, 16, "derived"),
     512: (True, 2, 8, 16, "derived"),
+}
+POLICY_MFMA16_GFX942 = {
+    **POLICY_MFMA16,
+    256: (False, 1, 4, 16, "derived"),
 }
 
 SCHED_STRATEGIES = (
@@ -262,6 +267,9 @@ class BwdDkDvKnobs:
     u2: str = (
         ""  # Hk != Hv: "dk" (dK only), "dv" (dV only; `num_head_v` kernarg and a grid over V heads); "" for the one-head-count build
     )
+    split_q: bool = (
+        False  # deterministic split-Q: write fp32 partials to [num_splits, B, Hkv, Skv, D]
+    )
 
 
 def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pins):
@@ -288,13 +296,18 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **
         "bias_f32",
         "u2",
         "grid_order",
+        "split_q",
     }
     if unknown:
         raise ValueError(f"unknown dkdv knob(s) {sorted(unknown)}")
     policy = (
-        POLICY_MFMA16
-        if arch in MFMA16_ARCHES
-        else POLICY_GFX12 if arch == GFX12_ARCH else POLICY
+        POLICY_MFMA16_GFX942
+        if arch == "gfx942"
+        else (
+            POLICY_MFMA16
+            if arch in MFMA16_ARCHES
+            else POLICY_GFX12 if arch == GFX12_ARCH else POLICY
+        )
     )
     if tile not in policy:
         raise ValueError(f"no dK/dV policy for tile {tile}")
@@ -364,7 +377,11 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **
         arch=arch,
         grid_order=grid_order,
         num_waves=waves,
-        waves_per_eu=(int(pins["waves_per_eu"]) if "waves_per_eu" in pins else None),
+        waves_per_eu=(
+            int(pins["waves_per_eu"])
+            if "waves_per_eu" in pins
+            else (2 if arch == "gfx942" and tile == 256 else None)
+        ),
         block_q=bq,
         split_head_dim=split,
         contraction_shards=shards,
@@ -382,4 +399,5 @@ def bwd_dkdv_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **
         illegal_reason="; ".join(why),
         bias_f32=bias_f32,
         u2=u2,
+        split_q=bool(pins.get("split_q", False)),
     )

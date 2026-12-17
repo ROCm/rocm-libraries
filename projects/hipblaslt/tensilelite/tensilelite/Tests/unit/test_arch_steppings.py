@@ -3606,15 +3606,31 @@ def _rocmShimReporting(tmp_path, arch):
     architecture the caller asked for.
     """
     root = tmp_path / "rocm"
+    # The package resolves its toolchain from the ROCm install alone (PATH is not
+    # searched), so the shim links the real compiler tools in. The detection tools
+    # are shimmed below and, being written second, replace any same-named link.
+    realRoot = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
+    for sub in ("bin", "lib/llvm/bin"):
+        realDir = realRoot / sub
+        if realDir.is_dir():
+            (root / sub).mkdir(parents=True, exist_ok=True)
+            for entry in realDir.iterdir():
+                if entry.is_file() and os.access(entry, os.X_OK):
+                    (root / sub / entry.name).symlink_to(entry)
     for relative, body in (
+        ("bin/offload-arch", f"echo {arch}"),
+        ("lib/llvm/bin/offload-arch", f"echo {arch}"),
         ("bin/rocm_agent_enumerator", f"echo {arch}"),
         ("lib/llvm/bin/amdgpu-arch", f"echo {arch}"),
         ("bin/rocminfo", f'echo "  Name:                    {arch}"'),
     ):
         tool = root / relative
         tool.parent.mkdir(parents=True, exist_ok=True)
+        tool.unlink(missing_ok=True)
         tool.write_text(f"#!/bin/sh\n{body}\n")
         tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    (root / ".info").mkdir(parents=True, exist_ok=True)
+    (root / ".info" / "version").write_text("7.2.4\n", encoding="utf-8")
     return root
 
 
@@ -3630,10 +3646,13 @@ def test_the_generators_build_for_the_architecture_the_device_reported(
     The gfx1250 case is the regression fence: naming the architecture must not
     change what an ordinary architecture builds."""
     out = tmp_path / "kernel.s"
+    # PREPEND, do not replace: the generator also imports rocisa, which an uninstalled
+    # tree supplies through the caller's PYTHONPATH. Erasing it hides rocisa from the child.
     env = dict(
         os.environ,
         ROCM_PATH=str(_rocmShimReporting(tmp_path, reported)),
-        PYTHONPATH=str(_TENSILELITE),
+        PYTHONPATH=os.pathsep.join(
+            p for p in (str(_TENSILELITE), os.environ.get("PYTHONPATH", "")) if p),
     )
 
     result = subprocess.run(
@@ -4370,7 +4389,7 @@ def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc):
     assert acquire.index("global_inv") < acquire.index("s_wait_loadcnt 0")
 
 
-@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+"])
+@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+", "gfx1251:xnack+"])
 def test_the_asan_xnack_mode_is_registered_as_a_spec_of_its_own(spec):
     """Nothing in Python writes these, which is exactly why they need pinning.
 

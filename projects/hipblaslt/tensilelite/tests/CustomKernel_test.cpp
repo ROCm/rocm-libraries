@@ -206,7 +206,7 @@ namespace
         ContractionInputs inputs;
         StreamKSettings   sk;
 
-        return solution.generateCustomCall<false>(problem, inputs, device, sk);
+        return solution.generateCustomCall<false>(problem, inputs, device, sk, GSUSettings{});
     }
 
     uint32_t emittedSplitK(int16_t compiledGsu, int16_t runtimeGsu)
@@ -237,7 +237,7 @@ namespace
         inputs.beta  = value;
         StreamKSettings sk;
 
-        auto invocation = solution.generateCustomCall<false>(problem, inputs, device, sk);
+        auto invocation = solution.generateCustomCall<false>(problem, inputs, device, sk, GSUSettings{});
 
         auto const* bytes = static_cast<uint8_t const*>(invocation.args.data());
         return std::vector<uint8_t>(bytes, bytes + invocation.args.size());
@@ -327,17 +327,17 @@ TEST(CustomKernelTest, TilesKLaunchesOneWorkgroupPerKBlock)
     for(auto const& [k, blocks] :
         std::array<std::pair<size_t, uint32_t>, 4>{{{256, 1}, {257, 2}, {1000, 4}, {4096, 16}}})
     {
-        auto const call
-            = solution.generateCustomCall<false>(tilesKProblem(100, 20, k), inputs, device, sk);
+        auto const call = solution.generateCustomCall<false>(
+            tilesKProblem(100, 20, k), inputs, device, sk, GSUSettings{});
         EXPECT_EQ(call.numWorkGroups.x, 7u) << "K " << k; // ceil(100 / 16)
         EXPECT_EQ(call.numWorkGroups.y, blocks) << "K " << k;
         EXPECT_EQ(call.numWorkGroups.z, 1u) << "K " << k;
     }
 
     solution.customKernel.macrotile.z = 0;
-    EXPECT_THROW(
-        solution.generateCustomCall<false>(tilesKProblem(100, 20, 1000), inputs, device, sk),
-        std::invalid_argument);
+    EXPECT_THROW(solution.generateCustomCall<false>(
+                     tilesKProblem(100, 20, 1000), inputs, device, sk, GSUSettings{}),
+                 std::invalid_argument);
 }
 
 // The partials take one macrotile per workgroup and batch, so a kernel whose rows
@@ -453,7 +453,7 @@ namespace
         ContractionInputs inputs;
         StreamKSettings   sk;
 
-        auto invocation = solution.generateCustomCall<false>(problem, inputs, device, sk);
+        auto invocation = solution.generateCustomCall<false>(problem, inputs, device, sk, GSUSettings{});
 
         EXPECT_EQ(invocation.args.size(), sizeof(int64_t));
         int64_t stride = 0;
@@ -641,7 +641,7 @@ namespace
         ContractionInputs inputs;
         StreamKSettings   sk;
 
-        auto invocation = solution.generateCustomCall<false>(problem, inputs, device, sk);
+        auto invocation = solution.generateCustomCall<false>(problem, inputs, device, sk, GSUSettings{});
 
         EXPECT_EQ(invocation.numWorkGroups.y, 1u);
         EXPECT_EQ(invocation.numWorkGroups.z, 1u);
@@ -727,7 +727,7 @@ namespace
         {
             ContractionInputs inputs;
             StreamKSettings   sk;
-            return solution.generateCustomCall<false>(problem, inputs, probeDevice(), sk);
+            return solution.generateCustomCall<false>(problem, inputs, probeDevice(), sk, GSUSettings{});
         }
 
         bool refused() const
@@ -812,7 +812,7 @@ TEST(CustomKernelTest, RocRollerStreamKEmptyProblemLaunches)
         ContractionInputs inputs;
         StreamKSettings   sk;
         auto const        launch
-            = probe.solution.generateCustomCall<false>(probe.problem, inputs, device, sk);
+            = probe.solution.generateCustomCall<false>(probe.problem, inputs, device, sk, GSUSettings{});
         EXPECT_EQ(launch.numWorkGroups.x, 16u) << m << "x" << n;
     }
 }
@@ -846,7 +846,7 @@ TEST(CustomKernelTest, RocRollerStreamKOrigamiGridIsNotClamped)
     ContractionInputs inputs;
     StreamKSettings   sk;
     auto const        launch
-        = probe.solution.generateCustomCall<false>(probe.problem, inputs, device, sk);
+        = probe.solution.generateCustomCall<false>(probe.problem, inputs, device, sk, GSUSettings{});
     EXPECT_EQ(launch.numWorkGroups.x, 16384u);
     ASSERT_GE(launch.args.size(), sizeof(uint32_t));
     uint32_t numWGs = 0;
@@ -919,12 +919,12 @@ TEST(CustomKernelTest, RocRollerNumTilesKernargIsEightBytes)
     ContractionInputs inputs;
     StreamKSettings   sk;
     auto const        invocation
-        = solution.generateCustomCall<false>(problem, inputs, probeDevice(), sk);
+        = solution.generateCustomCall<false>(problem, inputs, probeDevice(), sk, GSUSettings{});
     EXPECT_EQ(invocation.args.size(), 2 * sizeof(int64_t));
 
     ContractionSolution narrow;
     configureProbeKernel(narrow, {CustomArgType::int32, CustomArgSemantic::RR_NumTilesM});
-    EXPECT_THROW(narrow.generateCustomCall<false>(problem, inputs, probeDevice(), sk),
+    EXPECT_THROW(narrow.generateCustomCall<false>(problem, inputs, probeDevice(), sk, GSUSettings{}),
                  std::runtime_error);
 }
 
@@ -1001,7 +1001,7 @@ TEST(CustomKernelTest, RocRollerStreamKGridMemberUsesTheAssembly)
     ContractionInputs inputs;
     StreamKSettings   sk;
     auto const        launch
-        = wide.solution.generateCustomCall<false>(wide.problem, inputs, device, sk);
+        = wide.solution.generateCustomCall<false>(wide.problem, inputs, device, sk, GSUSettings{});
     EXPECT_EQ(launch.numWorkGroups.x, static_cast<size_t>(StreamKFlagElements));
 }
 
@@ -1071,7 +1071,7 @@ namespace
         if(singleCall)
             return solution.generateSingleCall<false>(
                 problem, inputs, device, StreamKSettings{}, GSUSettings{});
-        return solution.generateCustomCall<false>(problem, inputs, device, StreamKSettings{});
+        return solution.generateCustomCall<false>(problem, inputs, device, StreamKSettings{}, GSUSettings{});
     }
 }
 
@@ -1137,7 +1137,7 @@ TEST(CustomKernelTest, RndSeedDescriptorPacksThroughCustomCall)
     ContractionInputs inputs;
     StreamKSettings   sk;
 
-    auto invocation = solution.generateCustomCall<false>(problem, inputs, device, sk);
+    auto invocation = solution.generateCustomCall<false>(problem, inputs, device, sk, GSUSettings{});
 
     ASSERT_EQ(invocation.args.size(), 2 * sizeof(uint32_t));
 
@@ -1219,7 +1219,7 @@ static std::array<uint64_t, 4> emittedByteStrides(rocisa::DataType abType,
     AMDGPU            device = probeDevice();
     ContractionInputs inputs;
     StreamKSettings   sk;
-    KernelInvocation  invocation = solution.generateCustomCall<false>(problem, inputs, device, sk);
+    KernelInvocation  invocation = solution.generateCustomCall<false>(problem, inputs, device, sk, GSUSettings{});
     size_t width = integerArgBytes(type);
     EXPECT_EQ(invocation.args.size(), 4 * width);
     return {emittedInteger(invocation, 0, width),
@@ -1476,7 +1476,7 @@ namespace
         launch.grid = 36;
         auto device = probeDevice();
         return solution.generateCustomCall<false>(
-            streamKProblem(), ContractionInputs{}, device, launch);
+            streamKProblem(), ContractionInputs{}, device, launch, GSUSettings{});
     }
 }
 
@@ -1558,7 +1558,7 @@ TEST(CustomKernelTest, StreamKDynamicHandwrittenKeepsTilesWholeUnderSplitOverrid
     device.skTiles = 1;
     device.skSplit = 4;
     const auto invocation
-        = solution.generateCustomCall<false>(streamKProblem(), ContractionInputs{}, device, launch);
+        = solution.generateCustomCall<false>(streamKProblem(), ContractionInputs{}, device, launch, GSUSettings{});
 
     // ItersPerTile, TotalItems, SKTiles, SKSplit, SKItersPerWI, SKGrid.
     ASSERT_EQ(invocation.args.size(), 6 * sizeof(uint32_t));
