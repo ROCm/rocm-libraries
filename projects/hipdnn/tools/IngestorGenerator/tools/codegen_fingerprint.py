@@ -11,8 +11,9 @@ launch is built by the packer's `build_rocke_kernel` (every check the packer app
 compiles) and lowered at one pinned LLVM flavor; the ISA name is the one a compiler of that
 flavor's LLVM major is passed. So a compiler update within the flavor leaves the fingerprint as
 it is, while an edit to the builder, a helper it calls, rocKE's lowering or the options a kernel
-implies moves it. A launch's value equals the `identity` a pack at the same flavor stamps on it.
-Lowering only: no COMGR, no device.
+implies moves it. A launch's value equals the `identity` a pack at the same flavor stamps on it,
+for a pack built without `ROCKE_DEBUG_LOC` (debug locations embed absolute source paths, so
+this tool always lowers without them). Lowering only: no COMGR, no device.
 
     codegen_fingerprint.py <kdp.json>... --arch gfx942 --llvm-flavor llvm24 [--per-kernel]
 
@@ -26,12 +27,13 @@ The rocke package (`rocke/platform/python`), the library tree (`rocke/library`) 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[5]
@@ -48,11 +50,31 @@ def _import_paths() -> None:
     for root in _IMPORT_ROOTS:
         if str(root) not in sys.path:
             sys.path.insert(0, str(root))
-    # The packer's backend: the Python lowerer, which rocKE holds byte-identical to the C++ one.
-    os.environ["ROCKE_BACKEND"] = "python"
-    # With debug locations the IR embeds absolute source paths, which would tie the
-    # fingerprint to where the tree is checked out.
-    os.environ.pop("ROCKE_DEBUG_LOC", None)
+
+
+#: The environment a launch is built and lowered in, restored afterwards: the packer's
+#: backend (the Python lowerer, which rocKE holds byte-identical to the C++ one), and no
+#: debug locations, whose absolute source paths would tie the fingerprint to the checkout.
+_LOWERING_ENV = {"ROCKE_BACKEND": "python", "ROCKE_DEBUG_LOC": None}
+
+
+@contextlib.contextmanager
+def _lowering_env() -> Iterator[None]:
+    saved = {name: os.environ.get(name) for name in _LOWERING_ENV}
+    try:
+        for name, value in _LOWERING_ENV.items():
+            _set_env(name, value)
+        yield
+    finally:
+        for name, value in saved.items():
+            _set_env(name, value)
+
+
+def _set_env(name: str, value: str | None) -> None:
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
 
 
 def llvm_major(llvm_flavor: str) -> int:
@@ -76,32 +98,29 @@ def compile_inputs(
     from rocke.core.arch import base_arch_from_target_id
     from rocke.core.lower_llvm import lower_kernel_to_llvm
     from rocke.helpers import KernelModule
-    from rocke.helpers.compile import comgr_isa_name, comgr_options_for_kernel
+    from rocke.helpers.compile import comgr_isa_name, comgr_options_for_module
 
     if kernel_source.get("kind") != "rocke":
         raise ValueError(f"not a rocke kernel_source: {kernel_source.get('kind')!r}")
-    kernel, compile_arch = rocke_compile.build_rocke_kernel(
-        kernel_source["source"],
-        kernel_source["builder"],
-        kernel_source["spec"],
-        arch,
-        kernel_source.get("target", rocke_compile.ROCKE_TARGET_NATIVE),
-    )
-    kernels = kernel.kernels if isinstance(kernel, KernelModule) else (kernel,)
-    lower_arch = base_arch_from_target_id(compile_arch)
-    irs = tuple(
-        lower_kernel_to_llvm(k, llvm_flavor=llvm_flavor, arch=lower_arch)
-        for k in kernels
-    )
-    options = [comgr_options_for_kernel(k) for k in kernels]
-    if any(o != options[0] for o in options[1:]):
-        # compile_module refuses this module too: its kernels share one code object.
-        raise ValueError(
-            f"the kernels of {kernel_source['builder']} imply different COMGR options: "
-            + ", ".join(f"{k.name}: {o}" for k, o in zip(kernels, options))
+    with _lowering_env():
+        kernel, compile_arch = rocke_compile.build_rocke_kernel(
+            kernel_source["source"],
+            kernel_source["builder"],
+            kernel_source["spec"],
+            arch,
+            kernel_source.get("target", rocke_compile.ROCKE_TARGET_NATIVE),
         )
+        kernels = kernel.kernels if isinstance(kernel, KernelModule) else (kernel,)
+        lower_arch = base_arch_from_target_id(compile_arch)
+        irs = tuple(
+            lower_kernel_to_llvm(k, llvm_flavor=llvm_flavor, arch=lower_arch)
+            for k in kernels
+        )
+    # One kernel's options, or a module's: its kernels share one code object, so the
+    # rule `compile_module` applies refuses kernels that imply different ones.
+    options = comgr_options_for_module(kernels)
     isa = comgr_isa_name(compile_arch, llvm_major(llvm_flavor))
-    return irs, isa, tuple(options[0])
+    return irs, isa, tuple(options)
 
 
 def kernel_irs(kernel_source: dict, arch: str, llvm_flavor: str) -> tuple[str, ...]:
