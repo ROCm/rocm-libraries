@@ -17,6 +17,7 @@
 #include <Tensile/KernelArguments/Rocroller/RocRollerStreamKKernargs.hpp>
 
 using namespace TensileLite;
+using namespace TensileLite::RocRoller;
 
 namespace
 {
@@ -32,7 +33,7 @@ namespace
         std::array<uint32_t, 10> expected;
     };
 
-    // expected is in RocRollerStreamKKernargs field order.
+    // expected is in StreamKKernargs field order.
     const StreamKCase streamKCases[] = {
         // tiles (65536) > numWGs - 1: Stream-K remainder plus full DP rounds.
         {4096, 4096, 8192, 16, 16, 128, 224, {256, 224, 22528, 101, 4171776, 18624, 0, 5, 0, 7}},
@@ -51,7 +52,7 @@ namespace
         {4096, 4096, 8192, 256, 192, 128, 2048, {22, 2048, 22528, 11, 0, 0, 0, 5, 1952257862, 4}},
     };
 
-    std::array<uint32_t, 10> fields(RocRollerStreamKKernargs const& k)
+    std::array<uint32_t, 10> fields(StreamKKernargs const& k)
     {
         return {k.numTilesN,
                 k.numWGs,
@@ -73,7 +74,7 @@ TEST(RocRollerStreamKKernargs, KernargsFollowTheHoistedFormula)
         SCOPED_TRACE(::testing::Message()
                      << "m=" << c.m << " n=" << c.n << " k=" << c.k << " tile=" << c.tileM << "x"
                      << c.tileN << "x" << c.tileK << " numWGs=" << c.numWGs);
-        EXPECT_EQ(fields(evaluateRocRollerStreamKKernargs(
+        EXPECT_EQ(fields(evaluateStreamKKernargs(
                       c.m, c.n, c.k, c.tileM, c.tileN, c.tileK, c.numWGs)),
                   c.expected);
     }
@@ -82,7 +83,7 @@ TEST(RocRollerStreamKKernargs, KernargsFollowTheHoistedFormula)
 TEST(RocRollerStreamKKernargs, NonPowerOfTwoMacroTileN)
 {
     // 8192 / 192 is 42.67: ntN must be the ceil (43), not a shift.
-    auto k = evaluateRocRollerStreamKKernargs(8192, 8192, 1024, 256, 192, 128, 224);
+    auto k = evaluateStreamKKernargs(8192, 8192, 1024, 256, 192, 128, 224);
     EXPECT_EQ(k.numTilesN, 43u);
     EXPECT_EQ(k.magicMultipleNumTilesN, rocRollerMagicMultipleU32(43u));
     EXPECT_EQ(k.magicShiftsNumTilesN, rocRollerMagicShiftsU32(43u));
@@ -91,7 +92,7 @@ TEST(RocRollerStreamKKernargs, NonPowerOfTwoMacroTileN)
 TEST(RocRollerStreamKKernargs, AllStreamKWhenTilesFitTheGrid)
 {
     // tiles == 128, numWGs == 304: every tile is a Stream-K tile.
-    auto k = evaluateRocRollerStreamKKernargs(32, 4096, 16384, 32, 32, 128, 304);
+    auto k = evaluateStreamKKernargs(32, 4096, 16384, 32, 32, 128, 304);
     EXPECT_EQ(k.numDPTiles, 0u);
     EXPECT_EQ(k.numDPTilesPerWG, 0u);
     EXPECT_EQ(k.numSKTiles, 128u * 128u);
@@ -100,41 +101,37 @@ TEST(RocRollerStreamKKernargs, AllStreamKWhenTilesFitTheGrid)
 TEST(RocRollerStreamKKernargs, KIsTruncatedNotRounded)
 {
     // K = 200 with MT_K = 128 is one iteration, not two.
-    auto k = evaluateRocRollerStreamKKernargs(16, 16, 200, 16, 16, 128, 1);
+    auto k = evaluateStreamKKernargs(16, 16, 200, 16, 16, 128, 1);
     EXPECT_EQ(k.numSKTiles, 1u);
 }
 
 TEST(RocRollerStreamKKernargs, RejectsZeroMacroTileOrGrid)
 {
-    EXPECT_THROW(evaluateRocRollerStreamKKernargs(4096, 4096, 8192, 16, 16, 128, 0),
-                 std::runtime_error);
-    EXPECT_THROW(evaluateRocRollerStreamKKernargs(4096, 4096, 8192, 0, 16, 128, 224),
-                 std::runtime_error);
-    EXPECT_THROW(evaluateRocRollerStreamKKernargs(4096, 4096, 8192, 16, 0, 128, 224),
-                 std::runtime_error);
-    EXPECT_THROW(evaluateRocRollerStreamKKernargs(4096, 4096, 8192, 16, 16, 0, 224),
-                 std::runtime_error);
+    EXPECT_THROW(evaluateStreamKKernargs(4096, 4096, 8192, 16, 16, 128, 0), std::runtime_error);
+    EXPECT_THROW(evaluateStreamKKernargs(4096, 4096, 8192, 0, 16, 128, 224), std::runtime_error);
+    EXPECT_THROW(evaluateStreamKKernargs(4096, 4096, 8192, 16, 0, 128, 224), std::runtime_error);
+    EXPECT_THROW(evaluateStreamKKernargs(4096, 4096, 8192, 16, 16, 0, 224), std::runtime_error);
 }
 
 // Data-parallel tiles appear at two tiles per workgroup, not at one.
 TEST(RocRollerStreamKKernargs, DataParallelTilesStartAtTwoTilesPerWorkgroup)
 {
     constexpr uint64_t grid = 224;
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(grid - 1, 8, grid));
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(grid, 8, grid));
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(grid + 1, 8, grid));
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(2 * grid - 1, 8, grid));
-    EXPECT_TRUE(rocRollerStreamKHasDataParallelTiles(2 * grid, 8, grid));
+    EXPECT_FALSE(streamKHasDataParallelTiles(grid - 1, 8, grid));
+    EXPECT_FALSE(streamKHasDataParallelTiles(grid, 8, grid));
+    EXPECT_FALSE(streamKHasDataParallelTiles(grid + 1, 8, grid));
+    EXPECT_FALSE(streamKHasDataParallelTiles(2 * grid - 1, 8, grid));
+    EXPECT_TRUE(streamKHasDataParallelTiles(2 * grid, 8, grid));
     // No K iteration, no data-parallel work; no grid, no launch to refuse.
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(4 * grid, 0, grid));
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(4 * grid, 8, 0));
+    EXPECT_FALSE(streamKHasDataParallelTiles(4 * grid, 0, grid));
+    EXPECT_FALSE(streamKHasDataParallelTiles(4 * grid, 8, 0));
 }
 
 TEST(RocRollerStreamKKernargs, UnevenTileSplit)
 {
-    EXPECT_FALSE(rocRollerStreamKSplitsTilesUnevenly(128, 256, 128, 128, 2));
-    EXPECT_TRUE(rocRollerStreamKSplitsTilesUnevenly(128, 256, 128, 128, 3));
-    EXPECT_FALSE(rocRollerStreamKSplitsTilesUnevenly(128, 256, 128, 128, 0));
+    EXPECT_FALSE(streamKSplitsTilesUnevenly(128, 256, 128, 128, 2));
+    EXPECT_TRUE(streamKSplitsTilesUnevenly(128, 256, 128, 128, 3));
+    EXPECT_FALSE(streamKSplitsTilesUnevenly(128, 256, 128, 128, 0));
 }
 
 // The predicate agrees with the kernargs the launch writes at each boundary.
@@ -143,8 +140,8 @@ TEST(RocRollerStreamKKernargs, DataParallelPredicateMatchesTheKernargs)
     // 16x16 tiles of 256x256 = 256 tiles; K = 1024 is 8 iterations.
     for(uint32_t grid : {255u, 256u, 200u, 129u, 128u, 64u})
     {
-        auto const k = evaluateRocRollerStreamKKernargs(256, 256, 1024, 16, 16, 128, grid);
-        EXPECT_EQ(rocRollerStreamKHasDataParallelTiles(256, 256, 1024, 16, 16, 128, grid),
+        auto const k = evaluateStreamKKernargs(256, 256, 1024, 16, 16, 128, grid);
+        EXPECT_EQ(streamKHasDataParallelTiles(256, 256, 1024, 16, 16, 128, grid),
                   k.numDPTilesPerWG != 0)
             << "grid " << grid;
     }
@@ -152,11 +149,11 @@ TEST(RocRollerStreamKKernargs, DataParallelPredicateMatchesTheKernargs)
 
 TEST(RocRollerStreamKKernargs, EmptyProblemHasNoDataParallelTiles)
 {
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(0, 4096, 8192, 16, 16, 128, 1));
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(4096, 0, 8192, 16, 16, 128, 1));
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(4096, 4096, 0, 16, 16, 128, 1));
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(4096, 4096, 64, 16, 16, 128, 1));
-    EXPECT_FALSE(rocRollerStreamKHasDataParallelTiles(4096, 4096, 8192, 0, 16, 128, 1));
+    EXPECT_FALSE(streamKHasDataParallelTiles(0, 4096, 8192, 16, 16, 128, 1));
+    EXPECT_FALSE(streamKHasDataParallelTiles(4096, 0, 8192, 16, 16, 128, 1));
+    EXPECT_FALSE(streamKHasDataParallelTiles(4096, 4096, 0, 16, 16, 128, 1));
+    EXPECT_FALSE(streamKHasDataParallelTiles(4096, 4096, 64, 16, 16, 128, 1));
+    EXPECT_FALSE(streamKHasDataParallelTiles(4096, 4096, 8192, 0, 16, 128, 1));
 }
 
 // A tile count past 2^32 wraps in the uint32 kernargs; the predicate still
@@ -165,16 +162,16 @@ TEST(RocRollerStreamKKernargs, DataParallelPredicateSeesTileCountsPastUint32)
 {
     // 65536 x 65536 tiles = 2^32, which the kernargs wrap to 0.
     constexpr int64_t side = int64_t{1} << 20;
-    auto const        k    = evaluateRocRollerStreamKKernargs(side, side, 1024, 16, 16, 128, 256);
+    auto const        k    = evaluateStreamKKernargs(side, side, 1024, 16, 16, 128, 256);
     EXPECT_EQ(k.numDPTilesPerWG, 0u);
-    EXPECT_TRUE(rocRollerStreamKHasDataParallelTiles(side, side, 1024, 16, 16, 128, 256));
+    EXPECT_TRUE(streamKHasDataParallelTiles(side, side, 1024, 16, 16, 128, 256));
 
     // 2^32 + 65536 tiles wrap to 65536, one per workgroup of a 65536 grid.
-    EXPECT_TRUE(rocRollerStreamKHasDataParallelTiles(side + 16, side, 1024, 16, 16, 128, 65536));
+    EXPECT_TRUE(streamKHasDataParallelTiles(side + 16, side, 1024, 16, 16, 128, 65536));
 
     // A tile product past 2^64 saturates rather than wrapping.
     constexpr int64_t huge = std::numeric_limits<int64_t>::max();
-    EXPECT_TRUE(rocRollerStreamKHasDataParallelTiles(huge, huge, 1024, 1, 1, 128, 2048));
+    EXPECT_TRUE(streamKHasDataParallelTiles(huge, huge, 1024, 1, 1, 128, 2048));
 }
 
 // Logic files emit "RocRollerStreamK" for both the grid and the workspace.
