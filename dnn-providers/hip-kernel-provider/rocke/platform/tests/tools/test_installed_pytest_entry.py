@@ -34,14 +34,16 @@ _PIECE_NAMES = (
 )
 
 
-def _run(call: str, scratch: Path, pieces: str = "") -> subprocess.CompletedProcess:
+def _run(
+    call: str, scratch: Path, piece_overrides: str = ""
+) -> subprocess.CompletedProcess:
     """Run ``call`` (a rocke_installed_pytest_entry call that sets ``entry``)
     in script mode, printing ``entry`` to stderr. The stand-in command pieces
-    come first, then ``pieces``, CMake that changes them."""
+    come first, then ``piece_overrides``, CMake that changes them."""
     script = scratch / "entry.cmake"
     script.write_text(
         "cmake_minimum_required(VERSION 3.16)\n"
-        f'include("{STAND_INS.as_posix()}")\n{pieces}\n'
+        f'include("{STAND_INS.as_posix()}")\n{piece_overrides}\n'
         f'include("{MODULE.as_posix()}")\n{call}\nmessage("${{entry}}")\n'
     )
     return subprocess.run(
@@ -180,7 +182,7 @@ def test_a_command_piece_the_includer_did_not_define_stops_the_configure(
         "rocke_installed_pytest_entry(entry rocke_x_pytest\n"
         "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
         tmp_path,
-        pieces=f"unset({piece})",
+        piece_overrides=f"unset({piece})",
     )
     assert result.returncode != 0
     assert (
@@ -197,7 +199,7 @@ def test_a_default_worker_count_it_cannot_run_stops_the_configure(tmp_path, coun
         "rocke_installed_pytest_entry(entry rocke_x_pytest WORKERS\n"
         "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
         tmp_path,
-        pieces=f'set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT "{count}")',
+        piece_overrides=f'set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT "{count}")',
     )
     assert result.returncode != 0
     assert (

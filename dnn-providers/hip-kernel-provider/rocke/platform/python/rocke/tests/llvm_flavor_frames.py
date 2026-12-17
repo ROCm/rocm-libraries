@@ -83,7 +83,7 @@ def split_llvm_flavor_frames(output: bytes) -> dict[str, bytes | None] | None:
         line = output[position : line_end if line_end >= 0 else len(output)]
         if line_end < 0 or not line.startswith(prefix):
             raise ValueError(
-                f"LLVM flavor frames failed - line={line[:80]!r}, expected "
+                f"split_llvm_flavor_frames failed - line={line[:80]!r}, expected "
                 f"'{_FRAME_PREFIX}<flavor> <IR bytes>' and a newline"
             )
         flavor, _, size = line[len(prefix) :].decode("utf-8").partition(" ")
@@ -93,14 +93,14 @@ def split_llvm_flavor_frames(output: bytes) -> dict[str, bytes | None] | None:
             continue
         if not size.isdigit():
             raise ValueError(
-                f"LLVM flavor frames failed - {flavor} byte count={size!r}, "
-                f"expected a whole number or {_FAILED!r}"
+                f"split_llvm_flavor_frames failed - byte count={size!r} of flavor "
+                f"{flavor!r}, expected a whole number or {_FAILED!r}"
             )
         end = position + int(size)
         if end > len(output):
             raise ValueError(
-                f"LLVM flavor frames failed - {flavor} IR bytes="
-                f"{len(output) - position}, expected {size}"
+                f"split_llvm_flavor_frames failed - IR bytes={len(output) - position} "
+                f"of flavor {flavor!r}, expected {size}"
             )
         frames[flavor] = output[position:end]
         position = end

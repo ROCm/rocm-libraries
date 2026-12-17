@@ -191,7 +191,7 @@ def test_output_without_the_acknowledgement_has_no_frames():
 
 
 _NOT_A_FRAME_LINE = (
-    "LLVM flavor frames failed - line={!r}, expected "
+    "split_llvm_flavor_frames failed - line={!r}, expected "
     "'; rocke llvm-flavor <flavor> <IR bytes>' and a newline"
 )
 
@@ -201,13 +201,16 @@ _NOT_A_FRAME_LINE = (
     [
         (
             "; rocke llvm-flavor llvm20 99\nshort",
-            "LLVM flavor frames failed - llvm20 IR bytes=5, expected 99",
+            (
+                "split_llvm_flavor_frames failed - IR bytes=5 of flavor 'llvm20', "
+                "expected 99"
+            ),
         ),
         (
             "; rocke llvm-flavor llvm20\n",
             (
-                "LLVM flavor frames failed - llvm20 byte count='', expected a "
-                "whole number or 'failed'"
+                "split_llvm_flavor_frames failed - byte count='' of flavor "
+                "'llvm20', expected a whole number or 'failed'"
             ),
         ),
         ("text", _NOT_A_FRAME_LINE.format(b"text")),

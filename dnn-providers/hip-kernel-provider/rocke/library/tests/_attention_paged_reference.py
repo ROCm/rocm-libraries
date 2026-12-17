@@ -73,7 +73,11 @@ def round_to_half(values: npt.ArrayLike, dtype: str) -> np.ndarray:
 
 
 def random_half_storage(
-    rng: np.random.Generator, shape, dtype: str, *, rows_per_draw: int = 1024
+    rng: np.random.Generator,
+    shape: int | tuple[int, ...],
+    dtype: str,
+    *,
+    rows_per_draw: int = 1024,
 ) -> np.ndarray:
     """Standard-normal float32 values of ``shape``, drawn from ``rng``, in the
     kernel's ``dtype`` storage (``encode_half``): the bits, and the state ``rng``
