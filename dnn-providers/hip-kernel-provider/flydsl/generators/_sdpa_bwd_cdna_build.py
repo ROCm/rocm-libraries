@@ -725,7 +725,7 @@ def _hints_of(mod, spec: Spec) -> dict:
         and spec.tile == 512
         and not spec.padded
     ):
-        if spec.kernel == "dq" and not reduce_symbol_of(spec):
+        if spec.kernel == "dq" and not reduce_symbol_of(spec) and spec.cls != "causal":
             out.setdefault("llvm_options", {})[
                 "amdgpu-sched-strategy"
             ] = "iterative-ilp"

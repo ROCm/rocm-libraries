@@ -1428,6 +1428,19 @@ SDPA_CDNA_DUALWAVE_SINK_TIERS: dict[
     "gfx942": {},
     "gfx90a": {},
 }
+# Asymmetric MLA prefill (Q/K 192, V/O 128, exact qk_mask=0) on gfx950's dual-wave
+# kernel: 4 waves (block_m=128), one wave per SIMD, async LDS staging (~85 KiB LDS,
+# 0 spills, 1.38x-1.92x over the generic 256-bucket MLA fallback).
+SDPA_CDNA_DUALWAVE_MLA_TIERS: dict[
+    str, dict[tuple[int, int, int], tuple[CdnaTier, ...]]
+] = {
+    "gfx950": {
+        (192, 128, 0): (CdnaTier(_DW, 128, waves_per_eu=1, setprio=1),),
+        (192, 128, 1): (CdnaTier(_DW, 128, waves_per_eu=1, setprio=1),),
+    },
+    "gfx942": {},
+    "gfx90a": {},
+}
 # The head_dim 256 tiles gfx942 and gfx90a shipped before K was staged in chunks there (both
 # LDS tiles unpadded). The dropout objects at 256 keep them (SDPA_CDNA_DROPOUT_OVERRIDES): the
 # chunked tile was measured without the Philox draws.
@@ -2365,6 +2378,29 @@ def _sdpa_cdna_rows(arch: str) -> list[Instance]:
                             any_diagonal,
                         )
                     )
+        for (head_dim, head_dim_v, causal), tiers in SDPA_CDNA_DUALWAVE_MLA_TIERS[
+            arch
+        ].items():
+            for index, tier in enumerate(tiers):
+                priority = (
+                    PRIORITY_SDPA_CDNA_DEFAULT
+                    if index == 0
+                    else PRIORITY_SDPA_CDNA_COMPANION
+                )
+                instances.append(
+                    _cdna_instance(
+                        dtype,
+                        head_dim,
+                        causal,
+                        0,
+                        tier,
+                        priority,
+                        0,
+                        1,
+                        head_dim_v=head_dim_v,
+                        qk_mask=0,
+                    )
+                )
         for (bucket, head_dim_v, causal), tiers in [
             *SDPA_CDNA_MLA_TIERS[arch].items(),
             *SDPA_CDNA_WIDE_TIERS[arch].items(),
