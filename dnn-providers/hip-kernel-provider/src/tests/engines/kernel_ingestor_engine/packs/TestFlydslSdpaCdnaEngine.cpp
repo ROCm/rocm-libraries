@@ -10454,18 +10454,18 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
     {
         const CdnaTile decode32{false, 32, true, true, 1, 0, 0, 32, false};
         SdpaProblem p{
-            6, 4, 1, 1, 1, 1042, 256, 256, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
+            6, 4, 1, 1, 1, 1042, 256, 256, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF};
         EXPECT_EQ(candidateSplits(p, decode32, 304, 1, 1041, NO_WINDOW), 33);
         SdpaProblem d128{
-            6, 4, 1, 1, 1, 1042, 128, 128, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
+            6, 4, 1, 1, 1, 1042, 128, 128, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF};
         EXPECT_EQ(candidateSplits(d128, decode32, 304, 1, 1041, NO_WINDOW), 9);
         EXPECT_EQ(candidateSplits(d128, decode32, 304, 0, 1041, NO_WINDOW), 33);
         const CdnaTile decode32Bucket{false, 32, true, true, 1, 0, 0, 64, true};
         SdpaProblem d32{
-            6, 4, 1, 1, 1, 48, 32, 32, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
+            6, 4, 1, 1, 1, 48, 32, 32, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF};
         EXPECT_EQ(candidateSplits(d32, decode32Bucket, 304, 1, 47, NO_WINDOW), 1);
         SdpaProblem longKv{
-            1, 16, 1, 1, 1, 3841, 64, 64, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
+            1, 16, 1, 1, 1, 3841, 64, 64, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF};
         EXPECT_EQ(candidateSplits(longKv, decode32, 304, 1, 3840, NO_WINDOW), 64);
     }
 }
