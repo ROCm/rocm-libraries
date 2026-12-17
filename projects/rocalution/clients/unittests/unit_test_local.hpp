@@ -69,6 +69,7 @@ namespace rocalution_unit
         if(!rocalution::write_matrix_hyb_rocsparseio<T, int>(
                n, n, 1, &index, &index, &value, 0, nullptr, nullptr, file.c_str()))
         {
+            std::remove(file.c_str());
             return nullptr;
         }
 

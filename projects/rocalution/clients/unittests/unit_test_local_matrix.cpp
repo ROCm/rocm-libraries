@@ -1662,6 +1662,11 @@ TYPED_TEST(local_matrix, coo_only_hyb_apply_overwrites_every_output_row)
     EXPECT_EQ(values_of(*y), (std::vector<T>{7, 4}));
     A->Apply(*x, y.get());
     EXPECT_EQ(values_of(*y), (std::vector<T>{2, 0}));
+
+    // Multiplying the previous output by zero is not an overwrite.
+    y->SetValues(std::numeric_limits<T>::quiet_NaN());
+    A->Apply(*x, y.get());
+    EXPECT_EQ(values_of(*y), (std::vector<T>{2, 0}));
 }
 
 TEST_P(local_matrix_formats, apply_and_apply_add_match_the_reference)
