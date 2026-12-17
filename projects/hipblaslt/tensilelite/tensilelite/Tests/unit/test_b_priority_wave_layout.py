@@ -193,7 +193,7 @@ def test_b_priority_does_not_add_a_yaml_parameter(key):
 
 @pytest.mark.parametrize("mode,tiles,expected_b", [(0, [8, 8], False),
                                                   (-1, [8, 8], True),
-                                                  (-1, [4, 4], False)])
+                                                  (-1, [4, 4], True)])
 def test_internal_b_auto_respects_ordinary_lds_budget(derive, mode, tiles, expected_b):
     params = dict(mi=[16, 16, 128, 1, 1, *tiles, 2, 2], VectorWidthA=tiles[0])
     off, out = derive(LDSSegmentInterleave=0, **params)
@@ -202,7 +202,11 @@ def test_internal_b_auto_respects_ordinary_lds_budget(derive, mode, tiles, expec
     assert sol["Valid"], out
     assert sol["_WaveTileContiguousB"] is expected_b
     if expected_b:
+        forced, out = derive(LDSSegmentInterleave=1, **params)
+        assert forced["Valid"], out
+        assert sol._state == forced._state
         assert sol["LDSSegmentInterleave"] == 1
+        assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"]
         assert sol["LdsNumBytes"] <= off["LdsNumBytes"]
     else:
         assert sol._state == off._state
