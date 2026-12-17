@@ -28,6 +28,7 @@
 #include "instruction/cmp.hpp"
 #include "instruction/common.hpp"
 #include "instruction/cvt.hpp"
+#include "item_factory.hpp"
 
 namespace rocisa
 {
@@ -534,6 +535,119 @@ namespace rocisa
         }
         return reg;
     }
+
+    namespace detail
+    {
+        template <typename Factory>
+        typename Factory::Result lowerCvtF16toF32(const std::shared_ptr<RegisterContainer>& dst,
+                                                  const InstructionInput&                   src,
+                                                  HighBitSel                                sel,
+                                                  const std::string&                        comment)
+        {
+            rocIsa& instance = rocIsa::getInstance();
+            if(capOrDefault(instance.getArchCaps(), "NoSDWA"))
+            {
+                return Factory::template make<VCvtF16toF32>(
+                    dst, inputWithHalf(src, sel), std::nullopt, comment);
+            }
+
+            SDWAModifiers sdwa;
+            sdwa.src0_sel = (sel == HighBitSel::HIGH) ? SelectBit::WORD_1
+                                                      : SelectBit::WORD_0;
+            return Factory::template make<VCvtF16toF32>(
+                dst, src, sdwa, comment);
+        }
+
+        template <typename Factory>
+        typename Factory::Result lowerCvtF32toF16(const std::shared_ptr<RegisterContainer>& dst,
+                                                  const InstructionInput&                   src,
+                                                  std::optional<HighBitSel>                 sel,
+                                                  const std::string&                        comment)
+        {
+            rocIsa& instance = rocIsa::getInstance();
+            const bool noSDWA = capOrDefault(instance.getArchCaps(), "NoSDWA");
+
+            if(!sel.has_value())
+            {
+                // Plain 16-bit cvt is legal only on legacy; true16 must select a half.
+                if(!noSDWA)
+                {
+                    return Factory::template make<VCvtF32toF16>(
+                        dst, src, std::nullopt, comment);
+                }
+                sel = HighBitSel::LOW;
+            }
+
+            if(noSDWA)
+            {
+                return Factory::template make<VCvtF32toF16>(
+                    regWithHalf(dst, *sel), src, std::nullopt, comment);
+            }
+
+            SDWAModifiers sdwa;
+            sdwa.dst_sel = (*sel == HighBitSel::HIGH) ? SelectBit::WORD_1
+                                                      : SelectBit::WORD_0;
+            return Factory::template make<VCvtF32toF16>(
+                dst, src, sdwa, comment);
+        }
+
+        template <typename Factory, typename T>
+        typename Factory::Result lowerCvtPk8toF32(const std::shared_ptr<RegisterContainer>& dst,
+                                                  const InstructionInput&                   src,
+                                                  HighBitSel                                sel,
+                                                  const std::string&                        comment)
+        {
+            rocIsa& instance = rocIsa::getInstance();
+            if(capOrDefault(instance.getArchCaps(), "NoSDWA"))
+            {
+                return Factory::template make<T>(
+                    dst, inputWithHalf(src, sel), std::nullopt, std::nullopt,
+                    comment);
+            }
+
+            SDWAModifiers sdwa;
+            sdwa.src0_sel = (sel == HighBitSel::HIGH) ? SelectBit::WORD_1
+                                                      : SelectBit::WORD_0;
+            return Factory::template make<T>(dst, src, sdwa, std::nullopt, comment);
+        }
+
+        template <typename Factory>
+        typename Factory::Result
+            lowerCvtBF16toFP32(const std::shared_ptr<RegisterContainer>&         dst,
+                               const std::shared_ptr<RegisterContainer>&         src,
+                               std::optional<std::shared_ptr<RegisterContainer>> vgprMask,
+                               int                                               vi,
+                               const std::string&                                comment)
+        {
+            rocIsa& instance = rocIsa::getInstance();
+            if(!capOrDefault(instance.getAsmCaps(), "HasBF16CVT"))
+            {
+                if((vi % 2) == 1)
+                {
+                    if(!vgprMask.has_value())
+                        throw std::runtime_error("vgprMask is null");
+                    return Factory::template make<VAndB32>(
+                        dst, src, *vgprMask, "cvt bf16 to fp32. " + comment);
+                }
+                return Factory::template make<VLShiftLeftB32>(
+                    dst, 16, src, "cvt bf16 to fp32. " + comment);
+            }
+
+            if(capOrDefault(instance.getArchCaps(), "NoSDWA"))
+            {
+                const HighBitSel sel = (vi % 2) ? HighBitSel::HIGH : HighBitSel::LOW;
+                return Factory::template make<PVCvtBF16toFP32>(
+                    dst, regWithHalf(src, sel), std::nullopt, std::nullopt,
+                    "cvt bf16 to fp32. " + comment);
+            }
+
+            SDWAModifiers sdwa;
+            sdwa.src0_sel = (vi % 2 == 1) ? SelectBit::WORD_1 : SelectBit::WORD_0;
+            return Factory::template make<PVCvtBF16toFP32>(
+                dst, src, sdwa, std::nullopt, "cvt bf16 to fp32. " + comment);
+        }
+    } // namespace detail
+
     /// Convert F16 → F32, selecting src half-word by `sel`.
     inline std::shared_ptr<Item>
         ECvtF16toF32(const std::shared_ptr<RegisterContainer>& dst,
@@ -541,18 +655,7 @@ namespace rocisa
                      HighBitSel                                sel,
                      const std::string&                        comment = "")
     {
-        rocIsa& instance = rocIsa::getInstance();
-        if(capOrDefault(instance.getArchCaps(), "NoSDWA"))
-        {
-            return std::make_shared<VCvtF16toF32>(
-                dst, inputWithHalf(src, sel), std::nullopt, comment);
-        }
-
-        SDWAModifiers sdwa;
-        sdwa.src0_sel = (sel == HighBitSel::HIGH) ? SelectBit::WORD_1
-                                                  : SelectBit::WORD_0;
-        return std::make_shared<VCvtF16toF32>(
-            dst, src, sdwa, comment);
+        return detail::lowerCvtF16toF32<detail::SharedItemFactory>(dst, src, sel, comment);
     }
 
     // Convert F32->F16. sel=nullopt writes the low half (plain cvt on legacy;
@@ -563,31 +666,7 @@ namespace rocisa
                      std::optional<HighBitSel>                 sel     = std::nullopt,
                      const std::string&                        comment = "")
     {
-        rocIsa& instance = rocIsa::getInstance();
-        const bool noSDWA = capOrDefault(instance.getArchCaps(), "NoSDWA");
-
-        if(!sel.has_value())
-        {
-            // Plain 16-bit cvt is legal only on legacy; true16 must select a half.
-            if(!noSDWA)
-            {
-                return std::make_shared<VCvtF32toF16>(
-                    dst, src, std::nullopt, comment);
-            }
-            sel = HighBitSel::LOW;
-        }
-
-        if(noSDWA)
-        {
-            return std::make_shared<VCvtF32toF16>(
-                regWithHalf(dst, *sel), src, std::nullopt, comment);
-        }
-
-        SDWAModifiers sdwa;
-        sdwa.dst_sel = (*sel == HighBitSel::HIGH) ? SelectBit::WORD_1
-                                                  : SelectBit::WORD_0;
-        return std::make_shared<VCvtF32toF16>(
-            dst, src, sdwa, comment);
+        return detail::lowerCvtF32toF16<detail::SharedItemFactory>(dst, src, sel, comment);
     }
 
     /// Unpack packed-FP8 → 2×F32, selecting src half-word by `sel`.
@@ -597,19 +676,8 @@ namespace rocisa
                        HighBitSel                                sel,
                        const std::string&                        comment = "")
     {
-        rocIsa& instance = rocIsa::getInstance();
-        if(capOrDefault(instance.getArchCaps(), "NoSDWA"))
-        {
-            return std::make_shared<VCvtPkFP8toF32>(
-                dst, inputWithHalf(src, sel), std::nullopt, std::nullopt,
-                comment);
-        }
-
-        SDWAModifiers sdwa;
-        sdwa.src0_sel = (sel == HighBitSel::HIGH) ? SelectBit::WORD_1
-                                                  : SelectBit::WORD_0;
-        return std::make_shared<VCvtPkFP8toF32>(
-            dst, src, sdwa, std::nullopt, comment);
+        return detail::lowerCvtPk8toF32<detail::SharedItemFactory, VCvtPkFP8toF32>(
+            dst, src, sel, comment);
     }
 
     /// Unpack packed-BF8 → 2×F32, selecting src half-word by `sel`.
@@ -619,19 +687,8 @@ namespace rocisa
                        HighBitSel                                sel,
                        const std::string&                        comment = "")
     {
-        rocIsa& instance = rocIsa::getInstance();
-        if(capOrDefault(instance.getArchCaps(), "NoSDWA"))
-        {
-            return std::make_shared<VCvtPkBF8toF32>(
-                dst, inputWithHalf(src, sel), std::nullopt, std::nullopt,
-                comment);
-        }
-
-        SDWAModifiers sdwa;
-        sdwa.src0_sel = (sel == HighBitSel::HIGH) ? SelectBit::WORD_1
-                                                  : SelectBit::WORD_0;
-        return std::make_shared<VCvtPkBF8toF32>(
-            dst, src, sdwa, std::nullopt, comment);
+        return detail::lowerCvtPk8toF32<detail::SharedItemFactory, VCvtPkBF8toF32>(
+            dst, src, sel, comment);
     }
 
     inline std::shared_ptr<Item>
@@ -641,31 +698,7 @@ namespace rocisa
                        int                                               vi,
                        const std::string&                                comment = "")
     {
-        rocIsa& instance = rocIsa::getInstance();
-        if(!capOrDefault(instance.getAsmCaps(), "HasBF16CVT"))
-        {
-            if((vi % 2) == 1)
-            {
-                if(!vgprMask.has_value())
-                    throw std::runtime_error("vgprMask is null");
-                return std::make_shared<VAndB32>(
-                    dst, src, *vgprMask, "cvt bf16 to fp32. " + comment);
-            }
-            return std::make_shared<VLShiftLeftB32>(
-                dst, 16, src, "cvt bf16 to fp32. " + comment);
-        }
-
-        if(capOrDefault(instance.getArchCaps(), "NoSDWA"))
-        {
-            const HighBitSel sel = (vi % 2) ? HighBitSel::HIGH : HighBitSel::LOW;
-            return std::make_shared<PVCvtBF16toFP32>(
-                dst, regWithHalf(src, sel), std::nullopt, std::nullopt,
-                "cvt bf16 to fp32. " + comment);
-        }
-
-        SDWAModifiers sdwa;
-        sdwa.src0_sel = (vi % 2 == 1) ? SelectBit::WORD_1 : SelectBit::WORD_0;
-        return std::make_shared<PVCvtBF16toFP32>(
-            dst, src, sdwa, std::nullopt, "cvt bf16 to fp32. " + comment);
+        return detail::lowerCvtBF16toFP32<detail::SharedItemFactory>(
+            dst, src, std::move(vgprMask), vi, comment);
     }
 } // namespace rocisa

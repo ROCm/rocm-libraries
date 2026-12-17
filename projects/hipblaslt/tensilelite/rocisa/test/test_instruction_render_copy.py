@@ -17,6 +17,7 @@ import re
 import pytest
 
 from rocisa import instruction as I
+from rocisa.code import Module
 from rocisa.container import sgpr, vgpr
 from rocisa.enum import InstType
 
@@ -128,6 +129,24 @@ def _check_copy(name):
 def test_not_swept_list_names_real_classes():
     # A stale entry would silently stop excluding anything.
     assert [name for name in NOT_SWEPT if not hasattr(I, name)] == []
+
+
+@pytest.mark.parametrize("isa", [(9, 4, 2), (9, 5, 0), (12, 5, 0)])
+@pytest.mark.parametrize("vi", [0, 1])
+def test_bf16_factory_preserves_concrete_type_and_shared_destination(isa, vi, use_isa):
+    target = use_isa(isa, 64 if isa[0] == 9 else 32)
+    fallback = I.VAndB32 if vi else I.VLShiftLeftB32
+    expected = I.PVCvtBF16toFP32 if target.getAsmCaps().get("HasBF16CVT") else fallback
+    dst = vgpr(1)
+    module = Module("convert")
+    module.add(I.VCvtBF16toFP32(dst, vgpr(2), vgpr(3), vi))
+    inst = module.items()[0]
+    assert type(inst) is expected
+    assert inst.getParams()[0] is dst
+    saved = copy.deepcopy(inst)
+    dst.regIdx = 4
+    assert inst.getParams()[0].regIdx == 4
+    assert saved.getParams()[0].regIdx == 1
 
 
 @pytest.mark.parametrize("isa,wave", [((9, 4, 2), 64), ((9, 0, 10), 64), ((9, 5, 0), 64),

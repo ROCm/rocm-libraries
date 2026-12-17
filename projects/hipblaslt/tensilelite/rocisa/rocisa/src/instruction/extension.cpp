@@ -22,6 +22,8 @@
  * ************************************************************************ */
 #include "instruction/extension.hpp"
 
+#include "../python_item_factory.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/shared_ptr.h>
@@ -32,6 +34,8 @@ namespace nb = nanobind;
 
 void ext_inst(nb::module_ m)
 {
+    using rocisa::detail::PythonItemFactory;
+
     // 3-contiguous overloads
     m.def("SLongBranch",
           static_cast<std::shared_ptr<rocisa::Module>(*)(const rocisa::Label&, rocisa::ContinuousRegister&, const std::string&, const std::string&)>(&rocisa::SLongBranch),
@@ -114,31 +118,31 @@ void ext_inst(nb::module_ m)
           nb::arg("sel"),
           "NoSDWA-gated true16 half-select: tags reg .l/.h on true16, unchanged on legacy.");
     m.def("ECvtF16toF32",
-          &rocisa::ECvtF16toF32,
+          &rocisa::detail::lowerCvtF16toF32<PythonItemFactory>,
           nb::arg("dst"),
           nb::arg("src"),
           nb::arg("sel"),
           nb::arg("comment") = "");
     m.def("ECvtF32toF16",
-          &rocisa::ECvtF32toF16,
+          &rocisa::detail::lowerCvtF32toF16<PythonItemFactory>,
           nb::arg("dst"),
           nb::arg("src"),
           nb::arg("sel")     = nb::none(),
           nb::arg("comment") = "");
     m.def("ECvtPkFP8toF32",
-          &rocisa::ECvtPkFP8toF32,
+          &rocisa::detail::lowerCvtPk8toF32<PythonItemFactory, rocisa::VCvtPkFP8toF32>,
           nb::arg("dst"),
           nb::arg("src"),
           nb::arg("sel"),
           nb::arg("comment") = "");
     m.def("ECvtPkBF8toF32",
-          &rocisa::ECvtPkBF8toF32,
+          &rocisa::detail::lowerCvtPk8toF32<PythonItemFactory, rocisa::VCvtPkBF8toF32>,
           nb::arg("dst"),
           nb::arg("src"),
           nb::arg("sel"),
           nb::arg("comment") = "");
     m.def("VCvtBF16toFP32",
-          &rocisa::VCvtBF16toFP32,
+          &rocisa::detail::lowerCvtBF16toFP32<PythonItemFactory>,
           nb::arg("dst"),
           nb::arg("src"),
           nb::arg("vgprMask").none(),
