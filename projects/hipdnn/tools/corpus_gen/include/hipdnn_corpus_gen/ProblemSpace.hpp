@@ -2124,8 +2124,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             const size_t anchorCount = anchored.size();
             const size_t baseShare = neighbourhoodQuota / anchorCount;
             const size_t extra = neighbourhoodQuota % anchorCount;
-            const auto startOffset
-                = static_cast<size_t>(detail::tieKey(request.seed, index) % anchorCount);
+            const auto startOffset = static_cast<size_t>(
+                detail::tieKey(request.seed ^ 0x9e3779b97f4a7c15ULL, index) % anchorCount);
             std::vector<bool> exhausted(anchorCount, false);
 
             for(size_t offset = 0; offset < anchorCount && drawnNearby < neighbourhoodQuota;
