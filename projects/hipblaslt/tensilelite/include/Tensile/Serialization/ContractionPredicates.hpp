@@ -140,6 +140,7 @@ namespace TensileLite
                      Base::template Pair<Predicates::Contraction::GateResidualDataTypeWhiteList>(),
                      Base::template Pair<Predicates::Contraction::SizeInRange>(),
                      Base::template Pair<Predicates::Contraction::Sparse>(),
+                     Base::template Pair<Predicates::Contraction::MetadataLayout>(),
                      Base::template Pair<Predicates::Contraction::F32XdlMathOpEqual>(),
                      Base::template Pair<Predicates::Contraction::SupportDeviceUserArguments>(),
                      Base::template Pair<Predicates::Contraction::WorkgroupMappingXCCCheck>(),
@@ -691,6 +692,12 @@ namespace TensileLite
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::Sparse, IO>
             : public AutoMappingTraits<Predicates::Contraction::Sparse, IO>
+        {
+        };
+
+        template <typename IO>
+        struct MappingTraits<Predicates::Contraction::MetadataLayout, IO>
+            : public AutoMappingTraits<Predicates::Contraction::MetadataLayout, IO>
         {
         };
 
