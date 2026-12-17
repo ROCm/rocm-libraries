@@ -87,9 +87,11 @@ PyTorch.
 - `MIOPEN_FIND_ENFORCE` set to an enforcing value (`DB_UPDATE`, `SEARCH`, `SEARCH_DB_UPDATE`,
   `DB_CLEAN` or 2-5) applies with benchmarking enabled or disabled, for every operation.
 
-Fused convolution plans (convolution, bias and activation) select their solver through MIOpen's
-fusion API, which benchmarking does not change. `MIOPEN_FIND_MODE_FUSION` (default `FAST`) sets
-their find mode; PyTorch has no equivalent fused path.
+Fused convolution plans select their solver through MIOpen's fusion API (both 2/3-node
+conv-bias-activation plans compiled via `miopenCompileFusionPlan` during `buildPlan()`, and
+4/5-node conv-residual-bias-ReLU plans compiled lazily via `miopenConvolutionBiasActivationForward`
+during `execute()`), which `global.benchmarking` does not change. `MIOPEN_FIND_MODE_FUSION`
+(default `FAST`) sets their find mode; PyTorch has no equivalent fused path.
 
 > [!NOTE]
 > The MIOpen provider does not report the `SUPPORTS_GRAPH_CAPTURE` behavior note, and the hipDNN
@@ -103,9 +105,15 @@ their find mode; PyTorch has no equivalent fused path.
 >   MIOpen frees a temporary Find buffer on a later call. Run the plan more than once, with a
 >   short pause or a synchronization between runs, before the capture, or use `FAST`.
 >
-> Fused convolution, bias and activation plans (find mode `FAST` by default) and batchnorm
-> inference plans were captured on their first execute. This is a conditional workaround, not
-> support. See
+> Batchnorm inference plans and 2/3-node fused convolution, bias and activation plans (which compile
+> via `miopenCompileFusionPlan` during `buildPlan()` with `MIOPEN_FIND_MODE_FUSION=FAST` by default)
+> were captured on their first execute. By contrast, 4/5-node conv-residual-bias-ReLU plans
+> (`MiopenConvFwdBiasResAddActivPlan`) call `miopenConvolutionBiasActivationForward` inside
+> `execute()`, which performs first-execute `FusionPlanDescriptor::Compile` and lazy CK plugin
+> `dlopen`; it captures on a cold CK-applicable `FAST` path, but capture fails under
+> `MIOPEN_FIND_MODE_FUSION=NORMAL`/`HYBRID` or on a CK fallback that invokes `Find` with temporary
+> device allocations and event synchronization (run eagerly before capture or keep `FAST`). This is
+> a conditional workaround, not support. See
 > [Capture hipDNN graphs in a hipGraph](../../../projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst).
 
 **Caching**:

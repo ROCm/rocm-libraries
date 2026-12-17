@@ -51,8 +51,13 @@ constexpr size_t MAX_SPATIAL_DIM_COUNT = 3U;
 constexpr int64_t TWO_GIB = int64_t{1} << 31;
 constexpr int64_t MAX_INT32 = std::numeric_limits<int32_t>::max();
 
-constexpr std::array<std::string_view, 3> XDL_SUPPORTED_ARCHS = {
+// Runtime gfx90a gating is owned solely by REJECT_IF_WORKAROUND_ISSUE_5409 in
+// MiopenConvFwdBiasResAddActivPlanBuilder::isApplicable. These static tables assume MIOpen is
+// built with CK plugins enabled (follow-up: delegate to a non-executing MIOpen query API once
+// available).
+constexpr std::array<std::string_view, 4> XDL_SUPPORTED_ARCHS = {
     "gfx908",
+    "gfx90a",
     "gfx942",
     "gfx950",
 };
@@ -67,6 +72,18 @@ constexpr std::array<std::string_view, 14> WMMA_SUPPORTED_ARCHS = {
     "gfx1153",
     "gfx1170",
     "gfx1171",
+    "gfx1200",
+    "gfx1201",
+    "gfx1250",
+    "gfx1250-strict",
+    "gfx1251",
+};
+
+constexpr int GFX12_MAX_GROUP_COUNT = 65535;
+// CK DeviceGroupedConvFwdMultipleABD_Wmma_CShuffle_V3 launches gdy = arg.num_group_ / 1
+// (device_grouped_conv_fwd_multiple_abd_wmma_cshuffle_v3.hpp:1083) on 16-bit blockIdx.y
+// (gridwise_gemm_wmma_cshuffle_v3.hpp:998) on gfx12 / gfx12.5.
+constexpr std::array<std::string_view, 5> GFX12_16BIT_GRID_Y_ARCHS = {
     "gfx1200",
     "gfx1201",
     "gfx1250",
@@ -253,65 +270,35 @@ float extractCompileTimeConstantAlpha2(const TensorAttributes& attr, size_t maxR
         decline("alpha2 scalar strides must be empty or null when dims are empty");
     }
 
-    float value = 0.0f;
-    switch(attr.data_type())
+    const DataType alpha2Type = attr.data_type();
+    if(alpha2Type != DataType::FLOAT && alpha2Type != DataType::HALF
+       && alpha2Type != DataType::BFLOAT16 && alpha2Type != DataType::DOUBLE)
     {
-    case DataType::FLOAT:
-        if(attr.value_type() != TensorValue::Float32Value
-           || attr.value_as_Float32Value() == nullptr)
-        {
-            decline("alpha2 FLOAT scalar must carry a Float32Value");
-        }
-        value = attr.value_as_Float32Value()->value();
-        break;
-    case DataType::HALF:
-    {
-        if(attr.value_type() != TensorValue::Float16Value
-           || attr.value_as_Float16Value() == nullptr)
-        {
-            decline("alpha2 HALF scalar must carry a Float16Value");
-        }
-        const float raw = attr.value_as_Float16Value()->value();
-        if(!std::isfinite(raw))
-        {
-            decline("alpha2 scalar must be finite");
-        }
-        value = static_cast<float>(static_cast<hipdnn_data_sdk::types::half>(raw));
-        break;
+        decline("alpha2 scalar must have FLOAT, HALF, BFLOAT16, or DOUBLE data type");
     }
-    case DataType::BFLOAT16:
+
+    double raw = 0.0;
+    try
     {
-        if(attr.value_type() != TensorValue::BFloat16Value
-           || attr.value_as_BFloat16Value() == nullptr)
-        {
-            decline("alpha2 BFLOAT16 scalar must carry a BFloat16Value");
-        }
-        const float raw = attr.value_as_BFloat16Value()->value();
-        if(!std::isfinite(raw))
-        {
-            decline("alpha2 scalar must be finite");
-        }
-        value = static_cast<float>(static_cast<hipdnn_data_sdk::types::bfloat16>(raw));
-        break;
+        raw = hipdnn_flatbuffers_sdk::utilities::extractDoubleFromTensorValue(&attr, "alpha2");
+    }
+    catch(const std::runtime_error& e)
+    {
+        decline(e.what());
     }
     case DataType::DOUBLE:
     {
-        if(attr.value_type() != TensorValue::Float64Value
-           || attr.value_as_Float64Value() == nullptr)
-        {
-            decline("alpha2 DOUBLE scalar must carry a Float64Value");
-        }
-        const double raw = attr.value_as_Float64Value()->value();
-        if(!std::isfinite(raw)
-           || std::fabs(raw) > static_cast<double>(std::numeric_limits<float>::max()))
-        {
-            decline("alpha2 DOUBLE scalar must be finite and within float range");
-        }
-        value = static_cast<float>(raw);
-        break;
+        decline("alpha2 scalar must be finite and within float range");
     }
-    default:
-        decline("alpha2 scalar must have FLOAT, HALF, BFLOAT16, or DOUBLE data type");
+
+    auto value = static_cast<float>(raw);
+    if(alpha2Type == DataType::HALF)
+    {
+        value = static_cast<float>(static_cast<hipdnn_data_sdk::types::half>(value));
+    }
+    else if(alpha2Type == DataType::BFLOAT16)
+    {
+        value = static_cast<float>(static_cast<hipdnn_data_sdk::types::bfloat16>(value));
     }
 
     if(!std::isfinite(value))
@@ -536,6 +523,8 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
     const auto convYStrides = toVector(convY.strides());
     const auto ext1Dims = toVector(ext1.dims());
     const auto ext1Strides = toVector(ext1.strides());
+    const auto t1Dims = toVector(t1.dims());
+    const auto t2Dims = toVector(t2.dims());
     const auto ext2Dims = toVector(ext2.dims());
     const auto ext2Strides = toVector(ext2.strides());
     const auto yDims = toVector(y.dims());
@@ -652,16 +641,44 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
     expectedOut[1] = wDims[0];
     for(size_t i = 0; i < spatialDimCount; ++i)
     {
-        const int64_t numerator = xDims[i + 2] + 2 * pad[i] - dilation[i] * (wDims[i + 2] - 1) - 1;
+        // xDims[i+2] and pad[i] are <= MAX_INT32, so xDims[i+2] + 2*pad[i] <= 3*MAX_INT32 (no int64 overflow).
+        const int64_t paddedInputExtent = xDims[i + 2] + 2 * pad[i];
+        if(paddedInputExtent > MAX_INT32)
+        {
+            decline("Padded input spatial extent exceeds INT32_MAX");
+        }
+        // Both factors <= MAX_INT32, so product < 2^62 (no int64 overflow).
+        const int64_t dilatedKernelSpan = dilation[i] * (wDims[i + 2] - 1);
+        if(dilatedKernelSpan > MAX_INT32 - 1)
+        {
+            decline("Dilated convolution kernel extent exceeds INT32_MAX");
+        }
+        const int64_t numerator = paddedInputExtent - dilatedKernelSpan - 1;
         if(numerator < 0)
         {
             decline("Convolution kernel with dilation exceeds padded input spatial extent");
         }
-        expectedOut[i + 2] = numerator / stride[i] + 1;
+        const int64_t outDim = numerator / stride[i] + 1;
+        if(outDim > MAX_INT32)
+        {
+            decline("Convolution output spatial extent exceeds INT32_MAX");
+        }
+        // Guard MIOpen ProblemInterpreter::GetAdjustedInputRightPad{D,H,W} int32_t calculation:
+        // 1 + (w - 1) * dilation + (out - 1) * stride <= MAX_INT32 without adding two ~2^62 terms.
+        const int64_t outSpan = (outDim - 1) * stride[i];
+        if(outSpan > MAX_INT32 - 1 - dilatedKernelSpan)
+        {
+            decline("Effective padded spatial extent exceeds INT32_MAX");
+        }
+        expectedOut[i + 2] = outDim;
     }
     if(convYDims != expectedOut)
     {
         decline("Convolution output tensor dims do not match convolution parameters");
+    }
+    if(t1Dims != convYDims || t2Dims != convYDims)
+    {
+        decline("Virtual ADD intermediate tensor dims (t1, t2) must match convolution output dims");
     }
 
     // 10. z, bias, and optional alpha2 operand resolution
@@ -779,6 +796,15 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
         }
     }
 
+    const int64_t xUid = convAttr.x_tensor_uid();
+    const int64_t wUid = convAttr.w_tensor_uid();
+    const int64_t yUid = activAttr.out_0_tensor_uid();
+    if(yUid == xUid || yUid == wUid || yUid == zUid || yUid == biasUid)
+    {
+        decline("does not support in-place execution; output tensor y UID must differ from "
+                "x, w, z, and bias");
+    }
+
     // 11. Packed canonical NHWC/NDHWC check on x, w, z, y
     if(yDims != convYDims)
     {
@@ -847,6 +873,19 @@ bool isArchAndDataTypeSupported(std::string_view deviceArch, DataType dataType)
     }
 
     return false;
+}
+
+bool isGroupCountSupportedOnArch(std::string_view deviceArch, int groupCount)
+{
+    if(groupCount < 1)
+    {
+        return false;
+    }
+
+    const std::string_view baseArch = hipdnn_plugin_sdk::stripArchFeatures(deviceArch);
+    return groupCount <= GFX12_MAX_GROUP_COUNT
+           || std::find(GFX12_16BIT_GRID_Y_ARCHS.begin(), GFX12_16BIT_GRID_Y_ARCHS.end(), baseArch)
+                  == GFX12_16BIT_GRID_Y_ARCHS.end();
 }
 
 } // namespace miopen_plugin::conv_fwd_bias_res_add_activ_applicability

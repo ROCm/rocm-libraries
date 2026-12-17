@@ -29,10 +29,16 @@
 // stays in place until CK fusion kernels exist for the remaining archs.
 //
 // To remove after the 5409 fix: delete this section and its macro, drop the
-// include from MiopenConvFwdBiasActivPlanBuilder.cpp, and remove the
+// include from MiopenConvFwdBiasActivPlanBuilder.cpp and
+// MiopenConvFwdBiasResAddActivPlanBuilder.cpp, and remove the
 // REJECT_IF_WORKAROUND_ISSUE_5409 call sites; delete this file only once no
-// other workaround remains. The test-side 6979 helpers stay until that issue is
-// independently resolved.
+// other workaround remains. Before removing #5409 from
+// MiopenConvFwdBiasResAddActivPlanBuilder.cpp, verify
+// StandardGpuMiopenConvFwdBiasResAddActiv*, Variant5, and Variant7
+// (FP32/FP16/BF16, 2D NHWC and 3D NDHWC) on gfx90a and update
+// dnn-providers/miopen-provider/docs/OperationSupport.md and
+// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst. The test-side
+// 6979 helpers stay until that issue is independently resolved.
 // `git grep WORKAROUND_ISSUE_5409` finds them all.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16024 — MIOpen's forward activation reads a pair of

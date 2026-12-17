@@ -112,6 +112,7 @@ The following table lists all operations currently supported in hipDNN:
 >   - **Batchnorm Training + Activation:** Combines batchnorm training with forward activation
 >   - **Convolution Forward + (Bias) + Activation:** Combines convolution forward, optional bias addition, and forward activation
 >   - **Convolution Forward + Residual Add + Bias + ReLU:** Combines 2D NHWC or 3D NDHWC convolution forward, optional compile-time scalar residual scaling (`MUL(z, alpha2)`), residual tensor addition, per-channel bias addition (either ADD order), and plain ReLU activation
+
 > [!NOTE]
 > **Activation Functions (fused):** Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see the ReLU parameters note below). Leaky ReLU (non-zero `relu_lower_clip_slope`), Sigmoid and Tanh are **not** supported when fused onto a producer op; use a standalone activation node for those.
 

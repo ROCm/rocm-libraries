@@ -202,8 +202,15 @@ seen on weight-gradient convolutions. One run before the capture is then not eno
 free can fall inside the capture. Run the plan more than once before the capture, and wait
 briefly or synchronize the stream between the runs. Or use ``MIOPEN_FIND_MODE=FAST``.
 
-The fused convolution, bias, and activation plans (the fusion API) and the batchnorm inference
-plans were captured on the first execution with no extra setup.
+Batchnorm inference plans and 2/3-node fused convolution, bias, and activation plans (which compile
+via ``miopenCompileFusionPlan`` during ``buildPlan()`` with ``MIOPEN_FIND_MODE_FUSION=FAST`` by
+default) were captured on the first execution with no extra setup. By contrast, 4/5-node
+conv-residual-bias-ReLU plans (``MiopenConvFwdBiasResAddActivPlan``) call
+``miopenConvolutionBiasActivationForward`` inside ``execute()``, which performs first-execution
+``FusionPlanDescriptor::Compile`` and lazy CK plugin ``dlopen``; capture succeeds on a cold
+CK-applicable ``FAST`` path, but fails under ``MIOPEN_FIND_MODE_FUSION=NORMAL``/``HYBRID`` or on
+a CK fallback that invokes ``Find`` with temporary device allocations and event synchronization
+(run eagerly before capture or keep ``FAST``).
 
 Test an engine with the integration tests
 =========================================

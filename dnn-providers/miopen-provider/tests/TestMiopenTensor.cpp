@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "MiopenTensor.hpp"
+#include "common/MiopenTensorTestUtils.hpp"
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -114,22 +115,7 @@ TEST(TestMiopenTensor, CreateWithLayoutBuildsNdhwcDescriptor)
         UID, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF, miopenTensorNDHWC, dims);
 
     EXPECT_EQ(tensor.uid(), UID);
-    ASSERT_NE(tensor.tensorDescriptor(), nullptr);
-
-    int numDims = 0;
-    ASSERT_EQ(miopenGetTensorDescriptorSize(tensor.tensorDescriptor(), &numDims),
-              miopenStatusSuccess);
-    ASSERT_EQ(numDims, 5);
-
-    miopenDataType_t dtype = miopenFloat;
-    std::vector<int> outDims(5, 0);
-    std::vector<int> outStrides(5, 0);
-    ASSERT_EQ(miopenGetTensorDescriptor(
-                  tensor.tensorDescriptor(), &dtype, outDims.data(), outStrides.data()),
-              miopenStatusSuccess);
-    EXPECT_EQ(dtype, miopenHalf);
-    EXPECT_EQ(outDims, (std::vector<int>{2, 4, 3, 5, 7}));
-    EXPECT_EQ(outStrides, (std::vector<int>{420, 1, 140, 28, 4}));
+    test_common::expectTensorDescriptor(tensor, miopenHalf, {2, 4, 3, 5, 7}, {420, 1, 140, 28, 4});
 }
 
 TEST(TestMiopenTensor, CreateWithLayoutHandlesDegenerateNdhwcDims)
@@ -139,15 +125,7 @@ TEST(TestMiopenTensor, CreateWithLayoutHandlesDegenerateNdhwcDims)
     const auto tensor = MiopenTensor::createWithLayout(
         UID, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, miopenTensorNDHWC, dims);
 
-    miopenDataType_t dtype = miopenHalf;
-    std::vector<int> outDims(5, 0);
-    std::vector<int> outStrides(5, 0);
-    ASSERT_EQ(miopenGetTensorDescriptor(
-                  tensor.tensorDescriptor(), &dtype, outDims.data(), outStrides.data()),
-              miopenStatusSuccess);
-    EXPECT_EQ(dtype, miopenFloat);
-    EXPECT_EQ(outDims, (std::vector<int>{2, 1, 3, 4, 1}));
-    EXPECT_EQ(outStrides, (std::vector<int>{12, 1, 4, 1, 1}));
+    test_common::expectTensorDescriptor(tensor, miopenFloat, {2, 1, 3, 4, 1}, {12, 1, 4, 1, 1});
 }
 
 TEST(TestMiopenTensor, CreateWithLayoutThrowsBadParamOnInvalidDims)

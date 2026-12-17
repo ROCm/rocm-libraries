@@ -31,8 +31,7 @@ std::vector<int64_t> normalizedBiasDims(size_t rank, int64_t outputChannels)
 } // namespace
 
 MiopenConvFwdBiasResAddActivPlan::MiopenConvFwdBiasResAddActivPlan(
-    const conv_fwd_bias_res_add_activ_applicability::ConvFwdBiasResAddActivConfig& config,
-    const HipdnnMiopenSettings& executionSettings)
+    const conv_fwd_bias_res_add_activ_applicability::ConvFwdBiasResAddActivConfig& config)
     : _x(MiopenTensor::createWithLayout(
           config.xUid, config.dataType, channelsLastLayout(config.xDims.size()), config.xDims))
     , _w(MiopenTensor::createWithLayout(
@@ -49,7 +48,6 @@ MiopenConvFwdBiasResAddActivPlan::MiopenConvFwdBiasResAddActivPlan(
     , _conv(config.xDims.size() - 2U, *config.convAttr, config.groupCount, false)
     , _activ(*config.activAttr)
     , _alpha2(config.alpha2)
-    , _executionSettings(executionSettings)
 {
 }
 const MiopenTensor& MiopenConvFwdBiasResAddActivPlan::x() const
@@ -112,9 +110,6 @@ void MiopenConvFwdBiasResAddActivPlan::execute(const HipdnnMiopenHandle& handle,
         = hipdnn_plugin_sdk::findDeviceBuffer(_bias.uid(), deviceBuffers, numDeviceBuffers);
     const auto yBuffer
         = hipdnn_plugin_sdk::findDeviceBuffer(_y.uid(), deviceBuffers, numDeviceBuffers);
-
-    const ScopedTuningPolicy tuningGuard(handle.miopenHandle,
-                                         _executionSettings.benchmarkingEnabled());
 
     const float alpha1 = 1.0f;
     const float alpha2 = _alpha2;

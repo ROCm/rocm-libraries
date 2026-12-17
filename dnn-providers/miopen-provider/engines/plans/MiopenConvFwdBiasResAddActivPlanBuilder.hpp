@@ -15,7 +15,8 @@
 namespace miopen_plugin
 {
 
-// PlanBuilder for 4-node ConvFwd + Add(z) + Add(bias) + ReLU (either ADD order),
+// PlanBuilder for 4-node ConvFwd + Add(z) + Add(bias) + ReLU and 5-node
+// ConvFwd + Mul(z, constant alpha2) + Add + Add(bias) + ReLU (either ADD order),
 // routed to miopenConvolutionBiasActivationForward.
 class MiopenConvFwdBiasResAddActivPlanBuilder
     : public hipdnn_plugin_sdk::

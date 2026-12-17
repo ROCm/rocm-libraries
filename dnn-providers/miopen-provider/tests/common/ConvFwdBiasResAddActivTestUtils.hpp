@@ -178,6 +178,7 @@ struct ConvFwdBiasResAddActivGraphSpec
 
     // Graph-level flags
     bool overrideShapeEnabled{false};
+    std::optional<int64_t> activOutOverride;
 
     void initScaledResidualDefaults()
     {
@@ -297,7 +298,6 @@ inline flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttribute
                                   spec.runtimePassByValue,
                                   spec.raggedOffsetUid);
 }
-
 inline flatbuffers::FlatBufferBuilder
     createConvFwdBiasResAddActivGraph(const ConvFwdBiasResAddActivGraphSpec& spec)
 {
@@ -313,7 +313,10 @@ inline flatbuffers::FlatBufferBuilder
     tensors.push_back(buildTensorAttr(builder, spec.bias));
     tensors.push_back(buildTensorAttr(builder, spec.t1));
     tensors.push_back(buildTensorAttr(builder, spec.t2));
-    tensors.push_back(buildTensorAttr(builder, spec.y));
+    if(!spec.activOutOverride.has_value())
+    {
+        tensors.push_back(buildTensorAttr(builder, spec.y));
+    }
     if(spec.enableResidualScale)
     {
         tensors.push_back(buildTensorAttr(builder, spec.alpha2));

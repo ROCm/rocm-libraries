@@ -38,7 +38,8 @@ struct ConvFwdBiasResAddActivConfig
 // Resolves a 4-node ConvFwd + Add(z) + Add(bias) + ReLU (either ADD order, alpha2 = 1.0) or
 // 5-node ConvFwd + Mul(z, constant alpha2) + Add + Add(bias) + ReLU (either ADD order, any valid
 // DAG order) graph to the configuration needed by MiopenConvFwdBiasResAddActivPlan. Throws
-// supported. Does not look at is_override_shape_enabled; the plan builder declines that first.
+// HipdnnPluginException if the graph is not supported. Does not look at
+// is_override_shape_enabled; the plan builder declines that first.
 ConvFwdBiasResAddActivConfig
     resolve(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph);
 
@@ -50,5 +51,11 @@ bool isSupported(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opG
 // device architecture (raw gcnArchName with optional target features) and IO data type.
 bool isArchAndDataTypeSupported(std::string_view deviceArch,
                                 hipdnn_flatbuffers_sdk::data_objects::DataType dataType);
+
+// Returns whether MIOpen's CK fused bias + residual-add + activation solver supports the
+// given groupCount on deviceArch (raw gcnArchName with optional target features).
+// Declines groupCount >= 65536 on gfx12/gfx12.5 where CK launches gdy = num_group_ on
+// 16-bit blockIdx.y.
+bool isGroupCountSupportedOnArch(std::string_view deviceArch, int groupCount);
 
 } // namespace miopen_plugin::conv_fwd_bias_res_add_activ_applicability

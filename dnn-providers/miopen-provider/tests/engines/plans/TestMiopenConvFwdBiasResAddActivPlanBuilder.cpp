@@ -8,6 +8,8 @@
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_plugin_sdk/DeviceQuery.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
@@ -89,7 +91,7 @@ TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, NoCollisionWithConvFwdBiasActi
     EXPECT_FALSE(MiopenConvFwdBiasActivPlanBuilder::isGraphApplicable(scaledGraph));
 }
 
-class TestGpuMiopenConvFwdBiasResAddActivPlanBuilder : public ::testing::Test
+class StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -101,7 +103,7 @@ protected:
     std::unique_ptr<HipdnnMiopenHandle> _handle;
 };
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder,
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
        GetMaxWorkspaceSizeReturnsZeroOrThrowsBadParam)
 {
     const MiopenConvFwdBiasResAddActivPlanBuilder builder;
@@ -183,7 +185,7 @@ TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, BuildPlanCreatesZeroWorks
     }
 }
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndInitSettingsNoOp)
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndInitSettingsNoOp)
 {
     const MiopenConvFwdBiasResAddActivPlanBuilder builder;
     const MockEngineConfig engineConfig;
@@ -198,7 +200,7 @@ TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndInitSe
     EXPECT_FALSE(settings.benchmarkingEnabled());
 }
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFourNodeGraph)
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFourNodeGraph)
 {
     const ConvFwdBiasResAddActivGraphSpec spec;
     const auto fbb = createConvFwdBiasResAddActivGraph(spec);
@@ -216,7 +218,7 @@ TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclin
     EXPECT_FALSE(hasDeterministic);
 }
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFiveNodeGraph)
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFiveNodeGraph)
 {
     ConvFwdBiasResAddActivGraphSpec spec;
     spec.initScaledResidualDefaults();
@@ -233,4 +235,54 @@ TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclin
                     hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID)
           != applicableIds.end();
     EXPECT_FALSE(hasDeterministic);
+}
+
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
+       IsApplicableMatchesDeviceSupportFor2dAnd3dFourAndFiveNode)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using miopen_plugin::conv_fwd_bias_res_add_activ_applicability::isArchAndDataTypeSupported;
+
+    const MiopenConvFwdBiasResAddActivPlanBuilder builder;
+    const std::string arch = hipdnn_plugin_sdk::getDeviceArch(_handle->getStream());
+    const bool isGfx90a
+        = hipdnn_plugin_sdk::archMatches(arch, "gfx90a", hipdnn_plugin_sdk::ArchMatchMode::PREFIX);
+    const bool expectApplicable = !isGfx90a && isArchAndDataTypeSupported(arch, DataType::HALF);
+
+    const auto makeSpec = [](bool is2d, bool fiveNode) {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.setIoDataType(DataType::HALF);
+        if(fiveNode)
+        {
+            spec.initScaledResidualDefaults();
+        }
+        if(is2d)
+        {
+            spec.x.dims = {1, 4, 2, 2};
+            spec.w.dims = {4, 4, 1, 1};
+            spec.prePadding = {0, 0};
+            spec.postPadding = {0, 0};
+            spec.stride = {1, 1};
+            spec.dilation = {1, 1};
+            spec.convY.dims = {1, 4, 2, 2};
+            spec.z.dims = {1, 4, 2, 2};
+            spec.scaledZ.dims = {1, 4, 2, 2};
+            spec.bias.dims = {1, 4, 1, 1};
+            spec.t1.dims = {1, 4, 2, 2};
+            spec.t2.dims = {1, 4, 2, 2};
+            spec.y.dims = {1, 4, 2, 2};
+        }
+        return spec;
+    };
+
+    for(const bool is2d : {true, false})
+    {
+        for(const bool fiveNode : {false, true})
+        {
+            const auto fbb = createConvFwdBiasResAddActivGraph(makeSpec(is2d, fiveNode));
+            const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+            EXPECT_EQ(builder.isApplicable(*_handle, graph), expectApplicable)
+                << "is2d=" << is2d << ", fiveNode=" << fiveNode << ", arch=" << arch;
+        }
+    }
 }

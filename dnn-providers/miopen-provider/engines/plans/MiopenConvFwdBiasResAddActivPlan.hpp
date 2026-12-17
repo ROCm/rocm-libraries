@@ -9,7 +9,6 @@
 #include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
 
 #include "HipdnnMiopenHandle.hpp"
-#include "HipdnnMiopenSettings.hpp"
 #include "MiopenActivationDescriptor.hpp"
 #include "MiopenConvDescriptor.hpp"
 #include "MiopenTensor.hpp"
@@ -25,8 +24,7 @@ class MiopenConvFwdBiasResAddActivPlan : public hipdnn_plugin_sdk::IPlan<HipdnnM
 {
 public:
     explicit MiopenConvFwdBiasResAddActivPlan(
-        const conv_fwd_bias_res_add_activ_applicability::ConvFwdBiasResAddActivConfig& config,
-        const HipdnnMiopenSettings& executionSettings = {});
+        const conv_fwd_bias_res_add_activ_applicability::ConvFwdBiasResAddActivConfig& config);
 
     MiopenConvFwdBiasResAddActivPlan(const MiopenConvFwdBiasResAddActivPlan&) = delete;
     MiopenConvFwdBiasResAddActivPlan& operator=(const MiopenConvFwdBiasResAddActivPlan&) = delete;
@@ -61,7 +59,6 @@ private:
     MiopenConvDescriptor _conv;
     MiopenActivationDescriptor _activ;
     float _alpha2{1.0f};
-    HipdnnMiopenSettings _executionSettings;
 };
 
 } // namespace miopen_plugin

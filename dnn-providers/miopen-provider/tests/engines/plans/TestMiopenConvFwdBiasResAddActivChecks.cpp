@@ -881,6 +881,8 @@ TEST(TestMiopenConvFwdBiasResAddActivChecks, ArchAndDataTypeSupportMatrix)
 {
     // XDL architectures support FP32, FP16, BF16 (with or without target features)
     for(const std::string& arch : {std::string("gfx908"),
+                                   std::string("gfx90a"),
+                                   std::string("gfx90a:sramecc+:xnack-"),
                                    std::string("gfx942"),
                                    std::string("gfx942:sramecc+:xnack-"),
                                    std::string("gfx950"),
@@ -1231,5 +1233,174 @@ TEST(TestMiopenConvFwdBiasResAddActivChecks, DeclinesInvalidFiveNodeTopology)
         spec.initScaledResidualDefaults();
         spec.mulComputeType = DataType::BFLOAT16; // IO is HALF
         expectDeclined(spec);
+    }
+}
+
+TEST(TestMiopenConvFwdBiasResAddActivChecks, GroupCountArchBoundary)
+{
+    for(const std::string& arch : {std::string("gfx1200"),
+                                   std::string("gfx1201"),
+                                   std::string("gfx1250"),
+                                   std::string("gfx1250-strict"),
+                                   std::string("gfx1250-strict:sramecc+"),
+                                   std::string("gfx1251")})
+    {
+        EXPECT_TRUE(isGroupCountSupportedOnArch(arch, 65535)) << arch;
+        EXPECT_FALSE(isGroupCountSupportedOnArch(arch, 65536)) << arch;
+        EXPECT_FALSE(isGroupCountSupportedOnArch(arch, 0)) << arch;
+    }
+
+    for(const std::string& arch : {std::string("gfx942"),
+                                   std::string("gfx950"),
+                                   std::string("gfx1100"),
+                                   std::string("gfx1151")})
+    {
+        EXPECT_TRUE(isGroupCountSupportedOnArch(arch, 65536)) << arch;
+    }
+}
+
+TEST(TestMiopenConvFwdBiasResAddActivChecks, EnforcesPaddedSpatialExtentInt32Boundary)
+{
+    // Exact boundary accepted: xDims={1,1,1,1,1}, pad={0,0,1073741823} -> 1 + 2*pad == INT32_MAX
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.x.dims = {1, 1, 1, 1, 1};
+        spec.w.dims = {1, 1, 1, 1, 1};
+        spec.prePadding = {0, 0, 1073741823};
+        spec.postPadding = {0, 0, 1073741823};
+        spec.stride = {1, 1, 2147483646};
+        spec.dilation = {1, 1, 1};
+        spec.convY.dims = {1, 1, 1, 1, 2};
+        spec.z.dims = {1, 1, 1, 1, 2};
+        spec.bias.dims = {1, 1, 1, 1, 1};
+        spec.t1.dims = {1, 1, 1, 1, 2};
+        spec.t2.dims = {1, 1, 1, 1, 2};
+        spec.y.dims = {1, 1, 1, 1, 2};
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(isSupported(graph));
+    }
+
+    // Overflow by 1 declined: 2 + 2*1073741823 == INT32_MAX + 1
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.x.dims = {1, 1, 1, 1, 2};
+        spec.w.dims = {1, 1, 1, 1, 1};
+        spec.prePadding = {0, 0, 1073741823};
+        spec.postPadding = {0, 0, 1073741823};
+        spec.stride = {1, 1, 2147483647};
+        spec.dilation = {1, 1, 1};
+        spec.convY.dims = {1, 1, 1, 1, 2};
+        spec.z.dims = {1, 1, 1, 1, 2};
+        spec.bias.dims = {1, 1, 1, 1, 1};
+        spec.t1.dims = {1, 1, 1, 1, 2};
+        spec.t2.dims = {1, 1, 1, 1, 2};
+        spec.y.dims = {1, 1, 1, 1, 2};
+        expectDeclined(spec, "Padded input spatial extent");
+    }
+
+    // Large pad overflow declined
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.x.dims = {1, 1, 1, 1, 1};
+        spec.w.dims = {1, 1, 1, 1, 1};
+        spec.prePadding = {0, 0, 1073741824};
+        spec.postPadding = {0, 0, 1073741824};
+        spec.stride = {1, 1, 2147483647};
+        spec.dilation = {1, 1, 1};
+        spec.convY.dims = {1, 1, 1, 1, 2};
+        spec.z.dims = {1, 1, 1, 1, 2};
+        spec.bias.dims = {1, 1, 1, 1, 1};
+        spec.t1.dims = {1, 1, 1, 1, 2};
+        spec.t2.dims = {1, 1, 1, 1, 2};
+        spec.y.dims = {1, 1, 1, 1, 2};
+        expectDeclined(spec, "Padded input spatial extent");
+    }
+
+    // Dilated kernel overflow declined
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.x.dims = {1, 1, 1, 1, 1};
+        spec.w.dims = {1, 1, 1, 1, 3};
+        spec.prePadding = {0, 0, 1073741823};
+        spec.postPadding = {0, 0, 1073741823};
+        spec.stride = {1, 1, 1};
+        spec.dilation = {1, 1, 1073741824};
+        spec.convY.dims = {1, 1, 1, 1, 2};
+        spec.z.dims = {1, 1, 1, 1, 2};
+        spec.bias.dims = {1, 1, 1, 1, 1};
+        spec.t1.dims = {1, 1, 1, 1, 2};
+        spec.t2.dims = {1, 1, 1, 1, 2};
+        spec.y.dims = {1, 1, 1, 1, 2};
+        expectDeclined(spec, "Dilated convolution kernel extent");
+    }
+
+    // 2D NHWC (rank = 4) INT32_MAX + 1 overflow declined
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.x.dims = {1, 1, 1, 2};
+        spec.w.dims = {1, 1, 1, 1};
+        spec.prePadding = {0, 1073741823};
+        spec.postPadding = {0, 1073741823};
+        spec.stride = {1, 2147483647};
+        spec.dilation = {1, 1};
+        spec.convY.dims = {1, 1, 1, 2};
+        spec.z.dims = {1, 1, 1, 2};
+        spec.bias.dims = {1, 1, 1, 1};
+        spec.t1.dims = {1, 1, 1, 2};
+        spec.t2.dims = {1, 1, 1, 2};
+        spec.y.dims = {1, 1, 1, 2};
+        expectDeclined(spec, "Padded input spatial extent");
+    }
+}
+
+TEST(TestMiopenConvFwdBiasResAddActivChecks, DeclinesOutputAliasingExternalInputs)
+{
+    for(const bool fiveNode : {false, true})
+    {
+        for(const int64_t aliasUid : {ConvFwdBiasResAddActivGraphSpec::X_UID,
+                                      ConvFwdBiasResAddActivGraphSpec::W_UID,
+                                      ConvFwdBiasResAddActivGraphSpec::Z_UID,
+                                      ConvFwdBiasResAddActivGraphSpec::BIAS_UID})
+        {
+            ConvFwdBiasResAddActivGraphSpec spec;
+            if(fiveNode)
+            {
+                spec.initScaledResidualDefaults();
+            }
+            spec.x.dims = {1, 1, 1, 1, 1};
+            spec.w.dims = {1, 1, 1, 1, 1};
+            spec.convY.dims = {1, 1, 1, 1, 1};
+            spec.z.dims = {1, 1, 1, 1, 1};
+            spec.scaledZ.dims = {1, 1, 1, 1, 1};
+            spec.bias.dims = {1, 1, 1, 1, 1};
+            spec.t1.dims = {1, 1, 1, 1, 1};
+            spec.t2.dims = {1, 1, 1, 1, 1};
+            spec.y.dims = {1, 1, 1, 1, 1};
+            spec.activOutOverride = aliasUid;
+            expectDeclined(spec, "in-place");
+        }
+    }
+}
+
+TEST(TestMiopenConvFwdBiasResAddActivChecks, DeclinesMismatchedVirtualIntermediateDims)
+{
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.t1.dims = {1, 4, 2, 2, 1};
+        expectDeclined(spec, "t1, t2");
+    }
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.t2.dims = {1, 4, 2, 2, 1};
+        expectDeclined(spec, "t1, t2");
+    }
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.t1.strides = {999, 1, 100, 10, 1};
+        spec.t2.strides = {999, 1, 100, 10, 1};
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(isSupported(graph));
     }
 }

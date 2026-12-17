@@ -13,38 +13,38 @@
 # See https://github.com/ROCm/rocm-libraries/issues/8852 for background on the
 # category execution model.
 # Tier behaviour (cumulative — each tier is a superset of the ones below it):
-#   - quick: run non-Full tests only.
-#   - standard: quick coverage (quick tests). No distinct Standard* prefix
-#     exists, so standard runs the same non-Full tests as quick.
+#   - quick: run non-Standard, non-Full tests only.
+#   - standard: quick coverage + Standard* tests (excludes Full*).
 #   - comprehensive: standard + quick coverage. No distinct Comprehensive*
 #     prefix exists, so comprehensive runs the same non-Full tests as standard.
-#   - full: all tests (non-Full + Full* parameterised expansions), excluding
-#     only disabled tests.
+#   - full: all tests (non-Full + Standard* + Full* parameterised expansions),
+#     excluding only disabled tests.
 #
 # Unit tests in tests/ use INSTANTIATE_TEST_SUITE_P prefixes "AllCases" and
-# bare TEST/TEST_F; integration tests in integration_tests/ use "Smoke" and
-# "Full" prefixes. There are no Standard*/Comprehensive* prefixes, so the
-# standard and comprehensive tiers reuse the quick (non-Full) pattern set and
-# full is the union of every tier.
+# bare TEST/TEST_F; integration tests in integration_tests/ use "Smoke",
+# "Standard", and "Full" prefixes. There is no Comprehensive* prefix, so
+# comprehensive reuses the standard (non-Full) pattern set and full is the union
+# of every tier.
 #
 # These categories apply to miopen_plugin_tests and miopen_plugin_integration_tests.
 # External hipdnn_integration_tests suites use test_categories_integration.yaml
 # because they have different GTest naming conventions.
 test_categories:
   quick:
-    description: "Fast sanity checks (target: < 5 min) - excludes Full* parameterised expansions"
+    description: "Fast sanity checks (target: < 5 min) - excludes Standard* and Full* tests"
     test_patterns:
       - "*"
     exclude:
       - "*DISABLED*"
       - "Full*"
+      - "Standard*"
     labels:
       - "quick"
       - "pre-commit"
       - "smoke"
 
   standard:
-    description: "Pre-checkin validation (cumulative: runs quick coverage) - excludes Full* parameterised expansions"
+    description: "Pre-checkin validation (cumulative: runs quick + Standard* coverage) - excludes Full* parameterised expansions"
     test_patterns:
       - "*"
     exclude:
@@ -78,12 +78,13 @@ test_categories:
       - "all"
 
   ffm-quick:
-    description: "Fast-feedback mechanism (FFM) quick tier - currently mirrors the quick tier"
+    description: "Fast-feedback mechanism (FFM) quick tier - mirrors the quick tier"
     test_patterns:
       - "*"
     exclude:
       - "*DISABLED*"
       - "Full*"
+      - "Standard*"
     labels:
       - "ffm-quick"
       - "ffm-full"

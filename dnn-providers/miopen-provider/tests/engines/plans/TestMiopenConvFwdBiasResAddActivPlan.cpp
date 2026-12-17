@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -13,11 +14,15 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "HipdnnMiopenContext.hpp"
 #include "HipdnnMiopenHandle.hpp"
+#include "HipdnnMiopenSettings.hpp"
 #include "MiopenApi.hpp"
 #include "common/ConvFwdBiasResAddActivTestUtils.hpp"
+#include "common/MiopenTensorTestUtils.hpp"
 #include "engines/plans/MiopenConvFwdBiasResAddActivChecks.hpp"
 #include "engines/plans/MiopenConvFwdBiasResAddActivPlan.hpp"
 #include "engines/plans/MiopenConvFwdBiasResAddActivPlanBuilder.hpp"
@@ -33,30 +38,6 @@ using hipdnn_data_sdk::utilities::Tensor;
 using hipdnn_flatbuffers_sdk::data_objects::DataType;
 using hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper;
 
-namespace
-{
-
-void expectTensorDescriptor(const MiopenTensor& tensor,
-                            miopenDataType_t expectedDtype,
-                            const std::vector<int>& expectedDims,
-                            const std::vector<int>& expectedStrides)
-{
-    int rank = 0;
-    ASSERT_EQ(miopenGetTensorDescriptorSize(tensor.tensorDescriptor(), &rank), miopenStatusSuccess);
-    ASSERT_EQ(static_cast<size_t>(rank), expectedDims.size());
-
-    miopenDataType_t dtype = miopenFloat;
-    std::vector<int> dims(static_cast<size_t>(rank), 0);
-    std::vector<int> strides(static_cast<size_t>(rank), 0);
-    ASSERT_EQ(
-        miopenGetTensorDescriptor(tensor.tensorDescriptor(), &dtype, dims.data(), strides.data()),
-        miopenStatusSuccess);
-    EXPECT_EQ(dtype, expectedDtype);
-    EXPECT_EQ(dims, expectedDims);
-    EXPECT_EQ(strides, expectedStrides);
-}
-
-} // namespace
 
 // ============================================================================
 // Host-only descriptor inspection tests (zero GPU required)
@@ -227,7 +208,7 @@ TEST(TestMiopenConvFwdBiasResAddActivPlan, InspectsDegenerateChannelAndWidthDesc
 // GPU fixture: missing-buffer checks and minimal plumbing smoke tests
 // ============================================================================
 
-class TestGpuMiopenConvFwdBiasResAddActivPlan : public ::testing::Test
+class StandardGpuMiopenConvFwdBiasResAddActivPlan : public ::testing::Test
 {
 protected:
     void SetUp() override
@@ -236,19 +217,50 @@ protected:
         _handle = std::make_unique<HipdnnMiopenHandle>();
     }
 
-    void runSmokeTest(bool biasFirst)
+    void runSmokeTest(size_t rank,
+                      bool biasFirst,
+                      std::optional<double> scaledAlpha2,
+                      float biasCh1,
+                      float expectedCh0,
+                      float expectedCh1,
+                      bool enableBenchmarking = false)
     {
         ConvFwdBiasResAddActivGraphSpec spec;
         spec.biasFirst = biasFirst;
+        if(scaledAlpha2.has_value())
+        {
+            spec.initScaledResidualDefaults();
+            spec.alpha2.scalarValue = *scaledAlpha2;
+        }
         spec.setIoDataType(DataType::HALF);
-        spec.x.dims = {1, 2, 1, 1, 1};
-        spec.w.dims = {2, 2, 1, 1, 1};
-        spec.convY.dims = {1, 2, 1, 1, 1};
-        spec.z.dims = {1, 2, 1, 1, 1};
-        spec.bias.dims = {1, 2, 1, 1, 1};
-        spec.t1.dims = {1, 2, 1, 1, 1};
-        spec.t2.dims = {1, 2, 1, 1, 1};
-        spec.y.dims = {1, 2, 1, 1, 1};
+        if(rank == 4)
+        {
+            spec.x.dims = {1, 2, 1, 1};
+            spec.w.dims = {2, 2, 1, 1};
+            spec.prePadding = {0, 0};
+            spec.postPadding = {0, 0};
+            spec.stride = {1, 1};
+            spec.dilation = {1, 1};
+            spec.convY.dims = {1, 2, 1, 1};
+            spec.z.dims = {1, 2, 1, 1};
+            spec.scaledZ.dims = {1, 2, 1, 1};
+            spec.bias.dims = {1, 2, 1, 1};
+            spec.t1.dims = {1, 2, 1, 1};
+            spec.t2.dims = {1, 2, 1, 1};
+            spec.y.dims = {1, 2, 1, 1};
+        }
+        else
+        {
+            spec.x.dims = {1, 2, 1, 1, 1};
+            spec.w.dims = {2, 2, 1, 1, 1};
+            spec.convY.dims = {1, 2, 1, 1, 1};
+            spec.z.dims = {1, 2, 1, 1, 1};
+            spec.scaledZ.dims = {1, 2, 1, 1, 1};
+            spec.bias.dims = {1, 2, 1, 1, 1};
+            spec.t1.dims = {1, 2, 1, 1, 1};
+            spec.t2.dims = {1, 2, 1, 1, 1};
+            spec.y.dims = {1, 2, 1, 1, 1};
+        }
 
         const auto fbb = createConvFwdBiasResAddActivGraph(spec);
         const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
@@ -259,34 +271,38 @@ protected:
             GTEST_SKIP() << "ConvFwdBiasResAddActiv plan builder is not applicable on this GPU";
         }
 
-        const auto config = resolve(graph);
-        const MiopenConvFwdBiasResAddActivPlan plan(config);
+        const auto nhwc = strideOrderNhwc(rank);
+        Tensor<half> x(spec.x.dims, generateStrides(spec.x.dims, nhwc));
+        Tensor<half> w(spec.w.dims, generateStrides(spec.w.dims, nhwc));
+        Tensor<half> z(spec.z.dims, generateStrides(spec.z.dims, nhwc));
+        Tensor<half> bias(spec.bias.dims, generateStrides(spec.bias.dims, nhwc));
+        Tensor<half> y(spec.y.dims, generateStrides(spec.y.dims, nhwc));
 
-        const auto ndhwc = strideOrderNhwc(5);
-        Tensor<half> x(spec.x.dims, generateStrides(spec.x.dims, ndhwc));
-        Tensor<half> w(spec.w.dims, generateStrides(spec.w.dims, ndhwc));
-        Tensor<half> z(spec.z.dims, generateStrides(spec.z.dims, ndhwc));
-        Tensor<half> bias(spec.bias.dims, generateStrides(spec.bias.dims, ndhwc));
-        Tensor<half> y(spec.y.dims, generateStrides(spec.y.dims, ndhwc));
+        const auto idx = [rank](int64_t c) -> std::vector<int64_t> {
+            return rank == 4 ? std::vector<int64_t>{0, c, 0, 0}
+                             : std::vector<int64_t>{0, c, 0, 0, 0};
+        };
+        const auto wIdx = [rank](int64_t k, int64_t c) -> std::vector<int64_t> {
+            return rank == 4 ? std::vector<int64_t>{k, c, 0, 0}
+                             : std::vector<int64_t>{k, c, 0, 0, 0};
+        };
 
-        // Channel 0: conv = 2*1 + 0*1 = 2, z = 10, bias = 100 -> ReLU(112) = 112
-        // Channel 1: conv = 0*1 + 1*1 = 1, z = -20, bias = 5  -> ReLU(-14) = 0
-        x.setHostValue(static_cast<half>(1.0f), {0, 0, 0, 0, 0});
-        x.setHostValue(static_cast<half>(1.0f), {0, 1, 0, 0, 0});
+        x.setHostValue(static_cast<half>(1.0f), idx(0));
+        x.setHostValue(static_cast<half>(1.0f), idx(1));
         x.markHostModified();
 
-        w.setHostValue(static_cast<half>(2.0f), {0, 0, 0, 0, 0});
-        w.setHostValue(static_cast<half>(0.0f), {0, 1, 0, 0, 0});
-        w.setHostValue(static_cast<half>(0.0f), {1, 0, 0, 0, 0});
-        w.setHostValue(static_cast<half>(1.0f), {1, 1, 0, 0, 0});
+        w.setHostValue(static_cast<half>(2.0f), wIdx(0, 0));
+        w.setHostValue(static_cast<half>(0.0f), wIdx(0, 1));
+        w.setHostValue(static_cast<half>(0.0f), wIdx(1, 0));
+        w.setHostValue(static_cast<half>(1.0f), wIdx(1, 1));
         w.markHostModified();
 
-        z.setHostValue(static_cast<half>(10.0f), {0, 0, 0, 0, 0});
-        z.setHostValue(static_cast<half>(-20.0f), {0, 1, 0, 0, 0});
+        z.setHostValue(static_cast<half>(10.0f), idx(0));
+        z.setHostValue(static_cast<half>(-20.0f), idx(1));
         z.markHostModified();
 
-        bias.setHostValue(static_cast<half>(100.0f), {0, 0, 0, 0, 0});
-        bias.setHostValue(static_cast<half>(5.0f), {0, 1, 0, 0, 0});
+        bias.setHostValue(static_cast<half>(100.0f), idx(0));
+        bias.setHostValue(static_cast<half>(biasCh1), idx(1));
         bias.markHostModified();
 
         y.fillWithValue(static_cast<half>(-99.0f));
@@ -299,20 +315,36 @@ protected:
             {spec.y.uid, y.rawDeviceData()},
         };
 
-        ASSERT_NO_THROW(
-            plan.execute(*_handle, buffers.data(), static_cast<uint32_t>(buffers.size())));
+        if(enableBenchmarking)
+        {
+            HipdnnMiopenContext context;
+            HipdnnMiopenSettings settings;
+            settings.setBenchmarkingEnabled(true);
+            context.setExecutionSettings(settings);
+            const hipdnn_test_sdk::utilities::MockEngineConfig engineConfig;
+            ASSERT_NO_THROW(builder.buildPlan(*_handle, graph, engineConfig, context));
+            ASSERT_NO_THROW(context.plan().execute(
+                *_handle, buffers.data(), static_cast<uint32_t>(buffers.size())));
+        }
+        else
+        {
+            const auto config = resolve(graph);
+            const MiopenConvFwdBiasResAddActivPlan plan(config);
+            ASSERT_NO_THROW(
+                plan.execute(*_handle, buffers.data(), static_cast<uint32_t>(buffers.size())));
+        }
         ASSERT_EQ(hipStreamSynchronize(_handle->getStream()), hipSuccess);
         y.markDeviceModified();
         static_cast<void>(y.memory().hostData());
 
-        EXPECT_FLOAT_EQ(static_cast<float>(y.getHostValue({0, 0, 0, 0, 0})), 112.0f);
-        EXPECT_FLOAT_EQ(static_cast<float>(y.getHostValue({0, 1, 0, 0, 0})), 0.0f);
+        EXPECT_FLOAT_EQ(static_cast<float>(y.getHostValue(idx(0))), expectedCh0);
+        EXPECT_FLOAT_EQ(static_cast<float>(y.getHostValue(idx(1))), expectedCh1);
     }
 
     std::unique_ptr<HipdnnMiopenHandle> _handle;
 };
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, ExecuteThrowsWhenAnyRequiredBufferIsMissing)
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, ExecuteThrowsWhenAnyRequiredBufferIsMissing)
 {
     const ConvFwdBiasResAddActivGraphSpec spec;
     const auto fbb = createConvFwdBiasResAddActivGraph(spec);
@@ -345,94 +377,149 @@ TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, ExecuteThrowsWhenAnyRequiredBuff
     }
 }
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, SmokeZFirstOrder)
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, SmokeZFirstOrder)
 {
-    runSmokeTest(false);
+    runSmokeTest(5, false, std::nullopt, 5.0f, 112.0f, 0.0f);
 }
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, SmokeBiasFirstOrder)
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, SmokeBiasFirstOrder)
 {
-    runSmokeTest(true);
+    runSmokeTest(5, true, std::nullopt, 5.0f, 112.0f, 0.0f);
 }
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlan, SmokeScaledResidualAlpha2Values)
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, SmokeScaledResidualAlpha2Values)
 {
-    const auto buildAndRun = [&](double alpha2Value, float expectedCh0, float expectedCh1) {
+    runSmokeTest(5, false, 0.5, 15.0f, 107.0f, 6.0f);
+    runSmokeTest(5, false, 2.0, 15.0f, 122.0f, 0.0f);
+}
+
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, Smoke2dNhwcScaledResidualAlpha2Values)
+{
+    runSmokeTest(4, false, 0.5, 15.0f, 107.0f, 6.0f);
+    runSmokeTest(4, false, 2.0, 15.0f, 122.0f, 0.0f);
+}
+
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan,
+       ExecuteWithBenchmarkingEnabledSucceedsAndPreservesTuningPolicy)
+{
+    runSmokeTest(4, false, 0.5, 15.0f, 107.0f, 6.0f, true);
+
+    miopenTuningPolicy_t policy = miopenTuningPolicySearch;
+    ASSERT_EQ(miopenGetTuningPolicy(_handle->miopenHandle, &policy), miopenStatusSuccess);
+    EXPECT_EQ(policy, miopenTuningPolicyNone);
+}
+
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlan, SmokeDegenerateAndGroupedDilatedShapes)
+{
+    // 2D NHWC degenerate C=1, K=1, H=1, W=1
+    {
         ConvFwdBiasResAddActivGraphSpec spec;
-        spec.initScaledResidualDefaults();
-        spec.alpha2.scalarValue = alpha2Value;
         spec.setIoDataType(DataType::HALF);
-        spec.x.dims = {1, 2, 1, 1, 1};
-        spec.w.dims = {2, 2, 1, 1, 1};
-        spec.convY.dims = {1, 2, 1, 1, 1};
-        spec.z.dims = {1, 2, 1, 1, 1};
-        spec.scaledZ.dims = {1, 2, 1, 1, 1};
-        spec.bias.dims = {1, 2, 1, 1, 1};
-        spec.t1.dims = {1, 2, 1, 1, 1};
-        spec.t2.dims = {1, 2, 1, 1, 1};
-        spec.y.dims = {1, 2, 1, 1, 1};
+        spec.x.dims = {1, 1, 1, 1};
+        spec.w.dims = {1, 1, 1, 1};
+        spec.prePadding = {0, 0};
+        spec.postPadding = {0, 0};
+        spec.stride = {1, 1};
+        spec.dilation = {1, 1};
+        spec.convY.dims = {1, 1, 1, 1};
+        spec.z.dims = {1, 1, 1, 1};
+        spec.bias.dims = {1, 1, 1, 1};
+        spec.t1.dims = {1, 1, 1, 1};
+        spec.t2.dims = {1, 1, 1, 1};
+        spec.y.dims = {1, 1, 1, 1};
 
         const auto fbb = createConvFwdBiasResAddActivGraph(spec);
         const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
 
         const MiopenConvFwdBiasResAddActivPlanBuilder builder;
-        if(!builder.isApplicable(*_handle, graph))
+        if(builder.isApplicable(*_handle, graph))
         {
-            GTEST_SKIP() << "ConvFwdBiasResAddActiv plan builder is not applicable on this GPU";
+            const auto config = resolve(graph);
+            const MiopenConvFwdBiasResAddActivPlan plan(config);
+            const auto nhwc = strideOrderNhwc(4);
+            Tensor<half> x(spec.x.dims, generateStrides(spec.x.dims, nhwc));
+            Tensor<half> w(spec.w.dims, generateStrides(spec.w.dims, nhwc));
+            Tensor<half> z(spec.z.dims, generateStrides(spec.z.dims, nhwc));
+            Tensor<half> bias(spec.bias.dims, generateStrides(spec.bias.dims, nhwc));
+            Tensor<half> y(spec.y.dims, generateStrides(spec.y.dims, nhwc));
+
+            x.fillWithValue(static_cast<half>(2.0f));
+            w.fillWithValue(static_cast<half>(3.0f));
+            z.fillWithValue(static_cast<half>(4.0f));
+            bias.fillWithValue(static_cast<half>(5.0f));
+            y.fillWithValue(static_cast<half>(-99.0f));
+
+            std::vector<hipdnnPluginDeviceBuffer_t> buffers = {
+                {spec.x.uid, x.rawDeviceData()},
+                {spec.w.uid, w.rawDeviceData()},
+                {spec.z.uid, z.rawDeviceData()},
+                {spec.bias.uid, bias.rawDeviceData()},
+                {spec.y.uid, y.rawDeviceData()},
+            };
+            ASSERT_NO_THROW(
+                plan.execute(*_handle, buffers.data(), static_cast<uint32_t>(buffers.size())));
+            ASSERT_EQ(hipStreamSynchronize(_handle->getStream()), hipSuccess);
+            y.markDeviceModified();
+            static_cast<void>(y.memory().hostData());
+            EXPECT_FLOAT_EQ(static_cast<float>(y.getHostValue({0, 0, 0, 0})), 15.0f);
         }
+    }
 
-        const auto config = resolve(graph);
-        const MiopenConvFwdBiasResAddActivPlan plan(config);
+    // 3D NDHWC grouped G=2, C=4, K=4, dilation={1, 2, 2}
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.setIoDataType(DataType::HALF);
+        spec.x.dims = {1, 4, 1, 3, 3};
+        spec.w.dims = {4, 2, 1, 2, 2};
+        spec.prePadding = {0, 0, 0};
+        spec.postPadding = {0, 0, 0};
+        spec.stride = {1, 1, 1};
+        spec.dilation = {1, 2, 2};
+        spec.convY.dims = {1, 4, 1, 1, 1};
+        spec.z.dims = {1, 4, 1, 1, 1};
+        spec.bias.dims = {1, 4, 1, 1, 1};
+        spec.t1.dims = {1, 4, 1, 1, 1};
+        spec.t2.dims = {1, 4, 1, 1, 1};
+        spec.y.dims = {1, 4, 1, 1, 1};
 
-        const auto ndhwc = strideOrderNhwc(5);
-        Tensor<half> x(spec.x.dims, generateStrides(spec.x.dims, ndhwc));
-        Tensor<half> w(spec.w.dims, generateStrides(spec.w.dims, ndhwc));
-        Tensor<half> z(spec.z.dims, generateStrides(spec.z.dims, ndhwc));
-        Tensor<half> bias(spec.bias.dims, generateStrides(spec.bias.dims, ndhwc));
-        Tensor<half> y(spec.y.dims, generateStrides(spec.y.dims, ndhwc));
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
 
-        x.setHostValue(static_cast<half>(1.0f), {0, 0, 0, 0, 0});
-        x.setHostValue(static_cast<half>(1.0f), {0, 1, 0, 0, 0});
-        x.markHostModified();
+        const MiopenConvFwdBiasResAddActivPlanBuilder builder;
+        if(builder.isApplicable(*_handle, graph))
+        {
+            const auto config = resolve(graph);
+            const MiopenConvFwdBiasResAddActivPlan plan(config);
+            const auto ndhwc = strideOrderNhwc(5);
+            Tensor<half> x(spec.x.dims, generateStrides(spec.x.dims, ndhwc));
+            Tensor<half> w(spec.w.dims, generateStrides(spec.w.dims, ndhwc));
+            Tensor<half> z(spec.z.dims, generateStrides(spec.z.dims, ndhwc));
+            Tensor<half> bias(spec.bias.dims, generateStrides(spec.bias.dims, ndhwc));
+            Tensor<half> y(spec.y.dims, generateStrides(spec.y.dims, ndhwc));
 
-        w.setHostValue(static_cast<half>(2.0f), {0, 0, 0, 0, 0});
-        w.setHostValue(static_cast<half>(0.0f), {0, 1, 0, 0, 0});
-        w.setHostValue(static_cast<half>(0.0f), {1, 0, 0, 0, 0});
-        w.setHostValue(static_cast<half>(1.0f), {1, 1, 0, 0, 0});
-        w.markHostModified();
+            x.fillWithValue(static_cast<half>(1.0f));
+            w.fillWithValue(static_cast<half>(1.0f));
+            z.fillWithValue(static_cast<half>(2.0f));
+            bias.fillWithValue(static_cast<half>(3.0f));
+            y.fillWithValue(static_cast<half>(-99.0f));
 
-        z.setHostValue(static_cast<half>(10.0f), {0, 0, 0, 0, 0});
-        z.setHostValue(static_cast<half>(-20.0f), {0, 1, 0, 0, 0});
-        z.markHostModified();
-
-        bias.setHostValue(static_cast<half>(100.0f), {0, 0, 0, 0, 0});
-        bias.setHostValue(static_cast<half>(15.0f), {0, 1, 0, 0, 0});
-        bias.markHostModified();
-
-        y.fillWithValue(static_cast<half>(-99.0f));
-
-        std::vector<hipdnnPluginDeviceBuffer_t> buffers = {
-            {spec.x.uid, x.rawDeviceData()},
-            {spec.w.uid, w.rawDeviceData()},
-            {spec.z.uid, z.rawDeviceData()},
-            {spec.bias.uid, bias.rawDeviceData()},
-            {spec.y.uid, y.rawDeviceData()},
-        };
-
-        ASSERT_NO_THROW(
-            plan.execute(*_handle, buffers.data(), static_cast<uint32_t>(buffers.size())));
-        ASSERT_EQ(hipStreamSynchronize(_handle->getStream()), hipSuccess);
-        y.markDeviceModified();
-        static_cast<void>(y.memory().hostData());
-
-        EXPECT_FLOAT_EQ(static_cast<float>(y.getHostValue({0, 0, 0, 0, 0})), expectedCh0);
-        EXPECT_FLOAT_EQ(static_cast<float>(y.getHostValue({0, 1, 0, 0, 0})), expectedCh1);
-    };
-
-    // Run sequentially on the same HipdnnMiopenHandle to prove MIOpen invoker cache does not
-    // stale-cache alpha2 across runs.
-    // Ch 0: conv=2, z=10, bias=100 -> alpha2=0.5 gives ReLU(2 + 5 + 100) = 107; alpha2=2.0 -> 122
-    // Ch 1: conv=1, z=-20, bias=15 -> alpha2=0.5 gives ReLU(1 - 10 + 15) = 6; alpha2=2.0 -> 0
-    buildAndRun(0.5, 107.0f, 6.0f);
-    buildAndRun(2.0, 122.0f, 0.0f);
+            std::vector<hipdnnPluginDeviceBuffer_t> buffers = {
+                {spec.x.uid, x.rawDeviceData()},
+                {spec.w.uid, w.rawDeviceData()},
+                {spec.z.uid, z.rawDeviceData()},
+                {spec.bias.uid, bias.rawDeviceData()},
+                {spec.y.uid, y.rawDeviceData()},
+            };
+            ASSERT_NO_THROW(
+                plan.execute(*_handle, buffers.data(), static_cast<uint32_t>(buffers.size())));
+            ASSERT_EQ(hipStreamSynchronize(_handle->getStream()), hipSuccess);
+            y.markDeviceModified();
+            static_cast<void>(y.memory().hostData());
+            // Each output channel sums 2 input channels * 2 * 2 kernel elements = 8, + z(2) + bias(3) = 13
+            for(int64_t c = 0; c < 4; ++c)
+            {
+                EXPECT_FLOAT_EQ(static_cast<float>(y.getHostValue({0, c, 0, 0, 0})), 13.0f);
+            }
+        }
+    }
 }

@@ -33,16 +33,20 @@ bool MiopenConvFwdBiasResAddActivPlanBuilder::isApplicable(
     const HipdnnMiopenHandle& handle,
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph) const
 {
-    if(!isGraphApplicable(opGraph))
+    if(opGraph.getGraph().is_override_shape_enabled())
     {
+        HIPDNN_PLUGIN_LOG_INFO(
+            "ConvFwdBiasResAddActiv plan builder does not support override shapes");
         return false;
     }
-
-    REJECT_IF_WORKAROUND_ISSUE_5409(handle);
 
     try
     {
         const auto config = conv_fwd_bias_res_add_activ_applicability::resolve(opGraph);
+        REJECT_IF_WORKAROUND_ISSUE_5409(handle);
+
+        // Static CK arch/dtype/groupCount checks assume CK plugins are enabled in MIOpen;
+        // a follow-up will delegate applicability once MIOpen adds a non-executing query API.
         const auto arch = hipdnn_plugin_sdk::getDeviceArch(handle.getStream());
         if(!conv_fwd_bias_res_add_activ_applicability::isArchAndDataTypeSupported(arch,
                                                                                   config.dataType))
@@ -88,8 +92,7 @@ void MiopenConvFwdBiasResAddActivPlanBuilder::buildPlan(
     HipdnnMiopenContext& executionContext) const
 {
     const auto config = conv_fwd_bias_res_add_activ_applicability::resolve(opGraph);
-    auto plan = std::make_unique<MiopenConvFwdBiasResAddActivPlan>(
-        config, executionContext.executionSettings());
+    auto plan = std::make_unique<MiopenConvFwdBiasResAddActivPlan>(config);
     executionContext.setPlan(std::move(plan));
 }
 
