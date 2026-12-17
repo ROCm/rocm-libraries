@@ -12,7 +12,7 @@ import test_halfplr_streamk_rejects as halfplr
 
 pytestmark = pytest.mark.unit
 _gp_gfx1250 = halfplr._gp_gfx1250
-_SEGMENT_CONFIG = Path(__file__).resolve().parents[1] / "common/gemm/gfx12/wave_tile_contiguous_a_gfx1250.yaml"
+_SEGMENT_CONFIG = Path(__file__).resolve().parents[1] / "common/gemm/gfx12/wave_tile_contiguous_gfx1250.yaml"
 _NVFP4_GROUP = 6
 _FP8_STORES_GROUP = 7
 _FP16_PADDING_GROUP = 8
