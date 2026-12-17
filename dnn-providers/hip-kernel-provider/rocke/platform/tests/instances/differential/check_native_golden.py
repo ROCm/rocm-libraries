@@ -11,7 +11,8 @@ checks Python against it. This runner checks the C++ side of every blessed
 config against the same hashes, on a host with no compiler and no engine
 source: the emitters are built with the engine and installed beside this
 file's test manifest. The two checks together hold C++ == Python for the
-configs rocke_differential_golden_ll checks; `golden/README.md` says which.
+families whose emitters are installed, at the configs
+rocke_differential_golden_ll checks; `golden/README.md` says which.
 
 Each emitter is given as FAMILY=PATH. Per family and flavor, every config
 the golden blesses must emit exactly that .ll, and every config it does not

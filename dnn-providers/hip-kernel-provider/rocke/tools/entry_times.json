@@ -151,10 +151,10 @@
         "rocke_xf32_bf16x3_lowering",
         "rocke_yield_rules"
       ],
-      "Linux gfx942 CI test job run in emulation (CI container image ghcr.io/rocm/no_rocm_image_ubuntu24_04; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of 32fb08ff939, but for comments, a blank line and these records, 2026-12-15: two runs of the four standard shards": [
+      "Linux gfx942 CI test job run in emulation (CI container image ghcr.io/rocm/no_rocm_image_ubuntu24_04; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of 32fb08ff939, but for comments, a blank line and the time records of this file, 2026-12-15: two runs of the four standard shards": [
         "rocke_library_gpu_pytest"
       ],
-      "Linux gfx942 CI test job run in emulation (CI container image ghcr.io/rocm/no_rocm_image_ubuntu24_04; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of b641adfac09, but for comments, a blank line, a test parameter written another way and these records, 2026-12-15: two runs of the four standard shards": [
+      "Linux gfx942 CI test job run in emulation (CI container image ghcr.io/rocm/no_rocm_image_ubuntu24_04; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of b641adfac09, but for comments, a blank line, a test parameter written another way and the time records of this file, 2026-12-15: two runs of the four standard shards": [
         "rocke_library_mla_pytest"
       ],
       "Linux local run, not a CI job, of the installed entries of the commit that records this source, 2026-12-17: three runs of the four standard shards one after another, each on 16 CPUs of a shared gfx90a host with no GPU use, in a venv of CI's test packages, compiling with ROCm 7.1.0's COMGR": [

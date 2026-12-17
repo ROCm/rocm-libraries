@@ -970,8 +970,8 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_dense_gfx950_strided_matches_packed.py",
         "its tiles between each body's smallest and largest are exhaustive: the "
         "pull-request entry deselects them (-m 'not exhaustive') and "
-        "rocke_library_attention_cpu_exhaustive_pytest, a comprehensive-tier entry "
-        "no CI job runs yet, runs them",
+        "rocke_library_attention_cpu_exhaustive_pytest, a comprehensive-tier entry, "
+        "runs them",
         _LIBRARY,
         node="test_strided_body_at_packed_strides_moves_the_packed_bytes",
     ),

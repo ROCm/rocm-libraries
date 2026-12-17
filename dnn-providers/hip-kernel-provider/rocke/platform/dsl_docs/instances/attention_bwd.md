@@ -145,7 +145,9 @@ pair (`library/tests/parity/attention_bwd_*_emit.{py,c}` and
   the differential golden that `rocke_differential_golden_ll` checks the Python
   emitters against, at every golden LLVM flavor. Both are standard-tier entries
   (not quick), so a Python builder that changes without its twin fails the
-  standard tier.
+  standard tier, unless it changes only blessed duplicates, which
+  `rocke_differential_golden_ll` leaves out
+  (`platform/tests/instances/differential/golden/README.md`).
 * `test_attention_bwd_ir_cpp_parity.py`: the C++ lowerer gives the Python
   `.ll` for every kernel the dispatcher can select (CPU, through the C++
   engine's shared library; the standard-tier entry

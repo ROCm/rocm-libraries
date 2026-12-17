@@ -1002,8 +1002,8 @@ follows `_ROCKE_INSTALLED_PYTEST` with `_ROCKE_INSTALLED_PYTEST_WORKERS` (`-p
 rocke.tests.ctest_workers --rocke-workers`, `platform/CMakeLists.txt`) and the
 entry's `WORKER_COUNT`, four when it gives none. The library entries whose
 tests spend most of their time on the CPU give
-`_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT`, eight on Linux; its comment in
-`library/tests/ctest_lists.cmake` says what showed that. The
+`_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT`; its comment in
+`library/tests/ctest_lists.cmake` gives its value and what showed it. The
 entry's process then starts up to that many pytest workers on its own command line,
 each with an equal share of the CPUs the process may use (its own block of them
 on Linux, and `OMP_NUM_THREADS` and the like lowered to the share), and exits
