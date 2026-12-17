@@ -29,6 +29,10 @@ _ALL_TYPES = {KDP_TYPE, UKD_TYPE} | _GENERIC_TYPES
 # Defined here rather than in pipeline.py because the loader enforces it and
 # pipeline.py imports from this module.
 KPACK_DIR_NAME = "kpack"
+# Top-level short directory prefix for flattened UHDs, relative to an arch shard
+# root. Reserved case-insensitively (same rationale as KPACK_DIR_NAME) so no
+# authored descriptor or sidecar can collide with packed `h/<short_id>/` output.
+UHD_SHORT_DIR_PREFIX = "h"
 # Every kernel_source kind a UKD may declare; _validate_ukd_fields rejects others.
 UKD_KINDS = ("hip", "rocke", "hsaco", "kpack", "embedded_source")
 
@@ -1432,6 +1436,11 @@ def _resolve_sidecar(desc, source_root, payload, require_dvc=False):
             f"{where} payload {payload} lands in the reserved '{KPACK_DIR_NAME}/' "
             "folder, where the per-arch archive is written"
         )
+    if dest.parts and dest.parts[0].lower() == UHD_SHORT_DIR_PREFIX:
+        raise HkpPackError(
+            f"{where} payload {payload} lands in the reserved "
+            f"'{UHD_SHORT_DIR_PREFIX}/' folder, where flattened UHDs are written"
+        )
     if not found:
         # A model tracked by a DVC pointer that was never pulled is not a bug in
         # the descriptor. Strict builds (release) still refuse it.
@@ -1655,6 +1664,12 @@ def load_flat_input(
                 f"authored folder '{KPACK_DIR_NAME}/' is reserved: it is where "
                 f"the per-arch archive is written, and every packed UKD's "
                 f"'library' resolves into it. Rename it "
+                f"(offending descriptor: {jp.relative_to(root)})"
+            )
+        if rel_dir.parts and rel_dir.parts[0].lower() == UHD_SHORT_DIR_PREFIX:
+            raise HkpPackError(
+                f"authored folder '{UHD_SHORT_DIR_PREFIX}/' is reserved: it is "
+                f"where flattened UHDs are written. Rename it "
                 f"(offending descriptor: {jp.relative_to(root)})"
             )
         desc = Descriptor(

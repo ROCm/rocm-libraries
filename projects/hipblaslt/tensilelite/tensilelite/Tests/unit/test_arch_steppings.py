@@ -3630,10 +3630,13 @@ def test_the_generators_build_for_the_architecture_the_device_reported(
     The gfx1250 case is the regression fence: naming the architecture must not
     change what an ordinary architecture builds."""
     out = tmp_path / "kernel.s"
+    # PREPEND, do not replace: the generator also imports rocisa, which an uninstalled
+    # tree supplies through the caller's PYTHONPATH. Erasing it hides rocisa from the child.
     env = dict(
         os.environ,
         ROCM_PATH=str(_rocmShimReporting(tmp_path, reported)),
-        PYTHONPATH=str(_TENSILELITE),
+        PYTHONPATH=os.pathsep.join(
+            p for p in (str(_TENSILELITE), os.environ.get("PYTHONPATH", "")) if p),
     )
 
     result = subprocess.run(
@@ -4370,7 +4373,7 @@ def test_streamk_fence_policy_keeps_completion_waits(gfx1250_cxx, mtype_nc):
     assert acquire.index("global_inv") < acquire.index("s_wait_loadcnt 0")
 
 
-@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+"])
+@pytest.mark.parametrize("spec", ["gfx1250:xnack+", "gfx1250-strict:xnack+", "gfx1251:xnack+"])
 def test_the_asan_xnack_mode_is_registered_as_a_spec_of_its_own(spec):
     """Nothing in Python writes these, which is exactly why they need pinning.
 

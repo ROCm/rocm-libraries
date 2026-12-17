@@ -315,6 +315,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         "quick_RMSNorm_Variant2.*"
         "quick_RMSNorm_Variant3.*"
         "quick_RMSNormBackward_Variant2.*"
+        "quick_PRelu_ForwardBackward.*"
         "quick_SdpaFwd_*.*"
         "quick_SdpaBackward_*.*"
         "-*DISABLED*"
@@ -458,6 +459,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # _hkp_mlops_graph_capture_engines serves, so each gets a graph-capture lane. An engine
     # added there needs a suite it serves in that filter, or its lane would select nothing.
     set(HKP_MLOPS_INGESTOR_ENGINES
+        prelu               PRelu              PRelu
         resample_fwd        ResampleFwd        ResampleFwd
         resample_bwd        ResampleBwd        ResampleBwd
         layernorm_fwd       LayernormFwd       Layernorm
@@ -470,7 +472,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     )
     set(_hkp_mlops_graph_capture_engines
         ResampleFwd ResampleBwd LayernormFwd LayernormBwd RmsNormFwd RmsNormBwd
-        BatchnormInference BatchnormTraining BatchnormBackward)
+        BatchnormInference BatchnormTraining BatchnormBackward PRelu)
     if(HIPDNN_ENABLE_KERNEL_INGESTOR AND TARGET hipdnn_integration_tests)
         set(_engines ${HKP_MLOPS_INGESTOR_ENGINES})
         while(_engines)
@@ -496,6 +498,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             list(JOIN _filter ":" _filter)
 
             set(_config "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_${_local}.toml")
+            set(_lane_environment ${TEST_ENVIRONMENT})
+            if(_local STREQUAL "PRelu")
+                # Keep the two-case lane intact when CI shards every GTest binary.
+                list(APPEND _lane_environment GTEST_TOTAL_SHARDS=1 GTEST_SHARD_INDEX=0)
+            endif()
             set(_category_args "")
             if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
                 list(APPEND _category_args
@@ -511,7 +518,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 INSTALL_SUBDIR hip_kernel_provider
                 TEST_CONFIG    ${_config}
                 GTEST_FILTER   "${_filter}"
-                ENVIRONMENT    ${TEST_ENVIRONMENT}
+                ENVIRONMENT    ${_lane_environment}
                 ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                 ${_category_args}
             )
