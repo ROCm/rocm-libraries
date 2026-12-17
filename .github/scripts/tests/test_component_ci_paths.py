@@ -183,9 +183,13 @@ class MiopenProseSelectionTest(unittest.TestCase):
 class HipdnnSuperbuildSelectionTest(unittest.TestCase):
     DOCS = {
         "projects/hipdnn/README.md",
+        "projects/hipdnn/backend/README.md",
+        "projects/hipdnn/frontend/include/README.rst",
         "projects/hipdnn/docs/user-guides/conceptual/architecture.rst",
+        "projects/hipdnn/docs/Doxyfile",
         "dnn-providers/hip-kernel-provider/README.md",
         "dnn-providers/hip-kernel-provider/docs/gfx950_conv_fwd/README.md",
+        "dnn-providers/hip-kernel-provider/docs/diagram.png",
     }
 
     def test_docs_only_change_skips_hipdnn_superbuild(self):
@@ -196,9 +200,14 @@ class HipdnnSuperbuildSelectionTest(unittest.TestCase):
         self.assertFalse(changed["hipdnn_superbuild"])
         self.assertTrue(changed["stinkytofu"])
 
+    def test_unrelated_repo_files_skip_hipdnn_superbuild(self):
+        changed = detect_changed_components({"README.md", "CMakeLists.txt"})
+        self.assertFalse(changed["hipdnn_superbuild"])
+
     def test_hipdnn_or_provider_source_runs_hipdnn_superbuild(self):
         for path in (
             "projects/hipdnn/backend/src/Backend.cpp",
+            "dnn-providers/CMakeLists.txt",
             "dnn-providers/hip-kernel-provider/src/HipKernelProvider.cpp",
             ".github/requirements-hipdnn-superbuild-ci.txt",
         ):
