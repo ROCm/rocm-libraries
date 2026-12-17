@@ -22,6 +22,7 @@
 #include <iosfwd>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -235,8 +236,14 @@ Route Dispatch(const char* entryPoint);
 bool EntryPointNameMatches(const char* entryPoint, const char* enclosingFunction);
 
 // Dispatch() plus a debug-build assertion that entryPoint is the enclosing
-// function's own name.
+// function's own name. When the resolved route is Route::Hipdnn, tracing is
+// deferred to ReportHipdnnRouteTrace() so cold stream-capture guards run before
+// any hipDNN backend probe.
 Route DispatchFromStub(const char* entryPoint, const char* enclosingFunction);
+
+// Emits the one-time route trace line for a Route::Hipdnn entry point using the
+// cached backend availability without triggering backend initialization.
+void ReportHipdnnRouteTrace(const char* entryPoint);
 
 } // namespace wrapper
 } // namespace miopen
@@ -290,7 +297,11 @@ Route DispatchFromStub(const char* entryPoint, const char* enclosingFunction);
                     return ::miopen::wrapper::hipdnn::RejectReentrantCall(#fn); \
                 ::miopen::wrapper::hipdnn::ClearForwardedFailure();             \
                 ::miopen::wrapper::LogForwardedCall(#fn);                       \
-                return (expr);                                                  \
+                const auto miopen_wrapper_status_ = (expr);                     \
+                static const bool miopen_wrapper_traced_ =                      \
+                    (::miopen::wrapper::ReportHipdnnRouteTrace(#fn), true);     \
+                std::ignore = miopen_wrapper_traced_;                           \
+                return miopen_wrapper_status_;                                  \
             }                                                                   \
         }                                                                       \
         catch(...)                                                              \

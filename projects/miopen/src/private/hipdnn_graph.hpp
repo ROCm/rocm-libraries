@@ -47,6 +47,10 @@ namespace hipdnn {
 // MIOPEN_LOG_LEVEL hides errors.
 bool IsAvailable();
 
+// Returns the cached result of IsAvailable() if the backend has already been
+// probed, or nullopt without loading hipDNN.
+std::optional<bool> CachedAvailability() noexcept;
+
 // Checks HIP stream capture before first-time hipDNN backend initialization so
 // a cold capture fails with miopenStatusUnsupportedOp instead of calling
 // fe::createHipdnnHandle() during capture. Returns nullopt when available.

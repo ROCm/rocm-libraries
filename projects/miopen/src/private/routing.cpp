@@ -416,26 +416,29 @@ ForwardingMode GetForwardingMode()
     return mode;
 }
 
-Route Dispatch(const char* entryPoint)
+namespace {
+
+Route DispatchImpl(const char* entryPoint, bool deferHipdnnTrace)
 {
     const ForwardingMode mode = GetForwardingMode();
 
     RouteDecision decision = ResolveRouteWithReason(
         mode, entryPoint, DefaultForwardingSet(), GetDisabledSet(), /*hipdnnAvailable=*/true);
 
-    // Once per entry point, not once per call: the dispatch macro caches the
-    // result, so this costs nothing in a hot loop. Only probe availability here
-    // when emitting the trace line; otherwise the forwarded call checks HIP
-    // stream capture before loading the backend so cold capture fails cleanly.
-    if(RouteTraceEnabled())
+    if(RouteTraceEnabled() && !(deferHipdnnTrace && decision.route == Route::Hipdnn))
     {
-        if(decision.reason == RouteReason::InForwardingSet && !hipdnn::IsAvailable())
+        if(decision.reason == RouteReason::InForwardingSet &&
+           !hipdnn::CachedAvailability().value_or(true))
             decision.reason = RouteReason::HipdnnUnavailable;
         ReportRouteDecision(entryPoint, mode, decision, std::cerr);
     }
 
     return decision.route;
 }
+
+} // namespace
+
+Route Dispatch(const char* entryPoint) { return DispatchImpl(entryPoint, false); }
 
 bool EntryPointNameMatches(const char* entryPoint, const char* enclosingFunction)
 {
@@ -451,7 +454,18 @@ Route DispatchFromStub(const char* entryPoint, const char* enclosingFunction)
     assert(EntryPointNameMatches(entryPoint, enclosingFunction) &&
            "MIOPEN_WRAPPER_DISPATCH was given a name other than the enclosing function's");
     std::ignore = enclosingFunction; // unused when NDEBUG is defined
-    return Dispatch(entryPoint);
+    return DispatchImpl(entryPoint, true);
+}
+
+void ReportHipdnnRouteTrace(const char* entryPoint)
+{
+    if(!RouteTraceEnabled())
+        return;
+    const ForwardingMode mode = GetForwardingMode();
+    const bool available      = hipdnn::CachedAvailability().value_or(true);
+    const RouteDecision decision{
+        Route::Hipdnn, available ? RouteReason::InForwardingSet : RouteReason::HipdnnUnavailable};
+    ReportRouteDecision(entryPoint, mode, decision, std::cerr);
 }
 
 } // namespace wrapper

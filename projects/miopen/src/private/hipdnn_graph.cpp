@@ -94,6 +94,7 @@ uint64_t NextHandleStateId()
 // in processes that never forwarded a call.
 std::atomic<bool> g_hasForwardingState{false};
 std::atomic<bool> g_backendInitialized{false};
+std::atomic<bool> g_backendAvailable{false};
 
 // Everything hipDNN needs that is tied to one MIOpen handle. Reusing one
 // workspace across calls is safe only because the calls are ordered under
@@ -790,10 +791,18 @@ bool IsAvailable()
             std::cerr << "[MIOpen] hipDNN forwarding is unavailable (if hipDNN gives no reason, "
                          "set HIPDNN_LOG_LEVEL=error): " +
                              error.get_message() + "\n";
+        g_backendAvailable.store(ok, std::memory_order_relaxed);
         g_backendInitialized.store(true, std::memory_order_release);
         return ok;
     }();
     return available;
+}
+
+std::optional<bool> CachedAvailability() noexcept
+{
+    if(!g_backendInitialized.load(std::memory_order_acquire))
+        return std::nullopt;
+    return g_backendAvailable.load(std::memory_order_relaxed);
 }
 
 std::optional<miopenStatus_t> EnsureAvailableForCall(miopenHandle_t handle)
