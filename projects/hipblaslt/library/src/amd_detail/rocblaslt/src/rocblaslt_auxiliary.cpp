@@ -4291,7 +4291,8 @@ std::optional<std::filesystem::path> rocblaslt_find_library_relative_path(
         return probeLibDir(*default_lib_dir);
     }
 
-    auto so_path       = std::filesystem::path(rocblaslt_internal_get_so_path()).parent_path();
+    const auto image_path    = std::filesystem::path(rocblaslt_internal_get_so_path());
+    const auto so_path       = image_path.parent_path();
     bool windows_style = false;
 #ifdef _WIN32
     windows_style = true;
@@ -4306,7 +4307,20 @@ std::optional<std::filesystem::path> rocblaslt_find_library_relative_path(
             return sibling;
     }
 
-    return probeLibDir(so_path);
+    if(auto p = probeLibDir(so_path))
+        return p;
+
+#ifdef HIPBLASLT_COVERAGE_EXE_LIB_DIR
+    // Coverage tests link the library objects into the executable. For an
+    // installed test, use the library directory relative to that executable.
+    // Keep the build-tree Tensile layout and the shared-library probes above.
+    std::error_code ec;
+    auto            executable = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if(!ec && std::filesystem::equivalent(image_path, executable, ec))
+        return probeLibDir(
+            (executable.parent_path() / HIPBLASLT_COVERAGE_EXE_LIB_DIR).lexically_normal());
+#endif
+    return std::nullopt;
 }
 
 void rocblaslt_log_error(const char* func, const char* var, const char* msg)

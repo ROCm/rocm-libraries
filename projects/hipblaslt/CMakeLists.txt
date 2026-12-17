@@ -1184,6 +1184,14 @@ if(ROCM_LIBS_SUPERBUILD OR NOT HIPBLASLT_IS_SUBPROJECT)
 endif()
 
 if(HIPBLASLT_ENABLE_COVERAGE)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # The installed coverage test contains the library's object files.
+        file(RELATIVE_PATH _hipblaslt_coverage_lib_dir
+            "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
+        target_compile_definitions(hipblaslt PRIVATE
+            "HIPBLASLT_COVERAGE_EXE_LIB_DIR=\"${_hipblaslt_coverage_lib_dir}\"")
+    endif()
+
     # HIP C++ compilation has separate host and device passes; ordinary C is host-only.
     # Keep each host selector paired with its flag so CMake does not de-duplicate it.
     target_compile_options(hipblaslt PRIVATE
