@@ -57,6 +57,7 @@
 #include <Tensile/DataTypes_BFloat6.hpp>
 #include <Tensile/DataTypes_Float4.hpp>
 #include <Tensile/DataTypes_Int4.hpp>
+#include <Tensile/DataTypes_ComplexLowPrecision.hpp>
 #include <Tensile/DataTypes_E8.hpp>
 #include <Tensile/DataTypes_E5M3.hpp>
 
@@ -107,6 +108,7 @@ namespace TensileLite
     private:
         static void registerAllTypeInfo();
         static void registerAllTypeInfoOnce();
+        static void registerThinOcpFpTypesWhenNoExtOcp();
 
         template <typename T>
         static void registerTypeInfo();
@@ -227,6 +229,16 @@ namespace TensileLite
     template <>
     struct TypeInfo<BFloat16>
         : public BaseTypeInfo<BFloat16, rocisa::DataType::BFloat16, 1, false, false>
+    {
+    };
+    template <>
+    struct TypeInfo<ComplexHalf>
+        : public BaseTypeInfo<ComplexHalf, rocisa::DataType::ComplexHalf, 1, true, false>
+    {
+    };
+    template <>
+    struct TypeInfo<ComplexBFloat16>
+        : public BaseTypeInfo<ComplexBFloat16, rocisa::DataType::ComplexBFloat16, 1, true, false>
     {
     };
 
