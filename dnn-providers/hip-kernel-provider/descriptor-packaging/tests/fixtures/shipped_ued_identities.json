@@ -1,5 +1,5 @@
 {
-  "description": "The id and name of every shipped UED under src/engines/kernel_ingestor_engine/descriptors, keyed by its path below that root, captured at develop 832f980ffa99 before the UEDs gained `operations`. test_shipped_ued_operations.py checks that tagging moved no id or name.",
+  "description": "The id and name of every shipped UED under src/engines/kernel_ingestor_engine/descriptors, keyed by its path below that root, captured before the UEDs gained `operations` (at develop 832f980ffa99; PReLU at develop 534812a81f54). test_shipped_ued_operations.py checks that tagging moved no id or name.",
   "engines": {
     "FlyDSL/rmsnorm/flydsl_rmsnorm.ued.json": {
       "id": "1b43b24d-3bfb-506c-b915-8607ec08d614",
@@ -68,6 +68,10 @@
     "HipMlops/layernorm_fwd/layernorm_fwd.ued.json": {
       "id": "fa25c852-31fa-4862-8766-0c4576e8b23f",
       "name": "hipkernel:LayernormFwd"
+    },
+    "HipMlops/prelu/prelu.ued.json": {
+      "id": "e8f454f8-b477-4402-998b-792efb3eff5b",
+      "name": "hipkernel:PRelu"
     },
     "HipMlops/resample_bwd/resample_bwd.ued.json": {
       "id": "b2b8b853-3c8d-49c1-b7fa-4900dacc3f3d",

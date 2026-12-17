@@ -94,6 +94,7 @@ ENGINE_OPERATIONS = {
     "hipkernel:ResampleFwd": ["resample"],
     "hipkernel:RmsNormBwd": ["rmsnorm_bwd"],
     "hipkernel:RmsNormFwd": ["rmsnorm"],
+    "hipkernel:PRelu": ["pointwise", "reduction"],
     "hipkernel:StandalonePointwise": ["pointwise"],
     "hipkernel:AttentionGeneralBwd": ["sdpa_bwd"],
     "hipkernel:Gfx1151WmmaAttention": ["sdpa"],

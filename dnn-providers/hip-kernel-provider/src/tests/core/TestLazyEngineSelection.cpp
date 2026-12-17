@@ -375,6 +375,94 @@ struct CorpusGraph
     flatbuffers::FlatBufferBuilder graph;
 };
 
+/// A composed PReLU graph in the shape hipkernel:PRelu matches (TestHipMlopsPreluPack.cpp),
+/// FLOAT storage over a 2x3x5x7 input with per-channel alpha. Forward is
+/// y = select(x, x * alpha, x > zero): three pointwise nodes. Backward is
+/// dx = select(dy, dy * alpha, x > zero) and dalpha = sum(select(zero, dy * x, x > zero)):
+/// five pointwise nodes and an ADD reduction.
+flatbuffers::FlatBufferBuilder buildPreluGraph(bool backward)
+{
+    using data_objects::DataType;
+    using data_objects::PointwiseMode;
+    constexpr int64_t X = 1;
+    constexpr int64_t ALPHA = 2;
+    constexpr int64_t ZERO = 3;
+    constexpr int64_t DY = 4;
+    constexpr int64_t Y = 5;
+    constexpr int64_t DX = 6;
+    constexpr int64_t DALPHA = 7;
+    constexpr int64_t MASK = 10;
+    const std::vector<int64_t> dims{2, 3, 5, 7};
+    const std::vector<int64_t> alphaDims{1, 3, 1, 1};
+    const std::vector<int64_t> scalarDims{1, 1, 1, 1};
+
+    data_objects::GraphT graph;
+    const auto addTensor
+        = [&](int64_t uid, const std::vector<int64_t>& tensorDims, bool isVirtual) {
+              auto tensor = std::make_unique<data_objects::TensorAttributesT>();
+              tensor->uid = uid;
+              tensor->data_type = uid == MASK ? DataType::BOOLEAN : DataType::FLOAT;
+              tensor->dims = tensorDims;
+              tensor->strides = hipdnn_data_sdk::utilities::generateStrides(tensorDims);
+              tensor->virtual_ = isVirtual;
+              graph.tensors.push_back(std::move(tensor));
+          };
+    const auto addNode = [&graph](auto attributes) {
+        auto node = std::make_unique<data_objects::NodeT>();
+        node->compute_data_type = DataType::FLOAT;
+        node->attributes.Set(std::move(attributes));
+        graph.nodes.push_back(std::move(node));
+    };
+    const auto pointwise = [&](PointwiseMode mode,
+                               int64_t in0,
+                               int64_t in1,
+                               int64_t out,
+                               std::optional<int64_t> mask = std::nullopt) {
+        data_objects::PointwiseAttributesT attributes;
+        attributes.operation = mode;
+        attributes.in_0_tensor_uid = in0;
+        attributes.in_1_tensor_uid = in1;
+        attributes.in_2_tensor_uid = mask;
+        attributes.out_0_tensor_uid = out;
+        addNode(std::move(attributes));
+        if(out >= MASK)
+        {
+            addTensor(out, dims, true);
+        }
+    };
+
+    addTensor(X, dims, false);
+    addTensor(ALPHA, alphaDims, false);
+    addTensor(ZERO, scalarDims, false);
+    pointwise(PointwiseMode::CMP_GT, X, ZERO, MASK);
+    if(backward)
+    {
+        addTensor(DY, dims, false);
+        addTensor(DX, dims, false);
+        addTensor(DALPHA, alphaDims, false);
+        pointwise(PointwiseMode::MUL, DY, ALPHA, 11);
+        pointwise(PointwiseMode::BINARY_SELECT, DY, 11, DX, MASK);
+        pointwise(PointwiseMode::MUL, DY, X, 12);
+        pointwise(PointwiseMode::BINARY_SELECT, ZERO, 12, 13, MASK);
+        data_objects::ReductionAttributesT reduction;
+        reduction.mode = data_objects::ReductionMode::ADD;
+        reduction.in_tensor_uid = 13;
+        reduction.out_tensor_uid = DALPHA;
+        reduction.is_deterministic = true;
+        addNode(std::move(reduction));
+    }
+    else
+    {
+        addTensor(Y, dims, false);
+        pointwise(PointwiseMode::MUL, X, ALPHA, 11);
+        pointwise(PointwiseMode::BINARY_SELECT, X, 11, Y, MASK);
+    }
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(data_objects::CreateGraph(builder, &graph));
+    return builder;
+}
+
 /// The graphs every shipped engine is asked about: each `NodeAttributes` arm the shipped
 /// engines serve, in the shapes and dtypes their own suites serve, the fused graphs of
 /// RFC 0028 § 7.1, and a family no ingestor engine claims.
@@ -450,6 +538,8 @@ std::vector<CorpusGraph> corpusGraphs()
     add("rmsnorm backward", test_graphs::createValidRMSNormBwdGraph());
     add("resample forward", test_graphs::createValidResampleFwdGraph());
     add("resample backward", test_graphs::createValidResampleBwdGraph());
+    add("prelu forward (composed pointwise)", buildPreluGraph(false));
+    add("prelu backward (composed pointwise + ADD reduction)", buildPreluGraph(true));
 
     // SDPA forward: the test SDK's graphs, then the default graph of each attention family.
     const std::vector<int64_t> sdpaDims{4, 8, 256, 128};
