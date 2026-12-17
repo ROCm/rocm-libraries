@@ -363,6 +363,10 @@ std::shared_ptr<const LazyRuntime::Ready> LazyRuntime::complete(int64_t engineId
         {
             declineConstruction(engineId, error.what());
         }
+        catch(...)
+        {
+            declineConstruction(engineId, "an exception of unknown type");
+        }
     });
     if(slot->constructionDeclined.load(std::memory_order_acquire))
     {
@@ -409,11 +413,18 @@ std::unique_ptr<LazyRuntime::Engine> LazyRuntime::buildEngine(int64_t engineId,
     auto* slot = slotOf(engineId);
     if(!slot->completionReported.exchange(true, std::memory_order_acq_rel))
     {
-        HIPDNN_PLUGIN_LOG_INFO("ingestor: engine '"
-                               << ready->engine.name << "' completed ("
-                               << (ready->trigger == CompletionTrigger::GRAPH ? "graph" : "by-id")
-                               << "): " << ready->files << " file(s), " << ready->kernels
-                               << " kernel(s)");
+        // The engine is built; a logging failure must neither discard it nor throw.
+        try
+        {
+            HIPDNN_PLUGIN_LOG_INFO(
+                "ingestor: engine '"
+                << ready->engine.name << "' completed ("
+                << (ready->trigger == CompletionTrigger::GRAPH ? "graph" : "by-id")
+                << "): " << ready->files << " file(s), " << ready->kernels << " kernel(s)");
+        }
+        catch(...) // NOLINT(bugprone-empty-catch)
+        {
+        }
     }
     return engine;
 }
@@ -425,12 +436,21 @@ void LazyRuntime::declineConstruction(int64_t engineId, const std::string& cause
     {
         return;
     }
-    const auto& name = _catalog.records()[_slotByEngineId.at(engineId)].name;
-    HIPDNN_PLUGIN_LOG_ERROR("ingestor: engine '"
-                            << name
-                            << "' declined at completion: its engine failed to construct: " << cause
-                            << "; it declines every request until the plugin library is loaded "
-                               "again");
+    // The decline is already recorded; logging must not throw out of complete() or
+    // buildEngine().
+    try
+    {
+        const auto& name = _catalog.records()[_slotByEngineId.at(engineId)].name;
+        HIPDNN_PLUGIN_LOG_ERROR("ingestor: engine '"
+                                << name
+                                << "' declined at completion: its engine failed to construct: "
+                                << cause
+                                << "; it declines every request until the plugin library is "
+                                   "loaded again");
+    }
+    catch(...) // NOLINT(bugprone-empty-catch)
+    {
+    }
 }
 
 bool LazyRuntime::constructionDeclined(int64_t engineId) const
