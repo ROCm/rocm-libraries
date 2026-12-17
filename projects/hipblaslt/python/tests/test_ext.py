@@ -644,3 +644,29 @@ def test_a_failed_check_clears_the_recorded_workspace(handle):
             handle, p.desc, 1.0, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
         )
     assert r.algo.checked_workspace is None
+
+
+@pytest.mark.gpu
+def test_an_emulated_fixedpoint_recommendation_is_refused_at_another_size(handle):
+    # matmulIsAlgoSupported checks the native kernel, not fixed-point emulation's size-dependent
+    # workspace, so a heuristic result for one size mustn't run at another.
+    small = Problem(
+        np.float32,
+        16,
+        16,
+        16,
+        seed=1,
+        compute=c.ComputeType.COMPUTE_32F_EMULATED_FIXEDPOINT,
+    )
+    big = Problem(
+        np.float32,
+        32,
+        16,
+        16,
+        seed=1,
+        compute=c.ComputeType.COMPUTE_32F_EMULATED_FIXEDPOINT,
+    )
+    results = small.heuristic(handle)
+    assert results, "no COMPUTE_32F_EMULATED_FIXEDPOINT recommendation"
+    with pytest.raises(ValueError, match="A's rows has changed since"):
+        big.run(handle, results[0])

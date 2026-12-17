@@ -737,21 +737,22 @@ namespace
             need = result.workspace_size;
         else if(status == HIPBLAS_STATUS_INVALID_VALUE)
             throw nb::value_error("matmul: this solution doesn't support this problem");
-        else if(status == HIPBLAS_STATUS_NOT_SUPPORTED)
+        else if(status == HIPBLAS_STATUS_NOT_SUPPORTED && !result.algo.heuristic_rank)
             throw nb::value_error(
                 "matmul: hipBLASLt can't check a listed solution against this problem (it refuses "
                 "ROW-order operands, for example); use one heuristic() recommends");
         else
             check_status(status, "hipblaslt_ext::matmulIsAlgoSupported");
-        // With fixed-point emulation, the heuristic reports the emulation's workspace, which can be
-        // more than the native kernel's that matmulIsAlgoSupported reports; a smaller buffer
-        // would make the launch fall back to the native kernel.
-        if(result.algo.heuristic_rank
-           && (desc.compute_type() == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT
-               || desc.compute_type() == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT))
+        // With fixed-point emulation, the heuristic reports the emulation's workspace for its own
+        // sizes, which can be more than the native kernel's that matmulIsAlgoSupported reports; a
+        // smaller buffer would make the launch fall back to the native kernel.
+        bool emulated = desc.compute_type() == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT
+                        || desc.compute_type() == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT;
+        if(result.algo.heuristic_rank && emulated)
             need = std::max(need, result.workspace_size);
-        // In the two fallbacks above, nothing has checked this solution at these sizes.
-        if(now && status != HIPBLAS_STATUS_SUCCESS)
+        // In the two fallbacks above, and for fixed-point emulation (whose workspace comes from
+        // the heuristic's sizes rather than matmulIsAlgoSupported), sizes must still match.
+        if(now && (status != HIPBLAS_STATUS_SUCCESS || emulated))
             check_problem(*result.problem, *now, true);
         size_t have = workspace ? workspace->nbytes() : 0;
         if(have < need)
