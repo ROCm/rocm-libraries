@@ -1092,7 +1092,9 @@ if(ROCKE_INSTALL_TESTS)
 
     # The C++ side of the same golden: the parity emitters built and installed
     # by tests/cmake/NativeGoldenTests.cmake, checked against the hashes the
-    # Python reference is checked against above. Both passing means C++ == Python.
+    # Python reference is checked against above. Both passing means C++ == Python
+    # for the configs rocke_differential_golden_ll checks
+    # (tests/instances/differential/golden/README.md says which).
     get_property(_ROCKE_NATIVE_GOLDEN_EMITTERS GLOBAL PROPERTY ROCKE_INSTALL_NATIVE_GOLDEN_EMITTERS)
     rocke_registers_installed_entry(_rocke_registered rocke_native_golden_ll)
     if(_ROCKE_NATIVE_GOLDEN_EMITTERS AND _rocke_registered)
