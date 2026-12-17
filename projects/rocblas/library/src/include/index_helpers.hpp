@@ -93,7 +93,7 @@ __forceinline__ __device__ __host__ void
     rocblas_packed_triangle_upper_coords(int64_t idx, I& row, I& col)
 {
     using U = std::make_unsigned_t<I>;
-    I c     = I((sqrt(8 * double(idx) + 1) - 1) / 2);
+    I c     = I((sqrt(8 * idx + 1) - 1) / 2);
     row     = I(idx - rocblas_packed_triangle_column_start(c, U(c) + 1));
     col     = c;
 }
