@@ -3776,43 +3776,48 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     ck_tile::identity{},
                     ck_tile::identity{},
                     oacc_element_func);
-                if(!(p_drop > 0))
+                // MX fp4 keeps the stock tolerance, so it skips these references.
+                if constexpr(derived_check)
                 {
-                    auto v_abs = v_host_ref2;
-                    v_abs.ForEach([&](auto& self, auto i) { self(i) = std::abs(self(i)); });
-                    ck_tile::reference_batched_gemm<SMPLComputeDataType,
-                                                    OaccDataType,
-                                                    OaccDataType,
-                                                    OaccDataType>(
-                        p_host_ref_f32, v_abs, absmag_ref);
-                    have_absmag = true;
-                    // Subnormal fp8 P errs ~100%, which u_p*c misses when the dominant V is ~0.
-                    ck_tile::HostTensor<SMPLComputeDataType> p_tiny(p_host_ref_f32.get_lengths());
-                    for(ck_tile::index_t h = 0; h < nhead; ++h)
+                    if(!(p_drop > 0))
                     {
-                        for(ck_tile::index_t i = 0; i < real_seqlen_q; ++i)
+                        auto v_abs = v_host_ref2;
+                        v_abs.ForEach([&](auto& self, auto i) { self(i) = std::abs(self(i)); });
+                        ck_tile::reference_batched_gemm<SMPLComputeDataType,
+                                                        OaccDataType,
+                                                        OaccDataType,
+                                                        OaccDataType>(
+                            p_host_ref_f32, v_abs, absmag_ref);
+                        have_absmag = true;
+                        // Subnormal fp8 P errs ~100%, which u_p*c misses when the dominant V is ~0.
+                        ck_tile::HostTensor<SMPLComputeDataType> p_tiny(
+                            p_host_ref_f32.get_lengths());
+                        for(ck_tile::index_t h = 0; h < nhead; ++h)
                         {
-                            SMPLComputeDataType p_max = 0;
-                            for(ck_tile::index_t j = 0; j < real_seqlen_k; ++j)
-                                p_max = std::max(p_max, p_host_ref_f32(h, i, j));
-                            for(ck_tile::index_t j = 0; j < real_seqlen_k; ++j)
+                            for(ck_tile::index_t i = 0; i < real_seqlen_q; ++i)
                             {
-                                const bool tiny = !std::isinf(masked_s_host_ref(h, i, j)) &&
-                                                  p_host_ref_f32(h, i, j) < 0x1p-13f * p_max;
-                                p_tiny(h, i, j) = tiny ? p_max : SMPLComputeDataType{0};
+                                SMPLComputeDataType p_max = 0;
+                                for(ck_tile::index_t j = 0; j < real_seqlen_k; ++j)
+                                    p_max = std::max(p_max, p_host_ref_f32(h, i, j));
+                                for(ck_tile::index_t j = 0; j < real_seqlen_k; ++j)
+                                {
+                                    const bool tiny = !std::isinf(masked_s_host_ref(h, i, j)) &&
+                                                      p_host_ref_f32(h, i, j) < 0x1p-13f * p_max;
+                                    p_tiny(h, i, j) = tiny ? p_max : SMPLComputeDataType{0};
+                                }
                             }
                         }
+                        ck_tile::reference_batched_gemm<SMPLComputeDataType,
+                                                        OaccDataType,
+                                                        OaccDataType,
+                                                        OaccDataType>(p_tiny,
+                                                                      v_abs,
+                                                                      absfloor_ref,
+                                                                      ck_tile::identity{},
+                                                                      ck_tile::identity{},
+                                                                      ck_tile::scales{0x1p-16f});
+                        have_absfloor = true;
                     }
-                    ck_tile::reference_batched_gemm<SMPLComputeDataType,
-                                                    OaccDataType,
-                                                    OaccDataType,
-                                                    OaccDataType>(p_tiny,
-                                                                  v_abs,
-                                                                  absfloor_ref,
-                                                                  ck_tile::identity{},
-                                                                  ck_tile::identity{},
-                                                                  ck_tile::scales{0x1p-16f});
-                    have_absfloor = true;
                 }
             }
             else if(qscale.type == quant_scale_enum::blockscale)
@@ -4084,12 +4089,16 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     const double alpha_rows = static_cast<double>(
                         mask.type == mask_enum::no_mask ? real_seqlen_q
                                                         : std::min(real_seqlen_q, real_seqlen_k));
-                    // qr_tdm_sched rounds P stochastically, so at most 16 rows take the wider k=3.
-                    const bool stochastic_p =
-                        (qscale.type == quant_scale_enum::pertensor ||
-                         qscale.type == quant_scale_enum::perhead ||
-                         qscale.type == quant_scale_enum::blockscale) &&
-                        selected_kernel_name->find("_qr_tdm_sched_") != std::string::npos;
+                    // Stochastic P (MX: D64 without LSE or a sink) gives at most 16 rows k=3.
+                    const std::string& kn   = *selected_kernel_name;
+                    const bool stochastic_p = (qscale.type == quant_scale_enum::pertensor ||
+                                               qscale.type == quant_scale_enum::perhead ||
+                                               qscale.type == quant_scale_enum::blockscale ||
+                                               (qscale.type == quant_scale_enum::mx &&
+                                                kn.find("fmha_fwd_d64_") != std::string::npos &&
+                                                kn.find("_nlse_") != std::string::npos &&
+                                                kn.find("_nsink") != std::string::npos)) &&
+                                              kn.find("_qr_tdm_sched_") != std::string::npos;
                     const double alpha_k = stochastic_p && alpha_rows <= 16 ? 3 : 2;
                     const double alpha_tol =
                         alpha_k * std::sqrt(u_p * u_p / (12 * alpha_rows) +
