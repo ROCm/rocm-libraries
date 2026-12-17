@@ -481,13 +481,16 @@ namespace rocalution
         residual->ScaleAdd(static_cast<ValueType>(-1), rhs);
         const double norm = std::abs(this->Norm_(*residual));
 
-        // Amax can skip NaNs. Only pay for another reduction on apparent Linf
-        // convergence. A sum of finite magnitudes can overflow, but cannot be NaN.
+        // Amax can report zero for an all-NaN residual. Check that case even
+        // before the minimum so we don't pass NaNs back to the preconditioner.
+        // For nonzero norms only check apparent convergence.
         const IterationControl& control = this->iter_ctrl_;
         if(this->res_norm_type_ == 3
-           && control.GetIterationCount() + pending >= control.GetMinimumIterations()
-           && control.ConvergenceStatus(norm) != 0)
+           && (norm == 0
+               || (control.GetIterationCount() + pending >= control.GetMinimumIterations()
+                   && control.ConvergenceStatus(norm) != 0)))
         {
+            // A sum of finite magnitudes can overflow, but cannot be NaN.
             const double sum = std::abs(residual->Asum());
             if(std::isnan(sum))
             {

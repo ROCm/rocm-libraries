@@ -3419,8 +3419,10 @@ TYPED_TEST(solvers, gmres_and_fgmres_retry_a_partial_backsolve_with_the_original
 TYPED_TEST(solvers, bicgstab_and_qmrcgstab_reject_an_overflowing_alpha)
 {
     using T = typename TypeParam::value_type;
-    // x = (0,8) solves the system, but alpha = 64 / (8 * min) overflows.
-    auto A = this->make(from_dense(2, 2, Vec<T>{std::numeric_limits<T>::min() / 8, 1, 1, 0}));
+    // Both dot products are normal even on backends that flush subnormals
+    // to zero, but alpha = 64 / (16 * d) overflows.
+    const T d = std::numeric_limits<T>::min();
+    auto    A = this->make(from_dense(2, 2, Vec<T>{0, 1, 1, 0}));
     for(const Method<T>& m : {method<BiCGStab<T>>("BiCGStab"), method<QMRCGStab<T>>("QMRCGStab")})
     {
         for(bool precond : {false, true})
@@ -3431,7 +3433,7 @@ TYPED_TEST(solvers, bicgstab_and_qmrcgstab_reject_an_overflowing_alpha)
             auto          solver = m.make();
             solver->Init(0, 1e-6, 1e8, 60);
             set_up(*solver, m, *A, precond ? &identity : nullptr);
-            const Outcome<T> out = solve(*solver, *A, {8, 0}, {0, 0});
+            const Outcome<T> out = solve_reporting(*solver, *A, {8, d}, "alpha");
             EXPECT_EQ(out.x, Vec<T>(2, 0));
             EXPECT_EQ(out.iterations, 0);
             EXPECT_EQ(out.status, 0);
@@ -3548,6 +3550,51 @@ TYPED_TEST(solvers, qmrcgstab_continues_when_the_true_residual_rejects_the_estim
             EXPECT_NEAR(out.x[0] * a / b, 2, tol<T>());
             EXPECT_NEAR(out.x[1] * a / b, -1, tol<T>());
             EXPECT_LE(out.residual / b, tol<T>());
+        }
+    }
+}
+
+TYPED_TEST(solvers, qmrcgstab_counts_rejected_convergence_checks_until_the_iteration_limit)
+{
+    using T = typename TypeParam::value_type;
+    // A x0 = e5. Four distinct diagonal entries in the residual subspace
+    // keep all three steps clear of exact breakdown.
+    Csr<T> ref(5);
+    for(int i = 0; i < 4; ++i)
+    {
+        ref.add(i, i + 1);
+        ref.add(4, -(i + 1));
+        ref.end_row();
+    }
+    ref.add(4, 1);
+    ref.end_row();
+    CountingMatrix<T> A;
+    A.CloneFrom(*this->make(ref));
+
+    // Each estimate is below tolerance, but the updates round away at x = 1.
+    const T      d = std::numeric_limits<T>::epsilon() / 32;
+    const Vec<T> b = {d, d, d, d, 1};
+    const Vec<T> x0(5, 1);
+    for(bool precond : {false, true})
+    {
+        SCOPED_TRACE(precond);
+        CopySolver<T> identity;
+        QMRCGStab<T>  solver;
+        solver.Init(0, 0.25, 1e8, 3);
+        solver.RecordResidualHistory();
+        set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), A, precond ? &identity : nullptr);
+        A.applications       = 0;
+        const Outcome<T> out = solve(solver, A, b, x0);
+        EXPECT_EQ(out.x, x0);
+        EXPECT_EQ(out.status, 4);
+        EXPECT_EQ(out.iterations, 3);
+        EXPECT_EQ(out.residual, 2 * d);
+        EXPECT_EQ(A.applications, 10); // Initial Ax, then Ap, Ar and confirming Ax per step.
+        const auto history = recorded_residuals(solver);
+        ASSERT_EQ(history.size(), 4u);
+        for(double residual : history)
+        {
+            EXPECT_NEAR(residual / (2 * d), 1, 1e-6);
         }
     }
 }
@@ -3935,7 +3982,7 @@ TYPED_TEST(solvers, fixed_point_reports_the_last_update_at_the_iteration_limit)
     }
 }
 
-TYPED_TEST(solver_breakdown, linf_checks_for_nan_only_when_convergence_is_possible)
+TYPED_TEST(solver_breakdown, linf_skips_extra_reductions_for_nonzero_norms_before_the_minimum)
 {
     using T = typename TypeParam::value_type;
     struct CountingVector : Vector<T>
@@ -3989,24 +4036,53 @@ TYPED_TEST(solver_breakdown, linf_checks_for_nan_only_when_convergence_is_possib
 
 TYPED_TEST(solvers, fixed_point_does_not_accept_a_nan_residual_in_the_infinity_norm)
 {
-    using T         = typename TypeParam::value_type;
-    const T       d = std::numeric_limits<T>::min();
-    auto          A = this->make(from_dense(2, 2, Vec<T>{d, -1, -1, d}));
-    auto          b = make_local_vector(*A, Vec<T>{8, 8});
-    auto          x = make_local_vector(*A, Vec<T>{0, 0});
-    Jacobi<T>     jacobi;
-    FixedPoint<T> solver;
-    solver.Init(0, 0, 1e8, 1);
-    solver.SetResidualNorm(3);
-    set_up(solver, fixed_point<T>(), *A, &jacobi);
+    using T = typename TypeParam::value_type;
+    struct CountingJacobi : Jacobi<T>
+    {
+        int  calls = 0;
+        void Solve(const Vector<T>& rhs, Vector<T>* x) override
+        {
+            ++calls;
+            Jacobi<T>::Solve(rhs, x);
+        }
+    };
 
-    // Jacobi overflows both entries, so A x contains Inf - Inf.
-    solver.Solve(*b, x.get());
-    EXPECT_EQ(solver.GetSolverStatus(), 0);
-    EXPECT_FALSE(std::isfinite(solver.GetCurrentResidual()));
-    solver.SolveZeroSol(*b, x.get());
-    EXPECT_EQ(solver.GetSolverStatus(), 0);
-    EXPECT_FALSE(std::isfinite(solver.GetCurrentResidual()));
+    auto check = [&](const Csr<T>& ref, const Vec<T>& rhs, int minimum) {
+        SCOPED_TRACE(minimum);
+        auto           A = this->make(ref);
+        auto           b = make_local_vector(*A, rhs);
+        auto           x = make_local_vector(*A, Vec<T>(rhs.size(), 0));
+        CountingJacobi jacobi;
+        FixedPoint<T>  solver;
+        solver.Init(0, 0.25, 1e8, minimum, std::max(1, minimum));
+        solver.SetRelaxation(0.5);
+        solver.SetResidualNorm(3);
+        set_up(solver, fixed_point<T>(), *A, &jacobi);
+
+        solver.Solve(*b, x.get());
+        EXPECT_EQ(solver.GetSolverStatus(), 0);
+        EXPECT_EQ(solver.GetIterationCount(), 1);
+        EXPECT_TRUE(std::isnan(solver.GetCurrentResidual()));
+        EXPECT_EQ(jacobi.calls, 1);
+        jacobi.calls = 0;
+        solver.SolveZeroSol(*b, x.get());
+        EXPECT_EQ(solver.GetSolverStatus(), 0);
+        EXPECT_EQ(solver.GetIterationCount(), 1);
+        EXPECT_TRUE(std::isnan(solver.GetCurrentResidual()));
+        EXPECT_EQ(jacobi.calls, 1);
+    };
+
+    // Jacobi overflows both entries, so A x contains Inf - Inf. Amax can
+    // report zero, but even below the minimum we must not take another step.
+    const T d = std::numeric_limits<T>::min();
+    for(int minimum : {0, 1, 2})
+    {
+        check(from_dense(2, 2, Vec<T>{d, -1, -1, d}), {8, 8}, minimum);
+    }
+
+    // With a finite third component Amax can report 1 instead of zero.
+    // The first update must already check for NaNs when the minimum is one.
+    check(from_dense(3, 3, Vec<T>{d, -1, 0, -1, d, 0, 0, 0, 1}), {8, 8, 2}, 1);
 }
 
 TYPED_TEST(solvers, fixed_point_solve_zero_sol_returns_zero_when_it_does_not_iterate)
