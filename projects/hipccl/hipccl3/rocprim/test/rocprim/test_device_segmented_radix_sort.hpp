@@ -33,6 +33,7 @@
 #include "test_utils.hpp"
 #include "test_utils_assertions.hpp"
 #include "test_utils_data_generation.hpp"
+#include "test_utils_memory_check.hpp"
 #include "test_utils_sort_checker.hpp"
 #include "test_utils_sort_comparator.hpp"
 
@@ -353,6 +354,9 @@ struct config_radix_bits<Config, std::void_t<decltype(Config::radix_bits)>>
 template<typename TestFixture>
 inline void sort_keys_large_segments()
 {
+    GTEST_SKIP_ASAN();
+    GTEST_SKIP_VALGRIND();
+
     int device_id = test_common_utils::obtain_device_from_ctest();
     SCOPED_TRACE(testing::Message() << "with device_id= " << device_id);
     HIP_CHECK(hipSetDevice(device_id));
@@ -382,12 +386,6 @@ inline void sort_keys_large_segments()
 
     using offset_type = size_t;
 
-    hipStream_t stream = 0;
-    if(use_graphs)
-    {
-        HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
-    }
-
     constexpr size_t size           = uint_max + 1;
     constexpr size_t segments_count = 1;
     constexpr size_t offsets_count  = segments_count + 1;
@@ -398,6 +396,18 @@ inline void sort_keys_large_segments()
     SCOPED_TRACE(testing::Message() << "with size= " << size);
     SCOPED_TRACE(testing::Message()
                  << "with sorted bits= [" << start_bit << ", " << sort_end_bit << ")");
+
+    test_utils::MemCheck memcheck;
+    if(!memcheck.alloc_device<key_type>(3 * size))
+    {
+        GTEST_SKIP() << "Not enough device memory for size = " << size;
+    }
+
+    hipStream_t stream = 0;
+    if(use_graphs)
+    {
+        HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+    }
 
     for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
     {
@@ -476,6 +486,10 @@ inline void sort_keys_large_segments()
             },
             stream,
             use_graphs);
+        if(::testing::Test::IsSkipped())
+        {
+            break; // not return, so the graph stream is still destroyed after the loop
+        }
 
         bool all_blocks_sorted = true;
         for(size_t s = 0; s < segments_count; ++s)
@@ -498,6 +512,9 @@ inline void sort_keys_large_segments()
 template<typename TestFixture>
 inline void sort_keys_large_offsets()
 {
+    GTEST_SKIP_ASAN();
+    GTEST_SKIP_VALGRIND();
+
     int device_id = test_common_utils::obtain_device_from_ctest();
     SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
     HIP_CHECK(hipSetDevice(device_id));
@@ -530,6 +547,12 @@ inline void sort_keys_large_offsets()
 
     SCOPED_TRACE(testing::Message() << "with size = " << size);
     SCOPED_TRACE(testing::Message() << "with first_offset = " << first_offset);
+
+    test_utils::MemCheck memcheck;
+    if(!memcheck.alloc_device<key_type>(3 * size))
+    {
+        GTEST_SKIP() << "Not enough device memory for size = " << size;
+    }
 
     common::device_ptr<key_type>    d_keys_input;
     common::device_ptr<key_type>    d_keys_output;
@@ -624,6 +647,9 @@ inline void sort_keys_large_offsets()
 template<typename TestFixture>
 inline void sort_keys_large_digit_counts()
 {
+    GTEST_SKIP_ASAN();
+    GTEST_SKIP_VALGRIND();
+
     int device_id = test_common_utils::obtain_device_from_ctest();
     SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
     HIP_CHECK(hipSetDevice(device_id));
@@ -651,6 +677,12 @@ inline void sort_keys_large_digit_counts()
     constexpr size_t tile_size      = size_t{1} << 20;
 
     SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+    test_utils::MemCheck memcheck;
+    if(!memcheck.alloc_device<key_type>(3 * size))
+    {
+        GTEST_SKIP() << "Not enough device memory for size = " << size;
+    }
 
     const std::vector<offset_type> offsets = {0, size};
 
