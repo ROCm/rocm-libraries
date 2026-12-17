@@ -3,7 +3,7 @@
 """rocke.tests.collect_named_paths collects only the test files the command
 line names, or that sit below a directory it names: the run collects the same
 tests, and pytest makes no module collector for any other test file of their
-package.
+package. A --pyargs run, which names modules, is left to pytest.
 
 Each case runs pytest over a small package it writes, whose conftest logs the
 module collectors pytest makes (``pytest_pycollect_makemodule``).
@@ -131,3 +131,17 @@ def test_a_run_that_names_no_path_keeps_what_pytest_collects_by_default(tmp_path
         ]
     )
     assert modules == ["test_d.py"]
+
+
+def test_a_pyargs_run_collects_what_pytest_collects(tmp_path):
+    """Read as a path, the dotted name of a sub-package names no file or
+    directory, so every test file below it would be ignored."""
+    _write_package(tmp_path)
+    arguments = ("--pyargs", "package.sub")
+    without, _ = _collect(tmp_path, *arguments, plugin=False)
+    named, _ = _collect(tmp_path, *arguments, plugin=True)
+    assert (
+        named
+        == without
+        == ["package/sub/test_d.py::test_x", "package/sub/test_d.py::test_y"]
+    )
