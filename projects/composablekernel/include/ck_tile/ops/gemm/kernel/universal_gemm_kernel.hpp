@@ -722,6 +722,21 @@ struct UniversalGemmKernel
     }
 
     private:
+    // Check the view after any rebasing. Tensor offsets count logical elements before
+    // packing, while buffer offsets count bytes. Both must fit in signed 32 bits.
+    template <typename Layout, typename DataType>
+    CK_TILE_HOST static bool IsLargeTensor(index_t rows, index_t cols, index_t stride)
+    {
+        constexpr size_t SizeLimit  = size_t{1} << 31;
+        constexpr size_t PackedSize = numeric_traits<remove_cvref_t<DataType>>::PackedSize;
+        constexpr bool RowMajor =
+            std::is_same_v<tensor_layout::gemm::RowMajor, remove_cvref_t<Layout>>;
+        const size_t n     = static_cast<size_t>(RowMajor ? rows : cols);
+        const size_t elems = n * static_cast<size_t>(stride);
+        const size_t bytes = elems * sizeof(DataType) / PackedSize;
+        return std::max(elems, bytes) >= SizeLimit;
+    }
+
     CK_TILE_HOST static bool RejectTdm(const char* op_name, const char* reason)
     {
         if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
@@ -823,37 +838,13 @@ struct UniversalGemmKernel
                 return false;
             }
         }
-        // A tensor view whose extent reaches 2^31 elements or 2^31 bytes overflows the 32-bit
-        // offset arithmetic: tensor_view offsets count logical elements in index_t and divide by
-        // PackedSize only afterwards, and buffer addressing counts bytes, so a packed type such
-        // as pk_fp4 wraps at half the byte limit. Only the 64-bit global load/store path can
-        // address such a view, so without that path the argument must be rejected rather than
-        // silently producing wrong results.
-        //
+        // Check the extent of each 32-bit view after any per-tile rebasing.
         // This precedes the skipCheckValidLaunchParams short-circuit below. That opt-out exists
         // for pipelines that bound-clip on real descriptor extents (TDM), so the divisibility
         // and vector-alignment checks do not apply to them; it is not an opt-out from memory
         // safety. Skipping this one lets a TDM pipeline form a wrapped global address and fault.
         if constexpr(!UseLargeTensorGlobalLoad())
         {
-            auto is_large_tensor = [](auto layout,
-                                      index_t rows,
-                                      index_t cols,
-                                      index_t stride,
-                                      auto data_type) {
-                constexpr size_t SizeLimit = (size_t{1} << 31);
-                constexpr size_t PackedSize =
-                    ck_tile::numeric_traits<remove_cvref_t<decltype(data_type)>>::PackedSize;
-
-                const size_t n =
-                    std::is_same_v<tensor_layout::gemm::RowMajor, remove_cvref_t<decltype(layout)>>
-                        ? static_cast<size_t>(rows)
-                        : static_cast<size_t>(cols);
-                const size_t elems = n * static_cast<size_t>(stride);
-                const size_t bytes = elems * sizeof(data_type) / PackedSize;
-                return std::max(elems, bytes) >= SizeLimit;
-            };
-
             // A and E are addressed through descriptors a derived kernel may restrict to a
             // single M tile, and B through ones it may restrict to a single N tile; D is not, so
             // it is checked against the full kargs.M and kargs.N below.
@@ -866,27 +857,26 @@ struct UniversalGemmKernel
                 static_for<0, NumATensor, 1>{}([&](auto i) {
                     using AiLayout   = remove_cvref_t<std::tuple_element_t<i.value, AsLayout>>;
                     using AiDataType = remove_cvref_t<std::tuple_element_t<i.value, AsDataType>>;
-                    r                = r || is_large_tensor(
-                                 AiLayout{}, m_extent, kargs.K, kargs.stride_As[i], AiDataType{});
+                    r                = r ||
+                        IsLargeTensor<AiLayout, AiDataType>(m_extent, kargs.K, kargs.stride_As[i]);
                 });
                 static_for<0, NumBTensor, 1>{}([&](auto i) {
                     using BiLayout   = remove_cvref_t<std::tuple_element_t<i.value, BsLayout>>;
                     using BiDataType = remove_cvref_t<std::tuple_element_t<i.value, BsDataType>>;
-                    r                = r || is_large_tensor(
-                                 BiLayout{}, kargs.K, n_extent, kargs.stride_Bs[i], BiDataType{});
+                    r                = r ||
+                        IsLargeTensor<BiLayout, BiDataType>(kargs.K, n_extent, kargs.stride_Bs[i]);
                 });
                 static_for<0, NumDTensor, 1>{}([&](auto i) {
                     using DiLayout   = remove_cvref_t<std::tuple_element_t<i.value, DsLayout>>;
                     using DiDataType = remove_cvref_t<std::tuple_element_t<i.value, DsDataType>>;
-                    r                = r || is_large_tensor(
-                                 DiLayout{}, kargs.M, kargs.N, kargs.stride_Ds[i], DiDataType{});
+                    r                = r ||
+                        IsLargeTensor<DiLayout, DiDataType>(kargs.M, kargs.N, kargs.stride_Ds[i]);
                 });
                 // An epilogue that rebases E per tile (TdmEpilogue with kRebasesE) stores any E
                 // size; the A, B and D checks still apply.
                 if constexpr(!EpilogueRebasesE)
                 {
-                    r = r ||
-                        is_large_tensor(CLayout{}, m_extent, kargs.N, kargs.stride_E, EDataType{});
+                    r = r || IsLargeTensor<CLayout, EDataType>(m_extent, kargs.N, kargs.stride_E);
                 }
 
                 return r;
