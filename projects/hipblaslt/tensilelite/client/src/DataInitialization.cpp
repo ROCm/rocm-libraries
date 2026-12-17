@@ -3453,22 +3453,48 @@ namespace TensileLite
 
                 void* ptr{};
 
-                if(needSwizzle && detail::isPreShuffledFp6(desc.dataType()))
+                if(needSwizzle)
                 {
-                    if(!detail::canPreShuffleFp6(desc))
-                        throw std::runtime_error(
-                            "fp6 pre-shuffle needs rows % 16 == 0 and K % 128 == 0: " + desc.getName());
-                    using Tensor = Tensor::Manipulation::Tensor;
-                    // padUnitK 0 marks the fp6 pre-shuffled image in the shared cache key.
-                    auto swizzleKey = std::make_tuple(i,
-                                                      toBitWidth(desc.dataType()),
-                                                      Size(desc.sizes()[0]),
-                                                      Size(desc.sizes()[1]),
-                                                      Size(desc.dimensions() > 2 ? desc.sizes()[2] : 1),
-                                                      Size(desc.dimensions() > 2 ? desc.strides()[2] : 0),
-                                                      Size(desc.strides()[1]),
-                                                      Size(0));
-                    const size_t numElements = desc.totalAllocatedElements();
+                    using Tensor          = Tensor::Manipulation::Tensor;
+                    void const*        src = p.cpuInput.valid.get();
+                    SwizzleCacheKey    swizzleKey;
+                    size_t             numElements = 0;
+                    std::function<Tensor()> stage;
+                    if(detail::isFp6Type(desc.dataType()))
+                    {
+                        // padUnitK 0 marks the fp6 swizzled image in the shared cache key.
+                        swizzleKey  = SwizzleCacheKey(i,
+                                                     toBitWidth(desc.dataType()),
+                                                     Size(desc.sizes()[0]),
+                                                     Size(desc.sizes()[1]),
+                                                     Size(desc.dimensions() > 2 ? desc.sizes()[2] : 1),
+                                                     Size(desc.dimensions() > 2 ? desc.strides()[2] : 0),
+                                                     Size(desc.strides()[1]),
+                                                     Size(0));
+                        numElements = desc.totalAllocatedElements();
+                        stage = [&desc, src] { return detail::stageSwizzledFp6Tensor(desc, src); };
+                    }
+                    else
+                    {
+                        // The K padding follows the selected kernel (subtile swizzle of F4: 32 B, else 64 B); with
+                        // no solution yet (first call of a problem) use the 64 B layout, the next call restages.
+                        const bool subtileSwizzle
+                            = m_currentSolution != nullptr && m_currentSolution->sizeMapping.useSubtileImpl;
+                        const bool padTo64Bytes
+                            = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtileSwizzle);
+                        const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
+                        swizzleKey      = SwizzleCacheKey(i,
+                                                     toBitWidth(desc.dataType()),
+                                                     geom.unrolledSize,
+                                                     geom.tiledSize,
+                                                     Size(geom.numBatch),
+                                                     Size(geom.batchStride),
+                                                     Size(geom.srcLd),
+                                                     Size(geom.padUnitK));
+                        numElements = geom.totalNative;
+                        stage = [&desc, src, geom] { return detail::stageSwizzledTensor(desc, src, geom); };
+                    }
+
                     if(g_swizzleCache.count(swizzleKey) && swizzleKey == g_swizzleCache.back())
                     {
                         ptr = p.gpuInput.valid.get();
@@ -3476,9 +3502,7 @@ namespace TensileLite
                     else
                     {
                         if(!g_swizzleCache.count(swizzleKey))
-                            g_swizzleCache.emplace(
-                                swizzleKey,
-                                detail::stagePreShuffledFp6(desc, p.cpuInput.valid.get()));
+                            g_swizzleCache.emplace(swizzleKey, stage());
                         Tensor& staged = g_swizzleCache.at(swizzleKey);
                         invalidateGPUValid(p);
                         ptr = copyInputBuffers(desc,
@@ -3486,56 +3510,6 @@ namespace TensileLite
                                                staged.as<void>(),
                                                numElements,
                                                hipMemcpyHostToDevice);
-                    }
-                }
-                else if(needSwizzle)
-                {
-                    using Tensor = Tensor::Manipulation::Tensor;
-                    // The K padding follows the selected kernel (subtile swizzle of F4: 32 B, else 64 B); with
-                    // no solution yet (first call of a problem) use the 64 B layout, the next call restages.
-                    const bool subtileSwizzle
-                        = m_currentSolution != nullptr && m_currentSolution->sizeMapping.useSubtileImpl;
-                    const bool padTo64Bytes
-                        = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtileSwizzle);
-                    const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
-
-                    auto swizzleKey = std::make_tuple(i,
-                                                      toBitWidth(desc.dataType()),
-                                                      geom.unrolledSize,
-                                                      geom.tiledSize,
-                                                      Size(geom.numBatch),
-                                                      Size(geom.batchStride),
-                                                      Size(geom.srcLd),
-                                                      Size(geom.padUnitK));
-
-                    if(g_swizzleCache.count(swizzleKey))
-                    {
-                        if(swizzleKey != g_swizzleCache.back())
-                        {
-                            Tensor& staged = g_swizzleCache.at(swizzleKey);
-                            invalidateGPUValid(p);
-                            ptr            = copyInputBuffers(desc,
-                                                   p.gpuInput.valid.get(),
-                                                   staged.as<void>(),
-                                                   geom.totalNative,
-                                                   hipMemcpyHostToDevice);
-                        }
-                        else
-                        {
-                            ptr = p.gpuInput.valid.get();
-                        }
-                    }
-                    else
-                    {
-                        Tensor staged
-                            = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
-                        invalidateGPUValid(p);
-                        ptr = copyInputBuffers(desc,
-                                               p.gpuInput.valid.get(),
-                                               staged.as<void>(),
-                                               geom.totalNative,
-                                               hipMemcpyHostToDevice);
-                        g_swizzleCache.emplace(swizzleKey, std::move(staged));
                     }
                 }
                 else if(needMXSwizzle)

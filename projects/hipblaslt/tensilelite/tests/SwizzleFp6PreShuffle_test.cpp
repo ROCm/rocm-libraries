@@ -37,15 +37,15 @@ namespace
 TEST(SwizzleFp6PreShuffle, OffsetsByHand)
 {
     // K = 256: two K steps per panel, 1536 B each; the 8 B plane starts 1 KB into a block.
-    EXPECT_EQ(detail::preShuffledFp6Offset(0, 0, 0, 256), 0u);
-    EXPECT_EQ(detail::preShuffledFp6Offset(1, 0, 0, 256), 16u); // next lane
-    EXPECT_EQ(detail::preShuffledFp6Offset(0, 1, 0, 256), 256u); // K group 1 -> lane 16
-    EXPECT_EQ(detail::preShuffledFp6Offset(0, 0, 15, 256), 15u);
-    EXPECT_EQ(detail::preShuffledFp6Offset(0, 0, 16, 256), 1024u); // first 8 B plane byte
-    EXPECT_EQ(detail::preShuffledFp6Offset(1, 0, 16, 256), 1024u + 8u);
-    EXPECT_EQ(detail::preShuffledFp6Offset(0, 4, 0, 256), 1536u); // next K step, same panel
-    EXPECT_EQ(detail::preShuffledFp6Offset(16, 0, 0, 256), 2u * 1536u); // next panel
-    EXPECT_EQ(detail::preShuffledFp6Offset(16, 4, 23, 256), 3u * 1536u + 1024u + 7u);
+    EXPECT_EQ(detail::swizzledFp6Offset(0, 0, 0, 256), 0u);
+    EXPECT_EQ(detail::swizzledFp6Offset(1, 0, 0, 256), 16u); // next lane
+    EXPECT_EQ(detail::swizzledFp6Offset(0, 1, 0, 256), 256u); // K group 1 -> lane 16
+    EXPECT_EQ(detail::swizzledFp6Offset(0, 0, 15, 256), 15u);
+    EXPECT_EQ(detail::swizzledFp6Offset(0, 0, 16, 256), 1024u); // first 8 B plane byte
+    EXPECT_EQ(detail::swizzledFp6Offset(1, 0, 16, 256), 1024u + 8u);
+    EXPECT_EQ(detail::swizzledFp6Offset(0, 4, 0, 256), 1536u); // next K step, same panel
+    EXPECT_EQ(detail::swizzledFp6Offset(16, 0, 0, 256), 2u * 1536u); // next panel
+    EXPECT_EQ(detail::swizzledFp6Offset(16, 4, 23, 256), 3u * 1536u + 1024u + 7u);
 }
 
 TEST(SwizzleFp6PreShuffle, PanelIsContiguous)
@@ -56,7 +56,7 @@ TEST(SwizzleFp6PreShuffle, PanelIsContiguous)
     for(size_t r = panel * 16; r < panel * 16 + 16; ++r)
         for(size_t g = 0; g < k / 32; ++g)
             for(size_t j = 0; j < 24; ++j)
-                hit.at(detail::preShuffledFp6Offset(r, g, j, k) - panel * 12 * k) += 1;
+                hit.at(detail::swizzledFp6Offset(r, g, j, k) - panel * 12 * k) += 1;
     for(size_t b = 0; b < hit.size(); ++b)
         EXPECT_EQ(hit[b], 1) << b;
 }
@@ -67,7 +67,7 @@ TEST(SwizzleFp6PreShuffle, StagedPerBatchWithLeadingDimension)
     TensorDescriptor desc("a", rocisa::DataType::Float6, {k, rows, batches}, {1, ld, bs});
     const auto       src = pattern(multiplyElementSize(desc.totalAllocatedElements(), 0.75f), 5);
 
-    auto staged = detail::stagePreShuffledFp6(desc, src.data());
+    auto staged = detail::stageSwizzledFp6Tensor(desc, src.data());
     ASSERT_EQ(staged.getNumBytes(), src.size());
     for(size_t b = 0; b < batches; ++b)
     {
@@ -75,7 +75,7 @@ TEST(SwizzleFp6PreShuffle, StagedPerBatchWithLeadingDimension)
         for(size_t r = 0; r < rows; ++r)
             for(size_t g = 0; g < k / 32; ++g)
                 for(size_t j = 0; j < 24; ++j)
-                    ASSERT_EQ(staged.as<uint8_t>()[off + detail::preShuffledFp6Offset(r, g, j, k)],
+                    ASSERT_EQ(staged.as<uint8_t>()[off + detail::swizzledFp6Offset(r, g, j, k)],
                               src[off + r * ld * 6 / 8 + g * 24 + j])
                         << "batch " << b << " row " << r << " group " << g << " byte " << j;
     }
@@ -86,8 +86,8 @@ TEST(SwizzleFp6PreShuffle, ShapeChecks)
     TensorDescriptor badRows("a", rocisa::DataType::Float6, {128, 40}, {1, 128});
     TensorDescriptor badK("a", rocisa::DataType::Float6, {96, 32}, {1, 96});
     std::vector<uint8_t> src(128 * 40);
-    EXPECT_THROW(detail::stagePreShuffledFp6(badRows, src.data()), std::invalid_argument);
-    EXPECT_THROW(detail::stagePreShuffledFp6(badK, src.data()), std::invalid_argument);
+    EXPECT_THROW(detail::stageSwizzledFp6Tensor(badRows, src.data()), std::invalid_argument);
+    EXPECT_THROW(detail::stageSwizzledFp6Tensor(badK, src.data()), std::invalid_argument);
 }
 
 TEST(SwizzleFp6PreShuffle, AllocatesNoExtra)
