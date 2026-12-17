@@ -4,7 +4,10 @@
 
 import importlib.util
 import json
+import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -545,15 +548,20 @@ def test_round_two_init_since_overrides_the_previous_pinned(pin, origin, monkeyp
 
 def _find_posix_bash():
     """Return a POSIX bash able to read host paths (Git Bash on Windows, bash on POSIX)."""
-    import shutil as _shutil
-
     if sys.platform != "win32":
-        return _shutil.which("bash")
+        return shutil.which("bash")
     candidates = []
-    git_exe = _shutil.which("git")
+    git_exe = shutil.which("git")
     if git_exe:
         git_root = Path(git_exe).resolve().parent.parent
-        candidates.extend([git_root / "bin/bash.exe", git_root / "usr/bin/bash.exe"])
+        candidates.extend(
+            [
+                git_root / "bin/bash.exe",
+                git_root / "usr/bin/bash.exe",
+                git_root.parent / "bin/bash.exe",
+                git_root.parent / "usr/bin/bash.exe",
+            ]
+        )
     candidates.extend(
         [
             Path("C:/Program Files/Git/bin/bash.exe"),
@@ -564,6 +572,20 @@ def _find_posix_bash():
         if candidate.is_file():
             return str(candidate)
     return None
+
+
+def _extract_leaks_shell_blocks():
+    leaks_md = SCRIPT.parent.parent / "lanes" / "leaks.md"
+    text = leaks_md.read_text(encoding="utf-8")
+    m_lib = re.search(r'cat > "\$L/lib\.sh" <<\'EOF\'\n(.*?)\nEOF', text, re.S)
+    m_search = re.search(r'cat >> "\$L/lib\.sh" <<\'EOF\'\n(.*?)\nEOF', text, re.S)
+    m_load = re.search(
+        r"(load_output\(\) \{.*?STOP: sweep loaded 0 bytes\" >&2; exit 1; \})",
+        text,
+        re.S,
+    )
+    assert m_lib and m_search and m_load
+    return m_lib.group(1), m_search.group(1), m_load.group(1)
 
 
 def test_env_sh_normalizes_windows_backslashes_for_path_vars(pin, tmp_path):
@@ -583,8 +605,9 @@ def test_env_sh_normalizes_windows_backslashes_for_path_vars(pin, tmp_path):
         "REPO_BASE: C:\\work\\reviews\\base\n"
         "KNOWLEDGE: C:\\work\\reviews\\knowledge\n",
         encoding="utf-8",
+        newline="\n",
     )
-    (r1 / "env.sh").write_text(pin.ENV_SH, encoding="utf-8")
+    (r1 / "env.sh").write_text(pin.ENV_SH, encoding="utf-8", newline="\n")
     env_posix = (r1 / "env.sh").as_posix()
     out = run(
         bash_exe,
@@ -608,26 +631,51 @@ def test_leaks_md_awk_handles_backslash_paths_without_silent_drop(tmp_path):
     bash_exe = _find_posix_bash()
     if not bash_exe:
         pytest.skip("no host-path POSIX bash available")
-    leaks_md = SCRIPT.parent.parent / "lanes" / "leaks.md"
-    text = leaks_md.read_text(encoding="utf-8")
-    # Extract the records/meta block and search function from leaks.md.
-    m_lib = re.search(r"cat > \"\$L/lib\.sh\" <<'EOF'\n(.*?)\nEOF", text, re.S)
-    m_search = re.search(r"cat >> \"\$L/lib\.sh\" <<'EOF'\n(.*?)\nEOF", text, re.S)
-    assert m_lib and m_search
-    assert "awk -v A=" not in m_lib.group(1)
-    assert "awk -v ANCH=" not in m_search.group(1)
+    lib_src, search_src, _ = _extract_leaks_shell_blocks()
+    assert "awk -v A=" not in lib_src
+    assert "awk -v ANCH=" not in search_src
 
-    # Exercise meta() and search() under a directory containing \reviews\tmp\new segments.
+    # Exercise meta(), records() (diff + history), and search() under a directory
+    # containing \reviews\tmp\new segments.
     leak_dir = tmp_path / "reviews" / "tmp" / "new" / "LEAK"
     leak_dir.mkdir(parents=True)
     lib_sh = leak_dir / "lib.sh"
     lib_sh.write_text(
-        m_lib.group(1) + "\n" + m_search.group(1) + "\n", encoding="utf-8"
+        lib_src + "\n" + search_src + "\n", encoding="utf-8", newline="\n"
     )
     terms = leak_dir / "terms.txt"
-    terms.write_text("secret_marker\n", encoding="utf-8")
+    terms.write_text(
+        "secret_marker\ndiff_secret\nhist_secret\ncommit_secret\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     sample = tmp_path / "sample.md"
-    sample.write_text("clean line\nfound secret_marker here\n", encoding="utf-8")
+    sample.write_text(
+        "clean line\nfound secret_marker here\n", encoding="utf-8", newline="\n"
+    )
+    diff_stream = tmp_path / "diff.patch"
+    diff_stream.write_text(
+        "diff --git a/src/a.cpp b/src/a.cpp\n"
+        "--- a/src/a.cpp\n"
+        "+++ b/src/a.cpp\n"
+        "@@ -1,0 +2,1 @@\n"
+        "+// diff_secret line\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    hist_stream = tmp_path / "hist.patch"
+    hist_stream.write_text(
+        "\x01deadbeef12345678\n"
+        "author <a@example.com>\n"
+        "commit_secret message\n"
+        "diff --git a/src/b.cpp b/src/b.cpp\n"
+        "--- /dev/null\n"
+        "+++ b/src/b.cpp\n"
+        "@@ -0,0 +1,1 @@\n"
+        "+// hist_secret line\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     # Pass raw OS path (with backslashes on Windows) into L to prove ENVIRON handles it directly.
     l_var = str(leak_dir)
     script = (
@@ -636,20 +684,281 @@ def test_leaks_md_awk_handles_backslash_paths_without_silent_drop(tmp_path):
         f'. "{lib_sh.as_posix()}"\n'
         f': > "$L/pub.anchor"; : > "$L/pub.content"\n'
         f'meta "r1/REPORT.md" < "{sample.as_posix()}"\n'
+        f'records < "{diff_stream.as_posix()}"\n'
+        f'records < "{hist_stream.as_posix()}"\n'
         f'search -F "{terms.as_posix()}"\n'
     )
-    out = run(bash_exe, "-c", script)
+    out = run(bash_exe, "-c", script).splitlines()
     assert "r1/REPORT.md:2\t-\tsecret_marker" in out
+    assert "src/a.cpp:2\tsrc/a.cpp\tdiff_secret" in out
+    assert "commit deadbeef\t-\tcommit_secret" in out
+    assert "deadbeef:src/b.cpp:1\t-\thist_secret" in out
 
 
-def test_remove_tree_deletes_readonly_files(pin, tmp_path):
-    """remove_tree deletes nested trees containing read-only files (e.g. git objects)."""
-    import stat
+def test_leaks_md_load_output_guards_missing_failed_and_empty_inputs(tmp_path):
+    """load_output() loads review artifacts (skipping *-evidence/), fails on missing inputs,
+    propagates meta() errors via `|| return 1`, and fails on 0-byte sweeps."""
+    bash_exe = _find_posix_bash()
+    if not bash_exe:
+        pytest.skip("no host-path POSIX bash available")
+    lib_src, search_src, load_src = _extract_leaks_shell_blocks()
 
+    ev = tmp_path / "ev"
+    r1 = ev / "r1"
+    (r1 / "orient").mkdir(parents=True)
+    (r1 / "verify" / "CORR-1-evidence").mkdir(parents=True)
+    knowledge = tmp_path / "knowledge"
+    pub = knowledge / "pr123-r1"
+    pub.mkdir(parents=True)
+    leak_dir = tmp_path / "scratch" / "LEAK"
+    leak_dir.mkdir(parents=True)
+    lib_sh = leak_dir / "lib.sh"
+    lib_sh.write_text(
+        lib_src + "\n" + search_src + "\n", encoding="utf-8", newline="\n"
+    )
+
+    def write_all(content):
+        for p in (
+            r1 / "REPORT.md",
+            r1 / "COMMENTS.md",
+            r1 / "CONTEXT.md",
+            ev / "LEDGER.md",
+            r1 / "orient" / "core.md",
+            r1 / "verify" / "CORR-1.md",
+            pub / "CONTEXT.md",
+        ):
+            p.write_text(content, encoding="utf-8", newline="\n")
+        (r1 / "verify" / "CORR-1-evidence" / "local.md").write_text(
+            "local_only_secret\n", encoding="utf-8", newline="\n"
+        )
+
+    def run_load(extra_setup=""):
+        script = (
+            f'EVIDENCE="{ev.as_posix()}"\n'
+            f'KNOWLEDGE="{knowledge.as_posix()}"\n'
+            f'KEY="pr123"\n'
+            f'L="{leak_dir.as_posix()}"\n'
+            f'cd "{r1.as_posix()}"\n'
+            f'. "{lib_sh.as_posix()}"\n'
+            f"{extra_setup}\n"
+            f"{load_src}\n"
+        )
+        return subprocess.run([bash_exe, "-c", script], capture_output=True, text=True)
+
+    # 1. Valid sweep loads all shared artifacts and skips *-evidence/.
+    write_all("hello\n")
+    res = run_load()
+    assert res.returncode == 0, res.stderr
+    anchors = (leak_dir / "pub.anchor").read_text(encoding="utf-8")
+    content = (leak_dir / "pub.content").read_text(encoding="utf-8")
+    assert "r1/REPORT.md:1" in anchors
+    assert "r1/orient/core.md:1" in anchors
+    assert "r1/verify/CORR-1.md:1" in anchors
+    assert "knowledge/pr123-r1/CONTEXT.md:1" in anchors
+    assert "CORR-1-evidence" not in anchors
+    assert "local_only_secret" not in content
+
+    # 2. `meta ... || return 1` stops immediately when meta fails.
+    res = run_load("meta() { return 1; }")
+    assert res.returncode != 0
+    assert "STOP: sweep input missing, not clean" in res.stderr
+
+    # 3. Non-empty guard catches all-0-byte inputs even when every file exists.
+    write_all("")
+    res = run_load()
+    assert res.returncode != 0
+    assert "STOP: sweep loaded 0 bytes" in res.stderr
+
+    # 4. Missing required file fails load_output.
+    write_all("hello\n")
+    (r1 / "REPORT.md").unlink()
+    res = run_load()
+    assert res.returncode != 0
+    assert "STOP: sweep input missing, not clean" in res.stderr
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (r"C:\work\scratch\r1\head", r"\\?\C:\work\scratch\r1\head"),
+        (r"C:/work/a/../b", r"\\?\C:\work\b"),
+        (r"\\?\C:\work\scratch\r1\head", r"\\?\C:\work\scratch\r1\head"),
+        (r"\\server\share\scratch\r1\head", r"\\?\UNC\server\share\scratch\r1\head"),
+        (
+            r"\\?\UNC\server\share\scratch\r1\head",
+            r"\\?\UNC\server\share\scratch\r1\head",
+        ),
+    ],
+)
+def test_win_long_path(pin, raw, expected):
+    """_win_long_path adds \\\\?\\ or \\\\?\\UNC\\ prefixes idempotently."""
+    assert pin._win_long_path(raw) == expected
+
+
+def test_remove_tree_deletes_readonly_files(pin, tmp_path, monkeypatch):
+    """remove_tree deletes nested trees with read-only files and read-only parent dirs."""
     tree = tmp_path / "nested" / "sub"
     tree.mkdir(parents=True)
     ro = tree / "obj"
     ro.write_text("readonly\n", encoding="utf-8")
     ro.chmod(stat.S_IREAD)
+    if sys.platform != "win32":
+        # On POSIX, unlinking depends on parent directory write permission, so
+        # making `sub` read-only forces shutil.rmtree to invoke `onerror=writable`.
+        tree.chmod(stat.S_IRUSR | stat.S_IXUSR)
+
+    chmod_calls = []
+    real_chmod = pin.os.chmod
+
+    def spy_chmod(p, mode, *args, **kwargs):
+        chmod_calls.append(str(p))
+        return real_chmod(p, mode, *args, **kwargs)
+
+    monkeypatch.setattr(pin.os, "chmod", spy_chmod)
     pin.remove_tree(tmp_path / "nested")
     assert not (tmp_path / "nested").exists()
+    if sys.platform != "win32" and os.geteuid() != 0:
+        assert chmod_calls, "expected onerror=writable to chmod read-only parent/file"
+
+
+def test_remove_tree_win32_cmd_safety_and_long_path_fallback(pin, monkeypatch):
+    """On win32, remove_tree uses cmd /d /s /v:off with an env-var target and falls back
+    to shutil.rmtree with _win_long_path."""
+    monkeypatch.setattr(pin.sys, "platform", "win32")
+    raw_target = r"C:\R&D\pct_%TEMP%\scratch\r1\head"
+    expected_long = r"\\?\C:\R&D\pct_%TEMP%\scratch\r1\head"
+
+    # Case 1: rmdir leaves read-only files behind -> falls back to shutil.rmtree(_win_long_path).
+    subproc_calls = []
+    rmtree_calls = []
+    monkeypatch.setattr(pin.os.path, "lexists", lambda _p: True)
+
+    def fake_run(cmd, **kwargs):
+        subproc_calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def fake_rmtree(target, onerror=None):
+        rmtree_calls.append((target, onerror))
+
+    monkeypatch.setattr(pin.subprocess, "run", fake_run)
+    monkeypatch.setattr(pin.shutil, "rmtree", fake_rmtree)
+    pin.remove_tree(raw_target)
+
+    assert len(subproc_calls) == 1
+    cmd, kwargs = subproc_calls[0]
+    assert isinstance(cmd, str)
+    assert "/d" in cmd and "/s" in cmd and "/v:off" in cmd and "/c" in cmd
+    assert '"%_HIPDNN_RMDIR_TARGET%"' in cmd
+    assert raw_target not in cmd and expected_long not in cmd
+    assert kwargs["env"]["_HIPDNN_RMDIR_TARGET"] == expected_long
+    assert len(rmtree_calls) == 1
+    assert rmtree_calls[0][0] == expected_long
+    assert callable(rmtree_calls[0][1])
+
+    # Case 2: rmdir removes the tree -> shutil.rmtree is skipped.
+    subproc_calls.clear()
+    rmtree_calls.clear()
+    state = {"exists": True}
+    monkeypatch.setattr(pin.os.path, "lexists", lambda _p: state["exists"])
+
+    def fake_run_deletes(cmd, **kwargs):
+        subproc_calls.append((cmd, kwargs))
+        state["exists"] = False
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(pin.subprocess, "run", fake_run_deletes)
+    pin.remove_tree(raw_target)
+    assert len(subproc_calls) == 1
+    assert rmtree_calls == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows NTFS/cmd.exe behavior")
+def test_remove_tree_win32_real_metacharacters_and_long_path_fallback(
+    pin, tmp_path, monkeypatch
+):
+    """Real Windows remove_tree handles &, %VAR%, and >260-char read-only fallback safely."""
+    sentinel = tmp_path / "R"
+    sentinel.mkdir()
+    (sentinel / "keep.txt").write_text("must survive", encoding="utf-8")
+    decoy = tmp_path / "aWRONGb"
+    decoy.mkdir()
+    (decoy / "keep.txt").write_text("decoy must survive", encoding="utf-8")
+    monkeypatch.setenv("FOO", "WRONG")
+
+    for name in ("R&D", "R&mkdir pwned", "a%FOO%b"):
+        d = tmp_path / name / "sub"
+        d.mkdir(parents=True)
+        (d / "f.txt").write_text("x", encoding="utf-8")
+        pin.remove_tree(tmp_path / name)
+        assert not (tmp_path / name).exists()
+
+    assert (sentinel / "keep.txt").exists()
+    assert (decoy / "keep.txt").exists()
+    assert not (tmp_path / "pwned").exists()
+
+    # Force fallback to shutil.rmtree on a >260-char tree containing a read-only file.
+    long_root = tmp_path / "long_fallback"
+    deep = long_root
+    for i in range(15):
+        deep = deep / f"segment_{i:02d}_abcdefghijklmnop"
+    deep_lp = Path(pin._win_long_path(deep))
+    deep_lp.mkdir(parents=True)
+    ro = deep_lp / "readonly.obj"
+    ro.write_text("ro", encoding="utf-8")
+    os.chmod(str(ro), stat.S_IREAD)
+    assert len(str(ro)) > 260
+
+    monkeypatch.setattr(
+        pin.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1),
+    )
+    pin.remove_tree(long_root)
+    assert not os.path.lexists(pin._win_long_path(long_root))
+
+
+def test_cleanup_win32_uses_remove_tree_and_worktree_prune(pin, origin, monkeypatch):
+    """On win32, cmd_cleanup removes scratch dirs and git worktrees via remove_tree,
+    then prunes git worktree metadata instead of calling `git worktree remove`."""
+    pin.main(init_args(origin, "--branch", "feat/one"))
+    t = origin["tmp"]
+    clone = t / "scratch/clone"
+    merge = t / "scratch/DRIFT/merge"
+    (merge / ".git").mkdir(parents=True)
+
+    monkeypatch.setattr(pin.sys, "platform", "win32")
+    removed = []
+
+    def tracking_remove_tree(p):
+        removed.append(pin.same_path(p))
+        shutil.rmtree(p)
+
+    git_calls = []
+    real_git = pin.git
+
+    def tracking_git(c, *args, **kwargs):
+        git_calls.append(args)
+        return real_git(c, *args, **kwargs)
+
+    monkeypatch.setattr(pin, "remove_tree", tracking_remove_tree)
+    monkeypatch.setattr(pin, "git", tracking_git)
+
+    pin.main(["cleanup", "--evidence", str(t / "ev"), "--round", "1"])
+
+    expected_dirs = {
+        pin.same_path(merge),
+        pin.same_path(t / "scratch/r1/head"),
+        pin.same_path(t / "scratch/r1/base"),
+    }
+    assert set(removed) == expected_dirs
+    assert ("worktree", "prune") in git_calls
+    assert not any(args[:2] == ("worktree", "remove") for args in git_calls)
+    assert not (t / "scratch/r1/head").exists() and not (t / "scratch/r1/base").exists()
+    assert not merge.exists()
+    assert run("git", "-C", str(clone), "for-each-ref", "refs/review/feat-one/") == ""
+    assert (
+        run("git", "-C", str(clone), "worktree", "list", "--porcelain").count(
+            "worktree "
+        )
+        == 1
+    )

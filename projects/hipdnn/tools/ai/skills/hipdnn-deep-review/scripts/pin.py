@@ -30,6 +30,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -711,8 +712,8 @@ def read_pin(rdir):
 
 
 def _win_long_path(path):
-    """Add the Windows extended-length prefix so rmdir handles paths over 260 chars."""
-    p = os.path.abspath(str(path))
+    """Add the Windows extended-length prefix so file APIs handle paths over 260 chars."""
+    p = ntpath.abspath(str(path))
     if p.startswith("\\\\?\\"):
         return p
     if p.startswith("\\\\"):
@@ -722,26 +723,50 @@ def _win_long_path(path):
 
 def remove_tree(path):
     """Remove a directory tree, including read-only git object files (fast path on Windows)."""
-    target = Path(path)
-    if not target.exists():
-        return
     if sys.platform == "win32":
+        rm_target = _win_long_path(path)
+        if not os.path.lexists(rm_target):
+            return
         # Native rmdir /s /q is far faster than Python shutil.rmtree or MinGW
-        # `git worktree remove` over large sparse trees on NTFS; fall through to
-        # shutil.rmtree below if read-only files remain.
-        subprocess.run(
-            ["cmd", "/c", "rmdir", "/s", "/q", _win_long_path(target)],
-            capture_output=True,
-            check=False,
-        )
-        if not target.exists():
+        # `git worktree remove` over large sparse trees on NTFS. Pass the target
+        # via an env var with /d /s /v:off so cmd.exe never runs AutoRun hooks,
+        # expands %VAR%/!VAR! sequences in the path, or splits on metacharacters
+        # like `&`. Fall through to shutil.rmtree below if read-only files remain.
+        if '"' not in rm_target:
+            env = os.environ.copy()
+            env["_HIPDNN_RMDIR_TARGET"] = rm_target
+            comspec = (os.environ.get("ComSpec") or "cmd.exe").strip('"')
+            subprocess.run(
+                f'"{comspec}" /d /s /v:off /c "rmdir /s /q "%_HIPDNN_RMDIR_TARGET%""',
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            if not os.path.lexists(rm_target):
+                return
+    else:
+        rm_target = str(path)
+        if not os.path.lexists(rm_target):
             return
 
+    root_parent = os.path.normcase(os.path.dirname(os.path.abspath(rm_target)))
+
     def writable(func, p, _exc):
-        os.chmod(p, 0o700)
+        parent = os.path.dirname(os.path.abspath(p))
+        if (
+            parent
+            and os.path.normcase(parent) != root_parent
+            and os.path.exists(parent)
+        ):
+            try:
+                os.chmod(parent, os.stat(parent).st_mode | 0o700)
+            except OSError:
+                pass
+        if not os.path.islink(p):
+            os.chmod(p, 0o700)
         func(p)
 
-    shutil.rmtree(target, onerror=writable)
+    shutil.rmtree(rm_target, onerror=writable)
 
 
 def same_path(text):

@@ -132,8 +132,10 @@ test and, once `TIER-f1` ran, the `RUN` log row for the time. Tiers follow [../p
   the developer chooses how), make it basic (take the test seam its siblings use), or accept it. Add one **Needs human decision** entry
   per group of cases that share a prefix and a reason, after **Approval requests** ([../findings.md](../findings.md) *Lane report*)
   (`<ID>: Keep <tests> in quick? Options: move to standard, accept in quick. Recommendation:
-  move to standard, because quick is paid for in every run of every tier.`). Acceptance is a human `ACCEPTED-RISK` in the ledger; the lane
-  never downgrades it, and a time under `QUICK_CASE_MAX` does not close it. When the YAML is `split: missing`, "move to standard" is
+  move to standard, because quick is paid for in every run of every tier.`). For every non-exempt `IMPORTANT` case (any non-basic
+  `quick` case outside the `QUICK_AMORTIZED_GPU_MAX` exception, or an amortized GPU case measured at or above `50 ms`), accepting it in
+  `quick` is a human `ACCEPTED-RISK` in the ledger; the lane never downgrades it, and a time under `QUICK_CASE_MAX` does not close it.
+  When the YAML is `split: missing`, "move to standard" is
   not available: the options are instead (A) the split is in place by the end of this change (here, or in a change merged before it):
   implement it as the YAML shape says (*Method* step 2, split check) and move the test; and (B) the test stays in `quick`: accept it with
   a tracker that names the split. A follow-up that implements the split later is (B) until it lands; the ledger records it as
@@ -198,5 +200,21 @@ the `RUN` logs they cite; write the `TIER-f1` lane report and do no other check.
    bundle>` under **Handoffs** so a re-dispatched `RUN` measures it (a device run needs the user's approval).
 2. Rewrite each `Tier:` line with the measured cost, `<source>` naming the `RUN` log rows, and write the `Tier-total:` lines from the
    `ROCK` report's `Timing-base:` lines (none: `UNVERIFIED (no CI log)`).
-3. Apply *Findings* to the measured times. Drop an `[INFERENCE]` finding that the measurement refutes; keep it `UNVERIFIED` when no
-   time exists.
+3. Apply *Findings* to the measured times and reconcile with `LEDGER.md` (rows are never deleted; [../report.md](../report.md)
+   *LEDGER.md*):
+   - **Amortized GPU case measured under `QUICK_AMORTIZED_GPU_MAX` (`50 ms`):** when the prior `IMPORTANT` finding from `TIER` belongs
+     to this round (`r<N>`), file the replacement `SUGGESTION` finding (`TIER-p<next>`, continuing `TIER`'s numbering per
+     [../findings.md](../findings.md) *Finding*) citing the `RUN` log row and measured time, and add
+     `ORCH: cluster <new provisional ID> with <prior ID>` under **Handoffs** (or drop it with no replacement finding via the refutation
+     path below when no `SUGGESTION` is warranted). After `ledger.py ids`, the orchestrator runs
+     `ledger.py cluster "$EVIDENCE" <N> <new final ID> <old final ID>` so the prior `IMPORTANT` row in `LEDGER.md` becomes
+     `SUPERSEDED-BY:<new final ID>` ([../RUNBOOK.md](../RUNBOOK.md) *Merge and verify*), and removes any Open questions row opened
+     solely for that superseded `IMPORTANT` finding. When the prior `IMPORTANT` row comes from an earlier round (not in this round's
+     `ID-MAP.md`), do not cluster across rounds: cite the `RUN` log row under **Checked, no finding** and add
+     `VER: <prior ID> measured <ms> ms (< 50 ms), downgrade to SUGGESTION` under **Handoffs** so the verifier and second verifier
+     update the existing row via `Verdict: DOWNGRADED`, `Tier: SUGGESTION` and `ledger.py verdicts`.
+   - **Refuted `[INFERENCE]` finding (or dropped amortized GPU case under `50 ms`):** do not re-file it; cite the measured `RUN` log
+     row under **Checked, no finding** and add `VER: <prior ID> refuted by measured time <ms> ms in <RUN log>` under **Handoffs** so
+     verification (`verify/<ID>.md`, plus a second verifier for `IMPORTANT` or above per [../findings.md](../findings.md) *Verdicts*)
+     marks the existing `LEDGER.md` row `REFUTED` via `ledger.py verdicts`.
+   - **No measurement available:** keep the finding `UNVERIFIED` (and stay at `IMPORTANT` for an unmeasured amortized GPU case).
