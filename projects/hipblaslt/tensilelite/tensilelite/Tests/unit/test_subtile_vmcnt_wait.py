@@ -18,7 +18,8 @@ from rocisa.code import Label, Module
 from rocisa.container import ContinuousRegister, MUBUFModifiers, VOP3PModifiers, sgpr, vgpr
 from rocisa.enum import InstType
 from rocisa.instruction import (
-    BufferLoadB128, BufferStoreB128, MXMFMAInstruction, SCBranchSCC1, SCLongBranchScc1, SLoadB32, SWaitCnt, VMovB32,
+    BufferLoadB128, BufferStoreB128, MXMFMAInstruction, SBranch, SCBranchSCC1, SCLongBranchScc1, SLoadB32, SWaitCnt,
+    VMovB32,
 )
 
 from test_subtile_unschedulable_kernel import _codegenResult, restoreGlobals  # noqa: F401
@@ -31,7 +32,7 @@ from tensilelite.Components.Subtile.ScheduleChecks import (
 )
 from tensilelite.Components.Subtile.SubtileVmcntWait import (
     MAX_VMCNT, assignExactDtvWaits, bodyPredecessors, flattenBody, fusedArmName, isRegionBody, loadFreeStages,
-    preloopSkipSegments, preloopTailSegment, truncateAfterBranch,
+    loadSkippingRuns, preloopSkipSegments, preloopTailSegment, truncateAfterBranch,
 )
 
 pytestmark = pytest.mark.unit
@@ -798,10 +799,30 @@ def test_an_mfma_that_reads_no_a_register_needs_no_wait():
     resolve(bodies, {"MAINLOOP_C0": []})
 
 
-def test_a_label_inside_a_region_is_an_error():
-    bodies = {"MAINLOOP_C0": [*tileLoads(tile(0, 0)), Label("join", ""), dtvWait(), mfma(tile(0, 0))]}
-    with pytest.raises(RuntimeError, match="label inside the region"):
-        resolve(bodies, {"MAINLOOP_C0": []})
+def test_an_untargeted_label_is_walked_straight_through():
+    body = [*tileLoads(tile(0, 0)), Label("join", ""), dtvWait(), mfma(tile(0, 0))]
+    resolve({"MAINLOOP_C0": body}, {"MAINLOOP_C0": []})
+    assert body[-2].vlcnt == 0
+
+
+def test_a_label_that_a_branch_of_another_body_enters_is_refused():
+    bodies = {"MAINLOOP_C0": [*tileLoads(tile(0, 0)), Label("join", ""), dtvWait(), mfma(tile(0, 0))],
+              "NLL_C0": [joinBranch()]}
+    with pytest.raises(RuntimeError, match="entered from outside"):
+        resolve(bodies, {"MAINLOOP_C0": []}, resolved=["MAINLOOP_C0"])
+
+
+def test_a_label_named_as_a_branch_target_of_the_kernel_is_refused():
+    body = [*tileLoads(tile(0, 0)), Label("join", ""), dtvWait(), mfma(tile(0, 0))]
+    with pytest.raises(RuntimeError, match="entered from outside"):
+        assignExactDtvWaits({"MAINLOOP_C0": body}, {"MAINLOOP_C0": []}, A_REGISTERS, ["MAINLOOP_C0"],
+                            branchTargets={Label("join", "").getLabelName()})
+
+
+def test_a_label_that_a_backward_branch_enters_is_refused():
+    body = [*tileLoads(tile(0, 0)), Label("join", ""), ldsLoad(), joinBranch(), dtvWait(), mfma(tile(0, 0))]
+    with pytest.raises(RuntimeError, match="backward branch"):
+        resolve({"MAINLOOP_C0": body}, {"MAINLOOP_C0": []})
 
 
 def kernargLoad():
@@ -832,10 +853,71 @@ def test_a_label_that_only_a_branch_over_load_free_code_enters_is_walked_through
     assert body[-2].vlcnt == 1
 
 
-def test_a_label_that_a_branch_over_a_load_enters_is_an_error():
+def test_a_label_that_a_branch_over_a_load_enters_counts_the_fewest_over_both_paths():
     body = [*tileLoads(tile(0, 0)), joinBranch(), ldsLoad(), Label("join", ""), dtvWait(), mfma(tile(0, 0))]
-    with pytest.raises(RuntimeError, match="label inside the region"):
-        resolve({"MAINLOOP_C0": body}, {"MAINLOOP_C0": []})
+    resolve({"MAINLOOP_C0": body}, {"MAINLOOP_C0": []})
+    # The path that takes the branch has no load behind the tile, the other has the B load.
+    assert body[-2].vlcnt == 0
+
+
+def labelName(name):
+    return Label(name, "").getLabelName()
+
+
+def biasTypeChain(typeBlocks):
+    """The hoist's run-time bias type: a label per type that skips to the next type and a block per type.
+
+    Every block ends in a branch to the end label, which also is the target of the last type's test, so a path
+    that matches no type enters it with none of the blocks.
+    """
+    chain = []
+    for i, block in enumerate(typeBlocks):
+        following = f"HoistLoad_Bias{i + 1}" if i + 1 < len(typeBlocks) else "HoistLoad_Bias_End"
+        chain += [Label(f"HoistLoad_Bias{i}", ""),
+                  SCBranchSCC1(labelName=labelName(following), comment="not this type"),
+                  *block, SBranch(labelName=labelName("HoistLoad_Bias_End"), comment="done")]
+    return chain + [Label("HoistLoad_Bias_End", "")]
+
+
+def hoistPreloop(typeBlocks):
+    """The preloop prefetch, the bias-type chain behind it and an A wait for the first window."""
+    head = [*[ldsLoad() for _ in range(3)], *tileLoads(tile(0, 0)), *tileLoads(tile(0, 1))]
+    return head, biasTypeChain(typeBlocks), [dtvWait(), mfma(tile(0, 0))]
+
+
+def test_a_bias_type_chain_counts_the_fewest_loads_over_its_three_paths():
+    head, chain, tail = hoistPreloop([[biasLoad()], [biasLoad()]])
+    body = [*head, *chain, *tail]
+    resolve({"PRELOOP": body}, {"PRELOOP": []})
+    # The type paths issue one bias load, the path that matches no type none, and the B tile's loads follow the tile.
+    paths = [[*head, biasLoad(), *tail], [*head, biasLoad(), *tail], [*head, *tail]]
+    registers = aSources(tail[1])
+    modelled = [largestRetiringCount(path, len(path) - 2, registers) for path in paths]
+    assert modelled == [3, 3, 2]
+    assert body[-2].vlcnt == min(modelled)
+    # A linear walk of the chain counts both bias loads.
+    assert largestRetiringCount(body, len(body) - 2, registers) == 4
+
+
+def test_a_producer_that_only_one_path_of_a_bias_type_chain_issues_is_an_error():
+    body = [ldsLoad(), *biasTypeChain([tileLoads(tile(0, 0)), [biasLoad()]]), dtvWait(), mfma(tile(0, 0))]
+    with pytest.raises(RuntimeError, match="no load writes"):
+        resolve({"PRELOOP": body}, {"PRELOOP": []})
+
+
+def test_a_chain_of_one_type_and_a_load_free_diamond_keep_the_straight_count():
+    # With one type the hoist emits no labels; a load-free diamond is walked straight through.
+    head, chain, tail = hoistPreloop([[biasLoad()]])
+    body = [*head, biasLoad(), joinBranch(), VMovB32(dst=vgpr(120), src=0, comment="valu"), Label("join", ""), *tail]
+    resolve({"PRELOOP": body}, {"PRELOOP": []})
+    assert body[-2].vlcnt == 3
+
+
+def test_a_walk_through_a_chain_reaches_the_producers_of_an_earlier_body():
+    head, chain, tail = hoistPreloop([[biasLoad()], [biasLoad()]])
+    bodies = {"PRELOOP": [*head, *chain], "MAINLOOP_C0": [dtvWait(), mfma(tile(0, 0))]}
+    resolve(bodies, {"PRELOOP": [], "MAINLOOP_C0": ["PRELOOP"]}, resolved=["MAINLOOP_C0"])
+    assert bodies["MAINLOOP_C0"][0].vlcnt == 2
 
 
 def longBranchTo(name):
@@ -1278,7 +1360,8 @@ def test_the_resolver_does_not_need_the_tail():
 
 
 def skipGrPreloop(jump=True):
-    body = [*preloop(), Label("SkipPreloopGR", ""), mfma(100)]
+    skip = SCBranchSCC1(labelName=Label("SkipPreloopGR", "").getLabelName(), comment="K < DepthU")
+    body = [skip, *preloop(), Label("SkipPreloopGR", ""), mfma(100)]
     return body + ([SCBranchSCC1(labelName=Label("SkipToEnd", "").getLabelName(), comment="tail only")]
                    if jump else []) + [dtvWait(), mfma(tile(0, 0))]
 
@@ -1292,18 +1375,85 @@ def test_the_skip_gr_label_is_a_join_only_the_tail_branch_leaves():
 
 
 def test_the_skip_gr_label_without_the_tail_branch_is_still_a_join():
-    with pytest.raises(RuntimeError, match="label inside the region"):
+    # The path that skips the prefetch loads has no producer of the tile.
+    with pytest.raises(RuntimeError, match="no load writes"):
         resolve({"PRELOOP": skipGrPreloop(jump=False)}, {"PRELOOP": []})
 
 
 def test_the_tail_entry_segment_of_the_preloop_runs_from_the_skip_label_to_the_branch():
     body = skipGrPreloop()
     segment = preloopTailSegment(body)
-    assert segment[0] is body[len(preloop())]
+    assert segment[0] is body[len(preloop()) + 1]
     assert isinstance(segment[-1], SCBranchSCC1)
     assert not [inst for inst in segment if isinstance(inst, BufferLoadB128)]
     with pytest.raises(RuntimeError, match="expected one label_SkipPreloopGR"):
         preloopTailSegment(preloop())
+
+
+# ---------------------------------------------------------------------------
+# The load-skipping runs of a body, the paths the checks hold the preloop to.
+# ---------------------------------------------------------------------------
+def biasLoadsIn(run):
+    biasRegisters = frozenset(range(100, 104))
+    return sum(1 for inst in run if isinstance(inst, BufferLoadB128) and loadRegisters(inst) == biasRegisters)
+
+
+def test_a_body_with_no_load_skipping_branch_is_one_run():
+    body = skipGrPreloop() + [joinBranch(), VMovB32(dst=vgpr(120), src=0, comment="valu"), Label("join", "")]
+    assert loadSkippingRuns(body) == [body]
+    assert loadSkippingRuns([]) == [[]]
+
+
+def test_a_bias_type_chain_is_a_run_per_type_and_one_for_no_type():
+    head, chain, tail = hoistPreloop([[biasLoad()], [biasLoad()]])
+    runs = loadSkippingRuns([*head, *chain, *tail])
+    assert sorted(biasLoadsIn(run) for run in runs) == [0, 1, 1]
+    for run in runs:
+        assert run[:len(head)] == head and run[-len(tail):] == tail
+    # The first type's run jumps over the second type's label, the other two run through it.
+    labels = sorted((sum(isinstance(inst, Label) for inst in run), biasLoadsIn(run)) for run in runs)
+    assert labels == [(2, 1), (3, 0), (3, 1)]
+
+
+def test_a_branch_to_the_tail_only_join_never_forks():
+    body = skipGrPreloop()
+    assert loadSkippingRuns(body) == [body]
+
+
+def test_an_unconditional_branch_over_a_load_always_jumps():
+    body = [SBranch(labelName=labelName("join"), comment="skip"), ldsLoad(), Label("join", ""), biasLoad()]
+    assert loadSkippingRuns(body) == [[body[0], body[2], body[3]]]
+
+
+def test_a_conditional_branch_over_a_load_gives_the_run_with_and_the_run_without_it():
+    body = [joinBranch(), ldsLoad(), Label("join", ""), biasLoad()]
+    taken, notTaken = loadSkippingRuns(body)
+    assert taken == [body[0], body[2], body[3]] and notTaken == body
+
+
+def test_a_32_bit_branch_and_a_branch_out_of_the_body_are_not_taken():
+    long = [*longBranchTo("join"), ldsLoad(), Label("join", ""), biasLoad()]
+    assert loadSkippingRuns(long) == [long]
+    out = [SCBranchSCC1(labelName=labelName("elsewhere"), comment="out"), ldsLoad(), biasLoad()]
+    assert loadSkippingRuns(out) == [out]
+
+
+def test_the_retire_check_on_the_runs_of_a_bias_type_chain_refuses_the_count_a_linear_walk_accepts():
+    head, chain, tail = hoistPreloop([[biasLoad()], [biasLoad()]])
+    body = [*head, *chain, *tail]
+    resolve({"PRELOOP": body}, {"PRELOOP": []})
+    assert checkRuns(body) == 3
+    # Both bias loads are counted behind the tile by a linear walk, so one more would pass it.
+    body[-2].vlcnt += 1
+    assert checkDirectToVgprLoadsRetireBeforeUse(runOrder(body), A_REGISTERS) == 1
+    with pytest.raises(RuntimeError, match="has not retired"):
+        checkRuns(body)
+
+
+def checkRuns(body):
+    """The retire check on every run of body, as the scheduler runs it: the number of A MFMAs it checked."""
+    return sum(checkDirectToVgprLoadsRetireBeforeUse([("PRELOOP", _BodySequence("PRELOOP", run))], A_REGISTERS)
+               for run in loadSkippingRuns(body))
 
 
 # ---------------------------------------------------------------------------
@@ -1440,6 +1590,52 @@ def test_generated_kernel_counts_its_a_waits_and_never_drains_in_the_loop(restor
     for copy in copies:
         assert sum(1 for event in copy if event[0] == "wait" and event[2]) == 2
         assert sum(1 for event in copy if event[0] == "mfma") == 8
+
+
+_HOIST_EPILOGUE = {"UseBias": 1, "BiasDataTypeList": ["s", "b"], "Activation": True,
+                   "ActivationType": "hipblaslt_all", "ActivationHPA": True, "UseScaleAlphaVec": 1,
+                   "UseScaleAB": "Scalar"}
+
+
+def preloopWays(src):
+    """The preloop events up to the loop, one list per way through the hoisted bias-type chain.
+
+    The ways are the f32 block, the bf16 block and neither, which no real bias type takes.
+    """
+    lines = src.splitlines()
+    start = max(i for i, line in enumerate(lines) if line.startswith("s_cbranch_scc1 label_SkipPreloopGR"))
+    at = {name: lines.index(f"label_{name}:") for name in
+          ("HoistLoad_Biasf32", "HoistLoad_Biasbf16", "HoistLoad_Bias_End", "LoopBeginL")}
+    head = parseEvents(lines[start:at["HoistLoad_Biasf32"]])
+    blocks = [parseEvents(lines[at["HoistLoad_Biasf32"]:at["HoistLoad_Biasbf16"]]),
+              parseEvents(lines[at["HoistLoad_Biasbf16"]:at["HoistLoad_Bias_End"]]), []]
+    tail = parseEvents(lines[at["HoistLoad_Bias_End"]:at["LoopBeginL"]])
+    return [head + block + tail for block in blocks]
+
+
+@pytest.mark.parametrize("pgr", [1, 3])
+def test_generated_kernel_with_hoisted_epilogue_loads_counts_its_a_waits_over_every_bias_type(restoreGlobals, pgr):
+    params = dict(_PARAMS, PrefetchGlobalRead=pgr, StreamK=3, StreamKForceDPOnly=1, GlobalSplitU=0,
+                  GlobalSplitUAlgorithm="MultipleBuffer", AssertSummationElementMultiple=128)
+    result = _codegenResult(_MI, [32, 4, 1], dict(_HOIST_EPILOGUE, SwizzleTensorA=True), params)
+    assert result.err == 0
+    assert "Hoisted epilogue loads" in result.src and "label_HoistLoad_Bias_End:" in result.src
+    ways = preloopWays(result.src)
+    copies = loopCopies(result.src)
+    # The first copy follows the preloop or the loop's back edge, and its A waits walk back through the hoist.
+    first, back = copies[0], [event for copy in copies * 3 for event in copy]
+    checked, tighter = 0, 0
+    for at, event in enumerate(first):
+        if event[0] != "wait" or not event[2]:
+            continue
+        viaPreloop = [modelWaitCount(way + first, len(way) + at) for way in ways]
+        expected = min(*viaPreloop, modelWaitCount(back + first, len(back) + at))
+        assert event[1] == expected, at
+        checked += 1
+        # Only the way that matches no bias type can have one load less behind the producer.
+        tighter += viaPreloop[2] < min(viaPreloop[:2])
+    assert checked == 2
+    assert tighter > 0
 
 
 # ---------------------------------------------------------------------------

@@ -9503,6 +9503,7 @@ class LogicalScheduler:
         and the paths that leave the preloop.  The loop is walked twice so its
         back edge counts.  bodies also holds the preloop segments a skip enters
         through (SubtileVmcntWait.preloopSkipSegments), which stop at the branch.
+        A preloop with a branch over loads is one path per way past it, expanded by the caller.
         """
         from .SubtileVmcntWait import fusedArmName, loadFreeStages, preloopEntry
         uf, pgr = self.unroll_factor, self.config.pgr
@@ -9540,8 +9541,8 @@ class LogicalScheduler:
         on their own and share none of its counting.
         """
         from .SubtileVmcntWait import (
-            assignExactDtvWaits, bodyPredecessors, flattenBody, preloopSkipSegments, preloopTailSegment,
-            truncateAfterBranch)
+            assignExactDtvWaits, bodyPredecessors, collectBranchTargets, flattenBody, loadSkippingRuns,
+            preloopSkipSegments, preloopTailSegment, truncateAfterBranch)
         from .ScheduleChecks import (
             _BodySequence, checkDirectToVgprKeepsLiveA, checkDirectToVgprLoadsRetireBeforeUse,
             checkDirectToVgprReuseGap)
@@ -9552,9 +9553,12 @@ class LogicalScheduler:
         aRegisters = frozenset(index for tile in self.vgprTilesA for index in tile.regList.indices)
         assignExactDtvWaits({**flat, **segments},
                             bodyPredecessors(self.unroll_factor, self.config.pgr, fused=bool(self._fusedExitArms)),
-                            aRegisters, resolved=flat.keys())
+                            aRegisters, resolved=flat.keys(), branchTargets=collectBranchTargets(flattenBody(module)))
         paths = self._dtvPaths({**regions, **{name: _BodySequence(name, body)
                                               for name, body in segments.items()}})
+        # A branch over a load of the preloop (the hoisted run-time bias type) is a way the checks must hold on.
+        preloops = {"PRELOOP": flat["PRELOOP"], **segments}
+        paths = [variant for path in paths for variant in self._dtvPreloopRuns(path, preloops)]
         for path in paths:
             if not checkDirectToVgprLoadsRetireBeforeUse(path, aRegisters):
                 raise RuntimeError("the direct-to-vgpr retire check found no A MFMA")
@@ -9570,8 +9574,20 @@ class LogicalScheduler:
             return
         # The fused arm is no-tail (its guard tests SizesSum % DepthU == 0), so only the plain NLL enters the tail.
         self._dtvTailEntryPaths = [path for path in paths if re.fullmatch(r"NLL_C\d+", path[-1][0])]
-        self._dtvTailEntryPaths.append(
-            [("PRELOOP@TAIL", _BodySequence("PRELOOP@TAIL", preloopTailSegment(flat["PRELOOP"])))])
+        tail = preloopTailSegment(flat["PRELOOP"])
+        self._dtvTailEntryPaths += [[("PRELOOP@TAIL", _BodySequence("PRELOOP@TAIL", run))]
+                                    for run in loadSkippingRuns(tail)]
+
+    @staticmethod
+    def _dtvPreloopRuns(path, preloops):
+        """path, once per way past the load-skipping branches of the preloop it starts with."""
+        from .ScheduleChecks import _BodySequence
+        from .SubtileVmcntWait import loadSkippingRuns
+        name = path[0][0]
+        runs = loadSkippingRuns(preloops[name]) if name in preloops else []
+        if len(runs) <= 1:
+            return [path]
+        return [[(name, _BodySequence(name, run))] + path[1:] for run in runs]
 
     def _checkDtvLdsReads(self, regions, paths):
         """B and the scales share vmcnt with the A loads, so their waits have to count them."""
