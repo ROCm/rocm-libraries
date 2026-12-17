@@ -102,6 +102,12 @@ struct FmhaTdmSchedFp8Features
     static constexpr bool kFusedEdgePredicate = Geometry::kHeadDimQK == 64 &&
                                                 !FmhaMask::IsMasking &&
                                                 Bias == BlockAttentionBiasEnum::NO_BIAS;
+    // Ones operand and sink descales in VGPRs, unless a two-workgroup sink tile has none to spare.
+    static constexpr bool kVgprScaleOperands =
+        !(kBlockScale && Problem::kHasSink && Policy::kBlockPerCu > 1 && Geometry::kWaves == 4 &&
+          ((Geometry::kHeadDimQK == 192 && kBiasViaTdm && !FmhaMask::IsMasking) ||
+           (Geometry::kHeadDimQK == 128 && Problem::kMergeNumHeadGroupsSeqLenQ &&
+            FmhaMask::IsMasking)));
 };
 
 } // namespace ck_tile

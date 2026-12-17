@@ -122,6 +122,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     static constexpr bool kLdsSegSplit         = Features::kLdsSegSplit;
     static constexpr bool kUnpinnedMaskWidth   = Features::kUnpinnedMaskWidth;
     static constexpr bool kBiasViaTdm          = Features::kBiasViaTdm;
+    static constexpr bool kVgprScaleOperands   = Features::kVgprScaleOperands;
 
     static constexpr index_t kAlignmentQ    = Policy::template GetAlignmentQ<Problem>();
     static constexpr index_t kAlignmentK    = Policy::template GetAlignmentK<Problem>();
@@ -983,9 +984,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 QuantScale::MakeKVDescaleResource(v_descale_ptr, kv_last, block_scale_size_kv);
             if constexpr(kHasSink)
             {
-                QuantScale::LoadKVDescalesAt(
+                QuantScale::template LoadKVDescalesAt<kVgprScaleOperands>(
                     k_descale_res, kv_scale_origin, block_scale_size_kv, k_descales);
-                QuantScale::LoadKVDescalesAt(
+                QuantScale::template LoadKVDescalesAt<kVgprScaleOperands>(
                     v_descale_res, kv_scale_origin, block_scale_size_kv, v_descales);
             }
             else
@@ -1001,7 +1002,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         // IssueMxScalesToLds issues raw async loads without an asyncmark, so s_wait_asynccnt
         // (a wait_asyncmark when the compiler has it) would not wait for them: use the counter.
         if constexpr(kMx)
-            __builtin_amdgcn_s_wait_asynccnt(0);
+        {
+            s_wait_asynccnt_hw<0>();
+        }
         s_wait_tensorcnt_barrier<kTdmIssuedAfterK0, 0>();
         if constexpr(kMx)
         {
@@ -1217,9 +1220,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         kv_scale_origin    = next < num_sink_loop ? kN0 * next + kv_load_start
                                                                   : kN0 * (next - num_sink_loop) +
                                                                      logical_seqlen_k_start;
-                        QuantScale::LoadKVDescalesAt(
+                        QuantScale::template LoadKVDescalesAt<kVgprScaleOperands>(
                             k_descale_res, kv_scale_origin, block_scale_size_kv, k_descales);
-                        QuantScale::LoadKVDescalesAt(
+                        QuantScale::template LoadKVDescalesAt<kVgprScaleOperands>(
                             v_descale_res, kv_scale_origin, block_scale_size_kv, v_descales);
                     }
                     else
@@ -1255,7 +1258,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     l.get_thread_buffer()(number<1>{}) = rs_l[1];
                 }
                 if constexpr(kNormalizeQuantizedP && !kRowSumInPv)
-                    QuantScale::template AccumulateQuantizedMass<decltype(gemm_1)>(
+                    QuantScale::template AccumulateQuantizedMass<decltype(gemm_1),
+                                                                 kVgprScaleOperands>(
                         p_tile,
                         kQuantizedRowSum ? l : l_quant,
                         pv_output_scale_m0,
@@ -1880,7 +1884,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     [&]() {
                         // Fixed boundary: the next K TDM transfer follows softmax.
                         if constexpr(kMx) // raw async scale loads, as above
-                            __builtin_amdgcn_s_wait_asynccnt(0);
+                            s_wait_asynccnt_hw<0>();
                         block_sync_lds<v_lds_insts>();
                         if constexpr(kMx)
                         {
