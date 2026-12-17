@@ -2613,6 +2613,14 @@ TYPED_TEST(local_matrix_qr, distinguishes_a_small_subdiagonal_from_zero)
     // did reflect the column, so the solve must reflect the right-hand side too.
     const R scale = std::ldexp(R(1), std::numeric_limits<R>::max_exponent / 3);
     this->check_solve_and_inverse(from_dense<T>(2, 2, {scale, 0, 1 / scale, scale}), {1, 1});
+
+    // Each squared tail entry rounds the running norm up by one ulp. Adding
+    // the leading 1 last instead rounds beta up enough to overflow beta * b[0].
+    const R eps   = std::numeric_limits<R>::epsilon();
+    const R t     = R(1.5) * std::sqrt(eps);
+    const R large = std::ldexp(R(1) + eps, std::numeric_limits<R>::max_exponent - 1);
+    this->check_solve_and_inverse(from_dense<T>(3, 3, {1, 0, 0, t, 1, 0, t, -1, 1}),
+                                  {large, -t * large, -2 * t * large});
 }
 
 TYPED_TEST(local_matrix_qr, applies_the_adjoint_of_q_to_the_right_hand_side)

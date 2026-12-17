@@ -26,6 +26,7 @@
 #include "../../utils/def.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/math_functions.hpp"
+#include "../../utils/type_traits.hpp"
 #include "../matrix_formats_ind.hpp"
 #include "host_conversion.hpp"
 #include "host_io.hpp"
@@ -483,10 +484,11 @@ namespace rocalution
 
         // Apply Q^H to the right-hand side. Each reflector is I - beta v v^H
         // with an implicit leading 1 in v.
+        using RealType = numeric_traits_t<ValueType>;
         for(int i = 0; i < size; ++i)
         {
             ValueType dot           = copy_in.vec_[i];
-            double    tail_norm2    = 0.0;
+            RealType  norm2         = 1;
             bool      has_reflector = false;
             for(int j = i + 1; j < this->nrow_; ++j)
             {
@@ -494,7 +496,7 @@ namespace rocalution
                 if(v != ValueType(0))
                 {
                     has_reflector = true;
-                    tail_norm2 += std::norm(v);
+                    norm2 += std::norm(v);
                     dot += rocalution_conj(v) * copy_in.vec_[j];
                 }
             }
@@ -502,7 +504,7 @@ namespace rocalution
             // A nonzero tail still requires the reflection when beta rounds to 2.
             if(has_reflector)
             {
-                const ValueType scale = static_cast<ValueType>(2.0 / (1.0 + tail_norm2)) * dot;
+                const ValueType scale = (RealType(2) / norm2) * dot;
                 copy_in.vec_[i] -= scale;
 
                 for(int j = i + 1; j < this->nrow_; ++j)
