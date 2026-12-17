@@ -515,34 +515,38 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
         return outcome;
     }
 
-    struct FocusDivisor
+    struct FocusDivisorGroup
     {
         size_t freeIndex;
-        std::string divisor;
+        std::vector<std::string> divisors;
     };
-    std::vector<FocusDivisor> focusDivisors;
+    std::vector<FocusDivisorGroup> focusDivisors;
     for(const auto& [dividend, divisor] : metadata.parameterDivisors)
     {
         for(size_t i = 0; i < free.size(); ++i)
         {
-            if(free[i].name == dividend)
+            if(free[i].name != dividend)
             {
-                focusDivisors.push_back({i, divisor});
-                break;
+                continue;
             }
+            auto existing
+                = std::find_if(focusDivisors.begin(),
+                               focusDivisors.end(),
+                               [i](const FocusDivisorGroup& g) { return g.freeIndex == i; });
+            if(existing == focusDivisors.end())
+            {
+                focusDivisors.push_back({i, {divisor}});
+            }
+            else if(std::find(existing->divisors.begin(), existing->divisors.end(), divisor)
+                    == existing->divisors.end())
+            {
+                existing->divisors.push_back(divisor);
+            }
+            break;
         }
     }
 
-    const auto complete = [&](const ProblemPoint& categorical, const Shape& shape) {
-        auto point = categorical;
-        for(size_t i = 0; i < free.size(); ++i)
-        {
-            point[free[i].name] = shape[i];
-        }
-        for(const auto& [name, value] : focus.pins)
-        {
-            point[name] = value;
-        }
+    const auto applyTies = [&](ProblemPoint& point) {
         // Resolved in as many passes as there are ties, so a chain (a := b := c) settles
         // whatever order the map iterates in.
         for(size_t pass = 0; pass < focus.ties.size(); ++pass)
@@ -556,21 +560,45 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                 }
             }
         }
-        // Snap free parameters constrained by `dividend % divisor == 0` onto multiples of their
-        // divisor within their search bounds so unanchored grouped/GQA regimes do not reject
-        // nearly every log-uniform draw.
+    };
+
+    const auto complete = [&](const ProblemPoint& categorical, const Shape& shape) {
+        auto point = categorical;
+        for(size_t i = 0; i < free.size(); ++i)
+        {
+            point[free[i].name] = shape[i];
+        }
+        for(const auto& [name, value] : focus.pins)
+        {
+            point[name] = value;
+        }
+        applyTies(point);
+        // Snap free parameters constrained by `dividend % divisor == 0` onto multiples of the
+        // lcm of their declared step and all positive divisors within their search bounds so
+        // unanchored grouped/GQA regimes do not reject nearly every log-uniform draw.
         for(size_t pass = 0; pass < focusDivisors.size(); ++pass)
         {
-            for(const auto& entry : focusDivisors)
+            for(const auto& group : focusDivisors)
             {
-                const auto& dimension = free[entry.freeIndex];
+                const auto& dimension = free[group.freeIndex];
                 const auto dividend = detail::integerAt(point, dimension.name);
-                const auto divisor = detail::integerAt(point, entry.divisor);
-                if(!dividend.has_value() || !divisor.has_value() || *divisor <= 1)
+                if(!dividend.has_value())
                 {
                     continue;
                 }
-                const auto effectiveStep = detail::safeLcm(dimension.step, *divisor);
+                int64_t effectiveStep = dimension.step;
+                for(const auto& divisorName : group.divisors)
+                {
+                    const auto divisor = detail::integerAt(point, divisorName);
+                    if(divisor.has_value() && *divisor > 1)
+                    {
+                        effectiveStep = detail::safeLcm(effectiveStep, *divisor);
+                    }
+                }
+                if(effectiveStep <= dimension.step)
+                {
+                    continue;
+                }
                 const auto snapped
                     = detail::snapToStep(*dividend, effectiveStep, dimension.low, dimension.high);
                 if(snapped >= dimension.low && snapped <= dimension.high
@@ -579,6 +607,10 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                     point[dimension.name] = snapped;
                 }
             }
+        }
+        if(!focusDivisors.empty() && !focus.ties.empty())
+        {
+            applyTies(point);
         }
         return point;
     };
@@ -727,7 +759,9 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             {
                 report();
             }
-            const auto known = lane.memo.find(shape);
+            const auto point = complete(lane.categorical, shape);
+            const auto canonical = focusDivisors.empty() ? shape : project(point);
+            const auto known = lane.memo.find(canonical);
             if(known != lane.memo.end())
             {
                 return known->second;
@@ -739,7 +773,6 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                 outcome.queryLimitReached = true;
                 return false;
             }
-            const auto point = complete(lane.categorical, shape);
             ++outcome.proposed;
             bool verdict = false;
             if(detail::focusedLabel(metadata, focus, point) == focus.label)
@@ -752,19 +785,27 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                     verdict = admits(point);
                 }
             }
-            lane.memo.emplace(shape, verdict);
+            lane.memo.emplace(canonical, verdict);
             return verdict;
         };
-        // Held points come back from the search and are set aside, so the target includes them.
+        // Held points (and shapes that collapse onto an already-kept canonical point under
+        // divisor snapping) come back from the search and are set aside, so the target includes
+        // them.
         lane.search.targetCount += lane.held;
         const auto found = buildFeasibleShapeSet(oracle, lane.search);
         lane.search.targetCount -= lane.held;
         lane.cells = static_cast<int64_t>(found.shapes.size());
         lane.fresh.clear();
         lane.held = 0;
+        std::set<Shape> laneSeen;
         for(const auto& shape : found.shapes)
         {
             auto point = complete(lane.categorical, shape);
+            if(!focusDivisors.empty() && !laneSeen.insert(project(point)).second)
+            {
+                ++lane.held;
+                continue;
+            }
             if(held && held(point))
             {
                 ++lane.held;
@@ -772,7 +813,6 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             }
             lane.fresh.push_back(std::move(point));
         }
-        report();
         return found.stats.distinct;
     };
 
