@@ -46,6 +46,7 @@ _quick_excludes: &quick_excludes
   - "Full*"
   - "IntegrationGpuKnobQueryConcurrency*"
   - "IntegrationGpuPluginEagerUnload*"
+  - "IntegrationGpuTensorAlignment*"
   - "TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers"
 
 test_categories:
