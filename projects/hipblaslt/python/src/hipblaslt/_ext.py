@@ -13,6 +13,8 @@ _BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 def format_uid(uid: int) -> str:
     """A SolutionUID as hipBLASLt writes it: "0u" and unpadded base62 digits (200 is "0u3E")."""
+    if isinstance(uid, bool) or not isinstance(uid, int):
+        raise TypeError(f"format_uid: a UID is an int, not {type(uid).__name__}")
     if not 0 <= uid < 2**64:
         raise ValueError(f"format_uid: {uid} isn't a 64-bit unsigned UID")
     digits = ""
@@ -25,6 +27,8 @@ def format_uid(uid: int) -> str:
 
 def parse_uid(text: str) -> int:
     """The SolutionUID that "0u..." text names, as format_uid() writes it ("0U" is accepted)."""
+    if not isinstance(text, str):
+        raise TypeError(f"parse_uid: expected str, not {type(text).__name__}")
     if text[:2] not in ("0u", "0U") or len(text) < 3:
         raise ValueError(
             f"parse_uid: {text!r} isn't a UID; it should look like 0uR2wCMAxx2r"

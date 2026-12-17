@@ -42,8 +42,14 @@ def test_uid_text_is_checked():
     for bad in ["3E", "0u", "0u03E", "0u3-", "0uLygHa16AHYG"]:
         with pytest.raises(ValueError):
             hipblaslt.parse_uid(bad)
+    for bad in (123, b"0u3E"):
+        with pytest.raises(TypeError, match="parse_uid: expected str"):
+            hipblaslt.parse_uid(bad)
     with pytest.raises(ValueError):
         hipblaslt.format_uid(-1)
+    for bad in (True, False, 3.0, "0u3E"):
+        with pytest.raises(TypeError, match="format_uid: a UID is an int"):
+            hipblaslt.format_uid(bad)
 
 
 def test_a_uid_that_matches_two_solutions_raises_and_names_both(monkeypatch):
