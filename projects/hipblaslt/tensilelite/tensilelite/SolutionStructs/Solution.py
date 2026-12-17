@@ -575,7 +575,7 @@ def papBankGapEpilogueOffset(state, epilogueSize):
   """
   if (epilogueSize <= 0 or state["1LDSBuffer"] != 0 or state["NumLdsBlk"] != 2
       or not state["PrefetchGlobalRead"] or state["LocalSplitU"] > 1
-      or state["LDSSegmentInterleave"] == 1 or state["LDSSegInterleaveOffsets"]
+      or state["LDSSegmentInterleave"] in (1, 2) or state["LDSSegInterleaveOffsets"]
       or state.get("TDMSplit") or state.get("LDSSegmentBRotate")
       or decouplePGRBlocks(state)[0]):
     return None
@@ -5723,7 +5723,7 @@ class Solution(collections.abc.Mapping):
     requested = inputs["LDSSegmentInterleave"]
     depthU = baseline["DepthU"]
 
-    def derive(candidate, allowContiguousB=True):
+    def derive(candidate):
       retryInputs = {key: candidate[key] for key in (
         "StaggerUStride", "LocalReadVectorWidth", "LocalReadVectorWidthA",
         "LocalReadVectorWidthB", "GlobalReadVectorWidthA", "GlobalReadVectorWidthB")}
@@ -5735,7 +5735,7 @@ class Solution(collections.abc.Mapping):
         Solution.depthUIteration(
           candidate, index, [depthU], candidate["ProblemType"], isa, bufferLoad,
           packedC0, packedC1, printRejectionReason, isaInfoMap, rocmVersion,
-          layoutInfo=info, allowContiguousB=allowContiguousB)
+          layoutInfo=info)
       if index[0] > 0:
         # The inner search requested another DU; let the outer loop retry.
         candidate["ValidDepthU"] = False
@@ -5746,34 +5746,20 @@ class Solution(collections.abc.Mapping):
     trial = copy.deepcopy(inputs)
     trial["DepthU"] = depthU
     trialInfo, trialOutput = derive(trial)
-
-    # Only auto needs an ordinary layout for its budget and fallback.
-    if requested != 1:
-      baseline["LDSSegmentInterleave"] = 0
-      baseline["_WaveTileContiguousA"] = False
-      baseline["_WaveTileContiguousB"] = False
-      baseline["LDSSegmentBRotate"] = 0
-      baseInfo, baseOutput = derive(baseline)
-
-    def acceptsInterleave(candidate, info):
-      return candidate["Valid"] and (requested == 1 or (
-        candidate["LDSSegmentInterleave"] == 1
-        and all(key in baseInfo and key in info and info[key] <= baseInfo[key]
-                for key in ("ldsBytesAB", "ldsBytes"))))
-
-    if acceptsInterleave(trial, trialInfo):
+    # Both explicit modes require the requested mapping, even for persistent kernels.
+    if requested != -1:
       return trial, trialOutput
 
-    # Persistent kernels can keep their original mapping if WTCB cannot pair
-    # or its paired layout exceeds the automatic LDS budget.
-    if trial.get("_WaveTileContiguousB") and isPersistent(trial):
-      original = copy.deepcopy(inputs)
-      original["DepthU"] = depthU
-      originalInfo, originalOutput = derive(original, allowContiguousB=False)
-      if acceptsInterleave(original, originalInfo):
-        return original, originalOutput
+    baseline["LDSSegmentInterleave"] = 0
+    baseline["_WaveTileContiguousA"] = False
+    baseline["_WaveTileContiguousB"] = False
+    baseline["LDSSegmentBRotate"] = 0
+    baseInfo, baseOutput = derive(baseline)
 
-    if requested == 1:
+    # Auto considers only the original A-priority mapping, including WTCA.
+    if (trial["Valid"] and trial["LDSSegmentInterleave"] == 1
+        and all(key in baseInfo and key in trialInfo and trialInfo[key] <= baseInfo[key]
+                for key in ("ldsBytesAB", "ldsBytes"))):
       return trial, trialOutput
 
     # Explicit B rotation cannot be satisfied by an interleave-off fallback.
@@ -5782,8 +5768,7 @@ class Solution(collections.abc.Mapping):
       reject(trial, False, reason)
       return trial, trialOutput + "\nreject: " + reason + "\n"
 
-    print2("LDSSegmentInterleave=-1: selecting the complete ordinary layout "
-           "with _WaveTileContiguousA=False")
+    print2("LDSSegmentInterleave=-1: selecting the complete ordinary layout")
     return baseline, baseOutput
 
   ########################################
@@ -5919,7 +5904,6 @@ class Solution(collections.abc.Mapping):
       isaInfoMap: Dict[IsaVersion, IsaInfo],
       rocmVersion: SemanticVersion,
       layoutInfo=None,
-      allowContiguousB=True,
     ):
     ########################################
     # Auto search for DepthU starts here
@@ -6207,22 +6191,22 @@ class Solution(collections.abc.Mapping):
             if state["ProblemType"].get("MXBlock%s" % tc) and not state.get("DirectToVgpr%s" % tc):
               state["VectorWidthMXS%s" % tc] = vw
 
-      # Use the final widths, after ordinary iterate/VW resolution. Preserve
-      # A priority; only consider B when A already spans its wave tile.
-      # An explicit BRotate request or active store remap keeps the original B mapping.
-      # Either operand splitting prevents paired LDS placement.
-      contiguousMapping = (tuple(state["ISA"]) == (12, 5, 0)
-                           and state["LDSSegmentInterleave"] != 0
-                           and state["EnableMatrixInstruction"]
-                           and state["MIWaveGroup"] == [2, 2]
-                           and not TDMSplit.any_split(state))
-      state["_WaveTileContiguousA"] = (contiguousMapping
-                                    and state["MIWaveTile"][0] > state["VectorWidthA"])
-      state["_WaveTileContiguousB"] = (allowContiguousB and contiguousMapping
-                                    and not state["_WaveTileContiguousA"]
-                                    and state["MIWaveTile"][1] > state["VectorWidthB"]
-                                    and segBContiguousReason(state) is None
-                                    and _resolveStoreRemapVectorWidth(state) == 0)
+      # Check the final widths after iterate/VW resolution. Only mode 2 can select WTCB.
+      mode = state["LDSSegmentInterleave"]
+      state["_WaveTileContiguousA"] = (mode in (-1, 1) and tuple(state["ISA"]) == (12, 5, 0)
+                                      and state["EnableMatrixInstruction"]
+                                      and state["MIWaveGroup"] == [2, 2]
+                                      and not TDMSplit.any_split(state)
+                                      and state["MIWaveTile"][0] > state["VectorWidthA"])
+      state["_WaveTileContiguousB"] = False
+      if mode == 2:
+        reason = segBContiguousReason(state)
+        if reason is None and _resolveStoreRemapVectorWidth(state) != 0:
+          reason = "B-priority requires StoreRemapVectorWidth=0"
+        if reason:
+          reject(state, printRejectionReason, f"LDSSegmentInterleave=2 requires WTCB: {reason}")
+          return
+        state["_WaveTileContiguousB"] = True
       if state["TDMInst"] and autoTdmIterateMode:
         for tc, bit in (("A", 1), ("B", 2)):
           if state["_WaveTileContiguous" + tc]:
@@ -8929,7 +8913,7 @@ class Solution(collections.abc.Mapping):
     state["LdsOffsetB"] = state["LdsOffsetMetadata"] + state["LdsNumElementsAlignedMetadata"]
     _oneLdsBufAtEval = state["1LDSBuffer"]   # may still be -1 (auto) here; resolved to 0/1 below
     _segRes = segIntEval(state)
-    _segApplicable = _segRes["applicable"]                   # resolved to LDSSegmentInterleave 0/1 below
+    _segApplicable = _segRes["applicable"]                   # resolved below
     state["LDSSegInterleaveOffsets"] = _segRes["offsets"]    # consumed by emit sites when applied
     _segAligned = _segRes["applicable"] and _segRes["aligned"]
     _segReason = _segRes["reason"]                           # why not applied (may change if budget disables aligned)
@@ -9032,11 +9016,12 @@ class Solution(collections.abc.Mapping):
 
     # Defer resolving if the oracle only blocked on an unresolved 1LDSBuffer(-1) (resolved later, then re-evaluated).
     _segRequested = state["LDSSegmentInterleave"]
+    _segEnabled = 2 if _segRequested == 2 else 1
     _segDeferForBuf = _oneLdsBufAtEval == -1 and _segReason == "needs 1LDSBuffer==0"
     if not _segDeferForBuf:
-      # 1 = applied, 0 = not; split vs bcontig is read from the offsets, not this value.
-      state["LDSSegmentInterleave"] = 1 if _segApplicable else 0
-      if _segRequested == 1 and not _segApplicable:
+      # Preserve the selected priority for naming and solution round trips.
+      state["LDSSegmentInterleave"] = _segEnabled if _segApplicable else 0
+      if _segRequested in (1, 2) and not _segApplicable:
         reject(state, printRejectionReason, "LDSSegmentInterleave=%d requested but not applicable: %s" % (_segRequested, _segReason))
 
     # lds buffer size for reduction
@@ -9076,10 +9061,10 @@ class Solution(collections.abc.Mapping):
       _segRes2 = segIntEval(state)
       if _segRes2["applicable"] and not _segRes2["aligned"]:
         state["LDSSegInterleaveOffsets"] = _segRes2["offsets"]
-        state["LDSSegmentInterleave"] = 1
+        state["LDSSegmentInterleave"] = _segEnabled
       else:
         state["LDSSegmentInterleave"] = 0
-        if _segRequested == 1:
+        if _segRequested in (1, 2):
           _segReason2 = "aligned needs LDS reserved before 1LDSBuffer resolution" \
             if _segRes2["applicable"] else _segRes2["reason"]
           reject(state, printRejectionReason, "LDSSegmentInterleave=%d requested but not applicable: %s" % (_segRequested, _segReason2))
@@ -9130,7 +9115,7 @@ class Solution(collections.abc.Mapping):
     # kernels retain their existing unpaired interleave if pairing is unavailable;
     # those that cannot afford the swap-mask SGPRs skip the attempt entirely.
     _pairedCapacityExceeded = False
-    if state["LDSSegmentInterleave"] == 1 and not _tdmSplit and (not _segAligned or state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) \
+    if state["LDSSegmentInterleave"] in (1, 2) and not _tdmSplit and (not _segAligned or state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) \
         and not (isPersistent(state) and segPersistentKeepsUnpaired(state)):
       _pairedReason = None if state["LDSSegmentBRotate"] else segPairedReason(state)
       if _pairedReason is None:
@@ -9141,9 +9126,9 @@ class Solution(collections.abc.Mapping):
         state["LDSSegInterleaveOffsets"] = _pairedOffsets
         state["StoreSwapAddr"] = True
         ldsNumBytesAB = _pairedOffsets["pairedUsedBytes"]
-      elif state["LDSSegmentBRotate"] or (_segRequested == 1 and not isPersistent(state)):
-        # Non-persistent explicit tight interleave and tight B rotation require pairing.
-        _parameter = "LDSSegmentBRotate" if state["LDSSegmentBRotate"] else "LDSSegmentInterleave=1"
+      elif state["LDSSegmentBRotate"] or _segRequested == 2 or (_segRequested == 1 and not isPersistent(state)):
+        # WTCB always requires pairing, including on persistent kernels.
+        _parameter = "LDSSegmentBRotate" if state["LDSSegmentBRotate"] else f"LDSSegmentInterleave={_segRequested}"
         if _pairedCapacityExceeded:
           state["ValidDepthU"] = False  # A smaller DepthU may fit the paired buffers.
         reject(state, printRejectionReason, "%s requires paired LDS placement: %s" % (_parameter, _pairedReason))
@@ -9154,7 +9139,7 @@ class Solution(collections.abc.Mapping):
         state["LDSSegmentInterleave"] = 0
     # Contiguous A/B skip the aligned unpaired buffer-stride reservation above.
     # Reject both a failed pairing attempt and persistent paths that skip it.
-    if (state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) and state["LDSSegmentInterleave"] == 1 \
+    if (state.get("_WaveTileContiguousA") or state.get("_WaveTileContiguousB")) and state["LDSSegmentInterleave"] in (1, 2) \
         and not state["LDSSegInterleaveOffsets"].get("pairedBuffers"):
       if _pairedCapacityExceeded:
         state["ValidDepthU"] = False

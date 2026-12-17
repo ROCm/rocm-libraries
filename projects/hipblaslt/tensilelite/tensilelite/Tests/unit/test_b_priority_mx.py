@@ -46,14 +46,18 @@ def test_b_priority_mx_padding_phase(derive, tile, width, padded, valid):
 
 
 def test_b_priority_keeps_2d_b_scales_on_existing_mapping(derive):
-    sol, out = derive(ProblemType={"MXBlockA": 128, "MXBlockB": 128, "MXBlockFreeB": 128})
+    problem = {"MXBlockA": 128, "MXBlockB": 128, "MXBlockFreeB": 128}
+    forced, out = derive(ProblemType=problem)
+    assert not forced["Valid"] and "requires 1D B scales" in out
+    sol, out = derive(LDSSegmentInterleave=1, ProblemType=problem)
     assert sol["Valid"], out
     assert not sol["_WaveTileContiguousB"]
 
 
 @pytest.mark.parametrize("wta,expected_a", [(2, False), (4, True)])
 def test_mx_b_rotate_preserves_explicit_request(derive, wta, expected_a):
-    sol, out = derive(mi=[16, 16, 128, 1, 1, wta, 8, 2, 2], LDSSegmentBRotate=1, VectorWidthB=4,
+    sol, out = derive(mi=[16, 16, 128, 1, 1, wta, 8, 2, 2], VectorWidthB=4,
+                      LDSSegmentInterleave=1, LDSSegmentBRotate=1,
                       ProblemType={"MXBlockA": 32, "MXBlockB": 32})
     assert sol["Valid"], out
     assert sol["LDSSegmentBRotate"] == 1
@@ -90,14 +94,15 @@ def test_loop_model_matches_contiguous_b_and_scale_reads(derive, assembler, tile
     assert reads(True) == reads(False)
 
 
-@pytest.mark.parametrize("tile,width,requested_pad,interval", [
-    (6, 1, 0, 0), (6, 2, 0, 0), (7, 1, 0, 0), (8, 2, 0, 0), (8, 4, 16, 256),
-    (16, 8, -1, -1),  # Auto padding is active for all three scale configurations.
+@pytest.mark.parametrize("wta,tile,width,requested_pad,interval", [
+    (2, 6, 1, 0, 0), (2, 6, 2, 0, 0), (2, 7, 1, 0, 0), (2, 8, 2, 0, 0), (2, 8, 4, 16, 256),
+    (2, 16, 8, -1, -1),  # Auto padding is active for all three scale configurations.
+    (4, 8, 2, 0, 0),     # Two A vector groups with interleaved MXSA reads.
 ])
 @pytest.mark.parametrize("source_swap", [False, True])
 @pytest.mark.parametrize("dtype,block", [("F8", 32), ("F4", 32), ("F4", 16)])
 def test_b_priority_mx_emitted_addresses(derive, assembler, monkeypatch,
-                                        tile, width, requested_pad, interval, source_swap, dtype, block):
+                                        wta, tile, width, requested_pad, interval, source_swap, dtype, block):
     from codegen_harness import emit_one_kernel
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.Components.LocalRead import LocalReadMFMA
@@ -136,7 +141,7 @@ def test_b_priority_mx_emitted_addresses(derive, assembler, monkeypatch,
         return result
 
     monkeypatch.setattr(LocalReadMFMA, "localReadMX", read)
-    sol, out = derive(mi=[16, 16, 128, 1, 1, 2, tile, 2, 2], VectorWidthB=width,
+    sol, out = derive(mi=[16, 16, 128, 1, 1, wta, tile, 2, 2], VectorWidthB=width,
                       SourceSwap=source_swap,
                       LdsPadMXSB=requested_pad, LdsBlockSizePerPadMXSB=interval,
                       ProblemType={"DataType": dtype, "DestDataType": "S",

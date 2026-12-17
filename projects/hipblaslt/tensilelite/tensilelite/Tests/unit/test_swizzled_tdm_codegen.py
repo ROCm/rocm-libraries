@@ -50,6 +50,7 @@ REGRESSIONS = [
     _case("lsi_window_bf16_du512_brot", "B", "bf16", DepthU=512, VectorWidthA=2,
           LDSSegmentInterleave=1, LDSSegmentBRotate=1, TDMIterateMode=1),
     # LSI with VWB < MIWaveTile[1]: vIdx group h reads component h; tail must step every register.
+    _case("lsi_wtcb_f8", "B", "f8", wt=(2, 6), VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=2),
     _case("lsi_vidx_f8", "B", "f8", wt=(2, 4), VectorWidthA=2, VectorWidthB=2, LDSSegmentInterleave=1),
     _case("lsi_vidx_f8_brot", "B", "f8", wt=(2, 4), VectorWidthA=2, VectorWidthB=2,
           LDSSegmentInterleave=1, LDSSegmentBRotate=1),

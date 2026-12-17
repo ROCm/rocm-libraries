@@ -1051,8 +1051,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         segILWaveSpansComp = False
         # Active tensor only: the baseline tensor keeps its normal wave stride.
         # [2,2] interleaves both; bcontig ([4,1]) sets bBaseline on B; the [1,4] mirror sets aBaseline on A.
-        _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
-        segILActive = kernel.get("LDSSegmentInterleave") == 1 and (
+        _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
+        segILActive = kernel.get("LDSSegmentInterleave") in (1, 2) and (
                 (tc == "A" and not _segOff.get("aBaseline", False)) or
                 (tc == "B" and not _segOff.get("bBaseline", False)))
         if segILActive:
@@ -1231,7 +1231,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                     "7. wave offset in N dimen: wtid = tid / dividedForWaveId(%u)" % dividedForWaveId))
                 module.add(vectorStaticRemainder(dummy, dummy, dummy, num1DWaves, tmpVgprRes, tmpSgprInfo, \
                     "7. wave offset in M dimen: wtid0 = wtid / num1DWaves(%u)" % num1DWaves))
-                _segPacked = kernel.get("LDSSegmentInterleave") == 1 \
+                _segPacked = kernel.get("LDSSegmentInterleave") in (1, 2) \
                     and kernel["LDSSegInterleaveOffsets"].get("footprintPacked") and segILActive
                 _segWavesPerComp = (num1DWaves // segNumComponents(kernel)) if _segPacked else 1
                 # [1,4] B-rotate picks B's component by vIdx in LocalRead, so no wave-pair jump here.

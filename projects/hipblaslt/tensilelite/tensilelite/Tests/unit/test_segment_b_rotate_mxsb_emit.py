@@ -182,7 +182,7 @@ def test_tilespan_mxsb_rotate_flips_half_wave_for_any_group_count(asm_cache, miw
     assert imms == [g * unit for g in range(groups)]
 
 
-@pytest.mark.parametrize("interleave,contiguous_b,hi_offset", [(0, False, 256), (1, True, 128)])
+@pytest.mark.parametrize("interleave,contiguous_b,hi_offset", [(0, False, 256), (1, False, 256), (2, True, 128)])
 def test_tilespan_no_rotate_keeps_adjacent_pairing(asm_cache, interleave, contiguous_b, hi_offset):
     asm, sol = asm_cache(2, 0, tilespan=8, interleave=interleave, with_solution=True)
     assert sol["LDSSegmentInterleave"] == interleave

@@ -464,7 +464,7 @@ BenchmarkProblems:
             - MatrixInstruction: [16, 16, 128, 1, 1, 2, 6, 2, 2]
               VectorWidthA: [2]
               VectorWidthB: [2]
-              LDSSegmentInterleave: [1]
+              LDSSegmentInterleave: [2]
               SourceSwap: [False, True]
         - DepthU: [256]
         - TDMInst: [3]

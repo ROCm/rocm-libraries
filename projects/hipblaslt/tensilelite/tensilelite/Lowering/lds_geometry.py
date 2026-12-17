@@ -241,7 +241,7 @@ def seg_interleave_row_shape(kernel, tc: str, tile01: int, groupShape: int) -> i
     The interleave rides the segment jump on the wave stride, so a wave's tiles land on different
     rows than ``groupShape``, which decides whether its share crosses a TDMSplit region.
     """
-    if kernel.get("LDSSegmentInterleave") != 1:
+    if kernel.get("LDSSegmentInterleave") not in (1, 2):
         return 0
     off = kernel.get("LDSSegInterleaveOffsets") or {}
     vw = int(kernel.get("VectorWidth%s" % tc) or 0)
