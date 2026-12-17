@@ -4945,7 +4945,9 @@ int main() {
             "simplified",
         )
         dispatch = _CompiledDispatcher(self, pool, kernels, dispatch_only=True)
-        pertensor, blockscale = (_QSCALE_CODES[n] for n in ("pertensor", "blockscale"))
+        pertensor, blockscale, perhead = (
+            _QSCALE_CODES[n] for n in ("pertensor", "blockscale", "perhead")
+        )
         # d64 fp8: qr_tdm_pingpong takes the queries of 16 rows or fewer and the padded
         # head dims of whole 8-element vectors; the rest runs qr_tdm_fp8_sched or qr_tdm.
         for (
@@ -4960,6 +4962,8 @@ int main() {
         ) in (
             (32, 32, pertensor, 0, 128, "qr_tdm_pingpong", True, dict(bm0=128)),
             (48, 48, pertensor, 0, 128, "qr_tdm_pingpong", True, dict(bm0=128)),
+            (48, 48, pertensor, 64, 128, "qr_tdm_pingpong", True, dict(bm0=128)),
+            (48, 48, perhead, 64, 128, "qr_tdm_pingpong", True, dict(bm0=128)),
             (64, 32, pertensor, 0, 128, "qr_tdm_pingpong", True, dict(bm0=128)),
             (32, 32, pertensor, 0, 64, "qr_tdm_pingpong", True, dict(bm0=128)),
             # (the 16-row tile's fully padded instance takes its own head dims too)
@@ -4979,7 +4983,7 @@ int main() {
                     hdim=64,
                     mode="batch",
                     pipeline=pipeline,
-                    qscale="pertensor" if qscale == pertensor else "blockscale",
+                    qscale=_QSCALE_NAMES[qscale],
                     dpad="t" if padded else "f",
                     dvpad="t" if padded else "f",
                     spad="t" if padded else "f",
@@ -7164,14 +7168,27 @@ class TestGfx125QrReplacement(unittest.TestCase):
     def test_instance_budget(self):
         # The forward inventory: gfx1250, receipt 0, --optdim=-1, no filter, and its instance
         # counts.
-        for mask, total in (
-            ("simplified", 11392),
-            ("generic", 15012),
+        for mask, total, q64_count in (
+            ("simplified", 11392, 160),
+            ("generic", 15012, 192),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
                 self.assertTrue(kernels)
                 self.assertEqual(len(kernels), total)
+                q64 = [
+                    k
+                    for k in kernels
+                    if k.F_dtype in ("fp8", "fp8bf16")
+                    and k.F_pipeline.tag == "qr_tdm"
+                    and k.F_hdim in (64, 128)
+                    and k.F_tile.F_bm0 == 64
+                ]
+                self.assertEqual(len(q64), q64_count)
+                for kernel in q64:
+                    self.assertEqual(
+                        kernel.F_pipeline.F_qscale, "blockscale", kernel.name
+                    )
                 for kernel in kernels:
                     p = kernel.F_pipeline
                     if (
