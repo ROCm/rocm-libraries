@@ -17,6 +17,7 @@ namespace {
 using ck::complex_t;
 using ck::index_t;
 using ck::tensor_operation::element_wise::ComplexConjugate;
+using ck::tensor_operation::element_wise::ComplexScale;
 
 template <typename T, typename Op>
 using Unary = ck::tensor_operation::device::DeviceElementwiseImpl<ck::Tuple<complex_t<T>>,
@@ -96,6 +97,35 @@ TYPED_TEST(ComplexElementwise, ConjugateChangesOnlyTheSignOfImag)
     for(std::size_t i = 0; i < x.size(); ++i)
     {
         expect_same(y[i], complex_t<TypeParam>{x[i].real, -x[i].imag}, i);
+    }
+}
+
+// Worked out by hand: (1 + 2i) * (3 + 4i) = -5 + 10i and (1 + 2i) * (0 + 1i) = -2 + 1i.
+TYPED_TEST(ComplexElementwise, ScaleByHand)
+{
+    using C = complex_t<TypeParam>;
+    std::vector<C> x(2 * kRow, C{TypeParam{3}, TypeParam{4}});
+    x[5]         = C{TypeParam{0}, TypeParam{1}};
+    const auto y = run(x, ComplexScale<TypeParam>{C{TypeParam{1}, TypeParam{2}}});
+    for(std::size_t i = 0; i < x.size(); ++i)
+    {
+        const C expected =
+            i == 5 ? C{TypeParam{-2}, TypeParam{1}} : C{TypeParam{-5}, TypeParam{10}};
+        expect_same(y[i], expected, i);
+    }
+}
+
+// 1/3 and 1/7 have no exact float or double, so a factor that passes through float changes
+// the result for double.
+TYPED_TEST(ComplexElementwise, ScaleKeepsThePrecisionOfTheFactor)
+{
+    using C       = complex_t<TypeParam>;
+    const C scale = C{TypeParam{1} / TypeParam{3}, TypeParam{-1} / TypeParam{7}};
+    const auto x  = special_pairs<TypeParam>();
+    const auto y  = run(x, ComplexScale<TypeParam>{scale});
+    for(std::size_t i = 0; i < x.size(); ++i)
+    {
+        expect_same(y[i], scale * x[i], i);
     }
 }
 
