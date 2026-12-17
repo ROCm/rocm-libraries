@@ -20,7 +20,7 @@ follow-on; greedy is the decode-critical path and what ``temperature=0`` selects
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 from ...core.ir import F32, I32, IRBuilder, KernelDef, PtrType, Type
 from ...helpers.reduction import block_lds_reduce_with_index
@@ -28,8 +28,10 @@ from ...helpers.reduction import block_lds_reduce_with_index
 __all__ = [
     "Qwen3GreedySamplerSpec",
     "build_qwen3_greedy_sampler",
+    "lower_qwen3_greedy_sampler",
     "qwen3_greedy_sampler_grid",
     "qwen3_greedy_sampler_signature",
+    "qwen3_greedy_sampler_spec_to_dict",
 ]
 
 
@@ -150,3 +152,63 @@ def build_qwen3_greedy_sampler(
         b.global_store(out_ids, token, arg, align=4)
 
     return b.kernel
+
+
+def qwen3_greedy_sampler_spec_to_dict(spec: Qwen3GreedySamplerSpec) -> dict:
+    """The flat dict the ``rocke_engine`` sampler binding consumes."""
+    return {
+        "logits_dtype": spec.logits_dtype,
+        "block_size": spec.block_size,
+        "name": spec.name,
+    }
+
+
+def lower_qwen3_greedy_sampler(
+    spec: Qwen3GreedySamplerSpec,
+    *,
+    arch: str = "gfx1250",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`Qwen3GreedySamplerSpec` through ``ROCKE_BACKEND``.
+
+    ``backend`` (python | cpp | both) wins over the ``ROCKE_BACKEND`` environment
+    variable, which wins over the package default. ``python`` never touches the
+    C++ engine; ``cpp`` lowers through the C++ twin only; ``both`` runs the two
+    and raises ``BackendMismatch`` on any difference. Returns a
+    ``GemmLowerResult`` (``backend``, ``llvm_text``, ``ir_text``; the IR text
+    only with ``want_ir``).
+
+    The spec's field values reach the engine as they are: the binding repeats the
+    conversions Python makes (the ``in`` test, ``bs & (bs - 1)``, ``f"bs{...}"``
+    and ``"_".join``), so every refusal has Python's exception type and text. The
+    one carve-out is a value Python builds that the C spec struct cannot carry (a
+    bool or an int past INT_MAX as ``block_size``; a NUL or lone surrogate in
+    ``name``): the engine raises ``NotImplementedError`` for it, and nothing else.
+    """
+    from ...core.backend import (
+        BACKEND_PYTHON,
+        import_engine,
+        lower_family,
+        name_of,
+    )
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from ...core.ir_serialize import serialize
+        from ...core.lower_llvm import lower_kernel_to_llvm
+
+        k = build_qwen3_greedy_sampler(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch, backend=BACKEND_PYTHON)
+        return ll, serialize(k) if wi else ""
+
+    sd = qwen3_greedy_sampler_spec_to_dict(spec)
+    return lower_family(
+        family="qwen3_greedy_sampler",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: import_engine().qwen3_greedy_sampler_lower_llvm(sd, arch),
+        cpp_ir_fn=lambda: import_engine().qwen3_greedy_sampler_serialize_ir(sd, arch),
+        spec_name=name_of(spec),
+    )
