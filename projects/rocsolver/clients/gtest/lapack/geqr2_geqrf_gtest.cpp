@@ -105,6 +105,13 @@ const static vector<geqrf_tuple<I>> very_large_problem_range = {
     {{220, 220}, 16384},
 };
 
+// for checkin_lapack identity matrix tests: square/near-square, degenerate Householder
+const vector<geqrf_tuple<rocblas_int>> identity_problem_range = {
+    {{4, 4}, 4},
+    {{16, 20}, 16},
+    {{64, 64}, 64},
+};
+
 template <typename I>
 Arguments geqrf_setup_arguments(geqrf_tuple<I> tup)
 {
@@ -182,11 +189,27 @@ class GEQRF_TRSM_64 : public GEQR2_GEQRF<true, int64_t, 1>
 {
 };
 
-class GEQRF_IDENTITY : public GEQR2_GEQRF<true, rocblas_int>
+template <typename I>
+class GEQRF_IDENTITY_ALG : public ::TestWithParam<std::tuple<geqrf_tuple<I>, int>>
 {
+protected:
+    void TearDown() override
+    {
+        ASSERT_EQ(hipGetLastError(), hipSuccess);
+    }
+
+    template <bool BATCHED, bool STRIDED, typename T>
+    void run_identity_tests()
+    {
+        Arguments arg = geqrf_setup_arguments(std::get<0>(this->GetParam()));
+        arg.alg_mode = std::get<1>(this->GetParam());
+        arg.set<std::string>("matrix", "identity");
+        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        testing_geqr2_geqrf<BATCHED, STRIDED, true, T, I>(arg);
+    }
 };
 
-class GEQRF_TRSM_IDENTITY : public GEQR2_GEQRF<true, rocblas_int, 1>
+class GEQRF_IDENTITY : public GEQRF_IDENTITY_ALG<rocblas_int>
 {
 };
 
@@ -652,7 +675,7 @@ TEST_P(GEQRF_TRSM_64, ptr_batched__double_complex)
     run_tests<true, false, rocblas_double_complex>();
 }
 
-// identity matrix tests (tau = 0 for all reflectors; validates trmm path's degenerate case)
+// identity matrix tests (tau = 0 for trmm path; tau = 2 for trsm path)
 
 TEST_P(GEQRF_IDENTITY, __float)
 {
@@ -757,58 +780,9 @@ INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          GEQRF_TRSM_64,
                          Combine(ValuesIn(matrix_size_range_64), ValuesIn(n_size_range_64)));
 
-// Identity matrix: square matrices where every Householder tau is zero.
-// Exercises the trmm path's degenerate-tau code path.
+// Identity matrix: every Householder tau is 0 (trmm, alg_mode=0) or 2 (trsm, alg_mode=1).
+// Backward error tests pass for both alg_mode, but for alg_mode=1,
+// forward comparison with LAPACK has difference=2.0 (not an error).
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          GEQRF_IDENTITY,
-                         Values(geqrf_tuple<rocblas_int>{{4, 4}, 4},
-                                geqrf_tuple<rocblas_int>{{16, 20}, 16},
-                                geqrf_tuple<rocblas_int>{{64, 64}, 64}));
-
-// Identity matrix tests for trsm path (tau = 2 for all reflectors; validates trsm path's degenerate case)
-
-TEST_P(GEQRF_TRSM_IDENTITY, __float)
-{
-    run_identity_tests<false, false, float>();
-}
-
-TEST_P(GEQRF_TRSM_IDENTITY, __double)
-{
-    run_identity_tests<false, false, double>();
-}
-
-TEST_P(GEQRF_TRSM_IDENTITY, __float_complex)
-{
-    run_identity_tests<false, false, rocblas_float_complex>();
-}
-
-TEST_P(GEQRF_TRSM_IDENTITY, __double_complex)
-{
-    run_identity_tests<false, false, rocblas_double_complex>();
-}
-
-TEST_P(GEQRF_TRSM_IDENTITY, batched__float)
-{
-    run_identity_tests<true, true, float>();
-}
-
-TEST_P(GEQRF_TRSM_IDENTITY, batched__double)
-{
-    run_identity_tests<true, true, double>();
-}
-
-TEST_P(GEQRF_TRSM_IDENTITY, batched__float_complex)
-{
-    run_identity_tests<true, true, rocblas_float_complex>();
-}
-
-TEST_P(GEQRF_TRSM_IDENTITY, batched__double_complex)
-{
-    run_identity_tests<true, true, rocblas_double_complex>();
-}
-
-INSTANTIATE_TEST_SUITE_P(checkin_lapack,
-                         GEQRF_TRSM_IDENTITY,
-                         Values(geqrf_tuple<rocblas_int>{{4, 4}, 4},
-                                geqrf_tuple<rocblas_int>{{16, 20}, 16},
-                                geqrf_tuple<rocblas_int>{{64, 64}, 64}));
+                         Combine(ValuesIn(identity_problem_range), Values(0, 1)));
