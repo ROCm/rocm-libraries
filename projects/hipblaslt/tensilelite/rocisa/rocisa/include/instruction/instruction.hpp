@@ -34,6 +34,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -393,13 +394,13 @@ namespace rocisa
         std::shared_ptr<Container>    dst;
         std::vector<InstructionInput> srcs;
 
-        CompositeInstruction(InstType                             instType,
-                             const std::shared_ptr<Container>&    dst,
-                             const std::vector<InstructionInput>& srcs,
-                             const std::string&                   comment = "")
+        CompositeInstruction(InstType                          instType,
+                             const std::shared_ptr<Container>& dst,
+                             std::vector<InstructionInput>     srcs,
+                             const std::string&                comment = "")
             : Instruction(instType, comment)
             , dst(dst)
-            , srcs(srcs)
+            , srcs(std::move(srcs))
         {
         }
 
@@ -491,17 +492,17 @@ namespace rocisa
         std::optional<SDWAModifiers>  sdwa;
         std::optional<VOP3PModifiers> vop3;
 
-        CommonInstruction(InstType                             instType,
-                          const std::shared_ptr<Container>&    dst,
-                          const std::vector<InstructionInput>& srcs,
-                          std::optional<DPPModifiers>          dpp     = std::nullopt,
-                          std::optional<SDWAModifiers>         sdwa    = std::nullopt,
-                          std::optional<VOP3PModifiers>        vop3    = std::nullopt,
-                          const std::string&                   comment = "")
+        CommonInstruction(InstType                          instType,
+                          const std::shared_ptr<Container>& dst,
+                          std::vector<InstructionInput>     srcs,
+                          std::optional<DPPModifiers>       dpp     = std::nullopt,
+                          std::optional<SDWAModifiers>      sdwa    = std::nullopt,
+                          std::optional<VOP3PModifiers>     vop3    = std::nullopt,
+                          const std::string&                comment = "")
             : Instruction(instType, comment)
             , dst(dst)
             , dst1(nullptr)
-            , srcs(srcs)
+            , srcs(std::move(srcs))
             , dpp(dpp)
             , sdwa(sdwa)
             , vop3(vop3)
