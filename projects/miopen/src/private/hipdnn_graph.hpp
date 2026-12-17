@@ -49,8 +49,10 @@ bool IsAvailable();
 // Drops whatever hipDNN state was created for this MIOpen handle. Called from
 // the miopenDestroy stub on both routes, because a handle can be destroyed after
 // MIOPEN_DISABLE_HIPDNN_FOR took its entry points back off the hipDNN path.
-// Like miopenDestroy, it must not run while another call is using the handle:
-// calls use the handle's state without holding the map lock.
+// Takes no locks when no handle state was ever created. In-flight calls hold a
+// shared_ptr to their HandleState so a concurrent release does not cause a
+// use-after-free, and cached plans are keyed by HandleState ID so handle
+// address reuse cannot serve stale plans.
 void ReleaseHandle(miopenHandle_t handle) noexcept;
 
 // Replacement text for miopenGetErrorString when the last wrapped call on this
@@ -170,7 +172,8 @@ enum class GraphKind : int64_t
 // different problems never flatten to the same sequence.
 struct PlanKey
 {
-    miopenHandle_t handle = nullptr;
+    miopenHandle_t handle  = nullptr;
+    uint64_t handleStateId = 0;
     std::vector<int64_t> problem;
     // Build the plan with the engine's benchmarking knob on, which makes the
     // MIOpen provider run MIOpen under miopenTuningPolicySearch. Building fails
@@ -179,7 +182,8 @@ struct PlanKey
 
     bool operator==(const PlanKey& other) const
     {
-        return handle == other.handle && problem == other.problem && benchmark == other.benchmark;
+        return handle == other.handle && handleStateId == other.handleStateId &&
+               problem == other.problem && benchmark == other.benchmark;
     }
 };
 
@@ -204,14 +208,15 @@ miopenStatus_t RecordCurrentException() noexcept;
 // The mutex is held across the build on purpose: a build can take seconds, but it happens
 // once per problem, and serializing it is simpler than letting two threads race to build the
 // same graph.
-template <typename Graph, typename Cache, typename Build, typename FailureOf>
+template <typename Graph, typename Cache, typename Build, typename FailureOf, typename ShouldCache>
 std::pair<std::shared_ptr<Graph>, miopenStatus_t>
 AcquireGraphWith(Cache& cache,
                  std::mutex& mutex,
                  const PlanKey& key,
                  const std::function<bool(Graph&)>& populate,
                  Build&& build,
-                 FailureOf&& failureOf)
+                 FailureOf&& failureOf,
+                 ShouldCache&& shouldCache)
 {
     // Declared before the lock, so what they hold is destroyed after it is released. Destroying
     // a graph runs plugin code, and a plugin that called back into the wrapper from there would
@@ -235,15 +240,35 @@ AcquireGraphWith(Cache& cache,
     if(const auto failure = FailureOfGuardedCall(built, failureOf))
         return {nullptr, *failure};
 
-    displaced = cache.Insert(key, graph);
+    if(shouldCache())
+        displaced = cache.Insert(key, graph);
     return {graph, miopenStatusSuccess};
+}
+
+template <typename Graph, typename Cache, typename Build, typename FailureOf>
+std::pair<std::shared_ptr<Graph>, miopenStatus_t>
+AcquireGraphWith(Cache& cache,
+                 std::mutex& mutex,
+                 const PlanKey& key,
+                 const std::function<bool(Graph&)>& populate,
+                 Build&& build,
+                 FailureOf&& failureOf)
+{
+    return AcquireGraphWith<Graph>(cache,
+                                   mutex,
+                                   key,
+                                   populate,
+                                   std::forward<Build>(build),
+                                   std::forward<FailureOf>(failureOf),
+                                   [] { return true; });
 }
 
 // Runs a built graph under `mutex`. `queryWorkspace(needed)` reports the bytes needed,
 // `ensureWorkspace(bytes)` returns a buffer owned by the handle or null, `execute` runs the
 // graph on the given workspace, `recordEnd` marks the end of the work and returns whether it
 // worked, and `failureOf` turns what hipDNN returned into a recorded failure, or nullopt.
-template <typename QueryWorkspace,
+template <typename Prepare,
+          typename QueryWorkspace,
           typename EnsureWorkspace,
           typename Execute,
           typename RecordEnd,
@@ -251,6 +276,7 @@ template <typename QueryWorkspace,
 miopenStatus_t RunGraphWith(std::mutex& mutex,
                             void* callerWorkspace,
                             size_t callerWorkspaceSize,
+                            Prepare&& prepare,
                             QueryWorkspace&& queryWorkspace,
                             EnsureWorkspace&& ensureWorkspace,
                             Execute&& execute,
@@ -258,6 +284,9 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
                             FailureOf&& failureOf)
 {
     const std::lock_guard<std::mutex> lock(mutex);
+
+    if(const auto failure = prepare())
+        return *failure;
 
     int64_t needed = 0;
     if(const auto failure = failureOf(queryWorkspace(needed)))
@@ -285,6 +314,32 @@ miopenStatus_t RunGraphWith(std::mutex& mutex,
 
     ClearForwardedFailure();
     return miopenStatusSuccess;
+}
+
+template <typename QueryWorkspace,
+          typename EnsureWorkspace,
+          typename Execute,
+          typename RecordEnd,
+          typename FailureOf>
+miopenStatus_t RunGraphWith(std::mutex& mutex,
+                            void* callerWorkspace,
+                            size_t callerWorkspaceSize,
+                            QueryWorkspace&& queryWorkspace,
+                            EnsureWorkspace&& ensureWorkspace,
+                            Execute&& execute,
+                            RecordEnd&& recordEnd,
+                            FailureOf&& failureOf)
+{
+    return RunGraphWith(
+        mutex,
+        callerWorkspace,
+        callerWorkspaceSize,
+        []() -> std::optional<miopenStatus_t> { return std::nullopt; },
+        std::forward<QueryWorkspace>(queryWorkspace),
+        std::forward<EnsureWorkspace>(ensureWorkspace),
+        std::forward<Execute>(execute),
+        std::forward<RecordEnd>(recordEnd),
+        std::forward<FailureOf>(failureOf));
 }
 
 using PopulateGraphFn = std::function<bool(hipdnn_frontend::graph::Graph&)>;

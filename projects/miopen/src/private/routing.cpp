@@ -82,6 +82,9 @@ constexpr std::array<std::string_view, 17> kForwardingEntries{
     "miopenBatchNormBackwardActivation",
 };
 
+static_assert(kForwardingEntries.size() <= DisabledSet::kMaxEntries,
+              "increase DisabledSet::mask_ capacity to cover kForwardingEntries");
+
 std::string_view Trim(std::string_view value)
 {
     const auto is_space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
@@ -228,18 +231,30 @@ bool IsInForwardingSet(const char* entryPoint)
     return IsInForwardingSet(entryPoint, DefaultForwardingSet());
 }
 
+void DisabledSet::DisableAt(std::size_t index)
+{
+    if(index < kMaxEntries)
+        mask_[index / 64] |= (std::uint64_t{1} << (index % 64));
+}
+
 bool DisabledSet::Contains(const char* entryPoint) const
 {
     if(entryPoint == nullptr)
         return false;
 
     const std::string_view name(entryPoint);
-    return std::find(names_.begin(), names_.end(), name) != names_.end();
+    const auto it = std::find(set_.begin(), set_.end(), name);
+    if(it == set_.end())
+        return false;
+    const auto index = static_cast<std::size_t>(it - set_.begin());
+    if(index >= kMaxEntries)
+        return false;
+    return (mask_[index / 64] & (std::uint64_t{1} << (index % 64))) != 0;
 }
 
 DisabledSet ParseDisabledSet(const char* value, ForwardingSet set, std::ostream& diagnostics)
 {
-    DisabledSet disabled;
+    DisabledSet disabled(set);
     if(value == nullptr)
         return disabled;
 
@@ -255,9 +270,10 @@ DisabledSet ParseDisabledSet(const char* value, ForwardingSet set, std::ostream&
         }
         else if(!element.empty())
         {
-            if(IsInForwardingSet(std::string(element).c_str(), set))
+            const auto it = std::find(set.begin(), set.end(), element);
+            if(it != set.end())
             {
-                disabled.Add(std::string(element));
+                disabled.DisableAt(static_cast<std::size_t>(it - set.begin()));
             }
             else
             {

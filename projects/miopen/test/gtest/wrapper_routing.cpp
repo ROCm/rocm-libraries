@@ -441,6 +441,11 @@ TEST_P(CPU_WrapperRoutingDisabledSetReport_NONE, MatchesNothingWhenAskedAboutNul
     EXPECT_FALSE(ParseDisabled("miopenCreate").set.Contains(nullptr));
 }
 
+TEST_P(CPU_WrapperRoutingDisabledSetReport_NONE, IsTriviallyDestructible)
+{
+    EXPECT_TRUE(std::is_trivially_destructible_v<DisabledSet>);
+}
+
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingDisabledSetReport_NONE, ::testing::Values(0));
 
 // ---------------------------------------------------------------------------
@@ -1652,6 +1657,61 @@ TEST_P(CPU_WrapperRoutingReentry_NONE, AGraphFromAFailedBuildIsDestroyedAfterThe
     ASSERT_TRUE(destroyed) << "the graph of the failed build was not destroyed";
     EXPECT_FALSE(lockHeld) << "the graph was destroyed while the plan lock was held";
     hipdnn::ClearForwardedFailure();
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, AcquireGraphSkipsCachingWhenShouldCacheIsFalse)
+{
+    graph_steps::Acquire acquire;
+    const auto result = hipdnn::AcquireGraphWith<graph_steps::FakeGraph>(
+        acquire.cache,
+        acquire.mutex,
+        acquire.key,
+        acquire.populate,
+        [&](graph_steps::FakeGraph&) {
+            ++acquire.builds;
+            return 0;
+        },
+        graph_steps::FailureOf,
+        [] { return false; });
+
+    EXPECT_EQ(result.second, miopenStatusSuccess);
+    EXPECT_NE(result.first, nullptr);
+    EXPECT_EQ(acquire.builds, 1);
+    EXPECT_EQ(acquire.cache.Size(), 0u);
+}
+
+TEST_P(CPU_WrapperRoutingReentry_NONE, RunGraphStopsWhenPrepareFails)
+{
+    std::mutex mutex;
+    int workspaceQueries = 0;
+    int executions       = 0;
+    int recordedEnds     = 0;
+
+    const miopenStatus_t status = hipdnn::RunGraphWith(
+        mutex,
+        nullptr,
+        0,
+        []() -> std::optional<miopenStatus_t> { return miopenStatusInternalError; },
+        [&](int64_t& out) {
+            ++workspaceQueries;
+            out = 0;
+            return 0;
+        },
+        [](size_t) -> void* { return nullptr; },
+        [&](void*) {
+            ++executions;
+            return 0;
+        },
+        [&] {
+            ++recordedEnds;
+            return true;
+        },
+        graph_steps::FailureOf);
+
+    EXPECT_EQ(status, miopenStatusInternalError);
+    EXPECT_EQ(workspaceQueries, 0);
+    EXPECT_EQ(executions, 0);
+    EXPECT_EQ(recordedEnds, 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_WrapperRoutingReentry_NONE, ::testing::Values(0));

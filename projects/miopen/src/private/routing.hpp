@@ -16,12 +16,14 @@
 // Compiled only into the public wrapper library; never installed.
 #pragma once
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <iosfwd>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace miopen {
 namespace wrapper {
@@ -120,24 +122,31 @@ bool IsInForwardingSet(const char* entryPoint, ForwardingSet set);
 bool IsInForwardingSet(const char* entryPoint);
 
 // Entry points the user has taken back off the hipDNN path via
-// MIOPEN_DISABLE_HIPDNN_FOR. Owns its storage because the names come from the
-// environment rather than a compile-time table.
+// MIOPEN_DISABLE_HIPDNN_FOR. Trivially destructible so a static destructor
+// running at process exit can still query GetDisabledSet() safely.
 class DisabledSet
 {
 public:
+    static constexpr std::size_t kMaxEntries = 128;
+
     DisabledSet() = default;
     explicit DisabledSet(bool disableAll) : disableAll_(disableAll) {}
+    explicit DisabledSet(ForwardingSet set) : set_(set) {}
 
     bool Contains(const char* entryPoint) const;
     bool DisablesEverything() const { return disableAll_; }
 
-    void Add(std::string name) { names_.push_back(std::move(name)); }
+    void DisableAt(std::size_t index);
     void SetDisableAll() { disableAll_ = true; }
 
 private:
-    std::vector<std::string> names_;
+    ForwardingSet set_{nullptr, 0};
+    std::array<std::uint64_t, 2> mask_{0, 0};
     bool disableAll_ = false;
 };
+
+static_assert(std::is_trivially_destructible_v<DisabledSet>,
+              "DisabledSet must stay trivially destructible for process-exit safety");
 
 // Parses a raw MIOPEN_DISABLE_HIPDNN_FOR value; null or empty disables nothing.
 // "*" anywhere in the list disables every entry point. A name that is not in the
