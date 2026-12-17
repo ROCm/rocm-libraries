@@ -28775,12 +28775,12 @@ class KernelWriterAssembly(KernelWriter):
       tile0 = mxTdmTile0(sizeTile1, mxUnit, mxTile, numComp, kSplit)
       if kSplit:
         # K-splitting: enough k_groups to divide among wave components
-        mod.add(comp.setTensorTile0(descSgprName(1), tile0, self, sizeShifter))
-        mod.add(comp.setTensorTile1(descSgprName(1), numMxKGroups // numComp // dim1Divisor, self))
+        mxTile1 = numMxKGroups // numComp // dim1Divisor
       else:
         # M/N-splitting: split the tile dimension and retain all K-groups.
-        mod.add(comp.setTensorTile0(descSgprName(1), tile0, self, sizeShifter))
-        mod.add(comp.setTensorTile1(descSgprName(1), numMxKGroups // dim1Divisor, self))
+        mxTile1 = numMxKGroups // dim1Divisor
+      mod.add(comp.setTensorTile0(descSgprName(1), tile0, self, sizeShifter))
+      mod.add(comp.setTensorTile1(descSgprName(1), mxTile1, self))
       if mxTile > 1:
         # 1D stride0 = Size (K-row pitch). 2D compresses M/N by MXBlockFree, so
         # the same field is Size/MXBlockFree. Tile0 e8s in a row are packed
@@ -28791,6 +28791,13 @@ class KernelWriterAssembly(KernelWriter):
         mod.add(comp.setTensorStride0(descSgprName(1), sizeRefName(ti), int(log2(mxTile)), False))
       else:
         mod.add(comp.setTensorStride0(descSgprName(1), sizeRefName(ti), ceil(log2(mxUnit)), True))
+      if mxTile1 == 1:
+        # One row per issue never steps by the stride, but a stride below tile_dim0 (a problem whose
+        # M or N is smaller than the MacroTile, e.g. M=16 under MT=32) is a descriptor the TDM spec
+        # does not define, and it lists no tile_dim1 == 1 exception. Raise it to the tile width.
+        mod.add(SMaxU32(dst=sgpr(f"{descSgprName(1)}+5"), src0=sgpr(f"{descSgprName(1)}+5"),
+                        src1=tile0 >> sizeShifter,
+                        comment=f"stride0 >= tile0({tile0 >> sizeShifter}): tile1 is 1, so it is never stepped"))
     else:
       is6bit = dtype.is6bitFloat()
       if is6bit:
@@ -30891,12 +30898,18 @@ class KernelWriterAssembly(KernelWriter):
         mod.add((SCBranchSCC1 if secondIsOdd else SCBranchSCC0)(
             lbls[1].getLabelName(),
             "Jump to %s if wId is %s" % (names[1], "odd" if secondIsOdd else "even")))
-        _arm(0, tdmWaveComponents(kernel, names[0])[0], lambda: mod.add(SLShiftRightB32(
-            sgpr(waveOfstSgprIdx), 1, sgpr(waveIdSgprIdx), "wOffset=wId // 2")))
+        def _compSlice(name):
+          # The same component id the descriptor setup uses: (wId - offset) >> shift, which is
+          # wId // 2 for a plain parity run and folds in the repeat of a strided scale.
+          _numComp, _shift, _offset = tdmWaveComponents(kernel, name)
+          return _numComp, lambda: mod.add(self.tdmEmitWaveCompId(
+              waveOfstSgprIdx, _shift, waveIdSgprIdx, f"wOffset={name} compId", _offset))
+        _numComp0, _slice0 = _compSlice(names[0])
+        _arm(0, _numComp0, _slice0)
         mod.add(SBranch(end.getLabelName()))
         mod.add(lbls[1])
-        _arm(1, tdmWaveComponents(kernel, names[1])[0], lambda: mod.add(SLShiftRightB32(
-            sgpr(waveOfstSgprIdx), 1, sgpr(waveIdSgprIdx), "wOffset=wId // 2")))
+        _numComp1, _slice1 = _compSlice(names[1])
+        _arm(1, _numComp1, _slice1)
         mod.add(end)
         return mod
 
