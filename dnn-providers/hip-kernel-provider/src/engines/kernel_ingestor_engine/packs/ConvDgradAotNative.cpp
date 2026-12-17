@@ -38,6 +38,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
@@ -70,6 +71,15 @@ namespace dgrad = conv_dgrad_aot;
 
 namespace
 {
+
+using conv_aot::archiveOf;
+using conv_aot::dtypeName;
+using conv_aot::kernelSignature;
+
+void checkHip(hipError_t status, const char* what)
+{
+    conv_aot::checkHip(status, "dgrad AOT", what);
+}
 
 /// One engine this file serves: its architecture's target, its name (for messages), the
 /// native symbols its descriptors name, its binding tokens and its kpack module cache.
@@ -144,15 +154,6 @@ struct MatchedProblem
     std::array<conv_aot::Layout, 3> layouts;
 };
 
-const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    const auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
-
-using conv_aot::hasSpatialRankTwo;
-using conv_aot::isDeviceTensor;
 using conv_aot::packedLayout;
 
 /// The graph contract: one ConvolutionBwdAttributes node on @p engine's architecture (at
@@ -163,48 +164,25 @@ using conv_aot::packedLayout;
 /// define the problem: several Hi give one Ho under a stride).
 std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchContext& context)
 {
-    if(!context.graph.isValid() || context.graph.getGraph().is_override_shape_enabled()
-       || !hipdnn_plugin_sdk::archMatches(context.deviceProperties.gcnArchName,
-                                          std::string(engine.target.arch),
-                                          hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
-       || context.deviceProperties.warpSize != engine.target.waveSize
-       || context.graph.nodeCount() != 1)
+    const auto* node
+        = conv_aot::matchBackwardConvNode<data_objects::ConvolutionBwdAttributes,
+                                          data_objects::NodeAttributes::ConvolutionBwdAttributes>(
+            context, engine.target.arch, engine.target.waveSize);
+    if(node == nullptr)
     {
         return std::nullopt;
     }
-    const auto& node = context.graph.getNodeWrapper(0);
-    if(node.attributesType() != data_objects::NodeAttributes::ConvolutionBwdAttributes
-       || node.attributes() == nullptr || node.computeDataType() != data_objects::DataType::FLOAT)
-    {
-        return std::nullopt;
-    }
-    const auto& attributes = node.attributesAs<data_objects::ConvolutionBwdAttributes>();
-    if(attributes.conv_mode() != data_objects::ConvMode::CROSS_CORRELATION
-       || !hasSpatialRankTwo(attributes.pre_padding())
-       || !hasSpatialRankTwo(attributes.post_padding()) || !hasSpatialRankTwo(attributes.stride())
-       || !hasSpatialRankTwo(attributes.dilation()))
-    {
-        return std::nullopt;
-    }
-    for(flatbuffers::uoffset_t axis = 0; axis < 2; ++axis)
-    {
-        if(attributes.pre_padding()->Get(axis) != attributes.post_padding()->Get(axis))
-        {
-            return std::nullopt;
-        }
-    }
-
+    const auto& attributes = *node;
     const Binding binding{
         attributes.dy_tensor_uid(), attributes.w_tensor_uid(), attributes.dx_tensor_uid()};
-    const auto* dy = findTensor(context, binding.dy);
-    const auto* w = findTensor(context, binding.w);
-    const auto* dx = findTensor(context, binding.dx);
-    if(binding.dy == binding.w || binding.dy == binding.dx || binding.w == binding.dx
-       || !isDeviceTensor(dy) || !isDeviceTensor(w) || !isDeviceTensor(dx)
-       || dy->data_type() != w->data_type() || dy->data_type() != dx->data_type())
+    const auto tensors = conv_aot::deviceTensorTriple(context, {binding.dy, binding.w, binding.dx});
+    if(!tensors)
     {
         return std::nullopt;
     }
+    const auto* dy = (*tensors)[0];
+    const auto* w = (*tensors)[1];
+    const auto* dx = (*tensors)[2];
     const auto dyLayout = packedLayout(dy);
     const auto wLayout = packedLayout(w);
     const auto dxLayout = packedLayout(dx);
@@ -320,25 +298,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
 }
 
-/// A kernel's metadata as parseAotInstance reads it.
-struct KernelMetadata
-{
-    const KernelDefinition& kernel;
-
-    std::optional<int64_t> intField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        const auto* value
-            = it == kernel.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
-        return value == nullptr ? std::nullopt : std::optional<int64_t>(*value);
-    }
-
-    const std::string* stringField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        return it == kernel.metadata.end() ? nullptr : std::get_if<std::string>(&it->second);
-    }
-};
+using conv_aot::KernelMetadata;
 
 /// The instance @p kernel describes, when it is a kpack kernel whose metadata is a
 /// complete instance of one family of @p target's engine (dgrad::parseAotInstance).
@@ -378,8 +338,6 @@ struct HelperKey
                           other.foldK32);
     }
 };
-
-using conv_nchw::archiveOf;
 
 /// Where the table-upload kernel is looked up: the same archive and the same engine
 /// (its dispatch). It is no rocKE instance, so it has no pack, dtype or identity of its
@@ -547,11 +505,6 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
-const char* dtypeName(data_objects::DataType dtype)
-{
-    return dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
-}
-
 /// The NHWC copies of @p matched's NCHW operands (dY, W, dX), after @p plan's workspace.
 conv_nchw::Staging stagingOf(const MatchedProblem& matched, const dgrad::Plan& plan)
 {
@@ -658,52 +611,7 @@ void requireBindings(const Engine& engine, const BoundTokens& bound, const Bindi
     }
 }
 
-/// One argument of a kernel signature: its kind, size and recorded name.
-struct ArgumentSpec
-{
-    std::string_view name;
-    bool pointer;
-};
-
-/// The ABI buildIngestorKernelCode verifies the loaded symbol against, laid out as the
-/// kernarg segment is: each argument at the next offset aligned to its own size (so the
-/// implicit-GEMM sub_gemm_buf sits at 184 after a 4-byte pad). NAMES ARE LOAD-BEARING:
-/// every problem argument is a by_value i32, so kind and size alone cannot tell p_Hi from
-/// p_Wi, and requireSignatureMatch compares the names hkp_pack recorded.
-std::vector<KernelArgument> kernelSignature(const std::vector<ArgumentSpec>& arguments)
-{
-    std::vector<KernelArgument> signature;
-    uint32_t offset = 0;
-    for(const auto& argument : arguments)
-    {
-        const uint32_t size = argument.pointer ? sizeof(void*) : sizeof(int32_t);
-        offset = (offset + size - 1) / size * size;
-        signature.push_back({argument.pointer ? "global_buffer" : "by_value",
-                             size,
-                             offset,
-                             std::string(argument.name)});
-        offset += size;
-    }
-    return signature;
-}
-
-/// (A*, B*, D*, A_bytes, B_bytes, D_bytes) under @p leading's names, then @p names as i32.
-template <size_t Count>
-std::vector<ArgumentSpec> directArguments(const std::array<std::string_view, 6>& leading,
-                                          const std::array<std::string_view, Count>& names)
-{
-    std::vector<ArgumentSpec> arguments;
-    arguments.reserve(leading.size() + names.size());
-    for(size_t i = 0; i < leading.size(); ++i)
-    {
-        arguments.push_back({leading[i], i < 3});
-    }
-    for(const auto name : names)
-    {
-        arguments.push_back({name, false});
-    }
-    return arguments;
-}
+using conv_aot::directArguments;
 
 /// The signature of a step's ABI: the 44-argument dgrad implicit-GEMM block (sub_gemm_buf
 /// a device pointer, num_sub_gemms last), the 20-argument direct dgrad block, the forward
@@ -751,24 +659,7 @@ IngestorKernelCode loadKernel(const compilation::KpackKernelLoader& loader,
                               const KernelDefinition& kernel,
                               const dgrad::Step& step)
 {
-    auto code = buildIngestorKernelCode(loader, context, kernel, stepSignature(step.abi));
-    code.setBlockSize(static_cast<unsigned int>(step.block), 1, 1);
-    code.setGridSize(static_cast<unsigned int>(step.grid[0]),
-                     static_cast<unsigned int>(step.grid[1]),
-                     static_cast<unsigned int>(step.grid[2]));
-    // Every kernel of this pack uses statically allocated LDS only.
-    code.setSharedMemBytes(0);
-    return code;
-}
-
-void checkHip(hipError_t status, const char* what)
-{
-    if(status != hipSuccess)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            std::string("dgrad AOT ") + what + " failed: " + hipGetErrorString(status));
-    }
+    return conv_aot::loadStepKernel(loader, context, kernel, step, stepSignature(step.abi));
 }
 
 /// One step of a prepared plan: its loaded kernel and the step it runs.

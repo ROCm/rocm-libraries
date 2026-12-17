@@ -7,6 +7,7 @@
 # ROCm/TheRock build_tools/github_actions/fetch_test_configurations.py) -- the test logic lives here
 # in rocm-libraries and ships in the MIOpen dist (installed to share/miopen/bin/), and TheRock pulls
 # it via the `--miopen` artifact.
+# TheRock also fetches --mirage and --rocjitsu, supplying the launcher, interposer and configs.
 #
 # dbsync is CPU-only (SKIP_KDB_TESTING, no kernel launch) EXCEPT that CK grouped-conv IsApplicable
 # makes a HIP device call -- so rocjitsu must EMULATE THE MATCHING ARCH (a cdna3 config with gfx950
@@ -16,8 +17,8 @@
 # Why CU-correction: CK's grouped-wrw auto-split-k reads the device's real CU count via
 # hipGetDeviceProperties (bypassing MIOpen's Handle CU-override). rocjitsu's stock cdna configs
 # declare a minimal (~4 CU) device, which makes that occupancy calc wrong and false-flags valid perf
-# configs. We rewrite the config's device-block CU fields to the arch's real CU count before each
-# run (topology untouched). db_sync.cpp's own CU-match skip (GetSysDbSelectionCu) picks the one
+# configs. We rewrite simd_count to report the real CU count without changing shader geometry.
+# db_sync.cpp's own CU-match skip (GetSysDbSelectionCu) picks the one
 # StaticFDBSync param matching each CU (gfx942 304 -> gfx942130, 228 -> gfx942e4 / MI300A,
 # gfx950 256 -> gfx950100, gfx90a 104 -> gfx90a68) and skips the rest, so no per-run gtest filter
 # is needed.
@@ -32,12 +33,13 @@
 #
 # A wrong "cu" value or a missing "retarget" can make gtest pass with nothing checked: every
 # StaticFDBSync param skips when the device reports another arch, and a param with a nonzero
-# num_cu (gfx90a, gfx942, gfx950, gfx1101, gfx1201, gfx1250) skips when the device's CU count
-# selects another system DB. Only a num_cu == 0 param that runs against a missing DB file fails on
-# its own (SetupPaths). So each run writes gtest's JSON report and echoes the `FDB:` line db_sync.cpp
-# prints, and the runner fails unless exactly the expected param (full name, for example
-# StaticFDBSync/gfx942_228) ran unskipped and opened the expected SystemDB basename (gfx942e4). The
-# basename matters for gfx1100_0 and gfx1200_0, whose param name does not identify the DB.
+# num_cu (gfx90a, gfx942, gfx950, gfx1100, gfx1101, gfx1201, gfx1250) skips when the device's CU
+# count selects another system DB. Only a num_cu == 0 param that runs against a missing DB file
+# fails on its own (SetupPaths). So each run writes gtest's JSON report and echoes the `FDB:` line
+# db_sync.cpp prints, and the runner fails unless exactly the expected param (full name, for
+# example StaticFDBSync/gfx942_228) ran unskipped and opened the expected SystemDB basename
+# (gfx942e4). The basename matters for num_cu == 0 params (gfx1102_0, gfx1200_0), whose param name
+# does not identify the DB.
 # Before each run the compiled miopen_gtest's own `--gtest_list_tests` must list that param, so a
 # FAMILY_MAP entry that the binary under test does not register fails at once with a clear message.
 # The unit tests read db_sync.cpp as text and cannot see what was compiled.
@@ -48,14 +50,9 @@
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
-
-# Pinned rocjitsu source (ROCm/rocm-systems). Bump deliberately.
-ROCJITSU_REPO = "https://github.com/ROCm/rocm-systems.git"
-ROCJITSU_REF = "26a2330c02ea5f1191e67d877fe5761c040040fd"  # 2026-10-08
 
 # family -> [ {arch, rj_config, runs, [retarget]} ]. Each entry is one shipped SystemDB arch and
 # each item of "runs" is one CU-corrected rocjitsu run that must check exactly one SystemDB:
@@ -64,16 +61,16 @@ ROCJITSU_REF = "26a2330c02ea5f1191e67d877fe5761c040040fd"  # 2026-10-08
 #   db     the SystemDB basename that run must open, which is the shipped <db>.HIP.fdb.txt
 # gfx94X-dcgpu covers BOTH MI300X (304 -> gfx942130) and MI300A (228 -> gfx942e4) with a single
 # arch. Both are spelled out because neither follows from the arch name or the CU count alone:
-# gfx1100_0 and gfx1200_0 do not name their DB at all, and a gfx942_304 param that runs at 228 CU
+# gfx1102_0 and gfx1200_0 do not name their DB at all, and a gfx942_304 param that runs at 228 CU
 # opens the MI300X DB a second time and never reaches the MI300A one.
 #
 # "retarget": the upstream rocjitsu configs dir has no KMD config for gfx1101, gfx1102 or gfx1200,
 # so we derive one from the same-generation sibling that does exist (gfx1100_w7900.json for RDNA3,
 # gfx1201_r9700.json for RDNA4) by rewriting gfx_target_version. Each pair shares family_id, wave
 # size and LDS size, and HIP only needs the target version to pick the right code object. Without
-# the rewrite the device reports the sibling arch and the run fails. For gfx1200 every param skips,
-# which check_one_param_ran turns into a failure. For gfx1101 the gfx1100 param runs at 54 CU and
-# fails on the missing gfx110036 DB.
+# the rewrite the device reports the sibling arch and the run fails. For gfx1101, gfx1102 and
+# gfx1200 every param skips (gfx1100_48 skips at 54 CU and 32 CU), which check_one_param_ran turns
+# into a failure.
 FAMILY_MAP = {
     "gfx94X-dcgpu": [
         {
@@ -88,7 +85,7 @@ FAMILY_MAP = {
     "gfx950-dcgpu": [
         {
             "arch": "gfx950",
-            "rj_config": "gfx950_mi355x_kmd.json",
+            "rj_config": "gfx950_mi350x_kmd.json",
             "runs": [{"cu": 256, "param": "gfx950_256", "db": "gfx950100"}],
         },
     ],
@@ -108,7 +105,7 @@ FAMILY_MAP = {
         {
             "arch": "gfx1100",
             "rj_config": "gfx1100_w7900.json",
-            "runs": [{"cu": 96, "param": "gfx1100_0", "db": "gfx110060"}],
+            "runs": [{"cu": 96, "param": "gfx1100_48", "db": "gfx110060"}],
         },
         # gfx110136, Radeon Pro V710. No upstream config, so derived from the gfx1100 one.
         {
@@ -323,7 +320,7 @@ def write_config(
 ):
     """Emit a rocjitsu config for arch at cu_count CUs (topology untouched).
 
-    CU-correction rewrites the device block's CU fields. Retargeting additionally rewrites
+    CU-correction rewrites simd_count. Retargeting additionally rewrites
     gfx_target_version so HIP loads this arch's code objects; it is only used for arches the
     upstream configs dir has no entry for."""
     config = json.loads(in_path.read_text())
@@ -333,94 +330,28 @@ def write_config(
         dev["marketing_name"] = f"rocjitsu {arch} ({cu_count} CU)"
     simd_per_cu = dev.get("simd_per_cu", 4)
     dev["simd_count"] = cu_count * simd_per_cu
-    dev["num_shader_engines"] = 1
-    dev["num_shader_arrays_per_engine"] = 1
-    dev["num_cu_per_sh"] = cu_count
     out_path.write_text(json.dumps(config, indent=2))
     print(
         f"config {in_path.name} -> {out_path} (arch={arch}, "
         f"gfx_target_version={dev['gfx_target_version']}, cu={cu_count}, "
-        f"simd_count={dev['simd_count']}, num_cu_per_sh={cu_count})",
+        f"simd_count={dev['simd_count']})",
         flush=True,
     )
 
 
-def ensure_build_tools():
-    """Install cmake/build-essential/libdrm-dev/git/ninja-build if missing.
-
-    Uses sudo rather than assuming the container runs as root: TheRock's
-    no_rocm_image_ubuntu24_04 (and its variants) run as an unprivileged
-    `tester` user with passwordless sudo configured, and some CI runner
-    pools don't honor a container's --user 0:0 override.
-    """
-    if (
-        all(shutil.which(t) for t in ("cmake", "c++", "git", "ninja"))
-        and Path("/usr/include/libdrm").exists()
-    ):
-        return
-    run(["sudo", "apt-get", "update"])
-    run(
-        [
-            "sudo",
-            "apt-get",
-            "install",
-            "-y",
-            "--no-install-recommends",
-            "cmake",
-            "build-essential",
-            "libdrm-dev",
-            "git",
-            "ninja-build",
-        ]
-    )
-
-
-def build_rocjitsu(workdir: Path):
-    """Sparse-clone rocjitsu @ the pinned ref and build the rocjitsu CLI launcher.
-
-    The launcher (not a raw LD_PRELOAD of librocjitsu.so) is the supported entry point: it stands
-    up the simulated KFD and injects the interposer into the child process it execs.
-
-    Returns (rocjitsu_bin_path, rocjitsu_source_dir)."""
-    src = workdir / "rocm-systems"
-    if not src.exists():
-        run(["git", "init", str(src)])
-        run(["git", "-C", str(src), "remote", "add", "origin", ROCJITSU_REPO])
-        run(["git", "-C", str(src), "config", "core.sparseCheckout", "true"])
-        (src / ".git" / "info" / "sparse-checkout").write_text("emulation/rocjitsu\n")
-        run(["git", "-C", str(src), "fetch", "--depth", "1", "origin", ROCJITSU_REF])
-        run(["git", "-C", str(src), "checkout", "FETCH_HEAD"])
-    build = workdir / "rocjitsu-build"
-    run(
-        [
-            "cmake",
-            "-S",
-            str(src / "emulation" / "rocjitsu"),
-            "-B",
-            str(build),
-            "-G",
-            "Ninja",
-            "-DCMAKE_BUILD_TYPE=Release",
-        ]
-    )
-    run(
-        [
-            "cmake",
-            "--build",
-            str(build),
-            "--target",
-            "rocjitsu_bin",
-            "rocjitsu_shared",
-            "-j",
-            str(os.cpu_count() or 4),
-        ]
-    )
-    rocjitsu_bin = build / "tools" / "rocjitsu" / "rocjitsu"
-    if not rocjitsu_bin.exists():
+def find_rocjitsu(bin_dir: Path, dist: Path):
+    """Locate the emulator artifacts fetched by TheRock."""
+    mirage = bin_dir / "mirage"
+    configs = dist / "share" / "rocjitsu" / "configs"
+    missing = [p for p in (mirage, dist / "lib" / "librocjitsu.so") if not p.is_file()]
+    if not configs.is_dir():
+        missing.append(configs)
+    if missing:
         sys.exit(
-            f"::error::rocjitsu CLI launcher not found at {rocjitsu_bin} after build"
+            "::error::missing emulator artifacts (fetch with --rocjitsu --mirage): "
+            + ", ".join(map(str, missing))
         )
-    return rocjitsu_bin, src
+    return mirage, configs
 
 
 def check_one_param_ran(report: Path, arch: str, expected: dict, fdb_paths: list):
@@ -431,7 +362,7 @@ def check_one_param_ran(report: Path, arch: str, expected: dict, fdb_paths: list
 
     The param is compared by its full name. The arch alone would accept gfx942_304 for a 228 CU
     run and check the MI300X DB twice. The name still does not say which DB a num_cu == 0 param
-    (gfx1100_0, gfx1200_0) opens, so the basename of the find-db db_sync.cpp announced for the run
+    (gfx1102_0, gfx1200_0) opens, so the basename of the find-db db_sync.cpp announced for the run
     must be the expected one as well.
     """
     cu = expected["cu"]
@@ -465,10 +396,7 @@ def check_one_param_ran(report: Path, arch: str, expected: dict, fdb_paths: list
 
 
 def main():
-    # dbsync is a heavy, specialist check (~15 min on gfx942); the `quick` tier is a fast sanity gate
-    # for non-component (build/CI) changes and shouldn't pay for it. Component PRs (standard/
-    # comprehensive) and nightlies (comprehensive) run it in full. TheRock sets TEST_TYPE on the test
-    # step (test_component.yml). Skip == success, so it never blocks.
+    # Component PRs and nightlies cover dbsync; the quick tier does not run it.
     if os.environ.get("TEST_TYPE") == "quick":
         print(
             "TEST_TYPE=quick: skipping GPU-free dbsync (covered by component PRs + nightlies).",
@@ -518,9 +446,7 @@ def main():
 
     work = Path("rocjitsu-work").resolve()
     work.mkdir(exist_ok=True)
-    ensure_build_tools()
-    rocjitsu_bin, rj_src = build_rocjitsu(work)
-    configs_dir = rj_src / "emulation" / "rocjitsu" / "configs"
+    mirage, configs_dir = find_rocjitsu(bin_dir, dist)
 
     env_base = os.environ.copy()
     env_base["ROCM_PATH"] = str(dist)
@@ -528,6 +454,7 @@ def main():
         f"{dist / 'lib'}:{env_base.get('LD_LIBRARY_PATH', '')}"
     )
     env_base["MIOPEN_DBSYNC_MAX_THREADS"] = str(DBSYNC_MAX_THREADS)
+    run([str(mirage), "--version"], env=env_base)
 
     for target in targets:
         arch = target["arch"]
@@ -547,7 +474,8 @@ def main():
             # Same emulated device as the run: without a device miopen_gtest aborts ("No device")
             # even when it only lists tests.
             under_rocjitsu = [
-                str(rocjitsu_bin),
+                str(mirage),
+                "--in-process",
                 "--config",
                 str(rj_config),
                 "--",

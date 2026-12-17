@@ -52,7 +52,10 @@ void registerPointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& 
 void resetPointwiseModuleCache();
 
 void registerStandalonePointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void registerHipMlopsPreluSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetStandalonePointwiseModuleCache();
+void registerStandalonePointwiseV2Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetStandalonePointwiseV2ModuleCache();
 
 /// @see packs/hip_mlops/HipMlopsNative.cpp, which serves the nine HIP MLOps engines, one per
 /// primary operation
@@ -368,6 +371,10 @@ void registerGfx942ConvDgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<
 void resetGfx942ConvDgradAotModuleCache();
 void registerGfx1250ConvDgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx1250ConvDgradAotModuleCache();
+
+/// @see packs/ConvWgradAotNative.cpp
+void registerGfx950ConvWgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx950ConvWgradAotModuleCache();
 
 /// Sets the per-image byte limit conv_dgrad_aot::batchChunks() slices a batch at (every
 /// dgrad engine shares it), in the provider's own loaded copy of that test seam -- see

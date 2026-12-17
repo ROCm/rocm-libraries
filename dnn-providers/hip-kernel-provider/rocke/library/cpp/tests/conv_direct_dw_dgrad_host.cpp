@@ -108,14 +108,14 @@ static_assert(sizeof(rocke_direct_dgrad_wmma_spec_t) == 144 && ROCKE_ABI_VERSION
 
 /* Layout canary for the public native-NCHW fwd spec: a caller allocates
  * rocke_direct_nchw_fwd_spec_t from its own header, so growing it must move
- * ROCKE_ABI_VERSION too (32 added the smallk/swizzle/skew/persist knobs, 33
+ * ROCKE_ABI_VERSION too (32 added the smallk/swizzle/skew/persist knobs, 34
  * the w_tail / c_tail / c_mask / grouped / row_bands knobs). Editing
  * the struct fails the build here; the fix is to bump ROCKE_ABI_VERSION in
  * platform/cpp/include/rocke/abi.h and BINARY_ABI in
  * platform/python/rocke/core/native_engine.py, then update this pin.
  * 64-bit only. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 184 && ROCKE_ABI_VERSION >= 33,
+static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 184 && ROCKE_ABI_VERSION >= 34,
               "rocke_direct_nchw_fwd_spec_t changed size: bump ROCKE_ABI_VERSION in "
               "rocke/abi.h, then update this pin");
 #endif
@@ -1686,6 +1686,83 @@ static void test_problem_dims_refused(void)
     check_problem_dims("fwd_smallk_wmma", sk, rocke_fwd_smallk_wmma_is_valid_spec);
 }
 
+/* The spatial depthwise dgrad and row-tile refusals: a non-square filter, a
+ * column padding of its own (is_valid_spec only), a negative block_h or
+ * row_tile, and both row tilings at once. */
+static void test_spatial_refusals(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_depthwise_spatial_spec_t sp = rocke_direct_depthwise_spatial_spec_default();
+    sp.wave_size = 32;
+    sp.dgrad = 1;
+    sp.problem = dw_problem(3, 3, 1, -1);
+    sp.problem.groups = 16;
+    CHECK(rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
+          "square spatial dgrad refused: %s",
+          reason);
+
+    sp.problem = dw_problem(3, 5, 1, -1);
+    sp.problem.groups = 16;
+    CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
+          "is_valid accepted a 3x5 spatial dgrad");
+    CHECK(strstr(reason, "square filter") != NULL, "reason names the filter: %s", reason);
+    CHECK(rocke_direct_depthwise_spatial_validate(&sp, reason, sizeof(reason)) != ROCKE_OK,
+          "validate accepted a 3x5 spatial dgrad");
+    CHECK(strstr(reason, "square filter") != NULL, "reason names the filter: %s", reason);
+
+    sp.problem = dw_problem(3, 3, 1, 0);
+    sp.problem.groups = 16;
+    CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
+          "is_valid accepted pad_w != PAD");
+    CHECK(strstr(reason, "one padding for both axes") != NULL,
+          "reason names the padding: %s",
+          reason);
+
+    sp.problem = dw_problem(3, 3, 1, -1);
+    sp.problem.groups = 16;
+    sp.block_h = -1;
+    CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
+          "is_valid accepted block_h=-1");
+    CHECK(strstr(reason, "block_h must be >= 0") != NULL, "reason names block_h: %s", reason);
+    CHECK(rocke_direct_depthwise_spatial_validate(&sp, reason, sizeof(reason)) != ROCKE_OK,
+          "validate accepted block_h=-1");
+    CHECK(strstr(reason, "block_h must be >= 0") != NULL, "reason names block_h: %s", reason);
+
+    sp.block_h = 0;
+    sp.row_tile = -1;
+    CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
+          "is_valid accepted row_tile=-1");
+    CHECK(strstr(reason, "row_tile must be >= 0") != NULL, "reason names row_tile: %s", reason);
+    CHECK(rocke_direct_depthwise_spatial_validate(&sp, reason, sizeof(reason)) != ROCKE_OK,
+          "validate accepted row_tile=-1");
+    CHECK(strstr(reason, "row_tile must be >= 0") != NULL, "reason names row_tile: %s", reason);
+
+    /* block_h (grid z) and row_tile (grid y) are exclusive, with Python's text. */
+    sp.dgrad = 0;
+    sp.block_h = 4;
+    sp.row_tile = 4;
+    CHECK(!rocke_direct_depthwise_spatial_is_valid_spec(&sp, "gfx1250", reason, sizeof(reason)),
+          "is_valid accepted block_h with row_tile");
+    CHECK(strcmp(reason, ROCKE_DCONV_DW_SPATIAL_BH_RT_REASON) == 0, "exclusive reason: %s", reason);
+    CHECK(rocke_direct_depthwise_spatial_validate(&sp, reason, sizeof(reason)) != ROCKE_OK,
+          "validate accepted block_h with row_tile");
+    CHECK(strcmp(reason, ROCKE_DCONV_DW_SPATIAL_BH_RT_REASON) == 0, "exclusive reason: %s", reason);
+}
+
+/* The packed depthwise forward refuses a negative block_h with its own
+ * reason, the C++ twin of the Python block_h < 0 test. */
+static void test_packed_block_h_refusal(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_depthwise_spec_t d = rocke_direct_depthwise_spec_default();
+    d.problem = dw_problem(3, 3, 1, -1);
+    d.cpl = 2;
+    d.block_h = -1;
+    CHECK(!rocke_direct_depthwise_is_valid_spec(&d, "gfx950", reason, sizeof(reason)),
+          "is_valid accepted packed block_h=-1");
+    CHECK(strstr(reason, "block_h -1 needs cpl > 1") != NULL, "reason names block_h: %s", reason);
+}
+
 /* One bad native-NCHW forward spec per refusal, main and small-K path alike
  * (mirrors test_refusal_table in library/tests/test_conv_direct_nchw_fwd.py): the
  * shared problem / knob checks run before the small-K ones, and a spec past the
@@ -2357,6 +2434,8 @@ int main(void)
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();
     test_fwd_tapouter_tdm_split_stages();
+    test_spatial_refusals();
+    test_packed_block_h_refusal();
     test_nchw_fwd_refusals();
     test_nchw_fwd_name_pieces();
     test_nchw_lds_fits_is_64_bit();

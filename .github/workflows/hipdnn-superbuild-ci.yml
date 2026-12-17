@@ -849,7 +849,7 @@ jobs:
             | grep -o 'hip-kernel-provider-mlops-[a-z0-9-]*-external-integration' \
             | grep -v -- '-graph-capture-' | sort -u || true)
           echo "$lanes"
-          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 9 || { echo "expected 9 HIP MLOps ingestor lanes" >&2; exit 1; }
+          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 10 || { echo "expected 10 HIP MLOps ingestor lanes" >&2; exit 1; }
 
       # The provider's unit and integration suites (the HipMlops pack and runtime suites
       # compile only where the production root ships the HipMlops bundles) and every

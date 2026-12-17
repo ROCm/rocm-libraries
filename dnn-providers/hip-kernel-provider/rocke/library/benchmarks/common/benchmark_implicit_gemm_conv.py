@@ -508,7 +508,9 @@ def _grid_for_wgrad_spec(spec, split_k: int):
     tile_m, tile_n = spec.tile_m, spec.tile_n
     gx = (spec.grid_N + tile_n - 1) // tile_n
     gy = (spec.grid_M + tile_m - 1) // tile_m
-    return (gx, gy, spec.grid_groups * split_k)
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
+
+    return wgrad_launch_grid(gx, gy, spec.problem.groups, spec.group_merge, split_k)
 
 
 def sample_combos(combos: list, frac: float, seed: int) -> list:
@@ -5925,11 +5927,9 @@ def _ws_replicas_of(ident) -> int:
     Recorded in the identity; entries that predate the field were all built
     with the default count.
     """
-    if ident.ws_replicas:
-        return ident.ws_replicas
-    from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
 
-    return _DEFAULT_WS_REPLICAS
+    return wgrad_ws_replicas(ident.ws_replicas)
 
 
 def _stage2_reduce(problem, dtype_d, arch, compiled, KernelLauncher, ws_replicas):
@@ -6784,9 +6784,14 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
     if direction == "wgrad":
         # The degree is a launch parameter; ConvArgs turns it into the
         # ks/ks_count pair the kernel reads. A split-K binary is launched at
-        # the degree the caller picked.
+        # the degree the caller picked; with none picked, resolve it the same
+        # way every other AOT-cache reader does (identity.split_k is only a
+        # 1-or-2 split-capable flag, never the real degree -- see
+        # resolve_wgrad_identity_split_k).
         if split_k is None:
-            split_k = max(1, ident.split_k)
+            from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
+
+            split_k = resolve_wgrad_identity_split_k(ident, problem)
         extras["split_k"] = split_k
         if ident.two_stage:
             # One slab per (group, replica), not per K-slice: the slices
@@ -6838,11 +6843,16 @@ def _grid_for(direction, problem, ident, split_k=None):
         gx, gy, _ = ConvArgs.from_problem(
             problem, direction="wgrad", tile_m=tm, tile_n=tn, tile_k=ident.tile_k
         ).grid()
-        sk = split_k if split_k is not None else max(1, ident.split_k)
-        # A group-merged kernel runs one workgroup per Gm groups; the group
-        # and the K-slice share z (z = groups/Gm * split_k).
-        grid_groups = max(1, problem.groups) // max(1, ident.group_merge)
-        return gx, gy, grid_groups * sk
+        # identity.split_k is a split-capable flag, never the degree: the
+        # caller resolves the degree first (_extras_and_grid does).
+        if split_k is None:
+            raise ValueError(
+                "a wgrad grid needs the resolved split-K degree "
+                "(resolve_wgrad_identity_split_k)"
+            )
+        from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
+
+        return wgrad_launch_grid(gx, gy, problem.groups, ident.group_merge, split_k)
     if direction == "dgrad":
         return ConvArgs.from_problem(
             problem, direction="dgrad", tile_m=tm, tile_n=tn

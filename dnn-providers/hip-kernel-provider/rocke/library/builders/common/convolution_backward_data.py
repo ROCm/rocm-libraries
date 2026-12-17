@@ -53,6 +53,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import ClassVar
 
+from builders.common._conv_aot_common import (
+    INT32_MAX as _INT32_MAX,
+    MAX_GRID_DIM as _MAX_GRID_DIM,
+    ceil_div as _ceil_div,
+    fits_i32 as _fits_i32,
+    fnv1a64,
+    grid_reason as _grid_reason,
+    launch_values as _common_launch_values,
+    require_packaged_flavor as _require_flavor,
+)
 from dispatch.grouped_convolution import DEFAULT_LLVM_FLAVORS, ConvGroupedRequest
 from kernels.common import conv_direct_grouped as _direct
 from kernels.common import conv_implicit_gemm_dgrad as _dgrad
@@ -63,12 +73,6 @@ from rocke.core.arch import ArchTarget
 from rocke.core.ir import KernelDef
 from rocke.helpers.spec import require_bool
 
-_INT32_MAX = (1 << 31) - 1
-#: Grid y and z (and every axis of the direct compute grids, as for forward).
-_MAX_GRID_DIM = 65535
-#: A dispatch's x extent in work-items is 32-bit.
-_MAX_DISPATCH_ITEMS = (1 << 32) - 1
-_MAX_BLOCK_THREADS = 1024
 _DTYPES = ("fp16", "bf16")
 #: ``KernelIdentity.stable_hash()`` is a SHA-1 hex digest.
 _INSTANCE_ID_LENGTH = 40
@@ -484,10 +488,6 @@ MFMA_WORKSPACE_ALIGNMENT = 256
 #: Record and magic-table widths of the implicit-GEMM ``sub_gemm_buf``, in i32.
 SUB_GEMM_RECORD_FIELDS = 22
 SUB_GEMM_MAGIC_FIELDS = 8
-
-
-def _ceil_div(a: int, b: int) -> int:
-    return -(-a // b)
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -1534,9 +1534,6 @@ _DIRECT_CONV_SPEC_ALGORITHMS = (
     "direct_dgrad_mfma_rtc",
     "direct_grouped_dgrad_fused",
 )
-_FNV_OFFSET = 0xCBF29CE484222325
-_FNV_PRIME = 0x100000001B3
-_U64 = (1 << 64) - 1
 
 
 @dataclass(frozen=True)
@@ -1619,11 +1616,7 @@ class ConvDgradAotPlan:
 
     def digest(self) -> int:
         """FNV-1a 64 over :meth:`serialize`, each value as 8 little-endian bytes."""
-        h = _FNV_OFFSET
-        for value in self.serialize():
-            for byte in (value & _U64).to_bytes(8, "little"):
-                h = ((h ^ byte) * _FNV_PRIME) & _U64
-        return h
+        return fnv1a64(self.serialize())
 
 
 def conv_dgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
@@ -1662,17 +1655,10 @@ def conv_dgrad_aot_launch_problem(
     )
 
 
-def _fits_i32(values) -> bool:
-    return all(-_INT32_MAX - 1 <= v <= _INT32_MAX for v in values)
-
-
 def _launch_values(conv_args, bytes_: tuple[int, int, int], **extra) -> tuple:
-    """``ConvArgs.to_launch_values`` past the operands and their sizes, as
-    ``(name, value)`` pairs in ABI order; the record-table pointer is left out (the
+    """The shared ``launch_values``; the record-table pointer is left out (the
     plan binds it as a buffer)."""
-    values = conv_args.to_launch_values(0, 0, 0, *bytes_, **extra)
-    names = [name for name, _ in conv_args.arg_names()]
-    return tuple((name, values[name]) for name in names[6:] if name != "sub_gemm_buf")
+    return _common_launch_values(conv_args, bytes_, omit=("sub_gemm_buf",), **extra)
 
 
 def _covered(extent: int, runs) -> bool:
@@ -1739,20 +1725,6 @@ def _dx_fully_written(problem: ConvProblem, sub_gemms, patch: bool) -> bool:
         (sg.d_w_offset, sg.d_w_stride, sg.w_tilde_slice, width_w) for sg in sub_gemms
     ]
     return _covered(problem.Hi, rows) and _covered(problem.Wi, cols)
-
-
-def _grid_reason(grid, block: int, x_cap: int) -> str:
-    """Why a ``grid`` of ``block``-thread workgroups cannot launch, or ``""``."""
-    if not 1 <= block <= _MAX_BLOCK_THREADS:
-        return f"block of {block} threads exceeds {_MAX_BLOCK_THREADS}"
-    if min(grid) < 1:
-        return f"empty grid {grid}"
-    if grid[0] > x_cap or grid[0] * block > _MAX_DISPATCH_ITEMS:
-        return f"grid x = {grid[0]} exceeds {x_cap}"
-    for axis, extent in zip("yz", grid[1:]):
-        if extent > _MAX_GRID_DIM:
-            return f"grid {axis} = {extent} exceeds {_MAX_GRID_DIM}"
-    return ""
 
 
 def conv_dgrad_aot_batch_chunks(
@@ -2043,34 +2015,11 @@ def conv_dgrad_aot_runtime_candidates(
 # ---------------------------------------------------------------------------
 
 
-def _flavor_rank(flavor: str) -> int:
-    return int(flavor.removeprefix("llvm"))
-
-
 def _require_packaged_flavor(target: ConvDgradAotTarget) -> None:
-    """Refuse to package under an LLVM older than the catalog's.
-
-    The catalog's instances are the kernels the rocKE sweep measured, lowered for the
-    target's flavor (gfx950 and gfx942 ``llvm22``, gfx1250 ``llvm24``) and compiled by a
-    COMGR of that LLVM or newer. A pack step that resolves an older COMGR -- the ROCm
-    the build found, rather than the one the sweep ran -- lowers for its flavor and
-    gets that LLVM's code generation: the same configuration, but compiled to more
-    registers and slower code, shipped without a word. Point
-    ``HIPKERNELPROVIDER_ROCKE_COMGR_LIB`` at a COMGR of that LLVM or newer (and
-    ``HIPKERNELPROVIDER_ROCKE_LLVM_FLAVOR`` at the flavor to lower exactly as the
-    sweep did; that pin is build-wide, so a build packing gfx1250 with another
-    engine pins ``llvm24``).
-    """
-    from rocke.core.lower_llvm import _resolve_llvm_flavor
-
-    flavor = _resolve_llvm_flavor()
-    if _flavor_rank(flavor) < _flavor_rank(target.llvm_flavor):
-        raise ValueError(
-            f"{target.engine} packages {target.llvm_flavor} kernels, but this "
-            f"process lowers to {flavor} (an older COMGR): set "
-            f"HIPKERNELPROVIDER_ROCKE_COMGR_LIB to a COMGR of LLVM "
-            f"{_flavor_rank(target.llvm_flavor)} or newer"
-        )
+    """Refuse to package under an LLVM older than the catalog's (gfx950 and
+    gfx942 ``llvm22``, gfx1250 ``llvm24``): see
+    :func:`builders.common._conv_aot_common.require_packaged_flavor`."""
+    _require_flavor(target.engine, target.llvm_flavor)
 
 
 def _build_conv_dgrad_aot(spec: ConvDgradAotSpec, arch: str) -> KernelDef:

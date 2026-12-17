@@ -411,6 +411,55 @@ _SPATIAL_DOT2_CASES: List[Tuple[_Shape, str, int]] = [
     ),
 ]
 
+# Spatial kernel in grid-y row tiles (row_tile > 0): (shape, row_tile). Each
+# pins one branch: a ragged last tile, stride 2 (tile rows start on an even
+# streaming row), a tile shorter than the filter, and an 11x11 filter whose
+# prefetch window rotates across tile-local row groups.
+_SPATIAL_ROW_TILE_Y_CASES: List[Tuple[_Shape, int]] = [
+    (
+        _Shape(
+            "sp_ry_k5_N2H37W23_g3", N=2, H=37, W=23, groups=3, cpg=1, KH=5, KW=5, PAD=2
+        ),
+        8,
+    ),
+    (_Shape("sp_ry_k3s2_N2H29W17_g3", N=2, H=29, W=17, groups=3, cpg=1, stride=2), 4),
+    (
+        _Shape(
+            "sp_ry_k7s2_N1H31W13_g5",
+            N=1,
+            H=31,
+            W=13,
+            groups=5,
+            cpg=1,
+            KH=7,
+            KW=7,
+            PAD=3,
+            stride=2,
+        ),
+        3,
+    ),
+    (
+        _Shape(
+            "sp_ry_k5_N1H20W40_g3", N=1, H=20, W=40, groups=3, cpg=1, KH=5, KW=5, PAD=2
+        ),
+        1,
+    ),
+    (
+        _Shape(
+            "sp_ry_k11_N1H70W33_g3",
+            N=1,
+            H=70,
+            W=33,
+            groups=3,
+            cpg=1,
+            KH=11,
+            KW=11,
+            PAD=5,
+        ),
+        16,
+    ),
+]
+
 
 # Shapes for DirectDepthwiseColSpec (cpg=kpg=1).  Geometry sweep, fp16 only --
 # the dtype axis is swept separately by _COL_DTYPE_SHAPES so a dtype failure
@@ -686,6 +735,7 @@ def _run_depthwise_one(
     wave_size: "int | None" = None,
     dot2: bool = False,
     block_waves: int = 1,
+    spatial_knobs: "dict | None" = None,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify one depthwise forward kernel.
 
@@ -752,6 +802,7 @@ def _run_depthwise_one(
             wave_size=wave_size,
             block_h=spatial_block_h,
             dot2=dot2,
+            **(spatial_knobs or {}),
         )
         ok, reason = is_valid_depthwise_spatial_spec(spec, arch=arch)
         if not ok:
@@ -1072,6 +1123,22 @@ class TestDirectConvCorrectness(unittest.TestCase):
                 ran += 1
         self.assertGreater(ran, 0)
 
+    def test_depthwise_spatial_row_tile_knob(self):
+        for s, rt in _SPATIAL_ROW_TILE_Y_CASES:
+            for dtype in ("fp16", "bf16"):
+                with self.subTest(shape=s.id, dtype=dtype):
+                    passed, reason = _run_depthwise_one(
+                        GPU_ARCH,
+                        s,
+                        dtype=dtype,
+                        spatial=True,
+                        block_waves=2,
+                        spatial_knobs=dict(row_tile=rt),
+                    )
+                    if reason.startswith("skip"):
+                        self.skipTest(reason)
+                    self.assertTrue(passed, f"FAIL {s.id} row_tile {rt}: {reason}")
+
     def test_depthwise_tiled(self):
         for s, knobs in _TILED_CASES:
             with self.subTest(shape=s.id):
@@ -1158,6 +1225,9 @@ class TestDirectDepthwiseFwdWave32(unittest.TestCase):
 
     test_depthwise = TestDirectConvCorrectness.test_depthwise
     test_depthwise_spatial = TestDirectConvCorrectness.test_depthwise_spatial
+    test_depthwise_spatial_row_tile_knob = (
+        TestDirectConvCorrectness.test_depthwise_spatial_row_tile_knob
+    )
     test_depthwise_tiled = TestDirectConvCorrectness.test_depthwise_tiled
     test_depthwise_col = TestDirectConvCorrectness.test_depthwise_col
     test_depthwise_col_dtypes = TestDirectConvCorrectness.test_depthwise_col_dtypes

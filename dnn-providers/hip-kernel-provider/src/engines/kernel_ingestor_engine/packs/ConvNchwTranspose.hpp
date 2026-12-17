@@ -7,12 +7,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -28,6 +26,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwTransposeContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
 /// @file ConvNchwTranspose.hpp
@@ -269,22 +268,7 @@ inline std::optional<Variant> selectVariant(const Transpose& transpose,
     return tile > 0 ? std::optional<Variant>(Variant{Shape::TILE, tile}) : std::nullopt;
 }
 
-/// The archive @p kernel's code object is read from, as buildIngestorKernelCode resolves
-/// it (for a multi-launch kernel, its first launch's); empty for a definition built
-/// outside a descriptor tree.
-inline std::string archiveOf(const KernelDefinition& kernel)
-{
-    const auto& library = kernel.source.library.empty() && !kernel.sources.empty()
-                              ? kernel.sources.begin()->second.library
-                              : kernel.source.library;
-    if(library.empty())
-    {
-        return {};
-    }
-    std::error_code ignored;
-    const auto origin = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-    return std::filesystem::weakly_canonical(origin / library, ignored).generic_string();
-}
+using conv_aot::archiveOf;
 
 /// The shape a transpose kernel's metadata names as its pipeline.
 inline std::optional<Shape> parseShape(const std::string& pipeline)

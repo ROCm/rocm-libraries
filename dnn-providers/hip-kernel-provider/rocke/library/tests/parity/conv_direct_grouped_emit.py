@@ -33,13 +33,13 @@
 # xcd_pair / swz / stride 2, the DirectWgradTiledSpec WIP knobs, the
 # WgradSlabFoldSpec, the grouped WgradGatherSpec and the tiled
 # DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
-# knobs, from index 427 the gfx1250 small-K DirectConvWgradSpec, indices
-# 433..449 are reserved for sibling changes, from index 450 the
-# DwWgradFoldSpec block shapes, from index 461 the DwWgradMfmaSpec adir
-# form, indices 464..496 are reserved for sibling changes, from index 497 the
-# tiled wgrad pp_sched and pk16 split cap configs, indices 506..526 are
-# reserved for sibling changes, and from index 527 the helpers of the flex
-# kernels), builds the kernel via the matching
+# knobs, from index 427 the gfx1250 small-K DirectConvWgradSpec, from index
+# 433 the depthwise dgrad, stride_skip, row_tile and row-block configs, from
+# index 450 the DwWgradFoldSpec block shapes, from index 461 the
+# DwWgradMfmaSpec adir form, from index 464 the depthwise spatial dot2 configs,
+# indices 467..496 are unassigned, from index 497 the tiled wgrad pp_sched and
+# pk16 split cap configs, indices 506..526 are unassigned, and from index 527
+# the helpers of the flex kernels), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
@@ -2996,14 +2996,250 @@ def _wgrad_sk_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
-# Indices 433..449, 464..496 and 506..526 belong to sibling changes to this emitter. Until
-# they land both engines refuse them (a ValueError here, a builder refusal in the
-# C twin; not the "unknown config" that ends the family), so the configs past
-# them stay reachable.
+# DirectDepthwiseSpatialSpec(dgrad=True): stride-1 depthwise dgrad on the
+# small-group spatial kernel with the filter rotated by 180 degrees (11x11 and
+# 5x5 at C=3, 3x3 at C=16, both wave sizes); a stride-2 dgrad both engines
+# must reject. Follows the small-K wgrad configs (427..432).
 # ---------------------------------------------------------------------------
-_RESERVED_CFG_BASE = 433
-#: First index past the DwWgradMfmaSpec adir block (461..463).
-_RESERVED_END_CFG_BASE = 464
+_SPATIAL_DGRAD_CFG_BASE = 433
+
+
+def _spatial_dgrad_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_SPATIAL_DGRAD_CFG_BASE + idx``, or None."""
+
+    def prob(groups, k, dtype="fp16", stride=1):
+        return DirectConvProblem(
+            N=2,
+            H=14,
+            W=17,
+            groups=groups,
+            cpg=1,
+            kpg=1,
+            KH=k,
+            KW=k,
+            PAD=(k - 1) // 2,
+            stride=stride,
+            dtype=dtype,
+        )
+
+    S = DirectDepthwiseSpatialSpec
+    table = {
+        0: (S(problem=prob(3, 11), block_waves=2, wave_size=32, dgrad=True), "gfx1250"),
+        1: (S(problem=prob(3, 5, "bf16"), block_waves=1, dgrad=True), "gfx950"),
+        2: (S(problem=prob(16, 3), block_waves=1, wave_size=32, dgrad=True), "gfx1250"),
+        3: (S(problem=prob(3, 3, stride=2), block_waves=1, dgrad=True), "gfx950"),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("spatial", sel[0], sel[1])
+
+
+# ---------------------------------------------------------------------------
+# DirectDepthwiseSpec stride_skip + block_h parity configs (gfx1250, cpl 2):
+# one stride_skip kernel, one block_h kernel, two refusal cases.
+# ---------------------------------------------------------------------------
+_DW_CPL_SS_CFG_BASE = 437
+
+
+def _dw_cpl_ss_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_DW_CPL_SS_CFG_BASE + idx``, or None."""
+    S = DirectDepthwiseSpec
+    if idx == 0:
+        # stride_skip: cpl=2, stride=2 (output-row accumulators only).
+        p = _dwp_fwd(2, 14, 17, 64, 3, 1, 2, "fp16")
+        return (
+            "dw",
+            S(
+                problem=p,
+                block_w=4,
+                block_waves=1,
+                wave_size=32,
+                cpl=2,
+                stride_skip=True,
+            ),
+            "gfx1250",
+        )
+    if idx == 1:
+        # block_h: cpl=2, stride=1, 4 output rows per block.
+        p = _dwp_fwd(2, 56, 56, 64, 3, 1, 1, "bf16")
+        return (
+            "dw",
+            S(problem=p, block_w=4, block_waves=1, wave_size=32, cpl=2, block_h=4),
+            "gfx1250",
+        )
+    if idx == 2:
+        # Both engines reject: stride_skip needs cpl > 1.
+        p = _dwp_fwd(2, 14, 14, 64, 3, 1, 2, "fp16")
+        return (
+            "dw",
+            S(
+                problem=p,
+                block_w=4,
+                block_waves=1,
+                wave_size=32,
+                cpl=1,
+                stride_skip=True,
+            ),
+            "gfx1250",
+        )
+    if idx == 3:
+        # Both engines reject: block_h needs cpl > 1.
+        p = _dwp_fwd(2, 56, 56, 64, 3, 1, 1, "fp16")
+        return (
+            "dw",
+            S(problem=p, block_w=4, block_waves=1, wave_size=32, cpl=1, block_h=4),
+            "gfx1250",
+        )
+    return None
+
+
+# ---------------------------------------------------------------------------
+# DirectDepthwiseSpatialSpec row_tile (grid-y row tiles) parity configs
+# (gfx1250, wave 32): a forward row tile, a dgrad row tile, and two refusals both
+# engines must agree on (a non-square dgrad filter, a column padding of its
+# own). Follows the 4 stride_skip / block_h configs of DirectDepthwiseSpec.
+# ---------------------------------------------------------------------------
+_SPATIAL_RT_CFG_BASE = 441
+
+
+def _spatial_rt_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_SPATIAL_RT_CFG_BASE + idx``, or None."""
+
+    def prob(kh, kw, dtype, pad_w=-1):
+        return DirectConvProblem(
+            N=2,
+            H=14,
+            W=17,
+            groups=3,
+            cpg=1,
+            kpg=1,
+            KH=kh,
+            KW=kw,
+            PAD=(kh - 1) // 2,
+            stride=1,
+            dtype=dtype,
+            pad_w=pad_w,
+        )
+
+    S = DirectDepthwiseSpatialSpec
+    table = {
+        0: S(problem=prob(3, 3, "fp16"), block_waves=1, wave_size=32, row_tile=4),
+        1: S(
+            problem=prob(5, 5, "bf16"),
+            block_waves=1,
+            wave_size=32,
+            dgrad=True,
+            row_tile=4,
+        ),
+        # Both engines reject: the dgrad mode needs a square filter.
+        2: S(problem=prob(3, 5, "fp16"), block_waves=1, wave_size=32, dgrad=True),
+        # Both engines reject: a column padding of its own.
+        3: S(problem=prob(3, 3, "fp16", pad_w=0), block_waves=1, wave_size=32),
+    }
+    spec = table.get(idx)
+    if spec is None:
+        return None
+    return ("spatial", spec, "gfx1250")
+
+
+# ---------------------------------------------------------------------------
+# DirectDepthwiseSpec stride_skip on a 5x5 stride-2 filter (gfx1250, cpl 2):
+# the first output rows map to negative accumulator rows, whose slot wraps
+# modulo the slot count (a floor modulo, not C's truncating one).
+# ---------------------------------------------------------------------------
+_DW_SS5_CFG_BASE = 445
+
+
+def _dw_ss5_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_DW_SS5_CFG_BASE + idx``, or None."""
+    if idx != 0:
+        return None
+    p = _dwp_fwd(2, 14, 17, 64, 5, 2, 2, "fp16")
+    return (
+        "dw",
+        DirectDepthwiseSpec(
+            problem=p,
+            block_w=4,
+            block_waves=1,
+            wave_size=32,
+            cpl=2,
+            stride_skip=True,
+        ),
+        "gfx1250",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Row-block (block_h, grid z) parity configs that the single-shape configs above
+# do not reach (gfx1250): stride_skip + block_h on a 3x3 stride-2 filter, a
+# 5x5 stride-2 block_h kernel without stride_skip, and the spatial kernel's
+# block_h in forward and dgrad modes.
+# ---------------------------------------------------------------------------
+_ROWBLOCK_CFG_BASE = 446
+
+
+def _rowblock_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_ROWBLOCK_CFG_BASE + idx``, or None."""
+    if idx == 0:
+        p = _dwp_fwd(2, 14, 17, 64, 3, 1, 2, "fp16")
+        return (
+            "dw",
+            DirectDepthwiseSpec(
+                problem=p,
+                block_w=4,
+                block_waves=1,
+                wave_size=32,
+                cpl=2,
+                stride_skip=True,
+                block_h=4,
+            ),
+            "gfx1250",
+        )
+    if idx == 1:
+        p = _dwp_fwd(2, 14, 17, 64, 5, 2, 2, "fp16")
+        return (
+            "dw",
+            DirectDepthwiseSpec(
+                problem=p, block_w=4, block_waves=1, wave_size=32, cpl=2, block_h=4
+            ),
+            "gfx1250",
+        )
+    if idx in (2, 3):
+        k = 3 if idx == 2 else 5
+        p = DirectConvProblem(
+            N=2,
+            H=14,
+            W=17,
+            groups=3,
+            cpg=1,
+            kpg=1,
+            KH=k,
+            KW=k,
+            PAD=(k - 1) // 2,
+            stride=1,
+            dtype="fp16" if idx == 2 else "bf16",
+        )
+        return (
+            "spatial",
+            DirectDepthwiseSpatialSpec(
+                problem=p,
+                block_waves=1,
+                wave_size=32,
+                dgrad=(idx == 3),
+                block_h=4,
+            ),
+            "gfx1250",
+        )
+    return None
+
+
+# Indices 467..496 and 506..526 are unassigned. Both engines refuse them (a
+# ValueError here, a builder refusal in the C twin; not the "unknown config"
+# that ends the family), so the configs past them stay reachable.
+# ---------------------------------------------------------------------------
+#: First index past the depthwise spatial dot2 block (464..466).
+_RESERVED_END_CFG_BASE = 467
 
 
 # ---------------------------------------------------------------------------
@@ -3012,8 +3248,8 @@ _RESERVED_END_CFG_BASE = 464
 # gfx1250 and gfx950, wide / shallow and narrow shapes, the defaults spelled
 # out (the original kernel name), a one-load unroll; then no unroll, no
 # slices, no cols, negative cols and a 2048-thread block (slices * cols past
-# 1024), which both engines must reject. Follows the indices reserved for
-# sibling changes (433..449).
+# 1024), which both engines must reject. Follows the row-block configs
+# (446..449).
 # ---------------------------------------------------------------------------
 _FOLD_KNOB_CFG_BASE = 450
 
@@ -3082,12 +3318,59 @@ def _dw_adir_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
+# DirectDepthwiseSpatialSpec dot2 together with dgrad and/or row_tile (gfx950,
+# indices 464..466): the dot2 weight preload applies the dgrad rotation of the
+# filter, which no other config reaches. Placed past the adir block.
+# ---------------------------------------------------------------------------
+_SPATIAL_DOT2_CFG_BASE = 464
+
+
+def _spatial_dot2_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_SPATIAL_DOT2_CFG_BASE + idx``, or None."""
+
+    def prob(k, dtype):
+        return DirectConvProblem(
+            N=2,
+            H=14,
+            W=17,
+            groups=3,
+            cpg=1,
+            kpg=1,
+            KH=k,
+            KW=k,
+            PAD=(k - 1) // 2,
+            stride=1,
+            dtype=dtype,
+        )
+
+    S = DirectDepthwiseSpatialSpec
+    table = {
+        # dot2 dgrad, odd 5x5 (tail pair) bf16
+        0: S(problem=prob(5, "bf16"), block_waves=1, dgrad=True, dot2=True),
+        # dot2 row_tile, fp16
+        1: S(problem=prob(3, "fp16"), block_waves=1, row_tile=4, dot2=True),
+        # dot2 with dgrad and row_tile, 11x11 bf16
+        2: S(
+            problem=prob(11, "bf16"),
+            block_waves=2,
+            dgrad=True,
+            row_tile=4,
+            dot2=True,
+        ),
+    }
+    spec = table.get(idx)
+    if spec is None:
+        return None
+    return ("spatial", spec, "gfx950")
+
+
+# ---------------------------------------------------------------------------
 # Tiled wgrad pp_sched and the pk16 split cap, indices 497..505: pp_sched on
 # the two-group ping-pong (slab, auto launch with the row tail) and on the
 # ping-pong in halves, pk16 at exactly 64 splits, the q_groups 2 epilogue with
 # dw16 / pk16, pk16 at kpg % 8 == 4 and slab with column padding; then
 # pp_sched without the ping-pong and pk16 over 66 splits, which both engines
-# must reject. Follows the indices reserved for sibling changes (427..496, bar the adir block).
+# must reject. Follows the unassigned indices 467..496.
 # ---------------------------------------------------------------------------
 _WGRAD_PPS_CFG_BASE = 497
 #: First index past the tiled wgrad pp_sched block (497..505).
@@ -3191,6 +3474,11 @@ def _spec(idx: int):
         raise SystemExit(f"unknown config index {idx}")
     if idx >= _RESERVED_END_CFG_BASE:
         raise ValueError(f"config index {idx} is reserved")
+    if idx >= _SPATIAL_DOT2_CFG_BASE:
+        sel = _spatial_dot2_spec(idx - _SPATIAL_DOT2_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _DW_ADIR_CFG_BASE:
         sel = _dw_adir_spec(idx - _DW_ADIR_CFG_BASE)
         if sel is not None:
@@ -3201,8 +3489,31 @@ def _spec(idx: int):
         if sel is not None:
             return sel
         raise SystemExit(f"unknown config index {idx}")
-    if idx >= _RESERVED_CFG_BASE:
-        raise ValueError(f"config index {idx} is reserved")
+    if idx >= _ROWBLOCK_CFG_BASE:
+        sel = _rowblock_spec(idx - _ROWBLOCK_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _DW_SS5_CFG_BASE:
+        sel = _dw_ss5_spec(idx - _DW_SS5_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _SPATIAL_RT_CFG_BASE:
+        sel = _spatial_rt_spec(idx - _SPATIAL_RT_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _DW_CPL_SS_CFG_BASE:
+        sel = _dw_cpl_ss_spec(idx - _DW_CPL_SS_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _SPATIAL_DGRAD_CFG_BASE:
+        sel = _spatial_dgrad_spec(idx - _SPATIAL_DGRAD_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _WGRAD_SK_CFG_BASE:
         sel = _wgrad_sk_spec(idx - _WGRAD_SK_CFG_BASE)
         if sel is not None:

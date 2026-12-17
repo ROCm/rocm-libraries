@@ -50,19 +50,22 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot_model_binding_test
 {
 
-/// One conv AOT engine as its census runs it: its name, and the device its graphs are
-/// matched for.
+/// The metric the trained ranker declares, and the arch key the UED binds it under unless
+/// the engine names another (CensusEngine::rankerKey).
+constexpr const char* METRIC = "tflops";
+constexpr const char* ARCH_KEY = "default";
+constexpr const char* ROLE = "L2 sort_kernel_catalog";
+
+/// One conv AOT engine as its census runs it: its name, the device its graphs are matched
+/// for, and the UED sort_kernel_catalog key its ranker is bound under ("default", or the
+/// arch for a UED that binds per arch).
 struct CensusEngine
 {
     const char* name;
     const char* arch;
     int warpSize;
+    const char* rankerKey = ARCH_KEY;
 };
-
-/// The metric the trained ranker declares, and the arch key the UED binds it under.
-constexpr const char* METRIC = "tflops";
-constexpr const char* ARCH_KEY = "default";
-constexpr const char* ROLE = "L2 sort_kernel_catalog";
 
 /// One graph a dtype's kernels are scored on, and how a failure names it.
 struct ScoredGraph
@@ -139,7 +142,7 @@ inline std::map<std::string, std::vector<hipdnn_plugin_sdk::ingestor::KernelDefi
 /// pre-flight (expectBoundRankerLoads).
 inline void expectBoundRankerLoads(const CensusEngine& engine)
 {
-    testing::expectBoundRankerLoads(testing::loadedSet(engine.name), METRIC, ARCH_KEY);
+    testing::expectBoundRankerLoads(testing::loadedSet(engine.name), METRIC, engine.rankerKey);
 }
 
 /// TheBoundL2KernelRankerScoresEveryShippedKernel: the ranker @p engine's UED binds scores
@@ -155,12 +158,12 @@ void expectBoundRankerScoresEveryShippedKernel(const CensusEngine& engine,
     namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 
     const auto& set = testing::loadedSet(engine.name);
-    if(!testing::packedTreeObligesLoad(testing::boundIds(set.engine.sortKernelCatalog, ARCH_KEY),
-                                       ROLE))
+    if(!testing::packedTreeObligesLoad(
+           testing::boundIds(set.engine.sortKernelCatalog, engine.rankerKey), ROLE))
     {
         return;
     }
-    const auto* model = testing::findModel(set.heuristicsByMetric, METRIC, ARCH_KEY);
+    const auto* model = testing::findModel(set.heuristicsByMetric, METRIC, engine.rankerKey);
     ASSERT_NE(model, nullptr) << "no " << METRIC
                               << " ranker loaded (see TheBoundL2KernelRankerLoads)";
 

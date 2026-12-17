@@ -26,6 +26,7 @@ from kernels.conv.direct_aot_jobs import (
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.conv.direct_aot_jobs import _knob_grid
 from kernels.conv.direct_variants import (
+    DIRECT_DGRAD_FLEX_MFMA,
     DIRECT_DGRAD_PATCH_WMMA,
     DIRECT_DGRAD_SMALLC_WMMA,
     DIRECT_DGRAD_WMMA,
@@ -144,15 +145,19 @@ def test_only_the_nongrouped_kernel_is_dilated(jobs):
 
 
 def test_python_only_families_stay_out_of_the_shipped_grid(jobs, monkeypatch):
-    """The forward family with no C++ mirror (rowstream) is not in the grid
+    """The forward family with no C++ mirror (rowstream) and the WIP strided
+    dgrad pass of the flex-MFMA kernel (dgrad_flex_mfma) are not in the grid
     ``enumerate_direct_jobs`` walks by default (the one the hipDNN packaging
-    enumerates); the benchmark's ``compile_all_direct`` still builds it. The
+    enumerates); the benchmark's ``compile_all_direct`` still builds them. The
     rr forward, its filter format and the tap-reuse forward ship (C++ mirror,
     parity and golden in place)."""
     from kernels.conv.direct_aot_jobs import direct_grid_variants
     from kernels.conv.direct_variants import DIRECT_FWD_RR_WFMT
 
-    assert PYTHON_ONLY_DIRECT_VARIANTS == {DIRECT_FWD_ROWSTREAM_MFMA}
+    assert PYTHON_ONLY_DIRECT_VARIANTS == {
+        DIRECT_FWD_ROWSTREAM_MFMA,
+        DIRECT_DGRAD_FLEX_MFMA,
+    }
     shipped = {j.identity.algorithm for j in jobs}
     assert not shipped & PYTHON_ONLY_DIRECT_VARIANTS
     assert {DIRECT_FWD_RR_MFMA, DIRECT_FWD_RR_WFMT, DIRECT_FWD_TAP1D_MFMA} <= shipped
@@ -161,6 +166,9 @@ def test_python_only_families_stay_out_of_the_shipped_grid(jobs, monkeypatch):
     )
     assert dks.count_direct_jobs(("fwd",), _ARCH, python_only=True) > (
         dks.count_direct_jobs(("fwd",), _ARCH)
+    )
+    assert dks.count_direct_jobs(("dgrad",), _ARCH, python_only=True) > (
+        dks.count_direct_jobs(("dgrad",), _ARCH)
     )
     # Each still has buildable jobs for the benchmark sweep.
     for variant in PYTHON_ONLY_DIRECT_VARIANTS:
@@ -581,8 +589,8 @@ def test_windowed_depthwise_dgrad_binary_is_found_by_identity():
 
 
 def test_windowed_depthwise_dgrad_wmma_cached_scope(jobs):
-    """gfx1250 caches the Toeplitz form on the wave32 WMMA: 'same'-padded 5x5
-    and 7x7 (9x9 exceeds the wave32 fragment budget), with the taller 28- and
+    """gfx1250 caches the Toeplitz form on the wave32 WMMA: 'same'-padded 3x3,
+    5x5 and 7x7 (9x9 exceeds the wave32 fragment budget), with the taller 28- and
     32-row tiles on top of the MFMA grid's; the gfx950 MFMA grid keeps its
     own row tiles. Every WMMA binary is built at wave size 32."""
     from kernels.conv.direct_aot_jobs import DW_WIN_MFMA_BLOCK_H, DW_WIN_WMMA_BLOCK_H
@@ -596,7 +604,11 @@ def test_windowed_depthwise_dgrad_wmma_cached_scope(jobs):
         )
         if j.identity.algorithm == _WIN and j.spec_kwargs.get("mfma")
     ]
-    assert {(j.identity.filter_h, j.identity.pad_h) for j in wmma} == {(5, 2), (7, 3)}
+    assert {(j.identity.filter_h, j.identity.pad_h) for j in wmma} == {
+        (3, 1),
+        (5, 2),
+        (7, 3),
+    }
     assert {j.spec_kwargs["block_h"] for j in wmma} == set(
         DW_WIN_MFMA_BLOCK_H + DW_WIN_WMMA_BLOCK_H
     )
@@ -3386,6 +3398,224 @@ def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
                 variant,
                 caps,
             )
+
+
+_SWEEP_HELPER_CONSTRUCTORS = (
+    "_helper_identity",
+    "wgrad_reduce_identity",
+    "_split_reduce_identity",
+    "wgrad_slab_fold_identity",
+    "rr_wfmt_identity",
+)
+
+
+def test_sweep_helper_identities_carry_the_launching_flavor():
+    """Every helper identity the direct sweep builds outside the default-grid
+    enumerators names the LLVM flavor of the pipeline that launches it: a
+    helper is built alongside that pipeline, so one looked up at the default
+    flavor misses the cache of any other.
+
+    Each constructor call must pass ``llvm_flavor`` as ``<name>.llvm_flavor``
+    (read from the launching identity) or as a bare parameter of the
+    enclosing function (a caller's flavor). A literal, a call such as
+    ``current_llvm_flavor()``, a module-level name or any other expression
+    fails here. Blind spot: the guard reads syntax only, so a parameter or an
+    identity that itself carries the wrong flavor passes it;
+    :func:`test_sweep_helpers_are_built_at_the_launching_identitys_flavor`
+    checks the values."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(dks.__file__).read_text())
+    # ast.walk is breadth-first, so a nested function's parameters overwrite
+    # its enclosing one's: each call is judged in its innermost function.
+    calls = {}
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        params = {
+            a.arg
+            for a in (
+                *func.args.posonlyargs,
+                *func.args.args,
+                *func.args.kwonlyargs,
+            )
+        }
+        for node in ast.walk(func):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) in _SWEEP_HELPER_CONSTRUCTORS
+            ):
+                calls[id(node)] = (node, params)
+    calls = list(calls.values())
+    assert {node.func.id for node, _ in calls} == set(_SWEEP_HELPER_CONSTRUCTORS)
+    bad = []
+    for node, params in calls:
+        flavor = next((k.value for k in node.keywords if k.arg == "llvm_flavor"), None)
+        from_identity = (
+            isinstance(flavor, ast.Attribute)
+            and flavor.attr == "llvm_flavor"
+            and isinstance(flavor.value, ast.Name)
+        )
+        from_caller = isinstance(flavor, ast.Name) and flavor.id in params
+        if not (from_identity or from_caller):
+            bad.append((node.func.id, node.lineno))
+    assert not bad, f"helper identities not at the launching flavor: {bad}"
+
+
+def test_sweep_helpers_are_built_at_the_launching_identitys_flavor(monkeypatch):
+    """Behavioural twin of the AST guard above: plan every gfx950 direct
+    instance, relabelled to a flavor that is not the process default,
+    through the sweep's ``direct_plans``/``plan_for`` against a cache that
+    holds every helper, record each helper identity the four constructors
+    build, and require all of them at the launching identity's flavor. The fp32-partial ``slab`` tiled kernel and
+    the replicated ``direct_wgrad`` kernel (the only callers of the slab fold
+    and the wgrad reduce) are planned from crafted identities, so every
+    constructor is reached."""
+    from types import SimpleNamespace
+
+    from dispatch import grouped_convolution as gc
+
+    from kernels.conv.kernel_identity import current_llvm_flavor
+
+    # Any label but the process default: a helper keyed at the default
+    # flavor shows up as a mismatch.
+    launching = "launching-flavor"
+    assert current_llvm_flavor() != launching
+    built = {name: [] for name in _SWEEP_HELPER_CONSTRUCTORS}
+    for name in _SWEEP_HELPER_CONSTRUCTORS:
+
+        def record(*args, _build=getattr(dks, name), _name=name, **kwargs):
+            identity = _build(*args, **kwargs)
+            built[_name].append(identity.llvm_flavor)
+            return identity
+
+        monkeypatch.setattr(dks, name, record)
+
+    def cache_of(identities):
+        return SimpleNamespace(
+            compatible=lambda problem, direction: (
+                (i, "kernel.hsaco", {"kernel_name": "kernel"})
+                for i in identities
+                if i.direction == direction
+            ),
+            entry_meta=lambda identity: {"kernel_name": "helper"},
+            hsaco_path=lambda identity: "helper.hsaco",
+        )
+
+    shapes = (
+        dict(N=2, C=64, K=64, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=8, C=64, K=64, G=64, Hi=56, Wi=56, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=4, C=256, K=256, Hi=7, Wi=7, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=2, C=32, K=32, G=4, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
+    )
+    registered = [
+        replace(e.identity, llvm_flavor=launching)
+        for direction in ("fwd", "dgrad", "wgrad")
+        for e in gc.registered_conv_grouped_instances("gfx950", direction=direction)
+        if e.identity.is_direct
+    ]
+    for direction in ("fwd", "dgrad", "wgrad"):
+        for kw in shapes:
+            req = gc.ConvGroupedRequest(arch="gfx950", direction=direction, **kw)
+            problem, _ = gc._direct_problem(req)
+            dks.direct_plans(cache_of(registered), problem, direction, "gfx950")
+
+    tiled = next(i for i in registered if i.algorithm == "direct_wgrad_tiled")
+    slab = replace(
+        tiled,
+        knobs=json.dumps(
+            {**json.loads(tiled.knobs), "slab": 1, "dw16": 0, "one_split": 0},
+            sort_keys=True,
+        ),
+    )
+    dense = gc._direct_problem(
+        gc.ConvGroupedRequest(arch="gfx950", direction="wgrad", **shapes[0])
+    )[0]
+    plan, why = dks.plan_for(
+        cache_of([slab]), slab, "k.hsaco", {"kernel_name": "k"}, dense, "gfx950"
+    )
+    assert plan is not None, why
+    replicated = replace(
+        tiled,
+        arch="gfx1250",
+        wave_size=32,
+        algorithm="direct_wgrad",
+        knobs=json.dumps({"image_per_block": True, "ws_replicas": 4, "wave_size": 32}),
+    )
+    meta = {"kernel_name": "k", "spec_wave_size": 32}
+    plan, why = dks.plan_for(
+        cache_of([replicated]), replicated, "k.hsaco", meta, dense, "gfx1250"
+    )
+    assert plan is not None, why
+
+    # The rows-in-registers forward (gfx950; no instance of it is registered) reads
+    # its weights through a cached weight-format helper, looked up at its flavor.
+    forward = next(i for i in registered if i.direction == "direct_fwd")
+    rr = replace(
+        forward, algorithm="direct_fwd_rr_mfma", knobs=json.dumps({"odd_c": True})
+    )
+    wide = gc._direct_problem(
+        gc.ConvGroupedRequest(
+            arch="gfx950",
+            direction="fwd",
+            **dict(shapes[0], C=192, K=128),
+        )
+    )[0]
+    plan, why = dks.plan_for(
+        cache_of([rr]), rr, "k.hsaco", {"kernel_name": "k"}, wide, "gfx950"
+    )
+    assert plan is not None, why
+
+    assert all(built.values()), {k: len(v) for k, v in built.items()}
+    assert {f for flavors in built.values() for f in flavors} == {launching}
+
+
+@pytest.mark.parametrize("cached", ("llvm22", "llvm24"))
+def test_dgrad_via_fwd_looks_up_the_transpose_at_the_forward_flavor(
+    monkeypatch, cached
+):
+    """dgrad_via_fwd_plans looks the filter transpose up at the LLVM flavor of
+    the forward plan it feeds: with the forward kernel at llvm24, a transpose
+    cached only at llvm22 is a rejection with the flavor reason, and one
+    cached at llvm24 is the plan's first step."""
+    from types import SimpleNamespace
+
+    fwd_identity = SimpleNamespace(
+        llvm_flavor="llvm24", algorithm="direct_fwd_stub", label="stub"
+    )
+    fwd_plan = dks.DirectPlan(fwd_identity, (), {}, ())
+
+    def fake_direct_plans(cache, problem, direction, arch, dgrad_filter=False):
+        return ([], []) if dgrad_filter else ([fwd_plan], [])
+
+    class _Cache:
+        def entry_meta(self, identity):
+            if identity.llvm_flavor == cached:
+                return {"kernel_name": f"transpose_{cached}"}
+            return None
+
+        def hsaco_path(self, identity):
+            return f"transpose_{identity.llvm_flavor}.hsaco"
+
+    monkeypatch.setattr(dks, "direct_plans", fake_direct_plans)
+    plans, rejected = dks.dgrad_via_fwd_plans(
+        _Cache(), _problem(groups=1, cpg=64, kpg=64), _ARCH
+    )
+    if cached == "llvm24":
+        assert rejected == []
+        (plan,) = plans
+        assert plan.steps[0].kernel_name == "transpose_llvm24"
+        assert plan.steps[0].hsaco_path == "transpose_llvm24.hsaco"
+    else:
+        assert plans == []
+        assert rejected == [
+            (
+                fwd_identity,
+                "dgrad via forward: no cached filter transpose at the forward "
+                "kernel's LLVM flavor (llvm24)",
+            )
+        ]
 
 
 def test_wgrad_wmma_validators_take_a_column_padding_iff_per_axis():

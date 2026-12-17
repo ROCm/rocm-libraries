@@ -194,7 +194,8 @@ def wgrad_atomic_epilogue_available(
     dispatcher's split-K resolution. Three copies of this rule is how the
     dispatcher came to hand the builder a spec the builder then rejected.
 
-    A 16-bit dW is written with ``global_atomic_pk_add_bf16``/``_f16``, which
+    A 16-bit dW is written with ``global_atomic_pk_add_bf16``/``_f16`` (CDNA4
+    ISA Sec. 12.15: one packed pair in a 32-bit dword), which
     stores a ``<2 x dtype>`` pair at a flat ``m * wg_N + n`` element index with
     ``n`` rounded down to even. That needs both:
 
@@ -437,6 +438,44 @@ def make_dw_descriptor_dynamic(
 # Default scratch replica count for the two-stage path. See the ``ws_replicas``
 # field docs on :class:`WgradConvSpec` for why more than one slab is needed.
 _DEFAULT_WS_REPLICAS = 8
+
+
+def wgrad_ws_replicas(ws_replicas: int) -> int:
+    """The scratch replica count a two-stage wgrad binary of recorded
+    ``ws_replicas`` runs at: the value itself, or :data:`_DEFAULT_WS_REPLICAS`
+    when it is unset (``0``; identities and catalog rows that predate the
+    field were all built with the default). The one statement of that rule;
+    the provider's C++ mirror is ``effectiveWsReplicas``
+    (``ConvWgradAotGeometry.hpp``)."""
+    return ws_replicas or _DEFAULT_WS_REPLICAS
+
+
+def wgrad_launch_grid(
+    gx: int, gy: int, groups: int, group_merge: int, split_k: int
+) -> tuple[int, int, int]:
+    """The launch grid of an implicit-GEMM wgrad kernel at split-K degree
+    ``split_k``: ``gx``/``gy`` tile the GEMM (``ConvArgs.grid()`` of the
+    unmerged problem), and the conv group and the K-slice share z, so
+    ``z = groups / group_merge * split_k`` (:attr:`WgradConvSpec.grid_groups`
+    times the degree). One place for the dispatcher, the AOT adapter and the
+    benchmark: ``ConvArgs.grid()``'s own z does not know about ``group_merge``.
+
+    Raises ``ValueError`` for a ``groups``, ``group_merge`` or ``split_k``
+    below 1, or a ``group_merge`` that does not divide ``groups`` (some
+    groups would go uncomputed), instead of rewriting them."""
+    for name, value in (
+        ("groups", groups),
+        ("group_merge", group_merge),
+        ("split_k", split_k),
+    ):
+        if value < 1:
+            raise ValueError(f"wgrad launch grid: {name}={value} must be >= 1")
+    if groups % group_merge:
+        raise ValueError(
+            f"wgrad launch grid: group_merge={group_merge} does not divide "
+            f"groups={groups}"
+        )
+    return (gx, gy, groups // group_merge * split_k)
 
 
 @dataclass(frozen=True)

@@ -518,7 +518,12 @@ def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
     dt = identity.dtype_a
     slices = 8 if parts > 8 else 2
     fold_id = wgrad_slab_fold_identity(
-        identity.arch, identity.wave_size, dt, slices, dt
+        identity.arch,
+        identity.wave_size,
+        dt,
+        slices,
+        dt,
+        llvm_flavor=identity.llvm_flavor,
     )
     entry = cache.entry_meta(fold_id)
     if entry is None:
@@ -667,7 +672,11 @@ def plan_for(
         from kernels.common.conv_args import ConvArgs
 
         reduce_id = _split_reduce_identity(
-            identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
+            identity.arch,
+            identity.wave_size,
+            spec.split_c,
+            identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(reduce_id)
         if entry is None:
@@ -703,7 +712,13 @@ def plan_for(
         fw = problem.KW
         nwk = spec.nwk
         wfmt_id = rr_wfmt_identity(
-            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk
+            identity.arch,
+            identity.wave_size,
+            identity.dtype_a,
+            kw16,
+            fw,
+            nwk,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(wfmt_id)
         if entry is None:
@@ -754,6 +769,8 @@ def plan_for(
 
         caps = _caps_of(identity)
         fold_knobs = direct_wgrad_fold_knobs(variant, caps.KH, caps.KW, caps.cpg)
+        # A helper built alongside identity's binary lowers at the same
+        # flavor, so its identity (and so its cache key) names it.
         fold_id = _helper_identity(
             identity.arch,
             identity.wave_size,
@@ -761,6 +778,7 @@ def plan_for(
             caps,
             fold_knobs,
             identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(fold_id)
         if entry is None:
@@ -779,6 +797,7 @@ def plan_for(
                 caps,
                 fold16_knobs,
                 identity.dtype_a,
+                llvm_flavor=identity.llvm_flavor,
             )
             entry16 = cache.entry_meta(fold16_id)
             if entry16 is not None:
@@ -829,7 +848,11 @@ def plan_for(
         )
 
         reduce_id = wgrad_reduce_identity(
-            identity.arch, identity.wave_size, replicas, identity.dtype_a
+            identity.arch,
+            identity.wave_size,
+            replicas,
+            identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(reduce_id)
         if entry is None:
@@ -903,6 +926,7 @@ def plan_for(
             caps,
             helper_knobs,
             identity.dtype_a,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(helper_id)
         if entry is None:
@@ -1062,7 +1086,13 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
         dtype = identity.dtype_a
         tkn = {"tiled": True}
         hid = _helper_identity(
-            identity.arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+            identity.arch,
+            64,
+            _TRANSPOSE_RTC,
+            transpose_rtc_caps(problem),
+            tkn,
+            dtype,
+            llvm_flavor=identity.llvm_flavor,
         )
         entry = cache.entry_meta(hid)
         if entry is None:
@@ -1097,7 +1127,11 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
         )
         return DirectPlan(identity, tuple(steps), ws), "ok"
     reduce_id = _split_reduce_identity(
-        identity.arch, identity.wave_size, spec.split_c, identity.dtype_a
+        identity.arch,
+        identity.wave_size,
+        spec.split_c,
+        identity.dtype_a,
+        llvm_flavor=identity.llvm_flavor,
     )
     entry = cache.entry_meta(reduce_id)
     if entry is None:
@@ -1341,31 +1375,43 @@ def dgrad_via_fwd_plans(
         and dtype in ("fp16", "bf16")
         else {}
     )
-    hid = _helper_identity(
-        arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
-    )
-    entry = cache.entry_meta(hid)
-    if entry is None and tkn:
-        tkn = {}
+    caps = transpose_rtc_caps(problem)
+    transpose_steps = {}
+
+    def transpose_step(llvm_flavor):
+        """The transpose step at the LLVM flavor of the forward plan it feeds
+        (a helper is built alongside its pipeline), or None when not cached."""
+        if llvm_flavor in transpose_steps:
+            return transpose_steps[llvm_flavor]
+        knobs = tkn
         hid = _helper_identity(
-            arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+            arch, 64, _TRANSPOSE_RTC, caps, knobs, dtype, llvm_flavor=llvm_flavor
         )
         entry = cache.entry_meta(hid)
-    tstep = None
-    if entry is not None:
-        tspec = make_spec(_TRANSPOSE_RTC, problem, tkn)
-        grid, block = dc.direct_launch_geometry(tspec)
-        tstep = DirectStep(
-            kernel_name=entry["kernel_name"],
-            hsaco_path=cache.hsaco_path(hid),
-            signature=conv_direct_transform_signature(dtype, True),
-            grid=grid,
-            block=block,
-            buffers=("w", None, "ws_t"),
-            scalars=tuple(
-                zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
-            ),
-        )
+        if entry is None and knobs:
+            knobs = {}
+            hid = _helper_identity(
+                arch, 64, _TRANSPOSE_RTC, caps, knobs, dtype, llvm_flavor=llvm_flavor
+            )
+            entry = cache.entry_meta(hid)
+        step = None
+        if entry is not None:
+            tspec = make_spec(_TRANSPOSE_RTC, problem, knobs)
+            grid, block = dc.direct_launch_geometry(tspec)
+            step = DirectStep(
+                kernel_name=entry["kernel_name"],
+                hsaco_path=cache.hsaco_path(hid),
+                signature=conv_direct_transform_signature(dtype, True),
+                grid=grid,
+                block=block,
+                buffers=("w", None, "ws_t"),
+                scalars=tuple(
+                    zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+                ),
+            )
+        transpose_steps[llvm_flavor] = step
+        return step
+
     ren = {"x": "dy", "w": "ws_t", "y": "dx"}
     for fp in fplans:
         if "ws_t" in fp.workspaces:
@@ -1374,8 +1420,16 @@ def dgrad_via_fwd_plans(
         if dgp is not None:
             out.append(dgp)
             continue
+        tstep = transpose_step(fp.identity.llvm_flavor)
         if tstep is None:
-            continue  # no filter transpose cached
+            rejected.append(
+                (
+                    fp.identity,
+                    "dgrad via forward: no cached filter transpose at the forward "
+                    f"kernel's LLVM flavor ({fp.identity.llvm_flavor})",
+                )
+            )
+            continue
         steps = (tstep,) + tuple(
             replace(st, buffers=tuple(ren.get(n, n) if n else n for n in st.buffers))
             for st in fp.steps
@@ -1392,16 +1446,18 @@ def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
     if fp.identity.algorithm != _FWD_RR_MFMA or not RR_WFMT_DG or tp.groups != 1:
         return None  # (the dg format reads a dense filter)
     fmt, conv = fp.steps
-    kn = json.loads(fp.identity.knobs or "{}")
+    launching = fp.identity
+    kn = json.loads(launching.knobs or "{}")
     did = rr_wfmt_identity(
-        fp.identity.arch,
-        fp.identity.wave_size,
-        fp.identity.dtype_a,
+        launching.arch,
+        launching.wave_size,
+        launching.dtype_a,
         kn.get("kw16", 4),
         # a 1xS ``tp`` runs folded to Sx1 (``folded_1d_problem``): one column
         tp.KW if tp.KH > 1 else 1,
         4 if kn.get("k4w") else 2,
         True,
+        llvm_flavor=launching.llvm_flavor,
     )
     entry = cache.entry_meta(did)
     if entry is None:

@@ -29,6 +29,7 @@ __all__ = [
     "DIRECT_DGRAD_SMALLC_WMMA",
     "DIRECT_DGRAD_WMMA",
     "DIRECT_DEPTHWISE_WIN_FWD",
+    "DIRECT_DEPTHWISE_SPATIAL_DGRAD",
     "DIRECT_FWD_SMALLC_WMMA",
     "DIRECT_FWD_SMALLC_MFMA",
     "DIRECT_FWD_SMALLK_MFMA",
@@ -61,6 +62,7 @@ __all__ = [
     "DIRECT_FWD_TAP1D_MFMA",
     "DIRECT_FWD_ROWSTREAM_MFMA",
     "DIRECT_WGRAD_REDUCE",
+    "DIRECT_WGRAD_TILED",
     "DIRECT_WGRAD_TWO_STAGE",
     "PER_AXIS_PAD_VARIANTS",
     "per_axis_pad_variants",
@@ -237,21 +239,36 @@ DIRECT_FWD_ROWSTREAM_MFMA = "direct_fwd_rowstream_mfma"
 # Stride-1 depthwise dgrad through the output-stationary forward kernel with
 # the filter rotated by 180 degrees (DirectDepthwiseTiledSpec(dgrad=True)).
 DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
-# The variants that offset columns by a column padding of their own
-# (problem.PAD_W != problem.PAD) and the only ones with a non-square filter:
-# the rotated-filter depthwise dgrad, the stride-1 WMMA dgrad (1x3 / 3x1
-# "same") and the direct (1 x R, rectangular, poly_view) and small-K WMMA
-# forwards, and the native-NCHW forward, dgrad, wgrad and depthwise forward
-# and wgrad (their specs read PAD_W / KW; the dense NCHW wgrad's caps rows
-# with a column padding of their own are the dilated 1 x R ones and the
-# undilated 1 x R / R x 1; the depthwise dgrad reads it, but no caps row of
-# it has a column padding of its own), and the native-NCHW patch family (the
-# 1 x 16 audio rows). Every other variant takes one padding for both axes.
-# The cache selection (direct_spec_for_problem) and the AOT identity lookup
-# (direct_aot_jobs.direct_job_for_identity) both read it.
+# Stride-1 depthwise dgrad through the small-group spatial forward kernel with
+# the filter rotated by 180 degrees (DirectDepthwiseSpatialSpec(dgrad=True)):
+# "same" padding, groups up to the wave size (lanes over channels x columns).
+DIRECT_DEPTHWISE_SPATIAL_DGRAD = "direct_depthwise_spatial_dgrad"
+# The gfx950 tiled direct wgrad kernel (conv_direct_wgrad_tiled.py); see
+# PER_AXIS_PAD_VARIANTS for what membership in that tuple does to its two
+# consumers.
+DIRECT_WGRAD_TILED = "direct_wgrad_tiled"
+# The variants whose problem may carry a column padding independent of the
+# row one (problem.PAD_W != problem.PAD) and the only ones with a non-square
+# filter: the rotated-filter depthwise dgrad, the tiled direct wgrad, the
+# flex-MFMA forward and its WIP strided-dgrad pass, the rows-in-registers
+# forward, the 1-D tap-reuse forward, the stride-1 WMMA dgrad (1x3 / 3x1
+# "same"), the depthwise WMMA wgrad and the small-K/dense WMMA forwards, and
+# the native-NCHW forward, dgrad, wgrad and depthwise forward and wgrad (their
+# specs read PAD_W / KW; the dense NCHW wgrad's caps rows with a column
+# padding of their own are the dilated 1 x R ones and the undilated 1 x R /
+# R x 1; the depthwise dgrad reads it, but no caps row of it has a column
+# padding of its own), and the native-NCHW patch family (the 1 x 16 audio
+# rows). Every other variant takes one padding for both axes. Two consumers
+# read this list and relax their one-padding assumption only for its members:
+# the cache selection (direct_spec_for_problem, below) refuses a mismatched
+# pad_w for everything else, and the AOT identity lookup
+# (direct_aot_jobs.direct_job_for_identity) only accepts a non-square filter
+# or an independent pad_w for a row here -- so a new entry's identity and
+# caps plumbing must carry pad_w end to end, including its C++ port, or a
+# packaged instance silently answers the wrong column padding.
 PER_AXIS_PAD_VARIANTS = (
     DIRECT_DEPTHWISE_TILED_DGRAD,
-    "direct_wgrad_tiled",
+    DIRECT_WGRAD_TILED,
     DIRECT_FWD_FLEX_MFMA,
     DIRECT_DGRAD_FLEX_MFMA,
     DIRECT_FWD_RR_MFMA,
@@ -313,7 +330,7 @@ def per_axis_pad_variants(
             direction == "dgrad" and dense and stride >= 2 and not dilated
         ),
         # The tiled wgrad: an ungrouped stride-1 wgrad.
-        "direct_wgrad_tiled": (
+        DIRECT_WGRAD_TILED: (
             direction == "wgrad" and dense and stride == 1 and not dilated
         ),
         # The register-resident 3 x 3 / 3 x 1 forward: ungrouped, stride 1,
@@ -447,6 +464,7 @@ DIRECT_WAVE_PARAMETRIC = frozenset(
         "direct_depthwise_tiled",
         "direct_depthwise_col",
         DIRECT_DEPTHWISE_TILED_DGRAD,
+        DIRECT_DEPTHWISE_SPATIAL_DGRAD,
     }
 )
 
@@ -642,6 +660,10 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         return dc.DirectDepthwiseTiledSpec(
             problem=problem, name="rocke_direct_dw_tiled_dgrad", dgrad=True, **knobs
         )
+    if variant == DIRECT_DEPTHWISE_SPATIAL_DGRAD:
+        return dc.DirectDepthwiseSpatialSpec(
+            problem=problem, name="rocke_direct_dw_spatial_dgrad", dgrad=True, **knobs
+        )
     if variant == "direct_depthwise_col":
         # The col spec carries its own element type; a binary serves only the
         # dtype it was built for, so it follows the problem's.
@@ -720,7 +742,7 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
             runtime_channels=True,
             **knobs,
         )
-    if variant == "direct_wgrad_tiled":
+    if variant == DIRECT_WGRAD_TILED:
         from kernels.common.conv_direct_wgrad_tiled import DirectWgradTiledSpec
 
         return DirectWgradTiledSpec(
@@ -844,7 +866,9 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
             problem=problem, name="rocke_direct_dw_wgrad_wmma", **knobs
         )
     if variant == DIRECT_WGRAD_REDUCE:
-        return direct_wgrad_reduce_spec("direct_wgrad", problem, knobs["ws_replicas"])
+        return direct_wgrad_reduce_spec(
+            "direct_wgrad", problem, knobs["ws_replicas"], knobs.get("dtype_d", "fp32")
+        )
     if variant == DIRECT_DGRAD_TRANSPOSE:
         return dc.DirectTransposeWeightsDgradSpec(problem=problem)
     if variant == DIRECT_DGRAD_REORGANIZE:
@@ -1047,12 +1071,20 @@ def direct_wgrad_reduce_dims(variant: str, problem) -> tuple[int, int, int]:
     return problem.kpg, problem.KH * problem.KW * problem.cpg, problem.groups
 
 
-def direct_wgrad_reduce_spec(variant: str, problem, ws_replicas: int):
+def direct_wgrad_reduce_spec(
+    variant: str, problem, ws_replicas: int, dtype_d: str = "fp32"
+):
     """The Stage 2 spec folding ``variant``'s scratch for ``problem`` into dW.
 
     The fold reads its extents from the kernargs, so its code depends on the
-    replica count alone; the problem sets the launch grid (and the name of a
-    fresh build). dW stays fp32, the direct wgrad's output.
+    replica count and ``dtype_d`` alone; the problem sets the launch grid (and
+    the name of a fresh build). ``dtype_d`` defaults to fp32, every direct
+    wgrad family's own two-stage output; an implicit-GEMM two-stage instance
+    instead folds into its native fp16/bf16 dtype and passes it explicitly
+    (also stated on the identity's ``dtype_d`` knob -- see
+    :func:`kernels.conv.direct_aot_jobs.wgrad_reduce_identity` -- so two
+    reduce binaries that read/write different dW widths never share a cache
+    entry).
     """
     from kernels.common._conv_implicit_gemm_common import ConvProblem
     from kernels.common.conv_wgrad_workspace_reduce import WgradReduceSpec
@@ -1063,7 +1095,7 @@ def direct_wgrad_reduce_spec(variant: str, problem, ws_replicas: int):
     )
     return WgradReduceSpec(
         problem=view,
-        dtype_d="fp32",
+        dtype_d=dtype_d,
         name="rocke_direct_wgrad_reduce",
         groups=groups,
         ws_replicas=ws_replicas,
@@ -1137,7 +1169,7 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
             )
 
             return is_valid_tapouter_spec(spec, arch=arch)
-        if variant == "direct_depthwise_spatial":
+        if variant in ("direct_depthwise_spatial", DIRECT_DEPTHWISE_SPATIAL_DGRAD):
             return dc.is_valid_depthwise_spatial_spec(spec, arch=arch)
         if variant in ("direct_depthwise_tiled", DIRECT_DEPTHWISE_TILED_DGRAD):
             return dc.is_valid_depthwise_tiled_spec(spec, arch=arch)
@@ -1180,7 +1212,7 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
         if variant in ("direct_wgrad", "direct_wgrad_small_c", "direct_wgrad_small_k"):
             spec.validate()
             return dc.is_valid_wgrad_spec(spec, arch=arch)
-        if variant == "direct_wgrad_tiled":
+        if variant == DIRECT_WGRAD_TILED:
             from kernels.common.conv_direct_wgrad_tiled import is_valid_wgrad_tiled_spec
 
             return is_valid_wgrad_tiled_spec(spec, arch=arch)
@@ -1380,7 +1412,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_NCHW_PATCH_FWD: dnp.build_direct_conv_nchw_patch_fwd,
         DIRECT_NCHW_PATCH_DGRAD: dnp.build_direct_conv_nchw_patch_dgrad,
         DIRECT_NCHW_PATCH_WGRAD: dnp.build_direct_conv_nchw_patch_wgrad,
-        "direct_wgrad_tiled": wt.build_direct_wgrad_tiled,
+        DIRECT_WGRAD_TILED: wt.build_direct_wgrad_tiled,
         "direct_wgrad_dw": dw.build_dw_wgrad_lds,
         "direct_wgrad_dw_cols": dw.build_dw_wgrad_cols,
         "direct_wgrad_gather": wg.build_wgrad_gather,
@@ -1397,6 +1429,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         "direct_dgrad_mfma_rtc": dc.build_direct_conv,
         "direct_depthwise": dc.build_direct_depthwise,
         "direct_depthwise_spatial": dc.build_direct_depthwise_spatial,
+        DIRECT_DEPTHWISE_SPATIAL_DGRAD: dc.build_direct_depthwise_spatial,
         "direct_depthwise_tiled": dc.build_direct_depthwise_tiled,
         DIRECT_DEPTHWISE_TILED_DGRAD: dc.build_direct_depthwise_tiled,
         "direct_depthwise_col": dc.build_direct_depthwise_col,
@@ -1466,14 +1499,6 @@ def direct_spec_for_problem(
     ``wave_size`` is the binary's (its identity's). Returns ``(None, why)``
     otherwise.
     """
-    if variant in DIRECT_MFMA_DGRAD:
-        why = direct_mfma_knobs_reason(problem, knobs, arch)
-        if why:
-            return None, why
-    if variant == "direct_wgrad_dw_cols" and knobs["channels"] != problem.groups:
-        return None, (
-            f"binary bakes C={knobs['channels']}, problem has C={problem.groups}"
-        )
     if getattr(problem, "pad_w", -1) < -1:
         return None, f"pad_w must be -1 (PAD) or at least 0 (got {problem.pad_w})"
     if (
@@ -1483,6 +1508,14 @@ def direct_spec_for_problem(
         return None, (
             f"one padding for both axes (only {', '.join(PER_AXIS_PAD_VARIANTS)} "
             "take a column padding of their own)"
+        )
+    if variant in DIRECT_MFMA_DGRAD:
+        why = direct_mfma_knobs_reason(problem, knobs, arch)
+        if why:
+            return None, why
+    if variant == "direct_wgrad_dw_cols" and knobs["channels"] != problem.groups:
+        return None, (
+            f"binary bakes C={knobs['channels']}, problem has C={problem.groups}"
         )
     spec = make_direct_spec(variant, problem, knobs, wave_size)
     ok, why = validate_direct_spec(variant, spec, arch)
