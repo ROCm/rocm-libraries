@@ -197,6 +197,28 @@ namespace hipblaslt_bench
 
         if(!agreement.agree(algoCount > 0, std::logical_and<>{}))
         {
+            bool inKernelFound = false;
+            if(scenario != DeferredScenario::None)
+            {
+                const hipblasLtExperimentalA2ACompletionMode_t mode
+                    = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+                hipblasLtMatmulHeuristicResult_t inKernelHeur{};
+                int                              inKernelCount = 0;
+                inKernelFound
+                    = hipblasLtExperimentalFusionSetAttribute(
+                          res.fused,
+                          HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE,
+                          &mode,
+                          sizeof(mode))
+                          == HIPBLAS_STATUS_SUCCESS
+                      && select_algo(res, inKernelHeur, inKernelCount) == HIPBLAS_STATUS_SUCCESS
+                      && inKernelCount > 0;
+            }
+            if(agreement.agree(inKernelFound, std::logical_or<>{}))
+            {
+                hipblaslt_cerr << "error: IN_KERNEL_FULL finds a solution and DEFERRED does not\n";
+                return kRankChildFailed;
+            }
             hipblaslt_cout << "skipped: no fused GEMM+A2A solution in the loaded library\n";
             return kRankChildSkipped;
         }
@@ -498,6 +520,10 @@ class FusedA2ADeferredRecords_multi_gpu : public ::testing::TestWithParam<uint32
 {
 };
 
+class FusedA2ADeferredCapture_multi_gpu : public ::testing::TestWithParam<uint32_t>
+{
+};
+
 TEST_P(FusedA2ADeferred_multi_gpu, MatchesInKernelAndLeavesFlagsZero)
 {
     expect_ranks_pass(GetParam().world,
@@ -508,6 +534,11 @@ TEST_P(FusedA2ADeferred_multi_gpu, MatchesInKernelAndLeavesFlagsZero)
 TEST_P(FusedA2ADeferredRecords_multi_gpu, RejectsCallsWhileALaunchIsPending)
 {
     expect_ranks_pass(GetParam(), {{"A2A_DEFERRED_SCENARIO", "records"}}, kDeferredLaunches);
+}
+
+TEST_P(FusedA2ADeferredCapture_multi_gpu, ReplaysTheCapturedLaunchAndWait)
+{
+    expect_ranks_pass(GetParam(), {{"A2A_DEFERRED_SCENARIO", "captured"}}, kDeferredLaunches);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -535,6 +566,11 @@ const auto kDeferredWorldName = [](const ::testing::TestParamInfo<uint32_t>& inf
 
 INSTANTIATE_TEST_SUITE_P(World,
                          FusedA2ADeferredRecords_multi_gpu,
+                         ::testing::ValuesIn(kFusedWorlds),
+                         kDeferredWorldName);
+
+INSTANTIATE_TEST_SUITE_P(World,
+                         FusedA2ADeferredCapture_multi_gpu,
                          ::testing::ValuesIn(kFusedWorlds),
                          kDeferredWorldName);
 

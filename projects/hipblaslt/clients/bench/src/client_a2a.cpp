@@ -193,8 +193,17 @@ try
     uint32_t                       launchCount = 0;
     hipblasStatus_t                lastStatus  = HIPBLAS_STATUS_SUCCESS;
     std::vector<hipblasLtBfloat16> hostGold, hostLanded;
-    auto launch = make_launch(res, heur, launchCount, lastStatus, float(arg.beta));
-    auto check  = [&](int64_t launchIndex) {
+
+    auto launch = [&](int64_t launchIndex) {
+        make_launch(res, heur, launchCount, lastStatus, float(arg.beta))(launchIndex);
+        if(lastStatus != HIPBLAS_STATUS_SUCCESS)
+        {
+            hipblaslt_cerr << "error: rank " << env.rank << ": launch -> " << int(lastStatus)
+                           << std::endl;
+            hipblaslt_abort();
+        }
+    };
+    auto check = [&](int64_t launchIndex) {
         return collective == Collective::A2AGemm
                     ? a2a_gemm_check(env, arg, res, launchIndex)
                     : check_recv(env, arg, res, 0, hostGold, hostLanded);
@@ -242,10 +251,7 @@ try
 
         if(!agreement.agree(verified, std::logical_and<>{}))
         {
-            if(lastStatus != HIPBLAS_STATUS_SUCCESS)
-                hipblaslt_cerr << "error: matmul -> " << int(lastStatus) << "\n";
-            else
-                hipblaslt_cerr << "error: verification failed\n";
+            hipblaslt_cerr << "error: verification failed\n";
             return 1;
         }
 
@@ -260,15 +266,12 @@ try
         const bool measured = hipblaslt_bench::run_measurement<ClientBenchmarkHooks>(
             launch, cfg, nullptr, nullptr, res.stream, result, {}, agreement);
 
-        const bool ok = measured && lastStatus == HIPBLAS_STATUS_SUCCESS;
-        if(!agreement.agree(ok, std::logical_and<>{}))
+        if(!agreement.agree(measured, std::logical_and<>{}))
         {
-            if(ok)
+            if(measured)
                 hipblaslt_cerr << "error: peer rank failed\n";
-            else if(!measured)
-                hipblaslt_cerr << "error: the matmul could not be timed\n";
             else
-                hipblaslt_cerr << "error: matmul -> " << int(lastStatus) << "\n";
+                hipblaslt_cerr << "error: the matmul could not be timed\n";
             return 1;
         }
 
@@ -294,8 +297,7 @@ try
                            << arg.K[0] << "\n";
 
         launch(0);
-        bool ok = hipStreamSynchronize(res.stream) == hipSuccess
-                  && lastStatus == HIPBLAS_STATUS_SUCCESS;
+        bool ok = hipStreamSynchronize(res.stream) == hipSuccess;
         if(ok && (arg.norm_check || arg.allclose_check) && !check(0))
             ok = false;
 
@@ -303,8 +305,6 @@ try
         {
             if(ok)
                 hipblaslt_cerr << "error: peer rank failed\n";
-            else if(lastStatus != HIPBLAS_STATUS_SUCCESS)
-                hipblaslt_cerr << "error: matmul -> " << int(lastStatus) << "\n";
             else
                 hipblaslt_cerr << "error: verification failed\n";
             return 1;

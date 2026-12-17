@@ -113,7 +113,7 @@ TEST_F(pre_checkin_gemm_a2a_contract_builder, ExtentMustBePositiveAndCorrectlySi
               HIPBLAS_STATUS_INVALID_VALUE);
 }
 
-TEST_F(pre_checkin_gemm_a2a_contract_builder, CompletionModeAcceptsInKernelOnly)
+TEST_F(pre_checkin_gemm_a2a_contract_builder, CompletionModeAcceptsInKernel)
 {
     hipblasLtExperimentalA2ACompletionMode_t mode
         = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
