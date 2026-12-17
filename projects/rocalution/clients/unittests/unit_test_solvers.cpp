@@ -3541,27 +3541,38 @@ TYPED_TEST(solver_breakdown, qmrcgstab_keeps_the_first_half_step_when_omega_is_z
 
 TYPED_TEST(solvers, qmrcgstab_rejects_a_nonfinite_first_half_step_before_counting_it)
 {
-    using T = typename TypeParam::value_type;
+    using T    = typename TypeParam::value_type;
+    auto check = [&](const Csr<T>& ref, const Vec<T>& b, int norm) {
+        auto A = this->make(ref);
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(norm);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            QMRCGStab<T>  solver;
+            solver.Init(0, 0, 1e8, 1);
+            solver.SetResidualNorm(norm);
+            solver.RecordResidualHistory();
+            set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
+            const Outcome<T> out = solve(solver, *A, b, {0, 0});
+            EXPECT_EQ(out.x, Vec<T>(2, 0));
+            EXPECT_EQ(out.status, 0);
+            EXPECT_EQ(out.iterations, 0);
+            EXPECT_EQ(out.residual, 1);
+            EXPECT_EQ(recorded_residuals(solver), std::vector<double>{1});
+            EXPECT_EQ(identity.calls, precond ? 1 : 0);
+        }
+    };
+
     // alpha = 1/d is finite, but the second component of r is -8/d.
     // This gives tau1 = Inf * 0 even though eta1 is finite (zero).
     const T d = std::numeric_limits<T>::min();
-    auto    A = this->make(from_dense(2, 2, Vec<T>{d, 0, 8, 1}));
-    for(bool precond : {false, true})
-    {
-        SCOPED_TRACE(precond);
-        CopySolver<T> identity;
-        QMRCGStab<T>  solver;
-        solver.Init(0, 0, 1e8, 1);
-        solver.RecordResidualHistory();
-        set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
-        const Outcome<T> out = solve(solver, *A, {1, 0}, {0, 0});
-        EXPECT_EQ(out.x, Vec<T>(2, 0));
-        EXPECT_EQ(out.status, 0);
-        EXPECT_EQ(out.iterations, 0);
-        EXPECT_EQ(out.residual, 1);
-        EXPECT_EQ(recorded_residuals(solver), std::vector<double>{1});
-        EXPECT_EQ(identity.calls, precond ? 1 : 0);
-    }
+    check(from_dense(2, 2, Vec<T>{d, 0, 8, 1}), {1, 0}, 2);
+
+    // In Linf, theta1 = 1/(2*b[1]) is finite but its square overflows.
+    // The resulting c, tau1 and eta1 are all zero, not an exact half-step.
+    const T small = std::ldexp(T(1), -std::numeric_limits<T>::max_exponent / 2 - 2);
+    check(from_dense(2, 2, Vec<T>{0, 1, 1, 0}), {1, small}, 3);
 }
 
 TYPED_TEST(solvers, qmrcgstab_checks_for_nan_on_every_infinity_norm_confirmation)

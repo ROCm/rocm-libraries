@@ -385,6 +385,12 @@ namespace rocalution
             // theta1 = ||r|| / tau2
             theta1   = this->Norm_(*r) / tau2;
             theta1sq = theta1 * theta1;
+            // Overflow would make c, tau1 and eta1 zero without solving the system.
+            if(!rocalution_is_finite(theta1sq))
+            {
+                LOG_INFO("QMRCGStab breakdown: non-finite squared first residual ratio");
+                break;
+            }
 
             // c = 1 / sqrt(1 + theta1* theta1)
             c = static_cast<ValueType>(1) / sqrt(static_cast<ValueType>(1) + theta1sq);
@@ -592,6 +598,12 @@ namespace rocalution
             // theta1 = ||r|| / tau2
             theta1   = this->Norm_(*r) / tau2;
             theta1sq = theta1 * theta1;
+            // Overflow would make c, tau1 and eta1 zero without solving the system.
+            if(!rocalution_is_finite(theta1sq))
+            {
+                LOG_INFO("QMRCGStab breakdown: non-finite squared first residual ratio");
+                break;
+            }
 
             // c = 1 / sqrt(1 + theta1* theta1)
             c = static_cast<ValueType>(1) / sqrt(static_cast<ValueType>(1) + theta1sq);
