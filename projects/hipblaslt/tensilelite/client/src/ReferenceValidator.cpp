@@ -94,6 +94,8 @@ namespace TensileLite
                                   && args["rounding-bias-check"].as<bool>();
             if(args.count("rounding-bias-threshold"))
                 m_roundingBiasThreshold = args["rounding-bias-threshold"].as<double>();
+            if(!(m_roundingBiasThreshold > 0))
+                throw std::invalid_argument("rounding-bias-threshold must be positive");
 
             m_printTensorA             = args["print-tensor-a"].as<bool>();
             m_printTensorB             = args["print-tensor-b"].as<bool>();
@@ -240,6 +242,7 @@ namespace TensileLite
             m_validatedSolution = false;
             m_errorInSolution   = false;
             m_executedSolution  = false;
+            m_roundingBias = RoundingBiasStats();
             m_fusedA2A = solution != nullptr ? solution->problemType.fusedA2A : FusedA2A::Disabled;
 
             // Re-run CPU reference after DataInitialization refreshes MX inputs.
@@ -1319,7 +1322,9 @@ namespace TensileLite
 
                     SignedErrorComparison<ValidType> compareSign;
                     forEachElement(tensor, reference, resultData, validationStride, compareSign);
-                    m_roundingBias.merge(compareSign.stats());
+                    // Every validation pass of a solution sees the same D; merging them
+                    // would inflate z by sqrt(passes). Keep the latest pass only.
+                    m_roundingBias = compareSign.stats();
                 }
             }
 

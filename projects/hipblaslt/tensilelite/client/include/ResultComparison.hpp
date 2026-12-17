@@ -385,7 +385,9 @@ namespace TensileLite
             double minUlp       = std::numeric_limits<double>::infinity();
             double maxUlp       = -std::numeric_limits<double>::infinity();
 
-            void add(double ref, double res, double ulpOfRef)
+            /// ulp: one ULP of the result type at max(|ref|, |res|), so an error on a
+            /// zero or tiny reference is not measured in subnormal spacings.
+            void add(double ref, double res, double ulp)
             {
                 if(!std::isfinite(ref) || !std::isfinite(res))
                 {
@@ -393,22 +395,26 @@ namespace TensileLite
                     return;
                 }
 
-                double err = res - ref;
-                double ulp = err / ulpOfRef;
-                int    es  = (err > 0) - (err < 0);
-                int    rs  = (ref > 0) - (ref < 0);
+                double err    = res - ref;
+                double errUlp = err / ulp;
+                int    es     = (err > 0) - (err < 0);
+                int    rs     = (ref > 0) - (ref < 0);
 
                 values++;
                 table[rs + 1][es + 1]++;
-                if(std::abs(res) > std::abs(ref))
-                    awayFromZero++;
-                else if(std::abs(res) < std::abs(ref))
-                    towardZero++;
+                // A zero reference has no "toward zero"; its errors are in table[1][*].
+                if(ref != 0)
+                {
+                    if(std::abs(res) > std::abs(ref))
+                        awayFromZero++;
+                    else if(std::abs(res) < std::abs(ref))
+                        towardZero++;
+                }
 
-                sumUlp += ulp;
-                sumSqUlp += ulp * ulp;
-                minUlp = std::min(minUlp, ulp);
-                maxUlp = std::max(maxUlp, ulp);
+                sumUlp += errUlp;
+                sumSqUlp += errUlp * errUlp;
+                minUlp = std::min(minUlp, errUlp);
+                maxUlp = std::max(maxUlp, errUlp);
             }
 
             void merge(RoundingBiasStats const& other)
@@ -471,12 +477,13 @@ namespace TensileLite
             }
 
             /// Short token for the result CSV: NONE, EXACT, DOWN, UP, TOWARD_ZERO,
-            /// AWAY_FROM_ZERO, or N/A with no data. A "?" suffix marks
-            /// ambiguousSign(); see detail().
+            /// AWAY_FROM_ZERO; with a one-signed reference (ambiguousSign()) the two
+            /// indistinguishable modes joined by "|", e.g. DOWN|TOWARD_ZERO. NONFINITE
+            /// if every compared element was NaN/Inf, N/A if nothing was compared.
             std::string verdict(double threshold) const
             {
                 if(values == 0)
-                    return "N/A";
+                    return nonFinite ? "NONFINITE" : "N/A";
                 if(below() + above() == 0)
                     return "EXACT";
 
@@ -484,12 +491,11 @@ namespace TensileLite
                 if(std::max(std::abs(zs), std::abs(zm)) <= threshold)
                     return "NONE";
 
-                std::string v;
-                if(std::abs(zs) >= std::abs(zm))
-                    v = zs < 0 ? "DOWN" : "UP";
-                else
-                    v = zm < 0 ? "TOWARD_ZERO" : "AWAY_FROM_ZERO";
-                return ambiguousSign() ? v + "?" : v;
+                std::string direction = zs < 0 ? "DOWN" : "UP";
+                std::string magnitude = zm < 0 ? "TOWARD_ZERO" : "AWAY_FROM_ZERO";
+                if(ambiguousSign())
+                    return direction + "|" + magnitude;
+                return std::abs(zs) >= std::abs(zm) ? direction : magnitude;
             }
 
             /// Multi-line human-readable breakdown.
@@ -540,7 +546,9 @@ namespace TensileLite
             void operator()(T referenceValue, T resultValue, size_t elemIndex, size_t elemNumber)
             {
                 double ref = toDouble(referenceValue);
-                m_stats.add(ref, toDouble(resultValue), RoundingFormat<T>::ulp(ref));
+                double res = toDouble(resultValue);
+                double mag = std::max(std::abs(ref), std::abs(res));
+                m_stats.add(ref, res, RoundingFormat<T>::ulp(std::isfinite(mag) ? mag : 0.0));
             }
 
             RoundingBiasStats const& stats() const
