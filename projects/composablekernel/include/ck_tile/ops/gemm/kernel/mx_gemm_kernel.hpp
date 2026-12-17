@@ -1508,26 +1508,63 @@ struct MxGemmKernel
             amd_wave_read_first_lane(TilePartitioner::GetLoopNum(splitk_batch_offset.splitted_k));
 
         // SCRATCH (experiment), the pipeline's kExpPersistTiles: this workgroup's output tiles are
-        // block_idx_n, block_idx_n + gridDim.y N tiles, ... (the host launches a grid of
-        // N / tiles-per-workgroup N tiles, in whole clusters). The pipeline loops over them and
-        // runs this epilogue per tile, with its slabs past the pipeline's LDS (the epilogue type
-        // sizes the kernel's LDS for both) and its stores left in flight; the last are retired
-        // here.
+        // its own and those gridDim.y N tiles on, ... (the host launches a grid of N /
+        // tiles-per-workgroup N tiles, in whole clusters). The pipeline loops over them and runs
+        // this epilogue per tile, with its slabs past the pipeline's LDS (the epilogue type sizes
+        // the kernel's LDS for both) and its stores left in flight; the last are retired here.
+        // SGPRs are short in the K loops: the hook recomputes what it needs where it is used,
+        // from the workgroup ids, gridDim and the kernel arguments reloaded from the kernarg
+        // segment (the only kernel argument, at offset 0), so none of it stays live there.
         if constexpr(kExpPersistTiles)
         {
             static_assert(DstInMemOp == memory_operation_enum::set && !kClusterSplitK,
                           "kExpPersistTiles: no split-K");
-            const index_t n_step = amd_wave_read_first_lane(static_cast<index_t>(gridDim.y) *
-                                                            TilePartitioner::NPerBlock);
-            const index_t n_tiles =
-                amd_wave_read_first_lane(integer_divide_ceil(kargs.N - block_idx_n, n_step));
-            void* epi_smem = static_cast<char*>(smem_ptr) + MxGemmPipeline::GetSmemSize();
-            auto epilogue  = [&](const auto& c_tile, index_t j) {
-                auto c_window = BaseKernel::template MakeCBlockWindows<DstInMemOp>(
-                    e_ptr, kargs, block_idx_m_, amd_wave_read_first_lane(block_idx_n + j * n_step));
-                EpiloguePipeline{}.store_deferred(c_window, c_tile, epi_smem);
+            static_assert(BaseKernel::ClusterLaunch && !kOffsetPtrsByTileCoords &&
+                              !kOffsetBPtrsByTileCoords,
+                          "kExpPersistTiles: cluster launch (2D grid, unshifted pointers)");
+            // the kernel arguments, read again where used (laundered: not merged with the entry's
+            // loads); only the fields read are loaded
+            const auto kargs_again = []() {
+#if defined(__HIP_DEVICE_COMPILE__)
+                using KernargPtr = const __attribute__((address_space(4))) KernelArgs*;
+                auto raw         = __builtin_amdgcn_kernarg_segment_ptr();
+                asm volatile("" : "+s"(raw));
+                return __builtin_bit_cast(KernargPtr, raw);
+#else
+                return static_cast<const KernelArgs*>(nullptr);
+#endif
             };
-            using Hook = typename MxGemmPipeline::template TileHook<decltype(epilogue)>;
+            // N tile index of output tile j (the N step between tiles: gridDim.y N tiles)
+            const auto tile_n = [](index_t j) {
+                const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(
+                    static_cast<index_t>(blockIdx.x), static_cast<index_t>(blockIdx.y));
+                ignore = tm;
+                return amd_wave_read_first_lane(tn + j * static_cast<index_t>(gridDim.y));
+            };
+            const auto has_next = [=](index_t j) {
+                const index_t n = kargs_again()->N;
+                return (tile_n(j + 1) * TilePartitioner::NPerBlock) < n;
+            };
+            const auto dn = []() {
+                return amd_wave_read_first_lane(static_cast<index_t>(gridDim.y) *
+                                                TilePartitioner::NPerBlock);
+            };
+            const auto epilogue = [=](const auto& c_tile, index_t j) {
+                const auto ka       = kargs_again();
+                const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(
+                    static_cast<index_t>(blockIdx.x), static_cast<index_t>(blockIdx.y));
+                ignore        = tn;
+                auto c_window = BaseKernel::template MakeCBlockWindows<DstInMemOp>(
+                    static_cast<EDataType*>(ka->e_ptr),
+                    amd_wave_read_first_lane(tm * TilePartitioner::MPerBlock),
+                    amd_wave_read_first_lane(tile_n(j) * TilePartitioner::NPerBlock),
+                    BaseKernel::MakeDefaultETensorDescriptor(ka->M, ka->N, ka->stride_E));
+                // (the kernel's LDS is a static array: this address is a constant)
+                EpiloguePipeline{}.store_deferred(
+                    c_window, c_tile, static_cast<char*>(smem_ptr) + MxGemmPipeline::GetSmemSize());
+            };
+            using Hook = typename MxGemmPipeline::
+                template TileHook<decltype(epilogue), decltype(has_next), decltype(dn)>;
             MxGemmPipeline{}.template operator()(as_block_window,
                                                  AElementWise{},
                                                  bs_block_window,
@@ -1536,7 +1573,7 @@ struct MxGemmKernel
                                                  scale_b_block_window,
                                                  num_loop,
                                                  smem_ptr,
-                                                 Hook{n_tiles, n_step, epilogue});
+                                                 Hook{epilogue, has_next, dn});
             s_wait_tensorcnt();
             return;
         }

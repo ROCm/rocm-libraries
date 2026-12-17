@@ -199,20 +199,22 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     /// plane.
     static constexpr bool kClusterSplitK = Policy::kClusterSplitK;
 
-    /// SCRATCH (experiment), Policy::kExpPersistTiles: the read-ahead K loop runs n_tiles output
-    /// tiles, dn elements apart in N (same M rows), and hands each C tile to
+    /// SCRATCH (experiment), Policy::kExpPersistTiles: the read-ahead K loop runs output tiles
+    /// j = 0, 1, ... while has_next(j - 1), dn() elements apart in N (same M rows), and hands each
+    /// C tile to
     /// epilogue(c_block_tile, j) (the kernel's TDM epilogue, with its slabs past this pipeline's
     /// LDS and its stores left in flight). NoTileHook: one tile, returned to the caller.
     static constexpr bool kExpPersistTiles = Policy::kExpPersistTiles;
     struct NoTileHook
     {
     };
-    template <typename Epilogue>
+    // epilogue(c_block_tile, j), has_next(j) and dn() (callables)
+    template <typename Epilogue, typename HasNext, typename Dn>
     struct TileHook
     {
-        index_t n_tiles;
-        index_t dn;
         Epilogue epilogue;
+        HasNext has_next;
+        Dn dn;
     };
 
     template <GemmPipelineScheduler Scheduler>
@@ -1669,42 +1671,27 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     b1_cur = rd_b_half(I0{}, I0{}, I1{});
                 };
 
-                // kHook: output tile j of n_tiles; the next one is dn elements on in N (same M
-                // rows). Its first fill goes into stage 0 in place of the refill this tile's
-                // second-to-last K tile has no use for: every issuer's window has moved num_loop K
-                // tiles on, as have the scale pointers (every wave counts every fill).
-                [[maybe_unused]] index_t hk_j                  = 0;
-                [[maybe_unused]] index_t hk_n_tiles            = 1;
-                [[maybe_unused]] index_t hk_dn                 = 0;
-                [[maybe_unused]] long_index_t hk_b_scale_words = 0;
+                // kHook: output tile j; the hook says whether a next one exists (has_next(j))
+                // and how far on in N it is (dn(), same M rows). Both are recomputed where used
+                // from values the kernel has at hand, so nothing of the hook stays live through
+                // the K loops (SGPRs are short there). The next tile's first fill goes into
+                // stage 0 in place of the refill this tile's second-to-last K tile has no use
+                // for: every issuer's window has moved num_loop K tiles on, as have the scale
+                // pointers (every wave counts every fill).
+                [[maybe_unused]] index_t hk_j = 0;
+                [[maybe_unused]] bool hk_next = false; // has_next(hk_j), once per output tile
                 if constexpr(kHook)
                 {
+                    hk_next = tile_hook.has_next(hk_j);
                     static_assert(!kCB && Policy::kReadAheadGl2Dist == 0,
                                   "kExpPersistTiles: no cluster barriers, no L2 prefetch");
                     static_assert(!is_a_col_major && !is_b_row_major,
                                   "kExpPersistTiles: row-major A, column-major B");
-                    hk_n_tiles = amd_wave_read_first_lane(tile_hook.n_tiles);
-                    hk_dn      = amd_wave_read_first_lane(tile_hook.dn);
-                    if constexpr(kMx)
-                    {
-                        using St = remove_cvref_t<decltype(scales)>;
-                        constexpr index_t kScaleK =
-                            KPerBlock / Problem::ScaleBlockSize / 4; // packs per row per K tile
-                        const index_t b_kt_total =
-                            integer_divide_ceil(scale_windows.b[number<0>{}]
-                                                    .get_bottom_tensor_view()
-                                                    .get_tensor_descriptor()
-                                                    .get_lengths()[number<1>{}],
-                                                kScaleK);
-                        // [N block][K tile][words]: dn / NPerBlock blocks on, num_loop K tiles back
-                        hk_b_scale_words = amd_wave_read_first_lane(
-                            (static_cast<long_index_t>(hk_dn / NPerBlock) * b_kt_total - num_loop) *
-                            St::kWordsB);
-                    }
                 }
                 [[maybe_unused]] auto ra_fill_next_tile = [&]() {
                     if constexpr(kHook)
                     {
+                        const index_t dn   = amd_wave_read_first_lane(tile_hook.dn());
                         const index_t back = -num_loop * KPerBlock;
                         if(is_a_issuer0 || is_a_issuer1)
                         {
@@ -1712,13 +1699,17 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         }
                         if(is_b_issuer0 || is_b_issuer1)
                         {
-                            move_tile_window(b_copy_dram_window, make_array(hk_dn, back));
+                            move_tile_window(b_copy_dram_window, make_array(dn, back));
                         }
                         if constexpr(kMx)
                         {
+                            // [N block][K tile][words]: dn / NPerBlock blocks on (a block holds
+                            // the K range's K tiles, ra_last_tile + 1 without split-K), num_loop
+                            // K tiles back
                             using St = remove_cvref_t<decltype(scales)>;
-                            scales.a_glb -= static_cast<long_index_t>(num_loop) * St::kWordsA;
-                            scales.b_glb += hk_b_scale_words;
+                            scales.a_glb -= num_loop * St::kWordsA;
+                            scales.b_glb +=
+                                ((dn / NPerBlock) * (ra_last_tile + 1) - num_loop) * St::kWordsB;
                         }
                         ra_fill(I0{});
                     }
@@ -1763,11 +1754,14 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 {
                                     ra_fill(p);
                                 }
-                                else if constexpr(kHook && pi == 0)
+                                else if constexpr(kHook)
                                 {
-                                    if(hk_j + 1 < hk_n_tiles)
+                                    if constexpr(pi == 0)
                                     {
-                                        ra_fill_next_tile();
+                                        if(hk_next)
+                                        {
+                                            ra_fill_next_tile();
+                                        }
                                     }
                                 }
                                 __builtin_amdgcn_sched_barrier(0);
@@ -1931,17 +1925,18 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         // that prologue's barrier publishes it: its issuers wait here (the
                         // epilogue's stores are issued after it and may stay in flight).
                         asm volatile("s_wait_dscnt 0x0" ::: "memory");
-                        if(hk_j + 1 < hk_n_tiles && (is_a_issuer0 || is_b_issuer0))
+                        if(hk_next && (is_a_issuer0 || is_b_issuer0))
                         {
                             wait_own_fills();
                         }
                         auto c_block_tile = make_c_block_tile();
                         tile_hook.epilogue(c_block_tile, hk_j);
-                        hk_j = amd_wave_read_first_lane(hk_j + 1);
-                        if(hk_j >= hk_n_tiles)
+                        if(!hk_next)
                         {
                             return c_block_tile;
                         }
+                        hk_j    = amd_wave_read_first_lane(hk_j + 1);
+                        hk_next = tile_hook.has_next(hk_j);
                         static_for<0, kMI, 1>{}([&](auto m) {
                             static_for<0, kNI, 1>{}([&](auto n) { acc[m][n] = fp32x8_t{0}; });
                         });

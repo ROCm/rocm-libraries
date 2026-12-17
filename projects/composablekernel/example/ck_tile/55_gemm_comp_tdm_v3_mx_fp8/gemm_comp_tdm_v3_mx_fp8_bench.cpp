@@ -974,7 +974,6 @@ int dispatch_policy(const ck_tile::ArgParser& arg)
     // SCRATCH: the epilogue's slabs must fit past the pipeline's LDS (two 32-row slabs, or one
     // 64-row slab, of 264 bf16 columns)
     EX55_TUNED("readahead_persist", ReadAheadPersistPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
-    EX55_TUNED("readahead_persist", ReadAheadPersistPolicy, 256, 256, 256, 1, 1, 1, 2, 8)
     EX55_TUNED("readahead_persist_bb", ReadAheadPersistBlockBPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
 #undef EX55_TUNED
     std::printf("unsupported -policy=%s -tile=%s -cluster=%s (see the header)\n",
