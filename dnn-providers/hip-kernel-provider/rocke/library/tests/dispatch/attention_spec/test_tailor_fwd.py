@@ -372,72 +372,77 @@ def no_gpu():
         yield
 
 
-def _dense_pins(arch: str) -> list[dict[str, str]]:
-    """The ``expert`` pin of each opt-in dense candidate on ``arch``."""
-    return [
-        {"algorithm": c.algorithm, "spec_id": c.spec_id}
-        for c in sorted(ATTENTION_REGISTRY.for_arch(arch), key=lambda c: c.name)
-        if "dense" in c.algorithm
-    ]
-
-
-_CU_GRID = [
-    {
-        "dtype": dtype,
-        "batch": b,
-        "heads": {"q": 8, "kv": kv_heads},
-        "seq_len": {"q": q, "kv": kv},
-        "mask": mask,
-    }
-    for dtype in ("bf16", "fp16")
-    for kv_heads in (8, 2)
-    for b in (1, 16)
-    for q, kv in ((128, 128), (512, 512), (1, 1024), (1024, 4096))
-    for mask in ("causal", "none")
-]
-
-
 class TestCuCountRouting:
-    """An unset CU count routes as dispatch routes ``num_cus = 0``: explain's
-    verdict, candidate and kernel equal a direct dispatch of the tailored
-    request with the count cleared, on every band arch, unpinned and pinned to
-    each dense spec (whose candidates read 0 as their own persistent-grid
-    size). A regression guard: today tailoring leaves the count at 0, so the
-    two sides agree by construction; a tailor that fills in a count (as an
-    earlier revision did with the generic 120) makes the gfx942 / gfx950
-    dense pins diverge here."""
+    """An unset CU count stays ``num_cus = 0`` so each dense candidate resolves
+    its own persistent-grid size (304 on gfx942, 256 on gfx950). Each row below
+    is a concrete shape where filling in the generic 120 diverges from
+    ``num_cus = 0`` (either refusing the request or selecting a different
+    kernel), so a regression to a filled-in count fails here."""
 
-    @pytest.mark.parametrize("arch", BAND)
-    def test_explain_matches_dispatch_of_an_unset_count(self, arch, no_gpu):
+    @pytest.mark.parametrize(
+        "arch, pin, batch, sq, sk",
+        [
+            (
+                "gfx942",
+                {"algorithm": "attention_dense", "spec_id": "gfx942_dense"},
+                16,
+                128,
+                128,
+            ),
+            (
+                "gfx950",
+                {"algorithm": "attention_dense_grid", "spec_id": "gfx950_dense_grid"},
+                1,
+                1024,
+                4096,
+            ),
+            (
+                "gfx950",
+                {
+                    "algorithm": "attention_dense_grid",
+                    "spec_id": "gfx950_dense_qbminor",
+                },
+                1,
+                1024,
+                4096,
+            ),
+        ],
+        ids=["gfx942_dense", "gfx950_dense_grid", "gfx950_dense_qbminor"],
+    )
+    def test_unset_cu_count_diverges_from_generic_120_and_matches_zero(
+        self, arch, pin, batch, sq, sk, no_gpu
+    ):
         from dispatch.attention_spec.explain import _kernel_name
 
-        pins = [None, *_dense_pins(arch)]
-        checked = 0
-        for pin in pins:
-            for fields in _CU_GRID:
-                spec = _spec(target={"arch": arch}, expert=pin, **fields)
-                info = explain_fwd(spec)
-                req = dataclasses.replace(tailor_fwd(spec), num_cus=0)
-                try:
-                    result = dispatch_attention(req)
-                except ValueError as ex:
-                    assert not info["supported"] and info["reason"] == str(ex), (
-                        pin,
-                        fields,
-                    )
-                    continue
-                if not info["supported"]:
-                    # Dispatch admits it; only the mask check may decline.
-                    assert info["reason"].startswith("mask: "), (pin, fields)
-                    continue
-                sel = info["selected"]
-                path = str(getattr(result.spec, "path", "") or "")
-                assert (sel["candidate"], sel["kernel"]) == (
-                    result.candidate.name,
-                    _kernel_name(result, path),
-                ), (pin, fields)
-                checked += 1
-        assert checked  # the grid reaches at least one kernel
+        spec = _spec(
+            target={"arch": arch},
+            expert=pin,
+            dtype="bf16",
+            batch=batch,
+            heads={"q": 8, "kv": 8},
+            seq_len={"q": sq, "kv": sk},
+            mask="causal",
+        )
+        req0 = dataclasses.replace(tailor_fwd(spec), num_cus=0)
+        req120 = dataclasses.replace(req0, num_cus=120)
+
+        def _outcome(req):
+            try:
+                res = dispatch_attention(req)
+            except ValueError as ex:
+                return ("declined", str(ex))
+            path = str(getattr(res.spec, "path", "") or "")
+            return ("ok", res.candidate.name, _kernel_name(res, path))
+
+        out0 = _outcome(req0)
+        out120 = _outcome(req120)
+        assert out0[0] == "ok"
+        assert out0 != out120
+
+        info = explain_fwd(spec)
+        assert info["supported"]
+        sel = info["selected"]
+        assert ("ok", sel["candidate"], sel["kernel"]) == out0
 
 
 class TestTailor:

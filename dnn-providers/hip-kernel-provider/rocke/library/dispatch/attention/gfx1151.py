@@ -222,11 +222,6 @@ def _band_vocabulary(req: AttentionRequest) -> bool:
     return int(req.right_bound) != -1 or req.diagonal_alignment is not None
 
 
-# The kernels add a window bound to a query index and the alignment offset in
-# int32; below this length sum no such index can wrap (see mask_arguments).
-_MAX_LENGTH_SUM = 2**30
-
-
 def _window_bounds(req: AttentionRequest) -> tuple[int, int]:
     """Resolve explicit bounds, the cuDNN band fields and the legacy
     left-width API.
@@ -286,8 +281,8 @@ def mask_arguments(req: AttentionRequest) -> Tuple[bool, int, int]:
     of ``seqlen_q + seqlen_k`` or more already reaches past every key
     (``seqlen_q`` / ``seqlen_k`` are the batch maxima on ragged and paged
     requests), so it is passed as unbounded (``-1``) and keeps the same keys.
-    With :func:`_wmma_request_refusal` holding the length sum below
-    ``2**30``, every index the kernels form then fits in int32."""
+    With :func:`dispatch.attention.common.band_field_error` holding the length
+    sum below ``2**30``, every index the kernels form then fits in int32."""
     mask_type = AttentionMaskType(int(req.mask_type))
     if _windowed(req):
         left, right = _window_bounds(req)
@@ -583,12 +578,6 @@ def _wmma_request_refusal(req: AttentionRequest) -> Optional[str]:
         return (
             "RDNA WMMA FP8 KV is OCP e4m3fn only; fp8_fnuz is not "
             "representable by these kernels"
-        )
-    if int(req.seqlen_q) + int(req.seqlen_k) >= _MAX_LENGTH_SUM:
-        return (
-            f"seqlen_q + seqlen_k must be below 2**30 (got "
-            f"{int(req.seqlen_q) + int(req.seqlen_k)}): the kernels form "
-            "window indices in int32"
         )
     if layout == "paged":
         block = int(req.kv_block_size)

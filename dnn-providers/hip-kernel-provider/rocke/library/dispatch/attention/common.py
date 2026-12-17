@@ -720,6 +720,12 @@ def _implied_alignment(mask_type) -> Alignment:
     )
 
 
+# The attention kernels add a window bound to a query index and the alignment
+# offset in int32; below this length sum no such index can wrap when bounds of
+# ``seqlen_q + seqlen_k`` or more are normalised to unbounded.
+_MAX_LENGTH_SUM = 2**30
+
+
 def band_field_error(
     req: AttentionRequest, *, require_bound: bool = True
 ) -> "str | None":
@@ -733,6 +739,12 @@ def band_field_error(
     causal kind's own, and (``require_bound``) a ``SLIDING_WINDOW`` with no
     positive bound.
     """
+    if int(req.seqlen_q) + int(req.seqlen_k) >= _MAX_LENGTH_SUM:
+        return (
+            f"seqlen_q + seqlen_k must be below 2**30 (got "
+            f"{int(req.seqlen_q) + int(req.seqlen_k)}): the kernels form "
+            "window indices in int32"
+        )
     try:
         mask_type = _parse_attention_mask_type(req.mask_type)
     except ValueError as exc:
@@ -797,10 +809,13 @@ def normalize_band(
     if error is not None:
         raise ValueError(error)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
+    past_every_key = sq + sk
     right = int(req.right_bound)
+    if right >= past_every_key:
+        right = -1
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
-    left_bound = window if window > 0 else None
+    left_bound = window if 0 < window < past_every_key else None
     if mask_type in (
         AttentionMaskType.TOP_LEFT_CAUSAL,
         AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
@@ -847,6 +862,14 @@ def _problem_with_num_cus(
     req: AttentionRequest, num_cus: int
 ) -> UnifiedAttentionProblem:
     band = attention_band(req)
+    explicit = req.window_left is not None or (
+        req.window_right is not None and int(req.window_right) >= 0
+    )
+    sliding_window = (
+        (0 if band.left_bound is None else band.left_bound)
+        if _uses_band_dispatch(req, explicit)
+        else int(req.sliding_window)
+    )
     # total_q = batch * seqlen_q (the flattened query rows). num_seqs = batch.
     return UnifiedAttentionProblem(
         total_q=int(req.batch) * int(req.seqlen_q),
@@ -858,7 +881,7 @@ def _problem_with_num_cus(
         max_seqlen_q=int(req.seqlen_q),
         max_seqlen_k=int(req.seqlen_k),
         dtype=req.dtype.lower(),
-        sliding_window=int(req.sliding_window),
+        sliding_window=sliding_window,
         use_sinks=bool(req.use_sinks),
         use_fp8=bool(req.use_fp8),
         fp8_fnuz=bool(req.fp8_fnuz),

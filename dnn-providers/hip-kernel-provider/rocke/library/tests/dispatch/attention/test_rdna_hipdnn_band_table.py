@@ -60,6 +60,16 @@ BAND_TABLE = (
         {"left_bound": 7, "right_bound": 3, "diagonal_alignment": "BOTTOM_RIGHT"},
         (1, 6, 3),
     ),
+    (
+        "right_bound_int32_max",
+        {"right_bound": 2**31 - 1},
+        (0, -1, -1),
+    ),
+    (
+        "window_7_right_int32_max",
+        {"left_bound": 7, "right_bound": 2**31 - 1},
+        (0, 6, -1),
+    ),
 )
 
 _IDS = [row[0] for row in BAND_TABLE]

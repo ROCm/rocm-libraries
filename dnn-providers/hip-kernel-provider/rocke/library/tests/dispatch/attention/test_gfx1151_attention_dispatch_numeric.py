@@ -2860,13 +2860,21 @@ class TestMetadataSafety:
         k = _fake_tensor((2, 64, 2, 64))
         tensors = {"q": q, "k": k, "v": k, "out": q}
         cases = (
-            # Legacy left width: keys (q + ctx - 128, q + ctx].
+            # Legacy left width below seqlen_q + seqlen_k: keys (q + ctx - 16, q + ctx].
+            (
+                dict(
+                    mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                    sliding_window=16,
+                ),
+                (1, 15, 0),
+            ),
+            # A bound >= seqlen_q + seqlen_k (96) reaches past every key and binds as -1.
             (
                 dict(
                     mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
                     sliding_window=128,
                 ),
-                (1, 127, 0),
+                (1, -1, 0),
             ),
             (dict(mask_type=AttentionMaskType.TOP_LEFT_CAUSAL), (0, -1, 0)),
             (dict(mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL), (1, -1, 0)),

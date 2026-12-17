@@ -1232,6 +1232,20 @@ TEST(TestGfx1151WmmaAttentionPaged, PrepareMarshalsTheSinkBeforeTheQueryForm)
     }
 }
 
+TEST(TestGfx1151WmmaAttentionPaged, DeclinesLengthSumAtOrAboveTwoToThirty)
+{
+    PagedSpec spec;
+    spec.batch = 1;
+    spec.queryLength = 1;
+    spec.pageSize = 16;
+    spec.maxBlocksPerSeq = int64_t{1} << 26; // tableKeys = 2**30; table size fits in i32
+    spec.maxSeqLenKv = static_cast<int32_t>((int64_t{1} << 30) - 2);
+    EXPECT_TRUE(matches(spec));
+
+    spec.maxSeqLenKv = static_cast<int32_t>((int64_t{1} << 30) - 1);
+    EXPECT_FALSE(matches(spec));
+}
+
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing
 
