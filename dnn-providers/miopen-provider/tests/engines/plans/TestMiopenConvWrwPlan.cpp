@@ -359,40 +359,8 @@ TEST_F(TestGpuConvWrwPlan, WorkspaceSizeUnchangedAfterExecute)
 
     auto* attrs = graph.getNode(0).attributes_as_ConvolutionWrwAttributes();
     ASSERT_NE(attrs, nullptr);
-
-    ConvWrwParams params(*attrs, graph.getTensorMap());
-
-    const size_t configuredSize = 1024 * 1024 + 13;
-    HipdnnMiopenSettings settings;
-    settings.setWorkspaceSizeLimit(configuredSize);
-
-    const ConvWrwPlan plan(*_handle, std::move(params), settings);
-    ASSERT_EQ(plan.getWorkspaceSize(*_handle), configuredSize);
-
-    const hipdnn_data_sdk::utilities::Workspace workspace(configuredSize);
-    std::vector<hipdnnPluginDeviceBuffer_t> deviceBuffers;
-    std::vector<std::unique_ptr<hipdnn_data_sdk::utilities::ITensor>> tensors;
-    for(const auto& [uid, tensorAttrPtr] : graph.getTensorMap())
-    {
-        if(!tensorAttrPtr->virtual_())
-        {
-            const auto dims = hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
-                tensorAttrPtr->dims());
-            const auto strides
-                = hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
-                    tensorAttrPtr->strides());
-            auto tensor
-                = hipdnn_test_sdk::detail::createTensor(tensorAttrPtr->data_type(), dims, strides);
-            deviceBuffers.push_back({tensorAttrPtr->uid(), tensor->rawDeviceData()});
-            tensors.push_back(std::move(tensor));
-        }
-    }
-
-    ASSERT_NO_THROW(plan.execute(*_handle,
-                                 deviceBuffers.data(),
-                                 static_cast<uint32_t>(deviceBuffers.size()),
-                                 workspace.get()));
-    EXPECT_EQ(plan.getWorkspaceSize(*_handle), configuredSize);
+    test_conv_common::expectWorkspaceSizeUnchangedAfterExecute<ConvWrwParams, ConvWrwPlan>(
+        *_handle, graph, *attrs);
 }
 
 TEST_F(TestGpuConvWrwPlan, ThrowsOnInvalidDims)
