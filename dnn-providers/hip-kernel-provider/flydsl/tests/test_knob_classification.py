@@ -259,6 +259,12 @@ CAPTURE_SAFE = {
     "sdpa_bwd_merged",
     "sdpa_bwd_split",
     "gfx950_attention_dense",
+    "gfx942_attention_dense",
+    "gfx942_attention_unified_2d",
+    "gfx942_attention_unified_3d",
+    "gfx950_attention_unified_2d",
+    "gfx950_attention_unified_3d",
+    "attention_general_bwd",
     "gfx1151_wmma_attention",
     "gfx1151_wmma_attention_decode",
 }

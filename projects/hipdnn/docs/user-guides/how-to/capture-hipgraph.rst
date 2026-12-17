@@ -139,15 +139,19 @@ Engines that support capture
 
 These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, unless noted:
 
-- Kernel ingestor engines: ``hipkernel:Gfx950AttentionDense``, ``hipkernel:flydsl_rmsnorm``,
+- Kernel ingestor engines: ``hipkernel:Gfx950AttentionDense``,
+  ``hipkernel:Gfx950AttentionUnified2D``, ``hipkernel:Gfx950AttentionUnified3D``,
+  ``hipkernel:Gfx942AttentionDense`` (gfx942), ``hipkernel:Gfx942AttentionUnified2D`` (gfx942),
+  ``hipkernel:Gfx942AttentionUnified3d`` (gfx942), ``hipkernel:flydsl_rmsnorm``,
   ``hipkernel:flydsl_rmsnorm_bwd``, ``hipkernel:flydsl_sdpa_cdna``,
   ``hipkernel:flydsl_sdpa_cdna_dualwave``, and ``hipkernel:flydsl_sdpa_cdna_decode``.
 - RDNA kernel ingestor engines, verified on gfx1201 and, except ``hipkernel:flydsl_sdpa_aiw``, on
   gfx1152 on Windows: ``hipkernel:flydsl_sdpa_rdna``, ``hipkernel:flydsl_sdpa_rdna_decode``,
   ``hipkernel:flydsl_sdpa_aiw``, ``hipkernel:Gfx1151WmmaAttention``, and
   ``hipkernel:Gfx1151WmmaAttentionDecode``.
-- SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950) and
-  ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950 and gfx1101).
+- SDPA backward kernel ingestor engines: ``hipkernel:AttentionGeneralBwd`` (gfx942 and gfx950),
+  ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950), and ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950
+  and gfx1101).
 - HIP MLops kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
   ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``, ``hipkernel:LayernormFwd``,
   ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``, ``hipkernel:RmsNormBwd``,

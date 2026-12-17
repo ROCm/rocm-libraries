@@ -19,6 +19,7 @@
 #include <hipdnn_data_sdk/utilities/EngineOrdering.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
@@ -301,6 +302,15 @@ TEST_F(TestAttentionGeneralBwdPacks, AsmSdpaRanksAheadOfThisEngine)
 
     EXPECT_TRUE(_set->engine.predictEngine.empty());
     EXPECT_TRUE(_set->enginePredictionsByMetric.empty());
+}
+
+TEST_F(TestAttentionGeneralBwdPacks, DeclaresItsConfiguredBehaviorNotes)
+{
+    const auto& notes = _set->engine.behaviorNotes;
+    EXPECT_NE(std::find(notes.begin(),
+                        notes.end(),
+                        static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_GRAPH_CAPTURE)),
+              notes.end());
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

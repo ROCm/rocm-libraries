@@ -881,6 +881,11 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # names those suites; keep it in step with the configs' engine.behavior_notes.
     set(_hkp_behavior_notes_suites
         TestGfx950AttentionDensePacks
+        TestGfx942AttentionDensePacks
+        TestGfx942AttentionUnified2DPacks
+        TestGfx942AttentionUnified3dPacks
+        TestGfx950AttentionUnified2DPacks
+        TestGfx950AttentionUnified3DPacks
         TestGfx1151WmmaAttentionPacks
         TestGfx1151WmmaAttentionDecodePacks
     )
@@ -1126,6 +1131,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryLaunchIsTheSymbolThePlanNames
                 EveryLaunchRecordsTheAbiTheHandlerMarshals
                 AsmSdpaRanksAheadOfThisEngine
+                DeclaresItsConfiguredBehaviorNotes
         )
         # Its trained main-slot rankers, as the ModelBinding companions above check the other
         # engines': the bound model survives the loader's pre-flight.

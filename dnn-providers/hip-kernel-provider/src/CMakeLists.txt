@@ -677,7 +677,14 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     #
     # Of these engines only the ones in _graph_capture_attention_engines report
     # SUPPORTS_GRAPH_CAPTURE, so only they get a graph-capture lane.
-    set(_graph_capture_attention_engines Gfx950AttentionDense)
+    set(_graph_capture_attention_engines
+        Gfx950AttentionDense
+        Gfx942AttentionDense
+        Gfx942AttentionUnified2D
+        Gfx942AttentionUnified3d
+        Gfx950AttentionUnified2D
+        Gfx950AttentionUnified3D
+    )
     set(_engines ${HKP_PINNED_ATTENTION_ENGINES})
     while(_engines)
         list(POP_FRONT _engines _arch _snake _local _filter_var _toml _categories_var)
@@ -912,6 +919,14 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ENVIRONMENT    ${TEST_ENVIRONMENT}
                 ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                 ${_category_args}
+            )
+            _hkp_add_graph_capture_lane(
+                ${PROJECT_NAME}-attention-general-bwd-${_arch} "${_shard_ctest}"
+                ENGINE_NAME    "${_general_bwd_engine}"
+                INSTALL_SUBDIR hip_kernel_provider
+                INSTALL_DESTINATION "${_shard_dest}"
+                INSTALL_STAGING_KEY hkp_census_${_arch}
+                TEST_CONFIG    "${_toml}"
             )
         endforeach()
         if(_general_bwd_archs)
