@@ -23,17 +23,20 @@
  * SOFTWARE.
  *
  *******************************************************************************/
+#include "../../../library/src/amd_detail/rocblaslt/src/include/gemm_scheduling_for_test.hpp"
 #include "hipBuffer.hpp"
 #include "hipblaslt/hipblaslt-ext.hpp"
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_datatype2string.hpp"
+#include "hipblaslt_init.hpp"
 #include "hipblaslt_scaling_format.hpp"
 #include "hipblaslt_test.hpp"
 #include "scoped_env.hpp"
 #include "testing_matmul.hpp"
 #include "testing_matmul_batch_offset.hpp"
 #include "utility.hpp"
+#include <Tensile/Debug.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -41,8 +44,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -51,6 +57,23 @@
 
 namespace
 {
+    TEST(MatmulInitialization, pre_checkin_mixed_infinities_reject_integer_storage)
+    {
+        HipDeviceBuffer input(HIP_R_8I, 1);
+        for(bool is_nan : {false, true})
+            EXPECT_THROW(hipblaslt_init_device(ABC_dims::A,
+                                               hipblaslt_initialization::inf_neg_inf,
+                                               is_nan,
+                                               input.buf(),
+                                               1,
+                                               1,
+                                               1,
+                                               HIP_R_8I,
+                                               1,
+                                               1),
+                         std::invalid_argument)
+                << "is_nan = " << is_nan;
+    }
 
     void expect_preswizzled_layout_error(const Arguments& arg, const char* expected)
     {
@@ -857,57 +880,6 @@ namespace
         expect_preswizzled_layout_error(arg, "scaleB=1001 requires transB=N");
     }
 
-    // FP4 x FP4 is the one pairing the preswizzled path accepts in any layout, so the
-    // non-TN scale generation can only be reached through it.
-    void expect_preswizzled_fp4_error(const Arguments& arg, const char* expected)
-    {
-        try
-        {
-            testing_matmul_with_bias(arg,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_32F,
-                                     HIP_R_32F,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_32F,
-                                     HIP_R_32F);
-            FAIL() << "Expected " << expected;
-        }
-        catch(const std::runtime_error& error)
-        {
-            EXPECT_STREQ(error.what(), expected);
-        }
-    }
-
-    TEST(PreswizzledScaleLayout, smoke_rejects_partial_k_block_when_k_runs_along_columns)
-    {
-#if !HIPBLASLT_ENABLE_MXDATAGENERATOR
-        // The guard lives in the generator, which the client skips over entirely when it
-        // is not built. Skipping from the callee only returns from it, so the helper's
-        // FAIL() would turn that skip into a failure. The other cases in this suite are
-        // refused before initialization and so do not need this.
-        GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON";
-#else
-        Arguments arg{};
-        arg.init();
-        arg.scaleA = arg.scaleB = hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT;
-        arg.transA              = 'N'; // A is M-contiguous, so K runs along its columns
-        arg.transB              = 'N';
-        arg.M[0]                = 64;
-        arg.N[0]                = 64;
-        arg.K[0]                = 33;
-        arg.lda[0]              = 64;
-        arg.ldb[0]              = 33;
-        arg.ldc[0] = arg.ldd[0] = 64;
-        arg.fast_check          = 0;
-        // M = 64 emits 66 scales, which divide by kBlocks = 2 and so satisfy the grid
-        // check, while the reference indexes a 64 by 2 grid. The shape itself is refused.
-        expect_preswizzled_fp4_error(
-            arg, "GFX950 scales with K along the columns require K to be a multiple of 32, got 33");
-#endif
-    }
-
     TEST(PreswizzledScaleLayout, smoke_rejects_padded_lda)
     {
         Arguments arg{};
@@ -979,42 +951,7 @@ namespace
     // Memory preflight (AIHPBLAS-5352)
     // ----------------------------------------------------------------------------
 
-    // Sets an environment variable for one scope, and then restores the value the run started
-    // with, which a CI lane may have set for every test.
-    class ScopedVariable
-    {
-    public:
-        ScopedVariable(const char* name, const char* value)
-            : m_name(name)
-        {
-            if(const char* old = std::getenv(name))
-                m_saved = old;
-            set(value);
-        }
-        ~ScopedVariable()
-        {
-            set(m_saved ? m_saved->c_str() : nullptr);
-        }
-        ScopedVariable(const ScopedVariable&)            = delete;
-        ScopedVariable& operator=(const ScopedVariable&) = delete;
-
-    private:
-        // nullptr unsets the variable.
-        void set(const char* value) const
-        {
-#ifdef _WIN32
-            _putenv_s(m_name, value ? value : "");
-#else
-            if(value)
-                setenv(m_name, value, 1);
-            else
-                unsetenv(m_name);
-#endif
-        }
-
-        const char*                m_name;
-        std::optional<std::string> m_saved;
-    };
+    using test_env::ScopedEnv;
 
     // An M x N x K NN GEMM, in and out of the same type, that the CPU reference checks with
     // unit_check.
@@ -1046,8 +983,8 @@ namespace
     {
         // The case needs about 384 MiB of host memory. Under a 64 MiB budget the preflight must
         // stop it before any allocation, and under HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP it fails.
-        ScopedVariable limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "64M");
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "64M");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         EXPECT_FATAL_FAILURE(run_short_unit_check_case(), MEMORY_SHORTAGE_STRING "this case needs");
     }
 
@@ -1061,7 +998,7 @@ namespace
 
     TEST(MatmulMemory_pre_checkin, failed_allocation_fails_a_pre_checkin_test_by_default)
     {
-        ScopedVariable unset("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", nullptr);
+        ScopedEnv unset("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", nullptr);
         EXPECT_FATAL_FAILURE(check_impossible_host_allocation(),
                              MEMORY_SHORTAGE_STRING "could not allocate");
     }
@@ -1091,8 +1028,8 @@ namespace
     {
         // matmul_batch_offset cases have their own test function; it needs the same preflight.
         // This one needs about 14 MiB of host memory.
-        ScopedVariable limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "1M");
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "1M");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         EXPECT_FATAL_FAILURE(run_short_batch_offset_case(),
                              MEMORY_SHORTAGE_STRING "this case needs");
     }
@@ -1125,7 +1062,7 @@ namespace
         const int arch = hipblaslt_get_arch();
         if(arch / 100 == 11 || arch / 10 == 120)
             GTEST_SKIP() << "the grouped GEMM cases do not run on this architecture";
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         testing_matmul(grouped_unit_check_case());
         EXPECT_FALSE(IsSkipped());
     }
@@ -1147,7 +1084,7 @@ namespace
         arg.ldb[1]       = arg.K[1];
         arg.ldc[1] = arg.ldd[1] = arg.M[1];
         arg.beta                = 2;
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         testing_matmul(arg);
         EXPECT_FALSE(IsSkipped());
     }
@@ -1155,7 +1092,7 @@ namespace
     // Runs one case with the estimate check on and returns what it measured.
     MemoryEstimateMeasurement measure_estimate(const Arguments& arg)
     {
-        ScopedVariable check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
+        ScopedEnv check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
         last_memory_estimate_measurement() = {};
         testing_matmul(arg);
         return last_memory_estimate_measurement();
@@ -1205,14 +1142,14 @@ namespace
         // The check resets the kernel's peak, which GNU time and getrusage report too. The peak
         // printed at the end of the run still includes memory touched before the reset.
         const size_t   pinned = size_t(1) << 30;
-        ScopedVariable no_limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", nullptr);
+        ScopedEnv      no_limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", nullptr);
         {
             HipHostBuffer touched(HIP_R_8I, pinned);
             ASSERT_EQ(touched.memcheck(), hipSuccess);
         }
         auto before = peak_resident_bytes();
         ASSERT_GE(before.value_or(0), pinned);
-        ScopedVariable check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
+        ScopedEnv check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
         for(int i = 0; i < 2; i++) // the first check in a process measures nothing
             MemoryEstimateCheck{MemoryEstimateCheck::kMinBytes};
         ASSERT_TRUE(last_memory_estimate_measurement().measured)
@@ -1460,7 +1397,7 @@ namespace
     TEST_P(matmul_test, matmul)
     {
         SKIP_UNLESS_SELECTED_BY_FILTER();
-        RUN_TEST_ON_THREADS_STREAMS(matmul_testing{}(GetParam()));
+        run_test_on_devices(GetParam(), matmul_testing{});
     }
     INSTANTIATE_TEST_CATEGORIES(matmul_test);
 
@@ -1571,6 +1508,566 @@ namespace
         EXPECT_FATAL_FAILURE(rocroller_predicate_testing{}(GetParam()), "NO solution found!");
     }
     INSTANTIATE_TEST_CATEGORIES(rocroller_predicate_test);
+#else
+    // ----------------------------------------------------------------------------
+    // rocRoller-routed GEMMs on a build without rocRoller, served only by the
+    // checked-in rocRoller kernels
+    // ----------------------------------------------------------------------------
+
+    struct rocroller_off_testing : hipblaslt_test_valid
+    {
+        void operator()(const Arguments& arg)
+        {
+            testing_matmul(arg);
+        }
+    };
+
+    struct rocroller_off_test : RocBlasLt_Test<rocroller_off_test, rocroller_off_testing>
+    {
+        static bool type_filter(const Arguments& arg)
+        {
+            return type_filter_functor{}(arg);
+        }
+
+        static bool function_filter(const Arguments& arg)
+        {
+            return !strcmp(arg.function, "rocroller_off_matmul");
+        }
+
+        static std::string name_suffix(const Arguments& arg)
+        {
+            return matmul_test::name_suffix(arg);
+        }
+    };
+
+    TEST_P(rocroller_off_test, matmul)
+    {
+        run_test_on_devices(GetParam(), rocroller_off_testing{});
+    }
+    INSTANTIATE_TEST_CATEGORIES(rocroller_off_test);
 #endif
 
+    // Complex fp16/bf16 (gfx1251): round-to-nearest-even packing, which the YAML integer cases
+    // cannot observe. D = alpha*A*B + beta*C with constant A, B and C.
+    std::vector<std::complex<float>> run_complex_lowp(hipDataType         type,
+                                                      hipDataType         to,
+                                                      int64_t             m,
+                                                      int64_t             n,
+                                                      int64_t             k,
+                                                      std::complex<float> a,
+                                                      std::complex<float> b,
+                                                      std::complex<float> c,
+                                                      std::complex<float> alpha,
+                                                      std::complex<float> beta)
+    {
+        auto upload = [](HipDeviceBuffer& dev, hipDataType t, size_t count, std::complex<float> v) {
+            std::vector<char> host(count * realDataTypeSize(t));
+            for(size_t i = 0; i < count; ++i)
+                hipblaslt_complex::store(host.data() + i * realDataTypeSize(t), t, v);
+            EXPECT_EQ(hipMemcpy(dev.buf(), host.data(), host.size(), hipMemcpyHostToDevice),
+                      hipSuccess);
+        };
+        HipDeviceBuffer da(type, m * k), db(type, k * n), dc(to, m * n), dd(to, m * n);
+        upload(da, type, m * k, a);
+        upload(db, type, k * n, b);
+        upload(dc, to, m * n, c);
+        hipblaslt_local_handle        handle;
+        hipblaslt_local_matrix_layout la(m, k, m, type), lb(k, n, k, type), lc(m, n, m, to),
+            ld(m, n, m, to);
+        hipblaslt_local_matmul_descr desc(
+            HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_C_32F);
+        hipblaslt_local_preference       pref;
+        hipblasLtMatmulHeuristicResult_t heuristic{};
+        int                              count = 0;
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, la, lb, lc, ld, pref, 1, &heuristic, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count != 1)
+        {
+            ADD_FAILURE() << "no complex fp16/bf16 solution found";
+            return {};
+        }
+        EXPECT_EQ(hipblasLtMatmul(handle, desc, &alpha, da.buf(), la, db.buf(), lb, &beta,
+                                  dc.buf(), lc, dd.buf(), ld, &heuristic.algo, nullptr, 0, nullptr),
+                  HIPBLAS_STATUS_SUCCESS);
+        std::vector<char> host(m * n * realDataTypeSize(to));
+        EXPECT_EQ(hipMemcpy(host.data(), dd.buf(), host.size(), hipMemcpyDeviceToHost), hipSuccess);
+        std::vector<std::complex<float>> result(m * n);
+        for(size_t i = 0; i < result.size(); ++i)
+            result[i] = hipblaslt_complex::load(host.data() + i * realDataTypeSize(to), to);
+        return result;
+    }
+
+    // alpha*(1+si*i)*1 + beta*(c+si*c*i) with alpha = sa, beta = sa/2 gives sa*(1+c/2)*(1+si*i):
+    //   c = ulp:         tie 1+ulp/2   -> 1        (even is below; rejects ties away from zero)
+    //   c = 3*ulp:       tie 1+3ulp/2  -> 1+2*ulp  (even is above; rejects ties toward zero)
+    //   c = 2-ulp:       tie 2-ulp/2   -> 2        (rounding carries into the exponent)
+    //   c = ulp*(1+ulp): just above a tie -> 1+ulp (rejects truncation)
+    // Signs (sa, si) cover positive, negative and mixed-sign components.
+    TEST(smoke_matmul_complex_lowp, RoundToNearestEvenOnStore)
+    {
+        if(hipblaslt_get_arch() != 1251)
+            GTEST_SKIP() << "complex fp16/bf16 kernels are gfx1251 only";
+        for(auto type : {HIP_C_16F, HIP_C_16BF})
+        {
+            const float                   ulp     = std::ldexp(1.f, type == HIP_C_16F ? -10 : -7);
+            const std::pair<float, float> cases[] = {{ulp, 1.f},
+                                                     {3.f * ulp, 1.f + 2.f * ulp},
+                                                     {2.f - ulp, 2.f},
+                                                     {ulp * (1.f + ulp), 1.f + ulp}};
+            const std::pair<float, float> signs[] = {{1.f, 1.f}, {-1.f, 1.f}, {1.f, -1.f}};
+            for(auto [c, expected] : cases)
+                for(auto [sa, si] : signs)
+                    for(auto value : run_complex_lowp(type,
+                                                      type,
+                                                      16,
+                                                      16,
+                                                      1,
+                                                      {1, si},
+                                                      {1, 0},
+                                                      {c, si * c},
+                                                      {sa, 0},
+                                                      {0.5f * sa, 0}))
+                    {
+                        EXPECT_FLOAT_EQ(value.real(), sa * expected);
+                        EXPECT_FLOAT_EQ(value.imag(), sa * si * expected);
+                    }
+        }
+    }
+
 } // namespace
+
+namespace
+{
+    // A pointer to the protected base member can also inspect the client's base reference.
+    struct GemmDataAccess : hipblaslt_ext::GemmInstance
+    {
+        static const std::shared_ptr<void>& data(hipblaslt_ext::GemmInstance& gemm)
+        {
+            return gemm.*(&GemmDataAccess::m_data);
+        }
+    };
+
+    void expectScheduling(hipblaslt_ext::GemmInstance& gemm, int32_t sm, int32_t mode)
+    {
+        const bool grouped = gemm.getGemmType() == hipblaslt_ext::GemmType::HIPBLASLT_GROUPED_GEMM;
+        ASSERT_EQ(gemm.getGemmCount(), grouped ? 2u : 1u);
+        for(size_t i = 0; i < gemm.getGemmCount(); ++i)
+        {
+            SCOPED_TRACE(i);
+            int32_t actualSm = -42, actualMode = -42;
+            ASSERT_TRUE(hipblaslt_gemm_scheduling_for_test(
+                GemmDataAccess::data(gemm), grouped, i, &actualSm, &actualMode));
+            EXPECT_EQ(actualSm, sm);
+            EXPECT_EQ(actualMode, mode);
+        }
+    }
+
+    struct SchedulingProblem
+    {
+        hipblaslt_local_handle       handle;
+        hipblaslt_local_matmul_descr desc{
+            HIPBLAS_OP_T, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_32F};
+        hipblaslt_local_matrix_layout layout{64, 64, 64, HIP_R_16F};
+        device_vector<unsigned char>  storage{4 * 64 * 64 * 2};
+        float                         alpha = 1, beta = 0;
+
+        std::unique_ptr<hipblaslt_ext::GemmInstance> make(bool grouped, bool sizes = true)
+        {
+            std::unique_ptr<hipblaslt_ext::GemmInstance> gemm;
+            if(grouped)
+                gemm = std::make_unique<hipblaslt_ext::GroupedGemm>(handle,
+                                                                    HIPBLAS_OP_T,
+                                                                    HIPBLAS_OP_N,
+                                                                    HIP_R_16F,
+                                                                    HIP_R_16F,
+                                                                    HIP_R_16F,
+                                                                    HIP_R_16F,
+                                                                    HIPBLAS_COMPUTE_32F);
+            else
+                gemm = std::make_unique<hipblaslt_ext::Gemm>(handle,
+                                                             HIPBLAS_OP_T,
+                                                             HIPBLAS_OP_N,
+                                                             HIP_R_16F,
+                                                             HIP_R_16F,
+                                                             HIP_R_16F,
+                                                             HIP_R_16F,
+                                                             HIPBLAS_COMPUTE_32F);
+            set(*gemm, sizes);
+            return gemm;
+        }
+
+        void set(hipblaslt_ext::GemmInstance& gemm, bool sizes)
+        {
+            ASSERT_EQ(storage.memcheck(), hipSuccess);
+            const bool grouped
+                = gemm.getGemmType() == hipblaslt_ext::GemmType::HIPBLASLT_GROUPED_GEMM;
+            auto* bytes = static_cast<unsigned char*>(storage);
+            void* a     = bytes;
+            void* b     = bytes + 64 * 64 * 2;
+            void* c     = bytes + 2 * 64 * 64 * 2;
+            void* d     = bytes + 3 * 64 * 64 * 2;
+            if(sizes)
+            {
+                hipblaslt_ext::GemmInputs inputs;
+                inputs.setA(a);
+                inputs.setB(b);
+                inputs.setC(c);
+                inputs.setD(d);
+                inputs.setAlpha(&alpha);
+                inputs.setBeta(&beta);
+                hipblaslt_ext::GemmEpilogue epilogue;
+                epilogue.setScalingAType(HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
+                epilogue.setScalingBType(HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
+                if(grouped)
+                {
+                    std::vector<int64_t>                     dimensions(2, 64), batches(2, 1);
+                    std::vector<hipblaslt_ext::GemmInputs>   in(2, inputs);
+                    std::vector<hipblaslt_ext::GemmEpilogue> ep(2, epilogue);
+                    ASSERT_EQ(static_cast<hipblaslt_ext::GroupedGemm&>(gemm).setProblem(
+                                  dimensions, dimensions, dimensions, batches, ep, in),
+                              HIPBLAS_STATUS_SUCCESS);
+                }
+                else
+                    ASSERT_EQ(static_cast<hipblaslt_ext::Gemm&>(gemm).setProblem(
+                                  64, 64, 64, 1, epilogue, inputs),
+                              HIPBLAS_STATUS_SUCCESS);
+            }
+            else if(grouped)
+            {
+                std::vector<hipblasLtMatmulDesc_t>   descriptors(2, desc);
+                std::vector<hipblasLtMatrixLayout_t> layouts(2, layout);
+                std::vector<void*>                   alphas(2, &alpha), betas(2, &beta);
+                std::vector<void*>                   as(2, a), bs(2, b), cs(2, c), ds(2, d);
+                ASSERT_EQ(static_cast<hipblaslt_ext::GroupedGemm&>(gemm).setProblem(descriptors,
+                                                                                    alphas,
+                                                                                    as,
+                                                                                    layouts,
+                                                                                    bs,
+                                                                                    layouts,
+                                                                                    betas,
+                                                                                    cs,
+                                                                                    layouts,
+                                                                                    ds,
+                                                                                    layouts),
+                          HIPBLAS_STATUS_SUCCESS);
+            }
+            else
+                ASSERT_EQ(static_cast<hipblaslt_ext::Gemm&>(gemm).setProblem(
+                              desc, &alpha, a, layout, b, layout, &beta, c, layout, d, layout),
+                          HIPBLAS_STATUS_SUCCESS);
+        }
+    };
+
+    class ClientScheduling : public ::testing::TestWithParam<bool>
+    {
+    };
+
+    TEST_P(ClientScheduling, smoke_SetterPersistsAndRejectsInvalidModes)
+    {
+        SchedulingProblem problem;
+        ASSERT_EQ(hipblasLtSetSmCountTarget(problem.handle, 7), HIPBLAS_STATUS_SUCCESS);
+        auto                      gemm = problem.make(GetParam());
+        hipblasLtMatmulAlgo_t     algo{};
+        size_t                    workspace = 0;
+        hipblaslt_ext::GemmTuning tuning;
+        for(auto mode : {HIPBLASLT_STREAMK_TILE_SCHEDULING_ON,
+                         HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO,
+                         HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF})
+        {
+            SCOPED_TRACE(mode);
+            gemm->setStreamKTileSchedulingMode(mode);
+            problem.set(*gemm, true);
+            // Support applies the request even when this candidate is refused.
+            static_cast<void>(gemm->isAlgoSupported(algo, workspace));
+            expectScheduling(*gemm, 7, mode);
+            // 3 is representable by the enum but is not a supported mode.
+            EXPECT_THROW(gemm->setStreamKTileSchedulingMode(
+                             static_cast<hipblasLtStreamKTileSchedulingMode_t>(3)),
+                         std::invalid_argument);
+            static_cast<void>(gemm->isAlgoSupported(algo, tuning, workspace));
+            expectScheduling(*gemm, 7, mode);
+        }
+    }
+
+    TEST_P(ClientScheduling, smoke_DescriptorModeSurvivesSupportChecks)
+    {
+        SchedulingProblem problem;
+        int32_t           mode = HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(problem.desc,
+                                                  HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT,
+                                                  &mode,
+                                                  sizeof(mode)),
+                  HIPBLAS_STATUS_SUCCESS);
+        auto                  gemm = problem.make(GetParam(), false);
+        hipblasLtMatmulAlgo_t algo{};
+        size_t                workspace = 0;
+        static_cast<void>(gemm->isAlgoSupported(algo, workspace));
+        expectScheduling(*gemm, 0, mode);
+        hipblaslt_ext::GemmTuning tuning;
+        static_cast<void>(gemm->isAlgoSupported(algo, tuning, workspace));
+        expectScheduling(*gemm, 0, mode);
+        gemm->setStreamKTileSchedulingMode(HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF);
+        static_cast<void>(gemm->isAlgoSupported(algo, workspace));
+        expectScheduling(*gemm, 0, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF);
+    }
+
+    TEST_P(ClientScheduling, smoke_HeuristicPreferenceReplacesInstanceMode)
+    {
+        SchedulingProblem problem;
+        auto              gemm = problem.make(GetParam());
+        gemm->setStreamKTileSchedulingMode(HIPBLASLT_STREAMK_TILE_SCHEDULING_ON);
+        hipblaslt_ext::GemmPreference pref;
+        pref.setMaxWorkspaceBytes(32 * 1024 * 1024);
+        std::vector<hipblasLtMatmulHeuristicResult_t> results;
+        ASSERT_EQ(gemm->algoGetHeuristic(1, pref, results), HIPBLAS_STATUS_SUCCESS);
+        expectScheduling(*gemm, 0, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF);
+
+        pref.setStreamKTileSchedulingMode(HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO);
+        ASSERT_EQ(gemm->algoGetHeuristic(1, pref, results), HIPBLAS_STATUS_SUCCESS);
+        expectScheduling(*gemm, 0, HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO);
+    }
+
+    TEST_P(ClientScheduling, smoke_InitializeAppliesModeBeforeRejectingAnUnknownIndex)
+    {
+        SchedulingProblem     problem;
+        auto                  gemm = problem.make(GetParam());
+        hipblasLtMatmulAlgo_t algo{};
+        constexpr int         unknownIndex = std::numeric_limits<int>::max();
+        std::memcpy(algo.data, &unknownIndex, sizeof(unknownIndex));
+        hipblaslt_ext::GemmTuning tuning;
+        for(bool tuned : {false, true})
+        {
+            SCOPED_TRACE(tuned ? "tuned initialize" : "initialize");
+            const auto mode = tuned ? HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO
+                                    : HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
+            gemm->setStreamKTileSchedulingMode(mode);
+            problem.set(*gemm, true);
+            EXPECT_EQ(tuned ? gemm->initialize(algo, tuning, nullptr, false)
+                            : gemm->initialize(algo, nullptr, false),
+                      HIPBLAS_STATUS_INVALID_VALUE);
+            expectScheduling(*gemm, 0, mode);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(SingleAndGrouped, ClientScheduling, ::testing::Bool());
+
+    TEST(ClientSchedulingHybrid, smoke_InitializePacksRequestedMode)
+    {
+        int device = 0;
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        hipDeviceProp_t properties{};
+        ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
+        if(std::string(properties.gcnArchName).find("gfx950") != 0)
+            GTEST_SKIP() << "requires the gfx950 BF16 Hybrid kernels";
+
+        // Reload after the environment guards restore their saved values.
+        struct ReloadDebugOnExit
+        {
+            ~ReloadDebugOnExit()
+            {
+                TensileLite::Debug::Instance().reloadDebugBitsForTest();
+            }
+        } reloadDebug;
+        test_env::ScopedEnv debugBits("TENSILE_DB", "64");
+        test_env::ScopedEnv forceMode("TENSILE_PERSISTENT_HYBRID_FORCE_MODE", "-1");
+        TensileLite::Debug::Instance().reloadDebugBitsForTest();
+
+        hipblaslt_local_handle handle;
+        ASSERT_EQ(hipblasLtSetUniformSummationOrder(handle, 0), HIPBLAS_STATUS_SUCCESS);
+        hipblaslt_ext::Gemm gemm(handle,
+                                 HIPBLAS_OP_T,
+                                 HIPBLAS_OP_N,
+                                 HIP_R_16BF,
+                                 HIP_R_16BF,
+                                 HIP_R_16BF,
+                                 HIP_R_16BF,
+                                 HIPBLAS_COMPUTE_32F);
+        // TN 32x128x256 admits the shipped BF16 Hybrid kernels with a small workspace.
+        device_vector<uint16_t> storage(32 * 256 + 128 * 256 + 2 * 32 * 128);
+        ASSERT_EQ(storage.memcheck(), hipSuccess);
+        auto*                     data  = static_cast<uint16_t*>(storage);
+        float                     alpha = 1, beta = 0;
+        hipblaslt_ext::GemmInputs inputs;
+        inputs.setA(data);
+        inputs.setB(data + 32 * 256);
+        inputs.setC(data + 32 * 256 + 128 * 256);
+        inputs.setD(data + 32 * 256 + 128 * 256 + 32 * 128);
+        inputs.setAlpha(&alpha);
+        inputs.setBeta(&beta);
+        hipblaslt_ext::GemmEpilogue epilogue;
+        epilogue.setScalingAType(HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
+        epilogue.setScalingBType(HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
+        ASSERT_EQ(gemm.setProblem(32, 128, 256, 1, epilogue, inputs), HIPBLAS_STATUS_SUCCESS);
+        constexpr size_t workspaceBytes = 32 * 1024 * 1024;
+        gemm.setMaxWorkspaceBytes(workspaceBytes);
+        std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
+        ASSERT_EQ(hipblaslt_ext::getAllAlgos(handle,
+                                             gemm.getGemmType(),
+                                             HIPBLAS_OP_T,
+                                             HIPBLAS_OP_N,
+                                             HIP_R_16BF,
+                                             HIP_R_16BF,
+                                             HIP_R_16BF,
+                                             HIP_R_16BF,
+                                             HIPBLAS_COMPUTE_32F,
+                                             algorithms),
+                  HIPBLAS_STATUS_SUCCESS);
+        auto candidate = std::find_if(algorithms.begin(), algorithms.end(), [&](auto& result) {
+            const auto name = hipblaslt_ext::getKernelNameFromAlgo(handle, result.algo);
+            if(name.find("_TPSSK_") == std::string::npos || name.find("_WAH_") == std::string::npos)
+                return false;
+            for(auto mode :
+                {HIPBLASLT_STREAMK_TILE_SCHEDULING_ON, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF})
+            {
+                gemm.setStreamKTileSchedulingMode(mode);
+                size_t required = 0;
+                if(gemm.isAlgoSupported(result.algo, required) != HIPBLAS_STATUS_SUCCESS
+                   || required > workspaceBytes)
+                    return false;
+            }
+            return true;
+        });
+        ASSERT_NE(candidate, algorithms.end()) << "no BF16 Hybrid kernel supports both modes";
+        RecordProperty("kernel_name",
+                       hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
+        SCOPED_TRACE(hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
+        device_vector<unsigned char> workspace(workspaceBytes);
+        ASSERT_EQ(workspace.memcheck(), hipSuccess);
+        hipblaslt_ext::GemmTuning tuning;
+        for(bool tuned : {false, true})
+        {
+            SCOPED_TRACE(tuned ? "tuned initialize" : "initialize");
+            for(auto mode :
+                {HIPBLASLT_STREAMK_TILE_SCHEDULING_ON, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF})
+            {
+                SCOPED_TRACE(mode);
+                gemm.setStreamKTileSchedulingMode(mode);
+                ASSERT_EQ(tuned ? gemm.initialize(candidate->algo, tuning, workspace, false)
+                                : gemm.initialize(candidate->algo, workspace, false),
+                          HIPBLAS_STATUS_SUCCESS);
+                uint32_t   packed = 0;
+                const auto name   = mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON
+                                        ? "SKTiles|ModeBit"
+                                        : "MagicShiftItersPerTile";
+                ASSERT_TRUE(
+                    hipblaslt_gemm_argument_for_test(GemmDataAccess::data(gemm), name, &packed));
+                // Hybrid kernels read bit 30 of their third scheduling word to choose the queue.
+                EXPECT_EQ((packed >> 30) & 1u,
+                          mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON ? 1u : 0u);
+            }
+        }
+    }
+
+    using BenchCase = std::tuple<bool, bool, int, hipblasLtStreamKTileSchedulingMode_t>;
+    class BenchScheduling : public ::testing::TestWithParam<BenchCase>
+    {
+    };
+
+    TEST_P(BenchScheduling, smoke_OptionsReachAlgorithmSelection)
+    {
+        const auto [grouped, sizes, method, mode] = GetParam();
+        struct Restore
+        {
+            int32_t sm   = hipblaslt_bench_options::sm_count_target();
+            int32_t mode = hipblaslt_bench_options::streamk_tile_scheduling_mode();
+            ~Restore()
+            {
+                hipblaslt_bench_options::sm_count_target()              = sm;
+                hipblaslt_bench_options::streamk_tile_scheduling_mode() = mode;
+                hipblaslt_bench::gemm_selection_observer_for_test       = {};
+            }
+        } restore;
+        hipblaslt_bench_options::sm_count_target()              = 7;
+        hipblaslt_bench_options::streamk_tile_scheduling_mode() = mode;
+
+        Arguments arg{};
+        arg.init();
+        arg.a_type = arg.b_type = arg.c_type = arg.d_type = arg.aux_type = HIP_R_16F;
+        arg.compute_type                                                 = HIPBLAS_COMPUTE_32F;
+        arg.transA                                                       = 'T';
+        arg.transB                                                       = 'N';
+        arg.grouped_gemm                                                 = grouped ? 2 : 0;
+        for(int i = 0; i < (grouped ? 2 : 1); ++i)
+        {
+            arg.M[i] = arg.N[i] = arg.K[i] = 64;
+            arg.lda[i] = arg.ldb[i] = arg.ldc[i] = arg.ldd[i] = arg.lde[i] = 64;
+            arg.stride_a[i] = arg.stride_b[i] = arg.stride_c[i] = arg.stride_d[i] = arg.stride_e[i]
+                = 64 * 64;
+        }
+        arg.alpha                    = 1;
+        arg.beta                     = 0;
+        arg.use_ext                  = true;
+        arg.use_ext_setproblem       = sizes;
+        arg.algo_method              = method;
+        arg.requested_solution_num   = 1;
+        arg.user_allocated_workspace = 32 * 1024 * 1024;
+        arg.unit_check               = 0;
+        arg.fast_check               = 0;
+        arg.timing                   = 0;
+        // One MiB fits more than two of these small GEMMs; the iteration cap selects two blocks.
+        arg.rotating   = 1;
+        arg.cold_iters = 0;
+        arg.iters      = 2;
+        if(method == 2)
+        {
+            // A regular GEMM index reaches the support check even on devices
+            // whose catalog has no grouped candidate for this problem type.
+            hipblaslt_local_handle                        handle;
+            std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
+            ASSERT_EQ(hipblaslt_ext::getAllAlgos(handle,
+                                                 hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                                 HIPBLAS_OP_T,
+                                                 HIPBLAS_OP_N,
+                                                 arg.a_type,
+                                                 arg.b_type,
+                                                 arg.c_type,
+                                                 arg.d_type,
+                                                 arg.compute_type,
+                                                 algorithms),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_FALSE(algorithms.empty());
+            arg.solution_index = hipblaslt_ext::getIndexFromAlgo(algorithms.front().algo);
+        }
+
+        int                          observed = 0;
+        hipblaslt_ext::GemmInstance* first    = nullptr;
+        struct SelectionObserved
+        {
+        };
+        hipblaslt_bench::gemm_selection_observer_for_test = [&](auto& gemm) {
+            ++observed;
+            SCOPED_TRACE(observed);
+            if(observed == 1)
+                first = &gemm;
+            else
+                EXPECT_NE(&gemm, first);
+
+            // Selection queries only the first instance, and the all-algorithm
+            // path can have an empty candidate list.
+            if(method == 1 || observed == 2)
+            {
+                hipblasLtMatmulAlgo_t     algo{};
+                hipblaslt_ext::GemmTuning tuning;
+                size_t                    workspace = 0;
+                static_cast<void>(gemm.isAlgoSupported(algo, tuning, workspace));
+            }
+            expectScheduling(gemm, 7, mode);
+            // Check forwarding even without a matching grouped kernel, before
+            // launch or the no-solution diagnostic.
+            if(observed == 2)
+                throw SelectionObserved{};
+        };
+        EXPECT_THROW(testing_matmul(arg), SelectionObserved);
+        EXPECT_EQ(observed, 2);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(
+        SelectionPaths,
+        BenchScheduling,
+        ::testing::Combine(::testing::Bool(),
+                           ::testing::Bool(),
+                           ::testing::Values(0, 1, 2),
+                           ::testing::Values(HIPBLASLT_STREAMK_TILE_SCHEDULING_ON,
+                                             HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO)));
+}

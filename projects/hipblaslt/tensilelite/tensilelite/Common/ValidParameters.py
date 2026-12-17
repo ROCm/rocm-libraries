@@ -22,7 +22,6 @@
 #
 ################################################################################
 
-import math
 from functools import lru_cache
 from typing import Any, Union
 
@@ -48,6 +47,7 @@ SW_INSTRUCTION_PREFETCH_AUTO = -1
 SW_INSTRUCTION_PREFETCH_OFF = 0
 SW_INSTRUCTION_PREFETCH_RELATIVE = 1
 SW_INSTRUCTION_PREFETCH_ABSOLUTE = 2
+SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES = 32640
 
 
 def normalizeSwInstructionPrefetch(value):
@@ -130,7 +130,6 @@ validISA.extend(SUPPORTED_ISA)
 for i in validMacroTileSides:
     for j in validMacroTileSides:
         validMacroTiles.append([i, j])
-validTT = 32
 
 maxWGsInCluster = 16
 # 2D [x, y] only — z is always 1 (hardcoded in HipSolutionAdapter); C++ uses dim3 for HIP API compat.
@@ -219,26 +218,6 @@ def makeValidMFMA():
     validMFMA["B6F4"] = [[16,16,128,1], [32,32,64,1]]
     validMFMA["F4B6"] = [[16,16,128,1], [32,32,64,1]]
     validMFMA["F4F4"] = [[16,16,128,1], [32,32,64,1]]
-    validMFMA["_format9"] = []
-
-    for MFMA in [
-        validMFMA["HH"],
-        validMFMA["SS"],
-        validMFMA["BB"],
-        validMFMA["DD"],
-        validMFMA["XX"],
-        validMFMA["F8F8"],
-        makeValidWMMA(),
-    ]:
-        for MI in MFMA:
-            for bm in range(int(math.log(MI[3], 2)) + 1):
-                for tt0 in range(1, validTT + 1):
-                    for tt1 in range(1, validTT + 1):
-                        for wave_m in range(3):
-                            for wave_n in range(3):
-                                validMFMA["_format9"].append(
-                                    [MI[0], MI[1], MI[2], MI[3], 2**bm, tt0, tt1, 2**wave_m, 2**wave_n]
-                                )
     return validMFMA
 
 @lru_cache
@@ -260,25 +239,15 @@ def makeValidSMFMA():
     validSMFMA["B8F8NB8F8N"] = validSMFMA["B8F8"]
     validSMFMA["F8B8NB8F8N"] = validSMFMA["F8B8"]
     validSMFMA["B8F8NF8B8N"] = validSMFMA["F8B8"]
-    validSMFMA["_format9"] = []
-    for SMFMA in [validSMFMA["HH"], validSMFMA["BB"], validSMFMA["4xi84xi8"], validSMFMA["F8NF8N"], makeValidSWMMAC()]:
-        for MI in SMFMA:
-            for bm in range(int(math.log(MI[3], 2)) + 1):
-                for tt0 in range(1, validTT + 1):
-                    for tt1 in range(1, validTT + 1):
-                        for wave_m in range(3):
-                            for wave_n in range(3):
-                                validSMFMA["_format9"].append(
-                                    [MI[0], MI[1], MI[2], MI[3], 2**bm, tt0, tt1, 2**wave_m, 2**wave_n]
-                                )
     return validSMFMA
 
 @lru_cache
 def makeValidMatrixInstructions():
+    """Base instruction shapes. YAML layouts are split into shape and tiling before validation."""
     mfma = makeValidMFMA()
     smfma = makeValidSMFMA()
     wmma = makeValidWMMA()
-    validMatrixInstructions = (
+    return (
         [[], [-1]]
         + mfma["HH"]
         + mfma["SS"]
@@ -291,7 +260,6 @@ def makeValidMatrixInstructions():
         + smfma["4xi84xi8"]
         + wmma
     )
-    return validMatrixInstructions + mfma["_format9"] + smfma["_format9"]
 
 
 validParameters = { # we need to make sure this matches develop
@@ -355,6 +323,10 @@ validParameters = { # we need to make sure this matches develop
     "PrefetchGlobalReadB": [-1] + list(range(16 + 1)),
     # number of iteration prefetch local reads from lds to VGPRs buffer = PLR
     "PrefetchLocalRead": list(range(128 + 1)),
+    # PrefetchLocalReadA/B = -1: derive the depth from the operand's position in the nest.
+    # An equal pair says nothing the scalar does not, and collapses onto it.
+    "PrefetchLocalReadA": [-1] + list(range(128 + 1)),
+    "PrefetchLocalReadB": [-1] + list(range(128 + 1)),
     # Enable global memory to GL2 cache prefetch using global_prefetch_b8 instruction (gfx1250 only).
     # So when global reads are issued, the data is likely to be in GL2 cache.
     # 0: disable
@@ -366,7 +338,10 @@ validParameters = { # we need to make sure this matches develop
     # where ArgType == 3 selects it at runtime. GSU is supported; with a
     # workgroup cluster it forces GlobalSplitUWorkGroupMappingRoundRobin on so the
     # cluster's peers share a K chunk. May remove these limitations in the future.
-    "PrefetchGL2": [0, 1, 2],
+    # The depth is how many iterations ahead the prefetch runs; the prologue primes that many
+    # chunks and the clamp stops it PGR + depth iterations before the end, so a deeper setting
+    # leaves more of a short K unprefetched.
+    "PrefetchGL2": [0, 1, 2, 3, 4],
     # Width of the PrefetchGL2 address increment sgpr (GL2PrefetchInc{A,B,...}).
     # False: 32-bit (1 sgpr). True: 64-bit (2 sgprs), for when the per-iteration
     # byte increment (unroll stride * DepthU * bpe, times the GSU chunk stride
@@ -378,12 +353,41 @@ validParameters = { # we need to make sure this matches develop
     # 32-bit vgpr offset per load. Halves the address vgprs and advances the
     # address with scalar instead of vector adds, but each lane's byte offset
     # from the base (within one prefetch tile) must fit in 32 bits.
-    # Forced off when PrefetchGL2 == 0.
+    # Forced off when PrefetchGL2 == 0, and on for FusedA2A=A2AGemm with PrefetchGL2.
     "PrefetchGL2SAddr": [False, True],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead
     # So we can schedule these localReads to the front of the loop
     "ClusterLocalRead": [0, 1],
+    # ClusterLocalReadA/B = -1: derive it. An all-inner operand (every axis inside the outermost
+    # tile axis; B under MNK) reloads every trip, so the derived value is 1 unless an explicit
+    # VgprAlloc states the ring, in which case the derived value is 0.
+    "ClusterLocalReadA": [-1, 0, 1],
+    "ClusterLocalReadB": [-1, 0, 1],
+    # VgprGroup / VgprAlloc -- the register allocation stated as a FRACTION of the prefetch unit:
+    #
+    #     allocation = prefetch_unit * VgprAlloc / VgprGroup
+    #
+    # `VgprGroup` divides the SIZE of one buffer, `VgprAlloc` counts the buffers.  Together they
+    # say what `PrefetchLocalRead`/`ClusterLocalRead` could only say in whole units: 1.5 buffers
+    # is VG=2, VA=3, and an all-inner operand's `U + P/2` is VG=2, VA=2n+1.
+    #
+    # VG is the DIVISION FACTOR OF THE PREFETCH UNIT -- not a group count and not a region
+    # count.  A TDMSplit operand derives VG=2 because the split is what halves its unit, but the
+    # factor is the statement, and the same VG=2 means the same halved unit with no split at all.
+    #
+    # -1 derives both. Derived VG is 1; a TDMSplit shows up in the prefetch unit, not in VG.
+    # Under CLR=0, derived VA is PLR+1 when the unit is split or VG>1, otherwise the smallest
+    # width of the rotation that covers PLR+1. Under CLR=1, derived VA is the resident ring
+    # times VG. An explicit VA is kept; CLR=1 does not overwrite it.
+    #
+    # UseLoopModel ONLY.  There VG is the real prefetch unit, which is what lets theta state the
+    # group and the cap directly.  On the legacy path the prefetch unit is fixed, so these would
+    # be an allocation note rather than a shape, and they are rejected unless left at -1.
+    "VgprGroupA": [-1] + list(range(1, 8 + 1)),
+    "VgprGroupB": [-1] + list(range(1, 8 + 1)),
+    "VgprAllocA": [-1] + list(range(1, 128 + 1)),
+    "VgprAllocB": [-1] + list(range(1, 128 + 1)),
     # Allocating PGR+1 LDS buffer if we have enough LDS memory size
     # Only for DirectToLdsA+B + PGR>=2
     # -1: auto (enable this for PGR>=3)
@@ -442,12 +446,24 @@ validParameters = { # we need to make sure this matches develop
     #
     # Recommended: set [0, 1] when tuning to compare baseline vs interleaved.
     "LDSSegmentInterleave": [-1, 0, 1],
-    # LDSSegmentBRotate (gfx1250, needs LDSSegmentInterleave=1 aligned [2,2] layout): split B into
+    # LDSSegmentBRotate (gfx1250, needs LDSSegmentInterleave=1; MIWaveGroup [2,2], [4,1] or [1,4]): split B into
     # two N-halves in different LDS segments and let SIMD pair 1 (odd waves) read its B vIdx groups
     # rotated by half (v -> (v + nV/2) mod nV), so the two LDS read ports never read the same
     # segment at the same time. Pair 1's accumulator halves are swapped back before the epilogue.
+    # An odd nV = 2h + 1 (nV >= 3) swaps groups v and v + h + 1; the middle group h straddles the
+    # two halves and is read unrotated through a third B (and MXSB) local-read address.
+    # Odd nV, full-wave MXSB tiles and MX with nV > 2 on [4,1] need MIWaveGroup [2,2].
     #   0 = off (default), 1 = on.
     "LDSSegmentBRotate": [0, 1],
+    # MXScaleVgprInterleaveExtraVgpr (gfx1250, MX kernels on both A and B): the scale-VGPR interleave
+    # lays MXSA/MXSB on disjoint VGPR banks so v_wmma_scale avoids the +1 cycle bank-conflict penalty.
+    #   False (default): never use more VGPRs than the default layout; when the conflict-free layout does
+    #        not fit, use the layout with the fewest bank conflicts that does.
+    #   True: let the scale region grow to hold the conflict-free layout. The kernel then uses more VGPRs
+    #        and can exceed the 1024 VGPR limit, in which case it does not build. It is rejected where the
+    #        interleave does not apply (not gfx1250, or MX scales not on both A and B) and folded into False
+    #        where the conflict-free layout already fits the default span (the kernel would be identical).
+    "MXScaleVgprInterleaveExtraVgpr": [False, True],
     # Persistent loop: use the current tile's no-load-loop window to
     # issue the first global-read group for the next persistent tile. The
     # generated code keeps that first-PGR data durable and restores borrowed
@@ -457,10 +473,11 @@ validParameters = { # we need to make sure this matches develop
     # so tiles that share it skip reloading it. The size predicates cap K at the resident k-tiles;
     # a K remainder ((AssertSummationElementMultiple % DepthU != 0)) is tail-folded into the main loop, 
     # so there is no tail loop in RAP kernel.
+    # The value names the one resident operand; it is not a bit mask, and A and B are never both held.
     #   0 = off (default)
     #   1 = A resident
-    #   2 = B resident -- planned, not implemented yet
-    "ReuseAcrossPersistent": [0, 1],
+    #   2 = B resident
+    "ReuseAcrossPersistent": [0, 1, 2],
     # Split the unroll summation into multiple sections and combine the sections
     # GSU applies only to the unroll summation dimension
     # Set to 0 to disable GSU, kernel code will be generated without GSU support
@@ -612,6 +629,7 @@ validParameters = { # we need to make sure this matches develop
     # FusedA2A=A2AGemm: K sub-rounds per peer shard, each with its own flag.
     "A2ASubRounds": [1, 2, 4],
     # FusedA2A=A2AGemm: cap on the peer groups of a batch; 0 = ceil(count / ceil(count / (W-1))).
+    # With ClusterDim[1] > 1, count is the batch's cluster rows.
     "A2APeerGroups": list(range(8)),
     # Load options:
     # (GRO = Global Read Offset)
@@ -1160,7 +1178,7 @@ validParameters = { # we need to make sure this matches develop
     # For gfx942, sets sc0/sc1/nt bits
     # 0: none, 1: sc0, 2: sc1, 3: sc0 sc1, 4: nt, 5: nt sc0, 6: nt sc1, 7: nt sc0 sc1
     "NonTemporalE": list(range(0, 8)),
-    "NonTemporalGate": list(range(0, 8)),
+    "NonTemporalGate": list(range(-1, 8)),
     "NonTemporalD": list(range(0, 8)),
     "NonTemporalC": list(range(0, 8)),
     "NonTemporalA": list(range(0, 8)),
@@ -1266,6 +1284,36 @@ validParameters = { # we need to make sure this matches develop
     # 0  : disable CMS even if supported
     # 1  : enable  CMS, is set to 0 if not supported
     "UseCustomMainLoopSchedule" : [-1, 0, 1],
+    # Route the inner-loop body through the LoopModel path
+    "UseLoopModel": [False, True],
+    # Axis order of wmma loop
+    # 1 : KMN
+    # 2 : KNM
+    # 3 : MNK
+    # 4 : MKN
+    # 5 : NMK
+    # 6 : NKM
+    # -1 : derive it -- 1 (KMN) when HalfPLR halves A, 2 (KNM) otherwise, which is the nest
+    #      bit 0 of HalfPLR already picks on the legacy path.
+    "WmmaInnerOrder": [-1, 1, 2, 3, 4, 5, 6],
+    # Which logical axis is promoted outermost.
+    # -1 : derive it -- 0 with no split, the split side's own axis when one side splits
+    #  0 : no outer order, ordered by inner order
+    #  1/2/3 : M/N/K. If selected axis is split, its split mode leads as before.
+    #          If unsplit, its inner mode leads, followed by the other split modes,
+    #          then the remaining inner modes, all in WmmaInnerOrder.
+    "WmmaOuterOrder": [-1, 0, 1, 2, 3],
+    # Factor one logical axis into an extra outer axis of this extent, splitting the wmma
+    # traversal exactly as TDMSplit does -- but without splitting the load.  M factors
+    # MIWaveTileA, N factors MIWaveTileB, K factors LoopIters, and the factor must divide it.
+    # WmmaInnerOrder/WmmaOuterOrder key on these, not on TDMSplit.
+    # -1 : derive it -- 2 on an axis TDMSplit cuts, else 1
+    #  1 : no extra axis
+    #  n : the extent of the extra outer axis.  An axis TDMSplit cuts is PINNED to the split
+    #      factor, because a storage region is one value of that axis.
+    "WmmaFactorM": [-1] + list(range(1, 17)),
+    "WmmaFactorN": [-1] + list(range(1, 17)),
+    "WmmaFactorK": [-1] + list(range(1, 17)),
     # 0  : Generate original Store blocks: NonEdgeN, ThenN, and Then1 for StoreVectorWidth N
     # 1  : Generate adaptive Store blocks: NonEdgeN, ThenN, ThenN/2, ..., Then1 and select by runtime problem size
     "AdaptiveGemm": [0, 1],
@@ -1309,14 +1357,16 @@ validParameters = { # we need to make sure this matches develop
     # 2: Use TDM for B
     # 3: Use TDM for both A and B
     "TDMInst": [0, 1, 2, 3],
-    # Split each TDM data tensor (A or B) load across two tensor_load_to_lds instructions,
-    # each covering half the macro-tile in the M/N dimension. MX scale tensors (MXSA/MXSB)
-    # are not split regardless of this flag. When True, two extra SGPRs are allocated to
-    # hold the per-iteration LDS and global address increments for the split loads.
-    # Also supported for Sparse (2:4 structured sparsity): the sparse-tracked operand's
-    # LDS footprint holds the compressed (K/2) data, which the split boundary accounts for;
-    # the metadata tensor itself is never split.
+    # Short for TDMSA1 TDMSB1
     "TDMSplit": [False, True],
+    # Split ONE TDM data tensor's load across two tensor_load_to_lds instructions, each covering
+    # half the tile along the NAMED axis.
+    # 0: no split
+    # 1: split MT (A on M, B on N)
+    # 2: split DU
+    # Two extra SGPRs per split operand hold the per-iteration LDS and global address increments.
+    "TDMSplitA": [0, 1, 2],
+    "TDMSplitB": [0, 1, 2],
     # Insert a barrier between an urgent and a deferrable tensor_load_to_lds group
     # (different TDM wait groups) so every wave finishes the urgent group before any
     # wave issues the deferrable one. Handled by the StinkyTofu TDMLoadWaveSyncPass;
@@ -1365,13 +1415,24 @@ validParameters = { # we need to make sure this matches develop
     #      on 2 waves A on wave 0, MXSA (on A's set) and MXSB (on a set of
     #      its own) on wave 1, B on both.
     #   3  {B,MXSA,MXSB} + {A}, the mirror of 2 with A and B exchanged.
+    #   4  0's sets, but only storage region 0 rides one cooperative load.
+    #      With TDMSplitA/B both splitting in two the walk is A0B0, then the
+    #      earlier-read operand's region 1 alone, then the other's -- each solo
+    #      load with the absent member's descriptor NULLed across it.  Needs
+    #      both data tensors split into the same number of regions, and
+    #      UseLoopModel (GIR owns the region walk).
     #   Without MX scales 1-3 reduce to {A} + {B}: A and B each on every wave,
     #   so every wave issues a slice of both. The three then issue the same
     #   loads and differ only in the name, so a sweep need carry just one.
     #   With MX scales on one tensor only, the scale takes every wave of the
     #   0 scale set; on 1-3 it shares its data tensor's set, splitting that
     #   set's waves with it, and the other data tensor rides every wave of
-    #   its own set.
+    #   its own set. 2 and 3 then hold one data tensor and one scale, which
+    #   is 1's own grouping, so Solution CARRIES THE VALUE OVER to 1 -- but
+    #   only when the live scale is that tensor's own (2 with MXSA, 3 with
+    #   MXSB); the other way round the set would seat a tensor with the
+    #   peer's scale, which no grouping names, and is rejected. 0 and 4 seat
+    #   the scales in a set of their own and are unaffected.
     #   Solution rejects, naming the limit and what to use instead:
     #   - a value outside this list;
     #   - 1-3 without the TDM on both tensors (TDMInst=3), on one wave, or
@@ -1387,13 +1448,15 @@ validParameters = { # we need to make sure this matches develop
     #     UseSubtileImpl, with PrefetchAcrossPersistent or
     #     ReuseAcrossPersistent on a persistent kernel, or at a divergent
     #     decoupled pair on more than one wave;
-    #   - TDMSplit, which is disabled for every row.
+    #   - TDMSplitA/B off UseLoopModel, where the scaffold owns the split walk;
+    #   - 4 without UseLoopModel, or with the two data tensors split into
+    #     different numbers of regions.
     #
     # th/scope/nv are instruction-wide: at 1/2/3 the data tensor's (A or B) hints decide and the
     # scale tensors' are ignored; at 0 a field is emitted only if the members of a set agree.
     #
     # This list and Components/TDMFuse.TDM_FUSE_GROUPING must name the same integers.
-    "TDMFuse": [0, 1, 2, 3],
+    "TDMFuse": [0, 1, 2, 3, 4],
     # In-device layout of the MX scale tensors (MXSA/MXSB).
     # User-facing values:
     #   "NoSwizzle":       no swizzling; plain row/column layout (this is the default
@@ -1430,7 +1493,10 @@ validParameters = { # we need to make sure this matches develop
     "ClusterDim": validClusterDimensions,
     # Remap clusters onto the two AIDs (4 XCCs and one GL2 each) so that each GL2 reads
     # one operand once and only the other operand is duplicated across GL2s.
-    # -2: Read each cluster's XCC from MSG_RTN_GET_SE_AID_ID (requires strict round-robin dispatch)
+    # -2: Read each cluster's XCC from MSG_RTN_GET_SE_AID_ID (requires strict round-robin dispatch).
+    #     Persistent DataParallel spatial clusters remap every tile, reading the XCC once
+    #     per kernel; StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels are not
+    #     remapped.
     # -1: Disabled
     "ClusterAIDMapping": list(range(-2, 0)),
     # Enable PLR 0.5 to save vgprs
@@ -1452,15 +1518,16 @@ validParameters = { # we need to make sure this matches develop
 def validParametersForArch(gfxName: str) -> dict:
     """validParameters, widened where an architecture needs it.
 
-    Only gfx1250 resolves LdsPad and LdsBlockSizePerPad through a solver, and
-    only a config targeting it may name what that solver reports. Every other
+    Only the WMMA_V3 targets (gfx1250, gfx1251) resolve LdsPad and
+    LdsBlockSizePerPad through a solver, and only a config targeting them may
+    name what that solver reports. Every other
     architecture reads the table above, so a yaml for one can still name only
     what it could before.
 
     Returns a new dict rather than editing the table, which is a module-level
     object every other reader shares.
     """
-    if not gfxName.startswith("gfx1250"):
+    if not gfxName.startswith(("gfx1250", "gfx1251")):
         return validParameters
     wider = dict(validParameters)
     pads = sorted(set(validLdsPad) | ldsPadValues())

@@ -1,0 +1,38 @@
+{
+  "version": "1.1",
+  "id": "0bd5a4d5-70c4-4e48-9da8-6edc0f174b06",
+  "name": "hipkernel:AttentionGeneralBwd",
+  "sdk_version": "1.4.0",
+  "graph_match": {
+    "native": "hipkernel.attention_general_bwd.graph_match"
+  },
+  "shared_workspace": "ws.bytes",
+  "slots": [
+    {
+      "name": "prep",
+      "metadata": "2b03da32-a4e6-4d2a-a071-451bda1bc465"
+    },
+    {
+      "name": "main",
+      "metadata": "b0b95d84-8486-40a6-81d4-c03d0283e809",
+      "sort_kernel_catalog": {
+        "default": "64afdd1c-1a2e-45a8-a8d6-692381eadcee",
+        "gfx942": [
+          "10c3f054-934d-4c8d-98ca-f8c9111c8009"
+        ],
+        "gfx950": [
+          "8b6c4f63-6c5a-4206-941a-da5c14a10aff"
+        ]
+      },
+      "knobs": [
+        "main_block_n",
+        "tuning_key_id",
+        "head_pack_on",
+        "lb_mirror_on",
+        "lb_interleave_on",
+        "worklist_on",
+        "static_scale_id"
+      ]
+    }
+  ]
+}

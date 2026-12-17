@@ -55,9 +55,9 @@
  *    dBias is served and rowed below (checkBias); padding_mask needs both lengths (checkVarlen);
  *    dropout needs seed and offset tensors of one form (checkDropout); a head dim off 8 (off 4
  *    for fp32) needs a row pitch of at least ceil8(D) (checkTensorLayout).
- *  - No row sets a sink or dSink: the frontend marks the backward sink tokens unsupported
- *    (set_sink_token, set_dsink_token) and the split prep refuses the sink twin
- *    (flydslSdpaBwdSplitKernelMatches), so no graph reaches the dsink_reduce kernel.
+ *  - No graph row requests sink or dSink. The separate gfx950 pack test in
+ *    TestFlydslSdpaBwdSink.cpp (SplitDsinkIsBitwiseRepeatableWhenTheGraphAsksForDeterminism)
+ *    covers the split sink twin and dSink reduction outside this same-plan repeat harness.
  *
  * Plain 16-bit rows at head size 64 and 128 use the harness graph, whose O and LSE come from one
  * forward launch. Every other row builds its own graph in this file: O is bounded and finite

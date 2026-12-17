@@ -56,6 +56,21 @@
 // MiopenUnaryActivationChecks.cpp remain the guards for ActivFwdSolver0.
 // `git grep WORKAROUND_ISSUE_16024` finds them all.
 // ----------------------------------------------------------------------------
+// ROCm/rocm-libraries#16023 — MIOpen's packed activation network config runs
+// its shape fields together without separators, so different shapes, such as
+// {8,768} and {68,9}, share one key and a later problem runs the first
+// problem's cached invoker, writing past its output. Abs and Identity avoid it
+// by running as one {1, 1, 1, N} view, whose key is unique per element count.
+// The view is exact only after the dense-layout checks in
+// MiopenUnaryActivationChecks.cpp. Applies on all arches (no gating).
+//
+// To remove after the 16023 fix: delete WORKAROUND_ISSUE_16023_USES_FLAT_VIEW and
+// this block; the compiler then flags both uses, which go back to the graph's own
+// descriptors and tensor checks like the other modes. Then delete the unused flat
+// tensor check and checkedFlatElementCount, update the flat-mode unit tests, and drop the
+// dense-layout and INT32_MAX wording of ABS and IDENTITY from the Unary docs notes.
+// `git grep WORKAROUND_ISSUE_16023` finds them all.
+// ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16803 — MIOpen caches the invoker of a fused batchnorm
 // (forward training, inference and backward) under a network config that holds
 // the activation mode but not the activation parameters, and the cached invoker
@@ -151,6 +166,30 @@
                 "Batchnorm fused ReLU with a non-zero lower_clip and no upper_clip is not " \
                 "supported (issue 16803).");                                                \
         }                                                                                   \
+    } while(0)
+
+#define WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode)                       \
+    ((mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ABS \
+     || (mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::IDENTITY)
+
+// ALMIOPEN-3572: MIOpen's standalone ELU forward is incorrect for negative inputs.
+#define REJECT_IF_WORKAROUND_ALMIOPEN_3572()                                                   \
+    do                                                                                         \
+    {                                                                                          \
+        HIPDNN_PLUGIN_LOG_INFO(                                                                \
+            "Standalone ELU forward declined: MIOpen produces incorrect results for negative " \
+            "inputs");                                                                         \
+        return false;                                                                          \
+    } while(0)
+
+// ALMIOPEN-3647: MIOpen's standalone Softplus forward is incorrect for negative inputs.
+#define REJECT_IF_WORKAROUND_ALMIOPEN_3647()                                               \
+    do                                                                                     \
+    {                                                                                      \
+        HIPDNN_PLUGIN_LOG_INFO(                                                            \
+            "Standalone Softplus forward declined: MIOpen produces incorrect results for " \
+            "negative inputs");                                                            \
+        return false;                                                                      \
     } while(0)
 
 // ----------------------------------------------------------------------------

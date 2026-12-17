@@ -1,0 +1,478 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict, emu_fast] # gfx1251 only: only arch with FP64 WMMA (v_wmma_f64_16x16x4_f64)
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  BoundsCheck: 0
+  PrintSolutionRejectionReason: True
+  ValidationMaxToPrint: 4      # maximum number of mismatches to print
+  ValidationPrintValids: False # print matches too
+  PruneSparseMode: 0
+  DataInitTypeA: 12
+  DataInitTypeB: 13
+  NumWarmups: 0                # FFM: skip warmup launches
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: False
+  Architecture: gfx1251
+  KeepBuildTmp: True
+
+BenchmarkProblems:
+  #######################################
+  # TN - v_wmma_f64_16x16x4_f64 + TDM
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: d
+      DestDataType: d
+      ComputeDataType: d
+      HighPrecisionAccumulate: False
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup: small sizes (edges, K tail, batch); 2- and 4-wave tiles
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  2, 1,  2, 1]
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [8, 16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0, 4]
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 128]   # multiple tiles, multiple K iterations
+          - Exact: [127, 129, 1, 132]   # M/N edges + K tail (TDM out-of-bounds handling)
+          - Exact: [64,   64, 3,  64]   # batch > 1 (TDM batch stride)
+          - Exact: [33,   31, 1,   4]   # K < DepthU: tail only, tile smaller than MT
+
+    - # BenchmarkProblemSizeGroup: large sizes (256/512/1024); single 4-wave kernel
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [4]                # many K iterations: exercise stagger wrap-around
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256,  256, 1,  256]
+          - Exact: [512,  512, 1,  512]
+          - Exact: [1024, 1024, 1, 1024]  # FP64 at K=1024 relies on the K-scaled validation tolerance
+
+  #######################################
+  # NN - v_wmma_f64_16x16x4_f64 + TDM
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: d
+      DestDataType: d
+      ComputeDataType: d
+      HighPrecisionAccumulate: False
+      TransposeA: False
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup: small sizes (edges, K tail, batch); 2- and 4-wave tiles
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  2, 1,  2, 1]
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [8, 16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0, 4]
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 128]   # multiple tiles, multiple K iterations
+          - Exact: [127, 129, 1, 132]   # M/N edges + K tail (TDM out-of-bounds handling)
+          - Exact: [64,   64, 3,  64]   # batch > 1 (TDM batch stride)
+          - Exact: [33,   31, 1,   4]   # K < DepthU: tail only, tile smaller than MT
+
+    - # BenchmarkProblemSizeGroup: large sizes (256/512/1024); single 4-wave kernel
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [4]                # many K iterations: exercise stagger wrap-around
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256,  256, 1,  256]
+          - Exact: [512,  512, 1,  512]
+          - Exact: [1024, 1024, 1, 1024]  # FP64 at K=1024 relies on the K-scaled validation tolerance
+
+  #######################################
+  # NT - v_wmma_f64_16x16x4_f64 + TDM
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: d
+      DestDataType: d
+      ComputeDataType: d
+      HighPrecisionAccumulate: False
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup: small sizes (edges, K tail, batch); 2- and 4-wave tiles
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  2, 1,  2, 1]
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [8, 16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0, 4]
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 128]   # multiple tiles, multiple K iterations
+          - Exact: [127, 129, 1, 132]   # M/N edges + K tail (TDM out-of-bounds handling)
+          - Exact: [64,   64, 3,  64]   # batch > 1 (TDM batch stride)
+          - Exact: [33,   31, 1,   4]   # K < DepthU: tail only, tile smaller than MT
+
+    - # BenchmarkProblemSizeGroup: large sizes (256/512/1024); single 4-wave kernel
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [4]                # many K iterations: exercise stagger wrap-around
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256,  256, 1,  256]
+          - Exact: [512,  512, 1,  512]
+          - Exact: [1024, 1024, 1, 1024]  # FP64 at K=1024 relies on the K-scaled validation tolerance
+
+  #######################################
+  # TT - v_wmma_f64_16x16x4_f64 + TDM
+  #######################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: d
+      DestDataType: d
+      ComputeDataType: d
+      HighPrecisionAccumulate: False
+      TransposeA: True
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+      Activation: False
+      SupportUserArgs: True
+      UseBias: 0
+
+    - # BenchmarkProblemSizeGroup: small sizes (edges, K tail, batch); 2- and 4-wave tiles
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  2, 1,  2, 1]
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [8, 16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [0, 4]
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 128]   # multiple tiles, multiple K iterations
+          - Exact: [127, 129, 1, 132]   # M/N edges + K tail (TDM out-of-bounds handling)
+          - Exact: [64,   64, 3,  64]   # batch > 1 (TDM batch stride)
+          - Exact: [33,   31, 1,   4]   # K < DepthU: tail only, tile smaller than MT
+
+    - # BenchmarkProblemSizeGroup: large sizes (256/512/1024); single 4-wave kernel
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 4, 1,  1,  1, 1,  2, 2]
+        - DepthU: [16]
+        - TransposeLDS: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - LDSTrInst: [False]
+        - TDMInst: [3]
+        - TDMIterateMode: [-1]       # auto resolves to 0 for these LDS block sizes
+        - StaggerU: [4]                # many K iterations: exercise stagger wrap-around
+        - StaggerUMapping: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StoreRemapVectorWidth: [0]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - GlobalReadVectorWidthA: [-1]
+        - GlobalReadVectorWidthB: [-1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+        - StoreVectorWidth: [-1]
+        - DirectToVgprA: [False]
+        - DirectToVgprB: [False]
+        - VectorWidthA: [-1]
+        - VectorWidthB: [-1]
+        - SourceSwap: [false]
+        - WavefrontSize: [32]
+        - ExpandPointerSwap: [false]
+        - GroupLoadStore: [False]
+        - AssertFree0ElementMultiple: [1]
+        - AssertFree1ElementMultiple: [1]
+        - AssertSummationElementMultiple: [4]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256,  256, 1,  256]
+          - Exact: [512,  512, 1,  512]
+          - Exact: [1024, 1024, 1, 1024]  # FP64 at K=1024 relies on the K-scaled validation tolerance
