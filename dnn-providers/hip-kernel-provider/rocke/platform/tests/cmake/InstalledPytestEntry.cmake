@@ -6,11 +6,9 @@
 # rocke_installed_pytest_entry. (The explicit gates of
 # library/tests/ctest_lists.cmake stop on a partial run, so they run pytest
 # without that command and keep their own registration.) Included from
-# platform/CMakeLists.txt, which defines the command pieces it reads:
-# _ROCKE_INSTALLED_PYTEST, _ROCKE_INSTALLED_PYTEST_WORKERS,
-# _ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT,
-# _ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY, _ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT
-# and _ROCKE_INSTALLED_GPU_RESOURCE_LOCK.
+# platform/CMakeLists.txt, which defines the command pieces it reads, the
+# variables _rocke_require_installed_pytest_pieces names; a test that runs it
+# in script mode includes InstalledPytestEntryStandIns.cmake for them.
 
 # Which installed entries this configure registers (rocke_registers_installed_entry).
 include("${CMAKE_CURRENT_LIST_DIR}/WindowsUntimedEntries.cmake")
@@ -54,6 +52,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/WindowsUntimedEntries.cmake")
 # takes the GPU resource lock, so a parallel ctest -j never runs two GPU
 # entries at once.
 function(rocke_installed_pytest_entry out_var name)
+  _rocke_require_installed_pytest_pieces(${name})
   cmake_parse_arguments(PARSE_ARGV 2 _entry
                         "WORKERS;GPU;GPU_OWN_TEST_LIMIT;COMPILER_TOOLS;COMPILER_REQUIREMENT"
                         "PYTEST_CONFIG;ENVIRONMENT;TIMEOUT;SKIP_RETURN_CODE;WORKER_COUNT"
@@ -118,6 +117,28 @@ function(rocke_installed_pytest_entry out_var name)
   endif()
   string(APPEND _text "  TIMEOUT ${_entry_TIMEOUT})\n")
   set(${out_var} "${_text}" PARENT_SCOPE)
+endfunction()
+
+# Stop the configure when a command piece this module reads is not defined,
+# naming each, for the pytest entry <name>: an includer that misses one fails
+# here, not later in a check of what it builds.
+function(_rocke_require_installed_pytest_pieces name)
+  set(_missing "")
+  foreach(_piece IN ITEMS _ROCKE_INSTALLED_PYTEST _ROCKE_INSTALLED_PYTEST_WORKERS
+                          _ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT
+                          _ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY
+                          _ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT
+                          _ROCKE_INSTALLED_GPU_RESOURCE_LOCK)
+    if(NOT DEFINED ${_piece})
+      list(APPEND _missing ${_piece})
+    endif()
+  endforeach()
+  if(_missing)
+    list(JOIN _missing ", " _missing)
+    message(FATAL_ERROR
+            "rocke_installed_pytest_entry(${name}): ${_missing} not defined; "
+            "the including project defines the command pieces this module reads")
+  endif()
 endfunction()
 
 # Set <out_var> to the worker count of the pytest entry <name>: <count> when

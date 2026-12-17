@@ -3,7 +3,8 @@
 """rocke_installed_pytest_entry writes the one shape of an installed pytest entry.
 
 The function lives in tests/cmake/InstalledPytestEntry.cmake. These tests run it
-in CMake's script mode with stand-in command pieces, so they need cmake but no
+in CMake's script mode with the stand-in command pieces of
+tests/cmake/InstalledPytestEntryStandIns.cmake, so they need cmake but no
 configure.
 """
 
@@ -16,30 +17,32 @@ from pathlib import Path
 import pytest
 
 MODULE = Path(__file__).resolve().parents[1] / "cmake" / "InstalledPytestEntry.cmake"
+STAND_INS = MODULE.with_name("InstalledPytestEntryStandIns.cmake")
 
 pytestmark = pytest.mark.skipif(
     shutil.which("cmake") is None, reason="needs cmake on PATH"
 )
 
-# The policies of the platform project, and the command pieces its
-# CMakeLists.txt defines, as stand-ins.
-_PIECES = """
-cmake_minimum_required(VERSION 3.16)
-set(_ROCKE_INSTALLED_PYTEST "python -m pytest -p shard")
-set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p workers")
-set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT 4)
-set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY "-p gpu_policy")
-set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT "--timeout=120 -p gpu_policy")
-set(_ROCKE_INSTALLED_GPU_RESOURCE_LOCK "rocke_gpu")
-"""
+# The command pieces the module reads, which platform/CMakeLists.txt defines.
+_PIECE_NAMES = (
+    "_ROCKE_INSTALLED_PYTEST",
+    "_ROCKE_INSTALLED_PYTEST_WORKERS",
+    "_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT",
+    "_ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY",
+    "_ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT",
+    "_ROCKE_INSTALLED_GPU_RESOURCE_LOCK",
+)
 
 
-def _run(call: str, scratch: Path) -> subprocess.CompletedProcess:
+def _run(call: str, scratch: Path, pieces: str = "") -> subprocess.CompletedProcess:
     """Run ``call`` (a rocke_installed_pytest_entry call that sets ``entry``)
-    in script mode, printing ``entry`` to stderr."""
+    in script mode, printing ``entry`` to stderr. The stand-in command pieces
+    come first, then ``pieces``, CMake that changes them."""
     script = scratch / "entry.cmake"
     script.write_text(
-        f'{_PIECES}include("{MODULE.as_posix()}")\n{call}\nmessage("${{entry}}")\n'
+        "cmake_minimum_required(VERSION 3.16)\n"
+        f'include("{STAND_INS.as_posix()}")\n{pieces}\n'
+        f'include("{MODULE.as_posix()}")\n{call}\nmessage("${{entry}}")\n'
     )
     return subprocess.run(
         ["cmake", "-P", str(script)], capture_output=True, text=True, check=False
@@ -167,24 +170,40 @@ def test_a_worker_count_it_cannot_run_stops_the_configure(tmp_path, options, ref
     )
 
 
-def test_an_unset_default_worker_count_stops_the_configure(tmp_path):
-    """An entry never loses its workers to a default worker count that the
-    platform project did not set."""
-    script = tmp_path / "entry.cmake"
-    pieces = _PIECES.replace("set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT 4)", "")
-    script.write_text(
-        f'{pieces}include("{MODULE.as_posix()}")\n'
-        "rocke_installed_pytest_entry(entry rocke_x_pytest WORKERS\n"
-        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)\n"
+@pytest.mark.parametrize("piece", _PIECE_NAMES)
+def test_a_command_piece_the_includer_did_not_define_stops_the_configure(
+    tmp_path, piece
+):
+    """An includer that misses a piece fails naming it, whatever the entry
+    uses: the default worker count of an entry without WORKERS included."""
+    result = _run(
+        "rocke_installed_pytest_entry(entry rocke_x_pytest\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
+        tmp_path,
+        pieces=f"unset({piece})",
     )
-    result = subprocess.run(
-        ["cmake", "-P", str(script)], capture_output=True, text=True, check=False
+    assert result.returncode != 0
+    assert (
+        f"rocke_installed_pytest_entry(rocke_x_pytest): {piece} not defined; the "
+        "including project defines the command pieces this module reads"
+    ) in " ".join(result.stderr.split())
+
+
+@pytest.mark.parametrize("count", ["", "1"], ids=["empty", "one"])
+def test_a_default_worker_count_it_cannot_run_stops_the_configure(tmp_path, count):
+    """An entry never loses its workers to a default worker count it cannot
+    run."""
+    result = _run(
+        "rocke_installed_pytest_entry(entry rocke_x_pytest WORKERS\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
+        tmp_path,
+        pieces=f'set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT "{count}")',
     )
     assert result.returncode != 0
     assert (
         "rocke_installed_pytest_entry(rocke_x_pytest): "
-        "_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT=, expected a whole number of "
-        "at least 2"
+        f"_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT={count}, expected a whole "
+        "number of at least 2"
     ) in " ".join(result.stderr.split())
 
 
