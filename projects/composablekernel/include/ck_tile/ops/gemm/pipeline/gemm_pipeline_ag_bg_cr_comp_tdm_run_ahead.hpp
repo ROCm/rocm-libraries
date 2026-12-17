@@ -48,7 +48,9 @@ namespace ck_tile {
 template <typename Problem, typename Policy = GemmPipelineAgBgCrCompTDMRunAheadPolicy<>>
 struct GemmPipelineAgBgCrCompTDMRunAhead
 {
-    using PipelineImplBase = GemmPipelineAgBgCrImplBase<Problem, Policy>;
+    static constexpr bool kWideA = detail::gemm_wide_a_v<typename Problem::Traits>;
+    static constexpr bool kWideB = detail::gemm_wide_b_v<typename Problem::Traits>;
+    using PipelineImplBase       = GemmPipelineAgBgCrImplBase<Problem, Policy, kWideA, kWideB>;
 
     using AsDataType     = remove_cvref_t<typename Problem::AsDataTypeTuple>;
     using BsDataType     = remove_cvref_t<typename Problem::BsDataTypeTuple>;

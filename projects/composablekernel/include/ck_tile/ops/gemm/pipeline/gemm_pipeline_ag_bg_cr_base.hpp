@@ -5,6 +5,7 @@
 
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/common.hpp"
+#include "ck_tile/ops/gemm/pipeline/gemm_tdm_wide.hpp"
 
 namespace ck_tile {
 
@@ -32,7 +33,9 @@ struct has_get_pipeline_subtile_params<
 {
 };
 
-template <typename Problem, typename Policy>
+/// WideA / WideB: the TDM pipelines' TdmGemmTraits flags, which rebase each A or B tile window at
+/// its first row with a 64-bit pointer (detail::tdm_wide_rebase). Only TDM pipelines set them.
+template <typename Problem, typename Policy, bool WideA = false, bool WideB = false>
 struct GemmPipelineAgBgCrImplBase
 {
     using AsDataType     = problem_as_data_type_t<Problem>;
@@ -333,7 +336,17 @@ struct GemmPipelineAgBgCrImplBase
         const auto origin = dram_block_window_tmp.get_window_origin() + offset;
         constexpr auto lengths = make_tuple(YPerTile{}, XPerTile{});
         const auto dstr        = Policy::template MakeADramTileDistribution<Problem>();
-        return make_tile_window(view, lengths, origin, dstr);
+        if constexpr(WideA)
+        {
+            static_assert(std::is_same_v<ALayout, tensor_layout::gemm::RowMajor>,
+                          "WideA requires row-major A");
+            return make_tile_window(detail::tdm_wide_rebase<MPerBlock>(view, origin[number<0>{}]),
+                                    lengths,
+                                    {0, origin[number<1>{}]},
+                                    dstr);
+        }
+        else
+            return make_tile_window(view, lengths, origin, dstr);
     }
 
     template <typename DramBlockWindowTmp,
@@ -361,7 +374,19 @@ struct GemmPipelineAgBgCrImplBase
         const auto origin = dram_block_window_tmp.get_window_origin() + offset;
         constexpr auto lengths = make_tuple(YPerTile{}, XPerTile{});
         const auto dstr        = Policy::template MakeBDramTileDistribution<Problem>();
-        return make_tile_window(view, lengths, origin, dstr);
+        if constexpr(WideB)
+        {
+            static_assert(std::is_same_v<BLayout, tensor_layout::gemm::ColumnMajor>,
+                          "WideB requires column-major B");
+            static_assert(!BlockGemmShape::PermuteB && !Problem::Preshuffle,
+                          "WideB requires an untransformed B");
+            return make_tile_window(detail::tdm_wide_rebase<NPerBlock>(view, origin[number<0>{}]),
+                                    lengths,
+                                    {0, origin[number<1>{}]},
+                                    dstr);
+        }
+        else
+            return make_tile_window(view, lengths, origin, dstr);
     }
 
     template <typename ALdsTensorView, typename ALdsLoadTileDistr>

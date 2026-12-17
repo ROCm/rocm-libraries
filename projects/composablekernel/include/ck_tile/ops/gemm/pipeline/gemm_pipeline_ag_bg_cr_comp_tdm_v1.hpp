@@ -120,8 +120,10 @@ struct BaseGemmPipelineAgBgCrCompTDM
 template <typename Problem, typename Policy = GemmPipelineAgBgCrCompTDMDefaultPolicy<false>>
 struct GemmPipelineAgBgCrCompTDMV1 : public BaseGemmPipelineAgBgCrCompTDM<Problem>
 {
-    using Base             = BaseGemmPipelineAgBgCrCompTDM<Problem>;
-    using PipelineImplBase = GemmPipelineAgBgCrImplBase<Problem, Policy>;
+    using Base                   = BaseGemmPipelineAgBgCrCompTDM<Problem>;
+    static constexpr bool kWideA = detail::gemm_wide_a_v<typename Problem::Traits>;
+    static constexpr bool kWideB = detail::gemm_wide_b_v<typename Problem::Traits>;
+    using PipelineImplBase       = GemmPipelineAgBgCrImplBase<Problem, Policy, kWideA, kWideB>;
 
     using AsDataType     = remove_cvref_t<typename Problem::AsDataTypeTuple>;
     using BsDataType     = remove_cvref_t<typename Problem::BsDataTypeTuple>;
