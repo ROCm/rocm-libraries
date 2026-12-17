@@ -106,8 +106,9 @@ engine's families are in
 [Tagging Ingestor Engines with Operation Families](../../../../../../projects/hipdnn/docs/PluginDevelopment.md#tagging-ingestor-engines-with-operation-families).
 The engines shipped here are tagged as follows:
 
-- **`"only"`.** `hip/standalone_pointwise` (`["pointwise"]`), `FlyDSL/rmsnorm`,
-  `FlyDSL/rmsnorm_bwd`, `rocKE/gfx950_conv_fwd_aot`, `rocKE/gfx950_conv_dgrad_aot` and
+- **`"only"`.** `hip/standalone_pointwise` (`["pointwise"]`), `HipMlops/prelu`
+  (`["pointwise", "reduction"]`), `FlyDSL/rmsnorm`, `FlyDSL/rmsnorm_bwd`,
+  `rocKE/gfx950_conv_fwd_aot`, `rocKE/gfx950_conv_dgrad_aot` and
   `rocKE/gfx1250_conv_dgrad_aot`. Every other engine, including the single-node SDPA
   engines, ships `"any"`.
 - **Two families.** `HipMlops/batchnorm_inference` serves two arms and lists

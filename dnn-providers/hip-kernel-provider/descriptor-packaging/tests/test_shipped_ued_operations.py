@@ -112,12 +112,13 @@ ENGINE_OPERATIONS = {
 
 #: The engines whose `operations_match` is `only`; every other shipped engine reads as
 #: `any`. A graph holding a family outside the tag never completes one (RFC 0028 § 6):
-#: `StandalonePointwise` serves only all-pointwise graphs, and the RMSNorm and
-#: convolution engines' native graph_match declines any graph whose nodeCount() is
-#: not 1.
+#: `StandalonePointwise` serves only all-pointwise graphs, `PRelu` declines any node
+#: that is neither pointwise nor a reduction, and the RMSNorm and convolution engines'
+#: native graph_match declines any graph whose nodeCount() is not 1.
 ENGINE_OPERATIONS_MATCH_ONLY = frozenset(
     {
         "hipkernel:StandalonePointwise",
+        "hipkernel:PRelu",
         "hipkernel:flydsl_rmsnorm",
         "hipkernel:flydsl_rmsnorm_bwd",
         "hipkernel:Gfx950ConvFwdAot",

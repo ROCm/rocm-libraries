@@ -464,9 +464,55 @@ flatbuffers::FlatBufferBuilder buildPreluGraph(bool backward)
     return builder;
 }
 
+/// @p source with a RELU_FWD pointwise node appended that reads its tensor @p uid, which turns
+/// virtual, and writes a new tensor of the same shape: a fused graph holding the families of
+/// @p source and pointwise.
+flatbuffers::FlatBufferBuilder withReluEpilogue(const flatbuffers::FlatBufferBuilder& source,
+                                                int64_t uid)
+{
+    auto graph = data_objects::UnPackGraph(source.GetBufferPointer());
+    int64_t outputUid = 1;
+    data_objects::TensorAttributesT* input = nullptr;
+    for(auto& tensor : graph->tensors)
+    {
+        outputUid = std::max(outputUid, tensor->uid + 1);
+        if(tensor->uid == uid)
+        {
+            input = tensor.get();
+        }
+    }
+    EXPECT_NE(input, nullptr) << "the graph holds no tensor " << uid;
+    if(input != nullptr)
+    {
+        input->virtual_ = true;
+        auto output = std::make_unique<data_objects::TensorAttributesT>();
+        output->uid = outputUid;
+        output->name = "relu_out";
+        output->data_type = input->data_type;
+        output->dims = input->dims;
+        output->strides = input->strides;
+        graph->tensors.push_back(std::move(output));
+    }
+
+    data_objects::PointwiseAttributesT relu;
+    relu.operation = data_objects::PointwiseMode::RELU_FWD;
+    relu.in_0_tensor_uid = uid;
+    relu.out_0_tensor_uid = outputUid;
+    auto node = std::make_unique<data_objects::NodeT>();
+    node->name = "relu";
+    node->compute_data_type = data_objects::DataType::FLOAT;
+    node->attributes.Set(relu);
+    graph->nodes.push_back(std::move(node));
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(data_objects::CreateGraph(builder, graph.get()));
+    return builder;
+}
+
 /// The graphs every shipped engine is asked about: each `NodeAttributes` arm the shipped
 /// engines serve, in the shapes and dtypes their own suites serve, the fused graphs of
-/// RFC 0028 § 7.1, and a family no ingestor engine claims.
+/// RFC 0028 § 7.1 (at least one per shipped `"only"` engine that holds its family beside
+/// another), and a family no ingestor engine claims.
 std::vector<CorpusGraph> corpusGraphs()
 {
     using data_objects::DataType;
@@ -522,6 +568,20 @@ std::vector<CorpusGraph> corpusGraphs()
                                                  unitStep,
                                                  dtype));
     }
+    // dx (uid 3) feeds a RELU: convolution backward data beside pointwise.
+    add("convolution backward data + activation, NHWC 3x3 HALF",
+        withReluEpilogue(test_graphs::createValidConvBwdGraph(nhwcImage,
+                                                              nhwcImageStrides,
+                                                              nhwcFilter,
+                                                              nhwcFilterStrides,
+                                                              nhwcImage,
+                                                              nhwcImageStrides,
+                                                              unitPad,
+                                                              unitPad,
+                                                              unitStep,
+                                                              unitStep,
+                                                              DataType::HALF),
+                         3));
     add("convolution + activation", test_graphs::createValidConvFwdActivGraph());
     add("convolution + bias + activation", test_graphs::createValidConvFwdBiasActivGraph());
 
@@ -537,6 +597,8 @@ std::vector<CorpusGraph> corpusGraphs()
     add("rmsnorm forward", test_graphs::createValidRMSNormGraph());
     add("rmsnorm forward + activation", test_graphs::createValidRMSNormActivationGraph());
     add("rmsnorm backward", test_graphs::createValidRMSNormBwdGraph());
+    add("rmsnorm backward + activation backward",
+        test_graphs::createValidRMSNormBwdActivationGraph());
     add("resample forward", test_graphs::createValidResampleFwdGraph());
     add("resample backward", test_graphs::createValidResampleBwdGraph());
     add("prelu forward (composed pointwise)", buildPreluGraph(false));
@@ -957,8 +1019,10 @@ TEST_F(TestLazyShippedEngineSelection, TheOperationGateAdmitsWhatEveryShippedEng
 // RFC 0028 § 2.1 and § 6: a shipped `"only"` engine is never asked about a corpus graph that
 // holds its family beside another one (a fused graph of its family), so such a graph completes
 // nothing of it, on any claimed architecture; and a corpus graph of its family alone is asked
-// and admitted on at least one. Covers every shipped engine whose `operations_match` is
-// `"only"`, read from its record rather than named here.
+// and admitted on at least one. The corpus must hold both a fused graph of its family and a
+// graph of its family alone for every such engine; an engine that lacks either fails. Covers
+// every shipped engine whose `operations_match` is `"only"`, read from its record rather than
+// named here.
 TEST_F(TestLazyShippedEngineSelection, EveryShippedOnlyEngineSkipsFusedGraphsAndServesItsOwnFamily)
 {
     const auto setup = shippedSetup();
@@ -1011,8 +1075,8 @@ TEST_F(TestLazyShippedEngineSelection, EveryShippedOnlyEngineSkipsFusedGraphsAnd
         }
         if(fused.empty())
         {
-            std::cout << "not checked for '" << record.name
-                      << "': the corpus holds no fused graph of its family\n";
+            ADD_FAILURE() << "the corpus holds no fused graph of this engine's family";
+            continue;
         }
 
         bool admitted = false;
