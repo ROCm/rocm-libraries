@@ -72,6 +72,7 @@ from kernels.common._attention_tiled_shared import (
     fast_paged_kv_blocks,
     mfma_32x32_c_col,
     mfma_32x32_c_row,
+    mfma_32x32_c_row_elem_offset,
 )
 
 from rocke.core.ir import (
@@ -131,17 +132,6 @@ _ASYNC_DMA_WAVE_SLAB_BYTES = 64 * attn_arch_caps("gfx950").max_lds_dma_dwords * 
 _KQ_PAD_SLAB_HALVES = _ASYNC_DMA_WAVE_SLAB_BYTES // 2
 
 
-def _mfma_32x32_c_row_elem_offset(elem_idx: int) -> int:
-    """Lane-invariant MFMA-local output row offset for ``32x32x16`` C element ``elem_idx`` (0..15).
-
-    Matches ``mfma_32x32_c_row(b, lane, elem_idx) - mfma_32x32_c_row(b, lane, 0)``,
-    whose lane-varying form moved to ``kernels/common/_attention_tiled_shared.py``.
-    """
-    if not (0 <= elem_idx < 16):
-        raise ValueError(f"mfma_32x32x16 elem_idx must be 0..15, got {elem_idx}")
-    return (elem_idx // 4) * 8 + (elem_idx % 4)
-
-
 # Backwards-compatible aliases. The 3D tiled kernel currently imports these
 # from this module; once that import is removed in a follow-up these aliases
 # can go away too. Promoted helpers live in ``rocke.helpers.attention``.
@@ -151,8 +141,12 @@ def _mfma_32x32_c_row_elem_offset(elem_idx: int) -> int:
 # arch-independent, so it does not belong in a per-arch kernel module. The
 # aliases stay because in-flight branches still import them from here, and
 # their C counterparts stay exported so the move costs no caller a rebuild.
+#
+# ``_mfma_32x32_c_row_elem_offset`` follows them for the same reason: it is
+# defined as that row helper's delta, so it is arch-independent too.
 _mfma_32x32_c_row = mfma_32x32_c_row
 _mfma_32x32_c_col = mfma_32x32_c_col
+_mfma_32x32_c_row_elem_offset = mfma_32x32_c_row_elem_offset
 _apply_softcap = apply_softcap_log2
 _binary_search_seq_idx = binary_search_seq_idx
 _mfma_16x16x16 = mfma_16x16x16_for_dtype
