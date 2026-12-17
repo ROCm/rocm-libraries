@@ -2987,6 +2987,42 @@ def test_native_nchw_wgrad_batch_split_is_atomic_only():
     assert dks.nchw_batch_chunks(variant, huge, knobs, _ARCH, 64) is None
 
 
+def test_native_nchw_wgrad_batch_chunks_have_launch_values():
+    """Each wgrad chunk launches with its own image window of dY and X (the
+    pointers advance by whole images, the sizes cover the chunk's images)
+    and the one dW; a plain-store kernel or a row that fits has no chunks."""
+    variant, knobs = "direct_nchw_wgrad", {"lds_pad": 0, "stage_group": 4}
+    big = _problem(
+        N=8, H=768, W=768, KH=3, KW=3, PAD=1, groups=1, cpg=256, kpg=256, dtype="bf16"
+    )
+    chunks = dks.nchw_batch_chunks(variant, big, knobs, _ARCH, 64)
+    launches = dks.nchw_wgrad_chunk_launches(
+        big, knobs, _ARCH, 64, 0x1000, 0x2000, 0x3000, 1
+    )
+    assert [spec.problem.N for spec, _ in launches] == chunks
+    img = 2 * 256 * 768 * 768  # X and dY images are the same size here
+    n0 = 0
+    for spec, values in launches:
+        n = spec.problem.N
+        assert spec.atomic
+        assert (values["dY"], values["X"], values["dW"]) == (
+            0x1000 + n0 * img,
+            0x2000 + n0 * img,
+            0x3000,
+        )
+        assert (values["dY_bytes"], values["X_bytes"], values["N"]) == (
+            n * img,
+            n * img,
+            n,
+        )
+        n0 += n
+    assert n0 == big.N
+    store = dict(knobs, atomic=False)
+    assert dks.nchw_wgrad_chunk_launches(big, store, _ARCH, 64, 1, 2, 3, 1) is None
+    fits = replace(big, N=2)
+    assert dks.nchw_wgrad_chunk_launches(fits, knobs, _ARCH, 64, 1, 2, 3, 1) is None
+
+
 def _off_runs(problem) -> tuple:
     """(W, Wo) not whole 8-element runs: what the native-NCHW w_tail serve."""
     return problem.W % 8 != 0, problem.Wo % 8 != 0

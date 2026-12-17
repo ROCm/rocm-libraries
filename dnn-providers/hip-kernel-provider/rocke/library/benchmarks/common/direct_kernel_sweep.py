@@ -1004,7 +1004,8 @@ def nchw_batch_chunks(
     the kernel cannot take the problem in pieces either.
 
     Wgrad: only the atomic kernels (:func:`nchw_batch_chunk_refusal`); every
-    chunk adds its partial sums into the one caller-zeroed dW.
+    chunk adds its partial sums into the one caller-zeroed dW
+    (:func:`nchw_wgrad_chunk_launches` gives each chunk's launch values).
 
     The kernels bake no extent (the shape-invariance tests), so the one cached
     binary serves every chunk; the images are independent, so the batch is
@@ -1034,6 +1035,56 @@ def nchw_batch_chunks(
     n_steps = -(-problem.N // per_launch)
     base, extra = divmod(problem.N, n_steps)
     return [base + (i < extra) for i in range(n_steps)]
+
+
+def nchw_wgrad_chunk_launches(
+    problem,
+    knobs: dict,
+    arch: str,
+    wave_size: int,
+    dY_ptr: int,
+    X_ptr: int,
+    dW_ptr: int,
+    split: int,
+) -> Optional[List[Tuple[object, dict]]]:
+    """The launches of a native-NCHW wgrad problem run as batch chunks (see
+    :func:`nchw_batch_chunks`), or None when it has no chunking.
+
+    The wgrad binary takes its own kernargs, not the direct-conv block a
+    :class:`DirectStep` binds, so a chunk is ``(spec, values)``: the spec of
+    the chunk's problem and its launch values
+    (:func:`~kernels.common.conv_direct_nchw_wgrad.direct_nchw_wgrad_launch_values`),
+    the ``dY`` and ``X`` pointers and sizes being the chunk's image window of
+    the whole tensors. Every chunk adds its partial sums into the one dW at
+    ``dW_ptr``, which the caller zeroes once; launch each with
+    ``spec.launch_grid(split)``.
+    """
+    from kernels.common.conv_direct_nchw_wgrad import direct_nchw_wgrad_launch_values
+
+    chunks = nchw_batch_chunks(DIRECT_NCHW_WGRAD, problem, knobs, arch, wave_size)
+    if chunks is None:
+        return None
+    x_img, dy_img = _image_bytes(problem)
+    launches = []
+    n0 = 0
+    for n in chunks:
+        spec, why = direct_spec_for_problem(
+            DIRECT_NCHW_WGRAD, replace(problem, N=n), knobs, arch, wave_size
+        )
+        if spec is None:  # nchw_batch_chunks validated every chunk size
+            raise ValueError(why)
+        values = direct_nchw_wgrad_launch_values(
+            spec,
+            dY_ptr + n0 * dy_img,
+            X_ptr + n0 * x_img,
+            dW_ptr,
+            n * dy_img,
+            n * x_img,
+            split,
+        )
+        launches.append((spec, values))
+        n0 += n
+    return launches
 
 
 def _nchw_batch_split_plan(
