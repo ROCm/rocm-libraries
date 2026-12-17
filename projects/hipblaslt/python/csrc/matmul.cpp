@@ -386,6 +386,51 @@ namespace hipblaslt_py
                                       .c_str());
         }
     }
+
+    void check_pointer_mode(const MatmulDesc& desc, const char* caller)
+    {
+        if(desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_POINTER_MODE)
+           != HIPBLASLT_POINTER_MODE_HOST)
+            throw nb::value_error((std::string(caller)
+                                   + ": alpha and beta are Python numbers, so POINTER_MODE must "
+                                     "be HOST")
+                                      .c_str());
+    }
+
+    // op(A) is m x k, op(B) is k x n, and C and D are m x n, with m and n from D.
+    void check_dimensions(const MatmulDesc&   desc,
+                          const MatrixLayout& la,
+                          const MatrixLayout& lb,
+                          const MatrixLayout& lc,
+                          const MatrixLayout& ld)
+    {
+        auto dims = [](const MatrixLayout& l) {
+            return std::make_pair(layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS),
+                                  layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS));
+        };
+        auto op = [](std::pair<uint64_t, uint64_t> rc, int32_t trans) {
+            return trans == HIPBLAS_OP_N ? rc : std::make_pair(rc.second, rc.first);
+        };
+        auto text = [](std::pair<uint64_t, uint64_t> rc) {
+            return std::to_string(rc.first) + "x" + std::to_string(rc.second);
+        };
+        auto [m, n] = dims(ld);
+        auto     a  = op(dims(la), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA));
+        auto     b  = op(dims(lb), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB));
+        auto     c  = dims(lc);
+        uint64_t k  = a.second;
+        if(a.first != m)
+            throw nb::value_error(
+                ("matmul: op(A) is " + text(a) + ", but D has " + std::to_string(m) + " rows")
+                    .c_str());
+        if(b != std::make_pair(k, n))
+            throw nb::value_error(
+                ("matmul: op(B) is " + text(b) + ", but op(A) and D make it " + text({k, n}))
+                    .c_str());
+        if(c != std::make_pair(m, n))
+            throw nb::value_error(
+                ("matmul: C is " + text(c) + ", but D is " + text({m, n})).c_str());
+    }
 } // namespace hipblaslt_py
 
 namespace
@@ -553,41 +598,6 @@ namespace
                     .c_str());
     }
 
-    // op(A) is m x k, op(B) is k x n, and C and D are m x n, with m and n from D.
-    void check_dimensions(const MatmulDesc&   desc,
-                          const MatrixLayout& la,
-                          const MatrixLayout& lb,
-                          const MatrixLayout& lc,
-                          const MatrixLayout& ld)
-    {
-        auto dims = [](const MatrixLayout& l) {
-            return std::make_pair(layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS),
-                                  layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS));
-        };
-        auto op = [](std::pair<uint64_t, uint64_t> rc, int32_t trans) {
-            return trans == HIPBLAS_OP_N ? rc : std::make_pair(rc.second, rc.first);
-        };
-        auto text = [](std::pair<uint64_t, uint64_t> rc) {
-            return std::to_string(rc.first) + "x" + std::to_string(rc.second);
-        };
-        auto [m, n] = dims(ld);
-        auto     a  = op(dims(la), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA));
-        auto     b  = op(dims(lb), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB));
-        auto     c  = dims(lc);
-        uint64_t k  = a.second;
-        if(a.first != m)
-            throw nb::value_error(
-                ("matmul: op(A) is " + text(a) + ", but D has " + std::to_string(m) + " rows")
-                    .c_str());
-        if(b != std::make_pair(k, n))
-            throw nb::value_error(
-                ("matmul: op(B) is " + text(b) + ", but op(A) and D make it " + text({k, n}))
-                    .c_str());
-        if(c != std::make_pair(m, n))
-            throw nb::value_error(
-                ("matmul: C is " + text(c) + ", but D is " + text({m, n})).c_str());
-    }
-
     // The GEMM writes D and the workspace while it still reads A, B and C, so a buffer it writes
     // can't be one it reads. C and D can be one buffer, but only with one layout: otherwise a
     // batch can overwrite C that another batch still reads.
@@ -661,10 +671,7 @@ namespace
         auto held = lock_all(mutexes);
 
         // The checks run with the GIL and every lock held.
-        if(desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_POINTER_MODE)
-           != HIPBLASLT_POINTER_MODE_HOST)
-            throw nb::value_error(
-                "matmul: alpha and beta are Python numbers, so POINTER_MODE must be HOST");
+        check_pointer_mode(desc, "matmul");
         check_operand(a, la, "A");
         check_operand(b, lb, "B");
         check_operand(c, lc, "C");
@@ -717,6 +724,13 @@ namespace
                 "ROW-order operands, for example); use one heuristic() recommends");
         else
             check_status(status, "hipblaslt_ext::matmulIsAlgoSupported");
+        // With fixed-point emulation, the heuristic reports the emulation's workspace, which can be
+        // more than the native kernel's that matmulIsAlgoSupported reports; a smaller buffer
+        // would make the launch fall back to the native kernel.
+        if(result.algo.heuristic_rank
+           && (desc.compute_type() == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT
+               || desc.compute_type() == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT))
+            need = std::max(need, result.workspace_size);
         // In the two fallbacks above, nothing has checked this solution at these sizes.
         if(now && status != HIPBLAS_STATUS_SUCCESS)
             check_problem(*result.problem, *now, true);

@@ -85,6 +85,21 @@ def test_a_missing_function_in_an_older_library_is_explained():
     )
 
 
+def test_a_missing_hip_function_isnt_blamed_on_hipblaslt():
+    # Only a missing hipBLASLt symbol means an older libhipblaslt; any other keeps its own error.
+    info = hipblaslt._loader.LoadInfo("/r/lib/libhipblaslt.so.1", "rocm-sdk", True)
+    err = ImportError("/x/_core.so: undefined symbol: hipStreamSynchronize")
+    assert hipblaslt._loader.explain_core_import_error(err, info) is None
+    # Windows doesn't name the function, so the message names both likely libraries.
+    err = hipblaslt._loader.explain_core_import_error(
+        ImportError(
+            "DLL load failed while importing _core: The specified procedure could not be found."
+        ),
+        info,
+    )
+    assert "or else the HIP runtime" in str(err)
+
+
 def test_uid_zero_names_no_solution():
     with pytest.raises(ValueError, match="UID 0"):
         hipblaslt.find_algo_by_uid(None, 0, None, None, None, None, None)
@@ -463,3 +478,39 @@ def test_a_solution_without_a_catalog_index_says_so(handle):
         assert r.algo.solution_index < 0
         with pytest.raises(ValueError, match="no catalog index"):
             c.ext.get_index_from_algo(r.algo)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("change", ["pointer-mode", "b-shape"])
+def test_the_support_check_refuses_what_matmul_would(handle, change):
+    # hipBLASLt's check said 0 bytes for both; matmul() then refused the solution it approved.
+    p = Problem(np.float16, 64, 64, 64, seed=1)
+    (r,) = _supported(handle, p, _listed(handle, p), 1)
+    if change == "pointer-mode":
+        p.desc.set_attribute(
+            c.MatmulDescAttr.POINTER_MODE, c.PointerMode.ALPHA_DEVICE_VECTOR_BETA_HOST
+        )
+        match = "POINTER_MODE must be HOST"
+    else:
+        p.lb = c.MatrixLayout(p.t, 64, 1, 64)
+        match = r"op\(B\) is 64x1"
+    with pytest.raises(ValueError, match=match):
+        c.ext.matmul_is_algo_supported(
+            handle, p.desc, 1.0, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
+        )
+    assert r.algo.checked_workspace is None
+
+
+@pytest.mark.gpu
+def test_a_failed_check_clears_the_recorded_workspace(handle):
+    # A ROW-order A makes hipBLASLt's check raise NOT_SUPPORTED; the answer recorded for the
+    # column-major problem mustn't survive it.
+    p = Problem(np.float16, 64, 64, 64, seed=1)
+    (r,) = _supported(handle, p, _listed(handle, p), 1)
+    assert r.algo.checked_workspace is not None
+    p.la.set_attribute(c.MatrixLayoutAttr.ORDER, c.Order.ROW)
+    with pytest.raises(hipblaslt.HipblasLtError, match="NOT_SUPPORTED"):
+        c.ext.matmul_is_algo_supported(
+            handle, p.desc, 1.0, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
+        )
+    assert r.algo.checked_workspace is None

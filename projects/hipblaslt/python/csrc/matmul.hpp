@@ -67,6 +67,16 @@ namespace hipblaslt_py
         }
     };
 
+    // Raise unless alpha and beta are read from the host, as Python numbers have to be.
+    void check_pointer_mode(const MatmulDesc& desc, const char* caller);
+
+    // Raise unless op(A), op(B), C and D agree on m, n and k.
+    void check_dimensions(const MatmulDesc&   desc,
+                          const MatrixLayout& la,
+                          const MatrixLayout& lb,
+                          const MatrixLayout& lc,
+                          const MatrixLayout& ld);
+
     // Raise unless the descriptor's scale type is the one its compute type reads alpha and beta
     // as.
     void check_scale_type(const MatmulDesc& desc, const char* caller);

@@ -92,7 +92,11 @@ namespace
                                                    Algo&         algo)
     {
         const char* caller = "matmul_is_algo_supported";
+        // Any answer from an earlier problem stops applying, whatever happens here.
+        algo.checked_workspace.reset();
         check_scale_type(desc, caller);
+        check_pointer_mode(desc, caller);
+        check_dimensions(desc, a, b, c, d);
         Scalar alpha_s   = scalar(alpha, desc.scale_type(), "alpha", caller);
         Scalar beta_s    = scalar(beta, desc.scale_type(), "beta", caller);
         size_t workspace = 0;
@@ -107,10 +111,7 @@ namespace
                                                            algo.algo,
                                                            workspace);
         if(status == HIPBLAS_STATUS_INVALID_VALUE)
-        {
-            algo.checked_workspace.reset();
             return std::nullopt;
-        }
         check_status(status, "hipblaslt_ext::matmulIsAlgoSupported");
         algo.checked_workspace = workspace;
         return workspace;

@@ -1137,15 +1137,29 @@ def explain_core_import_error(
     it needs, which means that library is older than the one the bindings were built against.
     None for any other import error."""
     text = str(error)
-    missing = "undefined symbol" in text or "procedure could not be found" in text
-    if not missing:
-        return None
-    return HipblasLtLoadError(
-        f"hipblaslt._core needs a function that the loaded libhipblaslt ({info.path}, from "
-        f"{info.source}) doesn't have, so that library is older than the hipBLASLt these "
-        f"bindings were built against. Load that one, or rebuild the bindings against this "
-        f"ROCm. ({text})"
+    symbol = (
+        text.split("undefined symbol:", 1)[1].split()[0]
+        if "undefined symbol:" in text
+        else None
     )
+    if symbol is not None:
+        if "hipblaslt" not in symbol.lower():
+            return None  # another library's function: the original error says which
+        return HipblasLtLoadError(
+            f"hipblaslt._core needs a function that the loaded libhipblaslt ({info.path}, from "
+            f"{info.source}) doesn't have, so that library is older than the hipBLASLt these "
+            f"bindings were built against. Load that one, or rebuild the bindings against this "
+            f"ROCm. ({text})"
+        )
+    if "procedure could not be found" in text:
+        # Windows doesn't name the function, so this can't tell whose it is.
+        return HipblasLtLoadError(
+            f"hipblaslt._core needs a function that one of the libraries it loads doesn't have. "
+            f"The likely one is the loaded libhipblaslt ({info.path}, from {info.source}), older "
+            f"than the hipBLASLt these bindings were built against, or else the HIP runtime. "
+            f"({text})"
+        )
+    return None
 
 
 def check_after_import(

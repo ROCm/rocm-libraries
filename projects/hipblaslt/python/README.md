@@ -123,6 +123,8 @@ with hb.Handle() as handle:
         workspace = hb.ext.matmul_is_algo_supported(handle, desc, 1.0, lb, la, 0.0, ld, ld, pick.algo)
         if workspace is not None:
             break
+    else:
+        raise RuntimeError("every solution that fits this problem is one the heuristic offers")
     print(len(listed), "solutions; running", pick.algo)
 
     saved = hipblaslt.format_uid(pick.algo.solution_uid)  # for example "0uR2wCMAxx2r"
