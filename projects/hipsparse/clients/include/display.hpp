@@ -42,6 +42,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -650,12 +651,18 @@ inline void display_benchmark_columns(std::ostream&            legend,
     print(columns.types);
 }
 
+// Some test drivers return early (e.g. on a zero pivot). Distinguish that
+// from a completed benchmark whose measured duration rounds to zero.
+inline thread_local size_t hipsparse_timing_count = 0;
+
 template <typename S, typename... Ts>
 inline void display_timing_info_impl(const benchmark_columns& columns, S name, Ts... ts)
 {
     double results[3]{};
     display_timing_info_grab_results(results, name, ts...);
-    hipsparse_record_timing(results[0], results[1], results[2]);
+    if(hipsparse_record_timing(results[0], results[1], results[2]) != HIPSPARSE_STATUS_SUCCESS)
+        throw std::runtime_error("Failed to record benchmark timing");
+    ++hipsparse_timing_count;
 
     const bool params_only = display_timing_info_is_stdout_disabled();
     int        max_label   = 0;
@@ -684,19 +691,29 @@ inline void display_timing_info_main(Ts... args)
 }
 
 template <typename... Ts>
-inline void display_timing_info_with_parameters(const Arguments&                        arg,
-                                                const hipsparse_parameters::routine&    routine,
-                                                std::initializer_list<benchmark_column> resolved,
-                                                Ts... measurements)
+inline void display_timing_info_with_verification(const Arguments&                        arg,
+                                                  bool                                    verified,
+                                                  const hipsparse_parameters::routine&    routine,
+                                                  std::initializer_list<benchmark_column> resolved,
+                                                  Ts... measurements)
 {
     display_timing_info_impl(benchmark_columns(arg, routine, resolved),
                              measurements...,
                              display_key_t::iters,
                              arg.iters,
                              display_key_t::verified,
-                             arg.unit_check ? "yes" : "no",
+                             !arg.unit_check ? "no" : (verified ? "yes" : "skipped"),
                              display_key_t::function,
                              arg.function);
+}
+
+template <typename... Ts>
+inline void display_timing_info_with_parameters(const Arguments&                        arg,
+                                                const hipsparse_parameters::routine&    routine,
+                                                std::initializer_list<benchmark_column> resolved,
+                                                Ts... measurements)
+{
+    display_timing_info_with_verification(arg, arg.unit_check, routine, resolved, measurements...);
 }
 
 inline void hipsparse_get_matrixname(const char* f, char* name)

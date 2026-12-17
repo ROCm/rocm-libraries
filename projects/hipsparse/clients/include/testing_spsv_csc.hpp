@@ -186,7 +186,8 @@ void testing_spsv_csc(Arguments argus)
 
     if(m != n)
     {
-        // Skip non-square matrices
+        if(argus.timing)
+            throw std::invalid_argument("Triangular solve requires a square matrix");
         return;
     }
 
@@ -263,6 +264,7 @@ void testing_spsv_csc(Arguments argus)
     CHECK_HIPSPARSE_ERROR(
         hipsparseSpSV_analysis(handle, transA, d_alpha, A, x, y2, typeT, alg, descr, buffer));
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // HIPSPARSE pointer mode host
@@ -325,6 +327,7 @@ void testing_spsv_csc(Arguments argus)
         {
             CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_1.data()));
             CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_2.data()));
+            verified = true;
         }
     }
 
@@ -360,17 +363,18 @@ void testing_spsv_csc(Arguments argus)
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
         namespace p = hipsparse_parameters;
-        display_timing_info_with_parameters(argus,
-                                            p::cscsv,
-                                            {{p::M, m}, {p::N, n}, {p::alpha, h_alpha}},
-                                            display_key_t::nnz,
-                                            nnz,
-                                            display_key_t::gflops,
-                                            gpu_gflops,
-                                            display_key_t::bandwidth,
-                                            gpu_gbyte,
-                                            display_key_t::time_ms,
-                                            get_gpu_time_msec(gpu_time_used));
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::cscsv,
+                                              {{p::M, m}, {p::N, n}, {p::alpha, h_alpha}},
+                                              display_key_t::nnz,
+                                              nnz,
+                                              display_key_t::gflops,
+                                              gpu_gflops,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

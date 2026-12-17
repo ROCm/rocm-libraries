@@ -171,7 +171,16 @@ void testing_csr2hyb(Arguments argus)
         hipMemcpy(dcsr_col_ind, hcsr_col_ind.data(), sizeof(int) * nnz, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dcsr_val, hcsr_val.data(), sizeof(T) * nnz, hipMemcpyHostToDevice));
 
-    auto check_invalid_width = [&]() {
+    const int64_t width_limit         = (2 * static_cast<int64_t>(nnz) - 1) / m + 1;
+    auto          check_invalid_width = [&](int width) {
+        if(argus.timing)
+        {
+            const char* partition = part == HIPSPARSE_HYB_PARTITION_USER ? "USER" : "MAX";
+            throw std::invalid_argument(
+                std::string("csr2hyb: invalid ELL width ") + std::to_string(width) + " for "
+                + partition + " partition; expected 0 to " + std::to_string(width_limit));
+        }
+
         const auto status = hipsparseXcsr2hyb(
             handle, m, n, descr, dcsr_val, dcsr_row_ptr, dcsr_col_ind, hyb, user_ell_width, part);
         if(status != HIPSPARSE_STATUS_INVALID_VALUE)
@@ -193,10 +202,9 @@ void testing_csr2hyb(Arguments argus)
         }
 
         // Test invalid user_ell_width
-        int64_t max_allowed_ell_nnz_per_row = (2 * static_cast<int64_t>(nnz) - 1) / m + 1;
-        if(user_ell_width < 0 || user_ell_width > max_allowed_ell_nnz_per_row)
+        if(user_ell_width < 0 || user_ell_width > width_limit)
         {
-            check_invalid_width();
+            check_invalid_width(user_ell_width);
             return;
         }
     }
@@ -211,10 +219,9 @@ void testing_csr2hyb(Arguments argus)
             ell_max_width = std::max(hcsr_row_ptr[i + 1] - hcsr_row_ptr[i], ell_max_width);
         }
 
-        int64_t width_limit = (2 * static_cast<int64_t>(nnz) - 1) / m + 1;
         if(ell_max_width > width_limit)
         {
-            check_invalid_width();
+            check_invalid_width(ell_max_width);
             return;
         }
     }

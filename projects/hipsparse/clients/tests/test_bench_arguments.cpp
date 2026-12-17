@@ -113,6 +113,41 @@ namespace
         }
     };
 
+    TEST_P(bench_arguments, solver_dimensions)
+    {
+        for(const char* f :
+            {"gtsv2", "gtsv2_nopivot", "gtsv2_strided_batch", "gtsv_interleaved_batch"})
+        {
+            expect_invalid_value(f, "--sizem", "1");
+            parse({"-f", f, "-m", "2"});
+        }
+        expect_invalid_value("gpsv_interleaved_batch", "--sizem", "2");
+        parse({"-f", "gpsv_interleaved_batch", "-m", "3"});
+
+        for(const char* f : {"csrsv", "cscsv", "coosm", "csrsm", "cscsm"})
+        {
+            SCOPED_TRACE(f);
+            EXPECT_THROW(parse({"-f", f, "-m", "128", "-n", "64"}), std::invalid_argument);
+            parse({"-f", f, "-m", "64", "-n", "64"});
+        }
+    }
+
+    TEST_P(bench_arguments, sell_slice_uses_matrix_rows)
+    {
+        EXPECT_THROW(parse({"-f", "sellmv", "-m", "128", "--slice_size", "256"}),
+                     std::invalid_argument);
+        parse({"-f", "sellmv", "-m", "128", "--slice_size", "128"});
+        parse({"-f", "sellmv", "--file", "A.bin", "--slice_size", "256"});
+    }
+
+    TEST_P(bench_arguments, transposed_csrmv_bandwidth)
+    {
+        // A is 64 x 128. Transposition swaps the vector sizes, not the CSR offsets.
+        const auto bytes
+            = csrmv_gbyte_count<hipsparseFloat16, hipsparseFloat16, float>(64, 64, 128, 256, true);
+        EXPECT_DOUBLE_EQ(bytes, (65 * 4 + 256 * (4 + 2) + 64 * 2 + 128 * 4 * 2) / 1e9);
+    }
+
     TEST_P(bench_arguments, throughput_at_timer_resolution)
     {
         for(double count : {0.0, 1.0})

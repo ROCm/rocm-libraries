@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -126,11 +126,11 @@ int read_mtx_matrix(const char*          filename,
         }
     }
 
-    // Read dimensions
+    // CSR allocation and output both use nrow + 1 signed row pointers.
     int snnz = 0;
 
-    if(sscanf(line, "%d %d %d", &nrow, &ncol, &snnz) != 3 || nrow < 0 || ncol < 0 || snnz < 0
-       || (symm && nrow != ncol))
+    if(sscanf(line, "%d %d %d", &nrow, &ncol, &snnz) != 3 || nrow < 0 || nrow == INT_MAX || ncol < 0
+       || snnz < 0 || (symm && nrow != ncol))
     {
         fclose(f);
         return -1;

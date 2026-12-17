@@ -179,8 +179,8 @@ void testing_spmv_coo(Arguments argus)
     srand(12345ULL);
 
     I nnz;
-    CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hrow_ptr, hcol_ind, hval, idx_base));
+    CHECK_GENERATE_MATRIX_ERROR(generate_csr_matrix(
+        filename, m, n, nnz, hrow_ptr, hcol_ind, hval, idx_base, HIPSPARSE_ACTION_SYMBOLIC));
 
     // Redefine sparse matrix values
     hipsparseInit<A>(hval, hval.size(), 1);

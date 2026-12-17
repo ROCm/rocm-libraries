@@ -53,6 +53,7 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
     // Validate every expanded command before any sample selects a device or runs.
     int                sample_argc;
     std::vector<char*> args(m_initial_argc);
+    std::vector<int>   device_ids(nsamples);
     for(int isample = 0; isample < nsamples; ++isample)
     {
         char** sample_argv = args.data();
@@ -61,6 +62,26 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
         const auto      status = check.preflight(sample_argc, sample_argv);
         if(status != HIPSPARSE_STATUS_SUCCESS)
             return status;
+        device_ids[isample] = check.get_device_id();
+    }
+
+    // Defer HIP initialization until all host-only checks have passed.
+    int        device_count;
+    hipError_t err = hipGetDeviceCount(&device_count);
+    if(err != hipSuccess)
+    {
+        std::cerr << "hipsparse_bench error: cannot get device count: " << hipGetErrorString(err)
+                  << std::endl;
+        return HIPSPARSE_STATUS_INTERNAL_ERROR;
+    }
+    for(int device_id : device_ids)
+    {
+        if(device_id < 0 || device_id >= device_count)
+        {
+            std::cerr << "Invalid device ID " << device_id << " (" << device_count
+                      << " devices available)" << std::endl;
+            return HIPSPARSE_STATUS_INVALID_VALUE;
+        }
     }
 
     if(is_stdout_disabled())
@@ -230,8 +251,8 @@ hipsparseStatus_t hipsparse_bench_app::export_file()
 
     std::ofstream out(ofilename);
 
-    int   sample_argc;
-    char* sample_argv[64];
+    int                sample_argc;
+    std::vector<char*> sample_argv(m_initial_argc);
 
     hipsparseStatus_t status;
 
@@ -262,15 +283,15 @@ hipsparseStatus_t hipsparse_bench_app::export_file()
 
     for(size_t isample = 0; isample < nsamples; ++isample)
     {
-        this->m_bench_cmdlines.get(isample, sample_argc, sample_argv);
+        this->m_bench_cmdlines.get(isample, sample_argc, sample_argv.data());
 
-        this->define_case_json(out, isample, sample_argc, sample_argv);
+        this->define_case_json(out, isample, sample_argc, sample_argv.data());
         out << "{ ";
         {
             this->export_item(out, this->m_bench_timing[isample]);
         }
         out << " }";
-        this->close_case_json(out, isample, sample_argc, sample_argv);
+        this->close_case_json(out, isample, sample_argc, sample_argv.data());
     }
 
     //
@@ -354,7 +375,7 @@ hipsparseStatus_t hipsparse_bench_app::define_results_json(std::ostream& out)
     out << "\"," << std::endl;
 
     const size_t option_index_x = this->m_bench_cmdlines.get_option_index_x();
-    out << std::endl << "\"xargs\": \[";
+    out << std::endl << "\"xargs\": [";
     for(int j = 0; j < this->m_bench_cmdlines.get_option_nargs(option_index_x); ++j)
     {
         auto arg = this->m_bench_cmdlines.get_option_arg(option_index_x, j);
@@ -382,71 +403,29 @@ hipsparseStatus_t hipsparse_bench_app::define_results_json(std::ostream& out)
         }
     }
 
-    const int num_y_options = y_options_index.size();
-    if(num_y_options > 0)
-    {
-        std::vector<std::vector<int>> indices(num_y_options);
-        for(int k = 0; k < num_y_options; ++k)
-        {
-            indices[k].resize(y_options_size[k], 0);
-        }
-    }
-
-    int nplots = this->m_bench_cmdlines.get_nsamples()
-                 / this->m_bench_cmdlines.get_option_nargs(option_index_x);
-    std::vector<std::string> plot_titles(nplots);
-    if(plot_titles.size() == 1)
-    {
-        plot_titles.push_back("");
-    }
-    else
-    {
-        int  n        = y_options_size[0];
-        auto argname0 = this->m_bench_cmdlines.get_option_name(y_options_index[0]);
-        for(int iplot = 0; iplot < nplots; ++iplot)
-        {
-            std::string title("");
-            int         p = n;
-
-            {
-                int  jref = iplot % p;
-                auto arg0 = this->m_bench_cmdlines.get_option_arg(y_options_index[0], jref);
-                if(argname0[1] == '-')
-                {
-                    title += std::string(argname0 + 2) + std::string("=") + arg0;
-                }
-                else
-                {
-                    title += std::string(argname0 + 1) + std::string("=") + arg0;
-                }
-            }
-
-            for(int k = 1; k < num_y_options; ++k)
-            {
-                int kref = iplot / p;
-                p *= this->m_bench_cmdlines.get_option_nargs(y_options_index[k]);
-                auto arg     = this->m_bench_cmdlines.get_option_arg(y_options_index[k], kref);
-                auto argname = this->m_bench_cmdlines.get_option_name(y_options_index[k]);
-                if(argname[1] == '-')
-                {
-                    title += std::string(",") + std::string(argname + 2) + std::string("=") + arg;
-                }
-                else
-                {
-                    title += std::string(",") + std::string(argname + 1) + std::string("=") + arg;
-                }
-            }
-            plot_titles[iplot] = title;
-        }
-    }
+    // Match expand(): X varies fastest, then each Y option in command-line order.
+    const int nplots = this->m_bench_cmdlines.get_nsamples()
+                       / this->m_bench_cmdlines.get_option_nargs(option_index_x);
     out << "[";
+    for(int iplot = 0; iplot < nplots; ++iplot)
     {
-        out << "\"" << plot_titles[0] << "\"";
-        for(int iplot = 1; iplot < nplots; ++iplot)
-            out << ", \"" << plot_titles[iplot] << "\"";
+        if(iplot > 0)
+            out << ", ";
+        out << "\"";
+        int p = 1;
+        for(size_t k = 0; k < y_options_index.size(); ++k)
+        {
+            const int kref = (iplot / p) % y_options_size[k];
+            p *= y_options_size[k];
+            const auto argname = this->m_bench_cmdlines.get_option_name(y_options_index[k]);
+            const auto arg     = this->m_bench_cmdlines.get_option_arg(y_options_index[k], kref);
+            if(k > 0)
+                out << ",";
+            out << (argname + (argname[1] == '-' ? 2 : 1)) << "=" << arg;
+        }
+        out << "\"";
     }
     out << "]," << std::endl << std::endl;
-    ;
     out << "\""
         << "results"
         << "\": [";

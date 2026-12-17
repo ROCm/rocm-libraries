@@ -8,11 +8,8 @@
 hipSPARSE documentation
 ********************************************************************
 
-hipSPARSE presents a common interface for
-supporting both :doc:`rocSPARSE <rocsparse:index>` and NVIDIA CUDA cuSPARSE as backends.
-It's a SPARSE marshalling library that provides basic linear algebra subroutines
-for sparse computation. hipSPARSE uses the :doc:`HIP <hip:index>` library and is implemented on top
-of the AMD ROCm runtime and toolchains and optimized for AMD discrete GPUs.
+hipSPARSE provides a C and C++ interface to :doc:`rocSPARSE <rocsparse:index>`
+for sparse linear algebra on AMD GPUs. It uses :doc:`HIP <hip:index>` and the ROCm runtime.
 
 For more information, see :doc:`What is hipSPARSE? <./what-is-hipsparse>`
 

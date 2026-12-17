@@ -23,6 +23,7 @@
 * ************************************************************************ */
 #include "hipsparse_routine.hpp"
 #include "hipsparse_type_dispatch.hpp"
+#include "display.hpp"
 #include "utility.hpp"
 
 constexpr const char* hipsparse_routine::s_routine_names[hipsparse_routine::num_routines];
@@ -524,6 +525,28 @@ hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg, dispatch_mod
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 
+#if defined(CUDART_VERSION)
+    if(arg.graph_test)
+    {
+        std::cerr << "--graph_test 1 is not supported on this backend for " << to_string()
+                  << std::endl;
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+    if((value == csrmm || value == csrsm || value == cscsm || value == coosm)
+       && arg.orderB != arg.orderC)
+    {
+        std::cerr << to_string() << " requires matching --orderB and --orderC on CUDA" << std::endl;
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+    if((value == cscmm || value == coomm)
+       && (arg.orderB != HIPSPARSE_ORDER_COL || arg.orderC != HIPSPARSE_ORDER_COL))
+    {
+        std::cerr << to_string() << " requires column-major --orderB 1 and --orderC 1 on CUDA"
+                  << std::endl;
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+#endif
+
     select_dispatch<void>::call_type call           = nullptr;
     bool                             matrix_product = false;
     switch(value)
@@ -587,7 +610,13 @@ bool hipsparse_routine::dispatch_call(const Arguments& arg, dispatch_mode mode) 
     // routine-specific restrictions below, without calling the GPU test.
     const auto invoke = [&](auto test) {
         if(mode == dispatch_mode::run)
+        {
+            const auto before = hipsparse_timing_count;
             test(arg);
+            if(hipsparse_timing_count == before)
+                throw std::runtime_error(std::string(to_string())
+                                         + " returned without recording a timing result");
+        }
         return true;
     };
 

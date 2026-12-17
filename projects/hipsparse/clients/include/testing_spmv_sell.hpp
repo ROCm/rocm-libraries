@@ -221,8 +221,20 @@ void testing_spmv_sell(Arguments argus)
     srand(12345ULL);
 
     I nnz;
-    CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hcsr_row_ptr, hcsr_col_ind, hcsr_val, idx_base));
+    CHECK_GENERATE_MATRIX_ERROR(generate_csr_matrix(filename,
+                                                    m,
+                                                    n,
+                                                    nnz,
+                                                    hcsr_row_ptr,
+                                                    hcsr_col_ind,
+                                                    hcsr_val,
+                                                    idx_base,
+                                                    HIPSPARSE_ACTION_SYMBOLIC));
+
+    // A file can replace the requested dimensions. Check before padding the slices.
+    if(slice_size > m)
+        throw std::invalid_argument("--slice_size exceeds the SELL matrix row count ("
+                                    + std::to_string(m) + ")");
 
     // Redefine sparse matrix values
     hipsparseInit<A>(hcsr_val, hcsr_val.size(), 1);

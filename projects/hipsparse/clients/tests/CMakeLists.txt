@@ -44,6 +44,7 @@ set(_hipsparse_test_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/hipsparse_gtest_main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../benchmarks/hipsparse_arguments_config.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_arguments.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_matrix_readers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_device_malloc.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_check_error.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_get_version.cpp")
@@ -102,7 +103,8 @@ set_target_properties(mtx2csr PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/clients"
 )
 
-foreach(case IN ITEMS rectangular_non_general missing_diagonal_hermitian)
+set(hipsparse_converter_cases rectangular_non_general missing_diagonal_hermitian row_pointer_count_overflow)
+foreach(case IN LISTS hipsparse_converter_cases)
     add_test(NAME hipsparse-mtx2csr-${case}
              COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_mtx2csr.py"
                      "$<TARGET_FILE:mtx2csr>" "ConverterTest.test_${case}")
@@ -193,6 +195,21 @@ else()
 endif()
 
 if(HIPSPARSE_CTEST_INSTALL_FILE)
+    rocm_install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/test_mtx2csr.py"
+                 DESTINATION "${CMAKE_INSTALL_BINDIR}/hipsparse" COMPONENT tests)
+    foreach(case IN LISTS hipsparse_converter_cases)
+        file(APPEND "${HIPSPARSE_CTEST_INSTALL_FILE}"
+            "add_test(hipsparse-mtx2csr-${case} python3 test_mtx2csr.py ../hipsparse_mtx2csr ConverterTest.test_${case})\n"
+            "set_tests_properties(hipsparse-mtx2csr-${case} PROPERTIES LABELS \"standard;pr\")\n")
+    endforeach()
+
+    # Benchmarks are a separate package; the tests package can be installed alone.
+    get_property(preflight_tests GLOBAL PROPERTY HIPSPARSE_INSTALLED_PREFLIGHT_TESTS)
+    if(preflight_tests)
+        file(APPEND "${HIPSPARSE_CTEST_INSTALL_FILE}"
+            "if(EXISTS \"../hipsparse-bench${CMAKE_EXECUTABLE_SUFFIX}\")\n"
+            "${preflight_tests}endif()\n")
+    endif()
     rocm_install(
       FILES "${HIPSPARSE_CTEST_INSTALL_FILE}"
       DESTINATION "${CMAKE_INSTALL_BINDIR}/hipsparse"

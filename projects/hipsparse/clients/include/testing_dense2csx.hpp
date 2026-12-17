@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -34,9 +34,9 @@
 #include "unit.hpp"
 #include "utility.hpp"
 
-#include <algorithm>
 #include <hipsparse.h>
 #include <string>
+#include <vector>
 
 using namespace hipsparse;
 using namespace hipsparse_test;
@@ -268,23 +268,30 @@ void testing_dense2csx(const Arguments& argus, FUNC& dense2csx)
                       (DIRA == HIPSPARSE_DIRECTION_ROW) ? d_csx_row_col_ptr : d_csx_col_row_ind,
                       (DIRA == HIPSPARSE_DIRECTION_ROW) ? d_csx_col_row_ind : d_csx_row_col_ptr));
 
-        void* buffer = malloc(std::max(sizeof(T), sizeof(int)) * std::max(DIMDIR + 1, nnz));
-
         // Transfer and check results.
-        CHECK_HIP_ERROR(hipMemcpy(buffer, d_csx_val, sizeof(T) * nnz, hipMemcpyDeviceToHost));
-        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, cpu_csx_val.data(), (T*)buffer));
-        CHECK_HIP_ERROR(
-            hipMemcpy(buffer, d_csx_col_row_ind, sizeof(int) * nnz, hipMemcpyDeviceToHost));
-        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, cpu_csx_col_row_ind.data(), (int*)buffer));
+        if(nnz > 0)
+        {
+            std::vector<T> h_csx_val(nnz);
+            CHECK_HIP_ERROR(
+                hipMemcpy(h_csx_val.data(), d_csx_val, sizeof(T) * nnz, hipMemcpyDeviceToHost));
+            CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, cpu_csx_val.data(), h_csx_val.data()));
 
-        CHECK_HIP_ERROR(hipMemcpy(
-            buffer, d_csx_row_col_ptr, sizeof(int) * (DIMDIR + 1), hipMemcpyDeviceToHost));
+            std::vector<int> h_csx_col_row_ind(nnz);
+            CHECK_HIP_ERROR(hipMemcpy(h_csx_col_row_ind.data(),
+                                      d_csx_col_row_ind,
+                                      sizeof(int) * nnz,
+                                      hipMemcpyDeviceToHost));
+            CHECK_UNIT_ERROR(unit_check_general(
+                1, nnz, 1, cpu_csx_col_row_ind.data(), h_csx_col_row_ind.data()));
+        }
 
-        CHECK_UNIT_ERROR(
-            unit_check_general(1, (DIMDIR + 1), 1, cpu_csx_row_col_ptr.data(), (int*)buffer));
-
-        free(buffer);
-        buffer = nullptr;
+        std::vector<int> h_csx_row_col_ptr(cpu_csx_row_col_ptr.size());
+        CHECK_HIP_ERROR(hipMemcpy(h_csx_row_col_ptr.data(),
+                                  d_csx_row_col_ptr,
+                                  sizeof(int) * h_csx_row_col_ptr.size(),
+                                  hipMemcpyDeviceToHost));
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, h_csx_row_col_ptr.size(), 1, cpu_csx_row_col_ptr.data(), h_csx_row_col_ptr.data()));
     }
 
     if(argus.timing)

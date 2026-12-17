@@ -33,6 +33,7 @@
 #include <inttypes.h>
 #include <limits>
 #include <math.h>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <stdio.h>
@@ -1128,7 +1129,7 @@ static void read_mtx_value(std::istringstream& is, I& row, I& col, double& val)
 template <typename I>
 static void read_mtx_value(std::istringstream& is, I& row, I& col, hipsparseFloat16& val)
 {
-    float v;
+    float v{};
     is >> row >> col >> v;
     val = hipsparseFloat16(v);
 }
@@ -1136,7 +1137,7 @@ static void read_mtx_value(std::istringstream& is, I& row, I& col, hipsparseFloa
 template <typename I>
 static void read_mtx_value(std::istringstream& is, I& row, I& col, hipsparseBfloat16& val)
 {
-    float v;
+    float v{};
     is >> row >> col >> v;
     val = hipsparseBfloat16(v);
 }
@@ -1144,23 +1145,18 @@ static void read_mtx_value(std::istringstream& is, I& row, I& col, hipsparseBflo
 template <typename I>
 static void read_mtx_value(std::istringstream& is, I& row, I& col, hipComplex& val)
 {
-    float real;
-    float imag;
-
-    is >> row >> col >> real >> imag;
-
-    val = make_DataType<hipComplex>(real, imag);
+    // The numeric Matrix Market fields accepted by this reader are real and integer.
+    float real{};
+    is >> row >> col >> real;
+    val = make_DataType<hipComplex>(real, 0);
 }
 
 template <typename I>
 static void read_mtx_value(std::istringstream& is, I& row, I& col, hipDoubleComplex& val)
 {
-    double real;
-    double imag;
-
-    is >> row >> col >> real >> imag;
-
-    val = make_DataType<hipDoubleComplex>(real, imag);
+    double real{};
+    is >> row >> col >> real;
+    val = make_DataType<hipDoubleComplex>(real, 0);
 }
 
 template <typename I>
@@ -1182,18 +1178,6 @@ static void sort(std::vector<I>& perm, std::vector<I>& unsorted_row, std::vector
     });
 }
 
-template <typename I>
-inline void scan(const char* line, I* nrow, I* ncol, int64_t* nnz)
-{
-    sscanf(line, "%d %d %" PRId64, nrow, ncol, nnz);
-}
-
-template <>
-inline void scan<int64_t>(const char* line, int64_t* nrow, int64_t* ncol, int64_t* nnz)
-{
-    sscanf(line, "%" PRId64 " %" PRId64 " %" PRId64, nrow, ncol, nnz);
-}
-
 template <typename I, typename T>
 int read_mtx_matrix(const char*          filename,
                     I&                   nrow,
@@ -1212,7 +1196,7 @@ int read_mtx_matrix(const char*          filename,
         fflush(stdout);
     }
 
-    FILE* f = fopen(filename, "r");
+    std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(filename, "r"), &fclose);
     if(!f)
     {
         fprintf(stderr,
@@ -1225,7 +1209,7 @@ int read_mtx_matrix(const char*          filename,
     char line[1024];
 
     // Check for banner
-    if(!fgets(line, 1024, f))
+    if(!fgets(line, 1024, f.get()))
     {
         return -1;
     }
@@ -1283,10 +1267,10 @@ int read_mtx_matrix(const char*          filename,
     }
 
     // Symmetric flag
-    int symm = !strcmp(type, "symmetric");
+    const bool symm = !strcmp(type, "symmetric");
 
     // Skip comments
-    while(fgets(line, 1024, f))
+    while(fgets(line, 1024, f.get()))
     {
         if(line[0] != '%')
         {
@@ -1295,20 +1279,23 @@ int read_mtx_matrix(const char*          filename,
     }
 
     // Read dimensions
-    int64_t snnz;
-
-    scan<I>(line, &nrow, &ncol, &snnz);
-    nnz = symm ? (snnz - nrow) * 2 + nrow : snnz;
-
-    std::vector<I> unsorted_row(nnz);
-    std::vector<I> unsorted_col(nnz);
-    std::vector<T> unsorted_val(action == HIPSPARSE_ACTION_NUMERIC ? nnz : 0);
-
-    // Read entries
-    int64_t idx = 0;
-    while(fgets(line, 1024, f))
+    int64_t            snnz;
+    std::istringstream dimensions(line);
+    if(!(dimensions >> nrow >> ncol >> snnz) || nrow < 0 || ncol < 0 || snnz < 0
+       || (symm && nrow != ncol))
     {
-        if(idx >= nnz)
+        return -1;
+    }
+
+    std::vector<I> unsorted_row;
+    std::vector<I> unsorted_col;
+    std::vector<T> unsorted_val;
+
+    // The header counts stored entries. Only off-diagonal entries have a mirror.
+    int64_t nread = 0;
+    while(fgets(line, 1024, f.get()))
+    {
+        if(nread >= snnz)
         {
             return 1;
         }
@@ -1329,35 +1316,38 @@ int read_mtx_matrix(const char*          filename,
             read_mtx_value(ss, irow, icol, ival);
         }
 
+        if(!ss || irow < 1 || irow > nrow || icol < 1 || icol > ncol)
+        {
+            return -1;
+        }
+
         if(idx_base == HIPSPARSE_INDEX_BASE_ZERO)
         {
             --irow;
             --icol;
         }
 
-        unsorted_row[idx] = irow;
-        unsorted_col[idx] = icol;
+        unsorted_row.push_back(irow);
+        unsorted_col.push_back(icol);
         if(action == HIPSPARSE_ACTION_NUMERIC)
-            unsorted_val[idx] = ival;
-
-        ++idx;
+            unsorted_val.push_back(ival);
+        ++nread;
 
         if(symm && irow != icol)
         {
-            if(idx >= nnz)
-            {
-                return 1;
-            }
-
-            unsorted_row[idx] = icol;
-            unsorted_col[idx] = irow;
+            unsorted_row.push_back(icol);
+            unsorted_col.push_back(irow);
             if(action == HIPSPARSE_ACTION_NUMERIC)
-                unsorted_val[idx] = ival;
-            ++idx;
+                unsorted_val.push_back(ival);
         }
     }
-    fclose(f);
 
+    if(ferror(f.get()) || nread != snnz || unsorted_row.size() > std::numeric_limits<I>::max())
+    {
+        return -1;
+    }
+
+    nnz = unsorted_row.size();
     row.resize(nnz);
     col.resize(nnz);
     val.resize(nnz);
@@ -1408,7 +1398,7 @@ int read_bin_matrix(const char*          filename,
         fflush(stdout);
     }
 
-    FILE* f = fopen(filename, "rb");
+    std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(filename, "rb"), &fclose);
     if(!f)
     {
         return -1;
@@ -1418,41 +1408,59 @@ int read_bin_matrix(const char*          filename,
     int ncolf = 0;
     int nnzf  = 0;
 
-    if(fread(&nrowf, sizeof(int), 1, f) != 1 || fread(&ncolf, sizeof(int), 1, f) != 1
-       || fread(&nnzf, sizeof(int), 1, f) != 1 || nrowf < 0 || ncolf < 0 || nnzf < 0
+    if(fread(&nrowf, sizeof(int), 1, f.get()) != 1 || fread(&ncolf, sizeof(int), 1, f.get()) != 1
+       || fread(&nnzf, sizeof(int), 1, f.get()) != 1 || nrowf < 0 || ncolf < 0 || nnzf < 0
+       || nrowf > std::numeric_limits<J>::max() || ncolf > std::numeric_limits<J>::max()
        || nnzf > std::numeric_limits<I>::max() - idx_base)
     {
-        fclose(f);
         return -1;
     }
-    nrow = (J)nrowf;
-    ncol = (J)ncolf;
-    nnz  = (I)nnzf;
 
-    // Allocate memory
-    std::vector<int>    ptrf(size_t(nrow) + 1);
-    std::vector<int>    colf(nnz);
-    std::vector<double> valf(action == HIPSPARSE_ACTION_NUMERIC ? nnz : 0);
-    ptr.resize(ptrf.size());
-    col.resize(nnz);
-    val.resize(nnz);
-
-    if(fread(ptrf.data(), sizeof(int), ptrf.size(), f) != ptrf.size()
-       || fread(colf.data(), sizeof(int), colf.size(), f) != colf.size()
-       || (!valf.empty() && fread(valf.data(), sizeof(double), valf.size(), f) != valf.size()))
+    // Check the declared payload before allocating. Widen the on-disk int counts first.
+    const size_t    offsets = static_cast<size_t>(nrowf) + 1;
+    const size_t    entries = static_cast<size_t>(nnzf);
+    const size_t    values  = action == HIPSPARSE_ACTION_NUMERIC ? entries : 0;
+    const uintmax_t bytes
+        = (uintmax_t(3) + offsets + entries) * sizeof(int) + uintmax_t(values) * sizeof(double);
+    std::error_code ec;
+    if(fs::file_size(filename, ec) < bytes || ec)
     {
-        fclose(f);
         return -1;
     }
 
-    fclose(f);
+    // Validate the zero-based CSR structure before converting or adding the requested base.
+    std::vector<int> ptrf(offsets);
+    if(fread(ptrf.data(), sizeof(int), offsets, f.get()) != offsets || ptrf.front() != 0
+       || ptrf.back() != nnzf || !std::is_sorted(ptrf.begin(), ptrf.end()))
+    {
+        return -1;
+    }
 
-    for(size_t i = 0; i < ptrf.size(); ++i)
+    std::vector<int> colf(entries);
+    if((entries && fread(colf.data(), sizeof(int), entries, f.get()) != entries)
+       || std::any_of(colf.begin(), colf.end(), [ncolf](int c) { return c < 0 || c >= ncolf; }))
+    {
+        return -1;
+    }
+
+    std::vector<double> valf(values);
+    if(values && fread(valf.data(), sizeof(double), values, f.get()) != values)
+    {
+        return -1;
+    }
+
+    nrow = static_cast<J>(nrowf);
+    ncol = static_cast<J>(ncolf);
+    nnz  = static_cast<I>(nnzf);
+    ptr.resize(offsets);
+    col.resize(entries);
+    val.resize(entries);
+    for(size_t i = 0; i < offsets; ++i)
     {
         ptr[i] = I(ptrf[i]) + idx_base;
     }
 
-    for(I i = 0; i < nnz; ++i)
+    for(size_t i = 0; i < entries; ++i)
     {
         col[i] = J(colf[i]) + idx_base;
         if(action == HIPSPARSE_ACTION_NUMERIC)
@@ -1530,7 +1538,7 @@ bool generate_csr_matrix(const std::string    filename,
             }
             else
             {
-                fprintf(stderr, "Cannot open [read] %s\ncol", full_filename_path.c_str());
+                fprintf(stderr, "Cannot open [read] %s\n", full_filename_path.c_str());
                 return false;
             }
         }
@@ -1553,14 +1561,14 @@ bool generate_csr_matrix(const std::string    filename,
                 {
                     nnz = (I)nnz_count;
 
-                    csr_row_ptr.resize(nrow + 1, 0);
-                    for(int i = 0; i < nnz; ++i)
+                    csr_row_ptr.resize(size_t(nrow) + 1, 0);
+                    for(I i = 0; i < nnz; ++i)
                     {
-                        ++csr_row_ptr[coo_row_ind[i] + 1 - idx_base];
+                        ++csr_row_ptr[coo_row_ind[i] - idx_base + 1];
                     }
 
                     csr_row_ptr[0] = idx_base;
-                    for(int i = 0; i < nrow; ++i)
+                    for(J i = 0; i < nrow; ++i)
                     {
                         csr_row_ptr[i + 1] += csr_row_ptr[i];
                     }
@@ -1570,7 +1578,7 @@ bool generate_csr_matrix(const std::string    filename,
             }
             else
             {
-                fprintf(stderr, "Cannot open [read] %s\ncol", full_filename_path.c_str());
+                fprintf(stderr, "Cannot open [read] %s\n", full_filename_path.c_str());
                 return false;
             }
         }
@@ -4696,9 +4704,18 @@ int host_csrilu0(int                  m,
 
                 // The previous row's diagonal was already boosted when it was finalized.
                 const T diag_val = val[diag_j];
-                if(!boost && diag_val == make_DataType<T>(0.0))
+                if(diag_val == make_DataType<T>(0.0))
                 {
-                    return col_j + idx_base;
+                    if(!boost)
+                    {
+                        return col_j + idx_base;
+                    }
+#ifndef __HIP_PLATFORM_NVIDIA__
+                    // rocSPARSE stops processing dependencies but still boosts this row's diagonal.
+                    j        = nnz_entries[ai];
+                    has_diag = j != 0;
+                    break;
+#endif
                 }
 
                 // multiplication factor

@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -477,43 +477,36 @@ private:
         template <typename T>
         static int detect_option(int argc, char** argv, const char* option_name, T& value)
         {
-            for(int iarg = 1; iarg < argc; ++iarg)
-            {
-                if(!strcmp(argv[iarg], option_name))
-                {
-                    ++iarg;
-                    if(iarg < argc)
-                    {
-                        std::istringstream iss(argv[iarg]);
-                        if(!(iss >> value) || !iss.eof() || value < 1)
-                            throw std::invalid_argument(std::string("Invalid value for ")
-                                                        + option_name + ": '" + argv[iarg]
-                                                        + "' (expected a positive integer)");
-                        return 1;
-                    }
-                    throw std::invalid_argument(std::string("Missing value for ") + option_name);
-                }
-            }
-            return 0;
+            const char* arg = nullptr;
+            if(!detect_option_string(argc, argv, option_name, arg))
+                return 0;
+
+            std::istringstream iss(arg);
+            if(!(iss >> value) || !iss.eof() || value < 1)
+                throw std::invalid_argument(std::string("Invalid value for ") + option_name + ": '"
+                                            + arg + "' (expected a positive integer)");
+            return 1;
         }
 
         static int
             detect_option_string(int argc, char** argv, const char* option_name, const char*& value)
         {
+            int index = 0;
             for(int iarg = 1; iarg < argc; ++iarg)
             {
                 if(!strcmp(argv[iarg], option_name))
                 {
-                    ++iarg;
-                    if(iarg < argc)
-                    {
-                        value = argv[iarg];
-                        return 1;
-                    }
-                    throw std::invalid_argument(std::string("Missing value for ") + option_name);
+                    if(index != 0)
+                        throw std::invalid_argument(std::string("Duplicate option ") + option_name);
+                    index = iarg;
                 }
             }
-            return 0;
+            if(index == 0)
+                return 0;
+            if(index + 1 == argc)
+                throw std::invalid_argument(std::string("Missing value for ") + option_name);
+            value = argv[index + 1];
+            return 1;
         }
 
         //

@@ -489,6 +489,7 @@ void testing_bsric02(Arguments argus)
     hipsparseStatus_t status_solve_1;
     hipsparseStatus_t status_solve_2;
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // bsric02 analysis - host mode
@@ -627,6 +628,7 @@ void testing_bsric02(Arguments argus)
                 1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_1.data()));
             CHECK_UNIT_ERROR(unit_check_near(
                 1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_2.data()));
+            verified = true;
         }
     }
 
@@ -704,17 +706,18 @@ void testing_bsric02(Arguments argus)
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
         namespace p = hipsparse_parameters;
-        display_timing_info_with_parameters(argus,
-                                            p::bsric02,
-                                            {{p::M, m}},
-                                            display_key_t::Mb,
-                                            mb,
-                                            display_key_t::nnzb,
-                                            nnzb,
-                                            display_key_t::bandwidth,
-                                            gpu_gbyte,
-                                            display_key_t::time_ms,
-                                            get_gpu_time_msec(gpu_time_used));
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::bsric02,
+                                              {{p::M, m}},
+                                              display_key_t::Mb,
+                                              mb,
+                                              display_key_t::nnzb,
+                                              nnzb,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

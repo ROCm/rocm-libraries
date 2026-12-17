@@ -1,11 +1,8 @@
 # hipSPARSE
 
-hipSPARSE is a SPARSE marshalling library with multiple supported backends. It sits between your
-application and a 'worker' SPARSE library, where it marshals inputs to the backend library and marshals
-results to your application. hipSPARSE exports an interface that doesn't require the client to change,
-regardless of the chosen backend. Currently, hipSPARSE supports
-[rocSPARSE](https://github.com/ROCm/rocm-libraries/tree/develop/projects/rocsparse) and
-[NVIDIA CUDA cuSPARSE](https://developer.nvidia.com/cusparse) backends.
+hipSPARSE provides a C and C++ interface to
+[rocSPARSE](https://github.com/ROCm/rocm-libraries/tree/develop/projects/rocsparse)
+for sparse linear algebra on AMD GPUs.
 
 ## Documentation
 
@@ -136,11 +133,7 @@ The `install.sh` script builds and installs hipSPARSE on Ubuntu with a single co
 * `HIPSPARSE_BUILD_TESTING`: Build test client (default: `OFF`)
 * `HIPSPARSE_ENABLE_COVERAGE`: Build with code coverage enabled (default: `OFF`)
 * `HIPSPARSE_BUILD_DOCS`: Build documentation (default: `OFF`)
-
-*Backend options*:
-
-* `HIPSPARSE_ENABLE_HIP`: Build hipSPARSE with HIP backend (default: `ON`)
-* `HIPSPARSE_ENABLE_CUDA`: Build hipSPARSE with CUDA backend (default: `OFF`)
+* `HIPSPARSE_ENABLE_HIP`: Build hipSPARSE with rocSPARSE (default: `ON`)
 
 *Client options*:
 
@@ -174,6 +167,9 @@ Use `hipsparse-bench --help` for all options. `--precision` (`-r`) sets **all** 
 vector, and compute types to the same precision. For example, `-r d` selects FP64
 throughout. `-r h` requests FP16 computation as well as FP16 storage, so routines
 such as CSR SpMM that require FP32 computation for FP16 inputs reject it.
+`hipsparse-bench -f sddmm_csr -r h` also fails, but this is a benchmark limitation:
+`hipsparseSDDMM` supports uniform FP16. To benchmark FP16 storage with
+FP32 computation, use `-f sddmm_csr --a_type f16_r --b_type f16_r --c_type f16_r --compute_type f32_r`.
 
 Use `hipsparse-bench -f <function> --help` to list the options for one routine.
 An explicitly supplied option that the routine does not use is an error, even
@@ -200,7 +196,7 @@ hipsparse-bench -f csrmv --index_type_I i64 --index_type_J i32 \
     --a_type f16_r --x_type f16_r --y_type f32_r --compute_type f32_r -v 1
 ```
 
-Supported combinations depend on the routine and backend. SpMM requires matching
+Supported combinations depend on the routine. SpMM requires matching
 A and B types. Individual index types override `--indextype` in any order. COO uses
 a single index type (`--index_type_I`).
 
@@ -216,7 +212,12 @@ so it does not accept `--sizennz`.
 * `--numericboost 1` enables ILU boosting with `--boosttol`, `--boostval` and `--boostvali`.
 * `-f sellmv --slice_size 8` uses eight rows per sliced ELL slice.
 * Timing is always enabled. Use `-v 1` to verify results in addition to benchmarking.
-* `--graph_test 1` enables graph testing where supported. `--call_preprocess 0` skips optional preprocessing for SpMV, SpMM and SDDMM.
+* `--graph_test 1` enables graph testing for routines that support it.
+* `--call_preprocess 1` (the default) calls preprocessing for SpMV, SpMM and SDDMM.
+  SpMM and SDDMM applications must query the buffer size, allocate the required
+  workspace, call preprocessing, and then call compute. For these two routines,
+  `--call_preprocess 0` is for testing only. Applications must not rely on
+  computation working without preprocessing.
 
 ## Supported functions
 
@@ -225,11 +226,9 @@ See the hipSPARSE documentation for a list of
 
 ## Interface examples
 
-The hipSPARSE interface is compatible with rocSPARSE and CUDA cuSPARSE-v2 APIs. Porting a CUDA
-application that calls the CUDA cuSPARSE API to an application that calls the hipSPARSE API is relatively
-straightforward. For example, the hipSPARSE SCSRMV interface is:
-
 ### CSRMV API
+
+`hipsparseScsrmv` multiplies a sparse matrix in CSR format by a dense vector using single precision.
 
 ```c
 hipsparseStatus_t

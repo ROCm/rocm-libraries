@@ -154,17 +154,17 @@ constexpr double coosv_gbyte_count(I M, int64_t nnz)
 }
 
 template <typename A, typename X, typename Y, typename I, typename J>
-constexpr double csrmv_gbyte_count(J M, J N, I nnz, bool beta = false)
+constexpr double csrmv_gbyte_count(J rows, J x_size, J y_size, I nnz, bool beta)
 {
-    return (sizeof(I) * (M + 1) + sizeof(J) * nnz + sizeof(A) * nnz
-            + sizeof(Y) * (M + (beta ? M : 0)) + sizeof(X) * N)
+    return (sizeof(I) * (size_t(rows) + 1) + sizeof(J) * nnz + sizeof(A) * nnz
+            + sizeof(Y) * y_size * (beta ? 2 : 1) + sizeof(X) * x_size)
            / 1e9;
 }
 
 template <typename T, typename I, typename J>
 constexpr double csrmv_gbyte_count(J M, J N, I nnz, bool beta = false)
 {
-    return csrmv_gbyte_count<T, T, T>(M, N, nnz, beta);
+    return csrmv_gbyte_count<T, T, T>(M, N, M, nnz, beta);
 }
 
 template <typename A, typename X, typename Y, typename I, typename J>

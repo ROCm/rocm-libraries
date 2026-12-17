@@ -51,6 +51,15 @@ class ConverterTest(unittest.TestCase):
                     self.assertIn(b"Cannot open [read]", result.stderr)
                     self.assertFalse(self.output.exists())
 
+    def test_row_pointer_count_overflow(self):
+        self.source.write_text(
+            "%%MatrixMarket matrix coordinate pattern general\n2147483647 1 0\n"
+        )
+        result = subprocess.run([CONVERTER, self.source, self.output], stderr=subprocess.PIPE)
+        self.assertGreater(result.returncode, 0)
+        self.assertIn(b"Cannot open [read]", result.stderr)
+        self.assertFalse(self.output.exists())
+
     def test_missing_diagonal_hermitian(self):
         self.source.write_text(
             "%%MatrixMarket matrix coordinate complex hermitian\n"

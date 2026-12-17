@@ -395,9 +395,9 @@ void testing_sddmm_batched_csr(Arguments argus)
                                idx_base);
 
         CHECK_UNIT_ERROR(
-            unit_check_near(1, batch_count_C * nnz, 1, hval1.data(), hbatch_csr_val.data()));
+            unit_check_near(1, batch_count_C * nnz, 1, hbatch_csr_val.data(), hval1.data()));
         CHECK_UNIT_ERROR(
-            unit_check_near(1, batch_count_C * nnz, 1, hval2.data(), hbatch_csr_val.data()));
+            unit_check_near(1, batch_count_C * nnz, 1, hbatch_csr_val.data(), hval2.data()));
     }
 
     if(argus.timing)

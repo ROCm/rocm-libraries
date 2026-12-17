@@ -56,11 +56,7 @@ extern "C" {
 *  It can return before the actual computation has finished.
 *
 *  \note
-*  The ROCm backend supports all three operations and requires sorted HYB storage.
-*
-*  \deprecated
-*  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
-*  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
+*  All three operations require sorted HYB storage.
 *
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
@@ -89,7 +85,7 @@ extern "C" {
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
 *  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred or \p descrA specifies
-*          unsorted storage on the ROCm backend.
+*          unsorted storage.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
@@ -131,11 +127,7 @@ hipsparseStatus_t hipsparseShybmv(hipsparseHandle_t         handle,
 *  It can return before the actual computation has finished.
 *
 *  \note
-*  The ROCm backend supports all three operations and requires sorted HYB storage.
-*
-*  \deprecated
-*  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
-*  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
+*  All three operations require sorted HYB storage.
 *
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
@@ -164,7 +156,7 @@ hipsparseStatus_t hipsparseShybmv(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
 *  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred or \p descrA specifies
-*          unsorted storage on the ROCm backend.
+*          unsorted storage.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
@@ -205,11 +197,7 @@ hipsparseStatus_t hipsparseDhybmv(hipsparseHandle_t         handle,
 *  It can return before the actual computation has finished.
 *
 *  \note
-*  The ROCm backend supports all three operations and requires sorted HYB storage.
-*
-*  \deprecated
-*  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
-*  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
+*  All three operations require sorted HYB storage.
 *
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
@@ -238,7 +226,7 @@ hipsparseStatus_t hipsparseDhybmv(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
 *  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred or \p descrA specifies
-*          unsorted storage on the ROCm backend.
+*          unsorted storage.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
@@ -279,11 +267,7 @@ hipsparseStatus_t hipsparseChybmv(hipsparseHandle_t         handle,
 *  It can return before the actual computation has finished.
 *
 *  \note
-*  The ROCm backend supports all three operations and requires sorted HYB storage.
-*
-*  \deprecated
-*  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
-*  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
+*  All three operations require sorted HYB storage.
 *
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
@@ -312,7 +296,7 @@ hipsparseStatus_t hipsparseChybmv(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
 *  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred or \p descrA specifies
-*          unsorted storage on the ROCm backend.
+*          unsorted storage.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */

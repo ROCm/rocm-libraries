@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -642,7 +642,7 @@ void hipsparse_arguments_config::set_description(options_description& desc,
 
     ("call_preprocess",
      value<int>(&this->b_call_preprocess)->default_value(1),
-     "Call optional preprocessing for SpMV, SpMM and SDDMM (0 or 1)")
+     "Call preprocessing (1, default) or skip it (0). For SpMM and SDDMM, 0 is for testing only.")
 
     ("file",
      value<std::string>(&this->b_filename)->default_value(""),
@@ -735,6 +735,19 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     check_positive("ldb", ldb);
     check_positive("ldc", ldc);
     check_positive("batch_count", batch_count);
+
+    // The host drivers initialize the boundary diagonals before calling the solver.
+    if((function_name == "gtsv2" || function_name == "gtsv2_nopivot"
+        || function_name == "gtsv2_strided_batch" || function_name == "gtsv_interleaved_batch")
+       && M < 2)
+        invalid_value("sizem", M, "at least 2 for " + function_name);
+    if(function_name == "gpsv_interleaved_batch" && M < 3)
+        invalid_value("sizem", M, "at least 3 for " + function_name);
+
+    // For a file-backed matrix the driver checks the dimensions after loading.
+    const bool generated = b_filename.empty() || b_filename == "*";
+    if(generated && M != N && options && (options->count("spsv_alg") || options->count("spsm_alg")))
+        throw std::invalid_argument(function_name + " requires a square matrix (--sizem == --sizen)");
 
     if(nnz > N && options && options->count("sizennz"))
         invalid_value("sizennz", nnz, "at most --sizen for " + function_name);
@@ -869,6 +882,8 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     check_scalar("boostval", boostval);
     check_scalar("boostvali", boostvali);
     check_positive("slice_size", slice_size);
+    if(generated && function_name == "sellmv" && slice_size > M)
+        invalid_value("slice_size", slice_size, "at most --sizem for sellmv");
     if(function_name != "csr2hyb" || ell_width != -33)
         check_nonnegative("ell_width", ell_width);
     parse_flag("permute", permute);

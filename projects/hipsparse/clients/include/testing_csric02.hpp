@@ -235,6 +235,7 @@ void testing_csric02(Arguments argus)
     hipsparseStatus_t status_solve_1;
     hipsparseStatus_t status_solve_2;
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // csric02 analysis - host mode
@@ -310,6 +311,7 @@ void testing_csric02(Arguments argus)
                       : -1.0;
             CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result_1.data(), rtol));
             CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result_2.data(), rtol));
+            verified = true;
         }
     }
 
@@ -354,15 +356,16 @@ void testing_csric02(Arguments argus)
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
         namespace p = hipsparse_parameters;
-        display_timing_info_with_parameters(argus,
-                                            p::csric02,
-                                            {{p::M, m}},
-                                            display_key_t::nnz,
-                                            nnz,
-                                            display_key_t::bandwidth,
-                                            gpu_gbyte,
-                                            display_key_t::time_ms,
-                                            get_gpu_time_msec(gpu_time_used));
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::csric02,
+                                              {{p::M, m}},
+                                              display_key_t::nnz,
+                                              nnz,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }
