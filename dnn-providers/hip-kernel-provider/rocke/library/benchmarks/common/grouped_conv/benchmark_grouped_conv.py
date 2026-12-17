@@ -3,13 +3,15 @@
 """Build and benchmark the grouped-convolution dispatcher's registered instances.
 
 The dispatcher (``dispatch.grouped_convolution``) registers a fixed list of
-forward and backward-data (dgrad) AOT instances -- implicit-GEMM and
+forward, backward-data (dgrad) and, on gfx942, backward-weight (wgrad) AOT
+instances -- implicit-GEMM and
 direct-conv kernels, listed in ``dispatch/grouped_convolution_instances/``
 (edit with instance_list.py) and named by their lossless labels. This benchmark
 compiles those instances ahead of time into a kernel cache and times them on
 concrete shapes, the dispatcher deciding which instances can run each shape
 and how (:func:`dispatch.grouped_convolution.launch_plan_for`: the MFMA dgrad
-runs its weight transforms first, and they are timed with it). The instances
+runs its weight transforms first, and a wgrad plan clears the dW it
+accumulates into and runs its Stage 2 or cast; all are timed with it). The instances
 are shape-generic binaries (problem extents are kernargs), so a cache built
 once serves every later shape.
 
@@ -82,9 +84,9 @@ from benchmarks.common.batched_timing import add_timing_arg  # noqa: E402
 from benchmarks.common.early_stop import EarlyStop, add_early_stop_arg  # noqa: E402
 
 _DTYPES = ("fp16", "bf16")
-_DIRECTIONS = ("fwd", "dgrad")
+_DIRECTIONS = ("fwd", "dgrad", "wgrad")
 # MIOpen -F bit (and ckProfiler direction) of each pass.
-_FORW_BIT = {"fwd": 1, "dgrad": 2}
+_FORW_BIT = {"fwd": 1, "dgrad": 2, "wgrad": 4}
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +309,8 @@ def parse_miopen_cmd(cmd: str):
 
 
 def _runs_direction(forw: int, direction: str) -> bool:
-    """MIOpen ``-F``: 0 runs every direction, bit 0 forward, bit 1 dgrad."""
+    """MIOpen ``-F``: 0 runs every direction, bit 0 forward, bit 1 dgrad, bit 2
+    wgrad."""
     return forw == 0 or bool(forw & _FORW_BIT[direction])
 
 
@@ -685,17 +688,22 @@ def _reference_output(
     problem, direction: str, dtype: str, operand, weights
 ) -> np.ndarray:
     """The output the kernel should store for the stored ``operand`` (x for
-    fwd, dy for dgrad) and ``weights``: the float64 convolution of their
-    values, rounded to ``dtype`` and returned as float32."""
+    fwd, dy for dgrad and wgrad) and ``weights`` (w; for wgrad the
+    activations x): the float64 convolution of their values, rounded to
+    ``dtype`` and returned as float32."""
     from builders.common.conv_reference import (
         conv_dgrad_reference,
         conv_fwd_reference,
+        conv_wgrad_reference,
     )
     from rocke.numeric import storage
 
     values = storage.decode(operand, dtype), storage.decode(weights, dtype)
     if direction == "fwd":
         exact = conv_fwd_reference(*values, problem)
+    elif direction == "wgrad":
+        dy, x = values
+        exact = conv_wgrad_reference(x, dy, problem)
     else:
         exact = conv_dgrad_reference(*values, problem)
     return storage.round_to(exact, dtype)
@@ -723,13 +731,21 @@ def _run_case(args, cache, problem, dtype: str, sel) -> int:
 
     x_shape = (p.N, p.Hi, p.Wi, p.C)
     y_shape = (p.N, p.Ho, p.Wo, p.K)
-    weights = _make(p.K, p.Y, p.X, p.C // p.groups)
+    w_shape = (p.K, p.Y, p.X, p.C // p.groups)
+    # The second input: the weights, or wgrad's activations (its "w" slot).
+    w_name = "w"
     if direction == "fwd":
         in_name, out_name = "x", "y"
         operand, out_shape = _make(*x_shape), y_shape
+        weights = _make(*w_shape)
+    elif direction == "wgrad":
+        in_name, w_name, out_name = "dy", "x", "dw"
+        operand, out_shape = _make(*y_shape), w_shape
+        weights = _make(*x_shape)
     else:
         in_name, out_name = "dy", "dx"
         operand, out_shape = _make(*y_shape), x_shape
+        weights = _make(*w_shape)
     out_nbytes = int(np.prod(out_shape)) * storage.host_dtype(dtype).itemsize
     flop = float(p.flops)
     bytes_xfer = float(operand.nbytes + weights.nbytes + out_nbytes)
@@ -740,7 +756,7 @@ def _run_case(args, cache, problem, dtype: str, sel) -> int:
 
     plans = {r.spec.name: launch_plan_for(r.request, r.spec) for r in sel.results}
     rt = Runtime()
-    sizes = {in_name: operand.nbytes, "w": weights.nbytes, out_name: out_nbytes}
+    sizes = {in_name: operand.nbytes, w_name: weights.nbytes, out_name: out_nbytes}
     # Scratch is sized for the largest plan and shared, as benchmark_direct_conv
     # does; it needs no initial contents.
     for plan in plans.values():
@@ -748,7 +764,7 @@ def _run_case(args, cache, problem, dtype: str, sel) -> int:
             sizes[name] = max(sizes.get(name, 0), nbytes)
     ptrs = {name: rt.alloc(nbytes) for name, nbytes in sizes.items()}
     rt.memcpy_h2d(ptrs[in_name], as_u8_buffer(operand), operand.nbytes)
-    rt.memcpy_h2d(ptrs["w"], as_u8_buffer(weights), weights.nbytes)
+    rt.memcpy_h2d(ptrs[w_name], as_u8_buffer(weights), weights.nbytes)
 
     stop = EarlyStop.for_case(args, p, dtype, direction)
     measured: list[_Measured] = []
@@ -759,12 +775,23 @@ def _run_case(args, cache, problem, dtype: str, sel) -> int:
         for idx, result in enumerate(sel.results, 1):
             spec = result.spec
             plan = plans[spec.name]
+            if plan.buffer_dtypes.get(out_name, dtype) != dtype:
+                # The output buffer and the reference are in the request's
+                # dtype; a plan writing it at another (gfx950's fp32 direct
+                # wgrad dW) is not timed here.
+                print(
+                    f"  [skip] {spec.name}: writes {out_name} as "
+                    f"{plan.buffer_dtypes[out_name]}, not {dtype}",
+                    flush=True,
+                )
+                n_skipped += 1
+                continue
             # Scoped to this instance alone (unlike `sizes`, which is shared-scratch-wide
             # across every admitted instance): the struct.error guard below must judge the
             # instance that actually raised, not the largest instance anywhere in the sweep.
             inst_sizes = {
                 in_name: operand.nbytes,
-                "w": weights.nbytes,
+                w_name: weights.nbytes,
                 out_name: out_nbytes,
             }
             inst_sizes.update(plan.workspaces)
@@ -832,7 +859,11 @@ def _run_case(args, cache, problem, dtype: str, sel) -> int:
                     n_skipped += 1
                     continue
 
-                def run(bound=bound):
+                def run(bound=bound, zero=plan.zero_workspaces + plan.zero_outputs):
+                    # A wgrad plan accumulates into these: cleared every run,
+                    # as the product plan does (and timed with it).
+                    for name in zero:
+                        rt.memset_async(ptrs[name], 0, sizes[name], 0)
                     for launch in bound:
                         launch()
 
@@ -959,11 +990,12 @@ def _list_case(sel) -> None:
     )
     for r in sel.results:
         mark = "*" if r.spec.name == sel.default_pick else " "
-        helpers = (
-            f" (after {len(r.spec.helpers)} weight transforms)"
-            if r.spec.helpers
-            else ""
+        what = (
+            "helper kernels (Stage 2 / cast)"
+            if r.request.direction == "wgrad"
+            else "weight transforms"
         )
+        helpers = f" (with {len(r.spec.helpers)} {what})" if r.spec.helpers else ""
         print(f"   {mark} {r.spec.name}  grid={r.grid} block={r.block}{helpers}")
 
 

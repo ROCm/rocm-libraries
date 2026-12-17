@@ -3903,7 +3903,7 @@ def cases():
     # buffer_load ... lds staging, two wave ranks with s_setprio ping-pong,
     # per-buffer LDS alias scopes. The C++ twin is gated (every knob, both
     # dtypes) by library/tests/parity/conv_direct_fwd_pp_mfma_emit.*.
-    def build_fwd_pp_mfma_case(dtype, KH, block_k):
+    def build_fwd_pp_mfma_case(dtype, KH, block_k, PAD=None):
         def _build():
             from kernels.common.conv_direct_fwd_pp_mfma import (
                 FwdPpMfmaSpec,
@@ -3920,7 +3920,7 @@ def cases():
                 kpg=96,
                 KH=KH,
                 KW=KH,
-                PAD=(KH - 1) // 2,
+                PAD=(KH - 1) // 2 if PAD is None else PAD,
                 stride=1,
                 dtype=dtype,
             )
@@ -3930,16 +3930,19 @@ def cases():
 
         return _build
 
-    for _case_id, _dtype, _KH, _bk in (
-        ("bf16_k3_bk64", "bf16", 3, 64),
-        ("fp16_k3_bk128", "fp16", 3, 128),
-        ("bf16_k3_bk256", "bf16", 3, 256),
+    for _case_id, _dtype, _KH, _bk, _pad in (
+        ("bf16_k3_bk64", "bf16", 3, 64, None),
+        ("fp16_k3_bk128", "fp16", 3, 128, None),
+        ("bf16_k3_bk256", "bf16", 3, 256, None),
+        # valid padding (PAD 0): Ho / Wo = H - 2 / W - 2, the input window
+        # starting at the tile's first output row and column
+        ("bf16_k3_bk128_valid", "bf16", 3, 128, 0),
     ):
         add(
             "conv_direct_fwd_pp_mfma",
             f"conv_direct_fwd_pp_mfma/gfx950/{_case_id}",
             "gfx950",
-            build_fwd_pp_mfma_case(_dtype, _KH, _bk),
+            build_fwd_pp_mfma_case(_dtype, _KH, _bk, _pad),
         )
 
     # --- conv_direct_fwd_flex_mfma: flattened-pixel implicit-GEMM forward
@@ -3988,6 +3991,78 @@ def cases():
             f"conv_direct_fwd_flex_mfma/gfx950/{_case_id}",
             "gfx950",
             build_fwd_flex_mfma_case(_dtype, _geom, _bk, _sc),
+        )
+
+    # --- the carried gfx950 Python-only forward families: the rr (register
+    # resident) forward, the tap1d 1xS forward and the rowstream forward. No
+    # C++ twin builds them (the C++ path refuses), so these hashes are their
+    # only emission anchor. Specs through direct_spec_for_problem, as the
+    # direct sweep makes them.
+    def build_py_only_direct_case(variant, problem_kw, knobs):
+        def _build():
+            from kernels.common.conv_direct_fwd_rowstream_mfma import (
+                build_fwd_rowstream_mfma,
+            )
+            from kernels.common.conv_direct_fwd_rr_mfma import build_fwd_rr_mfma
+            from kernels.common.conv_direct_fwd_tap1d_mfma import build_fwd_tap1d_mfma
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+            from kernels.conv.direct_variants import direct_spec_for_problem
+
+            builders = {
+                "direct_fwd_rr_mfma": build_fwd_rr_mfma,
+                "direct_fwd_tap1d_mfma": build_fwd_tap1d_mfma,
+                "direct_fwd_rowstream_mfma": build_fwd_rowstream_mfma,
+            }
+            p = DirectConvProblem(N=2, groups=1, stride=1, **problem_kw)
+            spec, why = direct_spec_for_problem(variant, p, knobs, "gfx950")
+            assert spec is not None, why
+            return builders[variant](spec, arch="gfx950")
+
+        return _build
+
+    for _family, _case_id, _pkw, _knobs in (
+        (
+            "conv_direct_fwd_rr_mfma",
+            "bf16_3x3_c128",
+            dict(H=20, W=40, cpg=128, kpg=128, KH=3, KW=3, PAD=1, dtype="bf16"),
+            {},
+        ),
+        (
+            "conv_direct_fwd_rr_mfma",
+            "fp16_3x1_c192_odd_c",
+            dict(H=20, W=40, cpg=192, kpg=128, KH=3, KW=1, PAD=1, pad_w=0),
+            {"odd_c": True},
+        ),
+        (
+            "conv_direct_fwd_tap1d_mfma",
+            "bf16_1x7_c128",
+            dict(H=8, W=64, cpg=128, kpg=128, KH=1, KW=7, PAD=0, pad_w=3, dtype="bf16"),
+            {},
+        ),
+        (
+            "conv_direct_fwd_tap1d_mfma",
+            "fp16_1x5_d2_c64_one",
+            dict(H=8, W=64, cpg=64, kpg=64, KH=1, KW=5, PAD=0, pad_w=4, dil_w=2),
+            {"one": True, "bk": 64},
+        ),
+        (
+            "conv_direct_fwd_rowstream_mfma",
+            "bf16_3x3_c128_k64",
+            dict(H=16, W=64, cpg=128, kpg=64, KH=3, KW=3, PAD=1, dtype="bf16"),
+            {"c": 128, "k": 64},
+        ),
+        (
+            "conv_direct_fwd_rowstream_mfma",
+            "fp16_3x3_c64_k32",
+            dict(H=16, W=64, cpg=64, kpg=32, KH=3, KW=3, PAD=1),
+            {"c": 64, "k": 32},
+        ),
+    ):
+        add(
+            _family,
+            f"{_family}/gfx950/{_case_id}",
+            "gfx950",
+            build_py_only_direct_case(_family[5:], _pkw, _knobs),
         )
 
     # --- conv_direct_fwd_tapouter_wmma: tap-outer forward of large dilations

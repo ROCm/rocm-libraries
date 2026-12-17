@@ -65,7 +65,7 @@ constexpr int64_t SUB_GEMM_MAGIC_FIELDS = 8;
 /// identity_supports_problem's bound for an identity that recorded no max_sub_gemms.
 constexpr int64_t DEFAULT_MAX_SUB_GEMMS = 64;
 /// The MFMA pipelines' ws_coa starts at ws_t's size rounded up to this.
-constexpr int64_t MFMA_WORKSPACE_ALIGNMENT = 256;
+constexpr int64_t MFMA_WORKSPACE_ALIGNMENT = conv_aot::WORKSPACE_ALIGNMENT;
 /// conv_direct_grouped: the persistent grid's blocks and the rounds each walks.
 constexpr int64_t DIRECT_PERSISTENT_BLOCKS = 256;
 constexpr int64_t DIRECT_PERSISTENT_ROUNDS = 64;
@@ -764,19 +764,7 @@ struct ImplicitInstance
 
 /// What a direct or helper binary compiles in. 0 cpg / kpg: runtime channel counts
 /// (the runtime-channel pipeline and its transforms).
-struct DirectCapabilities
-{
-    int64_t filterH;
-    int64_t filterW;
-    int64_t strideH;
-    int64_t strideW;
-    int64_t padH;
-    int64_t padW;
-    int64_t dilationH;
-    int64_t dilationW;
-    int64_t cpg;
-    int64_t kpg;
-};
+using conv_aot::DirectCapabilities;
 
 /// The knobs of a direct or helper instance, as the descriptor states them: 0 where the
 /// instance left a knob to rocKE's default (the effective* helpers below apply it).

@@ -783,7 +783,7 @@ def test_pp_forward_padding_refusals():
         return fwd_pp_mfma_reason(replace(spec, problem=replace(p, **kw)))
 
     assert why(PAD=0) is None
-    assert why(PAD=2) == "'same' padding only: PAD must be 1 (got 2)"
+    assert why(PAD=2) == "'same' or 'valid' padding only: PAD must be 1 or 0 (got 2)"
     assert why(PAD=1) is None
     assert why(groups=2, cpg=36, kpg=68) == "groups must be 1"
 

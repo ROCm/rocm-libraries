@@ -305,8 +305,12 @@ static void test_shared_refusals(void)
     p.PAD = 0;
     expect_pp_ok("valid_ok PAD 0", valid, p, 128, "gfx950");
     p.PAD = 2;
-    expect_pp_refused(
-        "valid_ok PAD 2", valid, p, 128, "gfx950", "'same' padding only: PAD must be 1 (got 2)");
+    expect_pp_refused("valid_ok PAD 2",
+                      valid,
+                      p,
+                      128,
+                      "gfx950",
+                      "'same' or 'valid' padding only: PAD must be 1 or 0 (got 2)");
 }
 
 /* The wgrad validators call the gate with needs_ds_read_tr: gfx950 passes,

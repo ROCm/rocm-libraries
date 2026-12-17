@@ -558,7 +558,10 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     }
     if(s->pk16 && strcmp(p->dtype, "fp16") != 0)
     {
-        ROCKE_SPEC_FAIL(reason, reason_cap, "pk16: bf16 pair atomics lose too much precision");
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "pk16 is fp16-only: each packed atomic rounds the running dW sum to "
+                        "16 bits, and a bf16 sum (8-bit significand) leaves the wgrad tolerance");
     }
     if(s->pk16 && s->one_split)
     {
@@ -594,14 +597,21 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "row_tail needs the auto launch (rows_per_seg 0)");
     }
-    if(s->l64)
     {
         long long dy = (long long)problem_ho(p) * problem_wo(p) * p->groups * p->kpg;
         long long x = (long long)p->H * p->W * p->groups * p->cpg;
-        if((long long)s->unfold_n * 2 * (dy > x ? dy : x) >= (1LL << 31) - 1)
+        long long img_bytes = 2 * (dy > x ? dy : x);
+        if(s->l64 && (long long)s->unfold_n * img_bytes >= (1LL << 31) - 1)
         {
             ROCKE_SPEC_FAIL(
                 reason, reason_cap, "l64: a segment's images exceed the i32 buffer range");
+        }
+        /* Without l64 one descriptor spans the whole dY / X, whose i32 byte
+         * count must stay below the out-of-range sentinel the masked lanes use. */
+        if(!s->l64 && (long long)p->N * img_bytes >= (1LL << 31) - 1)
+        {
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "dY / X exceed the i32 buffer range (l64 rebases per segment)");
         }
     }
     if(s->row_unroll < 0)
@@ -1549,13 +1559,16 @@ rocke_kernel_def_t*
         }
     };
     /* put under ok; pk16: even lanes add (own, odd neighbour's) as one packed
-     * pair (c even, cpg % 8 == 0: the pair shares ok). */
-    auto emit = [&](V ptr, V off, V val, V ok) {
+     * pair (c even, cpg % 8 == 0: the pair shares ok). emit_made takes a
+     * callable that makes the value: without pk16 it is made under ok
+     * (Python: _emit with a callable val). */
+    auto emit_made = [&](V ptr, V off, auto make_val, V ok) {
         if(!spec->pk16)
         {
-            e.if_(ok, [&]() { put(ptr, off, val); });
+            e.if_(ok, [&]() { put(ptr, off, make_val()); });
             return;
         }
+        V val = make_val();
         V nb = rocke_b_warp_shuffle_xor_dpp(b, val, 1);
         V even = e.eq(e.modi(c.lane, 2), c.c0);
         e.if_(e.land(ok, even), [&]() {
@@ -1571,6 +1584,8 @@ rocke_kernel_def_t*
             }
         });
     };
+    auto emit
+        = [&](V ptr, V off, V val, V ok) { emit_made(ptr, off, [val]() { return val; }, ok); };
     V k_lane0 = e.add(c.k_blk0, k_wave0);
     k_lane0 = e.add(k_lane0, e.muli(lane_hi, 4));
     V k_in_grp0 = e.sub(k_lane0, e.mul(c.group, c.c_kpg));
@@ -1729,7 +1744,11 @@ rocke_kernel_def_t*
                                 V off = e.add(e.mul(k_glb, k_stride), c_in);
                                 V tk = e.ci(tap);
                                 off = e.add(off, e.mul(tk, rs_stride));
-                                emit(D_ptr, off, rocke_b_vec_extract(b, tot, slot), ok);
+                                emit_made(
+                                    D_ptr,
+                                    off,
+                                    [&]() { return rocke_b_vec_extract(b, tot, slot); },
+                                    ok);
                             }
                         }
                     }

@@ -372,6 +372,9 @@ void resetGfx942ConvDgradAotModuleCache();
 void registerGfx1250ConvDgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx1250ConvDgradAotModuleCache();
 
+/// @see packs/Gfx942ConvWgradNative.cpp (hipkernel:Gfx942ConvWgradAot)
+void registerGfx942ConvWgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx942ConvWgradAotModuleCache();
 /// @see packs/ConvWgradAotNative.cpp
 void registerGfx950ConvWgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvWgradAotModuleCache();

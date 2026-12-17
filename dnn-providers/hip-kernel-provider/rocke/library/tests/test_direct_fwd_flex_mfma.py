@@ -33,7 +33,12 @@ from kernels.common.conv_direct_fwd_flex_mfma import (
     fwd_flex_mfma_reason,
 )
 from kernels.common.conv_direct_grouped import DirectConvProblem
-from kernels.conv.direct_aot_jobs import FWD_FLEX_KEPT, FWD_FLEX_LAYERS, _flex_knobs
+from kernels.conv.direct_aot_jobs import (
+    FWD_FLEX_GRP_KNOBS,
+    FWD_FLEX_KEPT,
+    FWD_FLEX_LAYERS,
+    _flex_knobs,
+)
 
 from ._direct_conv_numeric import direct_fwd_reference, launch_direct_kernel, poisoned
 
@@ -281,6 +286,20 @@ def test_multi_round_cases_overflow_the_persistent_grid():
         assert items % PERSIST
 
 
+def test_grouped_items():
+    """The grouped WIP (grp) runs each group's K tiles in turn: items count
+    groups * ceil(kpg / bk) K tiles, which exceeds ceil(total_k / bk) when
+    kpg % bk != 0; the C++ host count is pinned to the same numbers
+    (conv_direct_fwd_flex_mfma_host, test_items_count_k_tiles_per_group)."""
+    p = replace(_problem(stride=1, H=19, W=21), groups=3, cpg=64, kpg=200)
+    spec = FwdFlexMfmaSpec(problem=p, bk=128, split_c=1, grp=True)
+    assert fwd_flex_mfma_reason(spec) is None
+    # NX = 2 * 19 * 21 = 798: 4 pixel tiles; 3 groups x ceil(200 / 128) = 6
+    assert spec.items() == 4 * 3 * 2
+    dense = FwdFlexMfmaSpec(problem=replace(p, groups=1, kpg=600), bk=128, split_c=1)
+    assert dense.items() == 4 * 5
+
+
 def test_grid_and_items():
     # N=2, H=37, W=41 at stride 2: Ho=19, Wo=21; NX=2*19*21=798
     # ceil(798 / 256) = 4 pixel tiles; ceil(136 / 256) = 1 K tile; split_c=1
@@ -463,6 +482,23 @@ def test_run_side_revalidation_refuses_split_c_too_large():
 _ZF_EDGE = dict(N=1, H=8192, W=8192, cpg=128, kpg=128, KH=1, KW=1, PAD=0)
 
 
+# A c_tail forward whose Ho * Wo is exactly 2^24 (inside the i32 byte limits).
+_DIV_EDGE = dict(N=1, H=4096, W=4096, C=8, K=8, KH=1, KW=1, PAD=0, stride=1)
+# the same, as DirectConvProblem fields
+_DIV_EDGE_P = dict(N=1, H=4096, W=4096, cpg=8, kpg=8, KH=1, KW=1, PAD=0, stride=1)
+
+
+def test_runtime_divisors_stay_below_2_24():
+    """Ho * Wo and Wo are _Div divisors (an f32 reciprocal and the exponent of
+    float(d - 1)): exact below 2^24 only, so the validator refuses 2^24."""
+    edge = FwdFlexMfmaSpec(problem=_problem(**_DIV_EDGE), c_tail=True)
+    assert fwd_flex_mfma_reason(edge) == (
+        "Ho * Wo must be below 2^24 (a runtime divisor, see _Div)"
+    )
+    under = replace(edge, problem=replace(edge.problem, W=4095))
+    assert fwd_flex_mfma_reason(under) is None
+
+
 def test_zf_pixel_index_limit():
     """zf packs the dX pixel index into the low 26 bits of a word whose upper
     bits flag the tapless neighbours: 2^26 pixels are refused for zf itself,
@@ -549,6 +585,9 @@ def test_engines_agree_on_specs():
         # zf at the 2^26 pixel-index boundary (see test_zf_pixel_index_limit)
         (_ZF_EDGE, dict(ds=True, wt=True, zf=True, bk=128)),
         (dict(_ZF_EDGE, W=8191), dict(ds=True, wt=True, zf=True, bk=128)),
+        # Ho * Wo at the 2^24 _Div bound (see test_runtime_divisors_stay_below_2_24)
+        (_DIV_EDGE_P, dict(c_tail=True)),
+        (dict(_DIV_EDGE_P, W=4095), dict(c_tail=True)),
     ):
         specs.append(FwdFlexMfmaSpec(problem=replace(base, **pkw), **skw))
 
@@ -769,3 +808,67 @@ def test_grouped_forward_matches_the_reference(dtype):
     tol = 2e-2 if dtype == "bf16" else 5e-3
     rel = peak_relative_error(out, ref, floor=1.0)
     assert rel < tol, rel
+
+
+def _grp_knobs(bk, bx, c_tail, wt):
+    kn = dict(bk=bk, split_c=1, grp=True)
+    if bx != 256:
+        kn["bx"] = bx
+    if c_tail:
+        kn["c_tail"] = True
+    if wt:
+        kn["wt"] = True
+    return kn
+
+
+#: (groups, cpg, kpg) of the grouped GPU test: kpg % bk != 0 at every bk, so
+#: each group's last K tile is partial; c_tail knob sets take the C % 64 != 0
+#: shape, the rest the C % 64 == 0 ones.
+_GRP_SHAPES = ((2, 64, 72), (3, 128, 200), (2, 96, 72))
+_GRP_CASES = [
+    (knobs, shape)
+    for knobs in FWD_FLEX_GRP_KNOBS
+    for shape in _GRP_SHAPES
+    if knobs[2] == (shape[1] % 64 != 0)
+]
+
+
+def _wt_layout(w, groups: int, cpg: int, kpg: int):
+    """A grouped forward filter ``w`` [groups kpg][R][S][cpg] in the layout a
+    ``wt`` spec reads: the dgrad's own KRSC filter [groups cpg][R][S][kpg],
+    taps flipped."""
+    R, S = w.shape[1], w.shape[2]
+    g = w.reshape(groups, kpg, R, S, cpg)[:, :, ::-1, ::-1, :]
+    return np.ascontiguousarray(
+        g.transpose(0, 4, 2, 3, 1).reshape(groups * cpg, R, S, kpg)
+    )
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("knobs,shape", _GRP_CASES, ids=str)
+def test_grouped_knob_sets_match_the_reference(knobs, shape):
+    """The grouped WIP (each shipped grp knob set) against the float64 grouped
+    reference with kpg % bk != 0: a group's K tile past kpg must neither
+    store into the next group's channels nor leave its own unwritten."""
+    from rocke.runtime.device_array import DeviceArray
+
+    current_device_arch_in(("gfx950",), subject="the flex MFMA forward")
+    groups, cpg, kpg = shape
+    p = replace(
+        _problem(stride=1, H=19, W=21, dtype="fp16"), groups=groups, cpg=cpg, kpg=kpg
+    )
+    spec = FwdFlexMfmaSpec(problem=p, **_grp_knobs(*knobs))
+    assert fwd_flex_mfma_reason(spec) is None
+    rng = np.random.default_rng(0)
+    x = storage.encode(rng.uniform(-1, 1, (p.N, p.H, p.W, p.total_c)), "fp16")
+    w = storage.encode(rng.uniform(-1, 1, (p.total_k, p.KH, p.KW, p.cpg)), "fp16")
+    # wt reads B as a dgrad's own KRSC filter: W[total_c][R][S][kpg] whose taps
+    # this pass reads flipped, i.e. Wt[g cpg + c][r][s][k] = w[g kpg + k][R-1-r][S-1-s][c]
+    b_in = _wt_layout(w, groups, cpg, kpg) if spec.wt else w
+    y = DeviceArray(poisoned((p.N, p.Ho, p.Wo, p.total_k), "fp16", 0xFF), "fp16")
+    _launch_flex(spec, DeviceArray(x, "fp16"), DeviceArray(b_in, "fp16"), y)
+    out = storage.decode(y.read(), "fp16")
+    ref = direct_fwd_reference(p, storage.decode(x, "fp16"), storage.decode(w, "fp16"))
+    assert not np.isnan(out).any()
+    rel = peak_relative_error(out, ref, floor=1.0)
+    assert rel < 5e-3, rel

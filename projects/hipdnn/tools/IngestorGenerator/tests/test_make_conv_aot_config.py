@@ -607,6 +607,8 @@ _DIRECT_REFUSED = {
         4,
         "direct algorithm 'direct_fwd_pp_mfma' has no packaged launch",
     ),
+    # Refused whole by name: every swept identity, counted from the sweep (each
+    # one's reason is asserted), so no grid change inside the family moves a pin.
     "direct_fwd_flex_mfma": (
         1699,
         "direct algorithm 'direct_fwd_flex_mfma' has no packaged launch",

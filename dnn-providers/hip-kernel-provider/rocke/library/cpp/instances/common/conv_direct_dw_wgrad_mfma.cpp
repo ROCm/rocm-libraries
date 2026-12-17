@@ -610,13 +610,14 @@ rocke_kernel_def_t*
     V tr_row = e.modi(e.divi(lane, 4), 4);
     V tr_cg = e.muli(e.divi(lane, 16), 4);
     tr_cg = e.add(tr_cg, e.modi(lane, 4));
+    /* The row term first: with swz off this is develop's operand order. */
+    V tr_base = e.muli(tr_row, kBC);
     V tr_col = e.muli(tr_cg, 4);
     if(spec->swz)
     {
         V f = e.land(e.div(tr_row, c2), c1);
         tr_col = e.bxor(tr_col, e.muli(f, 32));
     }
-    V tr_base = e.muli(tr_row, kBC);
     tr_base = e.add(tr_base, tr_col);
 
     auto transpose_rows = [&](V stage_x, V stage_y, bool with_x) {
@@ -1054,14 +1055,23 @@ rocke_kernel_def_t*
         {
             V kk = e.addi(lane4, rgi * kTaps);
             V r = tap_of(kk, pa);
-            V ok_r = e.lti(kk, KH);
-            V ok_r2 = e.ge(r, c0);
-            ok_r2 = e.land(ok_r2, e.lti(r, KH0));
-            ok_r = e.land(ok_r, ok_r2);
+            V ok_r = NULL;
+            if(PH)
+            {
+                ok_r = e.lti(kk, KH);
+                V ok_r2 = e.ge(r, c0);
+                ok_r2 = e.land(ok_r2, e.lti(r, KH0));
+                ok_r = e.land(ok_r, ok_r2);
+            }
             V row0 = e.muli(part, TAPS);
             row0 = e.add(row0, e.muli(r, KW0));
             row0 = e.mul(row0, p_C);
             row0 = e.add(row0, c_glb);
+            if(!PH)
+            {
+                /* r is the filter row itself: only its upper bound can fail */
+                ok_r = e.lti(r, KH);
+            }
             e.if_(e.land(c_ok, ok_r), [&]() {
                 for(int sgi = 0; sgi < SG; ++sgi)
                 {

@@ -35,11 +35,12 @@ from typing import List, Tuple
 
 from rocke.core.arch import ArchTarget
 from rocke.core.ir import I32, I64, IRBuilder, KernelDef, Value
-from rocke.helpers.spec import ceil_div
+from rocke.helpers.spec import ceil_div, require_annotated_bool_fields
 
 from kernels.common.conv_direct_grouped import (
     I32_MAX,
     DirectConvProblem,
+    direct_lds_dma_mfma_caps_reason,
     _buf_store_vN,
     _io_type,
     _mfma,
@@ -68,6 +69,11 @@ class FwdTap1dMfmaSpec:
     one: bool = False  # C == ck: a single chunk, one window buffer
     name: str = "fwd_tap1d_mfma"
     wave_size: int = 64
+
+    def __post_init__(self) -> None:
+        # Every flag changes the emitted kernel or its name, so a non-bool
+        # ("false", 1, numpy.bool_) is refused rather than read by truthiness.
+        require_annotated_bool_fields(self)
 
     @property
     def single_chunk(self) -> bool:
@@ -222,6 +228,15 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
         return b.const_i32(v)
 
     c0, c1, c2 = ci(0), ci(1), ci(2)
+    # Out-of-range sentinel (CDNA3 / CDNA4 ISA §9.1.5.1, Range Checking): a
+    # raw buffer access (stride 0) is out of range when its VGPR + instruction
+    # offset is >= num_records; loads then return zero, stores and atomics are
+    # dropped. The SGPR offset (soffset) is not part of that check, so a lane is
+    # masked by putting this sentinel in its VGPR offset (never in soffset,
+    # which the check leaves out), and an in-range lane's VGPR +
+    # soffset stays inside the tensor by construction (the validator's i32 byte
+    # bounds). Loads to LDS (§9.1.9; the 16-byte form is CDNA4's) take the same
+    # check: an out-of-range lane writes zero into LDS.
     oob = ci(I32_MAX)
     p_Wi, p_Wo = params["p_Wi"], params["p_Wo"]
     C, K = params["p_total_c"], params["p_total_k"]

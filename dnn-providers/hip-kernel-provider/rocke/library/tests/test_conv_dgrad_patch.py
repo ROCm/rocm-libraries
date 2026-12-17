@@ -482,12 +482,18 @@ class TestPatchAotGrid(unittest.TestCase):
 
         from kernels.conv import aot_jobs as aj
 
-        target = ArchTarget.from_gfx("gfx950")
-        counted = aj.count_jobs(dtype="bf16", target=target, directions=["dgrad"])
-        generated = sum(
-            1 for _ in aj._dgrad_jobs("gfx950", "bf16", 64, "mma", target, 1024)
-        )
-        self.assertEqual(counted, generated)
+        # gfx950's dgrad grid is counted by walking it (its WIP twins); gfx942's
+        # by the formula.
+        for arch in ("gfx950", "gfx942"):
+            with self.subTest(arch=arch):
+                target = ArchTarget.from_gfx(arch)
+                counted = aj.count_jobs(
+                    dtype="bf16", target=target, directions=["dgrad"]
+                )
+                generated = sum(
+                    1 for _ in aj._dgrad_jobs(arch, "bf16", 64, "mma", target, 1024)
+                )
+                self.assertEqual(counted, generated)
 
     def test_no_patch_jobs_on_wmma(self):
         # The patch store is MFMA-only; the wave32 grids match the same

@@ -480,6 +480,14 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_reg_knobs(idx, spec, arch);
     if(idx >= 92 && idx <= 106)
         return make_cfg_gfx950_knobs(idx, spec, arch);
+    if(idx == 107)
+    {
+        /* Config 19 (uniform_k_decode on the gfx1201 wave32 WMMA loop) with
+         * prefetch_global_regs: rejected by both engines (a wave64 MFMA loop). */
+        const int rc = make_cfg(19, spec, arch);
+        spec->prefetch_global_regs = true;
+        return rc;
+    }
 
     switch(idx)
     {

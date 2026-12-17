@@ -316,6 +316,48 @@ class TestConvDgradCorrectness(unittest.TestCase):
             split_k=1,
         )
 
+    # ---- 1x1 stride 2: the kernel zeroes dX's odd residues ------------------
+
+    def _verify_dx_zero_fill(self, dtype: str, problem=None) -> None:
+        """A 1x1 filter at stride 2 writes only the even (hi, wi) pixels of dX;
+        the kernel stores the zeros of the three odd residues of its own tile
+        itself (dgrad_fuses_dx_zero_fill: no memset in the plan). dX is
+        poisoned, so a residue the kernel leaves unwritten fails (and one it
+        stores past an odd Hi / Wi lands in the next row or image)."""
+        if ARCH not in _MFMA_ARCHES:
+            self.skipTest(
+                f"the dX zero fill is the non-wavelet MFMA dgrad's; on {ARCH}"
+            )
+        from kernels.common.conv_implicit_gemm_dgrad import dgrad_fuses_dx_zero_fill
+
+        if problem is None:
+            problem = ConvProblem(N=2, Hi=16, Wi=14, C=32, K=48, Y=1, X=1, sH=2, sW=2)
+        assert dgrad_fuses_dx_zero_fill(problem, dtype_d=dtype)
+        self._verify(dtype, problem, split_k=1)
+
+    @pytest.mark.rocke_shard_cost(1)
+    def test_fp16_1x1_stride2_zero_fill(self):
+        self._verify_dx_zero_fill("fp16")
+
+    @pytest.mark.rocke_shard_cost(1)
+    def test_bf16_1x1_stride2_zero_fill(self):
+        self._verify_dx_zero_fill("bf16")
+
+    @pytest.mark.rocke_shard_cost(1)
+    def test_bf16_1x1_stride2_zero_fill_odd_extent(self):
+        # Odd Hi and Wi: the last row's and column's odd residues are past dX.
+        self._verify_dx_zero_fill(
+            "bf16",
+            ConvProblem(N=3, Hi=15, Wi=13, C=32, K=48, Y=1, X=1, sH=2, sW=2),
+        )
+
+    @pytest.mark.rocke_shard_cost(1)
+    def test_fp16_1x1_stride2_zero_fill_grouped(self):
+        self._verify_dx_zero_fill(
+            "fp16",
+            ConvProblem(N=2, Hi=14, Wi=11, C=64, K=96, Y=1, X=1, sH=2, sW=2, groups=2),
+        )
+
     @pytest.mark.rocke_shard_cost(4)
     def test_bf16_patch_embedding_stride16(self):
         """bf16 dgrad of a 16x16 / stride-16 patch embedding.
@@ -713,7 +755,9 @@ def _dgrad_inputs(problem, dtype, seed=0):
     return dy, w
 
 
-def _dgrad_run_inprocess(spec, dtype, seed=0, poison=False, problem=None):
+def _dgrad_run_inprocess(
+    spec, dtype, seed=0, poison=False, problem=None, guard_bytes=0
+):
     """Build, compile and launch one dgrad kernel (:func:`_dgrad_launch`) on
     the inputs :func:`_dgrad_inputs` draws from ``seed`` for the launched
     problem, and return dX (NHWC) as float32."""
@@ -731,11 +775,21 @@ def _dgrad_run_inprocess(spec, dtype, seed=0, poison=False, problem=None):
         kernel_name=artifact.kernel_name,
         poison=poison,
         problem=problem,
+        guard_bytes=guard_bytes,
     )
 
 
 def _dgrad_launch(
-    spec, dtype, grad_output, weights, *, hsaco, kernel_name, poison=False, problem=None
+    spec,
+    dtype,
+    grad_output,
+    weights,
+    *,
+    hsaco,
+    kernel_name,
+    poison=False,
+    problem=None,
+    guard_bytes=0,
 ):
     """Launch the compiled dgrad kernel of ``spec`` on the stored ``dtype``
     inputs ``grad_output`` (dY) and ``weights`` (W) and return dX (NHWC): the float32 values of the
@@ -747,6 +801,9 @@ def _dgrad_launch(
     launched problem. ``poison=True`` pre-fills dX with 0xFF bytes (NaN in
     every stored dtype) when the kernel stores rather than accumulates, so an
     output the kernel never writes shows up as NaN instead of passing as zero.
+    ``guard_bytes`` follows dY and W on the device with that many 0xFF bytes
+    (NaN) outside the buffer ranges the kernel is given: the hardware range
+    check zeroes a read past them, so a NaN in dX is a read that bypassed it.
     """
     import ctypes
     from dataclasses import replace as dc_replace
@@ -763,10 +820,13 @@ def _dgrad_launch(
 
     rt = Runtime()
     dY_d, W_d, dX_d = (
-        rt.alloc(grad_output.nbytes),
-        rt.alloc(weights.nbytes),
+        rt.alloc(grad_output.nbytes + guard_bytes),
+        rt.alloc(weights.nbytes + guard_bytes),
         rt.alloc(dX.nbytes),
     )
+    if guard_bytes:
+        rt.memset(dY_d, 0xFF, grad_output.nbytes + guard_bytes)
+        rt.memset(W_d, 0xFF, weights.nbytes + guard_bytes)
     rt.memcpy_h2d(dY_d, as_u8_buffer(grad_output), grad_output.nbytes)
     rt.memcpy_h2d(W_d, as_u8_buffer(weights), weights.nbytes)
     # split-K atomic-add needs a zeroed dX.
@@ -1011,6 +1071,9 @@ class TestConvDgradUniformKDecode(unittest.TestCase):
         kouter=True,
         epilogue="cshuffle",
         split_k=1,
+        pgr=False,
+        lds_k_pad=None,
+        guard_bytes=0,
     ):
         from kernels.common.conv_implicit_gemm import ConvDataSpec
         from kernels.common.conv_implicit_gemm_dgrad import (
@@ -1048,6 +1111,8 @@ class TestConvDgradUniformKDecode(unittest.TestCase):
             split_k=split_k,
             lds_k_outer=kouter and ARCH == "gfx950",
             uniform_k_decode=ukd,
+            prefetch_global_regs=pgr,
+            lds_k_pad=lds_k_pad,
         )
         ok, reason = is_valid_dgrad_spec(spec, ARCH)
         if not ok:
@@ -1063,7 +1128,9 @@ class TestConvDgradUniformKDecode(unittest.TestCase):
                 )
             )
         spec.validate()
-        return _dgrad_run_inprocess(spec, dtype)
+        return _dgrad_run_inprocess(
+            spec, dtype, poison=guard_bytes > 0, guard_bytes=guard_bytes
+        )
 
     def _assert_exact(self, dtype="bf16", **kw):
         ref = self._run(dtype, ukd=False, **kw)
@@ -1141,6 +1208,64 @@ class TestConvDgradUniformKDecode(unittest.TestCase):
         self.assertLess(delta / float(np.abs(ref).max()), 2e-2)
 
 
+class TestConvDgradPrefetchGlobalRegs(TestConvDgradUniformKDecode):
+    """``DgradConvSpec.prefetch_global_regs`` reorders no work either.
+
+    The register-prefetch loop runs on the ``uniform_k_decode`` loop and its
+    last iteration reads a tile past the reduction. Every case of the parent
+    class reruns with the flag off (reference) and on, both with
+    ``uniform_k_decode``: dX must match bit for bit (split-K: within
+    tolerance, the atomics' order is free), with dY and W followed by a NaN
+    guard outside their buffer ranges and a NaN-poisoned dX, so a read that
+    bypasses the range check or an unwritten output shows up. The tile the
+    last iteration prefetches past the reduction is range-checked to zero
+    here, so these cases do not show whether it is consumed; that needs ranges
+    over the guard (the forward test's ``guard`` arm). Two more cases take the
+    axes the gfx950 dgrad grid adds next to it: tile_k 128 and the 16-element
+    A row pad.
+    """
+
+    def _run(self, dtype, *, ukd, **kw):
+        kw.setdefault("guard_bytes", 64 * 1024)
+        return super()._run(dtype, ukd=True, pgr=ukd, **kw)
+
+    def test_tile_k_128(self):
+        self._assert_exact(K=128, C=128, tile_k=128)
+
+    def test_ragged_tile_k_128(self):
+        # kpg = 192: the last of two tiles per tap is half outside the slice.
+        self._assert_exact(K=192, C=64, tile_k=128)
+
+    def test_a_row_pad_16(self):
+        self._assert_exact(lds_k_pad=16)
+
+    def test_a_row_pad_16_against_the_unpadded_loop(self):
+        # The pad moves the LDS row stride only: the padded register-prefetch
+        # loop must store the bits of the unpadded plain loop (both guarded).
+        if ARCH != "gfx950":
+            self.skipTest(
+                arch_skip_reason(
+                    ("gfx950",), "the 16-element A row pad is a gfx950 dgrad axis"
+                )
+            )
+        for kw in (dict(), dict(K=192, C=64, tile_k=128)):
+            with self.subTest(**kw):
+                ref = TestConvDgradUniformKDecode._run(
+                    self, "bf16", ukd=True, guard_bytes=64 * 1024, **kw
+                )
+                got = TestConvDgradUniformKDecode._run(
+                    self,
+                    "bf16",
+                    ukd=True,
+                    pgr=True,
+                    lds_k_pad=16,
+                    guard_bytes=64 * 1024,
+                    **kw,
+                )
+                self.assertFalse(np.isnan(got).any(), "dX contains NaN")
+                self.assertTrue(np.array_equal(ref, got))
+
+
 @unittest.skipUnless(ARCH in _MFMA_ARCHES, f"needs one of {_MFMA_ARCHES}")
 class TestConvDgradPatch(unittest.TestCase):
     """The patch-embedding dgrad (``DgradConvSpec.patch``) against the reference.
@@ -1164,6 +1289,7 @@ class TestConvDgradPatch(unittest.TestCase):
         tile_n=64,
         tile_k=64,
         dtype="bf16",
+        chiplet_swizzle=False,
     ):
         from kernels.common.conv_implicit_gemm import ConvDataSpec
         from kernels.common.conv_implicit_gemm_dgrad import (
@@ -1199,6 +1325,7 @@ class TestConvDgradPatch(unittest.TestCase):
             vector_size_b=vec_bc,
             vector_size_c=vec_bc if epilogue == "cshuffle" else None,
             patch=True,
+            chiplet_swizzle=chiplet_swizzle,
         )
         ok, reason = is_valid_dgrad_spec(spec, ARCH)
         self.assertTrue(ok, reason)
@@ -1219,6 +1346,7 @@ class TestConvDgradPatch(unittest.TestCase):
         uncovered = ref == 0
         if uncovered.any():
             self.assertEqual(float(np.abs(got[uncovered]).max()), 0.0)
+        return got
 
     @staticmethod
     def _problem(**kw):
@@ -1286,6 +1414,35 @@ class TestConvDgradPatch(unittest.TestCase):
             tile_n=128,
             vec_bc=8,
         )
+
+    def test_chiplet_swizzle_stores_the_same_bits(self):
+        # The XCD-grouped tile order (the gfx950 dgrad sweep's patch twins)
+        # moves which block runs a tile, not what a tile computes: dX must
+        # match the plain order bit for bit, over several M and N tiles with
+        # partial edge tiles and a K tail.
+        for label, problem, kw in (
+            (
+                "stride_gaps",
+                self._problem(N=2, Hi=31, Wi=30, C=4, K=32, Y=2, X=2, sH=3, sW=3),
+                dict(vec_bc=8, tile_k=32),
+            ),
+            (
+                "k_tail",
+                self._problem(N=2, Hi=34, Wi=35, C=3, K=72, Y=4, X=4, sH=4, sW=4),
+                dict(vec_bc=4),
+            ),
+            (
+                "folded_vit_stem",
+                self._problem(
+                    N=2, Hi=224, Wi=224, C=3, K=768, Y=16, X=16, sH=16, sW=16
+                ),
+                dict(fold=True, tile_n=128, vec_bc=8),
+            ),
+        ):
+            with self.subTest(case=label):
+                off = self._check(problem, **kw)
+                on = self._check(problem, chiplet_swizzle=True, **kw)
+                self.assertTrue(np.array_equal(off, on), label)
 
     def test_folded_partial_fold(self):
         # 14x14/s14 at 196: Wi/14 = 14, so the fold is the full 14; and a

@@ -3,7 +3,8 @@
 """The one capability gate of the LDS-DMA MFMA direct conv kernels.
 
 ``direct_lds_dma_mfma_caps_reason`` (``kernels.common.conv_direct_grouped``) is
-what fwd pp / flex, dgrad pp and the tiled and gather wgrad call to decide
+what fwd pp / flex / rr / rowstream / tap1d, dgrad pp and the tiled and gather
+wgrad call to decide
 whether an arch can run them: wave64, the transposing LDS read (dgrad pp and the
 wgrads only), the
 16-byte LDS DMA, and ``mfma_f32_16x16x32``. Each stand-in target below is
@@ -147,6 +148,11 @@ def _callers():
     dgrad = DgradPpMfmaSpec(problem=dgrad_pp_mfma_problem(_p(136, 96)))
     flex = FwdFlexMfmaSpec(problem=_p(192, 136))
     wgrad = DirectWgradTiledSpec(problem=_p(64, 64))
+    rr = FwdRrMfmaSpec(problem=_p(128, 128))
+    rowstream = FwdRowstreamMfmaSpec(problem=replace(_p(64, 64), W=64), c=64, k=64)
+    tap1d = FwdTap1dMfmaSpec(
+        problem=replace(_p(128, 128), H=4, W=200, KH=1, KW=7, PAD=0, pad_w=3)
+    )
     gather = WgradGatherSpec(
         problem=DirectConvProblem(
             N=2, H=16, W=32, groups=1, cpg=3, kpg=24, stride=2, dtype="bf16"

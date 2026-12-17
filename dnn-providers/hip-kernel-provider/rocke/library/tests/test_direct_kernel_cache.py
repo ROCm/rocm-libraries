@@ -66,6 +66,9 @@ _WAVE32_ONLY = {
     DIRECT_DGRAD_SMALLC_WMMA,
 } | _WAVE32_ONLY_FWD
 
+#: The dgrad kernels only, without the WIP dgrad via forward.
+_NO_VIA_FWD = dks.PlanOptions(dgrad_via_fwd=False)
+
 
 @pytest.fixture(scope="module")
 def jobs():
@@ -706,18 +709,17 @@ _FUSED = "direct_grouped_dgrad_fused"
 
 
 @pytest.mark.parametrize("KH", [1, 3])
-def test_dgrad_cpg4_offers_the_4c_kernel(cache, KH, monkeypatch):
+def test_dgrad_cpg4_offers_the_4c_kernel(cache, KH):
     """A stride-1 "same"-padded cpg = kpg = 4 dgrad gets the 4c kernel: one
     forward-ABI launch over the transposed problem that reads the original
     weights itself (no transform helper, no workspace), with the 4c grid
     (column tiles, group blocks, images). 3x3 also keeps the existing
     variants; a 1x1 has only the 4c one. (The dgrad kernels only: the WIP
     dgrad via forward, test_dgrad_via_fwd_runs_forward_kernels, is off.)"""
-    monkeypatch.setattr(dks, "DGRAD_VIA_FWD", False)
     problem = _problem(
         N=3, H=13, W=17, groups=64, cpg=4, kpg=4, KH=KH, KW=KH, PAD=KH // 2
     )
-    plans, _ = dks.direct_plans(cache, problem, "dgrad", _ARCH)
+    plans, _ = dks.direct_plans(cache, problem, "dgrad", _ARCH, options=_NO_VIA_FWD)
     expected = {_4C, _FUSED}
     if KH == 3:
         expected |= {
@@ -1427,9 +1429,8 @@ def test_capabilities_outside_the_list_are_not_served(cache):
     assert dks.direct_plans(cache, _problem(KH=5, KW=5, PAD=2), "fwd", _ARCH)[0] == []
 
 
-def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache, monkeypatch):
-    monkeypatch.setattr(dks, "DGRAD_VIA_FWD", False)
-    plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
+def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache):
+    plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH, options=_NO_VIA_FWD)
     # cpg = kpg = 16 has the fixed-channel MFMA entries and also the
     # runtime-channel ones (one K-atom, one M-tile), the single-kernel
     # fused-weight generic dgrad, and the grouped windowed MFMA dgrad (WIP,
@@ -1455,13 +1456,11 @@ def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache, monkeypatch):
         assert set(plan.workspaces) == {"ws_t"}
 
 
-def test_dgrad_via_fwd_runs_forward_kernels(cache, monkeypatch):
+def test_dgrad_via_fwd_runs_forward_kernels(cache):
     """WIP: a stride-1 dgrad is also served by the cached forward kernels of
     the transposed problem, over dY; each such plan keeps the forward
     kernel's identity and writes dX."""
-    monkeypatch.setattr(dks, "DGRAD_VIA_FWD", False)
-    native, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
-    monkeypatch.setattr(dks, "DGRAD_VIA_FWD", True)
+    native, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH, options=_NO_VIA_FWD)
     plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
     via = plans[len(native) :]
     assert via
@@ -2126,7 +2125,7 @@ def test_measure_plans_skips_a_plan_whose_kernargs_do_not_fit(monkeypatch, capsy
 
 
 def test_measure_plans_clamps_sizes_for_one_launch_plans_only(monkeypatch, capsys):
-    """Past the i32 byte range, a one-launch plan (rr with ROCKE_ONE_LAUNCH=1,
+    """Past the i32 byte range, a one-launch plan (rr with --one-launch,
     tiled wgrad l64: per-image / per-segment rebased) launches with clamped
     sizes; any other plan keeps its true sizes, so the kernarg packer refuses
     it and the sweep skips it."""
@@ -2143,7 +2142,6 @@ def test_measure_plans_clamps_sizes_for_one_launch_plans_only(monkeypatch, capsy
         return sizes
 
     monkeypatch.setattr(dks, "launch_values", launch_values)
-    monkeypatch.setattr(bdc, "ONE_LAUNCH", True)
 
     class Launcher:
         def bind(self, values, config):
@@ -2181,7 +2179,7 @@ def test_measure_plans_clamps_sizes_for_one_launch_plans_only(monkeypatch, capsy
         plan("l64", "direct_wgrad_tiled", '{"l64": true}'),
     ]
     bdc._measure_plans(
-        args=SimpleNamespace(fast_rank=False, warmup=1, iters=1),
+        args=SimpleNamespace(fast_rank=False, warmup=1, iters=1, one_launch=True),
         plans=plans,
         modules=Modules(),
         rt=None,
@@ -2214,7 +2212,9 @@ def test_run_from_cache_plans_each_chunk_size(monkeypatch):
     from benchmarks.common.benchmark_direct_conv import _chunk_plans
 
     # none of these plans runs the whole batch as one launch
-    monkeypatch.setattr(benchmark_direct_conv, "_one_launch", lambda pl: False)
+    monkeypatch.setattr(
+        benchmark_direct_conv, "_one_launch", lambda pl, rr=False: False
+    )
 
     seen = []
 
@@ -2873,7 +2873,12 @@ def test_sweep_helpers_are_built_at_the_launching_identitys_flavor(monkeypatch):
     slab = replace(
         tiled,
         knobs=json.dumps(
-            {**json.loads(tiled.knobs), "slab": 1, "dw16": 0, "one_split": 0},
+            {
+                **json.loads(tiled.knobs),
+                "slab": True,
+                "dw16": False,
+                "one_split": False,
+            },
             sort_keys=True,
         ),
     )
@@ -2934,7 +2939,9 @@ def test_dgrad_via_fwd_looks_up_the_transpose_at_the_forward_flavor(
     )
     fwd_plan = dks.DirectPlan(fwd_identity, (), {}, ())
 
-    def fake_direct_plans(cache, problem, direction, arch, dgrad_filter=False):
+    def fake_direct_plans(
+        cache, problem, direction, arch, dgrad_filter=False, options=None
+    ):
         return ([], []) if dgrad_filter else ([fwd_plan], [])
 
     class _Cache:
@@ -3024,9 +3031,9 @@ def test_rr_forward_plan_formats_the_weights_then_convolves(cache):
         assert plan.identity.algorithm == "direct_fwd_rr_mfma"
 
 
-def test_one_by_s_forward_folds_to_an_unfolded_rr_plan(cache, monkeypatch):
+def test_one_by_s_forward_folds_to_an_unfolded_rr_plan(cache):
     """A 1x3 pad-0 problem is served by the rr kernel on its Sx1 fold
-    ([N*H, W, 1, C]); ROCKE_FOLD_1D=0 turns the route off."""
+    ([N*H, W, 1, C]); PlanOptions(fold_1d=False) turns the route off."""
     problem = _problem(
         N=4, H=64, W=128, groups=1, cpg=128, kpg=256, KH=1, KW=3, PAD=0, pad_w=0
     )
@@ -3038,8 +3045,9 @@ def test_one_by_s_forward_folds_to_an_unfolded_rr_plan(cache, monkeypatch):
     for plan in folded:
         geom = plan.steps[-1].conv_args.geom
         assert (geom.Ho, geom.Wo) == (fold.Ho, 1)
-    monkeypatch.setattr(dks, "FOLD_1D", False)
-    plans, _ = dks.direct_plans(cache, problem, "fwd", _ARCH)
+    plans, _ = dks.direct_plans(
+        cache, problem, "fwd", _ARCH, options=dks.PlanOptions(fold_1d=False)
+    )
     assert _rr_plans(plans) == []
 
 

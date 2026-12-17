@@ -91,7 +91,7 @@ from rocke.core.ir import (
 from kernels.common._conv_layouts import ConvKOuterFragmentReader
 from kernels.common.conv_abi import conv_direct_arg_names
 from rocke.helpers.fuse import dtype_to_ir
-from rocke.helpers.spec import bool_flag_reason, ceil_div
+from rocke.helpers.spec import bool_flag_reason, ceil_div, require_annotated_bool_fields
 from rocke.helpers.grid import NUM_XCDS_GFX950, chiplet_transform_chunked_runtime
 from rocke.helpers.io import concat_tree, smem_load_fragment
 from rocke.helpers.transforms import (
@@ -970,7 +970,8 @@ def direct_lds_dma_mfma_caps_reason(
     """Why an arch lacks what the LDS-DMA MFMA direct kernels need, or ``None``.
 
     One gate for every kernel that stages through the 16-byte LDS DMA and runs
-    ``mfma_f32_16x16x32`` (fwd pp / flex, dgrad pp, tiled and gather wgrad). Checked in
+    ``mfma_f32_16x16x32`` (fwd pp / flex / rr / rowstream / tap1d, dgrad pp,
+    tiled and gather wgrad). Checked in
     this order: wave64 target and kernel, the transposing LDS read when
     ``needs_ds_read_tr``, the 16-byte LDS DMA, then the 16x16x32 MFMA of the
     operand dtype. ``family`` names the kernel in the reasons. The caller has
@@ -3841,6 +3842,11 @@ class DirectConvSpec:
     # block-uniform scalar check per row from the first flush on.
     row_exit: bool = False
 
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
+
     @property
     def threads_per_block(self) -> int:
         return (
@@ -5741,6 +5747,39 @@ class DirectConvWgradSpec:
         if self.image_per_block or self.small_c:
             return 1
         return (self.n_wo_tiles() + self.waves_q - 1) // self.waves_q
+
+    def lds_bytes(self) -> int:
+        """LDS of the row-strip build (``build_direct_conv_wgrad``'s default
+        path): the ``dy_lds`` partitions (``waves_k * waves_q`` of
+        ``WO_BLOCK`` rows) and the ``s_strip_lds`` ones (``waves_c * waves_q``
+        of the strip padded to whole load passes), each row ``wave_tile_k``
+        16-bit channels, or the padded fp32 row for fp32 storage. Raises
+        ``ValueError`` for the image-per-block and small-C builds, which size
+        their tiles elsewhere."""
+        if self.image_per_block or self.small_c:
+            raise ValueError(
+                "lds_bytes covers the row-strip build only, not image_per_block "
+                "or small_c"
+            )
+        p = self.problem
+        wo_block = self.mfma_k
+        vec_ch = self.mfma_k // 4
+        ld_vec = 8 if self.wave_size == 32 else vec_ch
+        rows_per_pass = self.wave_size * ld_vec // self.wave_tile_k
+        strip_cols = wo_block + p.KW - 1
+        strip_passes = (strip_cols + rows_per_pass - 1) // rows_per_pass
+        strip_groups = min(self.waves_k, strip_passes)
+        passes_per_wave = (strip_passes + strip_groups - 1) // strip_groups
+        strip_cols_pad = passes_per_wave * strip_groups * rows_per_pass
+        if _storage_dtype(p.dtype) == "fp32":
+            row_stride = self.wave_tile_k + (2 if vec_ch == 8 else 4)
+            elem_bytes = 4
+        else:
+            row_stride = self.wave_tile_k
+            elem_bytes = 2
+        dy = self.waves_k * self.waves_q * wo_block * row_stride
+        strip = self.waves_c * self.waves_q * strip_cols_pad * row_stride
+        return (dy + strip) * elem_bytes
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -8859,6 +8898,11 @@ class DirectTransposeWeightsDgradSpec:
     # (runtime channels; cpg and kpg multiples of 8)
     tiled: bool = False
 
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
+
 
 @dataclass(frozen=True)
 class DirectReorganizeWeightsSpec:
@@ -8937,7 +8981,7 @@ def build_direct_transpose_weights_dgrad(
     """
     if spec.tiled:
         _check_tiled_transpose(spec)
-        return _build_transpose_weights_dgrad_tiled(spec, arch)
+        return _build_transpose_weights_dgrad_tiled(spec)
     p = spec.problem
     io_type = _io_type(p.dtype)
     BLOCK = 64
@@ -9044,7 +9088,7 @@ def build_direct_transpose_weights_dgrad(
 
 
 def _build_transpose_weights_dgrad_tiled(
-    spec: "DirectTransposeWeightsDgradSpec", arch: str = "gfx950"
+    spec: "DirectTransposeWeightsDgradSpec",
 ) -> "KernelDef":
     """WIP: :func:`build_direct_transpose_weights_dgrad` (runtime channels)
     by 64 x 64 (k, c) tiles of one (group, r', s'): 16-byte loads of W rows
@@ -9058,8 +9102,11 @@ def _build_transpose_weights_dgrad_tiled(
     eb = _elem_bytes(p.dtype)
     RS = p.KH * p.KW
     ROW = 72  # LDS row: 64 c + 8 pad
+    # Named from what the body bakes (the filter extent and dtype): N, H, W,
+    # groups and the channel counts are runtime, so one kernel serves them all.
     b = IRBuilder(
-        f"direct_transpose_weights_dgrad_{p.short()}_rtc_t64{_xform_dtype_tag(p.dtype)}"
+        f"direct_transpose_weights_dgrad_r{p.KH}s{p.KW}_rtc_t64"
+        f"{_xform_dtype_tag(p.dtype)}"
     )
     b.kernel.attrs["max_workgroup_size"] = 256
     A = b.param("A", PtrType(io_type, "global"), noalias=True, readonly=True, align=16)
@@ -11480,6 +11527,11 @@ class DirectDepthwiseDgradWindowedSpec:
     # per-wave slots, and are read once into registers (forward: 16-byte
     # reads; dgrad: ds_read_b64_tr_b16 pairs instead of 8 scalar gathers).
     wdma: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
 
     @property
     def threads_per_block(self) -> int:
@@ -15114,6 +15166,22 @@ def build_direct_depthwise_col(
 # ---------------------------------------------------------------------------
 
 
+#: Largest ``DirectDepthwiseSpatialSpec.block_h``. A row tile's walk,
+#: ``(block_h - 1) * stride + KH`` padded input rows, is a build-time i32
+#: constant of the kernel, so the knob is bounded well inside i32; the AOT grid
+#: uses 16..64 (``direct_aot_jobs.DW_SPATIAL_BLOCK_H``).
+DW_SPATIAL_MAX_BLOCK_H = 1024
+
+
+def _dw_spatial_block_h_reason(block_h: int) -> Optional[str]:
+    """Why ``block_h`` is out of ``0..DW_SPATIAL_MAX_BLOCK_H``, else ``None``."""
+    if block_h < 0:
+        return f"block_h must be >= 0 (got {block_h})"
+    if block_h > DW_SPATIAL_MAX_BLOCK_H:
+        return f"block_h must be <= {DW_SPATIAL_MAX_BLOCK_H} (got {block_h})"
+    return None
+
+
 #: Refusal of a DirectDepthwiseSpatialSpec that sets both row tilings (C++:
 #: the same text in the spatial validator).
 _SPATIAL_BH_RT_REASON = (
@@ -15200,8 +15268,9 @@ class DirectDepthwiseSpatialSpec:
 
     def validate(self) -> None:
         p = self.problem
-        if self.block_h < 0:
-            raise ValueError(f"block_h must be >= 0 (got {self.block_h})")
+        why = _dw_spatial_block_h_reason(self.block_h)
+        if why is not None:
+            raise ValueError(why)
         why = _scalar_dtype_reason("DirectDepthwiseSpatialSpec", p.dtype)
         if why is not None:
             raise ValueError(why)
@@ -15284,8 +15353,9 @@ def is_valid_depthwise_spatial_spec(
         return False, f"groups {p.groups} > wave_size {spec.wave_size}"
     if spec.n_w_per_wave == 0:
         return False, f"groups={p.groups} == wave_size: no W positions per wave"
-    if spec.block_h < 0:
-        return False, f"block_h must be >= 0 (got {spec.block_h})"
+    why = _dw_spatial_block_h_reason(spec.block_h)
+    if why is not None:
+        return False, why
     # bz = image * row tiles + row tile (direct_launch_geometry): a small
     # block_h on a large N * Ho would launch past the z cap.
     grid_z = p.N * (ceil_div(p.Ho, spec.block_h) if spec.block_h else 1)

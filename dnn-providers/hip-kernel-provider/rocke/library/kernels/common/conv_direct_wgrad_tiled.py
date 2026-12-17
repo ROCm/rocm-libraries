@@ -43,7 +43,7 @@ from functools import lru_cache
 from typing import List, Optional, Tuple
 
 from rocke.core.ir import I64, IRBuilder, KernelDef, Value
-from rocke.helpers.spec import ceil_div
+from rocke.helpers.spec import ceil_div, require_annotated_bool_fields
 
 from kernels.common.conv_direct_grouped import (
     direct_lds_dma_mfma_caps_reason,
@@ -138,6 +138,11 @@ class DirectWgradTiledSpec:
     # addresses are all formed before its first DMA, so no address register
     # is rewritten while an earlier DMA still reads it.
     pp_sched: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
 
     @property
     def wave_k(self) -> int:
@@ -369,7 +374,11 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
     if spec.dw16 and not spec.one_split:
         return False, "dw16 stores dW whole: needs one_split"
     if spec.pk16 and p.dtype != "fp16":
-        return False, "pk16: bf16 pair atomics lose too much precision"
+        # A numerics rule, not a build limit: the kernel emits for bf16 too.
+        return False, (
+            "pk16 is fp16-only: each packed atomic rounds the running dW sum to "
+            "16 bits, and a bf16 sum (8-bit significand) leaves the wgrad tolerance"
+        )
     if spec.pk16 and spec.one_split:
         return False, "pk16 adds atomically: not with one_split"
     if spec.gpack and (p.groups < 2 or p.kpg != spec.wave_k or p.cpg != spec.wave_c):
@@ -384,12 +393,13 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
-    if (
-        spec.l64
-        and spec.unfold_n * 2 * max(p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c)
-        >= (1 << 31) - 1
-    ):
+    img_bytes = 2 * max(p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c)
+    if spec.l64 and spec.unfold_n * img_bytes >= (1 << 31) - 1:
         return False, "l64: a segment's images exceed the i32 buffer range"
+    # Without l64 one descriptor spans the whole dY / X, whose i32 byte count
+    # must stay below the out-of-range sentinel the masked lanes use.
+    if not spec.l64 and p.N * img_bytes >= (1 << 31) - 1:
+        return False, "dY / X exceed the i32 buffer range (l64 rebases per segment)"
     if spec.row_unroll < 0:
         return False, "row_unroll must be >= 0"
     if spec.target_blocks < 1:
@@ -560,6 +570,15 @@ def build_direct_wgrad_tiled(
         return b.const_i32(v)
 
     c0, c1, c_two = ci(0), ci(1), ci(2)
+    # Out-of-range sentinel (CDNA3 / CDNA4 ISA §9.1.5.1, Range Checking): a
+    # raw buffer access (stride 0) is out of range when its VGPR + instruction
+    # offset is >= num_records; loads then return zero, stores and atomics are
+    # dropped. The SGPR offset (soffset) is not part of that check, so a lane is
+    # masked by putting this sentinel in its VGPR offset (never in soffset,
+    # which the check leaves out), and an in-range lane's VGPR +
+    # soffset stays inside the tensor by construction (the validator's i32 byte
+    # bounds). Loads to LDS (§9.1.9; the 16-byte form is CDNA4's) take the same
+    # check: an out-of-range lane writes zero into LDS.
     oob = ci((1 << 31) - 1)
 
     p_N = params["p_N"]
@@ -710,6 +729,9 @@ def build_direct_wgrad_tiled(
         out = []
         for ptr, sn in ((params["A"], sdy_n), (params["B"], sx_n)):
             img_b = b.mul(sn, c_two)
+            # Rebase (CDNA3 ISA §9.1.5.1): the descriptor built on the moved base
+            # counts num_records from it, so the range check covers this image /
+            # slab only; the 64-bit move itself is checked by no hardware.
             base = b.global_ptr_offset(ptr, b.mul(b.zext(n0, I64), b.zext(img_b, I64)))
             out.append(b.buffer_rsrc(base, b.mul(ci(UN), img_b)))
         return out
@@ -1119,11 +1141,17 @@ def build_direct_wgrad_tiled(
 
     def _emit(ptr, off, val, ok):
         """``_put`` under ``ok``; pk16: even lanes add (own, odd neighbour's)
-        as one packed pair (c even, cpg % 8 == 0: the pair shares ``ok``)."""
+        as one packed pair (c even, cpg % 8 == 0: the pair shares ``ok``).
+
+        ``val`` may be a callable that makes the value: without pk16 it is
+        then made under ``ok``, so a store whose value used to be extracted
+        inside its guard keeps that order (and develop's IR)."""
         if not spec.pk16:
             with b.scf_if(ok):
-                _put(ptr, off, val)
+                _put(ptr, off, val() if callable(val) else val)
             return
+        if callable(val):
+            val = val()
         from rocke.helpers.io import pack_f32_to
 
         nb = b.warp_shuffle_xor_dpp(val, 1)
@@ -1272,7 +1300,7 @@ def build_direct_wgrad_tiled(
                                     b.add(b.mul(k_glb, k_stride), c_in),
                                     b.mul(ci(tap), rs_stride),
                                 )
-                                _emit(D_ptr, off, b.vec_extract(tot, slot), ok)
+                                _emit(D_ptr, off, lambda: b.vec_extract(tot, slot), ok)
         return b.kernel
     for ni in range(WC16):
         c_in = b.add(c_lane0, ci(ni * _ATOM))
@@ -1404,6 +1432,8 @@ def is_valid_slab_fold_spec(spec: WgradSlabFoldSpec):
 
 
 def build_wgrad_slab_fold(spec: WgradSlabFoldSpec, arch: str = "gfx950") -> KernelDef:
+    """The slab fold (arch-neutral: ``arch`` is the builder contract's; the
+    C++ twin rocke_build_wgrad_slab_fold refuses an invalid spec alike)."""
     from rocke.core.ir import F32, I32, PtrType
     from rocke.helpers.io import io_ir_type
 

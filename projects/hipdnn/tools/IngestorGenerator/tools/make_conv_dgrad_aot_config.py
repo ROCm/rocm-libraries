@@ -136,6 +136,12 @@ _CONSTANT = (
     "kpg",
     "block_h",
     "knobs",
+    # The register-prefetch K loop (DgradConvSpec.prefetch_global_regs): the
+    # gfx950 dgrad sweep builds a twin of each plain-loop kernel with it, but no
+    # packaged field carries it, so a twin would package as its plain sibling
+    # (same engine knobs, a different binary). Refused by name until the
+    # packaged launch models it.
+    "prefetch_global_regs",
 )
 #: Spec field order of an implicit-GEMM ConvDgradAotSpec; also its descriptor
 #: spec order (the KMD's required fields).

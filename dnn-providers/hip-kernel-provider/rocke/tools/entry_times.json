@@ -157,7 +157,7 @@
         "rocke_library_attention_strided_gpu_pytest",
         "rocke_library_sdpa_pytest"
       ],
-      "Linux hipdnn-superbuild-ci.yml HipDNN Linux Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
+      "Linux hipdnn-superbuild-ci.yml HipDNN Linux Superbuild job on the direct-conv review-followups branch at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
       ],
       "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-07: one ctest -V run of each entry": [
@@ -1097,7 +1097,7 @@
         "rocke_gfx950_attention_dense_builder_host",
         "rocke_library_gfx950_dense_builder_pytest"
       ],
-      "Windows hipdnn-superbuild-ci.yml HipDNN Windows Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
+      "Windows hipdnn-superbuild-ci.yml HipDNN Windows Superbuild job on the direct-conv review-followups branch at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
       ],
       "Windows gfx110X CI test jobs (Test hipkernelprovider, shards 1/4 and 2/4 and the failed attempt's shard 3/4) of rocm-libraries PR 16874 at a2235b38076 (TheRock Multi-Arch CI run 46400571529), standard tier, 2026-11-30": [

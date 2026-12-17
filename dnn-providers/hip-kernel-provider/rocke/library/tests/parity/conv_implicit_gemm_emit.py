@@ -614,6 +614,8 @@ def _spec_raw(idx: int):
         return _pgr_spec(idx)
     if 98 <= idx <= 108:
         return _patch_dtl_spec(idx)
+    if idx == 109:
+        return _patch_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1091,6 +1093,19 @@ def _patch_dtl_spec(idx: int):
     }[idx]
     base.update(kw)
     return ImplicitGemmConvSpec(**base), "gfx950"
+
+
+# The forward patch-embedding GEMM (patch) on gfx950: config 66 unsplit on a
+# width-folded 4x4 stride-4 patch embedding (X == 1, Y == sH == 4, C 64). Its
+# B load reads the filter rows through the runtime filter stride. Keep in
+# lockstep with make_cfg_patch() in conv_implicit_gemm_emit.c.
+#  109: mem/cshuffle, 32x32x64 tile, 2x2 warps, 16x16x32 warp tile
+
+
+def _patch_spec(idx: int):
+    spec, arch = _mfma_split_k_spec(66)
+    problem = _cp(fy=4, fx=1, N=2, Hi=32, Wi=8, C=64, K=64, sH=4, sW=1)
+    return replace(spec, split_k=1, patch=True, problem=problem), arch
 
 
 def main() -> int:

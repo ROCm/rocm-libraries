@@ -15,7 +15,7 @@ kernel, and successful GPU numerical execution are different evidence levels.
 |---|---|---|---|
 | Forward | Pinned cases; explicit 64x64x64 configuration | Pinned cases; production implicit-GEMM selection | Production selection from an ordered list of 526 FP16/BF16 implicit-GEMM and direct instances |
 | Backward-data | Explicit-spec cases | Production implicit-GEMM cases, except explicit K=33 cases | Not delivered |
-| Backward-weight | Explicit cases; atomic and two-stage split-K | Explicit cases; atomic, two-stage, and merged groups | Not delivered |
+| Backward-weight | Explicit cases; atomic and two-stage split-K. The gfx942 wgrad list is registered, but these cases do not select from it | Explicit cases; atomic, two-stage, and merged groups | Not delivered |
 
 From the rocKE root, `python library/tests/run_conv_reference.py cases --arch <arch>`
 lists the pinned forward cases. The gradient cases are in
@@ -28,10 +28,13 @@ qualification from checks of the current source. Use the
 
 ## Production selection and explicit coverage
 
-The grouped-convolution dispatcher registers gfx950, gfx942 and gfx1250
-forward and dgrad instance lists, and a gfx950 wgrad list (`gfx950_wgrad.json`).
-A gfx942 or gfx1250 wgrad request cannot establish production selection coverage,
-and the gfx942 forward reference cohort is not enrolled in its production list. Their tests build explicit configurations without modifying
+The grouped-convolution dispatcher registers gfx950, gfx942 and gfx1250 forward
+and dgrad instance lists, and gfx942 and gfx950 wgrad lists (`gfx942_wgrad.json`,
+the packaged gfx942 wgrad engine's catalog, and `gfx950_wgrad.json`). A gfx1250
+wgrad request cannot establish production selection coverage, the gfx942 forward
+reference cohort is not enrolled in its production list, and the gfx942 and
+gfx950 wgrad cases here still use explicit configurations.
+Their tests build explicit configurations without modifying
 the production registry. No test silently falls back from a refused production
 request. The explicitly enrolled gfx950 K=33 gradient cases preserve coverage
 where the production list has no admitted instance.
@@ -57,7 +60,7 @@ certificate.
 | Direct forward: grouped, nongrouped, and depthwise schedules | Explicit variant admission and ABI coverage; preserve one-binary/multiple-runtime-shape tests |
 | Direct dgrad, including MFMA weight transforms | Ordered multi-kernel plans, auxiliary workspaces, and independent dX checks |
 | Stream-K wgrad | Linear/tree/atomic/workspace protocols, flags and partial initialization, synchronization assertions |
-| Production wgrad instance lists on gfx942 and gfx1250 (gfx950 registers `gfx950_wgrad.json`) | Separate production enrollment and selection validation before claiming dispatch coverage |
+| Production gfx1250 wgrad instance list; selection cases on the registered gfx942 and gfx950 wgrad lists (partially done: the lists are registered) | Separate production enrollment and selection validation before claiming dispatch coverage |
 | Additional pipelines, vector widths, and LDS layouts | Named configurations and assertions that the intended paths actually executed |
 | 3-D, FP32, fused convolution/pooling | Extend case, dtype, output, and independent-oracle contracts explicitly |
 | Native provider and kernel packs | Validate shipped dispatch, ABI, workspace planning, and device outputs |

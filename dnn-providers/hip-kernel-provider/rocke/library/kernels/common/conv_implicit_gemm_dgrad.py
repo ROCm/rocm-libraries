@@ -1516,13 +1516,16 @@ def _dtl_conflict(spec: "DgradConvSpec", arch: Optional[str] = None) -> str:
 def _pgr_conflict(spec: "DgradConvSpec") -> str:
     """Why ``spec.prefetch_global_regs`` cannot be honoured, or ``""`` if it can.
 
-    Only the uniform_k_decode loop has the register-prefetch form; the split-K,
-    tap-outer, dY-halo, async and wavelet loops keep their own schedules.
+    Only the wave64 MFMA uniform_k_decode loop has the register-prefetch form;
+    the split-K, tap-outer, dY-halo, async and wavelet loops, and the wave32
+    WMMA loop, keep their own schedules.
     """
     if not spec.prefetch_global_regs:
         return ""
     if not spec.uniform_k_decode:
         return "prefetch_global_regs needs the uniform_k_decode loop"
+    if spec.wave_size != 64:
+        return "prefetch_global_regs is a wave64 MFMA K loop (not the wave32 WMMA loop)"
     if spec.async_dma or spec.unroll_k or spec.pipeline == "wavelet":
         return (
             "prefetch_global_regs is not supported with async_dma, unroll_k or wavelet"
@@ -4480,10 +4483,16 @@ def dgrad_fuses_dx_zero_fill(
 
     A 1x1 filter at stride 2 (no padding, 16-bit dX, channels per group % 8 == 0)
     writes only the even (hi, wi) pixels; the kernel zeroes the three odd
-    residues of its own tile (16-byte stores issued before the K loop), so the
-    product plan needs no separate memset of dX (``zero_dx``). The AOT kernel is
-    shape-generic: the kernel tests the same condition at run time (uniform
-    branch on kernargs) and the spec carries no field and no label token.
+    residues of its own tile (16-byte stores issued before the K loop). The AOT
+    kernel is shape-generic: the kernel tests the same condition at run time
+    (uniform branch on kernargs) and the spec carries no field and no label token.
+
+    The packaged plans (``convolution_backward_data`` and its C++ twin,
+    ``ConvDgradAotGeometry.hpp``) still set ``zero_dx`` from whether the
+    sub-GEMMs cover dX alone, so on these problems they keep a memset of dX
+    the kernel makes redundant (harmless: the kernel stores the same zeros);
+    the benchmark charges the same plan. Tests use this predicate to pick the
+    problems whose zero residues the kernel itself must store.
     """
     p = problem
     return (

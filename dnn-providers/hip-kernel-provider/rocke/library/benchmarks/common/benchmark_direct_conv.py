@@ -52,7 +52,6 @@ os.environ.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
 
 from benchmarks.common import batched_timing, conv_fill
 from benchmarks.common.case_results import (
-    RUNNERS_UP,
     ResultsWriter,
     add_results_arg,
     add_skip_measured_arg,
@@ -2376,7 +2375,7 @@ def _measure_plans(
                             out_name,
                             plan_chunks(plan),
                             i,
-                            clamp=_one_launch(plan),
+                            clamp=_one_launch(plan, getattr(args, "one_launch", False)),
                         ),
                     ),
                     LaunchConfig(grid=st.grid, block=st.block, stream=0),
@@ -2414,9 +2413,9 @@ def _measure_plans(
         """Peak-normalised rel-err of one plan against the case's reference."""
         nonlocal rc
 
-        # WIP: ROCKE_VERIFY_POISON=<byte> fills the output first (a plan
-        # that skips part of it then fails instead of passing on zeros)
-        poison = int(os.environ.get("ROCKE_VERIFY_POISON", "0"), 0)
+        # WIP: --verify-poison <byte> fills the output first (a plan that
+        # skips part of it then fails instead of passing on zeros)
+        poison = getattr(args, "verify_poison", 0)
         rt.memset(ptrs[out_name], poison if out_name != "dw" else 0, out_like.nbytes)
         # Two-stage wgrad scratch accumulates too: zeroed again for the
         # verified launch, as the target is.
@@ -2678,7 +2677,7 @@ def _chunk_buffers(ptrs, sizes, inputs, out_name, chunks, i, clamp=False):
     return ptrs, sizes
 
 
-def _chunk_plans(plan_fn, p, chunks):
+def _chunk_plans(plan_fn, p, chunks, one_launch: bool = False):
     """Plans for a problem run as ``chunks`` (see :func:`_batch_chunks`).
 
     ``plan_fn(problem)`` returns ``(plans, rejected)`` for one launch's
@@ -2695,7 +2694,7 @@ def _chunk_plans(plan_fn, p, chunks):
     # segment run the whole batch as one launch
     whole = []
     if len(chunks) > 1:
-        whole = [pl for pl in plan_fn(p)[0] if _one_launch(pl)]
+        whole = [pl for pl in plan_fn(p)[0] if _one_launch(pl, one_launch)]
     plans, rejected = by_size[chunks[0]]
     rejected = list(rejected)
     labels = {n: {pl.label: pl for pl in sized[0]} for n, sized in by_size.items()}
@@ -2716,22 +2715,18 @@ def _chunk_plans(plan_fn, p, chunks):
     return plans, rejected, per_chunk
 
 
-#: WIP (L64, python only): ROCKE_ONE_LAUNCH=1 also runs rr as one launch
-#: (off by default). The tiled wgrad l64 cells always do.
-ONE_LAUNCH = os.environ.get("ROCKE_ONE_LAUNCH", "0") == "1"
-
-
-def _one_launch(plan) -> bool:
+def _one_launch(plan, rr: bool = False) -> bool:
     """A plan whose kernels address the activations through a per-image (rr)
     or per-segment (tiled wgrad ``l64``) 64-bit rebased base: one launch
-    serves a batch past the 2^31-byte buffer range."""
+    serves a batch past the 2^31-byte buffer range. WIP (L64, python only):
+    rr only with ``rr`` (``--one-launch``); the tiled wgrad l64 cells always."""
     ident = getattr(plan, "identity", None)
     if ident is None:
         return False
     algo = ident.algorithm
     knobs = ident.knobs or ""
     if algo == "direct_fwd_rr_mfma":
-        return ONE_LAUNCH
+        return rr
     return algo == "direct_wgrad_tiled" and '"l64": true' in knobs
 
 
@@ -2744,14 +2739,14 @@ def _accumulates_dw(plan) -> bool:
     return len(plan.steps) == 1 and not plan.workspaces and not plan.zeroed
 
 
-def _wgrad_honest(direction, dtype) -> bool:
-    """WIP: time a 16-bit wgrad as the provider runs it (ROCKE_WGRAD_HONEST=1).
+def _wgrad_honest(args, direction, dtype) -> bool:
+    """WIP: time a 16-bit wgrad as the provider runs it (``--wgrad-honest``).
 
     The provider zeroes the fp32 target of an atomic kernel and casts the fp32
     dW into the 16-bit one on every call; both are part of the timed call.
     """
     return (
-        os.environ.get("ROCKE_WGRAD_HONEST") == "1"
+        getattr(args, "wgrad_honest", False)
         and direction == "wgrad"
         and dtype in ("fp16", "bf16")
     )
@@ -2853,9 +2848,9 @@ def _honest_wgrad_run(plan, chunk_plans, bound, rt, ptrs, sizes, honest):
         )
         post.append(_honest_reduce(spec, arch).bind(values, config=cfg))
 
-    # WIP probe: ROCKE_WGRAD_HONEST_SKIP=zero,cast drops a part (timing only;
+    # WIP probe: --wgrad-honest-skip zero,cast drops a part (timing only;
     # verify fails without the cast)
-    skip = os.environ.get("ROCKE_WGRAD_HONEST_SKIP", "").split(",")
+    skip = honest.get("skip", ())
     if "zero" in skip:
         zero = []
     if "cast" in skip:
@@ -2901,7 +2896,7 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
     Each case runs in its own direction (``--direction`` or the MIOpen ``-F``
     flag) unless ``--directions`` names the directions explicitly.
     """
-    from benchmarks.common.direct_kernel_sweep import direct_plans
+    from benchmarks.common.direct_kernel_sweep import PlanOptions, direct_plans
     from benchmarks.common.module_cache import ModuleCache
     from rocke.runtime.hip_module import Runtime
 
@@ -2919,7 +2914,12 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
         "direct",
         args.timing,
         append=same_results_file(args.results, args.skip_measured),
+        runners_up=args.runners_up,
+        settings={"fill": conv_fill.describe()},
     )
+    # The run's measurement settings, echoed where the log starts and on
+    # every --results row.
+    print(f"settings: {results_out.settings}", flush=True)
     n_skipped = 0
 
     from kernels.conv.direct_aot_jobs import DIRECT_DTYPES
@@ -2928,6 +2928,15 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
     # --kernels-file: only the cached kernels named there (labels as the
     # results print them, with or without the direction prefix)
     kernel_map = conv_fill.load_kernels_file(getattr(args, "kernels_file", None))
+    plan_options = PlanOptions(
+        dgrad_via_fwd=not getattr(args, "no_dgrad_via_fwd", False),
+        tiled_transpose=not getattr(args, "no_tiled_transpose", False),
+        rr_wfmt_dg=not getattr(args, "no_rr_wfmt_dg", False),
+        fold_1d=not getattr(args, "no_fold_1d", False),
+        wgrad_exchange_hw=not getattr(args, "no_wgrad_exchange_hw", False),
+        wgrad_fold_n=not getattr(args, "no_wgrad_fold_n", False),
+        wgrad_fold16=getattr(args, "wgrad_honest", False),
+    )
     overall_rc = 0
     for case_idx, (p, dtype, case_direction) in enumerate(cases, 1):
         if dtype not in DIRECT_DTYPES:
@@ -2947,14 +2956,16 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
             chunks = _batch_chunks(p, direction)
             plans, rejected, per_chunk = _chunk_plans(
                 lambda q: _filter_variants(
-                    *direct_plans(cache, q, direction, arch), variants
+                    *direct_plans(cache, q, direction, arch, options=plan_options),
+                    variants,
                 ),
                 p,
                 chunks,
+                one_launch=getattr(args, "one_launch", False),
             )
             if direction == "wgrad":
                 plans, rejected = _wgrad_chunk_plans(plans, rejected, per_chunk, chunks)
-            if direction == "wgrad" and not _wgrad_honest(direction, dtype):
+            if direction == "wgrad" and not _wgrad_honest(args, direction, dtype):
                 # WIP: plans that write the 16-bit dW run in the honest mode only
                 plans = [
                     pl
@@ -3042,10 +3053,15 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
                 # accumulating into it, which costs the same as a zeroed target.
                 rt.memset(ptrs[out_name], 0, out_like.nbytes)
             honest = None
-            if _wgrad_honest(direction, dtype):
+            if _wgrad_honest(args, direction, dtype):
                 ptrs["dw16"] = rt.alloc(2 * out_like.size)
                 sizes["dw16"] = 2 * out_like.size
-                honest = dict(p=p, dtype=dtype, arch=arch)
+                honest = dict(
+                    p=p,
+                    dtype=dtype,
+                    arch=arch,
+                    skip=tuple(getattr(args, "wgrad_honest_skip", ())),
+                )
             # Scratch buffers are sized for the largest plan and shared.
             for plan in plans:
                 for chunk_plan in per_chunk[plan.label]:
@@ -3129,7 +3145,7 @@ def _run_from_cache(args, arch: str, cases: list, cache, directions) -> int:
                 candidates=len(plans),
                 passed=passed,
                 # The tail of the ranking just printed, names only.
-                runners_up=[r[-1] for r in results[1 : 1 + RUNNERS_UP]],
+                runners_up=[r[-1] for r in results[1 : 1 + results_out.runners_up]],
             )
     results_out.close()
     if n_skipped:
@@ -3233,6 +3249,44 @@ def main() -> int:
         "--verify",
         action="store_true",
         help="verify each kernel against a float64 numpy reference before timing",
+    )
+    wip = parser.add_argument_group(
+        "WIP plan options (cached-kernel runs; python only)"
+    )
+    for flag, what in (
+        ("--no-dgrad-via-fwd", "do not serve a stride-1 dgrad with forward kernels"),
+        ("--no-tiled-transpose", "dgrad via forward: per-element filter transpose"),
+        ("--no-rr-wfmt-dg", "rr dgrad via forward: transpose the filter first"),
+        ("--no-fold-1d", "do not run a 1xS forward as the Sx1 one"),
+        ("--no-wgrad-exchange-hw", "do not run a one-row 1xN wgrad as Nx1"),
+        ("--no-wgrad-fold-n", "do not run a 1xN wgrad as one image of N*H rows"),
+    ):
+        wip.add_argument(flag, action="store_true", help=what)
+    wip.add_argument(
+        "--wgrad-honest",
+        action="store_true",
+        help="time a 16-bit wgrad as the provider runs it (zero the fp32 target, "
+        "cast into the 16-bit dW); plans that write the 16-bit dW run only here",
+    )
+    wip.add_argument(
+        "--wgrad-honest-skip",
+        type=lambda v: tuple(x for x in v.split(",") if x),
+        default=(),
+        metavar="zero,cast",
+        help="probe: drop the zeroing and/or the cast from --wgrad-honest "
+        "(timing only; verify fails without the cast)",
+    )
+    wip.add_argument(
+        "--one-launch",
+        action="store_true",
+        help="also run rr as one launch past the 2^31-byte range (L64)",
+    )
+    wip.add_argument(
+        "--verify-poison",
+        type=lambda v: int(v, 0),
+        default=0,
+        metavar="BYTE",
+        help="--verify fills the output with BYTE first (default 0)",
     )
     parser.add_argument(
         "--dump-fail",
@@ -3448,7 +3502,7 @@ def main() -> int:
         "lists (a label without its fwd-/dgrad-/wgrad- prefix names every direction)",
     )
     args = parser.parse_args()
-    conv_fill.set_mode(args.fill)
+    conv_fill.set_mode(args.fill, args.fill_normal)
     if args.skip_measured and not args.run_from_cache:
         print(
             "error: --skip-measured resumes an AOT sweep; pass " "--run-from-cache DIR",

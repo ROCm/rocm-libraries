@@ -10,10 +10,12 @@ degree requested as ``split_k=-1`` (auto) comes out the same wherever it is
 resolved -- the benchmark times the degree a builder would build, and a
 builder never re-derives it from different inputs. The grouped-convolution
 dispatcher's AOT wgrad instances resolve their launch degree the same way,
-through :func:`resolve_wgrad_identity_split_k`: the catalog bakes only
-whether an instance is split-capable at all (1 or 2, never the real swept
-degree), so the production degree for a split-capable instance is always
-resolved from the request's shape, not replayed from that placeholder.
+through :func:`resolve_wgrad_identity_split_k` (gfx942's, the packaged gfx942
+wgrad engine's catalog, through ``dispatch.grouped_convolution.resolve_wgrad_split_k``,
+which also calls this module): the catalog bakes only whether an instance is
+split-capable at all (1 or 2, never the real swept degree), so the production
+degree for a split-capable instance is always resolved from the request's
+shape, not replayed from that placeholder.
 
 An auto degree comes from the split-K cost model
 (:mod:`kernels.conv.split_k_planner`) on arches that have one (gfx950 is the
@@ -689,7 +691,7 @@ def _resolve_wgrad(
     num_xcds: int | None,
 ) -> ConvSplitK:
     gm = max(1, group_merge)
-    ws_replicas = ws_replicas if ws_replicas > 0 else _DEFAULT_WS_REPLICAS
+    ws_replicas = wgrad_ws_replicas(ws_replicas)
     atomic_16bit_cap = wgrad_atomic_16bit_max_split_k(arch)
     grid_groups = max(1, p.groups // gm)
     z_cap = MAX_GRID_DIM_Z // grid_groups

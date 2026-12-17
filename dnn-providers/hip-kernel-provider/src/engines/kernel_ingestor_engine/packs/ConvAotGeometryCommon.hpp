@@ -15,24 +15,30 @@
 
 /// @file ConvAotGeometryCommon.hpp
 /// What the conv AOT engines (forward on gfx950, gfx942 and gfx1250, dgrad on gfx950, gfx942
-/// and gfx1250) share: the architecture targets, launch geometry,
+/// and gfx1250, wgrad on gfx950 and gfx942) share: the architecture targets, launch geometry,
 /// ceiling and magic-number division, the width fold, the tensor-size and buffer-overlap checks, the
 /// windowed depthwise kernel's limits and the forward direct kernels' argument block.
 /// Pure helpers with no dependency on one engine's problem shape; each engine's geometry
-/// header (ConvDgradAotGeometry.hpp, ConvWgradAotGeometry.hpp, Gfx950ConvFwdGeometry.hpp,
-/// Gfx1250ConvFwdTypes.hpp) brings them into its own namespace. The Python adapters' copy
-/// of the launch bounds and the plan digest is
+/// header (ConvDgradAotGeometry.hpp, ConvWgradAotGeometry.hpp, Gfx942ConvWgradGeometry.hpp,
+/// Gfx950ConvFwdGeometry.hpp, Gfx1250ConvFwdTypes.hpp) brings them into its own namespace.
+/// The Python adapters' copy of the launch bounds and the plan digest is
 /// rocke/library/builders/common/_conv_aot_common.py.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
 {
 
+/// HIP's cap on gridDim.y and gridDim.z (rocKE's HIP_GRID_YZ_MAX in
+/// rocke/library/kernels/common/launch_limits.py and its C twin rocke/launch_limits.h).
+constexpr int64_t HIP_GRID_YZ_MAX = 65535;
+/// The most threads one HIP workgroup takes.
+constexpr int64_t HIP_MAX_BLOCK_THREADS = 1024;
+
 constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
 constexpr int64_t I32_MIN = std::numeric_limits<int32_t>::min();
 /// The hardware cap of grid y and z, and of every axis of the direct compute grids.
-constexpr int64_t MAX_GRID_DIM = 65535;
+constexpr int64_t MAX_GRID_DIM = HIP_GRID_YZ_MAX;
 /// A dispatch's x extent in work-items is 32-bit.
 constexpr int64_t MAX_DISPATCH_ITEMS = (int64_t{1} << 32) - 1;
-constexpr int64_t MAX_BLOCK_THREADS = 1024;
+constexpr int64_t MAX_BLOCK_THREADS = HIP_MAX_BLOCK_THREADS;
 
 /// One kernel launch: its grid and its workgroup's x extent.
 struct LaunchGeometry
@@ -169,13 +175,18 @@ inline std::optional<int64_t> boundedProduct(std::initializer_list<int64_t> fact
     return product;
 }
 
-/// _conv_aot_common.grid_reason: a grid of @p block-thread workgroups launches when block
-/// is in [1, 1024], every axis is positive, x is at most @p xCap and a 32-bit dispatch in
-/// work-items, and y and z at most 65535.
-inline bool gridFits(const std::array<int64_t, 3>& grid, int64_t block, int64_t xCap)
+/// _conv_aot_common.grid_reason (rocKE's grid_reason, kernels/common/launch_limits.py): a
+/// grid of @p block-thread workgroups launches when block is in [1, 1024], every axis is
+/// positive, x is at most @p xCap and grid x * block at most @p maxItems (by default a
+/// 32-bit dispatch in work-items), and y and z at most HIP_GRID_YZ_MAX. An adapter that
+/// bounds x by xCap alone (the gfx942 wgrad one) passes INT64_MAX as @p maxItems.
+inline bool gridFits(const std::array<int64_t, 3>& grid,
+                     int64_t block,
+                     int64_t xCap,
+                     int64_t maxItems = MAX_DISPATCH_ITEMS)
 {
     return block >= 1 && block <= MAX_BLOCK_THREADS && grid[0] >= 1 && grid[1] >= 1 && grid[2] >= 1
-           && grid[0] <= xCap && grid[0] <= MAX_DISPATCH_ITEMS / block && grid[1] <= MAX_GRID_DIM
+           && grid[0] <= xCap && grid[0] <= maxItems / block && grid[1] <= MAX_GRID_DIM
            && grid[2] <= MAX_GRID_DIM;
 }
 
@@ -252,6 +263,26 @@ P widthFoldedProblem(const P& p)
     folded.padW = p.padW / f;
     return folded;
 }
+
+/// A plan's workspace regions after the first start at a multiple of this
+/// (convolution_backward_data's MFMA ws_coa, convolution_backward_filter_gfx942's
+/// _WORKSPACE_ALIGN).
+constexpr int64_t WORKSPACE_ALIGNMENT = 256;
+
+/// What a direct or helper binary compiles in. 0 cpg / kpg: runtime channel counts.
+struct DirectCapabilities
+{
+    int64_t filterH;
+    int64_t filterW;
+    int64_t strideH;
+    int64_t strideW;
+    int64_t padH;
+    int64_t padW;
+    int64_t dilationH;
+    int64_t dilationW;
+    int64_t cpg;
+    int64_t kpg;
+};
 
 /// The compiled pointer arguments are noalias. Check complete storage ranges, including
 /// partially overlapping views, before passing them to the kernel.

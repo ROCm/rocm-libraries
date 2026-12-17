@@ -37,6 +37,9 @@ namespace
 {
 
 constexpr int64_t kI32Max = kOob;
+/* Python DIV_MAX: the runtime divisors of the _Div magic (Ho * Wo, Wo) are
+ * exact below 2^24 only. */
+constexpr int64_t kDivMax = int64_t(1) << 24;
 
 const char* const kFlagNames[17] = {"bf16",
                                     "xcd",
@@ -611,6 +614,10 @@ const char*
         {
             return "empty dY";
         }
+        if(rocke_direct_conv_problem_Wo(p) >= kDivMax)
+        {
+            return "Wo must be below 2^24 (a runtime divisor, see _Div)";
+        }
         const long long tc = rocke_direct_conv_problem_total_c(p);
         const long long tk = rocke_direct_conv_problem_total_k(p);
         if(mul_sat(mul_sat(mul_sat(mul_sat(2, p->N), p->H), p->W), tc) > kI32Max)
@@ -867,6 +874,10 @@ const char*
     if(rocke_direct_conv_problem_Ho(p) < 1 || rocke_direct_conv_problem_Wo(p) < 1)
     {
         return "empty output";
+    }
+    if((long long)rocke_direct_conv_problem_Ho(p) * rocke_direct_conv_problem_Wo(p) >= kDivMax)
+    {
+        return "Ho * Wo must be below 2^24 (a runtime divisor, see _Div)";
     }
     if(limits_reason(spec, msg, cap))
     {

@@ -639,7 +639,7 @@ def test_dgrad_plans_through_the_cache_have_the_right_steps(
         saw_transposed |= not knobs.get("wt")
         saw_split |= knobs.get("split_c", 1) > 1
     assert saw_transposed and saw_own and saw_split
-    # Off by default elsewhere, and under the env switch.
+    # Off by default elsewhere, and with PlanOptions(dgrad_via_fwd=False).
     assert dks.direct_plans(cache, problem, "dgrad", "gfx942")[0] == []
 
     def _refuse(*args, **kwargs):
@@ -652,13 +652,10 @@ def test_dgrad_plans_through_the_cache_have_the_right_steps(
             dks.direct_plans(cache, problem, "dgrad", arch)
     finally:
         dks.dgrad_via_fwd_plans = real
-    old = dks.DGRAD_VIA_FWD
-    try:
-        dks.DGRAD_VIA_FWD = False
-        off, _ = dks.direct_plans(cache, problem, "dgrad", "gfx950")
-        assert not [p for p in off if p.identity.algorithm == _FWD]
-    finally:
-        dks.DGRAD_VIA_FWD = old
+    off, _ = dks.direct_plans(
+        cache, problem, "dgrad", "gfx950", options=dks.PlanOptions(dgrad_via_fwd=False)
+    )
+    assert not [p for p in off if p.identity.algorithm == _FWD]
 
 
 @pytest.mark.parametrize("C,K,needs_split", [(256, 128, False), (128, 256, True)])
