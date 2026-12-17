@@ -1310,14 +1310,7 @@ class GlobalWriteBatchWriter:
             module.add(self._applyAlpha(self.kernel, self.gwvw, self.ss.elementSumIdx, elementIdx, self.tmpS01))
             elementIdx += 1
       else:
-          regsPerScalar = self.parentWriter.states.bpeCinternal // self.parentWriter.states.bpr # register per scalar
-          for elementIdx in range(len(self.batchElements)):
-            for vi in range(self.gwvw):
-              rh = replaceHolder(self.codeMulAlpha.popFirstItem(), self.ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi)
-              if (self.kernel["GlobalSplitU"] == 1) and (self.kernel["ProblemType"]["ComputeDataType"].isSingle() and self.kernel["ProblemType"]["DataType"].isInt8()):
-                srcRegName = rh.getParams()[2].getCompleteRegName()
-                module.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName), comment="Convert MI out reg to fp32"))
-              module.add(rh)
+        self._emitCodeMulAlpha(module, beforeLoadC=True)
 
 
     loadInputCode    = Module("loadInputCode")
@@ -1802,20 +1795,7 @@ class GlobalWriteBatchWriter:
             module.add(self._applyAlpha(self.kernel, self.gwvw, self.ss.elementSumIdx, elementIdx, self.tmpS01))
             elementIdx += 1
       else:
-          regsPerScalar = self.parentWriter.states.bpeCinternal // self.parentWriter.states.bpr # register per scalar
-          interleaveAlpha = self._interleaveAlphaWithPack()
-          for elementIdx in range(len(self.batchElements)):
-            elementAlpha = Module("alphaElement")
-            for vi in range(self.gwvw):
-              rh = replaceHolder(self.codeMulAlpha.popFirstItem(), self.ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi - self.parentWriter.states.c.startVgprValu)
-              if (self.kernel["GlobalSplitU"] == 1) and (self.kernel["ProblemType"]["ComputeDataType"].isSingle() and self.kernel["ProblemType"]["DataType"].isInt8()):
-                srcRegName = rh.getParams()[2].getCompleteRegName()
-                elementAlpha.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName), comment="Convert MI out reg to fp32"))
-              elementAlpha.add(rh)
-            if interleaveAlpha:
-              self._alphaPerElement[elementIdx] = elementAlpha
-            else:
-              module.add(elementAlpha)
+        self._emitCodeMulAlpha(module, beforeLoadC=False)
 
   def _epilog(self, module: Module):
     # return registers to pool:
@@ -6261,6 +6241,45 @@ class GlobalWriteBatchWriter:
   def _storeSyncOpt(self, module: Module):
     module.add(SSleep(self.kernel["StoreSyncOpt"] - 1, "optimization: sync and wait"))
     module.add(SBarrier())
+
+  def _emitCodeMulAlpha(self, module: Module, *, beforeLoadC: bool):
+    states = self.parentWriter.states
+    regsPerScalar = states.bpeCinternal // states.bpr
+    startVgprValu = 0 if beforeLoadC else states.c.startVgprValu
+    problemType = self.kernel["ProblemType"]
+    convertInt8 = (self.kernel["GlobalSplitU"] == 1
+                   and problemType["ComputeDataType"].isSingle()
+                   and problemType["DataType"].isInt8())
+
+    def addAlpha(destination, elementIndices):
+      offsets = [
+        self.ss.elementSumIdx[elementIdx] * regsPerScalar + regsPerScalar * vi - startVgprValu
+        for elementIdx in elementIndices
+        for vi in range(self.gwvw)
+      ]
+      if not convertInt8:
+        destination.addWithReplacedHolders(self.codeMulAlpha, offsets)
+        return
+
+      for offset in offsets:
+        inst = replaceHolder(self.codeMulAlpha.popFirstItem(), offset)
+        srcRegName = inst.getParams()[2].getCompleteRegName()
+        destination.add(VCvtI32toF32(dst=vgpr(srcRegName), src=vgpr(srcRegName),
+                                    comment="Convert MI out reg to fp32"))
+        destination.add(inst)
+
+    if beforeLoadC:
+      addAlpha(module, range(len(self.batchElements)))
+      return
+
+    interleaveAlpha = self._interleaveAlphaWithPack()
+    for elementIdx in range(len(self.batchElements)):
+      elementAlpha = Module("alphaElement")
+      addAlpha(elementAlpha, (elementIdx,))
+      if interleaveAlpha:
+        self._alphaPerElement[elementIdx] = elementAlpha
+      else:
+        module.add(elementAlpha)
 
   def _interleaveAlphaWithPack(self):
     # InterleaveAlpha==2: defer each element's alpha multiply to just before its own
