@@ -1548,6 +1548,22 @@ def _brot12_lsu2_state(**ovr):
     kw.update(ovr)
     return _brot14_state(**kw)
 
+def _brot21_lsu2_state(**ovr):
+    kw = dict(MIWaveGroup=[2, 1], MIWaveTile=[4, 8], VectorWidthA=4, VectorWidthB=2, LocalSplitU=2)
+    kw.update(ovr)
+    return _brot14_state(**kw)
+
+def test_brotate_21_lsu2_uses_41_layout_and_gate():
+    s = _brot21_lsu2_state()
+    r = evaluate(s)
+    assert r["applicable"], r["reason"]
+    assert b_rotate_reason(s) is None
+
+def test_brotate_21_lsu2_rejects_other_shapes_and_a_rotate():
+    assert b_rotate_reason(_brot21_lsu2_state(LocalSplitU=1)) is not None
+    assert b_rotate_reason(_brot21_lsu2_state(MIWaveGroup=[4, 1], MIWaveTile=[4, 8])) is not None
+    assert a_rotate_reason(_brot21_lsu2_state(LDSSegmentARotate=1)) is not None
+
 def test_brotate_12_lsu2_uses_14_layout_and_gate():
     s = _brot12_lsu2_state()
     r = evaluate(s)
@@ -1557,7 +1573,7 @@ def test_brotate_12_lsu2_uses_14_layout_and_gate():
 
 def test_brotate_12_lsu2_rejects_other_lsu_shapes():
     assert b_rotate_reason(_brot12_lsu2_state(LocalSplitU=1)) is not None
-    assert b_rotate_reason(_brot12_lsu2_state(MIWaveGroup=[2, 1], MIWaveTile=[4, 8])) is not None
+    assert b_rotate_reason(_brot21_lsu2_state(LocalSplitU=1)) is not None
     assert b_rotate_reason({**_brot14_state(), "LocalSplitU": 2}) is not None
     assert "even" in evaluate(_brot12_lsu2_state(VectorWidthB=4))["reason"]
 
