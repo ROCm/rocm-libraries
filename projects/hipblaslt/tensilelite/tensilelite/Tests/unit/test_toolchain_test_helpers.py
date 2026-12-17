@@ -92,13 +92,18 @@ def test_preserve_rocisa_kernel_state_cleans_empty_cache_entries_and_restores_re
     assert not ri.isInit()
     assert ri.getData() == {}
 
-    # Probed entries are retained, while setData() wipes/replacements of
+    # Probed entries are retained, while setData() wipes or replacements of
     # pre-existing entries are undone on exit.
     with preserve_rocisa_kernel_state():
         ri.init((9, 4, 2), helpers.cxx_compiler(), False)
         ri.setKernel((9, 4, 2), 64)
-        probed_len = len(ri.getAsmCaps())
-        assert probed_len > 0
+        probed_caps = (
+            dict(ri.getAsmCaps()),
+            dict(ri.getArchCaps()),
+            dict(ri.getRegCaps()),
+            dict(ri.getAsmBugs()),
+        )
+        assert probed_caps[0]
 
     assert any(tuple(k) == (9, 4, 2) for k in ri.getData())
 
@@ -107,7 +112,26 @@ def test_preserve_rocisa_kernel_state_cleans_empty_cache_entries_and_restores_re
         assert not ri.isInit()
 
     ri.setKernel((9, 4, 2), 64)
-    assert len(ri.getAsmCaps()) == probed_len
+    assert (
+        dict(ri.getAsmCaps()),
+        dict(ri.getArchCaps()),
+        dict(ri.getRegCaps()),
+        dict(ri.getAsmBugs()),
+    ) == probed_caps
+
+    key = next(k for k in ri.getData() if tuple(k) == (9, 4, 2))
+    with preserve_rocisa_kernel_state():
+        ri.setData({key: rocisa.IsaInfo()})
+        ri.setKernel((9, 4, 2), 64)
+        assert ri.getAsmCaps() == {}
+
+    ri.setKernel((9, 4, 2), 64)
+    assert (
+        dict(ri.getAsmCaps()),
+        dict(ri.getArchCaps()),
+        dict(ri.getRegCaps()),
+        dict(ri.getAsmBugs()),
+    ) == probed_caps
 
 
 def test_conftest_module_guard_isolates_unwrapped_module_fixture(tmp_path):
@@ -198,6 +222,43 @@ def test_unit_conftest_collection_and_unpinned_run_leave_rocisa_cache_clean():
         "assert not ri.isInit(), [tuple(k) for k in ri.getData()]\n"
         "k = ri.getKernel()\n"
         "assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+    )
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_mixed_suite_cleans_collection_cache_before_first_rocisa_item():
+    repo_root = Path(__file__).resolve().parents[3]
+    rocisa_item = repo_root / "rocisa" / "test" / "test_code.py"
+    unit_item = Path(__file__).resolve().parent / "test_ReuseAcrossPersistent.py"
+    if not rocisa_item.is_file():
+        pytest.skip("rocisa/test not present alongside tensilelite/Tests")
+
+    script = (
+        "import pytest, rocisa\n"
+        "seen = []\n"
+        "class _Recorder:\n"
+        "    def pytest_runtest_call(self, item):\n"
+        "        ri = rocisa.rocIsa.getInstance()\n"
+        "        empty = [tuple(k) for k, v in ri.getData().items()\n"
+        "                 if not (v.asmCaps or v.archCaps or v.regCaps or v.asmBugs)]\n"
+        "        seen.append((item.name, empty))\n"
+        "rc = pytest.main([\n"
+        "    '-o', 'addopts=', '-p', 'no:cacheprovider', '-q',\n"
+        f"    {str(rocisa_item) + '::test_signature_metadata_version'!r},\n"
+        f"    {str(unit_item) + '::test_rap_is_valid_solution_parameter'!r},\n"
+        "], plugins=[_Recorder()])\n"
+        "assert rc == 0, rc\n"
+        "assert len(seen) == 2, seen\n"
+        "assert seen[0] == ('test_signature_metadata_version', []), seen\n"
+        "assert seen[1][1] == [], seen\n"
     )
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)

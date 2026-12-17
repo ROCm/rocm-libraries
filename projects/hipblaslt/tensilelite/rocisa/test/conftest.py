@@ -99,6 +99,20 @@ def _preserve_rocisa_kernel_state():
             ri.setData(restored)
 
 
+def _drop_empty_rocisa_cache_entries():
+    ri = rocisa.rocIsa.getInstance()
+    data = ri.getData()
+    non_empty = {k: v for k, v in data.items() if not _is_empty_isa_info(v)}
+    if len(non_empty) != len(data):
+        ri.setData(non_empty)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _clean_rocisa_collection_cache():
+    """Drop empty rocIsa cache entries inserted during collection before tests run."""
+    _drop_empty_rocisa_cache_entries()
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _isolate_rocisa_state_module():
     with _preserve_rocisa_kernel_state():

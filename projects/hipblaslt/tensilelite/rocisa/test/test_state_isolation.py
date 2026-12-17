@@ -107,12 +107,17 @@ def test_preserve_rocisa_kernel_state_hygiene_on_capability_cache():
     assert not ri.isInit()
     assert ri.getData() == {}
 
-    # A genuine probe inside the scope is retained, while wiping/replacing
+    # A genuine probe inside the scope is retained, while wiping or replacing
     # pre-existing entries via setData() is undone on exit.
     with conftest._preserve_rocisa_kernel_state():
         conftest._select_isa((9, 4, 2), 64)
-        probed_len = len(ri.getAsmCaps())
-        assert probed_len > 0
+        probed_caps = (
+            dict(ri.getAsmCaps()),
+            dict(ri.getArchCaps()),
+            dict(ri.getRegCaps()),
+            dict(ri.getAsmBugs()),
+        )
+        assert probed_caps[0]
 
     assert any(tuple(k) == (9, 4, 2) for k in ri.getData())
 
@@ -121,7 +126,48 @@ def test_preserve_rocisa_kernel_state_hygiene_on_capability_cache():
         assert not ri.isInit()
 
     ri.setKernel((9, 4, 2), 64)
-    assert len(ri.getAsmCaps()) == probed_len
+    assert (
+        dict(ri.getAsmCaps()),
+        dict(ri.getArchCaps()),
+        dict(ri.getRegCaps()),
+        dict(ri.getAsmBugs()),
+    ) == probed_caps
+
+    key = next(k for k in ri.getData() if tuple(k) == (9, 4, 2))
+    with conftest._preserve_rocisa_kernel_state():
+        ri.setData({key: rocisa.IsaInfo()})
+        ri.setKernel((9, 4, 2), 64)
+        assert ri.getAsmCaps() == {}
+
+    ri.setKernel((9, 4, 2), 64)
+    assert (
+        dict(ri.getAsmCaps()),
+        dict(ri.getArchCaps()),
+        dict(ri.getRegCaps()),
+        dict(ri.getAsmBugs()),
+    ) == probed_caps
+
+
+def test_session_fixture_drops_preexisting_empty_cache_entries():
+    script = (
+        "import pytest, rocisa\n"
+        "ri = rocisa.rocIsa.getInstance()\n"
+        "assert ri.getAsmCaps() == {}\n"
+        "assert ri.isInit()\n"
+        "rc = pytest.main([\n"
+        "    '-o', 'addopts=', '-p', 'no:xdist', '-p', 'no:cacheprovider', '-q',\n"
+        f"    {str(_TEST_DIR / 'test_code.py') + '::test_signature_metadata_version'!r},\n"
+        "])\n"
+        "assert rc == 0, rc\n"
+        "assert not ri.isInit(), [tuple(k) for k in ri.getData()]\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=_clean_pytest_env(),
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
 
 
 def test_collection_does_not_pin_rocisa_kernel():
