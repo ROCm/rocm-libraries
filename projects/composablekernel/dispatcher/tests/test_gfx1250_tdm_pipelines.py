@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -2603,6 +2604,360 @@ class TestCppEnums(unittest.TestCase):
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+class TestWideTraits(unittest.TestCase):
+    """Dense BF16 TDM wide_a / wide_b / wide_e: codegen gate, emitted traits, names."""
+
+    CONFIG = {
+        "tile_config": {
+            "tile_m": [128],
+            "tile_n": [128],
+            "tile_k": [64],
+            "warp_m": [2],
+            "warp_n": [2],
+            "warp_k": [1],
+            "warp_tile_m": [16],
+            "warp_tile_n": [16],
+            "warp_tile_k": [32],
+        },
+        "trait_config": {
+            "pipeline": ["comp_tdm", "comp_tdm_v3"],
+            "epilogue": ["tdm", "tdmstaged", "cshuffle"],
+            "scheduler": ["intrawave"],
+            "pad_m": [False],
+            "pad_n": [False],
+            "pad_k": [False],
+            "persistent": [False],
+            "wide_a": [False, True],
+            "wide_b": [False, True],
+            "wide_e": [False, True],
+        },
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="tdm_wide_"))
+        cls.cfg = cls.tmp / "cfg.json"
+        cls.cfg.write_text(json.dumps(cls.CONFIG))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _gen(self, datatype, layout):
+        out = self.tmp / f"{datatype}_{layout}"
+        cmd = [
+            sys.executable,
+            str(CODEGEN_DIR / "unified_gemm_codegen.py"),
+            "--output-dir",
+            str(out),
+            "--datatype",
+            datatype,
+            "--layout",
+            layout,
+            "--gpu-target",
+            "gfx1250",
+            "--config",
+            str(self.cfg),
+            "--variants",
+            "standard",
+            "--no-parallel",
+        ]
+        subprocess.run(cmd, check=True, capture_output=True, cwd=str(CODEGEN_DIR))
+        return out, sorted(p.name for p in out.glob("*.hpp"))
+
+    def test_suffix(self):
+        self.assertEqual(cc.gemm_wide_suffix(False, False, False), "")
+        self.assertEqual(cc.gemm_wide_suffix(True, True, True), "_wide")
+        self.assertEqual(cc.gemm_wide_suffix(True, False, False), "_widea")
+        self.assertEqual(cc.gemm_wide_suffix(True, False, True), "_wideae")
+        self.assertEqual(cc.gemm_wide_suffix(False, True, False), "_wideb")
+
+    def test_suffix_matches_mx(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "mx_tdm_common", TE_GEMM_DIR / "mx_gemm" / "mx_tdm_common.py"
+        )
+        mx = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mx)
+        self.assertEqual(cc.GEMM_WIDE_KEYS, mx.WIDE_KEYS)
+        for flags in itertools.product((False, True), repeat=3):
+            self.assertEqual(cc.gemm_wide_suffix(*flags), mx.wide_suffix(*flags))
+
+    def test_reject_reason(self):
+        ok = dict(
+            pipeline="comp_tdm",
+            epilogue="tdm",
+            datatype="bf16",
+            layout="rcr",
+            variant="standard",
+        )
+        self.assertEqual(cc.gemm_wide_reject_reason(True, True, True, **ok), "")
+        self.assertEqual(
+            cc.gemm_wide_reject_reason(
+                False, False, False, **{**ok, "datatype": "fp16"}
+            ),
+            "",
+        )
+        rejects = [
+            ((True, False, False), {"pipeline": "compv3"}, "TDM pipeline"),
+            ((True, False, False), {"datatype": "fp16"}, "bf16"),
+            ((True, False, False), {"variant": "multi_d"}, "plain GEMM"),
+            ((True, False, False), {"layout": "ccr"}, "row-major A"),
+            ((False, True, False), {"layout": "rrr"}, "column-major B"),
+            ((False, False, True), {"epilogue": "cshuffle"}, "TDM epilogue"),
+            ((False, False, True), {"layout": "rcc"}, "row-major E"),
+        ]
+        for flags, override, needle in rejects:
+            reason = cc.gemm_wide_reject_reason(*flags, **{**ok, **override})
+            self.assertIn(needle, reason, (flags, override))
+
+    def test_codegen_emits_wide_traits(self):
+        out, names = self._gen("bf16", "rcr")
+        tdm = [n for n in names if "_comp_tdm_tdm_" in n]
+        staged = [n for n in names if "_comp_tdm_tdmstaged_" in n]
+        v3 = [n for n in names if "_comp_tdm_v3_" in n]
+        suffixes = [
+            "",
+            "_widea",
+            "_wideb",
+            "_widee",
+            "_wideab",
+            "_wideae",
+            "_widebe",
+            "_wide",
+        ]
+        for group in (tdm, staged):
+            self.assertEqual(
+                sorted(n.rsplit("16x16x32", 1)[1][: -len(".hpp")] for n in group),
+                sorted(suffixes),
+            )
+        # comp_tdm_v3 pairs only with cshuffle, which cannot rebase E.
+        self.assertEqual(
+            sorted(n.rsplit("16x16x32", 1)[1][: -len(".hpp")] for n in v3),
+            sorted(["", "_widea", "_wideb", "_wideab"]),
+        )
+
+        def text(group, suffix):
+            name = next(n for n in group if n.endswith(f"16x16x32{suffix}.hpp"))
+            return (out / name).read_text(), (
+                out / "dispatcher_wrappers" / f"dispatcher_wrapper_{name}"
+            ).read_text()
+
+        narrow, narrow_wrapper = text(tdm, "")
+        self.assertNotIn("TdmGemmTraits<", narrow)
+        self.assertIn("TdmEpilogue<", narrow)
+        self.assertIn("GEMM_KEY_WIDE_A 0", narrow)
+        self.assertIn("key.algorithm.wide_a = false;", narrow_wrapper)
+
+        wide_ae, wrapper = text(tdm, "_wideae")
+        self.assertRegex(wide_ae, r"TdmGemmTraits<[^;]*, true, false>")
+        self.assertIn("TdmEpilogueRebaseE<", wide_ae)
+        for line in ("GEMM_KEY_WIDE_A 1", "GEMM_KEY_WIDE_B 0", "GEMM_KEY_WIDE_E 1"):
+            self.assertIn(line, wide_ae)
+        self.assertIn("key.algorithm.wide_a = true;", wrapper)
+        self.assertIn("key.algorithm.wide_b = false;", wrapper)
+        self.assertIn("key.algorithm.wide_e = true;", wrapper)
+
+        staged_e, _ = text(staged, "_widee")
+        self.assertIn(
+            "TdmEpilogueStagedForPipeline<EpilogueProblem, 1, GemmPipeline, true>",
+            staged_e,
+        )
+        self.assertNotIn("TdmGemmTraits<", staged_e)
+
+    def test_codegen_drops_unsupported_wide(self):
+        # fp16 has no wide kernels; rrr keeps wide_a / wide_e but drops wide_b.
+        _, fp16 = self._gen("fp16", "rcr")
+        self.assertTrue(fp16)
+        self.assertFalse(any("_wide" in n for n in fp16))
+        _, rrr = self._gen("bf16", "rrr")
+        self.assertTrue(any("_widea" in n for n in rrr))
+        self.assertFalse(
+            any("_wide" in n and "b" in n.rsplit("_wide", 1)[1] for n in rrr)
+        )
+        self.assertFalse(any(n.endswith("_wide.hpp") for n in rrr))
+
+    def test_gemm_utils_config(self):
+        import gemm_utils
+
+        base = gemm_utils.GemmKernelConfig(
+            dtype_a="bf16",
+            dtype_b="bf16",
+            dtype_c="bf16",
+            layout_a="row",
+            layout_b="col",
+            layout_c="row",
+            pipeline="comp_tdm",
+            epilogue="tdm",
+            scheduler="intrawave",
+            pad_m=False,
+            pad_n=False,
+            pad_k=False,
+            gfx_arch="gfx1250",
+        )
+        # 2^30 BF16 elements reach 2^31 bytes.
+        k = 4096
+        large = (1 << 30) // k
+        self.assertEqual(base.with_wide_traits(large - 1, 256, k), base)
+        fit = base.with_wide_traits(large, 256, k)
+        self.assertEqual((fit.wide_a, fit.wide_b, fit.wide_e), (True, False, False))
+        self.assertTrue(fit.name.endswith("_widea"))
+        fit = base.with_wide_traits(large, large, k)
+        self.assertEqual(fit.wide_suffix, "_wide")
+        trait = fit.to_codegen_json()["trait_config"]
+        self.assertEqual(
+            (trait["wide_a"], trait["wide_b"], trait["wide_e"]),
+            ([True], [True], [True]),
+        )
+        self.assertEqual(fit.wide_reject_reason, "")
+        self.assertIn(
+            "TDM epilogue", replace(fit, epilogue="cshuffle").wide_reject_reason
+        )
+
+
+class TestWideShapeFit(unittest.TestCase):
+    """pipeline_tuning_config sections and --shape-specialize fitting of the wide traits."""
+
+    K = 4096
+    LARGE = (1 << 30) // 4096  # A of LARGE x K BF16 elements reaches 2^31 bytes
+    SWEEP = TE_GEMM_DIR / "configs" / "gfx1250_bf16_tdm_wide.json"
+
+    @classmethod
+    def setUpClass(cls):
+        import gemm_shape_fit
+        import gemm_utils
+
+        cls.fit = gemm_shape_fit
+        cls.base = gemm_utils.GemmKernelConfig(
+            dtype_a="bf16",
+            dtype_b="bf16",
+            dtype_c="bf16",
+            layout_a="row",
+            layout_b="col",
+            layout_c="row",
+            pipeline="comp_tdm",
+            epilogue="tdm",
+            scheduler="intrawave",
+            pad_m=False,
+            pad_n=False,
+            pad_k=False,
+            gfx_arch="gfx1250",
+        )
+        cls.tmp = Path(tempfile.mkdtemp(prefix="tdm_wide_fit_"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _sections(self, sections):
+        path = self.tmp / "sweep.json"
+        path.write_text(json.dumps({"pipeline_tuning_config": sections}))
+        return self.fit.sweep_tuning_sections(path)
+
+    def test_sweep_sections(self):
+        self.assertEqual(
+            self.fit.sweep_tuning_sections(self.SWEEP).keys(),
+            {"comp_tdm", "comp_tdm_v3", "comp_tdm_ra"},
+        )
+        self.assertEqual(self._sections({"comp_tdm_pc": {}}), {"comp_tdm_pc": {}})
+        for sections, needle in (
+            ({"compv3": {}}, "no shape traits"),
+            ({"comp_tdm": {"wide_a": {"values": [True]}}}, "set per problem"),
+            ({"comp_tdm": {"num_slots": {"values": [3]}}}, "no tuning keys"),
+            ({"comp_tdm": []}, "must be a section"),
+            (["comp_tdm"], "must map pipelines"),
+        ):
+            with self.assertRaisesRegex(ValueError, needle):
+                self._sections(sections)
+
+    def test_fit_to_problem(self):
+        fit = self.fit.fit_to_problem
+        self.assertEqual(fit(self.base, self.LARGE - 1, 256, self.K), self.base)
+        self.assertEqual(fit(self.base, self.LARGE, 256, self.K).wide_suffix, "_widea")
+        self.assertEqual(
+            fit(self.base, self.LARGE, 8192, self.K).wide_suffix, "_wideae"
+        )
+        # One tile_m-row span of A reaches the limit: no wide kernel runs it.
+        self.assertIsNone(fit(self.base, self.LARGE, 128, (1 << 30) // 128))
+        # cshuffle cannot rebase E; fp16 has no wide kernels but runs normal problems.
+        v3 = replace(self.base, pipeline="comp_tdm_v3", epilogue="cshuffle")
+        self.assertIsNone(fit(v3, 46592, 46592, self.K))
+        fp16 = replace(self.base, dtype_a="fp16", dtype_b="fp16", dtype_c="fp16")
+        self.assertEqual(fit(fp16, 512, 256, self.K), fp16)
+        self.assertIsNone(fit(fp16, self.LARGE, 256, self.K))
+
+    def test_specialize_configs(self):
+        v3 = replace(self.base, pipeline="comp_tdm_v3", epilogue="cshuffle")
+        problems = [
+            {"M": 512, "N": 256, "K": self.K},
+            {"M": 1024, "N": 256, "K": self.K},
+            {"M": self.LARGE, "N": 256, "K": self.K},
+            {"M": 46592, "N": 46592, "K": self.K},
+        ]
+        unique, per_problem, dropped = self.fit.specialize_configs(
+            [self.base, v3], problems
+        )
+        suffixes = [[unique[i].wide_suffix or "-" for i in idx] for idx in per_problem]
+        # Problems that need the same traits share a config.
+        self.assertEqual(per_problem[0], per_problem[1])
+        self.assertEqual(
+            suffixes, [["-", "-"], ["-", "-"], ["_widea", "_widea"], ["_widee"]]
+        )
+        self.assertEqual(dropped, [0, 0, 0, 1])
+        self.assertEqual(len(unique), 5)
+
+    def test_driver_pairs(self):
+        problems = self.tmp / "problems.json"
+        problems.write_text(
+            json.dumps(
+                {
+                    "problems": [
+                        {"M": 512, "N": 256, "K": self.K},
+                        {"M": self.LARGE, "N": 256, "K": self.K},
+                        {"M": 46592, "N": 46592, "K": self.K},
+                    ]
+                }
+            )
+        )
+        common = [
+            sys.executable,
+            str(TE_GEMM_DIR / "gemm_full_benchmark.py"),
+            str(self.SWEEP),
+            "--arch",
+            "gfx1250",
+            "--dtype",
+            "bf16",
+            "--problems",
+            str(problems),
+            "--list-pairs",
+            str(self.tmp / "pairs.json"),
+        ]
+        run = subprocess.run(common, capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("pass --shape-specialize", run.stderr)
+
+        run = subprocess.run(
+            common + ["--shape-specialize"], capture_output=True, text=True
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        pairs = json.loads((self.tmp / "pairs.json").read_text())["pairs"]
+
+        def suffixes(key):
+            return sorted(
+                {
+                    "_wide" + n.split("_wide")[1] if "_wide" in n else "-"
+                    for n in pairs[key]
+                }
+            )
+
+        self.assertEqual(len(pairs["512x256x4096"]), 12)
+        self.assertEqual(suffixes("512x256x4096"), ["-"])
+        self.assertEqual(suffixes(f"{self.LARGE}x256x4096"), ["_widea"])
+        self.assertEqual(len(pairs["46592x46592x4096"]), 8)  # no comp_tdm_v3 (cshuffle)
+        self.assertEqual(suffixes("46592x46592x4096"), ["_widee"])
 
 
 if __name__ == "__main__":
