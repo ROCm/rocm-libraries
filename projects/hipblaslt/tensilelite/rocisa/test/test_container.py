@@ -170,6 +170,14 @@ def test_register_factory_overloads(factory):
     assert other.regIdx == 4
     holder = make_reg(holder=rocisa.container.Holder("Tmp+2"))
     assert isinstance(holder, rocisa.container.HolderContainer)
+    saved = deepcopy(holder)
+    holder.setRegNum(6)
+    assert str(holder.regName) == "Tmp+6+2"
+    assert str(saved.regName) == "Tmp+2"
+    indexed = make_reg(holder=rocisa.container.Holder(3), regNum=2)
+    indexed.setRegNum(6)
+    assert indexed.regIdx == 9
+    assert indexed.regNum == 2
 
 
 def test_named_register_flags():

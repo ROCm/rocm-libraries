@@ -111,17 +111,23 @@ namespace rocisa
             return RegisterContainer(
                 regType, generateRegName(name), isAbs, isMacro, isOff, -1, regNum);
         }
+
+        HolderContainer
+            makeHolderContainer(const std::string& regType, const Holder& holder, float regNum)
+        {
+            if(holder.idx == -1)
+            {
+                return HolderContainer(regType, *holder.name, regNum);
+            }
+            return HolderContainer(regType, holder.idx, regNum);
+        }
     } // namespace
 
     // Holder overloads create the specialized HolderContainer.
     std::shared_ptr<RegisterContainer>
         createGPR(const std::string& gprType, const Holder& holder, float regNum)
     {
-        if(holder.idx == -1)
-        {
-            return std::make_shared<HolderContainer>(gprType, *holder.name, regNum);
-        }
-        return std::make_shared<HolderContainer>(gprType, holder.idx, regNum);
+        return std::make_shared<HolderContainer>(makeHolderContainer(gprType, holder, regNum));
     }
 
     // Overloaded functions to create specific GPR containers with default regNum = 1.f
@@ -195,7 +201,9 @@ void init_containers(nb::module_ m)
     auto m_con = m.def_submodule("container", "rocIsa container submodule.");
     m_con.def("replaceHolder", &rocisa::replaceHolder, nb::arg("inst"), nb::arg("dst"));
     m_con.def("vgpr",
-              nb::overload_cast<const rocisa::Holder&, float>(&rocisa::vgpr),
+              [](const rocisa::Holder& holder, float regNum) {
+                  return rocisa::makeHolderContainer("v", holder, regNum);
+              },
               nb::arg("holder"),
               nb::arg("regNum") = 1.f);
     m_con.def("vgpr",
@@ -213,7 +221,9 @@ void init_containers(nb::module_ m)
               nb::arg("isOff")   = false);
 
     m_con.def("sgpr",
-              nb::overload_cast<const rocisa::Holder&, float>(&rocisa::sgpr),
+              [](const rocisa::Holder& holder, float regNum) {
+                  return rocisa::makeHolderContainer("s", holder, regNum);
+              },
               nb::arg("holder"),
               nb::arg("regNum") = 1.f);
     m_con.def("sgpr",
@@ -230,7 +240,9 @@ void init_containers(nb::module_ m)
               nb::arg("isOff")   = false);
 
     m_con.def("accvgpr",
-              nb::overload_cast<const rocisa::Holder&, float>(&rocisa::accvgpr),
+              [](const rocisa::Holder& holder, float regNum) {
+                  return rocisa::makeHolderContainer("acc", holder, regNum);
+              },
               nb::arg("holder"),
               nb::arg("regNum") = 1.f);
     m_con.def("accvgpr",
@@ -245,7 +257,9 @@ void init_containers(nb::module_ m)
               nb::arg("regNum") = 1.f);
 
     m_con.def("mgpr",
-              nb::overload_cast<const rocisa::Holder&, float>(&rocisa::mgpr),
+              [](const rocisa::Holder& holder, float regNum) {
+                  return rocisa::makeHolderContainer("m", holder, regNum);
+              },
               nb::arg("holder"),
               nb::arg("regNum") = 1.f);
     m_con.def("mgpr",
