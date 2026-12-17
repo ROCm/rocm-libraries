@@ -120,7 +120,10 @@ def _isolate_rocisa_state_module():
 
 
 @pytest.fixture(scope="class", autouse=True)
-def _isolate_rocisa_state_class():
+def _isolate_rocisa_state_class(request):
+    if request.cls is None:
+        yield
+        return
     with _preserve_rocisa_kernel_state():
         yield
 

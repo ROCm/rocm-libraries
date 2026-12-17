@@ -176,6 +176,29 @@ def test_conftest_module_guard_isolates_unwrapped_module_fixture(tmp_path):
         "    assert ri.getOutputOptions().outputNoComment is False\n"
         "    assert not ri.isInit()\n"
     )
+    (tmp_path / "test_c_classes.py").write_text(
+        "import pytest, rocisa\n"
+        "class TestClassProducer:\n"
+        "    @pytest.fixture(scope='class', autouse=True)\n"
+        "    def _leak_class_state(self):\n"
+        "        ri = rocisa.rocIsa.getInstance()\n"
+        "        ri.setKernel((12, 5, 0), 32)\n"
+        "        _ = ri.getAsmCaps()\n"
+        "        ri.setVgprIdx('cls_leaked', 5)\n"
+        "        ri.setVgprMsb(11)\n"
+        "        ri.setForceScaledWMMA(True)\n"
+        "    def test_in_producer_class(self):\n"
+        "        assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
+        "class TestClassConsumer:\n"
+        "    def test_sibling_class_sees_clean_state(self):\n"
+        "        ri = rocisa.rocIsa.getInstance()\n"
+        "        k = ri.getKernel()\n"
+        "        assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+        "        assert dict(ri.getVgprIdx()) == {}\n"
+        "        assert ri.getVgprMsb() == 0\n"
+        "        assert ri.getForceScaledWMMA() is False\n"
+        "        assert not ri.isInit()\n"
+    )
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
     res = subprocess.run(
@@ -193,13 +216,14 @@ def test_conftest_module_guard_isolates_unwrapped_module_fixture(tmp_path):
             "--no-header",
             str(tmp_path / "test_a_producer.py"),
             str(tmp_path / "test_b_consumer.py"),
+            str(tmp_path / "test_c_classes.py"),
         ],
         capture_output=True,
         text=True,
         env=env,
     )
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "2 passed" in res.stdout, res.stdout + res.stderr
+    assert "4 passed" in res.stdout, res.stdout + res.stderr
 
 
 def test_unit_conftest_collection_and_unpinned_run_leave_rocisa_cache_clean():
