@@ -141,6 +141,8 @@ def _set_all_gp(monkeypatch):
         "PrintTensorScaleAlphaVec": 0,
         "PrintTensorAmaxD": 0,
         "DumpTensors": 0,
+        "RoundingBiasCheck": False,
+        "RoundingBiasThreshold": 5.0,
         "ExitOnFails": 1,
         "PruneSparseMode": 0,
         "BoundsCheck": 0,
@@ -455,6 +457,25 @@ class TestWriteClientConfigIniPlain:
         source.write_text(content)
         selected = Path(CW._deviceScalarAlphaConfig(source, scalar, primary=True)).read_text()
         assert f"device-scalar-alpha={scalar}" in selected
+
+    def test_rounding_bias_check_written_when_requested(self, tmp_path, monkeypatch):
+        """RoundingBiasCheck turns on the client's signed-error diagnostic."""
+        pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
+        content = _write_ini(
+            tmp_path,
+            monkeypatch,
+            pt,
+            _PLAIN_GEMM_PT_DICT,
+            extra_gp={"RoundingBiasCheck": True, "RoundingBiasThreshold": 3.5},
+        )
+        assert "rounding-bias-check=1" in content
+        assert "rounding-bias-threshold=3.5" in content
+
+    def test_rounding_bias_check_omitted_by_default(self, tmp_path, monkeypatch):
+        """The diagnostic is off unless asked for, so default INI files are unchanged."""
+        pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
+        content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT)
+        assert "rounding-bias" not in content
 
     def test_pointer_array_batch_mode_written_when_requested(self, tmp_path, monkeypatch):
         """BatchMode=1 reaches the standalone client as pointer-array mode."""

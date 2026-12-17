@@ -90,6 +90,11 @@ namespace TensileLite
                 }
             }
 
+            m_roundingBiasCheck = args.count("rounding-bias-check")
+                                  && args["rounding-bias-check"].as<bool>();
+            if(args.count("rounding-bias-threshold"))
+                m_roundingBiasThreshold = args["rounding-bias-threshold"].as<double>();
+
             m_printTensorA             = args["print-tensor-a"].as<bool>();
             m_printTensorB             = args["print-tensor-b"].as<bool>();
             m_printTensorC             = args["print-tensor-c"].as<bool>();
@@ -520,7 +525,8 @@ namespace TensileLite
                                               size_t                  maxElements,
                                               bool                    isgpu,
                                               size_t                  validationStride,
-                                              double                  threshold)
+                                              double                  threshold,
+                                              bool                    analyzeRounding)
         {
             bool rv = false;
             switch(tensor.dataType())
@@ -533,7 +539,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::Double:
@@ -544,7 +551,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::ComplexFloat:
@@ -555,7 +563,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::ComplexDouble:
@@ -566,7 +575,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::ComplexHalf:
@@ -587,7 +597,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::Float8:
@@ -598,7 +609,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::BFloat8:
@@ -609,7 +621,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::Float8_fnuz:
@@ -620,7 +633,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::BFloat8_fnuz:
@@ -631,7 +645,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::Int8x4:
@@ -647,7 +662,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::BFloat16:
@@ -658,7 +674,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             case rocisa::DataType::Int8:
@@ -669,7 +686,8 @@ namespace TensileLite
                                        maxElements,
                                        isgpu,
                                        validationStride,
-                                       threshold);
+                                       threshold,
+                                       analyzeRounding);
             }
             break;
             default:
@@ -857,7 +875,8 @@ namespace TensileLite
                     result.maxElements[i],
                     result.gpu,
                     validationStride,
-                    threshold);
+                    threshold,
+                    i == ContractionProblemGemm::TENSOR::D);
             }
             return rv;
         }
@@ -1134,7 +1153,8 @@ namespace TensileLite
                                                    size_t                  maxElement,
                                                    bool                    isgpu,
                                                    size_t                  validationStride,
-                                                   double                  threshold)
+                                                   double                  threshold,
+                                                   bool                    analyzeRounding)
         {
             ScopedTimer checkTypedTimer("validate_check_results_typed");
             size_t elementsToCopy       = tensor.totalAllocatedElements();
@@ -1291,6 +1311,18 @@ namespace TensileLite
                 compareInvalid.report();
             }
 
+            if constexpr(SignedErrorComparison<ValidType>::supported)
+            {
+                if(m_roundingBiasCheck && analyzeRounding)
+                {
+                    ScopedTimer timer("validate_rounding_bias");
+
+                    SignedErrorComparison<ValidType> compareSign;
+                    forEachElement(tensor, reference, resultData, validationStride, compareSign);
+                    m_roundingBias.merge(compareSign.stats());
+                }
+            }
+
             if(compareValid.error() || compareInvalid.error())
             {
                 m_errorInSolution = true;
@@ -1326,7 +1358,28 @@ namespace TensileLite
                 m_reporter->report(ResultKey::Validation, "NO_CHECK");
             }
 
+            if(m_roundingBiasCheck)
+                reportRoundingBias();
+
             m_errorInSolution = false;
+        }
+
+        void ReferenceValidator::reportRoundingBias()
+        {
+            // Information only: columns in the result row, never a validation failure.
+            auto const& rb = m_roundingBias;
+            m_reporter->report(ResultKey::RoundingBias, rb.verdict(m_roundingBiasThreshold));
+            m_reporter->report(ResultKey::RoundingBiasZ, rb.signZ());
+            m_reporter->report(ResultKey::RoundingBiasZMagnitude, rb.magnitudeZ());
+            m_reporter->report(ResultKey::RoundingBiasMeanUlp, rb.meanUlp());
+            m_reporter->report(ResultKey::RoundingBiasBelow, static_cast<uint64_t>(rb.below()));
+            m_reporter->report(ResultKey::RoundingBiasAbove, static_cast<uint64_t>(rb.above()));
+
+            if(m_reporter->logAtLevel(LogLevel::Debug))
+                m_reporter->logMessage(LogLevel::Debug,
+                                       rb.detail("d", m_roundingBiasThreshold));
+
+            m_roundingBias = RoundingBiasStats();
         }
 
         void ReferenceValidator::postProblem() {}

@@ -935,6 +935,9 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, scaleAlphaVec
           param("print-tensor-amaxd",      1)
         if globalParameters["DumpTensors"]:
           param("dump-tensors",           1)
+        if globalParameters["RoundingBiasCheck"]:
+          param("rounding-bias-check",    1)
+          param("rounding-bias-threshold", globalParameters["RoundingBiasThreshold"])
         if globalParameters["ExitOnFails"] > 1:
           param("exit-on-error", 1)
         if globalParameters["PrintTensorGate"]:

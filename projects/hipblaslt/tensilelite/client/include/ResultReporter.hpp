@@ -97,6 +97,14 @@ namespace TensileLite
 
             // Performance-related
             const std::string Validation       = "validation";
+
+            // rounding-bias-check diagnostic (information only), see RoundingBiasStats
+            const std::string RoundingBias           = "rounding-bias";
+            const std::string RoundingBiasZ          = "rounding-bias-z";
+            const std::string RoundingBiasZMagnitude = "rounding-bias-z-mag";
+            const std::string RoundingBiasMeanUlp    = "rounding-bias-mean-ulp";
+            const std::string RoundingBiasBelow      = "rounding-bias-below";
+            const std::string RoundingBiasAbove      = "rounding-bias-above";
             const std::string TimeUS           = "time-us";
             const std::string SpeedGFlops      = "gflops";
             const std::string SpeedGFlopsPerCu = "gflops-per-cu";

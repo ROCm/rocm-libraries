@@ -294,6 +294,13 @@ globalParameters["PrintTensorBias"] = 0  # Print TensorBias after initialization
 globalParameters["PrintTensorGate"] = 0
 globalParameters["PrintTensorScaleAlphaVec"] = 0  # Print TensorScaleAlphaVec after initialization
 globalParameters["PrintTensorAmaxD"] = 0  # Print AmaxD after validation
+# Diagnostic: report whether the error of D against the client's reference is one-sided
+# (sign test of D - reference, split by reference sign, mean signed error in ULPs of D's type)
+# as rounding-bias* columns of the client's result row. Information only: never fails
+# validation. Needs NumElementsToValidate != 0. RoundingBiasThreshold is the |z| above which
+# the verdict column names a direction instead of NONE.
+globalParameters["RoundingBiasCheck"] = False
+globalParameters["RoundingBiasThreshold"] = 5.0
 # Print final matrix-staging LDS addresses and the gfx1250 segment map during kernel generation.
 globalParameters["PrintLDSLayout"] = False
 globalParameters["PrintWinnersOnly"] = False  # Only print the solutions which become the fastest

@@ -35,6 +35,7 @@
 #include <Tensile/ContractionSolution.hpp>
 
 #include "DataInitialization.hpp"
+#include "ResultComparison.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -106,7 +107,8 @@ namespace TensileLite
                               size_t                  maxElements,
                               bool                    isgpu,
                               size_t                  validationStride,
-                              double                  threshold);
+                              double                  threshold,
+                              bool                    analyzeRounding = false);
 
             template <typename ValidType>
             bool checkResultsTyped(TensorDescriptor const& tensor,
@@ -115,7 +117,10 @@ namespace TensileLite
                                    size_t                  maxElement,
                                    bool                    isgpu,
                                    size_t                  validationStride,
-                                   double                  threshold);
+                                   double                  threshold,
+                                   bool                    analyzeRounding = false);
+
+            void reportRoundingBias();
 
             void printTensors(ContractionProblemGemm const& problem,
                               ContractionInputs const&      reference,
@@ -187,6 +192,11 @@ namespace TensileLite
             int  m_elementsToValidate;
             bool m_printValids;
             int  m_printMax;
+
+            // Diagnostic: report the sign of every error (see SignedErrorComparison).
+            bool              m_roundingBiasCheck     = false;
+            double            m_roundingBiasThreshold = 5.0;
+            RoundingBiasStats m_roundingBias; // D of the current solution, all validations
 
             bool m_printTensorA;
             bool m_printTensorB;

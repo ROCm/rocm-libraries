@@ -286,6 +286,14 @@ namespace TensileLite
                 ("verify-upload-skip",       po::value<bool>()->default_value(false), "Read back every GPU input upload skipped because the GPU copy is current and fail if it differs from the host data, and every skipped batched-pointer array upload and fail if it differs from the recomputed pointers (also: TENSILELITE_VERIFY_UPLOAD_SKIP=1)")
                 ("print-max",                po::value<int>()->default_value(-1), "Max number of values to print")
                 ("num-elements-to-validate", po::value<int>()->default_value(0), "Number of elements to validate")
+                ("rounding-bias-check",      po::value<bool>()->default_value(false),
+                "Diagnostic: count how many elements of D lie above and below the reference, split by the"
+                " reference's sign, to flag one-sided (directed) rounding that the tolerance check passes."
+                " Information only, never fails validation: adds rounding-bias* columns (verdict, sign and"
+                " magnitude z-scores, mean error in ULPs of D's type, below/above counts) to the result"
+                " row; the full breakdown is logged at log-level Debug. Needs num-elements-to-validate != 0.")
+                ("rounding-bias-threshold",  po::value<double>()->default_value(5.0),
+                "|z| above which rounding-bias-check calls the error one-sided.")
                 ("check-synchronizer",       po::value<bool>()->default_value(true),
                 "Fail the run if a StreamK, GSU MBSK or output-amax kernel leaves the shared Synchronizer buffer nonzero on exit."
                 " Solutions known not to use the buffer are skipped.")

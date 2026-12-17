@@ -27,7 +27,15 @@
 #pragma once
 
 #include "Reference.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iomanip>
 #include <iostream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <type_traits>
 
 namespace TensileLite
 {
@@ -300,6 +308,256 @@ namespace TensileLite
             double m_maxResult        = 0;
             double m_squareDifference = 0;
             double m_threshold        = 1e-7;
+        };
+
+        /// Precision of a result type, for expressing an error in units in the
+        /// last place (ULP) of that type. digits counts the implicit bit; minExp
+        /// is the exponent of the smallest normal number. Integer types have a
+        /// ULP of 1. Types without a specialization (complex) are not analyzed.
+        template <typename T>
+        struct RoundingFormat
+        {
+            static constexpr bool supported = false;
+        };
+
+        template <int Digits, int MinExp>
+        struct FloatRoundingFormat
+        {
+            static constexpr bool supported = true;
+            static double         ulp(double x)
+            {
+                int e = (x == 0.0) ? MinExp : std::max(std::ilogb(x), MinExp);
+                return std::ldexp(1.0, e - (Digits - 1));
+            }
+        };
+
+        struct IntRoundingFormat
+        {
+            static constexpr bool supported = true;
+            static double         ulp(double)
+            {
+                return 1.0;
+            }
+        };
+
+        // clang-format off
+        template <> struct RoundingFormat<double>       : FloatRoundingFormat<53, -1022> {};
+        template <> struct RoundingFormat<float>        : FloatRoundingFormat<24, -126> {};
+        template <> struct RoundingFormat<Half>         : FloatRoundingFormat<11, -14> {};
+        template <> struct RoundingFormat<BFloat16>     : FloatRoundingFormat<8, -126> {};
+        template <> struct RoundingFormat<Float8>       : FloatRoundingFormat<4, -6> {};
+        template <> struct RoundingFormat<BFloat8>      : FloatRoundingFormat<3, -14> {};
+        template <> struct RoundingFormat<Float8_fnuz>  : FloatRoundingFormat<4, -7> {};
+        template <> struct RoundingFormat<BFloat8_fnuz> : FloatRoundingFormat<3, -15> {};
+        template <> struct RoundingFormat<int32_t>      : IntRoundingFormat {};
+        template <> struct RoundingFormat<int8_t>       : IntRoundingFormat {};
+        // clang-format on
+
+        /// Diagnostic: is the error of the result one-sided?
+        ///
+        /// A tolerance check sees only |result - reference|, so a kernel that
+        /// always rounds the same way (e.g. one that truncates instead of rounding
+        /// to nearest) passes it. These statistics
+        /// count the sign of every error instead and give a sign test:
+        ///
+        ///   z = (above - below) / sqrt(above + below)
+        ///
+        /// which is roughly standard normal when rounding is unbiased. The counts
+        /// are also split by the sign of the reference, to tell directed rounding
+        /// (same error sign whatever the reference sign) from rounding toward or
+        /// away from zero (error sign follows the reference sign). Errors are also
+        /// expressed in ULPs of the result type.
+        ///
+        /// The reference is the client's usual one, accumulated in the problem's
+        /// own type, so the result is type dependent: a bias smaller than the
+        /// reference's own rounding noise is not resolvable. Information only:
+        /// never affects validation.
+        struct RoundingBiasStats
+        {
+            // table[sign(reference) + 1][sign(result - reference) + 1]
+            size_t table[3][3]  = {};
+            size_t values       = 0;
+            size_t nonFinite    = 0;
+            size_t towardZero   = 0;
+            size_t awayFromZero = 0;
+            double sumUlp       = 0;
+            double sumSqUlp     = 0;
+            double minUlp       = std::numeric_limits<double>::infinity();
+            double maxUlp       = -std::numeric_limits<double>::infinity();
+
+            void add(double ref, double res, double ulpOfRef)
+            {
+                if(!std::isfinite(ref) || !std::isfinite(res))
+                {
+                    nonFinite++;
+                    return;
+                }
+
+                double err = res - ref;
+                double ulp = err / ulpOfRef;
+                int    es  = (err > 0) - (err < 0);
+                int    rs  = (ref > 0) - (ref < 0);
+
+                values++;
+                table[rs + 1][es + 1]++;
+                if(std::abs(res) > std::abs(ref))
+                    awayFromZero++;
+                else if(std::abs(res) < std::abs(ref))
+                    towardZero++;
+
+                sumUlp += ulp;
+                sumSqUlp += ulp * ulp;
+                minUlp = std::min(minUlp, ulp);
+                maxUlp = std::max(maxUlp, ulp);
+            }
+
+            void merge(RoundingBiasStats const& other)
+            {
+                for(int i = 0; i < 3; i++)
+                    for(int j = 0; j < 3; j++)
+                        table[i][j] += other.table[i][j];
+                values += other.values;
+                nonFinite += other.nonFinite;
+                towardZero += other.towardZero;
+                awayFromZero += other.awayFromZero;
+                sumUlp += other.sumUlp;
+                sumSqUlp += other.sumSqUlp;
+                minUlp = std::min(minUlp, other.minUlp);
+                maxUlp = std::max(maxUlp, other.maxUlp);
+            }
+
+            size_t below() const
+            {
+                return table[0][0] + table[1][0] + table[2][0];
+            }
+            size_t above() const
+            {
+                return table[0][2] + table[1][2] + table[2][2];
+            }
+            size_t equal() const
+            {
+                return table[0][1] + table[1][1] + table[2][1];
+            }
+
+            /// Sign test on result - reference; negative means rounded down.
+            double signZ() const
+            {
+                return zScore(above(), below());
+            }
+
+            /// Sign test on |result| - |reference|; negative means toward zero.
+            double magnitudeZ() const
+            {
+                return zScore(awayFromZero, towardZero);
+            }
+
+            double meanUlp() const
+            {
+                return values ? sumUlp / values : 0.0;
+            }
+
+            double rmsUlp() const
+            {
+                return values ? std::sqrt(sumSqUlp / values) : 0.0;
+            }
+
+            /// Reference values are nearly all one sign, so directed rounding and
+            /// rounding toward/away from zero produce the same error signs.
+            bool ambiguousSign() const
+            {
+                size_t posErr = table[2][0] + table[2][2];
+                size_t negErr = table[0][0] + table[0][2];
+                return std::min(posErr, negErr) * 100 < posErr + negErr;
+            }
+
+            /// Short token for the result CSV: NONE, EXACT, DOWN, UP, TOWARD_ZERO,
+            /// AWAY_FROM_ZERO, or N/A with no data. A "?" suffix marks
+            /// ambiguousSign(); see detail().
+            std::string verdict(double threshold) const
+            {
+                if(values == 0)
+                    return "N/A";
+                if(below() + above() == 0)
+                    return "EXACT";
+
+                double zs = signZ(), zm = magnitudeZ();
+                if(std::max(std::abs(zs), std::abs(zm)) <= threshold)
+                    return "NONE";
+
+                std::string v;
+                if(std::abs(zs) >= std::abs(zm))
+                    v = zs < 0 ? "DOWN" : "UP";
+                else
+                    v = zm < 0 ? "TOWARD_ZERO" : "AWAY_FROM_ZERO";
+                return ambiguousSign() ? v + "?" : v;
+            }
+
+            /// Multi-line human-readable breakdown.
+            std::string detail(std::string const& tensorName, double threshold) const
+            {
+                std::ostringstream msg;
+                msg << std::setprecision(4);
+                msg << "Rounding bias check, tensor " << tensorName << ": " << values << " values";
+                if(nonFinite)
+                    msg << ", " << nonFinite << " non-finite skipped";
+                msg << "\n  result vs reference: " << below() << " below, " << above() << " above, "
+                    << equal() << " equal; z(sign) = " << signZ();
+                msg << "\n  by reference sign: ref>0 " << table[2][0] << " below / " << table[2][2]
+                    << " above; ref<0 " << table[0][0] << " below / " << table[0][2]
+                    << " above; ref=0 " << table[1][0] << " below / " << table[1][2] << " above";
+                msg << "\n  magnitude: " << towardZero << " toward zero, " << awayFromZero
+                    << " away from zero; z(magnitude) = " << magnitudeZ();
+                if(values)
+                    msg << "\n  signed error in ULPs of the result type: mean " << meanUlp()
+                        << ", rms " << rmsUlp() << ", range [" << minUlp << ", " << maxUlp
+                        << "]";
+                msg << "\n  verdict (|z| threshold " << threshold << "): " << verdict(threshold);
+                if(ambiguousSign() && below() + above() > 0)
+                    msg << " (reference is nearly all one sign, so directed rounding and"
+                           " rounding toward/away from zero look alike: use sign-symmetric"
+                           " data, e.g. TrigSin or RandomNegPosLimited)";
+                msg << "\n";
+                return msg.str();
+            }
+
+        private:
+            static double zScore(size_t plus, size_t minus)
+            {
+                size_t n = plus + minus;
+                return n ? (static_cast<double>(plus) - static_cast<double>(minus))
+                               / std::sqrt(static_cast<double>(n))
+                         : 0.0;
+            }
+        };
+
+        /// Element visitor that feeds RoundingBiasStats; see there.
+        template <typename T>
+        class SignedErrorComparison
+        {
+        public:
+            static constexpr bool supported = RoundingFormat<T>::supported;
+
+            void operator()(T referenceValue, T resultValue, size_t elemIndex, size_t elemNumber)
+            {
+                double ref = toDouble(referenceValue);
+                m_stats.add(ref, toDouble(resultValue), RoundingFormat<T>::ulp(ref));
+            }
+
+            RoundingBiasStats const& stats() const
+            {
+                return m_stats;
+            }
+
+        private:
+            static double toDouble(T v)
+            {
+                if constexpr(std::is_integral<T>::value || std::is_floating_point<T>::value)
+                    return static_cast<double>(v);
+                else
+                    return static_cast<double>(static_cast<float>(v));
+            }
+
+            RoundingBiasStats m_stats;
         };
 
         template <typename T>
