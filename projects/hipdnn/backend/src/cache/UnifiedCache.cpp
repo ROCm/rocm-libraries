@@ -464,9 +464,7 @@ uint64_t UnifiedCache::entryLimit(const NamespaceSpec& spec, const CacheConfig& 
 
 void UnifiedCache::applyLimits(StoreState& state, const CacheConfig& config)
 {
-    const bool ram = state.placement.l1Kind == FilesystemKind::RAM;
-    const auto maxBytes = config.maxBytes.value_or(ram ? CacheLimitDefaults::MAX_BYTES_RAM
-                                                       : CacheLimitDefaults::MAX_BYTES);
+    const auto maxBytes = config.maxBytes.value_or(CacheLimitDefaults::MAX_BYTES);
     const auto maxEntries = config.maxEntries.value_or(CacheLimitDefaults::MAX_ENTRIES);
     // A configured pinned reserve replaces the default share, but never exceeds its cap.
     const auto pinnedMaxBytes

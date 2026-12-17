@@ -180,9 +180,9 @@ Unified-cache size limits
 
 Every unified-cache memory and disk limit can be set from the environment, and each value is read on every cache lookup. Sizes are bytes and accept ``K``/``KiB``, ``M``/``MiB``, ``G``/``GiB``, ``T``/``TiB`` suffixes. Zero (except for the ``L0`` caps), negative, or malformed values are ignored and the default applies.
 
-* ``HIPDNN_CACHE_MAX_SIZE`` and ``HIPDNN_CACHE_MAX_ENTRIES``: the persistent ``L1`` byte cap (default ``10GiB`` on local disk, ``256MiB`` on ``tmpfs``/``ramfs``) and entry cap (default ``100000``). They override ``hipdnnSetCacheConfig_ext()``.
+* ``HIPDNN_CACHE_MAX_SIZE`` and ``HIPDNN_CACHE_MAX_ENTRIES``: the persistent ``L1`` byte cap (default ``10GiB`` on any filesystem) and entry cap (default ``1000000``). They override ``hipdnnSetCacheConfig_ext()``. On a RAM-backed filesystem such as ``tmpfs``, cached entries occupy memory charged to the job; lower ``HIPDNN_CACHE_MAX_SIZE`` there if memory is tight.
 * ``HIPDNN_CACHE_MAX_PINNED_SIZE`` and ``HIPDNN_CACHE_MAX_PINNED_ENTRIES``: the part of the ``L1`` caps kept for pinned entries (default 25% of each cap, at most ``128MiB``; never more than the cap).
-* ``HIPDNN_CACHE_L0_MAX_SIZE`` and ``HIPDNN_CACHE_L0_MAX_ENTRIES``: the in-process ``L0`` caps (default ``1GiB`` and ``16384`` per process). ``0`` keeps nothing in ``L0``.
+* ``HIPDNN_CACHE_L0_MAX_SIZE`` and ``HIPDNN_CACHE_L0_MAX_ENTRIES``: the in-process ``L0`` caps (default ``1GiB`` and ``1000000`` per process). ``0`` keeps nothing in ``L0``.
 * ``HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE`` and ``HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE``: the largest code object (default ``16MiB``) and record (default ``1MiB``) cached. The built-in file store refuses entry files over ``64MiB``.
 * ``HIPDNN_CACHE_MIN_FREE_PERCENT``: ``L1`` stops writing while less than this percent of its filesystem is free (default ``10``, accepts ``0`` to ``99``). ``0`` turns the check off.
 

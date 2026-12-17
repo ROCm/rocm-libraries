@@ -883,17 +883,18 @@ TEST(TestUnifiedCache, EmptyNegativeEntriesAreBoundedByTheL0EntryCap)
     // grow process memory without bound.
     Harness harness;
     harness.config.persistenceDisabled = true;
+    harness.tuning.l0MaxEntries = 64;
     auto cache = harness.makeCache();
     const auto keyFor = [](uint64_t i) { return bytesOf("negative " + std::to_string(i)); };
     const std::vector<uint8_t> empty;
-    for(uint64_t i = 0; i <= CacheLimitDefaults::L0_MAX_ENTRIES; ++i)
+    for(uint64_t i = 0; i <= harness.tuning.l0MaxEntries; ++i)
     {
         cache->put(codeSpec(), keyFor(i), empty, CACHE_ENTRY_NEGATIVE);
     }
     // One past the cap: the least recently used entry made room.
     EXPECT_FALSE(cache->get(codeSpec(), keyFor(0)).has_value());
     EXPECT_TRUE(cache->get(codeSpec(), keyFor(1)).has_value());
-    const auto newest = cache->get(codeSpec(), keyFor(CacheLimitDefaults::L0_MAX_ENTRIES));
+    const auto newest = cache->get(codeSpec(), keyFor(harness.tuning.l0MaxEntries));
     ASSERT_TRUE(newest.has_value());
     ASSERT_NE(newest->bytes, nullptr);
     EXPECT_TRUE(newest->bytes->empty());

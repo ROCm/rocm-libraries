@@ -136,9 +136,10 @@ std::vector<std::pair<std::string, NamespaceMode>>
 /// (§11.2; see `CacheConfig`).
 struct CacheLimitDefaults
 {
+    /// Defaults are sized not to limit a normal workload; a site short of memory or disk lowers
+    /// them. The byte cap applies on any filesystem, RAM-backed ones included.
     static constexpr uint64_t MAX_BYTES = 10ULL << 30U;
-    static constexpr uint64_t MAX_BYTES_RAM = 256ULL << 20U;
-    static constexpr uint64_t MAX_ENTRIES = 100000;
+    static constexpr uint64_t MAX_ENTRIES = 1000000;
     /// Percent of each cap that pinned entries may keep.
     static constexpr uint64_t PINNED_PERCENT = 25;
     /// The pinned byte reserve never exceeds this, however large the byte cap: a raised cap is
@@ -152,7 +153,7 @@ struct CacheLimitDefaults
     /// key and a fixed overhead, so empty values cannot grow L0 without bound.
     static constexpr uint64_t L0_MAX_BYTES = 1ULL << 30U;
     /// Process-memory (L0) entry cap, whatever the entries' sizes.
-    static constexpr uint64_t L0_MAX_ENTRIES = 16384;
+    static constexpr uint64_t L0_MAX_ENTRIES = 1000000;
     /// An L0 hit refreshes the entry's L1 recency at most this often, the same granularity at
     /// which FileCacheStore::touch() refreshes a modification time (§8.7).
     static constexpr std::chrono::hours L1_TOUCH_INTERVAL{1};
