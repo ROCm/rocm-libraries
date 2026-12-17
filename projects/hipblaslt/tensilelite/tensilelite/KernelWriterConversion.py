@@ -1127,7 +1127,8 @@ class KernelWriterConversion(KernelWriterBase):
                                          biasDataType=problemType["BiasDataType"] if problemType["UseBias"] else None,
                                          scaleAlphaVec=bool(problemType["UseScaleAlphaVec"]),
                                          activation=problemType["ActivationType"].value if fusedActivation else "none",
-                                         activationGuard=not problemType["ActivationNoGuard"])
+                                         activationGuard=not problemType["ActivationNoGuard"],
+                                         preloadKernArgs=PostGSUAsm.preloadKernArgsSupported())
         sources.append((isa, self.kernelName, PostGSUAsm.PostGSUAsmWriter(spec).generate()))
     self._forEachKernel(emit)
     backupGSU, backupUnroll = self.state["GlobalSplitU"], self.state["UnrollOnly"]

@@ -81,6 +81,12 @@ namespace TensileLite
         // assembly (KernelWriterConversionAsm.globalSplitUPGR, gfx1250) has a larger one.
         constexpr size_t HipGlobalSplitUPGR = 16;
 
+        // Whether a solution's PostGSU kernels are the assembly ones.
+        bool asmPostGsuKernels(size_t globalSplitUPGR)
+        {
+            return globalSplitUPGR > HipGlobalSplitUPGR;
+        }
+
         // Workgroup size of a PostGSU (output conversion) launch of `threads` threads.
         // The PostGSU kernels read it from the hidden argument hidden_group_size_x, so
         // any size runs the same kernel. A launch with few workgroups leaves most CUs
@@ -100,7 +106,7 @@ namespace TensileLite
             constexpr uint32_t maxSize = 256;
             constexpr uint32_t minSize = 64;
             auto const*        gpu     = dynamic_cast<AMDGPU const*>(hardware);
-            if(gpu == nullptr || globalSplitUPGR <= HipGlobalSplitUPGR || gsu <= 8)
+            if(gpu == nullptr || !asmPostGsuKernels(globalSplitUPGR) || gsu <= 8)
                 return maxSize;
             auto     cus  = static_cast<size_t>(gpu->computeUnitCount);
             uint32_t size = maxSize;
@@ -4244,7 +4250,8 @@ namespace TensileLite
                                                        PersistentLaunchSettings const& sk,
                                                        uint32_t               autoGsuVal,
                                                        size_t                 resolvedGlobalAccumulation,
-                                                       uint32_t               additionalPaddingPerBatchGeneralBatch) const
+                                                       uint32_t               additionalPaddingPerBatchGeneralBatch,
+                                                       uint32_t               workGroupSize) const
     {
         TensorDescriptor const& c = problem.c();
         TensorDescriptor const& d = problem.d();
@@ -4476,7 +4483,16 @@ namespace TensileLite
            && (customKernel.name.empty() || customKernel.generated))
         {
             ContractionProblemGemm::BATCHMODE batchMode = problem.batchMode();
-            args.template append<uint32_t>("batchMode", static_cast<uint32_t>(batchMode));
+            // The assembly PostGSU kernels take the workgroup size in batchMode [31:16]
+            // (KernelWriterConversionAsm): theirs may be past the preloaded arguments,
+            // as hidden_group_size_x is. The HIP kernels get the batch mode alone.
+            uint32_t packedBatchMode = static_cast<uint32_t>(batchMode);
+            if(asmPostGsuKernels(sizeMapping.globalSplitUPGR))
+            {
+                TENSILE_ASSERT_EXC(workGroupSize > 0 && workGroupSize <= 0xFFFF);
+                packedBatchMode |= workGroupSize << 16;
+            }
+            args.template append<uint32_t>("batchMode", packedBatchMode);
             args.template append<uint32_t>("additionalPaddingPerBatch", additionalPaddingPerBatchGeneralBatch);
 
             // The HIP-compiled conversion kernel lays out these int64_t params on
@@ -4567,7 +4583,8 @@ namespace TensileLite
 
         outputConversionCallArgs<T_Debug>(problem, inputs, 0, rv.args, sk, autoGsuVal,
                                           resolvedGlobalAccumulation,
-                                          additionalPaddingPerBatchGeneralBatch);
+                                          additionalPaddingPerBatchGeneralBatch,
+                                          rv.workGroupSize.x);
 
         //@TODO determine if this is needed, may not end up in the same code object file
         rv.codeObjectFile = codeObjectFilename.load();

@@ -999,7 +999,8 @@ namespace TensileLite
                                       PersistentLaunchSettings const&   launch,
                                       uint32_t                 autoGsuVal,
                                       size_t                   resolvedGlobalAccumulation,
-                                      uint32_t                 additionalPaddingPerBatchGeneralBatch=0) const;
+                                      uint32_t                 additionalPaddingPerBatchGeneralBatch=0,
+                                      uint32_t                 workGroupSize=0) const;
 
         template <typename KA>
         inline void calculateConversionCallWorkGroupItems(

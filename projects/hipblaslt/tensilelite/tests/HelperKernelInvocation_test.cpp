@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <new>
+#include <tuple>
 #include <utility>
 
 #include <Tensile/ContractionSolution.hpp>
@@ -103,4 +104,37 @@ TEST(HelperKernelInvocation, PostGsuWorkGroupSizeFollowsTheCUs)
     EXPECT_EQ(wgSize(1024, 1024, 64, 64), 256u); // 1024 workgroups of 256
     EXPECT_EQ(wgSize(48, 80, 8, 64), 256u); // PostGSU8
     EXPECT_EQ(wgSize(48, 80, 64, 16), 256u); // HIP PostGSU kernels
+}
+
+// The assembly PostGSU kernels (globalSplitUPGR 64) take the workgroup size in batchMode
+// [31:16]: theirs may lie past the preloaded kernel arguments. The HIP kernels
+// (globalSplitUPGR 16) get the batch mode alone.
+TEST(HelperKernelInvocation, AssemblyPostGsuKernelsTakeTheWorkGroupSizeInBatchMode)
+{
+    ContractionSolution solution;
+    AMDGPU              gfx1250(AMDGPU::Processor::gfx1250, 256, "gfx1250");
+    auto                launch = [&](size_t m, size_t n, int16_t gsu, size_t pgr) {
+        solution.sizeMapping.globalSplitUPGR = pgr;
+        auto problem
+            = ContractionProblemGemm::GEMM(false, false, m, n, 256, m, 256, m, 1.0, false, 1);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setAlphaType(rocisa::DataType::Float);
+        problem.setBetaType(rocisa::DataType::Float);
+        problem.setParams().setGSU(gsu);
+        ContractionInputs inputs;
+        auto              kernel
+            = solution.generateOutputConversionCall<true>(problem, inputs, {}, 1, 0, &gfx1250);
+        uint32_t batchMode = KernelArguments::const_iterator(kernel.args, "batchMode");
+        return std::make_pair(batchMode, kernel.workGroupSize.x);
+    };
+    for(auto [m, n, gsu] : {std::tuple<size_t, size_t, int16_t>{48, 80, 64},
+                            {256, 640, 64},
+                            {1024, 1024, 64},
+                            {48, 80, 8}})
+    {
+        auto [batchMode, wgSize] = launch(m, n, gsu, 64);
+        EXPECT_EQ(batchMode, wgSize << 16) << m << "x" << n << " gsu " << gsu;
+        EXPECT_EQ(launch(m, n, gsu, 16).first, 0u) << m << "x" << n << " gsu " << gsu;
+    }
 }

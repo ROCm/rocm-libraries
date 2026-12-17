@@ -9,10 +9,17 @@ batch_mode, additionalPaddingPerBatch, batchOffsetD and batchOffsetC; or for
 grouped gemm wiTablePtr, deviceUserArgsPtr, argsPtr and gemm_count), and the
 same launch the host computes in ContractionSolution::generateOutputConversionCall:
 a 1D grid of workgroups of up to 256 threads, each thread owning VW consecutive
-elements along index 0. The workgroup size is read from the hidden kernel
-argument hidden_group_size_x (as the HIP kernels do), so the host may pick it per
-launch without another kernel. Each pointer-array batch and each grouped gemm takes whole
+elements along index 0. The host picks the workgroup size per launch: the kernels
+read it from the hidden kernel argument hidden_group_size_x (as the HIP kernels
+do), or, where that lies past the preloaded arguments, from the bits [31:16] of
+batch_mode, where the host puts it for the solutions with assembly PostGSU kernels
+(globalSplitUPGR above 16). Each pointer-array batch and each grouped gemm takes whole
 workgroups, so the batch or gemm is found once per workgroup in scalar code.
+
+As the GEMM kernels with PreloadKernArgs, the kernels take their arguments in
+SGPRs preloaded by the hardware (dword i in s[2 + i], up to _PRELOAD_DWORDS),
+where the toolchain supports it; the arguments past them are the pointer-array
+batch offsets, which that branch loads, as the GEMM kernels' general batch does.
 
 Each thread sums the GSU slices of the workspace W for its elements, then runs
 the epilogue. A PostGSU<G> kernel loads G slices and relies on the buffer range
@@ -29,6 +36,7 @@ order of KernelWriterConversion.kernelBody.
 Element indices are 32-bit, as the HIP kernels' buffer offsets are.
 """
 
+import functools
 import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -41,7 +49,7 @@ from rocisa.instruction import (
     BufferLoadB128, BufferLoadB32, BufferLoadB64, BufferLoadU16,
     BufferStoreB16, BufferStoreB32, BufferStoreB64,
     SAddCU32, SAddU32, SAndB32, SAndSaveExecB32, SBranch, SCBranchExecZ, SCBranchSCC0,
-    SCBranchSCC1, SCmpEQU32, SCmpGeU32, SCmpGtI32, SCmpLgU64, SCmpLtI32, SCmpLtU32,
+    SCBranchSCC1, SCmpEQU32, SCmpGeU32, SCmpGtI32, SCmpLgU32, SCmpLgU64, SCmpLtI32, SCmpLtU32,
     SCSelectB32, SEndpgm, SLShiftLeftB32, SLShiftRightB32, SLoadB128, SLoadB256, SLoadB32,
     SLoadB512, SLoadB64, SMovB32, SMulHIU32, SMulI32, SOrB32, SSetRegIMM32B32, SSubU32,
     SWaitCnt,
@@ -55,6 +63,8 @@ from .Common import IsaVersion
 from .Common.GlobalParameters import globalParameters, internalParameters
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
+from .CustomKernels import supportsUserSgprKernargPreload
+from .Toolchain.Component import get_rocm_version
 
 # Largest workgroup size the host launches (ContractionSolution::generateOutputConversionCall).
 NUM_THREADS = 256
@@ -69,6 +79,9 @@ _MAX_LOADCNT = 63
 # VGPRs per wave such that the 8 waves of a workgroup fit in one CU (4 SIMDs of
 # 1024 VGPRs); past 256, rocisa switches the high bits with s_set_vgpr_msb.
 _MAX_VGPRS = 512
+# Kernel argument dwords the hardware preloads to s[2:31] (gfx1250: 32 user SGPRs,
+# the first two the kernel argument pointer).
+_PRELOAD_DWORDS = 30
 
 # ISAs this writer emits for. Other ISAs keep the HIP kernels.
 SUPPORTED_ISAS = frozenset({(12, 5, 0)})
@@ -139,6 +152,16 @@ def solutionGlobalSplitUPGR(state) -> int:
     return globalSplitUPGR(state["ProblemType"], state["ISA"])
 
 
+@functools.lru_cache(maxsize=None)
+def preloadKernArgsSupported() -> bool:
+    """Whether the toolchain preloads kernel arguments to SGPRs: the gate of the GEMM
+    kernels' PreloadKernArgs (SolutionStructs.Solution), on the ISAs of this writer."""
+    try:
+        return supportsUserSgprKernargPreload(get_rocm_version())
+    except RuntimeError:
+        return False
+
+
 @dataclass(frozen=True)
 class PostGSUAsmSpec:
     kernelName: str
@@ -152,6 +175,7 @@ class PostGSUAsmSpec:
     scaleAlphaVec: bool = False                # ScaleAlphaVec of index 0
     activation: str = "none"                   # "none" or "hipblaslt_all"
     activationGuard: bool = True               # not ActivationNoGuard
+    preloadKernArgs: bool = False              # see preloadKernArgsSupported
 
 
 def _argStruct(spec: PostGSUAsmSpec) -> List[Tuple[str, int, str]]:
@@ -239,23 +263,42 @@ class PostGSUAsmWriter:
         spec = self.spec
         m = _SgprMap()
         m.add("KernArgAddress", 2)
-        # The argument struct, loaded in place: s_load_b512/b256 need 4-aligned destinations.
-        self.argBase = m.add("ArgBlock", 0, align=4)
         self.structBytes = sum(a[1] for a in _argStruct(spec))
         # The runtime writes hidden_group_size_x where the metadata says: at 12 bytes
         # into the hidden arguments, which start 8-aligned after the explicit ones.
-        explicitBytes = sum(a[1] for a in (_kernelArgs(spec) if spec.groupedGemm
-                                           else _argStruct(spec) + _kernelArgs(spec)))
-        self.groupSizeOffset = explicitBytes + (-explicitBytes) % 8 + 12
-        argList = _argStruct(spec) + ([] if spec.groupedGemm else _kernelArgs(spec))
-        self.argBytes = sum(a[1] for a in argList)
-        for name, size, _ in argList:
-            m.add(name, size // 4)
-        if spec.groupedGemm:
-            # The kernel's own arguments; the struct comes from argsPtr.
-            m.add("GGArgs", 0, align=4)
-            for name, size, _ in _kernelArgs(spec):
+        kernelArgs = _kernelArgs(spec) if spec.groupedGemm else _argStruct(spec) + _kernelArgs(spec)
+        self.explicitBytes = sum(a[1] for a in kernelArgs)
+        self.groupSizeOffset = self.explicitBytes + (-self.explicitBytes) % 8 + 12
+        self.preloadDwords = min(_PRELOAD_DWORDS, (self.groupSizeOffset + 4) // 4) if spec.preloadKernArgs else 0
+        if spec.preloadKernArgs:
+            # Dword i of the kernel arguments arrives in s[2 + i]; the ones past the
+            # preload window are loaded to the registers that follow.
+            for name, size, _ in kernelArgs:
                 m.add(name, size // 4)
+            reserved = 2 + self.preloadDwords
+            if spec.groupedGemm:
+                # The argument struct, loaded once the gemm is found, over the kernel
+                # arguments: by then the search no longer needs them.
+                m.next = 4
+                self.argBase = m.add("ArgBlock", 0, align=4)
+                for name, size, _ in _argStruct(spec):
+                    m.add(name, size // 4)
+            else:
+                self.argBase = 2
+            m.next = max(m.next, reserved)
+            self.argBytes = self.structBytes if spec.groupedGemm else self.explicitBytes
+        else:
+            # The argument struct, loaded in place: s_load_b512/b256 need 4-aligned destinations.
+            self.argBase = m.add("ArgBlock", 0, align=4)
+            argList = _argStruct(spec) + ([] if spec.groupedGemm else _kernelArgs(spec))
+            self.argBytes = sum(a[1] for a in argList)
+            for name, size, _ in argList:
+                m.add(name, size // 4)
+            if spec.groupedGemm:
+                # The kernel's own arguments; the struct comes from argsPtr.
+                m.add("GGArgs", 0, align=4)
+                for name, size, _ in _kernelArgs(spec):
+                    m.add(name, size // 4)
         for name, count in (("SrdW", 4), ("SrdD", 4), ("SrdC", 4)):
             m.add(name, count, align=4)
         self.numSrdW = -(-spec.gsu // _SLICES_PER_SRD)
@@ -404,14 +447,14 @@ class PostGSUAsmWriter:
         module.add(SAddCU32(_s(address + "+1"), _s(address + "+1"), _s(offset + "+1")))
 
     @staticmethod
-    def _loadArgs(module, base: str, firstSgpr: int, nbytes: int, what: str):
-        """s_load nbytes (a multiple of 4) from base to consecutive SGPRs."""
+    def _loadArgs(module, base: str, firstSgpr: int, nbytes: int, what: str, srcOffset: int = 0):
+        """s_load nbytes (a multiple of 4) from base + srcOffset to consecutive SGPRs."""
         loads = {16: SLoadB512, 8: SLoadB256, 4: SLoadB128, 2: SLoadB64, 1: SLoadB32}
         dwords, offset = nbytes // 4, 0
         while dwords:
-            n = max(k for k in loads if k <= dwords)
-            module.add(loads[n](sgpr(firstSgpr + offset, n), _s(base, 2), offset * 4,
-                                comment="%s %u..%u" % (what, offset * 4, (offset + n) * 4 - 1)))
+            n = max(k for k in loads if k <= dwords and (firstSgpr + offset) % min(k, 4) == 0)
+            module.add(loads[n](sgpr(firstSgpr + offset, n), _s(base, 2), srcOffset + offset * 4,
+                                comment="%s %u..%u" % (what, srcOffset + offset * 4, srcOffset + (offset + n) * 4 - 1)))
             offset += n
             dwords -= n
 
@@ -483,7 +526,8 @@ class PostGSUAsmWriter:
                             flatWorkGroupSize=NUM_THREADS,
                             totalVgprs=self.numVgprs,
                             totalAgprs=0,
-                            totalSgprs=self.numSgprs)
+                            totalSgprs=self.numSgprs,
+                            numSgprPreload=self.preloadDwords)
         args = _kernelArgs(self.spec) if self.spec.groupedGemm \
             else _argStruct(self.spec) + _kernelArgs(self.spec)
         for name, size, vtype in args:
@@ -497,19 +541,60 @@ class PostGSUAsmWriter:
         module.add(SSetRegIMM32B32(HWRegContainer(reg="HW_REG_WAVE_MODE", value=[25, 1]), 1,
                                    comment="REPLAY_MODE: multi VMEM group, as the HIP kernel"))
         module.add(SMovB32(_s("WorkGroup0"), "ttmp9", comment="workgroup id"))
-        module.add(SLoadB32(_s("WGSize"), _s("KernArgAddress", 2), self.groupSizeOffset,
-                            comment="hidden_group_size_x (low 16 bits)"))
-        if self.spec.groupedGemm:
-            self._loadArgs(module, "KernArgAddress", self._sgpr("WiTablePtr"),
-                           sum(a[1] for a in _kernelArgs(self.spec)), "args")
+        if self.spec.preloadKernArgs:
+            self._preloadPrologue(module)
+        else:
+            module.add(SLoadB32(_s("WGSize"), _s("KernArgAddress", 2), self.groupSizeOffset,
+                                comment="hidden_group_size_x (low 16 bits)"))
+            if self.spec.groupedGemm:
+                self._loadArgs(module, "KernArgAddress", self._sgpr("WiTablePtr"),
+                               sum(a[1] for a in _kernelArgs(self.spec)), "args")
+            else:
+                self._loadArgs(module, "KernArgAddress", self.argBase, self.argBytes, "args")
             module.add(SWaitCnt(kmcnt=0, comment="kernel args"))
             module.add(SAndB32(_s("WGSize"), _s("WGSize"), "0xffff", comment="threads per workgroup"))
+            if not self.spec.groupedGemm:
+                module.add(SAndB32(_s("BatchMode"), _s("BatchMode"), "0xffff",
+                                   comment="batch mode (the workgroup size may be in [31:16])"))
+        if self.spec.groupedGemm:
             self._findGemm(module)
         else:
-            self._loadArgs(module, "KernArgAddress", self.argBase, self.argBytes, "args")
-            module.add(SWaitCnt(kmcnt=0, comment="kernel args"))
-            module.add(SAndB32(_s("WGSize"), _s("WGSize"), "0xffff", comment="threads per workgroup"))
             module.add(SMulI32(_s("IdBase"), _s("WorkGroup0"), _s("WGSize"), comment="first thread id"))
+
+    def _preloadPrologue(self, module):
+        """Preloaded kernel arguments. Past them lie at most the pointer-array batch
+        offsets (loaded in _setupBatch) and hidden_group_size_x: then the workgroup size
+        comes from batch_mode [31:16], or, if the host left it 0, from a load."""
+        names = {}
+        for name, size, _ in _kernelArgs(self.spec) if self.spec.groupedGemm else \
+                _argStruct(self.spec) + _kernelArgs(self.spec):
+            names[name] = size
+        offset = 0
+        for name, size in names.items():
+            if offset + size > self.preloadDwords * 4:
+                assert name in ("BatchOffsetD", "BatchOffsetC"), \
+                    "%s: %s past the preloaded arguments" % (self.spec.kernelName, name)
+            offset += size
+        wgDword = self.groupSizeOffset // 4
+        if wgDword < self.preloadDwords:
+            module.add(SAndB32(_s("WGSize"), sgpr(2 + wgDword), "0xffff",
+                               comment="threads per workgroup (preloaded hidden_group_size_x)"))
+            if not self.spec.groupedGemm:
+                module.add(SAndB32(_s("BatchMode"), _s("BatchMode"), "0xffff",
+                                   comment="batch mode (the workgroup size may be in [31:16])"))
+            return
+        assert not self.spec.groupedGemm
+        packed = Label("WorkGroupSizePacked", "")
+        module.add(SLShiftRightB32(_s("WGSize"), 16, _s("BatchMode"),
+                                   comment="threads per workgroup, from batch_mode [31:16]"))
+        module.add(SAndB32(_s("BatchMode"), _s("BatchMode"), "0xffff", comment="batch mode"))
+        module.add(SCmpLgU32(_s("WGSize"), 0))
+        module.add(SCBranchSCC1(packed.getLabelName()))
+        module.add(SLoadB32(_s("WGSize"), _s("KernArgAddress", 2), self.groupSizeOffset,
+                            comment="not packed: hidden_group_size_x (low 16 bits)"))
+        module.add(SWaitCnt(kmcnt=0, comment="workgroup size"))
+        module.add(SAndB32(_s("WGSize"), _s("WGSize"), "0xffff", comment="threads per workgroup"))
+        module.add(packed)
 
     def _sgpr(self, name: str) -> int:
         return next(idx for n, idx, _ in self.sgprs if n == name)
@@ -577,6 +662,13 @@ class PostGSUAsmWriter:
         # Pointer array: each batch spans MN + padding elements of the grid, a whole
         # number of workgroups, so the batch is uniform per workgroup.
         module.add(mode1)
+        tailBytes = self.explicitBytes - 4 * self.preloadDwords
+        if self.preloadDwords and tailBytes > 0:
+            # The batch offsets past the preloaded arguments, as the GEMM kernels'
+            # general batch loads its batch offsets from the kernel arguments.
+            self._loadArgs(module, "KernArgAddress", 2 + self.preloadDwords, tailBytes,
+                           "batch offsets past the preloaded arguments", srcOffset=4 * self.preloadDwords)
+            module.add(SWaitCnt(kmcnt=0, comment="batch offsets"))
         module.add(SAddU32(_s("Tmp+4"), _s("SizeMN"), _s("PaddingPerBatch"), comment="MN + padding"))
         module.add(SMulI32(_s("Tmp+5"), _s("WorkGroup0"), _s("WGSize")))
         module.add(SLShiftLeftB32(_s("Tmp+5"), logVw, _s("Tmp+5"),
