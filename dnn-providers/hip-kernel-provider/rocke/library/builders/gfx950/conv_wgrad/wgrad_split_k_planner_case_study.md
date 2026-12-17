@@ -135,10 +135,13 @@ and the four nearby shapes are not recorded in the tree.
 Not covered: tiles outside the sample, larger reductions, the `llvm24` AOT
 binaries, and other data distributions. Signed zero-mean partials largely
 cancel their rounding; same-sign (for example all-positive) inputs do not, and
-their worst case grows with the degree, up to about `degree * 2**-8` relative
-for bf16 (the bound `README_conv_implicit_gemm_wgrad.md` applies on gfx1250) --
-past the 5e-2 tolerance already at degree 64. So 64 is a margin under the
-sampled distribution, not a bound for every input. The comment above
+their worst case grows with the degree: for bf16 (`u = 2**-8`) the same-sign
+bound is `gamma_d = d*u / (1 - d*u)`, valid for `d*u < 1` (the bound
+`README_conv_implicit_gemm_wgrad.md` applies on gfx1250). It passes the 5e-2
+tolerance from degree 13 (gfx1250's bf16 cap is 12, `atomic_rounding_degree_cap(7)`),
+and at degree 64 it is far over: the first-order `d*u` is 0.25, 5x the tolerance,
+and the exact `gamma_64` is 0.333. So 64 is a margin under the sampled
+distribution, not a bound for every input, and not the crossover for same-sign ones. The comment above
 `WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` in `kernels/common/conv_split_k.py` states the
 same.
 
@@ -213,10 +216,14 @@ choice  = argmin of t(s, r) over each buildable reduction r and s in D(cap_r),
           and of t(1) when the instance may run unsplit
 ```
 
-`D(cap)` is `_degrees` in `kernels/conv/split_k_planner.py`: the powers of two
-up to `cap` plus the off-ladder degrees of Finding 6 (divisors and multiples of
-the CU count, the smallest degree per K-iteration count, the degrees that end a
-dispatch round; XCD-aligned ones only on a grouped launch). An off-ladder
+`D(cap)` is `_degrees` in `kernels/conv/split_k_planner.py`, whose docstring lists
+its rules; only the delta is stated here. The powers of two up to `cap` are always
+candidates. The off-ladder rules (divisors and multiples of the CU count, the
+smallest degree per K-iteration count, the degrees that end a dispatch round) apply
+when the launch is ungrouped or its `tiles_per_group` is a multiple of the XCD
+count. On a grouped launch (`z_batch > 1`) whose `tiles_per_group` is not a multiple
+of 8, they do not apply: the off-ladder candidates are then only the XCD-aligned
+degrees of Finding 6. An off-ladder
 degree wins only when it beats the best ladder degree by `ladder_margin` (5%).
 `max_split_k` is the model's largest fitted degree, 1024
 (`SplitKCostModel.max_split_k`). `G_z` is the number of groups on the grid's z

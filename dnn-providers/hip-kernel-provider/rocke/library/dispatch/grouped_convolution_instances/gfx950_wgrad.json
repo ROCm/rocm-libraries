@@ -1,4 +1,26 @@
 {
+  "comment": [
+    "Backward-weight (wgrad) grouped-convolution instances registered for gfx950.",
+    "",
+    "One record per AOT instance -- a set, not a priority order: with no ranker,",
+    "the dispatcher's default pick is the first by a deterministic key (the",
+    "instance's label); see dispatch/grouped_convolution.py's module docstring.",
+    "Every instance is a shape-generic AOT binary, baked by a sweep at the llvm24",
+    "flavor (each record's llvm_flavor; stable_hash() covers it).",
+    "",
+    "This list is the source of the shipped hipkernel:Gfx950ConvWgradAot catalog:",
+    "projects/hipdnn/tools/IngestorGenerator/tools/enumerate_conv_wgrad_aot_instances.py",
+    "reads it (adding each instance's fold or reduce helper) and writes the per-dtype",
+    "configs/gfx950_conv_wgrad_aot_{bf16,fp16}.instances.json the KDPs are generated from.",
+    "The two are not 1:1 on purpose: builders/common/convolution_backward_filter.py's",
+    "PROVIDER_HELD_DIRECT_VARIANTS (direct_wgrad_dw_cols) is registered here but kept",
+    "out of the KDPs until a ranker trained on a shape it serves codes it, so on a shape",
+    "only it serves this dispatcher answers and the provider does not.",
+    "",
+    "Edit with library/benchmarks/common/grouped_conv/instance_list.py (labels, add,",
+    "format).",
+    "See docs/gfx950_conv_wgrad/aot_instances.md for the ranker and the regeneration flow."
+  ],
   "arch": "gfx950",
   "direction": "wgrad",
   "instances": [

@@ -146,9 +146,11 @@ ATOMIC_16BIT_MAX_SPLIT_K = 128
 # failure at 128 was not reproduced, so 64 is a margin below the first measured
 # failure, not a measured boundary. Remaining risk: tiles outside the sample,
 # larger reductions and other data distributions can sit closer to the bound;
-# same-sign inputs (no cancellation) have a bf16 worst case of about
-# degree * 2**-8 relative, past 5e-2 already at 64, so the cap is no bound for
-# them (wgrad_split_k_planner_case_study.md, Finding 4).
+# same-sign inputs (no cancellation) have a bf16 worst case of
+# gamma_d = d*u / (1 - d*u), u = 2**-8: past 5e-2 from degree 13 (the bound
+# atomic_rounding_degree_cap uses) and 5x over it at 64 (first-order d*u = 0.25;
+# exact gamma_64 = 0.333), so the cap is no bound for them
+# (wgrad_split_k_planner_case_study.md, Finding 4).
 # The performance cost of the cap -- the two-stage workspace (or a lower
 # degree) instead of the atomic at 65..128 -- is NOT measured: no A/B of
 # workspace against atomic has been run, and the kernels are not re-swept
