@@ -7438,6 +7438,12 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
 
             if(callerSuppliedAlgo)
             {
+                if(!solution->streamKDynamicQueueSupported(data->problem, *hardware))
+                {
+                    log_error(__func__,
+                              "StreamK work-stealing queues are not supported on this device");
+                    return rocblaslt_status_invalid_value;
+                }
                 if(auto st = checkHandwrittenKernelPredicates(__func__, data->problem, *solution);
                    st != rocblaslt_status_success)
                     return st;

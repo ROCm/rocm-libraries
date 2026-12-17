@@ -1980,6 +1980,36 @@ namespace
         SCOPED_TRACE(hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
         device_vector<unsigned char> workspace(workspaceBytes);
         ASSERT_EQ(workspace.memcheck(), hipSuccess);
+        if(queueUnsupported)
+        {
+            hipblaslt_local_matmul_descr desc{
+                HIPBLAS_OP_T, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_32F};
+            hipblaslt_local_matrix_layout a{256, 32, 256, HIP_R_16BF};
+            hipblaslt_local_matrix_layout b{256, 128, 256, HIP_R_16BF};
+            hipblaslt_local_matrix_layout cd{32, 128, 32, HIP_R_16BF};
+            const int32_t                 mode = HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
+            ASSERT_EQ(
+                hipblasLtMatmulDescSetAttribute(
+                    desc, HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT, &mode, sizeof(mode)),
+                HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      data,
+                                      a,
+                                      data + 32 * 256,
+                                      b,
+                                      &beta,
+                                      data + 32 * 256 + 128 * 256,
+                                      cd,
+                                      data + 32 * 256 + 128 * 256 + 32 * 128,
+                                      cd,
+                                      &candidate->algo,
+                                      workspace,
+                                      workspaceBytes,
+                                      nullptr),
+                      HIPBLAS_STATUS_INVALID_VALUE);
+        }
         hipblaslt_ext::GemmTuning tuning;
         for(bool tuned : {false, true})
         {
