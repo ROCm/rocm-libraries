@@ -190,7 +190,13 @@ if(SUPPORT_HIP)
     endif()
   endif()
   find_package(hip REQUIRED CONFIG PATHS ${HIP_DIR} ${ROCM_PATH} /opt/rocm)
+  # rocBLAS uses SameMajorVersion, so requesting 4.1 in find_package would reject 5.x.
+  set(ROCALUTION_MIN_ROCBLAS_VERSION 4.1.0)
   find_package(rocblas REQUIRED)
+  if(NOT rocblas_VERSION VERSION_GREATER_EQUAL ROCALUTION_MIN_ROCBLAS_VERSION)
+    message(FATAL_ERROR "HIP support requires rocBLAS >= ${ROCALUTION_MIN_ROCBLAS_VERSION} "
+                        "for 64-bit Asum (found '${rocblas_VERSION}').")
+  endif()
   find_package(rocsparse REQUIRED)
   find_package(rocprim REQUIRED)
   find_package(rocrand REQUIRED)
@@ -289,7 +295,8 @@ if(SUPPORT_HIP)
   else()
     set(DEPENDS_HIP_RUNTIME "hip-runtime-amd >= 4.5.0" )
   endif()
-  rocm_package_add_dependencies(DEPENDS "${DEPENDS_HIP_RUNTIME}" "rocsparse >= 1.12.10" "rocblas >= 2.22.0" "rocrand >= 2.1.0")
+  rocm_package_add_dependencies(DEPENDS "${DEPENDS_HIP_RUNTIME}" "rocsparse >= 1.12.10"
+                                "rocblas >= ${ROCALUTION_MIN_ROCBLAS_VERSION}" "rocrand >= 2.1.0")
 endif()
 
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.md")

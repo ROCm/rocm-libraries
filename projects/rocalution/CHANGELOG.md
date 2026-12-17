@@ -5,6 +5,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Changed
+* HIP builds now require rocBLAS 4.1.0 or later for 64-bit `Asum()` support.
 * `LocalMatrix::Apply()` and `LocalMatrix::ApplyAdd()` now assert that the input and output vectors are distinct.
 * `LocalMatrix::ExtractSubMatrix()` now asserts that offsets and sizes are non-negative and the entire sub-matrix lies within the matrix.
 * `LocalMatrix::CMK()` and `LocalMatrix::RCMK()` now assert that the matrix is square. The same check applies when pairwise aggregation uses these orderings.
