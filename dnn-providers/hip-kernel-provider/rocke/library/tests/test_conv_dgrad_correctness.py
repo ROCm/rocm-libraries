@@ -316,7 +316,7 @@ class TestConvDgradCorrectness(unittest.TestCase):
             split_k=1,
         )
 
-    @pytest.mark.rocke_shard_cost(2)
+    @pytest.mark.rocke_shard_cost(4)
     def test_bf16_patch_embedding_stride16(self):
         """bf16 dgrad of a 16x16 / stride-16 patch embedding.
 
@@ -428,7 +428,7 @@ class TestConvDgradCorrectness(unittest.TestCase):
             split_k=-1,
         )
 
-    @pytest.mark.rocke_shard_cost(8)
+    @pytest.mark.rocke_shard_cost(4)
     def test_bf16_depthwise_large_filter(self):
         """Depthwise (cpg=kpg=1) dgrad: a one-column GEMM per group, every
         operand scalar. A tall, asymmetric filter with per-axis "same"

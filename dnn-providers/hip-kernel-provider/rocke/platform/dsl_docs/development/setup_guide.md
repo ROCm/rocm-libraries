@@ -34,7 +34,9 @@ device data is `DeviceArray`.
 > runs: the generated IR must match its LLVM version (§5), and a few kernels
 > behave differently on older compilers (e.g. a persistent-kernel path that hangs
 > an older comgr). Record which compiler a measurement used
-> (`rocke.runtime.comgr.loaded_compiler_info().describe()`).
+> (`rocke.runtime.comgr.loaded_compiler_info().describe()`). For perf, parity or
+> AOT work in rocm-libraries, use the venv from `rocke/tools/setup_dev_env.py`
+> (see the rocke `BUILDING.md`), which compiles with the same COMGR as CI.
 
 ---
 

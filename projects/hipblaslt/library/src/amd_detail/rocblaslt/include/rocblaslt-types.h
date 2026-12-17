@@ -474,28 +474,34 @@ typedef enum rocblaslt_matmul_preference_attributes_
 /********************************************************************************
  * \brief rocblaslt_matmul_algo holds the description of the matrix
  * multiplication algorithm.
-typedef struct __attribute__((packed, aligned(8))) _rocblaslt_matmul_algo
-{
-    uint8_t data[8]             = {0};
-    bool    fallback            = false;
-    size_t  max_workspace_bytes = 0;
-} rocblaslt_matmul_algo;
- *******************************************************************************/
-
-/********************************************************************************
- * \brief rocblaslt_matmul_algo holds the description of the matrix
- * multiplication algorithm.
+ *
+ * It must match hipblasLtMatmulAlgo_t byte for byte: the library converts
+ * between the two with reinterpret_cast. Read and write the fields only through
+ * rocblaslt_algo_fields.hpp, which documents what each byte holds.
  *******************************************************************************/
 typedef struct _rocblaslt_matmul_algo
 {
-    uint8_t data[8]             = {0}; // must match hipblasLtMatmulAlgo_t layout
-    bool    fallback            = false; //
-    uint8_t data_pad[7]         = {0}; // has uint8_t data[16]
-    size_t  max_workspace_bytes = 0;
+    uint8_t  data[8]             = {0}; // build index (bytes 0-3), flags and adaptive-SM tag
+    uint64_t uid                 = 0; // SolutionUID, valid only when data[4] bit 1 is set
+    size_t   max_workspace_bytes = 0;
 } rocblaslt_matmul_algo;
 
+// Check each field's offset, not only the total size. From Dec 2022 to Feb 2025
+// the two structs had the same size but max_workspace_bytes at different
+// offsets, and a size-only check did not catch it.
+static_assert(sizeof(hipblasLtMatmulAlgo_t) == 24, "hipblasLtMatmulAlgo_t must stay 24 bytes");
 static_assert(sizeof(rocblaslt_matmul_algo) == sizeof(hipblasLtMatmulAlgo_t),
               "rocblaslt_matmul_algo struct does not match size of hipblasLtMatmulAlgo_t");
+static_assert(offsetof(rocblaslt_matmul_algo, data) == offsetof(hipblasLtMatmulAlgo_t, data),
+              "rocblaslt_matmul_algo::data must start where hipblasLtMatmulAlgo_t::data does");
+static_assert(offsetof(rocblaslt_matmul_algo, uid) == 8,
+              "rocblaslt_matmul_algo::uid must be bytes 8-15 of hipblasLtMatmulAlgo_t::data");
+static_assert(offsetof(rocblaslt_matmul_algo, max_workspace_bytes)
+                  == offsetof(hipblasLtMatmulAlgo_t, max_workspace_bytes),
+              "max_workspace_bytes offset differs between rocblaslt_matmul_algo and "
+              "hipblasLtMatmulAlgo_t");
+static_assert(offsetof(hipblasLtMatmulAlgo_t, max_workspace_bytes) == 16,
+              "hipblasLtMatmulAlgo_t::max_workspace_bytes must stay at offset 16");
 
 /********************************************************************************
  * \brief rocblaslt_matmul_heuristic holds the configured matrix

@@ -296,20 +296,21 @@ struct MxGemmKernel
     using has_unsupported_reason =
         decltype(T::GetUnsupportedReason(index_t{}, index_t{}, index_t{}));
 
-    /// The pipeline reads K-major scales, [ceil(K / 128)][MN] int32 packs (comp_tdm_scheduled): the
-    /// scale windows view that layout, and the A pointers are not shifted to the M tile.
+    /// The pipeline reads K-major scales, [ceil(K / 128)][MN] int32 packs (comp_tdm_scheduled,
+    /// comp_tdm_ring): the scale windows view that layout, and the A pointers are not shifted to
+    /// the M tile.
     static constexpr bool kKMajorScales = []() {
         if constexpr(is_detected<has_k_major_scales, MxGemmPipeline>{})
             return MxGemmPipeline::kKMajorScales;
         else
             return false;
     }();
-    /// The pipeline checks a problem itself (GetUnsupportedReason(M, N, K), comp_tdm_scheduled):
+    /// The pipeline checks a problem itself (GetUnsupportedReason(M, N, K), the MX TDM pipelines):
     /// IsSupportedArgument runs that check, with packed operands and E at k_batch == 1, instead of
     /// the generic MX TDM checks.
     static constexpr bool kPipelineChecks = is_detected<has_unsupported_reason, MxGemmPipeline>{};
 
-    // comp_tdm_scheduled's partitioner and LDS budget.
+    // The MX TDM pipelines' partitioner and LDS budget.
     static constexpr bool CheckPipelineConfig()
     {
         if constexpr(is_detected<has_grid_x_walks_n, MxGemmPipeline>{})
@@ -528,7 +529,8 @@ struct MxGemmKernel
     using has_scale_packs_k_align = decltype(T::kScalePacksKAlign);
     // Scale packs per row of the A-scale layout, for the per-M-tile pointer shift: GetScalePacksK,
     // rounded up to whole K tiles when the pipeline's scale layout holds them
-    // (GemmPipeline::kScalePacksKAlign > 1, e.g. comp_tdm_v3 with kReadAheadAnyK).
+    // (GemmPipeline::kScalePacksKAlign > 1: comp_tdm_v3 with the swizzled layout, that is with
+    // kMxScaleLds or kMxScaleWide active).
     CK_TILE_HOST_DEVICE static constexpr index_t GetScalePacksKRowStride(index_t K)
     {
         if constexpr(is_detected<has_scale_packs_k_align, MxGemmPipeline>{})
