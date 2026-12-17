@@ -4,7 +4,11 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 
 ## (Unreleased) rocALUTION 4.2.0
 
+### Changed
+* Linux `Release` builds now strip the host symbol table from each shared library by default, including `librocalution_hip.so` when the HIP backend is enabled. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip this step. To keep the symbol tables in other `Release` builds, pass `-DROCALUTION_STRIP_SYMBOLS=OFF` to CMake.
+
 ### Resolved issues
+* Fixed `install.sh --relwithdebinfo` (`-k`) dropping the requested build type. CMake now configures `RelWithDebInfo` instead of falling back to `Release`.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 
 ## (Unreleased) rocALUTION 4.1.2

@@ -6,6 +6,7 @@ Documentation for rocSPARSE is available at
 ## (Unreleased) rocSPARSE 5.4.0
 
 ### Changed
+* Linux `Release` builds now strip the host symbol table from the shared library by default. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip this step. To keep the symbol table in other `Release` builds, pass `-DROCSPARSE_STRIP_SYMBOLS=OFF` to CMake.
 * The `rocsparse_error* p_error` arguments are now documented as reserved for future use. No routine writes an error descriptor so far, but the previous documentation said that one was created when the returned status was not `rocsparse_status_success`, and that is now corrected.
 
 ### Resolved issues
