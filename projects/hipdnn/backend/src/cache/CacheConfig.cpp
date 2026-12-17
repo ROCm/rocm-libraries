@@ -232,7 +232,7 @@ NamespaceMode CacheConfig::modeFor(std::string_view nameSpace) const
     return mode;
 }
 
-std::optional<uint64_t> parseCacheSize(std::string_view text)
+std::optional<uint64_t> parseCacheSize(std::string_view text, bool allowZero)
 {
     const auto value = trim(std::string(text));
     if(value.empty())
@@ -279,11 +279,34 @@ std::optional<uint64_t> parseCacheSize(std::string_view text)
         return std::nullopt;
     }
 
-    if(number == 0 || number > (std::numeric_limits<uint64_t>::max() >> shift))
+    if((number == 0 && !allowZero) || number > (std::numeric_limits<uint64_t>::max() >> shift))
     {
         return std::nullopt;
     }
     return number << shift;
+}
+
+std::optional<uint64_t> parseCachePercent(std::string_view text)
+{
+    auto value = trim(std::string(text));
+    if(!value.empty() && value.back() == '%')
+    {
+        value.pop_back();
+    }
+    if(value.empty() || value.size() > 2)
+    {
+        return std::nullopt;
+    }
+    uint64_t number = 0;
+    for(const char c : value)
+    {
+        if(c < '0' || c > '9')
+        {
+            return std::nullopt;
+        }
+        number = number * 10 + static_cast<uint64_t>(c - '0');
+    }
+    return number;
 }
 
 std::vector<std::pair<std::string, NamespaceMode>>
@@ -346,8 +369,21 @@ bool isCacheConfigOverriddenByEnv()
     {
         return true;
     }
-    if(parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_SIZE")).has_value()
-       || parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_ENTRIES")).has_value())
+    for(const char* size : {"HIPDNN_CACHE_MAX_SIZE",
+                            "HIPDNN_CACHE_MAX_ENTRIES",
+                            "HIPDNN_CACHE_MAX_PINNED_SIZE",
+                            "HIPDNN_CACHE_MAX_PINNED_ENTRIES",
+                            "HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE",
+                            "HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE"})
+    {
+        if(parseCacheSize(getSecureEnv(size)).has_value())
+        {
+            return true;
+        }
+    }
+    if(parseCacheSize(getSecureEnv("HIPDNN_CACHE_L0_MAX_SIZE"), true).has_value()
+       || parseCacheSize(getSecureEnv("HIPDNN_CACHE_L0_MAX_ENTRIES"), true).has_value()
+       || parseCachePercent(getSecureEnv("HIPDNN_CACHE_MIN_FREE_PERCENT")).has_value())
     {
         return true;
     }
@@ -469,6 +505,14 @@ CacheConfig resolveCacheConfig()
     const auto envMaxEntries = parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_ENTRIES"));
     config.maxBytes = envMaxBytes ? envMaxBytes : prog.maxBytes;
     config.maxEntries = envMaxEntries ? envMaxEntries : prog.maxEntries;
+    // The other limits have no programmatic setting; zero means "keep nothing" only for L0.
+    config.l0MaxBytes = parseCacheSize(getSecureEnv("HIPDNN_CACHE_L0_MAX_SIZE"), true);
+    config.l0MaxEntries = parseCacheSize(getSecureEnv("HIPDNN_CACHE_L0_MAX_ENTRIES"), true);
+    config.pinnedMaxBytes = parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_PINNED_SIZE"));
+    config.pinnedMaxEntries = parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_PINNED_ENTRIES"));
+    config.maxRecordEntryBytes = parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE"));
+    config.maxCodeEntryBytes = parseCacheSize(getSecureEnv("HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE"));
+    config.minFreePercent = parseCachePercent(getSecureEnv("HIPDNN_CACHE_MIN_FREE_PERCENT"));
 
     const auto rawNamespaces = getSecureEnv("HIPDNN_CACHE_NAMESPACES");
     std::vector<std::string> rejected;

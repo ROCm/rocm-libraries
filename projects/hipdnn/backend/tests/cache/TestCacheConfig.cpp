@@ -40,6 +40,38 @@ TEST(TestCacheConfig, BadSizesAreIgnored)
     EXPECT_FALSE(parseCacheSize("17179869184T").has_value()) << "overflows when shifted";
 }
 
+TEST(TestCacheConfig, PercentagesRunFromZeroToNinetyNine)
+{
+    EXPECT_EQ(parseCachePercent("0"), 0U);
+    EXPECT_EQ(parseCachePercent(" 15 "), 15U);
+    EXPECT_EQ(parseCachePercent("15%"), 15U);
+    EXPECT_FALSE(parseCachePercent("100").has_value()) << "a full floor would stop every write";
+    EXPECT_FALSE(parseCachePercent("-1").has_value());
+    EXPECT_FALSE(parseCachePercent("1.5").has_value());
+    EXPECT_FALSE(parseCachePercent("%").has_value());
+    EXPECT_FALSE(parseCachePercent("").has_value());
+}
+
+TEST(TestCacheConfig, EveryLimitIsReadFromTheEnvironment)
+{
+    const ScopedEnvironmentVariableSetter l0Size("HIPDNN_CACHE_L0_MAX_SIZE", "0");
+    const ScopedEnvironmentVariableSetter l0Entries("HIPDNN_CACHE_L0_MAX_ENTRIES", "512");
+    const ScopedEnvironmentVariableSetter pinnedSize("HIPDNN_CACHE_MAX_PINNED_SIZE", "32M");
+    const ScopedEnvironmentVariableSetter pinnedEntries("HIPDNN_CACHE_MAX_PINNED_ENTRIES", "0");
+    const ScopedEnvironmentVariableSetter recordSize("HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE", "2M");
+    const ScopedEnvironmentVariableSetter codeSize("HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE", "32M");
+    const ScopedEnvironmentVariableSetter freeFloor("HIPDNN_CACHE_MIN_FREE_PERCENT", "5");
+
+    const auto config = resolveCacheConfig();
+    EXPECT_EQ(config.l0MaxBytes, 0U) << "zero keeps nothing in L0";
+    EXPECT_EQ(config.l0MaxEntries, 512U);
+    EXPECT_EQ(config.pinnedMaxBytes, 32U << 20U);
+    EXPECT_FALSE(config.pinnedMaxEntries.has_value()) << "zero is ignored outside L0";
+    EXPECT_EQ(config.maxRecordEntryBytes, 2U << 20U);
+    EXPECT_EQ(config.maxCodeEntryBytes, 32U << 20U);
+    EXPECT_EQ(config.minFreePercent, 5U);
+}
+
 TEST(TestCacheConfig, NamespaceModesParseAndRejectMalformedItems)
 {
     std::vector<std::string> rejected;
@@ -134,6 +166,13 @@ TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedenc
     const ScopedEnvironmentVariableSetter noExact("HIPDNN_DISABLE_EXACT_ENGINE_CACHE", "");
     const ScopedEnvironmentVariableSetter noSharedL1("HIPDNN_CACHE_SHARED_L1", "");
     const ScopedEnvironmentVariableSetter noSalt("HIPDNN_CACHE_SALT", "");
+    const ScopedEnvironmentVariableSetter noL0Size("HIPDNN_CACHE_L0_MAX_SIZE", "");
+    const ScopedEnvironmentVariableSetter noL0Entries("HIPDNN_CACHE_L0_MAX_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter noPinnedSize("HIPDNN_CACHE_MAX_PINNED_SIZE", "");
+    const ScopedEnvironmentVariableSetter noPinnedEntries("HIPDNN_CACHE_MAX_PINNED_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter noRecordSize("HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE", "");
+    const ScopedEnvironmentVariableSetter noCodeSize("HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE", "");
+    const ScopedEnvironmentVariableSetter noFreeFloor("HIPDNN_CACHE_MIN_FREE_PERCENT", "");
 
     EXPECT_FALSE(isCacheConfigOverriddenByEnv());
 
@@ -181,6 +220,19 @@ TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedenc
     }
     {
         const ScopedEnvironmentVariableSetter salt("HIPDNN_CACHE_SALT", "tenant_a");
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+    // So does every size limit, including a zero L0 cap and a zero free-space floor.
+    {
+        const ScopedEnvironmentVariableSetter l0Size("HIPDNN_CACHE_L0_MAX_SIZE", "0");
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+    {
+        const ScopedEnvironmentVariableSetter freeFloor("HIPDNN_CACHE_MIN_FREE_PERCENT", "0");
+        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+    }
+    {
+        const ScopedEnvironmentVariableSetter pinnedSize("HIPDNN_CACHE_MAX_PINNED_SIZE", "16M");
         EXPECT_TRUE(isCacheConfigOverriddenByEnv());
     }
 

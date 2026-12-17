@@ -10,9 +10,11 @@
 #include <hipdnn_data_sdk/utilities/cache/CacheBytes.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <list>
 #include <map>
@@ -127,8 +129,12 @@ using RecordMergeRule = std::function<std::optional<std::vector<uint8_t>>(
 /// Produces a value on a miss, or nothing if it cannot (the failure is not cached).
 using ValueProducer = std::function<std::optional<std::vector<uint8_t>>()>;
 
-/// The core's process-memory limits and its L1 bookkeeping intervals. The defaults are the
-/// limits of §8.7; tests inject smaller ones and a clock they control.
+/// The space of the filesystem that holds @p root, or nothing if it cannot be read.
+std::optional<std::filesystem::space_info> filesystemSpace(const std::filesystem::path& root);
+
+/// The core's default process-memory limits and its L1 bookkeeping intervals. The defaults are
+/// the limits of §8.7; `HIPDNN_CACHE_L0_MAX_SIZE` and `HIPDNN_CACHE_L0_MAX_ENTRIES` override the
+/// L0 caps per lookup. Tests inject smaller ones, a clock and filesystem space they control.
 struct CacheTuning
 {
     uint64_t l0MaxBytes = CacheLimitDefaults::L0_MAX_BYTES;
@@ -145,6 +151,9 @@ struct CacheTuning
     /// Checks a relocated L1 directory before reads that precede the first write (§9.2).
     std::function<DirectoryState(const std::filesystem::path&)> relocatedRootChecker
         = checkRelocatedDirectory;
+    /// Reports the filesystem space under an L1 root, for the free-space floor (§8.7).
+    std::function<std::optional<std::filesystem::space_info>(const std::filesystem::path&)>
+        freeSpace = filesystemSpace;
 };
 
 class UnifiedCache
@@ -246,9 +255,13 @@ private:
     RelocatedState inspectStore(StoreState& state);
     bool prepareForWrite(const std::shared_ptr<StoreState>& state);
     bool writableNow(StoreState& state);
-    static uint64_t entryLimit(const NamespaceSpec& spec);
+    /// The largest value @p spec stores: the configured limit for code or records, else the
+    /// namespace's own limit, else the default (§8.7).
+    static uint64_t entryLimit(const NamespaceSpec& spec, const CacheConfig& config);
     /// Sets the caps of @p state from @p config, under the state's mutex (§8.7, §11.2).
     static void applyLimits(StoreState& state, const CacheConfig& config);
+    /// Sets the L0 caps from @p config, or from the tuning defaults when it sets none.
+    void applyL0Limits(const CacheConfig& config);
     /// The lock that serializes merges of one key in this process, from reading the existing
     /// record through publishing the result to L0 (§7.4).
     std::mutex& mergeLockFor(const std::string& l0Key);
@@ -304,6 +317,10 @@ private:
     };
     std::unordered_map<std::string, L0Entry> _l0;
     uint64_t _l0Bytes = 0;
+    /// The L0 caps in force, set from each lookup's configuration. l0Put() evicts down to them,
+    /// so a lowered cap applies at the next insertion.
+    std::atomic<uint64_t> _l0MaxBytes;
+    std::atomic<uint64_t> _l0MaxEntries;
 
     std::map<std::string, std::shared_ptr<InFlight>> _inFlight;
     /// Cached values seen by get() under HIPDNN_CACHE_VERIFY=1, awaiting comparison at put().

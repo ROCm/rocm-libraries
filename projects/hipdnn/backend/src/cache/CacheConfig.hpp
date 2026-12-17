@@ -42,9 +42,25 @@ struct CacheConfig
     std::filesystem::path root;
     /// True if the root came from `HIPDNN_CACHE_DIR`.
     bool explicitRoot = false;
-    /// `HIPDNN_CACHE_MAX_SIZE` and `HIPDNN_CACHE_MAX_ENTRIES`, when set to a valid value.
+    /// `HIPDNN_CACHE_MAX_SIZE` and `HIPDNN_CACHE_MAX_ENTRIES`: the L1 caps, when set to a valid
+    /// value.
     std::optional<uint64_t> maxBytes;
     std::optional<uint64_t> maxEntries;
+    /// `HIPDNN_CACHE_L0_MAX_SIZE` and `HIPDNN_CACHE_L0_MAX_ENTRIES`: the process-memory (L0) caps.
+    /// Zero keeps nothing in L0.
+    std::optional<uint64_t> l0MaxBytes;
+    std::optional<uint64_t> l0MaxEntries;
+    /// `HIPDNN_CACHE_MAX_PINNED_SIZE` and `HIPDNN_CACHE_MAX_PINNED_ENTRIES`: the share of the L1
+    /// caps that pinned entries keep, in place of the default share. Never more than the caps.
+    std::optional<uint64_t> pinnedMaxBytes;
+    std::optional<uint64_t> pinnedMaxEntries;
+    /// `HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE` and `HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE`: the largest
+    /// value stored, for records and for code. A larger value is returned but not cached.
+    std::optional<uint64_t> maxRecordEntryBytes;
+    std::optional<uint64_t> maxCodeEntryBytes;
+    /// `HIPDNN_CACHE_MIN_FREE_PERCENT`: L1 stops writing while less than this percent of its
+    /// filesystem is free. Zero turns the check off.
+    std::optional<uint64_t> minFreePercent;
     /// `HIPDNN_CACHE_NAMESPACES`, in the order given. A later pattern wins over an earlier one.
     std::vector<std::pair<std::string, NamespaceMode>> namespaceModes;
     /// `HIPDNN_DISABLE_EXACT_ENGINE_CACHE`: the same as `selection=off`, and it wins over
@@ -105,18 +121,22 @@ bool isCacheConfigOverriddenByEnv();
 std::optional<std::filesystem::path> parseFileStoreUrl(std::string_view text,
                                                        bool* unsupportedAuthority = nullptr);
 /// Parses a size such as `512M`, `2G` or `1048576` (binary multiples K, M, G, T). Returns
-/// nothing for an empty, malformed or zero value.
-std::optional<uint64_t> parseCacheSize(std::string_view text);
+/// nothing for an empty or malformed value, and for zero unless @p allowZero.
+std::optional<uint64_t> parseCacheSize(std::string_view text, bool allowZero = false);
+
+/// Parses a percentage such as `10` or `10%`, from 0 to 99. Returns nothing for anything else.
+std::optional<uint64_t> parseCachePercent(std::string_view text);
 
 /// Parses `HIPDNN_CACHE_NAMESPACES`: `pattern=mode` items separated by `;`. Malformed items are
 /// skipped and named in @p rejected.
 std::vector<std::pair<std::string, NamespaceMode>>
     parseNamespaceModes(std::string_view text, std::vector<std::string>& rejected);
 
-/// The fixed limits of RFC 0026 §8.7, before any environment override.
+/// The default limits of RFC 0026 §8.7. Each one can be overridden from the environment
+/// (§11.2; see `CacheConfig`).
 struct CacheLimitDefaults
 {
-    static constexpr uint64_t MAX_BYTES = 2ULL << 30U;
+    static constexpr uint64_t MAX_BYTES = 10ULL << 30U;
     static constexpr uint64_t MAX_BYTES_RAM = 256ULL << 20U;
     static constexpr uint64_t MAX_ENTRIES = 100000;
     /// Percent of each cap that pinned entries may keep.
@@ -130,7 +150,7 @@ struct CacheLimitDefaults
     static constexpr uint64_t FREE_SPACE_FLOOR_PERCENT = 10;
     /// Process-memory (L0) budget for cached values. Each entry is charged for its value, its
     /// key and a fixed overhead, so empty values cannot grow L0 without bound.
-    static constexpr uint64_t L0_MAX_BYTES = 64ULL << 20U;
+    static constexpr uint64_t L0_MAX_BYTES = 1ULL << 30U;
     /// Process-memory (L0) entry cap, whatever the entries' sizes.
     static constexpr uint64_t L0_MAX_ENTRIES = 16384;
     /// An L0 hit refreshes the entry's L1 recency at most this often, the same granularity at

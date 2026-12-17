@@ -41,6 +41,9 @@ struct UnifiedCache::StoreState
     std::unique_ptr<ICacheStore> store;
     uint64_t maxBytes = 0;
     uint64_t maxEntries = 0;
+    /// The share of the caps that pinned entries keep (§8.7).
+    uint64_t pinnedMaxBytes = 0;
+    uint64_t pinnedMaxEntries = 0;
 
     std::mutex mutex;
     /// The root has been created for writing.
@@ -63,7 +66,9 @@ struct UnifiedCache::StoreState
     std::chrono::steady_clock::time_point lastScan;
     /// Writes left before pruning is attempted again after a prune that failed or timed out.
     uint64_t pruneBackoff = 0;
-    /// When free space is next checked, and whether it was below the floor (§8.7).
+    /// The free-space floor in percent (0: no check), when free space is next checked, and
+    /// whether it was below the floor (§8.7).
+    uint64_t minFreePercent = CacheLimitDefaults::FREE_SPACE_FLOOR_PERCENT;
     std::chrono::steady_clock::time_point nextSpaceCheck;
     bool belowFreeSpaceFloor = false;
 };
@@ -284,6 +289,17 @@ DirectoryState
 
 } // namespace
 
+std::optional<std::filesystem::space_info> filesystemSpace(const std::filesystem::path& root)
+{
+    std::error_code failed;
+    const auto space = std::filesystem::space(root, failed);
+    if(failed)
+    {
+        return std::nullopt;
+    }
+    return space;
+}
+
 UnifiedCache& UnifiedCache::instance()
 {
     // Intentionally leaked: a static destructor would run at exit before plugins and other
@@ -303,6 +319,8 @@ UnifiedCache::UnifiedCache(ConfigSource configSource,
     , _storeFactory(std::move(storeFactory))
     , _rootPreparer(std::move(rootPreparer))
     , _tuning(std::move(tuning))
+    , _l0MaxBytes(_tuning.l0MaxBytes)
+    , _l0MaxEntries(_tuning.l0MaxEntries)
 {
 }
 
@@ -382,6 +400,7 @@ UnifiedCache::Context UnifiedCache::resolve(const NamespaceSpec& spec, ConstByte
 {
     Context context;
     context.config = _configSource();
+    applyL0Limits(context.config);
     context.mode = context.config.modeFor(spec.name);
     // A local-only namespace stays in memory when L1 itself is a shared/networked store
     // (HIPDNN_CACHE_STORE_URL, §8.5).
@@ -429,8 +448,13 @@ bool UnifiedCache::l1Usable(const Context& context, const NamespaceSpec& spec)
     return !state.unusable && (!spec.code || state.codeAllowed);
 }
 
-uint64_t UnifiedCache::entryLimit(const NamespaceSpec& spec)
+uint64_t UnifiedCache::entryLimit(const NamespaceSpec& spec, const CacheConfig& config)
 {
+    const auto& configured = spec.code ? config.maxCodeEntryBytes : config.maxRecordEntryBytes;
+    if(configured)
+    {
+        return *configured;
+    }
     if(spec.maxEntryBytes != 0)
     {
         return spec.maxEntryBytes;
@@ -444,6 +468,14 @@ void UnifiedCache::applyLimits(StoreState& state, const CacheConfig& config)
     const auto maxBytes = config.maxBytes.value_or(ram ? CacheLimitDefaults::MAX_BYTES_RAM
                                                        : CacheLimitDefaults::MAX_BYTES);
     const auto maxEntries = config.maxEntries.value_or(CacheLimitDefaults::MAX_ENTRIES);
+    // A configured pinned reserve replaces the default share, but never exceeds its cap.
+    const auto pinnedMaxBytes
+        = std::min(config.pinnedMaxBytes.value_or(pinnedByteReserve(maxBytes)), maxBytes);
+    const auto pinnedMaxEntries = std::min(
+        config.pinnedMaxEntries.value_or(percentOf(maxEntries, CacheLimitDefaults::PINNED_PERCENT)),
+        maxEntries);
+    const auto minFreePercent
+        = config.minFreePercent.value_or(CacheLimitDefaults::FREE_SPACE_FLOOR_PERCENT);
     const std::lock_guard<std::mutex> lock(state.mutex);
     if(maxBytes < state.maxBytes || maxEntries < state.maxEntries)
     {
@@ -452,6 +484,22 @@ void UnifiedCache::applyLimits(StoreState& state, const CacheConfig& config)
     }
     state.maxBytes = maxBytes;
     state.maxEntries = maxEntries;
+    state.pinnedMaxBytes = pinnedMaxBytes;
+    state.pinnedMaxEntries = pinnedMaxEntries;
+    if(minFreePercent != state.minFreePercent)
+    {
+        // A changed floor is checked at the next write; a floor of 0 is never checked.
+        state.minFreePercent = minFreePercent;
+        state.nextSpaceCheck = {};
+        state.belowFreeSpaceFloor = false;
+    }
+}
+
+void UnifiedCache::applyL0Limits(const CacheConfig& config)
+{
+    _l0MaxBytes.store(config.l0MaxBytes.value_or(_tuning.l0MaxBytes), std::memory_order_relaxed);
+    _l0MaxEntries.store(config.l0MaxEntries.value_or(_tuning.l0MaxEntries),
+                        std::memory_order_relaxed);
 }
 
 std::mutex& UnifiedCache::mergeLockFor(const std::string& l0Key)
@@ -500,25 +548,29 @@ bool UnifiedCache::writableNow(StoreState& state)
 {
     const auto now = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> lock(state.mutex);
+    if(state.minFreePercent == 0)
+    {
+        return true;
+    }
     if(now >= state.nextSpaceCheck && state.placement.l1Root)
     {
         state.nextSpaceCheck = now + SPACE_CHECK_INTERVAL;
+        const auto floorPercent = state.minFreePercent;
+        const auto root = *state.placement.l1Root;
         lock.unlock();
-        std::error_code failed;
-        const auto space = std::filesystem::space(*state.placement.l1Root, failed);
+        const auto space = _tuning.freeSpace(root);
         lock.lock();
-        if(!failed && space.capacity > 0)
+        if(space && space->capacity > 0)
         {
-            const bool below = space.available < percentOf(
-                                   space.capacity, CacheLimitDefaults::FREE_SPACE_FLOOR_PERCENT);
+            const bool below = space->available < percentOf(space->capacity, floorPercent);
             if(below && !state.belowFreeSpaceFloor)
             {
                 lock.unlock();
                 logOnce("free-space|" + state.identity,
-                        "unified cache: less than "
-                            + std::to_string(CacheLimitDefaults::FREE_SPACE_FLOOR_PERCENT)
-                            + "% free space under " + pathText(*state.placement.l1Root)
-                            + "; new entries stay in process memory until space recovers",
+                        "unified cache: less than " + std::to_string(floorPercent)
+                            + "% free space under " + pathText(root)
+                            + "; new entries stay in process memory until space recovers"
+                              " (HIPDNN_CACHE_MIN_FREE_PERCENT)",
                         true);
                 lock.lock();
             }
@@ -558,37 +610,39 @@ void UnifiedCache::l0Put(const std::string& l0Key, const CachedValue& value, boo
     const auto cost
         = valueBytes + 2 * static_cast<uint64_t>(l0Key.size()) + L0_ENTRY_OVERHEAD_BYTES;
     const auto now = inL1 ? _tuning.clock() : std::chrono::steady_clock::time_point{};
+    const auto maxBytes = _l0MaxBytes.load(std::memory_order_relaxed);
+    const auto maxEntries = _l0MaxEntries.load(std::memory_order_relaxed);
+    const bool keep = cost <= maxBytes;
     const std::lock_guard<std::mutex> lock(_mutex);
     const auto found = _l0.find(l0Key);
     if(found != _l0.end())
     {
         _l0Bytes -= found->second.cost;
-        if(cost > _tuning.l0MaxBytes)
+        if(!keep)
         {
             // Too large to keep, and the old value must not be served in its place.
             _l0Order.erase(found->second.position);
             _l0.erase(found);
-            return;
         }
-        found->second.value = value;
-        found->second.cost = cost;
-        found->second.inL1 = inL1;
-        found->second.lastL1Touch = now;
-        _l0Order.splice(_l0Order.end(), _l0Order, found->second.position);
-    }
-    else
-    {
-        if(cost > _tuning.l0MaxBytes)
+        else
         {
-            return;
+            found->second.value = value;
+            found->second.cost = cost;
+            found->second.inL1 = inL1;
+            found->second.lastL1Touch = now;
+            _l0Order.splice(_l0Order.end(), _l0Order, found->second.position);
+            _l0Bytes += cost;
         }
+    }
+    else if(keep)
+    {
         _l0Order.push_back(l0Key);
         _l0.emplace(l0Key, L0Entry{value, std::prev(_l0Order.end()), cost, inL1, now});
+        _l0Bytes += cost;
     }
-    _l0Bytes += cost;
-    while(
-        (_l0Bytes > _tuning.l0MaxBytes || static_cast<uint64_t>(_l0.size()) > _tuning.l0MaxEntries)
-        && !_l0Order.empty())
+    // Evicting even when nothing was added lets a lowered cap take effect.
+    while((_l0Bytes > maxBytes || static_cast<uint64_t>(_l0.size()) > maxEntries)
+          && !_l0Order.empty())
     {
         const auto oldest = _l0.find(_l0Order.front());
         _l0Bytes -= oldest->second.cost;
@@ -811,15 +865,14 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         return;
     }
     // Prune below the caps, so the writes that follow do not each trigger a prune. The pinned
-    // reserve is a share of the configured caps, not of the lower target, and its bytes have a
-    // ceiling (§8.7).
+    // reserve is a share of the configured caps, not of the lower target (§8.7).
     PruneTarget target;
     target.maxBytes = std::max(percentOf(state.maxBytes, PRUNE_LOW_WATER_PERCENT),
                                std::min(bytes, state.maxBytes));
     target.maxEntries = std::max<uint64_t>(percentOf(state.maxEntries, PRUNE_LOW_WATER_PERCENT),
                                            state.maxEntries > 0 ? 1U : 0U);
-    target.pinnedMaxBytes = pinnedByteReserve(state.maxBytes);
-    target.pinnedMaxEntries = percentOf(state.maxEntries, CacheLimitDefaults::PINNED_PERCENT);
+    target.pinnedMaxBytes = state.pinnedMaxBytes;
+    target.pinnedMaxEntries = state.pinnedMaxEntries;
     lock.unlock();
 
     PruneResult result;
@@ -971,7 +1024,7 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
         {
             return CacheWrite::SKIPPED;
         }
-        if(value.size > entryLimit(spec))
+        if(value.size > entryLimit(spec, context.config))
         {
             // Not stored anywhere: an oversize entry would also crowd out L0 (§8.7).
             count(spec.name, &CacheCounters::oversize);
@@ -1067,13 +1120,13 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         {
             return CacheWrite::SKIPPED;
         }
-        if(value.size > entryLimit(spec))
+        if(value.size > entryLimit(spec, context.config))
         {
             count(spec.name, &CacheCounters::oversize);
             return CacheWrite::SKIPPED;
         }
         const auto flags = flagsFor(spec);
-        const auto limit = entryLimit(spec);
+        const auto limit = entryLimit(spec, context.config);
         // Another merge of this key in this process waits until this one has published its
         // result to L0, so a narrower result can never overwrite a wider one there (§7.4).
         const std::lock_guard<std::mutex> mergeLock(mergeLockFor(context.l0Key));
@@ -1357,7 +1410,7 @@ std::shared_ptr<const std::vector<uint8_t>> UnifiedCache::getOrCreate(const Name
         {
             put(spec, key, *release.result);
         }
-        else if(release.result->size() <= entryLimit(spec))
+        else if(release.result->size() <= entryLimit(spec, context.config))
         {
             l0Put(context.l0Key, CachedValue{release.result, flagsFor(spec)});
         }

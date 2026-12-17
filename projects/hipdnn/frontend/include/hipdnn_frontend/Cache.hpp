@@ -81,7 +81,7 @@ struct CacheConfig
     /// cache-store plugin.
     std::string storeUrl;
 
-    /// Persistent store byte limit (`0` uses hipDNN's default: 2 GiB local, 256 MiB RAM-backed).
+    /// Persistent store byte limit (`0` uses hipDNN's default: 10 GiB local, 256 MiB RAM-backed).
     uint64_t maxSizeBytes = 0;
 
     /// Persistent store entry limit (`0` uses hipDNN's default: 100,000).

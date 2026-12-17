@@ -11,8 +11,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1002,6 +1004,96 @@ TEST(TestUnifiedCache, ThePinnedByteReserveHasACeiling)
         // The entry reserve stays a quarter of the entry cap.
         EXPECT_EQ(target.pinnedMaxEntries, 1U) << c.maxBytes;
     }
+}
+
+TEST(TestUnifiedCache, ConfiguredL0CapsBoundProcessMemoryAndZeroKeepsNothing)
+{
+    Harness harness;
+    harness.config.persistenceDisabled = true;
+    harness.config.l0MaxEntries = 2;
+    auto cache = harness.makeCache();
+    const auto keyFor = [](int i) { return bytesOf("key" + std::to_string(i)); };
+    for(int i = 0; i < 3; ++i)
+    {
+        ASSERT_EQ(cache->put(codeSpec(), keyFor(i), bytesOf("v")), CacheWrite::MEMORY_ONLY);
+    }
+    EXPECT_FALSE(cache->get(codeSpec(), keyFor(0)).has_value()) << "the oldest entry made room";
+    EXPECT_TRUE(cache->get(codeSpec(), keyFor(2)).has_value());
+
+    // Lowered to zero bytes, L0 empties at the next insertion and keeps nothing after it.
+    harness.config.l0MaxBytes = 0;
+    cache->put(codeSpec(), keyFor(3), bytesOf("v"));
+    EXPECT_FALSE(cache->get(codeSpec(), keyFor(2)).has_value());
+    EXPECT_FALSE(cache->get(codeSpec(), keyFor(3)).has_value());
+}
+
+TEST(TestUnifiedCache, ConfiguredPinnedReservesReplaceTheDefaultShareUpToTheCaps)
+{
+    struct Case
+    {
+        uint64_t pinnedBytes;
+        uint64_t pinnedEntries;
+        uint64_t expectedBytes;
+        uint64_t expectedEntries;
+    };
+    // Caps of 1 GiB and 4 entries; a reserve above a cap is the whole cap.
+    for(const auto& c :
+        {Case{32ULL << 20U, 3, 32ULL << 20U, 3}, Case{8ULL << 30U, 10, 1ULL << 30U, 4}})
+    {
+        Harness harness;
+        harness.config.maxBytes = 1ULL << 30U;
+        harness.config.maxEntries = 4;
+        harness.config.pinnedMaxBytes = c.pinnedBytes;
+        harness.config.pinnedMaxEntries = c.pinnedEntries;
+        auto cache = harness.makeCache();
+        for(int i = 0; i < 5; ++i)
+        {
+            cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
+        }
+        ASSERT_EQ(harness.lastStore->prunes.load(), 1) << c.pinnedBytes;
+        const auto target = harness.lastStore->lastPruneTarget();
+        EXPECT_EQ(target.pinnedMaxBytes, c.expectedBytes) << c.pinnedBytes;
+        EXPECT_EQ(target.pinnedMaxEntries, c.expectedEntries) << c.pinnedBytes;
+    }
+}
+
+TEST(TestUnifiedCache, ConfiguredEntryLimitsReplaceTheDefaults)
+{
+    Harness harness;
+    harness.config.maxCodeEntryBytes = 4;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("too large")), CacheWrite::SKIPPED);
+    EXPECT_EQ(cache->counters(codeSpec().name).oversize, 1U);
+
+    // One byte over the 1 MiB record default is refused, and stored once the limit is raised.
+    const std::vector<uint8_t> record((1U << 20U) + 1U, 0x5A);
+    EXPECT_EQ(cache->put(recordSpec(), KEY, record), CacheWrite::SKIPPED);
+    harness.config.maxRecordEntryBytes = 2U << 20U;
+    EXPECT_EQ(cache->put(recordSpec(), KEY, record), CacheWrite::STORED);
+    const auto reread = harness.makeCache()->get(recordSpec(), KEY);
+    ASSERT_TRUE(reread.has_value());
+    EXPECT_EQ(reread->bytes->size(), record.size());
+}
+
+TEST(TestUnifiedCache, TheFreeSpaceFloorIsConfigurable)
+{
+    Harness harness;
+    std::uintmax_t available = 5;
+    harness.tuning.freeSpace = [&available](const std::filesystem::path&) {
+        return std::optional<std::filesystem::space_info>(
+            std::filesystem::space_info{100, available, available});
+    };
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), bytesOf("a"), bytesOf("v")), CacheWrite::MEMORY_ONLY)
+        << "5 % free is below the default 10 % floor";
+
+    harness.config.minFreePercent = 5;
+    EXPECT_EQ(cache->put(codeSpec(), bytesOf("b"), bytesOf("v")), CacheWrite::STORED);
+
+    // A floor of zero never checks, even on a full filesystem.
+    available = 0;
+    harness.config.minFreePercent = 0;
+    EXPECT_EQ(cache->put(codeSpec(), bytesOf("c"), bytesOf("v")), CacheWrite::STORED);
 }
 
 TEST(TestUnifiedCache, UsageIsReadAgainAfterSoManyWrites)

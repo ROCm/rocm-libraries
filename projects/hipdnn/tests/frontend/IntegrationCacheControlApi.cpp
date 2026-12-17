@@ -96,6 +96,13 @@ TEST_F(IntegrationCacheControlApi, BuiltInFileBackendIsDefaultAndAlwaysListedFir
     const ScopedEnvironmentVariableSetter clearExact("HIPDNN_DISABLE_EXACT_ENGINE_CACHE", "");
     const ScopedEnvironmentVariableSetter clearSharedL1("HIPDNN_CACHE_SHARED_L1", "");
     const ScopedEnvironmentVariableSetter clearSalt("HIPDNN_CACHE_SALT", "");
+    const ScopedEnvironmentVariableSetter clearL0Size("HIPDNN_CACHE_L0_MAX_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearL0Entries("HIPDNN_CACHE_L0_MAX_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter clearPinnedSize("HIPDNN_CACHE_MAX_PINNED_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearPinnedEntries("HIPDNN_CACHE_MAX_PINNED_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter clearRecordSize("HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearCodeSize("HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearFreeFloor("HIPDNN_CACHE_MIN_FREE_PERCENT", "");
 
     // Suppress external cache-store plugins so only built-in "file" is present.
     ASSERT_TRUE(
@@ -232,6 +239,13 @@ TEST_F(IntegrationCacheControlApi, TildeExpansionTrimmedStoreUrlAndDisabledUnloa
     const ScopedEnvironmentVariableSetter clearExact("HIPDNN_DISABLE_EXACT_ENGINE_CACHE", "");
     const ScopedEnvironmentVariableSetter clearSharedL1("HIPDNN_CACHE_SHARED_L1", "");
     const ScopedEnvironmentVariableSetter clearSalt("HIPDNN_CACHE_SALT", "");
+    const ScopedEnvironmentVariableSetter clearL0Size("HIPDNN_CACHE_L0_MAX_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearL0Entries("HIPDNN_CACHE_L0_MAX_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter clearPinnedSize("HIPDNN_CACHE_MAX_PINNED_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearPinnedEntries("HIPDNN_CACHE_MAX_PINNED_ENTRIES", "");
+    const ScopedEnvironmentVariableSetter clearRecordSize("HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearCodeSize("HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE", "");
+    const ScopedEnvironmentVariableSetter clearFreeFloor("HIPDNN_CACHE_MIN_FREE_PERCENT", "");
 
     // Disabling persistence succeeds even when storeUrl still names an unloaded plugin scheme.
     hipdnn_frontend::CacheConfig disabledCfg;

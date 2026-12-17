@@ -472,16 +472,29 @@ Credentials in userinfo (`user:password@`) and secret query parameters (`passwor
 
 When set to a truthy value (`1`, `true`, `on`, `yes`, `enable`, `enabled`), keeps the unified cache's `L1` file store on `HIPDNN_CACHE_DIR` even when filesystem detection classifies that root as shared/network storage, suppressing automatic relocation to `${TMPDIR:-/tmp}/hipdnn-<uid>` and disabling runtime pruning on that shared tree.
 
-#### HIPDNN_CACHE_MAX_SIZE and HIPDNN_CACHE_MAX_ENTRIES
+#### Unified-Cache Size Limits
 
-Override the unified cache's persistent `L1` byte and entry caps (overriding `hipdnnSetCacheConfig_ext()`).
+Every limit the unified cache places on memory and disk use can be set from the environment. Each value is read on every cache lookup.
 
-| Variable                   | Default                                     | Accepted Values |
-|----------------------------|---------------------------------------------|-----------------|
-| `HIPDNN_CACHE_MAX_SIZE`    | `2GiB` on local disk, `256MiB` on RAM-backed `tmpfs`/`ramfs` | Positive integer bytes or binary suffix `K`/`KB`/`KiB`, `M`/`MB`/`MiB`, `G`/`GB`/`GiB`, `T`/`TB`/`TiB` |
-| `HIPDNN_CACHE_MAX_ENTRIES` | `100000`                                    | Positive integer (same suffix parser) |
+| Variable | Limit | Default | Accepted Values |
+|----------|-------|---------|-----------------|
+| `HIPDNN_CACHE_MAX_SIZE` | `L1` bytes | `10GiB` on local disk, `256MiB` on RAM-backed `tmpfs`/`ramfs` | Size |
+| `HIPDNN_CACHE_MAX_ENTRIES` | `L1` entries | `100000` | Count |
+| `HIPDNN_CACHE_MAX_PINNED_SIZE` | `L1` bytes kept for pinned entries | 25% of the `L1` byte cap, at most `128MiB` | Size, at most the `L1` byte cap |
+| `HIPDNN_CACHE_MAX_PINNED_ENTRIES` | `L1` entries kept for pinned entries | 25% of the `L1` entry cap | Count, at most the `L1` entry cap |
+| `HIPDNN_CACHE_L0_MAX_SIZE` | In-process (`L0`) bytes, per process | `1GiB` | Size; `0` keeps nothing in `L0` |
+| `HIPDNN_CACHE_L0_MAX_ENTRIES` | In-process (`L0`) entries, per process | `16384` | Count; `0` keeps nothing in `L0` |
+| `HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE` | Largest code object cached | `16MiB` | Size |
+| `HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE` | Largest record cached | `1MiB` | Size |
+| `HIPDNN_CACHE_MIN_FREE_PERCENT` | Free space `L1` leaves on its filesystem | `10` | `0` to `99`, with an optional `%`; `0` turns the check off |
 
-Zero, negative, overflowing, or malformed values are ignored. When usage crosses either cap on a node-local store, LRU pruning evicts rotating entries down to 90% of the cap while protecting pinned entries within their reserve (25% of the cap, up to `64MiB`).
+- A size is a positive number of bytes, optionally with a binary suffix: `K`/`KB`/`KiB`, `M`/`MB`/`MiB`, `G`/`GB`/`GiB`, `T`/`TB`/`TiB`. A count uses the same parser. Zero (except for the `L0` caps), negative, overflowing and malformed values are ignored, and the default applies.
+- `HIPDNN_CACHE_MAX_SIZE` and `HIPDNN_CACHE_MAX_ENTRIES` override `maxSizeBytes` and `maxEntries` in `hipdnnSetCacheConfig_ext()`. A set `HIPDNN_CACHE_MAX_SIZE` replaces both defaults, so it also applies when `L1` is on a RAM-backed filesystem. The other limits have no API setting.
+- When usage passes either `L1` cap on a node-local store, pruning removes rotating entries, least recently used first, down to 90% of the cap. Pinned entries are removed only when they exceed their own reserve.
+- A lowered `L1` cap applies at the next write; a lowered `L0` cap applies at the next insertion into process memory.
+- A value larger than its entry limit is returned to the caller but not cached. The built-in file store also refuses any entry file over `64MiB`, so a larger entry limit only affects process memory and cache-store plugins.
+- While less than `HIPDNN_CACHE_MIN_FREE_PERCENT` of the filesystem under `L1` is free, new entries stay in process memory. Free space is checked at most every 30 seconds.
+- Like the other cache variables, these are ignored in a secure execution environment (`AT_SECURE`).
 
 #### HIPDNN_CACHE_NAMESPACES
 

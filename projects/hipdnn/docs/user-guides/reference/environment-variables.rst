@@ -175,10 +175,16 @@ Selects the unified cache's persistent ``L1`` backing store by URL (``file://<pa
 
 Set to a true value (same values as ``HIPDNN_DISABLE_CACHE``) to keep the unified cache's ``file`` store on ``HIPDNN_CACHE_DIR`` even when filesystem detection classifies that root as shared/network storage, disabling automatic relocation and runtime pruning on that shared tree.
 
-``HIPDNN_CACHE_MAX_SIZE`` and ``HIPDNN_CACHE_MAX_ENTRIES``
-----------------------------------------------------------
+Unified-cache size limits
+-------------------------
 
-Override the unified cache's persistent ``L1`` byte cap (default ``2GiB`` on local disk, ``256MiB`` on ``tmpfs``/``ramfs``; accepts ``K``/``KiB``, ``M``/``MiB``, ``G``/``GiB``, ``T``/``TiB`` suffixes) and entry cap (default ``100000``). Zero, negative, or malformed values are ignored.
+Every unified-cache memory and disk limit can be set from the environment, and each value is read on every cache lookup. Sizes are bytes and accept ``K``/``KiB``, ``M``/``MiB``, ``G``/``GiB``, ``T``/``TiB`` suffixes. Zero (except for the ``L0`` caps), negative, or malformed values are ignored and the default applies.
+
+* ``HIPDNN_CACHE_MAX_SIZE`` and ``HIPDNN_CACHE_MAX_ENTRIES``: the persistent ``L1`` byte cap (default ``10GiB`` on local disk, ``256MiB`` on ``tmpfs``/``ramfs``) and entry cap (default ``100000``). They override ``hipdnnSetCacheConfig_ext()``.
+* ``HIPDNN_CACHE_MAX_PINNED_SIZE`` and ``HIPDNN_CACHE_MAX_PINNED_ENTRIES``: the part of the ``L1`` caps kept for pinned entries (default 25% of each cap, at most ``128MiB``; never more than the cap).
+* ``HIPDNN_CACHE_L0_MAX_SIZE`` and ``HIPDNN_CACHE_L0_MAX_ENTRIES``: the in-process ``L0`` caps (default ``1GiB`` and ``16384`` per process). ``0`` keeps nothing in ``L0``.
+* ``HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE`` and ``HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE``: the largest code object (default ``16MiB``) and record (default ``1MiB``) cached. The built-in file store refuses entry files over ``64MiB``.
+* ``HIPDNN_CACHE_MIN_FREE_PERCENT``: ``L1`` stops writing while less than this percent of its filesystem is free (default ``10``, accepts ``0`` to ``99``). ``0`` turns the check off.
 
 ``HIPDNN_CACHE_NAMESPACES``
 ---------------------------
