@@ -281,7 +281,8 @@ class WorkAssignment(Component):
         processing = Component.TileProcessingStrategy.find(writer)
         if kernel["WorkAssignment"] == "StaticGrid":
             partition = processing.staticPartition()
-            if not writer.isPersistentConstantsToVgprEnabled(kernel) and partition.initial_rank != partition.cursor:
+            if (not writer.isPersistentConstantsToVgprEnabled(kernel, partition.initial_rank)
+                    and partition.initial_rank != partition.cursor):
                 unaligned.append(partition.initial_rank)
             unaligned.extend([partition.cursor, partition.bound])
             unaligned.extend(processing.persistentTileRegisters(kernel))
@@ -814,7 +815,6 @@ class StaticGrid(WorkAssignment):
     kernel = {"WorkAssignment": "StaticGrid"}
     def initialize(self, writer, kernel, processing):
         module = Module("StaticGrid initialize")
-        skConstsInVgprs = writer.isPersistentConstantsToVgprEnabled(kernel)
         partition = processing.staticPartition()
 
         xccMapping = Component.XCCMapping.find(writer)
@@ -856,8 +856,8 @@ class StaticGrid(WorkAssignment):
                 module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(t0),
                                    comment="DP fold: rank = cluster*Cs*Ck + peerY*Cs + peerX"))
 
-        if skConstsInVgprs:
-            module.add(VMovB32(dst=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"]), src=sgpr("WorkGroup0"),
+        if writer.isPersistentConstantsToVgprEnabled(kernel, partition.initial_rank):
+            module.add(VMovB32(dst=vgpr(writer.states.persistentConstVgprs[partition.initial_rank]), src=sgpr("WorkGroup0"),
                                comment="Save mapped persistent rank to VGPR"))
         else:
             module.add(SMovB32(dst=sgpr(partition.initial_rank), src=sgpr("WorkGroup0"),

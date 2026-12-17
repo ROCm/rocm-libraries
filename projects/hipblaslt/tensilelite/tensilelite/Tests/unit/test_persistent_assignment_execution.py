@@ -67,8 +67,11 @@ class _Writer(PersistentKernelState):
         finally:
             self.sgprPool.checkIn(base)
 
-    def isPersistentConstantsToVgprEnabled(self, kernel):
+    def isPersistentConstantsToVgprEnabled(self, kernel, name=None):
         return False
+
+    def readbackPersistentConst(self, kernel, dst, name):
+        return Module("readback %s" % name)
 
     def isPrefetchAcrossPersistentEnabled(self, kernel):
         return True

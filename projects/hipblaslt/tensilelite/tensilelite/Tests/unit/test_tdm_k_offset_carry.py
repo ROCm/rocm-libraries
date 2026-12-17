@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+from rocisa.code import Module
 from rocisa.container import sgpr, vgpr
 from rocisa.instruction import (
     SAddCU32, SAddU32, SMulHIU32, SMulI32, SSubU32, VReadfirstlaneB32,
@@ -45,8 +46,11 @@ class _Writer(KernelWriterAssembly):
     def releasePersistentConstSgpr(self, name):
         pass
 
-    def isPersistentConstantsToVgprEnabled(self, kernel):
+    def isPersistentConstantsToVgprEnabled(self, kernel, name=None):
         return self.cached_constants
+
+    def readbackPersistentConst(self, kernel, dst, name):
+        return Module("readback %s" % name)
 
 
 def _kernel(fuse=0, data_parallel=False):
