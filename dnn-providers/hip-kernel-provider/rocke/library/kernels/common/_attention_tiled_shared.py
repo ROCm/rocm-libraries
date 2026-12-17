@@ -40,6 +40,7 @@ __all__ = [
     "mfma_16x16_c_row",
     "mfma_32x32_c_col",
     "mfma_32x32_c_row",
+    "mfma_32x32_c_row_elem_offset",
 ]
 
 
@@ -75,6 +76,24 @@ def mfma_32x32_c_row(b, lane, elem_idx: int):
     y1 = b.const_i32(elem_idx % 4)
     row, _col = C32_DIST.calculate_x(b, ys=[y0, y1], ps=[[m_blk, n]])
     return row
+
+
+def mfma_32x32_c_row_elem_offset(elem_idx: int) -> int:
+    """Lane-invariant row offset for a ``32x32x16`` C element ``elem_idx`` (0..15).
+
+    Equals ``mfma_32x32_c_row(b, lane, elem_idx) - mfma_32x32_c_row(b, lane, 0)``
+    for every lane, which is what makes it an integer rather than a value: the
+    lane terms cancel. Callers that hoist a per-row base out of a loop need the
+    integer form, and the C++ twin
+    (``rocke__mfma_32x32_c_row_elem_offset``) needs it too.
+
+    Lives beside :func:`mfma_32x32_c_row` because it is arch-independent and
+    defined entirely in terms of it. ``test_mfma_c_row_offset_parity.py`` pins
+    the two together over all 64 lanes and all 16 elements.
+    """
+    if not (0 <= elem_idx < 16):
+        raise ValueError(f"mfma_32x32x16 elem_idx must be 0..15, got {elem_idx}")
+    return (elem_idx // 4) * 8 + (elem_idx % 4)
 
 
 def mfma_32x32_c_col(b, lane, n_tile32: int = 0):

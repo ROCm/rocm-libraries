@@ -1,26 +1,26 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""``_mfma_32x32_c_row_elem_offset`` still equals the shared row helper's delta.
+"""``mfma_32x32_c_row_elem_offset`` still equals the shared row helper's delta.
 
-Two formulas state one fact about the ``32x32x16`` C layout:
+Two formulas state one fact about the ``32x32x16`` C layout, and both now live
+in ``kernels/common/_attention_tiled_shared``:
 
-* ``kernels/common/_attention_tiled_shared.mfma_32x32_c_row`` derives the
-  lane-varying row from CK Tile's C-warp distribution
-  (``C32_DIST.calculate_x``).
-* ``kernels/gfx950/attention_tiled_2d._mfma_32x32_c_row_elem_offset`` restates
-  its lane-invariant difference as the closed form ``(i // 4) * 8 + (i % 4)``,
-  because the shared module carries no lane-invariant form and the C++ twin
-  (``rocke__mfma_32x32_c_row_elem_offset``) needs the integer one.
+* ``mfma_32x32_c_row`` derives the lane-varying row from CK Tile's C-warp
+  distribution (``C32_DIST.calculate_x``).
+* ``mfma_32x32_c_row_elem_offset`` restates its lane-invariant difference as
+  the closed form ``(i // 4) * 8 + (i % 4)``, because callers hoisting a
+  per-row base out of a loop need an integer, and the C++ twin
+  (``rocke__mfma_32x32_c_row_elem_offset``) needs the integer one too.
 
-They were thirty lines apart in one module until the shared-helper move split
-them across two, and nothing else pins them to each other. The equivalence is
-load-bearing rather than cosmetic: the gfx950 dense ``SCALAR_MASK_KEY`` path
-mixes both inside one expression tree, subtracting ``mfma_32x32_c_row(b, lane,
-0)`` from the key threshold while adding ``_mfma_32x32_c_row_elem_offset(i)``
-to the key, so a drift between them mis-masks scores with no IR golden to
-notice (the two paths emit different IR by design, so a re-bless would simply
-absorb it).
+Sitting in one module again does not pin them to each other: nothing else
+does, and the closed form is a restatement rather than a derivation. The
+equivalence is load-bearing rather than cosmetic: the gfx950 dense
+``SCALAR_MASK_KEY`` path mixes both inside one expression tree, subtracting
+``mfma_32x32_c_row(b, lane, 0)`` from the key threshold while adding
+``mfma_32x32_c_row_elem_offset(i)`` to the key, so a drift between them
+mis-masks scores with no IR golden to notice (the two paths emit different IR
+by design, so a re-bless would simply absorb it).
 
 Enumerating all 64 lanes by 16 elements costs milliseconds on a CPU, so the
 claim is checked rather than asserted in a docstring.
@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import pytest
 
-from kernels.common._attention_tiled_shared import mfma_32x32_c_row
-from kernels.gfx950.attention_tiled_2d import _mfma_32x32_c_row_elem_offset
+from kernels.common._attention_tiled_shared import (
+    mfma_32x32_c_row,
+    mfma_32x32_c_row_elem_offset,
+)
 from rocke.core.ir import IRBuilder
 
 _LANES = 64
@@ -73,12 +75,12 @@ def _row(lane: int, elem_idx: int) -> int:
 
 @pytest.mark.parametrize("elem_idx", range(_ELEMS))
 def test_the_closed_form_matches_the_distribution_delta(elem_idx):
-    expected = _mfma_32x32_c_row_elem_offset(elem_idx)
+    expected = mfma_32x32_c_row_elem_offset(elem_idx)
     for lane in range(_LANES):
         delta = _row(lane, elem_idx) - _row(lane, 0)
         assert delta == expected, (
             f"lane {lane}, elem {elem_idx}: the C-warp distribution gives a row "
-            f"delta of {delta} but _mfma_32x32_c_row_elem_offset says {expected}. "
+            f"delta of {delta} but mfma_32x32_c_row_elem_offset says {expected}. "
             "The gfx950 dense SCALAR_MASK_KEY path mixes the two, so they must agree."
         )
 

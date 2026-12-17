@@ -277,7 +277,8 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
     # atom (``mfma_f32_32x32x8_f16``), which -- unlike the gfx950-only
     # 32x32x16 atom -- IS legal on gfx942. It uses the SAME 32x32 C-output
     # distribution (``C32_DIST`` in ``common/_attention_tiled_shared.py``),
-    # mask, softmax, P_lds bridge, and epilogue as the 32x32x16 path; only the K-step (8 vs 16) and the per-lane A/B
+    # mask, softmax, P_lds bridge, and epilogue as the 32x32x16 path; only the
+    # K-step (8 vs 16) and the per-lane A/B
     # operand widths (<4 x half> vs <8 x half>) differ. The PV V B-operand is
     # built from NAIVE strided LDS reads (no ds_read_tr16_b64 -- gfx950-only),
     # accepting today's bank conflicts (a conflict-free V feed is a follow-on).
