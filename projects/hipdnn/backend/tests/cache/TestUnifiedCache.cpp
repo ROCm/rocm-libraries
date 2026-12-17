@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include "ScopedBackendWarningCapture.hpp"
 #include "cache/MemoryCacheStore.hpp"
 #include "cache/UnifiedCache.hpp"
 
@@ -43,6 +44,8 @@ struct StoreFaults
     bool failGets = false;
     /// prune() fails.
     bool failPrune = false;
+    /// What the store's failureDetail() reports.
+    std::string failureDetail;
 };
 
 /// Forwards to a shared store, so two caches (two "processes") can share one L1, and records
@@ -52,13 +55,17 @@ class SharedStore final : public ICacheStore
 public:
     SharedStore(std::shared_ptr<ICacheStore> inner, StoreFaults faults)
         : _inner(std::move(inner))
-        , _faults(faults)
+        , _faults(std::move(faults))
     {
     }
 
     std::string describe() const override
     {
         return "shared test store";
+    }
+    std::string failureDetail() const override
+    {
+        return _faults.failureDetail;
     }
     StoreCapabilities capabilities() const override
     {
@@ -430,6 +437,35 @@ TEST(TestUnifiedCache, AFailingStoreIsAMissAndNeverThrows)
     // L0 still serves this process.
     EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "v");
     EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
+}
+
+TEST(TestUnifiedCache, FailureWarningsSayWhyTheStoreFailed)
+{
+    Harness harness;
+    harness.faults.failEverything = true;
+    harness.faults.failureDetail = "replaceFile failed with system error 32";
+    auto cache = harness.makeCache();
+    const RecordMergeRule keepIncoming
+        = [](const std::optional<ConstBytes>& /*existing*/,
+             ConstBytes incoming) -> std::optional<std::vector<uint8_t>> {
+        return std::vector<uint8_t>(incoming.data, incoming.data + incoming.size);
+    };
+    const auto recorder
+        = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    const test_utilities::ScopedBackendWarningCapture capture;
+
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("v")), CacheWrite::FAILED);
+    EXPECT_EQ(cache->merge(recordSpec(), KEY, bytesOf("r"), keepIncoming), CacheWrite::FAILED);
+    EXPECT_FALSE(cache->get(codeSpec(), bytesOf("unseen")).has_value());
+
+    const auto logs = recorder.getRecordedLogsAsString();
+    for(const char* action : {"writing", "merging into", "reading"})
+    {
+        const auto expected
+            = std::string(action)
+              + " shared test store failed (replaceFile failed with system error 32)";
+        EXPECT_NE(logs.find(expected), std::string::npos) << expected << "\n" << logs;
+    }
 }
 
 TEST(TestUnifiedCache, TheSaltSeparatesCaches)

@@ -15,7 +15,7 @@
 /// offer: exclusive create, flush to stable storage, replacing rename, hard link, whole-file read
 /// without mmap and a non-blocking exclusive lock (RFC 0026 §8.8). One implementation per
 /// platform: FileOps.linux.cpp and FileOps.windows.cpp. No call throws or logs; each reports a
-/// FileError.
+/// FileError, and lastErrorCode() gives the system error behind it.
 namespace hipdnn_backend::cache::file_ops
 {
 
@@ -177,6 +177,12 @@ FileError tryLockExclusive(const FileHandle& file) noexcept;
 
 /// Releases a lock taken with tryLockExclusive().
 void unlockFile(const FileHandle& file) noexcept;
+
+/// The system error behind the most recent call on the calling thread that returns a FileError:
+/// errno on Linux, GetLastError() on Windows. 0 when that call succeeded or failed without one
+/// (a file of the wrong type, a size limit). Read it right after the call; the next call resets
+/// it.
+uint32_t lastErrorCode() noexcept;
 
 /// The host name, reduced to [A-Za-z0-9-] and at most 32 characters, or "host" if unknown.
 std::string hostName();

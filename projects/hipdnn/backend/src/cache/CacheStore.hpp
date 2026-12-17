@@ -128,6 +128,14 @@ public:
     /// A stable description of the store for logs, for example its root path.
     virtual std::string describe() const = 0;
 
+    /// Why the store's most recent failed call on the calling thread failed, for the log: for
+    /// example the file operation and the system error behind it. Empty when the store cannot
+    /// say. Read it right after the failed call; the next call on the thread may replace it.
+    virtual std::string failureDetail() const
+    {
+        return {};
+    }
+
     virtual StoreCapabilities capabilities() const = 0;
 
     /// Reads the complete bytes of one earlier put() for @p address into @p out, or reports MISS

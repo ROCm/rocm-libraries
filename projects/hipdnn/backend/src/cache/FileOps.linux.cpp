@@ -23,8 +23,18 @@ namespace
 constexpr mode_t DIRECTORY_MODE = 0700;
 constexpr mode_t FILE_MODE = 0600;
 
+/// What lastErrorCode() reports: the errno behind the calling thread's most recent call.
+thread_local uint32_t lastCallError = 0;
+
+/// Starts a call that returns a FileError, forgetting the error of the one before.
+void beginCall() noexcept
+{
+    lastCallError = 0;
+}
+
 FileError classifyErrno(int error) noexcept
 {
+    lastCallError = static_cast<uint32_t>(error);
     switch(error)
     {
     case ENOENT:
@@ -70,6 +80,7 @@ void FileHandle::close() noexcept
 
 FileError makeDirectory(const std::filesystem::path& directory) noexcept
 {
+    beginCall();
     if(::mkdir(directory.c_str(), DIRECTORY_MODE) == 0)
     {
         return FileError::OK;
@@ -96,6 +107,7 @@ bool isReparseOrSymlink(const std::filesystem::path& path) noexcept
 
 FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept
 {
+    beginCall();
     int fd = -1;
     do
     {
@@ -112,6 +124,7 @@ FileError createExclusive(const std::filesystem::path& file, FileHandle& out) no
 FileError writeAll(const FileHandle& file,
                    hipdnn_data_sdk::utilities::cache::ConstBytes bytes) noexcept
 {
+    beginCall();
     size_t written = 0;
     while(written < bytes.size)
     {
@@ -135,6 +148,7 @@ FileError writeAll(const FileHandle& file,
 
 FileError syncToStorage(const FileHandle& file) noexcept
 {
+    beginCall();
     int result = 0;
     do
     {
@@ -145,6 +159,7 @@ FileError syncToStorage(const FileHandle& file) noexcept
 
 FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexcept
 {
+    beginCall();
     // O_NONBLOCK keeps a FIFO planted under an entry's name from blocking the open; it has no
     // effect on regular files, and anything else is refused below.
     int fd = -1;
@@ -174,6 +189,7 @@ FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexce
 
 FileError readAll(const FileHandle& file, uint64_t maxBytes, std::vector<uint8_t>& out) noexcept
 {
+    beginCall();
     out.clear();
     struct stat info
     {
@@ -242,17 +258,20 @@ FileError readAll(const FileHandle& file, uint64_t maxBytes, std::vector<uint8_t
 
 FileError replaceFile(const std::filesystem::path& from, const std::filesystem::path& to) noexcept
 {
+    beginCall();
     return ::rename(from.c_str(), to.c_str()) == 0 ? FileError::OK : lastError();
 }
 
 FileError linkFile(const std::filesystem::path& existing,
                    const std::filesystem::path& newName) noexcept
 {
+    beginCall();
     if(::link(existing.c_str(), newName.c_str()) == 0)
     {
         return FileError::OK;
     }
     const auto error = errno;
+    lastCallError = static_cast<uint32_t>(error);
     switch(error)
     {
     // EPERM: "the file system does not support the creation of hard links" (link(2)), for
@@ -272,11 +291,13 @@ FileError linkFile(const std::filesystem::path& existing,
 
 FileError removeFile(const std::filesystem::path& file) noexcept
 {
+    beginCall();
     return ::unlink(file.c_str()) == 0 ? FileError::OK : lastError();
 }
 
 FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexcept
 {
+    beginCall();
     int fd = -1;
     do
     {
@@ -292,6 +313,7 @@ FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexc
 
 FileError tryLockExclusive(const FileHandle& file) noexcept
 {
+    beginCall();
     int result = 0;
     do
     {
@@ -303,6 +325,11 @@ FileError tryLockExclusive(const FileHandle& file) noexcept
 void unlockFile(const FileHandle& file) noexcept
 {
     ::flock(file.get(), LOCK_UN);
+}
+
+uint32_t lastErrorCode() noexcept
+{
+    return lastCallError;
 }
 
 std::string hostName()

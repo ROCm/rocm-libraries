@@ -198,6 +198,19 @@ const char* statusName(StoreStatus status)
     }
 }
 
+/// " (<why>)" when @p status is a failure the store can explain, to append to a log message;
+/// otherwise empty. Call it right after the store call that returned @p status, before any other
+/// call on the store replaces its explanation.
+std::string failureSuffix(const ICacheStore& store, StoreStatus status)
+{
+    if(status == StoreStatus::OK || status == StoreStatus::MISS || status == StoreStatus::EXISTS)
+    {
+        return {};
+    }
+    const auto detail = store.failureDetail();
+    return detail.empty() ? std::string() : " (" + detail + ")";
+}
+
 const char* frameCheckName(FrameCheck check)
 {
     switch(check)
@@ -726,7 +739,7 @@ std::optional<CachedValue> UnifiedCache::l1Get(const Context& context, const Nam
     {
         logOnce("read|" + state.identity + "|" + statusName(status),
                 "unified cache: reading " + state.store->describe() + " " + statusName(status)
-                    + "; treating as a miss",
+                    + failureSuffix(*state.store, status) + "; treating as a miss",
                 true);
         return std::nullopt;
     }
@@ -938,6 +951,7 @@ CacheWrite UnifiedCache::l1Put(const Context& context,
     const auto address = addressFor(spec, key);
 
     auto status = state.store->put(address, *framed, mode);
+    auto why = failureSuffix(*state.store, status);
     if(status == StoreStatus::UNSUPPORTED && mode == PutMode::IF_ABSENT)
     {
         if(spec.replaceable)
@@ -949,6 +963,7 @@ CacheWrite UnifiedCache::l1Put(const Context& context,
         // A store that cannot keep-if-absent (no hard links) gets a replacing write: every
         // write of a write-once key carries equivalent bytes (§8.8).
         status = state.store->put(address, *framed, PutMode::REPLACE);
+        why = failureSuffix(*state.store, status);
         if(status == StoreStatus::FAILED)
         {
             // Replacing can fail while a reader holds the file open (Windows); an equivalent
@@ -974,7 +989,7 @@ CacheWrite UnifiedCache::l1Put(const Context& context,
     default:
         count(spec.name, &CacheCounters::writeFailures);
         logOnce("write|" + state.identity + "|" + statusName(status),
-                "unified cache: writing " + state.store->describe() + " " + statusName(status)
+                "unified cache: writing " + state.store->describe() + " " + statusName(status) + why
                     + "; the value stays in process memory",
                 true);
         return CacheWrite::FAILED;
@@ -1210,6 +1225,7 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         };
 
         auto status = state.store->merge(address, resolver);
+        auto why = failureSuffix(*state.store, status);
         if(status == StoreStatus::UNSUPPORTED)
         {
             // No atomic merge on this store: read, resolve, write (§7.4). A record that cannot
@@ -1227,10 +1243,12 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
                 auto toStore = resolver(existingFrame);
                 status = toStore ? state.store->put(address, *toStore, PutMode::REPLACE)
                                  : StoreStatus::OK;
+                why = failureSuffix(*state.store, status);
             }
             else
             {
                 status = read;
+                why = failureSuffix(*state.store, read);
                 replaced = false;
             }
         }
@@ -1244,7 +1262,7 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
             count(spec.name, &CacheCounters::writeFailures);
             logOnce("merge|" + state.identity + "|" + statusName(status),
                     "unified cache: merging into " + state.store->describe() + " "
-                        + statusName(status),
+                        + statusName(status) + why,
                     true);
             return CacheWrite::FAILED;
         }

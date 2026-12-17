@@ -40,7 +40,8 @@ struct FileStoreOptions
 /// it to stable storage and then renames it over the entry (REPLACE) or hard-links it to the
 /// entry's name (IF_ABSENT), so a reader sees a whole entry or none (C1, C2). A read uses read(),
 /// never mmap, and creates nothing (C3). A write refused with EROFS, EACCES or EPERM turns the
-/// store read-only for the rest of its life (C6). No method throws or logs (C4); the core logs.
+/// store read-only for the rest of its life (C6). No method throws or logs (C4); the core logs,
+/// and failureDetail() gives it the file operation and system error behind a failed call.
 class FileCacheStore final : public ICacheStore
 {
 public:
@@ -69,6 +70,10 @@ public:
     std::filesystem::path entryPath(const CacheAddress& address) const;
 
     std::string describe() const override;
+    /// The file operation behind this thread's most recent failed call and its system error,
+    /// for example "replaceFile failed with system error 32". Empty if that call succeeded or
+    /// failed for another reason (a size limit, a lock wait that timed out).
+    std::string failureDetail() const override;
     StoreCapabilities capabilities() const override;
     StoreStatus get(const CacheAddress& address, std::vector<uint8_t>& out) override;
     StoreStatus put(const CacheAddress& address, ConstBytes framed, PutMode mode) override;

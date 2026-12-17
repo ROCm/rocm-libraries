@@ -49,6 +49,22 @@ bool hasExtendedPrefix(const std::wstring& native) noexcept
            && (native.compare(0, 4, L"\\\\?\\") == 0 || native.compare(0, 4, L"\\\\.\\") == 0);
 }
 
+/// What lastErrorCode() reports: the Win32 error behind the calling thread's most recent call.
+thread_local uint32_t lastCallError = 0;
+
+/// Starts a call that returns a FileError, forgetting the error of the one before.
+void beginCall() noexcept
+{
+    lastCallError = 0;
+}
+
+/// Records @p error as the system error behind the failure being reported, and returns it.
+DWORD noteError(DWORD error) noexcept
+{
+    lastCallError = static_cast<uint32_t>(error);
+    return error;
+}
+
 FileError classifyError(DWORD error) noexcept;
 
 } // namespace
@@ -92,6 +108,7 @@ namespace
 {
 FileError classifyError(DWORD error) noexcept
 {
+    noteError(error);
     switch(error)
     {
     case ERROR_FILE_NOT_FOUND:
@@ -133,6 +150,7 @@ FileError lastError() noexcept
 /// read-only, so only a creation failure in a directory latches the store read-only.
 FileError classifyTargetError(DWORD error) noexcept
 {
+    noteError(error);
     if(error == ERROR_ACCESS_DENIED)
     {
         return FileError::BUSY;
@@ -196,6 +214,7 @@ FileError createClassified(const std::filesystem::path& target, Create create) n
     DWORD error = create();
     for(int attempt = 1; error == ERROR_ACCESS_DENIED; ++attempt)
     {
+        noteError(error);
         if(nameState(target) == NameState::PENDING
            || nameState(target.parent_path()) != NameState::PRESENT)
         {
@@ -218,6 +237,7 @@ FileError createClassified(const std::filesystem::path& target, Create create) n
 /// latches the store read-only (C6).
 FileError classifyDeleteError(const std::filesystem::path& file, DWORD error) noexcept
 {
+    noteError(error);
     if(error != ERROR_ACCESS_DENIED)
     {
         return classifyError(error);
@@ -367,6 +387,7 @@ void FileHandle::close() noexcept
 
 FileError makeDirectory(const std::filesystem::path& directory) noexcept
 {
+    beginCall();
     // The directory inherits the parent's ACL. The cache root is a per-user directory (the
     // placement component sets its access), so its subdirectories are private as well.
     return createClassified(directory, [&directory]() -> DWORD {
@@ -382,6 +403,7 @@ FileError makeDirectory(const std::filesystem::path& directory) noexcept
 
 FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept
 {
+    beginCall();
     return createClassified(file, [&file, &out]() -> DWORD {
         const auto target = extendedPath(file);
         HANDLE handle = CreateFileW(
@@ -398,6 +420,7 @@ FileError createExclusive(const std::filesystem::path& file, FileHandle& out) no
 FileError writeAll(const FileHandle& file,
                    hipdnn_data_sdk::utilities::cache::ConstBytes bytes) noexcept
 {
+    beginCall();
     size_t written = 0;
     while(written < bytes.size)
     {
@@ -419,6 +442,7 @@ FileError writeAll(const FileHandle& file,
 
 FileError syncToStorage(const FileHandle& file) noexcept
 {
+    beginCall();
     return FlushFileBuffers(file.get()) ? FileError::OK : lastError();
 }
 
@@ -443,6 +467,7 @@ bool isReparseOrSymlink(const std::filesystem::path& path) noexcept
 
 FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexcept
 {
+    beginCall();
     std::wstring target;
     try
     {
@@ -481,6 +506,7 @@ FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexce
 
 FileError readAll(const FileHandle& file, uint64_t maxBytes, std::vector<uint8_t>& out) noexcept
 {
+    beginCall();
     out.clear();
     LARGE_INTEGER size{};
     if(!GetFileSizeEx(file.get(), &size))
@@ -545,6 +571,7 @@ FileError readAll(const FileHandle& file, uint64_t maxBytes, std::vector<uint8_t
 
 FileError replaceFile(const std::filesystem::path& from, const std::filesystem::path& to) noexcept
 {
+    beginCall();
     auto usePosixRename = true;
     size_t retries = 0;
     while(true)
@@ -580,6 +607,7 @@ FileError replaceFile(const std::filesystem::path& from, const std::filesystem::
 FileError linkFile(const std::filesystem::path& existing,
                    const std::filesystem::path& newName) noexcept
 {
+    beginCall();
     std::wstring existingPath;
     std::wstring newPath;
     try
@@ -595,7 +623,7 @@ FileError linkFile(const std::filesystem::path& existing,
     {
         return FileError::OK;
     }
-    const DWORD error = GetLastError();
+    const DWORD error = noteError(GetLastError());
     switch(error)
     {
     case ERROR_ALREADY_EXISTS:
@@ -612,6 +640,7 @@ FileError linkFile(const std::filesystem::path& existing,
 
 FileError removeFile(const std::filesystem::path& file) noexcept
 {
+    beginCall();
     // POSIX-semantics delete removes the name at once even while readers hold the file open, so
     // a later put can create the name again, and it ignores a read-only attribute as unlink does.
     // Fall back to DeleteFileW where it is not supported.
@@ -651,6 +680,7 @@ FileError removeFile(const std::filesystem::path& file) noexcept
 
 FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexcept
 {
+    beginCall();
     return createClassified(file, [&file, &out]() -> DWORD {
         const auto target = extendedPath(file);
         HANDLE handle = CreateFileW(target.c_str(),
@@ -671,6 +701,7 @@ FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexc
 
 FileError tryLockExclusive(const FileHandle& file) noexcept
 {
+    beginCall();
     OVERLAPPED overlapped{};
     if(LockFileEx(file.get(),
                   LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
@@ -681,7 +712,7 @@ FileError tryLockExclusive(const FileHandle& file) noexcept
     {
         return FileError::OK;
     }
-    const DWORD error = GetLastError();
+    const DWORD error = noteError(GetLastError());
     if(error == ERROR_LOCK_VIOLATION || error == ERROR_IO_PENDING)
     {
         return FileError::BUSY;
@@ -693,6 +724,11 @@ void unlockFile(const FileHandle& file) noexcept
 {
     OVERLAPPED overlapped{};
     UnlockFileEx(file.get(), 0, MAXDWORD, MAXDWORD, &overlapped);
+}
+
+uint32_t lastErrorCode() noexcept
+{
+    return lastCallError;
 }
 
 std::string hostName()

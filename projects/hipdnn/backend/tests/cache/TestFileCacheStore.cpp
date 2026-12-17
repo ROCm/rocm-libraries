@@ -312,8 +312,10 @@ TEST_F(TestFileCacheStore, ReplaceOverwrites)
     FileCacheStore store(options());
     const auto address = makeAddress(CODE_NAMESPACE, "key");
 
-    EXPECT_EQ(store.put(address, bytesOf("first"), PutMode::REPLACE), StoreStatus::OK);
-    EXPECT_EQ(store.put(address, bytesOf("second"), PutMode::REPLACE), StoreStatus::OK);
+    EXPECT_EQ(store.put(address, bytesOf("first"), PutMode::REPLACE), StoreStatus::OK)
+        << store.failureDetail();
+    EXPECT_EQ(store.put(address, bytesOf("second"), PutMode::REPLACE), StoreStatus::OK)
+        << store.failureDetail();
 
     std::vector<uint8_t> out;
     EXPECT_EQ(store.get(address, out), StoreStatus::OK);
@@ -412,6 +414,28 @@ TEST_F(TestFileCacheStore, FailedReplaceRemovesTempFile)
     EXPECT_TRUE(filesEndingWith(_root, ".tmp").empty());
     EXPECT_TRUE(fs::is_directory(entry));
     EXPECT_TRUE(store.capabilities().writable);
+}
+
+TEST_F(TestFileCacheStore, FailureDetailNamesTheFailedCallAndItsSystemError)
+{
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "key");
+    const auto entry = store.entryPath(address);
+    fs::create_directories(entry);
+    writeFile(entry / "occupant", "x");
+
+    // The rename fails; the cleanup that removes the temp file afterwards succeeds and must not
+    // replace the cause.
+    ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::FAILED);
+    const auto detail = store.failureDetail();
+    const std::string prefix = "replaceFile failed with system error ";
+    EXPECT_EQ(detail.substr(0, prefix.size()), prefix) << detail;
+    EXPECT_GT(detail.size(), prefix.size()) << detail;
+
+    // The next call starts over.
+    EXPECT_EQ(store.put(makeAddress(CODE_NAMESPACE, "other"), bytesOf("w"), PutMode::REPLACE),
+              StoreStatus::OK);
+    EXPECT_EQ(store.failureDetail(), "");
 }
 
 TEST_F(TestFileCacheStore, RemoveDeletesEntry)
@@ -1229,7 +1253,8 @@ TEST_F(TestFileCacheStore, ReplaceFailsCleanlyWhileAForeignReaderDeniesDeleteSha
                              static_cast<DWORD>(0)})
     {
         SCOPED_TRACE(share);
-        ASSERT_EQ(store.put(address, bytesOf("old value"), PutMode::REPLACE), StoreStatus::OK);
+        ASSERT_EQ(store.put(address, bytesOf("old value"), PutMode::REPLACE), StoreStatus::OK)
+            << store.failureDetail();
         {
             const auto foreign = openSharing(store.entryPath(address), share);
             ASSERT_TRUE(foreign.valid());
@@ -1247,7 +1272,8 @@ TEST_F(TestFileCacheStore, ReplaceFailsCleanlyWhileAForeignReaderDeniesDeleteSha
                 EXPECT_EQ(out, bytesOf("old value"));
             }
         }
-        EXPECT_EQ(store.put(address, bytesOf("new value"), PutMode::REPLACE), StoreStatus::OK);
+        EXPECT_EQ(store.put(address, bytesOf("new value"), PutMode::REPLACE), StoreStatus::OK)
+            << store.failureDetail();
     }
 }
 
@@ -1275,7 +1301,8 @@ TEST_F(TestFileCacheStore, ReplaceRetriesWhileAForeignHandleBrieflyDeniesDeleteS
         const auto replaced = file_ops::replaceFile(source, destination);
         scanner.join();
 
-        EXPECT_EQ(replaced, file_ops::FileError::OK);
+        EXPECT_EQ(replaced, file_ops::FileError::OK)
+            << "system error " << file_ops::lastErrorCode();
         EXPECT_FALSE(fs::exists(source));
         file_ops::FileHandle reader;
         ASSERT_EQ(file_ops::openForRead(destination, reader), file_ops::FileError::OK);

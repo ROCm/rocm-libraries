@@ -140,6 +140,27 @@ uint64_t nextRandom()
     return mix(s_seed ^ mix(s_counter.fetch_add(1, std::memory_order_relaxed) ^ now));
 }
 
+/// The file operation behind the calling thread's most recent failed store call, and the system
+/// error it reported. Every public method clears it first; failureDetail() reports it.
+struct FailedOperation
+{
+    const char* name = nullptr;
+    uint32_t code = 0;
+};
+
+thread_local FailedOperation lastFailedOperation;
+
+/// Records that @p operation, the file operation just called, failed.
+void noteFailure(const char* operation) noexcept
+{
+    lastFailedOperation = FailedOperation{operation, file_ops::lastErrorCode()};
+}
+
+void clearFailure() noexcept
+{
+    lastFailedOperation = FailedOperation{};
+}
+
 /// Waits at most @p wait for an exclusive lock on @p file.
 StoreStatus lockWithin(const FileHandle& file, std::chrono::milliseconds wait)
 {
@@ -154,6 +175,7 @@ StoreStatus lockWithin(const FileHandle& file, std::chrono::milliseconds wait)
         }
         if(error != FileError::BUSY)
         {
+            noteFailure("tryLockExclusive");
             return StoreStatus::FAILED;
         }
         const auto now = std::chrono::steady_clock::now();
@@ -327,6 +349,30 @@ std::string FileCacheStore::describe() const
     }
 }
 
+std::string FileCacheStore::failureDetail() const
+{
+    const auto failed = lastFailedOperation;
+    if(failed.name == nullptr)
+    {
+        return {};
+    }
+    try
+    {
+        std::string text(failed.name);
+        text += " failed";
+        if(failed.code != 0)
+        {
+            text += " with system error ";
+            text += std::to_string(failed.code);
+        }
+        return text;
+    }
+    catch(...)
+    {
+        return {};
+    }
+}
+
 bool FileCacheStore::writable() const noexcept
 {
     return !_readOnly.load(std::memory_order_relaxed);
@@ -351,6 +397,7 @@ StoreCapabilities FileCacheStore::capabilities() const
 
 StoreStatus FileCacheStore::get(const CacheAddress& address, std::vector<uint8_t>& out)
 {
+    clearFailure();
     try
     {
         return getImpl(address, out);
@@ -371,9 +418,11 @@ StoreStatus FileCacheStore::getImpl(const CacheAddress& address, std::vector<uin
         return StoreStatus::FAILED;
     }
     FileHandle file;
+    const char* operation = "openForRead";
     auto error = file_ops::openForRead(entry, file);
     if(error == FileError::OK)
     {
+        operation = "readAll";
         error = file_ops::readAll(file, MAX_ENTRY_BYTES, out);
     }
     switch(error)
@@ -383,12 +432,14 @@ StoreStatus FileCacheStore::getImpl(const CacheAddress& address, std::vector<uin
     case FileError::NOT_FOUND:
         return StoreStatus::MISS;
     default:
+        noteFailure(operation);
         return StoreStatus::FAILED;
     }
 }
 
 StoreStatus FileCacheStore::put(const CacheAddress& address, ConstBytes framed, PutMode mode)
 {
+    clearFailure();
     try
     {
         return putImpl(address, framed, mode);
@@ -428,9 +479,11 @@ StoreStatus FileCacheStore::createShardDirectories(const CacheAddress& address)
         case FileError::OK:
             break;
         case FileError::READ_ONLY:
+            noteFailure("makeDirectory");
             markReadOnly();
             return StoreStatus::READ_ONLY;
         default:
+            noteFailure("makeDirectory");
             return StoreStatus::FAILED;
         }
         if(next == relative.end())
@@ -489,24 +542,31 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
             break;
         }
         case FileError::READ_ONLY:
+            noteFailure("createExclusive");
             markReadOnly();
             return StoreStatus::READ_ONLY;
         default:
+            noteFailure("createExclusive");
             return StoreStatus::FAILED;
         }
     }
     if(!created)
     {
+        noteFailure("createExclusive");
         return StoreStatus::FAILED;
     }
 
+    const char* operation = "writeAll";
     auto written = file_ops::writeAll(file, bytes);
     if(written == FileError::OK && (address.pinned || !_options.nodeLocal || _options.syncRotating))
     {
+        operation = "syncToStorage";
         written = file_ops::syncToStorage(file);
     }
     if(written != FileError::OK)
     {
+        // Noted before the cleanup, whose own calls must not replace the cause.
+        noteFailure(operation);
         file.close();
         file_ops::removeFile(temp);
         if(written == FileError::READ_ONLY)
@@ -525,6 +585,7 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
         {
             return StoreStatus::OK;
         }
+        noteFailure("replaceFile");
         file_ops::removeFile(temp);
         if(replaced == FileError::READ_ONLY)
         {
@@ -542,6 +603,10 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
     // by a concurrent writer (C2). The temp file goes either way; a failure to remove it after
     // a successful link does not fail the put.
     const auto linked = file_ops::linkFile(temp, entry);
+    if(linked != FileError::OK && linked != FileError::EXISTS)
+    {
+        noteFailure("linkFile");
+    }
     file_ops::removeFile(temp);
     switch(linked)
     {
@@ -561,6 +626,7 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
 
 StoreStatus FileCacheStore::merge(const CacheAddress& address, const MergeResolver& resolve)
 {
+    clearFailure();
     try
     {
         return mergeImpl(address, resolve);
@@ -598,11 +664,13 @@ StoreStatus FileCacheStore::mergeImpl(const CacheAddress& address, const MergeRe
     }
     if(opened == FileError::READ_ONLY)
     {
+        noteFailure("openLockFile");
         markReadOnly();
         return StoreStatus::READ_ONLY;
     }
     if(opened != FileError::OK)
     {
+        noteFailure("openLockFile");
         return StoreStatus::FAILED;
     }
 
@@ -640,6 +708,7 @@ StoreStatus FileCacheStore::mergeImpl(const CacheAddress& address, const MergeRe
 
 StoreStatus FileCacheStore::remove(const CacheAddress& address)
 {
+    clearFailure();
     try
     {
         if(!writable())
@@ -658,9 +727,11 @@ StoreStatus FileCacheStore::remove(const CacheAddress& address)
         case FileError::NOT_FOUND:
             return StoreStatus::MISS;
         case FileError::READ_ONLY:
+            noteFailure("removeFile");
             markReadOnly();
             return StoreStatus::READ_ONLY;
         default:
+            noteFailure("removeFile");
             return StoreStatus::FAILED;
         }
     }
@@ -705,6 +776,7 @@ void FileCacheStore::touch(const CacheAddress& address)
 
 StoreStatus FileCacheStore::enumerate(std::string_view nameSpace, std::vector<Sha256Digest>& out)
 {
+    clearFailure();
     try
     {
         return enumerateImpl(nameSpace, out);
@@ -787,6 +859,7 @@ StoreStatus FileCacheStore::enumerateImpl(std::string_view nameSpace,
 
 StoreStatus FileCacheStore::usage(StoreUsage& out)
 {
+    clearFailure();
     try
     {
         return usageImpl(out);
@@ -830,6 +903,7 @@ StoreStatus FileCacheStore::usageImpl(StoreUsage& out) const
 
 StoreStatus FileCacheStore::prune(const PruneTarget& target, PruneResult& result)
 {
+    clearFailure();
     try
     {
         return pruneImpl(target, result);
@@ -996,6 +1070,7 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
 
 StoreStatus FileCacheStore::clear()
 {
+    clearFailure();
     try
     {
         if(!writable())
