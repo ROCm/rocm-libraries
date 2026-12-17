@@ -5095,6 +5095,7 @@ namespace TensileLite
         // Made by registerGeneratorOwner if the descriptor uses a generator of its own.
         std::shared_ptr<ContractionSolution> solution;
         bool hasNumWorkGroupsArg = false;
+        bool hasInternalArgs     = false;
         bool const handwritten = !descriptor.generated;
         if(handwritten)
         {
@@ -5113,6 +5114,10 @@ namespace TensileLite
             {
                 registerGeneratorOwner(solution, descriptor.name, arg.semantic);
                 hasNumWorkGroupsArg |= (arg.semantic == CustomArgSemantic::NumWorkGroups);
+                hasInternalArgs |= (arg.semantic == CustomArgSemantic::InternalArgs
+                               || arg.semantic == CustomArgSemantic::InternalArgs1
+                               || arg.semantic == CustomArgSemantic::TensileInternalArg0
+                               || arg.semantic == CustomArgSemantic::TensileInternalArg1);
             }
         }
 
@@ -5127,6 +5132,7 @@ namespace TensileLite
         if(!solution)
             solution = makeSolution(Generator::Shared);
         solution->m_hasNumWorkGroupsArg = hasNumWorkGroupsArg;
+        solution->m_hasInternalArgs     = hasInternalArgs;
         return solution;
     }
 

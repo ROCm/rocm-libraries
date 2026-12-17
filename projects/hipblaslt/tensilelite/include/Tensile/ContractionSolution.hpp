@@ -1253,26 +1253,30 @@ namespace TensileLite
                 auto const& problem  = request.problem;
                 auto const* hardware = &request.hardware;
 
-                auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
-                    = solution.calculateAutoWGM(problem, hardware, request.launch.grid);
-                auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
-                    = solution.calculateAutoStaggerU(
-                        problem, hardware, request.launch.grid, autoWGM);
-                solution.calculateInternalArgs(internalArg0,
-                                               internalArg1,
-                                               hardware,
-                                               problem.getParams(),
-                                               autoWGM,
-                                               autoWGMXCC,
-                                               autoWGMXCCCHUNK,
-                                               autoWGMXCCSPLITK,
-                                               autoStaggerUMapping,
-                                               autoStaggerU,
-                                               autoStaggerUStrideShift,
-                                               attributes.autoGsu,
-                                               solution.calculateAdaptiveGemmNTAB(
-                                                   problem, hardware),
-                                               request.debug);
+                if(solution.m_hasInternalArgs || solution.problemType.fusedA2A == FusedA2A::A2AGemm
+                   || problem.getParams().deviceScalarAlpha())
+                {
+                    auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
+                        = solution.calculateAutoWGM(problem, hardware, request.launch.grid);
+                    auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
+                        = solution.calculateAutoStaggerU(
+                            problem, hardware, request.launch.grid, autoWGM);
+                    solution.calculateInternalArgs(internalArg0,
+                                                   internalArg1,
+                                                   hardware,
+                                                   problem.getParams(),
+                                                   autoWGM,
+                                                   autoWGMXCC,
+                                                   autoWGMXCCCHUNK,
+                                                   autoWGMXCCSPLITK,
+                                                   autoStaggerUMapping,
+                                                   autoStaggerU,
+                                                   autoStaggerUStrideShift,
+                                                   attributes.autoGsu,
+                                                   solution.calculateAdaptiveGemmNTAB(
+                                                       problem, hardware),
+                                                   request.debug);
+                }
             }
 
             LaunchState(LaunchState const&)            = delete;
@@ -1379,6 +1383,7 @@ namespace TensileLite
         CustomKernel m_customKernel;
         // Read off the descriptor's args by the scan, for handwritten kernels only.
         bool m_hasNumWorkGroupsArg = false;
+        bool m_hasInternalArgs     = false;
 
         WorkspaceRouting workspaceRouting(size_t                          resolvedAccumulation,
                                           size_t                          gsu,
