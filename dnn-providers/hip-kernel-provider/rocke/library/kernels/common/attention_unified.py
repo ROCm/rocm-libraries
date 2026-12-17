@@ -75,9 +75,15 @@ from ._attention_additive_bias import (
     check_additive_bias_reach,
     check_additive_bias_tensor,
 )
+from rocke.helpers.attention_band import TiledBand, diagonal_offset
+
 from ._launch_aliasing import refuse_output_aliasing
+from .attention_mask_type import (
+    check_right_bound,
+    is_unified_band_below_i32_far,
+    right_bound_tag,
+)
 from ._lse_store import validate_unified_lse
-from .attention_mask_type import is_unified_band_below_i32_far
 
 __all__ = [
     "UNIFIED_BLOCK_SIZES",
@@ -191,7 +197,7 @@ class UnifiedAttentionProblem:
     # implemented, hence the default), True = top-left (``context_len = 0``); at
     # ``q_len == kv_len`` they coincide. The defaults are the existing causal body.
     # Anything else (top-left, a right bound other than 0) is implemented on gfx950
-    # (tiled 2D/3D) and in the scalar kernels; other arches reject it.
+    # and gfx942 (tiled 2D/3D) and in the scalar kernels; other arches reject it.
     causal_top_left: bool = False
     right_bound: int = 0
     # Optional FP32 natural-log softmax normalizer, [total_q, num_query_heads, 1].
@@ -205,10 +211,7 @@ class UnifiedAttentionProblem:
         # four params), so a truthy non-bool such as "false" must not silently
         # select a different valid kernel.
         require_annotated_bool_fields(self)
-        if self.right_bound < -1:
-            raise ValueError(
-                f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
-            )
+        check_right_bound(self.right_bound)
         # Both band bounds stay below I32_FAR so every i32 band term fits: the
         # right side's d + right_bound (_scalar_band_ok, and the tiled builders'
         # causal_lim + RIGHT and const_i32(bm1_div_nqk + 1 + RIGHT)) and the left
@@ -601,15 +604,44 @@ def _reject_mask_semantics(
     return None
 
 
+# Arches whose unified tiled kernels implement the whole attention band (top-left
+# and a right bound). The one list: dispatch reads it too (``_has_no_mask_kernel``).
+_BAND_KERNEL_ARCHES = ("gfx950", "gfx942")
+
+
 def _reject_mask_on_arch(
     problem: UnifiedAttentionProblem, arch: str
 ) -> Optional[Tuple[bool, str]]:
-    """Only gfx950's tiled kernels implement non-default masks (see the fields)."""
-    if not problem.default_mask and arch != "gfx950":
+    """Only gfx950's and gfx942's tiled kernels implement non-default masks (see the
+    fields). On gfx942 the 4-warp GQA cohorts decline ``right_bound != 0`` in
+    ``_gfx942_4warp_eligible``, so such a problem builds the generic tiled 2D spec."""
+    if not problem.default_mask and arch not in _BAND_KERNEL_ARCHES:
         return False, (
             f"{arch} tiled attention does not implement {_mask_label(problem)} masks"
         )
     return None
+
+
+def band_spec_fields(problem: UnifiedAttentionProblem, arch: str) -> dict:
+    """Band fields (``causal_top_left`` / ``right_bound``) for a tiled spec.
+
+    Set only off the default mask, so the default bottom-right causal mask builds
+    exactly the spec (and IR) it always did. A non-default mask on an arch without
+    band kernels raises (the tiled gates reject it first, see
+    ``_reject_mask_on_arch``).
+    """
+    if problem.default_mask:
+        return {}
+    if arch not in _BAND_KERNEL_ARCHES:
+        raise ValueError(
+            f"non-default attention mask is gfx950/gfx942-only, got {arch}"
+        )
+    fields: dict = {}
+    if problem.causal_top_left:
+        fields["causal_top_left"] = True
+    if problem.right_bound != 0:
+        fields["right_bound"] = problem.right_bound
+    return fields
 
 
 _LSE_ARCHES = ("gfx942", "gfx950")
@@ -1185,6 +1217,9 @@ def _gfx942_4warp_eligible(problem: "UnifiedAttentionProblem", arch: str) -> boo
         and not problem.use_sinks
         and not _has_score_bias(problem)
         and problem.max_seqlen_q > 1
+        # The 4-warp builder implements top-left but not a right bound other than
+        # 0 (lookahead / unbounded); those fall to the generic tiled 2D spec.
+        and problem.right_bound == 0
         # The natural-QK builder uses i32 paged element addressing (like the
         # shipped default builder). Exclude caches > 2 GiB, which need the i64
         # path -- they fall back to the correct default builder.
@@ -7018,7 +7053,7 @@ def _right_bound_flag(p: UnifiedAttentionProblem) -> dict:
     """Kernel-name token for a non-causal right bound: ``rbu`` (unbounded) or ``rb<R>``."""
     if p.right_bound == 0:
         return {}
-    return {("rbu" if p.right_bound < 0 else f"rb{p.right_bound}"): True}
+    return {right_bound_tag(p.right_bound): True}
 
 
 def _scalar_context_len(b: IRBuilder, p: UnifiedAttentionProblem, kv_len, q_len):
@@ -7026,9 +7061,7 @@ def _scalar_context_len(b: IRBuilder, p: UnifiedAttentionProblem, kv_len, q_len)
 
     bottom-right: ``kv_len - q_len``; top-left: 0.
     """
-    if p.causal_top_left:
-        return b.const_i32(0)
-    return b.sub(kv_len, q_len)
+    return diagonal_offset(b, p.causal_top_left, kv_len, q_len)
 
 
 def _scalar_band_ok(
@@ -7038,21 +7071,21 @@ def _scalar_band_ok(
     query_pos,
     kpos,
 ) -> Optional[Value]:
-    """Visibility of key ``kpos`` for the query: the right bound ``k <= d + right``
-    (``d = context_len + query_pos``) AND the left bound ``d - k < sliding_window``.
-    ``None`` when neither bounds anything (the loop range already limits to kv_len).
+    """Visibility of key ``kpos`` for the query through the forward band: the
+    right bound ``k <= d + right`` (``d = context_len + query_pos``) AND the left
+    bound ``d - k < sliding_window``. ``None`` when neither bounds anything (the
+    loop range already limits to kv_len).
     """
-    ok = None
-    if p.right_bound >= 0:
-        upper = b.add(context_len, query_pos)
-        if p.right_bound > 0:
-            upper = b.add(upper, b.const_i32(p.right_bound))
-        ok = b.cmp_le(kpos, upper)
-    if p.sliding_window > 0:
-        dist = b.sub(b.add(context_len, query_pos), kpos)
-        sw_ok = b.cmp_lt(dist, b.const_i32(p.sliding_window))
-        ok = sw_ok if ok is None else b.land(ok, sw_ok)
-    return ok
+    if p.right_bound < 0 and p.sliding_window <= 0:
+        return None
+    window = b.const_i32(p.sliding_window) if p.sliding_window > 0 else None
+    band = TiledBand(b, p.right_bound, window)
+    lim = band.causal_limit(context_len, query_pos)
+    ok = band.upper_ok(kpos, lim)
+    win = band.window_ok(lim, kpos)
+    if win is None:
+        return ok
+    return win if ok is None else b.land(ok, win)
 
 
 def build_unified_attention_2d(

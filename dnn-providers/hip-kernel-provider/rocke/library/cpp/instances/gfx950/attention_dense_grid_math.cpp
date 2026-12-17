@@ -3,6 +3,7 @@
 #include "attention_dense_grid.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
 #include "rocke/helper_rocke.helpers.attention.h"
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
 #include <algorithm>
@@ -57,44 +58,38 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
     V q = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
     if(DIAG_OFF)
         q = DENSE_OP(add, q, DENSE_OP(const_i32, DIAG_OFF));
+    rocke_dense_band_t band;
+    if(rocke_dense_band_init(&band, b, causal, RIGHT, W) != ROCKE_OK)
+        return;
+    V lo = nullptr;
+    V hi = nullptr;
     if(spec.scalar_mask_key)
     {
+        // Each key is a constant offset from the lane's first key; the lane's row
+        // offset moves into the limits.
         V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
-        V lo = lower ? DENSE_OP(sub, DENSE_OP(sub, q, DENSE_OP(const_i32, W)), lane_row_off)
-                     : nullptr;
-        V hi = (upper && causal)
-                   ? DENSE_OP(sub,
-                              RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q,
-                              lane_row_off)
-                   : nullptr;
+        rocke_dense_band_lane_score_limits(&band, q, lane_row_off, lower, upper, &lo, &hi);
         for(int n = 0; n < N_SUB; ++n)
         {
             for(int i = 0; i < 16; ++i)
             {
                 const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
                 V k = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32 + elem_off));
-                V& s = scores[n][i];
-                if(upper && causal)
-                    s = DENSE_OP(select, DENSE_OP(cmp_le, k, hi), s, neg_inf);
-                if(lower)
-                    s = DENSE_OP(select, DENSE_OP(cmp_gt, k, lo), s, neg_inf);
+                scores[n][i]
+                    = rocke_dense_band_mask_score(&band, scores[n][i], k, hi, lo, neg_inf, upper);
             }
         }
         return;
     }
-    V lo = lower ? DENSE_OP(sub, q, DENSE_OP(const_i32, W)) : nullptr;
-    V hi = RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q;
+    rocke_dense_band_score_limits(&band, q, lower, &lo, &hi);
     for(int n = 0; n < N_SUB; ++n)
     {
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
         for(int i = 0; i < 16; ++i)
         {
             V k = DENSE_OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
-            V& s = scores[n][i];
-            if(upper && causal)
-                s = DENSE_OP(select, DENSE_OP(cmp_le, k, hi), s, neg_inf);
-            if(lower)
-                s = DENSE_OP(select, DENSE_OP(cmp_gt, k, lo), s, neg_inf);
+            scores[n][i]
+                = rocke_dense_band_mask_score(&band, scores[n][i], k, hi, lo, neg_inf, upper);
         }
     }
 }

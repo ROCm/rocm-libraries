@@ -71,16 +71,6 @@ static rocke_value_t* fh_rcp_ln2(rocke_gfx942_attn2d_build_ctx_t* ctx)
     return rocke_b_const_f32(ctx->b, 1.4426950408889634);
 }
 
-static rocke_value_t* fh_sw_const(rocke_gfx942_attn2d_build_ctx_t* ctx)
-{
-    /* b.const_i32(int(SLIDING_WINDOW)) -- created once in the constants block
-     * (line 1910) and reused; reuse the cached SSA value so we don't allocate
-     * a duplicate %N. */
-    if(ctx->sw_const_v != NULL)
-        return ctx->sw_const_v;
-    return rocke_b_const_i32(ctx->b, ctx->SLIDING_WINDOW);
-}
-
 /* qk_scale is precomputed as ctx->qk_scale_v (prologue lines 1896-1908). */
 static rocke_value_t* fh_qk_scale(rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
@@ -125,11 +115,8 @@ static rocke_value_t* fh_max_seq_prefix_len(rocke_gfx942_attn2d_build_ctx_t* ctx
     if(ctx->max_seq_prefix_len_v != NULL)
         return ctx->max_seq_prefix_len_v;
     int bm1_div_nqk = (ctx->BLOCK_M - 1) / ctx->NQK;
-    rocke_value_t* msp_raw = rocke_b_add(ctx->b,
-                                         rocke_b_add(ctx->b, ctx->context_len, ctx->qb_start_pos),
-                                         rocke_b_const_i32(ctx->b, bm1_div_nqk + 1));
-    return rocke_b_select(
-        ctx->b, rocke_b_cmp_lt(ctx->b, msp_raw, ctx->seq_len), msp_raw, ctx->seq_len);
+    return rocke_tiled_band_max_prefix_len(
+        &ctx->band, ctx->context_len, ctx->qb_start_pos, bm1_div_nqk, ctx->seq_len);
 }
 
 /* ===================================================================== *
@@ -393,7 +380,6 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
     /* ---- recompute the prologue-derived invariants this half needs ---- */
     rocke_value_t* neg_inf = fh_neg_inf(ctx);
     rocke_value_t* rcp_ln2 = fh_rcp_ln2(ctx);
-    rocke_value_t* sw_const = fh_sw_const(ctx);
     rocke_value_t* qk_scale = fh_qk_scale(ctx);
     rocke_value_t* zero_f = ctx->zero_f;
     rocke_value_t* lane_rg = fh_lane_rg(ctx);
@@ -470,7 +456,8 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
         {
             st_row_ok_iter = st_ok_inner;
         }
-        st_causal_lim_iter = rocke_b_add(b, ctx->context_len, st_qp_iter);
+        st_causal_lim_iter
+            = rocke_tiled_band_causal_limit(&ctx->band, ctx->context_len, st_qp_iter);
         if(ctx->USE_ALIBI)
         {
             rocke_value_t* st_qh_iter_ok = rocke_b_cmp_lt(b, st_qh_iter, ctx->num_qh_p);
@@ -670,8 +657,8 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 = ctx->TRANSPOSED_INVARIANT_HOIST ? ctx->st_causal_lim_hoist : st_causal_lim_iter;
             rocke_value_t* prefix_tail
                 = rocke_b_sub(b, max_seq_prefix_len, rocke_b_const_i32(b, 1));
-            rocke_value_t* valid_tail = rocke_b_select(
-                b, rocke_b_cmp_lt(b, mlim_causal_lim, prefix_tail), mlim_causal_lim, prefix_tail);
+            rocke_value_t* valid_tail
+                = rocke_tiled_band_valid_tail(&ctx->band, mlim_causal_lim, prefix_tail);
             st_row_half_base = rocke_b_mul(b, lane_half, rocke_b_const_i32(b, 4));
             rocke_value_t* neg_big = rocke_b_const_i32(b, -(1 << 30));
             rocke_value_t* valid_tail_eff = rocke_b_select(b, mlim_row_ok, valid_tail, neg_big);
@@ -799,15 +786,10 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                         }
                         col_abs = rocke_b_add(b, group_tile_off, k_local);
                         if(mask_fallback)
-                            causal_lim = rocke_b_add(b, ctx->context_len, qp_r);
-                        rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
-                        rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
-                        m_ok = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
-                        if(ctx->SLIDING_WINDOW > 0)
-                        {
-                            rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);
-                            m_ok = rocke_b_land(b, m_ok, rocke_b_cmp_lt(b, dist, sw_const));
-                        }
+                            causal_lim
+                                = rocke_tiled_band_causal_limit(&ctx->band, ctx->context_len, qp_r);
+                        m_ok = rocke_tiled_band_cell_mask(
+                            &ctx->band, row_ok, col_abs, causal_lim, max_seq_prefix_len);
                     } /* end non-mask-limit mask path */
                     rocke_value_t* s_raw = rocke_b_vec_extract(b, st_regs[n], reg);
                     rocke_value_t* s_scaled = rocke_b_fmul(b, s_raw, qk_scale);
@@ -1080,15 +1062,8 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 /* col_abs = tile_off + _mfma_32x32_c_col(lane, n). */
                 rocke_value_t* col_abs
                     = rocke_b_add(b, tile_off, rocke__mfma_32x32_c_col(b, ctx->lane, n));
-                rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
-                rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
-                rocke_value_t* m_ok
-                    = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
-                if(ctx->SLIDING_WINDOW > 0)
-                {
-                    rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);
-                    m_ok = rocke_b_land(b, m_ok, rocke_b_cmp_lt(b, dist, sw_const));
-                }
+                rocke_value_t* m_ok = rocke_tiled_band_cell_mask(
+                    &ctx->band, row_ok, col_abs, causal_lim, max_seq_prefix_len);
                 rocke_value_t* s_raw = rocke_b_vec_extract(b, S32_n[n], reg);
                 rocke_value_t* s_scaled = rocke_b_fmul(b, s_raw, qk_scale);
                 if(ctx->USE_SOFTCAP)
@@ -1317,15 +1292,8 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                     col_abs = rocke_b_add(
                         b, rocke_b_add(b, tile_off, rocke_b_mul(b, cn, c16)), lane_col);
                 }
-                rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
-                rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
-                rocke_value_t* m_ok
-                    = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
-                if(ctx->SLIDING_WINDOW > 0)
-                {
-                    rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);
-                    m_ok = rocke_b_land(b, m_ok, rocke_b_cmp_lt(b, dist, sw_const));
-                }
+                rocke_value_t* m_ok = rocke_tiled_band_cell_mask(
+                    &ctx->band, row_ok, col_abs, causal_lim, max_seq_prefix_len);
                 rocke_value_t* s_raw = rocke_b_vec_extract(b, S_n[n][atom], in_atom);
                 rocke_value_t* s_scaled = rocke_b_fmul(b, s_raw, qk_scale);
                 if(ctx->USE_SOFTCAP)

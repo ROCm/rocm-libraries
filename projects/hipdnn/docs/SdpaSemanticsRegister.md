@@ -47,8 +47,10 @@ batch when `seq_len_q/kv` are set).
   - FlashAttention, AITER, AOTriton, TransformerEngine and FlashInfer: `window_left = L - 1`.
   - vLLM `sliding_window = W` keeps W keys including self, so it maps to `L = W`.
   - rocKE's own oracle and its `window_left` kernels use the FlashAttention convention; a rocKE kernel of that kind
-    served through hipDNN gets `L - 1` from the provider. The rocKE gfx942 dense kernel's `sliding_window` counts W keys
-    including self, vLLM's convention, so it gets `L` itself.
+    served through hipDNN gets `L - 1` from the provider. Every rocKE forward kernel that takes `sliding_window`
+    (gfx942 / gfx950 tiled, 4-warp, dense, the unified scalar kernels) counts W keys including self, vLLM's
+    convention, so it gets `L` itself. One rule defines it for all of them: `rocke.helpers.attention_band`
+    (`TiledBand`, `DenseBand`), whose `window_to_left_bound(W) = W - 1` gives the FlashAttention count.
 - **Contract:** cuDNN's meaning.
 
 ### SEM-002: Deprecated `causal_mask` / `causal_mask_bottom_right` combined with explicit bounds

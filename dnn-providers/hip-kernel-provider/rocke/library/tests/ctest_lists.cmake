@@ -367,6 +367,12 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "oracle_free/test_contracts.py"
     "oracle_free/test_permutation_contracts.py"
     "test_attention_dense_gfx942.py"
+    # The attention band helpers (name parts, checks, no IR at right_bound 0):
+    # well under a second.
+    "test_attention_band_helpers.py"
+    # The forward band grep gate: a text scan of the forward bodies and their
+    # C++ twins.
+    "test_attention_fwd_band_grep_gate.py"
     "test_attention_combo_sweep_fp8.py"
     "test_dense_prefill_emit_shapes.py"
     "test_arch_binding_guard.py"
@@ -1061,6 +1067,12 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_cases"
     "test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_one_binary_serves_every_shape"
     "test_attention_dense_gfx942_numeric.py"
+    # The gfx942 attention band (tiled 2D/3D, 4-warp, dense) against numpy;
+    # skips off a gfx942 device.
+    "test_attention_band_gfx942_numpy_numeric.py"
+    # Every forward family against keep() for every mask mode, numpy only;
+    # skips off a gfx942 / gfx950 device.
+    "test_attention_fwd_band_keep_numeric.py"
     "test_attention_bias_convert.py"
     "test_attention_dense_strict_numeric.py"
     "test_sdpa_declines_gpu.py"

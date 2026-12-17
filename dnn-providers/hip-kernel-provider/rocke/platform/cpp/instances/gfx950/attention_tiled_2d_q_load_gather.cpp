@@ -249,79 +249,26 @@ void rocke_gfx950_attn2d_emit_loop_bounds_and_inits(rocke_gfx950_attn2d_build_ct
     const int T = ctx->T;
     const int BLOCK_M = ctx->BLOCK_M;
     const int NQK = ctx->NQK;
-    const int SLIDING_WINDOW = ctx->SLIDING_WINDOW;
     const int SOFTMAX_STATE_SLOTS = ctx->SOFTMAX_STATE_SLOTS;
 
-    /* ---- max_seq_prefix_len (1221-1223) ---- */
-    const int RIGHT = ctx->spec->right_bound;
+    /* ---- KV tile loop bounds: TiledBand.k_tile_range ---- */
     int bm1_div_nqk = (BLOCK_M - 1) / NQK;
     rocke_value_t* max_seq_prefix_len;
-    if(RIGHT < 0)
-    {
-        max_seq_prefix_len = ctx->seq_len; /* unbounded: every key of the sequence */
-    }
-    else
-    {
-        /* Python emits the inner add before the outer const; sequence via a temp. */
-        rocke_value_t* msp_inner = rocke_b_add(B, ctx->context_len, ctx->qb_start_pos);
-        rocke_value_t* msp_raw
-            = rocke_b_add(B, msp_inner, rocke_b_const_i32(B, bm1_div_nqk + 1 + RIGHT));
-        max_seq_prefix_len
-            = rocke_b_select(B, rocke_b_cmp_lt(B, msp_raw, ctx->seq_len), msp_raw, ctx->seq_len);
-    }
+    rocke_value_t* num_tiles;
+    rocke_tiled_band_k_tile_range(&ctx->band,
+                                  ctx->context_len,
+                                  ctx->qb_start_pos,
+                                  bm1_div_nqk,
+                                  ctx->cur_batch_q_len,
+                                  ctx->seq_len,
+                                  T,
+                                  &max_seq_prefix_len,
+                                  &num_tiles,
+                                  &ctx->tile_start,
+                                  &ctx->tile_end);
     /* Cache for the KV-loop body (Python keeps one local; the body must reuse
      * this exact SSA value instead of recomputing it). */
     ctx->max_seq_prefix_len_v = max_seq_prefix_len;
-
-    /* num_tiles = (max_seq_prefix_len + (T-1)) // T (1224). Inner add (and its
-     * const) emitted before the outer divisor const, matching Python. */
-    rocke_value_t* nt_inner = rocke_b_add(B, max_seq_prefix_len, rocke_b_const_i32(B, T - 1));
-    rocke_value_t* num_tiles = rocke_b_div(B, nt_inner, rocke_b_const_i32(B, T));
-
-    /* tile_start / tile_end (1226-1244). */
-    if(SLIDING_WINDOW > 0)
-    {
-        /* Reuse the cached sw_const (line 1244 in the prologue), do NOT create a
-         * fresh const here -- Python references the same SSA value. */
-        rocke_value_t* sw_const = ctx->sw_const_v;
-        rocke_value_t* qpos_hi_raw
-            = rocke_b_add(B, ctx->qb_start_pos, rocke_b_const_i32(B, bm1_div_nqk));
-        rocke_value_t* cur_q_minus1 = rocke_b_sub(B, ctx->cur_batch_q_len, rocke_b_const_i32(B, 1));
-        rocke_value_t* qpos_hi = rocke_b_select(
-            B, rocke_b_cmp_lt(B, qpos_hi_raw, cur_q_minus1), qpos_hi_raw, cur_q_minus1);
-        /* Python evaluates the inner sub-chain (add then sub) BEFORE the
-         * b.const_i32(1) literal; bind to a temp first to force Python's
-         * value-creation order under C's unspecified arg-eval order. */
-        rocke_value_t* fak_inner
-            = rocke_b_sub(B, rocke_b_add(B, ctx->context_len, ctx->qb_start_pos), sw_const);
-        rocke_value_t* first_allowed_key = rocke_b_add(B, fak_inner, rocke_b_const_i32(B, 1));
-        rocke_value_t* last_allowed_key;
-        if(RIGHT < 0)
-        {
-            last_allowed_key = rocke_b_sub(B, ctx->seq_len, rocke_b_const_i32(B, 1));
-        }
-        else
-        {
-            last_allowed_key = rocke_b_add(B, ctx->context_len, qpos_hi);
-            if(RIGHT > 0)
-                last_allowed_key = rocke_b_add(B, last_allowed_key, rocke_b_const_i32(B, RIGHT));
-        }
-        rocke_value_t* tile_start_raw = rocke_b_div(B, first_allowed_key, rocke_b_const_i32(B, T));
-        /* Bind the cmp_lt predicate first so C does not allocate the select's
-         * second const ahead of the compare under right-to-left arg eval. */
-        rocke_value_t* ts_lt = rocke_b_cmp_lt(B, tile_start_raw, rocke_b_const_i32(B, 0));
-        ctx->tile_start = rocke_b_select(B, ts_lt, rocke_b_const_i32(B, 0), tile_start_raw);
-        /* Build the div BEFORE the +1 const, and the cmp_lt BEFORE the select. */
-        rocke_value_t* tile_end_div = rocke_b_div(B, last_allowed_key, rocke_b_const_i32(B, T));
-        rocke_value_t* tile_end_raw = rocke_b_add(B, tile_end_div, rocke_b_const_i32(B, 1));
-        rocke_value_t* te_lt = rocke_b_cmp_lt(B, tile_end_raw, num_tiles);
-        ctx->tile_end = rocke_b_select(B, te_lt, tile_end_raw, num_tiles);
-    }
-    else
-    {
-        ctx->tile_start = rocke_b_const_i32(B, 0);
-        ctx->tile_end = num_tiles;
-    }
 
     /* ---- per-warp lane decomposition (1253-1261) ----
      * Emit the full lane decomposition here, in Python source order, and cache

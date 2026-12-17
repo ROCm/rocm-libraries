@@ -1273,29 +1273,48 @@ TEST_P(TestAttentionDenseSavedValues, RefusesAMaskOutsideTheMaskRules)
     negativeWindow.values["sliding_window"] = int64_t{-1};
     expectReadRefusal(read, negativeWindow, "launch value 'sliding_window'");
 
+    // A window without the causal flag is a left-only window: gfx942 serves bands, gfx950
+    // serves no window.
     SavedLaunchInputs windowWithoutCausal = valid;
     windowWithoutCausal.values["causal"] = int64_t{0};
-    expectReadRefusal(read, windowWithoutCausal, "launch value 'sliding_window'");
+    if(GetParam()->label == "Gfx942")
+    {
+        const auto leftOnly = read(windowWithoutCausal);
+        EXPECT_EQ(leftOnly.binding.causal, 0);
+        EXPECT_EQ(leftOnly.binding.slidingWindow,
+                  std::get<int64_t>(valid.values.at("sliding_window")));
+    }
+    else
+    {
+        expectReadRefusal(read, windowWithoutCausal, "launch value 'sliding_window'");
+        expectReadRefusal(read, windowWithoutCausal, "unless 'causal' is 1");
+    }
 
     // A 512-key window over seqlen_q 1536 and seqlen_kv 1024: row 1535 sees (1023, 1535], no
     // key. gfx950 serves no window, so its reader refuses the plan. gfx942 restores it when
-    // the plan binds no stats output and refuses it with one.
+    // the plan binds no stats output and refuses it with one, causal or left-only alike.
     SavedLaunchInputs keylessRows = valid;
     keylessRows.values["seqlen_q"] = int64_t{1536};
     keylessRows.values["seqlen_kv"] = int64_t{1024};
     keylessRows.values["sliding_window"] = int64_t{512};
     if(GetParam()->label == "Gfx942")
     {
-        EXPECT_EQ(read(keylessRows).binding.slidingWindow, 512);
+        for(const int64_t causal : {int64_t{1}, int64_t{0}})
+        {
+            SCOPED_TRACE("causal " + std::to_string(causal));
+            SavedLaunchInputs band = keylessRows;
+            band.values["causal"] = causal;
+            EXPECT_EQ(read(band).binding.slidingWindow, 512);
 
-        SavedLaunchInputs keylessRowsWithStats = keylessRows;
-        keylessRowsWithStats.values["stats.uid"] = int64_t{7};
-        expectReadRefusal(read, keylessRowsWithStats, "launch value 'sliding_window'");
-        expectReadRefusal(read, keylessRowsWithStats, "not yet supported with a stats output");
+            SavedLaunchInputs keylessRowsWithStats = band;
+            keylessRowsWithStats.values["stats.uid"] = int64_t{7};
+            expectReadRefusal(read, keylessRowsWithStats, "launch value 'sliding_window'");
+            expectReadRefusal(read, keylessRowsWithStats, "not yet supported with a stats output");
 
-        // One key wider, the plan with stats restores.
-        keylessRowsWithStats.values["sliding_window"] = int64_t{513};
-        EXPECT_EQ(read(keylessRowsWithStats).binding.slidingWindow, 513);
+            // One key wider, the plan with stats restores.
+            keylessRowsWithStats.values["sliding_window"] = int64_t{513};
+            EXPECT_EQ(read(keylessRowsWithStats).binding.slidingWindow, 513);
+        }
     }
     else
     {

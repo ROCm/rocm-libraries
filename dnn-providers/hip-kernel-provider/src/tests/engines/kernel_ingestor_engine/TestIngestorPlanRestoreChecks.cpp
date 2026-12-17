@@ -539,6 +539,14 @@ TEST_F(TestIngestorPlanRestoreChecks, Gfx942AttentionDenseContractAcceptsItsOwnS
     keylessRows.launchValues["sliding_window"] = int64_t{256};
     expectRefusal(
         keylessRows, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "launch value 'sliding_window'");
+
+    // A left-only window (causal 0) passes gfx942's mask rule, which serves bands, and meets
+    // the same keyless-row check.
+    auto leftOnlyKeyless = keylessRows;
+    leftOnlyKeyless.launchValues["causal"] = int64_t{0};
+    expectRefusal(leftOnlyKeyless,
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                  "not yet supported with a stats output");
 }
 
 // gfx942's bias contract, v2, restores only the code object that takes the bias tail last,

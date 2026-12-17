@@ -1,8 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 /* LSE store internals. Mirrors library/kernels/common/_lse_store.py
- * (lse_store, lse_row_has_mass, and the dense-attention dense_row_has_key and
- * zero_keyless_row) and natural_lse_from_log2_stats from
+ * (lse_store, lse_row_has_mass, and the dense-attention zero_keyless_row) and natural_lse_from_log2_stats from
  * rocke/helpers/attention_fwd_ext.py, op for op and in the same order, so the
  * two engines emit byte-identical IR. Every builder call is its own statement:
  * C leaves the evaluation order of call arguments unspecified, and the order
@@ -85,48 +84,6 @@ static inline rocke_value_t* rocke_unified_lse_offset(rocke_ir_builder_t* b,
     rocke_value_t* head_base = rocke_b_mul(b, head, q_len);
     rocke_value_t* row_base = rocke_b_add(b, seq_base, head_base);
     return rocke_b_add(b, row_base, pos);
-}
-
-/* dense_row_has_key(b, query_row, kv_length, *, causal, diagonal, window,
- * right_bound=0): i1, true iff the row's visible key range [lower, upper] is
- * non-empty. diagonal / window / right_bound are compile-time ints; 0 skips
- * the corresponding op exactly as the Python truthiness tests do. */
-static inline rocke_value_t* rocke_dense_row_has_key(rocke_ir_builder_t* b,
-                                                     rocke_value_t* query_row,
-                                                     rocke_value_t* kv_length,
-                                                     bool causal,
-                                                     int diagonal,
-                                                     int window,
-                                                     int right_bound)
-{
-    rocke_value_t* one = rocke_b_const_i32(b, 1);
-    rocke_value_t* last_key = rocke_b_sub(b, kv_length, one);
-    rocke_value_t* shifted_q = query_row;
-    if(diagonal)
-    {
-        rocke_value_t* diag = rocke_b_const_i32(b, diagonal);
-        shifted_q = rocke_b_add(b, query_row, diag);
-    }
-    rocke_value_t* upper_q = shifted_q;
-    if(right_bound)
-    {
-        rocke_value_t* rb = rocke_b_const_i32(b, right_bound);
-        upper_q = rocke_b_add(b, shifted_q, rb);
-    }
-    rocke_value_t* upper = causal ? rocke_b_smin(b, last_key, upper_q) : last_key;
-    rocke_value_t* lower;
-    if(window)
-    {
-        rocke_value_t* zero = rocke_b_const_i32(b, 0);
-        rocke_value_t* span = rocke_b_const_i32(b, window - 1);
-        rocke_value_t* start = rocke_b_sub(b, shifted_q, span);
-        lower = rocke_b_smax(b, zero, start);
-    }
-    else
-    {
-        lower = rocke_b_const_i32(b, 0);
-    }
-    return rocke_b_cmp_le(b, lower, upper);
 }
 
 /* zero_keyless_row(b, packed, row_has_key, dtype, width=4): zero the packed

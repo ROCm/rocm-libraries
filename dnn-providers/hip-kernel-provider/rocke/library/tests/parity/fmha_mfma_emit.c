@@ -82,6 +82,18 @@ static int make_spec(int idx, rocke_fmha_mfma_spec_t* spec)
         spec->sliding_window = 0;
         spec->scale_log2 = 0.0;
         break;
+    case 5:
+        /* Left-only window with keyless rows (q >= 31): the -inf fill path. */
+        spec->head_size = 64;
+        spec->num_query_heads = 2;
+        spec->num_kv_heads = 2;
+        spec->seqlen_q = 64;
+        spec->seqlen_k = 16;
+        spec->dtype = "f16";
+        spec->mask_mode = ROCKE_FMHA_MASK_SLIDING_WINDOW;
+        spec->sliding_window = 16;
+        spec->scale_log2 = 0.0;
+        break;
     default:
         return -1;
     }
@@ -93,7 +105,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..4>\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..5>\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);

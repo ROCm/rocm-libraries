@@ -68,6 +68,7 @@
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_t, rocke_mmaop_t       */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom_t                     */
 #include "rocke/helper_rocke.helpers.attention.h" /* binary_search / softmax reduces / fp8 dequant */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_tiled_band_t (the keep rule) */
 #include "rocke/helper_rocke.helpers.distribution.h" /* static tile distribution (32x32 C dist)        */
 #include "rocke/helper_rocke.helpers.layouts.h" /* rocke_transpose_lds_reader_t (PV reader)         */
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t             */
@@ -281,6 +282,7 @@ typedef struct rocke_gfx950_attn2d_build_ctx
     rocke_value_t* qk_scale_v; /* derived from scale_p            */
     rocke_value_t* pv_fp8_scale_v; /* fdiv(v_scale, 240) when FP8_MFMA_PV (line 1149) */
     rocke_value_t* sw_const_v; /* the sliding_window kernarg      */
+    rocke_tiled_band_t band; /* TiledBand(b, right_bound, window) */
     rocke_value_t* z8_v; /* b.zero_vec(dtype, 8), the masked-Q fill */
 
     /* ---- paged-KV byte descriptor (full transform DAG, lines 1163-1630) ---- */

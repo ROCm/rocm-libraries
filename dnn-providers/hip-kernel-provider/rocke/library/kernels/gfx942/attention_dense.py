@@ -140,6 +140,17 @@ P0 is CORRECTNESS-FIRST: the naive-V path (D64) is non-pipelined (a
 single LDS buffer) and reads V element-wise; the remaining perf levers (P2-P4) layer
 on top. It is validated against an fp32 SDPA reference across the in-scope cohort.
 
+The mask is the cuDNN band ``(left = sliding_window, right = right_bound)`` on the
+top-left diagonal, as in the gfx950 sibling: key ``k`` is visible to query ``q`` iff
+``q - k < left`` (when set) and ``k <= q + right`` (``causal=False``: unbounded;
+``causal=True``: ``right_bound``, 0 by default). A row whose band holds no key
+(``seqlen_q > seqlen_kv + window - 1``) outputs zeros. Ragged lengths (any
+``seqlen_q`` / ``seqlen_kv``, including cross-attention) run with a bounds-checked Q
+load, a key-pad mask and a guarded store. Every one of these is emitted only when
+the spec asks for it, so the default kernels' IR is unchanged. Bottom-right alignment
+(``causal_bottom_right``) is plain causal only, as on gfx950; at ``seqlen_q >
+seqlen_kv`` its first ``seqlen_q - seqlen_kv`` rows see no key and output zeros.
+
 Opt-in pipeline levers on the bf16 D128 causal CFVST body (CFVST is the D128 default)
 on the persistent grid: ``lds_num_buffers=2``
 independently uses two K LDS slots and ``v_reg_prefetch=True`` loads next-tile V
@@ -189,6 +200,7 @@ never sets a gfx942-private knob -- and every shape-only caller are unchanged.
 
 from __future__ import annotations
 
+from contextlib import nullcontext as _nullcontext
 from dataclasses import dataclass, field, fields as _dataclass_fields
 
 from rocke.core.ir import (
@@ -204,6 +216,7 @@ from rocke.core.ir import (
 )
 from rocke.helpers.attention import mfma_32x32x8_for_dtype
 from rocke.helpers.attention_arch_caps import attn_arch_caps
+from rocke.helpers.attention_band import DenseBand
 
 # Shared problem/geometry fields live in an architecture-neutral module.
 from kernels.common.attention_dense_decode import (
@@ -247,6 +260,10 @@ from kernels.common.attention_dense_kv_split import (
     launch_segment_combine,
     segment_tile_range,
 )
+from kernels.common.attention_mask_type import (
+    check_dense_right_bound,
+    dense_band_name_parts,
+)
 from kernels.common._attention_additive_bias import (
     BIAS_FLOOR,
     BIAS_LIVE_ROW_MIN,
@@ -261,7 +278,6 @@ from kernels.common._attention_additive_bias import (
     make_bias_floor,
 )
 from kernels.common._lse_store import (
-    dense_row_has_key,
     lse_store,
     zero_keyless_row,
 )
@@ -567,6 +583,43 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   ``use_additive_bias``; a value other than None with the bias off is rejected,
     #   and with it off the field never reaches the name or the IR.
     use_bias_x4: bool | None = field(default=None, kw_only=True)
+    # Keys the query may see AHEAD of its diagonal: key ``k`` is visible to the query
+    # at diagonal position ``d`` iff ``k <= d + right_bound``. Only meaningful with
+    # ``causal=True`` (0 = plain causal, the default; R > 0 = lookahead).
+    # ``causal=False`` is the unbounded right side. ``sliding_window`` still bounds
+    # ``d - k``, so ``(sliding_window, right_bound)`` is the cuDNN ``(left, right)``
+    # band on the top-left diagonal. Same field and semantics as
+    # ``Gfx950AttentionDenseSpec.right_bound``. Keyword-only so the positional
+    # signature is unchanged.
+    right_bound: int = field(default=0, kw_only=True)
+
+    def _supports_noncausal_window(self) -> bool:
+        return True
+
+    def _supports_noncausal_cross_length_ragged(self) -> bool:
+        return True
+
+    def _supports_bottom_right_keyless_rows(self) -> bool:
+        return True
+
+    def has_keyless_bottom_right_rows(self) -> bool:
+        """Bottom-right causal where a query row may see no key: a runtime-shape body
+        (it serves seqlen_q > seqlen_kv too) or a baked seqlen_q > seqlen_kv. Its
+        epilogue tests each row against the shifted diagonal and stores zeros (LSE
+        -inf) for the first seqlen_q - seqlen_kv rows."""
+        return bool(
+            self.causal
+            and self.causal_bottom_right
+            and (self.runtime_shape or self.seqlen_q > self.seqlen_kv)
+        )
+
+    def _band_name_parts(self) -> tuple[str, ...]:
+        return dense_band_name_parts(self.right_bound)
+
+    @property
+    def _aligned_causal(self) -> bool:
+        # The auto block orders were measured without a lookahead.
+        return super()._aligned_causal and self.right_bound == 0
 
     @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
@@ -585,6 +638,7 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     def __post_init__(self) -> None:
         # The base refuses every non-bool flag of this class too.
         super().__post_init__()
+        check_dense_right_bound(self)
         if type(self.lds_num_buffers) is not int:
             raise ValueError(
                 "lds_num_buffers must be an int, got "
@@ -658,13 +712,14 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         (:attr:`fastdiv_divisors`), so the grid-stride loop stays multiply-and-shift.
         Sliding-window is on the runtime path: its KV-loop prune reads only the query
         block, the window and the runtime trip count, and the epilogue zeroes the rows
-        that see no key from the runtime ``seqlen_kv``, so a window needs no
-        window-specific per-shape guard ahead of the cache lookup.
+        that see no key from the runtime ``seqlen_kv``, so a band needs no per-shape
+        guard ahead of the cache lookup.
         ``paged`` takes the baked path, as on the gfx950 twin: the K/V buffer bound
-        is the whole page cache, baked from ``num_kv_blocks``. ``ragged``/``varlen``
-        never reach the builder (:func:`supports_attention_dense` rejects them) but
-        stay in the predicate, identical to the gfx950 twin, so a later admit lands
-        already excluded.
+        is the whole page cache, baked from ``num_kv_blocks``. So does ``ragged``: the
+        key-pad mask, the guarded store and the Q buffer extent read the baked
+        seqlen_q / seqlen_kv. ``varlen`` never reaches the builder
+        (:func:`supports_attention_dense` rejects it) but stays in the predicate,
+        identical to the gfx950 twin, so a later admit lands already excluded.
 
         Every other knob that forks the body -- :func:`default_use_exp2_fast`
         included -- is a function of compile-time config only, never of the problem
@@ -1046,8 +1101,8 @@ def _reads_dense_strides(spec: Gfx942AttentionDenseSpec) -> bool:
     D64 and D128, LSE, sinks, sliding window and bottom-right included. Three kinds
     of body keep packed ``[B, S, H, D]`` addressing and ignore them: the opt-in
     BF16 KDB/VPF pipeline (its V loader has its own scalar-offset form and the body
-    sits at the VGPR budget), the compile-time-shape specs (``paged``; ragged and
-    varlen are refused by :func:`supports_attention_dense`), whose K/V extents are
+    sits at the VGPR budget), the compile-time-shape specs (``paged`` and ``ragged``;
+    varlen is refused by :func:`supports_attention_dense`), whose K/V extents are
     baked, and the additive-bias bodies. Those address Q, K, V and O as packed
     tensors and index the bias read by the bias's own three strides only; the
     extra stride arithmetic is not shown to fit their register budget (the gfx950
@@ -1062,8 +1117,15 @@ def _reads_dense_strides(spec: Gfx942AttentionDenseSpec) -> bool:
 
 def bf16_cfvst_supported(spec: Gfx942AttentionDenseSpec) -> bool:
     """Whether the KDB/VPF pipeline is implemented for this problem's BF16 CFVST
-    body: D128 top-left causal attention without a sliding window or sinks, with or
-    without ``causal_diag_split``.
+    body: D128 top-left causal attention without a sliding window, sinks, a
+    lookahead (``right_bound``) or ragged lengths, with or without
+    ``causal_diag_split``.
+
+    Ragged is out because the pipeline's V loads put the tile/wave base in the
+    buffer ``soffset``, which the raw-buffer range check does not cover, so the
+    partial last KV tile of the last batch would read past the K/V allocation.
+    ``right_bound > 0`` is out because the pipeline has not been validated on the
+    lookahead band.
 
     The single definition of the KDB/VPF cohort, gated by
     :func:`supports_attention_dense`. The pipeline additionally needs the persistent
@@ -1076,6 +1138,8 @@ def bf16_cfvst_supported(spec: Gfx942AttentionDenseSpec) -> bool:
         and not spec.causal_bottom_right
         and spec.sliding_window == 0
         and not spec.use_sinks
+        and spec.right_bound == 0
+        and not spec.ragged
     )
 
 
@@ -1284,9 +1348,11 @@ def supports_attention_dense(
     In scope for this port: gfx942, bf16/fp16, D64/D128, MHA/GQA including
     non-power-of-2 groups, causal or full, the default grid AND the P4 persistent
     grid-stride variant, ``block_n`` dividing the ``block_m`` query tile, within the
-    LDS budget and 32-bit addressing, sliding-window (KV-loop prune + window mask), and
-    attention sinks (alone or with sliding-window). varlen / ragged are later
-    follow-ups (rejected below).
+    LDS budget and 32-bit addressing, ragged lengths (any seqlen_q / seqlen_kv,
+    including cross-attention), the cuDNN band (``sliding_window`` left bound,
+    causal or not, plus the ``right_bound`` lookahead) on the top-left diagonal, and
+    attention sinks (alone or with any band), and plain bottom-right causal (no
+    window or lookahead). varlen is a later follow-up (rejected below).
     """
     if arch != "gfx942":
         return False, f"kernels.gfx942.attention_dense is gfx942-only (got {arch})"
@@ -1341,22 +1407,20 @@ def supports_attention_dense(
     # grid-stride variant, both uniform dense self-attention. Checked HERE and not
     # only in the builder so that support() and build() agree on exactly one set of
     # specs. Persistent needs Sq % block_m == 0 (the grid-stride work count
-    # W = (Sq // block_m) * Hq * B floors); ragged (the ceil case) is rejected
-    # just below, and the seqlen_q check under "Tuning struct" then makes the floor
-    # exact for every spec that reaches the persistent builder.
+    # W = (Sq // block_m) * Hq * B floors) unless ragged, where the builder takes
+    # the ceil; the seqlen_q check under "Tuning struct" makes the floor exact for
+    # every aligned spec that reaches the persistent builder.
     if spec.varlen:
         return False, "gfx942 attention_dense: varlen not yet supported"
-    if spec.ragged:
-        # The factory sets ragged for any graph whose lengths leave a partial tile;
-        # name the length and the tile rather than calling an ordinary graph ragged.
-        return False, (
-            f"gfx942 attention_dense needs whole tiles: {partial_tile_reason(spec)} "
-            f"(the partial-tile path is not yet supported)"
-        )
-    # sliding_window is supported (KV-loop prune + window mask); the shared spec
-    # __post_init__ re-run above enforces its constraints (W % block_n, causal).
-    # use_sinks is supported here (m/l seed per work item). The shared __post_init__
-    # still rejects it combined with paged or varlen.
+    # ragged (seqlen_q / seqlen_kv not tile multiples, any mask, including
+    # cross-attention seqlen_q != seqlen_kv) is supported on both grids: OOB query
+    # rows load through a bounds-checked buffer load, padded keys are masked by the
+    # key-pad mask, and padded output rows are dropped by a guarded store.
+    # sliding_window is supported (KV-loop prune + window mask), causal or not (a
+    # left-only band), as is right_bound (lookahead); the shared spec __post_init__
+    # re-run above enforces their constraints (W % block_n, right_bound >= 0).
+    # use_sinks is supported with every band, as on gfx950 (m/l seed per work
+    # item). The shared __post_init__ still rejects it combined with paged or varlen.
     # use_additive_bias runs on both grids. It is refused where the body cannot honour
     # it: the KV-segment store returns before the epilogue that zeroes a row with no
     # live key, paged K/V has no bias-indexing rule, and the opt-in KDB/VPF pipeline
@@ -1372,6 +1436,11 @@ def supports_attention_dense(
             return False, (
                 "gfx942 attention_dense: use_additive_bias is not supported with "
                 "paged K/V"
+            )
+        if spec.ragged:
+            return False, (
+                "gfx942 attention_dense: use_additive_bias is not supported with "
+                "ragged lengths (the bias read has no partial-tile bound)"
             )
         if _use_kdb(spec) or _use_vpf(spec):
             return False, (
@@ -1404,10 +1473,17 @@ def supports_attention_dense(
             f"{spec.block_m // 32 * 64}-thread CTA, past the 1024-thread workgroup "
             f"maximum"
         )
-    # Q is read with a plain global_load_vN (no buffer bound), and the epilogue stores
-    # the same rows, so a query tile that runs past seqlen_q reads and writes out of
-    # bounds. Implied by the dataclass (seqlen_q % 256 == 0) at the default block_m.
-    if spec.seqlen_q % spec.block_m != 0:
+    # Aligned path: Q is read with a plain global_load_vN (no buffer bound), and the
+    # epilogue stores the same rows, so a query tile that runs past seqlen_q reads and
+    # writes out of bounds. Implied by the dataclass (seqlen_q % 256 == 0) at the
+    # default block_m. The ragged path bounds both (buffer load + guarded store).
+    # The ragged body is validated on contiguous K/V only.
+    if spec.ragged and spec.paged:
+        return False, (
+            "gfx942 attention_dense: paged K/V with a partial query or key tile "
+            f"({partial_tile_reason(spec)}) is not yet supported"
+        )
+    if not spec.ragged and spec.seqlen_q % spec.block_m != 0:
         return False, (
             f"seqlen_q={spec.seqlen_q} must be a multiple of "
             f"block_m={spec.block_m}: the last query tile would otherwise "
@@ -1476,7 +1552,7 @@ def supports_attention_dense(
         return False, (
             "NOT_YET_IMPLEMENTED: lds_num_buffers=2 or v_reg_prefetch=True requires "
             "persistent=True, bf16 D128 top-left causal CFVST at block_n=64, without "
-            "sliding_window or sinks"
+            "sliding_window, sinks, right_bound or ragged lengths"
         )
     if spec.iglp_mode not in (0, 1):
         return False, f"iglp_mode must be 0 or 1, got {spec.iglp_mode}"
@@ -1571,6 +1647,11 @@ def supports_attention_dense(
             f"D={spec.head_size}, which exceeds the {arch} LDS capacity ({capacity} B)"
         )
 
+    # Sliding window past seqlen_kv (the last query block's window starting beyond
+    # the last KV tile, so its KV loop is zero-trip) is NOT rejected: those rows see
+    # no key at all and output zeros, the same contract as the gfx950 sibling and
+    # PyTorch SDPA -- through the epilogue's row_has_key or the sink seed (l = 1,
+    # o = 0).
     return True, ""
 
 
@@ -1843,7 +1924,9 @@ def _build_attention_dense_single_buffer(
         V_SWZ_MASK = 0
         V_lds = b.smem_alloc(dtype, [1, BN, LDROW], name_hint="Vlds")
 
-    n_ktiles = Skv // BN
+    RAGGED = spec.ragged
+    # ragged: the partial last KV tile is visited (ceil) and its padded keys masked.
+    n_ktiles = ((Skv + BN - 1) // BN) if RAGGED else (Skv // BN)
     n_per = BLOCK_M // BN
     # Sliding-window left-context length. SW == 0 is full causal (the byte-identical
     # always-on path -- every SW-gated block below is elided so the emitted IR is
@@ -1860,11 +1943,30 @@ def _build_attention_dense_single_buffer(
     # The offset is read from the shape params on the runtime-shape path, so one
     # binary serves every chunk length. Off (plain top-left causal) emits nothing.
     BR = causal and spec.causal_bottom_right
+    # Bottom-right at seqlen_q > seqlen_kv: the first seqlen_q - seqlen_kv query rows
+    # see no key (q + diag_off < 0) and must output zeros (LSE -inf), so the epilogue
+    # tests each row with the shifted diagonal. A runtime-shape body serves both
+    # orders of the lengths and always emits it; a baked one only when Sq > Skv.
+    BR_EMPTY = spec.has_keyless_bottom_right_rows()
 
     def _diag_off():
         if spec.runtime_shape:
             return b.sub(seqlen_kv_p, seqlen_q_p)
         return b.const_i32(Skv - Sq)
+
+    # The attention band (same contract as the gfx950 sibling): key k is visible to
+    # query q iff q - k < SW (when SW > 0) and k <= q + RIGHT (causal only; causal=False
+    # is the unbounded right side). Anchored on the top-left diagonal.
+    RIGHT = spec.right_bound  # keys visible ahead of the diagonal (causal only)
+    # The keep rule, loop limits, tile classes and keyless rows of
+    # rocke.helpers.attention_band. A row whose band holds no key (Sq > Skv + SW - 1,
+    # with a window) outputs zeros through the epilogue's row_has_key.
+    dense_band = DenseBand(b, causal, RIGHT, SW)
+    # ragged: padded keys of the partial last KV tile need an explicit key-pad mask
+    # unless the band already drops them.
+    RAG_KBOUND = (
+        RAGGED and (Skv % BN != 0) and not dense_band.drops_padded_keys(Sq, Skv)
+    )
 
     # ---- async DMA loaders (arch-neutral; width=1 = CDNA3 legal) ----
     K_LDROW_BYTES = LDROW * 2
@@ -1972,6 +2074,9 @@ def _build_attention_dense_single_buffer(
     else:
         k_rsrc = b.buffer_rsrc(k, b.const_i32(B * Skv * _kv_elem_bytes))
         v_rsrc = b.buffer_rsrc(v, b.const_i32(B * Skv * _kv_elem_bytes))
+    # ragged only (never runtime_shape, so the extent is baked): Q through a buffer
+    # resource so the partial last query block reads 0 past the tensor.
+    q_rsrc = b.buffer_rsrc(q, b.const_i32(B * Sq * Hq * D * 2)) if RAGGED else None
 
     def _kv_slab_rsrc(ptr, t, bt, hkv):
         """Buffer resource over one K or V slab: ``n = seqlen_kv`` rows at the
@@ -2266,6 +2371,10 @@ def _build_attention_dense_single_buffer(
         # Q * qk_scale back to bf16/fp16 before the MFMA would cost up to 2^-8
         # relative error per element (bf16), and the score error it causes grows
         # with the scale.
+        # ragged: a bounds-checked buffer load returns 0 for query rows past the
+        # buffer (the last batch's partial block); rows of an inner batch's partial
+        # block read the next batch's rows, which is harmless because their output is
+        # dropped by the guarded store. Aligned: direct global load (unchanged IR).
         q_tok = b.add(q_tok0, lane_m)
         q_packs = []
         for ks in range(K_STEPS):
@@ -2273,6 +2382,13 @@ def _build_attention_dense_single_buffer(
             if STRIDED:
                 addr = b.add(b.mul(q_tok, s_q), col)
                 q_packs.append(b.global_load_vN(q_slab, addr, dtype, 4, align=8))
+            elif RAGGED:
+                addr = b.add(b.add(q_base, b.mul(q_tok, _stride_q())), col)
+                q_packs.append(
+                    b.buffer_load_vN(
+                        q_rsrc, b.mul(addr, b.const_i32(2)), zero_soff, dtype, 4
+                    )
+                )
             else:
                 addr = b.add(b.add(q_base, b.mul(q_tok, _stride_q())), col)
                 q_packs.append(b.global_load_vN(q, addr, dtype, 4, align=8))
@@ -2509,29 +2625,41 @@ def _build_attention_dense_single_buffer(
             # mask, so the W == 0 path stays byte-identical. Mirrors the gfx950 dense
             # do_mask (gfx950/attention_dense.py). The mask is on the QK output S
             # (N_SUB x 16 regs) and is independent of the doubled 32x32x8 K/PV loops.
-            if not causal:
+            # Non-causal applies only the window lower bound (a left-only band); the
+            # upper bound is ``ktok <= query_tok + RIGHT`` (RIGHT = 0: plain causal).
+            if not causal and not lower:
                 return
             tile_key0 = b.mul(tile_idx, b.const_i32(BN))
-            query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
-            if BR:
-                query_tok = b.add(query_tok, diag_off)
-            win_lo = b.sub(query_tok, b.const_i32(SW)) if lower else None
+            query_tok = dense_band.query_pos(
+                b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)), diag_off
+            )
+            win_lo, up_tok = dense_band.score_limits(query_tok, lower=lower)
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):
                     ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
-                    if upper:
-                        s_reg[nsub][i] = b.select(
-                            b.cmp_le(ktok, query_tok), s_reg[nsub][i], neg_inf
-                        )
-                    if lower:
-                        s_reg[nsub][i] = b.select(
-                            b.cmp_gt(ktok, win_lo), s_reg[nsub][i], neg_inf
-                        )
+                    s_reg[nsub][i] = dense_band.mask_score(
+                        s_reg[nsub][i], ktok, up_tok, win_lo, neg_inf, apply_upper=upper
+                    )
 
-        # n_up: causal clamps the KV loop to the diagonal tile of this query block.
-        # The window does not move the upper diagonal, only the lower edge, so n_up
-        # is unchanged by W.
+        def do_kbound_mask(s_reg, tile_idx):
+            """ragged: force scores of padded keys (ktok >= seqlen_kv, the OOB rows of
+            the partial last KV tile) to -inf. Only emitted when causal does not
+            already drop them (see RAG_KBOUND). seqlen_kv is compile-time on the
+            ragged path, so the bound folds to an immediate."""
+            tile_key0 = b.mul(tile_idx, b.const_i32(BN))
+            for nsub in range(N_SUB):
+                sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
+                for i in range(16):
+                    ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                    s_reg[nsub][i] = b.select(
+                        b.cmp_lt(ktok, b.const_i32(Skv)), s_reg[nsub][i], neg_inf
+                    )
+
+        # n_up: causal clamps the KV loop to the last tile holding a visible key of
+        # this query block (its diagonal tile, plus RIGHT keys of lookahead). The
+        # window does not move the upper bound, only the lower edge, so n_up is
+        # unchanged by W.
         # BN is a power of two, so the runtime divide lowers to a shift. The causal
         # clamp below needs no further edit -- it consumes n_ktiles_c, so converting
         # the trip count carries it.
@@ -2540,25 +2668,18 @@ def _build_attention_dense_single_buffer(
             if spec.runtime_shape
             else b.const_i32(n_ktiles)
         )
-        if BR:
-            # Last visible key of the block is qb*BLOCK_M + BLOCK_M - 1 + diag_off;
-            # ceil it to a KV-tile count (all terms are non-negative).
-            n_up = b.add(
-                b.div(
-                    b.add(
-                        b.mul(qb, b.const_i32(BLOCK_M)),
-                        b.add(diag_off, b.const_i32(BLOCK_M - 1)),
-                    ),
-                    b.const_i32(BN),
-                ),
-                b.const_i32(1),
-            )
-            n_up = b.select(b.cmp_lt(n_up, n_ktiles_c), n_up, n_ktiles_c)
-        elif causal:
-            n_up = b.add(b.mul(qb, b.const_i32(n_per)), b.const_i32(n_per))
-            n_up = b.select(b.cmp_lt(n_up, n_ktiles_c), n_up, n_ktiles_c)
-        else:
-            n_up = n_ktiles_c
+        # Ceil of the block's last visible key (its diagonal, shifted bottom-right,
+        # plus RIGHT keys of lookahead) to a KV-tile count. With BR_EMPTY a block
+        # whose rows all precede the shifted diagonal runs one fully masked tile
+        # instead of a zero- or negative-trip loop; the epilogue zeroes those rows.
+        n_up = dense_band.tile_end(
+            qb,
+            BLOCK_M,
+            BN,
+            n_ktiles_c,
+            diagonal=diag_off if BR else 0,
+            keep_one=BR_EMPTY,
+        )
 
         # start_tile: sliding-window lower bound on the KV loop. Tiles fully below
         # the window (< diag_start - Wt) are all -inf, so the loop skips them. Uses
@@ -2567,11 +2688,7 @@ def _build_attention_dense_single_buffer(
         # below at its original position so the W == 0 IR stays byte-identical (an
         # earlier const_i32 would shift the shared SSA counter and rename o0..o3).
         if SW:
-            _diag_start = b.mul(qb, b.const_i32(n_per))
-            _lo_raw = b.sub(_diag_start, b.const_i32(SWt))
-            start_tile = b.select(
-                b.cmp_gt(_lo_raw, b.const_i32(0)), _lo_raw, b.const_i32(0)
-            )
+            start_tile = dense_band.window_start_tile(qb, BLOCK_M, BN)
             # Persistent grid: bound start_tile by n_up - 1 so LLVM can prove the
             # KV loop runs at least once. With the runtime trip count it cannot see
             # that on its own, and it then clones the epilogue and the grid-stride
@@ -2689,12 +2806,11 @@ def _build_attention_dense_single_buffer(
                 # one. The one place every body (plain loop, split loops, wave skip,
                 # window phases) reaches the softmax through.
                 add_bias(s, j)
-            # Every visited tile gets the causal upper bound; W > 0 additionally
-            # applies the window lower bound (redundant no-op compares on tiles
-            # fully inside the window). W == 0 -> lower=False, byte-identical.
-            # do_mask early-returns when non-causal, so upper is only read on the
-            # causal path (where it is the causal bound); the arg is kept for
-            # signature parity with the gfx950 do_mask, which does use upper=False.
+            # Causal tiles get the upper bound k <= q + RIGHT; W > 0 adds the window
+            # lower bound on causal and non-causal bodies alike (redundant no-op
+            # compares on tiles fully inside the window). W == 0 -> lower=False,
+            # byte-identical. do_mask returns early only when neither bound applies
+            # (not causal and not lower), and upper=True is only read under causal.
             # masked=False only for below-diagonal tiles of the diagonal split.
             if masked is True:
                 do_mask(s, j, lower=(SW > 0), upper=True)
@@ -2703,6 +2819,10 @@ def _build_attention_dense_single_buffer(
                 lower, upper = masked
                 if lower or upper:
                     do_mask(s, j, lower=lower, upper=upper)
+            # The key-pad mask applies to every tile, split or not: with
+            # seqlen_q > seqlen_kv the partial last KV tile can sit below the diagonal.
+            if RAG_KBOUND:
+                do_kbound_mask(s, j)
 
             # tile max over keys (both lane-halves) for this query.
             local_max = neg_inf
@@ -2875,14 +2995,13 @@ def _build_attention_dense_single_buffer(
                 # running (m, l, O) state is exactly what a fully masked tile leaves.
                 # The 0/1-trip loop is wave-uniform (readfirstlane), so the K/V
                 # staging above and the trailing barrier stay in every wave.
+                # The last row's upper bound is q + RIGHT (RIGHT = 0: the diagonal).
                 key0 = b.mul(j, b.const_i32(BN))
-                past_diag = b.cmp_gt(key0, b.add(q_tok0, b.const_i32(31)))
-                behind_window = b.cmp_le(
-                    b.add(key0, b.const_i32(BN - 1)), b.sub(q_tok0, b.const_i32(SW))
-                )
                 trips = b.readfirstlane(
                     b.select(
-                        b.lor(past_diag, behind_window), b.const_i32(0), b.const_i32(1)
+                        dense_band.tile_keyless(key0, q_tok0, 32, BN),
+                        b.const_i32(0),
+                        b.const_i32(1),
                     )
                 )
                 _skip_ctr[0] += 1
@@ -3017,7 +3136,7 @@ def _build_attention_dense_single_buffer(
                 # publishes K/V tile j+1 across the loop transition, and the
                 # final tile remains safely masked even when it is below the
                 # diagonal (e.g. seqlen_kv < seqlen_q).
-                diag_start = b.mul(qb, b.const_i32(n_per))
+                diag_start = dense_band.diagonal_split_tile(qb, BLOCK_M, BN)
                 body_upper = b.select(b.cmp_lt(diag_start, last_j), diag_start, last_j)
                 body = b.scf_for_iter(
                     zero,
@@ -3072,14 +3191,18 @@ def _build_attention_dense_single_buffer(
             # <= every query row of the block, so the causal mask is a no-op there;
             # only [qb*n_per, n_up) is masked. The single K/V buffer spans both
             # loops, so both keep the trailing WAR barrier.
-            if BR:
-                # Tiles wholly at or below the block's first (shifted) query row.
-                diag_start = b.div(
-                    b.add(b.mul(qb, b.const_i32(BLOCK_M)), diag_off),
-                    b.const_i32(BN),
-                )
-            else:
-                diag_start = b.mul(qb, b.const_i32(n_per))
+            # Tiles wholly at or below the block's first (shifted) query row. The
+            # lookahead tiles stay in the masked loop (a no-op mask there). With
+            # BR_EMPTY the masked tail of a block inside the keyless rows starts
+            # at tile 0, never at a negative tile.
+            diag_start = dense_band.diagonal_split_tile(
+                qb,
+                BLOCK_M,
+                BN,
+                diagonal=diag_off if BR else 0,
+                lookahead=False,
+                keyless_rows=BR_EMPTY,
+            )
             if KVS > 1:
                 body_lower = loop_lo
                 body_upper = b.select(
@@ -3127,15 +3250,10 @@ def _build_attention_dense_single_buffer(
             #                            inside every row's window)
             # A narrower window keeps the single loop with both bounds: its M phase
             # is empty and both edges need both bounds, so a split only adds code.
-            diag_start = b.mul(qb, b.const_i32(n_per))
-            left_end = b.add(diag_start, b.const_i32(n_per - SWt))
-
-            def _clamp(x, lo, hi):
-                x = b.select(b.cmp_lt(x, lo), lo, x)  # max(x, lo)
-                return b.select(b.cmp_lt(x, hi), x, hi)  # min(x, hi)
-
-            mid_lo = _clamp(left_end, start_tile, n_up)
-            mid_hi = _clamp(diag_start, mid_lo, n_up)
+            # The R phase starts at the diagonal tile: lookahead tiles stay masked.
+            _, mid_lo, mid_hi = dense_band.window_phase_split(
+                qb, BLOCK_M, BN, start_tile, n_up, peel_first=False, lookahead=False
+            )
             phases = (
                 ("kl", start_tile, mid_lo, True, False),
                 ("km", mid_lo, mid_hi, False, False),
@@ -3178,6 +3296,17 @@ def _build_attention_dense_single_buffer(
             o_acc = list(res[2 : 2 + D_TILES])
 
         if KVS > 1:
+            denom = l_i
+            if BR_EMPTY:
+                # A keyless row's segments all hold masked tiles (m at the mask
+                # sentinel, l > 0), which the combine would weigh as mass. Storing
+                # l = 0 makes the combine drop every segment and write O = 0.
+                seg_has_key = dense_band.row_has_key(
+                    b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
+                    seqlen_kv_p,
+                    diagonal=diag_off,
+                )
+                denom = b.select(seg_has_key, l_i, b.const_f32(0.0))
             emit_segment_store(
                 b,
                 segment_params,
@@ -3191,7 +3320,7 @@ def _build_attention_dense_single_buffer(
                 head_size=D,
                 o_acc=o_acc,
                 m=m_i,
-                denom=l_i,
+                denom=denom,
                 lane_h=lane_h,
             )
             return
@@ -3246,15 +3375,14 @@ def _build_attention_dense_single_buffer(
         # l == 0 and 0 * rcp(0) is NaN. Those rows are zeroed in the O store with the
         # same predicate and integer AND the LSE path uses. Sinks seed l = 1 and P = 0,
         # so their keyless rows are already 0. Specs without a window emit no new IR.
+        # Bottom-right at seqlen_q > seqlen_kv (BR_EMPTY) leaves the first rows no
+        # key the same way, through the shifted diagonal.
         row_has_key = None
-        if spec.emit_lse or (SW and not spec.use_sinks):
-            row_has_key = dense_row_has_key(
-                b,
+        if spec.emit_lse or ((SW or BR_EMPTY) and not spec.use_sinks):
+            row_has_key = dense_band.row_has_key(
                 qtok,
                 seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv),
-                causal=causal,
-                diagonal=0,
-                window=SW,
+                diagonal=diag_off if BR_EMPTY else 0,
             )
             if USE_BIAS:
                 row_has_key = b.land(row_has_key, bias_row_live)
@@ -3280,20 +3408,31 @@ def _build_attention_dense_single_buffer(
                 else row_has_key
             )
             # Both half-waves hold the same query row; one of them writes its LSE.
-            with b.scf_if(b.cmp_eq(lane_h, b.const_i32(0))):
+            # ragged: a padded query row (qtok >= seqlen_q) would land on the next
+            # head's rows, so it writes nothing.
+            lse_owner = b.cmp_eq(lane_h, b.const_i32(0))
+            if RAGGED:
+                lse_owner = b.land(lse_owner, b.cmp_lt(qtok, b.const_i32(Sq)))
+            with b.scf_if(lse_owner):
                 lse_store(b, lse, lse_index, m_i, l_i, row_has_mass=row_has_mass)
-        _emit_o_store(
-            b,
-            o_dst,
-            q_row_byte,
-            d_half,
-            o_acc,
-            rcp_l,
-            dtype,
-            D_TILES,
-            spec.o_store_width,
-            row_has_key=row_has_key,
+        # ragged: drop padded query rows (qtok >= seqlen_q) with a per-lane guard so
+        # they never write (and never clobber the next batch's real rows).
+        o_store_ctx = (
+            b.scf_if(b.cmp_lt(qtok, b.const_i32(Sq))) if RAGGED else _nullcontext()
         )
+        with o_store_ctx:
+            _emit_o_store(
+                b,
+                o_dst,
+                q_row_byte,
+                d_half,
+                o_acc,
+                rcp_l,
+                dtype,
+                D_TILES,
+                spec.o_store_width,
+                row_has_key=row_has_key,
+            )
 
     # ---- grid dispatch: default (one workgroup per work item) vs persistent (P4) ----
     if spec.persistent:
@@ -3310,22 +3449,27 @@ def _build_attention_dense_single_buffer(
         # a host-computed magic multiplier and shift (spec.fastdiv_divisors) and
         # stays mul-hi + add + shift -- a plain b.div/b.mod on a runtime operand
         # would put the backend's software integer division in every iteration.
-        if not spec.runtime_shape:
-            raise ValueError(
-                "gfx942 attention_dense: the persistent grid needs runtime_shape "
-                "(ragged/varlen/paged are not supported)"
-            )
+        #
+        # Off the runtime path (ragged) the shape is baked: the counts are constants and the
+        # decode divides by constants, which the backend strength-reduces itself.
         NP = spec.num_persistent
-        # ragged rejected -> Sq % BLOCK_M == 0, exact. BLOCK_M is a compile-time
-        # constant, so this per-CTA divide strength-reduces.
-        nqb_p = b.div(seqlen_q_p, b.const_i32(BLOCK_M))
-        w_p = b.mul(b.mul(nqb_p, hq_p), batch_p)
-        work_shape = DecodeShape(
-            b,
-            spec,
-            {**shape_values, "nqb": nqb_p, "w": w_p},
-            fastdiv=make_fastdiv(b, rt),
-        )
+        if spec.runtime_shape:
+            # Aligned: Sq % BLOCK_M == 0, exact. BLOCK_M is a compile-time
+            # constant, so this per-CTA divide strength-reduces.
+            nqb_p = b.div(seqlen_q_p, b.const_i32(BLOCK_M))
+            w_p = b.mul(b.mul(nqb_p, hq_p), batch_p)
+            work_shape = DecodeShape(
+                b,
+                spec,
+                {**shape_values, "nqb": nqb_p, "w": w_p},
+                fastdiv=make_fastdiv(b, rt),
+            )
+        else:
+            # Baked shape: every extent is a constant (DecodeShape with no runtime
+            # values), the query-block count is the ceil (a ragged partial last
+            # block counts) and each decode divides by constants.
+            work_shape = DecodeShape(b, spec)
+            w_p = work_shape.val("w")
         cta_id = b.block_id_x()
         outer = b.scf_for(cta_id, w_p, b.const_i32(NP), iv_name="wi")
         with outer as wi:
@@ -3530,20 +3674,22 @@ def run_attention_dense_torch(
 
     Mirrors ``kernels.gfx950.attention_dense.run_attention_dense_torch`` and keys
     the launcher cache by ``attention_dense_cache_key``. On the runtime-shape path
-    (``spec.runtime_shape``: both grids, sliding-window included) batch, seqlen_q,
+    (``spec.runtime_shape``: both grids, sliding-window included, ragged
+    excluded) batch, seqlen_q,
     seqlen_kv and both head counts are kernel params and drop out of that key, so
     one compiled binary serves every shape; every other IR-live field still
     participates without relying on manual name tokens. On the persistent grid the
     key carries the resolved decode order, so one binary serves each order.
 
-    varlen / ragged are rejected by :func:`supports_attention_dense` on gfx942, so the
-    ABI has no ``cu_seqlens`` args (:func:`attention_dense_signature`); passing
-    ``cu_seqlens_*`` is a caller error rather than a silently-ignored argument.
+    varlen is rejected by :func:`supports_attention_dense` on gfx942 (ragged takes
+    its lengths from the baked spec), so the ABI has no ``cu_seqlens`` args
+    (:func:`attention_dense_signature`); passing ``cu_seqlens_*`` is a caller error
+    rather than a silently-ignored argument.
 
     ``spec.emit_lse=True`` requires a caller-owned contiguous FP32 ``lse`` array
     [B, Hq, Sq, 1] on the same GPU, separate from every input and output. The kernel
     writes the natural-log softmax normalizer while still returning ``out``. Rows
-    with no allowed key (a sliding window past the end of the keys) write O=0 and
+    with no allowed key (a band that holds no key of that row) write O=0 and
     LSE=-inf; with an attention sink, those rows instead write the sink logit as
     LSE. Supplying ``lse`` with ``emit_lse=False`` is an error.
 

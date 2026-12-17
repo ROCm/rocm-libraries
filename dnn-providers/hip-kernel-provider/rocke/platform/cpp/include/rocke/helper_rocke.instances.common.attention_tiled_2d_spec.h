@@ -160,9 +160,10 @@ typedef struct rocke_attention_tiled_2d_spec
     /* gfx942 only: split the causal KV loop into an unmasked full-tile phase
      * plus a masked boundary phase. */
     bool use_causal_mask_phase_split; /* False */
-    /* gfx950-only mask band (gfx942 rejects a non-default band). causal_top_left
-     * pins context_len = 0; right_bound is the lookahead past the diagonal
-     * (0 = causal, R > 0 = R keys ahead, -1 = unbounded). */
+    /* Mask band. causal_top_left pins context_len = 0 (both arches; gfx942
+     * tags it "tl" right after "qqb"); right_bound is the lookahead past the
+     * diagonal (0 = causal, R > 0 = R keys ahead, -1 = unbounded; tagged
+     * "rb<R>" / "rbu" after "tl"). Both arches build the whole band. */
     bool causal_top_left; /* False */
     int right_bound; /* 0 */
     /* gfx950 only (on gfx942, rocke_gfx942_attn2d_build_ctx_init rejects it).

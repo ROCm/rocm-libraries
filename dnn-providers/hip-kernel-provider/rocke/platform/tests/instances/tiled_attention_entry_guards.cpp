@@ -18,6 +18,8 @@
  *     KQ pad otherwise laid out (the fp8 refusal comes first, as in Python);
  *   - the gfx942 3D spec with use_i64_kv_addr (its loaders have no i64 path, so a
  *     spec built that way would address a cache past 2 GiB with 32 bits);
+ *   - the gfx942 3D band: in-range right bounds build, and an out-of-range one
+ *     or one combined with ALiBi is refused with Python's check_right_bound text;
  *   - the gfx942 2D spec with use_i64_kv_addr where a wave's part of a K/V copy
  *     crosses a page (the pre-loop refusal), or where a conflict-free V store
  *     load call spans pages (the cfvst loader's refusal, inside the KV loop);
@@ -347,6 +349,68 @@ static int check_gfx942_3d_i64_kv_addr(void)
     return expect_refused("gfx942 3D use_i64_kv_addr", st, ll, err, GFX942_3D_I64);
 }
 
+/* The gfx942 3D band: every in-range right bound builds (bottom-right and
+ * top-left, with and without a window); an out-of-range one, or one combined
+ * with ALiBi, is refused with Python's check_right_bound message. */
+static int check_gfx942_3d_right_bound(void)
+{
+    static const struct
+    {
+        bool causal_top_left;
+        int right_bound;
+        int sliding_window;
+    } builds[] = {{false, 5, 0}, {true, -1, 0}, {false, -1, 64}, {true, 3, 64}};
+    int failures = 0;
+    for(size_t i = 0; i < sizeof(builds) / sizeof(builds[0]); ++i)
+    {
+        char err[512];
+        char* ll = NULL;
+        rocke_unified_attention_3d_tiled_spec_t s = spec_3d(32, 8);
+        s.causal_top_left = builds[i].causal_top_left;
+        s.right_bound = builds[i].right_bound;
+        s.sliding_window = builds[i].sliding_window;
+        err[0] = '\0';
+        const rocke_status_t st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+            &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        if(st != ROCKE_OK || ll == NULL)
+        {
+            fprintf(stderr,
+                    "gfx942 3D right_bound=%d top_left=%d sw=%d did not build: %s\n",
+                    builds[i].right_bound,
+                    (int)builds[i].causal_top_left,
+                    builds[i].sliding_window,
+                    err);
+            ++failures;
+        }
+        free(ll);
+    }
+
+    static const struct
+    {
+        int right_bound;
+        bool use_alibi;
+        const char* reason;
+    } refusals[] = {
+        {-2, false, "right_bound must be >= -1 (-1 = unbounded), got -2"},
+        {5, true, "right_bound != 0 is incompatible with use_alibi / use_qq_bias"},
+    };
+    for(size_t i = 0; i < sizeof(refusals) / sizeof(refusals[0]); ++i)
+    {
+        char err[512];
+        char what[64];
+        char* ll = NULL;
+        rocke_unified_attention_3d_tiled_spec_t s = spec_3d(32, 8);
+        s.right_bound = refusals[i].right_bound;
+        s.use_alibi = refusals[i].use_alibi;
+        err[0] = '\0';
+        const rocke_status_t st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+            &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 3D right_bound=%d", refusals[i].right_bound);
+        failures += expect_refused(what, st, ll, err, refusals[i].reason);
+    }
+    return failures;
+}
+
 /* The two gfx942 2D i64 page refusals, with the specs the pytest twin uses. */
 static int check_gfx942_2d_i64_pages(void)
 {
@@ -513,6 +577,20 @@ static int check_right_bound_cap(void)
             &s3, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
         snprintf(what, sizeof(what), "gfx950 3D right_bound %d", r->value);
         failures += expect_refused(what, st, ll, err, r->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
+            &s2, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 2D right_bound %d", r->value);
+        failures += expect_refused(what, st, ll, err, r->reason);
+
+        ll = NULL;
+        err[0] = '\0';
+        st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+            &s3, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 3D right_bound %d", r->value);
+        failures += expect_refused(what, st, ll, err, r->reason);
     }
 
     /* The largest bound below the cap is a right bound like any other. */
@@ -530,6 +608,16 @@ static int check_right_bound_cap(void)
     st = rocke_build_unified_attention_3d_tiled_gfx950_lower_to_llvm(
         &s3, "gfx950", LOWERING_FLAVOR, &ll, err, sizeof(err));
     failures += expect_lowered("gfx950 3D right_bound 2**30 - 1", st, ll, err);
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_gfx942_attention_tiled_2d_lower_to_llvm(
+        &s2, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx942 2D right_bound 2**30 - 1", st, ll, err);
+    ll = NULL;
+    err[0] = '\0';
+    st = rocke_build_unified_attention_3d_tiled_gfx942_lower_to_llvm(
+        &s3, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+    failures += expect_lowered("gfx942 3D right_bound 2**30 - 1", st, ll, err);
     return failures;
 }
 
@@ -597,8 +685,9 @@ int main(void)
     const int failures = check_head_counts() + check_fastkv_arch()
                          + check_gfx950_staggered_early_v() + check_gfx950_kq_pad_staged_q()
                          + check_gfx950_fp8_qk_without_fp8_kv() + check_gfx942_3d_i64_kv_addr()
-                         + check_gfx942_2d_i64_pages() + check_scalar_reduce_arch()
-                         + check_window_cap() + check_right_bound_cap();
+                         + check_gfx942_3d_right_bound() + check_gfx942_2d_i64_pages()
+                         + check_scalar_reduce_arch() + check_window_cap()
+                         + check_right_bound_cap();
     if(failures != 0)
     {
         fprintf(stderr, "%d TILED ATTENTION ENTRY GUARD CHECK(S) FAILED\n", failures);

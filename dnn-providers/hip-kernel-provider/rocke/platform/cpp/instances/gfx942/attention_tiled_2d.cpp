@@ -36,6 +36,7 @@
 #include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
 #include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
+#include "rocke/helper_rocke.instances.common.attention_mask_type.h"
 #include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
 #include "rocke/instance_attention_unified_internal.h" /* rocke_attn_unified_band_label */
 #include "rocke/ir.h"
@@ -136,16 +137,14 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
             return false;
         }
     }
-
-    /* The Python gfx942 spec has no band fields; only a hand-built C spec can
-     * carry one, so this message has no Python counterpart. */
-    if(s->causal_top_left || s->right_bound != 0)
     {
-        char label[64];
-        rocke_attn_unified_band_label(s->causal_top_left, s->right_bound, label, sizeof(label));
-        rocke_attn2d_set_err(
-            b, ROCKE_ERR_VALUE, "gfx942 tiled attention does not implement %s masks", label);
-        return false;
+        char msg[ROCKE_ERR_MSG_CAP];
+        if(!rocke_attn_check_band(
+               s->right_bound, s->sliding_window, s->use_alibi, s->use_qq_bias, msg, sizeof(msg)))
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
+            return false;
+        }
     }
 
     /* gfx950-only experimental knobs rejected up front on gfx942, named in

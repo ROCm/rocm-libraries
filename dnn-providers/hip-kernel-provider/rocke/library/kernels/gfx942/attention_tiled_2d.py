@@ -40,7 +40,11 @@ from typing import ClassVar, Optional, Tuple
 
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
 from kernels.common._lse_store import lse_row_has_mass, lse_store
-from kernels.common.attention_mask_type import band_mask_type
+from kernels.common.attention_mask_type import (
+    band_mask_type,
+    check_right_bound,
+    tiled_band_name_parts,
+)
 from kernels.common.attention_tiled_2d_rules import (
     validate_skip_legacy_qreg,
     validate_transposed_softmax_valu_opts,
@@ -81,10 +85,11 @@ from rocke.helpers.attention import (
     warp_xor_reduce_sum_32lane,
 )
 from rocke.helpers.attention_arch_caps import attn_arch_caps
-from rocke.helpers.attention_band import is_sliding_window_below_i32_far
+from rocke.helpers.attention_band import TiledBand, diagonal_offset
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
@@ -520,6 +525,24 @@ class UnifiedAttention2DTiledSpec:
     # only when the kernel is VALU/throughput-bound (the x8 conflict-free-V
     # path); no-op-guarded to sliding_window==0.
     use_causal_mask_phase_split: bool = False
+    # Top-left causal: the unshifted ``key_pos <= query_pos`` diagonal, with the
+    # query position local to each sequence. Default (False) keeps the paged
+    # bottom-right diagonal ``context_len = seq_len - q_len``; True pins
+    # ``context_len = 0`` so every bound derived from it (per-element mask, tile
+    # skip, phase split, sliding window, ALiBi/qq-bias offsets) follows.
+    # Mirrored in the C++ twin.
+    causal_top_left: bool = False
+    # Right bound of the attention band: key ``k`` is visible to the query at
+    # diagonal position ``d`` iff ``k <= d + right_bound``. 0 (default) is causal,
+    # R > 0 lets a query see R keys ahead of its diagonal, -1 is unbounded (no
+    # upper bound: with ``sliding_window == 0`` that is full attention). ``d`` is
+    # ``context_len + query_pos`` and ``sliding_window`` still bounds ``d - k``, so
+    # ``(sliding_window, right_bound)`` is the cuDNN ``(left, right)`` band relative
+    # to the alignment chosen by ``causal_top_left``. Not combinable with ALiBi /
+    # QQ-bias, whose offsets are defined on the causal diagonal. Python-only (the
+    # C++ builder rejects a non-zero value), and not supported by the 4-warp GQA
+    # bodies.
+    right_bound: int = 0
     # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
     #   [total_q, num_query_heads, 1] through a trailing ``lse_ptr`` argument.
     #   Off by default; off emits no new IR, so shipped kernels are unchanged.
@@ -535,6 +558,16 @@ class UnifiedAttention2DTiledSpec:
         ok, why = is_sliding_window_below_i32_far(self.sliding_window)
         if not ok:
             raise ValueError(why)
+        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right side's _upper_lim/_upper_ok (causal_lim + RIGHT) and
+        # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window terms.
+        # Relies on KV lengths < I32_FAR (unchecked).
+        check_right_bound(
+            self.right_bound,
+            use_alibi=self.use_alibi,
+            use_qq_bias=self.use_qq_bias,
+            sliding_window=self.sliding_window,
+        )
         # gfx942 (CDNA3) variant: the narrow ``16x16x16`` default path only.
         # The wide-K (32x32x16 migration) and transpose-read / native-fp8
         # experimental knobs all depend on gfx950-only ISA (wide-K MFMA atoms,
@@ -938,16 +971,24 @@ class UnifiedAttention2DTiledSpec:
 
     def mask_type(self) -> int:
         """The band as one ``AttentionMaskType`` value
-        (``kernels.common.attention_mask_type.band_mask_type``): 2 bottom-right causal,
-        3 a sliding window.
-
-        This body computes only the bottom-right causal band (right bound 0,
-        bottom-right alignment); ``sliding_window`` is its left bound. A bound method,
-        like the gfx950 spec's, so ``hkp_pack`` observes it as catalog metadata.
+        (``kernels.common.attention_mask_type.band_mask_type``): 0 no mask, 1 top-left
+        causal, 2 bottom-right causal, 3 any other band (a sliding window or a right
+        bound above zero). A bound method, like the gfx950 spec's, so ``hkp_pack``
+        observes it as catalog metadata.
         """
         return band_mask_type(
-            sliding_window=self.sliding_window, right_bound=0, causal_top_left=False
+            sliding_window=self.sliding_window,
+            right_bound=self.right_bound,
+            causal_top_left=self.causal_top_left,
         )
+
+    def lookahead(self) -> int:
+        """Keys visible past the diagonal: ``right_bound`` when above zero, else 0.
+        Causal (0) and unbounded (-1) both read 0, which ``mask_type()`` tells apart.
+        A bound method, so ``hkp_pack`` observes it as catalog metadata: the
+        generator cannot carry the unbounded -1 there. Host-side only; emits no IR.
+        """
+        return max(int(self.right_bound), 0)
 
     @property
     def block_m(self) -> int:
@@ -1020,6 +1061,7 @@ class UnifiedAttention2DTiledSpec:
             "softcap" if self.has_softcap else "",
             "alibi" if self.use_alibi else "",
             "qqb" if self.use_qq_bias else "",
+            *tiled_band_name_parts(self.causal_top_left, self.right_bound),
             f"w{self.num_warps}" if self.num_warps != 1 else "",
             f"wpe{self.waves_per_eu}" if self.waves_per_eu is not None else "",
             f"mw{self.block_m_per_warp}" if self.block_m_per_warp != 16 else "",
@@ -1646,7 +1688,11 @@ def build_unified_attention_2d_tiled(
     q_block_start_idx = b.add(b.div(cu_q_start, b.const_i32(BLOCK_Q)), seq_idx)
     q_block_local_idx = b.sub(q_block_global_idx, q_block_start_idx)
     seq_len = b.global_load_i32(seq_lens, seq_idx)
-    context_len = b.sub(seq_len, cur_batch_q_len)
+    context_len = diagonal_offset(b, spec.causal_top_left, seq_len, cur_batch_q_len)
+
+    # Right bound of the band (see the spec field); ``attn_band`` (built with the
+    # window below) emits every limit derived from it.
+    RIGHT = spec.right_bound
 
     qb_start_pos = b.mul(q_block_local_idx, b.const_i32(BLOCK_Q))
     with b.scf_if(b.cmp_ge(qb_start_pos, cur_batch_q_len)):
@@ -2197,6 +2243,10 @@ def build_unified_attention_2d_tiled(
     # ln(2) -- and we do NOT fold k_scale into qk_scale here.
     pv_fp8_scale = b.fdiv(v_scale_p, b.const_f32(240.0)) if FP8_MFMA_PV else None
     sw_const = rt["sliding_window"]
+    # The keep rule of rocke.helpers.attention_band: every causal, right-bound and
+    # window limit of this body comes from ``attn_band``; with ``RIGHT == 0`` and no
+    # window it is the pre-existing causal IR.
+    attn_band = TiledBand(b, RIGHT, sw_const if SLIDING_WINDOW > 0 else None)
     z8 = b.zero_vec(dtype, 8)
 
     # ---------------- Q -> LDS (cooperative vec8 chunks) ----------------
@@ -2271,29 +2321,9 @@ def build_unified_attention_2d_tiled(
 
     # ---------------- KV tile loop bounds ----------------
     bm1_div_nqk = (BLOCK_M - 1) // NQK
-    msp_raw = b.add(b.add(context_len, qb_start_pos), b.const_i32(bm1_div_nqk + 1))
-    max_seq_prefix_len = b.select(b.cmp_lt(msp_raw, seq_len), msp_raw, seq_len)
-    num_tiles = b.div(b.add(max_seq_prefix_len, b.const_i32(T - 1)), b.const_i32(T))
-
-    if SLIDING_WINDOW > 0:
-        qpos_hi_raw = b.add(qb_start_pos, b.const_i32(bm1_div_nqk))
-        cur_q_minus1 = b.sub(cur_batch_q_len, b.const_i32(1))
-        qpos_hi = b.select(
-            b.cmp_lt(qpos_hi_raw, cur_q_minus1), qpos_hi_raw, cur_q_minus1
-        )
-        first_allowed_key = b.add(
-            b.sub(b.add(context_len, qb_start_pos), sw_const), b.const_i32(1)
-        )
-        last_allowed_key = b.add(context_len, qpos_hi)
-        tile_start_raw = b.div(first_allowed_key, b.const_i32(T))
-        tile_start = b.select(
-            b.cmp_lt(tile_start_raw, b.const_i32(0)), b.const_i32(0), tile_start_raw
-        )
-        tile_end_raw = b.add(b.div(last_allowed_key, b.const_i32(T)), b.const_i32(1))
-        tile_end = b.select(b.cmp_lt(tile_end_raw, num_tiles), tile_end_raw, num_tiles)
-    else:
-        tile_start = b.const_i32(0)
-        tile_end = num_tiles
+    max_seq_prefix_len, num_tiles, tile_start, tile_end = attn_band.k_tile_range(
+        context_len, qb_start_pos, bm1_div_nqk, cur_batch_q_len, seq_len, T
+    )
 
     # ---------------- online softmax registers ----------------
     # Each lane owns 4 row slots within its warp's BLOCK_M_PER_WARP=16 rows
@@ -4156,7 +4186,7 @@ def build_unified_attention_2d_tiled(
             if VALID_ROWS < BLOCK_M
             else _row_ok_inner
         )
-        causal_lim = b.add(context_len, qp_r)
+        causal_lim = attn_band.causal_limit(context_len, qp_r)
         hoist_row.append(row)
         hoist_qp_r.append(qp_r)
         hoist_qh_r.append(qh_r)
@@ -4190,7 +4220,7 @@ def build_unified_attention_2d_tiled(
             if VALID_ROWS < BLOCK_M
             else _st_row_ok_inner
         )
-        st_causal_lim = b.add(context_len, st_qp)
+        st_causal_lim = attn_band.causal_limit(context_len, st_qp)
     else:
         st_q_row = None
         st_qp = None
@@ -4290,7 +4320,7 @@ def build_unified_attention_2d_tiled(
                 if VALID_ROWS < BLOCK_M
                 else _st_row_ok_iter_inner
             )
-            st_causal_lim_iter = b.add(context_len, st_qp_iter)
+            st_causal_lim_iter = attn_band.causal_limit(context_len, st_qp_iter)
             if USE_ALIBI:
                 st_qh_iter_ok = b.cmp_lt(st_qh_iter, num_qh_p)
                 st_alibi_slope_iter = b.masked_global_load(
@@ -4572,9 +4602,7 @@ def build_unified_attention_2d_tiled(
                         else st_causal_lim_iter
                     )
                     prefix_tail = b.sub(max_seq_prefix_len, b.const_i32(1))
-                    valid_tail = b.select(
-                        b.cmp_lt(causal_lim, prefix_tail), causal_lim, prefix_tail
-                    )
+                    valid_tail = attn_band.valid_tail(causal_lim, prefix_tail)
                     st_row_half_base = b.mul(lane_half32, b.const_i32(4))
                     # VALU reduction for the per-element mask (algebraically
                     # identical to ``land(row_ok, col_abs <= valid_tail)``):
@@ -4693,13 +4721,12 @@ def build_unified_attention_2d_tiled(
                                 if not (
                                     TRANSPOSED_INVARIANT_HOIST or TRANSPOSED_MASK_ONCE
                                 ):
-                                    causal_lim = b.add(context_len, qp_r)
-                                causal_ok = b.cmp_le(col_abs, causal_lim)
-                                in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
-                                m_ok = b.land(b.land(row_ok, causal_ok), in_prefix)
-                                if SLIDING_WINDOW > 0:
-                                    dist = b.sub(causal_lim, col_abs)
-                                    m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
+                                    causal_lim = attn_band.causal_limit(
+                                        context_len, qp_r
+                                    )
+                                m_ok = attn_band.cell_mask(
+                                    row_ok, col_abs, causal_lim, max_seq_prefix_len
+                                )
                             s_raw = b.vec_extract(st_regs[n], reg)
                             s_scaled = b.fmul(s_raw, qk_scale)
                             if USE_SOFTCAP:
@@ -4925,12 +4952,9 @@ def build_unified_attention_2d_tiled(
                 causal_lim = hoist_causal_lim[reg]
                 for n in range(QK_N_TILES):
                     col_abs = b.add(tile_off, _mfma_32x32_c_col(b, lane, n))
-                    causal_ok = b.cmp_le(col_abs, causal_lim)
-                    in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
-                    m_ok = b.land(b.land(row_ok, causal_ok), in_prefix)
-                    if SLIDING_WINDOW > 0:
-                        dist = b.sub(causal_lim, col_abs)
-                        m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
+                    m_ok = attn_band.cell_mask(
+                        row_ok, col_abs, causal_lim, max_seq_prefix_len
+                    )
                     s_raw = b.vec_extract(S32_n[n], reg)
                     s_scaled = b.fmul(s_raw, qk_scale)
                     if USE_SOFTCAP:
@@ -5002,12 +5026,9 @@ def build_unified_attention_2d_tiled(
                         b.add(tile_off, b.mul(b.const_i32(n), b.const_i32(16))),
                         lane_col,
                     )
-                    causal_ok = b.cmp_le(col_abs, causal_lim)
-                    in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
-                    m_ok = b.land(b.land(row_ok, causal_ok), in_prefix)
-                    if SLIDING_WINDOW > 0:
-                        dist = b.sub(causal_lim, col_abs)
-                        m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
+                    m_ok = attn_band.cell_mask(
+                        row_ok, col_abs, causal_lim, max_seq_prefix_len
+                    )
                     s_raw = b.vec_extract(S_n[atom][n], in_atom)
                     s_scaled = b.fmul(s_raw, qk_scale)
                     if USE_SOFTCAP:
@@ -5708,10 +5729,17 @@ def build_unified_attention_2d_tiled(
         # (every key <= the block's MIN causal limit = context_len +
         # qb_start_pos), so skip_mask=True is a bit-exact no-op there; only
         # [split, tile_end) needs the per-element causal mask VALU.
-        _min_causal_lim = b.add(context_len, qb_start_pos)
-        _split_raw = b.div(_min_causal_lim, b.const_i32(T))
-        _split = b.select(b.cmp_lt(_split_raw, tile_start), tile_start, _split_raw)
-        _split = b.select(b.cmp_lt(tile_end, _split), tile_end, _split)
+        # Off the default diagonal (top-left, or a right bound) the limit can
+        # pass the last KV tile, so the band also clips a full tile by the prefix.
+        _split = attn_band.diagonal_tile_split(
+            context_len,
+            qb_start_pos,
+            max_seq_prefix_len,
+            T,
+            tile_start,
+            tile_end,
+            top_left=spec.causal_top_left,
+        )
         # Phase-1 iter-args need UNIQUE names: both loops lower into one flat
         # LLVM function, so shared phi names (m0/l0/...) would collide. The body
         # consumes the carry *values*, not names, so renaming is safe.
@@ -6123,12 +6151,23 @@ def _online_softmax_rescale(
     return m_new, alpha, l_new, Bp
 
 
+def _require_4warp_causal(spec: UnifiedAttention2DTiledSpec) -> None:
+    """Refuse a lookahead: the 4-warp GQA bodies compute the causal right side
+    only (top-left is their one band variant)."""
+    if spec.right_bound != 0:
+        raise ValueError(
+            "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
+            f"(got {spec.right_bound}) is not supported"
+        )
+
+
 def _build_gfx942_4warp_gqa_lean(
     spec: UnifiedAttention2DTiledSpec,
     *,
     arch: str = "gfx942",
 ) -> KernelDef:
     """Emit the gfx942 4-warp GQA lean natural-QK paged-attention ``KernelDef``."""
+    _require_4warp_causal(spec)
     from ..common.attention_arch import require_tiled_attention_arch
 
     require_tiled_attention_arch(arch)
@@ -6268,12 +6307,11 @@ def _build_gfx942_4warp_gqa_lean(
     iters = [("m", ninf), ("l", zf)] + [
         (f"a{nt}", at.zero_acc(b)) for nt in range(NDdim)
     ]
-    context_off = b.sub(klen, qlen)  # prefix in KV cache (qlen!=klen: chunked/decode)
-    causal_t = b.div(
-        b.add(b.add(context_off, qbase), b.const_i32(128 + BN - 1)), b.const_i32(BN)
-    )
-    klen_t = b.div(b.add(klen, b.const_i32(BN - 1)), b.const_i32(BN))
-    kvend = b.select(b.cmp_lt(causal_t, klen_t), causal_t, klen_t)
+    # prefix in KV cache (qlen!=klen: chunked/decode); 0 = top-left
+    context_off = diagonal_offset(b, spec.causal_top_left, klen, qlen)
+    # The keep rule of rocke.helpers.attention_band (causal: right_bound 0).
+    attn_band = TiledBand(b, spec.right_bound)
+    kvend = attn_band.diagonal_tile_end(context_off, qbase, 128, klen, BN)
     loop = b.scf_for_iter(b.const_i32(0), kvend, b.const_i32(1), iters, iv_name="kv")
     with loop as (kv, carry):
         m_old = carry[0]
@@ -6317,11 +6355,11 @@ def _build_gfx942_4warp_gqa_lean(
                 key_g = b.add(
                     b.add(b.mul(kv, b.const_i32(BN)), b.const_i32(kt * 32)), rr
                 )
-                q_g = b.add(context_off, b.add(qbase, b.add(wq, cc)))
-                m_causal = b.cmp_gt(key_g, q_g)
-                m_varlen = b.cmp_ge(key_g, klen)
+                q_g = attn_band.causal_limit(context_off, b.add(qbase, b.add(wq, cc)))
                 Sm[kt][i] = b.select(
-                    b.lor(m_causal, m_varlen), ninf, b.vec_extract(S_T[kt], i)
+                    attn_band.cell_dropped(key_g, q_g, klen),
+                    ninf,
+                    b.vec_extract(S_T[kt], i),
                 )
         m_new, alpha, l_new, Bp = _online_softmax_rescale(
             b,
@@ -6390,7 +6428,9 @@ def _build_gfx942_4warp_gqa_lean(
             oi = b.add(b.mul(b.add(qstart, b.add(wq, c)), hq_p), qhead)
             # A row whose diagonal is left of key 0 (qlen > klen) sees no key:
             # every score was masked, so m/l/acc hold no softmax. Its O is 0.
-            no_key = b.cmp_lt(b.add(context_off, q_inseq), b.const_i32(0))
+            no_key = attn_band.keyless_row(
+                context_off, q_inseq, klen, top_left=spec.causal_top_left
+            )
             o = b.select(no_key, zf, b.fmul(b.vec_extract(accs_f[nt], i), recip))
             val = b.cast_f32_to(o, dtype)
             with b.scf_if(b.cmp_lt(q_inseq, qlen)):
@@ -6405,6 +6445,7 @@ def build_gfx942_4warp_gqa(
     arch: str = "gfx942",
 ) -> KernelDef:
     """Emit the gfx942 4-warp GQA D256 paged-attention ``KernelDef``."""
+    _require_4warp_causal(spec)
     from ..common.attention_arch import require_tiled_attention_arch
     from ..common.attention_unified import _GFX942_4WARP_LSE_REFUSAL
 
@@ -6664,51 +6705,21 @@ def build_gfx942_4warp_gqa(
     iters = [("m", ninf), ("l", zf)] + [
         (f"a{nt}", at.zero_acc(b)) for nt in range(NDdim)
     ]
-    context_off = b.sub(klen, qlen)  # prefix in KV cache (qlen!=klen: chunked/decode)
+    # prefix in KV cache (qlen!=klen: chunked/decode); 0 = top-left
+    context_off = diagonal_offset(b, spec.causal_top_left, klen, qlen)
     window = int(spec.sliding_window)  # 0 = causal; >0 = SWA (keep dist < window)
     window_p = rt["sliding_window"]  # the size itself is a kernarg
-    causal_t = b.div(
-        b.add(b.add(context_off, qbase), b.const_i32(TOKBLK + BN - 1)), b.const_i32(BN)
-    )
-    klen_t = b.div(b.add(klen, b.const_i32(BN - 1)), b.const_i32(BN))
-    kvend = b.select(b.cmp_lt(causal_t, klen_t), causal_t, klen_t)
+    # The keep rule of rocke.helpers.attention_band (causal: right_bound 0).
+    attn_band = TiledBand(b, spec.right_bound, window_p if window > 0 else None)
+    kvend = attn_band.diagonal_tile_end(context_off, qbase, TOKBLK, klen, BN)
     # E6: windowed KV-loop start - skip tiles fully before the window (bounded work)
-    if window > 0:
-        _ks = b.sub(b.add(context_off, qbase), window_p)
-        _ks = b.select(b.cmp_gt(_ks, b.const_i32(0)), _ks, b.const_i32(0))
-        kvstart = b.div(_ks, b.const_i32(BN))
-    else:
-        kvstart = b.const_i32(0)
+    kvstart = attn_band.window_tile_start(context_off, qbase, BN)
     # RUN1 (VALU cut): loop-split so fully-interior tiles skip the per-element causal+
-    # window mask entirely. A tile needs NO mask iff for ALL q in the block and key in
-    # [kv*BN,kv*BN+BN): causal(key<=q) AND window(q-key<window) AND varlen(key<klen).
-    q_blk_lo = b.add(context_off, qbase)  # min q_g
-    q_blk_hi = b.add(
-        b.add(context_off, qbase), b.const_i32(TOKBLK - 1)
-    )  # max q_g (TOKBLK query tokens per CTA: 32 folded, 128 unfolded)
-    _cn = b.sub(q_blk_lo, b.const_i32(BN - 1))  # causal-interior: kv*BN+BN-1<=q_blk_lo
-    int_end_c = b.select(
-        b.cmp_lt(_cn, b.const_i32(0)),
-        b.const_i32(0),
-        b.add(b.div(_cn, b.const_i32(BN)), b.const_i32(1)),
+    # window mask entirely: [_a, _bnd) holds the tiles every row of the block (TOKBLK
+    # query tokens per CTA: 32 folded, 128 unfolded) keeps whole.
+    _a, _bnd = attn_band.interior_tile_range(
+        context_off, qbase, TOKBLK, klen, BN, kvstart, kvend
     )
-    int_end_r = b.div(klen, b.const_i32(BN))  # varlen-interior: (kv+1)*BN<=klen
-    int_end = b.select(b.cmp_lt(int_end_c, int_end_r), int_end_c, int_end_r)
-    if window > 0:
-        _sn = b.sub(
-            b.add(q_blk_hi, b.const_i32(1)), window_p
-        )  # window-interior: kv*BN>=q_blk_hi-window+1
-        _cs = b.div(b.add(_sn, b.const_i32(BN - 1)), b.const_i32(BN))  # ceil
-        int_start = b.select(b.cmp_lt(_sn, b.const_i32(0)), kvstart, _cs)
-    else:
-        int_start = kvstart
-
-    def _clamp(x, lo, hi):
-        x = b.select(b.cmp_lt(x, lo), lo, x)
-        return b.select(b.cmp_lt(hi, x), hi, x)
-
-    _a = _clamp(int_start, kvstart, kvend)
-    _bnd = _clamp(int_end, _a, kvend)
 
     def swz(
         row, col
@@ -6855,7 +6866,7 @@ def build_gfx942_4warp_gqa(
                     if _FOLD:
                         # fold: token = qbase + (wq+cc)//FOLD_HEADS
                         # (mask is head-independent)
-                        q_g = b.add(
+                        q_g = attn_band.causal_limit(
                             context_off,
                             b.add(
                                 qbase,
@@ -6863,12 +6874,10 @@ def build_gfx942_4warp_gqa(
                             ),
                         )
                     else:
-                        q_g = b.add(context_off, b.add(qbase, b.add(wq, cc)))
-                    mask_cond = b.lor(b.cmp_gt(key_g, q_g), b.cmp_ge(key_g, klen))
-                    if window > 0:
-                        mask_cond = b.lor(
-                            mask_cond, b.cmp_ge(b.sub(q_g, key_g), window_p)
+                        q_g = attn_band.causal_limit(
+                            context_off, b.add(qbase, b.add(wq, cc))
                         )
+                    mask_cond = attn_band.cell_dropped(key_g, q_g, klen)
                     Sm[kt][i] = b.select(mask_cond, ninf, raw)
                 else:
                     Sm[kt][i] = raw
@@ -7008,7 +7017,11 @@ def build_gfx942_4warp_gqa(
                 oi = b.add(b.mul(b.add(qstart, b.add(wq, c)), hq_p), qhead)
             # A row whose diagonal is left of key 0 (qlen > klen) sees no key:
             # every score was masked, so m/l/acc hold no softmax. Its O is 0.
-            no_key = b.cmp_lt(b.add(context_off, q_inseq), b.const_i32(0))
+            # Top-left (d >= 0) instead empties a row whose window starts past the
+            # last key: d - window + 1 > klen - 1.
+            no_key = attn_band.keyless_row(
+                context_off, q_inseq, klen, top_left=spec.causal_top_left
+            )
             o = b.select(no_key, zf, b.fmul(b.vec_extract(accs_f[nt], i), recip))
             val = b.cast_f32_to(o, dtype)
             with b.scf_if(b.cmp_lt(q_inseq, qlen)):

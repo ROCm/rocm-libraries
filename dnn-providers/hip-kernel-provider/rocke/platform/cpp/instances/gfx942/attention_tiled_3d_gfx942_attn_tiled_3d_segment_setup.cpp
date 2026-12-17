@@ -457,7 +457,12 @@ void rocke_gfx942_attention_tiled_3d_emit_prologue(rocke_gfx942_attention_tiled_
         ctx->q_block_local_idx = rocke_b_sub(B, ctx->q_block_global_idx, ctx->q_block_start_idx);
     }
     ctx->seq_len = rocke_b_global_load_i32(B, ctx->seq_lens, ctx->seq_idx, 0);
-    ctx->context_len = rocke_b_sub(B, ctx->seq_len, ctx->cur_batch_q_len);
+    /* context_len = const_i32(0) if spec.causal_top_left else seq_len - q_len.
+     * Top-left zeroes the diagonal offset itself, so the causal limit, the
+     * KV-loop bound, the sliding window and the ALiBi / qq_bias offsets all
+     * follow it (same as the gfx950 tiled 3D kernel). */
+    ctx->context_len = rocke_attn_diagonal_offset(
+        B, ctx->spec->causal_top_left != 0, ctx->seq_len, ctx->cur_batch_q_len);
 
     /* qb_start_pos = q_block_local_idx * BLOCK_Q (line 352) */
     ctx->qb_start_pos = rocke_b_mul(B, ctx->q_block_local_idx, rocke_b_const_i32(B, BLOCK_Q));
@@ -533,6 +538,9 @@ void rocke_gfx942_attention_tiled_3d_emit_prologue(rocke_gfx942_attention_tiled_
     ctx->rcp_ln2 = rocke_b_const_f32(B, 1.4426950408889634);
     ctx->qk_scale = rocke_b_fmul(B, ctx->scale_p, ctx->rcp_ln2);
     ctx->sw_const = ctx->sliding_window_p;
+    /* A bad right_bound is recorded on the builder (sticky error). */
+    (void)rocke_tiled_band_init(
+        &ctx->band, B, ctx->spec->right_bound, CFG.SLIDING_WINDOW > 0 ? ctx->sw_const : NULL);
     ctx->z8 = rocke_b_zero_vec(B, dtype, 8);
 
     /* ---- Q -> LDS (lines 437-467) ---- */
@@ -540,17 +548,12 @@ void rocke_gfx942_attention_tiled_3d_emit_prologue(rocke_gfx942_attention_tiled_
 
     /* ---- Per-segment tile range (lines 470-477) ---- */
     {
-        rocke_value_t* msp_inner = rocke_b_add(B, ctx->context_len, ctx->qb_start_pos);
-        rocke_value_t* msp_raw
-            = rocke_b_add(B, msp_inner, rocke_b_const_i32(B, CFG.bm1_div_nqk + 1));
-        rocke_value_t* msp_cmp = rocke_b_cmp_lt(B, msp_raw, ctx->seq_len);
-        rocke_value_t* nt_inner;
         rocke_value_t* tile_end_raw_mul_inner;
         rocke_value_t* tile_end_raw;
         rocke_value_t* tile_end_cmp;
-        ctx->max_seq_prefix_len = rocke_b_select(B, msp_cmp, msp_raw, ctx->seq_len);
-        nt_inner = rocke_b_add(B, ctx->max_seq_prefix_len, rocke_b_const_i32(B, T - 1));
-        ctx->num_tiles = rocke_b_div(B, nt_inner, rocke_b_const_i32(B, T));
+        ctx->max_seq_prefix_len = rocke_tiled_band_max_prefix_len(
+            &ctx->band, ctx->context_len, ctx->qb_start_pos, CFG.bm1_div_nqk, ctx->seq_len);
+        ctx->num_tiles = rocke_tiled_band_prefix_tiles(&ctx->band, ctx->max_seq_prefix_len, T);
 
         ctx->tile_start = rocke_b_mul(B, ctx->seg_idx, ctx->tps);
         tile_end_raw_mul_inner = rocke_b_add(B, ctx->seg_idx, rocke_b_const_i32(B, 1));

@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "id": "948543e3-03a7-4ff1-b8bc-50424275b002",
-  "name": "hipkernel:Gfx942AttentionDense kernel ranker (L2, gfx942, tflops)",
+  "id": "c50e154c-f4b4-48cb-9718-b1e9d5c7b32b",
+  "name": "Generated UHD",
   "adapter": "tree_data",
   "features_signature": [
     "$kernel.block_m",
@@ -17,50 +17,67 @@
     "$kernel.use_exp2_fast",
     "$kernel.v_reg_prefetch",
     "$gfx942_attention_dense.causal",
+    "$gfx942_attention_dense.causal_bottom_right",
+    "$gfx942_attention_dense.sliding_window",
+    "$graph.nodes[0].diagonal_alignment",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].left_bound",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].right_bound",
+        -1
+      ]
+    },
     {
       "value_or_default": [
         "$graph.nodes[0].generate_stats",
         false
       ]
     },
-    "$graph.nodes[0].k.data_type",
-    "$graph.nodes[0].k.dims[0]",
-    "$graph.nodes[0].k.dims[1]",
-    "$graph.nodes[0].k.dims[2]",
-    "$graph.nodes[0].k.dims[3]",
-    "$graph.nodes[0].k.numel",
-    "$graph.nodes[0].k.strides[0]",
-    "$graph.nodes[0].k.strides[1]",
-    "$graph.nodes[0].k.strides[2]",
-    "$graph.nodes[0].o.data_type",
-    "$graph.nodes[0].o.dims[0]",
-    "$graph.nodes[0].o.dims[1]",
-    "$graph.nodes[0].o.dims[2]",
-    "$graph.nodes[0].o.dims[3]",
-    "$graph.nodes[0].o.numel",
-    "$graph.nodes[0].o.strides[0]",
-    "$graph.nodes[0].o.strides[1]",
-    "$graph.nodes[0].o.strides[2]",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].flops",
+        -1
+      ]
+    },
     "$graph.nodes[0].q.data_type",
     "$graph.nodes[0].q.dims[0]",
     "$graph.nodes[0].q.dims[1]",
     "$graph.nodes[0].q.dims[2]",
     "$graph.nodes[0].q.dims[3]",
-    "$graph.nodes[0].q.numel",
     "$graph.nodes[0].q.strides[0]",
     "$graph.nodes[0].q.strides[1]",
     "$graph.nodes[0].q.strides[2]",
+    "$graph.nodes[0].k.data_type",
+    "$graph.nodes[0].k.dims[0]",
+    "$graph.nodes[0].k.dims[1]",
+    "$graph.nodes[0].k.dims[2]",
+    "$graph.nodes[0].k.dims[3]",
+    "$graph.nodes[0].k.strides[0]",
+    "$graph.nodes[0].k.strides[1]",
+    "$graph.nodes[0].k.strides[2]",
     "$graph.nodes[0].v.data_type",
     "$graph.nodes[0].v.dims[0]",
     "$graph.nodes[0].v.dims[1]",
     "$graph.nodes[0].v.dims[2]",
     "$graph.nodes[0].v.dims[3]",
-    "$graph.nodes[0].v.numel",
     "$graph.nodes[0].v.strides[0]",
     "$graph.nodes[0].v.strides[1]",
-    "$graph.nodes[0].v.strides[2]"
+    "$graph.nodes[0].v.strides[2]",
+    "$graph.nodes[0].o.data_type",
+    "$graph.nodes[0].o.dims[0]",
+    "$graph.nodes[0].o.dims[1]",
+    "$graph.nodes[0].o.dims[2]",
+    "$graph.nodes[0].o.dims[3]",
+    "$graph.nodes[0].o.strides[0]",
+    "$graph.nodes[0].o.strides[1]",
+    "$graph.nodes[0].o.strides[2]"
   ],
-  "features_hash": "sha256:b939daf2b8502016",
+  "features_hash": "sha256:41498aae761f80b1",
   "trained_against": {
     "ued": {
       "id": "a74a5afb-30c0-41c2-8006-501d2961f808",
@@ -85,10 +102,11 @@
         "proof": "forced",
         "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
         "unproven": [
-          "the model reads 1 feature(s) revision(s) 2-2 changed (graph.flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
+          "the model reads 2 feature(s) revision(s) 2-2 changed (graph.flops, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
         ],
         "reads": [
-          "graph.flops"
+          "graph.flops",
+          "graph.nodes[0].flops"
         ]
       }
     ]
@@ -101,7 +119,7 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "894909cf5a6b4fa827f26aba42a785e2bbf7550ca975b4f8b8eae08dbb8d1c02"
+    "hash": "00d9202327bb434fb299c8fb61d403a07e8e0347c48c281fba8a9713472536b1"
   },
   "categorical_encoding": {
     "$kernel.nonpersist_decode": {

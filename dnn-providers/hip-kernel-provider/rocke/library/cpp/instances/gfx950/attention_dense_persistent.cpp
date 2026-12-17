@@ -4,6 +4,7 @@
 
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
 #include "rocke/helper_rocke.helpers.attention.h"
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
 #include "rocke/instance_attention_dense_strides.h"
@@ -627,13 +628,18 @@ struct Persistent
             return;
         V key0 = OP(mul, tile_idx, c(bn));
         V query = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        rocke_dense_band_t band;
+        if(rocke_dense_band_init(&band, b, p.causal, right, sw) != ROCKE_OK)
+            return;
+        V win_lo = nullptr;
+        V up_tok = nullptr;
         if(s.scalar_mask_key)
         {
+            // Each key is a constant offset from the lane's first key; the lane's
+            // row offset moves into the limits.
             V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
-            V win_lo = lower ? OP(sub, OP(sub, query, c(sw)), lane_row_off) : nullptr;
-            V up_tok = (upper && p.causal)
-                           ? OP(sub, right ? OP(add, query, c(right)) : query, lane_row_off)
-                           : nullptr;
+            rocke_dense_band_lane_score_limits(
+                &band, query, lane_row_off, lower, upper, &win_lo, &up_tok);
             for(int ns = 0; ns < n_sub; ++ns)
             {
                 for(int i = 0; i < 16; ++i)
@@ -641,16 +647,12 @@ struct Persistent
                     const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
                     V ktok = OP(add, key0, c(ns * 32 + elem_off));
                     V& x = scores[ns * 16 + i];
-                    if(upper && p.causal)
-                        x = OP(select, OP(cmp_le, ktok, up_tok), x, neg_inf);
-                    if(lower)
-                        x = OP(select, OP(cmp_gt, ktok, win_lo), x, neg_inf);
+                    x = rocke_dense_band_mask_score(&band, x, ktok, up_tok, win_lo, neg_inf, upper);
                 }
             }
             return;
         }
-        V win_lo = lower ? OP(sub, query, c(sw)) : nullptr;
-        V up_tok = right ? OP(add, query, c(right)) : query;
+        rocke_dense_band_score_limits(&band, query, lower, &win_lo, &up_tok);
         for(int ns = 0; ns < n_sub; ++ns)
         {
             V base = OP(add, key0, c(ns * 32));
@@ -658,10 +660,7 @@ struct Persistent
             {
                 V ktok = OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
                 V& x = scores[ns * 16 + i];
-                if(upper && p.causal)
-                    x = OP(select, OP(cmp_le, ktok, up_tok), x, neg_inf);
-                if(lower)
-                    x = OP(select, OP(cmp_gt, ktok, win_lo), x, neg_inf);
+                x = rocke_dense_band_mask_score(&band, x, ktok, up_tok, win_lo, neg_inf, upper);
             }
         }
     }
@@ -1082,7 +1081,12 @@ struct Persistent
         V d_half = OP(mul, lane_h, c(4));
         V has_key{};
         if(s.emit_lse || (window_empty && runtime))
-            has_key = rocke_dense_row_has_key(b, qtok, skv(), p.causal, 0, sw, right);
+        {
+            rocke_dense_band_t band;
+            if(rocke_dense_band_init(&band, b, p.causal, right, sw) != ROCKE_OK)
+                return;
+            has_key = rocke_dense_band_row_has_key(&band, qtok, skv(), 0, nullptr);
+        }
         if(s.emit_lse)
         {
             V index = OP(add, OP(mul, OP(add, OP(mul, e.bt, hq_count()), e.hq), sq()), qtok);

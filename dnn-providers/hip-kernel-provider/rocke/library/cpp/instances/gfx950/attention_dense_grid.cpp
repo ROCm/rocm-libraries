@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "attention_dense_grid.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/instance_lse_store_internal.h"
 #include <cassert>
 #include <cstring>
@@ -388,8 +389,11 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
     V has_key = nullptr;
     if(spec.emit_lse || (WINDOW_EMPTY && runtime_shape))
     {
-        has_key = rocke_dense_row_has_key(
-            b, qtok, varlen ? seqlen_kv_b : seqlen_kv_p, causal, DIAG_OFF, W, RIGHT);
+        rocke_dense_band_t band;
+        if(rocke_dense_band_init(&band, b, causal, RIGHT, W) != ROCKE_OK)
+            return;
+        has_key = rocke_dense_band_row_has_key(
+            &band, qtok, varlen ? seqlen_kv_b : seqlen_kv_p, DIAG_OFF, nullptr);
         if(USE_BIAS)
             has_key = DENSE_OP(land, has_key, bias_row_live);
     }

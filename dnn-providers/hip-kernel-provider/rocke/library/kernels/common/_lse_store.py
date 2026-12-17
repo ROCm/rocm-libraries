@@ -6,9 +6,9 @@
 Three consumers share the math here (``natural_lse_from_log2_stats``):
 
 * the gfx942 / gfx950 dense prefill kernels: ``lse_store`` emits the optional
-  LSE store, ``dense_row_has_key`` / ``zero_keyless_row`` the empty-row output
-  masking, and ``validate_dense_lse`` is the host-side contract for the
-  caller-owned LSE buffer (a packed varlen launch's offsets are
+  LSE store, ``zero_keyless_row`` the empty-row output masking (keyed by
+  ``DenseBand.row_has_key``), and ``validate_dense_lse`` is the host-side contract
+  for the caller-owned LSE buffer (a packed varlen launch's offsets are
   ``_attention_dense_varlen.validate_varlen_offsets``'s, with or without LSE);
 * the unified split-KV reduce and the unified tiled 2D epilogues (gfx942 /
   gfx950): the same IR helpers emit their LSE store (``reduce_lse_store`` is the
@@ -64,7 +64,6 @@ from ._launch_aliasing import refuse_output_aliasing
 
 __all__ = [
     "LSE_ROWS_PER_LANE",
-    "dense_row_has_key",
     "emit_lse_field",
     "lse_row_value",
     "lse_row_has_mass",
@@ -194,26 +193,6 @@ def reduce_lse_store(
             overall_expsum,
             row_has_mass=lse_row_has_mass(b, overall_expsum),
         )
-
-
-def dense_row_has_key(
-    b, query_row, kv_length, *, causal, diagonal, window, right_bound=0
-):
-    """Key existence is independent of the finite score-mask sentinel.
-
-    ``right_bound`` is the causal lookahead: the last visible key is
-    ``diagonal + query_row + right_bound`` (ignored when not ``causal``).
-    """
-    last_key = b.sub(kv_length, b.const_i32(1))
-    shifted_q = b.add(query_row, b.const_i32(diagonal)) if diagonal else query_row
-    upper_q = b.add(shifted_q, b.const_i32(right_bound)) if right_bound else shifted_q
-    upper = b.smin(last_key, upper_q) if causal else last_key
-    lower = (
-        b.smax(b.const_i32(0), b.sub(shifted_q, b.const_i32(window - 1)))
-        if window
-        else b.const_i32(0)
-    )
-    return b.cmp_le(lower, upper)
 
 
 def zero_keyless_row(b, packed, row_has_key, dtype, width=4):

@@ -99,13 +99,17 @@ def _routed_specs():
 
 def _off_route_specs():
     """Specs the builder admits that dispatch does not route to it today: D128
-    causal (the window == 0 branches of the general body) and no waves_per_eu."""
+    causal (the window == 0 branches of the general body), no waves_per_eu and
+    the top-left mask."""
     base = _tiled_spec_from_problem(_problem(sliding_window=4096), _ARCH)
     return [
         replace(base, sliding_window=0),
         replace(base, sliding_window=0, block_size=64, tile_size=64),
         replace(base, waves_per_eu=None),
         replace(base, num_seqs=0),
+        replace(base, causal_top_left=True),
+        replace(base, causal_top_left=True, block_size=64, tile_size=64),
+        replace(base, causal_top_left=True, sliding_window=0),
     ]
 
 

@@ -176,6 +176,11 @@ class AttentionDenseSpec:
         a causal mask (cross-attention)."""
         return False
 
+    def _supports_bottom_right_keyless_rows(self) -> bool:
+        """Whether this arch's body zeroes the query rows bottom-right causal leaves
+        without a key (``seqlen_q > seqlen_kv``), so it may serve those lengths."""
+        return False
+
     def _band_name_parts(self) -> tuple[str, ...]:
         """Name tokens for band options beyond causal / window (none in the base)."""
         return ()
@@ -206,7 +211,10 @@ class AttentionDenseSpec:
         if self.causal_bottom_right:
             if not self.causal:
                 raise ValueError("causal_bottom_right requires causal=True")
-            if self.seqlen_q > self.seqlen_kv:
+            if (
+                self.seqlen_q > self.seqlen_kv
+                and not self._supports_bottom_right_keyless_rows()
+            ):
                 raise ValueError(
                     "causal_bottom_right requires seqlen_q <= seqlen_kv, got "
                     f"{self.seqlen_q} > {self.seqlen_kv}"

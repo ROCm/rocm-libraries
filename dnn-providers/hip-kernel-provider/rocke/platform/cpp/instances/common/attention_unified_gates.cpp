@@ -111,7 +111,10 @@ static bool reject_mask_on_arch(const rocke_unified_attention_problem_t* p,
                                 char* reason,
                                 size_t reason_cap)
 {
-    if(!rocke_unified_attention_problem_default_mask(p) && !streq(arch, "gfx950"))
+    /* Python: _BAND_KERNEL_ARCHES -- gfx950 and gfx942 tiled kernels implement
+     * the band. */
+    if(!rocke_unified_attention_problem_default_mask(p) && !streq(arch, "gfx950")
+       && !streq(arch, "gfx942"))
     {
         char label[64];
         rocke_attn_unified_mask_label(p, label, sizeof(label));

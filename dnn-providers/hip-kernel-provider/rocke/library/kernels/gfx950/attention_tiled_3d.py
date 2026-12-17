@@ -47,7 +47,8 @@ from kernels.common._attention_strided_kv import (
 from kernels.common._lse_store import emit_lse_field, reduce_lse_store
 from kernels.common.attention_mask_type import (
     band_mask_type,
-    is_unified_band_below_i32_far,
+    check_right_bound,
+    tiled_band_name_parts,
 )
 from kernels.common.attention_split_kv_reduce import (
     REDUCE_THREADS,
@@ -83,6 +84,7 @@ from rocke.helpers.attention import (
     wave64_reduce_sum as _wave64_reduce_sum,
 )
 from rocke.helpers.attention_arch_caps import attn_arch_caps
+from rocke.helpers.attention_band import TiledBand, diagonal_offset
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
 from rocke.helpers.spec import require_annotated_bool_fields
@@ -267,24 +269,16 @@ class UnifiedAttention3DTiledSpec:
             raise ValueError(
                 "strided KV requires fp16/bf16 async loads without paged i64 addressing"
             )
-        if self.right_bound < -1:
-            raise ValueError(
-                f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
-            )
         # Both band bounds stay below I32_FAR so every i32 band term fits: the
-        # right side's _upper_ok (causal_lim + RIGHT) and
-        # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window literal
-        # (dist < sliding_window). Relies on KV lengths < I32_FAR (unchecked).
-        ok, why = is_unified_band_below_i32_far(
-            sliding_window=self.sliding_window, right_bound=self.right_bound
+        # right side's _upper_lim/_upper_ok (causal_lim + RIGHT) and
+        # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window terms.
+        # Relies on KV lengths < I32_FAR (unchecked).
+        check_right_bound(
+            self.right_bound,
+            use_alibi=self.use_alibi,
+            use_qq_bias=self.use_qq_bias,
+            sliding_window=self.sliding_window,
         )
-        if not ok:
-            raise ValueError(why)
-        if self.right_bound != 0 and (self.use_alibi or self.use_qq_bias):
-            raise ValueError(
-                "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
-                "(their offsets are defined on the causal diagonal)"
-            )
         if self.kv_layout == "strided" and self.use_additive_bias:
             raise ValueError("strided KV does not support use_additive_bias")
         if self.kv_storage_dtype is not None and self.kv_storage_dtype != "fp8e4m3":
@@ -415,12 +409,7 @@ class UnifiedAttention3DTiledSpec:
             "kvswz" if self.use_kv_lds_swizzle else "",
             "wpid" if self.use_wave_page_id_load else "",
             "stridedkv" if self.kv_layout == "strided" else "",
-            "tl" if self.causal_top_left else "",
-            (
-                ("rbu" if self.right_bound < 0 else f"rb{self.right_bound}")
-                if self.right_bound != 0
-                else ""
-            ),
+            *tiled_band_name_parts(self.causal_top_left, self.right_bound),
             "lse" if self.emit_lse else "",
         )
 
@@ -640,24 +629,11 @@ def build_unified_attention_3d_tiled(
         q_block_start_idx = b.add(b.div(cu_q_start, b.const_i32(BLOCK_Q)), seq_idx)
         q_block_local_idx = b.sub(q_block_global_idx, q_block_start_idx)
     seq_len = b.global_load_i32(seq_lens, seq_idx)
-    if spec.causal_top_left:
-        context_len = b.const_i32(0)
-    else:
-        context_len = b.sub(seq_len, cur_batch_q_len)
+    context_len = diagonal_offset(b, spec.causal_top_left, seq_len, cur_batch_q_len)
 
-    # Right bound of the band; identical to the causal IR when ``RIGHT == 0``.
+    # Right bound of the band (see the spec field); ``attn_band`` (built with the
+    # window below) emits every limit derived from it.
     RIGHT = spec.right_bound
-
-    def _upper_ok(col_abs, causal_lim):
-        if RIGHT < 0:
-            return None
-        lim = causal_lim if RIGHT == 0 else b.add(causal_lim, b.const_i32(RIGHT))
-        return b.cmp_le(col_abs, lim)
-
-    def _band_row_mask(row_ok, upper_ok, in_prefix):
-        if upper_ok is None:
-            return b.land(row_ok, in_prefix)
-        return b.land(b.land(row_ok, upper_ok), in_prefix)
 
     qb_start_pos = b.mul(q_block_local_idx, b.const_i32(BLOCK_Q))
     with b.scf_if(b.cmp_ge(qb_start_pos, cur_batch_q_len)):
@@ -770,6 +746,10 @@ def build_unified_attention_3d_tiled(
     rcp_ln2 = b.const_f32(1.4426950408889634)
     qk_scale = b.fmul(scale_p, rcp_ln2)
     sw_const = rt["sliding_window"]
+    # The keep rule of rocke.helpers.attention_band: every causal, right-bound and
+    # window limit of this body comes from ``attn_band``; with ``RIGHT == 0`` and no
+    # window it is the pre-existing causal IR.
+    attn_band = TiledBand(b, RIGHT, sw_const if SLIDING_WINDOW > 0 else None)
     z8 = b.zero_vec(dtype, 8)
 
     # ---------------- Q -> LDS ----------------
@@ -804,14 +784,10 @@ def build_unified_attention_3d_tiled(
 
     # ---------------- Per-segment tile range ----------------
     bm1_div_nqk = (BLOCK_M - 1) // NQK
-    if RIGHT < 0:
-        max_seq_prefix_len = seq_len  # no upper bound: every key of the sequence
-    else:
-        msp_raw = b.add(
-            b.add(context_len, qb_start_pos), b.const_i32(bm1_div_nqk + 1 + RIGHT)
-        )
-        max_seq_prefix_len = b.select(b.cmp_lt(msp_raw, seq_len), msp_raw, seq_len)
-    num_tiles = b.div(b.add(max_seq_prefix_len, b.const_i32(T - 1)), b.const_i32(T))
+    max_seq_prefix_len = attn_band.max_prefix_len(
+        context_len, qb_start_pos, bm1_div_nqk, seq_len
+    )
+    num_tiles = attn_band.prefix_tiles(max_seq_prefix_len, T)
 
     # Segment bounds: [seg_idx * tps, min((seg_idx+1)*tps, num_tiles))
     tile_start = b.mul(seg_idx, tps)
@@ -1269,7 +1245,7 @@ def build_unified_attention_3d_tiled(
     row_ok = b.land(b.cmp_lt(qp_r, cur_batch_q_len), b.cmp_lt(qh_r, num_qh_p))
     if VALID_ROWS < spec.block_m:
         row_ok = b.land(row_ok, b.cmp_lt(lane_col, b.const_i32(VALID_ROWS)))
-    causal_lim = b.add(context_len, qp_r)
+    causal_lim = attn_band.causal_limit(context_len, qp_r)
 
     if USE_ALIBI:
         qh_ok = b.cmp_lt(qh_r, num_qh_p)
@@ -1349,12 +1325,9 @@ def build_unified_attention_3d_tiled(
                     b.add(tile_off, b.mul(b.const_i32(n), b.const_i32(16))),
                     tok_in_blk,
                 )
-                causal_ok = _upper_ok(col_abs, causal_lim)
-                in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
-                m_ok = _band_row_mask(row_ok, causal_ok, in_prefix)
-                if SLIDING_WINDOW > 0:
-                    dist = b.sub(causal_lim, col_abs)
-                    m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
+                m_ok = attn_band.cell_mask(
+                    row_ok, col_abs, causal_lim, max_seq_prefix_len
+                )
                 s_raw = b.vec_extract(S_n[n], reg)
                 s_scaled = b.fmul(s_raw, qk_scale)
                 if USE_SOFTCAP:

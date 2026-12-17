@@ -417,7 +417,11 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
         b, rocke_b_div(b, ctx->cu_q_start, rocke_b_const_i32(b, BLOCK_Q)), ctx->seq_idx);
     ctx->q_block_local_idx = rocke_b_sub(b, ctx->q_block_global_idx, ctx->q_block_start_idx);
     ctx->seq_len = rocke_b_global_load_i32(b, ctx->seq_lens, ctx->seq_idx, 0);
-    ctx->context_len = rocke_b_sub(b, ctx->seq_len, ctx->cur_batch_q_len);
+    /* Top-left causal pins context_len = 0 (no sub emitted), so every bound
+     * derived from it (causal limit, KV-loop prefix, sliding window, ALiBi /
+     * qq_bias offsets) follows -- the gfx950 semantics. */
+    ctx->context_len = rocke_attn_diagonal_offset(
+        b, spec->causal_top_left != 0, ctx->seq_len, ctx->cur_batch_q_len);
 
     ctx->qb_start_pos = rocke_b_mul(b, ctx->q_block_local_idx, rocke_b_const_i32(b, BLOCK_Q));
     {
@@ -751,6 +755,13 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     /* sw_const = rt["sliding_window"]. Python binds it once here in the
      * constants block and REUSES it in the tile-bound and mask regions. */
     ctx->sw_const_v = ctx->sliding_window_p;
+    /* The keep rule of rocke.helpers.attention_band (TiledBand). */
+    if(rocke_tiled_band_init(
+           &ctx->band, b, spec->right_bound, ctx->SLIDING_WINDOW > 0 ? ctx->sw_const_v : NULL)
+       != ROCKE_OK)
+    {
+        return false;
+    }
 
     /* ---- acc geometry the epilogue aliases (lines 2142-2143) ---- */
     ctx->ACC_N_TILES = USE_MFMA_32X32 ? (HD / 32) : PV_N_TILES;
@@ -1021,7 +1032,8 @@ void rocke_gfx942_attn2d_emit_licm_hoist(rocke_gfx942_attn2d_build_ctx_t* ctx)
         {
             row_ok = row_ok_inner;
         }
-        rocke_value_t* causal_lim = rocke_b_add(b, ctx->context_len, qp_r);
+        rocke_value_t* causal_lim
+            = rocke_tiled_band_causal_limit(&ctx->band, ctx->context_len, qp_r);
 
         ctx->hoist_in_warp_row[reg] = row;
         ctx->hoist_q_pos[reg] = qp_r;
@@ -1072,7 +1084,8 @@ void rocke_gfx942_attn2d_emit_licm_hoist(rocke_gfx942_attn2d_build_ctx_t* ctx)
             ctx->st_row_ok_hoist = st_ok_inner;
         }
         ctx->st_qp_hoist = st_qp;
-        ctx->st_causal_lim_hoist = rocke_b_add(b, ctx->context_len, st_qp);
+        ctx->st_causal_lim_hoist
+            = rocke_tiled_band_causal_limit(&ctx->band, ctx->context_len, st_qp);
         if(ctx->USE_ALIBI)
         {
             rocke_value_t* st_qh_ok = rocke_b_cmp_lt(b, st_qh, ctx->num_qh_p);

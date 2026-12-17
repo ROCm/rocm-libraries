@@ -955,12 +955,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         EveryEntryLaunchesItsSegmentAndReduceKernels)
     set(_hkp_catalog_tiles_cases_gfx942_dense EveryShippedKernelsTileIsOneTheEngineLaunches
         EveryShippedKernelTakesTheArgumentsTheEngineLaunches
-        EveryShippedKernelReadsItsStridesAsRockeSaysItDoes)
+        EveryShippedKernelReadsItsStridesAsRockeSaysItDoes
+        EveryShippedKernelsBandIsOneTheGraphMatchBinds)
     set(_hkp_catalog_tiles_cases_gfx942_unified_2d
         EveryShippedKernelsGeometryIsOneTheEngineLaunches
         EveryCellShipsItsHeadSizesDefaultGeometry
         EveryCellShipsAProductionStackKernel
-        EveryShippedKernelIsBottomRightCausalWithoutAWindow
+        EveryMaskKindShipsTheSameGeometriesWithoutAWindow
         TheShippedGqaRatioListIsTheCatalogsRatios)
     set(_hkp_model_binding_cases_gfx942_unified_2d
         TheBoundL2TflopsRankerLoads

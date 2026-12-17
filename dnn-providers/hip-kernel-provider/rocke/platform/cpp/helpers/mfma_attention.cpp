@@ -333,6 +333,20 @@ rocke_status_t rocke_mfma_attention_fwd_inner_body(rocke_ir_builder_t* b,
     }
     int wave_size = target->wave_size;
 
+    if(p->band != NULL)
+    {
+        if(wave_size == 32)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "band masking is wave64-only");
+            return ROCKE_ERR_VALUE;
+        }
+        if(p->causal_ctx_offset != NULL)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "band masking takes no causal_ctx_offset");
+            return ROCKE_ERR_VALUE;
+        }
+    }
+
     if(wave_size == 32)
     {
         if(p->use_wider_atom || p->native_fp8_path)
@@ -559,14 +573,28 @@ rocke_status_t rocke_mfma_attention_fwd_inner_body(rocke_ir_builder_t* b,
                 s_r_scaled = p->extra_score_transform(
                     b, s_r_scaled, kt, r, row_q_pos, k_col_pos, p->extra_score_transform_user);
             }
-            s_r_scaled = rocke_apply_attention_mask(b,
-                                                    s_r_scaled,
-                                                    p->mask_mode,
-                                                    k_col_pos,
-                                                    row_q_pos,
-                                                    p->sliding_window,
-                                                    p->causal_ctx_offset,
-                                                    p->mask_neg_inf);
+            if(p->band != NULL)
+            {
+                rocke_value_t* fill
+                    = p->mask_neg_inf != NULL ? p->mask_neg_inf : rocke_b_const_f32(b, -1e30);
+                rocke_value_t* floor;
+                rocke_value_t* upper;
+                rocke_dense_band_score_limits(
+                    p->band, row_q_pos, p->band->window > 0, &floor, &upper);
+                s_r_scaled = rocke_dense_band_mask_score(
+                    p->band, s_r_scaled, k_col_pos, upper, floor, fill, true);
+            }
+            else
+            {
+                s_r_scaled = rocke_apply_attention_mask(b,
+                                                        s_r_scaled,
+                                                        p->mask_mode,
+                                                        k_col_pos,
+                                                        row_q_pos,
+                                                        p->sliding_window,
+                                                        p->causal_ctx_offset,
+                                                        p->mask_neg_inf);
+            }
             if(keep_tile != NULL)
             {
                 s_r_scaled = rocke_b_select(

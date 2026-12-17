@@ -329,6 +329,12 @@ struct AttentionDenseTokens
     /// The sliding window the candidate must have been built with: the number of keys a
     /// query attends, counting the diagonal (the graph's left_bound), or 0 for none.
     std::string_view slidingWindow;
+    /// The keys visible ahead of the top-left diagonal on a causal kernel (the graph's
+    /// right_bound; 0 for plain causal and for a mask without a right bound), and 1 for a
+    /// bottom-right causal kernel at seqlen_q != seqlen_kv. Bound only by an arch that serves
+    /// bands (AttentionDenseArch::servesBands); empty for one that does not.
+    std::string_view rightBound;
+    std::string_view causalBottomRight;
     /// The softmax scale, f32, bound as its bit pattern (BoundTokens carry int64_t).
     std::string_view scaleBits;
     /// The stats output's uid, or ATTENTION_DENSE_NO_STATS. Bound only by an arch that
@@ -380,9 +386,15 @@ struct AttentionDenseArch
                                        int64_t batch,
                                        const std::string& kernelName)
         = nullptr;
-    /// Whether this arch's graph match serves a sliding-window mask. An arch that does not
-    /// declines every windowed mask.
-    bool servesWindows = false;
+    /// Whether this arch's catalog carries the attention bands past causal and unmasked, and
+    /// its KMD the right_bound and causal_bottom_right fields (absent reads as 0): causal
+    /// sliding windows, left-only (non-causal) windows, a causal right bound (lookahead, with
+    /// or without a window) and bottom-right causal at seqlen_q != seqlen_kv, whose kernel
+    /// zeroes the rows that see no key at seqlen_q > seqlen_kv (LSE -inf). Its graph match
+    /// binds the band (tokens.rightBound, tokens.causalBottomRight) and its kernel match
+    /// compares it. An arch that does not declines every windowed band, every right bound
+    /// other than 0 and bottom-right causal at unequal lengths.
+    bool servesBands = false;
     /// Whether a candidate writes the softmax statistics (LSE) through a trailing lse_ptr,
     /// read from a KMD field only that arch's manifest declares; nullopt for a record
     /// without a valid value. nullptr for an arch whose catalog has no LSE kernel: its
@@ -485,11 +497,6 @@ struct AttentionDenseArch
         return nullptr;
     }
 
-    constexpr bool servesSlidingWindow() const
-    {
-        return servesWindows;
-    }
-
     constexpr bool servesBias() const
     {
         return candidateAddsBias != nullptr;
@@ -515,9 +522,10 @@ struct AttentionDenseArch
     /// (candidateReadsStrides), and a named current contract whose kernels take the strides
     /// and no bias: the graph match admits strided layouts on every arch, so a current
     /// contract without the strides would launch a strided plan as a packed one. No two
-    /// contracts share a name, so a saved name selects exactly one. A served stats output has
-    /// its token spelled. A bias hook and a bias contract come together, with all five bias
-    /// tokens spelled and a bias contract whose kernels take the strides and the bias. A hook
+    /// contracts share a name, so a saved name selects exactly one. A served stats output and
+    /// served bands have their tokens spelled. A bias hook and a bias contract come together,
+    /// with all five bias tokens spelled and a bias contract whose kernels take the strides and
+    /// the bias. A hook
     /// without its contract would otherwise prepare under an empty name and the default
     /// RUNTIME_HEAD_COUNTS (10 arguments); a contract without its hook would never be
     /// reached. Each engine static_asserts it on its descriptor.
@@ -529,6 +537,10 @@ struct AttentionDenseArch
             return false;
         }
         if(servesStats() && tokens.stats.empty())
+        {
+            return false;
+        }
+        if(servesBands && (tokens.rightBound.empty() || tokens.causalBottomRight.empty()))
         {
             return false;
         }

@@ -807,14 +807,17 @@ rocke_for_t rocke_gfx942_attn2d_drive_kv_loop(rocke_gfx942_attn2d_build_ctx_t* c
     if(!cmps)
         return rocke__run_kv_phase(ctx, ctx->tile_start, ctx->tile_end, iargs, "kv_tile", false);
 
-    /* Tiles below split hold only keys <= the block's minimum causal limit
-     * (context_len + qb_start_pos), so the mask there is a no-op. */
-    rocke_value_t* min_causal_lim = rocke_b_add(B, ctx->context_len, ctx->qb_start_pos);
-    rocke_value_t* split_raw = rocke_b_div(B, min_causal_lim, rocke_b_const_i32(B, ctx->T));
-    rocke_value_t* split_lo = rocke_b_cmp_lt(B, split_raw, ctx->tile_start);
-    rocke_value_t* split = rocke_b_select(B, split_lo, ctx->tile_start, split_raw);
-    rocke_value_t* split_hi = rocke_b_cmp_lt(B, ctx->tile_end, split);
-    split = rocke_b_select(B, split_hi, ctx->tile_end, split);
+    /* Tiles below split hold only keys every row of the block keeps (the
+     * band's conservative split; off the default band it is also clipped by
+     * the prefix), so the mask there is a no-op. */
+    rocke_value_t* split = rocke_tiled_band_diagonal_tile_split(&ctx->band,
+                                                                ctx->context_len,
+                                                                ctx->qb_start_pos,
+                                                                ctx->max_seq_prefix_len_v,
+                                                                ctx->T,
+                                                                ctx->tile_start,
+                                                                ctx->tile_end,
+                                                                ctx->spec->causal_top_left != 0);
 
     /* Both loops lower into one LLVM function, so the first phase's phi names
      * take a "u" suffix to stay unique. */

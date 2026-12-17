@@ -52,6 +52,17 @@ def _spec(idx: int) -> FmhaMfmaSpec:
             shape=shape, dtype="f16", mask_mode="none", sliding_window=0, scale_log2=0.0
         )
         return FmhaMfmaSpec(common=common, seqlen_q=128, seqlen_k=512)
+    if idx == 5:
+        # Left-only window with keyless rows (q >= 31): the -inf fill path.
+        shape = FmhaShape(head_size=64, num_query_heads=2, num_kv_heads=2)
+        common = FmhaCommonSpec(
+            shape=shape,
+            dtype="f16",
+            mask_mode="sliding_window",
+            sliding_window=16,
+            scale_log2=0.0,
+        )
+        return FmhaMfmaSpec(common=common, seqlen_q=64, seqlen_k=16)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -59,7 +70,7 @@ def main() -> int:
     return run_emit(
         _spec,
         build_fmha_fwd_mfma,
-        usage="usage: fmha_mfma_emit.py <config_index 0..4>\n",
+        usage="usage: fmha_mfma_emit.py <config_index 0..5>\n",
     )
 
 

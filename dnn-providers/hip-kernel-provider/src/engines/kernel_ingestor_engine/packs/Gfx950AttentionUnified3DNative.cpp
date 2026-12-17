@@ -117,7 +117,7 @@ constexpr std::string_view V_TOKEN = "gfx950_attention_unified_3d.v.uid";
 constexpr std::string_view O_TOKEN = "gfx950_attention_unified_3d.o.uid";
 /// The mask kind graphMatches derived (a MaskType value), so kernelMatches does not re-derive it.
 constexpr std::string_view MASK_TOKEN = "gfx950_attention_unified_3d.mask_type";
-/// The sliding window the candidate must have been built with. Always 0: maskTypeFor
+/// The sliding window the candidate must have been built with. Always 0: maskFor
 /// declines every left bound, so no graph that reaches the bind asks for a window.
 constexpr std::string_view SLIDING_WINDOW_TOKEN = "gfx950_attention_unified_3d.sliding_window";
 /// The softmax scale, f32, bound as its bit pattern (BoundTokens carry int64_t).
