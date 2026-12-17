@@ -116,6 +116,8 @@ public:
     virtual std::vector<int64_t>
         getApplicableEngineIds(hipdnnEnginePluginHandle_t handle,
                                const hipdnnPluginConstData_t* opGraph) const;
+    static void validateApplicableEngineIds(const std::vector<int64_t>& engineIds,
+                                            const std::vector<int64_t>& allEngineIds);
     virtual void getEngineDetails(hipdnnEnginePluginHandle_t handle,
                                   int64_t engineId,
                                   const hipdnnPluginConstData_t* opGraph,
