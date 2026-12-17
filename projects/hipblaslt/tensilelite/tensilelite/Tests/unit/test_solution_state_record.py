@@ -37,15 +37,19 @@ import contextlib
 import io
 import json
 import copy
+import pickle
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from solution_state_fixtures import fixtures, records_dir
 from solution_state_fixtures import state as derived_state
-from tensilelite.Common import state
+from tensilelite.Common import IsaVersion, state
 from tensilelite.Common.DataType import DataType
+from tensilelite.Common.GlobalParameters import globalParameters
 from tensilelite.Contractions import Solution
+from tensilelite.SolutionStructs.Solution import Solution as OriginalSolution
 
 pytestmark = pytest.mark.unit
 
@@ -530,6 +534,154 @@ def test_predicate_fast_dispatch_preserves_dynamic_errors_and_order():
     assert tp.value[1].tag == "LaunchLimits"
     with pytest.raises(TypeError):
         Contractions.TaskPredicate.FromOriginalState(dict(derived, _WorkspaceSizePerElemC=None), pt)
+
+
+@pytest.fixture
+def refresh_generator(monkeypatch):
+    config = derived_state("gfx942-streamk-atomic-gsu")
+    config.update(WorkAssignment="DynamicWorkQueue", StreamKAtomic=0, GlobalSplitU=1)
+    isa = IsaVersion(*config["ISA"])
+    assembler = SimpleNamespace(code_object_version="5", rocm_version=None)
+    isa_info = {isa: SimpleNamespace(asmCaps={"SupportedISA": True, "HasSAtomic": True})}
+    monkeypatch.setitem(globalParameters, "PrintLDSLayout", False)
+
+    def construct(state, print_rejections=False):
+        return OriginalSolution(
+            state, False, print_rejections, False, assembler, isa_info, "logic/x.yaml"
+        )
+
+    generator = construct(config)
+    assert generator["Valid"] is True
+    return generator, construct
+
+
+def test_refresh_matches_reconstruction_after_record_creation(refresh_generator, capsys):
+    generator, construct = refresh_generator
+    before = generator.getAttributes()
+    support = before["InternalSupportParams"]
+    devices = before["DeviceNames"]
+    before.update(
+        PrefetchGlobalReadA=0,
+        PrefetchGlobalReadB=0,
+        PostLoopStoreInNll=True,
+        AssertSizeEqual={0: 64},
+        AssertSizeGreaterThan={1: 32},
+        AssertSizeLessThan={3: 256},
+        AssertAnySizeLessThan={0: 128, 1: 128},
+        AssertTensorBytesLessThan=1048576,
+        BatchSizeEqual=1,
+    )
+    support["SupportStreamKArrivalFixup"] = False
+    support["SupportStreamKDynamicUnevenParts"] = False
+    generator._name = "cached name"
+    Solution.RecordFromOriginalState(before, generator.srcName)
+    capsys.readouterr()
+
+    expected = construct(copy.deepcopy(before), print_rejections=True)
+    expected_output = capsys.readouterr().out
+    assert generator.tryRefreshForLibrary(True) is True
+    assert capsys.readouterr().out == expected_output
+    assert "equal pair (0, 0)" in expected_output
+    assert generator._name is None
+    assert generator.getAttributes() is not before
+    assert generator["InternalSupportParams"] is not support
+    assert generator["DeviceNames"] is not devices
+    assert generator["PostLoopStoreInNll"] is False
+    assert generator["InternalSupportParams"]["SupportStreamKArrivalFixup"] is True
+    assert generator["InternalSupportParams"]["SupportStreamKDynamicUnevenParts"] is True
+    assert pickle.dumps(generator.getAttributes()) == pickle.dumps(expected.getAttributes())
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("KernelLanguage", "Source"),
+        ("Valid", False),
+        ("AssignedDerivedParameters", False),
+        ("AssignedProblemIndependentDerivedParameters", 1),
+        ("NoReject", True),
+        ("CustomKernel", {"name": "handwritten"}),
+        ("CustomKernel", {"name": "generated", "generated": True}),
+        ("CustomKernelName", "legacy"),
+        ("CustomKernelSizePredicate", [{"tag": "SizeEqual", "index": 0, "value": 64}]),
+        ("StreamK", 4),
+        ("_PersistentLoop", 1),
+        ("InternalSupportParams", {}),
+    ],
+)
+def test_ineligible_refresh_preserves_generator(refresh_generator, key, value, capsys):
+    generator, _ = refresh_generator
+    generator[key] = value
+    generator._name = "cached name"
+    before = generator.getAttributes()
+    snapshot = pickle.dumps(before)
+    capsys.readouterr()
+
+    assert generator.tryRefreshForLibrary(True) is False
+    assert generator.getAttributes() is before
+    assert pickle.dumps(before) == snapshot
+    assert generator._name == "cached name"
+    assert capsys.readouterr().out == ""
+
+
+def test_ineligible_refresh_preserves_legacy_argument_layout(refresh_generator):
+    generator, _ = refresh_generator
+    before = generator.getAttributes()
+    generator["WorkAssignment"] = "StaticGrid"
+    generator["TileProcessingStrategy"] = "DataParallel"
+    generator["InternalSupportParams"]["KernArgsVersion"] = 2
+    snapshot = pickle.dumps(before)
+
+    assert generator.tryRefreshForLibrary(False) is False
+    assert generator.getAttributes() is before
+    assert pickle.dumps(before) == snapshot
+
+
+def test_refresh_propagates_normalization_error(refresh_generator):
+    generator, construct = refresh_generator
+    generator["TileProcessingStrategy"] = "invalid"
+    before = generator.getAttributes()
+    snapshot = pickle.dumps(before)
+
+    with pytest.raises(ValueError, match="TileProcessingStrategy must be") as expected:
+        construct(copy.deepcopy(before))
+    with pytest.raises(expected.type) as actual:
+        generator.tryRefreshForLibrary(False)
+    assert str(actual.value) == str(expected.value)
+    assert generator.getAttributes() is before
+    assert pickle.dumps(before) == snapshot
+
+
+def test_refresh_preserves_rejection_diagnostic(refresh_generator, capsys):
+    generator, construct = refresh_generator
+    before = generator.getAttributes()
+    before.update(PrefetchGlobalReadA=1, SolutionIndex=-1)
+    capsys.readouterr()
+
+    expected = construct(copy.deepcopy(before), print_rejections=True)
+    expected_output = capsys.readouterr().out
+    assert generator.tryRefreshForLibrary(True) is True
+    assert capsys.readouterr().out == expected_output
+    assert "must both be set or both omitted" in expected_output
+    assert generator["Valid"] is expected["Valid"] is False
+    assert before["Valid"] is True
+
+
+def test_refresh_propagates_indexed_rejection(refresh_generator, capsys):
+    generator, construct = refresh_generator
+    before = generator.getAttributes()
+    before.update(PrefetchGlobalReadA=1, SolutionIndex=17)
+    capsys.readouterr()
+
+    with pytest.raises(Exception, match="Any rejection of a LibraryLogic is not expected") as expected:
+        construct(copy.deepcopy(before), print_rejections=True)
+    expected_output = capsys.readouterr().out
+    with pytest.raises(expected.type) as actual:
+        generator.tryRefreshForLibrary(True)
+    assert str(actual.value) == str(expected.value)
+    assert capsys.readouterr().out == expected_output
+    assert generator.getAttributes() is before
+    assert before["Valid"] is True
 
 
 def write_fixture(name):

@@ -78,7 +78,7 @@ _DEFAULT_GET_KERNEL_COMPILE_KEY = getKernelCompileKey
 _DEFAULT_GET_KERNEL_NAME_MIN = getKernelNameMin
 _DEFAULT_GET_KERNEL_FILE_BASE = getKernelFileBase
 from ..SolutionStructs import CompactSolution as _compact
-from ..SolutionStructs.CompactSolution import CompactSolution, compactLibrarySolutions, hydrateSolution
+from ..SolutionStructs.CompactSolution import CompactSolution, hydrateSolution
 
 from ..CustomYamlLoader import load_logic_gfx_arch, archMatch
 from ..KernelHelperNaming import kernelObjectNameCallables, initHelperKernelObjects
@@ -117,18 +117,10 @@ from ..logic.valid_corpus_consistency import (
 from .parse_arguments import parseArguments
 
 
-def _parseLogicFileForLibrary(*args) -> LibraryIO.LibraryLogic:
-    """parseLibraryLogicFile() minus the fields TensileCreateLibrary discards.
-
-    Worker results are pickled back to this process, and the dropped solution
-    list and raw exact logic are about 40% of that volume.
-    """
-    logic = LibraryIO.LibraryLogic._make(LibraryIO.parseLibraryLogicFile(*args))
-    if isinstance(logic.library, MasterSolutionLibrary):
-        # Compact before returning to the parent so it retains only the summary
-        # and compressed generator state. splitGSU is the third positional argument.
-        compactLibrarySolutions(logic.library, args[2], kernelObjectNameCallables())
-    return logic._replace(solutions=None, exactLogic=None)
+def _parseLogicFileForLibrary(filename, *args) -> LibraryIO.LibraryLogic:
+    return LibraryIO.parseLibraryLogicData(
+        LibraryIO.read(filename, True), filename, *args, compactWith=kernelObjectNameCallables()
+    )
 
 
 def _parseAndValidateLogicFileForLibrary(
@@ -156,21 +148,18 @@ def _parseAndValidateLogicFileForLibrary(
     keep, total, _, chip_id_failures, _ = validation
     if (total - keep) > 0 or chip_id_failures > 0:
         return None, validation
-    logic = LibraryIO.LibraryLogic._make(
-        LibraryIO.parseLibraryLogicData(
-            rawData,
-            filename,
-            assembler,
-            splitGSU,
-            printSolutionRejectionReason,
-            printIndexAssignmentInfo,
-            isaInfoMap,
-            lazyLibraryLoading,
-        )
+    logic = LibraryIO.parseLibraryLogicData(
+        rawData,
+        filename,
+        assembler,
+        splitGSU,
+        printSolutionRejectionReason,
+        printIndexAssignmentInfo,
+        isaInfoMap,
+        lazyLibraryLoading,
+        compactWith=kernelObjectNameCallables(),
     )
-    if isinstance(logic.library, MasterSolutionLibrary):
-        compactLibrarySolutions(logic.library, splitGSU, kernelObjectNameCallables())
-    return logic._replace(solutions=None, exactLogic=None), validation
+    return logic, validation
 
 
 def libraryRoot(outputPath: Union[str, Path]) -> Path:

@@ -25,7 +25,7 @@
 from .CustomKernels import getCustomKernelConfig, readCustomKernelConfig
 from .ExecutionPolicy import normalize_execution_policy_with_defaults
 from rocisa.enum import DataTypeEnum
-from . import SolutionLibrary
+from . import Contractions, SolutionLibrary
 from .CustomYamlLoader import load_yaml_stream
 from . import __version__
 from .Common import printExit, printWarning, print2, \
@@ -33,12 +33,13 @@ from .Common import printExit, printWarning, print2, \
 from .Common.TimingInstrumentation import timing_context
 from .Common.Architectures import gfxToIsa
 from .SolutionStructs import Solution, ProblemSizes
+from .SolutionStructs.CompactSolution import compactLibrarySolutions
 from .SolutionStructs.Solution import getTypeMismatchCollector, resetTypeMismatchCollector
 from .SolutionStructs.Problem import ProblemType, problemTypeToEnum
 from .Utilities import BinaryLibraryIO
 
 from typing import IO, NamedTuple, List, Dict, Optional, Any, Union
-from .Common.GlobalParameters import defaultSolution
+from .Common.GlobalParameters import defaultSolution, globalParameters
 from .SolutionStructs.Solution import BiasTypeArgs, ActivationArgs, GateTypeArgs
 from copy import deepcopy
 import io
@@ -565,8 +566,8 @@ class LibraryLogic(NamedTuple):
     schedule: str
     architecture: str
     problemType: ProblemType
-    solutions: list
-    exactLogic: list
+    solutions: Optional[list]
+    exactLogic: Optional[list]
     library: SolutionLibrary.MasterSolutionLibrary
     typeMismatches: dict = {}
 
@@ -879,6 +880,19 @@ def _problemTypeForCustomKernel(problemType, features, printIndexAssignmentInfo,
     return problemType if restricted.state == problemType.state else restricted
 
 
+class _BuildSolution:
+    """Build runtime records from generators owned by a create-library worker."""
+
+    @staticmethod
+    def FromSolutionStruct(solution, splitGSU, printSolutionRejectionReason,
+                           printIndexAssignmentInfo, assembler, isaInfoMap):
+        return Contractions.Solution.FromOriginalState(
+            solution._state, splitGSU, printSolutionRejectionReason,
+            printIndexAssignmentInfo, assembler, isaInfoMap, solution.srcName,
+            raiseProblemTypeOnTypeMismatch=False, _ownedSolution=solution,
+        )
+
+
 def parseLibraryLogicData(
         data,
         srcFile,
@@ -887,9 +901,16 @@ def parseLibraryLogicData(
         printSolutionRejectionReason: bool,
         printIndexAssignmentInfo: bool,
         isaInfoMap: Dict[str, IsaInfo],
-        lazyLibraryLoading: bool
+        lazyLibraryLoading: bool,
+        *,
+        compactWith=None,
     ):
-    """Parses the data of a library logic file."""
+    """Parse one logic document, normally retaining its editable generators.
+
+    Passing helper naming callables in compactWith requests a compact build
+    result. The library then owns its generators and the raw matching table
+    and editable generator list are omitted from the returned tuple.
+    """
     # Reset the type mismatch collector at the start to capture all type
     # mismatches from both ProblemType and Solution constructors
     resetTypeMismatchCollector()
@@ -1028,6 +1049,10 @@ def parseLibraryLogicData(
     solutions = [s for s in allSolutions if s is not None]
     typeMismatches = getTypeMismatchCollector()
 
+    # Preserve all constructor diagnostics when the caller requests tracing
+    # or a solution in this file reported a type mismatch.
+    transfer = (compactWith is not None and not typeMismatches
+                and not printIndexAssignmentInfo and not globalParameters["PrintLDSLayout"])
     newLibrary, _ = SolutionLibrary.MasterSolutionLibrary.FromOriginalState(
         data,
         solutions,
@@ -1037,11 +1062,18 @@ def parseLibraryLogicData(
         assembler,
         isaInfoMap,
         lazyLibraryLoading,
-        logicFile=srcFile
+        logicFile=srcFile,
+        solutionClass=_BuildSolution if transfer else Contractions.Solution,
     )
 
-    return LibraryLogic(data["ScheduleName"], data["ArchitectureName"], problemType, solutions, \
-            data.get("ExactLogic"), newLibrary, typeMismatches)
+    exactLogic = data.get("ExactLogic")
+    if compactWith is not None:
+        # Runtime records can borrow lists from transferred generators.
+        # Compact now so edits after hydration cannot change a runtime record.
+        compactLibrarySolutions(newLibrary, splitGSU, compactWith)
+        solutions = exactLogic = None
+    return LibraryLogic(data["ScheduleName"], data["ArchitectureName"], problemType,
+                        solutions, exactLogic, newLibrary, typeMismatches)
 
 
 def parseLibraryLogicList(data, srcFile="?"):

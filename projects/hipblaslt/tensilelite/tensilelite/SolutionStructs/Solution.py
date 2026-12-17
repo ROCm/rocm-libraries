@@ -1295,6 +1295,64 @@ class Solution(collections.abc.Mapping):
         and not isHandwrittenCustomKernel and "LdsNumBytes" in self._state):
       print(format_lds_layout(self._state, str(self)), flush=True)
 
+  def tryRefreshForLibrary(self, printSolutionRejectionReason: bool) -> bool:
+    """Refresh a parse-owned generator after its runtime record has been built.
+
+    The caller guarantees a matching toolchain and splitGSU, a type-clean file,
+    and disabled index and LDS tracing. A False result leaves the generator
+    available for ordinary reconstruction.
+    """
+    state = self._state
+    if (state.get("Valid") is not True
+        or state.get("AssignedDerivedParameters") is not True
+        or state.get("AssignedProblemIndependentDerivedParameters") is not True
+        or state.get("NoReject", False) is not False
+        or state.get("KernelLanguage") != "Assembly"
+        or "CustomKernel" in state
+        or state.get("CustomKernelName", "") != ""
+        or "CustomKernelSizePredicate" in state
+        or "_ExplicitExecutionPolicyKeys" in state):
+      return False
+
+    # ProblemType warns on every construction for this combination, including
+    # when the input is an already normalized problem.
+    problem = state["ProblemType"]
+    if problem["Gradient"] and not problem["UseBias"] and problem["ActivationType"] == "none":
+      return False
+
+    support = state.get("InternalSupportParams")
+    if type(support) is not dict or tuple(support) != tuple(defaultInternalSupportParams):
+      return False
+    refreshed = normalize_execution_policy(state)
+    if refreshed != state:
+      return False
+
+    # The normalizer can rewrite these fields to equal values of different
+    # types (for example False to 0). Derivation flags are already exact bools.
+    if any(type(refreshed.get(key)) is not type(state.get(key)) for key in (
+        "WorkAssignment", "_PersistentLoop", "StreamKAtomic", "StreamKFixupTreeReduction",
+        "DebugStreamK", "PrefetchAcrossPersistent", "ReuseAcrossPersistent",
+        "DebugPersistentKernelLoopForever", "PersistentXCCMapping", "WorkQueueStealing",
+    )):
+      return False
+    refreshedSupport = refreshed["InternalSupportParams"]
+    if any(
+        type(support[key]) is not type(default)
+        or type(refreshedSupport[key]) is not type(default)
+        for key, default in defaultInternalSupportParams.items()
+    ):
+      return False
+
+    if "DeviceNames" in refreshed:
+      refreshed["DeviceNames"] = copy.deepcopy(refreshed["DeviceNames"])
+    Solution.assignDerivedParameters(
+      refreshed, self.splitGSU, printSolutionRejectionReason, False,
+      self.isaInfoMap, self.assembler.rocm_version,
+    )
+    self._state = refreshed
+    self._name = None
+    return True
+
   # these keys are copied from ProblemType to internal that may be overridden
   InternalKeys = ["UseSgprForGRO","VectorStore"]
 

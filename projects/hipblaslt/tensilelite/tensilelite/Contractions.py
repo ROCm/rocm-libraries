@@ -1321,20 +1321,23 @@ class Solution:
             deviceInfo=None,
             *,
             raiseProblemTypeOnTypeMismatch: bool = True,
+            _ownedSolution=None,
         ):
+        # Record creation may draw a UID and normalize fields in d. Even if
+        # the generator needs rebuilding, keep this exact record.
         rv = cls.RecordFromOriginalState(d, srcName, deviceInfo)
-        rv.originalSolution = OriginalSolution(
-                                  d,
-                                  splitGSU,
-                                  printSolutionRejectionReason,
-                                  printIndexAssignmentInfo,
-                                  assembler,
-                                  isaInfoMap,
-                                  srcName,
-                                  raiseProblemTypeOnTypeMismatch=raiseProblemTypeOnTypeMismatch,
-                              )
         rv.srcName = srcName
-
+        if (type(_ownedSolution) is OriginalSolution and _ownedSolution._state is d
+                and _ownedSolution.splitGSU == splitGSU and _ownedSolution.assembler is assembler
+                and _ownedSolution.isaInfoMap is isaInfoMap
+                and _ownedSolution.tryRefreshForLibrary(printSolutionRejectionReason)):
+            rv.originalSolution = _ownedSolution
+        else:
+            rv.originalSolution = OriginalSolution(
+                d, splitGSU, printSolutionRejectionReason, printIndexAssignmentInfo,
+                assembler, isaInfoMap, srcName,
+                raiseProblemTypeOnTypeMismatch=raiseProblemTypeOnTypeMismatch,
+            )
         return rv
 
     @classmethod
