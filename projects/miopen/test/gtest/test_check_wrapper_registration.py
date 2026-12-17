@@ -39,26 +39,37 @@ CHECKS = (
 
 def wrapper_registered(drop=(), relabel=None, gpu_labels=(), include_check_entry=False):
     """Return {entry name: labels} for the dedicated bin/MIOpenWrapper/ registration."""
+    wrapper = registration.WRAPPER_LABEL
     entries = {
-        f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite": {"quick", "smoke"},
-        f"{registration.WRAPPER_PARITY_PREFIX}_standard_suite": {"standard", "pr"},
+        f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite": {
+            "quick",
+            "smoke",
+            wrapper,
+        },
+        f"{registration.WRAPPER_PARITY_PREFIX}_standard_suite": {
+            "standard",
+            "pr",
+            wrapper,
+        },
         f"{registration.WRAPPER_PARITY_PREFIX}_comprehensive_suite": {
             "comprehensive",
             "nightly",
+            wrapper,
         },
         f"{registration.WRAPPER_PARITY_PREFIX}_full_suite": {
             "full",
             "weekly",
             "all",
+            wrapper,
             registration.PARITY_ONLY_LABEL,
         },
     }
     if include_check_entry:
         entries[registration.WRAPPER_PARITY_PREFIX] = set()
     for check in CHECKS:
-        entries[check] = set(TIERS)
+        entries[check] = set(TIERS) | {wrapper}
         for label in gpu_labels:
-            entries[f"{check}_{label}"] = {*TIERS, label}
+            entries[f"{check}_{label}"] = set(TIERS) | {wrapper, label}
     for name in drop:
         del entries[name]
     entries.update(relabel or {})
@@ -66,8 +77,10 @@ def wrapper_registered(drop=(), relabel=None, gpu_labels=(), include_check_entry
 
 
 def registered(drop=(), relabel=None, tiers=TIERS):
-    """Return {entry name: labels} as a correct registration, then damaged."""
+    """Return {entry name: labels} for a legacy bridge registration, then damaged."""
     entries = {registration.PARITY: {registration.PARITY_ONLY_LABEL, *tiers}}
+    for label in GPU_LABELS:
+        entries[f"{registration.PARITY}_{label}"] = {*tiers, label}
     for check in CHECKS:
         entries[check] = set(tiers)
         for label in GPU_LABELS:
@@ -169,6 +182,38 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn(registration.PARITY, found[0])
 
+    def test_legacy_per_arch_parity_entries_are_verified(self):
+        parity_arch = f"{registration.PARITY}_ex_gpu_gfx950"
+        found_missing = self.problems(registered(drop=[parity_arch]))
+        self.assertEqual(
+            found_missing, [f"build tree: {parity_arch} is not registered"]
+        )
+
+        found_bad = self.problems(
+            registered(
+                relabel={
+                    parity_arch: {
+                        *TIERS,
+                        "ex_gpu_gfx950",
+                        registration.PARITY_ONLY_LABEL,
+                    }
+                }
+            )
+        )
+        self.assertEqual(len(found_bad), 1)
+        self.assertIn(f"{parity_arch} has labels", found_bad[0])
+
+        extra = registered()
+        extra[f"{registration.PARITY}_ex_gpu_gfx1201"] = {*TIERS, "ex_gpu_gfx1201"}
+        found_extra = self.problems(extra)
+        self.assertEqual(
+            found_extra,
+            [
+                f"build tree: {registration.PARITY}_ex_gpu_gfx1201 is registered "
+                "but no given label asks for it"
+            ],
+        )
+
     def test_a_missing_parity_entry_says_which_configure_registers_it(self):
         found = self.problems(registered(drop=[registration.PARITY]))
         self.assertIn("MIOPEN_TEST_DISCRETE=OFF", found[0])
@@ -253,9 +298,13 @@ class LoadersTest(unittest.TestCase):
 
     def test_a_check_entry_added_twice_is_reported(self):
         text = as_packaged_list(registered())
-        text += "add_test(wrapper_abi_check_ex_gpu_gfx950 python3 x.py)\n"
+        text += (
+            "add_test(wrapper_abi_check_ex_gpu_gfx950 python3 x.py)\n"
+            f"add_test({registration.PARITY}_ex_gpu_gfx950 python3 dup.py)\n"
+        )
         self.assertEqual(
-            registration.repeated_entries(text), ["wrapper_abi_check_ex_gpu_gfx950"]
+            registration.repeated_entries(text),
+            [f"{registration.PARITY}_ex_gpu_gfx950", "wrapper_abi_check_ex_gpu_gfx950"],
         )
 
     def test_a_mislabelled_copy_ahead_of_the_right_entry_is_not_hidden(self):
@@ -276,7 +325,10 @@ class LoadersTest(unittest.TestCase):
 
     def test_other_entries_added_twice_are_not_this_checks_concern(self):
         text = as_packaged_list(registered())
-        text += f"add_test({registration.PARITY} python3 x.py)\n"
+        text += (
+            "add_test(miopen_gtest_quick_suite python3 x.py)\n"
+            "add_test(miopen_gtest_quick_suite python3 y.py)\n"
+        )
         self.assertEqual(registration.repeated_entries(text), [])
 
 
@@ -331,7 +383,13 @@ class WrapperProblemsTest(unittest.TestCase):
         name = f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite"
         found = registration.wrapper_problems(
             wrapper_registered(
-                relabel={name: {"quick", registration.PARITY_ONLY_LABEL}}
+                relabel={
+                    name: {
+                        "quick",
+                        registration.WRAPPER_LABEL,
+                        registration.PARITY_ONLY_LABEL,
+                    }
+                }
             ),
             [],
             "wrapper",
@@ -342,7 +400,9 @@ class WrapperProblemsTest(unittest.TestCase):
     def test_full_parity_suite_must_carry_forwarding_parity_label(self):
         name = f"{registration.WRAPPER_PARITY_PREFIX}_full_suite"
         found = registration.wrapper_problems(
-            wrapper_registered(relabel={name: {"full"}}), [], "wrapper"
+            wrapper_registered(relabel={name: {"full", registration.WRAPPER_LABEL}}),
+            [],
+            "wrapper",
         )
         self.assertEqual(len(found), 1)
         self.assertIn("missing 'forwarding_parity'", found[0])
@@ -364,10 +424,22 @@ class WrapperProblemsTest(unittest.TestCase):
     def test_cross_tier_label_pollution_on_parity_suite_is_reported(self):
         name = f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite"
         found = registration.wrapper_problems(
-            wrapper_registered(relabel={name: {"quick", "standard"}}), [], "wrapper"
+            wrapper_registered(
+                relabel={name: {"quick", "standard", registration.WRAPPER_LABEL}}
+            ),
+            [],
+            "wrapper",
         )
         self.assertEqual(len(found), 1)
         self.assertIn("has tier labels", found[0])
+
+    def test_missing_wrapper_label_on_parity_suite_is_reported(self):
+        name = f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite"
+        found = registration.wrapper_problems(
+            wrapper_registered(relabel={name: {"quick", "smoke"}}), [], "wrapper"
+        )
+        self.assertEqual(len(found), 1)
+        self.assertIn("is missing 'wrapper' label", found[0])
 
     def test_per_arch_parity_suites_are_checked_and_cannot_carry_forwarding_parity(
         self,
@@ -376,6 +448,7 @@ class WrapperProblemsTest(unittest.TestCase):
         for tier in TIERS:
             entries[f"{registration.WRAPPER_PARITY_PREFIX}_{tier}_gfx110X_suite"] = {
                 tier,
+                registration.WRAPPER_LABEL,
                 "ex_gpu_gfx110X",
             }
         self.assertEqual(
@@ -391,6 +464,7 @@ class WrapperProblemsTest(unittest.TestCase):
         # Carrying forwarding_parity on a per-arch full suite is rejected.
         entries[f"{registration.WRAPPER_PARITY_PREFIX}_quick_gfx110X_suite"] = {
             "quick",
+            registration.WRAPPER_LABEL,
             "ex_gpu_gfx110X",
         }
         entries[f"{registration.WRAPPER_PARITY_PREFIX}_full_gfx110X_suite"].add(
@@ -479,7 +553,9 @@ class BuildTreeMainTest(unittest.TestCase):
             )
         )
         self.assertEqual(code, 1)
-        self.assertIn("must not carry tier or forwarding_parity labels", output)
+        self.assertIn(
+            "must not carry tier, wrapper, or forwarding_parity labels", output
+        )
 
     def test_a_damaged_build_tree_exits_non_zero_and_says_why(self):
         code, output, _, _ = self.run_main(

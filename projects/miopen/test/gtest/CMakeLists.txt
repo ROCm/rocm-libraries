@@ -464,7 +464,7 @@ function(miopen_add_wrapper_check NAME)
   cmake_parse_arguments(CHECK "" "" "GPU_LABELS;COMMAND;ENVIRONMENT;ENVIRONMENT_MODIFICATION;PROPERTIES" ${ARGN})
   foreach(CHECK_GPU_LABEL "" ${CHECK_GPU_LABELS})
     set(CHECK_ENTRY_NAME ${NAME})
-    set(CHECK_LABELS ${MIOPEN_FORWARDING_PARITY_TIER_LABELS})
+    set(CHECK_LABELS ${MIOPEN_WRAPPER_CHECK_TIER_LABELS})
     if(CHECK_GPU_LABEL)
       string(APPEND CHECK_ENTRY_NAME "_${CHECK_GPU_LABEL}")
       list(APPEND CHECK_LABELS ${CHECK_GPU_LABEL})
@@ -485,16 +485,17 @@ function(miopen_add_wrapper_check NAME)
 endfunction()
 
 # Appends a fast wrapper check to TARGET_INSTALL_FILE, bare plus one entry per label in
-# GPU_LABELS. COMMAND_TEXT and EXTRA_PROPERTIES carry their own quoting. The program is
-# the Python interpreter unless a sixth argument names another one.
-function(miopen_append_installed_wrapper_check TARGET_INSTALL_FILE GPU_LABELS NAME COMMAND_TEXT EXTRA_PROPERTIES)
+# GPU_LABELS, carrying BASE_LABELS (plus the arch label). COMMAND_TEXT and EXTRA_PROPERTIES
+# carry their own quoting. The program is the Python interpreter unless a seventh argument
+# names another one.
+function(miopen_append_installed_wrapper_check TARGET_INSTALL_FILE GPU_LABELS BASE_LABELS NAME COMMAND_TEXT EXTRA_PROPERTIES)
   set(CHECK_PROGRAM ${MIOPEN_INSTALLED_TEST_PYTHON})
-  if(ARGC GREATER 5)
-    set(CHECK_PROGRAM "${ARGV5}")
+  if(ARGC GREATER 6)
+    set(CHECK_PROGRAM "${ARGV6}")
   endif()
   foreach(CHECK_GPU_LABEL "" ${GPU_LABELS})
     set(CHECK_ENTRY_NAME ${NAME})
-    set(CHECK_LABELS ${MIOPEN_FORWARDING_PARITY_TIER_LABELS})
+    set(CHECK_LABELS ${BASE_LABELS})
     if(CHECK_GPU_LABEL)
       string(APPEND CHECK_ENTRY_NAME "_${CHECK_GPU_LABEL}")
       list(APPEND CHECK_LABELS ${CHECK_GPU_LABEL})
@@ -534,6 +535,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   # The tiers of TIER_ORDER in shared/ctest/parse_ctest_categories.py. Not ffm-quick/ffm-full,
   # which run a fixed list of patterns on a tight time budget.
   set(MIOPEN_FORWARDING_PARITY_TIER_LABELS "quick;standard;comprehensive;full")
+  set(MIOPEN_WRAPPER_CHECK_TIER_LABELS "${MIOPEN_FORWARDING_PARITY_TIER_LABELS};wrapper")
 
   set(MIOPEN_TEST_CATEGORIES_PARSER "${ROCM_LIBRARIES_ROOT}/shared/ctest/parse_test_categories.py")
   set(MIOPEN_WRAPPER_TEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/wrapper_test_categories.yaml")
@@ -846,6 +848,44 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
     unset(MIOPEN_WRAPPER_CAT_PARSE_RESULT)
   endif()
 
+  # For any ex_gpu_<arch> declared in wrapper_test_categories.yaml that only targets a
+  # subset of tiers (e.g. standard only), emit fallback per-arch parity entries for the
+  # unaffected tiers so TheRock's `-L ^<tier>$ -L ^ex_gpu_<arch>$` always runs parity
+  # alongside the five fast checks.
+  if(MIOPEN_WRAPPER_GPU_LABELS)
+    set(_wrapper_fallback_args
+      --emit-fallbacks
+      --prefix miopen_wrapper_gtest_forwarding_parity
+      --labels "${MIOPEN_WRAPPER_GPU_LABELS}"
+      --install-file "${INSTALL_WRAPPER_TEST_FILE}"
+    )
+    if(NOT MIOPEN_NO_GPU)
+      set(_wrapper_fallback_cmake "${CMAKE_CURRENT_BINARY_DIR}/wrapper_parity_fallbacks.cmake")
+      list(APPEND _wrapper_fallback_args
+        --build-in "${CMAKE_CURRENT_BINARY_DIR}/test_categories.cmake"
+        --build-out "${_wrapper_fallback_cmake}"
+      )
+    endif()
+    execute_process(
+      COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/forwarding_parity_gpu_labels.py"
+        ${_wrapper_fallback_args}
+      ERROR_VARIABLE _wrapper_fallback_error
+      RESULT_VARIABLE _wrapper_fallback_result
+    )
+    if(NOT _wrapper_fallback_result EQUAL 0)
+      message(FATAL_ERROR
+        "Failed to emit wrapper parity fallbacks: ${_wrapper_fallback_error}")
+    endif()
+    if(NOT MIOPEN_NO_GPU)
+      include("${_wrapper_fallback_cmake}")
+    endif()
+    unset(_wrapper_fallback_args)
+    unset(_wrapper_fallback_cmake)
+    unset(_wrapper_fallback_error)
+    unset(_wrapper_fallback_result)
+  endif()
+
   # Mark every generated parity suite RUN_SERIAL (exclusive GPU access) and SKIP_RETURN_CODE 77
   # (clean skip on an excess or all-skipped shard when sharded). Attach `forwarding_parity`
   # only to the bare full suite (not YAML full.labels) so future `exclude_gpu` suites cannot
@@ -863,10 +903,10 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
   endforeach()
   if(NOT MIOPEN_NO_GPU)
     set_tests_properties(miopen_wrapper_gtest_forwarding_parity_full_suite PROPERTIES
-      LABELS "full;weekly;all;forwarding_parity")
+      LABELS "full;weekly;all;wrapper;forwarding_parity")
   endif()
   file(APPEND "${INSTALL_WRAPPER_TEST_FILE}"
-    "set_tests_properties(miopen_wrapper_gtest_forwarding_parity_full_suite PROPERTIES LABELS \"full;weekly;all;forwarding_parity\")\n\n")
+    "set_tests_properties(miopen_wrapper_gtest_forwarding_parity_full_suite PROPERTIES LABELS \"full;weekly;all;wrapper;forwarding_parity\")\n\n")
   unset(_wrapper_install_ctest_text)
   unset(_wrapper_parity_matches)
   unset(_match)
@@ -875,27 +915,32 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
   # Append the 5 fast wrapper checks to bin/MIOpenWrapper/CTestTestfile.cmake.
   miopen_append_installed_wrapper_check(
     "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
     wrapper_unit_tests
     "\"--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*\""
     " ENVIRONMENT \"MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
     "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
   miopen_append_installed_wrapper_check(
     "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
     wrapper_abi_check
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_wrapper_abi.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\" \"--wrapper-only\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/wrapper_only_symbols.txt\""
     "")
   miopen_append_installed_wrapper_check(
     "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
     wrapper_bare_link_check
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_bare_link.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\""
     " SKIP_RETURN_CODE 77")
   miopen_append_installed_wrapper_check(
     "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
     forwarding_failure_modes
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/test_forwarding_failure_modes.py\" \"-v\""
     " ENVIRONMENT \"PYTHONDONTWRITEBYTECODE=1;MIOPEN_FAILURE_PROBE=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/forwarding_failure_probe${CMAKE_EXECUTABLE_SUFFIX};MIOPEN_FAKE_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/fake_hipdnn_backend;MIOPEN_REENTRANT_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/reentrant_hipdnn_backend\"")
   miopen_append_installed_wrapper_check(
     "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
     wrapper_reentry_macro
     "\"--gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*\""
     " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
@@ -910,6 +955,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
   miopen_legacy_forwarding_parity_entries(miopen_wrapper_gtest miopen_gtest)
   miopen_append_installed_wrapper_check(
     "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
     wrapper_unit_tests
     "\"--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*\""
     " ENVIRONMENT \"MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
@@ -919,6 +965,7 @@ endif()
 if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   miopen_append_installed_wrapper_check(
     "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
     wrapper_abi_check
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_wrapper_abi.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\" \"--wrapper-only\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/wrapper_only_symbols.txt\""
     "")
@@ -926,6 +973,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   # (exit 77) where there is none.
   miopen_append_installed_wrapper_check(
     "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
     wrapper_bare_link_check
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_bare_link.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\""
     " SKIP_RETURN_CODE 77")
@@ -934,11 +982,13 @@ endif()
 if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
   miopen_append_installed_wrapper_check(
     "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
     forwarding_failure_modes
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/test_forwarding_failure_modes.py\" \"-v\""
     " ENVIRONMENT \"PYTHONDONTWRITEBYTECODE=1;MIOPEN_FAILURE_PROBE=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/forwarding_failure_probe${CMAKE_EXECUTABLE_SUFFIX};MIOPEN_FAKE_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/fake_hipdnn_backend;MIOPEN_REENTRANT_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/reentrant_hipdnn_backend\"")
   miopen_append_installed_wrapper_check(
     "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
     wrapper_reentry_macro
     "\"--gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*\""
     " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""

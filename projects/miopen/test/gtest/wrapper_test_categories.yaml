@@ -23,6 +23,7 @@ test_categories:
       - "quick"
       - "pre-commit"
       - "smoke"
+      - "wrapper"
 
   standard:
     description: "Core shim forwarding parity - Run on every PR (target: < 30 min)"
@@ -37,6 +38,7 @@ test_categories:
     labels:
       - "standard"
       - "pr"
+      - "wrapper"
 
   comprehensive:
     description: "Extended shim forwarding parity - Run nightly (target: < 2 hours)"
@@ -55,6 +57,7 @@ test_categories:
     labels:
       - "comprehensive"
       - "nightly"
+      - "wrapper"
 
   full:
     description: "Complete shim forwarding parity suite"
@@ -71,6 +74,7 @@ test_categories:
       - "full"
       - "weekly"
       - "all"
+      - "wrapper"
 
 # Per-GPU-architecture exclusions for shim forwarding parity. When an entry is added
 # here, parse_test_categories.py emits ex_gpu_<arch> suites and CMake mirrors the

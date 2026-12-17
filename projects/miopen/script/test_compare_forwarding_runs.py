@@ -598,6 +598,33 @@ class ComparatorTest(unittest.TestCase):
             )
         self.assertEqual(rc_sharded, cmp.SKIP_RETURN_CODE)
 
+    def test_swapped_runtime_skip_and_suppressed_fails_even_when_all_skipped_allowed(
+        self,
+    ):
+        disabled_xml = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="run" result="skipped"><skipped/></testcase>'
+            '<testcase classname="S" name="B" status="notrun" result="suppressed"/>'
+            "</testsuite></testsuites>"
+        )
+        enabled_xml = (
+            '<testsuites><testsuite name="S">'
+            '<testcase classname="S" name="A" status="notrun" result="suppressed"/>'
+            '<testcase classname="S" name="B" status="run" result="skipped"><skipped/></testcase>'
+            "</testsuite></testsuites>"
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cmp.main(
+                self.write("swap_d.xml", disabled_xml),
+                self.write("swap_e.xml", enabled_xml),
+                allow_all_skipped=True,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("S.A", err.getvalue())
+        self.assertIn("S.B", err.getvalue())
+        self.assertIn("suppressed vs runtime-skipped mismatch", err.getvalue())
+
 
 GTEST_DIR = Path(__file__).resolve().parents[1] / "test" / "gtest"
 

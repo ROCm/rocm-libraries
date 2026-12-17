@@ -228,5 +228,133 @@ class GpuLabelDerivationTest(unittest.TestCase):
             self.assertIn(f"ex_gpu_{arch}", derived)
 
 
+class ParityFallbackGenerationTest(unittest.TestCase):
+    """Verify --emit-fallbacks fills in unaffected tiers for partial-tier exclude_gpu."""
+
+    def test_standard_only_gpu_exclusion_gets_fallback_parity_for_other_tiers(self):
+        import check_wrapper_registration as registration
+        import forwarding_parity_gpu_labels as gpu_labels_mod
+
+        yaml_text = """\
+test_categories:
+  quick:
+    test_patterns: ["Quick*/*HipdnnShim*"]
+    labels: ["quick", "smoke", "wrapper"]
+    timeout: 1800
+  standard:
+    test_patterns: ["Quick*/*HipdnnShim*", "Standard*/*HipdnnShim*"]
+    labels: ["standard", "pr", "wrapper"]
+    timeout: 2400
+  comprehensive:
+    test_patterns: ["Quick*/*HipdnnShim*", "Standard*/*HipdnnShim*", "Comprehensive*/*HipdnnShim*"]
+    labels: ["comprehensive", "nightly", "wrapper"]
+    timeout: 3600
+  full:
+    test_patterns: ["*HipdnnShim*"]
+    labels: ["full", "weekly", "all", "wrapper"]
+    timeout: 3600
+exclude_gpu:
+  exclude_gpu_gfx110X:
+    test_patterns: ["*BrokenOnGfx110X*"]
+    labels: ["standard", "ex_gpu_gfx110X"]
+"""
+        with tempfile.TemporaryDirectory() as holder:
+            tmp = Path(holder)
+            yaml_path = tmp / "wrapper_test_categories.yaml"
+            yaml_path.write_text(yaml_text, encoding="utf-8")
+            install_file = tmp / "install_wrapper_CTestTestfile.cmake"
+            install_file.write_text("# header\n", encoding="utf-8")
+            build_in = tmp / "test_categories.cmake"
+            build_out = tmp / "wrapper_parity_fallbacks.cmake"
+
+            parsed = subprocess.run(
+                [
+                    sys.executable,
+                    str(PARSER),
+                    "--test-name-prefix",
+                    "miopen_wrapper_gtest_forwarding_parity",
+                    "--install-executable",
+                    "python3",
+                    "--install-command-arg=../miopen_wrapper_tests/run_forwarding_parity.py",
+                    "--install-command-arg=--gtest",
+                    "--install-command-arg=../miopen_wrapper_gtest",
+                    "--environment",
+                    "MIOPEN_INVOKED_FROM_CTEST=1",
+                    str(yaml_path),
+                    "Python3::Interpreter",
+                    str(tmp),
+                    str(install_file),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            build_in.write_text(parsed.stdout, encoding="utf-8")
+            labels = gpu_labels_mod.enabled_ex_gpu_labels(parsed.stdout)
+            self.assertEqual(labels, ["ex_gpu_gfx110X"])
+
+            # Before fallback generation, only standard_gfx110X_suite exists.
+            pre_install = install_file.read_text(encoding="utf-8")
+            self.assertIn(
+                "add_test(miopen_wrapper_gtest_forwarding_parity_standard_gfx110X_suite",
+                pre_install,
+            )
+            self.assertNotIn(
+                "add_test(miopen_wrapper_gtest_forwarding_parity_quick_gfx110X_suite",
+                pre_install,
+            )
+
+            rc = gpu_labels_mod.main(
+                [
+                    "forwarding_parity_gpu_labels.py",
+                    "--emit-fallbacks",
+                    "--prefix",
+                    "miopen_wrapper_gtest_forwarding_parity",
+                    "--labels",
+                    ";".join(labels),
+                    "--install-file",
+                    str(install_file),
+                    "--build-in",
+                    str(build_in),
+                    "--build-out",
+                    str(build_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+            # Build fallbacks contain quick, comprehensive, full (not standard, which parser emitted).
+            build_fb = build_out.read_text(encoding="utf-8")
+            for tier in ("quick", "comprehensive", "full"):
+                self.assertIn(
+                    f"NAME miopen_wrapper_gtest_forwarding_parity_{tier}_gfx110X_suite",
+                    build_fb,
+                )
+            self.assertNotIn(
+                "NAME miopen_wrapper_gtest_forwarding_parity_standard_gfx110X_suite",
+                build_fb,
+            )
+
+            # Append bare full_suite forwarding_parity label + 5 fast checks (bare + ex_gpu_gfx110X),
+            # matching CMakeLists.txt, and confirm check_wrapper_registration passes with 0 errors.
+            post_install = install_file.read_text(encoding="utf-8")
+            post_install += (
+                "set_tests_properties(miopen_wrapper_gtest_forwarding_parity_full_suite "
+                'PROPERTIES LABELS "full;weekly;all;wrapper;forwarding_parity")\n'
+            )
+            for check in registration.CHECKS:
+                post_install += (
+                    f"add_test({check} python3 x.py)\n"
+                    f'set_tests_properties({check} PROPERTIES LABELS "quick;standard;comprehensive;full;wrapper")\n'
+                    f"add_test({check}_ex_gpu_gfx110X python3 x.py)\n"
+                    f'set_tests_properties({check}_ex_gpu_gfx110X PROPERTIES LABELS "quick;standard;comprehensive;full;wrapper;ex_gpu_gfx110X")\n'
+                )
+            entries = registration.entries_from_packaged(post_install)
+            self.assertEqual(
+                registration.wrapper_problems(entries, labels, "wrapper packaged list"),
+                [],
+            )
+            self.assertEqual(registration.repeated_entries(post_install), [])
+
+
 if __name__ == "__main__":
     unittest.main()

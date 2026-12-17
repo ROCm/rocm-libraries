@@ -45,6 +45,9 @@ TIERS = ("quick", "standard", "comprehensive", "full")
 
 # The harness's own label, on the full/bare parity entry only.
 PARITY_ONLY_LABEL = "forwarding_parity"
+# Label on every dedicated wrapper suite and fast check so build-tree runs can
+# select the wrapper surface with `-L '^<tier>$' -L '^wrapper$'`.
+WRAPPER_LABEL = "wrapper"
 
 
 def entries_from_ctest_json(text):
@@ -82,7 +85,9 @@ def repeated_entries(text):
     counts = {}
     for name in ADD_TEST.findall(text):
         if (
-            name == WRAPPER_PARITY_PREFIX
+            name == PARITY
+            or name.startswith(f"{PARITY}_")
+            or name == WRAPPER_PARITY_PREFIX
             or name.startswith(f"{WRAPPER_PARITY_PREFIX}_")
             or any(name == check or name.startswith(f"{check}_") for check in CHECKS)
         ):
@@ -139,10 +144,11 @@ def wrapper_problems(
             disallowed = entries[WRAPPER_PARITY_PREFIX] & {
                 *TIERS,
                 PARITY_ONLY_LABEL,
+                WRAPPER_LABEL,
             }
             if disallowed:
                 found.append(
-                    f"{where}: {WRAPPER_PARITY_PREFIX} must not carry tier or "
+                    f"{where}: {WRAPPER_PARITY_PREFIX} must not carry tier, wrapper, or "
                     f"forwarding_parity labels (has {sorted(disallowed)})"
                 )
     elif WRAPPER_PARITY_PREFIX in present_names:
@@ -167,6 +173,11 @@ def wrapper_problems(
             found.append(
                 f"{where}: {suite_name} has tier labels {sorted(tier_labels)}, "
                 f"expected [{tier!r}]"
+            )
+        if WRAPPER_LABEL not in labels:
+            found.append(
+                f"{where}: {suite_name} is missing {WRAPPER_LABEL!r} label "
+                f"(has {sorted(labels)})"
             )
         if tier == "full" and PARITY_ONLY_LABEL not in labels:
             found.append(
@@ -199,6 +210,11 @@ def wrapper_problems(
                     f"{where}: {suite_name} has tier labels {sorted(tier_labels)}, "
                     f"expected [{tier!r}]"
                 )
+            if WRAPPER_LABEL not in labels:
+                found.append(
+                    f"{where}: {suite_name} is missing {WRAPPER_LABEL!r} label "
+                    f"(has {sorted(labels)})"
+                )
             gpu_on_suite = {label for label in labels if label.startswith("ex_gpu_")}
             if gpu_on_suite != {gpu_label}:
                 found.append(
@@ -220,7 +236,9 @@ def wrapper_problems(
                 f"{where}: {name} is registered but no given label asks for it"
             )
 
-    found += _check_entries_problems(entries, wrapper_gpu_labels, set(TIERS), where)
+    found += _check_entries_problems(
+        entries, wrapper_gpu_labels, set(TIERS) | {WRAPPER_LABEL}, where
+    )
     return found
 
 
@@ -238,8 +256,37 @@ def problems(entries, gpu_labels, where):
             "configure, and a build tree also needs a GPU or a MIOPEN_TEST_GFX* option "
             "for the configure to register it"
         ]
+    found = []
+    if PARITY_ONLY_LABEL not in entries[PARITY]:
+        found.append(
+            f"{where}: {PARITY} is missing {PARITY_ONLY_LABEL!r} label "
+            f"(has {sorted(entries[PARITY])})"
+        )
+    if any(label.startswith("ex_gpu_") for label in entries[PARITY]):
+        found.append(
+            f"{where}: {PARITY} must not carry an ex_gpu_* label "
+            f"(has {sorted(entries[PARITY])})"
+        )
     tiers = entries[PARITY] - {PARITY_ONLY_LABEL}
-    return _check_entries_problems(entries, gpu_labels, tiers, where)
+    expected_arch_parity = set()
+    for label in gpu_labels:
+        name = f"{PARITY}_{label}"
+        expected_arch_parity.add(name)
+        expected_labels = {*tiers, label}
+        if name not in entries:
+            found.append(f"{where}: {name} is not registered")
+        elif entries[name] != expected_labels:
+            found.append(
+                f"{where}: {name} has labels {sorted(entries[name])}, "
+                f"expected {sorted(expected_labels)}"
+            )
+    for name in sorted(entries):
+        if name.startswith(f"{PARITY}_") and name not in expected_arch_parity:
+            found.append(
+                f"{where}: {name} is registered but no given label asks for it"
+            )
+    found += _check_entries_problems(entries, gpu_labels, tiers, where)
+    return found
 
 
 def main(argv=None):

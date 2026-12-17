@@ -329,6 +329,14 @@ jobs:
             --ctest-dir parity-on \
             --wrapper-packaged parity-on/test/gtest/install_wrapper_CTestTestfile.cmake \
             --packaged parity-on/test/gtest/install_CTestTestfile.cmake
+          # Verify the documented build-tree wrapper selector works with --no-tests=error
+          # and selects the parity suite plus all five fast wrapper checks.
+          wrapper_listing=$(ctest --test-dir parity-on -N --no-tests=error -L '^standard$' -L '^wrapper$' -LE ex_gpu)
+          printf '%s\n' "$wrapper_listing" | grep -q '^Total Tests: 6$' || {
+            echo "expected 6 tests from build-tree wrapper selector (1 parity suite + 5 wrapper checks)"
+            printf '%s\n' "$wrapper_listing"
+            exit 1
+          }
 
       # The wrapper script tests are one CTest entry that needs no build, so the
       # configure-only tree is enough. Running them here catches a script change without

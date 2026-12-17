@@ -237,9 +237,14 @@ Why it is set up this way:
   `miopen-wrapper` job, populated from `wrapper_test_categories.yaml` (four tier parity
   suites `miopen_wrapper_gtest_forwarding_parity_{quick,standard,comprehensive,full}_suite`)
   plus the five fast wrapper checks (`wrapper_unit_tests`, `wrapper_abi_check`,
-  `wrapper_bare_link_check`, `forwarding_failure_modes`, `wrapper_reentry_macro`). Because
-  `wrapper_test_categories.yaml` owns its own `exclude_gpu` map (empty unless a shim test
-  needs a per-GPU exclusion), none of the checks need duplicated `_ex_gpu_*` entries.
+  `wrapper_bare_link_check`, `forwarding_failure_modes`, `wrapper_reentry_macro`), all
+  carrying the `wrapper` label. Because `wrapper_test_categories.yaml` owns its own
+  `exclude_gpu` map (empty unless a shim test needs a per-GPU exclusion), none of the
+  checks need duplicated `_ex_gpu_*` entries from `test_categories.yaml`; if a partial-tier
+  exclusion is later added to `wrapper_test_categories.yaml`, CMake emits fallback per-arch
+  parity suites for the unaffected tiers so every tier keeps parity coverage. In a combined
+  build tree, run wrapper tests separately from `test_categories.yaml`'s `ex_gpu_*`
+  selectors with `ctest --output-on-failure --no-tests=error -L '^standard$' -L '^wrapper$' -LE ex_gpu`.
   A temporary legacy bridge in `bin/MIOpen/CTestTestfile.cmake` keeps pointing at
   `../miopen_wrapper_gtest` during the cross-repo rollout until TheRock's `miopen-wrapper`
   job is live.

@@ -156,7 +156,12 @@ ctest -N -L '^quick$'
 ctest --output-on-failure --no-tests=error -L '^quick$' -LE ex_gpu
 # Architecture with its own exclusions: use the exact ex_gpu_* key from
 # test_categories.yaml, often a family name (gfx1100 -> ex_gpu_gfx110X).
+# This selects miopen_gtest only; wrapper tests are governed by wrapper_test_categories.yaml.
 ctest --output-on-failure --no-tests=error -L '^quick$' -L '^ex_gpu_gfx110X$'
+# Wrapper-ON combined mode: run the wrapper parity suite plus the 5 fast wrapper checks
+# (mirrors TheRock's dedicated miopen-wrapper job; use -L '^ex_gpu_<arch>$' only if
+# wrapper_test_categories.yaml defines exclusions for that architecture).
+ctest --output-on-failure --no-tests=error -L '^standard$' -L '^wrapper$' -LE ex_gpu
 # Discrete mode (naive solvers apply to every GPU; many solvers skip unsupported ones):
 ./bin/test_unit_conv_solver_ConvDirectNaiveConvFwd --gtest_filter='Quick/*FP32*'
 # Driver; keep reference verification enabled (-V 0 disables it):
