@@ -33,9 +33,11 @@ __global__ void flip_pkd1_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstPtr, u
     int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if ((id_y >= dstDimsWH.y) || (id_x >= dstDimsWH.x) ||
-        (id_y > roiTensorPtrSrc[id_z].ltrbROI.rb.y - roiTensorPtrSrc[id_z].ltrbROI.lt.y) ||
-        (id_x > roiTensorPtrSrc[id_z].ltrbROI.rb.x - roiTensorPtrSrc[id_z].ltrbROI.lt.x)) {
+    int roiWidth = roiTensorPtrSrc[id_z].ltrbROI.rb.x - roiTensorPtrSrc[id_z].ltrbROI.lt.x + 1;
+    int roiHeight = roiTensorPtrSrc[id_z].ltrbROI.rb.y - roiTensorPtrSrc[id_z].ltrbROI.lt.y + 1;
+
+    if ((id_y >= (int)dstDimsWH.y) || (id_x >= (int)dstDimsWH.x) || (id_y >= roiHeight) ||
+        (id_x >= roiWidth)) {
         return;
     }
 
@@ -45,21 +47,31 @@ __global__ void flip_pkd1_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstPtr, u
     uint horizontalFlag = horizontalTensor[id_z];
     uint verticalFlag = verticalTensor[id_z];
 
+    // Partial block: last block of a row that extends past roiWidth, but only when id_x > 0
+    // (so dstIdx adjustment doesn't underflow). For narrow ROIs where roiWidth < 8 and id_x == 0,
+    // we use the normal path and rely on padded row storage to absorb the overwrite.
+    bool isPartialBlock = (id_x > 0) && ((id_x + 8) > roiWidth);
+    int partialOffset = isPartialBlock ? (id_x + 8 - roiWidth) : 0;
+
     if (horizontalFlag == 0 && verticalFlag == 0) {
         srcIdx += ((id_y + roiTensorPtrSrc[id_z].ltrbROI.lt.y) * srcStridesNH.y) +
                   (id_x + roiTensorPtrSrc[id_z].ltrbROI.lt.x);
         rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &pix_f8);
     } else if (horizontalFlag == 1 && verticalFlag == 1) {
-        srcIdx += ((roiTensorPtrSrc[id_z].ltrbROI.rb.y - id_y) * srcStridesNH.y) +
-                  (roiTensorPtrSrc[id_z].ltrbROI.rb.x - id_x - 7);
+        if (isPartialBlock) {
+            srcIdx += ((roiTensorPtrSrc[id_z].ltrbROI.rb.y - id_y) * srcStridesNH.y) +
+                      roiTensorPtrSrc[id_z].ltrbROI.lt.x;
+            dstIdx -= partialOffset;
+        } else {
+            srcIdx += ((roiTensorPtrSrc[id_z].ltrbROI.rb.y - id_y) * srcStridesNH.y) +
+                      (roiTensorPtrSrc[id_z].ltrbROI.rb.x - id_x - 7);
+        }
         rpp_hip_load8_and_unpack_to_float8_mirror(srcPtr + srcIdx, &pix_f8);
     } else if (horizontalFlag == 1) {
-        int roiWidth = roiTensorPtrSrc[id_z].ltrbROI.rb.x - roiTensorPtrSrc[id_z].ltrbROI.lt.x + 1;
-        if ((id_x + 8) > roiWidth) {
-            // Partial-width block: adjust indices for all batch elements and rows
+        if (isPartialBlock) {
             srcIdx += ((id_y + roiTensorPtrSrc[id_z].ltrbROI.lt.y) * srcStridesNH.y) +
                       roiTensorPtrSrc[id_z].ltrbROI.lt.x;
-            dstIdx -= (id_x + 8 - roiWidth);
+            dstIdx -= partialOffset;
         } else {
             srcIdx += ((id_y + roiTensorPtrSrc[id_z].ltrbROI.lt.y) * srcStridesNH.y) +
                       (roiTensorPtrSrc[id_z].ltrbROI.rb.x - id_x - 7);
