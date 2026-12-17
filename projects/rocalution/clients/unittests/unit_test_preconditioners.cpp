@@ -2055,6 +2055,27 @@ TEST(preconditioners_DeathTest, aichebyshev_needs_distinct_finite_bounds_on_one_
     EXPECT_ASSERT_DEATH(p.Set(3, std::numeric_limits<T>::quiet_NaN(), 2), "finite");
 }
 
+TEST(preconditioners_DeathTest, aichebyshev_rejects_unrepresentable_coefficients)
+{
+    for_each_type<FloatingTypes>([](auto type) {
+        using T   = typename decltype(type)::type;
+        using R   = real_t<T>;
+        const R m = std::numeric_limits<R>::min();
+        const R u = std::numeric_limits<R>::denorm_min();
+        rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
+        EXPECT_ASSERT_DEATH(p.Set(3, T(u), T(2 * u)), "finite");
+        // Only c overflows: sqrt(32)/m exceeds max, but the scale of D is below 4/m.
+        EXPECT_ASSERT_DEATH(p.Set(3, T(m / 32), T(m)), "finite");
+        EXPECT_ASSERT_DEATH(p.Set(3, T(-m), T(-m / 32)), "finite");
+        if constexpr(is_complex_v<T>)
+        {
+            // Only the scale of D overflows: |c| = 8/(sqrt(5)m), |scale| = 16/((1+sqrt(5))m).
+            const T a(m / 8, m / 4);
+            EXPECT_ASSERT_DEATH(p.Set(3, a, std::conj(a)), "finite");
+        }
+    });
+}
+
 TEST(preconditioners_host, aichebyshev_keeps_the_linear_term_for_adjacent_bounds)
 {
     using T   = double;

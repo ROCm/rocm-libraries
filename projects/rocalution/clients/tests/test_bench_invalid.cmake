@@ -21,24 +21,28 @@
 #
 # ########################################################################
 
-if(PRECONDITIONER STREQUAL "chebyshev")
-  # Gershgorin returns an upper bound of zero for -I.
-  set(matrix "${CMAKE_CURRENT_BINARY_DIR}/negative_identity.mtx")
-  file(WRITE "${matrix}" "%%MatrixMarket matrix coordinate real general\n2 2 2\n1 1 -1\n2 2 -1\n")
-  set(args --matrix file --matrix-filename "${matrix}")
-  set(expected "Invalid Chebyshev bounds")
-elseif(PRECONDITIONER STREQUAL "MCGS")
-  set(args --matrix laplacian --ndim 4 --mcgs-relax 0)
-  set(expected "--mcgs-relax must be strictly between 0 and 2")
-endif()
-
 # A configuration error must return 1, not abort in a library assertion.
-execute_process(
-  COMMAND "${BENCH}" --iterative-solver gmres --preconditioner "${PRECONDITIONER}" ${args}
-  RESULT_VARIABLE result
-  OUTPUT_VARIABLE output
-  ERROR_VARIABLE output
-)
-if(NOT result STREQUAL "1" OR NOT output MATCHES "${expected}")
-  message(FATAL_ERROR "Expected exit 1 and '${expected}', got ${result}:\n${output}")
+function(check_invalid expected)
+  execute_process(
+    COMMAND "${BENCH}" --iterative-solver gmres --preconditioner "${PRECONDITIONER}" ${ARGN}
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE output
+  )
+  if(NOT result STREQUAL "1" OR NOT output MATCHES "${expected}")
+    message(FATAL_ERROR "Expected exit 1 and '${expected}' for ${ARGN}, got ${result}:\n${output}")
+  endif()
+endfunction()
+
+if(PRECONDITIONER STREQUAL "chebyshev")
+  # -I gives a zero upper bound. For 1e-308 I both bounds are positive but c overflows.
+  foreach(diag IN ITEMS -1 1e-308)
+    set(matrix "${CMAKE_CURRENT_BINARY_DIR}/diagonal_${diag}.mtx")
+    file(WRITE "${matrix}" "%%MatrixMarket matrix coordinate real general\n2 2 2\n1 1 ${diag}\n2 2 ${diag}\n")
+    check_invalid("Invalid Chebyshev bounds" --matrix file --matrix-filename "${matrix}")
+  endforeach()
+elseif(PRECONDITIONER STREQUAL "MCGS")
+  check_invalid("--mcgs-relax must be strictly between 0 and 2" --matrix laplacian --ndim 4 --mcgs-relax 0)
+else()
+  message(FATAL_ERROR "Unknown preconditioner: ${PRECONDITIONER}")
 endif()

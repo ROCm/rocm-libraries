@@ -250,9 +250,11 @@ struct rocalution_driver_itsolver_default : rocalution_driver_itsolver_base<ITSO
             T lambda_max = 0;
             A.Gershgorin(lambda_min, lambda_max);
 
-            // Check the actual interval passed to Set(), including underflow of its lower bound.
+            // For these positive bounds the magnitude of the scale of D is at most
+            // c = 1 / sqrt(lower * lambda_max). Avoid forming the product, as in Build().
             const T lower = lambda_max / 7;
-            if(!std::isfinite(lambda_max) || !(lower > 0 && lower < lambda_max))
+            if(!std::isfinite(lambda_max) || !(lower > 0 && lower < lambda_max)
+               || !std::isfinite((T(1) / std::sqrt(lower)) / std::sqrt(lambda_max)))
             {
                 rocalution_bench_errmsg << "Invalid Chebyshev bounds: " << lower << ", "
                                         << lambda_max << std::endl;

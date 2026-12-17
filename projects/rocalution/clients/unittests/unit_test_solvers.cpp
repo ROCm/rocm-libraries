@@ -3360,11 +3360,41 @@ TYPED_TEST(solvers, chebyshev_rejects_bounds_that_are_not_finite_or_whose_segmen
 
 TEST(solvers_DeathTest, chebyshev_checks_the_midpoint_and_its_reciprocal)
 {
-    const double      large = std::numeric_limits<double>::max();
+    const double      m     = std::numeric_limits<double>::min();
     const double      small = std::numeric_limits<double>::denorm_min();
     Chebyshev<double> solver;
-    EXPECT_LOGGED_EXIT(solver.Set(large / 2, large), "cannot invert the midpoint");
+    // Halving each bound first would round the midpoint down to m/4, whose inverse overflows.
+    solver.Set(small, m / 2 + small);
     EXPECT_LOGGED_EXIT(solver.Set(small, 3 * small), "cannot invert the midpoint");
+}
+
+TEST(solvers_host, chebyshev_does_not_need_a_representable_sum_of_bounds)
+{
+    for_each_type<FloatingTypes>([](auto type) {
+        using T   = typename decltype(type)::type;
+        using R   = real_t<T>;
+        const R M = std::numeric_limits<R>::max();
+        T       b = M;
+        if constexpr(is_complex_v<T>)
+        {
+            b = T(0, M);
+        }
+
+        auto A = make_local_matrix(Backend::Host, from_dense<T>(1, 1, {b}));
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            Chebyshev<T>  solver;
+            solver.Set(b / R(2), b);
+            solver.Init(0.0, 0.0, 1e8, 1);
+            set_up(solver, method<Chebyshev<T>>("Chebyshev"), *A, precond ? &identity : nullptr);
+            const auto out = solve(solver, *A, Vec<T>{1}, Vec<T>{0});
+            EXPECT_EQ(out.iterations, 1);
+            // The first step is 1/(3b/4). Scale it back up so zero cannot pass the tolerance.
+            expect_near(out.x[0] * b, T(4) / R(3));
+        }
+    });
 }
 
 TYPED_TEST(solvers, chebyshev_iterates_follow_the_chebyshev_recurrence)

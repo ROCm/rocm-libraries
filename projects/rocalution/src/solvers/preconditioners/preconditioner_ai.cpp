@@ -37,6 +37,38 @@
 
 namespace rocalution
 {
+    namespace
+    {
+        template <typename T>
+        struct AIChebyshevCoefficients
+        {
+            T q;
+            T c;
+            T scale;
+
+            AIChebyshevCoefficients(T a, T b)
+            {
+                // Use one continuous square-root branch along the whole segment.
+                const T sign = static_cast<T>(rocalution_segment_root_sign(a, b));
+                const T u    = std::sqrt(sign * a);
+                const T v    = std::sqrt(sign * b);
+                const T sum  = u + v;
+                q            = (v - u) / sum;
+                c            = (sign / u) / v;
+
+                // Cancel b - a in D = -2qZ using (v - u)(v + u) = sign (b - a).
+                // Divide twice to avoid forming a possibly unrepresentable square.
+                scale = (static_cast<T>(-4) * sign / sum) / sum;
+            }
+
+            bool is_finite() const
+            {
+                // For complex bounds the scale of D can overflow even when c is finite.
+                return rocalution_is_finite(c) && rocalution_is_finite(scale)
+                       && rocalution_is_finite(q);
+            }
+        };
+    }
 
     template <class OperatorType, class VectorType, typename ValueType>
     AIChebyshev<OperatorType, VectorType, ValueType>::AIChebyshev()
@@ -80,6 +112,7 @@ namespace rocalution
         assert(rocalution_is_finite(lambda_min) && rocalution_is_finite(lambda_max));
         assert(lambda_min != lambda_max);
         assert(!rocalution_segment_contains_zero(lambda_min, lambda_max));
+        assert(AIChebyshevCoefficients<ValueType>(lambda_min, lambda_max).is_finite());
         assert(this->build_ == false);
 
         this->p_          = p;
@@ -109,27 +142,20 @@ namespace rocalution
         const ValueType two      = static_cast<ValueType>(2);
         const ValueType midpoint = half * b + half * a;
 
-        // Use one continuous square-root branch along the whole segment.
-        const ValueType sign = static_cast<ValueType>(rocalution_segment_root_sign(a, b));
-        const ValueType u    = std::sqrt(sign * a);
-        const ValueType v    = std::sqrt(sign * b);
-        const ValueType sum  = u + v;
-        const ValueType q    = (v - u) / sum;
-        const ValueType c    = (sign / u) / v;
+        const AIChebyshevCoefficients<ValueType> coeff(a, b);
 
         // Z = 2(A - midpoint I)/(b - a) can overflow even when q rounds to zero.
-        // Cancel b - a in D = -2qZ using (v - u)(v + u) = sign (b - a).
-        // Include the factor two before multiplication so small products survive.
+        // Form D = -2qZ directly so small products survive.
         OperatorType D;
         D.CloneFrom(*this->op_);
         D.AddScalarDiagonal(-midpoint);
-        D.Scale((-two * two * sign / sum) / sum);
+        D.Scale(coeff.scale);
 
         // Accumulate w I + sum S_k, where S_k = 2w (-q)^k T_k(Z).
         // For small c, halve the series to leave room for large terms. Otherwise
         // keep the full terms so we neither lose tiny products nor need to form 2c.
-        const ValueType w  = std::abs(c) < 1 ? half : one;
-        const ValueType q2 = q * q;
+        const ValueType w  = std::abs(coeff.c) < 1 ? half : one;
+        const ValueType q2 = coeff.q * coeff.q;
         OperatorType    Skm2;
         Skm2.CloneFrom(D);
         if(w != one)
@@ -162,7 +188,7 @@ namespace rocalution
                 Skm1.CloneFrom(Sk);
             }
         }
-        this->AIChebyshev_.Scale(c / w);
+        this->AIChebyshev_.Scale(coeff.c / w);
 
         log_debug(this, "AIChebyshev::Build()", this->build_, " #*# end");
     }

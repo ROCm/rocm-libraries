@@ -57,6 +57,13 @@ namespace rocalution
         return {chebyshev_half_width(a.real(), b.real()), chebyshev_half_width(a.imag(), b.imag())};
     }
 
+    template <typename T>
+    static T chebyshev_midpoint(T a, T b)
+    {
+        // (b - (-a)) / 2 uses the same component-wise overflow guard as the half-width.
+        return chebyshev_half_width(-a, b);
+    }
+
     template <class OperatorType, class VectorType, typename ValueType>
     Chebyshev<OperatorType, VectorType, ValueType>::Chebyshev()
     {
@@ -131,7 +138,7 @@ namespace rocalution
 
         // Both solve paths start with alpha = 1 / d. Even a segment that misses
         // zero can have a midpoint that rounds to zero or is too small to invert.
-        const ValueType d = (lambda_max + lambda_min) / static_cast<ValueType>(2);
+        const ValueType d = chebyshev_midpoint(lambda_min, lambda_max);
         if(d == static_cast<ValueType>(0) || !rocalution_is_finite(d)
            || !rocalution_is_finite(static_cast<ValueType>(1) / d))
         {
@@ -325,7 +332,7 @@ namespace rocalution
 
         ValueType two = static_cast<ValueType>(2);
         ValueType alpha, beta;
-        ValueType d = (this->lambda_max_ + this->lambda_min_) / two;
+        ValueType d = chebyshev_midpoint(this->lambda_min_, this->lambda_max_);
         ValueType c = chebyshev_half_width(this->lambda_min_, this->lambda_max_);
 
         // initial residual = b - Ax
@@ -398,7 +405,7 @@ namespace rocalution
 
         ValueType two = static_cast<ValueType>(2);
         ValueType alpha, beta;
-        ValueType d = (this->lambda_max_ + this->lambda_min_) / two;
+        ValueType d = chebyshev_midpoint(this->lambda_min_, this->lambda_max_);
         ValueType c = chebyshev_half_width(this->lambda_min_, this->lambda_max_);
 
         // initial residual = b - Ax
