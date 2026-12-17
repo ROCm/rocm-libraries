@@ -92,12 +92,12 @@ namespace hipblaslt_py
 
     void Handle::close()
     {
-        // Called with the GIL, which a Use is created under; wait without it.
-        while(in_use_ > 0)
+        // Wait for a matmul using the handle without the GIL, then destroy it with the GIL held,
+        // so no other call (which needs the GIL) can be using it either.
+        std::unique_lock<std::mutex> lock(busy_, std::defer_lock);
         {
-            nb::gil_scoped_release       release;
-            std::unique_lock<std::mutex> lock(use_mu_);
-            use_cv_.wait(lock, [this] { return in_use_ == 0; });
+            nb::gil_scoped_release release;
+            lock.lock();
         }
         check_status(release(), "hipblasLtDestroy");
     }
@@ -560,7 +560,8 @@ void init_descriptors(nb::module_& m)
                 return self;
             },
             nb::rv_policy::reference)
-        .def("__exit__", [](Handle& self, nb::args) { self.close(); });
+        .def("__exit__", [](Handle& self, nb::args) { self.close(); })
+        .def_prop_ro("in_use", &Handle::in_use, "Whether a matmul is using the handle now.");
     m.def("_live_handles",
           &Handle::live,
           "Test hook: how many Handles are open, counting ones a failed constructor created.");

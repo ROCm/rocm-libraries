@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -77,6 +78,18 @@ namespace
         return v;
     }
 
+    // hipBLASLt can't read a scale mode back until one has been set, so that reads as -1.
+    int64_t scale_mode(const MatmulDesc& desc, hipblasLtMatmulDescAttributes_t attr)
+    {
+        int32_t v       = 0;
+        size_t  written = 0;
+        auto    status = hipblasLtMatmulDescGetAttribute(desc.raw(), attr, &v, sizeof(v), &written);
+        if(status == HIPBLAS_STATUS_INVALID_VALUE)
+            return -1;
+        check_status(status, "hipblasLtMatmulDescGetAttribute");
+        return v;
+    }
+
     Problem problem_of(const MatmulDesc&   desc,
                        const MatrixLayout& a,
                        const MatrixLayout& b,
@@ -86,6 +99,8 @@ namespace
         Problem p = {{"TRANSA", desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA)},
                      {"TRANSB", desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB)},
                      {"EPILOGUE", desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE)},
+                     {"A_SCALE_MODE", scale_mode(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE)},
+                     {"B_SCALE_MODE", scale_mode(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE)},
                      {"the compute type", desc.compute_type()},
                      {"the scale type", desc.scale_type()}};
         const std::pair<const char*, const MatrixLayout*> layouts[]
@@ -107,6 +122,47 @@ namespace
         return p;
     }
 
+    // Every epilogue that reads or writes AUX has this bit set (RELU_AUX, DRELU, GELU_AUX, DGELU,
+    // SWISH_AUX_EXT, CLAMP_AUX_EXT and their BIAS and BGRAD forms); test_matmul.py checks it
+    // against the bound names.
+    constexpr int32_t epilogue_aux_bit = 128;
+
+    // For an epilogue that uses AUX with a batch stride of 0, hipBLASLt computes the AUX stride as
+    // EPILOGUE_AUX_LD times D's columns, and the kernel takes it as uint32_t. (The setter limits
+    // AUX_LD and an explicit stride to 32 bits, but can't see the columns.) Other epilogues never
+    // read these attributes, so neither does this.
+    void check_aux_stride(const MatmulDesc& desc, const MatrixLayout& d, const char* caller)
+    {
+        if(!(desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE) & epilogue_aux_bit))
+            return;
+        // hipBLASLt couldn't read these back before #16990.
+        auto aux = [&](hipblasLtMatmulDescAttributes_t attr, const char* name) {
+            int64_t v       = 0;
+            size_t  written = 0;
+            auto    status
+                = hipblasLtMatmulDescGetAttribute(desc.raw(), attr, &v, sizeof(v), &written);
+            if(status == HIPBLAS_STATUS_INVALID_VALUE)
+                throw nb::value_error((std::string(caller) + ": this hipBLASLt can't read " + name
+                                       + " back, so the AUX stride can't be checked; an epilogue "
+                                         "that uses AUX needs a hipBLASLt with #16990")
+                                          .c_str());
+            check_status(status, "hipblasLtMatmulDescGetAttribute");
+            return v;
+        };
+        if(aux(HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE, "EPILOGUE_AUX_BATCH_STRIDE") != 0)
+            return;
+        uint64_t aux_ld = aux(HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD, "EPILOGUE_AUX_LD");
+        uint64_t cols   = layout_attr<uint64_t>(d, HIPBLASLT_MATRIX_LAYOUT_COLS);
+        uint64_t stride = 0;
+        if(__builtin_mul_overflow(aux_ld, cols, &stride) || stride > UINT32_MAX)
+            throw nb::value_error((std::string(caller)
+                                   + ": EPILOGUE_AUX_BATCH_STRIDE is 0, so hipBLASLt uses "
+                                     "EPILOGUE_AUX_LD times D's columns ("
+                                   + std::to_string(aux_ld) + " x " + std::to_string(cols)
+                                   + "), which doesn't fit in the 32 bits the kernel takes")
+                                      .c_str());
+    }
+
     std::vector<HeuristicResult> heuristic(Handle&       handle,
                                            MatmulDesc&   desc,
                                            MatrixLayout& a,
@@ -118,6 +174,7 @@ namespace
     {
         if(max_results < 1)
             throw nb::value_error("heuristic: max_results must be at least 1");
+        check_aux_stride(desc, d, "heuristic");
         std::vector<hipblasLtMatmulHeuristicResult_t> raw(max_results);
         int                                           returned = 0;
         HIPBLASLT_CHECK(hipblasLtMatmulAlgoGetHeuristic(handle.raw(),
@@ -396,10 +453,14 @@ namespace
               && !__builtin_add_overflow(span, inner, &span) && span <= static_cast<uint64_t>(ld);
         if(output && batch > 1 && !extent_over && static_cast<uint64_t>(stride) < extent
            && !interleaved)
-            throw nb::value_error((where + "has batches that overlap: a batch stride of "
+            throw nb::value_error((where
+                                   + "has a batch layout matmul() doesn't support: a batch "
+                                     "stride of "
                                    + std::to_string(stride)
                                    + " is smaller than one matrix, and the batches don't "
-                                     "interleave within the leading dimension")
+                                     "interleave within the leading dimension (matmul() takes "
+                                     "only those two patterns, so overlapping batches can't "
+                                     "overwrite each other)")
                                       .c_str());
         uint64_t itemsize = host_itemsize(type);
         if(itemsize == 0)
@@ -522,11 +583,13 @@ namespace
         std::vector<const DeviceArray*> arrays{&a, &b, &c, &d};
         if(workspace)
             arrays.push_back(workspace);
-        std::sort(arrays.begin(), arrays.end());
+        std::sort(arrays.begin(), arrays.end(), std::less<const DeviceArray*>{});
         arrays.erase(std::unique(arrays.begin(), arrays.end()), arrays.end());
+        std::unique_lock<std::mutex>              handle_held;
         std::vector<std::unique_lock<std::mutex>> held;
         {
             nb::gil_scoped_release release;
+            handle_held = handle.hold();
             for(const DeviceArray* arr : arrays)
                 held.push_back(arr->hold());
         }
@@ -543,22 +606,7 @@ namespace
         check_operand(d, ld, "D", true);
         check_dimensions(desc, la, lb, lc, ld);
         check_shared_buffers(a, b, c, lc, d, ld, workspace);
-        // For an AUX output with a batch stride of 0, hipBLASLt computes the stride as AUX_LD
-        // times D's columns, and the kernel takes it as uint32_t. (The setter limits AUX_LD and
-        // an explicit stride to 32 bits, but can't see the columns.)
-        if(desc_attr<void*>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER)
-           && desc_attr<int64_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE) == 0)
-        {
-            uint64_t aux_ld = desc_attr<int64_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD);
-            uint64_t cols   = layout_attr<uint64_t>(ld, HIPBLASLT_MATRIX_LAYOUT_COLS);
-            uint64_t stride = 0;
-            if(__builtin_mul_overflow(aux_ld, cols, &stride) || stride > UINT32_MAX)
-                throw nb::value_error(("matmul: EPILOGUE_AUX_BATCH_STRIDE is 0, so hipBLASLt uses "
-                                       "EPILOGUE_AUX_LD times D's columns ("
-                                       + std::to_string(aux_ld) + " x " + std::to_string(cols)
-                                       + "), which doesn't fit in the 32 bits the kernel takes")
-                                          .c_str());
-        }
+        check_aux_stride(desc, ld, "matmul");
         if(result.problem)
         {
             Problem now = problem_of(desc, la, lb, lc, ld);
@@ -587,7 +635,6 @@ namespace
                                   "its stream before returning");
         void* ws = workspace && have ? workspace->raw() : nullptr;
 
-        Handle::Use     in_use(handle);
         hipblasStatus_t launched = hipblasLtMatmul(handle.raw(),
                                                    desc.raw(),
                                                    alpha_s.ptr(),

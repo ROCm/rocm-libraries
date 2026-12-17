@@ -38,9 +38,10 @@ def _eps(dtype) -> float:
     )
 
 
-def _assert_within_bound(out, a, b, ref, out_dtype, acc_dtype, k):
+def _assert_within_bound(out, a, b, ref, out_dtype, acc_dtype, k, c_term=0.0):
+    # c_term is |beta * C|: when it nearly cancels the product, |ref| alone would understate it.
     bound = (
-        k * _eps(acc_dtype) * (np.abs(a) @ np.abs(b))
+        k * _eps(acc_dtype) * (np.abs(a) @ np.abs(b) + c_term)
         + _eps(out_dtype) * np.abs(ref)
         + 1e-300
     )
@@ -116,8 +117,16 @@ class Problem:
         a = abs(alpha) * np.abs(self.a.astype(np.float64))
         ref = self.reference(alpha, beta)
         # beta * C adds one more term to each sum.
+        c_term = abs(beta) * np.abs(self.cmat.astype(np.float64))
         _assert_within_bound(
-            out, a, self.b.astype(np.float64), ref, self.dtype, self.acc, self.k + 1
+            out,
+            a,
+            self.b.astype(np.float64),
+            ref,
+            self.dtype,
+            self.acc,
+            self.k + 1,
+            c_term,
         )
 
 
@@ -568,7 +577,7 @@ def test_overlapping_d_batches_are_refused(handle):
     r = p.heuristic(handle)[0]
     p.ld.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, 2)
     p.ld.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, 0)
-    _refused(handle, p, r, "batches that overlap")
+    _refused(handle, p, r, r"batch layout matmul\(\) doesn't support")
 
 
 @pytest.mark.parametrize("row", ["A", "B", "AB"])
@@ -688,8 +697,10 @@ def test_a_capturing_stream_is_refused_before_anything_is_queued(handle):
 
 
 def test_close_waits_for_a_matmul_on_another_thread():
-    # matmul() waits on its stream without the GIL; a close() meanwhile must not destroy the
-    # handle under the queued GEMM.
+    # matmul() holds the handle until its stream is done. A gate on the stream keeps the GEMM
+    # queued; close() on another thread must stay blocked until the gate opens, and the matmul
+    # must still finish correctly.
+    import ctypes
     import threading
     import time
 
@@ -699,28 +710,45 @@ def test_close_waits_for_a_matmul_on_another_thread():
     n = r.workspace_size
     ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
     hip, stream = _stream()
-    done = {}
+    gate = threading.Event()
+    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(lambda _: gate.wait(30))
+    errors = []
 
-    def run():
-        c.matmul(
+    def run(fn):
+        try:
+            fn()
+        except Exception as e:  # reported below
+            errors.append(e)
+
+    worker = threading.Thread(
+        target=run,
+        args=(lambda: c.matmul(
             h, p.desc, 1.0, p.da, p.la, p.db, p.lb, 0.0, p.dc, p.lc,
             p.dd, p.ld, r, ws, stream.value,
-        )  # fmt: skip
-        done["matmul"] = time.monotonic()
-
+        ),),  # fmt: skip
+    )
+    closer = threading.Thread(target=run, args=(h.close,))
     try:
-        callback = _delay(hip, stream, 0.5)
-        worker = threading.Thread(target=run)
+        assert hip.hipLaunchHostFunc(stream, callback, None) == 0
         worker.start()
-        time.sleep(0.2)  # the matmul is waiting on its stream by now
-        h.close()
-        closed = time.monotonic()
-        worker.join()
-        del callback
+        deadline = time.monotonic() + 30
+        while (
+            not h.in_use
+        ):  # the matmul holds the handle; its GEMM waits behind the gate
+            assert time.monotonic() < deadline and worker.is_alive(), errors
+            time.sleep(0.01)
+        closer.start()
+        closer.join(0.5)
+        assert closer.is_alive(), "close() didn't wait for the matmul"
+        gate.set()
+        worker.join(30)
+        closer.join(30)
     finally:
+        gate.set()
         hip.hipStreamSynchronize(stream)
         hip.hipStreamDestroy(stream)
-    assert done["matmul"] <= closed, "close() returned before the matmul finished"
+    assert not errors, errors
+    assert h.closed
     p.check(p.dd.to_numpy().T)
 
 
@@ -808,7 +836,7 @@ def test_d_batches_just_short_of_interleaving_are_refused(handle, stride, ld, ba
     p.ld.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, batch)
     p.ld.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, stride)
     p.dd = c.DeviceArray.empty([stride * (batch - 1) + ld * 7 + 8], p.t)
-    _refused(handle, p, r, "batches that overlap")
+    _refused(handle, p, r, r"batch layout matmul\(\) doesn't support")
 
 
 def test_a_c_shared_by_every_batch_is_accepted_and_right(handle):
@@ -952,6 +980,16 @@ def test_an_alpha_wider_than_a_double_must_fit_one(handle, alpha):
         p.run(handle, p.heuristic(handle)[0], alpha=value)
 
 
+def test_the_aux_bit_marks_exactly_the_epilogues_that_use_aux():
+    # matmul() and heuristic() check the AUX stride only for epilogues with bit 7 set.
+    uses_aux = {
+        e.name
+        for e in c.Epilogue
+        if "AUX" in e.name or e.name in {"DRELU", "DRELU_BGRAD", "DGELU", "DGELU_BGRAD"}
+    }
+    assert {e.name for e in c.Epilogue if int(e) & 128} == uses_aux
+
+
 def test_an_aux_stride_hipblaslt_would_compute_past_32_bits_is_refused(handle):
     # With a batch stride of 0, hipBLASLt uses AUX_LD times D's columns as the AUX stride, and
     # the kernel takes it as uint32_t. 2**31 times 16 columns would narrow to 0.
@@ -959,7 +997,26 @@ def test_an_aux_stride_hipblaslt_would_compute_past_32_bits_is_refused(handle):
     r = p.heuristic(handle)[0]
     p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_POINTER, p.dd.ptr)
     p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD, 2**31)
-    _refused(handle, p, r, "doesn't fit in the 32 bits the kernel takes")
-    # Without an AUX output, AUX_LD isn't used.
-    p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_POINTER, None)
+    # DEFAULT doesn't use AUX, so the attributes aren't read and the GEMM runs.
     p.check(p.run(handle, r))
+    p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE, c.Epilogue.GELU_AUX)
+    with pytest.raises(ValueError, match="doesn't fit in the 32 bits the kernel takes"):
+        p.heuristic(handle)
+    _refused(handle, p, r, "doesn't fit in the 32 bits the kernel takes")
+
+
+def test_a_result_is_refused_after_a_scale_mode_changes(handle):
+    # Kernel selection tells scalar from vector scaling apart.
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    other = [m for m in c.ScaleMode if int(m) != 0][0]
+    p.desc.set_attribute(c.MatmulDescAttr.A_SCALE_MODE, other)
+    _refused(handle, p, r, "A_SCALE_MODE has changed since")
+
+
+def test_beta_and_c_that_nearly_cancel_the_product(handle):
+    # The error bound includes |beta * C|, so an answer near zero is still judged fairly.
+    p = Problem(np.float32, 24, 16, 32, seed=21)
+    p.cmat = -(p.a.astype(np.float64) @ p.b.astype(np.float64)).astype(np.float32)
+    p.dc = hipblaslt.from_numpy(np.ascontiguousarray(p.cmat.T))
+    p.check(p.run(handle, p.heuristic(handle)[0], beta=1.0), beta=1.0)
