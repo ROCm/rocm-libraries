@@ -390,6 +390,15 @@ class CShuffleEpilogue:
     # guarantees the ``m_major_vec`` elements are contiguous (the spatial
     # extent of one image is a multiple of it). MFMA only.
     m_major_vec: int = 0
+    # M-major store with an interleave (0 = off): the staged tile's GEMM-N rows
+    # come in runs of ``m_major_x`` adjacent rows that are one output row's
+    # ``m_major_x`` interleaved columns (patch dgrad: a filter row's taps), and
+    # each thread stores ``m_major_vec`` elements made of ``m_major_vec //
+    # m_major_x`` consecutive GEMM-M positions times those columns, position
+    # major (element ``i * m_major_x + x`` = position ``i``, column ``x``).
+    # ``addr_fn`` gets the first position and the first row of the run. MFMA
+    # only, needs ``m_major_vec``.
+    m_major_x: int = 0
 
     @property
     def barrier_count(self) -> int:
@@ -807,8 +816,16 @@ class CShuffleEpilogue:
         b.sync()
 
         threads = grid.block_size
-        m_vecs = grid.tile_m // sv
-        total = grid.tile_n * m_vecs
+        sx = int(self.m_major_x) or 1
+        if sx > 1 and (sv % sx or grid.tile_n % sx):
+            raise ValueError(
+                f"m_major_x {sx} must divide m_major_vec {sv} and tile_n {grid.tile_n}"
+            )
+        q = sv // sx  # GEMM-M positions per stored vector
+        if grid.tile_m % q:
+            raise ValueError(f"{q} positions per vector do not divide tile_m {grid.tile_m}")
+        m_vecs = grid.tile_m // q
+        total = (grid.tile_n // sx) * m_vecs
         vecs_per_thread = -(-total // threads)
         c_threads = b.const_i32(threads)
         c_m_vecs = b.const_i32(m_vecs)
@@ -823,9 +840,11 @@ class CShuffleEpilogue:
             if total % threads:
                 in_tile = b.cmp_lt(vec_idx, c_total)
                 vec_idx = b.select(in_tile, vec_idx, b.const_i32(0))
-            row = b.div(vec_idx, c_m_vecs)  # GEMM-N within the tile
+            row = b.div(vec_idx, c_m_vecs)  # run of GEMM-N rows within the tile
+            if sx > 1:
+                row = b.mul(row, b.const_i32(sx))
             col_v = b.mod(vec_idx, c_m_vecs)
-            col = b.mul(col_v, b.const_i32(sv)) if sv > 1 else col_v  # GEMM-M
+            col = b.mul(col_v, b.const_i32(q)) if q > 1 else col_v  # GEMM-M
             m_val = b.add(grid.block_m_off, col)
             n_val = b.add(grid.block_n_off, row)
             ok = DirectEpilogue._bounds_check(b, m_val, n_val, bounds, vec_n=1)
@@ -841,7 +860,19 @@ class CShuffleEpilogue:
             safe = (
                 b.select(ok, off_bytes, oob_sentinel) if ok is not None else off_bytes
             )
-            v = b.smem_load_vN(c_smem, row, col, dtype=_lds_dtype, n=sv)
+            if sx > 1:
+                runs = [
+                    b.smem_load_vN(
+                        c_smem, b.add(row, b.const_i32(x)), col, dtype=_lds_dtype, n=q
+                    )
+                    for x in range(sx)
+                ]
+                comps = [
+                    b.vec_extract(runs[x], i) for i in range(q) for x in range(sx)
+                ]
+                v = b.vec_pack(comps, _lds_dtype)
+            else:
+                v = b.smem_load_vN(c_smem, row, col, dtype=_lds_dtype, n=sv)
             if sv == 1:
                 h = b.vec_extract(v, 0)
                 if _bf16_out:

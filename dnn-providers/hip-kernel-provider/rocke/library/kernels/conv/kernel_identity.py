@@ -543,6 +543,23 @@ def identity_supports_problem(
         v = int(identity.out_nchw)
         if identity.direction == "fwd":
             hw = int(getattr(problem, "Ho", 0)) * int(getattr(problem, "Wo", 0))
+        elif identity.direction == "dgrad" and identity.patch:
+            # Patch dgrad: out_nchw is the filter width X == sW; a store is 8 // X
+            # patch positions of one image row, whose dX row is then whole.
+            Ho, Wo = int(getattr(problem, "Ho", 0)), int(getattr(problem, "Wo", 0))
+            if (
+                int(problem.X) != v
+                or int(problem.sW) != v
+                or int(problem.Y) != int(problem.sH)
+                or int(problem.Hi) != Ho * int(problem.sH)
+                or int(problem.Wi) != Wo * v
+                or Wo % (8 // v)
+            ):
+                return False, (
+                    "patch NCHW-output dgrad needs X == sW == out_nchw, Y == sH, "
+                    "no residue and Wo a multiple of 8 // X"
+                )
+            hw, v = 1, 1
         elif identity.direction == "dgrad":
             if int(getattr(problem, "sH", 1)) != 1 or int(getattr(problem, "sW", 1)) != 1:
                 return False, "NCHW-output dgrad kernel serves stride 1 only"
