@@ -30,32 +30,39 @@ import math
 
 import numpy as np
 import pytest
+from kernels.gfx942.attention_dense import (
+    _as_gfx942_spec,
+    run_attention_dense_torch,
+    supports_attention_dense,
+)
 from rocke.numeric.compare import max_abs_error, within_tolerance
 from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.host_arrays import HostArray
 from rocke.tests.ieee_compare import same_bits
 
-from kernels.gfx942.attention_dense import (
-    _as_gfx942_spec,
-    run_attention_dense_torch,
-    supports_attention_dense,
-)
-
 from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from ._dense_numeric_gpu import (
     Alias,
     assert_close,
+    check_one_single_sequence_kernel_serves_two_caches,
+    check_paged_matches_dense,
     dense_reference,
     filled,
     first_tile_max,
     operand,
-    paged_cache,
     run_dispatched_paged,
     same_values,
     upload,
     values,
     window64_analytic_lse,
+)
+from ._dense_paged_varlen_inputs import (
+    PagedI64Numeric,
+    PagedVarlenNumeric,
+    check_i64_matches_i32,
+    check_paged_varlen,
+    single_sequence_paged_spec,
 )
 
 
@@ -186,6 +193,10 @@ def _spec(
 
     ``block_m`` pins the query-tile height knob; ``None`` leaves the tile (and with it
     ``block_n``) to dispatch, which picks it from the shape and the window.
+
+    With ``kv_block_size`` and one top-left sequence it is the single-sequence paged
+    body, which dispatch does not build (``dense_paged_fields``): the dispatched
+    spec with ``varlen`` off.
     """
     # Imported lazily, mirroring the golden sibling: keeps module import (and hence
     # CPU collection of this gpu-marked file) independent of the dispatch package.
@@ -194,6 +205,9 @@ def _spec(
     knobs = (
         {"persistent": True, "kv_segments": 1} if persistent else {"persistent": False}
     )
+    single_paged = bool(kv_block_size) and batch == 1 and not bottom_right
+    if single_paged:
+        knobs = {"persistent": False}  # the varlen spec refuses the persistent knob
     if block_m is not None:
         knobs["block_m"] = block_m
     spec = tuning_spec_with_knobs(
@@ -219,6 +233,10 @@ def _spec(
         "gfx942_dense",
         knobs,
     ).kernel_spec
+    if single_paged:
+        spec = single_sequence_paged_spec(
+            spec, persistent=persistent, **({"kv_segments": 1} if persistent else {})
+        )
     if persist_decode == "auto":
         return spec
     return dataclasses.replace(spec, persist_decode=persist_decode)
@@ -2037,21 +2055,56 @@ class TestDensePagedNumeric:
 
     @requires_gfx942_gpu
     @pytest.mark.gpu
+    def test_one_kernel_serves_two_cache_sizes(self):
+        check_one_single_sequence_kernel_serves_two_caches(
+            _spec, run_attention_dense_torch, _launcher_for
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
     @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
     @pytest.mark.parametrize("block_size", [16, 32, 64])
     @pytest.mark.parametrize("sq,window", [(1024, 256), (2048, 1024), (1024, 0)])
     @pytest.mark.parametrize("d", [128, 64])
     def test_paged_matches_dense_bit_exact(self, dtype, block_size, sq, window, d):
         """A paged cache must give the same bits as the dense K/V it was scattered
-        from, and match the fp32 causal (sliding-window) reference.
+        from, and match the float64 causal (sliding-window) reference.
 
         The pages land at randomly permuted physical ids in a cache twice the
         needed size, and every unused page is NaN, so a wrong page or in-page row
         reads a NaN page or the wrong keys rather than a near miss. block_size
-        16/32/64 covers 4, 2 and 1 pages per 64-key tile. Paged V never takes the
-        cfvst path, so the dense run turns it off too, for identical arithmetic.
+        16/32/64 covers 4, 2 and 1 pages per 64-key tile. The dense run takes the
+        paged spec's V path (cfvst at D128), for identical arithmetic.
         """
         self._check_paged(dtype, block_size, sq, sq, window, d)
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize(
+        "d,sq,window,block_size,dtype",
+        [
+            pytest.param(128, 1024, 256, 16, "fp16", id="128-1024-256-16-fp16"),
+            pytest.param(128, 1024, 256, 64, "bf16", id="128-1024-256-64-bf16"),
+            pytest.param(128, 2048, 0, 16, "bf16", id="128-2048-0-16-bf16"),
+            pytest.param(128, 2048, 0, 64, "fp16", id="128-2048-0-64-fp16"),
+            pytest.param(64, 1024, 256, 16, "bf16", id="64-1024-256-16-bf16"),
+            pytest.param(64, 1024, 256, 64, "fp16", id="64-1024-256-64-fp16"),
+            pytest.param(64, 2048, 0, 16, "fp16", id="64-2048-0-16-fp16"),
+            pytest.param(64, 2048, 0, 64, "bf16", id="64-2048-0-64-bf16"),
+        ],
+    )
+    def test_paged_persistent_matches_dense_bit_exact(
+        self, dtype, block_size, sq, window, d
+    ):
+        """Paged on the persistent body: the same bits as contiguous K/V there."""
+        self._check_paged(dtype, block_size, sq, sq, window, d, persistent=True)
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+    def test_paged_dma_v_matches_dense_bit_exact(self, dtype):
+        """D128 with cfvst off: V takes the async DMA copy and its page lookup."""
+        self._check_paged(dtype, 16, 1024, 1024, 256, 128, use_cfvst=False)
 
     @requires_gfx942_gpu
     @pytest.mark.gpu
@@ -2074,71 +2127,155 @@ class TestDensePagedNumeric:
         """Request -> dispatch -> bind -> launch, with the block count taken from the
         cache at bind."""
         window = 1024
-        q, k, v, out = run_dispatched_paged("gfx942", "gfx942_dense", window=window)
+        _, q, k, v, out = run_dispatched_paged("gfx942", "gfx942_dense", window=window)
         assert np.isfinite(values(out)).all()
         scale = 1.0 / math.sqrt(q.shape[-1])
         ref, _ = dense_reference(q, k, v, scale, window=window)
         assert_close(out, ref, attention_tolerance("fp16"))
 
-    @staticmethod
-    def _check_paged(dtype, block_size, sq, sk, window, d):
-        hq, hkv, B = 16, 4, 1
-        scale = 1.0 / math.sqrt(d)
-        rng = np.random.default_rng(0)
-
-        q = operand(rng, (B, sq, hq, d), dtype)
-        k = operand(rng, (B, sk, hkv, d), dtype)
-        v = operand(rng, (B, sk, hkv, d), dtype)
-
-        k_cache, v_cache, block_tables, kv_lens = paged_cache(rng, k, v, block_size)
-        num_kv_blocks = k_cache.shape[0]
-
-        # The shipped paged spec (its tile can differ from the contiguous one's),
-        # and its contiguous twin on the same tile and V path.
-        shipped = _spec(
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    # Pairwise rows over the axes (the persistent body takes one length, so it
+    # has no cross-length rows): paging is orthogonal to dtype and the LSE output.
+    @pytest.mark.parametrize(
+        "dtype,persistent,emit_lse,sq,sk,window,d",
+        [
+            pytest.param(
+                "fp16", False, False, 1024, 1024, 256, 128, id="swa-d128-out-grid-fp16"
+            ),
+            pytest.param(
+                "bf16", False, True, 1024, 1024, 256, 128, id="swa-d128-lse-grid-bf16"
+            ),
+            pytest.param(
+                "fp16",
+                True,
+                False,
+                1024,
+                1024,
+                256,
+                128,
+                id="swa-d128-out-persist-fp16",
+            ),
+            pytest.param(
+                "bf16", True, True, 1024, 1024, 256, 128, id="swa-d128-lse-persist-bf16"
+            ),
+            pytest.param(
+                "fp16", False, True, 2048, 2048, 0, 64, id="causal-d64-lse-grid-fp16"
+            ),
+            pytest.param(
+                "bf16", False, False, 2048, 2048, 0, 64, id="causal-d64-out-grid-bf16"
+            ),
+            pytest.param(
+                "fp16", True, True, 2048, 2048, 0, 64, id="causal-d64-lse-persist-fp16"
+            ),
+            pytest.param(
+                "bf16", True, False, 2048, 2048, 0, 64, id="causal-d64-out-persist-bf16"
+            ),
+            pytest.param(
+                "fp16",
+                False,
+                False,
+                1024,
+                512,
+                128,
+                128,
+                id="swa-empty-rows-1024x512-out-grid-fp16",
+            ),
+            pytest.param(
+                "bf16",
+                False,
+                True,
+                1024,
+                512,
+                128,
+                128,
+                id="swa-empty-rows-1024x512-lse-grid-bf16",
+            ),
+            pytest.param(
+                "fp16",
+                False,
+                True,
+                1024,
+                512,
+                128,
+                128,
+                id="swa-empty-rows-1024x512-lse-grid-fp16",
+            ),
+        ],
+    )
+    def test_paged_sinks_matches_dense_bit_exact(
+        self, dtype, persistent, emit_lse, sq, sk, window, d
+    ):
+        """Sinks with paged K/V: the same O (and LSE) bits as contiguous K/V with
+        sinks, and the sink reference; rows whose window holds no key give O = 0
+        and LSE = the sink logit."""
+        self._check_paged(
             dtype,
+            16,
+            sq,
+            sk,
+            window,
             d,
-            hq,
-            hkv,
-            False,
-            sq=sq,
-            sk=sk,
-            sliding_window=window,
-            kv_block_size=block_size,
-        )
-        paged_spec = dataclasses.replace(shipped, num_kv_blocks=num_kv_blocks)
-        dense_spec = dataclasses.replace(
-            shipped, paged=False, block_size=0, num_kv_blocks=0, use_cfvst=False
+            persistent=persistent,
+            sinks=True,
+            emit_lse=emit_lse,
         )
 
-        dense_out = filled(q.shape, q.dtype)
-        run_attention_dense_torch(
-            spec=dense_spec, q=q, k=k, v=v, out=dense_out, scale=scale
-        )
-        paged_out = filled(q.shape, q.dtype)
-        run_attention_dense_torch(
-            spec=paged_spec,
-            q=q,
-            k=k_cache,
-            v=v_cache,
-            out=paged_out,
-            scale=scale,
-            block_tables=block_tables,
-            kv_lens=kv_lens,
-        )
+    @staticmethod
+    def _check_paged(
+        dtype,
+        block_size,
+        sq,
+        sk,
+        window,
+        d,
+        use_cfvst=None,
+        persistent=False,
+        sinks=False,
+        emit_lse=False,
+    ):
+        def make_specs(num_kv_blocks):
+            # The shipped paged spec (its tile can differ from the contiguous
+            # one's), and its contiguous twin on the same tile and V path.
+            shipped = _spec(
+                dtype,
+                d,
+                16,
+                4,
+                False,
+                sq=sq,
+                sk=sk,
+                sliding_window=window,
+                kv_block_size=block_size,
+            )
+            paged_spec = dataclasses.replace(
+                shipped, num_kv_blocks=num_kv_blocks, use_cfvst=use_cfvst
+            )
+            dense_spec = dataclasses.replace(
+                paged_spec,
+                paged=False,
+                block_size=0,
+                num_kv_blocks=0,
+                use_cfvst=paged_spec.resolved_use_cfvst(),
+            )
+            if persistent:
+                paged_spec = dataclasses.replace(paged_spec, persistent=True)
+                dense_spec = dataclasses.replace(dense_spec, persistent=True)
+            return paged_spec, dense_spec
 
-        name = f"{dtype} D{d} pgd{block_size} sq{sq} sk{sk} swa{window}"
-        paged = values(paged_out)
-        assert np.isfinite(paged).all(), f"{name}: read a NaN (unused) page"
-        assert same_values(paged_out, dense_out), f"{name}: paged != dense bits"
-        ref, lse_ref = dense_reference(q, k, v, scale, window=window)  # top-left
-        # A row whose window holds no key (an infinite reference LSE) must output
-        # zero.
-        live = np.isfinite(lse_ref[0, 0, :, 0])
-        assert_close(paged[:, live], ref[:, live], attention_tolerance(dtype), name)
-        if not live.all():
-            worst = np.abs(paged[:, ~live]).max()
-            assert worst == 0.0, f"{name}: {int((~live).sum())} keyless rows: {worst}"
+        check_paged_matches_dense(
+            make_specs,
+            run_attention_dense_torch,
+            dtype,
+            block_size,
+            sq,
+            sk,
+            window,
+            d,
+            sinks=sinks,
+            emit_lse=emit_lse,
+            label=f"{persistent=} {use_cfvst=}",
+        )
 
 
 # All following cases are within the BF16 D128 causal BN64 persistent gate.
@@ -2321,6 +2458,227 @@ def test_cfvst_kdb_vpf_pipeline_reuses_runtime_shape_binary():
         _DENSE_LAUNCHER_CACHE.pop(keys[0], None)
         if old_entry is not None:
             _DENSE_LAUNCHER_CACHE[keys[0]] = old_entry
+
+
+def _paged_varlen_spec(
+    lens, block_size, d, dtype, num_kv_blocks, window=0, hq=16, hkv=4
+):
+    """The shipped (varlen) spec of a paged request for ``lens``, on a cache of
+    ``num_kv_blocks``."""
+    from dispatch.attention import AttentionRequest, tuning_spec_with_knobs
+
+    longest = max(lens)
+    spec = tuning_spec_with_knobs(
+        AttentionRequest(
+            batch=len(lens),
+            nhead_q=hq,
+            nhead_k=hkv,
+            seqlen_q=longest,
+            seqlen_k=longest,
+            hdim_q=d,
+            hdim_v=d,
+            arch="gfx942",
+            mask_type=1,
+            dtype=dtype,
+            sliding_window=window,
+            layout="paged",
+            kv_block_size=block_size,
+        ),
+        "gfx942_dense",
+        {},
+    ).kernel_spec
+    return dataclasses.replace(spec, num_kv_blocks=num_kv_blocks)
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+class TestDensePagedVarlenNumeric(PagedVarlenNumeric):
+    """Packed sequences (``cu_seqlens_q``) over a paged K/V cache with per-sequence
+    ``kv_lens``: Q and KV tails inside a sequence, empty sequences."""
+
+    run = staticmethod(run_attention_dense_torch)
+    varlen_spec = staticmethod(_paged_varlen_spec)
+    # Whole query tiles too: the gfx942 single-sequence kernel has no ragged Q path.
+    whole_tile_lens = (256, 768, 512)
+
+    def check_window_spec(self, spec, dtype, window, d):
+        if (dtype, window, d) != ("fp16", 256, 128):
+            return
+        # The geometry the paged_swa_fp16_bm128_bn32_wskip golden pins.
+        assert (spec.block_m, spec.block_n) == (128, 32)
+        assert spec.window_wave_skip
+
+    @staticmethod
+    def single_spec(n, num_kv_blocks, block_size, d):
+        return single_sequence_paged_spec(
+            _paged_varlen_spec([n], block_size, d, "fp16", num_kv_blocks)
+        )
+
+    @staticmethod
+    def launcher_cache_and_key():
+        from kernels.common.attention_dense_spec import attention_dense_cache_key
+        from kernels.gfx942.attention_dense import _DENSE_LAUNCHER_CACHE
+
+        return _DENSE_LAUNCHER_CACHE, lambda spec: attention_dense_cache_key(
+            spec, arch="gfx942"
+        )
+
+
+class TestDensePagedVarlenBottomRightNumeric:
+    """Paged varlen + ``causal_bottom_right``: each sequence's diagonal is shifted
+    by its own ``kv_len - q_len`` at run time."""
+
+    # A mid-tile shift first, shift 0 on a sequence spanning several query blocks,
+    # an empty query over cached keys, a large shift on a 17-row query, a whole-tile
+    # shift, and a mid-tile shift on several query blocks with a partial last one.
+    _Q_LENS = (100, 300, 0, 17, 65, 300)
+    _KV_LENS = (491, 300, 50, 1017, 129, 777)
+
+    @classmethod
+    def _make_spec(cls, diag_split=True):
+        """The shipped spec of a bottom-right paged request (dispatch turns on
+        ``causal_diag_split``); ``diag_split=False`` takes the all-masked loop."""
+        from dispatch.attention import AttentionRequest, tuning_spec_with_knobs
+
+        def make_spec(
+            lens, block_size, d, dtype, num_kv_blocks, window=0, hq=16, hkv=4
+        ):
+            spec = tuning_spec_with_knobs(
+                AttentionRequest(
+                    batch=len(lens),
+                    nhead_q=hq,
+                    nhead_k=hkv,
+                    seqlen_q=max(cls._Q_LENS),
+                    seqlen_k=max(lens),
+                    hdim_q=d,
+                    hdim_v=d,
+                    arch="gfx942",
+                    mask_type=2,
+                    dtype=dtype,
+                    sliding_window=window,
+                    layout="paged",
+                    kv_block_size=block_size,
+                ),
+                "gfx942_dense",
+                {},
+            ).kernel_spec
+            assert spec.varlen and spec.causal_bottom_right and spec.causal_diag_split
+            return dataclasses.replace(
+                spec, num_kv_blocks=num_kv_blocks, causal_diag_split=diag_split
+            )
+
+        return make_spec
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize(
+        "dtype,d,block_size,diag_split",
+        [
+            ("fp16", 128, 16, True),
+            ("fp16", 64, 64, True),
+            ("bf16", 128, 32, True),
+            ("fp16", 128, 16, False),
+        ],
+    )
+    def test_paged_varlen_matches_per_sequence_reference(
+        self, dtype, d, block_size, diag_split
+    ):
+        """Over the poisoned paged cache: the diagonal start, KV bound and mask of
+        later blocks, dead rows over a partial KV tile. A kernel that applied one
+        shift to every sequence, or none, must not also match."""
+        q_lens, kv_lens = self._Q_LENS, self._KV_LENS
+        inputs, out, scale = check_paged_varlen(
+            run_attention_dense_torch,
+            self._make_spec(diag_split),
+            kv_lens,
+            block_size,
+            d,
+            dtype,
+            0,
+            q_lens=q_lens,
+            bottom_right=True,
+        )
+        got = values(out)
+        first_shift = kv_lens[0] - q_lens[0]
+        # A top-left diagonal ``shift`` keys to the right: every sequence shifted
+        # alike.
+        controls = {
+            name: inputs.reference(scale, right_bound=shift)[0]
+            for name, shift in (("top-left", 0), ("first-sequence", first_shift))
+        }
+        for b, (q_len, kv_len) in enumerate(zip(q_lens, kv_lens)):
+            if q_len == 0:
+                continue
+            rows = inputs.rows(b)
+            name = f"{dtype} D{d} pgd{block_size} seq{b} {q_len}x{kv_len}"
+            for control, shift in (("top-left", 0), ("first-sequence", first_shift)):
+                if shift == kv_len - q_len:
+                    continue
+                gap = np.abs(controls[control][rows] - got[rows]).max()
+                assert gap > 0.1, f"{name}: output also matches the {control} shift"
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("dtype,d", [("fp16", 128), ("bf16", 64)])
+    def test_paged_varlen_sinks_matches_per_sequence_reference(self, dtype, d):
+        """Sinks with the per-sequence shift: each row's softmax also holds the sink."""
+        check_paged_varlen(
+            run_attention_dense_torch,
+            self._make_spec(),
+            self._KV_LENS,
+            16,
+            d,
+            dtype,
+            0,
+            q_lens=self._Q_LENS,
+            bottom_right=True,
+            sinks=True,
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("dtype,d", [("fp16", 128), ("bf16", 64)])
+    def test_paged_varlen_forced_i64_matches_i32_bit_exact(self, dtype, d):
+        """The per-sequence shift with i64 page bases reads the same pages as with
+        i32 ones."""
+        check_i64_matches_i32(
+            run_attention_dense_torch,
+            self._make_spec(),
+            self._KV_LENS,
+            16,
+            d,
+            dtype,
+            0,
+            q_lens=self._Q_LENS,
+        )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+class TestDensePagedI64Numeric(PagedI64Numeric):
+    run = staticmethod(run_attention_dense_torch)
+    varlen_spec = staticmethod(_paged_varlen_spec)
+
+    @staticmethod
+    def paged_spec(dtype, d, sq, window, block_size, num_kv_blocks, **fields):
+        return dataclasses.replace(
+            _spec(
+                dtype,
+                d,
+                16,
+                4,
+                False,
+                sq=sq,
+                sliding_window=window,
+                kv_block_size=block_size,
+            ),
+            num_kv_blocks=num_kv_blocks,
+            **fields,
+        )
+
+    @staticmethod
+    def dense_spec(d, sq):
+        return _spec("fp16", d, 16, 4, False, sq=sq)
 
 
 if __name__ == "__main__":

@@ -285,7 +285,8 @@ set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS
 # Library attention CPU tests (no GPU required): gfx942 Q staging when K is
 # read from HBM on the emitted IR, the paged attention tests' fp16/bf16-only
 # host encoding, gfx950 LDS budget model,
-# dense block-order decodes, the dense paged launch checks, spec-wrapper
+# dense block-order decodes, the dense paged and paged varlen launch checks and
+# the paged i64 page bases on the emitted IR, spec-wrapper
 # parity gate, the 3D decode split rule and K/V cache policy, the scalar
 # fallback's cache key and block-table stride kernarg, the gfx950 dense prefill
 # builder's spec construction, the unified attention running-max carry and keyless
@@ -332,7 +333,9 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_gfx942_golden.py"
     "test_attention_dense_gfx950_lds.py"
     "test_attention_dense_prefill_builder_gfx950.py"
+    "test_attention_dense_paged_i64.py"
     "test_attention_dense_paged_launch.py"
+    "test_attention_dense_paged_varlen_launch.py"
     "test_attention_dense_gfx950_varlen_kv_bound.py"
     "test_attention_dense_gfx950_strided_matches_packed.py"
     "test_attention_dense_spec_vectors.py"
@@ -777,7 +780,7 @@ rocke_library_pytest_entry(rocke_reference_common_pytest WORKERS
 # tests/dispatch/attention DIRECTORY, not a file list, so a new file there runs
 # automatically; the RDNA WMMA spec tests and the unified LSE host contract sit
 # outside it and are named beside it.
-# The directory's GPU numerics file runs in rocke_library_gpu_pytest, so it is
+# The directory's GPU numerics files run in the GPU entries, so they are
 # ignored here. Same PYTHONPATH rule as the conv entry.
 #
 # tests/dispatch/attention/ cannot shadow the real dispatch.attention package
@@ -790,6 +793,7 @@ rocke_library_pytest_entry(rocke_library_attention_pytest WORKERS
         test_attention_unified_lse.py
         dispatch/attention
   IGNORE dispatch/attention/test_gfx1151_attention_dispatch_numeric.py
+         dispatch/attention/test_dense_paged_dispatch_numeric.py
   ARGUMENTS -v -rs --timeout=60
   LABELS ckc python attention dispatch host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
@@ -937,14 +941,17 @@ else()
   message(STATUS "rocKE: rocke_library_engine_parity_exhaustive_pytest not registered (the build makes no rocke_engine; see comment above)")
 endif()
 
-# Library attention GPU numeric tests (gfx950 kernels, and the unified mask
-# tests' scalar-kernel cases, which run on any GPU; require a GPU).
+# Library attention GPU numeric tests (gfx950 kernels, the dense paged dispatch
+# on gfx942 and gfx950, and the unified mask tests' scalar-kernel cases, which
+# run on any GPU; require a GPU).
 # Separate from the omnibus GPU suite so it can be targeted on its own when only
 # attention hardware is available: select it by name (`ctest -R
 # rocke_library_attention_gpu_pytest`), as `-L gpu` and `-L attention` also
 # match other entries.
 set(_ROCKE_LIBRARY_ATTENTION_GPU_TESTS
     "test_attention_dense_gfx950_numeric.py"
+    "test_attention_dense_paged_gfx950_gpu.py"
+    "dispatch/attention/test_dense_paged_dispatch_numeric.py"
     "test_attn_tiled_2d_gfx950_fp8_k_lds_numeric.py"
     "test_extended_parity_attention.py"
     "test_attention_unified_mask_gfx950_numeric.py"
@@ -1061,6 +1068,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_cases"
     "test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_one_binary_serves_every_shape"
     "test_attention_dense_gfx942_numeric.py"
+    "test_attention_dense_paged_gfx942_gpu.py"
     "test_attention_bias_convert.py"
     "test_attention_dense_strict_numeric.py"
     "test_sdpa_declines_gpu.py"

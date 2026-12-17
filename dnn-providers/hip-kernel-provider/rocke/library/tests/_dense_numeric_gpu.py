@@ -19,13 +19,18 @@
 * :class:`Alias`: a second view of another array's memory under another element
   type, for the launch checks that refuse overlapping arguments.
 * fp8 K/V (:func:`fp8_kv`) and a paged cache (:func:`paged_cache`,
-  :func:`run_dispatched_paged`).
+  :func:`run_dispatched_paged`), with the single-sequence paged checks both
+  arches run (:func:`check_paged_matches_dense`,
+  :func:`check_one_single_sequence_kernel_serves_two_caches`); the packed
+  varlen ones are in ``_dense_paged_varlen_inputs``.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import hashlib
+import math
 from collections import OrderedDict
 from collections.abc import Sequence
 
@@ -42,7 +47,9 @@ from rocke.runtime.device_array import (
     dense_strides,
     host_values,
 )
+from rocke.tests.ieee_compare import same_bits
 
+from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from ._dense_paged_stand_ins import pinned
 from ._reference_threads import run_reference_pieces
 
@@ -381,15 +388,17 @@ def paged_cache(rng, k, v, block_size):
     return (*caches, block_tables, kv_lens)
 
 
-def run_dispatched_paged(arch, spec_id, *, window=1024):
-    """Request -> dispatch -> bind -> launch of the paged spec ``spec_id`` on one
-    fp16 D128 sequence, with the block count taken from the cache at bind.
+def run_dispatched_paged(
+    arch, spec_id, *, window=1024, sq=2048, d=128, block_size=16, hq=16, hkv=4
+):
+    """Request -> dispatch -> bind -> launch of the paged spec ``spec_id`` (``None``:
+    the unpinned auto route) on one fp16 sequence, with the block count taken from
+    the cache at bind.
 
-    Returns ``(q, k, v, out)``; ``k``/``v`` are the contiguous arrays the cache was
-    scattered from, for the caller's reference."""
+    Returns ``(result, q, k, v, out)``: the dispatch result, and ``k``/``v`` the
+    contiguous arrays the cache was scattered from, for the caller's reference."""
     from dispatch.attention import AttentionRequest, dispatch_attention
 
-    sq, hq, hkv, d = 2048, 16, 4, 128
     request = AttentionRequest(
         batch=1,
         nhead_q=hq,
@@ -403,14 +412,16 @@ def run_dispatched_paged(arch, spec_id, *, window=1024):
         dtype="fp16",
         sliding_window=window,
         layout="paged",
-        kv_block_size=16,
+        kv_block_size=block_size,
     )
-    result = dispatch_attention(pinned(request, spec_id))
+    result = dispatch_attention(
+        request if spec_id is None else pinned(request, spec_id)
+    )
     rng = np.random.default_rng(0)
     q = operand(rng, (1, sq, hq, d), "fp16")
     k = operand(rng, (1, sq, hkv, d), "fp16")
     v = operand(rng, k.shape, "fp16")
-    k_cache, v_cache, block_tables, kv_lens = paged_cache(rng, k, v, 16)
+    k_cache, v_cache, block_tables, kv_lens = paged_cache(rng, k, v, block_size)
     out = filled(q.shape, "fp16")
     result.bind_torch(
         {
@@ -422,4 +433,129 @@ def run_dispatched_paged(arch, spec_id, *, window=1024):
             "kv_lens": kv_lens,
         }
     ).launch()
-    return q, k, v, out
+    return result, q, k, v, out
+
+
+def check_paged_matches_dense(
+    make_specs,
+    run,
+    dtype,
+    block_size,
+    sq,
+    sk,
+    window,
+    d,
+    *,
+    sinks=False,
+    emit_lse=False,
+    label="",
+):
+    """One single-sequence paged launch against the contiguous launch of the same
+    body (``make_specs(num_kv_blocks)`` returns the arch's ``(paged, dense)`` specs
+    on that tile and path; ``run`` is the arch's ``run_attention_dense_torch``):
+    identical bits, no read of an unused (NaN) page, and every element within the
+    attention bound of the float64 top-left causal (``window``) reference. Rows
+    whose window holds no key give O = 0 (SEM-010) and, with LSE, the sink logit
+    (or -inf). ``label`` names the arch's knobs in a failure."""
+    hq, hkv, batch = 16, 4, 1
+    scale = 1.0 / math.sqrt(d)
+    rng = np.random.default_rng(0)
+    q = operand(rng, (batch, sq, hq, d), dtype)
+    k = operand(rng, (batch, sk, hkv, d), dtype)
+    v = operand(rng, (batch, sk, hkv, d), dtype)
+    k_cache, v_cache, block_tables, kv_lens = paged_cache(rng, k, v, block_size)
+
+    paged_spec, dense_spec = make_specs(k_cache.shape[0])
+    knobs = {"use_sinks": sinks, "emit_lse": emit_lse}
+    paged_spec = dataclasses.replace(paged_spec, **knobs)
+    dense_spec = dataclasses.replace(dense_spec, **knobs)
+    # Large enough that a dropped sink moves every row.
+    sink = upload(2.0 * rng.standard_normal(hq), dtype) if sinks else None
+
+    def launch(spec, k, v, **paged_kw):
+        out = filled(q.shape, dtype)
+        lse = filled((batch, hq, sq, 1), "fp32") if emit_lse else None
+        run(
+            spec=spec,
+            q=q,
+            k=k,
+            v=v,
+            out=out,
+            scale=scale,
+            sinks=sink,
+            lse=lse,
+            **paged_kw,
+        )
+        return out, lse
+
+    dense_out, dense_lse = launch(dense_spec, k, v)
+    paged_out, paged_lse = launch(
+        paged_spec, k_cache, v_cache, block_tables=block_tables, kv_lens=kv_lens
+    )
+
+    name = (
+        f"{dtype} D{d} pgd{block_size} sq{sq} sk{sk} swa{window} {label} "
+        f"{sinks=} {emit_lse=}"
+    )
+    paged = values(paged_out)
+    assert np.isfinite(paged).all(), f"{name}: read a NaN (unused) page"
+    assert same_bits(
+        host_values(paged_out), host_values(dense_out)
+    ), f"{name}: paged != dense bits"
+    ref, ref_lse = dense_reference(q, k, v, scale, window=window, sinks=sink)
+    assert_close(paged, ref, attention_tolerance(dtype), name)
+    qi, ki = np.arange(sq)[:, None], np.arange(sk)[None, :]
+    keep = ki <= qi
+    if window:
+        keep &= ki > qi - window
+    keyless = ~keep.any(axis=1)
+    worst = np.abs(paged[:, keyless]).max(initial=0.0)
+    assert worst == 0.0, f"{name}: {int(keyless.sum())} keyless rows: {worst}"
+    if emit_lse:
+        assert same_bits(
+            host_values(paged_lse), host_values(dense_lse)
+        ), f"{name}: LSE bits differ"
+        lse = values(paged_lse)
+        # -inf on a row with no mass must come back exactly; the bound takes only
+        # finite values.
+        mass = np.isfinite(ref_lse)
+        assert np.array_equal(lse[~mass], ref_lse[~mass]), f"{name}: keyless LSE"
+        assert_close(lse[mass], ref_lse[mass], LSE_TOLERANCE, f"{name}: LSE")
+
+
+def check_one_single_sequence_kernel_serves_two_caches(make_spec, run, launcher_for):
+    """Two single-sequence fp16 launches whose length and cache size differ run on
+    one compiled kernel (``launcher_for(spec)`` returns the same launcher after
+    both), and both match the reference. ``make_spec`` is the arch test's
+    shipped-spec factory, ``run`` its ``run_attention_dense_torch``."""
+    d, hq, hkv, block_size = 128, 16, 4, 16
+    scale = 1.0 / math.sqrt(d)
+    launchers, sizes = [], []
+    for sq in (1024, 2048):
+        rng = np.random.default_rng(0)
+        q, k, v = (operand(rng, (1, sq, h, d), "fp16") for h in (hq, hkv, hkv))
+        k_cache, v_cache, block_tables, kv_lens = paged_cache(rng, k, v, block_size)
+        spec = dataclasses.replace(
+            make_spec(
+                "fp16", d, hq, hkv, False, sq=sq, sk=sq, kv_block_size=block_size
+            ),
+            num_kv_blocks=k_cache.shape[0],
+        )
+        out = filled(q.shape, "fp16")
+        run(
+            spec=spec,
+            q=q,
+            k=k_cache,
+            v=v_cache,
+            out=out,
+            scale=scale,
+            block_tables=block_tables,
+            kv_lens=kv_lens,
+        )
+        ref, _ = dense_reference(q, k, v, scale)
+        assert_close(out, ref, attention_tolerance("fp16"), f"sq{sq}")
+        sizes.append(k_cache.shape[0])
+        launchers.append(launcher_for(spec))
+    assert sizes[0] != sizes[1]
+    assert launchers[0] is not None
+    assert launchers[0] is launchers[1], "a second compile for another cache size"

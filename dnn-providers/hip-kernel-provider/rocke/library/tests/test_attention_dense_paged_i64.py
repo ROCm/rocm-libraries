@@ -12,7 +12,7 @@ import pytest
 from kernels.common._attention_dense_paged import page_bytes_of, paged_page_bytes
 from kernels.common.attention_dense_spec import attention_dense_cache_key
 from kernels.common._attention_kv_addr_checks import I32_KV_BUFFER_BYTES
-from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.core.lower_llvm import lower_kernel_to_llvm
 
 _ARCHS = ("gfx942", "gfx950")
 _MODULES = {
@@ -111,15 +111,17 @@ def test_name_and_cache_key_split_only_on_the_flag(arch, body):
 
 
 def _lower(spec, arch):
-    return _lower_kernel_to_llvm_python(
-        _MODULES[arch].build_attention_dense(spec), arch=arch, llvm_flavor="llvm22"
-    )
+    return lower_kernel_to_llvm(_MODULES[arch].build_attention_dense(spec), arch=arch)
+
+
+# The resource intrinsic's mangled name differs between LLVM releases.
+_RSRC = r"@llvm\.amdgcn\.make\.buffer\.rsrc\.(?:p8\.)?p1"
 
 
 def _counts(spec, arch):
     ir = _lower(spec, arch)
     return dict(
-        resources=len(re.findall(r"@llvm\.amdgcn\.make\.buffer\.rsrc\.p8\.p1\(", ir)),
+        resources=len(re.findall(_RSRC + r"\(", ir)),
         copies=ir.count("call void @llvm.amdgcn.raw.ptr.buffer.load.lds"),
         # gfx942 cfvst V: one i32 register load per key row and lane.
         v_reg_loads=ir.count("call i32 @llvm.amdgcn.raw.ptr.buffer.load.i32"),
@@ -179,7 +181,7 @@ def _page_base_ir(spec, arch):
         r"i64 (%\S+)",
         ir,
     )
-    rsrc_args = "".join(re.findall(r"make\.buffer\.rsrc\.p8\.p1\(([^\n]*)", ir))
+    rsrc_args = "".join(re.findall(_RSRC + r"\(([^\n]*)", ir))
     page_bases = []
     for ptr, offset in bases:
         mul = re.fullmatch(r"mul (?:nsw |nuw )*i64 (\S+), (\S+)", defs.get(offset, ""))
