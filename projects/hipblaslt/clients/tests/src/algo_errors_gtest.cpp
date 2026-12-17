@@ -558,6 +558,72 @@ namespace
         EXPECT_NE(matmulWithUnknownIndex(), HIPBLAS_STATUS_SUCCESS);
     }
 
+    TEST_F(AlgoErrors, smoke_TracePrintsWideMatrixLayouts)
+    {
+        // The logger reads its environment once, so capture stderr in a fresh process.
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        ScopedEnv level("HIPBLASLT_LOG_LEVEL", nullptr);
+        ScopedEnv mask("HIPBLASLT_LOG_MASK", "2");
+        ScopedEnv file("HIPBLASLT_LOG_FILE", nullptr);
+
+        auto traceMatmul = [&] {
+            // Exercise both layout spellings in one trace. These intentionally invalid
+            // layouts are logged before validation; no large allocation or launch is needed.
+            constexpr uint64_t rows = uint64_t{1} << 31, cols = rows + 1;
+            constexpr int64_t  ld = (int64_t{1} << 32) + 2, stride = int64_t{1} << 31;
+            constexpr int32_t  batchCount = 2;
+            auto               makeLayout = [] {
+                hipblasLtMatrixLayout_t wide = nullptr;
+                if(hipblasLtMatrixLayoutCreate(&wide, kType, rows, cols, ld)
+                   != HIPBLAS_STATUS_SUCCESS)
+                    return LayoutPtr(nullptr, &hipblasLtMatrixLayoutDestroy);
+                return LayoutPtr(wide, &hipblasLtMatrixLayoutDestroy);
+            };
+            const auto batched = makeLayout(), single = makeLayout();
+            if(!batched || !single
+               || hipblasLtMatrixLayoutSetAttribute(batched.get(),
+                                                    HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT,
+                                                    &batchCount,
+                                                    sizeof(batchCount))
+                      != HIPBLAS_STATUS_SUCCESS
+               || hipblasLtMatrixLayoutSetAttribute(batched.get(),
+                                                    HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET,
+                                                    &stride,
+                                                    sizeof(stride))
+                      != HIPBLAS_STATUS_SUCCESS)
+                return false;
+
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   a,
+                                   batched.get(),
+                                   b,
+                                   single.get(),
+                                   &beta,
+                                   c,
+                                   batched.get(),
+                                   d,
+                                   batched.get(),
+                                   nullptr,
+                                   nullptr,
+                                   0,
+                                   nullptr)
+                   != HIPBLAS_STATUS_SUCCESS;
+        };
+        EXPECT_EXIT(
+            {
+                const bool rejected = traceMatmul();
+                // std::exit skips GoogleTest's fixture teardown.
+                TearDown();
+                std::exit(rejected ? EXIT_SUCCESS : EXIT_FAILURE);
+            },
+            ::testing::ExitedWithCode(EXIT_SUCCESS),
+            "Adesc=\\[type=R_16F rows=2147483648 cols=2147483649 ld=4294967298 "
+            "batch_count=2 batch_stride=2147483648 .*"
+            "Bdesc=\\[type=R_16F rows=2147483648 cols=2147483649 ld=4294967298\\]");
+    }
+
     // Extended-profile logging looks up the kernel and solution names of the unknown index
     // before the matmul rejects it. The logger reads its environment once per process, so
     // the call runs in a newly started copy of this binary.
@@ -1793,7 +1859,13 @@ namespace
             if(gemm.isAlgoSupported(algo, required) != HIPBLAS_STATUS_SUCCESS || required == 0)
                 continue;
 
-            // The C API is the reference for which solutions need the full workspace.
+            // Use the C API's status without running the GEMM when it accepts the
+            // short workspace. Discard the captured graph without launching it.
+            const auto begin = hipStreamBeginCapture(stream, hipStreamCaptureModeRelaxed);
+            EXPECT_EQ(begin, hipSuccess);
+            if(begin != hipSuccess)
+                break;
+
             const hipblasStatus_t reference = hipblasLtMatmul(handle,
                                                               desc,
                                                               &alpha,
@@ -1810,6 +1882,15 @@ namespace
                                                               workspaceBuffer,
                                                               required - 1,
                                                               stream);
+
+            hipGraph_t graph = nullptr;
+            const auto end   = hipStreamEndCapture(stream, &graph);
+            EXPECT_EQ(end, hipSuccess);
+            if(graph != nullptr)
+                EXPECT_EQ(hipGraphDestroy(graph), hipSuccess);
+            if(end != hipSuccess)
+                break;
+
             if(reference == HIPBLAS_STATUS_INVALID_VALUE)
             {
                 rejected++;
@@ -1824,7 +1905,6 @@ namespace
                 << "algo " << i << ": " << hipblaslt_ext::getSolutionNameFromAlgo(handle, algo);
         }
 
-        static_cast<void>(hipStreamSynchronize(stream));
         static_cast<void>(hipStreamDestroy(stream));
         for(void* buffer : {a, b, d, workspaceBuffer, static_cast<void*>(scale)})
             static_cast<void>(hipFree(buffer));
@@ -1837,7 +1917,7 @@ namespace
     }
 
     // Wherever the C API rejects a workspace smaller than a solution requires, the ext API
-    // must too. Stream-K solutions run with a short workspace in both APIs.
+    // must too. Stream-K solutions can accept a short workspace.
     TEST(AlgoWorkspace, smoke_GemmInitializeRejectsUndersizedWorkspace)
     {
         int rejected = 0;

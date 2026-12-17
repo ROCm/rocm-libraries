@@ -138,8 +138,8 @@ def test_a_slotted_engine_exposes_exactly_each_slots_tuning_fields(
     # head_dim is an alternative of every slot (their tiles overlap).
     assert knobs == {
         "prep": ["head_dim", "block_m", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
-        "dq": ["head_dim", "block_m", "role_order"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu", "split_q"],
+        "dq": ["head_dim", "block_m", "role_order", "split_kv"],
     }
 
 

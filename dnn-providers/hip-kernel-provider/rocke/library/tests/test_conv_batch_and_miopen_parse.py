@@ -252,7 +252,9 @@ def test_per_axis_pad_variants_name_every_per_axis_variant():
     assert variants("dgrad", **dw) == (
         "direct_depthwise_tiled_dgrad",
         "direct_fwd_flex_mfma",
+        "direct_dgrad_wmma",
     )
+    assert variants("dgrad") == ("direct_fwd_flex_mfma", "direct_dgrad_wmma")
     assert variants("dgrad", stride=2) == ("direct_dgrad_flex_mfma",)
     assert variants("wgrad", **dw) == ("direct_depthwise_wgrad_wmma",)
     assert variants("wgrad", stride=2, **dw) == ()

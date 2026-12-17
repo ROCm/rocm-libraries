@@ -35,6 +35,7 @@
 #include "rocke/error.hpp" /* ckc::Error boundary translation */
 
 #include <exception>
+#include <mutex>
 #include <new>
 #include <vector>
 
@@ -2402,8 +2403,10 @@ static rocke_status_t ll_lower_kernel_to_llvm_ex_impl(const rocke_kernel_def_t* 
         return ROCKE_ERR_VALUE;
     }
 
-    /* Build the dispatch table (idempotent across calls). */
-    ll_register_all();
+    /* Build the dispatch table once: the table is process-global, and a
+     * lowering on another thread reads it while this call would refill it. */
+    static std::once_flag dispatch_once;
+    std::call_once(dispatch_once, ll_register_all);
 
     rocke_lower_t L;
     memset(&L, 0, sizeof L);
