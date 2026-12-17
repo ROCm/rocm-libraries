@@ -571,7 +571,12 @@ def _build_one(instance: Instance, arch: str) -> bytes:
     return hsaco_from_compiled(cf, instance.name)
 
 
-def _max_flat_workgroup_size(blob: bytes, where: str, symbol: str) -> int:
+# CO-v5 / CO-v6 implicit kernarg block size appended by AMDGPU LLVM whenever a
+# kernel reads an implicit argument such as `gpu.grid_dim.{x,y}` (`abi = "600"`).
+_CO_V5_IMPLICIT_KERNARG_BYTES = 256
+
+
+def _kernel_metadata(blob: bytes, where: str, symbol: str) -> tuple[object, dict]:
     hkp = hkp_pack_module()
     document = hkp._metadata_document(hkp.amdgcn_object(blob, where), where)
     kernel = next(
@@ -579,7 +584,7 @@ def _max_flat_workgroup_size(blob: bytes, where: str, symbol: str) -> int:
         for k in document["amdhsa.kernels"]
         if k[".symbol"].removesuffix(".kd") == symbol
     )
-    return int(kernel[".max_flat_workgroup_size"])
+    return hkp, kernel
 
 
 # VGPR spills accepted for a class, keyed by (arch, kernel, head_dim, block_m,
@@ -641,15 +646,36 @@ def _verify(
             "The kernel's parameter list changed; update _PARAMS, the native "
             "dispatch and its signature together."
         )
+    hkp, kernel_meta = _kernel_metadata(blob, where, described["symbol"])
     size = expected[-1][2] + expected[-1][1]
-    if described["kernarg_segment_size"] != size:
-        raise GeneratorError(
-            f"{where}: kernarg segment is {described['kernarg_segment_size']} bytes, expected {size}"
-        )
+    hidden = [
+        a
+        for a in (kernel_meta.get(".args") or [])
+        if str(a.get(".value_kind", "")).startswith(hkp._HIDDEN_KIND_PREFIX)
+    ]
+    if not hidden:
+        if described["kernarg_segment_size"] != size:
+            raise GeneratorError(
+                f"{where}: kernarg segment is {described['kernarg_segment_size']} bytes, expected {size}"
+            )
+    else:
+        aligned_size = ((size + 7) // 8) * 8
+        expected_with_hidden = aligned_size + _CO_V5_IMPLICIT_KERNARG_BYTES
+        first_hidden_offset = int(hidden[0][".offset"])
+        if first_hidden_offset != aligned_size:
+            raise GeneratorError(
+                f"{where}: first hidden kernarg at offset {first_hidden_offset}, expected {aligned_size}"
+            )
+        if described["kernarg_segment_size"] != expected_with_hidden:
+            raise GeneratorError(
+                f"{where}: kernarg segment with hidden args is {described['kernarg_segment_size']} "
+                f"bytes, expected {expected_with_hidden}"
+            )
     threads = _expected_threads(instance.knobs, instance.dtype)
-    if _max_flat_workgroup_size(blob, where, described["symbol"]) != threads:
+    built_threads = int(kernel_meta[".max_flat_workgroup_size"])
+    if built_threads != threads:
         raise GeneratorError(
-            f"{where}: built for {_max_flat_workgroup_size(blob, where, described["symbol"])} threads per "
+            f"{where}: built for {built_threads} threads per "
             f"workgroup, but the dispatcher launches {threads}"
         )
     allowed = _spill_allowance(instance, arch)

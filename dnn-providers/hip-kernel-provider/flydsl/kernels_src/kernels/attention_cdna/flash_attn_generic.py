@@ -537,6 +537,8 @@ def build_flash_attn_func_module_primary(
             and not traits.SPLIT_KV
             and not traits.VARLEN
             and not traits.PAGED
+            and not has_dropout
+            and not bias_kstrided
         ):
             _num_q_i32 = fx.Int32(ctx.num_q_tiles)
             _nhq_i32 = (
