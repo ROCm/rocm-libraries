@@ -335,18 +335,18 @@ void init_device_array(nb::module_& m)
         .def(
             "copy_to_host",
             [](DeviceArray& self, nb::handle obj, std::optional<std::string> host_dtype) {
-                HostOut out;
-                if(!nb::try_cast(obj, out, false))
+                nb::module_ numpy   = nb::module_::import_("numpy");
+                nb::object  ndarray = numpy.attr("ndarray");
+                if(!PyObject_TypeCheck(obj.ptr(), reinterpret_cast<PyTypeObject*>(ndarray.ptr())))
                     throw nb::type_error("copy_to_host: out must be a writable NumPy array on the "
                                          "CPU");
-                // An array can export a copy of itself (a subclass's __dlpack__, say), and the
-                // results would land in the copy. Only write where NumPy says the array is.
-                nb::object iface = nb::getattr(obj, "__array_interface__", nb::none());
-                if(iface.is_none()
-                   || nb::cast<uintptr_t>(iface["data"][nb::int_(0)])
-                          != reinterpret_cast<uintptr_t>(out.data()))
-                    throw nb::type_error("copy_to_host: out exported a copy of itself rather than "
-                                         "its own memory, so the results wouldn't reach it");
+                // For an ndarray, asarray shares the same storage and strips any subclass
+                // export hooks. Validate the destination view itself.
+                nb::object array = numpy.attr("asarray")(obj);
+                HostOut    out;
+                if(!nb::try_cast(array, out, false))
+                    throw nb::type_error("copy_to_host: out must be a writable NumPy array on the "
+                                         "CPU");
                 check_host_array(out, self.dtype(), host_dtype, "copy_to_host");
                 check_shape(out, self, "copy_to_host");
                 nb::gil_scoped_release release;

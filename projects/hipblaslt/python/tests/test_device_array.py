@@ -415,7 +415,7 @@ def test_copy_to_host_says_how_to_fill_a_strided_array():
 
 
 @pytest.mark.gpu
-def test_copy_to_host_refuses_an_array_that_exports_a_copy():
+def test_copy_to_host_writes_the_destination_even_if_it_exports_a_copy():
     # A subclass whose __dlpack__ hands out a copy would get the results in the copy, and the
     # array itself would be unchanged.
     class Copying(np.ndarray):
@@ -424,8 +424,20 @@ def test_copy_to_host_refuses_an_array_that_exports_a_copy():
 
     dev = hipblaslt.from_numpy(np.arange(4, dtype=np.int32))
     out = np.zeros(4, np.int32).view(Copying)
-    with pytest.raises(TypeError, match="exported a copy"):
-        dev.copy_to_host(out)
-    plain = np.zeros(4, np.int32)
-    dev.copy_to_host(plain)
-    np.testing.assert_array_equal(plain, np.arange(4, dtype=np.int32))
+    dev.copy_to_host(out)
+    np.testing.assert_array_equal(out, np.arange(4, dtype=np.int32))
+
+
+@pytest.mark.gpu
+def test_copy_to_host_checks_the_actual_view_strides():
+    backing = np.full(8, -1, np.int32)
+
+    class StridedView(np.ndarray):
+        def __dlpack__(self, *args, **kwargs):
+            return backing[:4].__dlpack__(*args, **kwargs)
+
+    out = backing[::2].view(StridedView)
+    with hipblaslt.from_numpy(np.arange(4, dtype=np.int32)) as dev:
+        with pytest.raises(TypeError, match="must be C-contiguous"):
+            dev.copy_to_host(out)
+    np.testing.assert_array_equal(backing, np.full_like(backing, -1))
