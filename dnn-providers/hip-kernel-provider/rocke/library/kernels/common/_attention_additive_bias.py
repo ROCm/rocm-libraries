@@ -236,6 +236,17 @@ def additive_bias_elem_ptr(
     return b.global_ptr_add(p.ptr, byte_off)
 
 
+def _require_four_scores(scores: Sequence[Value], who: str) -> None:
+    """Refuse a score count the x4 helpers cannot serve.
+
+    Called before anything is emitted. The builder is side-effecting, so a
+    helper that raises after a load has already left that load in the kernel:
+    a caller that catches the error is given an orphan load it never asked
+    for."""
+    if len(scores) != 4:
+        raise ValueError(f"{who} takes exactly 4 scores, got {len(scores)}")
+
+
 def add_additive_bias_x4_at(
     b: IRBuilder,
     scores: Sequence[Value],
@@ -257,8 +268,10 @@ def add_additive_bias_x4_at(
     four keys must be in range. It is only element-aligned (``align=4``): the
     host contract does not guarantee 16-byte alignment of the address.
 
-    Raises ``ValueError`` unless ``scores`` has four entries (checked by
-    :func:`apply_additive_bias_x4`, which this calls after the load)."""
+    Raises ``ValueError`` unless ``scores`` has four entries, checked here
+    before the load is emitted rather than in :func:`apply_additive_bias_x4`
+    afterwards, so a refused call leaves nothing behind in the builder."""
+    _require_four_scores(scores, "add_additive_bias_x4_at")
     vec = load_additive_bias_x4_at(b, ptr, offset=offset)
     return apply_additive_bias_x4(b, scores, vec, rcp_ln2=rcp_ln2, floor=floor)
 
@@ -288,10 +301,7 @@ def apply_additive_bias_x4(
     rcp_ln2`` (floored when ``floor`` is given) for ``vec`` from
     :func:`load_additive_bias_x4_at`. Same arithmetic, in the same order, as the
     fused form."""
-    if len(scores) != 4:
-        raise ValueError(
-            f"apply_additive_bias_x4 takes exactly 4 scores, got {len(scores)}"
-        )
+    _require_four_scores(scores, "apply_additive_bias_x4")
     if floor is None:
         return [
             b.fadd(score, b.fmul(b.vec_extract(vec, j), rcp_ln2))

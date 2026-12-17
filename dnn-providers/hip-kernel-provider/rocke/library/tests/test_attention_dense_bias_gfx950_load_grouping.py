@@ -229,3 +229,26 @@ def test_the_x4_bias_helpers_take_exactly_four_scores():
     assert (
         len(add_additive_bias_x4_at(b, [score] * 4, ptr, offset=0, rcp_ln2=scale)) == 4
     )
+
+
+def test_a_refused_fused_bias_call_emits_nothing():
+    """The fused helper checks the score count before it emits the load.
+
+    The builder is side-effecting, so an arity check that ran after the load
+    would leave that 16-byte load in the kernel: a caller that catches the
+    ValueError gets an orphan load it never asked for, and no later pass
+    removes it. Counting ops across the refusal is the only way to see this,
+    because the exception is raised either way.
+    """
+    b = IRBuilder("x4_refusal_probe")
+    ptr = b.param("bias", PtrType(F32, "global"))
+    scale = b.const_f32(1.0)
+    score = b.const_f32(0.0)
+    ops = b._region_stack[-1].ops
+    before = len(ops)
+    with pytest.raises(ValueError, match="exactly 4 scores, got 3"):
+        add_additive_bias_x4_at(b, [score] * 3, ptr, offset=0, rcp_ln2=scale)
+    assert len(ops) == before, (
+        f"the refused call emitted {len(ops) - before} op(s): the arity check "
+        "must run before load_additive_bias_x4_at, not after it"
+    )
