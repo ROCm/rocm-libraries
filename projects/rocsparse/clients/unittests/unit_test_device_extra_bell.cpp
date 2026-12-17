@@ -790,8 +790,8 @@ namespace
         size_t bsz = 0;
         ASSERT_EQ(rocsparse_dense_to_sparse(handle, mA.p, sp.p, alg, &bsz, nullptr),
                   rocsparse_status_success);
-        EXPECT_EQ(bsz, sizeof(int64_t) * mb);
-        DevBuf<int64_t> buffer(static_cast<size_t>(mb));
+        ASSERT_EQ(bsz, sizeof(int64_t) * std::max<int64_t>(1, mb));
+        DevBuf<char> buffer(bsz);
         ASSERT_TRUE(buffer.ptr);
         ASSERT_EQ(rocsparse_dense_to_sparse(handle, mA.p, sp.p, alg, nullptr, buffer.ptr),
                   rocsparse_status_success);
@@ -990,8 +990,8 @@ TEST_F(ExtraBell, dense_to_sparse_block_dim_overflow_is_invalid_size)
     size_t     bsz = 0;
     ASSERT_EQ(rocsparse_dense_to_sparse(handle, mA.p, sp.p, alg, &bsz, nullptr),
               rocsparse_status_success);
-    EXPECT_EQ(bsz, sizeof(int64_t));
-    DevBuf<int64_t> buffer(size_t{1});
+    ASSERT_EQ(bsz, sizeof(int64_t));
+    DevBuf<char> buffer(bsz);
     ASSERT_TRUE(buffer.ptr);
     EXPECT_EQ(rocsparse_dense_to_sparse(handle, mA.p, sp.p, alg, nullptr, buffer.ptr),
               rocsparse_status_invalid_size);

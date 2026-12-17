@@ -33,7 +33,7 @@ Documentation for rocSPARSE is available at
   * The buffer-size query and Blocked-ELL descriptor routines now count block rows without overflowing `rows + block_dim - 1`.
   * The analysis now returns `rocsparse_status_invalid_size` if `n + block_dim - 1` exceeds `INT64_MAX`.
   * The analysis no longer leaks its workspace when a reduction step fails, and uses the handle buffer when it is large enough.
-  * The analysis of a dense matrix with no rows returned `rocsparse_status_internal_error`. It now sets `ell_cols` to 0 and returns `rocsparse_status_success`.
+  * For a matrix with no rows, the buffer-size query now returns `sizeof(int64_t)` so callers can pass a non-null buffer to analysis. If `n + block_dim - 1` fits in `int64_t`, analysis now sets `ell_cols` to 0 and returns `rocsparse_status_success` instead of `rocsparse_status_internal_error`.
 * Fixed `rocsparse_Xdoti`, `rocsparse_Xdotci`, and `rocsparse_spvv`, which hung or read out of bounds with 32-bit indices when `nnz` was close to `2^31`: above 2,147,352,576 for `rocsparse_Xdoti` and above 2,147,418,112 for `rocsparse_Xdotci`. `rocsparse_spvv` uses the same kernels. The grid-stride index is now computed in 64-bit arithmetic.
 
 ## (Unreleased) rocSPARSE 5.3.0

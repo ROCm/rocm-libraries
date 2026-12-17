@@ -76,7 +76,8 @@ namespace rocsparse
 
                         if(val != static_cast<T>(0))
                         {
-                            shared[l / ell_block_size] = 1;
+                            // Columns in the same block can set this flag from different waves.
+                            atomicOr(&shared[l / ell_block_size], 1u);
                             break;
                         }
                     }

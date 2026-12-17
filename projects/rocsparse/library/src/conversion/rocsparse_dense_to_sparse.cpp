@@ -94,7 +94,8 @@ namespace rocsparse
             {
                 const int64_t mb = rocsparse::ceil_div(mat_B->rows, mat_B->block_dim);
 
-                *buffer_size = sizeof(int64_t) * mb;
+                // A null temp_buffer selects the size query, even for an empty matrix.
+                *buffer_size = sizeof(int64_t) * (mb == 0 ? 1 : mb);
             }
             return rocsparse_status_success;
         }
