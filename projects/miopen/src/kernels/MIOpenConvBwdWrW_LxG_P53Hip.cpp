@@ -509,6 +509,8 @@ inline __device__ void spanReadingOutput(int spn,
 {
     int pvt_off           = k * MLO_IN_TILE0 * MLO_FILTER_SIZE1 + j * MLO_IN_TILE0;
     const FLOAT* top_df_p = &top_df[top_df_off];
+    // Select instead of multiplying by the mask: in fp16 on gfx10 the product can abort the
+    // compiler with "LLVM ERROR: Cannot select: f32 = Constant<-1>".
 #if MLO_OUT_WIDTH_LAST_CHUNK_VALID_SPANS > 0
     if(chunk_id == MLO_OUT_WIDTH_N_LOOPS - 1 && spn < MLO_OUT_WIDTH_LAST_CHUNK_VALID_SPANS)
     {
@@ -517,7 +519,7 @@ inline __device__ void spanReadingOutput(int spn,
             uint i = 0;
             for(; i < MLO_OUT_WIDTH_LAST_CHUNK_VALID_PIXELS_IN_LAST_SPAN; ++i)
             {
-                top_dat[pvt_off + i] = top_df_p[i] * mask;
+                top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
             }
             for(; i < MLO_IN_TILE0; ++i)
             {
@@ -528,7 +530,7 @@ inline __device__ void spanReadingOutput(int spn,
         {
             for(uint i = 0; i < MLO_IN_TILE0; ++i)
             {
-                top_dat[pvt_off + i] = top_df_p[i] * mask;
+                top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
             }
         }
     }
@@ -541,7 +543,7 @@ inline __device__ void spanReadingOutput(int spn,
             uint i = 0;
             for(; i < MLO_OUT_N_PIXS_OFF; ++i)
             {
-                top_dat[pvt_off + i] = top_df_p[i] * mask;
+                top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
             }
             for(; i < MLO_IN_TILE0; ++i)
             {
@@ -556,7 +558,7 @@ inline __device__ void spanReadingOutput(int spn,
             (void)chunk_id;
             for(uint i = 0; i < MLO_IN_TILE0; ++i)
             {
-                top_dat[pvt_off + i] = top_df_p[i] * mask;
+                top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
             }
         }
     }

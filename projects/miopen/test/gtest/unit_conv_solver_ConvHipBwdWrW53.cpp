@@ -41,6 +41,10 @@ auto GetConvTestCases(miopenDataType_t datatype)
         // Too large for the LDS: split along H, then along W.
         TestCase{{1, 8, 50, 1000}, {8, 8, 5, 5}, {2, 2}, {1, 1}, {1, 1}, datatype},
         TestCase{{1, 8, 3, 8009}, {8, 8, 3, 4}, {0, 0}, {1, 1}, {1, 1}, datatype},
+        // Channels per group not a multiple of the 4 that a workgroup handles.
+        TestCase{{1, 88, 33, 28}, {88, 11, 3, 4}, {0, 1}, {1, 1}, {1, 1}, 8, datatype},
+        // fp16 used to abort in the compiler.
+        TestCase{{2, 32, 9, 3159}, {16, 32, 7, 5}, {1, 0}, {1, 1}, {1, 1}, datatype},
         // clang-format on
     };
 }

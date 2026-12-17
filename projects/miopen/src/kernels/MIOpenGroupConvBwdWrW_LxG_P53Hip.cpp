@@ -236,7 +236,7 @@ using uint = unsigned int;
 #endif
 
 // if to read all of the number of MLO_N_LCL_IN_MAPS input channel or not
-#define MLO_READ_PARTIAL_N_LCL_IN_MAPS (MLO_N_INPUTS % MLO_N_LCL_IN_MAPS != 0)
+#define MLO_READ_PARTIAL_N_LCL_IN_MAPS (MLO_N_INPUTS_PER_GROUP % MLO_N_LCL_IN_MAPS != 0)
 
 /*
         group cooperative read
@@ -416,13 +416,15 @@ __device__ static inline void spanReadingOutput(int spn,
 {
     int pvt_off           = k * MLO_IN_TILE0 * MLO_FILTER_SIZE1 + j * MLO_IN_TILE0;
     const FLOAT* top_df_p = &top_df[top_df_off];
+    // Select instead of multiplying by the mask: in fp16 on gfx10 the product can abort the
+    // compiler with "LLVM ERROR: Cannot select: f32 = Constant<-1>".
 #if MLO_OUT_N_PIXS_OFF > 0
     if(spn == MLO_N_SPANS_PER_SCAN - 1)
     {
         uint i = 0;
         for(; i < MLO_OUT_N_PIXS_OFF; ++i)
         {
-            top_dat[pvt_off + i] = top_df_p[i] * mask;
+            top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
         }
         for(; i < MLO_IN_TILE0; ++i)
         {
@@ -436,7 +438,7 @@ __device__ static inline void spanReadingOutput(int spn,
     {
         for(uint i = 0; i < MLO_IN_TILE0; ++i)
         {
-            top_dat[pvt_off + i] = top_df_p[i] * mask;
+            top_dat[pvt_off + i] = mask != FLOAT(0) ? top_df_p[i] : FLOAT(0);
         }
     }
 }
@@ -502,9 +504,10 @@ extern "C" __global__ void __launch_bounds__((MLO_GRP_SZ0) * (MLO_GRP_SZ1) * (ML
     uint wc_idx = c_idx_base * MLO_N_LCL_IN_MAPS;
 
 #if MLO_READ_PARTIAL_N_LCL_IN_MAPS
-    uint n_in_map_reads = MLO_N_INPUTS >= c_idx + MLO_N_LCL_IN_MAPS
+    // The last tile of each group stops at the end of its group.
+    uint n_in_map_reads = MLO_N_INPUTS_PER_GROUP >= wc_idx + MLO_N_LCL_IN_MAPS
                               ? MLO_N_LCL_IN_MAPS
-                              : (MLO_N_INPUTS >= c_idx ? MLO_N_INPUTS - c_idx : 0);
+                              : MLO_N_INPUTS_PER_GROUP - wc_idx;
 #else
     uint n_in_map_reads = MLO_N_LCL_IN_MAPS;
 #endif
