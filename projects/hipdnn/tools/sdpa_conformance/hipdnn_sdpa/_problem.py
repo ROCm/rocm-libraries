@@ -169,6 +169,19 @@ def _sequence_outermost(
     return span <= s_tok
 
 
+def _check_packed_varlen_bias(
+    direction: str, bias: torch.Tensor | None, varlen: Varlen | None
+) -> None:
+    if (
+        bias is not None
+        and varlen is not None
+        and (varlen.pos_q is not None or varlen.pos_kv is not None)
+    ):
+        raise EngineDeclined(
+            direction, "adapter: bias is not expressible with packed varlen"
+        )
+
+
 def _add_common(
     prob: Problem,
     bias: torch.Tensor | None,
@@ -176,10 +189,7 @@ def _add_common(
     varlen: Varlen | None,
 ) -> None:
     if bias is not None:
-        if varlen is not None and (
-            varlen.pos_q is not None or varlen.pos_kv is not None
-        ):
-            raise ValueError("bias is not expressible with packed varlen")
+        _check_packed_varlen_bias(prob.direction, bias, varlen)
         prob.add_dense("bias", bias)
     if varlen is not None:
         prob.padding = True
@@ -203,6 +213,7 @@ def _dropout_p(dropout: Dropout | None) -> float | None:
 
 def forward_problem(q, k, v, o, stats, scale, bias, mask, dropout, varlen) -> Problem:
     prob = Problem("fwd", scale, mask, _dropout_p(dropout))
+    _check_packed_varlen_bias("fwd", bias, varlen)
     prob.add_side("q", q, "q", varlen)
     prob.add_side("k", k, "kv", varlen)
     prob.add_side("v", v, "kv", varlen)
@@ -217,6 +228,7 @@ def backward_problem(
     q, k, v, o, do, stats, dq, dk, dv, scale, dbias, bias, mask, dropout, varlen
 ):
     prob = Problem("bwd", scale, mask, _dropout_p(dropout))
+    _check_packed_varlen_bias("bwd", bias, varlen)
     prob.add_side("q", q, "q", varlen)
     prob.add_side("k", k, "kv", varlen)
     prob.add_side("v", v, "kv", varlen)
