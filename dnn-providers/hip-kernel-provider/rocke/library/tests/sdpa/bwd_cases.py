@@ -1244,37 +1244,6 @@ def materialize_bwd(case, seed=None):
     )
 
 
-def to_torch_bwd(inputs, device="cuda"):
-    """Torch tensors for a backward launch (lazy torch import).
-
-    q, k, v, o, do are strided views of device buffers holding the dtype
-    values; dq, dk, dv are zero-filled strided views; ``lse`` is fp32 with
-    :func:`lse_shape`; plus the length tensors / offsets and the scale.
-    """
-    import torch
-
-    case = inputs.case
-    tdt = {"fp16": torch.float16, "bf16": torch.bfloat16}[case.dtype]
-    dev = {
-        n: torch.from_numpy(a).to(device=device, dtype=tdt)
-        for n, a in inputs.buffers.items()
-        if n != "lse"
-    }
-    for n, size in inputs.sizes.items():
-        if n not in dev:
-            dev[n] = torch.zeros(size, dtype=tdt, device=device)
-    out = {}
-    for n in ("q", "k", "v", "o", "do", "dq", "dk", "dv"):
-        dsc = inputs.descs[n]
-        out[n] = torch.as_strided(dev[dsc.buffer], dsc.dims, dsc.strides, dsc.offset)
-    out["lse"] = torch.from_numpy(inputs.buffers["lse"]).to(device)
-    for name in ("seq_len_q", "seq_len_kv", "q_offsets", "kv_offsets"):
-        a = getattr(inputs.fwd, name)
-        out[name] = None if a is None else torch.from_numpy(a).to(device)
-    out["scale"] = inputs.fwd.scale
-    return out
-
-
 # ---------------------------------------------------------------------------
 # oracle, comparison, low-precision simulation
 # ---------------------------------------------------------------------------
@@ -1538,6 +1507,5 @@ __all__ = [
     "reference_bwd_for",
     "select_bwd",
     "simulate_lowp_bwd",
-    "to_torch_bwd",
     "validate_bwd_case",
 ]

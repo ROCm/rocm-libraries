@@ -16,9 +16,12 @@ name: "Component CI: hipBLASLt Logic Corpus"
 #   build targets is otherwise checked by nothing before merge, and it cannot
 #   be strict without failing local builds over someone else's stale entry.
 #   Here it covers the architectures whose logic the change touched, or the
-#   whole corpus when a validator or the known-bugs list changed, or on a
-#   manual run. The whole corpus takes about 35 minutes on this runner, and
-#   the job about 45 with setup.
+#   whole corpus when a validator, the code it decides with, or the
+#   known-bugs list changed, or on a manual or daily run. The whole corpus
+#   takes about 35 minutes on this runner, and the job about 45 with setup.
+# - The daily run checks the whole corpus on develop. It catches a change to
+#   code that --check-all depends on further down than the trigger list in
+#   component_ci.py names, within a day rather than before merge.
 # - The few TensileLite unit tests that still read the corpus, selected by
 #   their @needs_logic_corpus marker, with the corpus required so a skip
 #   cannot pass for green. SolutionUID uniqueness is one of them.
@@ -34,6 +37,8 @@ on:
           diff_base). Empty checks the whole corpus.
         type: string
         default: ""
+  schedule:
+    - cron: "30 8 * * *"
 
 permissions:
   contents: read
@@ -41,6 +46,8 @@ permissions:
 jobs:
   linux:
     name: Linux
+    # Forks get no daily run.
+    if: github.event_name != 'schedule' || github.repository == 'ROCm/rocm-libraries'
     runs-on: ubuntu-24.04
     # Leaves room over a whole-corpus run for runner variance and corpus growth.
     timeout-minutes: 90

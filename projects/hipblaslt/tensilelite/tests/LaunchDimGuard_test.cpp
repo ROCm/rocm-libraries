@@ -285,3 +285,36 @@ TEST(LaunchDimGuard, LaunchLimitsRejectsClusterGridBeyond16Bits)
     EXPECT_FALSE(launchLimitsAccept(cluster, 192, 192 * (2 * 65535 + 1), 1));
     EXPECT_TRUE(launchLimitsAccept(linear, 192, 192 * (2 * 65535 + 1), 1));
 }
+
+namespace
+{
+    TensileLite::dim3 clusterLaunchGridOf(TensileLite::dim3 const& clusterDim,
+                                          size_t                   k,
+                                          uint32_t                 world,
+                                          bool                     keep)
+    {
+        using namespace TensileLite;
+        ContractionSolution solution;
+        initClusterSolution(solution, clusterDim);
+        AMDGPU hardware(AMDGPU::Processor::gfx1250, 256, "gfx1250");
+        auto   problem = ContractionProblemGemm::GEMM(
+            true, false, 192 * 24, 192 * 16, k, k, k, 192 * 24, 0.0, false, 1);
+        problem.setFusedA2A(FusedA2A::A2AGemm);
+        problem.setWorld(world);
+        problem.setFusedA2AExtent(k);
+        problem.setA2AStagingKeep(keep);
+        return solution.clusterLaunchGrid(problem, hardware);
+    }
+}
+
+TEST(LaunchDimGuard, ClusterLaunchGridAppendsA2AGemmTailRows)
+{
+    using TensileLite::dim3;
+    EXPECT_EQ(clusterLaunchGridOf({2, 2, 1}, 4096, 4, false), (dim3{24, 16, 1}));
+    // 192 tail work-groups of 16 rows each, in 8 rows of 24.
+    EXPECT_EQ(clusterLaunchGridOf({2, 2, 1}, 4096, 4, true), (dim3{24, 24, 1}));
+    EXPECT_EQ(clusterLaunchGridOf({1, 1, 1}, 4096, 4, true), (dim3{24, 24, 1}));
+    EXPECT_EQ(clusterLaunchGridOf({5, 4, 1}, 4096, 4, true), (dim3{25, 24, 1}));
+    // 3072 tail work-groups of one row each, in 128 rows of 24.
+    EXPECT_EQ(clusterLaunchGridOf({2, 2, 1}, 1 << 20, 2, true), (dim3{24, 144, 1}));
+}

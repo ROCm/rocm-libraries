@@ -549,7 +549,7 @@ public:
     template<size_type Size>
     auto load_to_array() const
     {
-        std::array<value_type, Size> ret;
+        std::array<value_type, Size> ret{};
         HIP_CHECK(hipMemcpy(ret.data(),
                             device_raw_ptr_,
                             std::min<size_type>(number_of_ele_, Size) * value_size,
@@ -560,7 +560,7 @@ public:
     template<size_type Size>
     auto load_to_array_async(hipStream_t stream) const
     {
-        std::array<value_type, Size> ret;
+        std::array<value_type, Size> ret{};
         HIP_CHECK(hipMemcpyAsync(ret.data(),
                                  device_raw_ptr_,
                                  std::min<size_type>(number_of_ele_, Size) * value_size,
@@ -571,7 +571,7 @@ public:
 
     auto load_to_unique_ptr() const
     {
-        std::unique_ptr<value_type[]> ret(new value_type[number_of_ele_]);
+        auto ret = std::make_unique<value_type[]>(number_of_ele_);
         HIP_CHECK(hipMemcpy(ret.get(),
                             device_raw_ptr_,
                             number_of_ele_ * value_size,
@@ -581,7 +581,7 @@ public:
 
     auto load_to_unique_ptr_async(hipStream_t stream) const
     {
-        std::unique_ptr<value_type[]> ret(new value_type[number_of_ele_]);
+        auto ret = std::make_unique<value_type[]>(number_of_ele_);
         HIP_CHECK(hipMemcpyAsync(ret.get(),
                                  device_raw_ptr_,
                                  number_of_ele_ * value_size,
@@ -592,14 +592,14 @@ public:
 
     auto load_value_at(size_type pos) const
     {
-        value_type ret;
+        value_type ret{};
         HIP_CHECK(hipMemcpy(&ret, device_raw_ptr_ + pos, value_size, hipMemcpyDeviceToHost));
         return ret;
     }
 
     auto load_value_at_async(size_type pos, hipStream_t stream) const
     {
-        value_type ret;
+        value_type ret{};
         HIP_CHECK(
             hipMemcpyAsync(&ret, device_raw_ptr_ + pos, value_size, hipMemcpyDeviceToHost, stream));
         return ret;

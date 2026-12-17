@@ -46,6 +46,7 @@
 #include "definitions.h"
 #include "handle.h"
 #include "rocblaslt.h"
+#include "rocblaslt_algo_fields.hpp"
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocroller_host.hpp"
@@ -166,11 +167,10 @@ inline void heuristicResult_copy(rocblaslt_matmul_heuristic_result* heuristicRes
                                  size_t&                            maxWorkSpaceBytes,
                                  size_t&                            required_workspace_size)
 {
-    memcpy(heuristicResultsDest->algo.data,
-           heuristicResultsSrc->algo.data,
-           sizeof(heuristicResultsDest->algo.data));
-    heuristicResultsDest->algo.max_workspace_bytes = maxWorkSpaceBytes;
-    heuristicResultsDest->algo.fallback            = false;
+    // Copy the whole algo, not only data[]: data[] is bytes 0-7, and bytes 8-15
+    // hold the SolutionUID.
+    heuristicResultsDest->algo                     = heuristicResultsSrc->algo;
+    rocblaslt::algo::setMaxWorkspaceBytes(heuristicResultsDest->algo, maxWorkSpaceBytes);
     heuristicResultsDest->state                    = rocblaslt_status_success;
     heuristicResultsDest->workspaceSize            = required_workspace_size;
 }
@@ -188,8 +188,8 @@ inline bool
 
     for(int i = 0; i < AlgoCount; i++)
     {
-        if(*(int*)(heuristicResultsArray[i].algo.data)
-           == *(int*)(SolutionsResult->algo.data)) //solution index
+        if(rocblaslt::algo::buildIndex(heuristicResultsArray[i].algo)
+           == rocblaslt::algo::buildIndex(SolutionsResult->algo))
         {
             ++duplicated_counts;
             index = i;
@@ -674,6 +674,28 @@ namespace
         std::unordered_map<TensileLite::ProblemOverride, std::shared_ptr<ReplayCandidates>> m_byKey;
     };
 
+    // Probe the same solution in FP32 without changing the saved XF32 problem.
+    bool supports_xf32_fallback(rocblaslt_handle                   handle,
+                                const RocblasltContractionProblem& problem,
+                                const std::shared_ptr<void>&       gemmData,
+                                rocblaslt_matmul_algo*             algo,
+                                size_t*                            workspaceSizeInBytes)
+    {
+        if(problem.compute_type != rocblaslt_compute_f32_fast_xf32)
+            return false;
+
+        RocblasltContractionProblem fallback = problem;
+        fallback.compute_type                = rocblaslt_compute_f32;
+        size_t required                      = 0;
+        if(isSolutionSupportedNoMutation(handle, fallback, gemmData, algo, &required)
+               != rocblaslt_status_success
+           || required > algo->max_workspace_bytes)
+            return false;
+
+        *workspaceSizeInBytes = required;
+        return true;
+    }
+
     /** Whether an index supports this call within the workspace, filling *algo to launch it. */
     bool index_supports_call(rocblaslt_handle                   handle,
                              int                                index,
@@ -682,10 +704,11 @@ namespace
                              size_t                             max_workspace_bytes,
                              rocblaslt_matmul_algo*             algo)
     {
-        // What getSolutionsFromIndex returns for this index.
-        *algo                               = rocblaslt_matmul_algo{};
-        *reinterpret_cast<int*>(algo->data) = index;
-        algo->max_workspace_bytes           = max_workspace_bytes;
+        // The index alone: this algo only launches, and getUidFromAlgo looks up
+        // the UID of an algo that records none.
+        *algo = rocblaslt_matmul_algo{};
+        rocblaslt::algo::setSolution(*algo, index, 0);
+        rocblaslt::algo::setMaxWorkspaceBytes(*algo, max_workspace_bytes);
 
         size_t required = 0;
         if(rocblaslt_status_success
@@ -693,21 +716,7 @@ namespace
            && required <= max_workspace_bytes)
             return true;
 
-        // The heuristic replay's XF32 fallback, as a pure probe: the call may
-        // go on to launch some other algorithm, which must not find gemmData
-        // left in FP32 mode.
-        if(problem.compute_type == rocblaslt_compute_f32_fast_xf32)
-        {
-            RocblasltContractionProblem supportProblem = problem;
-            supportProblem.compute_type                = rocblaslt_compute_f32;
-            required                                   = 0;
-            if(rocblaslt_status_success
-                   == isSolutionSupportedNoMutation(
-                       handle, supportProblem, gemmData, algo, &required)
-               && required <= max_workspace_bytes)
-                return true;
-        }
-        return false;
+        return supports_xf32_fallback(handle, problem, gemmData, algo, &required);
     }
 
     /** The first candidate that supports this call, with the algo to launch it, or -1. */
@@ -953,7 +962,7 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
                                         matmul_descr->act0,
                                         matmul_descr->act1,
                                         nullptr,
-                                        handle->Synchronizer,
+                                        handle->Synchronizer.get(),
                                         swizzleA,
                                         swizzleB,
                                         batchMode,
@@ -981,13 +990,12 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
         problem.alpha = alphaTmp;
     }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue      = matmul_descr->fused_epilogue;
     problem.fused_prologue      = matmul_descr->fused_prologue;
     problem.fused_a2a_world     = handle ? handle->device_comm_world : 0;
     problem.fused_a2a_rank      = handle ? handle->device_comm_rank : 0;
     problem.fused_a2a_peer_flag = handle ? handle->device_comm_peer_flags : nullptr;
-#endif
+    problem.fused_a2a_direct    = handle ? handle->device_comm_direct : nullptr;
 
     return problem;
 }
@@ -1094,38 +1102,54 @@ rocblaslt_status rocblaslt_emulation_desc_get_attribute(hipblasLtEmulationDesc_t
                                                         size_t                             sizeInBytes,
                                                         size_t*                            sizeWritten)
 {
-    if(desc == nullptr || (sizeInBytes != 0 && buf == nullptr))
+    if(desc == nullptr || (sizeInBytes != 0 && buf == nullptr)
+       || (sizeInBytes == 0 && sizeWritten == nullptr))
         return rocblaslt_status_invalid_value;
     const size_t required = (attr == HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER)
                                 ? sizeof(int32_t*)
                                 : sizeof(int32_t);
-    if(sizeWritten)
+    if(sizeInBytes != 0 && sizeWritten)
         *sizeWritten = required;
-    if(sizeInBytes < required)
+    if(sizeInBytes != 0 && sizeInBytes < required)
         return rocblaslt_status_invalid_value;
     switch(attr)
     {
     case HIPBLASLT_EMULATION_DESC_STRATEGY:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_strategy, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_sv_support, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_fixedpoint_max_mantissa_bits, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_fixedpoint_mantissa_control, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_fixedpoint_mantissa_bit_offset, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER:
+        if(sizeInBytes == 0)
+            break;
         memcpy(buf, &desc->emulation_fixedpoint_mantissa_bit_count_pointer, sizeof(int32_t*));
         break;
     default:
         return rocblaslt_status_invalid_value;
     }
+    // A size query reports a size only for a valid attribute.
+    if(sizeInBytes == 0)
+        *sizeWritten = required;
     return rocblaslt_status_success;
 }
 
@@ -1141,7 +1165,7 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle)
     // Check if handle is valid
     if(handle == nullptr)
     {
-        log_error(__func__, "invalid handle pointer", handle);
+        log_best_effort([&] { log_error(__func__, "invalid handle pointer", handle); });
         return rocblaslt_status_invalid_value;
     }
     else
@@ -1151,7 +1175,7 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle)
         try
         {
             *handle = new _rocblaslt_handle();
-            log_api(__func__, "handle[out]", *handle);
+            log_best_effort([&] { log_api(__func__, "handle[out]", *handle); });
         }
         catch(const rocblaslt_status& status)
         {
@@ -1168,24 +1192,13 @@ rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle)
 {
     if(handle == nullptr)
     {
-        log_error(__func__, "handle", handle);
+        log_best_effort([&] { log_error(__func__, "handle", handle); });
         return rocblaslt_status_invalid_value;
     }
-    log_api(__func__, "handle", handle);
-// Destruct
-#ifdef HIPBLASLT_USE_ROCROLLER
-    if(handle->rocroller_handle)
-        rocroller_destroy_handle(handle->rocroller_handle);
-#endif
-    try
-    {
-        delete handle;
-    }
-    catch(const rocblaslt_status& status)
-    {
-        return status;
-    }
-    return rocblaslt_status_success;
+    log_best_effort([&] { log_api(__func__, "handle", handle); });
+    const hipError_t freed = handle->release_all();
+    delete handle;
+    return get_rocblaslt_status_for_hip_status(freed);
 }
 
 /********************************************************************************
@@ -1631,6 +1644,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_BATCH_COUNT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1641,6 +1656,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1651,6 +1668,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_TYPE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(uint32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(uint32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1661,6 +1680,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_ORDER:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1671,6 +1692,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_ROWS:
                 if(sizeWritten)
                     *sizeWritten = sizeof(uint64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(uint64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1681,6 +1704,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_COLS:
                 if(sizeWritten)
                     *sizeWritten = sizeof(uint64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(uint64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1691,6 +1716,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_LD:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1700,7 +1727,9 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
                 break;
             case ROCBLASLT_MATRIX_LAYOUT_BATCH_MODE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(int32_t);       
+                    *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes != sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1711,6 +1740,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_MATRIX_LAYOUT_OFFSET:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int64_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1724,6 +1755,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             {
                 if(sizeWritten)
                     *sizeWritten = sizeof(const void*);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(const void*))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1741,6 +1774,8 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
             case ROCBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -1766,7 +1801,7 @@ rocblaslt_status rocblaslt_matrix_layout_get_attribute(rocblaslt_matrix_layout  
                     "sizeInBytes",
                     sizeInBytes,
                     "bufData[out]",
-                    (void*)(intptr_t)(*(int32_t*)buf));
+                    sizeInBytes == 0 ? nullptr : (void*)(intptr_t)(*(int32_t*)buf));
         }
         catch(const rocblaslt_status& status)
         {
@@ -1826,11 +1861,10 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
                 throw rocblaslt_status_invalid_value;
             }
 
-            *matmulDesc = new _rocblaslt_matmul_desc();
-
-            (*matmulDesc)->compute_type          = computeType;
-            (*matmulDesc)->compute_type_original = computeType;
-            (*matmulDesc)->scale_type            = scaleType;
+            auto desc                   = std::make_unique<_rocblaslt_matmul_desc>();
+            desc->compute_type          = computeType;
+            desc->compute_type_original = computeType;
+            desc->scale_type            = scaleType;
             /* Fixed-point emulated compute types initialize the Tensile gemm data
              * with their native compute type (used for the non-emulated fallback). */
             const rocblaslt_compute_type computeTypeNative
@@ -1844,17 +1878,9 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
             else if(computeType == rocblaslt_compute_i32)
                 dataType = HIP_R_32I;
 
-            initTensileGemmData(nullptr,
-                                rocblaslt::RocGemmType::ROCBLASLT_GEMM,
-                                HIPBLAS_OP_N,
-                                HIPBLAS_OP_N,
-                                dataType,
-                                dataType,
-                                dataType,
-                                dataType,
-                                computeTypeInit,
-                                0,
-                                (*matmulDesc)->m_data);
+            desc->m_data_pool_key = acquireTensileGemmData(dataType, computeTypeInit, desc->m_data);
+            if(desc->m_data_pool_key >= 0)
+                desc->m_data_acquired = desc->m_data.get();
 
             log_api(__func__,
                     "matmulDesc[out]",
@@ -1863,6 +1889,7 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
                     rocblaslt_compute_type_to_string(computeType),
                     "scaleType",
                     hipDataType_to_string(scaleType));
+            *matmulDesc = desc.release();
         }
         catch(const rocblaslt_status& status)
         {
@@ -1888,6 +1915,8 @@ rocblaslt_status rocblaslt_matmul_desc_destroy(const rocblaslt_matmul_desc matmu
     // Destruct
     try
     {
+        if(matmulDesc->m_data_acquired && matmulDesc->m_data.get() == matmulDesc->m_data_acquired)
+            releaseTensileGemmData(matmulDesc->m_data_pool_key, matmulDesc->m_data);
         delete matmulDesc;
     }
     catch(const rocblaslt_status& status)
@@ -2434,13 +2463,12 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 // Stored as a non-owning handle. The stage-level validation lives in the
                 // hipBLASLt C-API layer, which is where the descriptor's contents are visible.
-                if(sizeof(const hipblasLtFusionDescriptor*) <= sizeInBytes)
+                if(sizeof(const hipblasLtExperimentalFusionDescriptor*) <= sizeInBytes)
                 {
-                    const hipblasLtFusionDescriptor* fused = nullptr;
+                    const hipblasLtExperimentalFusionDescriptor* fused = nullptr;
                     memcpy(&fused, buf, sizeof(fused));
                     matmulDesc->fused_epilogue = fused;
                 }
@@ -2451,9 +2479,9 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                 }
                 break;
             case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
-                if(sizeof(const hipblasLtFusionDescriptor*) <= sizeInBytes)
+                if(sizeof(const hipblasLtExperimentalFusionDescriptor*) <= sizeInBytes)
                 {
-                    const hipblasLtFusionDescriptor* fused = nullptr;
+                    const hipblasLtExperimentalFusionDescriptor* fused = nullptr;
                     memcpy(&fused, buf, sizeof(fused));
                     matmulDesc->fused_prologue = fused;
                 }
@@ -2463,7 +2491,6 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
-#endif
             case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
                 // Stored as a non-owning pointer. The caller's hipblasLtEmulationDesc_t
                 // must outlive every matmul call that uses this descriptor.
@@ -2539,6 +2566,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_TRANSA:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2549,6 +2578,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_TRANSB:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2559,6 +2590,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_EPILOGUE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2569,6 +2602,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_BIAS_POINTER:
                 if(sizeWritten)
                     *sizeWritten = sizeof(void*);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(void*))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2579,6 +2614,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_A_SCALE_POINTER:
                 if(sizeWritten)
                     *sizeWritten = sizeof(void*);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(void*))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2589,6 +2626,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_A_SCALE_MODE: //TODO: May need to handle default value too.
                 if(sizeWritten)
                     *sizeWritten = sizeof(uint32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(uint32_t))
                 {
                     log_error(__func__, "invalid scale block A scale mode size", sizeInBytes);
@@ -2723,6 +2762,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_B_SCALE_POINTER:
                 if(sizeWritten)
                     *sizeWritten = sizeof(void*);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(void*))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2733,6 +2774,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_B_SCALE_MODE: //TODO: May need to handle default value too.
                 if(sizeWritten)
                     *sizeWritten = sizeof(uint32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(uint32_t))
                 {
                     log_error(__func__, "invalid scale block B scale mode size", sizeInBytes);
@@ -2804,9 +2847,47 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     memcpy(buf, &mode, sizeof(uint32_t));
                 }
                 break;
+            case ROCBLASLT_MATMUL_DESC_C_SCALE_POINTER:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(void*);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(void*))
+                {
+                    log_error(__func__, "invalid scaleC buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->scaleC, sizeof(void*));
+                break;
+            case ROCBLASLT_MATMUL_DESC_D_SCALE_POINTER:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(void*);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(void*))
+                {
+                    log_error(__func__, "invalid scaleD buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->scaleD, sizeof(void*));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(void*);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(void*))
+                {
+                    log_error(__func__, "invalid scaleAux buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->scaleE, sizeof(void*));
+                break;
             case ROCBLASLT_MATMUL_DESC_POINTER_MODE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2817,6 +2898,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_BIAS_DATA_TYPE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2824,9 +2907,47 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 }
                 memcpy(buf, &matmulDesc->bias_type, sizeof(int32_t));
                 break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(void*);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(void*))
+                {
+                    log_error(__func__, "invalid e buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->e, sizeof(void*));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(int64_t))
+                {
+                    log_error(__func__, "invalid lde buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->lde, sizeof(int64_t));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(int64_t))
+                {
+                    log_error(__func__, "invalid stride_e buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->stride_e, sizeof(int64_t));
+                break;
             case ROCBLASLT_MATMUL_DESC_AMAX_D_POINTER:
                 if(sizeWritten)
                     *sizeWritten = sizeof(void*);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(void*))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2837,6 +2958,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2847,6 +2970,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2857,6 +2982,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_A_EXT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2867,6 +2994,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid buf size", sizeInBytes);
@@ -2874,9 +3003,35 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 }
                 memcpy(buf, &matmulDesc->compute_input_typeB, sizeof(int32_t));
                 break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(float);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(float))
+                {
+                    log_error(__func__, "invalid act arg0 buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->act0, sizeof(float));
+                break;
+            case ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT:
+                if(sizeWritten)
+                    *sizeWritten = sizeof(float);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(float))
+                {
+                    log_error(__func__, "invalid act arg1 buf size", sizeInBytes);
+                    return rocblaslt_status_invalid_value;
+                }
+                memcpy(buf, &matmulDesc->act1, sizeof(float));
+                break;
             case ROCBLASLT_MATMUL_DESC_SM_COUNT_TARGET:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid sm_count_target buf size", sizeInBytes);
@@ -2888,6 +3043,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_BETA_BATCH_STRIDE:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int64_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int64_t))
                 {
                     log_error(__func__, "invalid batch stride buf size", sizeInBytes);
@@ -2902,6 +3059,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__,
@@ -2914,6 +3073,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
             case ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid uniform_summation_order buf size", sizeInBytes);
@@ -2921,11 +3082,12 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 }
                 memcpy(buf, &matmulDesc->uniform_summation_order, sizeof(int32_t));
                 break;
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(const hipblasLtFusionDescriptor*);
-                if(sizeInBytes < sizeof(const hipblasLtFusionDescriptor*))
+                    *sizeWritten = sizeof(const hipblasLtExperimentalFusionDescriptor*);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(const hipblasLtExperimentalFusionDescriptor*))
                 {
                     log_error(__func__, "invalid fused_epilogue buf size", sizeInBytes);
                     return rocblaslt_status_invalid_value;
@@ -2934,18 +3096,21 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 break;
             case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(const hipblasLtFusionDescriptor*);
-                if(sizeInBytes < sizeof(const hipblasLtFusionDescriptor*))
+                    *sizeWritten = sizeof(const hipblasLtExperimentalFusionDescriptor*);
+                if(sizeInBytes == 0)
+                    break;
+                if(sizeInBytes < sizeof(const hipblasLtExperimentalFusionDescriptor*))
                 {
                     log_error(__func__, "invalid fused_prologue buf size", sizeInBytes);
                     return rocblaslt_status_invalid_value;
                 }
                 memcpy(buf, &matmulDesc->fused_prologue, sizeof(matmulDesc->fused_prologue));
                 break;
-#endif
             case ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(int32_t))
                 {
                     log_error(__func__, "invalid int4_encoding_a buf size", sizeInBytes);
@@ -2955,6 +3120,8 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 break;
             case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
                 if(sizeWritten) *sizeWritten = sizeof(hipblasLtEmulationDesc_t);
+                if(sizeInBytes == 0)
+                    break;
                 if(sizeInBytes < sizeof(hipblasLtEmulationDesc_t)) { log_error(__func__, "invalid emulation_desc buf size", sizeInBytes); return rocblaslt_status_invalid_value; }
                 memcpy(buf, &matmulDesc->emulation_desc, sizeof(hipblasLtEmulationDesc_t));
                 break;
@@ -2972,7 +3139,7 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                     "sizeInBytes",
                     sizeInBytes,
                     "bufData[out]",
-                    (void*)(uintptr_t)(*(uint32_t*)buf));
+                    sizeInBytes == 0 ? nullptr : (void*)(uintptr_t)(*(uint32_t*)buf));
         }
         catch(const rocblaslt_status& status)
         {
@@ -3175,22 +3342,31 @@ rocblaslt_status
                                               size_t                                 sizeInBytes,
                                               size_t*                                sizeWritten)
 {
-    // Check if matmulDesc is valid
-    if(data == nullptr || pref == nullptr)
+    if(pref == nullptr)
     {
-        log_error(__func__, "invalid pointer: data", data, "pref", pref);
+        log_error(__func__, "invalid pointer: pref", pref);
         return rocblaslt_status_invalid_pointer;
     }
-    else if(sizeInBytes <= 0)
+    else if(sizeInBytes == 0 && sizeWritten == nullptr)
     {
-        log_error(__func__, "invalid data size", sizeInBytes);
-        return rocblaslt_status_invalid_value;
+        log_error(__func__, "invalid pointer: sizeWritten can't be nullptr if sizeInBytes is 0");
+        return rocblaslt_status_invalid_pointer;
+    }
+    else if(sizeInBytes != 0 && data == nullptr)
+    {
+        log_error(__func__, "invalid pointer: data can't be nullptr if sizeInBytes isn't 0");
+        return rocblaslt_status_invalid_pointer;
     }
     else
     {
         switch(attribute)
         {
         case ROCBLASLT_MATMUL_PREF_SEARCH_MODE:
+            if(sizeInBytes == 0)
+            {
+                *sizeWritten = sizeof(uint32_t);
+                break;
+            }
             if(sizeInBytes < sizeof(uint32_t))
             {
                 log_error(__func__, "invalid search_mode buf size", sizeInBytes);
@@ -3212,6 +3388,11 @@ rocblaslt_status
                     pref->search_mode);
             break;
         case ROCBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES:
+            if(sizeInBytes == 0)
+            {
+                *sizeWritten = sizeof(uint64_t);
+                break;
+            }
             if(sizeInBytes < sizeof(uint64_t))
             {
                 log_error(__func__, "invalid max_workspace_bytes buf size", sizeInBytes);
@@ -3233,6 +3414,11 @@ rocblaslt_status
                     pref->max_workspace_bytes);
             break;
         case ROCBLASLT_MATMUL_PREF_SM_COUNT_TARGET:
+            if(sizeInBytes == 0)
+            {
+                *sizeWritten = sizeof(int32_t);
+                break;
+            }
             if(sizeInBytes < sizeof(int32_t))
             {
                 log_error(__func__, "invalid sm_count_target buf size", sizeInBytes);
@@ -3260,6 +3446,11 @@ rocblaslt_status
         case ROCBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT:
         case ROCBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT:
         case ROCBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT:
+            if(sizeInBytes == 0)
+            {
+                *sizeWritten = sizeof(int64_t);
+                break;
+            }
             if(sizeInBytes < sizeof(int64_t))
             {
                 log_error(__func__, "invalid grouped hint buf size", sizeInBytes);
@@ -3324,8 +3515,7 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* alphaf = (void*)alpha;
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
-            handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, algo->max_workspace_bytes);
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
+            handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, rocblaslt::algo::maxWorkspaceBytes(*algo));
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
@@ -3333,8 +3523,10 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
             return gate;
         if(fused_a2a_lacks_sdma_queues(prob))
             return rocblaslt_status_invalid_value;
-#endif
         status = isSolutionSupported(handle, prob, gemmData, algo, workspaceSizeInBytes);
+        if(status == rocblaslt_status_invalid_value
+           && supports_xf32_fallback(handle, prob, gemmData, algo, workspaceSizeInBytes))
+            return rocblaslt_status_success;
 
         if(status != rocblaslt_status_success)
         {
@@ -3456,7 +3648,6 @@ rocblaslt_status
             return rocblaslt_status_success;
         }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
         {
             if(dummy_bias_address)
@@ -3472,7 +3663,6 @@ rocblaslt_status
             *returnAlgoCount = 0;
             return rocblaslt_status_success;
         }
-#endif
 
         // Before the file lookup, so it is reported whether or not a row answers.
         if(rocblaslt::OnlineTuner::getInstance().enabled())
@@ -3527,7 +3717,7 @@ rocblaslt_status
         // tagged; the other results and AlgoCheck report the plain size.
         if(prob.adaptive_sm_count && !override_success && !routedToRocRoller && *returnAlgoCount > 0
            && heuristicResultsArray[0].state == rocblaslt_status_success
-           && *(int*)heuristicResultsArray[0].algo.data >= 0)
+           && rocblaslt::algo::buildIndex(heuristicResultsArray[0].algo) >= 0)
         {
             using namespace rocblaslt::adaptive_sm;
             auto& r0 = heuristicResultsArray[0];
@@ -3704,6 +3894,31 @@ rocblaslt_status rocblaslt_matmul_get_algos_from_index_cpp(
     return rocblaslt_status_success;
 }
 
+rocblaslt_status rocblaslt_matmul_get_algos_from_uid_cpp(
+    rocblaslt_handle                                handle,
+    const std::vector<uint64_t>&                    solutionUid,
+    std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults)
+{
+    if(handle == nullptr)
+    {
+        log_error(__func__, "invalid pointer");
+        return rocblaslt_status_invalid_handle;
+    }
+    try
+    {
+        size_t           maxWorkspaceSize = std::numeric_limits<size_t>::max();
+        rocblaslt_status status
+            = getSolutionsFromUid(handle, solutionUid, heuristicResults, maxWorkspaceSize);
+
+        log_api(__func__, "returnAlgoCount", heuristicResults.size());
+        return status;
+    }
+    catch(const rocblaslt_status& status)
+    {
+        return status;
+    }
+}
+
 rocblaslt_status rocblaslt_is_algo_supported_cpp(rocblaslt_handle              handle,
                                                  rocblaslt::RocGemmType        gemmType,
                                                  std::shared_ptr<void>         gemmData,
@@ -3816,8 +4031,8 @@ rocblaslt_status
                 {
                     bool duplicated_sol = false;
                     for(int j = 0; j < oriReturnAlgoCount; j++)
-                        if(*(int*)(results[j].algo.data)
-                           == *(int*)(allSolutionsResults[i].algo.data)) //solution index
+                        if(rocblaslt::algo::buildIndex(results[j].algo)
+                           == rocblaslt::algo::buildIndex(allSolutionsResults[i].algo))
                         {
                             ++duplicated_counts;
                             duplicated_sol = true;
@@ -4325,6 +4540,13 @@ extern "C" HIPBLASLT_EXPORT int hipblaslt_tuning_last_launch_for_test()
     return tuningLastLaunchedIndexForTest();
 }
 
+// The SolutionUID stored in the algo the calling thread last re-selected for
+// an adaptive launch hint, or 0, cleared by reading.
+extern "C" HIPBLASLT_EXPORT uint64_t hipblaslt_adaptive_last_reselected_uid_for_test()
+{
+    return adaptiveLastReselectedUidForTest();
+}
+
 // The tallies tests assert on, so they need not scrape log output:
 //
 //   0 loaded, 1 hits, 2 misses, 3 invalidated
@@ -4415,5 +4637,5 @@ extern "C" HIPBLASLT_EXPORT size_t hipblaslt_adaptive_reselections_for_test(void
 // atomicCAS, or null when checking is off for the handle.
 extern "C" HIPBLASLT_EXPORT void* hipblaslt_check_numerics_flag_for_test(void* handle)
 {
-    return handle ? static_cast<rocblaslt_handle>(handle)->check_numerics_flag : nullptr;
+    return handle ? static_cast<rocblaslt_handle>(handle)->check_numerics_flag.get() : nullptr;
 }
