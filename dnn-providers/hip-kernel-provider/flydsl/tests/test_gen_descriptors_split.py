@@ -267,8 +267,8 @@ def test_a_slots_knobs_are_its_own_tuning_fields() -> None:
     # and every slot's schedule fields are knobs.
     assert by_slot == {
         "prep": ["head_dim", "block_m", "waves_per_eu", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
-        "dq": ["head_dim", "block_m", "waves_per_eu"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu", "split_q"],
+        "dq": ["head_dim", "block_m", "waves_per_eu", "split_kv"],
     }
     for op, slot in zip(SLOT_OPS, SLOTS):
         fields = [
@@ -911,6 +911,8 @@ def test_a_u2_dispatch_name_is_the_slot_then_u2_and_no_two_ops_share_a_pack_file
         for stem in packs.values()
     ]
     assert sorted(files) == [
+        "dkdv_split_q.kdp.json",
+        "dq_split_kv.kdp.json",
         "dq_u2.kdp.json",
         "reduce.kdp.json",
         "sink.kdp.json",

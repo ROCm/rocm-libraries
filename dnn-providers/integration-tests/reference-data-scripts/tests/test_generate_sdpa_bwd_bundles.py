@@ -251,6 +251,21 @@ def test_window_semantics_switch_keeps_ids(written, monkeypatch):
         assert G.case_id(c, c["dtype"], c["tol_class"]) == c["case_id"]
 
 
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        ([], "HF census g355T_x: 1 models"),
+        (["a/b", "c/d"], "HF census g355T_x: 1 models, e.g. a/b, c/d"),
+    ],
+)
+def test_hf_census_note_lists_examples_only_when_present(models, expected):
+    case = {
+        "purpose_final": "claim",
+        "hf": {"census_id": "g355T_x", "n_models": 1, "models": models},
+    }
+    assert G.notes(case) == expected
+
+
 # --------------------------------------------------------------------------
 # Coverage, tolerance rows and traceability
 # --------------------------------------------------------------------------
