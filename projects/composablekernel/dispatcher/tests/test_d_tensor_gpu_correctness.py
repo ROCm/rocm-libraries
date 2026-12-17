@@ -184,10 +184,13 @@ def main():
         print("SKIP: hipcc not found")
         return SKIP_EXIT
     # The multi_d .so links the dispatcher archive (batched does not).
-    if not (gu._cu.get_build_dir() / "libck_tile_dispatcher.a").exists():
-        from dispatcher_build import ensure_dispatcher_static_lib
+    from dispatcher_build import ensure_dispatcher_static_lib
 
+    try:
         ensure_dispatcher_static_lib()
+    except RuntimeError as exc:
+        print(f"FAIL: {exc}")
+        return 1
 
     results, libs = [], {}
     with tempfile.TemporaryDirectory() as tmp:

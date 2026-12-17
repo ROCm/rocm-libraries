@@ -3605,9 +3605,9 @@ def expand_sweep(
     # Multi-ABD carries a 4th (D) layout char; default D to C's layout otherwise.
     ld = layout[3] if (variant == "multi_abd" and len(layout) >= 4) else lc
 
-    # Multi-D / batched-with-D: 4th layout char (if present) is the D layout; default row.
+    # Multi-D / batched-with-D: 4th layout char (if present) is the D layout; default to C.
     d_layout_char = (
-        layout[3] if ((variant == "multi_d" or d_tensors) and len(layout) >= 4) else "r"
+        layout[3] if ((variant == "multi_d" or d_tensors) and len(layout) >= 4) else lc
     )
     d_layout_word = _LAYOUT_WORD[d_layout_char]
 

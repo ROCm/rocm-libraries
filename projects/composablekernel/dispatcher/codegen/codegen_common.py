@@ -1471,6 +1471,22 @@ def tdm_multi_d_layout_reject_reason(
     return ""
 
 
+def d_tensor_layout_reject_reason(layout: str, d_layout: str = "") -> str:
+    """Reason string if D tensor layout mismatches C layout, else "".
+
+    UniversalGemmKernel::IsSupportedArgument rejects any launch whose D layout
+    differs from C layout (universal_gemm_kernel.hpp:1181-1201).
+    """
+    c_char = layout[2:3].lower()
+    d_char = (d_layout[:1] or layout[3:4]).lower()
+    if c_char and d_char and d_char != c_char:
+        return (
+            f"D tensor layout ({d_char!r}) must match C layout ({c_char!r}); "
+            f"UniversalGemmKernel::IsSupportedArgument rejects mismatched C/D layouts"
+        )
+    return ""
+
+
 def d_row_broadcast_mask_reject_reason(mask: int, num_d: int, epilogue: str) -> str:
     """Reason string if a D row-broadcast mask is rejected, else "".
 

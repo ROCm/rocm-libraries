@@ -86,6 +86,10 @@ def _run_one(idx, so_path, prob_dict, kernel_name, verify=False, verify_tol=2e-2
         # kernels of a shape (gemm_utils._sweep_cached).
         A, B = _sweep_inputs((M, K), (K, N))
         Ds = d_tensor_inputs(M, N, d_strides)
+        if not given:
+            # Packed defaults are logical (M, N) matrices so column-major D
+            # kernels (e.g. rccc) transpose them in GpuMultiDGemmRunner.run.
+            Ds = [d.reshape(M, N) for d in Ds]
 
         result = runner.run(A, B, Ds, problem)
 

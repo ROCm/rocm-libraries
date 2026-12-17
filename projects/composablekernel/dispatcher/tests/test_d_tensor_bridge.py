@@ -376,14 +376,27 @@ class TestBatchedDTensors(unittest.TestCase):
                 self.assertIn(line, text)
             self.assertIn("#define GEMM_KEY_NUM_D_TENSORS 1", text)
 
-    def test_batched_d_layout_disambiguates_rcrr_and_rcrc(self):
-        cfg = _sweep(["compv3"], ["cshuffle"], (32, 32, 16), pad=True)
+    def test_d_tensor_rejects_mismatched_c_d_layout_and_keeps_valid_4char(self):
+        cfg = _sweep(["compv3"], ["cshuffle", "default"], (32, 32, 16), pad=True)
         cfg["batched_d_config"] = {"elementwise_ops": ["MultiDAdd"], "num_d_tensors": [1]}
+        cfg["multi_d_config"] = {"elementwise_ops": ["MultiDAdd"], "num_d_tensors": [1]}
         with tempfile.TemporaryDirectory() as td:
+            # Mismatched C/D layouts are rejected before generation for both
+            # batched-with-D and multi_d (UniversalGemmKernel::IsSupportedArgument
+            # rejects every launch where DiLayout != CLayout).
+            for variant in ("batched", "multi_d"):
+                for bad_layout in ("rcrc", "rccr"):
+                    with self.subTest(variant=variant, layout=bad_layout):
+                        self.assertEqual(
+                            _codegen(cfg, variant, bad_layout, "gfx942", td),
+                            {},
+                        )
+
+            # Valid matching 4-char layouts (rcrr vs rccc) emit distinct headers.
             out = Path(td) / "shared_out"
             cfg_path = Path(td) / "cfg.json"
             cfg_path.write_text(json.dumps(cfg))
-            for layout in ("rcrr", "rcrc"):
+            for layout in ("rcrr", "rccc"):
                 subprocess.run(
                     [
                         sys.executable,
@@ -401,29 +414,40 @@ class TestBatchedDTensors(unittest.TestCase):
                     cwd=str(CODEGEN_DIR),
                 )
             headers = {p.stem: p.read_text() for p in out.glob("*.hpp")}
-        self.assertEqual(len(headers), 2)
-        by_layout = {s.split("_")[2]: (s, txt) for s, txt in headers.items()}
-        self.assertEqual(set(by_layout), {"rcrr", "rcrc"})
-        self.assertIn(
-            "using DsLayout = tuple<tensor_layout::gemm::RowMajor>;",
-            by_layout["rcrr"][1],
-        )
-        self.assertIn(
-            "using DsLayout = tuple<tensor_layout::gemm::ColumnMajor>;",
-            by_layout["rcrc"][1],
-        )
-        self.assertIn(f'KERNEL_NAME = "{by_layout["rcrr"][0]}"', by_layout["rcrr"][1])
-        self.assertIn(f'KERNEL_NAME = "{by_layout["rcrc"][0]}"', by_layout["rcrc"][1])
+        by_layout = {}
+        for stem, txt in headers.items():
+            by_layout.setdefault(stem.split("_")[2], []).append((stem, txt))
+        self.assertEqual(set(by_layout), {"rcrr", "rccc"})
+        for stem, txt in by_layout["rcrr"]:
+            self.assertIn("using DsLayout = tuple<tensor_layout::gemm::RowMajor>;", txt)
+            self.assertIn(f'KERNEL_NAME = "{stem}"', txt)
+        for stem, txt in by_layout["rccc"]:
+            self.assertIn("using DsLayout = tuple<tensor_layout::gemm::ColumnMajor>;", txt)
+            self.assertIn(f'KERNEL_NAME = "{stem}"', txt)
 
-        col_cfg = bgu.BatchedGemmKernelConfig(
+        # Direct generator and ctypes validator also reject mismatched C/D.
+        gen = CKTileKernelGenerator("bf16", "rcr", "gfx942")
+        bad_kc = KernelConfig(
+            tile=TileConfig(128, 128, 64, 2, 2, 1, 32, 32, 16),
+            trait=TraitConfig("compv3", "cshuffle", "intrawave", True, True, True, False),
+            variant=GemmVariant.BATCHED,
+            elementwise_op="MultiDAdd",
+            num_d_tensors=1,
+            d_layout="c",
+        )
+        with self.assertRaisesRegex(ValueError, "must match C layout"):
+            gen.generate(bad_kc)
+
+        bad_ct = cu.KernelConfig(
             dtype_a="bf16", dtype_b="bf16", dtype_c="bf16",
             layout_a="row", layout_b="col", layout_c="row", d_layout="col",
             tile_m=128, tile_n=128, tile_k=64, wave_m=2, wave_n=2, wave_k=1,
-            warp_tile_m=32, warp_tile_n=32, warp_tile_k=16,
-            pipeline="compv3", epilogue="cshuffle", num_d_tensors=1,
-        )  # fmt: skip
-        self.assertEqual(col_cfg.codegen_layout, "rcrc")
-        self.assertEqual(col_cfg.header_stem, by_layout["rcrc"][0])
+            warp_m=32, warp_n=32, warp_k=16, pipeline="compv3",
+            epilogue="cshuffle", scheduler="intrawave",
+            pad_m=True, pad_n=True, pad_k=True,
+            gfx_arch="gfx942", variant="batched", num_d_tensors=1,
+        )
+        self.assertFalse(cu.validate_kernel_config(bad_ct).is_valid)
         self.assertEqual(
             gu._layout_from_kernel_name(
                 "gemm_bf16_rrrr_compv3_cshuffle_intrawave_batched"
@@ -727,11 +751,52 @@ class TestStridedAbi(unittest.TestCase):
                 worker._run_one(0, "x.so", prob, "k")
             return runner.run.call_args.args
 
-        A, B, _, problem = run(None)
+        A, B, packed_ds, problem = run(None)
         self.assertIsNone(problem.stride_ds)  # original ABI: no strided symbol needed
         self.assertIs(A, gu._sweep_inputs((16, 8), (8, 32))[0])
         self.assertIs(B, gu._sweep_inputs((16, 8), (8, 32))[1])
-        self.assertEqual(run([(0, 0), (32, 0)])[3].stride_ds, [0, 32])
+        # Packed default Ds are 2D (M, N) so column-major kernels transpose them.
+        self.assertEqual([d.shape for d in packed_ds], [(16, 32), (16, 32)])
+        _, _, strided_ds, strided_problem = run([(0, 0), (32, 0)])
+        self.assertEqual(strided_problem.stride_ds, [0, 32])
+        self.assertEqual([d.ndim for d in strided_ds], [1, 1])
+
+        # End-to-end check on a packed column-major C/D (rccc) kernel: the runner
+        # transposes each (M, N) D into (N, M) column-major layout, matching
+        # d_tensor_max_rel.
+        rccc_runner = object.__new__(gu.GpuMultiDGemmRunner)
+        rccc_runner.lib = mock.MagicMock()
+        rccc_runner._kernel_name = "gemm_bf16_rccc_compv3_cshuffle_intrawave_multid_MultiDAdd_d1"
+        rccc_runner._num_d = 1
+        captured = {}
+
+        def _fake_run_multi_d(A_h, B_h, D_h, C_h, M, N, K, stride_ds):
+            captured["D_h"] = D_h[0].copy()
+            # Simulate column-major C = (A @ B + D)^T in bf16.
+            ab = gu._bf16_u16_to_fp32(A_h) @ gu._bf16_u16_to_fp32(B_h).T
+            d_mat = gu._bf16_u16_to_fp32(D_h[0]).T
+            C_h[...] = gu._fp32_to_bf16_u16((ab + d_mat).T)
+            return 0, 0.1
+
+        rccc_runner.lib.run_multi_d.side_effect = _fake_run_multi_d
+        buf = io.StringIO()
+        with (
+            mock.patch.object(worker, "GpuMultiDGemmRunner", return_value=rccc_runner),
+            contextlib.redirect_stdout(buf),
+        ):
+            worker._run_one(
+                0,
+                "x.so",
+                {"M": 16, "N": 32, "K": 8},
+                rccc_runner._kernel_name,
+                verify=True,
+                verify_tol=1e-2,
+            )
+        self.assertEqual(captured["D_h"].shape, (32, 16))
+        res = json.loads(buf.getvalue().strip())
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["verified"], res)
+        self.assertLess(res["max_rel"], 1e-2)
 
     def test_d_tensor_inputs_shares_buffers_across_d_counts(self):
         d1 = gu.d_tensor_inputs(16, 32, [(32, 0)])
@@ -747,6 +812,31 @@ class TestStridedAbi(unittest.TestCase):
         gu.d_tensor_inputs(32, 32, [(32, 0)])
         self.assertEqual(gu._D_TENSOR_CACHE["shape"], (32, 32, 1))
         self.assertEqual(len(gu._D_TENSOR_CACHE["bufs"]), 1)
+
+    def test_gpu_correctness_always_checks_dispatcher_static_lib(self):
+        import dispatcher_build
+        import test_d_tensor_gpu_correctness as gpu_corr
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_build = Path(td)
+            (fake_build / "libck_tile_dispatcher.a").write_bytes(b"stale")
+            called = []
+
+            def _ensure():
+                called.append(True)
+                raise RuntimeError("stale archive")
+
+            with (
+                mock.patch.object(gu._cu, "get_build_dir", return_value=fake_build),
+                mock.patch.object(
+                    dispatcher_build, "ensure_dispatcher_static_lib", side_effect=_ensure
+                ),
+                mock.patch.object(gpu_corr.shutil, "which", return_value="/usr/bin/hipcc"),
+                mock.patch.object(sys, "argv", ["test_d_tensor_gpu_correctness.py", "--gfx", "gfx942"]),
+            ):
+                rc = gpu_corr.main()
+        self.assertEqual(called, [True])
+        self.assertEqual(rc, 1)
 
 
 class TestDriverDTensorHandling(unittest.TestCase):

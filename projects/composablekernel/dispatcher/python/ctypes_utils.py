@@ -372,10 +372,14 @@ def validate_kernel_config(config: "KernelConfig") -> ValidationResult:
     # the codegen: KernelConfig has no reduction strategy. For preshuffle, ArchFilter
     # already ran the gate, so its reason is not repeated.
     from codegen_common import (
+        d_tensor_layout_reject_reason,
         gfx1250_fp32_tile_reject_reason,
         gfx1250_pipeline_reject_reason,
     )
 
+    has_d_tensors = variant == "multi_d" or (
+        variant == "batched" and getattr(config, "num_d_tensors", 0) > 0
+    )
     reason = gfx1250_pipeline_reject_reason(
         arch,
         base_pipeline,
@@ -397,12 +401,17 @@ def validate_kernel_config(config: "KernelConfig") -> ValidationResult:
         warp_k=wave_k,
         streamk=variant == "stream_k",
         ring=(num_slots, ring_param),
-        d_tensors=variant == "multi_d"
-        or (variant == "batched" and getattr(config, "num_d_tensors", 0) > 0),
+        d_tensors=has_d_tensors,
         d_layout=getattr(config, "d_layout", ""),
     )
     if reason and reason not in errors:
         errors.append(reason)
+    if has_d_tensors:
+        reason = d_tensor_layout_reject_reason(
+            config.layout, getattr(config, "d_layout", "")
+        )
+        if reason and reason not in errors:
+            errors.append(reason)
     reason = gfx1250_fp32_tile_reject_reason(
         arch, dtype, config.tile_m, config.tile_n, wave_m * wave_n * wave_k
     )

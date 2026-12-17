@@ -746,11 +746,11 @@ struct UniversalGemmKernel
     CK_TILE_HOST static bool IsDsArgumentSupported(const char* op_name, const KernelArgs& kargs)
     {
         const bool log = ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING));
-        if(kargs.k_batch > 1)
+        if(kargs.k_batch != 1)
         {
             if(log)
             {
-                CK_TILE_ERROR(op_name, " with D tensors does not support k_batch > 1!");
+                CK_TILE_ERROR(op_name, " with D tensors requires k_batch == 1!");
             }
             return false;
         }

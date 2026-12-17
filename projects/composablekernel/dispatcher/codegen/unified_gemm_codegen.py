@@ -41,6 +41,7 @@ from codegen_common import (
     TDM_PIPELINES,
     COMP_TDM_V3,
     d_row_broadcast_mask_reject_reason,
+    d_tensor_layout_reject_reason,
     multi_d_name_suffix,
     tdm_multi_d_layout_reject_reason,
     tdm_pipeline_epilogue,
@@ -1471,6 +1472,10 @@ using CLayout = {ns_name}::CLayout;
             raise ValueError(reason)
         if config.trait.epilogue in TDM_EPILOGUES:
             return self._tdm_epilogue_code(config)
+        if config.has_d_tensors:
+            layout_reason = d_tensor_layout_reject_reason(self.layout, config.d_layout)
+            if layout_reason:
+                raise ValueError(layout_reason)
         ds_type, ds_layout, ds_op = self._epilogue_ds(config)
         if config.variant == GemmVariant.BATCHED:
             # Respect the requested epilogue: the batched sweep space includes
@@ -2201,7 +2206,11 @@ class UnifiedGemmCodegen:
         self, tile: TileConfig, trait: TraitConfig, variant: GemmVariant, d_cfg: Dict
     ) -> List[KernelConfig]:
         """One config per (elementwise op, num D tensors, row-broadcast mask) of
-        ``d_cfg``, without the masks the epilogue cannot take."""
+        ``d_cfg``, without layouts or masks the kernel/epilogue cannot take."""
+        layout_reason = d_tensor_layout_reject_reason(self.layout, self.d_layout)
+        if layout_reason:
+            log.debug(f"Rejected {variant.value}: {layout_reason}")
+            return []
         configs = []
         for ew_op, num_d, mask in itertools.product(
             d_cfg.get("elementwise_ops", ["MultiDAdd"]),
