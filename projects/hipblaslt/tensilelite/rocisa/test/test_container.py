@@ -182,8 +182,10 @@ if __name__ == "__main__":
     rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
     global_isa = rocisa.rocIsa.getInstance()
     _search_path = os.pathsep.join([
-        os.path.join(rocm_path, "bin"),
-        os.path.join(rocm_path, "lib", "llvm", "bin"),
+        os.path.join(prefix, sub)
+        for prefix in rocm_path.split(os.pathsep)
+        if prefix
+        for sub in (os.path.join("lib", "llvm", "bin"), "bin")
     ])
     _assembler = shutil.which("amdclang++", path=_search_path) or "amdclang++"
     global_isa.init(isa, _assembler, False)

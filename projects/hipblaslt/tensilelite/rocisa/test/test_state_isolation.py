@@ -290,15 +290,19 @@ def test_class_and_function_guards_isolate_sibling_items(tmp_path):
     assert "6 passed" in res.stdout, res.stdout + res.stderr
 
 
-def test_rocm_tool_splits_multipath_rocm_path(tmp_path, monkeypatch):
-    conftest = _load_conftest()
-    bin_dir = tmp_path / "rocm" / "bin"
-    bin_dir.mkdir(parents=True)
+def _make_fake_tool(directory, name="fake_rocm_tool"):
+    directory.mkdir(parents=True, exist_ok=True)
     ext = ".cmd" if sys.platform == "win32" else ""
-    tool = bin_dir / f"fake_rocm_tool{ext}"
+    tool = directory / f"{name}{ext}"
     tool.write_text("@echo off\n" if sys.platform == "win32" else "#!/bin/sh\n")
     if sys.platform != "win32":
         tool.chmod(0o755)
+    return tool
+
+
+def test_rocm_tool_splits_multipath_rocm_path(tmp_path, monkeypatch):
+    conftest = _load_conftest()
+    tool = _make_fake_tool(tmp_path / "rocm" / "bin")
     monkeypatch.setenv(
         "ROCM_PATH",
         os.pathsep.join([str(tmp_path / "missing"), str(tmp_path / "rocm")]),
@@ -306,3 +310,43 @@ def test_rocm_tool_splits_multipath_rocm_path(tmp_path, monkeypatch):
     found = conftest._rocm_tool("fake_rocm_tool")
     assert found is not None
     assert Path(found).samefile(tool)
+
+
+def test_rocm_tool_prefers_llvm_bin_over_bin(tmp_path, monkeypatch):
+    conftest = _load_conftest()
+    _make_fake_tool(tmp_path / "rocm" / "bin")
+    llvm_tool = _make_fake_tool(tmp_path / "rocm" / "lib" / "llvm" / "bin")
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path / "rocm"))
+    found = conftest._rocm_tool("fake_rocm_tool")
+    assert found is not None
+    assert Path(found).samefile(llvm_tool)
+
+
+def test_rocm_tool_falls_back_to_rocm_sdk_root_when_rocm_path_unset(tmp_path, monkeypatch):
+    conftest = _load_conftest()
+    sdk_root = tmp_path / "pip_sdk"
+    llvm_tool = _make_fake_tool(sdk_root / "lib" / "llvm" / "bin")
+    monkeypatch.delenv("ROCM_PATH", raising=False)
+    monkeypatch.setattr(conftest, "_detect_rocm_sdk_root", lambda: str(sdk_root))
+    found = conftest._rocm_tool("fake_rocm_tool")
+    assert found is not None
+    assert Path(found).samefile(llvm_tool)
+
+
+def test_detect_rocm_sdk_root_uses_python_module_when_present(tmp_path, monkeypatch):
+    conftest = _load_conftest()
+    conftest._detect_rocm_sdk_root.cache_clear()
+    sdk_root = tmp_path / "_rocm_sdk_devel"
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{sdk_root}\n", stderr="")
+
+    monkeypatch.setattr(conftest.importlib.util, "find_spec", lambda name: object() if name == "rocm_sdk" else None)
+    monkeypatch.setattr(conftest.subprocess, "run", fake_run)
+    try:
+        assert conftest._detect_rocm_sdk_root() == str(sdk_root)
+        assert calls == [[sys.executable, "-m", "rocm_sdk", "path", "--root"]]
+    finally:
+        conftest._detect_rocm_sdk_root.cache_clear()

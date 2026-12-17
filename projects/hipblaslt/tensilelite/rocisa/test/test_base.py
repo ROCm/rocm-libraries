@@ -48,8 +48,10 @@ def test_rocisa():
     rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
     global_isa = rocisa.rocIsa.getInstance()
     search_path = os.pathsep.join([
-        os.path.join(rocm_path, "bin"),
-        os.path.join(rocm_path, "lib", "llvm", "bin"),
+        os.path.join(prefix, sub)
+        for prefix in rocm_path.split(os.pathsep)
+        if prefix
+        for sub in (os.path.join("lib", "llvm", "bin"), "bin")
     ])
     assembler = shutil.which("amdclang++", path=search_path) or "amdclang++"
     global_isa.init(isa, assembler, False)

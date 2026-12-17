@@ -9,9 +9,12 @@ into each other. ``assemble`` runs the ROCm assembler on generated text.
 """
 
 from contextlib import contextmanager
+from functools import lru_cache
+import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -20,13 +23,54 @@ import rocisa
 DEFAULT_ISA = (9, 4, 2)
 
 
+@lru_cache(maxsize=1)
+def _detect_rocm_sdk_root():
+    """Return the pip-installed ROCm SDK root if available, else None."""
+    cmd = None
+    if importlib.util.find_spec("rocm_sdk") is not None:
+        cmd = [sys.executable, "-m", "rocm_sdk", "path", "--root"]
+    else:
+        cli = shutil.which("rocm-sdk")
+        if cli is not None:
+            cmd = [cli, "path", "--root"]
+    if cmd is None:
+        return None
+    try:
+        result = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    root = result.stdout.strip()
+    return root if result.returncode == 0 and root else None
+
+
+def _rocm_roots():
+    rocm_path = os.environ.get("ROCM_PATH")
+    if rocm_path:
+        roots = [p for p in rocm_path.split(os.pathsep) if p]
+        if roots:
+            return roots
+    sdk_root = _detect_rocm_sdk_root()
+    if sdk_root:
+        return [sdk_root]
+    return ["/opt/rocm"]
+
+
 def _rocm_tool(name):
-    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
+    # Prefer lib/llvm/bin over bin: in pip-installed ROCm wheels (_rocm_sdk_devel),
+    # <root>/bin/amdclang++ is hardlinked without its sibling amdllvm
+    # (ROCm/TheRock#7141), whereas <root>/lib/llvm/bin/amdclang++ sits beside
+    # amdllvm (and /opt/rocm/bin/amdclang++ symlinks there too).
     search_dirs = [
         os.path.join(prefix, sub)
-        for prefix in rocm_path.split(os.pathsep)
-        if prefix
-        for sub in ("bin", os.path.join("lib", "llvm", "bin"))
+        for prefix in _rocm_roots()
+        for sub in (os.path.join("lib", "llvm", "bin"), "bin")
     ]
     return shutil.which(name, path=os.pathsep.join(search_dirs))
 
