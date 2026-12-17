@@ -20,6 +20,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Optimizations
 
 * Reduced branching in `device_search` and `device_find_end`.
+* Improved the fallback configuration of `rocprim::select`, `rocprim::partition` and `rocprim::unique` for value types larger than 16 bytes, which now use more items per thread. On gfx942 and gfx950 this speeds up 32-byte types by 2.8x to 4.7x and 64-byte types by 1.4x to 1.8x.
 
 ### Resolved issues
 
