@@ -48,6 +48,13 @@ tdmStoreLdsBytes, at _TDMStoreLdsOffset after the epilogue vectors, over the mai
 tdmStorePitch elements apart: MacroTile0 and the pad rows of _TDMStoreLdsPad, which lie outside the tensor, so the
 TDM store drops them and the C load fills them with zeros. Solution derives that pad from the kernel with
 tdmStoreLdsPads, as it derives _TailFolding: no parameter sets it.
+
+With LDSSegmentBRotate the waves of odd wave id end the main loop with column segments of their accumulators, along N,
+holding each other's columns (b_rotate_tile_swap): the two halves of the wave tiles for an even vIdx count
+(MIWaveTile[1] / VectorWidthB), or for an odd count the vIdx groups below and above the middle one, which keeps its
+own columns. Where the writer stages them (tdmStoreAbsorbsBRotate, on a store with a GSU1 pass of its own), the block
+stages each segment of such a wave at the columns it holds, through a base of its own, and endSummation swaps them
+back only for GSU > 1.
 """
 
 from math import log2
@@ -55,14 +62,15 @@ from math import log2
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
 from rocisa.enum import NonVolatile, TemporalHint
-from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SCBranchSCC0, SCBranchSCC1, SCmpEQU32, \
-  SCmpLeU32, SLShiftLeftB64, SLShiftRightB32, SMinU32, SMulHIU32, SMulI32, SOrB32, SSubU32, SWaitAlu, SWaitCnt, \
-  SWaitTensorcnt, VAddU32, VLShiftLeftB32, VMulLOU32, VReadfirstlaneB32, VSubU32
+from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SBitcmp1B32, SCBranchSCC0, SCBranchSCC1, \
+  SCSelectB32, SCmpEQU32, SCmpLeU32, SLShiftLeftB64, SLShiftRightB32, SMinU32, SMulHIU32, SMulI32, SOrB32, SSubU32, \
+  SWaitAlu, SWaitCnt, SWaitTensorcnt, VAddU32, VLShiftLeftB32, VMovB32, VMulLOU32, VReadfirstlaneB32, VSubU32
 
 from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore, isLdsNoopAtomicIsa, ldsNoopAtomic, stinkyTofuSchedules
 from ..Common import persistentSpatialCluster
 from ..ExecutionPolicy import isPersistent
 from ..SolutionStructs.Problem import isFusedA2A
+from ..SolutionStructs.segment_interleave import b_rotate_tile_swap
 from .NonTemporal import tdmCacheModifiers
 
 # PackData and TensorDataMover are imported where they are used: they load every component
@@ -364,6 +372,71 @@ def tdmStoreSinglePath(kernel, edge, atomic):
     and not hasEpilogueSideEffects(kernel["ProblemType"])
 
 
+def tdmStoreAbsorbsBRotate(kernel):
+  """Whether the TDM block can stage the accumulators of an LDSSegmentBRotate kernel's waves of odd wave id at the
+  columns they hold, so that endSummation swaps their column segments back only for GSU > 1. The writer stages them
+  only on a store with a GSU1 pass of its own (KernelWriterAssembly.bRotateTdmStaged).
+
+  Such a wave's B reads are rotated as b_rotate_tile_swap gives: half of its MIWaveTile[1] wave tiles along N each way
+  for an even vIdx count, or for an odd count the vIdx groups below the middle one and those above it, the middle group
+  in place. So the lower and upper column segments of its accumulators hold each other's columns. The TDM block writes
+  every element at an LDS address of its own, so it can put each segment where its columns are, and read C back from
+  the same addresses. That is correct only where every accumulator reaches D through the block on the GSU == 1 pass
+  and no epilogue input other than C depends on its column, since any other one would need the same remapping:
+  - MultipleBuffer, GlobalSplitU != 0 and AdaptiveGemmGSUA 0: the GSU == 1 pass stores D through the block and the
+    GSU>1 pass writes the partials with buffer_store, after the swap. A MultipleBufferSingleKernel reduced tile, which
+    also stores through the block, is left out.
+  - One TDM block per beta: no per-element outputs beyond C and D (hasEpilogueSideEffects), whose edge blocks keep
+    their cascade; not persistent; no CompactLoopStore, whose loop steps through the elements of every segment.
+  - No bias, ScaleAlphaVec or ScaleAB vectors, left out conservatively: an element would read an N-indexed vector (a
+    bias or ScaleAlphaVec along N, ScaleB) at the column its register stands for, not the column it holds; M-indexed
+    ones (along M, ScaleA) would be read correctly but are left out with them.
+  - No StochasticRounding: its rounding is not shown to be independent of the register that holds an element.
+  """
+  if not (kernel.get("LDSSegmentBRotate") and kernel.get("TDMStoreInst")):
+    return False
+  pt = kernel["ProblemType"]
+  return kernel["GlobalSplitUAlgorithm"] == "MultipleBuffer" and kernel["GlobalSplitU"] != 0 \
+    and not kernel["AdaptiveGemmGSUA"] and not isPersistent(kernel) and not kernel["CompactLoopStore"] \
+    and not hasEpilogueSideEffects(pt) and not pt["UseBias"] and not pt["UseScaleAlphaVec"] \
+    and pt["UseScaleAB"] != "Vector" and not pt["StochasticRounding"]
+
+
+def tdmStoreLdsBaseRegs(kernel, stagesBRotate=None):
+  """The VGPRs of the staged tile's base: one, or where the block stages the B-rotate segments a second one, after the
+  first, for the upper segment of the wave tiles along N, and a third for the middle vIdx group that b_rotate_tile_swap
+  leaves in place with an odd vIdx count. stagesBRotate is the writer's decision for the store
+  (KernelWriterAssembly.bRotateTdmStaged); None takes tdmStoreAbsorbsBRotate alone."""
+  if not (tdmStoreAbsorbsBRotate(kernel) if stagesBRotate is None else stagesBRotate):
+    return 1
+  numSwap, distance = b_rotate_tile_swap(kernel)
+  return 2 if numSwap == distance else 3
+
+
+def _bRotateColumns(kernel):
+  """The columns between a lower-segment accumulator tile of a wave of odd id and the tile whose columns it holds:
+  b_rotate_tile_swap's tile distance, a whole number of vIdx groups. The vIdx groups lie MacroTile1 / (MIWaveTile[1] /
+  VectorWidthB) columns apart, so the distance is MacroTile1 / MIWaveTile[1] columns per wave tile."""
+  waveTiles, vectorWidth = kernel["MIWaveTile"][1], kernel["VectorWidthB"]
+  _, distance = b_rotate_tile_swap(kernel)
+  assert waveTiles % vectorWidth == 0 and distance % vectorWidth == 0 and kernel["MacroTile1"] % waveTiles == 0, \
+    "B-rotate staging needs whole vIdx groups along N"
+  return distance * (kernel["MacroTile1"] // waveTiles)
+
+
+def _bRotateSegment(kernel, coordOffset1):
+  """The segment of the wave tiles along N that holds column offset coordOffset1, from the thread's first column, as
+  the base it stages from: 0 for the lower segment, 1 for the upper one, 2 for the middle vIdx group of an odd count.
+  The segment follows from the column's vIdx group, since b_rotate_tile_swap exchanges whole groups."""
+  waveTiles, vectorWidth = kernel["MIWaveTile"][1], kernel["VectorWidthB"]
+  numSwap, distance = b_rotate_tile_swap(kernel)
+  group = coordOffset1 // (kernel["MacroTile1"] // (waveTiles // vectorWidth))
+  assert 0 <= group < waveTiles // vectorWidth, "B-rotate staging: column offset %u outside the wave tiles" % coordOffset1
+  if group < numSwap // vectorWidth:
+    return 0
+  return 1 if group >= distance // vectorWidth else 2
+
+
 def storeRemapVectorWidth(kernel, tdmStoreLdsBase):
   """The StoreRemapVectorWidth of a store block: a TDM block, which has the base of the staged tile in
   tdmStoreLdsBase, stages D itself, so only a buffer_store block remaps D through LDS."""
@@ -395,7 +468,10 @@ def emitTDMStoreSetup(gwb) -> Module:
   The tile is staged M-contiguous, its columns tdmStorePitch elements apart, from LDS offset _TDMStoreLdsOffset,
   after the epilogue vectors. It lies over the main-loop buffers, so every wave is fenced here before the staged
   tile is written; in-flight tensor_load_to_lds are drained first when A or B is loaded with them. On ISA 12.5
-  (isLdsNoopAtomicIsa) a block that loads C runs the LDS no-op atomic (_cLoadNoopAtomic) before the fence.
+  (isLdsNoopAtomicIsa) a block that loads C runs the LDS no-op atomic (_cLoadNoopAtomic) before the fence. Where the
+  block stages the B-rotate segments (_stagesBRotate), a wave of odd id stages the lower segment of its wave tiles along
+  N from base + delta, the upper segment from base - delta, the second base, and, for an odd vIdx count, the middle
+  vIdx group from base, the third; delta is the bytes of _bRotateColumns columns, and a wave of even id has delta 0.
   """
   module = Module("TDMStoreSetup")
   kw = gwb.parentWriter
@@ -420,6 +496,23 @@ def emitTDMStoreSetup(gwb) -> Module:
     module.add(VLShiftLeftB32(dst=vgpr(base), shiftHex=int(log2(kw.states.bpeCexternalGSU1)), src=vgpr(base), comment="* bpe"))
   if gwb.kernel["_TDMStoreLdsOffset"]:
     module.add(VAddU32(dst=vgpr(base), src0=gwb.kernel["_TDMStoreLdsOffset"], src1=vgpr(base), comment="+ LDS offset of the staged tile"))
+  if _stagesBRotate(gwb):
+    numSwap, distance = b_rotate_tile_swap(gwb.kernel)
+    # The wave id from Serial, as _tdmStoreDescriptor takes it: endSummation may have released the WaveIdx SGPR.
+    module.add(VReadfirstlaneB32(dst=sgpr(gwb.tmpS01), src=vgpr("Serial"), comment="first thread id"))
+    module.add(SLShiftRightB32(dst=sgpr(gwb.tmpS01), shiftHex=int(log2(gwb.kernel["WavefrontSize"])), src=sgpr(gwb.tmpS01),
+                               comment="waveId"))
+    module.add(SBitcmp1B32(src0=sgpr(gwb.tmpS01), src1=0, comment="B-rotate: odd wave?"))
+    module.add(SCSelectB32(dst=sgpr(gwb.tmpS01), src0=hex(_stagedOffset(gwb, 0, _bRotateColumns(gwb.kernel))), src1=0,
+                           comment="odd wave: the lower and upper segments hold each other's columns"))
+    if numSwap != distance:
+      module.add(VMovB32(dst=vgpr(base + 2), src=vgpr(base),
+                         comment="base of the middle vIdx group, which holds its own columns"))
+    module.add(VSubU32(dst=vgpr(base + 1), src0=vgpr(base), src1=sgpr(gwb.tmpS01),
+                       comment="base of the upper segment of the wave tiles"))
+    module.add(VAddU32(dst=vgpr(base), src0=sgpr(gwb.tmpS01), src1=vgpr(base), comment="base of the lower segment"))
+    if gwb.kernel.get("ExpertSchedulingMode", 0) > 0:
+      module.add(SWaitAlu(va_vdst=0, comment="bases written before a DS access reads them"))
   return module
 
 
@@ -441,25 +534,50 @@ def tdmStoreLdsSplit(offset, span=0):
   return high, offset - high
 
 
+def _stagedOffset(gwb, coordOffset0, coordOffset1):
+  """The byte offset of element (coordOffset0, coordOffset1) in the M-contiguous staged tile, whose columns are
+  tdmStorePitch elements apart."""
+  return (coordOffset1 * tdmStorePitch(gwb.kernel) + coordOffset0) * gwb.parentWriter.states.bpeCexternalGSU1
+
+
+def _stagesBRotate(gwb):
+  """Whether this block stages the B-rotate segments: the decision globalWriteElements takes once per store, before its
+  passes (tdmStoreBRotate, KernelWriterAssembly.bRotateTdmStaged), or tdmStoreAbsorbsBRotate alone where the writer
+  has taken none."""
+  staged = getattr(gwb.parentWriter.states, "tdmStoreBRotate", None)
+  return tdmStoreAbsorbsBRotate(gwb.kernel) if staged is None else staged
+
+
+def _elementBase(gwb, coordOffset1):
+  """The base VGPR of an element: tdmStoreLdsBase, or the base of the element's segment (_bRotateSegment) where the
+  block stages the B-rotate segments (_stagesBRotate). coordOffset1 is the element's column offset within the thread's
+  columns, so the segment follows from it alone."""
+  if not _stagesBRotate(gwb):
+    return gwb.tdmStoreLdsBase
+  return gwb.tdmStoreLdsBase + _bRotateSegment(gwb.kernel, coordOffset1)
+
+
 def _tdmStoreLdsAddress(gwb, module: Module, coordOffset0, coordOffset1, span=0, folded=None, foldRead=False):
   """Return the VGPR and DS offset of element (coordOffset0, coordOffset1) of the staged tile, and the fold tmpVgpr
-  then holds. folded is the fold tmpVgpr already holds, base + folded, when the caller knows that nothing has written
-  tmpVgpr since; an element with that fold reuses it. foldRead says that a DS access issued since the last wait for
-  VM_VSRC may still be reading tmpVgpr as its address."""
-  offset = (coordOffset1 * tdmStorePitch(gwb.kernel) + coordOffset0) * gwb.parentWriter.states.bpeCexternalGSU1
+  then holds. folded is the fold tmpVgpr already holds, (base, high) for base + high, high being the part of an offset
+  that tdmStoreLdsSplit folds into the address, when the caller knows that nothing has written tmpVgpr since; an
+  element with the same base and high reuses it. foldRead says that a DS access issued since
+  the last wait for VM_VSRC may still be reading tmpVgpr as its address."""
+  offset = _stagedOffset(gwb, coordOffset0, coordOffset1)
   high, low = tdmStoreLdsSplit(offset, span)
+  base = _elementBase(gwb, coordOffset1)
   if not high:
-    return gwb.tdmStoreLdsBase, low, folded
-  if high != folded:
+    return base, low, folded
+  if (base, high) != folded:
     # Expert scheduling turns off the hardware VM_VSRC and VA_VDST checks: the fold must not overwrite tmpVgpr before
     # an earlier DS access has read it as its address, and the next DS access reads the new fold.
     expert = gwb.kernel.get("ExpertSchedulingMode", 0) > 0
     if expert and foldRead:
       module.add(SWaitAlu(vm_vsrc=0, comment="DS accesses done reading the previous fold"))
-    module.add(VAddU32(dst=vgpr(gwb.tmpVgpr), src0=hex(high), src1=vgpr(gwb.tdmStoreLdsBase), comment="LDS offset above 64 KiB"))
+    module.add(VAddU32(dst=vgpr(gwb.tmpVgpr), src0=hex(high), src1=vgpr(base), comment="LDS offset above 64 KiB"))
     if expert:
       module.add(SWaitAlu(va_vdst=0, comment="fold written before a DS access reads it"))
-  return gwb.tmpVgpr, low, high
+  return gwb.tmpVgpr, low, (base, high)
 
 
 def _foldReadDone(gwb, module: Module, comment):

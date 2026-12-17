@@ -107,10 +107,11 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups
                                 tdmRidesEveryWave, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
-from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
+from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreAbsorbsBRotate, tdmStoreBlocks, tdmStoreLdsBaseRegs, \
+  tdmStoreSinglePath
 from .SolutionStructs import isPackedIndex
 from .SolutionStructs.segment_interleave import b_rotate_mid_group as segBRotateMidGroup, \
-  b_rotate_col_bytes as segBRotateColBytes
+  b_rotate_col_bytes as segBRotateColBytes, b_rotate_tile_swap as segBRotateTileSwap
 from .AsmStoreState import StoreState, VectorDataTypes
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelSource
@@ -13239,9 +13240,23 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # End Summation
   ##############################################################################
-  def _bRotateUnswapAcc(self, kernel):
-    """LDSSegmentBRotate: SIMD pair 1 read B tile j from tile (j + WT1/2) mod WT1, so its
-    accumulator tile (i, j) holds C(i, rot(j)). Swap the two B halves back before the epilogue."""
+  def _gsuStoreLimit(self, noGSUBranch):
+    """The passes of a store: a GSU1 pass of its own and the GSU>1 pass (2), or one pass when the caller asks for no
+    GSU branch or the debug SplitGSU writer emits each pass in a kernel of its own (1)."""
+    return 1 if noGSUBranch or self.debugConfig.splitGSU else 2
+
+  def bRotateTdmStaged(self, kernel, noGSUBranch):
+    """Whether a store stages the B-rotate column segments through the TDM block at the columns they hold: the kernel
+    admits it (tdmStoreAbsorbsBRotate) and the store has a GSU1 pass of its own (_gsuStoreLimit), the only pass that
+    stages them. endSummation skips the swap for GSU == 1 exactly when the store after it stages them, and the store
+    takes the decision once, before its passes rewrite the kernel's GSU and persistence fields, for every pass and TDM
+    block it emits."""
+    return tdmStoreAbsorbsBRotate(kernel) and self._gsuStoreLimit(noGSUBranch) > 1
+
+  def _bRotateUnswapAcc(self, kernel, staged):
+    """LDSSegmentBRotate: the waves of odd wave id (SIMD pair 1) read their B tiles rotated, so their accumulator tile
+    (i, j) holds C(i, rot(j)), the tiles segBRotateTileSwap gives exchanged. Swap them back before the epilogue. Where
+    the store after it stages them at the columns they hold (staged, bRotateTdmStaged), only GSU > 1 swaps."""
     module = Module("bRotateUnswapAcc")
     wt0, wt1 = kernel["MIWaveTile"][0], kernel["MIWaveTile"][1]
     accsPerTile = kernel["MatrixInstM"] * kernel["MatrixInstN"] * kernel["MatrixInstB"] \
@@ -13250,11 +13265,15 @@ class KernelWriterAssembly(KernelWriter):
     assert (wt1 % 2 == 0 or midGroup) and accsPerTile * wt0 * wt1 == self.states.c.numVgprValu, \
       "LDSSegmentBRotate: unexpected accumulator layout"
     skip = Label(self.labels.getUniqueNamePrefix("BRotate_Unswap_End"), "")
+    if staged:
+      with self.allocTmpSgpr(1, tag="bRotateUnswapGSU") as tmpSgprGSU:
+        module.add(SAndB32(dst=sgpr(tmpSgprGSU.idx), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+        module.add(SCmpEQU32(src0=sgpr(tmpSgprGSU.idx), src1=1, comment="GSU == 1 ?"))
+      module.add(SCBranchSCC1(labelName=skip.getLabelName(),
+                              comment="GSU == 1: the TDM block stages the rotated segments"))
     self._emitTdmWaveParitySCCAuto(module, kernel, "B-rotate: SIMD pair 1 (odd wave)?")
     module.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="pair 0: accumulators already in order"))
-    vwb = kernel["VectorWidthB"]
-    numSwap = midGroup * vwb if midGroup else wt1 // 2
-    half = (midGroup + 1) * vwb if midGroup else wt1 // 2
+    numSwap, half = segBRotateTileSwap(kernel)
     for j in range(numSwap):
       for i in range(wt0):
         a = (j * wt0 + i) * accsPerTile
@@ -13289,7 +13308,12 @@ class KernelWriterAssembly(KernelWriter):
       module.add(SSetPrior(prior=0, comment="optimization store"))
 
     if kernel.get("LDSSegmentBRotate"):
-      module.add(self._bRotateUnswapAcc(kernel))
+      # The OptNLL store after this summation has no GSU branch; the ordinary one has, for every kernel
+      # tdmStoreAbsorbsBRotate admits (GlobalSplitU != 0, not persistent). globalWriteElements checks its own decision
+      # against this one.
+      staged = self.bRotateTdmStaged(kernel, noGSUBranch=isOptNLL)
+      self.states.bRotateUnswapStaged = staged
+      module.add(self._bRotateUnswapAcc(kernel, staged))
 
     if isOptNLL:
       vbegin = self.states.startVgprMisc
@@ -19112,6 +19136,12 @@ class KernelWriterAssembly(KernelWriter):
   # Shift Vector Components d0,1
   ##############################################################################
   def shiftVectorComponents(self, kernel, tP):
+    # The shift along N moves values between the accumulators of one wave tile, which on a GSU1 pass that stages the
+    # B-rotate segments still hold another segment's columns in a wave of odd id. Checked for every kernel
+    # tdmStoreAbsorbsBRotate admits, whatever its store: their TDM loads of A and B set EdgeType None, so no caller
+    # shifts them.
+    assert not (tP["isB"] and tdmStoreAbsorbsBRotate(kernel)), \
+      "ShiftVectorComponents along N needs the B-rotate segments swapped back"
     component = Component.ShiftVectorComponents.find(self)
     if component:
       return component(self, kernel, tP)
@@ -21419,6 +21449,12 @@ class KernelWriterAssembly(KernelWriter):
       if globalWriteMode == "MBSKBuffer":
         # The buffer_store copy of the reduced tile, for a GSU at which each wave reduces on its own.
         tdmVectorWidths, tdmNonEdge = [], False
+      # Where the store stages the B-rotate segments (tdmStoreBRotate, globalWriteElements), endSummation skips their
+      # swap for GSU == 1: the GSU1 pass must store through the TDM block, which stages them at the columns they hold,
+      # and no other pass through it.
+      assert not self.states.tdmStoreBRotate or (globalWriteMode == "GSU1") == bool(tdmVectorWidths), \
+        "B-rotate staging needs the TDM block on the GSU1 pass only, not on %s" % globalWriteMode
+      tdmStoreBaseRegs = tdmStoreLdsBaseRegs(kernel, self.states.tdmStoreBRotate)
 
       for fdIdx in reversed(range(len(factorDims))):
         factorDim = factorDims[fdIdx]
@@ -21478,7 +21514,7 @@ class KernelWriterAssembly(KernelWriter):
                 edgeModule.add(SLongBranch(endLabel, tmpPair, tmpOff, posLabel, comment="jump to end"))
           else:
             tdmStoreBlock = vectorWidth in tdmVectorWidths
-            tdmStoreLdsBase = self.vgprPool.checkOut(1, "tdmStoreLdsBase") if tdmStoreBlock else None
+            tdmStoreLdsBase = self.vgprPool.checkOut(tdmStoreBaseRegs, "tdmStoreLdsBase") if tdmStoreBlock else None
             currentInstLength, activationTypeStr = \
             self.globalWriteElementBatch(kernel, tPA, tPB, activation,
                                           applyAlpha, beta, edge, atomic,
@@ -21552,7 +21588,7 @@ class KernelWriterAssembly(KernelWriter):
                     nonEdgeModule.add(SLongBranch(endLabel, tmpPair, tmpOff, posLabel, comment="jump to end"))
               else:
                 nonEdgeModule = Module("Non_Edge_B%u_FD%u_VW%u" % (beta, factorDim, vectorWidth))
-                tdmStoreLdsBase = self.vgprPool.checkOut(1, "tdmStoreLdsBase") if tdmNonEdge else None
+                tdmStoreLdsBase = self.vgprPool.checkOut(tdmStoreBaseRegs, "tdmStoreLdsBase") if tdmNonEdge else None
                 currentInstLength, activationTypeStr = \
                 self.globalWriteElementBatch(kernel, tPA, tPB, activation,
                                               applyAlpha, beta, False, atomic,
@@ -22630,7 +22666,7 @@ class KernelWriterAssembly(KernelWriter):
       return False
     # persistent kernels returned above, so (unlike globalWriteElements) no isPersistentDataParallel term
     noGSUBranch = kernel["GlobalSplitU"] == 0 and not self.states.tileProcessing.requiresWorkspaceReductionStorePath
-    gsuLimit = 1 if noGSUBranch or self.debugConfig.splitGSU else 2
+    gsuLimit = self._gsuStoreLimit(noGSUBranch)
     if not self.pureGemmEpilogueTerms(kernel, gsuLimit, kernel["GlobalSplitU"]):
       return False
     unused = {"AddressScaleAlphaVec", "AddressBias", "BiasType", "BiasStride", "ActivationType"}
@@ -22663,6 +22699,13 @@ class KernelWriterAssembly(KernelWriter):
       and (kernel["ProblemType"]["Sparse"] or kernel["ProblemType"]["Gradient"]
            or kernel.get("UseSubtileImpl", False))
     )
+    # One B-rotate staging decision for every pass and TDM block of this store, taken before the passes rewrite the
+    # kernel's GSU fields; the endSummation before it took the same one for the swap it skips.
+    bRotateStaged = self.bRotateTdmStaged(kernel, noGSUBranch)
+    unswapStaged = getattr(self.states, "bRotateUnswapStaged", None) if kernel.get("LDSSegmentBRotate") else None
+    assert unswapStaged in (None, bRotateStaged), "B-rotate: the swap and the store disagree on staging the segments"
+    self.states.bRotateUnswapStaged = None
+    self.states.tdmStoreBRotate = bRotateStaged
 
     module.addComment2("Global Write Elements")
     if kernel["ProblemType"]["OutputAmaxD"]:
@@ -22707,7 +22750,7 @@ class KernelWriterAssembly(KernelWriter):
     gsu0DeferredLabel = None
     gsu0ReturnLabel = None
 
-    gsuLimit = 1 if noGSUBranch or self.debugConfig.splitGSU else 2
+    gsuLimit = self._gsuStoreLimit(noGSUBranch)
     dynamicParallel = False
     if gsuLimit > 1:
       gsuLabel = Label(label=self.labels.getNameInc("GSU"), comment="")
