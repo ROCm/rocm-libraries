@@ -1354,8 +1354,25 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         clear_tile(l);
 
         const auto q_origin = q_dram_block_window_tmp.get_window_origin();
-        const auto [k_start, k_end] =
+        const auto [k_start_raw, k_end_raw] =
             mask.GetTileRangeAlongX(q_origin.at(I0), number<kM0>{}, number<kN0>{});
+        auto make_uniform_u32 = [](uint32_t value) -> uint32_t {
+#if defined(__HIP_DEVICE_COMPILE__)
+            return static_cast<uint32_t>(
+                __builtin_amdgcn_readfirstlane(static_cast<int32_t>(value)));
+#else
+            return value;
+#endif
+        };
+        // Pin workgroup-uniform loop bounds and LDS slot offsets once in the prologue so LLVM's
+        // UniformityAnalysis proves every "+s" inline-asm operand in k_ptr_at / v_ptr_at /
+        // mask_score_tile is wave-uniform even when run_m256_3slot is compiled out-of-line
+        // (without -mllvm -amdgpu-function-calls=false) or at lower optimization levels, without
+        // placing convergent readfirstlane intrinsics inside the hot mainloop.
+        const index_t k_start =
+            static_cast<index_t>(make_uniform_u32(static_cast<uint32_t>(k_start_raw)));
+        const index_t k_end =
+            static_cast<index_t>(make_uniform_u32(static_cast<uint32_t>(k_end_raw)));
         const index_t physical_seqlen_k_end = k_end;
         const index_t num_total_loop        = integer_divide_ceil(k_end - k_start, kN0);
 
@@ -1397,15 +1414,18 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                          static_cast<VDataType* __restrict__>(smem_ptrv1),
                                          static_cast<VDataType* __restrict__>(smem_ptrv2)};
         char* const smem_base         = static_cast<char*>(smem_ptrk0);
-        const uint32_t k_slot_offs[3] = {
-            0u,
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrk1) - smem_base),
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrk2) - smem_base)};
-        const uint32_t v_slot_offs[3] = {
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrv0) - smem_base),
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrv1) - smem_base),
-            static_cast<uint32_t>(reinterpret_cast<char*>(smem_ptrv2) - smem_base)};
-        auto k_ptr_at = [&](uint32_t byte_off) {
+        const uint32_t k_slot_offs[3] = {0u,
+                                         make_uniform_u32(static_cast<uint32_t>(
+                                             reinterpret_cast<char*>(smem_ptrk1) - smem_base)),
+                                         make_uniform_u32(static_cast<uint32_t>(
+                                             reinterpret_cast<char*>(smem_ptrk2) - smem_base))};
+        const uint32_t v_slot_offs[3] = {make_uniform_u32(static_cast<uint32_t>(
+                                             reinterpret_cast<char*>(smem_ptrv0) - smem_base)),
+                                         make_uniform_u32(static_cast<uint32_t>(
+                                             reinterpret_cast<char*>(smem_ptrv1) - smem_base)),
+                                         make_uniform_u32(static_cast<uint32_t>(
+                                             reinterpret_cast<char*>(smem_ptrv2) - smem_base))};
+        auto k_ptr_at                 = [&](uint32_t byte_off) {
 #if defined(__HIP_DEVICE_COMPILE__)
             asm volatile("" : "+s"(byte_off));
 #endif

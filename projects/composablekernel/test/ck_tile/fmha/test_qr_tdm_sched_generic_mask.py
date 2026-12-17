@@ -10,8 +10,9 @@ unmasked (nmask) D128 M256xN128 instances (test_qr_tdm_sched_generic_fwd), as we
 masked group-mode M64 instances (test_qr_tdm_sched_generic_m64_fwd). This module generates
 the -m generic qr_tdm_sched blobs, runs device-side semantic analysis (-fsyntax-only) on
 one blob per pipeline path across the remaining generic specializations, and runs a full
-device codegen compile (-O3 -UNDEBUG -c) on unmasked M256 blobs to guard debug assertions
-through register allocation. No GPU work is launched.
+device codegen compile (-O3 -UNDEBUG -c, plus builds without -amdgpu-function-calls=false
+and at -O1) on M256 blobs to guard debug assertions and SGPR inline-asm operands through
+register allocation. No GPU work is launched.
 """
 
 import argparse
@@ -372,6 +373,60 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         errors = "\n".join(_ERROR_LINE.findall(result.stdout)[:10])
         self.assertEqual(result.returncode, 0, errors or result.stdout[-4000:])
         self.assertTrue(obj_out.is_file() and obj_out.stat().st_size > 0)
+
+    def test_m256_codegen_without_no_function_calls(self):
+        if not self.gpu_target.startswith("gfx125"):
+            self.skipTest(
+                f"M256 SGPR inline-asm codegen check is gfx125-specific ({self.gpu_target})"
+            )
+        filtered_defines = [
+            d for d in self.defines if d != "NDEBUG" and not d.startswith("NDEBUG=")
+        ]
+        cases = (
+            ("d128_m256_batch_unmasked", ("-O3", "-DNDEBUG"), "unmasked_o3_ndebug"),
+            ("d128_m256_batch_causal", ("-O3", "-UNDEBUG"), "causal_o3_undebug"),
+            ("d128_m256_batch_causal", ("-O1", "-DNDEBUG"), "causal_o1_ndebug"),
+        )
+        for key, opt_flags, tag in cases:
+            with self.subTest(case=tag):
+                obj_out = self.blob_dir / f"d128_m256_no_fc_{tag}.o"
+                argv = [
+                    self.compiler,
+                    "-x",
+                    "hip",
+                    "-std=c++20",
+                    f"--offload-arch={self.gpu_target}",
+                    "--offload-device-only",
+                    *opt_flags,
+                    "-fno-color-diagnostics",
+                    "-fgpu-flush-denormals-to-zero",
+                    "-fno-offload-uniform-block",
+                    "-mllvm",
+                    "-amdgpu-expert-scheduling-mode",
+                    "-mllvm",
+                    "-structurizecfg-skip-uniform-regions",
+                    "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+                    *("-D" + define for define in filtered_defines),
+                    "-I" + str(self.ck_build / "include"),
+                    "-I" + str(self.ck_root / "include"),
+                    "-I" + str(self.ck_root / "library" / "include"),
+                    "-I" + str(self.ck_root / "example" / "ck_tile" / "01_fmha"),
+                    "-c",
+                    str(self.selected[key]),
+                    "-o",
+                    str(obj_out),
+                ]
+                result = subprocess.run(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=900,
+                    check=False,
+                )
+                errors = "\n".join(_ERROR_LINE.findall(result.stdout)[:10])
+                self.assertEqual(result.returncode, 0, errors or result.stdout[-4000:])
+                self.assertTrue(obj_out.is_file() and obj_out.stat().st_size > 0)
 
 
 if __name__ == "__main__":
