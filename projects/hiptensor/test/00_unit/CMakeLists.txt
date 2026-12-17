@@ -58,6 +58,14 @@
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_key_test.cpp
      )
+ add_hiptensor_unit_test(plan_cache_collision_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_collision_test.cpp
+     )
+ add_hiptensor_unit_test(plan_cache_file_test
+     ${HIPTENSOR_COMMON_TEST_SOURCES}
+     ${CMAKE_CURRENT_SOURCE_DIR}/plan_cache_file_test.cpp
+     )
  add_hiptensor_unit_test(batched_contraction_test
      ${HIPTENSOR_COMMON_TEST_SOURCES}
      ${CMAKE_CURRENT_SOURCE_DIR}/batched_contraction_test.cpp
@@ -85,6 +93,10 @@ add_hiptensor_unit_test(elementwise_instance_selection_test
 add_hiptensor_unit_test(reduction_mode_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/reduction_mode_test.cpp
+    )
+add_hiptensor_unit_test(reduction_plan_check_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_plan_check_test.cpp
     )
 add_hiptensor_unit_test(operator_validation_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}

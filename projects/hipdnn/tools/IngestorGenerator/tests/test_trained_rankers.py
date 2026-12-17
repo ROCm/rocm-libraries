@@ -1,9 +1,9 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Trained ``sort_kernel_catalog`` rankers: ``engine.trained_catalog_sha256`` beside the
-``engine.heuristics`` binding, the catalog fingerprint, and the gate that a shipped ranker
-was trained on the shipped catalog.
+"""Trained ``sort_kernel_catalog`` rankers: ``engine.trained_catalog_sha256`` and
+``engine.trained_codegen`` beside the ``engine.heuristics`` binding, the catalog and codegen
+fingerprints, and the gates that a shipped ranker was trained on the shipped catalog and code.
 
 The descriptor loader ties a trained model to its engine's UED/KMD/UMD ids only, so a
 catalog edit that keeps them (a kernel added, removed or renamed) leaves the model ranking a
@@ -11,6 +11,12 @@ catalog it never saw, with no refusal. ``engine.trained_catalog_sha256.<arch>`` 
 fingerprint of the catalog the models bound under ``engine.heuristics.sort_kernel_catalog.
 <arch>`` were trained on, and `TestShippedRankers` fails when the shipped KDP no longer
 matches it: retrain (or remove the binding) before shipping the edit.
+
+That fingerprint hashes descriptor fields only: a change to the code a kernel's builder emits
+under an unchanged spec does not move it. ``engine.trained_codegen.<arch>`` records the
+fingerprint of the LLVM IR the catalog's kernels lowered to (`tools/codegen_fingerprint.py`,
+at one LLVM flavor), and `TestShippedRankers` fails when the shipped kernels lower to other IR.
+A compiler update that only rebuilds the code objects moves neither fingerprint.
 """
 
 from __future__ import annotations
@@ -30,7 +36,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(_ROOT / "tools"))
 
-from catalog_fingerprint import catalog_fingerprint  # noqa: E402
+from catalog_fingerprint import catalog_fingerprint, catalog_fingerprints  # noqa: E402
+import codegen_fingerprint  # noqa: E402
 
 _REPO = _ROOT.parents[3]
 _DESCRIPTORS = (
@@ -128,6 +135,55 @@ def test_malformed_trained_catalog_sha256_is_refused(
 def test_a_binding_without_a_fingerprint_gates_nothing(scale_add_raw, tmp_path):
     raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, None)
     assert load_config(_write(tmp_path, raw)).engine.trained_catalog_sha256 == {}
+
+
+_CODEGEN = {"llvm_flavor": "llvm24", "sha256": _SHA}
+
+
+def _with_codegen(raw: dict, codegen) -> dict:
+    out = copy.deepcopy(raw)
+    out["engine"]["trained_codegen"] = codegen
+    return out
+
+
+def test_trained_codegen_is_read_per_bound_arch(scale_add_raw, tmp_path):
+    raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
+    config = load_config(_write(tmp_path, _with_codegen(raw, {"gfx950": _CODEGEN})))
+    assert config.engine.trained_codegen == {"gfx950": _CODEGEN}
+
+
+def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tmp_path):
+    raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
+    assert load_config(_write(tmp_path, raw)).engine.trained_codegen == {}
+
+
+@pytest.mark.parametrize(
+    "codegen",
+    [
+        {"gfx942": _CODEGEN},
+        {"gfx950": _CODEGEN, "gfx942": _CODEGEN},
+        {"gfx950": {"sha256": _SHA}},
+        {"gfx950": {**_CODEGEN, "extra": 1}},
+        {"gfx950": {"llvm_flavor": "24", "sha256": _SHA}},
+        {"gfx950": {"llvm_flavor": "llvm24", "sha256": "abc"}},
+        {"gfx950": _SHA},
+        [_CODEGEN],
+    ],
+    ids=[
+        "other-arch",
+        "extra-arch",
+        "no-flavor",
+        "extra-key",
+        "bad-flavor",
+        "short-sha",
+        "not-a-mapping",
+        "list",
+    ],
+)
+def test_malformed_trained_codegen_is_refused(scale_add_raw, tmp_path, codegen):
+    raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
+    with pytest.raises(ConfigError, match="trained_codegen"):
+        load_config(_write(tmp_path, _with_codegen(raw, codegen)))
 
 
 def test_trained_rankers_need_the_native_default(scale_add_raw, tmp_path):
@@ -233,6 +289,95 @@ def test_the_fingerprint_covers_multi_launch_specs():
     )
 
 
+def test_a_slot_fingerprint_spans_its_packs_and_ignores_the_split():
+    """A slot ranker is trained on every pack serving its slot: one KDP fingerprints as
+    before, and moving a kernel between the slot's KDPs leaves the hash unchanged."""
+
+    def kernel(name, tile):
+        return {
+            "name": name,
+            "kernel_source": {"kind": "rocke", "spec": {"t": tile}},
+            "metadata": {"tile": tile},
+        }
+
+    a, b, c = kernel("a", 1), kernel("b", 2), kernel("c", 3)
+    one = {"kernelDescriptors": [a, b, c]}
+    assert catalog_fingerprints([one]) == catalog_fingerprint(one)
+    split = [{"kernelDescriptors": [a]}, {"kernelDescriptors": [c, b]}]
+    assert catalog_fingerprints(split) == catalog_fingerprint(one)
+    assert catalog_fingerprints(split[:1]) != catalog_fingerprint(one)
+
+
+# ---------------------------------------------------------------------------
+# codegen fingerprint
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stub_lowering(monkeypatch):
+    """Lower a kernel_source to text naming its spec's tile and the flavor, so the
+    fingerprint's own rules are checked without importing rocKE."""
+    ir = {}
+
+    def lower(source, arch, flavor):
+        return (
+            ir.get(source["spec"]["tile_size"], f"{arch}/{flavor}/{source['spec']}"),
+        )
+
+    monkeypatch.setattr(codegen_fingerprint, "kernel_irs", lower)
+    return ir
+
+
+def test_the_codegen_fingerprint_ignores_kernel_order(stub_lowering):
+    a, b = _kernel("a", spec_tile=32), _kernel("b", spec_tile=64)
+    assert codegen_fingerprint.codegen_fingerprint(
+        _kdp(a, b), "gfx942", "llvm24"
+    ) == codegen_fingerprint.codegen_fingerprint(_kdp(b, a), "gfx942", "llvm24")
+
+
+def test_the_codegen_fingerprint_moves_with_the_ir_and_the_flavor(stub_lowering):
+    kdp = _kdp(_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
+    base = codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm24")
+    assert codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm23") != base
+    # The same specs, one kernel emitting other code: the catalog fingerprint stays.
+    stub_lowering[64] = "changed IR"
+    assert codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm24") != base
+    assert catalog_fingerprint(kdp) == catalog_fingerprint(
+        _kdp(_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
+    )
+
+
+def test_a_modules_digest_moves_with_any_kernel_and_the_link_order():
+    digest = codegen_fingerprint._kernel_digest
+    assert digest(("p", "m")) != digest(("p", "m2"))
+    assert digest(("p", "m")) != digest(("m", "p"))
+    assert digest(("p",)) == codegen_fingerprint._sha256("p")
+
+
+def test_the_codegen_fingerprint_builds_through_the_packer(monkeypatch):
+    """The tool builds each kernel with the packer's `build_rocke_kernel`, so a variant
+    the packer refuses fails the fingerprint instead of being hashed anyway."""
+    codegen_fingerprint._import_paths()
+    rocke_compile = pytest.importorskip("hkp_pack.rocke_compile")
+    calls = []
+
+    def refuse(source, builder, spec, arch, target):
+        calls.append((source, builder, spec, arch, target))
+        raise rocke_compile.HkpPackError("refused by the packer")
+
+    monkeypatch.setattr(rocke_compile, "build_rocke_kernel", refuse)
+    source = dict(
+        _kernel("a", spec_tile=32)["kernel_source"],
+        source="kernels/gfx942/attention_tiled_2d.py",
+        builder="build_unified_attention_2d_tiled",
+    )
+    with pytest.raises(rocke_compile.HkpPackError, match="refused by the packer"):
+        codegen_fingerprint.kernel_irs(source, "gfx942", "llvm24")
+    assert calls == [
+        (source["source"], source["builder"], source["spec"], "gfx942", "native")
+    ]
+
+
 # ---------------------------------------------------------------------------
 # the shipped rankers: trained on the shipped catalog, bound as configured
 # ---------------------------------------------------------------------------
@@ -291,6 +436,33 @@ class TestShippedRankers:
                     f"(tools/catalog_fingerprint.py), or remove the binding."
                 )
 
+    @pytest.mark.allow_skip(
+        reason="lowering the shipped kernels needs rocKE importable (numpy) and the "
+        "shipped KDP pulled (dvc pull)"
+    )
+    def test_trained_on_the_shipped_codegen(self, config, bundle):
+        if not config.engine.trained_codegen:
+            pytest.skip(f"{config.engine.name} records no engine.trained_codegen")
+        pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
+        for pack in config.packs:
+            kdp = bundle / "artifacts" / f"{config.kdp_stem(pack)}.kdp.json"
+            if not kdp.is_file():
+                pytest.skip(f"shipped KDP not in this checkout (dvc pull): {kdp}")
+            catalog = json.loads(kdp.read_text())
+            bound = config.engine.heuristics["sort_kernel_catalog"]
+            for arch, trained in config.engine.trained_codegen.items():
+                shipped = codegen_fingerprint.codegen_fingerprint(
+                    catalog, arch, trained["llvm_flavor"]
+                )
+                assert shipped == trained["sha256"], (
+                    f"{config.engine.name}'s {arch} ranker(s) {bound[arch]} were trained on "
+                    f"kernels whose {trained['llvm_flavor']} IR fingerprint is "
+                    f"{trained['sha256']}, but {kdp.name}'s kernels now lower to {shipped}: "
+                    f"their generated code changed under unchanged specs, so the model ranks "
+                    f"kernels it never timed. Retrain (hipdnn-uhd skill) and record the new "
+                    f"fingerprint (tools/codegen_fingerprint.py), or remove the binding."
+                )
+
     def test_the_shipped_ued_binds_the_configured_ids(self, config, bundle):
         ued = json.loads((bundle / f"{config.engine.slug}.ued.json").read_text())
         bound = config.engine.heuristics["sort_kernel_catalog"]
@@ -311,3 +483,104 @@ class TestShippedRankers:
         for arch, ids in config.engine.heuristics["sort_kernel_catalog"].items():
             missing = sorted(set(ids) - installed)
             assert not missing, f"{arch}: {missing} bound but not under {heuristics}"
+
+
+# ---------------------------------------------------------------------------
+# the shipped slot rankers (RFC 0021): the same gates, per slot
+# ---------------------------------------------------------------------------
+
+
+def _binds_a_slot_ranker(path: Path) -> bool:
+    """Whether any slot of the config binds a trained ``sort_kernel_catalog`` model."""
+    slots = yaml.safe_load(path.read_text()).get("slots") or []
+    return any(
+        (slot.get("heuristics") or {}).get("sort_kernel_catalog") for slot in slots
+    )
+
+
+_SLOT_SELECTIONS = [
+    p
+    for p in sorted((_ROOT / "configs").glob("*.yaml"))
+    if not p.name.endswith(".engine.yaml") and _binds_a_slot_ranker(p)
+]
+
+
+def _bound_slots(config):
+    return [s for s in config.slots if s.heuristics.get("sort_kernel_catalog")]
+
+
+@pytest.mark.parametrize("selection_path", _SLOT_SELECTIONS, ids=lambda p: p.name)
+class TestShippedSlotRankers:
+    @pytest.fixture
+    def config(self, selection_path):
+        return load_config(selection_path)
+
+    @pytest.fixture
+    def bundle(self, config) -> Path:
+        return _DESCRIPTORS / config.authored_subpath
+
+    def test_every_bound_slot_arch_records_its_trained_catalog(self, config):
+        for slot in _bound_slots(config):
+            bound = slot.heuristics["sort_kernel_catalog"]
+            missing = sorted(set(bound) - set(slot.trained_catalog_sha256))
+            assert not missing, (
+                f"{config.engine.name} slot {slot.name!r} binds sort_kernel_catalog for "
+                f"{missing} without slots[{slot.name}].trained_catalog_sha256: record "
+                f"the catalog the models were trained on (tools/catalog_fingerprint.py "
+                f"over every KDP of the slot on that arch)."
+            )
+
+    def test_trained_on_the_shipped_slot_catalog(self, config, bundle):
+        for slot in _bound_slots(config):
+            for arch, trained in slot.trained_catalog_sha256.items():
+                packs = [
+                    p
+                    for p in config.packs
+                    if p.slot == slot.name and (not p.arch or arch in p.arch)
+                ]
+                kdps = [
+                    bundle / "artifacts" / f"{config.kdp_stem(p)}.kdp.json"
+                    for p in packs
+                ]
+                absent = [k for k in kdps if not k.is_file()]
+                if absent:
+                    pytest.skip(
+                        f"shipped KDP not in this checkout (dvc pull): {absent}"
+                    )
+                shipped = catalog_fingerprints(json.loads(k.read_text()) for k in kdps)
+                assert shipped == trained, (
+                    f"{config.engine.name} slot {slot.name!r} {arch} ranker(s) "
+                    f"{slot.heuristics['sort_kernel_catalog'][arch]} were trained on "
+                    f"catalog {trained}, but its KDPs {[k.name for k in kdps]} are now "
+                    f"{shipped}: retrain on the new catalog (hipdnn-uhd skill) and record "
+                    f"the new fingerprint, or remove the binding."
+                )
+
+    def test_the_shipped_ued_binds_the_configured_slot_ids(self, config, bundle):
+        ued = json.loads((bundle / f"{config.engine.slug}.ued.json").read_text())
+        entries = {entry["name"]: entry for entry in ued["slots"]}
+        for slot in _bound_slots(config):
+            catalog = entries[slot.name]["sort_kernel_catalog"]
+            for arch, ids in slot.heuristics["sort_kernel_catalog"].items():
+                assert catalog.get(arch) == ids
+
+    def test_each_bound_slot_id_is_installed(self, config, bundle):
+        for slot in _bound_slots(config):
+            heuristics = bundle / "heuristics"
+            installed_dirs = list(heuristics.glob(f"*/{slot.name}"))
+            if not installed_dirs:
+                pytest.skip(
+                    f"slot {slot.name!r} models not in this checkout (dvc pull): "
+                    f"{heuristics}"
+                )
+            installed = {
+                json.loads(p.read_text())["id"]
+                for d in installed_dirs
+                for p in d.rglob("heuristic.uhd.json")
+            }
+            for arch, ids in slot.heuristics["sort_kernel_catalog"].items():
+                missing = sorted(set(ids) - installed)
+                assert not missing, (
+                    f"slot {slot.name!r} {arch}: {missing} bound but not under "
+                    f"{heuristics}/<ued>/{slot.name}"
+                )

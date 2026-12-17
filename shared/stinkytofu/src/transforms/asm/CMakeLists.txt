@@ -44,6 +44,7 @@ target_sources(stinkytofu_objs PRIVATE
     MemTokenConsistencyCheckPass.cpp
     InsertVgprMsbPass.cpp
     InsertInitialUnclausedVmemPass.cpp
+    InsertTensorOpVNopPass.cpp
     InsertClusterBarrierPass.cpp
     TDMLoadWaveSyncPass.cpp
     RaiseVgprMsbPass.cpp

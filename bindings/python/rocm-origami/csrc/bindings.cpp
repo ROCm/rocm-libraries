@@ -36,6 +36,7 @@ NB_MODULE(_pyorigami, m) {
       .value("gfx1152", hardware_t::architecture_t::gfx1152)
       .value("gfx1153", hardware_t::architecture_t::gfx1153)
       .value("gfx1250", hardware_t::architecture_t::gfx1250)
+      .value("gfx1251", hardware_t::architecture_t::gfx1251)
       .export_values();
 
   nanobind::enum_<origami::data_type_t>(m, "data_type_t")
@@ -256,6 +257,7 @@ NB_MODULE(_pyorigami, m) {
       .def_rw("size", &origami::problem_t::size)
       .def_rw("batch", &origami::problem_t::batch)
       .def_rw("num_cus", &origami::problem_t::num_cus)
+      .def_rw("contention_unknown", &origami::problem_t::contention_unknown)
       .def_rw("q_heads", &origami::problem_t::q_heads)
       .def_rw("a_transpose", &origami::problem_t::a_transpose)
       .def_rw("b_transpose", &origami::problem_t::b_transpose)

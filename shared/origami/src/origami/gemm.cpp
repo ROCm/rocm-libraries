@@ -1575,6 +1575,23 @@ operand_traffic_t compute_operand_traffic(const problem_t& problem,
 
   traffic.a_iter_bytes = traffic.a_tile_bytes / traffic.k_iters;
   traffic.b_iter_bytes = traffic.b_tile_bytes / traffic.k_iters;
+
+  // MX block scales: one byte per mx_block_size elements of the WG's A (MT_M x K) and B
+  // (MT_N x K) panels. On gfx1250 TDM kernels (MXLoadInst=TDM, the default when TDMInst != 0)
+  // these load as tensor-DMA rows that multicast with the operand, so this counts that payload,
+  // one byte per scale. Buffer-load kernels move the same bytes, but not as DMA rows.
+  // NOTE: this assumes every scale is one byte (E8M0, E4M3 and E5M3 scales are all 8 bits), so
+  // the scale count is also the scale byte count.  A wider scale type would need a bytes-per-scale
+  // factor here.
+  if (problem.a_mx_block_size != 0)
+    traffic.a_scale_iter_bytes =
+        std::ceil(mt_m_active * k_per_wg / static_cast<double>(problem.a_mx_block_size)) /
+        traffic.k_iters;
+  if (problem.b_mx_block_size != 0)
+    traffic.b_scale_iter_bytes =
+        std::ceil(mt_n_active * k_per_wg / static_cast<double>(problem.b_mx_block_size)) /
+        traffic.k_iters;
+
   traffic.a_cl_share   = std::min(1.0, problem.size.m * context.a_bytes / cl);
   traffic.b_cl_share   = std::min(1.0, problem.size.n * context.b_bytes / cl);
 
@@ -1953,8 +1970,15 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
   const double a_l2_wg  = a_rows * std::ceil(a_row / line) * line;
   const double b_l2_wg  = b_rows * std::ceil(b_row / line) * line;
   const double cus      = static_cast<double>(context.active_cus);
-  double Ld_a_l2        = cus * a_l2_wg * std::min(1.0, problem.size.m * context.a_bytes / 128.0);
-  double Ld_b_l2        = cus * b_l2_wg * std::min(1.0, problem.size.n * context.b_bytes / 128.0);
+  // On gfx1250 TDM kernels (MXLoadInst=TDM) the MX block scales are tensor-DMA rows that
+  // multicast with their operand: the operand's L2 hit rate, and their bytes on that operand's
+  // L2 and DRAM traffic. The row-rate and refetch terms stay on the operand rows.
+  double Ld_a_l2        = cus * (a_l2_wg * std::min(1.0, problem.size.m * context.a_bytes / 128.0) +
+                                 traffic.a_scale_iter_bytes);
+  double Ld_b_l2        = cus * (b_l2_wg * std::min(1.0, problem.size.n * context.b_bytes / 128.0) +
+                                 traffic.b_scale_iter_bytes);
+  const double Ld_scale_dram = cus * ((1.0 - H_a) * traffic.a_scale_iter_bytes +
+                                      (1.0 - H_b) * traffic.b_scale_iter_bytes);
   double Ld_dram        = cus * ((1.0 - H_a) * traffic.a_iter_bytes * traffic.a_cl_share +
                                 (1.0 - H_b) * traffic.b_iter_bytes * traffic.b_cl_share);
   // A low-priority (NT, LU) tensor-DMA operand: a row narrower than the DRAM block leaves the rest
@@ -1975,6 +1999,7 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
         cus * ((1.0 - H_a) * traffic.a_iter_bytes * traffic.a_cl_share * refetch(a_row, a_low) +
                (1.0 - H_b) * traffic.b_iter_bytes * traffic.b_cl_share * refetch(b_row, b_low));
   }
+  Ld_dram += Ld_scale_dram;
 
   // Tensor DMA, measured with tensor loads on gfx1250: a row holds a WGP's DMA path for
   // max(row bytes, the level's minimum) / its row rate, and the WGPs' rate meets the level's
@@ -2732,7 +2757,7 @@ double compute_epilogue_latency(const problem_t& problem,
 
 // WGs resident on one CU at a time: the kernel's occupancy caps them, and so does the
 // grid when it hands an active CU fewer.  The dynamic stream-K sub-path launches its
-// own grid, min(tiles, CUs x min(occupancy, DYNAMIC_MAX_WGS_PER_CU)), not num_wgs.
+// own grid, min(tiles, CUs x occupancy), not num_wgs, and spreads it over every usable CU.
 // W4A16 logic entries declare CUOccupancy per WGP (hardware_t::OCCUPANCY_SIMDS SIMDs), so a CU
 // holds its share of it, which can be a fraction (one 16-wave workgroup per WGP is half a
 // workgroup per CU).
@@ -2743,10 +2768,11 @@ static double compute_resident_wgs(const problem_t& problem,
   double occupancy = static_cast<double>(config.occupancy);
   if (is_w4a16(problem, hardware))
     occupancy *= static_cast<double>(hardware.simds_per_cu()) / static_cast<double>(hardware_t::OCCUPANCY_SIMDS);
-  if (context.tile_schedule == hybrid_mode_t::dynamic)
-    return std::min(occupancy, static_cast<double>(streamk_hybrid_defaults_t::DYNAMIC_MAX_WGS_PER_CU));
+  const bool dynamic = context.tile_schedule == hybrid_mode_t::dynamic;
+  const size_t grid  = dynamic ? context.num_output_tiles : context.num_wgs;
+  const size_t cus   = dynamic ? context.n_cu : context.active_cus;
   const double wgs_per_cu = static_cast<double>(
-      math::safe_ceil_div(std::max<size_t>(context.num_wgs, 1), std::max<size_t>(context.active_cus, 1)));
+      math::safe_ceil_div(std::max<size_t>(grid, 1), std::max<size_t>(cus, 1)));
   return std::min(wgs_per_cu, occupancy);
 }
 
