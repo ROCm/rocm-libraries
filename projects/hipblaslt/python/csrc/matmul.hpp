@@ -70,12 +70,24 @@ namespace hipblaslt_py
     // Raise unless alpha and beta are read from the host, as Python numbers have to be.
     void check_pointer_mode(const MatmulDesc& desc, const char* caller);
 
+    // Raise unless the layout is one matmul() supports (STRIDED batches, COL or ROW order for A
+    // and B and COL for C and D, non-negative leading dimension and batch stride, valid leading
+    // dimension, non-overlapping D batches, and a type whose byte size matmul() can check).
+    void check_layout(const MatrixLayout& l,
+                      const char*         name,
+                      const char*         caller,
+                      bool                output = false);
+
     // Raise unless op(A), op(B), C and D agree on m, n and k.
     void check_dimensions(const MatmulDesc&   desc,
                           const MatrixLayout& la,
                           const MatrixLayout& lb,
                           const MatrixLayout& lc,
-                          const MatrixLayout& ld);
+                          const MatrixLayout& ld,
+                          const char*         caller);
+
+    // Raise if an AUX-using epilogue's implied stride overflows the 32 bits the kernel takes.
+    void check_aux_stride(const MatmulDesc& desc, const MatrixLayout& d, const char* caller);
 
     // Raise unless the descriptor's scale type is the one its compute type reads alpha and beta
     // as.

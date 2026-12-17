@@ -373,9 +373,8 @@ namespace hipblaslt_py
                 if(same < 0)
                     throw nb::python_error();
                 if(!same)
-                    throw nb::value_error((std::string("matmul: ") + name
-                                           + " must be an int32 for an int32 scale type")
-                                              .c_str());
+                    throw nb::value_error(
+                        (what + " must be an int32 for an int32 scale type").c_str());
             }
             return s;
         }
@@ -397,12 +396,86 @@ namespace hipblaslt_py
                                       .c_str());
     }
 
+    void check_layout(const MatrixLayout& l, const char* name, const char* caller, bool output)
+    {
+        auto type
+            = static_cast<hipDataType>(layout_attr<uint32_t>(l, HIPBLASLT_MATRIX_LAYOUT_TYPE));
+        const std::string where = std::string(caller) + ": " + name + "'s layout ";
+        int32_t           mode  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE);
+        if(mode != HIPBLASLT_BATCH_MODE_STRIDED)
+            throw nb::value_error((where + "uses batch mode "
+                                   + name_of(nb::cast(static_cast<hipblasLtBatchMode_t>(mode)))
+                                   + "; matmul() supports only STRIDED batches")
+                                      .c_str());
+        int32_t order = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER);
+        // hipBLASLt takes ROW order for A and B only.
+        bool c_or_d = output || std::string(name) == "C";
+        if(order != HIPBLASLT_ORDER_COL && (c_or_d || order != HIPBLASLT_ORDER_ROW))
+            throw nb::value_error(
+                (where + "has order " + name_of(nb::cast(static_cast<hipblasLtOrder_t>(order)))
+                 + (c_or_d ? "; C and D must be COL" : "; matmul() supports only COL and ROW"))
+                    .c_str());
+        uint64_t rows   = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS);
+        uint64_t cols   = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS);
+        int64_t  ld     = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_LD);
+        int32_t  batch  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
+        int64_t  stride = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
+        if(batch < 1)
+            throw nb::value_error((where + "has a batch count of " + std::to_string(batch)
+                                   + "; it must be at least 1")
+                                      .c_str());
+        if(ld < 0)
+            throw nb::value_error((where + "has a negative leading dimension").c_str());
+        if(stride < 0)
+            throw nb::value_error((where + "has a negative batch stride").c_str());
+        if(rows == 0 || cols == 0)
+            return;
+        uint64_t outer = order == HIPBLASLT_ORDER_ROW ? rows : cols;
+        uint64_t inner = order == HIPBLASLT_ORDER_ROW ? cols : rows;
+        // A C with a leading dimension of 0 broadcasts one column to every column of D.
+        bool broadcast = ld == 0 && !output && std::string(name) == "C";
+        if(outer > 1 && static_cast<uint64_t>(ld) < inner && !broadcast)
+            throw nb::value_error((where + "has a leading dimension of " + std::to_string(ld)
+                                   + ", smaller than the " + std::to_string(inner)
+                                   + " elements it spans")
+                                      .c_str());
+        // Batches of D that overlap would overwrite each other's results. (C may overlap: it's
+        // only read, and a zero stride broadcasts one C to every batch.)
+        uint64_t extent      = 0;
+        bool     extent_over = __builtin_mul_overflow(static_cast<uint64_t>(ld), outer - 1, &extent)
+                           || __builtin_add_overflow(extent, inner, &extent);
+        // Batches can also interleave: each takes its own rows of a shared leading dimension.
+        uint64_t span = 0;
+        bool     interleaved
+            = static_cast<uint64_t>(stride) >= inner
+              && !__builtin_mul_overflow(
+                  static_cast<uint64_t>(stride), static_cast<uint64_t>(batch - 1), &span)
+              && !__builtin_add_overflow(span, inner, &span) && span <= static_cast<uint64_t>(ld);
+        if(output && batch > 1 && !extent_over && static_cast<uint64_t>(stride) < extent
+           && !interleaved)
+            throw nb::value_error((where
+                                   + "has a batch layout matmul() doesn't support: a batch "
+                                     "stride of "
+                                   + std::to_string(stride)
+                                   + " is smaller than one matrix, and the batches don't "
+                                     "interleave within the leading dimension (matmul() takes "
+                                     "only those two patterns, so overlapping batches can't "
+                                     "overwrite each other)")
+                                      .c_str());
+        if(host_itemsize(type) == 0)
+            throw nb::value_error((where + "has type "
+                                   + nb::cast<std::string>(nb::str(nb::cast(type)))
+                                   + ", whose size matmul() can't check")
+                                      .c_str());
+    }
+
     // op(A) is m x k, op(B) is k x n, and C and D are m x n, with m and n from D.
     void check_dimensions(const MatmulDesc&   desc,
                           const MatrixLayout& la,
                           const MatrixLayout& lb,
                           const MatrixLayout& lc,
-                          const MatrixLayout& ld)
+                          const MatrixLayout& ld,
+                          const char*         caller)
     {
         auto dims = [](const MatrixLayout& l) {
             return std::make_pair(layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS),
@@ -414,22 +487,23 @@ namespace hipblaslt_py
         auto text = [](std::pair<uint64_t, uint64_t> rc) {
             return std::to_string(rc.first) + "x" + std::to_string(rc.second);
         };
-        auto [m, n] = dims(ld);
-        auto     a  = op(dims(la), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA));
-        auto     b  = op(dims(lb), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB));
-        auto     c  = dims(lc);
-        uint64_t k  = a.second;
+        const std::string prefix = std::string(caller) + ": ";
+        auto [m, n]              = dims(ld);
+        auto     a = op(dims(la), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA));
+        auto     b = op(dims(lb), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB));
+        auto     c = dims(lc);
+        uint64_t k = a.second;
         if(a.first != m)
             throw nb::value_error(
-                ("matmul: op(A) is " + text(a) + ", but D has " + std::to_string(m) + " rows")
+                (prefix + "op(A) is " + text(a) + ", but D has " + std::to_string(m) + " rows")
                     .c_str());
         if(b != std::make_pair(k, n))
             throw nb::value_error(
-                ("matmul: op(B) is " + text(b) + ", but op(A) and D make it " + text({k, n}))
+                (prefix + "op(B) is " + text(b) + ", but op(A) and D make it " + text({k, n}))
                     .c_str());
         if(c != std::make_pair(m, n))
             throw nb::value_error(
-                ("matmul: C is " + text(c) + ", but D is " + text({m, n})).c_str());
+                (prefix + "C is " + text(c) + ", but D is " + text({m, n})).c_str());
     }
 } // namespace hipblaslt_py
 
@@ -512,74 +586,19 @@ namespace
                                    + " DeviceArray, but its layout is "
                                    + nb::cast<std::string>(nb::str(nb::cast(type))))
                                       .c_str());
+        check_layout(l, name, "matmul", output);
         const std::string where = std::string("matmul: ") + name + "'s layout ";
-        int32_t           mode  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE);
-        if(mode != HIPBLASLT_BATCH_MODE_STRIDED)
-            throw nb::value_error((where + "uses batch mode "
-                                   + name_of(nb::cast(static_cast<hipblasLtBatchMode_t>(mode)))
-                                   + "; matmul() supports only STRIDED batches")
-                                      .c_str());
-        int32_t order = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER);
-        // hipBLASLt takes ROW order for A and B only.
-        bool c_or_d = output || std::string(name) == "C";
-        if(order != HIPBLASLT_ORDER_COL && (c_or_d || order != HIPBLASLT_ORDER_ROW))
-            throw nb::value_error(
-                (where + "has order " + name_of(nb::cast(static_cast<hipblasLtOrder_t>(order)))
-                 + (c_or_d ? "; C and D must be COL" : "; matmul() supports only COL and ROW"))
-                    .c_str());
-        uint64_t rows   = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS);
-        uint64_t cols   = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS);
-        int64_t  ld     = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_LD);
-        int32_t  batch  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
-        int64_t  stride = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
-        if(batch < 1)
-            throw nb::value_error((where + "has a batch count of " + std::to_string(batch)
-                                   + "; it must be at least 1")
-                                      .c_str());
-        if(ld < 0)
-            throw nb::value_error((where + "has a negative leading dimension").c_str());
-        if(stride < 0)
-            throw nb::value_error((where + "has a negative batch stride").c_str());
+        uint64_t          rows  = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS);
+        uint64_t          cols  = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS);
         if(rows == 0 || cols == 0)
             return;
-        uint64_t outer = order == HIPBLASLT_ORDER_ROW ? rows : cols;
-        uint64_t inner = order == HIPBLASLT_ORDER_ROW ? cols : rows;
-        // A C with a leading dimension of 0 broadcasts one column to every column of D.
-        bool broadcast = ld == 0 && !output && std::string(name) == "C";
-        if(outer > 1 && static_cast<uint64_t>(ld) < inner && !broadcast)
-            throw nb::value_error((where + "has a leading dimension of " + std::to_string(ld)
-                                   + ", smaller than the " + std::to_string(inner)
-                                   + " elements it spans")
-                                      .c_str());
-        // Batches of D that overlap would overwrite each other's results. (C may overlap: it's
-        // only read, and a zero stride broadcasts one C to every batch.)
-        uint64_t extent      = 0;
-        bool     extent_over = __builtin_mul_overflow(static_cast<uint64_t>(ld), outer - 1, &extent)
-                           || __builtin_add_overflow(extent, inner, &extent);
-        // Batches can also interleave: each takes its own rows of a shared leading dimension.
-        uint64_t span = 0;
-        bool     interleaved
-            = static_cast<uint64_t>(stride) >= inner
-              && !__builtin_mul_overflow(
-                  static_cast<uint64_t>(stride), static_cast<uint64_t>(batch - 1), &span)
-              && !__builtin_add_overflow(span, inner, &span) && span <= static_cast<uint64_t>(ld);
-        if(output && batch > 1 && !extent_over && static_cast<uint64_t>(stride) < extent
-           && !interleaved)
-            throw nb::value_error((where
-                                   + "has a batch layout matmul() doesn't support: a batch "
-                                     "stride of "
-                                   + std::to_string(stride)
-                                   + " is smaller than one matrix, and the batches don't "
-                                     "interleave within the leading dimension (matmul() takes "
-                                     "only those two patterns, so overlapping batches can't "
-                                     "overwrite each other)")
-                                      .c_str());
+        int32_t  order    = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER);
+        int64_t  ld       = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_LD);
+        int32_t  batch    = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
+        int64_t  stride   = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
+        uint64_t outer    = order == HIPBLASLT_ORDER_ROW ? rows : cols;
+        uint64_t inner    = order == HIPBLASLT_ORDER_ROW ? cols : rows;
         uint64_t itemsize = host_itemsize(type);
-        if(itemsize == 0)
-            throw nb::value_error((where + "has type "
-                                   + nb::cast<std::string>(nb::str(nb::cast(type)))
-                                   + ", whose size matmul() can't check")
-                                      .c_str());
         // The last element of the last batch, plus one, in bytes, checked for overflow.
         uint64_t bytes = 0, term = 0;
         bool     overflow = __builtin_mul_overflow(static_cast<uint64_t>(ld), outer - 1, &bytes)
@@ -676,7 +695,7 @@ namespace
         check_operand(b, lb, "B");
         check_operand(c, lc, "C");
         check_operand(d, ld, "D", true);
-        check_dimensions(desc, la, lb, lc, ld);
+        check_dimensions(desc, la, lb, lc, ld, "matmul");
         check_shared_buffers(a, b, c, lc, d, ld, workspace);
         check_aux_stride(desc, ld, "matmul");
 

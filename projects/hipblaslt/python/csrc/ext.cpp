@@ -94,11 +94,18 @@ namespace
         const char* caller = "matmul_is_algo_supported";
         // Any answer from an earlier problem stops applying, whatever happens here.
         algo.checked_workspace.reset();
+        // Convert alpha and beta before checking descriptor and layouts: conversion can run Python
+        // code (__float__, __index__) that mutates them.
         check_scale_type(desc, caller);
+        Scalar alpha_s = scalar(alpha, desc.scale_type(), "alpha", caller);
+        Scalar beta_s  = scalar(beta, desc.scale_type(), "beta", caller);
         check_pointer_mode(desc, caller);
-        check_dimensions(desc, a, b, c, d);
-        Scalar alpha_s   = scalar(alpha, desc.scale_type(), "alpha", caller);
-        Scalar beta_s    = scalar(beta, desc.scale_type(), "beta", caller);
+        check_layout(a, "A", caller);
+        check_layout(b, "B", caller);
+        check_layout(c, "C", caller);
+        check_layout(d, "D", caller, true);
+        check_dimensions(desc, a, b, c, d, caller);
+        check_aux_stride(desc, d, caller);
         size_t workspace = 0;
         auto   status    = hipblaslt_ext::matmulIsAlgoSupported(handle.raw(),
                                                            desc.raw(),

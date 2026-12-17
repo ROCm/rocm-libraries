@@ -6,6 +6,8 @@ Each test names the bug it would catch. Listing returns hundreds or thousands of
 the tests that run solutions sample a fixed-seed subset rather than running every one.
 """
 
+import fractions
+import numbers
 import random
 import types
 
@@ -536,22 +538,89 @@ def test_a_solution_without_a_catalog_index_says_so(handle):
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("change", ["pointer-mode", "b-shape"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "pointer-mode",
+        "b-shape",
+        "pointer-array",
+        "bad-ld",
+        "overlapping-d",
+        "aux-stride",
+        "mutating-alpha",
+    ],
+)
 def test_the_support_check_refuses_what_matmul_would(handle, change):
-    # hipBLASLt's check said 0 bytes for both; matmul() then refused the solution it approved.
+    # hipBLASLt's check approved these (returning 0 bytes); matmul() then refused what it approved.
     p = Problem(np.float16, 64, 64, 64, seed=1)
     (r,) = _supported(handle, p, _listed(handle, p), 1)
+    alpha = 1.0
     if change == "pointer-mode":
         p.desc.set_attribute(
             c.MatmulDescAttr.POINTER_MODE, c.PointerMode.ALPHA_DEVICE_VECTOR_BETA_HOST
         )
-        match = "POINTER_MODE must be HOST"
-    else:
+        match = "matmul_is_algo_supported:.*POINTER_MODE must be HOST"
+    elif change == "b-shape":
         p.lb = c.MatrixLayout(p.t, 64, 1, 64)
-        match = r"op\(B\) is 64x1"
+        match = r"matmul_is_algo_supported: op\(B\) is 64x1"
+    elif change == "pointer-array":
+        p.la.set_attribute(c.MatrixLayoutAttr.BATCH_MODE, c.BatchMode.POINTER_ARRAY)
+        match = "matmul_is_algo_supported:.*STRIDED batches"
+    elif change == "bad-ld":
+        p.la = c.MatrixLayout(p.t, 64, 64, 1)
+        match = "matmul_is_algo_supported:.*smaller than the 64 elements"
+    elif change == "overlapping-d":
+        for lay in (p.la, p.lb, p.lc, p.ld):
+            lay.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, 2)
+            lay.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, 64 * 64)
+        p.ld.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, 1)
+        match = "matmul_is_algo_supported:.*overlapping batches"
+    elif change == "aux-stride":
+        aux = c.DeviceArray.empty([64, 64], p.t)
+        p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE, c.Epilogue.RELU_AUX)
+        p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_POINTER, aux.ptr)
+        p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD, 1 << 31)
+        p.desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_BATCH_STRIDE, 0)
+        match = "matmul_is_algo_supported:.*doesn't fit in the 32 bits"
+    else:
+        # Conversion of alpha can run Python code that mutates the descriptor.
+        class MutatingReal:
+            def __float__(self):
+                p.desc.set_attribute(
+                    c.MatmulDescAttr.POINTER_MODE,
+                    c.PointerMode.ALPHA_DEVICE_VECTOR_BETA_HOST,
+                )
+                return 1.0
+
+        numbers.Real.register(MutatingReal)
+        alpha = MutatingReal()
+        match = "matmul_is_algo_supported:.*POINTER_MODE must be HOST"
     with pytest.raises(ValueError, match=match):
         c.ext.matmul_is_algo_supported(
-            handle, p.desc, 1.0, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
+            handle, p.desc, alpha, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
+        )
+    assert r.algo.checked_workspace is None
+
+
+@pytest.mark.gpu
+def test_the_support_check_names_itself_on_non_integer_int32_scale(handle):
+    p = Problem(np.float16, 64, 64, 64, seed=1)
+    (r,) = _supported(handle, p, _listed(handle, p), 1)
+    desc = c.MatmulDesc(c.ComputeType.COMPUTE_32I, c.DataType.R_32I)
+    with pytest.raises(
+        ValueError,
+        match="matmul_is_algo_supported: alpha must be an int32 for an int32 scale type",
+    ):
+        c.ext.matmul_is_algo_supported(
+            handle,
+            desc,
+            fractions.Fraction(2**60 + 1, 2**60),
+            p.la,
+            p.lb,
+            0,
+            p.lc,
+            p.ld,
+            r.algo,
         )
     assert r.algo.checked_workspace is None
 
