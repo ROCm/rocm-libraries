@@ -72,28 +72,30 @@ int main()
     // ( 15.0  16.0  17.0  18.0  19.0 )
     // ( 20.0  21.0  22.0  23.0  24.0 )
 
-    std::vector<float> hA             = {9.0, 12.0, 10.0, 13.0, 11.0, 14.0};
-    std::vector<int>   hcsc_col_ptr_B = {0, 2, 4, 5, 7, 8};
-    std::vector<int>   hcsc_row_ind_B = {0, 2, 0, 1, 1, 0, 2, 2};
-    std::vector<float> hcsc_val_B     = {1.0, 6.0, 2.0, 4.0, 5.0, 3.0, 7.0, 8.0};
-    std::vector<float> hC = {15.0, 20.0, 16.0, 21.0, 17.0, 22.0, 18.0, 23.0, 19.0, 24.0};
+    std::vector<float>         hA             = {9.0, 12.0, 10.0, 13.0, 11.0, 14.0};
+    std::vector<rocsparse_int> hcsc_col_ptr_B = {0, 2, 4, 5, 7, 8};
+    std::vector<rocsparse_int> hcsc_row_ind_B = {0, 2, 0, 1, 1, 0, 2, 2};
+    std::vector<float>         hcsc_val_B     = {1.0, 6.0, 2.0, 4.0, 5.0, 3.0, 7.0, 8.0};
+    std::vector<float>         hC = {15.0, 20.0, 16.0, 21.0, 17.0, 22.0, 18.0, 23.0, 19.0, 24.0};
 
-    float* dA;
-    int*   dcsc_col_ptr_B;
-    int*   dcsc_row_ind_B;
-    float* dcsc_val_B;
-    float* dC;
+    float*         dA;
+    rocsparse_int* dcsc_col_ptr_B;
+    rocsparse_int* dcsc_row_ind_B;
+    float*         dcsc_val_B;
+    float*         dC;
     HIP_CHECK(hipMalloc(&dA, sizeof(float) * lda * k));
-    HIP_CHECK(hipMalloc(&dcsc_col_ptr_B, sizeof(int) * (n + 1)));
-    HIP_CHECK(hipMalloc(&dcsc_row_ind_B, sizeof(int) * nnz));
+    HIP_CHECK(hipMalloc(&dcsc_col_ptr_B, sizeof(rocsparse_int) * (n + 1)));
+    HIP_CHECK(hipMalloc(&dcsc_row_ind_B, sizeof(rocsparse_int) * nnz));
     HIP_CHECK(hipMalloc(&dcsc_val_B, sizeof(float) * nnz));
     HIP_CHECK(hipMalloc(&dC, sizeof(float) * ldc * n));
 
     HIP_CHECK(hipMemcpy(dA, hA.data(), sizeof(float) * lda * k, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(dcsc_col_ptr_B,
+                        hcsc_col_ptr_B.data(),
+                        sizeof(rocsparse_int) * (n + 1),
+                        hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(
-        dcsc_col_ptr_B, hcsc_col_ptr_B.data(), sizeof(int) * (n + 1), hipMemcpyHostToDevice));
-    HIP_CHECK(
-        hipMemcpy(dcsc_row_ind_B, hcsc_row_ind_B.data(), sizeof(int) * nnz, hipMemcpyHostToDevice));
+        dcsc_row_ind_B, hcsc_row_ind_B.data(), sizeof(rocsparse_int) * nnz, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dcsc_val_B, hcsc_val_B.data(), sizeof(float) * nnz, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dC, hC.data(), sizeof(float) * ldc * n, hipMemcpyHostToDevice));
 

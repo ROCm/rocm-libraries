@@ -84,17 +84,17 @@ static int run_demo(rocsparse_handle handle, const char* name)
     constexpr rocsparse_int m   = 3;
     constexpr rocsparse_int nnz = 5;
 
-    const rocsparse_int hptr[m + 1] = {0, 1, 3, 5};
-    const rocsparse_int hind[nnz]   = {0, 0, 1, 1, 2};
+    const int32_t hptr[m + 1] = {0, 1, 3, 5};
+    const int32_t hind[nnz]   = {0, 0, 1, 1, 2};
     const T hval[nnz] = {make<T>(2.0), make<T>(1.0), make<T>(-3.0), make<T>(1.0), make<T>(4.0)};
 
-    rocsparse_int *dptr, *dind;
-    T*             dval;
-    HIP_CHECK(hipMalloc(&dptr, sizeof(rocsparse_int) * (m + 1)));
-    HIP_CHECK(hipMalloc(&dind, sizeof(rocsparse_int) * nnz));
+    int32_t *dptr, *dind;
+    T*       dval;
+    HIP_CHECK(hipMalloc(&dptr, sizeof(int32_t) * (m + 1)));
+    HIP_CHECK(hipMalloc(&dind, sizeof(int32_t) * nnz));
     HIP_CHECK(hipMalloc(&dval, sizeof(T) * nnz));
-    HIP_CHECK(hipMemcpy(dptr, hptr, sizeof(rocsparse_int) * (m + 1), hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(dind, hind, sizeof(rocsparse_int) * nnz, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(dptr, hptr, sizeof(int32_t) * (m + 1), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(dind, hind, sizeof(int32_t) * nnz, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dval, hval, sizeof(T) * nnz, hipMemcpyHostToDevice));
 
     const rocsparse_datatype dtype = datatype_of<T>();

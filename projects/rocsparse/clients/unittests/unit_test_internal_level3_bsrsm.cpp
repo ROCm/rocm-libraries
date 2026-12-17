@@ -383,8 +383,6 @@ TEST(internal_level3_bsrsm, solve_grid_size_is_a_multiple_of_mb_or_the_limit)
 // (RHS panel, block row) pair and every X offset fits in rocsparse_int.
 TEST(internal_level3_bsrsm, solve_needs_wide_only_past_32_bit_or_clamped)
 {
-    constexpr int64_t int_max = std::numeric_limits<rocsparse_int>::max();
-
     // Unclamped, small: narrow.
     EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(8, 2, 100, 16, 100, 56));
     EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(262144, 32, 1, 16, 1, 262144));
@@ -393,29 +391,35 @@ TEST(internal_level3_bsrsm, solve_needs_wide_only_past_32_bit_or_clamped)
     EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(8, 2, 100, 16, 100, 55));
     EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(8, 2, 100, 16, 100, 8));
 
-    // X extent mb * block_dim * ldx at and just past rocsparse_int.
-    EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(1, 1, 16, 16, int_max, 1));
-    EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(1, 1, 16, 16, int_max + 1, 1));
-    EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(65536, 32, 1024, 16, 1024, 65536 * 64));
+    // The 32-bit boundary of the narrow kernels, absent with rocsparse_ILP64.
+    if constexpr(sizeof(rocsparse_int) == 4)
+    {
+        constexpr int64_t int_max = std::numeric_limits<int32_t>::max();
 
-    // A large ldx with a small nrhs (trans_X == transpose, caller's ldx).
-    EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(262144, 8, 1, 16, 1024, 262144));
+        // X extent mb * block_dim * ldx at and just past rocsparse_int.
+        EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(1, 1, 16, 16, int_max, 1));
+        EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(1, 1, 16, 16, int_max + 1, 1));
+        EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(65536, 32, 1024, 16, 1024, 65536 * 64));
 
-    // nrhs = INT32_MAX pads to 2^31 columns, but the largest col_X,
-    // (134217728 - 1) * 16 + 15, is still 2^31 - 1, so the narrow kernels are fine.
-    EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(1, 1, int_max, 16, int_max, 134217728));
+        // A large ldx with a small nrhs (trans_X == transpose, caller's ldx).
+        EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(262144, 8, 1, 16, 1024, 262144));
 
-    // The overflowing configuration: the X extent does not fit, and the grid is
-    // clamped anyway.
-    EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(
-        50000,
-        1,
-        700000,
-        16,
-        700000,
-        rocsparse::bsrsm_solve_grid_size(50000, 700000, 16, 2147483647)));
-    EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(
-        50000, 1, 700000, 16, 700000, rocsparse::bsrsm_num_blocks(50000, 700000, 16)));
+        // nrhs = INT32_MAX pads to 2^31 columns, but the largest col_X,
+        // (134217728 - 1) * 16 + 15, is still 2^31 - 1, so the narrow kernels are fine.
+        EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(1, 1, int_max, 16, int_max, 134217728));
+
+        // The overflowing configuration: the X extent does not fit, and the grid is
+        // clamped anyway.
+        EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(
+            50000,
+            1,
+            700000,
+            16,
+            700000,
+            rocsparse::bsrsm_solve_grid_size(50000, 700000, 16, 2147483647)));
+        EXPECT_TRUE(rocsparse::bsrsm_solve_needs_wide(
+            50000, 1, 700000, 16, 700000, rocsparse::bsrsm_num_blocks(50000, 700000, 16)));
+    }
 
     // Degenerate sizes never need it.
     EXPECT_FALSE(rocsparse::bsrsm_solve_needs_wide(0, 2, 100, 16, 100, 0));
@@ -1019,10 +1023,15 @@ TEST(internal_level3_bsrsm, copy_scale_single_block_grid)
 // call would stop at the temp_buffer check instead of running the solve.
 TEST(internal_level3_bsrsm, solve_rejects_ldb_below_mb_times_block_dim_past_int32)
 {
+    if constexpr(sizeof(rocsparse_int) != 4)
+    {
+        GTEST_SKIP() << "With rocsparse_ILP64 every mb * block_dim fits in rocsparse_int";
+    }
+
     constexpr rocsparse_int mb        = 65536;
     constexpr rocsparse_int block_dim = 32768;
-    static_assert(static_cast<int64_t>(mb) * block_dim > std::numeric_limits<rocsparse_int>::max(),
-                  "mb * block_dim must not fit in rocsparse_int");
+    static_assert(static_cast<int64_t>(mb) * block_dim > std::numeric_limits<int32_t>::max(),
+                  "mb * block_dim must not fit in 32 bits");
 
     bsrsm_public_objects o;
     ASSERT_EQ(rocsparse_create_handle(&o.handle), rocsparse_status_success);

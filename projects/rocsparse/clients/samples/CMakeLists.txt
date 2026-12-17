@@ -21,6 +21,10 @@
 #
 # ########################################################################
 
+if(BUILD_ROCSPARSE_ILP64)
+  add_compile_options(-Drocsparse_ILP64)
+endif()
+
 # Function to add rocsparse examples
 function(add_rocsparse_example EXAMPLE_SOURCE)
   get_filename_component(EXAMPLE_TARGET ${EXAMPLE_SOURCE} NAME_WE)
