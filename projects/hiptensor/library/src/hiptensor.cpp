@@ -161,9 +161,8 @@ static hiptensorStatus_t checkReductionModes(char const*                      ap
             {
                 snprintf(msg,
                          sizeof(msg),
-                         "Reduction where mode '%c' (%d) is repeated within %s is not supported",
-                         mode,
-                         mode,
+                         "Reduction where mode %s is repeated within %s is not supported",
+                         hiptensor::modeName(mode).c_str(),
                          name);
                 logger.logError(apiFuncName, msg);
                 return HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -178,10 +177,9 @@ static hiptensorStatus_t checkReductionModes(char const*                      ap
         {
             snprintf(msg,
                      sizeof(msg),
-                     "Reduction where C and D carry mode '%c' (%d) that A does not carry is not "
+                     "Reduction where C and D carry mode %s that A does not carry is not "
                      "supported",
-                     modeC[i],
-                     modeC[i]);
+                     hiptensor::modeName(modeC[i]).c_str());
             logger.logError(apiFuncName, msg);
             return HIPTENSOR_STATUS_NOT_SUPPORTED;
         }
@@ -191,9 +189,8 @@ static hiptensorStatus_t checkReductionModes(char const*                      ap
         {
             snprintf(msg,
                      sizeof(msg),
-                     "Mode '%c' (%d) has extent %zu in A but extent %zu in C and D",
-                     modeC[i],
-                     modeC[i],
+                     "Mode %s has extent %zu in A but extent %zu in C and D",
+                     hiptensor::modeName(modeC[i]).c_str(),
                      extentA,
                      descC.mLengths[i]);
             logger.logError(apiFuncName, msg);
@@ -330,7 +327,8 @@ hiptensorStatus_t hiptensorCreate(hiptensorHandle_t* handle)
     }
     else
     {
-        newHandle->setPlanCache(std::make_unique<hiptensor::PlanCache>());
+        newHandle->setPlanCache(std::make_unique<hiptensor::PlanCache>(
+            device.getArchName(), static_cast<uint32_t>(device.getCuCount())));
         snprintf(msg, sizeof(msg), "Plan Cache is enabled.");
         logger->logAPITrace("hiptensorCreate", msg);
     }
@@ -430,10 +428,7 @@ hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(hiptensorHandle_t handle,
         return HIPTENSOR_STATUS_SUCCESS;
     }
 
-    hiptensorStatus_t retVal = handle->getPlanCache()->readFile(fileName);
-    if(retVal == HIPTENSOR_STATUS_SUCCESS)
-        (*numCachelinesRead) = handle->getPlanCache()->getCachelinesNum();
-    return retVal;
+    return handle->getPlanCache()->readFile(fileName, *numCachelinesRead);
 }
 
 // The kernel cache belongs to the backend that keeps one. Without such a backend there is
@@ -1412,15 +1407,6 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
 
     newPlan->mOpDesc = newPlan->mOwnedOpDesc.get();
     newPlan->mPref   = newPlan->mOwnedPref.get();
-
-    // A reduction that keeps the rank reduces nothing: hiptensorReduce runs it as the
-    // elementwise binary operation D = alpha * A + beta * C. Set that operation here,
-    // while the plan is private to this call, so executions sharing the plan only read it.
-    if(desc->mOperationType == HIPTENSOR_REDUCTION && desc->mDescA != nullptr
-       && desc->mDescD != nullptr && desc->mDescA->mLengths.size() == desc->mDescD->mLengths.size())
-    {
-        newPlan->mOwnedOpDesc->mOpAC = HIPTENSOR_OP_ADD;
-    }
 
     // The backend is selected and prepared now, for every operation. The plan keeps its own copy
     // of the descriptors, so the problem the backend checks is the one every execution runs.

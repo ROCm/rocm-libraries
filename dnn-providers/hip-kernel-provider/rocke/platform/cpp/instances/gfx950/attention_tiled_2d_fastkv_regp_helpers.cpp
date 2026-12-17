@@ -108,6 +108,7 @@ static rocke_status_t rocke__fastkv_gfx950_base_name(const rocke_attention_tiled
             s->has_softcap ? "softcap" : "",
             s->use_alibi ? "alibi" : "",
             s->use_qq_bias ? "qqb" : "",
+            s->use_additive_bias ? "addb" : "",
             w_buf,
             mw_buf,
             s->use_mfma_32x32 ? "mfma32" : "",
@@ -321,9 +322,11 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
          * runs, so check them ahead of the builder's own refusals. */
         {
             char why[ROCKE_ERR_MSG_CAP];
-            if(!rocke_gfx950_attention_tiled_2d_validate_post_init_rules(spec, why, sizeof(why)))
+            const rocke_status_t st
+                = rocke_gfx950_attention_tiled_2d_validate_spec(spec, why, sizeof(why));
+            if(st != ROCKE_OK)
             {
-                rocke__fastkv_regp_set_err(b, ROCKE_ERR_VALUE, why);
+                rocke__fastkv_regp_set_err(b, st, why);
                 return NULL;
             }
         }
@@ -364,6 +367,13 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
         {
             rocke__fastkv_regp_set_err(
                 b, ROCKE_ERR_VALUE, "fastKV register-P experiment does not support FP8 KV cache");
+            return NULL;
+        }
+        /* if spec.use_additive_bias: raise ValueError(...) */
+        if(spec->use_additive_bias)
+        {
+            rocke__fastkv_regp_set_err(
+                b, ROCKE_ERR_VALUE, "fastKV register-P experiment does not support additive bias");
             return NULL;
         }
         /* The tiled build reads spec.num_queries_per_kv, which raises ValueError

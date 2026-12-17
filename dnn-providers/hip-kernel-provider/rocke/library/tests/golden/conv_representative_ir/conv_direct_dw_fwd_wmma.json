@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "cbdbcea3a46227e0553816751b52ed939ca82001d9535a854e8210a9ba8bbd24",
+  "fingerprint": "d19a12883366a7cb3deff893dc52a0a573f6ae977e767022de73adc0bf61fa82",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -69,18 +69,18 @@
       "cases": {
         "conv_direct_dw_fwd_wmma/gfx1250/bf16_k3_default": {
           "arch": "gfx1250",
-          "bytes": 70945,
+          "bytes": 70935,
           "family": "conv_direct_dw_fwd_wmma",
           "kernel_name": "rocke_direct_dw_fwd_wmma_r3s3p1_wv4_bh8_f1_pf2_bf16",
-          "sha256": "9fa832ac3aaa5a7005487b1ad96153a237110926dac233380cdc371e174291ef",
+          "sha256": "90c8065b54037cf5874817d730113049233b1e5fd12fee5438fa7db8c689bc8c",
           "status": "ok"
         },
         "conv_direct_dw_fwd_wmma/gfx1250/fp16_k7_wv8_f4_pf4": {
           "arch": "gfx1250",
-          "bytes": 138504,
+          "bytes": 138494,
           "family": "conv_direct_dw_fwd_wmma",
           "kernel_name": "rocke_direct_dw_fwd_wmma_r7s7p3_wv8_bh4_f4_pf4",
-          "sha256": "e7c189eabda0d2b8cb25a40dbfe705367c4c22ad6dcfc3c6d42ec6060b2c6fb0",
+          "sha256": "2ed09e08d78c015c1cfe574f2ca694be77c0b05a5c40166206aa186a89b9f58f",
           "status": "ok"
         }
       },
