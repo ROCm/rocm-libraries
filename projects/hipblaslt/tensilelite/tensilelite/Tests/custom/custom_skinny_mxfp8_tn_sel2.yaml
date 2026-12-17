@@ -6,14 +6,12 @@ TestParameters:
 
 GlobalParameters:
   MinimumRequiredVersion: 5.0.0
-  SleepPercent: 50
+  SyncsPerBenchmark: 0
   NumElementsToValidate: -1
   DataInitTypeBeta: 2
   DataInitTypeAlpha: 2
   DataInitTypeA: 3
   DataInitTypeB: 3
-  CSVExportWinner: true
-  CSVMergeSameProblemID: true
   Device: 0
   PrintSolutionRejectionReason: True
   ValidateMetadata: True
@@ -93,9 +91,3 @@ BenchmarkProblems:
           - Exact: [2049, 1, 1, 2080]
           - Exact: [5, 4, 1, 1312]
           - Exact: [2049, 3, 1, 2080, 2056, 2064, 2096, 2112]
-
-LibraryLogic:
-    ScheduleName: "gfx950"
-    DeviceNames: ["Device 75a0"]
-    ArchitectureName: "gfx950"
-    LibraryType: "GridBased"
