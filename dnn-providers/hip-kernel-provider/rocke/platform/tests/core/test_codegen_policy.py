@@ -20,7 +20,7 @@ from rocke.core.ir_serialize import parse, serialize
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 from rocke.helpers.autotune import AutotuneConfig
 from rocke.helpers.compile import (
-    _comgr_options_for_kernel,
+    comgr_options_for_kernel,
     compile_kernel_via_hip,
 )
 
@@ -149,7 +149,7 @@ class TestCodegenPolicy(unittest.TestCase):
     def test_scheduler_policy_is_not_forwarded_as_a_raw_comgr_flag(self):
         kernel = _kernel()
         apply_codegen_policy(kernel, CodegenPolicy(scheduler_strategy="max-ilp"))
-        self.assertEqual(_comgr_options_for_kernel(kernel), ["-O3"])
+        self.assertEqual(comgr_options_for_kernel(kernel), ["-O3"])
 
     def test_hip_compiler_rejects_a_policy_it_cannot_honor(self):
         kernel = _kernel()

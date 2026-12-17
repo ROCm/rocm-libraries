@@ -25,6 +25,7 @@ import functools
 import json
 import subprocess
 import textwrap
+import warnings
 from collections.abc import Callable, Iterator
 from unittest import mock
 
@@ -384,28 +385,27 @@ def test_comgr_options_for_kernel_needs_no_compiler() -> None:
             accepted_comgr_options(kernel)
 
 
-def test_the_private_options_name_is_the_public_function() -> None:
-    assert compile_helpers._comgr_options_for_kernel is comgr_options_for_kernel
-
-
-def test_comgr_isa_name_names_the_processor_for_its_compiler() -> None:
-    assert comgr_isa_name("gfx942", 24) == ISA
-
-
-@pytest.mark.parametrize("llvm_major", [None, 20, 24])
 @pytest.mark.parametrize(
-    "arch", ["gfx942", "gfx950", "gfx1100", "gfx942:sramecc+:xnack-"]
+    ("arch", "llvm_major", "isa"),
+    [
+        ("gfx942", None, "amdgcn-amd-amdhsa--gfx942"),
+        ("gfx950", 24, "amdgcn-amd-amdhsa--gfx950"),
+        ("gfx1100", 20, "amdgcn-amd-amdhsa--gfx1100"),
+        ("gfx942:sramecc+:xnack-", 24, "amdgcn-amd-amdhsa--gfx942:sramecc+:xnack-"),
+        ("gfx1154-strict:xnack-", 20, "amdgcn-amd-amdhsa--gfx11-generic:xnack-"),
+        ("gfx1154-strict:xnack-", 23, "amdgcn-amd-amdhsa--gfx11-generic:xnack-"),
+        ("gfx1154-strict:xnack-", 24, "amdgcn-amd-amdhsa--gfx1154:xnack-"),
+        ("gfx1154-strict:xnack-", None, "amdgcn-amd-amdhsa--gfx1154:xnack-"),
+    ],
 )
-def test_comgr_isa_name_is_what_a_compile_passes(
-    arch: str, llvm_major: int | None
+def test_comgr_isa_name_names_the_compiler_target(
+    arch: str, llvm_major: int | None, isa: str
 ) -> None:
-    """The name a host without COMGR computes is the one a compile with that
-    compiler hands COMGR."""
-    with mock.patch.object(
-        compile_helpers, "_comgr_llvm_major", return_value=llvm_major
-    ):
-        _lower_arch, isa = compile_helpers._resolve_compile_target(arch, "")
-    assert comgr_isa_name(arch, llvm_major) == isa
+    """The processor keeps its name and features, unless the compiler's lane
+    does not accept it: then its generic target (gfx1154 before LLVM 24)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert comgr_isa_name(arch, llvm_major) == isa
 
 
 # --- every public entry point refuses, in this process ------------------------------
