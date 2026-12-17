@@ -1117,6 +1117,12 @@ public:
     // reads the chirp table.
     bool NeedsChirp() const;
 
+    // Data set this node's kernel reads, or nothing if it reads no input buffer.  It is
+    // relative to the input pointer(s) given to the kernel: its offset is only what the
+    // kernel adds to its indices itself, not the offset of the node's input data, which
+    // pointer arithmetic resolves before launch.
+    std::optional<data_set_t> GetKernelInputDataSet() const;
+
     BluesteinFuseType GetBluesteinFuseType() const
     {
         return blue ? blue->get_fuse_type() : BluesteinFuseType::BFT_NONE;

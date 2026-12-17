@@ -597,6 +597,39 @@ bool TreeNode::NeedsChirp() const
     }
 }
 
+std::optional<data_set_t> TreeNode::GetKernelInputDataSet() const
+{
+    // only the SBCC stages of fused Bluestein read something else than length x inStride
+    const auto sbcc_fuse
+        = scheme == CS_KERNEL_STOCKHAM_BLOCK_CC ? GetBluesteinFuseType() : BFT_NONE;
+
+    // chirp kernels construct the chirp buffer from nothing
+    if(scheme == CS_KERNEL_CHIRP || sbcc_fuse == BFT_FWD_CHIRP)
+        return std::nullopt;
+
+    if(sbcc_fuse == BFT_INV_CHIRP_MUL)
+        return blue->get_conv_buf_layout(io_data_label::INPUT);
+
+    // TODO: construct the data_set_t directly once untyped ones are ruled out by design
+    NodeMetaData input(nullptr);
+    input.length      = length;
+    input.inStride    = inStride;
+    input.iDist       = iDist;
+    input.batch       = batch;
+    input.precision   = precision;
+    input.inArrayType = inArrayType;
+    if(sbcc_fuse == BFT_FWD_CHIRP_MUL)
+    {
+        // zero-padding is done in-kernel: only the first transform_length
+        // elements of the padded dims 0-1 exist in the buffer
+        input.length.erase(input.length.begin(), input.length.begin() + 2);
+        input.length.insert(input.length.begin(), blue->get_transform_length());
+        input.inStride.erase(input.inStride.begin());
+    }
+    // no offset: the one of the node's input data is already in the kernel's pointer(s)
+    return input.data_set_on(io_data_label::INPUT);
+}
+
 MultiPlanItem::MultiPlanItem() {}
 
 MultiPlanItem::~MultiPlanItem() {}

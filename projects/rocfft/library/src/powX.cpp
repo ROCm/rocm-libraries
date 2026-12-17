@@ -24,6 +24,7 @@
 #include <fstream>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -252,6 +253,7 @@ static float max_memory_bandwidth_GB_per_s()
 }
 
 // Copy device buffer to host buffer in column-major format with given strides
+// TODO: take a data_set_t and apply its offsets to the buffer pointers here
 void CopyDeviceBufferToHost(const rocfft_array_type    type,
                             const rocfft_precision     precision,
                             void*                      buffer[],
@@ -766,8 +768,10 @@ void TransformPowX(const rocfft_plan_t&                  plan,
 
         data.gridParam = execPlan.gridParam[i];
 
-        // chirp kernel has no input - it constructs the chirp buffer from nothing
-        if(emit_kernelio_log && data.node->scheme != CS_KERNEL_CHIRP)
+        // kernels without an input buffer are not logged
+        const auto kernel_input
+            = emit_kernelio_log ? data.node->GetKernelInputDataSet() : std::nullopt;
+        if(kernel_input)
         {
             kernelio_stream = LogSingleton::GetInstance().GetKernelIOOS();
             *kernelio_stream << "--- --- multiPlanIdx " << multiPlanIdx << " kernel " << i << " ("
@@ -775,34 +779,45 @@ void TransformPowX(const rocfft_plan_t&                  plan,
             if(hipDeviceSynchronize() != hipSuccess)
                 throw std::runtime_error("hipDeviceSynchronize failure");
 
+            const auto input_length  = kernel_input->lengths();
+            const auto input_stride  = kernel_input->strides();
+            const auto input_offsets = kernel_input->get_offsets();
+            // in-kernel offsets, on top of data.bufIn (see GetKernelInputDataSet)
+            void* bufInData[2] = {data.bufIn[0], data.bufIn[1]};
+            for(size_t plane = 0; plane < kernel_input->num_planes(); ++plane)
+                bufInData[plane] = ptr_offset(bufInData[plane],
+                                              input_offsets[plane],
+                                              data.node->precision,
+                                              data.node->inArrayType);
+
             std::vector<hostbuf> bufInHost;
             CopyDeviceBufferToHost(data.node->inArrayType,
                                    data.node->precision,
-                                   data.bufIn,
-                                   data.node->length,
-                                   data.node->inStride,
-                                   data.node->iDist,
-                                   data.node->batch,
+                                   bufInData,
+                                   input_length,
+                                   input_stride,
+                                   kernel_input->distance(),
+                                   kernel_input->batch(),
                                    bufInHost);
 
             DebugPrintBuffer(*kernelio_stream,
                              data.node->inArrayType,
                              data.node->precision,
                              bufInHost,
-                             data.node->length,
-                             data.node->inStride,
-                             data.node->iDist,
-                             data.node->batch);
+                             input_length,
+                             input_stride,
+                             kernel_input->distance(),
+                             kernel_input->batch());
             *kernelio_stream << "--- --- multiPlanIdx " << multiPlanIdx << " kernel " << i << " ("
                              << PrintScheme(data.node->scheme) << ") input hash: " << std::endl;
             DebugPrintHash(*kernelio_stream,
                            data.node->inArrayType,
                            data.node->precision,
                            bufInHost,
-                           data.node->length,
-                           data.node->inStride,
-                           data.node->iDist,
-                           data.node->batch);
+                           input_length,
+                           input_stride,
+                           kernel_input->distance(),
+                           kernel_input->batch());
             *kernelio_stream << std::endl;
         }
 
@@ -931,15 +946,8 @@ void TransformPowX(const rocfft_plan_t&                  plan,
         refLibOp.VerifyResult(&data);
 #endif
 
-        if(emit_kernelio_log && data.node->scheme != CS_KERNEL_CHIRP)
+        if(kernel_input)
         {
-            hipError_t err = hipPeekAtLastError();
-            if(err != hipSuccess)
-            {
-                *kernelio_stream << "Error: " << hipGetErrorName(err) << ", "
-                                 << hipGetErrorString(err) << std::endl;
-                throw std::runtime_error("hipPeekAtLastError failed");
-            }
             if(hipDeviceSynchronize() != hipSuccess)
                 throw std::runtime_error("hipDeviceSynchronize failure");
             *kernelio_stream << "executed kernel " << i << " (" << PrintScheme(data.node->scheme)

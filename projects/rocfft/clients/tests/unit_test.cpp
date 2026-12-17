@@ -659,6 +659,12 @@ TEST(rocfft_UnitTest, huge_strides)
     ROCFFT_CATCH_TEST_EXCEPTIONS;
 }
 
+#ifdef _WIN32
+static const char* log_output = "NUL";
+#else
+static const char* log_output = "/dev/null";
+#endif
+
 // run a transform with all log levels enabled
 TEST(rocfft_UnitTest, log_levels)
 {
@@ -677,11 +683,6 @@ TEST(rocfft_UnitTest, log_levels)
 
         // enumerate all known log levels and direct all of the logs to nowhere
         EnvironmentSetTemp layer("ROCFFT_LAYER", std::to_string(0xffffffff).c_str());
-#ifdef _WIN32
-        static const char* log_output = "NUL";
-#else
-        static const char* log_output = "/dev/null";
-#endif
         EnvironmentSetTemp log_trace_path("ROCFFT_LOG_TRACE_PATH", log_output);
         EnvironmentSetTemp log_bench_path("ROCFFT_LOG_BENCH_PATH", log_output);
         EnvironmentSetTemp log_profile_path("ROCFFT_LOG_PROFILE_PATH", log_output);
@@ -693,13 +694,12 @@ TEST(rocfft_UnitTest, log_levels)
 
         rocfft_setup();
 
-        // Test single-kernel Bluestein and a multi-kernel plan
-        //
-        // TODO: add fused L1D Bluestein case like 8191, as that does weird
-        // things with buffers
+        // Test single-kernel Bluestein, a multi-kernel plan and multi-kernel
+        // Bluestein (fused for the complex transform)
         for(const size_t length : {
                 37,
                 64,
+                8191,
                 32768,
             })
         {
@@ -737,6 +737,55 @@ TEST(rocfft_UnitTest, log_levels)
                 }
             }
         }
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
+// an earlier HIP error that is unrelated to rocFFT must not fail a transform
+// that logs kernel I/O
+TEST(rocfft_UnitTest, log_kernelio_after_hip_error)
+{
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        LocalCleanup cleanup([]() {
+            // reset the error left behind on this thread
+            (void)hipGetLastError();
+            rocfft_cleanup();
+            // re-init logs with default logging
+            rocfft_setup();
+        });
+        rocfft_cleanup();
+
+        // log kernel I/O only, to nowhere
+        EnvironmentSetTemp layer("ROCFFT_LAYER", "16");
+        EnvironmentSetTemp log_kernelio_path("ROCFFT_LOG_KERNELIO_PATH", log_output);
+
+        rocfft_setup();
+
+        const size_t          length = 64;
+        rocfft_plan_wrapper_t plan;
+        ASSERT_EQ(plan.alloc_with_err(rocfft_placement_inplace,
+                                      rocfft_transform_type_complex_forward,
+                                      rocfft_precision_single,
+                                      1,
+                                      &length,
+                                      1,
+                                      nullptr),
+                  rocfft_status_success);
+
+        gpubuf data_dev;
+        ASSERT_EQ(data_dev.alloc(sizeof(rocfft_complex<float>) * length), hipSuccess);
+
+        // leave a HIP error behind on this thread: device ids stop at device_count - 1
+        int device_count = 0;
+        ASSERT_EQ(hipGetDeviceCount(&device_count), hipSuccess);
+        ASSERT_NE(hipSetDevice(device_count), hipSuccess);
+        ASSERT_NE(hipPeekAtLastError(), hipSuccess);
+
+        void* data_dev_ptr = data_dev.data();
+        ASSERT_EQ(rocfft_execute(plan, &data_dev_ptr, nullptr, nullptr), rocfft_status_success);
     }
     ROCFFT_CATCH_TEST_EXCEPTIONS;
 }
