@@ -218,11 +218,26 @@ def test_a_solution_the_heuristic_never_offers_runs_correctly(handle):
         p.check(_run(handle, p, r))
 
 
-def _needs_more_than_listed(handle, p):
-    """A listed solution whose workspace for p is more than its listing's workspace_size."""
-    for r in _supported(handle, p, _listed(handle, p), 400, seed=6):
-        if r.algo.checked_workspace > r.workspace_size:
-            return r
+_WORKSPACE_PROBLEMS = (
+    (np.float16, "N", "N"),
+    (np.float16, "T", "N"),
+    (np.float32, "N", "N"),
+)
+
+
+def _needs_more_than_listed(handle):
+    """A problem and a listed solution whose workspace for it exceeds its listing's."""
+    candidates = (
+        (np.float16, 256, 256, 256, "N", "N"),
+        (np.float16, 256, 256, 8192, "N", "N"),
+        (np.float16, 256, 256, 256, "T", "N"),
+        (np.float32, 256, 256, 256, "N", "N"),
+    )
+    for dtype, m, n, k, op_a, op_b in candidates:
+        p = Problem(dtype, m, n, k, op_a=op_a, op_b=op_b, seed=1)
+        for r in _supported(handle, p, _listed(handle, p), 400, seed=6):
+            if r.algo.checked_workspace > r.workspace_size:
+                return p, r
     pytest.fail("no listed solution needs more workspace than its listing says")
 
 
@@ -230,8 +245,7 @@ def _needs_more_than_listed(handle, p):
 def test_matmul_holds_a_solution_to_the_workspace_this_problem_needs(handle):
     # Fails if matmul() trusts the listing's workspace_size, which isn't for this problem: run
     # with that much, and the solution would write past the buffer.
-    p = Problem(np.float16, 256, 256, 256, seed=1)
-    r = _needs_more_than_listed(handle, p)
+    p, r = _needs_more_than_listed(handle)
     short = (
         c.DeviceArray.empty([r.workspace_size], c.DataType.R_8I)
         if r.workspace_size
@@ -247,24 +261,33 @@ def test_matmul_holds_a_solution_to_the_workspace_this_problem_needs(handle):
 def test_a_check_made_for_another_problem_doesnt_carry_over(handle):
     # matmul() checks against its own problem, so an answer recorded for a smaller problem can't
     # let a bigger one run with too little workspace.
-    small = Problem(np.float16, 256, 256, 256, seed=1)
-    big = Problem(np.float16, 2048, 2048, 256, seed=1)
-    for r in _supported(handle, big, _listed(handle, big), 400, seed=7):
-        big_need = r.algo.checked_workspace
-        small_need = c.ext.matmul_is_algo_supported(
-            handle, small.desc, 1.0, small.la, small.lb, 0.0, small.lc, small.ld, r.algo
-        )
-        if small_need is not None and small_need < big_need:
-            ws = (
-                c.DeviceArray.empty([small_need], c.DataType.R_8I)
-                if small_need
-                else None
+    for dtype, op_a, op_b in _WORKSPACE_PROBLEMS:
+        small = Problem(dtype, 256, 256, 256, op_a=op_a, op_b=op_b, seed=1)
+        big = Problem(dtype, 2048, 2048, 256, op_a=op_a, op_b=op_b, seed=1)
+        for r in _supported(handle, big, _listed(handle, big), 400, seed=7):
+            big_need = r.algo.checked_workspace
+            small_need = c.ext.matmul_is_algo_supported(
+                handle,
+                small.desc,
+                1.0,
+                small.la,
+                small.lb,
+                0.0,
+                small.lc,
+                small.ld,
+                r.algo,
             )
-            with pytest.raises(
-                ValueError, match=rf"needs a workspace of {big_need} bytes"
-            ):
-                big.run(handle, r, workspace=ws)
-            return
+            if small_need is not None and small_need < big_need:
+                ws = (
+                    c.DeviceArray.empty([small_need], c.DataType.R_8I)
+                    if small_need
+                    else None
+                )
+                with pytest.raises(
+                    ValueError, match=rf"needs a workspace of {big_need} bytes"
+                ):
+                    big.run(handle, r, workspace=ws)
+                return
     pytest.fail("no solution needs more workspace for the bigger problem")
 
 
@@ -435,33 +458,65 @@ def test_a_recommendation_is_checked_against_the_problem_it_runs(handle):
     # problem, a recommendation needs that problem's workspace; on one it doesn't fit, it's
     # refused rather than run on the heuristic's say-so. Split-K solutions for a small problem
     # need more workspace for a longer k.
-    big = Problem(np.float16, 256, 256, 8192, seed=1)
-    tiny = Problem(np.float16, 2, 2, 2, seed=1)
     grew = shrank = False
-    offered = [
-        r
-        for shape in ((64, 64, 1024), (128, 128, 4096), (32, 32, 2048), (64, 128, 8192))
-        for r in Problem(np.float16, *shape, seed=1).heuristic(handle, 256)
-    ]
-    for r in offered:
-        tiny_need = c.ext.matmul_is_algo_supported(
-            handle, tiny.desc, 1.0, tiny.la, tiny.lb, 0.0, tiny.lc, tiny.ld, r.algo
-        )
-        if tiny_need is None and not shrank:
-            with pytest.raises(ValueError, match="doesn't support this problem"):
-                tiny.run(handle, r, workspace=None)
-            shrank = True
-        big_need = c.ext.matmul_is_algo_supported(
-            handle, big.desc, 1.0, big.la, big.lb, 0.0, big.lc, big.ld, r.algo
-        )
-        if big_need is not None and big_need > r.workspace_size and not grew:
-            n = r.workspace_size
-            ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
-            with pytest.raises(
-                ValueError, match=rf"needs a workspace of {big_need} bytes"
-            ):
-                big.run(handle, r, workspace=ws)
-            grew = True
+    for dtype, op_a, op_b in _WORKSPACE_PROBLEMS:
+        big = Problem(dtype, 256, 256, 8192, op_a=op_a, op_b=op_b, seed=1)
+        tiny = Problem(dtype, 2, 2, 2, op_a=op_a, op_b=op_b, seed=1)
+        offered = [
+            r
+            for shape in (
+                (64, 64, 1024),
+                (128, 128, 4096),
+                (32, 32, 2048),
+                (64, 128, 8192),
+            )
+            for r in Problem(dtype, *shape, op_a=op_a, op_b=op_b, seed=1).heuristic(
+                handle, 256
+            )
+        ]
+        for r in offered:
+            if not shrank:
+                tiny_need = c.ext.matmul_is_algo_supported(
+                    handle,
+                    tiny.desc,
+                    1.0,
+                    tiny.la,
+                    tiny.lb,
+                    0.0,
+                    tiny.lc,
+                    tiny.ld,
+                    r.algo,
+                )
+                if tiny_need is None:
+                    with pytest.raises(
+                        ValueError, match="doesn't support this problem"
+                    ):
+                        tiny.run(handle, r, workspace=None)
+                    shrank = True
+            if not grew:
+                big_need = c.ext.matmul_is_algo_supported(
+                    handle,
+                    big.desc,
+                    1.0,
+                    big.la,
+                    big.lb,
+                    0.0,
+                    big.lc,
+                    big.ld,
+                    r.algo,
+                )
+                if big_need is not None and big_need > r.workspace_size:
+                    n = r.workspace_size
+                    ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
+                    with pytest.raises(
+                        ValueError, match=rf"needs a workspace of {big_need} bytes"
+                    ):
+                        big.run(handle, r, workspace=ws)
+                    grew = True
+            if grew and shrank:
+                break
+        if grew and shrank:
+            break
     assert grew, "no recommendation needs more workspace for the bigger problem"
     assert shrank, "every recommendation fits a 2-cube"
 
