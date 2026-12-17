@@ -142,8 +142,12 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
   # the base moves and run num_records through zero into a 4 GiB one.  Taking
   # the limit off the delta instead keeps the two ends together whatever the
   # step is (section 4.2r).
-  pinLimit = (rlpScaleOwnWord(kernel) and steady
-              and bool(kernel.get("_DualPeriodMXFP8")))
+  # Every RLP advance of this pointer, the pre-loop's transient included.  At
+  # PGR4 the pre-loop's advances are all steady gaps and this was already so;
+  # at PGR2 there are none, the transient is the only pre-loop advance, and it
+  # was taking the fixed shrink instead (section 4.2w).
+  pinLimit = (rlpScaleOwnWord(kernel) and bool(kernel.get("_DualPeriodMXFP8"))
+              and (steady or (period and rlpStep is None)))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter,
                  rlpFirst=(rlpFirstBytes(kernel, period, inc, tc)
                            if period and rlpStep is None else None),

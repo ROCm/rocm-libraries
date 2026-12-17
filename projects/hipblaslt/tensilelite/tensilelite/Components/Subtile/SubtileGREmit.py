@@ -279,8 +279,17 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
                          comment=f"{tc}: RLP pre-loop advance"))
       module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=sgpr(sgnF),
                           comment=f"{tc}: carry, sign-extended"))
-      writer.sgprPool.checkIn(sgnF)
-      _emitSrdLimitShrink(module, tc, inc, tightenLimit)
+      if rlpPinLimit:
+        # The same pin the steady advance takes.  Without it this one advance
+        # retires a whole tile of window while moving the base by the phase's
+        # own first delta, which is 0 for three of the four phases: the window
+        # ends the loop a tile short, and a tile short of zero is 4 GiB
+        # (section 4.2w).
+        module.add(SSubU32(dst=sgpr(f"Srd{tc}+2"), src0=sgpr(f"Srd{tc}+2"),
+                           src1=sgpr(tmpF),
+                           comment=f"{tc}: keep num_records ending where it was"))
+      else:
+        _emitSrdLimitShrink(module, tc, inc, tightenLimit)
       writer.sgprPool.checkIn(tmpF)
       return
     module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=inc,
