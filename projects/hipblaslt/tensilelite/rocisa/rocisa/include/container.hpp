@@ -980,13 +980,13 @@ namespace rocisa
         {
         }
 
-        RegisterContainer(const std::string&            regType,
-                          const std::optional<RegName>& regName,
-                          bool                          isAbs,
-                          bool                          isMacro,
-                          bool                          isOff,
-                          int                           regIdx = 0,
-                          float                         regNum = 1)
+        RegisterContainer(const std::string&     regType,
+                          std::optional<RegName> regName,
+                          bool                   isAbs,
+                          bool                   isMacro,
+                          bool                   isOff,
+                          int                    regIdx = 0,
+                          float                  regNum = 1)
             : Container()
             , regType(regType)
             , regName(std::move(regName))

@@ -20,6 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import pytest
 import rocisa
 from copy import deepcopy
 import pickle
@@ -136,6 +137,49 @@ def test_containers():
     assert str(testGpr) == "m[mgprholder]"
     testGpr = vgpr("off", isOff=True)
     assert str(testGpr) == "off"
+
+@pytest.mark.parametrize("index", [7, "Tmp+2+1"])
+def test_instruction_keeps_shared_register_alive(index):
+    reg = rocisa.container.vgpr(index)
+    inst = rocisa.instruction.VAddF32(dst=reg, src0=reg, src1=reg)
+    assert all(operand is reg for operand in inst.getParams())
+    reg.regIdx = 10
+    copied = deepcopy(inst)
+    del reg
+
+    dst, src0, src1 = inst.getParams()
+    assert dst is src0 is src1
+    assert dst.regIdx == 10
+    src1.regIdx = 11
+    assert inst.getParams()[0].regIdx == 11
+    assert copied.getParams()[0].regIdx == 10
+
+
+@pytest.mark.parametrize("factory", ["vgpr", "sgpr", "accvgpr", "mgpr"])
+def test_register_factory_overloads(factory):
+    make_reg = getattr(rocisa.container, factory)
+    numeric = make_reg(idx=4, regNum=1.5)
+    named = make_reg(name="Tmp+2+1", regNum=1.5)
+    assert type(numeric) is type(named) is rocisa.container.RegisterContainer
+    assert numeric.regIdx == 4
+    assert named.regIdx == -1
+    assert str(named.regName) == "Tmp+2+1"
+    assert named.regNum == numeric.regNum == 2
+    other = make_reg(idx=4, regNum=1.5)
+    numeric.regIdx = 5
+    assert other.regIdx == 4
+    holder = make_reg(holder=rocisa.container.Holder("Tmp+2"))
+    assert isinstance(holder, rocisa.container.HolderContainer)
+
+
+def test_named_register_flags():
+    from rocisa.container import sgpr, vgpr
+
+    assert str(vgpr("Tmp", isMacro=True)) == r"v[\vgprTmp]"
+    assert str(vgpr("Tmp", isAbs=True)) == "abs(v[vgprTmp])"
+    assert str(sgpr("Tmp", isMacro=True)) == r"s[\sgprTmp]"
+    assert str(sgpr("Tmp", isOff=True)) == "off"
+
 
 def test_containers_copy():
     def copy_test(name, obj):

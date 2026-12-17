@@ -85,7 +85,27 @@ namespace rocisa
         }
     };
 
-    // Helper function to create GPR containers
+    namespace
+    {
+        // Returning a value lets nanobind store the register inside the Python instance.
+        RegisterContainer makeRegister(const std::string& regType, int idx, float regNum)
+        {
+            return RegisterContainer(regType, std::nullopt, idx, regNum);
+        }
+
+        RegisterContainer makeRegister(const std::string& regType,
+                                       const std::string& name,
+                                       float              regNum,
+                                       bool               isMacro = false,
+                                       bool               isAbs   = false,
+                                       bool               isOff   = false)
+        {
+            return RegisterContainer(
+                regType, generateRegName(name), isAbs, isMacro, isOff, -1, regNum);
+        }
+    } // namespace
+
+    // Holder overloads create the specialized HolderContainer.
     std::shared_ptr<RegisterContainer>
         createGPR(const std::string& gprType, const Holder& holder, float regNum)
     {
@@ -96,23 +116,6 @@ namespace rocisa
         return std::make_shared<HolderContainer>(gprType, holder.idx, regNum);
     }
 
-    std::shared_ptr<RegisterContainer> createGPR(const std::string& gprType, int idx, float regNum)
-    {
-        return std::make_shared<RegisterContainer>(gprType, std::nullopt, idx, regNum);
-    }
-
-    std::shared_ptr<RegisterContainer> createGPR(const std::string& gprType,
-                                                 const std::string& name,
-                                                 float              regNum  = 1.f,
-                                                 bool               isMacro = false,
-                                                 bool               isAbs   = false,
-                                                 bool               isOff   = false)
-    {
-        RegName regname = generateRegName(name);
-        return std::make_shared<RegisterContainer>(
-            gprType, regname, isAbs, isMacro, isOff, -1, regNum);
-    }
-
     // Overloaded functions to create specific GPR containers with default regNum = 1.f
     std::shared_ptr<RegisterContainer> vgpr(const Holder& holder, float regNum)
     {
@@ -121,13 +124,14 @@ namespace rocisa
 
     std::shared_ptr<RegisterContainer> vgpr(int idx, float regNum)
     {
-        return createGPR("v", idx, regNum);
+        return std::make_shared<RegisterContainer>(makeRegister("v", idx, regNum));
     }
 
     std::shared_ptr<RegisterContainer>
         vgpr(const std::string& name, float regNum, bool isMacro, bool isAbs, bool isOff)
     {
-        return createGPR("v", name, regNum, isMacro, isAbs, isOff);
+        return std::make_shared<RegisterContainer>(
+            makeRegister("v", name, regNum, isMacro, isAbs, isOff));
     }
 
     std::shared_ptr<RegisterContainer> sgpr(const Holder& holder, float regNum)
@@ -137,12 +141,13 @@ namespace rocisa
 
     std::shared_ptr<RegisterContainer> sgpr(int idx, float regNum)
     {
-        return createGPR("s", idx, regNum);
+        return std::make_shared<RegisterContainer>(makeRegister("s", idx, regNum));
     }
 
     std::shared_ptr<RegisterContainer> sgpr(const std::string& name, float regNum, bool isMacro, bool isOff)
     {
-        return createGPR("s", name, regNum, isMacro, false, isOff);
+        return std::make_shared<RegisterContainer>(
+            makeRegister("s", name, regNum, isMacro, false, isOff));
     }
 
     std::shared_ptr<RegisterContainer> accvgpr(const Holder& holder, float regNum)
@@ -152,12 +157,12 @@ namespace rocisa
 
     std::shared_ptr<RegisterContainer> accvgpr(int idx, float regNum)
     {
-        return createGPR("acc", idx, regNum);
+        return std::make_shared<RegisterContainer>(makeRegister("acc", idx, regNum));
     }
 
     std::shared_ptr<RegisterContainer> accvgpr(const std::string& name, float regNum)
     {
-        return createGPR("acc", name, regNum);
+        return std::make_shared<RegisterContainer>(makeRegister("acc", name, regNum));
     }
 
     std::shared_ptr<RegisterContainer> mgpr(const Holder& holder, float regNum)
@@ -167,12 +172,12 @@ namespace rocisa
 
     std::shared_ptr<RegisterContainer> mgpr(int idx, float regNum)
     {
-        return createGPR("m", idx, regNum);
+        return std::make_shared<RegisterContainer>(makeRegister("m", idx, regNum));
     }
 
     std::shared_ptr<RegisterContainer> mgpr(const std::string& name, float regNum)
     {
-        return createGPR("m", name, regNum);
+        return std::make_shared<RegisterContainer>(makeRegister("m", name, regNum));
     }
 
 } // namespace rocisa
@@ -186,11 +191,13 @@ void init_containers(nb::module_ m)
               nb::arg("holder"),
               nb::arg("regNum") = 1.f);
     m_con.def("vgpr",
-              nb::overload_cast<int, float>(&rocisa::vgpr),
+              [](int idx, float regNum) { return rocisa::makeRegister("v", idx, regNum); },
               nb::arg("idx"),
               nb::arg("regNum") = 1.f);
     m_con.def("vgpr",
-              nb::overload_cast<const std::string&, float, bool, bool, bool>(&rocisa::vgpr),
+              [](const std::string& name, float regNum, bool isMacro, bool isAbs, bool isOff) {
+                  return rocisa::makeRegister("v", name, regNum, isMacro, isAbs, isOff);
+              },
               nb::arg("name"),
               nb::arg("regNum")  = 1.f,
               nb::arg("isMacro") = false,
@@ -202,11 +209,13 @@ void init_containers(nb::module_ m)
               nb::arg("holder"),
               nb::arg("regNum") = 1.f);
     m_con.def("sgpr",
-              nb::overload_cast<int, float>(&rocisa::sgpr),
+              [](int idx, float regNum) { return rocisa::makeRegister("s", idx, regNum); },
               nb::arg("idx"),
               nb::arg("regNum") = 1.f);
     m_con.def("sgpr",
-              nb::overload_cast<const std::string&, float, bool, bool>(&rocisa::sgpr),
+              [](const std::string& name, float regNum, bool isMacro, bool isOff) {
+                  return rocisa::makeRegister("s", name, regNum, isMacro, false, isOff);
+              },
               nb::arg("name"),
               nb::arg("regNum")  = 1.f,
               nb::arg("isMacro") = false,
@@ -217,11 +226,13 @@ void init_containers(nb::module_ m)
               nb::arg("holder"),
               nb::arg("regNum") = 1.f);
     m_con.def("accvgpr",
-              nb::overload_cast<int, float>(&rocisa::accvgpr),
+              [](int idx, float regNum) { return rocisa::makeRegister("acc", idx, regNum); },
               nb::arg("idx"),
               nb::arg("regNum") = 1.f);
     m_con.def("accvgpr",
-              nb::overload_cast<const std::string&, float>(&rocisa::accvgpr),
+              [](const std::string& name, float regNum) {
+                  return rocisa::makeRegister("acc", name, regNum);
+              },
               nb::arg("name"),
               nb::arg("regNum") = 1.f);
 
@@ -230,11 +241,13 @@ void init_containers(nb::module_ m)
               nb::arg("holder"),
               nb::arg("regNum") = 1.f);
     m_con.def("mgpr",
-              nb::overload_cast<int, float>(&rocisa::mgpr),
+              [](int idx, float regNum) { return rocisa::makeRegister("m", idx, regNum); },
               nb::arg("idx"),
               nb::arg("regNum") = 1.f);
     m_con.def("mgpr",
-              nb::overload_cast<const std::string&, float>(&rocisa::mgpr),
+              [](const std::string& name, float regNum) {
+                  return rocisa::makeRegister("m", name, regNum);
+              },
               nb::arg("name"),
               nb::arg("regNum") = 1.f);
 
