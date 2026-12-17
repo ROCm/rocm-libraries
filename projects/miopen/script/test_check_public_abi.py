@@ -2883,3 +2883,13 @@ def test_check_installed_headers_rejects_private_accessor(tmp_path, capsys):
     assert abi.check_installed_headers(str(tmp_path / "include"), []) is False
     out = capsys.readouterr().out
     assert "miopen_private_get_handle_device" in out
+
+
+def test_check_rejects_exported_private_accessor(tmp_path, capsys):
+    dll, baseline = write_flag_off_dll(
+        tmp_path, extra_exports=("miopen_private_get_handle_device",)
+    )
+    assert abi.main(["check", str(dll), "--baseline", str(baseline)]) == 1
+    out = capsys.readouterr().out
+    assert "exported wrapper-only miopen_private_* symbols" in out
+    assert "miopen_private_get_handle_device" in out

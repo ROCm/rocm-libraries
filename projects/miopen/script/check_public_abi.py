@@ -1730,22 +1730,6 @@ def check_impl_superset(wrapper: Library, private: Library) -> bool:
     return False
 
 
-def plain_entry_points(path: str) -> list[str] | None:
-    """Return the plugin's plain-named MIOpen entry points, or None for a DLL.
-
-    The library is opened here, so it is released on return; check_plugins_renamed
-    then holds at most one plugin's bytes at a time, however many there are.
-    """
-    plugin = open_library(path, "CK plugin")
-    if plugin.naming is not ELF_NAMING:
-        return None
-    return sorted(
-        s
-        for s in plugin.required_functions()
-        if PUBLIC_API_RE.match(s) and not s.endswith("_impl")
-    )
-
-
 def _plugin_forbidden_entry_points(path: str) -> tuple[list[str], list[str]] | None:
     """Return (plain_public, private_accessors) referenced by a CK plugin, or None for a DLL.
 
