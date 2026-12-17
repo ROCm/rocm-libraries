@@ -2200,15 +2200,14 @@ namespace TensileLite
 
     namespace
     {
-        bool isRuntimeClusterExtent(size_t extent)
-        {
-            return extent == 1 || extent == 2 || extent == 4 || extent == 8;
-        }
+        // The kernel reads the launched shape from TTMP6, which holds each extent
+        // minus 1 in 4 bits.
+        constexpr size_t kMaxRuntimeClusterExtent = 15;
 
         bool isRuntimeClusterShape(size_t x, size_t y)
         {
-            return isRuntimeClusterExtent(x) && isRuntimeClusterExtent(y) && x * y >= 2
-                   && x * y <= 16;
+            return x >= 1 && y >= 1 && x <= kMaxRuntimeClusterExtent
+                   && y <= kMaxRuntimeClusterExtent && x * y >= 2 && x * y <= 16;
         }
 
         bool clusterGridFits(dim3 const& grid, dim3 const& clusterDim)
@@ -2231,7 +2230,7 @@ namespace TensileLite
                 if(std::sscanf(env, "%lu,%lu%c", &x, &y, &tail) != 2 || !isRuntimeClusterShape(x, y))
                     throw std::runtime_error(
                         concatenate("TENSILE_RUNTIME_CLUSTER_DIM=\"", env,
-                                    "\" is not \"x,y\" with x and y in {1, 2, 4, 8} and 2 to 16 "
+                                    "\" is not \"x,y\" with x and y from 1 to 15 and 2 to 16 "
                                     "workgroups in all"));
                 return dim3(x, y, 1);
             }();
@@ -2243,9 +2242,9 @@ namespace TensileLite
     {
         std::optional<dim3> best;
         size_t              bestPadding = 0;
-        for(size_t y : {1, 2, 4, 8})
+        for(size_t y = 1; y <= kMaxRuntimeClusterExtent; ++y)
         {
-            for(size_t x : {1, 2, 4, 8})
+            for(size_t x = 1; x <= kMaxRuntimeClusterExtent; ++x)
             {
                 const dim3 shape(x, y, 1);
                 if(!isRuntimeClusterShape(x, y) || !clusterGridFits(grid, shape))

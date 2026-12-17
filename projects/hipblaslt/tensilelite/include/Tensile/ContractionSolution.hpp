@@ -702,11 +702,11 @@ namespace TensileLite
         // not fit the cluster launch limits.
         std::optional<dim3>  resolveClusterDim(Problem const& problem, Hardware const& hardware) const;
         // Shape for a runtime ClusterDim, from the workgroup grid before it is
-        // rounded up to whole clusters (GSU folded into y): x and y are powers of
-        // two up to 8 with 2 to 16 workgroups in all. It pads the fewest
-        // workgroups, then has the most workgroups, then the smallest x + y, then
-        // the largest x. nullopt when no shape keeps the y and z cluster counts
-        // within KernelInvocation::MaxClusterGridDimYZ.
+        // rounded up to whole clusters (GSU folded into y): x and y up to 15 with
+        // 2 to 16 workgroups in all. It pads the fewest workgroups, then has the
+        // most workgroups, then the smallest x + y, then the largest x. nullopt
+        // when no shape keeps the y and z cluster counts within
+        // KernelInvocation::MaxClusterGridDimYZ.
         static std::optional<dim3> selectRuntimeClusterDim(dim3 const& grid);
         // Workgroup grid that generateSingleCall hands to the cluster launch of a
         // non-persistent kernel with clusterDim > 1. Not meaningful otherwise.
