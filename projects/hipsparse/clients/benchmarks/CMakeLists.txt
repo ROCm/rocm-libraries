@@ -39,4 +39,31 @@ set_target_properties(hipsparse-bench PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/clients/staging"
 )
 
+if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
+    # Exercise the actual sweep expansion and benchmark dispatch, neither of
+    # which is linked into hipsparse-test. The first sample is always valid.
+    function(hipsparse_test_preflight name diagnostic)
+        add_test(NAME hipsparse-bench-preflight-${name} COMMAND hipsparse-bench ${ARGN})
+        set_tests_properties(hipsparse-bench-preflight-${name} PROPERTIES
+            PASS_REGULAR_EXPRESSION "${diagnostic}"
+            FAIL_REGULAR_EXPRESSION "start benchmarking;hipsparse_bench error:"
+        )
+    endfunction()
+
+    hipsparse_test_preflight(mixed-types "Unsupported type combination for csrmm: .*a_type=f16_r"
+        -f csrmm --bench-x --a_type f32_r f16_r)
+    # The generic I/J/T dispatcher accepts i64, but legacy routines require i32.
+    hipsparse_test_preflight(legacy-index "Unsupported type combination for gtsv2: index_type_I=i64"
+        -f gtsv2 --bench-x --indextype s d)
+    if(HIPSPARSE_ENABLE_CUDA)
+        foreach(routine IN ITEMS doti csr2csc csr2hyb hyb2csr)
+            hipsparse_test_preflight(backend-${routine} "Unsupported routine for this backend: ${routine}"
+                --bench-x -f csrmm ${routine})
+        endforeach()
+    else()
+        hipsparse_test_preflight(real-only "Unsupported type combination for roti: .*compute_type=f32_c"
+            -f roti --bench-x --precision s c)
+    endif()
+endif()
+
 rocm_install(TARGETS hipsparse-bench COMPONENT benchmarks)

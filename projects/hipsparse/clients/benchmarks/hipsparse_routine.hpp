@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -112,10 +112,16 @@ private:
 #undef HIPSPARSE_DO_ROUTINE
 
 public:
+    enum class dispatch_mode
+    {
+        preflight,
+        run
+    };
+
     hipsparse_routine();
     hipsparse_routine& operator()(const char* function);
     explicit hipsparse_routine(const char* function);
-    hipsparseStatus_t     dispatch(const Arguments& arg) const;
+    hipsparseStatus_t     dispatch(const Arguments& arg, dispatch_mode mode) const;
     constexpr const char* to_string() const;
 
 private:
@@ -123,7 +129,7 @@ private:
     struct select_dispatch;
 
     template <typename I, typename J, typename A, typename Input, typename Output, typename T>
-    bool dispatch_call(const Arguments& arg) const;
+    bool dispatch_call(const Arguments& arg, dispatch_mode mode) const;
 
     static bool is_routine_supported(hipsparse_routine::value_type FNAME);
     static void print_routine_support_info(hipsparse_routine::value_type FNAME);

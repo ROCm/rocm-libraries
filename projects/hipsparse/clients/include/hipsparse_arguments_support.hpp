@@ -435,11 +435,19 @@ struct routine_support
     }
     static bool is_csr2csc_supported()
     {
+#if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
         return true;
+#else
+        return false;
+#endif
     }
     static bool is_csr2hyb_supported()
     {
+#if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
         return true;
+#else
+        return false;
+#endif
     }
     static bool is_csr2bsr_supported()
     {
@@ -459,7 +467,11 @@ struct routine_support
     }
     static bool is_hyb2csr_supported()
     {
+#if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
         return true;
+#else
+        return false;
+#endif
     }
     static bool is_csr2dense_supported()
     {
@@ -747,13 +759,13 @@ struct routine_support
     static void print_csr2csc_support_warning()
     {
 #if(defined(CUDART_VERSION))
-        print_cuda_10_0_0_to_12_5_1_support_string();
+        print_cuda_10_0_0_to_10_2_0_support_string();
 #endif
     }
     static void print_csr2hyb_support_warning()
     {
 #if(defined(CUDART_VERSION))
-        print_cuda_10_0_0_to_12_5_1_support_string();
+        print_cuda_10_0_0_to_10_2_0_support_string();
 #endif
     }
     static void print_csr2bsr_support_warning()
@@ -783,7 +795,7 @@ struct routine_support
     static void print_hyb2csr_support_warning()
     {
 #if(defined(CUDART_VERSION))
-        print_cuda_10_0_0_to_12_5_1_support_string();
+        print_cuda_10_0_0_to_10_2_0_support_string();
 #endif
     }
     static void print_csr2dense_support_warning()

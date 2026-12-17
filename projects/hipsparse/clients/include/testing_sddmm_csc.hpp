@@ -210,10 +210,17 @@ void testing_sddmm_csc(Arguments argus)
     // Initial Data on CPU
     srand(12345ULL);
 
-    // Read or construct CSR matrix
+    // Read or construct CSC matrix
     I nnz = 0;
-    CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, n, m, nnz, hcsc_col_ptr, hcsc_row_ind, hcsc_val, idx_base));
+    CHECK_GENERATE_MATRIX_ERROR(generate_csc_matrix(filename,
+                                                    m,
+                                                    n,
+                                                    nnz,
+                                                    hcsc_col_ptr,
+                                                    hcsc_row_ind,
+                                                    hcsc_val,
+                                                    idx_base,
+                                                    HIPSPARSE_ACTION_SYMBOLIC));
 
     // Some matrix properties
     J A_m = (transA == HIPSPARSE_OPERATION_NON_TRANSPOSE) ? m : k;
@@ -253,11 +260,11 @@ void testing_sddmm_csc(Arguments argus)
     std::vector<TA> hA(nnz_A);
     std::vector<TB> hB(nnz_B);
 
-    hipsparseInit<TA>(hA, nnz_A, 1);
-    hipsparseInit<TB>(hB, nnz_B, 1);
+    hipsparseInit(hA);
+    hipsparseInit(hB);
 
     // Redefine the sparse matrix values, values read from a file can overflow in fp16
-    hipsparseInit<TC>(hcsc_val, hcsc_val.size(), 1);
+    hipsparseInit(hcsc_val);
 
     // allocate memory on device
     auto dptr_managed  = hipsparse_unique_ptr{device_malloc(sizeof(I) * (C_n + 1)), device_free};
@@ -339,9 +346,9 @@ void testing_sddmm_csc(Arguments argus)
 
         // Host SDDMM CSC
         // The host reference runs in the compute type
-        std::vector<T> hA_T = testing_cast_vector<T>(hA);
-        std::vector<T> hB_T = testing_cast_vector<T>(hB);
-        std::vector<T> hC_T = testing_cast_vector<T>(hcsc_val);
+        const auto& hA_T = testing_cast_vector<T>(hA);
+        const auto& hB_T = testing_cast_vector<T>(hB);
+        auto&&      hC_T = testing_cast_vector<T>(hcsc_val);
 
         host_sddmm_csc(C_m,
                        C_n,
@@ -362,13 +369,10 @@ void testing_sddmm_csc(Arguments argus)
                        hcsc_row_ind.data(),
                        idx_base);
 
-        for(int64_t i = 0; i < nnz; ++i)
-        {
-            hcsc_val[i] = testing_cast<TC>(hC_T[i]);
-        }
+        testing_cast_back(hcsc_val, hC_T);
 
-        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hval1.data(), hcsc_val.data()));
-        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hval2.data(), hcsc_val.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsc_val.data(), hval1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsc_val.data(), hval2.data()));
     }
 
     if(argus.timing)

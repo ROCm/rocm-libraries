@@ -578,7 +578,7 @@ void hipsparse_arguments_config::set_description(options_description& desc)
 
     ("graph_test",
      value<int>(&this->b_graph_test)->default_value(0),
-     "Test graph capture where supported (0 or 1)")
+     "Test graph capture where supported (0 or 1). Not supported for csrmv, coomv or sellmv.")
 
     ("call_preprocess",
      value<int>(&this->b_call_preprocess)->default_value(1),
@@ -808,7 +808,11 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
 
     parse_flag("verify", unit_check);
     check_positive("iters", iters);
-    graph_test      = parse_flag("graph_test", b_graph_test);
+    graph_test = parse_flag("graph_test", b_graph_test);
+    if(graph_test
+       && (function_name == "csrmv" || function_name == "coomv" || function_name == "sellmv"))
+        throw std::invalid_argument("--graph_test 1 is not supported for " + function_name);
+
     call_preprocess = parse_flag("call_preprocess", b_call_preprocess);
     copy_option("file", b_filename, filename);
     copy_option("function", function_name, function);

@@ -40,4 +40,5 @@ TEST_ROUTINE_WITH_CONFIG(sddmm_csc,
                          arg.orderB,
                          arg.baseC,
                          arg.sddmm_alg,
-                         arg.graph_test);
+                         arg.graph_test,
+                         arg.call_preprocess);

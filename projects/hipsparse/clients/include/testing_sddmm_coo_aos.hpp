@@ -205,17 +205,25 @@ void testing_sddmm_coo_aos(Arguments argus)
 
     // Read or construct CSR matrix
     I nnz = 0;
-    CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hcsr_row_ptr, hcsr_col_ind, hcsr_val, idx_base));
+    CHECK_GENERATE_MATRIX_ERROR(generate_csr_matrix(filename,
+                                                    m,
+                                                    n,
+                                                    nnz,
+                                                    hcsr_row_ptr,
+                                                    hcsr_col_ind,
+                                                    hcsr_val,
+                                                    idx_base,
+                                                    HIPSPARSE_ACTION_SYMBOLIC));
 
-    std::vector<I> hrowcol_ind(nnz * 2);
+    std::vector<I> hrowcol_ind(size_t(nnz) * 2);
     // Convert to COO_AOS
     for(I i = 0; i < m; ++i)
     {
         for(I j = hcsr_row_ptr[i]; j < hcsr_row_ptr[i + 1]; ++j)
         {
-            hrowcol_ind[2 * (j - idx_base) + 0] = i + idx_base;
-            hrowcol_ind[2 * (j - idx_base) + 1] = hcsr_col_ind[j - idx_base];
+            const size_t offset     = size_t(j - idx_base) * 2;
+            hrowcol_ind[offset]     = i + idx_base;
+            hrowcol_ind[offset + 1] = hcsr_col_ind[j - idx_base];
         }
     }
 
@@ -257,14 +265,15 @@ void testing_sddmm_coo_aos(Arguments argus)
     std::vector<TA> hA(nnz_A);
     std::vector<TB> hB(nnz_B);
 
-    hipsparseInit<TA>(hA, nnz_A, 1);
-    hipsparseInit<TB>(hB, nnz_B, 1);
+    hipsparseInit(hA);
+    hipsparseInit(hB);
 
     // Redefine the sparse matrix values, values read from a file can overflow in fp16
-    hipsparseInit<TC>(hcsr_val, hcsr_val.size(), 1);
+    hipsparseInit(hcsr_val);
 
     // allocate memory on device
-    auto drowcol_managed = hipsparse_unique_ptr{device_malloc(sizeof(I) * nnz * 2), device_free};
+    auto drowcol_managed
+        = hipsparse_unique_ptr{device_malloc(sizeof(I) * hrowcol_ind.size()), device_free};
     auto dval1_managed   = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz), device_free};
     auto dval2_managed   = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz), device_free};
 
@@ -284,8 +293,8 @@ void testing_sddmm_coo_aos(Arguments argus)
     T* d_beta  = (T*)d_beta_managed.get();
 
     // copy data from CPU to device
-    CHECK_HIP_ERROR(
-        hipMemcpy(drowcol, hrowcol_ind.data(), sizeof(I) * nnz * 2, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(
+        drowcol, hrowcol_ind.data(), sizeof(I) * hrowcol_ind.size(), hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dval1, hcsr_val.data(), sizeof(TC) * nnz, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dval2, hcsr_val.data(), sizeof(TC) * nnz, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dA, hA.data(), sizeof(TA) * nnz_A, hipMemcpyHostToDevice));
@@ -340,9 +349,9 @@ void testing_sddmm_coo_aos(Arguments argus)
 
         // Host SDDMM COO AoS
         // The host reference runs in the compute type
-        std::vector<T> hA_T = testing_cast_vector<T>(hA);
-        std::vector<T> hB_T = testing_cast_vector<T>(hB);
-        std::vector<T> hC_T = testing_cast_vector<T>(hcsr_val);
+        const auto& hA_T = testing_cast_vector<T>(hA);
+        const auto& hB_T = testing_cast_vector<T>(hB);
+        auto&&      hC_T = testing_cast_vector<T>(hcsr_val);
 
         host_sddmm_coo_aos(C_m,
                            C_n,
@@ -362,13 +371,10 @@ void testing_sddmm_coo_aos(Arguments argus)
                            hrowcol_ind.data(),
                            idx_base);
 
-        for(int64_t i = 0; i < nnz; ++i)
-        {
-            hcsr_val[i] = testing_cast<TC>(hC_T[i]);
-        }
+        testing_cast_back(hcsr_val, hC_T);
 
-        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hval1.data(), hcsr_val.data()));
-        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hval2.data(), hcsr_val.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), hval1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), hval2.data()));
     }
 
     if(argus.timing)

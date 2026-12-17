@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -101,7 +101,7 @@ private:
 public:
     hipsparse_bench();
     hipsparse_bench(int& argc, char**& argv);
-    hipsparse_bench&  operator()(int& argc, char**& argv);
+    hipsparseStatus_t preflight(int& argc, char**& argv);
     hipsparseStatus_t run();
     int               get_device_id() const;
     void              info_devices(std::ostream& out_) const;

@@ -106,16 +106,16 @@ hipsparse_bench::hipsparse_bench(int& argc, char**& argv)
     }
 }
 
-hipsparse_bench& hipsparse_bench::operator()(int& argc, char**& argv)
+hipsparseStatus_t hipsparse_bench::preflight(int& argc, char**& argv)
 {
     this->parse(argc, argv, this->config);
     routine(this->config.function_name.c_str());
-    return *this;
+    return this->routine.dispatch(this->config, hipsparse_routine::dispatch_mode::preflight);
 }
 
 hipsparseStatus_t hipsparse_bench::run()
 {
-    return this->routine.dispatch(this->config);
+    return this->routine.dispatch(this->config, hipsparse_routine::dispatch_mode::run);
 }
 
 int hipsparse_bench::get_device_id() const

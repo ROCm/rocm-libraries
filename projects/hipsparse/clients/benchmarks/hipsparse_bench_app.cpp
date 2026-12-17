@@ -58,7 +58,9 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
         char** sample_argv = args.data();
         this->m_bench_cmdlines.get(isample, sample_argc, sample_argv);
         hipsparse_bench check;
-        check(sample_argc, sample_argv);
+        const auto      status = check.preflight(sample_argc, sample_argv);
+        if(status != HIPSPARSE_STATUS_SUCCESS)
+            return status;
     }
 
     if(is_stdout_disabled())

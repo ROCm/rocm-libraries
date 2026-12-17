@@ -31,12 +31,14 @@
 #include <hip/hip_runtime_api.h>
 #include <hipsparse/hipsparse.h>
 #include <inttypes.h>
+#include <limits>
 #include <math.h>
 #include <sstream>
 #include <stdexcept>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <iostream>
@@ -598,17 +600,35 @@ inline T testing_cast(const U& v)
     return testing_cast_impl<T, U>::apply(v);
 }
 
-/*! \brief Convert a vector of \p U to a vector of \p T with testing_cast, e.g. to run a host reference
- *  in the compute type when the matrices are stored in a lower precision. */
+// Borrow matching storage, otherwise own a converted vector for the host reference.
 template <typename T, typename U>
-inline std::vector<T> testing_cast_vector(const std::vector<U>& in)
+inline decltype(auto) testing_cast_vector(std::vector<U>& in)
 {
-    std::vector<T> out(in.size());
-    for(size_t i = 0; i < in.size(); ++i)
+    if constexpr(std::is_same_v<T, U>)
     {
-        out[i] = testing_cast<T>(in[i]);
+        return in;
     }
-    return out;
+    else
+    {
+        std::vector<T> out(in.size());
+        for(size_t i = 0; i < in.size(); ++i)
+        {
+            out[i] = testing_cast<T>(in[i]);
+        }
+        return out;
+    }
+}
+
+template <typename T, typename U>
+inline void testing_cast_back(std::vector<T>& out, const std::vector<U>& reference)
+{
+    if constexpr(!std::is_same_v<T, U>)
+    {
+        for(size_t i = 0; i < out.size(); ++i)
+        {
+            out[i] = testing_cast<T>(reference[i]);
+        }
+    }
 }
 
 /* ============================================================================================ */
@@ -782,6 +802,15 @@ inline T random_generator()
 /*! \brief  matrix/vector initialization: */
 // for vector x (M=1, N=lengthX);
 // for complex number, the real/imag part would be initialized with the same value
+template <typename T>
+void hipsparseInit(std::vector<T>& values)
+{
+    for(auto& value : values)
+    {
+        value = random_generator<T>();
+    }
+}
+
 template <typename T>
 void hipsparseInit(std::vector<T>& A, int M, int N)
 {
@@ -1173,7 +1202,8 @@ int read_mtx_matrix(const char*          filename,
                     std::vector<I>&      row,
                     std::vector<I>&      col,
                     std::vector<T>&      val,
-                    hipsparseIndexBase_t idx_base)
+                    hipsparseIndexBase_t idx_base,
+                    hipsparseAction_t    action = HIPSPARSE_ACTION_NUMERIC)
 {
     const char* env = getenv("GTEST_LISTENER");
     if(!env || strcmp(env, "NO_PASS_LINE_IN_LOG"))
@@ -1272,7 +1302,7 @@ int read_mtx_matrix(const char*          filename,
 
     std::vector<I> unsorted_row(nnz);
     std::vector<I> unsorted_col(nnz);
-    std::vector<T> unsorted_val(nnz);
+    std::vector<T> unsorted_val(action == HIPSPARSE_ACTION_NUMERIC ? nnz : 0);
 
     // Read entries
     int64_t idx = 0;
@@ -1289,7 +1319,7 @@ int read_mtx_matrix(const char*          filename,
 
         std::istringstream ss(line);
 
-        if(!strcmp(data, "pattern"))
+        if(action == HIPSPARSE_ACTION_SYMBOLIC || !strcmp(data, "pattern"))
         {
             ss >> irow >> icol;
             ival = make_DataType<T>(1.0);
@@ -1307,7 +1337,8 @@ int read_mtx_matrix(const char*          filename,
 
         unsorted_row[idx] = irow;
         unsorted_col[idx] = icol;
-        unsorted_val[idx] = ival;
+        if(action == HIPSPARSE_ACTION_NUMERIC)
+            unsorted_val[idx] = ival;
 
         ++idx;
 
@@ -1320,7 +1351,8 @@ int read_mtx_matrix(const char*          filename,
 
             unsorted_row[idx] = icol;
             unsorted_col[idx] = irow;
-            unsorted_val[idx] = ival;
+            if(action == HIPSPARSE_ACTION_NUMERIC)
+                unsorted_val[idx] = ival;
             ++idx;
         }
     }
@@ -1343,7 +1375,8 @@ int read_mtx_matrix(const char*          filename,
     {
         row[i] = unsorted_row[perm[i]];
         col[i] = unsorted_col[perm[i]];
-        val[i] = unsorted_val[perm[i]];
+        if(action == HIPSPARSE_ACTION_NUMERIC)
+            val[i] = unsorted_val[perm[i]];
     }
 
     if(!env || strcmp(env, "NO_PASS_LINE_IN_LOG"))
@@ -1365,7 +1398,8 @@ int read_bin_matrix(const char*          filename,
                     std::vector<I>&      ptr,
                     std::vector<J>&      col,
                     std::vector<T>&      val,
-                    hipsparseIndexBase_t idx_base)
+                    hipsparseIndexBase_t idx_base,
+                    hipsparseAction_t    action = HIPSPARSE_ACTION_NUMERIC)
 {
     const char* env = getenv("GTEST_LISTENER");
     if(!env || strcmp(env, "NO_PASS_LINE_IN_LOG"))
@@ -1380,16 +1414,13 @@ int read_bin_matrix(const char*          filename,
         return -1;
     }
 
-    int err;
-
     int nrowf = 0;
     int ncolf = 0;
     int nnzf  = 0;
 
-    err = fread(&nrowf, sizeof(int), 1, f);
-    err |= fread(&ncolf, sizeof(int), 1, f);
-    err |= fread(&nnzf, sizeof(int), 1, f);
-    if(!err)
+    if(fread(&nrowf, sizeof(int), 1, f) != 1 || fread(&ncolf, sizeof(int), 1, f) != 1
+       || fread(&nnzf, sizeof(int), 1, f) != 1 || nrowf < 0 || ncolf < 0 || nnzf < 0
+       || nnzf > std::numeric_limits<I>::max() - idx_base)
     {
         fclose(f);
         return -1;
@@ -1399,17 +1430,16 @@ int read_bin_matrix(const char*          filename,
     nnz  = (I)nnzf;
 
     // Allocate memory
-    std::vector<int>    ptrf(nrow + 1);
+    std::vector<int>    ptrf(size_t(nrow) + 1);
     std::vector<int>    colf(nnz);
-    std::vector<double> valf(nnz);
-    ptr.resize(nrow + 1);
+    std::vector<double> valf(action == HIPSPARSE_ACTION_NUMERIC ? nnz : 0);
+    ptr.resize(ptrf.size());
     col.resize(nnz);
     val.resize(nnz);
 
-    err |= fread(ptrf.data(), sizeof(int), nrow + 1, f);
-    err |= fread(colf.data(), sizeof(int), nnz, f);
-    err |= fread(valf.data(), sizeof(double), nnz, f);
-    if(!err)
+    if(fread(ptrf.data(), sizeof(int), ptrf.size(), f) != ptrf.size()
+       || fread(colf.data(), sizeof(int), colf.size(), f) != colf.size()
+       || (!valf.empty() && fread(valf.data(), sizeof(double), valf.size(), f) != valf.size()))
     {
         fclose(f);
         return -1;
@@ -1417,28 +1447,16 @@ int read_bin_matrix(const char*          filename,
 
     fclose(f);
 
-    for(J i = 0; i < nrow + 1; ++i)
+    for(size_t i = 0; i < ptrf.size(); ++i)
     {
-        ptr[i] = (I)ptrf[i];
+        ptr[i] = I(ptrf[i]) + idx_base;
     }
 
     for(I i = 0; i < nnz; ++i)
     {
-        col[i] = (J)colf[i];
-        val[i] = make_DataType<T>(valf[i]);
-    }
-
-    if(idx_base == HIPSPARSE_INDEX_BASE_ONE)
-    {
-        for(J i = 0; i < nrow + 1; ++i)
-        {
-            ++ptr[i];
-        }
-
-        for(I i = 0; i < nnz; ++i)
-        {
-            ++col[i];
-        }
+        col[i] = J(colf[i]) + idx_base;
+        if(action == HIPSPARSE_ACTION_NUMERIC)
+            val[i] = make_DataType<T>(valf[i]);
     }
 
     if(!env || strcmp(env, "NO_PASS_LINE_IN_LOG"))
@@ -1460,7 +1478,8 @@ bool generate_csr_matrix(const std::string    filename,
                          std::vector<I>&      csr_row_ptr,
                          std::vector<J>&      csr_col_ind,
                          std::vector<T>&      csr_val,
-                         hipsparseIndexBase_t idx_base)
+                         hipsparseIndexBase_t idx_base,
+                         hipsparseAction_t    action = HIPSPARSE_ACTION_NUMERIC)
 {
     // If no filename passed, generate matrix
     if(filename == "" || filename == "*")
@@ -1503,7 +1522,8 @@ bool generate_csr_matrix(const std::string    filename,
                                csr_row_ptr,
                                csr_col_ind,
                                csr_val,
-                               idx_base)
+                               idx_base,
+                               action)
                == 0)
             {
                 return true;
@@ -1525,7 +1545,8 @@ bool generate_csr_matrix(const std::string    filename,
                                coo_row_ind,
                                csr_col_ind,
                                csr_val,
-                               idx_base)
+                               idx_base,
+                               action)
                == 0)
             {
                 if(nnz_count < std::numeric_limits<I>::max())
@@ -2210,13 +2231,13 @@ inline void host_csr_to_csc(J        M,
                             hipsparseIndexBase_t base)
 {
     csc_row_ind.resize(nnz);
-    csc_col_ptr.resize(N + 1, 0);
+    csc_col_ptr.assign(size_t(N) + 1, 0);
     csc_val.resize(nnz);
 
     // Determine nnz per column
     for(I i = 0; i < nnz; ++i)
     {
-        ++csc_col_ptr[csr_col_ind[i] + 1 - base];
+        ++csc_col_ptr[size_t(csr_col_ind[i] - base) + 1];
     }
 
     // Scan
@@ -2237,7 +2258,8 @@ inline void host_csr_to_csc(J        M,
             I idx = csc_col_ptr[col];
 
             csc_row_ind[idx] = i + base;
-            csc_val[idx]     = csr_val[j];
+            if(action == HIPSPARSE_ACTION_NUMERIC)
+                csc_val[idx] = csr_val[j];
 
             ++csc_col_ptr[col];
         }
@@ -2250,6 +2272,43 @@ inline void host_csr_to_csc(J        M,
     }
 
     csc_col_ptr[0] = base;
+}
+
+// File inputs are stored in CSR. Convert to CSC without transposing the matrix.
+template <typename I, typename J, typename T>
+bool generate_csc_matrix(const std::string&   filename,
+                         J&                   m,
+                         J&                   n,
+                         I&                   nnz,
+                         std::vector<I>&      col_ptr,
+                         std::vector<J>&      row_ind,
+                         std::vector<T>&      values,
+                         hipsparseIndexBase_t base,
+                         hipsparseAction_t    action = HIPSPARSE_ACTION_NUMERIC)
+{
+    if(filename.empty() || filename == "*")
+        return generate_csr_matrix(filename, n, m, nnz, col_ptr, row_ind, values, base, action);
+
+    std::vector<I> row_ptr;
+    std::vector<J> col_ind;
+    // Only numeric conversion needs a separate input buffer to reorder the values.
+    std::vector<T> csr_val;
+    auto&          file_values = action == HIPSPARSE_ACTION_NUMERIC ? csr_val : values;
+    if(!generate_csr_matrix(filename, m, n, nnz, row_ptr, col_ind, file_values, base, action))
+        return false;
+
+    host_csr_to_csc(m,
+                    n,
+                    nnz,
+                    row_ptr.data(),
+                    col_ind.data(),
+                    csr_val.data(),
+                    row_ind,
+                    col_ptr,
+                    values,
+                    action,
+                    base);
+    return true;
 }
 
 template <typename I, typename J, typename T>
@@ -2413,6 +2472,16 @@ inline void host_csr_to_bsr(hipsparseDirection_t  direction,
     }
 }
 
+// The previous offset already includes the index base. Check before multiplying
+// so even a padded slice that exceeds the widest offset type is rejected.
+template <typename I, typename J>
+I next_sell_offset(I offset, J slice_size, I width)
+{
+    if(width > (std::numeric_limits<I>::max() - offset) / slice_size)
+        throw std::overflow_error("SELL slice offset exceeds the selected index type");
+    return offset + I(slice_size) * width;
+}
+
 template <typename I, typename J, typename T>
 void host_csr_to_sell(J                     M,
                       J                     slice_size,
@@ -2428,34 +2497,27 @@ void host_csr_to_sell(J                     M,
 {
     J nslices = (M - 1) / slice_size + 1;
 
-    sell_slice_offsets.resize(nslices + 1, 0);
+    sell_slice_offsets.resize(size_t(nslices) + 1);
     sell_slice_offsets[0] = sell_base;
-
-    sell_colval_size = 0;
 
     // Determine sell_colval_size
     for(I slice = 0; slice < nslices; slice++)
     {
-        J max_row_length_in_slice = 0;
-        for(J s = 0; s < slice_size; s++)
+        I       max_row_length_in_slice = 0;
+        const J first                   = slice_size * slice;
+        const J rows                    = std::min(slice_size, J(M - first));
+        for(J s = 0; s < rows; s++)
         {
-            J row = slice_size * slice + s;
-
-            if(row < M)
-            {
-                I start = csr_row_ptr[row] - csr_base;
-                I end   = csr_row_ptr[row + 1] - csr_base;
-
-                max_row_length_in_slice
-                    = std::max(max_row_length_in_slice, static_cast<J>(end - start));
-            }
+            const J row = first + s;
+            max_row_length_in_slice
+                = std::max(max_row_length_in_slice, csr_row_ptr[row + 1] - csr_row_ptr[row]);
         }
 
-        sell_colval_size += slice_size * max_row_length_in_slice;
-
-        sell_slice_offsets[slice + 1] += sell_colval_size + sell_base;
+        sell_slice_offsets[slice + 1]
+            = next_sell_offset(sell_slice_offsets[slice], slice_size, max_row_length_in_slice);
     }
 
+    sell_colval_size = sell_slice_offsets.back() - sell_base;
     sell_col_ind.resize(sell_colval_size);
     sell_val.resize(sell_colval_size);
 
@@ -2470,23 +2532,18 @@ void host_csr_to_sell(J                     M,
     {
         I slice_start = sell_slice_offsets[slice] - sell_base;
 
-        for(J s = 0; s < slice_size; s++)
+        const J first = slice_size * slice;
+        const J rows  = std::min(slice_size, J(M - first));
+        for(J s = 0; s < rows; s++)
         {
-            J row = slice_size * slice + s;
-
-            if(row < M)
+            const J row   = first + s;
+            I       start = csr_row_ptr[row] - csr_base;
+            I       end   = csr_row_ptr[row + 1] - csr_base;
+            for(I j = start; j < end; j++)
             {
-                I start = csr_row_ptr[row] - csr_base;
-                I end   = csr_row_ptr[row + 1] - csr_base;
-
-                for(I j = start; j < end; j++)
-                {
-                    J col = csr_col_ind[j] - csr_base;
-                    T val = csr_val[j];
-
-                    sell_col_ind[slice_start + slice_size * (j - start) + s] = col + sell_base;
-                    sell_val[slice_start + slice_size * (j - start) + s]     = val;
-                }
+                const I dst       = slice_start + I(slice_size) * (j - start) + s;
+                sell_col_ind[dst] = csr_col_ind[j] - csr_base + sell_base;
+                sell_val[dst]     = csr_val[j];
             }
         }
     }
@@ -3866,6 +3923,66 @@ inline void host_bellmm(I                     Mb,
     }
 }
 
+// Integer SpMM uses INT8 inputs. Accumulate one output column at a time so that
+// transposed products can cancel before checking the final INT32 result.
+// COO drivers retain their original CSR offsets; CSC is CSR of the transpose.
+template <typename I, typename J>
+void host_spmm_i32(J                    rows,
+                   J                    cols,
+                   J                    n,
+                   bool                 transpose,
+                   hipsparseOperation_t transB,
+                   int32_t              alpha,
+                   const I*             offsets,
+                   const J*             indices,
+                   const int8_t*        values,
+                   const int8_t*        B,
+                   int64_t              ldb,
+                   hipsparseOrder_t     orderB,
+                   int32_t              beta,
+                   int32_t*             C,
+                   int64_t              ldc,
+                   hipsparseOrder_t     orderC,
+                   hipsparseIndexBase_t base)
+{
+    const J    m = transpose ? cols : rows;
+    const bool colB
+        = (transB == HIPSPARSE_OPERATION_NON_TRANSPOSE) == (orderB == HIPSPARSE_ORDER_COL);
+    std::vector<int64_t> sums(m);
+    for(J j = 0; j < n; ++j)
+    {
+        auto indexC
+            = [&](J i) { return orderC == HIPSPARSE_ORDER_COL ? i + j * ldc : i * ldc + j; };
+        for(J i = 0; i < m; ++i)
+            sums[i] = int64_t(beta) * C[indexC(i)];
+
+        for(J row = 0; row < rows; ++row)
+        {
+            for(I p = offsets[row] - base; p < offsets[row + 1] - base; ++p)
+            {
+                const J       col = indices[p] - base;
+                const J       i   = transpose ? col : row;
+                const J       k   = transpose ? row : col;
+                const int64_t term
+                    = int64_t(alpha) * values[p] * B[colB ? k + j * ldb : k * ldb + j];
+                if((term > 0 && sums[i] > std::numeric_limits<int64_t>::max() - term)
+                   || (term < 0 && sums[i] < std::numeric_limits<int64_t>::min() - term))
+                    throw std::overflow_error("SpMM reference accumulator exceeds int64_t");
+                sums[i] += term;
+            }
+        }
+
+        for(J i = 0; i < m; ++i)
+        {
+            if(sums[i] < std::numeric_limits<int32_t>::min()
+               || sums[i] > std::numeric_limits<int32_t>::max())
+                throw std::overflow_error("SpMM reference result at (" + std::to_string(i) + ", "
+                                          + std::to_string(j) + ") does not fit int32_t");
+            C[indexC(i)] = static_cast<int32_t>(sums[i]);
+        }
+    }
+}
+
 template <typename I, typename J, typename T>
 void host_csrmm(J                    M,
                 J                    N,
@@ -4520,6 +4637,25 @@ void host_coomm_batched(I                    M,
 }
 
 template <typename T>
+inline T host_ilu0_boost_value(T pivot, double boost_tol, T boost_val)
+{
+    const auto magnitude = testing_abs(pivot);
+    if(!(magnitude <= boost_tol))
+    {
+        return pivot;
+    }
+
+#ifdef __HIP_PLATFORM_NVIDIA__
+    return boost_val;
+#else
+    // rocSPARSE applies the boost magnitude along the pivot's sign or complex phase.
+    // A zero pivot has no direction and receives the positive real magnitude.
+    const T boost = make_DataType<T>(testing_abs(boost_val));
+    return magnitude > 0 ? testing_mult(boost, pivot / magnitude) : boost;
+#endif
+}
+
+template <typename T>
 int host_csrilu0(int                  m,
                  const int*           ptr,
                  const int*           col,
@@ -4558,21 +4694,11 @@ int host_csrilu0(int                  m,
                 int col_j  = col[j] - idx_base;
                 int diag_j = diag_offset[col_j];
 
-                T diag_val = val[diag_j];
-
-                if(boost)
+                // The previous row's diagonal was already boosted when it was finalized.
+                const T diag_val = val[diag_j];
+                if(!boost && diag_val == make_DataType<T>(0.0))
                 {
-                    diag_val    = (boost_tol >= testing_abs(diag_val)) ? boost_val : diag_val;
-                    val[diag_j] = diag_val;
-                }
-                else
-                {
-                    // Check for numeric pivot
-                    if(diag_val == make_DataType<T>(0.0))
-                    {
-                        // Numerical zero diagonal
-                        return col_j + idx_base;
-                    }
+                    return col_j + idx_base;
                 }
 
                 // multiplication factor
@@ -4612,10 +4738,7 @@ int host_csrilu0(int                  m,
 
             if(boost)
             {
-                if(testing_abs(val[j]) <= boost_tol)
-                {
-                    val[j] = boost_val;
-                }
+                val[j] = host_ilu0_boost_value(val[j], boost_tol, boost_val);
             }
             else
             {
@@ -4789,7 +4912,7 @@ inline void host_bsrilu02(hipsparseDirection_t    dir,
 
                 if(boost)
                 {
-                    diag = (boost_tol >= testing_abs(diag)) ? boost_val : diag;
+                    diag = host_ilu0_boost_value(diag, boost_tol, boost_val);
                     bsr_val[BSR_IND(j, bi, bi, dir)] = diag;
                 }
                 else
@@ -7772,8 +7895,8 @@ hipDataType getDataType()
 
 /* ============================================================================================ */
 /*! \brief  Host hybmv (hybrid ELL+COO matrix-vector multiplication) */
-#define ELL_IND_ROW(i, el, m, width) (el) * (m) + (i)
-#define ELL_IND_EL(i, el, m, width) (el) + (width) * (i)
+#define ELL_IND_ROW(i, el, m, width) (static_cast<int64_t>(el) * (m) + (i))
+#define ELL_IND_EL(i, el, m, width) ((el) + static_cast<int64_t>(width) * (i))
 #define ELL_IND(i, el, m, width) ELL_IND_ROW(i, el, m, width)
 
 template <typename T>
@@ -7781,7 +7904,7 @@ void host_hybmv(hipsparseOperation_t transA,
                 int                  m,
                 int                  n,
                 T                    alpha,
-                int                  ell_nnz,
+                int64_t              ell_nnz,
                 int                  ell_width,
                 const int*           ell_col_ind,
                 const T*             ell_val,
@@ -7814,8 +7937,8 @@ void host_hybmv(hipsparseOperation_t transA,
         {
             for(int p = 0; p < ell_width; ++p)
             {
-                const int idx = ELL_IND(row, p, m, ell_width);
-                const int col = ell_col_ind[idx] - idx_base;
+                const int64_t idx = ELL_IND(row, p, m, ell_width);
+                const int     col = ell_col_ind[idx] - idx_base;
                 if(col < 0 || col >= n)
                 {
                     break;
@@ -7839,8 +7962,8 @@ void host_hybmv(hipsparseOperation_t transA,
             T sum = zero;
             for(int p = 0; p < ell_width; ++p)
             {
-                int idx = ELL_IND(i, p, m, ell_width);
-                int col = ell_col_ind[idx] - idx_base;
+                const int64_t idx = ELL_IND(i, p, m, ell_width);
+                const int     col = ell_col_ind[idx] - idx_base;
 
                 if(col >= 0 && col < n)
                 {
@@ -8265,8 +8388,9 @@ void host_sddmm_coo_aos(I                    C_m,
 
     for(I i = 0; i < nnz; ++i)
     {
-        const I r = coo_ind[2 * i] - idx_base;
-        const I c = coo_ind[2 * i + 1] - idx_base;
+        const size_t offset = size_t(i) * 2;
+        const I      r      = coo_ind[offset] - idx_base;
+        const I      c      = coo_ind[offset + 1] - idx_base;
 
         const T* Aptr = (orderA == HIPSPARSE_ORDER_COL)
                             ? ((transA == HIPSPARSE_OPERATION_NON_TRANSPOSE) ? &A[r] : &A[lda * r])

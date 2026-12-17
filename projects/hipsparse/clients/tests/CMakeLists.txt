@@ -48,10 +48,10 @@ set(_hipsparse_test_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/test_check_error.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_get_version.cpp")
 
-# These standalone pre_checkin tests check the status codes of the rocSPARSE
-# backend, so only the HIP build compiles them.
+# Standalone pre_checkin tests for rocSPARSE-specific behavior.
 if(HIPSPARSE_ENABLE_HIP)
   list(APPEND _hipsparse_test_sources
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_ilu0_numeric_boost.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_status_handling.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_datatype_validation.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_validation.cpp")

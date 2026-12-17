@@ -75,7 +75,8 @@ namespace
     // Keep the subtraction in double precision even for single-precision inputs.
     bool within_tolerance(double cpu, double gpu, double tolerance)
     {
-        return std::abs(cpu - gpu) <= tolerance;
+        const double error = std::abs(cpu - gpu);
+        return std::isfinite(error) && error <= tolerance;
     }
 
     template <typename T, typename Tolerance>
@@ -436,7 +437,8 @@ namespace
                 const std::complex<double> cpu(hCPU[idx].x, hCPU[idx].y);
                 const std::complex<double> gpu(hGPU[idx].x, hGPU[idx].y);
 
-                const double tolerance = std::max(std::abs(cpu) * rtol, atol);
+                // Scale first: the magnitude of two finite components can exceed DBL_MAX.
+                const double tolerance = std::max(std::abs(cpu * rtol), atol);
                 const double error     = std::abs(cpu - gpu);
                 if(!std::isfinite(error) || !(error <= tolerance))
                 {

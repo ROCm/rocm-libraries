@@ -21,12 +21,15 @@
  *
  * ************************************************************************ */
 
+#include "gbyte.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
 
 #include <cmath>
+#include <fstream>
 #include <gtest/gtest.h>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -175,6 +178,11 @@ TEST_P(check_error, unit_check_complex_magnitude)
     const auto gpu = make_hipDoubleComplex(1e10, 2.5);
     EXPECT_FALSE(unit_check_general(1, 1, 1, &cpu, &gpu));
     EXPECT_TRUE(unit_check_near(1, 1, 1, &cpu, &gpu));
+
+    const auto large   = make_hipDoubleComplex(1.4e308, 1.4e308);
+    const auto missing = make_hipDoubleComplex(1.4e308, 0.0);
+    EXPECT_TRUE(unit_check_near(1, 1, 1, &large, &large));
+    EXPECT_FALSE(unit_check_near(1, 1, 1, &large, &missing));
 }
 
 TEST_P(check_error, unit_check_low_precision)
@@ -184,11 +192,142 @@ TEST_P(check_error, unit_check_low_precision)
     EXPECT_FALSE(unit_check_general(1, 1, 1, &half_cpu, &half_gpu));
     EXPECT_TRUE(unit_check_near(1, 1, 1, &half_cpu, &half_gpu));
 
+    const hipsparseFloat16 overflow(std::numeric_limits<float>::infinity());
+    const hipsparseFloat16 zero(0.0f);
+    EXPECT_FALSE(unit_check_near(1, 1, 1, &overflow, &zero));
+
     const hipsparseBfloat16 bf_cpu(1.0f);
     const hipsparseBfloat16 bf_gpu(1.05f);
     EXPECT_FALSE(unit_check_general(1, 1, 1, &bf_cpu, &bf_gpu));
     EXPECT_TRUE(unit_check_near(1, 1, 1, &bf_cpu, &bf_gpu));
     EXPECT_FALSE(unit_check_near(1, 1, 1, &bf_cpu, &bf_gpu, 0.01, 0.0));
+
+    const hipsparseBfloat16 reference(100.0f);
+    const hipsparseBfloat16 result(111.0f);
+    EXPECT_FALSE(unit_check_near(1, 1, 1, &reference, &result));
+}
+
+TEST_P(check_error, sparse_product_byte_counts)
+{
+    const size_t dense = size_t(32768) * 32768;
+    EXPECT_DOUBLE_EQ(
+        (spmm_csr_gbyte_count<float, float, float, int32_t, int32_t>(32768, 1, dense, dense, true)),
+        (32769 * 4 + 8 + dense * 12) / 1e9);
+    for(bool beta : {false, true})
+    {
+        // Two samples, each reading three pairs of FP16 inputs and writing FP32.
+        const size_t values = 2 * (3 * 4 + 4 + (beta ? 4 : 0));
+        using H             = hipsparseFloat16;
+        EXPECT_DOUBLE_EQ((sddmm_csr_gbyte_count<H, H, float, int, int>(3, 5, 3, 2, beta)),
+                         (24 + values) / 1e9);
+        EXPECT_DOUBLE_EQ((sddmm_csc_gbyte_count<H, H, float, int, int>(3, 5, 3, 2, beta)),
+                         (32 + values) / 1e9);
+        EXPECT_DOUBLE_EQ((sddmm_coo_gbyte_count<H, H, float, int, int>(3, 5, 3, 2, beta)),
+                         (16 + values) / 1e9);
+        EXPECT_DOUBLE_EQ((sddmm_coo_aos_gbyte_count<H, H, float, int, int>(3, 5, 3, 2, beta)),
+                         (16 + values) / 1e9);
+    }
+}
+
+TEST_P(check_error, rectangular_file_pattern)
+{
+    const auto path = fs::temp_directory_path()
+                      / ("hipsparse-pattern-" + std::to_string(std::random_device{}()) + ".bin");
+    {
+        std::ofstream file(path, std::ios::binary);
+        const int     pattern[] = {3, 5, 4, 0, 2, 3, 4, 0, 4, 2, 0};
+        const double  values[]  = {128, -129, 256, 512};
+        file.write(reinterpret_cast<const char*>(pattern), sizeof(pattern));
+        file.write(reinterpret_cast<const char*>(values), sizeof(values));
+        ASSERT_TRUE(file.good());
+    }
+
+    int32_t              m = 0, n = 0;
+    int64_t              nnz = 0;
+    std::vector<int64_t> offsets;
+    std::vector<int32_t> rows;
+    std::vector<int8_t>  values;
+    EXPECT_TRUE(generate_csc_matrix(path.string(),
+                                    m,
+                                    n,
+                                    nnz,
+                                    offsets,
+                                    rows,
+                                    values,
+                                    HIPSPARSE_INDEX_BASE_ONE,
+                                    HIPSPARSE_ACTION_SYMBOLIC));
+    EXPECT_EQ(m, 3);
+    EXPECT_EQ(n, 5);
+    EXPECT_EQ(nnz, 4);
+    EXPECT_EQ(offsets, (std::vector<int64_t>{1, 3, 3, 4, 4, 5}));
+    EXPECT_EQ(rows, (std::vector<int32_t>{1, 3, 2, 1}));
+    EXPECT_EQ(values, std::vector<int8_t>(4));
+
+    std::vector<double> numeric_values;
+    const bool          ok = generate_csc_matrix(
+        path.string(), m, n, nnz, offsets, rows, numeric_values, HIPSPARSE_INDEX_BASE_ZERO);
+    fs::remove(path);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(offsets, (std::vector<int64_t>{0, 2, 2, 3, 3, 4}));
+    EXPECT_EQ(rows, (std::vector<int32_t>{0, 2, 1, 0}));
+    EXPECT_EQ(numeric_values, (std::vector<double>{128, 512, 256, -129}));
+}
+
+TEST_P(check_error, sell_offsets_include_padding_and_base)
+{
+    EXPECT_EQ(next_sell_offset<int64_t>(1, 65536, 65536), (int64_t(1) << 32) + 1);
+    EXPECT_THROW(next_sell_offset(0, 65536, 65536), std::overflow_error);
+    EXPECT_THROW(next_sell_offset(1, 1, std::numeric_limits<int>::max()), std::overflow_error);
+    EXPECT_THROW(next_sell_offset<int64_t>(8, 2, std::numeric_limits<int64_t>::max() / 2),
+                 std::overflow_error);
+}
+
+TEST_P(check_error, reference_storage)
+{
+    std::vector<float> values{1.0f, 2.0f};
+    auto&&             reference = testing_cast_vector<float>(values);
+    EXPECT_EQ(reference.data(), values.data());
+    reference[0] = 3.0f;
+    EXPECT_EQ(values[0], 3.0f);
+
+    auto&& converted = testing_cast_vector<double>(values);
+    converted[0]     = 4.0;
+    EXPECT_EQ(values[0], 3.0f);
+    testing_cast_back(values, converted);
+    EXPECT_EQ(values[0], 4.0f);
+}
+
+TEST_P(check_error, integer_spmm_reference)
+{
+    const int    ptr[]   = {0, 1};
+    const int    col[]   = {0};
+    const int8_t a[]     = {2};
+    const int8_t b[]     = {1};
+    int32_t      c[]     = {1};
+    auto         compute = [&](int32_t alpha, int32_t beta) {
+        host_spmm_i32(1,
+                      1,
+                      1,
+                      false,
+                      HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                      alpha,
+                      ptr,
+                      col,
+                      a,
+                      b,
+                      1,
+                      HIPSPARSE_ORDER_COL,
+                      beta,
+                      c,
+                      1,
+                      HIPSPARSE_ORDER_COL,
+                      HIPSPARSE_INDEX_BASE_ZERO);
+    };
+    const int32_t limit = std::numeric_limits<int32_t>::max();
+    EXPECT_THROW(compute(limit, 0), std::overflow_error);
+    EXPECT_THROW(compute(-limit, 0), std::overflow_error);
+    compute(limit, -limit);
+    EXPECT_EQ(c[0], limit);
 }
 
 INSTANTIATE_TEST_SUITE_P(pre_checkin, check_error, testing::Values(0));

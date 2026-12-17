@@ -232,10 +232,11 @@ void testing_spmm_csr(Arguments argus)
                             hcsr_row_ptr,
                             hcsr_col_ind,
                             hcsr_val,
-                            idx_base));
+                            idx_base,
+                            HIPSPARSE_ACTION_SYMBOLIC));
 
     // Redefine sparse matrix values
-    hipsparseInit<TA>(hcsr_val, hcsr_val.size(), 1);
+    hipsparseInit(hcsr_val);
 
     // Some matrix properties
     J A_m = (transA == HIPSPARSE_OPERATION_NON_TRANSPOSE) ? m : k;
@@ -274,8 +275,8 @@ void testing_spmm_csr(Arguments argus)
     std::vector<TC> hC_2(nnz_C);
     std::vector<TC> hC_gold(nnz_C);
 
-    hipsparseInit<TB>(hB, nnz_B, 1);
-    hipsparseInit<TC>(hC_1, nnz_C, 1);
+    hipsparseInit(hB);
+    hipsparseInit(hC_1);
 
     hC_2    = hC_1;
     hC_gold = hC_1;
@@ -365,33 +366,53 @@ void testing_spmm_csr(Arguments argus)
         CHECK_HIP_ERROR(hipMemcpy(hC_1.data(), dC_1, sizeof(TC) * nnz_C, hipMemcpyDeviceToHost));
         CHECK_HIP_ERROR(hipMemcpy(hC_2.data(), dC_2, sizeof(TC) * nnz_C, hipMemcpyDeviceToHost));
 
-        // CPU, the reference runs in the compute type
-        std::vector<T> hA_T      = testing_cast_vector<T>(hcsr_val);
-        std::vector<T> hB_T      = testing_cast_vector<T>(hB);
-        std::vector<T> hC_gold_T = testing_cast_vector<T>(hC_gold);
-
-        host_csrmm(A_m,
-                   n,
-                   A_n,
-                   transA,
-                   transB,
-                   h_alpha,
-                   hcsr_row_ptr.data(),
-                   hcsr_col_ind.data(),
-                   hA_T.data(),
-                   hB_T.data(),
-                   (J)ldb,
-                   orderB,
-                   h_beta,
-                   hC_gold_T.data(),
-                   (J)ldc,
-                   orderC,
-                   idx_base,
-                   false);
-
-        for(int64_t i = 0; i < nnz_C; ++i)
+        if constexpr(std::is_same_v<T, int32_t>)
         {
-            hC_gold[i] = testing_cast<TC>(hC_gold_T[i]);
+            host_spmm_i32(A_m,
+                          A_n,
+                          n,
+                          transA != HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                          transB,
+                          h_alpha,
+                          hcsr_row_ptr.data(),
+                          hcsr_col_ind.data(),
+                          hcsr_val.data(),
+                          hB.data(),
+                          ldb,
+                          orderB,
+                          h_beta,
+                          hC_gold.data(),
+                          ldc,
+                          orderC,
+                          idx_base);
+        }
+        else
+        {
+            // CPU, the reference runs in the compute type
+            const auto& hA_T      = testing_cast_vector<T>(hcsr_val);
+            const auto& hB_T      = testing_cast_vector<T>(hB);
+            auto&&      hC_gold_T = testing_cast_vector<T>(hC_gold);
+
+            host_csrmm(A_m,
+                       n,
+                       A_n,
+                       transA,
+                       transB,
+                       h_alpha,
+                       hcsr_row_ptr.data(),
+                       hcsr_col_ind.data(),
+                       hA_T.data(),
+                       hB_T.data(),
+                       ldb,
+                       orderB,
+                       h_beta,
+                       hC_gold_T.data(),
+                       ldc,
+                       orderC,
+                       idx_base,
+                       false);
+
+            testing_cast_back(hC_gold, hC_gold_T);
         }
 
         CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
@@ -424,11 +445,11 @@ void testing_spmm_csr(Arguments argus)
         gpu_time_used = (get_time_us() - gpu_time_used) / number_hot_calls;
 
         double gflop_count
-            = spmm_gflop_count(n, nnz_A, (I)C_m * (I)C_n, h_beta != make_DataType<T>(0));
+            = spmm_gflop_count<int64_t>(n, nnz_A, nnz_C, h_beta != make_DataType<T>(0));
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
 
         double gbyte_count = spmm_csr_gbyte_count<TA, TB, TC, I, J>(
-            A_m, nnz_A, (I)B_m * (I)B_n, (I)C_m * (I)C_n, h_beta != make_DataType<T>(0));
+            A_m, nnz_A, nnz_B, nnz_C, h_beta != make_DataType<T>(0));
         double gpu_gbyte = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
         display_timing_info(display_key_t::M,

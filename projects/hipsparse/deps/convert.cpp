@@ -22,6 +22,7 @@
  * ************************************************************************ */
 
 #include <algorithm>
+#include <climits>
 #include <ctype.h>
 #include <math.h>
 #include <sstream>
@@ -114,7 +115,7 @@ int read_mtx_matrix(const char*          filename,
     }
 
     // Non-general matrices only store one triangle, the other one is mirrored when reading
-    int symm = strcmp(type, "general") != 0;
+    const bool symm = strcmp(type, "general") != 0;
 
     // Skip comments
     while(fgets(line, 1024, f))
@@ -128,21 +129,24 @@ int read_mtx_matrix(const char*          filename,
     // Read dimensions
     int snnz = 0;
 
-    if(sscanf(line, "%d %d %d", &nrow, &ncol, &snnz) != 3 || nrow < 0 || ncol < 0 || snnz < 0)
+    if(sscanf(line, "%d %d %d", &nrow, &ncol, &snnz) != 3 || nrow < 0 || ncol < 0 || snnz < 0
+       || (symm && nrow != ncol))
     {
         fclose(f);
         return -1;
     }
 
-    // The number of entries after mirroring depends on how many diagonal entries are stored, so
-    // it is only known once the whole file has been read
+    // Count all declared entries up front, then add only off-diagonal mirrors.
+    nnz = snnz;
     std::vector<int>    unsorted_row;
     std::vector<int>    unsorted_col;
     std::vector<double> unsorted_val;
 
-    unsorted_row.reserve(symm ? 2 * static_cast<size_t>(snnz) : snnz);
-    unsorted_col.reserve(symm ? 2 * static_cast<size_t>(snnz) : snnz);
-    unsorted_val.reserve(symm ? 2 * static_cast<size_t>(snnz) : snnz);
+    const size_t capacity
+        = symm ? std::min(2 * static_cast<size_t>(snnz), static_cast<size_t>(INT_MAX)) : snnz;
+    unsorted_row.reserve(capacity);
+    unsorted_col.reserve(capacity);
+    unsorted_val.reserve(capacity);
 
     // Read entries
     int nread = 0;
@@ -198,6 +202,14 @@ int read_mtx_matrix(const char*          filename,
             return -1;
         }
 
+        const bool mirror = symm && irow != icol;
+        if(mirror && nnz == INT_MAX)
+        {
+            // The .bin header and CSR row pointers use signed int counts.
+            fclose(f);
+            return -1;
+        }
+
         // Take absolute matrix value to avoid rounding issues when testing
         ival = std::abs(ival);
 
@@ -207,8 +219,9 @@ int read_mtx_matrix(const char*          filename,
 
         ++nread;
 
-        if(symm && irow != icol)
+        if(mirror)
         {
+            ++nnz;
             unsorted_row.push_back(icol);
             unsorted_col.push_back(irow);
             unsorted_val.push_back(ival);
@@ -221,8 +234,6 @@ int read_mtx_matrix(const char*          filename,
         // Fewer entries than announced in the header
         return -1;
     }
-
-    nnz = static_cast<int>(unsorted_row.size());
 
     row.resize(nnz);
     col.resize(nnz);

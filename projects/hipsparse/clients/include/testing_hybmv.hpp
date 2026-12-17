@@ -193,8 +193,9 @@ void testing_hybmv(Arguments argus)
         // Copy HYB structure to CPU
         testhyb* dhyb = (testhyb*)hyb;
 
-        int ell_nnz = dhyb->ell_nnz;
-        int coo_nnz = dhyb->coo_nnz;
+        // The legacy 32-bit ell_nnz field saturates at INT_MAX in rocSPARSE.
+        const int64_t ell_nnz = static_cast<int64_t>(m) * dhyb->ell_width;
+        const int     coo_nnz = dhyb->coo_nnz;
 
         std::vector<int> hell_col(ell_nnz);
         std::vector<T>   hell_val(ell_nnz);

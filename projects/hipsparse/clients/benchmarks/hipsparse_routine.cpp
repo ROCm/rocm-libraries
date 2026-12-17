@@ -492,7 +492,7 @@ void hipsparse_routine::print_routine_support_info(hipsparse_routine::value_type
 template <typename... Ts>
 struct hipsparse_routine::select_dispatch
 {
-    using call_type = bool (hipsparse_routine::*)(const Arguments&) const;
+    using call_type = bool (hipsparse_routine::*)(const Arguments&, dispatch_mode) const;
 
     call_type operator()(const Arguments&) const
     {
@@ -515,10 +515,11 @@ struct hipsparse_routine::select_dispatch<I, J, T> : select_dispatch<I, J, T, T,
 {
 };
 
-hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg) const
+hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg, dispatch_mode mode) const
 {
     if(!is_routine_supported(value))
     {
+        std::cerr << "Unsupported routine for this backend: " << to_string() << std::endl;
         print_routine_support_info(value);
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
@@ -561,7 +562,7 @@ hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg) const
         break;
     }
 
-    if(call && (this->*call)(arg))
+    if(call && (this->*call)(arg, mode))
         return HIPSPARSE_STATUS_SUCCESS;
 
     std::cerr << "Unsupported type combination for " << to_string()
@@ -580,19 +581,24 @@ hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg) const
 }
 
 template <typename I, typename J, typename A, typename Input, typename Output, typename T>
-bool hipsparse_routine::dispatch_call(const Arguments& arg) const
+bool hipsparse_routine::dispatch_call(const Arguments& arg, dispatch_mode mode) const
 {
+    // Preflight must reach the same compiled specialization as a run, including
+    // routine-specific restrictions below, without calling the GPU test.
+    const auto invoke = [&](auto test) {
+        if(mode == dispatch_mode::run)
+            test(arg);
+        return true;
+    };
+
     switch(value)
     {
     case coomv:
-        testing_spmv_coo<I, A, Input, Output, T>(arg);
-        return true;
+        return invoke(testing_spmv_coo<I, A, Input, Output, T>);
     case csrmv:
-        testing_spmv_csr<I, J, A, Input, Output, T>(arg);
-        return true;
+        return invoke(testing_spmv_csr<I, J, A, Input, Output, T>);
     case sellmv:
-        testing_spmv_sell<I, J, A, Input, Output, T>(arg);
-        return true;
+        return invoke(testing_spmv_sell<I, J, A, Input, Output, T>);
     default:
         break;
     }
@@ -604,14 +610,11 @@ bool hipsparse_routine::dispatch_call(const Arguments& arg) const
         switch(value)
         {
         case coomm:
-            testing_spmm_coo<I, A, B, C, T>(arg);
-            return true;
+            return invoke(testing_spmm_coo<I, A, B, C, T>);
         case cscmm:
-            testing_spmm_csc<I, J, A, B, C, T>(arg);
-            return true;
+            return invoke(testing_spmm_csc<I, J, A, B, C, T>);
         case csrmm:
-            testing_spmm_csr<I, J, A, B, C, T>(arg);
-            return true;
+            return invoke(testing_spmm_csr<I, J, A, B, C, T>);
         default:
             break;
         }
@@ -621,17 +624,13 @@ bool hipsparse_routine::dispatch_call(const Arguments& arg) const
             switch(value)
             {
             case sddmm_coo:
-                testing_sddmm_coo<I, A, B, C, T>(arg);
-                return true;
+                return invoke(testing_sddmm_coo<I, A, B, C, T>);
             case sddmm_coo_aos:
-                testing_sddmm_coo_aos<I, A, B, C, T>(arg);
-                return true;
+                return invoke(testing_sddmm_coo_aos<I, A, B, C, T>);
             case sddmm_csc:
-                testing_sddmm_csc<I, J, A, B, C, T>(arg);
-                return true;
+                return invoke(testing_sddmm_csc<I, J, A, B, C, T>);
             case sddmm_csr:
-                testing_sddmm_csr<I, J, A, B, C, T>(arg);
-                return true;
+                return invoke(testing_sddmm_csr<I, J, A, B, C, T>);
             default:
                 break;
             }
@@ -644,38 +643,27 @@ bool hipsparse_routine::dispatch_call(const Arguments& arg) const
         switch(value)
         {
         case csrsv:
-            testing_spsv_csr<I, J, T>(arg);
-            return true;
+            return invoke(testing_spsv_csr<I, J, T>);
         case cscsv:
-            testing_spsv_csc<I, J, T>(arg);
-            return true;
+            return invoke(testing_spsv_csc<I, J, T>);
         case coosm:
-            testing_spsm_coo<I, T>(arg);
-            return true;
+            return invoke(testing_spsm_coo<I, T>);
         case csrsm:
-            testing_spsm_csr<I, J, T>(arg);
-            return true;
+            return invoke(testing_spsm_csr<I, J, T>);
         case cscsm:
-            testing_spsm_csc<I, J, T>(arg);
-            return true;
+            return invoke(testing_spsm_csc<I, J, T>);
         case csr2dense:
-            testing_sparse_to_dense_csr<I, J, T>(arg);
-            return true;
+            return invoke(testing_sparse_to_dense_csr<I, J, T>);
         case csc2dense:
-            testing_sparse_to_dense_csc<I, J, T>(arg);
-            return true;
+            return invoke(testing_sparse_to_dense_csc<I, J, T>);
         case coo2dense:
-            testing_sparse_to_dense_coo<I, T>(arg);
-            return true;
+            return invoke(testing_sparse_to_dense_coo<I, T>);
         case dense2csr:
-            testing_dense_to_sparse_csr<I, J, T>(arg);
-            return true;
+            return invoke(testing_dense_to_sparse_csr<I, J, T>);
         case dense2csc:
-            testing_dense_to_sparse_csc<I, J, T>(arg);
-            return true;
+            return invoke(testing_dense_to_sparse_csc<I, J, T>);
         case dense2coo:
-            testing_dense_to_sparse_coo<I, T>(arg);
-            return true;
+            return invoke(testing_dense_to_sparse_coo<I, T>);
         default:
             break;
         }
@@ -686,120 +674,82 @@ bool hipsparse_routine::dispatch_call(const Arguments& arg) const
             switch(value)
             {
             case axpyi:
-                testing_axpyi<T>(arg);
-                return true;
+                return invoke(testing_axpyi<T>);
             case doti:
-                testing_doti<T>(arg);
-                return true;
+                return invoke(testing_doti<T>);
             case dotci:
                 if constexpr(std::is_same_v<T, float> || std::is_same_v<T, double>)
-                    testing_doti<T>(arg);
+                    return invoke(testing_doti<T>);
                 else
-                    testing_dotci<T>(arg);
-                return true;
+                    return invoke(testing_dotci<T>);
             case gthr:
-                testing_gthr<T>(arg);
-                return true;
+                return invoke(testing_gthr<T>);
             case gthrz:
-                testing_gthrz<T>(arg);
-                return true;
+                return invoke(testing_gthrz<T>);
             case roti:
                 if constexpr(std::is_same_v<T, float> || std::is_same_v<T, double>)
-                {
-                    testing_roti<T>(arg);
-                    return true;
-                }
+                    return invoke(testing_roti<T>);
                 return false;
             case sctr:
-                testing_sctr<T>(arg);
-                return true;
+                return invoke(testing_sctr<T>);
             case bsrsv2:
-                testing_bsrsv2<T>(arg);
-                return true;
+                return invoke(testing_bsrsv2<T>);
             case gemvi:
-                testing_gemvi<T>(arg);
-                return true;
+                return invoke(testing_gemvi<T>);
             case hybmv:
-                testing_hybmv<T>(arg);
-                return true;
+                return invoke(testing_hybmv<T>);
             case bsrmm:
-                testing_bsrmm<T>(arg);
-                return true;
+                return invoke(testing_bsrmm<T>);
             case bsrsm2:
-                testing_bsrsm2<T>(arg);
-                return true;
+                return invoke(testing_bsrsm2<T>);
             case gemmi:
-                testing_gemmi<T>(arg);
-                return true;
+                return invoke(testing_gemmi<T>);
             case csrgeam:
-                testing_csrgeam<T>(arg);
-                return true;
+                return invoke(testing_csrgeam<T>);
             case csrgemm:
-                testing_csrgemm<T>(arg);
-                return true;
+                return invoke(testing_csrgemm<T>);
             case bsric02:
-                testing_bsric02<T>(arg);
-                return true;
+                return invoke(testing_bsric02<T>);
             case bsrilu02:
-                testing_bsrilu02<T>(arg);
-                return true;
+                return invoke(testing_bsrilu02<T>);
             case csric02:
-                testing_csric02<T>(arg);
-                return true;
+                return invoke(testing_csric02<T>);
             case csrilu02:
-                testing_csrilu02<T>(arg);
-                return true;
+                return invoke(testing_csrilu02<T>);
             case gtsv2:
-                testing_gtsv2<T>(arg);
-                return true;
+                return invoke(testing_gtsv2<T>);
             case gtsv2_nopivot:
-                testing_gtsv2_nopivot<T>(arg);
-                return true;
+                return invoke(testing_gtsv2_nopivot<T>);
             case gtsv2_strided_batch:
-                testing_gtsv2_strided_batch<T>(arg);
-                return true;
+                return invoke(testing_gtsv2_strided_batch<T>);
             case gtsv_interleaved_batch:
-                testing_gtsv_interleaved_batch<T>(arg);
-                return true;
+                return invoke(testing_gtsv_interleaved_batch<T>);
             case gpsv_interleaved_batch:
-                testing_gpsv_interleaved_batch<T>(arg);
-                return true;
+                return invoke(testing_gpsv_interleaved_batch<T>);
             case bsr2csr:
-                testing_bsr2csr<T>(arg);
-                return true;
+                return invoke(testing_bsr2csr<T>);
             case csr2coo:
-                testing_csr2coo<T>(arg);
-                return true;
+                return invoke(testing_csr2coo<T>);
             case csr2csc:
-                testing_csr2csc<T>(arg);
-                return true;
+                return invoke(testing_csr2csc<T>);
             case csr2hyb:
-                testing_csr2hyb<T>(arg);
-                return true;
+                return invoke(testing_csr2hyb<T>);
             case csr2bsr:
-                testing_csr2bsr<T>(arg);
-                return true;
+                return invoke(testing_csr2bsr<T>);
             case csr2gebsr:
-                testing_csr2gebsr<T>(arg);
-                return true;
+                return invoke(testing_csr2gebsr<T>);
             case csr2csr_compress:
-                testing_csr2csr_compress<T>(arg);
-                return true;
+                return invoke(testing_csr2csr_compress<T>);
             case coo2csr:
-                testing_coo2csr<T>(arg);
-                return true;
+                return invoke(testing_coo2csr<T>);
             case hyb2csr:
-                testing_hyb2csr<T>(arg);
-                return true;
+                return invoke(testing_hyb2csr<T>);
             case gebsr2csr:
-                testing_gebsr2csr<T>(arg);
-                return true;
+                return invoke(testing_gebsr2csr<T>);
             case gebsr2gebsc:
-                testing_gebsr2gebsc<T>(arg);
-                return true;
+                return invoke(testing_gebsr2gebsc<T>);
             case gebsr2gebsr:
-                testing_gebsr2gebsr<T>(arg);
-                return true;
+                return invoke(testing_gebsr2gebsr<T>);
             default:
                 break;
             }
