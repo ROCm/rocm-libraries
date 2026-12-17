@@ -1060,8 +1060,9 @@ private:
 
     /// Builds the index and emits the whole-tree diagnostics, once, then logs the index's one
     /// INFO summary line (RFC 0028 § 4): the non-UED files it read and the time
-    /// buildDescriptorIndex() took. A build that throws logs no summary: the latch stays open
-    /// and the completion that ran it declines with the cause.
+    /// buildDescriptorIndex() took. A build or diagnostic pass that throws logs no summary and
+    /// leaves no index and no resolved state: the latch stays open and the completion that ran
+    /// it declines with the cause.
     void ensureIndex()
     {
         std::call_once(_indexOnce, [this] {
@@ -1074,13 +1075,36 @@ private:
             {
                 const std::lock_guard<std::mutex> lock(_mutex);
                 _index = std::move(index);
-                reportTreeDiagnostics();
+                try
+                {
+                    reportTreeDiagnostics();
+                }
+                catch(...)
+                {
+                    resetResolution();
+                    throw;
+                }
                 _indexBuilt.store(true, std::memory_order_release);
             }
             HIPDNN_PLUGIN_LOG_INFO("ingestor: descriptor index built: "
                                    << files << " file(s) in " << std::fixed << std::setprecision(3)
                                    << elapsed.count() << " ms");
         });
+    }
+
+    /// Returns the index and every resolution made from it to their constructed state. Caller
+    /// holds @c _mutex.
+    void resetResolution()
+    {
+        _index.reset();
+        _parsedPacks.clear();
+        _resolved = DescriptorCatalog{};
+        _resolvedSchemas.clear();
+        _resolvedHeuristics.clear();
+        _resolvedMatchers.clear();
+        _resolvedDispatches.clear();
+        _resolvedPacks.clear();
+        _resolvedKernels.clear();
     }
 
     /// RFC 0028 § 3.2 whole-tree diagnostic: orphan packs, found from the index. A pack id
@@ -1146,7 +1170,8 @@ private:
      * candidates in walk order. The key comes from a full parse through the eager loader, with
      * the prefixAgreement check on `version`, `id` and `engine`; a pack that fails it is dropped,
      * as the eager walk skips a file that fails to parse. The parse waits in @c _parsedPacks
-     * until its key resolves, so the file is parsed once. Caller holds @c _mutex.
+     * until its key resolves, so the file is parsed once unless that resolution throws, in
+     * which case a retry reparses it from disk. Caller holds @c _mutex.
      */
     void placeArchDeferredPacks(const DescriptorId& id)
     {
@@ -1213,8 +1238,9 @@ private:
      * candidates in root order, through the eager parse and insertCatalogEntry, settling
      * between roots. A candidate that fails to parse inserts nothing, so the next one stands;
      * so does one whose full parse disagrees with a leading key the index filed it
-     * under. A placed arch-deferred pack enters from its kept parse. Each key is resolved once;
-     * the result lands in @c _resolved, or nowhere when no candidate stands. Caller holds
+     * under. A placed arch-deferred pack enters from its kept parse. Each key is resolved once
+     * it resolves without throwing; a throw leaves it unresolved so a later completion retries
+     * it. The result lands in @c _resolved, or nowhere when no candidate stands. Caller holds
      * @c _mutex.
      */
     template <typename Key, typename Candidate, typename Select>
@@ -1224,13 +1250,14 @@ private:
                     std::string_view suffix,
                     Select select)
     {
-        if(!resolved.insert(key).second)
+        if(resolved.count(key) != 0)
         {
             return;
         }
         const auto found = candidatesByKey.find(key);
         if(found == candidatesByKey.end())
         {
+            resolved.insert(key);
             return;
         }
         const auto& fileType = detail::fileTypeForSuffix(suffix);
@@ -1275,6 +1302,7 @@ private:
         {
             select(_resolved).emplace(key, std::move(entry->second));
         }
+        resolved.insert(key);
     }
 
     void resolveSchema(const DescriptorId& id)
