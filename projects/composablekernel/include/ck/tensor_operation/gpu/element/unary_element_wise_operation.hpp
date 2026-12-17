@@ -687,11 +687,30 @@ struct Scale
         y = type_convert<int8_t>(scale_ * type_convert<float>(x));
     };
 
+    // Multiplies each part, so infinity in one part doesn't turn the
+    // other into NaN.
+    template <>
+    __host__ __device__ void
+    operator()<complex_float_t, complex_float_t>(complex_float_t& y, const complex_float_t& x) const
+    {
+        y = complex_float_t{scale_ * x.real, scale_ * x.imag};
+    };
+
+    template <>
+    __host__ __device__ void
+    operator()<complex_double_t, complex_double_t>(complex_double_t& y,
+                                                   const complex_double_t& x) const
+    {
+        y = complex_double_t{scale_ * x.real, scale_ * x.imag};
+    };
+
     float scale_;
 };
 
 // Multiplies complex numbers by a complex factor the full complex product
-// Scale can't do this because it stores a float.
+// For a real factor use
+// Scale: (2 + 0i) * (inf + 1i) is (inf, NaN) here, because 0 * inf is NaN,
+// and (inf, 2) there.
 template <typename T>
 struct ComplexScale
 {
