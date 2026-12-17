@@ -80,8 +80,6 @@ namespace TensileLite
                     break;
                 case rocisa::DataType::Float6:
                 case rocisa::DataType::BFloat6:
-                    // A lane's 32 elements (24 B) of the 16x16x128 MFMA as one kI, so a 128-K block
-                    // is each lane's 24 B in turn.
                     MiK   = 128;
                     MiKv  = 32;
                     PackK = 1;
@@ -137,14 +135,6 @@ namespace TensileLite
                     = b <= 1 ? perBatch
                              : std::max<size_t>(perBatch * b, desc.strides()[2] * (b - 1) + perBatch);
                 return std::max<size_t>(swizzled, desc.totalAllocatedElements());
-            }
-
-            inline size_t swizzledTensorNumAllocatedElements(const TensorDescriptor& desc,
-                                                             bool padTo64Bytes)
-            {
-                size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
-                calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
-                return getSwizzledTensorNumAllocatedElements(desc, MiM_N, MiK, PackK, padTo64Bytes);
             }
 
             // ----------------------------------------------------------------

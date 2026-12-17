@@ -71,15 +71,3 @@ TEST(SwizzleFp6PreShuffle, StagedPerBatchInLaneOrder)
                         << "batch " << b << " row " << r << " group " << grp << " byte " << j;
     }
 }
-
-TEST(SwizzleFp6PreShuffle, WholePanelsAllocateNoExtra)
-{
-    TensorDescriptor desc("a", rocisa::DataType::Float6, {256, 48, 1}, {1, 256, 256 * 48});
-    EXPECT_EQ(detail::swizzledTensorNumAllocatedElements(desc, true), desc.totalAllocatedElements());
-}
-
-TEST(SwizzleFp6PreShuffle, PartialPanelsPadLikeTheOtherTypes)
-{
-    TensorDescriptor desc("a", rocisa::DataType::Float6, {128, 40, 1}, {1, 128, 128 * 40});
-    EXPECT_EQ(detail::swizzledTensorNumAllocatedElements(desc, true), 48u * 128u);
-}
