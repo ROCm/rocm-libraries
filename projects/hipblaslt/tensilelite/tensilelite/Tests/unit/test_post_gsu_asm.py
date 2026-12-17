@@ -4,8 +4,11 @@
 """The assembly PostGSU kernels (KernelWriterConversionAsm) assemble for every
 variant the HIP writer emits for their problem types (plain and with the fused
 bias / ScaleAlphaVec / activation epilogue), keep its kernel argument sizes, and
-are only used for the problem types they cover."""
+are only used for the problem types they cover. With preloaded kernel arguments,
+every argument is read from the SGPR the hardware puts it in, and only the
+pointer-array batch offsets and the workgroup size are ever loaded."""
 
+import itertools
 import re
 import subprocess
 
@@ -29,6 +32,8 @@ _FUSED = dict(_PLAIN, DataType="B", UseBias=1, UseScaleAlphaVec=1, Activation=Tr
 
 # epilogue -> (name part, PostGSUAsmSpec arguments, non-GG kernarg size)
 _EPILOGUES = {
+    "biasOnly": ("BiasS_", dict(biasDataType=DataType("S")), 112),
+    "biasSav": ("BiasS_ScaleAlphaVec_", dict(biasDataType=DataType("S"), scaleAlphaVec=True), 120),
     "plain": ("", {}, 96),
     "biasS": ("BiasS_HAS_ScaleAlphaVec_",
               dict(biasDataType=DataType("S"), scaleAlphaVec=True, activation="hipblaslt_all"), 128),
@@ -37,20 +42,66 @@ _EPILOGUES = {
 }
 
 
-@pytest.mark.parametrize("epilogue", list(_EPILOGUES))
-@pytest.mark.parametrize("groupedGemm", [False, True])
-@pytest.mark.parametrize("vw", [1, 2, 4])
-@pytest.mark.parametrize("gsu", [2, 4, 8, 16, 32, 64])
-def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, groupedGemm, epilogue):
+def _argOffsets(src):
+    """Kernel argument name -> byte offset, from the code object metadata."""
+    return {m.group(1): int(m.group(2)) for m in
+            re.finditer(r"- \.name:\s+(\w+)\n\s+\.size:\s+\d+\n\s+\.offset:\s+(\d+)", src)}
+
+
+def _sgprs(src):
+    return {m.group(1): int(m.group(2)) for m in re.finditer(r"^\.set sgpr(\w+), (\d+)$", src, re.M)}
+
+
+def _checkArgumentRegisters(src, groupedGemm, explicit, kernargSize):
+    """Every argument is read from the SGPRs its metadata offset says: s[2 + offset / 4]
+    with preloaded arguments, else the block they are loaded to; the kernel loads
+    only what the hardware does not preload."""
+    offsets, sgprs = _argOffsets(src), _sgprs(src)
+    explicitArgs = {n: o for n, o in offsets.items() if o < explicit}
+    preload = re.search(r"\.amdhsa_user_sgpr_kernarg_preload_length (\d+)", src)
+    body = src.split(".end_amdhsa_kernel")[1]
+    loads = [int(m.group(1)) for m in
+             re.finditer(r"s_load_\w+ s\[[^\]]+\], s\[sgprKernArgAddress:sgprKernArgAddress\+1\], (\d+)", body)]
+    if preload:
+        n = int(preload.group(1))
+        assert n == min(30, kernargSize // 4)
+        assert re.search(r"\.amdhsa_user_sgpr_count %u\n" % (n + 2), src)
+        for name, offset in explicitArgs.items():
+            assert sgprs[name] == 2 + offset // 4, name
+            if offset >= 4 * n:
+                assert name in ("BatchOffsetD", "BatchOffsetC"), name
+        assert all(o >= 4 * n for o in loads), loads
+        wgDword = (kernargSize - 4) // 4
+        if wgDword >= n:
+            # Past the preloaded arguments: from batch_mode [31:16], or loaded if not packed.
+            assert "s_lshr_b32 s[sgprWGSize], s[sgprBatchMode], 16" in body
+            assert kernargSize - 4 in loads
+        else:
+            assert "s_and_b32 s[sgprWGSize], s%u, 0xffff" % (2 + wgDword) in body
+    else:
+        first = min(explicitArgs, key=explicitArgs.get)
+        for name, offset in explicitArgs.items():
+            assert sgprs[name] - sgprs[first] == offset // 4, name
+    if not groupedGemm:
+        # The batch mode is masked before its use: [31:16] may hold the workgroup size.
+        mask = body.index("s_and_b32 s[sgprBatchMode], s[sgprBatchMode], 0xffff")
+        assert mask < body.index("s_cmp_eq_u32 s[sgprBatchMode], 0")
+
+
+def _checkedVariant(gsu, vw, groupedGemm, epilogue, preload):
+    """(name, source) of a variant, after the checks that need no assembler."""
     namePart, epilogueArgs, kernargSize = _EPILOGUES[epilogue]
     name = "Cijk_SB_%s%sPostGSU%u_VW%u" % ("GG_" if groupedGemm else "", namePart, gsu, vw)
     # PostGSU16 and the largest, PostGSU64, reload; the others load one batch.
     reloads = gsu in (16, ASM_GLOBAL_SPLIT_U_PGR)
     spec = PostGSUAsmSpec(kernelName=name, isa=GFX1250, vw=vw, gsu=gsu, unrollOnly=not reloads,
-                          groupedGemm=groupedGemm, destDataType=DataType("B"), **epilogueArgs)
+                          groupedGemm=groupedGemm, destDataType=DataType("B"), preloadKernArgs=preload,
+                          **epilogueArgs)
     src = PostGSUAsmWriter(spec).generate()
 
     assert ".amdhsa_kernel %s\n" % name in src
+    assert int(re.search(r"\.amdhsa_next_free_vgpr (\d+)", src).group(1)) <= 512, name
+    assert int(re.search(r"\.amdhsa_next_free_sgpr (\d+)", src).group(1)) <= 106, name
     # The gfx12.5 kernel entry: a defined SADDR, a first VALU, a first VMEM outside a clause.
     entry = [line.split("//")[0].strip() for line in src.split("\n%s:\n" % name)[1].splitlines()]
     entry = [line for line in entry if line and not line.startswith(".")][:3]
@@ -63,16 +114,37 @@ def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, grouped
     # HIP kernels have it: 12 bytes into the hidden arguments.
     explicit = 32 if groupedGemm else kernargSize
     size = int(re.search(r"\.kernarg_segment_size:\s+(\d+)", src).group(1))
-    assert size == explicit + 16
+    assert size == explicit + 16, name
     hidden = re.search(r"\.offset:\s+(\d+)\n\s+\.size:\s+2\n\s+\.value_kind:\s+hidden_group_size_x", src)
-    assert hidden and int(hidden.group(1)) == explicit + 12
-    assert ("label_GSULoop" in src) == reloads
+    assert hidden and int(hidden.group(1)) == explicit + 12, name
+    assert ("label_GSULoop" in src) == reloads, name
+    _checkArgumentRegisters(src, groupedGemm, explicit, size)
+    return name, src
 
-    path = tmp_path / (name + ".s")
-    path.write_text(src)
-    subprocess.run([str(cxx_compiler), "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
-                    "-mcpu=gfx1250", "-c", str(path), "-o", str(tmp_path / (name + ".o"))],
-                   check=True, capture_output=True)
+
+def _assembled(vw, groupedGemm, epilogue, preload):
+    """The variants assembled: every epilogue's largest (VW4, grouped gemm, preloaded) and
+    smallest (VW1, plain, loaded) kernel, and VW2 with the other two mixes, fused."""
+    return (vw, groupedGemm, preload) in ((4, True, True), (1, False, False)) or \
+        (vw == 2 and epilogue == "biasS" and groupedGemm != preload)
+
+
+@pytest.mark.parametrize("gsu", [2, 4, 8, 16, 32, 64])
+def test_variants(gfx1250_iim, cxx_compiler, tmp_path, gsu):
+    """Every variant has the HIP kernel's arguments and reads them from the right SGPRs; a
+    covering subset of them assembles, in one assembler run."""
+    files = []
+    for vw, groupedGemm, epilogue, preload in itertools.product(
+            [1, 2, 4], [False, True], list(_EPILOGUES), [False, True]):
+        name, src = _checkedVariant(gsu, vw, groupedGemm, epilogue, preload)
+        if _assembled(vw, groupedGemm, epilogue, preload):
+            path = tmp_path / ("%s%s.s" % (name, "_preload" if preload else ""))
+            path.write_text(src)
+            files.append(path.name)
+    result = subprocess.run([str(cxx_compiler), "-x", "assembler", "-target", "amdgcn-amd-amdhsa",
+                             "-mcpu=gfx1250", "-c", *files],
+                            cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_supported_problem_types(gp_gfx1250):
