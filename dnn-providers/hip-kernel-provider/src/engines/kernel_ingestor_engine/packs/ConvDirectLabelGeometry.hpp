@@ -114,6 +114,8 @@ struct Instance
     bool cTail = false;
     bool oneC = false;
     bool grp = false;
+    /// rr chunk: the tile's 32 columns are 4 slots of 8 columns over the (image, chunk) axis.
+    bool chunk = false;
 };
 
 namespace detail
@@ -279,7 +281,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
         bool unfold = false;
         ok = r.integer("kw16", s.kw16) && r.flag("odd_c", s.oddC) && r.flag("k4w", s.k4w)
              && r.flag("c_tail", s.cTail) && r.flag("one_c", s.oneC) && r.flag("grp", s.grp)
-             && r.flag("unfold", unfold);
+             && r.flag("unfold", unfold) && r.flag("chunk", s.chunk);
         r.compileOnly("c64");
         r.compileOnly("xcd");
         // unfold runs a 1xS layer as Sx1 over a reshaped problem the engine does not stage.
@@ -527,6 +529,14 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         {
             return std::nullopt;
         }
+        // chunk: k4w, a 3-wide filter, no grp; > 8 output columns; two images per window.
+        if(s.chunk
+           && (!s.k4w || p.kw != 3 || s.grp || p.wo() <= 8
+               || 4 * p.h * p.w * p.totalC() >= I32_MAX
+               || 4 * p.ho() * p.wo() * p.totalK() >= I32_MAX))
+        {
+            return std::nullopt;
+        }
         int64_t chunks = 0;
         if(s.oneC)
         {
@@ -566,7 +576,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         {
             return std::nullopt;
         }
-        const auto tiles = p.n * ceilDiv(p.wo(), TQ) * ceilDiv(p.ho(), tp) * (p.totalK() / tk);
+        const auto cols = s.chunk ? ceilDiv(p.n * ceilDiv(p.wo(), 8), 4) : p.n * ceilDiv(p.wo(), TQ);
+        const auto tiles = cols * ceilDiv(p.ho(), tp) * (p.totalK() / tk);
         if(tiles > I32_MAX)
         {
             return std::nullopt;
