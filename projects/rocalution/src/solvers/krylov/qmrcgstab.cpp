@@ -249,7 +249,7 @@ namespace rocalution
                                                                             const VectorType& x)
     {
         // Use t so that a rejected estimate leaves r0 and r intact.
-        const double norm = this->ComputeResidual_(rhs, x, &this->t_);
+        const double norm = this->ComputeResidual_(rhs, x, &this->t_, 1);
         return this->iter_ctrl_.CheckResidual(norm, this->index_);
     }
 
@@ -466,7 +466,7 @@ namespace rocalution
         // All breaks precede the next update, so a confirmed residual is still current.
         if(!residual_confirmed)
         {
-            res_norm = this->ComputeResidual_(rhs, *x, t);
+            res_norm = this->ComputeResidual_(rhs, *x, t, 0);
             this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
         }
 
@@ -675,7 +675,7 @@ namespace rocalution
         // All breaks precede the next update, so a confirmed residual is still current.
         if(!residual_confirmed)
         {
-            res_norm = this->ComputeResidual_(rhs, *x, t);
+            res_norm = this->ComputeResidual_(rhs, *x, t, 0);
             this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
         }
 

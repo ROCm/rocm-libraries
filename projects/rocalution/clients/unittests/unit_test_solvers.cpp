@@ -1095,6 +1095,17 @@ namespace
         return inverse_norm * (kappa * rel * r0 + rounding);
     }
 
+    template <typename T>
+    struct CountingMatrix : Matrix<T>
+    {
+        mutable int applications = 0;
+        void        Apply(const Vector<T>& in, Vector<T>* out) const override
+        {
+            ++applications;
+            Matrix<T>::Apply(in, out);
+        }
+    };
+
     template <typename P>
     class solvers : public TypedBackendTest<P>
     {
@@ -1382,18 +1393,23 @@ TYPED_TEST(solvers, qmrcgstab_starts_every_solve_afresh)
 // step zero
 TYPED_TEST(solvers, qmrcgstab_solves_a_system_that_its_first_half_step_solves)
 {
-    using T             = typename TypeParam::value_type;
-    const Csr<T>    ref = diagonal(Vec<T>(8, 2));
-    const Vec<T>    b   = rhs<T>(8);
-    auto            A   = this->make(ref);
-    const Method<T> m   = method<QMRCGStab<T>>("QMRCGStab");
+    using T               = typename TypeParam::value_type;
+    const Csr<T>      ref = diagonal(Vec<T>(8, 2));
+    const Vec<T>      b   = rhs<T>(8);
+    CountingMatrix<T> A;
+    A.CloneFrom(*this->make(ref));
+    const Method<T> m = method<QMRCGStab<T>>("QMRCGStab");
 
     auto solver = m.make();
     solver->Init(0.0, 1e-10, 1e8, 10);
-    set_up(*solver, m, *A, nullptr);
-    const Outcome<T> out = quietly([&] { return solve(*solver, *A, b, Vec<T>(8, 0)); });
+    set_up(*solver, m, A, nullptr);
+    A.applications       = 0;
+    const Outcome<T> out = quietly([&] { return solve(*solver, A, b, Vec<T>(8, 0)); });
     expect_near(out.x, scaled(0.5, b), scaled_tol<T>(1e-14));
     EXPECT_EQ(out.iterations, 1);
+    EXPECT_EQ(out.status, 1);
+    EXPECT_EQ(out.residual, 0);
+    EXPECT_EQ(A.applications, 3); // Initial Ax, Ap and final Ax; no A times the zero residual.
 }
 
 // The orthogonal and bidiagonal similarity transformations keep the matrices exact
@@ -3369,6 +3385,37 @@ TYPED_TEST(solver_breakdown, gmres_and_fgmres_reject_an_overflowing_back_substit
     }
 }
 
+TYPED_TEST(solvers, gmres_and_fgmres_retry_a_partial_backsolve_with_the_original_rhs)
+{
+    using T   = typename TypeParam::value_type;
+    const T d = std::numeric_limits<T>::min();
+    auto    A = this->make(from_dense(2, 2, Vec<T>{d, 0, 1, 8}));
+    for(const Method<T>& m : {with_basis<GMRES<T>>("GMRES", 2), with_basis<FGMRES<T>>("FGMRES", 2)})
+    {
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(m.name);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            auto          solver = m.make();
+            solver->Init(0, 1e-6, 1e8, 2);
+            solver->RecordResidualHistory();
+            set_up(*solver, m, *A, precond ? &identity : nullptr);
+
+            // y[1] = -2/d is finite, but subtracting 8*y[1] overflows the
+            // first entry. Retrying one column must start from 16*d again.
+            const Outcome<T> out
+                = solve_reporting(*solver, *A, {16, 0}, "non-finite solution coefficient");
+            EXPECT_EQ(out.x[0] / d, 16);
+            EXPECT_EQ(out.x[1], 0);
+            EXPECT_EQ(out.iterations, 1);
+            EXPECT_EQ(out.status, 0);
+            EXPECT_EQ(out.residual, 16);
+            EXPECT_EQ(recorded_residuals(*solver), (std::vector<double>{16, 16}));
+        }
+    }
+}
+
 TYPED_TEST(solvers, bicgstab_and_qmrcgstab_reject_an_overflowing_alpha)
 {
     using T = typename TypeParam::value_type;
@@ -3600,16 +3647,7 @@ TYPED_TEST(solvers, qmrcgstab_exact_half_step_does_not_advance_the_variable_prec
 TYPED_TEST(solvers, qmrcgstab_measures_the_final_residual_once_at_breakdown)
 {
     using T = typename TypeParam::value_type;
-    struct CountingMatrix : Matrix<T>
-    {
-        mutable int applications = 0;
-        void        Apply(const Vector<T>& in, Vector<T>* out) const override
-        {
-            ++applications;
-            Matrix<T>::Apply(in, out);
-        }
-    };
-    CountingMatrix A;
+    CountingMatrix<T> A;
     A.CloneFrom(*this->make(from_dense(3, 3, Vec<T>{1, 0, 1, 1, 1, 0, 0, 1, 1})));
     for(bool precond : {false, true})
     {
@@ -3895,6 +3933,58 @@ TYPED_TEST(solvers, fixed_point_reports_the_last_update_at_the_iteration_limit)
         EXPECT_EQ(solver.GetIterationCount(), k);
         EXPECT_EQ(solver.GetSolverStatus(), 1);
     }
+}
+
+TYPED_TEST(solver_breakdown, linf_checks_for_nan_only_when_convergence_is_possible)
+{
+    using T = typename TypeParam::value_type;
+    struct CountingVector : Vector<T>
+    {
+        mutable int sums = 0;
+        T           Asum() const override
+        {
+            ++sums;
+            return Vector<T>::Asum();
+        }
+    };
+    struct Probe : FixedPoint<T>
+    {
+        using Iterative<T>::ComputeResidual_;
+        using Iterative<T>::iter_ctrl_;
+    };
+
+    auto           A = this->make(diagonal(Vec<T>{1}));
+    auto           b = make_local_vector(*A, Vec<T>{1});
+    auto           x = make_local_vector(*A, Vec<T>{0});
+    CountingVector residual;
+    residual.CloneFrom(*b);
+    Probe solver;
+    solver.SetOperator(*A);
+    solver.Verbose(0);
+    solver.SetResidualNorm(3);
+    solver.Init(0, 0.75, 1e8, 4, 4);
+    ASSERT_TRUE(solver.iter_ctrl_.InitResidual(1));
+
+    // The relative tolerance is met on every update, but only step four
+    // may converge and needs the extra Asum to detect NaNs missed by Amax.
+    for(int step = 1; step <= 4; ++step)
+    {
+        SCOPED_TRACE(step);
+        const double expected = std::ldexp(1.0, -step);
+        x->SetValues(T(1 - expected));
+        const double norm = solver.ComputeResidual_(*b, *x, &residual, 1);
+        EXPECT_EQ(norm, expected);
+        EXPECT_EQ(residual.sums, step == 4 ? 1 : 0);
+        EXPECT_EQ(solver.iter_ctrl_.CheckResidual(norm), step == 4);
+
+        // Rechecking step three must not borrow step four's eligibility.
+        if(step >= 3)
+        {
+            EXPECT_EQ(solver.ComputeResidual_(*b, *x, &residual, 0), expected);
+            EXPECT_EQ(residual.sums, step == 4 ? 2 : 0);
+        }
+    }
+    EXPECT_EQ(solver.GetSolverStatus(), 2);
 }
 
 TYPED_TEST(solvers, fixed_point_does_not_accept_a_nan_residual_in_the_infinity_norm)

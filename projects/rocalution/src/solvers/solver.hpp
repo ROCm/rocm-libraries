@@ -404,8 +404,13 @@ namespace rocalution
         /** \brief Computes the vector norm */
         ValueType Norm_(const VectorType& vec);
 
-        /** \brief Recompute rhs - A x and its norm after an iteration. */
-        double ComputeResidual_(const VectorType& rhs, const VectorType& x, VectorType* residual);
+        /** \brief Recompute rhs - A x and its norm. Pass pending = 1 for a new
+         * iteration or 0 to recheck an already counted iteration.
+         */
+        double ComputeResidual_(const VectorType& rhs,
+                                const VectorType& x,
+                                VectorType*       residual,
+                                int               pending);
     };
 
     /** \ingroup solver_module

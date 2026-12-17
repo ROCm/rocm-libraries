@@ -475,7 +475,7 @@ namespace rocalution
 
     template <class OperatorType, class VectorType, typename ValueType>
     double IterativeLinearSolver<OperatorType, VectorType, ValueType>::ComputeResidual_(
-        const VectorType& rhs, const VectorType& x, VectorType* residual)
+        const VectorType& rhs, const VectorType& x, VectorType* residual, int pending)
     {
         this->op_->Apply(x, residual);
         residual->ScaleAdd(static_cast<ValueType>(-1), rhs);
@@ -483,7 +483,10 @@ namespace rocalution
 
         // Amax can skip NaNs. Only pay for another reduction on apparent Linf
         // convergence. A sum of finite magnitudes can overflow, but cannot be NaN.
-        if(this->res_norm_type_ == 3 && this->iter_ctrl_.ConvergenceStatus(norm) != 0)
+        const IterationControl& control = this->iter_ctrl_;
+        if(this->res_norm_type_ == 3
+           && control.GetIterationCount() + pending >= control.GetMinimumIterations()
+           && control.ConvergenceStatus(norm) != 0)
         {
             const double sum = std::abs(residual->Asum());
             if(std::isnan(sum))
@@ -784,7 +787,7 @@ namespace rocalution
                 // x = x + omega * x_old
                 x->AddScale(this->x_old_, this->omega_);
 
-                const double norm = this->ComputeResidual_(rhs, *x, &this->x_res_);
+                const double norm = this->ComputeResidual_(rhs, *x, &this->x_res_, 1);
                 if(this->iter_ctrl_.CheckResidual(norm, this->index_))
                 {
                     break;
@@ -868,7 +871,7 @@ namespace rocalution
 
             while(true)
             {
-                const double norm = this->ComputeResidual_(rhs, *x, &this->x_res_);
+                const double norm = this->ComputeResidual_(rhs, *x, &this->x_res_, 1);
                 if(this->iter_ctrl_.CheckResidual(norm, this->index_))
                 {
                     break;
