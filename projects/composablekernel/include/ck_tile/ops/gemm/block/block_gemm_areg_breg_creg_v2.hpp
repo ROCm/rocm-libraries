@@ -35,11 +35,28 @@ struct BlockGemmARegBRegCRegV2
         static constexpr auto config = Policy::template GetWarpGemmMWarpNWarp<Problem>();
         using WarpGemm               = remove_cvref_t<decltype(config.template at<0>())>;
 
-        static constexpr index_t MWarp        = config.template at<1>();
-        static constexpr index_t NWarp        = config.template at<2>();
+        static constexpr index_t MWarp = config.template at<1>();
+        static constexpr index_t NWarp = config.template at<2>();
+        // Warps on K and N-major warps are the policy's choice (the general layouts); a
+        // policy without warps on K has the whole K on every warp.
+        static_assert(Policy::kWarpsOnK || Policy::kKWarps == 1,
+                      "warps on K need the policy's kWarpsOnK");
+        static constexpr index_t KWarp        = Policy::kKWarps;
+        static constexpr bool kNWarpMajor     = Policy::kNWarpMajor;
         static constexpr index_t MIterPerWarp = MPerBlock / (MWarp * WarpGemm::kM);
         static constexpr index_t NIterPerWarp = NPerBlock / (NWarp * WarpGemm::kN);
-        static constexpr index_t KIterPerWarp = KPerBlock / WarpGemm::kK;
+        static constexpr index_t KIterPerWarp = KPerBlock / (KWarp * WarpGemm::kK);
+        // In the general layouts the block's warps past MWarp * NWarp * KWarp repeat the gemm
+        // (replicas, outermost). The warp size is that of the target the build configures
+        // (CK_TILE_GPU_TARGET_IDS), which the host pass of a translation unit reads too; the
+        // general layouts need a build that configures one.
+        static constexpr bool kGeneralWarps = Policy::kWarpsOnK || kNWarpMajor;
+        static constexpr index_t kWarpSize =
+            static_cast<index_t>(core::arch::getCMakeCompilerTarget().WAVE_SIZE_ID);
+        static constexpr index_t RWarp =
+            kGeneralWarps ? kBlockSize / kWarpSize / (MWarp * NWarp * KWarp) : index_t{1};
+        static_assert(RWarp * MWarp * NWarp * KWarp * kWarpSize == kBlockSize || !kGeneralWarps,
+                      "the block's warps are whole replicas of the gemm's");
 
         static constexpr auto BlockGemmLoopOrder = Policy::BlockGemmLoopOrder;
 
@@ -65,9 +82,70 @@ struct BlockGemmARegBRegCRegV2
     static constexpr index_t MIterPerWarp = Traits::MIterPerWarp;
     static constexpr index_t NIterPerWarp = Traits::NIterPerWarp;
 
-    static constexpr index_t MWarp            = Traits::MWarp;
-    static constexpr index_t NWarp            = Traits::NWarp;
+    static constexpr index_t MWarp    = Traits::MWarp;
+    static constexpr index_t NWarp    = Traits::NWarp;
+    static constexpr index_t KWarp    = Traits::KWarp;
+    static constexpr bool kNWarpMajor = Traits::kNWarpMajor;
+    static constexpr index_t RWarp    = Traits::RWarp;
+    // warps on K or N-major warps (the policy's options) take the general layouts below; the
+    // others keep the plain ones (other pipelines build the plain encodings by hand)
+    static constexpr bool kGeneralWarps = Traits::kGeneralWarps;
+    static constexpr bool kKMN          = Traits::BlockGemmLoopOrder == GemmLoopOrder::KMN;
+
+    // The general layouts: a warp's id is (replica, m, n, k), outermost first. A repeats over
+    // the warps on N (and replicas), B over the warps on M, C over the warps on K (each its
+    // own K range's partial sum) and replicas.
+    CK_TILE_DEVICE static constexpr auto MakeGeneralAEncode()
+    {
+        constexpr auto outer = tile_distribution_encoding<
+            sequence<RWarp, NWarp>,
+            tuple<sequence<MIterPerWarp, MWarp>, sequence<KWarp, KIterPerWarp>>,
+            tuple<sequence<0, 1, 0, 2>>,
+            tuple<sequence<0, 1, 1, 0>>,
+            std::conditional_t<kKMN, sequence<2, 1>, sequence<1, 2>>,
+            std::conditional_t<kKMN, sequence<1, 0>, sequence<0, 1>>>{};
+        return detail::make_embed_tile_distribution_encoding(
+            outer, typename WarpGemm::AWarpDstrEncoding{});
+    }
+    CK_TILE_DEVICE static constexpr auto MakeGeneralBEncode()
+    {
+        constexpr index_t n_iter = kNWarpMajor ? 1 : 0;
+        using NDims              = std::conditional_t<kNWarpMajor,
+                                                      sequence<NWarp, NIterPerWarp>,
+                                                      sequence<NIterPerWarp, NWarp>>;
+        constexpr auto outer     = tile_distribution_encoding<
+                sequence<RWarp, MWarp>,
+                tuple<NDims, sequence<KWarp, KIterPerWarp>>,
+                tuple<sequence<0, 0, 1, 2>>,
+                tuple<sequence<0, 1, 1 - n_iter, 0>>,
+                std::conditional_t<kKMN, sequence<2, 1>, sequence<1, 2>>,
+                std::conditional_t<kKMN, sequence<1, n_iter>, sequence<n_iter, 1>>>{};
+        return detail::make_embed_tile_distribution_encoding(
+            outer, typename WarpGemm::BWarpDstrEncoding{});
+    }
+    CK_TILE_DEVICE static constexpr auto MakeGeneralCEncode()
+    {
+        constexpr index_t n_iter = kNWarpMajor ? 1 : 0;
+        using NDims              = std::conditional_t<kNWarpMajor,
+                                                      sequence<NWarp, NIterPerWarp>,
+                                                      sequence<NIterPerWarp, NWarp>>;
+        constexpr auto outer =
+            tile_distribution_encoding<sequence<RWarp, KWarp>,
+                                       tuple<sequence<MIterPerWarp, MWarp>, NDims>,
+                                       tuple<sequence<0, 1, 2, 0>>,
+                                       tuple<sequence<0, 1, 1 - n_iter, 1>>,
+                                       sequence<1, 2>,
+                                       sequence<0, n_iter>>{};
+        return detail::make_embed_tile_distribution_encoding(
+            outer, typename WarpGemm::CWarpDstrEncoding{});
+    }
+    static_assert(
+        kKMN ||
+            std::is_same_v<typename Policy::WarpGemmHook, BlockGemmARegBRegCRegV2NoWarpGemmHook>,
+        "only the KMN order calls the policy's warp gemm hook");
     static constexpr bool UseDefaultScheduler = (Problem::NumWaveGroups != 1);
+    static_assert(!UseDefaultScheduler || !kGeneralWarps,
+                  "the default scheduler's layouts take no warps on K or N-major warps");
 
     CK_TILE_DEVICE static constexpr auto MakeABlockDistributionEncode()
     {
@@ -86,6 +164,8 @@ struct BlockGemmARegBRegCRegV2
 
             return a_block_dstr_encode;
         }
+        else if constexpr(kGeneralWarps)
+            return MakeGeneralAEncode();
         else
         {
             if constexpr(BlockGemmLoopOrder == GemmLoopOrder::KMN)
@@ -137,6 +217,8 @@ struct BlockGemmARegBRegCRegV2
 
             return b_block_dstr_encode;
         }
+        else if constexpr(kGeneralWarps)
+            return MakeGeneralBEncode();
         else
         {
             if constexpr(BlockGemmLoopOrder == GemmLoopOrder::KMN)
@@ -185,6 +267,8 @@ struct BlockGemmARegBRegCRegV2
 
             return c_block_dstr_encode;
         }
+        else if constexpr(kGeneralWarps)
+            return MakeGeneralCEncode();
         else
         {
             constexpr auto c_block_outer_dstr_encoding = tile_distribution_encoding<
@@ -263,6 +347,7 @@ struct BlockGemmARegBRegCRegV2
         // hot loop:
         if constexpr(BlockGemmLoopOrder == GemmLoopOrder::KMN)
         {
+            typename Policy::WarpGemmHook hook;
             static_ford<sequence<KIterPerWarp, MIterPerWarp>>{}([&](auto km) {
                 constexpr auto kIter = number<km[number<0>{}]>{};
                 constexpr auto mIter = number<km[number<1>{}]>{};
@@ -284,6 +369,10 @@ struct BlockGemmARegBRegCRegV2
                         merge_sequences(sequence<mIter, nIter>{}, c_warp_y_index_zeros),
                         merge_sequences(sequence<1, 1>{}, c_warp_y_lengths));
 
+                    constexpr auto w =
+                        number<(kIter * MIterPerWarp + mIter) * NIterPerWarp + nIter>{};
+                    hook.BeforeWarpGemm(w);
+
                     // warp GEMM
                     if constexpr(kScaled)
                     {
@@ -297,6 +386,8 @@ struct BlockGemmARegBRegCRegV2
                     {
                         WarpGemm{}(c_warp_tensor, a_warp_tensor, b_warp_tensor);
                     }
+
+                    hook.AfterWarpGemm(w, b_warp_tensor);
 
                     // write C warp tensor into C block tensor
                     c_block_tensor.set_y_sliced_thread_data(
@@ -467,18 +558,9 @@ struct BlockGemmARegBRegCRegV2
         }
         else
         {
-            constexpr auto c_block_outer_dstr_encoding = tile_distribution_encoding<
-                sequence<>,
-                tuple<sequence<MIterPerWarp, MWarp>, sequence<NIterPerWarp, NWarp>>,
-                tuple<sequence<1, 2>>,
-                tuple<sequence<1, 1>>,
-                sequence<1, 2>,
-                sequence<0, 0>>{};
-
-            constexpr auto c_block_dstr_encode = detail::make_embed_tile_distribution_encoding(
-                c_block_outer_dstr_encoding, typename WarpGemm::CWarpDstrEncoding{});
-            constexpr auto c_block_dstr = make_static_tile_distribution(c_block_dstr_encode);
-            auto c_block_tensor         = make_static_distributed_tensor<CDataType>(c_block_dstr);
+            constexpr auto c_block_dstr =
+                make_static_tile_distribution(MakeCBlockDistributionEncode());
+            auto c_block_tensor = make_static_distributed_tensor<CDataType>(c_block_dstr);
             return c_block_tensor;
         }
     }
