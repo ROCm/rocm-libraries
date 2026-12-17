@@ -123,7 +123,11 @@ def test_pure_flag_outlives_the_streamk_arrival_fixup(tensile_args, tmp_path, mo
     asm_files = list(output_dir.rglob("*.s"))
     assert asm_files, "no assembly generated"
     warning = f"Tensile::WARNING: Failed to assemble {asm_files[0]}:"
-    assert any(line.startswith(warning) for line in stdout[:stdout.index(fatal)])
+    # The synthetic gfx950 kernel uses unaligned SGPR pairs in the edge mask.
+    # An unrelated assembler failure would also leave zero surviving solutions.
+    diagnostics = next((line for line in stdout[:stdout.index(fatal)] if line.startswith(warning)), "")
+    errors = re.findall(r"error: (.+)", diagnostics.replace(r"\n", "\n"))
+    assert errors and all("invalid register alignment" in error for error in errors), errors[:3]
     lines = asm_files[0].read_text().split("\n")
 
     assert any(l.startswith("label_SK_ArrivalFixup:") for l in lines), "kernel does not use the arrival fixup"
