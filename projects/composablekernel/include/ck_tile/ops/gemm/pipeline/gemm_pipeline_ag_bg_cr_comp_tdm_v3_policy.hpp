@@ -115,6 +115,11 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     /// SCRATCH (experiment), with kExpPersistTiles: the tile hook reads the workgroup ids and
     /// gridDim.y with volatile asm where used (gfx1250), so they are not kept live (SGPR spills).
     static constexpr bool kExpPersistAsmIds = false;
+    /// SCRATCH (experiment), with kExpPersistTiles and 2 stages: the C tile's slabs go into LDS
+    /// stage 1 (free after the output tile's last K tile: two slabs in A stage 1, two in B stage
+    /// 1), not past the pipeline's LDS; the next tile's stage-1 fill is issued after every wave's
+    /// stores, which TDM runs in order.
+    static constexpr bool kExpPersistParkC = false;
     /// SCRATCH (experiment), kReadAhead: R > 0 interleaves the next K atom's LDS reads with
     /// the K atom's WMMAs (one WMMA, then R reads) instead of the phases above.
     static constexpr index_t kReadAheadInterleave    = 0;

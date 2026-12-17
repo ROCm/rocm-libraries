@@ -1605,7 +1605,16 @@ struct MxGemmKernel
                     amd_wave_read_first_lane(tile_n(j) * TilePartitioner::NPerBlock),
                     BaseKernel::MakeDefaultETensorDescriptor(ka->M, ka->N, ka->stride_E));
                 // (the kernel's LDS is a static array: this address is a constant)
-                if constexpr(sizeof...(p_buf0) > 0)
+                if constexpr(sizeof...(p_buf0) == 2)
+                {
+                    // (kExpPersistParkC: slabs 0 and 1 in A stage 1, 2 and 3 in B stage 1)
+                    static_assert(
+                        2 * EpiloguePipeline::kSlabBytes <= MxGemmPipeline::GetALdsStageBytes() &&
+                            2 * EpiloguePipeline::kSlabBytes <= MxGemmPipeline::GetBLdsStageBytes(),
+                        "kExpPersistParkC: two C slabs fit an A and a B LDS stage");
+                    EpiloguePipeline{}.store_deferred_park(c_window, c_tile, p_buf0...);
+                }
+                else if constexpr(sizeof...(p_buf0) == 1)
                 {
                     static_assert(EpiloguePipeline::kSlabBytes <=
                                       MxGemmPipeline::GetALdsStageBytes(),

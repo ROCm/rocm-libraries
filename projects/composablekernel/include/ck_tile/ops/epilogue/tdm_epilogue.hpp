@@ -450,12 +450,14 @@ struct TdmEpilogueStaged
               bool kBuf0Apart = false,
               typename ODramWindow,
               typename OAccTile,
-              typename WriteStage>
+              typename WriteStage,
+              typename BufAt = std::nullptr_t>
     CK_TILE_DEVICE void run_staged(ODramWindow& out_dram_window,
                                    const OAccTile& o_acc_tile,
                                    void* p_smem,
                                    const WriteStage& write_stage,
-                                   void* p_buf0 = nullptr)
+                                   void* p_buf0        = nullptr,
+                                   const BufAt& buf_at = nullptr)
     {
         static_assert(std::is_same_v<ELayout, tensor_layout::gemm::RowMajor>,
                       "TdmEpilogueStaged supports only row-major E");
@@ -493,7 +495,13 @@ struct TdmEpilogueStaged
             }
 
             ODataType* const p_buffer = [&]() {
-                if constexpr(kBuf0Apart)
+                if constexpr(!std::is_same_v<BufAt, std::nullptr_t>)
+                {
+                    // (SCRATCH) buffer b at buf_at(b)
+                    ignore = p_buf0;
+                    return static_cast<ODataType*>(buf_at(number<buffer>{}));
+                }
+                else if constexpr(kBuf0Apart)
                 {
                     return buffer == 0 ? static_cast<ODataType*>(p_buf0)
                                        : static_cast<ODataType*>(p_smem) +
@@ -610,6 +618,30 @@ struct TdmEpilogueStaged
                 cast_lds_tile(stage_tile, in_lds_window);
             },
             p_buf0);
+    }
+    // SCRATCH (kExpPersistParkC): as store_deferred, four slabs, buffers 0 and 1 from p_lo on,
+    // 2 and 3 from p_hi on (a 2-stage pipeline's A and B stage 1)
+    template <typename ODramWindow, typename OAccTile>
+    CK_TILE_DEVICE void store_deferred_park(ODramWindow& out_dram_window,
+                                            const OAccTile& o_acc_tile,
+                                            void* p_lo,
+                                            void* p_hi)
+    {
+        static_assert(kStaged && kNumStageBuffers == kNumStages && kNumStages == 4,
+                      "store_deferred_park: the staged mode, four slabs, a buffer per slab");
+        static_assert(NumDTensor == 0, "store_deferred_park: no D tensors");
+        run_staged<true>(
+            out_dram_window,
+            o_acc_tile,
+            p_lo,
+            [&](auto& stage_tile, auto& in_lds_window, auto /*stage*/) {
+                cast_lds_tile(stage_tile, in_lds_window);
+            },
+            nullptr,
+            [&](auto b) -> void* {
+                constexpr index_t kB = decltype(b)::value;
+                return static_cast<char*>(kB < 2 ? p_lo : p_hi) + (kB % 2) * kSlabBytes;
+            });
     }
 };
 

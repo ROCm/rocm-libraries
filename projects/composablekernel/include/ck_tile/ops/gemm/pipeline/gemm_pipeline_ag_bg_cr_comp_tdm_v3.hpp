@@ -183,6 +183,16 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
             static_cast<index_t>(sizeof(ALdsType)) * a_desc.get_element_space_size() / kPack, 16);
     }
 
+    // bytes of one B LDS stage (after the A stages)
+    CK_TILE_HOST_DEVICE static constexpr index_t GetBLdsStageBytes()
+    {
+        using BLdsType          = typename Policy::template BLdsDataType_<Problem>;
+        constexpr auto b_desc   = Policy::template MakeBLdsBlockDescriptor<Problem>();
+        constexpr index_t kPack = numeric_traits<remove_cvref_t<BLdsType>>::PackedSize;
+        return integer_least_multiple(
+            static_cast<index_t>(sizeof(BLdsType)) * b_desc.get_element_space_size() / kPack, 16);
+    }
+
     // kMxScaleLds: one K tile of scales per operand per stage, KPerBlock / 128 int32 per row.
     static constexpr index_t kMxScaleRingBytes =
         kMxScaleLdsActive
@@ -2297,8 +2307,34 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             {
                                 wait_own_fills();
                             }
+                            constexpr bool kPark = Policy::kExpPersistParkC;
+                            if constexpr(kPark)
+                            {
+                                // kExpPersistParkC: the slabs go into stage 1 once every wave's
+                                // reads of it are done (and the previous tile's stores of it,
+                                // long since)
+                                s_wait_tensorcnt<0>();
+                                asm volatile("" ::: "memory");
+                                __builtin_amdgcn_s_barrier_signal(-1);
+                                __builtin_amdgcn_s_barrier_wait(-1);
+                                asm volatile("" ::: "memory");
+                            }
                             auto c_block_tile = make_c_block_tile();
-                            tile_hook.epilogue(c_block_tile, hk_j);
+                            if constexpr(kPark)
+                            {
+                                tile_hook.epilogue(
+                                    c_block_tile,
+                                    hk_j,
+                                    static_cast<void*>(static_cast<char*>(p_smem) +
+                                                       OuterClass::GetALdsStageBytes()),
+                                    static_cast<void*>(static_cast<char*>(p_smem) +
+                                                       2 * OuterClass::GetALdsStageBytes() +
+                                                       OuterClass::GetBLdsStageBytes()));
+                            }
+                            else
+                            {
+                                tile_hook.epilogue(c_block_tile, hk_j);
+                            }
                             if(!hk_next)
                             {
                                 return c_block_tile;
@@ -2308,7 +2344,28 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             static_for<0, kMI, 1>{}([&](auto m) {
                                 static_for<0, kNI, 1>{}([&](auto n) { acc[m][n] = fp32x8_t{0}; });
                             });
-                            ra_prologue_next();
+                            if constexpr(kPark)
+                            {
+                                // every wave's slab stores issued (TDM reads stage 1 for them
+                                // before this fill writes it), and stage 0 published
+                                asm volatile("" ::: "memory");
+                                __builtin_amdgcn_s_barrier_signal(-1);
+                                __builtin_amdgcn_s_barrier_wait(-1);
+                                asm volatile("" ::: "memory");
+                                if(num_loop > 1)
+                                {
+                                    ra_fill(I1{});
+                                }
+                                __builtin_amdgcn_sched_barrier(0);
+                                a_cur  = rd_a_all(I0{}, I0{});
+                                sc_cur = rd_sc(I0{}, I0{});
+                                b0_cur = rd_b_half(I0{}, I0{}, I0{});
+                                b1_cur = rd_b_half(I0{}, I0{}, I1{});
+                            }
+                            else
+                            {
+                                ra_prologue_next();
+                            }
                         }
                     }
                 }
