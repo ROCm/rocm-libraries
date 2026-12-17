@@ -23,7 +23,7 @@
 from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, usesStreamKArrivalFixup
 from rocisa.enum import CacheScope
 from rocisa.code import Module, Label, RegSet
-from rocisa.container import vgpr, sgpr, mgpr, SMEMModifiers, MUBUFModifiers, DSModifiers, replaceHolder, EXEC, VOP3PModifiers, ContinuousRegister
+from rocisa.container import vgpr, sgpr, mgpr, SMEMModifiers, MUBUFModifiers, DSModifiers, EXEC, VOP3PModifiers, ContinuousRegister
 from rocisa.instruction import GlobalInv, GlobalWb, SAddCU32, SAddU32, SAndB32, SAndSaveExecB32, SAndSaveExecB64, SBarrier, SBitcmp1B32, SBranch, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCmpEQU32, SCmpEQU64, SCmpGeU32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLoadB32, SMaxI32, SMaxU32, SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SSleep, SStoreB32, SSubU32, SSubBU32, SWaitCnt, SWaitXCnt, VAddF32, VAddF64, VAddPKF16, VAddU32, VLShiftRightB32, VMovB32, VReadfirstlaneB32, VCvtBF16toFP32, BufferLoadB32, BufferStoreB32, SLongBranch, SLongBranchPositive, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32, VAndB32, VLShiftLeftB32
 from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, vectorStaticMultiply, BranchIfNotZero, scalarUInt24DivideAndRemainder, scalarUInt32DivideAndRemainder
 
@@ -2371,6 +2371,16 @@ class StreamK(TileProcessingStrategy):
         writer.sgprPool.checkIn(clsM0Base)
         writer.sgprPool.checkIn(clsCounter)
 
+    @staticmethod
+    def _accVgprHolderOffsets(writer, ss, numElements, gwvw, startVgprValuOffset):
+        regsPerScalar = writer.states.bpeCinternal // writer.states.bpr
+        return [
+            ss.elementSumIdx[elementIdx] * regsPerScalar + regsPerScalar * vi + rIdx - startVgprValuOffset
+            for elementIdx in range(numElements)
+            for vi in range(gwvw)
+            for rIdx in range(regsPerScalar)
+        ]
+
     def partialsWriteBatch(self, writer, kernel, ss, batchIdx, applyAlpha, beta, edge, gwvw, atomicW, \
             batchElements, addrD, addrC, \
             tmpVgpr, cvtVgprStruct, batchElementSgprs, tmpSgpr, codeAccVgprRead, \
@@ -2436,24 +2446,15 @@ class StreamK(TileProcessingStrategy):
             if kernel.get("CompactLoopStore", False) and not clsLoop:
                 module.add(SMovB32(dst=mgpr(0), src=0,
                     comment="reset M0 for v_movrelsd_2_b32 outside CLS loop"))
-            regsPerScalar = writer.states.bpeCinternal // writer.states.bpr # register per scalar
-            # loop over store instructions within one batch
-            for elementIdx in range(0, len(batchElements)):
-                # loop over scalars within one store instruction
-                for vi in range(0, gwvw):
-                    # loop over registers within one scalar
-                    for rIdx in range(0, regsPerScalar):
-                        # UseSubtileImpl pins vgprValuC to 0 for this block, so the
-                        # holder value is the absolute register; the regular path
-                        # keeps the assembler macro's base.
-                        startVgprValuOffset = 0 if kernel.get("UseSubtileImpl") else writer.states.c.startVgprValu
-                        holder = ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi + rIdx - startVgprValuOffset
-                        if isMxf4SubtilePath(kernel):
-                            writer.assertNotSpilledDTile(holder, 1, "writePartials accvgpr read")
-                        module.add(replaceHolder(codeAccVgprRead.popFirstItem(), holder))
-                        # if kernel["StoreCInUnroll"] and not edge:
-                        #     tempStr = tempStr.replace("__placeholder__",str(elementIdx*gwvw*regsPerScalar + regsPerScalar*vi + rIdx))
-                        #     accVgprRead.addCode(tempStr.replace("ValuC","L2GC"))
+            # UseSubtileImpl pins vgprValuC to 0 for this block, so the
+            # holder value is the absolute register; the regular path
+            # keeps the assembler macro's base.
+            startVgprValuOffset = 0 if kernel.get("UseSubtileImpl") else writer.states.c.startVgprValu
+            offsets = self._accVgprHolderOffsets(writer, ss, len(batchElements), gwvw, startVgprValuOffset)
+            if offsets and isMxf4SubtilePath(kernel):
+                for holder in offsets:
+                    writer.assertNotSpilledDTile(holder, 1, "writePartials accvgpr read")
+            module.addWithReplacedHolders(codeAccVgprRead, offsets)
 
             if not kernel["MIArchVgpr"]:
                 module.add(SNop(1, "2 wait states required before reading vgpr"))
@@ -3249,19 +3250,9 @@ class StreamK(TileProcessingStrategy):
             if kernel.get("CompactLoopStore", False) and not clsLoop:
                 module.add(SMovB32(dst=mgpr(0), src=0,
                     comment="reset M0 for v_movrelsd_2_b32 outside CLS loop"))
-            regsPerScalar = writer.states.bpeCinternal // writer.states.bpr # register per scalar
-            # loop over store instructions within one batch
-            for elementIdx in range(0, len(batchElements)):
-                # loop over scalars within one store instruction
-                for vi in range(0, gwvw):
-                    # loop over registers within one scalar
-                    for rIdx in range(0, regsPerScalar):
-                        module.add(replaceHolder(codeAccVgprRead.popFirstItem(), ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi + rIdx - writer.states.c.startVgprValu))
-                        # tempStr = str(codeAccVgprRead.popFirstItem())
-                        # kStr += tempStr.replace("__placeholder__", str(ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi + rIdx))
-                        # if kernel["StoreCInUnroll"] and not edge:
-                        #     tempStr = tempStr.replace("__placeholder__",str(elementIdx*gwvw*regsPerScalar + regsPerScalar*vi + rIdx))
-                        #     accVgprRead.addCode(tempStr.replace("ValuC","L2GC"))
+            offsets = self._accVgprHolderOffsets(
+                writer, ss, len(batchElements), gwvw, writer.states.c.startVgprValu)
+            module.addWithReplacedHolders(codeAccVgprRead, offsets)
 
             if not kernel["MIArchVgpr"]:
                 module.add(SNop(1, "2 wait states required before reading vgpr"))
@@ -3483,19 +3474,9 @@ class StreamK(TileProcessingStrategy):
                 else:
                     module.add(SMovB32(dst=mgpr(0), src=0,
                         comment="reset M0 for v_movrelsd_2_b32 outside CLS loop"))
-            regsPerScalar = writer.states.bpeCinternal // writer.states.bpr # register per scalar
-            # loop over store instructions within one batch
-            for elementIdx in range(0, len(batchElements)):
-                # loop over scalars within one store instruction
-                for vi in range(0, gwvw):
-                    # loop over registers within one scalar
-                    for rIdx in range(0, regsPerScalar):
-                        module.add(replaceHolder(codeAccVgprWrite.popFirstItem(), ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi + rIdx - writer.states.c.startVgprValu))
-                        # tempStr = str(codeAccVgprWrite.popFirstItem())
-                        # kStr += tempStr.replace("__placeholder__", str(ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi + rIdx))
-                        # if kernel["StoreCInUnroll"] and not edge:
-                        #     tempStr = tempStr.replace("__placeholder__",str(elementIdx*gwvw*regsPerScalar + regsPerScalar*vi + rIdx))
-                        #     accVgprRead.addCode(tempStr.replace("ValuC","L2GC"))
+            offsets = self._accVgprHolderOffsets(
+                writer, ss, len(batchElements), gwvw, writer.states.c.startVgprValu)
+            module.addWithReplacedHolders(codeAccVgprWrite, offsets)
 
             # Multi-batch body: restore M0[9:0] for the next accVgprRead.
             if kernel.get("CompactLoopStore", False) and clsLoop:
