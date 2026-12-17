@@ -3239,8 +3239,8 @@ TYPED_TEST(solvers, clear_and_moves_before_the_build_leave_a_solver_to_set_up)
 namespace
 {
     // The defaults of Solver for everything but Solve, which copies the right-hand side
-    template <typename T>
-    class CopySolver : public Solver<T>
+    template <typename T, typename Operator = Matrix<T>>
+    class CopySolver : public rocalution::Solver<Operator, Vector<T>, T>
     {
     public:
         void Print(void) const override {}
@@ -3251,7 +3251,7 @@ namespace
         }
 
         // Solver::Clear deletes the preconditioner
-        void Own(Solver<T>* precond)
+        void Own(rocalution::Solver<Operator, Vector<T>, T>* precond)
         {
             this->precond_ = precond;
         }
@@ -5058,6 +5058,34 @@ namespace
 }
 
 TYPED_TEST_SUITE(solvers_stencil, HostOnly<RealTypes>, TypedName);
+
+TYPED_TEST(solvers_stencil, fixed_point_solves_the_one_point_laplace_stencil_in_one_step)
+{
+    using T       = typename TypeParam::value_type;
+    using Stencil = rocalution::LocalStencil<T>;
+    Stencil L(rocalution::Laplace2D);
+    L.SetGrid(1);
+    auto b = make_local_vector(L, Vec<T>{1});
+    auto x = make_local_vector(L, Vec<T>{3});
+    L.ApplyAdd(*b, T(2), x.get());
+    EXPECT_EQ(values_of(*x), Vec<T>{11});
+    L.Apply(*b, x.get());
+    EXPECT_EQ(values_of(*x), Vec<T>{4});
+
+    CopySolver<T, Stencil>                        identity;
+    rocalution::FixedPoint<Stencil, Vector<T>, T> solver;
+    solver.Verbose(0);
+    solver.Init(0, 0, 1e8, 1);
+    solver.SetRelaxation(T(0.25));
+    solver.SetOperator(L);
+    solver.SetPreconditioner(identity);
+    solver.Build();
+    solver.SolveZeroSol(*b, x.get());
+    EXPECT_EQ(values_of(*x), Vec<T>{T(0.25)});
+    EXPECT_EQ(solver.GetIterationCount(), 1);
+    EXPECT_EQ(solver.GetSolverStatus(), 1);
+    EXPECT_EQ(solver.GetCurrentResidual(), 0);
+}
 
 TYPED_TEST(solvers_stencil, krylov_solvers_and_chebyshev_solve_the_laplace_stencil)
 {

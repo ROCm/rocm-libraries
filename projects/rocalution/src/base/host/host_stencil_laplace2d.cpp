@@ -105,6 +105,13 @@ namespace rocalution
             assert(cast_in != NULL);
             assert(cast_out != NULL);
 
+            // A one-point grid has only the central coefficient.
+            if(this->size_ == 1)
+            {
+                cast_out->vec_[0] = static_cast<ValueType>(4) * cast_in->vec_[0];
+                return;
+            }
+
             _set_omp_backend_threads(this->local_backend_, nrow);
 
 // interior
@@ -214,6 +221,12 @@ namespace rocalution
 
             assert(cast_in != NULL);
             assert(cast_out != NULL);
+
+            if(this->size_ == 1)
+            {
+                cast_out->vec_[0] += scalar * (static_cast<ValueType>(4) * cast_in->vec_[0]);
+                return;
+            }
 
             _set_omp_backend_threads(this->local_backend_, nrow);
 

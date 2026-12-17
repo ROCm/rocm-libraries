@@ -10,6 +10,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * `LocalMatrix::CMK()` and `LocalMatrix::RCMK()` now assert that the matrix is square. The same check applies when pairwise aggregation uses these orderings.
 
 ### Resolved issues
+* Fixed `Apply()` and `ApplyAdd()` for a one-point `Laplace2D` stencil. The only coefficient on this grid is the diagonal `4`.
 * Fixed `Apply()` adding the matrix-vector product to the previous output instead of overwriting it for HYB matrices with an empty ELL part, on both the host and the accelerator.
 * Fixed `GetCurrentResidual()` and, for the infinity norm, `GetAmaxResidualIndex()` reporting stale values when a solver stops at the initial residual. This also affected `FixedPoint` with an iteration limit of zero.
 * Fixed distributed solvers aborting when evaluating the infinity norm. `GlobalVector::Amax()` now returns the first global index of the maximum modulus.
