@@ -35,9 +35,9 @@ def test_loop_model_kernels_come_out_of_observe_as_of_off():
 
 
 def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
-    # Observe records tdm3 alone, so it has nothing to import for a legacy kernel of any other
-    # family and must not even change its token stream. A forced mode changes a tdm3 kernel by
-    # design: it decides whether the kernel keeps its third LDS buffer.
+    # Observe imports and drops the contract of every kernel it records, so a legacy kernel must
+    # come out unchanged, token stream included. A forced mode changes a tdm3 kernel by design: it
+    # decides whether the kernel keeps its third LDS buffer.
     entries = tuple(entry for entry in corpus.MANIFEST
                     if all(family != Families.TDM3 for family, _ in entry.expect))
     default = corpus.digestManifest(entries, os.path.join(str(tmp_path), "default"))
