@@ -4,9 +4,11 @@
 # CTest categories for the two families descriptor-packaging/cmake/HkpPackaging.cmake
 # pre-registers via add_test() rather than through a GTest binary: the hkp pytest entries
 # (hkp_register_tests) and the census entries (hkp_register_census_tests). flydsl/ adds
-# two more pytest entries of the same kind, for its drift guards, and src/tests/ adds two
-# filtered runs of hip_kernel_provider_tests: the FlyDSL backward host suites and the
-# lazy-decline fixture suite (hip-kernel-provider-lazy-decline).
+# two more pytest entries of the same kind, for its drift guards, and src/tests/ adds three
+# filtered runs of hip_kernel_provider_tests: the FlyDSL backward host suites, the
+# lazy-decline fixture suite (hip-kernel-provider-lazy-decline) and the shipped-tree lazy
+# runtime suite (hip-kernel-provider-lazy-shipped-host). The last reads the staged product
+# root, so it runs from standard up, not in quick or ffm-quick.
 #
 # The two pytest entries of each family run DISJOINT sets -- quick is `-m quick` (the
 # basic device-free subset: no compile, DVC content or staged shard), standard is
@@ -68,12 +70,13 @@ test_categories:
       - "ffm-full"
 
   standard:
-    description: "hkp descriptor-packaging pytest: full suite (real compile), the FlyDSL drift-guard tests outside quick, the gfx12 FlyDSL SDPA backward census and the shipped engine-predictor census"
+    description: "hkp descriptor-packaging pytest: full suite (real compile), the FlyDSL drift-guard tests outside quick, the gfx12 FlyDSL SDPA backward census, the shipped engine-predictor census and the shipped-tree lazy runtime suite"
     test_patterns:
       - "hip-kernel-provider-hkp-pack"
       - "hip-kernel-provider-flydsl-drift-guards"
       - "hip-kernel-provider-hkp-census-gfx120[01]-TestFlydslSdpaBwd.*"
       - "hip-kernel-provider-hkp-census-.*-TestShippedEnginePredictors.*"
+      - "hip-kernel-provider-lazy-shipped-host"
     labels:
       - "unit_test"
       - "hip-kernel-provider"

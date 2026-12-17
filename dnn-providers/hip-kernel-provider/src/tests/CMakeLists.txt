@@ -564,6 +564,41 @@ endif()
         endif()
         target_compile_definitions(hip_kernel_provider_tests PRIVATE
             HIPKERNELPROVIDER_ADDITIVE_PRODUCT_DESCRIPTOR_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}")
+
+        # The shipped-tree cases of the lazy runtime (TestLazyShippedEngineSelection: census,
+        # mis-tag guard, zero-non-UED-at-load, applicability-path parity, by-id and concurrent
+        # first use) over the production root named above. The tier suites run them too, but
+        # only the host label reaches a runner without a GPU, so they get an entry of their
+        # own, which hipdnn-linux-l1-census runs over its multi-arch shards. Each case skips
+        # when the root is absent, and a skip is a ctest pass, so a skipped case fails this
+        # entry, as does a filter that selects nothing. Left out: the not-covered report,
+        # which skips whenever the build packs fewer engines than the tree ships (rocKE off),
+        # and, off Linux, the host-only completion case, which needs ELF symbol interposition.
+        # Registered only where the product pack stages the root. Its tier comes from
+        # HKP_PACK_test_categories_external.yaml.
+        if(TARGET hkp_packaging_product)
+            set(_hkp_lazy_shipped_excluded
+                "TestLazyShippedEngineSelection.EveryShippedEngineThisBuildDoesNotPackIsReportedNotCovered")
+            if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                string(APPEND _hkp_lazy_shipped_excluded
+                    ":TestLazyShippedEngineSelection.CompletingEveryShippedEngineByIdMakesNoCountedHipCall")
+            endif()
+            add_test(NAME hip-kernel-provider-lazy-shipped-host
+                     COMMAND hip_kernel_provider_tests
+                             "--gtest_filter=TestLazyShippedEngineSelection.*-${_hkp_lazy_shipped_excluded}"
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+            # TIMEOUT: every case walks the whole multi-arch product root, and the mis-tag
+            # guard also builds each shipped engine eagerly per claimed architecture.
+            set_tests_properties(hip-kernel-provider-lazy-shipped-host PROPERTIES
+                LABELS "unit_test;hip-kernel-provider;host"
+                ENVIRONMENT "${TEST_ENVIRONMENT}"
+                FAIL_REGULAR_EXPRESSION "\\[  SKIPPED \\];\\[==========\\] 0 tests from"
+                TIMEOUT 900)
+            if(TEST_ENVIRONMENT_MODIFICATION)
+                set_tests_properties(hip-kernel-provider-lazy-shipped-host PROPERTIES
+                    ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+            endif()
+        endif()
     endif()
 
     # The ASM SDPA engine's L1 models ship loose in the production tree, under asm_sdpa/,
@@ -1485,6 +1520,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # The tier of hip-kernel-provider-lazy-decline (registered above) comes from
     # HKP_PACK_test_categories_external.yaml. With FlyDSL active the label pass of the FlyDSL
     # host entry above already covered it; a second pass would append its labels twice.
+    # The pass labels every exact name the YAML lists that is registered here, so
+    # hip-kernel-provider-lazy-shipped-host, where HipMlops alone wires the product root,
+    # takes its tier from it too.
     if(NOT HIPKERNELPROVIDER_FLYDSL_ACTIVE
        AND HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED
        AND COMMAND apply_ctest_category_labels)
