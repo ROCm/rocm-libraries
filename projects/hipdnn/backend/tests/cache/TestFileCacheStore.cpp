@@ -322,6 +322,32 @@ TEST_F(TestFileCacheStore, ReplaceOverwrites)
     EXPECT_EQ(out, bytesOf("second"));
 }
 
+TEST_F(TestFileCacheStore, BackToBackReplacesInNewDirectoriesSucceed)
+{
+    // ReplaceOverwrites, repeated. On the Windows CI runners the second rename now and then
+    // failed with "path not found" while both files existed, in about 1 of 30 rounds when
+    // replaceFile() did not retry that error, so 200 rounds catch a regression in nearly every
+    // run.
+    constexpr int ROUNDS = 200;
+    for(int round = 0; round < ROUNDS; ++round)
+    {
+        SCOPED_TRACE(round);
+        auto storeOptions = options();
+        storeOptions.root = _root / std::to_string(round);
+        ASSERT_TRUE(fs::create_directory(storeOptions.root));
+        FileCacheStore store(storeOptions);
+        const auto address = makeAddress(CODE_NAMESPACE, "key");
+
+        ASSERT_EQ(store.put(address, bytesOf("first"), PutMode::REPLACE), StoreStatus::OK)
+            << store.failureDetail();
+        ASSERT_EQ(store.put(address, bytesOf("second"), PutMode::REPLACE), StoreStatus::OK)
+            << store.failureDetail();
+        std::vector<uint8_t> out;
+        ASSERT_EQ(store.get(address, out), StoreStatus::OK);
+        ASSERT_EQ(out, bytesOf("second"));
+    }
+}
+
 TEST_F(TestFileCacheStore, GetMissCreatesNothing)
 {
     auto missingRoot = options();

@@ -271,23 +271,28 @@ bool isUnsupportedInfoClass(DWORD error) noexcept
            || error == ERROR_INVALID_FUNCTION;
 }
 
-/// True for the errors a rename gets while another process has one of its files open without
-/// delete sharing, as antivirus scanners and indexers do for a moment after a file is written,
-/// or while the destination waits, pending deletion, for its last handle to close. Both clear
-/// when the other process closes the file. Access denied can also last (a directory in the
-/// way); that costs one retry window. Git for Windows treats the same two errors as a file in
-/// use (is_file_in_use_error() in compat/mingw.c).
-bool isFileInUseError(DWORD error) noexcept
+/// True for the rename errors that clear by themselves, so replaceFile() retries them:
+/// - A sharing violation or access denied, while another process has one of the files open
+///   without delete sharing (antivirus scanners and indexers do for a moment after a file is
+///   written) or the destination waits, pending deletion, for its last handle to close. Git for
+///   Windows retries the same two errors (is_file_in_use_error() in compat/mingw.c).
+/// - Path not found. On the Windows Server 2025 CI runners, a rename that replaces a file
+///   written moments before fails that way now and then, while both files exist and no process
+///   has them open, and succeeds when retried a few milliseconds later.
+/// Access denied and path not found can also last (a directory in the way, or one a concurrent
+/// clear() removed); that costs one retry window.
+bool isTransientReplaceError(DWORD error) noexcept
 {
-    return error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+    return error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED
+           || error == ERROR_PATH_NOT_FOUND;
 }
 
-/// The sleeps, in milliseconds, before each retry of a replace that found a file in use.
-/// Sleep(0) first gives up the time slice so the other process can finish. The five retries ask
-/// for 71 ms of sleep in all; with the default 15.6 ms timer tick that is roughly 50 to 110 ms.
-/// A file held longer is a failed write, never a hang. Git for Windows retries renames on the
-/// same schedule, and its POSIX-semantics rename does so because "other applications may not
-/// set FILE_SHARE_DELETE":
+/// The sleeps, in milliseconds, before each retry of a replace that failed with one of those
+/// errors. Sleep(0) first gives up the time slice so another process can finish. The five
+/// retries ask for 71 ms of sleep in all; with the default 15.6 ms timer tick that is roughly 50
+/// to 110 ms. A condition that lasts longer is a failed write, never a hang. Git for Windows
+/// retries renames on the same schedule, and its POSIX-semantics rename does so because "other
+/// applications may not set FILE_SHARE_DELETE":
 /// https://github.com/git/git/blob/2b8f67cf026274450a444a363100d33b45040298/compat/mingw.c#L243
 /// https://github.com/git/git/blob/2b8f67cf026274450a444a363100d33b45040298/compat/mingw.c#L2608
 constexpr std::array<DWORD, 5> REPLACE_RETRY_DELAYS_MS{0, 1, 10, 20, 40};
@@ -595,7 +600,7 @@ FileError replaceFile(const std::filesystem::path& from, const std::filesystem::
             usePosixRename = false;
             continue;
         }
-        if(!isFileInUseError(error) || retries == REPLACE_RETRY_DELAYS_MS.size())
+        if(!isTransientReplaceError(error) || retries == REPLACE_RETRY_DELAYS_MS.size())
         {
             return classifyTargetError(error);
         }

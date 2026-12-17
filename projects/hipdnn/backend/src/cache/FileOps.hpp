@@ -155,8 +155,10 @@ FileError readAll(const FileHandle& file, uint64_t maxBytes, std::vector<uint8_t
 /// violation or access denied means that another process holds one of the files open without
 /// delete sharing (an antivirus scanner or an indexer, often just after the file was written) or
 /// that the destination is pending deletion, not that the medium is read-only. Those are retried
-/// with the delays Git for Windows uses, about 0.1 s at most, and then reported as BUSY.
-/// READ_ONLY means the medium refused the write.
+/// with the delays Git for Windows uses, about 0.1 s at most, and then reported as BUSY. Path not
+/// found, which some Windows hosts return for a moment when the destination was written just
+/// before, is retried the same way and then reported as NOT_FOUND. READ_ONLY means the medium
+/// refused the write.
 FileError replaceFile(const std::filesystem::path& from, const std::filesystem::path& to) noexcept;
 
 /// Creates @p newName as a hard link to @p existing. EXISTS if @p newName exists; NOT_SUPPORTED
