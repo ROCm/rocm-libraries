@@ -190,31 +190,37 @@ def test_output_without_the_acknowledgement_has_no_frames():
     assert split_llvm_flavor_frames(b"config 0") is None
 
 
+_NOT_A_FRAME_LINE = (
+    "LLVM flavor frames failed - line={!r}, expected "
+    "'; rocke llvm-flavor <flavor> <IR bytes>' and a newline"
+)
+
+
 @pytest.mark.parametrize(
     ("frame", "refusal"),
     [
         (
             "; rocke llvm-flavor llvm20 99\nshort",
-            "LLVM flavor frame of 'llvm20' is cut short",
+            "LLVM flavor frames failed - llvm20 IR bytes=5, expected 99",
         ),
         (
             "; rocke llvm-flavor llvm20\n",
-            "LLVM flavor frame of 'llvm20' has no byte count",
+            (
+                "LLVM flavor frames failed - llvm20 byte count='', expected a "
+                "whole number or 'failed'"
+            ),
         ),
-        ("text", "not an LLVM flavor frame line: b'text'"),
-        (
-            "text\n; rocke llvm-flavor llvm20 0\n",
-            "not an LLVM flavor frame line: b'text'",
-        ),
+        ("text", _NOT_A_FRAME_LINE.format(b"text")),
+        ("text\n; rocke llvm-flavor llvm20 0\n", _NOT_A_FRAME_LINE.format(b"text")),
         (
             "; rocke llvm-flavor llvm20 0",
-            "not an LLVM flavor frame line: b'; rocke llvm-flavor llvm20 0'",
+            _NOT_A_FRAME_LINE.format(b"; rocke llvm-flavor llvm20 0"),
         ),
         # The message shows the first 80 bytes of a long line: five of the
         # 16-byte pieces.
         (
             "define void @k()" * 8 + "\n",
-            f"not an LLVM flavor frame line: {('define void @k()' * 5).encode()!r}",
+            _NOT_A_FRAME_LINE.format(("define void @k()" * 5).encode()),
         ),
     ],
     ids=[
