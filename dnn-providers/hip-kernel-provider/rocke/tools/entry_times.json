@@ -1,8 +1,20 @@
 {
   "linux": {
     "sources": {
+      "Linux x64 host CTest (GCC 13.3), qwen3_sampler safety and LDS pool 64-bit tests, 2026-12-14": [
+        "rocke_lds_pool_64bit",
+        "rocke_py_repr",
+        "rocke_qwen3_sampler_safety"
+      ],
       "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded gfx942 kda_chunkwise safety test, 2026-12-09": [
         "rocke_gfx942_kda_chunkwise_safety"
+      ],
+      "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded batched_transpose and transpose_bc safety tests, 2026-12-14": [
+        "rocke_batched_transpose_safety",
+        "rocke_transpose_bc_safety"
+      ],
+      "Linux x64 host CTest (GCC 13.3), unsharded qwen3_kv_cache safety test, local run, 2026-12-14": [
+        "rocke_qwen3_kv_cache_safety"
       ],
       "Linux gfx950 installed provider without pybind (Slurm 68574368), unsharded dense builder tests": [
         "rocke_gfx950_attention_dense_builder_host"
@@ -176,6 +188,15 @@
       ],
       "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
         "rocke_pytest_other"
+      ],
+      "Linux x64 host CTest (GCC 13.3), unsharded qwen3_qk_norm_rope safety test, local run, 2026-12-14": [
+        "rocke_qwen3_qk_norm_rope_safety"
+      ],
+      "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded qwen3 token-embedding safety test, 2026-12-14": [
+        "rocke_qwen3_token_embedding_safety"
+      ],
+      "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded batched contraction safety test, 2026-12-14": [
+        "rocke_batched_contraction_safety"
       ]
     },
     "seconds": {
@@ -193,6 +214,8 @@
       "rocke_attention_unified_routing": 0.0,
       "rocke_attention_unified_selectors": 0.0,
       "rocke_barrier_fence": 0.01,
+      "rocke_batched_transpose_safety": 0.0,
+      "rocke_batched_contraction_safety": 0.0,
       "rocke_buffer_load_hip": 0.0,
       "rocke_buffer_rsrc_hip": 0.02,
       "rocke_cdna_mfma_ops": 0.1,
@@ -243,6 +266,8 @@
       "rocke_ir_serialize_roundtrip": 0.04,
       "rocke_ir_types": 0.0,
       "rocke_isa_backend_targets": 0.0,
+      "rocke_lds_pool_64bit": 0.0,
+      "rocke_py_repr": 0.0,
       "rocke_library_attention_bias_gpu_pytest": 4.74,
       "rocke_library_attention_builds_pytest": 20.47,
       "rocke_library_attention_bwd_cpu_pytest": 110.19,
@@ -296,6 +321,10 @@
       "rocke_pytest_runtime_tools": 16.82,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
+      "rocke_qwen3_qk_norm_rope_safety": 0.01,
+      "rocke_qwen3_sampler_safety": 0.0,
+      "rocke_qwen3_token_embedding_safety": 0.0,
+      "rocke_qwen3_kv_cache_safety": 0.0,
       "rocke_reference_common_pytest": 12.47,
       "rocke_scf_for_lowering_restores_names": 0.0,
       "rocke_scf_for_name_reuse": 0.0,
@@ -318,6 +347,7 @@
       "rocke_tiling_backend_width_pytest": 2.17,
       "rocke_tiling_gpu_pytest": 15.36,
       "rocke_tiling_pytest": 36.87,
+      "rocke_transpose_bc_safety": 0.0,
       "rocke_unified_attention_scalar_lower_to_llvm": 0.01,
       "rocke_unrolled_for_nested_regions": 0.02,
       "rocke_unsigned_int_ops": 0.01,
@@ -1086,7 +1116,21 @@
       "Windows x64 host C++ safety tests (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-09": [
         "rocke_gfx942_kda_chunkwise_safety",
         "rocke_gfx950_gdn_decode_safety",
-        "rocke_gfx950_kda_chunkwise_safety"
+        "rocke_gfx950_kda_chunkwise_safety",
+        "rocke_qwen3_qk_norm_rope_safety"
+      ],
+      "Windows x64 host C++ safety tests of the batched_transpose and transpose_bc twins (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-14": [
+        "rocke_batched_transpose_safety",
+        "rocke_transpose_bc_safety"
+      ],
+      "Windows x64 host C++ safety test of the qwen3 token-embedding twin (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-14": [
+        "rocke_qwen3_token_embedding_safety"
+      ],
+      "Windows x64 host C++ safety test of the qwen3_kv_cache twin (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-14": [
+        "rocke_qwen3_kv_cache_safety"
+      ],
+      "Windows x64 host C++ safety test of the batched contraction twin (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-14": [
+        "rocke_batched_contraction_safety"
       ]
     },
     "seconds": {
@@ -1096,6 +1140,8 @@
       "rocke_attention_dense_gfx950_spec": 0.12,
       "rocke_attention_dense_spec": 0.1,
       "rocke_barrier_fence": 0.11,
+      "rocke_batched_transpose_safety": 0.15,
+      "rocke_batched_contraction_safety": 0.15,
       "rocke_buffer_rsrc_hip": 0.12,
       "rocke_cdna_mfma_ops": 0.18,
       "rocke_compiler_options_reproducibility": 0.53,
@@ -1182,6 +1228,9 @@
       "rocke_pytest_runtime_tools": 155.48,
       "rocke_python_import_smoke": 1.31,
       "rocke_qk_scale_spec_validate": 0.09,
+      "rocke_qwen3_qk_norm_rope_safety": 0.15,
+      "rocke_qwen3_token_embedding_safety": 0.15,
+      "rocke_qwen3_kv_cache_safety": 0.15,
       "rocke_reference_common_pytest": 21.42,
       "rocke_scf_for_lowering_restores_names": 0.11,
       "rocke_scf_for_name_reuse": 0.09,
@@ -1204,6 +1253,7 @@
       "rocke_tiling_backend_width_pytest": 2.14,
       "rocke_tiling_gpu_pytest": 16.23,
       "rocke_tiling_pytest": 32.76,
+      "rocke_transpose_bc_safety": 0.15,
       "rocke_unified_attention_scalar_lower_to_llvm": 0.12,
       "rocke_unrolled_for_nested_regions": 0.12,
       "rocke_unsigned_int_ops": 0.12,

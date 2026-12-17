@@ -50,10 +50,23 @@ contract. Readability is a courtesy, not a requirement.
 
 Strings (op names appear bare; *string-valued attrs*, `loc`, and the kernel
 name's textual form) are encoded with a minimal, unambiguous escape:
-`\\` → backslash, `\"` → quote, `\n` → newline, `\t` → tab. Every other byte is
-literal. This matters because attrs like `tile.inline_asm`'s `template` carry
+`\\` → backslash, `\"` → quote, `\n` → newline, `\t` → tab, and, in **v2 only**,
+`\r` → carriage return (a v1 reader would decode `\r` as the letter `r`).
+Every other byte is literal. This matters because attrs like `tile.inline_asm`'s `template` carry
 embedded newlines and quotes (e.g. MFMA asm). The escape set is closed under
 round-trip and is the same on both backends.
+
+**Kernel name.** The kernel line writes the name bare (`kernel @vgemm {`) unless
+the reader would not read it back as written. A name that contains a newline or
+a carriage return (lines end there), starts with `"` (the quote marks the quoted
+form), or starts or ends with whitespace (the parser strips it; Python's
+`str.isspace`, so the Unicode spaces too) is written as a quoted, escaped
+string: `kernel @"a\nb" {`. This quoted form is **v2 only** (§8). Every other
+name is written bare, as before. A v2 reader reads a name that starts with `"` as
+a quoted string that ends at the first unescaped quote and has only the
+closing ` {` after it. Lines end at `\n` alone, so a name's other separators
+(form feed, U+2028, ...) stay inside the line. A NUL cannot be in a C++ name;
+Python writes it as is.
 
 ---
 
@@ -349,11 +362,28 @@ drift-tolerant semantic diff.
 
 ## 8. Versioning
 
-The header `ckdsl.ir v1` is the contract version. A change that is not
-backward-compatible (new required token, changed type/attr encoding) bumps to
-`v2`; the parser switches on the header and refuses unknown versions. Additive,
-ignorable extensions (e.g. a new optional op-line suffix) may ship under `v1`
-provided old parsers can skip them — but the conservative default is to bump.
+The header `ckdsl.ir <ver>` is the contract version. A change that is not
+backward-compatible (new required token, changed type/attr encoding) bumps the
+version; the parser switches on the header and refuses unknown versions.
+Additive, ignorable extensions (e.g. a new optional op-line suffix) may ship
+under the same version provided old parsers can skip them — but the conservative
+default is to bump.
+
+| Version | Adds | Written when |
+|---|---|---|
+| `v1` | the format of §1-§6 | always, unless the artifact needs a v2 encoding |
+| `v2` | the `\r` string escape (§1.1) and the quoted kernel name (§1.1) | only for an artifact that uses one of them |
+
+**Compatibility rule.** A writer emits `v1`, byte for byte as before, for every
+artifact that needs no v2 encoding, so every ordinary kernel and every recorded
+golden is unchanged. It emits `v2` only for an artifact that (a) has a kernel
+name that needs the quoted form (a newline or carriage return, a leading `"`,
+whitespace at an end), or (b) holds a string (a string attr or a `loc`) with a
+carriage return. A reader dispatches on the header: `v1` is read exactly as
+before (the `\r` escape is not an escape, the kernel name is the bare text), `v2`
+with the added rules, anything else is an error. A v1-only reader meeting a `v2`
+document stops at the header ("unsupported IR format version 'v2'"); it never
+misreads one.
 
 ---
 

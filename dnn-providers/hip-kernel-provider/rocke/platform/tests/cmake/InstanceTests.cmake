@@ -4,6 +4,43 @@
 # Instance-layer C++ test registration. Included from the parent
 # tests/CMakeLists.txt to preserve its CMake directory scope.
 
+# The twins' safety tests also run under AddressSanitizer with leak detection
+# (rocke_<kernel>_safety_asan, build tree only): the safety programs check that a
+# failed allocation is reported, and only a sanitizer sees a leak on those paths.
+# Skipped where the compiler cannot build with -fsanitize=address (MSVC, a
+# toolchain without the runtime). Under it the programs inject failures at
+# operator new (a sanitizer owns malloc), which covers the C++ side.
+include(CheckCXXSourceCompiles)
+set(_rocke_asan_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+set(_rocke_asan_saved_libs "${CMAKE_REQUIRED_LIBRARIES}")
+if(NOT MSVC AND UNIX)
+  set(CMAKE_REQUIRED_FLAGS "-fsanitize=address")
+  set(CMAKE_REQUIRED_LIBRARIES "-fsanitize=address")
+  check_cxx_source_compiles("int main() { return 0; }" ROCKE_SAFETY_ASAN_SUPPORTED)
+endif()
+set(CMAKE_REQUIRED_FLAGS "${_rocke_asan_saved_flags}")
+set(CMAKE_REQUIRED_LIBRARIES "${_rocke_asan_saved_libs}")
+
+# rocke_add_safety_asan(<kernel>): registers rocke_<kernel>_safety_asan, the
+# instances/<kernel>_safety.cpp program built with AddressSanitizer, when it
+# exists and the compiler supports the sanitizer.
+function(rocke_add_safety_asan kernel)
+  set(_src "${CMAKE_CURRENT_SOURCE_DIR}/instances/${kernel}_safety.cpp")
+  if(NOT ROCKE_SAFETY_ASAN_SUPPORTED OR NOT EXISTS "${_src}")
+    return()
+  endif()
+  set(_name rocke_${kernel}_safety_asan)
+  add_executable(${_name} instances/${kernel}_safety.cpp)
+  target_link_libraries(${_name} PRIVATE rocke_core m)
+  target_compile_definitions(${_name} PRIVATE ROCKE_SAFETY_ASAN=1)
+  target_compile_options(${_name} PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+  target_link_options(${_name} PRIVATE -fsanitize=address)
+  add_test(NAME ${_name} COMMAND ${_name})
+  set_tests_properties(${_name} PROPERTIES
+                       LABELS "ckc;unit;host"
+                       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0")
+endfunction()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/tiled_attention_2d_reentrancy.cpp")
   add_executable(rocke_tiled_attention_2d_reentrancy
                  instances/tiled_attention_2d_reentrancy.cpp)
@@ -465,4 +502,153 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/attention_bwd_dma_slab_int64.cp
   install(TARGETS rocke_attention_bwd_dma_slab_int64 RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
                rocke_attention_bwd_dma_slab_int64)
+endif()
+
+# Host-only safety test of the batched 2D transpose C++ twin: every C entry
+# refuses a NULL argument, a refused spec and an undersized buffer without a
+# crash or an exception across the C boundary, and reports a failed allocation
+# as a failure (the Nth allocation of each call is made to fail in turn).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/batched_transpose_safety.cpp")
+  add_executable(rocke_batched_transpose_safety instances/batched_transpose_safety.cpp)
+  target_link_libraries(rocke_batched_transpose_safety PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_batched_transpose_safety PRIVATE m)
+  endif()
+  add_test(NAME rocke_batched_transpose_safety COMMAND rocke_batched_transpose_safety)
+  set_tests_properties(rocke_batched_transpose_safety PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_batched_transpose_safety)
+  set_target_properties(rocke_batched_transpose_safety
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_batched_transpose_safety RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_batched_transpose_safety)
+endif()
+
+# The same for the no-LDS in-register transpose C++ twin.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/transpose_bc_safety.cpp")
+  add_executable(rocke_transpose_bc_safety instances/transpose_bc_safety.cpp)
+  target_link_libraries(rocke_transpose_bc_safety PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_transpose_bc_safety PRIVATE m)
+  endif()
+  add_test(NAME rocke_transpose_bc_safety COMMAND rocke_transpose_bc_safety)
+  set_tests_properties(rocke_transpose_bc_safety PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_transpose_bc_safety)
+  set_target_properties(rocke_transpose_bc_safety
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_transpose_bc_safety RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_transpose_bc_safety)
+endif()
+
+# Host-only safety test of the gfx1250 QK-norm + RoPE C++ twin: every C entry
+# refuses a NULL argument, a refused spec and an undersized buffer without a
+# crash or an exception across the C boundary, and reports a failed allocation
+# as a failure (the Nth allocation of each call is made to fail in turn).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/qwen3_qk_norm_rope_safety.cpp")
+  add_executable(rocke_qwen3_qk_norm_rope_safety
+                 instances/qwen3_qk_norm_rope_safety.cpp)
+  target_link_libraries(rocke_qwen3_qk_norm_rope_safety PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_qwen3_qk_norm_rope_safety PRIVATE m)
+  endif()
+  add_test(NAME rocke_qwen3_qk_norm_rope_safety
+           COMMAND rocke_qwen3_qk_norm_rope_safety)
+  set_tests_properties(rocke_qwen3_qk_norm_rope_safety PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_qwen3_qk_norm_rope_safety)
+  set_target_properties(rocke_qwen3_qk_norm_rope_safety
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_qwen3_qk_norm_rope_safety
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_qwen3_qk_norm_rope_safety)
+endif()
+
+# Host-only safety test of the gfx1250 greedy sampler C++ twin: NULL arguments,
+# undersized buffers, control characters, the C int extremes and a sweep that
+# fails the Nth allocation of every C entry the twin exports.
+add_executable(rocke_qwen3_sampler_safety instances/qwen3_sampler_safety.cpp)
+target_link_libraries(rocke_qwen3_sampler_safety PRIVATE rocke_core)
+if(UNIX)
+  target_link_libraries(rocke_qwen3_sampler_safety PRIVATE m)
+endif()
+add_test(NAME rocke_qwen3_sampler_safety COMMAND rocke_qwen3_sampler_safety)
+set_tests_properties(rocke_qwen3_sampler_safety PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_qwen3_sampler_safety)
+set_target_properties(rocke_qwen3_sampler_safety
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_qwen3_sampler_safety RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_qwen3_sampler_safety)
+
+# Host-only safety test of the gfx1250 token-embedding C++ twin: every C entry
+# refuses a NULL argument, a refused spec and an undersized buffer without a
+# crash or an exception across the C boundary, and reports a failed allocation
+# as a failure (the Nth allocation of each call is made to fail in turn).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/qwen3_token_embedding_safety.cpp")
+  add_executable(rocke_qwen3_token_embedding_safety
+                 instances/qwen3_token_embedding_safety.cpp)
+  target_link_libraries(rocke_qwen3_token_embedding_safety PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_qwen3_token_embedding_safety PRIVATE m)
+  endif()
+  add_test(NAME rocke_qwen3_token_embedding_safety
+           COMMAND rocke_qwen3_token_embedding_safety)
+  set_tests_properties(rocke_qwen3_token_embedding_safety PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_qwen3_token_embedding_safety)
+  set_target_properties(rocke_qwen3_token_embedding_safety
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_qwen3_token_embedding_safety
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_qwen3_token_embedding_safety)
+endif()
+
+foreach(_rocke_safety_kernel batched_transpose transpose_bc qwen3_qk_norm_rope
+                             qwen3_sampler qwen3_token_embedding qwen3_kv_cache batched_contraction)
+  rocke_add_safety_asan(${_rocke_safety_kernel})
+endforeach()
+# Host-only safety test of the gfx1250 Qwen3 KV-cache C++ twin (the dequant
+# smoke kernel and the append + RoPE kernel): every C entry refuses a NULL
+# argument, a refused spec and an undersized buffer without a crash or an
+# exception across the C boundary, and reports a failed allocation as a failure
+# (the Nth allocation of each call is made to fail in turn).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/qwen3_kv_cache_safety.cpp")
+  add_executable(rocke_qwen3_kv_cache_safety instances/qwen3_kv_cache_safety.cpp)
+  target_link_libraries(rocke_qwen3_kv_cache_safety PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_qwen3_kv_cache_safety PRIVATE m)
+  endif()
+  add_test(NAME rocke_qwen3_kv_cache_safety COMMAND rocke_qwen3_kv_cache_safety)
+  set_tests_properties(rocke_qwen3_kv_cache_safety PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_qwen3_kv_cache_safety)
+  set_target_properties(rocke_qwen3_kv_cache_safety
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_qwen3_kv_cache_safety RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_qwen3_kv_cache_safety)
+endif()
+
+# Host-only safety test of the batched-contraction C++ twin: every C entry
+# refuses a NULL argument, a refused spec and an undersized buffer without a
+# crash or an exception across the C boundary, carries names and trait strings
+# of any length, and reports a failed allocation as a failure (the Nth
+# allocation of each call is made to fail in turn).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/batched_contraction_safety.cpp")
+  add_executable(rocke_batched_contraction_safety
+                 instances/batched_contraction_safety.cpp)
+  target_link_libraries(rocke_batched_contraction_safety PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_batched_contraction_safety PRIVATE m)
+  endif()
+  add_test(NAME rocke_batched_contraction_safety
+           COMMAND rocke_batched_contraction_safety)
+  set_tests_properties(rocke_batched_contraction_safety PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_batched_contraction_safety)
+  set_target_properties(rocke_batched_contraction_safety
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_batched_contraction_safety
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_batched_contraction_safety)
 endif()

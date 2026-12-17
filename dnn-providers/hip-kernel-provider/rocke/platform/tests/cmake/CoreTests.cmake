@@ -850,6 +850,36 @@ if(BUILD_TESTING)
                  rocke_workgroup_size)
   endif()
 
+  # The C++ lowerer's LDS pool layout is 64-bit (Python ints do not wrap).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/core/test_lds_pool_64bit.cpp")
+    add_executable(rocke_lds_pool_64bit core/test_lds_pool_64bit.cpp)
+    target_link_libraries(rocke_lds_pool_64bit PRIVATE rocke_core)
+    add_test(NAME rocke_lds_pool_64bit COMMAND rocke_lds_pool_64bit)
+    set_tests_properties(rocke_lds_pool_64bit PROPERTIES LABELS "ckc;unit;host")
+    rocke_cxx_test_installed_name(_rocke_installed_name rocke_lds_pool_64bit)
+    set_target_properties(rocke_lds_pool_64bit
+                          PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+    install(TARGETS rocke_lds_pool_64bit
+            RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+    set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+                 rocke_lds_pool_64bit)
+  endif()
+
+  # py::repr of the header-only runtime is CPython's repr (Unicode table).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/core/test_py_repr.cpp")
+    add_executable(rocke_py_repr core/test_py_repr.cpp)
+    target_link_libraries(rocke_py_repr PRIVATE rocke_core)
+    add_test(NAME rocke_py_repr COMMAND rocke_py_repr)
+    set_tests_properties(rocke_py_repr PROPERTIES LABELS "ckc;unit;host")
+    rocke_cxx_test_installed_name(_rocke_installed_name rocke_py_repr)
+    set_target_properties(rocke_py_repr
+                          PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+    install(TARGETS rocke_py_repr
+            RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+    set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+                 rocke_py_repr)
+  endif()
+
   # f64 op rejection and f64 vector arithmetic in both C++ lowerers.
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/core/test_f64_lowering.cpp")
     add_executable(rocke_f64_lowering core/test_f64_lowering.cpp)
