@@ -211,12 +211,11 @@ at rocKE's bias geometry) compiled by the COMGR of TheRock CI run 47143497638 (A
 
 - Shape sets: `hipdnn_corpus_gen --operation sdpa_fwd`, 5,500 graphs in 15 sets, each with its
   evaluation slice (a tenth of each regime) held out of training: the 2,000 graphs of the earlier
-  two sets, re-timed (a compiler check: the new timings agree with the earlier ones within a few
-  percent at the median, and the small-tile kernels are faster); 1,000 plain graphs in the default
-  layout; five layouts (`bhsd`, `kv_bhsd`, `sbhd`, `qkv_packed`, `batch_slice`) of 200 graphs
-  each; five bias
-  shapes (`plane`, `full`, `per_batch`, `per_head`, `key_row`) of 200 graphs each; 400 windowed
-  graphs; and 100 graphs that are strided twins of default-layout graphs (the strided gate).
+  two sets, re-timed under CI's compiler, so no earlier timing row is reused; 1,000 plain graphs
+  in the default layout; five layouts (`bhsd`, `kv_bhsd`, `sbhd`, `qkv_packed`, `batch_slice`) of
+  200 graphs each; five bias shapes (`plane`, `full`, `per_batch`, `per_head`, `key_row`) of 200
+  graphs each; 400 windowed graphs; and 100 graphs that are strided twins of default-layout graphs
+  (the strided gate).
   Seeds: 11, 21 to 25, 31 to 35, 41, 51 (the earlier sets used 1 and 2; because the corpus tool
   gained parameters, a seed no longer reproduces a set made before this change).
 - Every catalog kernel the engine serves for a graph timed per graph (`uhd_gen generate
@@ -226,10 +225,8 @@ at rocKE's bias geometry) compiled by the COMGR of TheRock CI run 47143497638 (A
   strides entries above (feature hash `sha256:b39966b5c6860307`).
 - Validated on the held-out graphs with Stage V (`validate_l2.py` against the native scorer and
   the ranker it replaces, per slice: plain, each layout against its default-layout twins, each bias
-  shape, windows). Mean top-1 regret over the 389 held-out problems is lower than the earlier
-  ranker's on the same timings (the earlier ranker's regret on its own timings was lower than
-  this one's here); every slice passed, on the host and on the GPU. The native (no-ranker) pass
-  of the bias slices was run on the host only.
+  shape, windows) over the 389 held-out problems; every slice passed its gate, on the host and on
+  the GPU. The native (no-ranker) pass of the bias slices was run on the host only.
 - Installed with `uhd_gen promote`, `model.bin` pushed with `dvc push -r ingestor`, and the id and
   the catalog fingerprint (`tools/catalog_fingerprint.py <this
   bundle>/artifacts/gfx942_attention_dense.kdp.json`) recorded in both IngestorGenerator configs.
