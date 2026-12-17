@@ -757,6 +757,21 @@ class AttentionBand:
         return -1 if self.right_bound is None else self.right_bound
 
 
+def one_row_keeps_causal_keys(seqlen_q: int, band: AttentionBand) -> bool:
+    """Whether ``band`` keeps exactly the bottom-right causal keys when each sequence
+    has one query row (``seqlen_q == 1``, single-token decode).
+
+    That row sits on the bottom-right diagonal at its sequence's last key, so a
+    bottom-right right side past it (unbounded, or a lookahead R > 0) reaches no
+    further key, and full attention (alignment moot) sees the same keys. A top-left
+    band, or one already causal, is not folded. ``normalize_band`` and the SDPA
+    key-equivalence check (``keeps_asked_keys``) share this one predicate.
+    """
+    if seqlen_q != 1 or band.right_bound == 0:
+        return False
+    return band.is_full or band.alignment is Alignment.BOTTOM_RIGHT
+
+
 def band_right_bound(right_bound: int) -> int | None:
     """A request's ``right_bound`` as ``AttentionBand.right_bound``: ``None``
     (unbounded) for -1 and for a bound at or past ``I32_FAR`` (2**30), which is past
@@ -851,22 +866,17 @@ def normalize_band(
         align = Alignment.TOP_LEFT if alignment is None else Alignment(int(alignment))
     if left_bound is None and right_bound is None:
         # Full attention: the alignment is moot; one query row sees every key.
-        return AttentionBand(
-            None, 0 if sq == 1 and not uniform_lengths else None, Alignment.BOTTOM_RIGHT
-        )
+        full = AttentionBand(None, None, Alignment.BOTTOM_RIGHT)
+        if not uniform_lengths and one_row_keeps_causal_keys(sq, full):
+            return AttentionBand(None, 0, Alignment.BOTTOM_RIGHT)
+        return full
     if sq == sk and (uniform_lengths or not _has_no_mask_kernel(req.arch)):
         align = Alignment.BOTTOM_RIGHT
-    if (
-        right_bound != 0
-        and align is Alignment.BOTTOM_RIGHT
-        and sq == 1
-        and not uniform_lengths
-    ):
-        # One query row sits on the bottom-right diagonal at its last key, so any
-        # right side -- unbounded or a lookahead R > 0 -- reaches no key past it and
-        # is the causal one (as for full attention above).
-        right_bound = 0
-    return AttentionBand(left_bound, right_bound, align)
+    band = AttentionBand(left_bound, right_bound, align)
+    if not uniform_lengths and one_row_keeps_causal_keys(sq, band):
+        # Any bottom-right right side is the causal one at a single query row.
+        return AttentionBand(left_bound, 0, align)
+    return band
 
 
 def attention_band(req: AttentionRequest) -> AttentionBand:

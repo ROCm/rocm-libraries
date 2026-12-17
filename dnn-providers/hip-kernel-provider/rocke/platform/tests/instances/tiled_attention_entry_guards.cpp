@@ -20,6 +20,8 @@
  *     spec built that way would address a cache past 2 GiB with 32 bits);
  *   - the gfx942 3D band: in-range right bounds build, and an out-of-range one
  *     or one combined with ALiBi is refused with Python's check_right_bound text;
+ *   - the gfx942 4-warp GQA spec with a right bound (16 or unbounded), on its lower
+ *     and its support predicate, with Python's _4warp_right_bound_refusal text;
  *   - the gfx942 2D spec with use_i64_kv_addr where a wave's part of a K/V copy
  *     crosses a page (the pre-loop refusal), or where a conflict-free V store
  *     load call spans pages (the cfvst loader's refusal, inside the KV loop);
@@ -40,6 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rocke/instance_gfx942_attention_4warp_gqa.h"
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
 #include "rocke/instance_gfx950_attention_tiled_2d.h"
@@ -411,6 +414,56 @@ static int check_gfx942_3d_right_bound(void)
     return failures;
 }
 
+/* The gfx942 4-warp GQA bodies are causal on the right: a lookahead or an
+ * unbounded right side is refused by the builder and by its supports predicate,
+ * with Python's _4warp_right_bound_refusal text, instead of building the causal
+ * body under an _rb name. */
+static int check_gfx942_4warp_right_bound(void)
+{
+    static const int bounds[] = {16, -1};
+    int failures = 0;
+    for(size_t i = 0; i < sizeof(bounds) / sizeof(bounds[0]); ++i)
+    {
+        char want[160];
+        char what[64];
+        char err[512];
+        char* ll = NULL;
+        rocke_attention_tiled_2d_spec_t s = spec_2d(16, 2);
+        s.head_size = 256;
+        s.num_warps = 1;
+        s.block_m_per_warp = 32;
+        s.has_waves_per_eu = true;
+        s.waves_per_eu = 2;
+        s.has_tile_size = true;
+        s.tile_size = 32;
+        s.right_bound = bounds[i];
+        snprintf(want,
+                 sizeof(want),
+                 "the gfx942 4-warp GQA body is causal-only: right_bound != 0 (got %d) is not "
+                 "supported",
+                 bounds[i]);
+        err[0] = '\0';
+        const rocke_status_t st = rocke_gfx942_attention_4warp_gqa_lower_to_llvm(
+            &s, "gfx942", LOWERING_FLAVOR, &ll, err, sizeof(err));
+        snprintf(what, sizeof(what), "gfx942 4-warp right_bound=%d", bounds[i]);
+        failures += expect_refused(what, st, ll, err, want);
+
+        char reason[512] = "";
+        if(rocke_gfx942_attention_4warp_gqa_supports_spec(&s, "gfx942", reason, sizeof(reason))
+           || strcmp(reason, want) != 0)
+        {
+            fprintf(
+                stderr, "%s supports_spec: not refused with %s (reason: %s)\n", what, want, reason);
+            ++failures;
+        }
+        else
+        {
+            printf("%-40s supports refused\n", what);
+        }
+    }
+    return failures;
+}
+
 /* The two gfx942 2D i64 page refusals, with the specs the pytest twin uses. */
 static int check_gfx942_2d_i64_pages(void)
 {
@@ -685,9 +738,9 @@ int main(void)
     const int failures = check_head_counts() + check_fastkv_arch()
                          + check_gfx950_staggered_early_v() + check_gfx950_kq_pad_staged_q()
                          + check_gfx950_fp8_qk_without_fp8_kv() + check_gfx942_3d_i64_kv_addr()
-                         + check_gfx942_3d_right_bound() + check_gfx942_2d_i64_pages()
-                         + check_scalar_reduce_arch() + check_window_cap()
-                         + check_right_bound_cap();
+                         + check_gfx942_3d_right_bound() + check_gfx942_4warp_right_bound()
+                         + check_gfx942_2d_i64_pages() + check_scalar_reduce_arch()
+                         + check_window_cap() + check_right_bound_cap();
     if(failures != 0)
     {
         fprintf(stderr, "%d TILED ATTENTION ENTRY GUARD CHECK(S) FAILED\n", failures);

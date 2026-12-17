@@ -29,6 +29,7 @@ from dispatch.attention.common import (
     AttentionBand,
     attention_band,
     normalize_band,
+    one_row_keeps_causal_keys,
 )
 from rocke.helpers.attention_band import I32_FAR
 
@@ -296,6 +297,33 @@ class TestAttentionBand(unittest.TestCase):
                 self.assertEqual("band" in feats, want.is_real_band)
                 self.assertEqual("full_attention" in feats, want.is_full)
                 self.assertEqual("causal" in feats, want.is_causal)
+
+
+class TestOneRowFold(unittest.TestCase):
+    """``one_row_keeps_causal_keys``: the single predicate ``normalize_band`` and the
+    SDPA key-equivalence check share for folding a one-row band to causal."""
+
+    def test_bottom_right_right_sides_and_full_attention_fold_at_one_row(self):
+        for band in (
+            AttentionBand(None, None, BR),  # full attention
+            AttentionBand(None, None, TL),  # full attention: alignment moot
+            AttentionBand(None, 16, BR),  # lookahead
+            AttentionBand(64, None, BR),  # left-only window
+            AttentionBand(64, 16, BR),  # two-sided
+        ):
+            with self.subTest(band=band):
+                self.assertTrue(one_row_keeps_causal_keys(1, band))
+                self.assertFalse(one_row_keeps_causal_keys(2, band))
+
+    def test_causal_and_top_left_bands_do_not_fold(self):
+        for band in (
+            AttentionBand(None, 0, BR),  # already causal
+            AttentionBand(64, 0, BR),
+            AttentionBand(None, 16, TL),  # top-left keeps its band
+            AttentionBand(64, None, TL),
+        ):
+            with self.subTest(band=band):
+                self.assertFalse(one_row_keeps_causal_keys(1, band))
 
 
 class TestBandInputRules(unittest.TestCase):

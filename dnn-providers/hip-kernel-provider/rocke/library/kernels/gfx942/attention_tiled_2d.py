@@ -6190,14 +6190,22 @@ def _online_softmax_rescale(
     return m_new, alpha, l_new, Bp
 
 
+def _4warp_right_bound_refusal(spec: UnifiedAttention2DTiledSpec) -> str:
+    """Why the 4-warp GQA bodies refuse ``spec``'s right side, or ``""``: they
+    compute the causal right side only (top-left is their one band variant)."""
+    if spec.right_bound == 0:
+        return ""
+    return (
+        "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
+        f"(got {spec.right_bound}) is not supported"
+    )
+
+
 def _require_4warp_causal(spec: UnifiedAttention2DTiledSpec) -> None:
-    """Refuse a lookahead: the 4-warp GQA bodies compute the causal right side
-    only (top-left is their one band variant)."""
-    if spec.right_bound != 0:
-        raise ValueError(
-            "the gfx942 4-warp GQA body is causal-only: right_bound != 0 "
-            f"(got {spec.right_bound}) is not supported"
-        )
+    """Refuse a lookahead (:func:`_4warp_right_bound_refusal`)."""
+    reason = _4warp_right_bound_refusal(spec)
+    if reason:
+        raise ValueError(reason)
 
 
 def _build_gfx942_4warp_gqa_lean(
@@ -7127,7 +7135,10 @@ def supports_gfx942_4warp_gqa_spec(
     spec: UnifiedAttention2DTiledSpec, *, arch: str = "gfx942"
 ) -> Tuple[bool, str]:
     """:func:`supports_tiled_2d_spec` for ``build_gfx942_4warp_gqa``, the
-    ``use_d256_fast=True`` path."""
+    ``use_d256_fast=True`` path; also refuses the right bound the builder refuses."""
+    reason = _4warp_right_bound_refusal(spec)
+    if reason:
+        return False, reason
     return _supports_tiled_2d_spec(spec, arch=arch, use_d256_fast=True)
 
 
