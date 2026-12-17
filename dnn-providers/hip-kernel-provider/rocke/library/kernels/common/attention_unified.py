@@ -1889,6 +1889,9 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
             else None
         ),
         _enable_register_pv(problem, arch),
+        # The spec's exponential lowering for P and alpha: a different kernel at
+        # the same geometry, so a different cache slot.
+        _enable_2d_exp2_fast(problem, arch),
         _enable_i64_kv_addr(problem),
         _select_2d_compile_backend(problem, arch),
         _enable_gfx942_fp16_flash(problem, arch),
@@ -2927,6 +2930,94 @@ def _enable_register_pv(problem: UnifiedAttentionProblem, arch: str) -> bool:
     if _enable_mfma_32x32(problem, arch):
         return False
     return True
+
+
+def _enable_2d_exp2_fast(problem: UnifiedAttentionProblem, arch: str) -> bool:
+    """gfx950 tiled 2D: take P and alpha through the single-instruction ``exp2_fast``.
+
+    The guarded ``exp2`` only matters for arguments below -126 (results that
+    would be f32 denormals), and the online softmax never needs those: flushing
+    them to zero cannot move the running sum or an fp16 / bf16 output. Dense
+    already runs this way. The knob is on only for the kernel bodies an A/B on
+    gfx950 silicon (paired and interleaved, a numeric gate in every arm) put
+    ahead as a whole cohort. A body is a resolved spec family, never a sequence
+    length, so each case below names the resolved body it is. 64-bit KV
+    addressing is off everywhere (no measured body used it), and a case that
+    names a group size is measured at that group only:
+
+      * head size 128, the single-sequence softmax-MFMA interleave body, no
+        sinks, at block size 16 or 64, any group size (measured at group sizes
+        1, 4, 5, 7, 8 and 16 and ahead at every one, so the group size does not
+        define the body):
+          - without a window: bf16 at either block size, fp16 at block size 64;
+          - with a sliding window: bf16, block size 16, group size 4;
+      * head size 64, bf16, group size 8:
+          - the no-window, no-sinks transposed combo at tile 64 or 128 (block
+            size 32, single and multi-sequence, both compile backends);
+          - the single-sequence sink combo at block size 16: tile 64 without a
+            window, tile 128 with one;
+      * register-resident P, bf16, one-token queries: head size 64 at block 16 /
+        tile 32 / group 8, head size 128 at block 64 / tile 128 / group 4, head
+        size 256 at block 64 / tile 128 / group 8.
+
+    Off for everything else. Measured and rejected: head size 128 multi-sequence
+    prefill (winners and losers share one kernel, so no spec predicate separates
+    them) and head size 256 prefill (the knob-on output was not bitwise equal to
+    knob-off on ordinary inputs). Not measured, so off: every other body at head
+    sizes 64 / 128 / 256 (other block sizes, tiles or group sizes, the 16x16
+    P-through-LDS bodies, multi-sequence sink bodies, register-P prefill), fp16
+    at block size 16 or with a window, non-default masks, 64-bit KV addressing,
+    and any spec with softcap, ALiBi, QQ bias, additive bias, FP8 K/V storage or
+    an LSE output.
+    """
+    if arch != "gfx950":
+        return False
+    if (
+        problem.softcap > 0
+        or _has_score_bias(problem)
+        or problem.use_fp8
+        or problem.emit_lse
+        or not problem.default_mask
+        or _enable_i64_kv_addr(problem)
+    ):
+        return False
+    bf16 = problem.dtype == "bf16"
+    head_size = problem.head_size
+    group = problem.num_queries_per_kv
+    windowed = problem.sliding_window != 0
+    if head_size == 128 and problem.block_size in (16, 64) and not problem.use_sinks:
+        if _enable_softmax_mfma_interleave(problem, arch):
+            if windowed:
+                return bf16 and problem.block_size == 16 and group == 4
+            return bf16 or problem.block_size == 64
+    if not bf16:
+        return False
+    if head_size == 64 and group == 8:
+        tile = _select_2d_tile_size(problem, arch)
+        if problem.use_sinks:
+            if (
+                problem.block_size == 16
+                and tile == (128 if windowed else 64)
+                and problem.num_seqs == 1
+                and _enable_single_batch_combo(problem, arch)
+            ):
+                return True
+        elif tile in (64, 128) and not windowed and _enable_combo_2d(problem, arch):
+            return True
+    register_p_decode = _REGISTER_P_DECODE_BODY.get(head_size)
+    return (
+        register_p_decode is not None
+        and problem.max_seqlen_q == 1
+        and (problem.block_size, _select_2d_tile_size(problem, arch), group)
+        == register_p_decode
+        and not _d256_gfx950_fast(problem, arch)
+        and _enable_register_pv(problem, arch)
+    )
+
+
+# (block size, tile size, group size) of the register-P decode bodies
+# ``_enable_2d_exp2_fast`` covers, by head size.
+_REGISTER_P_DECODE_BODY = {64: (16, 32, 8), 128: (64, 128, 4), 256: (64, 128, 8)}
 
 
 def _enable_combo_2d(problem: UnifiedAttentionProblem, arch: str) -> bool:

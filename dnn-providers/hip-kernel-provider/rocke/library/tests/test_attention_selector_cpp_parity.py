@@ -181,6 +181,13 @@ def _selector_problems():
         biases=("none", "softcap"),
         extras=({"waves_per_eu": 2}, {"target_ctas": 16, "num_cus": 304}),
     )
+    # Non-default masks: the bands the exp2_fast selector refuses.
+    yield from _grid(
+        heads=((32, 8), (64, 8)),
+        seqlens=(1, 512, 2048),
+        biases=("none",),
+        extras=({"causal_top_left": True}, {"right_bound": 1}),
+    )
 
 
 def test_selector_keys_cover_every_public_selector(engine):

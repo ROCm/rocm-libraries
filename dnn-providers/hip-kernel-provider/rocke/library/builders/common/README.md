@@ -190,6 +190,40 @@ naively introduces.  Gfx950 only; see the gfx950 attention
 [README](../gfx950/attention/README.md) "Single-batch d128" section for measured
 results.
 
+**`use_exp2_fast`** — Takes P (every score layout) and alpha of the online
+softmax through `exp2_fast`, a single `v_exp_f32`, instead of the guarded
+`exp2`.  Gfx950 2D spec only, default OFF on the spec, kernel name gains an `e2f`
+token.
+Every exponent argument is `s - m_new` or `m_old - m_new` with `m_new` the
+running max, so it is `<= 0` or `-inf`; `exp2_fast` equals `exp2` bit for bit
+down to -126 and returns zero below it.  The running sum is at least 1 once a
+key is seen, so the flush cannot move it, and the fp16 and fp8 P operands are
+unchanged; only bf16 P in the denormal range and `acc * alpha` with a denormal
+alpha can differ, by far less than an output ULP.  The softcap helper's own
+exponential pair stays guarded.  The spec-selection layer
+(`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`, mirrored by the
+native `spec_gfx950_generic`) turns it on only for the kernel bodies a paired A/B on
+gfx950 silicon measured and put ahead, by resolved spec body and never by sequence
+length: the single-sequence softmax-MFMA interleave body at head size 128 (block
+size 16 or 64, no sinks, any group size; without a window bf16 at either block
+size and fp16 at block size 64, with a window bf16 at block size 16 and group
+size 4 only); at head size 64, bf16, group size 8, the no-window no-sinks block
+size 32 combo and the single-sequence block size 16 sink combo (tile 64 without a
+window, tile 128 with one); and the register-P body for one-token queries (head
+size 64 at block size 16 and group size 8, head size 128 at block size 64 and
+group size 4, head size 256 at block size 64 and group size 8).  64-bit KV
+addressing keeps it off.  It stays off for every other body (including the 16x16
+P-through-LDS bodies, multi-sequence sink bodies and register-P prefill), for head
+size 128 multi-sequence prefill, head size 256 prefill, and for every spec with
+softcap, ALiBi, QQ bias, additive bias, FP8 K/V storage, an LSE output or a
+non-default mask.  A grid test holds every knob-on resolution to the list of
+measured bodies.  The decision is part of `_tiled_cache_key`.  Explicit
+tuning variants name the knob themselves (`tuning_spec_with_knobs`), and while it
+is False it stays out of the tuning cache key and the config defaults
+fingerprint, so stored ids do not move.  Both engines carry the field; the fastKV
+register-P wrapper refuses it in both.  The measured scope and ratios are in
+[gfx950_exp2_fast_tiled_2d_ab_results.md](../gfx950/attention/gfx950_exp2_fast_tiled_2d_ab_results.md).
+
 **`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
 query-to-query bias to the scores (section 1 of the gfx950 attention
 [ALGORITHM](../gfx950/attention/ALGORITHM.md) gives the formula).  Enabled by

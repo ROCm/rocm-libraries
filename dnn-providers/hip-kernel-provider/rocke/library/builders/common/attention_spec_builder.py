@@ -19,6 +19,7 @@ from dataclasses import replace
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
     _has_score_bias,
+    _enable_2d_exp2_fast,
     _enable_combo_2d,
     _enable_early_v_schedule,
     _enable_fast_paged_kv_desc,
@@ -305,6 +306,7 @@ def _spec_gfx950_generic(problem: UnifiedAttentionProblem, arch: str):
         use_additive_bias=problem.use_additive_bias,
         causal_top_left=problem.causal_top_left,
         right_bound=problem.right_bound,
+        use_exp2_fast=_enable_2d_exp2_fast(problem, arch),
     )
     if _kau._d256_gfx950_fast(problem, arch):
         # D256 gfx950 bf16 prefill fast route -- pins the 32x32 transposed + FA3

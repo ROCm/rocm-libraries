@@ -187,6 +187,15 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
                  "emit additive bias");
         return false;
     }
+    /* The same for exp2_fast: this driver emits only the guarded exponential. */
+    if(spec->use_exp2_fast)
+    {
+        b->status = ROCKE_ERR_VALUE;
+        snprintf(b->err,
+                 ROCKE_ERR_MSG_CAP,
+                 "use_exp2_fast: the narrow/default tiled-2D driver does not emit exp2_fast");
+        return false;
+    }
     ctx->K_SLICED_RING = K_SLICED_RING;
     ctx->K_HBM_DIRECT = spec->use_k_hbm_direct;
     ctx->K_SLICED_LDSSEQ = spec->use_k_sliced_ldsseq;

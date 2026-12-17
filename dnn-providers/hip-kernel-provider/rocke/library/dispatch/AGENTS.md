@@ -258,6 +258,20 @@ stored in this tree. A downstream tuning store must drop its old
 defaults fingerprint already separates the old and new ids, and
 `lds_num_buffers` was untunable on gfx942 before, so no stored id names it.
 
+**gfx950 2D `use_exp2_fast`.** The default-off flag is left out of the defaults
+fingerprint and the explicit cache key while False (`DEFAULT_OFF_KERNEL_OPTIONS`
+in `common.py`), so no stored gfx950 2D `tuning_id` or `spec_hash` changes. Do not
+add another defaulted kernel field to that tuple without the same reason. The
+spec-selection layer (`_enable_2d_exp2_fast`) turns the flag on for the measured
+kernel bodies only (a grid test holds every knob-on resolution to the list of
+measured bodies, so a change to the tile, combo or register-P selectors it reads
+cannot move the flag onto an unmeasured body), so a launch for those bodies
+resolves a different kernel and a different `_tiled_cache_key` than before.
+Explicit tuning variants are knob-off
+unless the knob axis sets it, and no production stack does: a tuned pin or an
+explicit spec of a body the selector turns on keeps the guarded exponential and
+its id.
+
 **Tuning-id migration for gfx950 2D fp8 K and the zero-width KQ pad.** Two
 gfx950 2D changes touch stored ids; no such id is stored in this tree.
 

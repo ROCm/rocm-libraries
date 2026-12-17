@@ -2067,6 +2067,77 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_k_single_buffer = false;
         s->use_v_double_buffer = true;
         break;
+
+    /* --- idx124-140: use_exp2_fast on. Each row is an existing config with the knob
+     * on (the Python emitter's _EXP2_FAST_BASES, in the same order). */
+    case 124: /* 16x16, plain */
+        make_spec(0, s);
+        s->use_exp2_fast = true;
+        break;
+    case 125: /* 16x16, register-P */
+        make_spec(29, s);
+        s->use_exp2_fast = true;
+        break;
+    case 126: /* non-transposed 32x32 */
+        make_spec(83, s);
+        s->use_exp2_fast = true;
+        break;
+    case 127: /* transposed 32x32 */
+        make_spec(38, s);
+        s->use_exp2_fast = true;
+        break;
+    case 128: /* transposed 32x32, mask limit */
+        make_spec(43, s);
+        s->use_exp2_fast = true;
+        break;
+    case 129: /* transposed, grouped KV2 */
+        make_spec(48, s);
+        s->use_exp2_fast = true;
+        break;
+    case 130: /* transposed, sinks */
+        make_spec(55, s);
+        s->use_exp2_fast = true;
+        break;
+    case 131: /* D128 softmax-MFMA interleave */
+        make_spec(53, s);
+        s->use_exp2_fast = true;
+        break;
+    case 132: /* D256 mask phase split */
+        make_spec(85, s);
+        s->use_exp2_fast = true;
+        break;
+    case 133: /* transposed, ALiBi */
+        make_spec(78, s);
+        s->use_exp2_fast = true;
+        break;
+    case 134: /* QQ bias */
+        make_spec(15, s);
+        s->use_exp2_fast = true;
+        break;
+    case 135: /* transposed, additive bias */
+        make_spec(109, s);
+        s->use_exp2_fast = true;
+        break;
+    case 136: /* softcap, sinks, sliding window */
+        make_spec(94, s);
+        s->use_exp2_fast = true;
+        break;
+    case 137: /* sinks, LSE */
+        make_spec(64, s);
+        s->use_exp2_fast = true;
+        break;
+    case 138: /* sinks, sliding window, block size 64 */
+        make_spec(62, s);
+        s->use_exp2_fast = true;
+        break;
+    case 139: /* fp16 sinks, sliding window, interleave */
+        make_spec(60, s);
+        s->use_exp2_fast = true;
+        break;
+    case 140: /* ALiBi, LSE */
+        make_spec(67, s);
+        s->use_exp2_fast = true;
+        break;
     default:
         return -1;
     }
