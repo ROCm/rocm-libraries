@@ -961,12 +961,12 @@ TEST_F(ExtraBell, dense_to_sparse_block_dim_above_256)
     run_dense_to_bell_all_types(handle, cases);
 }
 
-// n + bd - 1 does not fit in int64_t: the analysis rejects the block dimension and leaves
-// ell_cols alone.
+// The buffer-size query must count one block row even though m + bd - 1 exceeds INT64_MAX.
+// Since n + bd - 1 also exceeds INT64_MAX, analysis rejects bd and ell_cols is still 0.
 TEST_F(ExtraBell, dense_to_sparse_block_dim_overflow_is_invalid_size)
 {
-    const int64_t m = 1, n = 2, ld = 2, bd = std::numeric_limits<int64_t>::max();
-    DevBuf<float> dA(static_cast<size_t>(n));
+    const int64_t m = 2, n = 2, ld = 2, bd = std::numeric_limits<int64_t>::max();
+    DevBuf<float> dA(static_cast<size_t>(m * ld));
     ASSERT_TRUE(dA.ptr);
     DnmatH mA;
     ASSERT_EQ(rocsparse_create_dnmat_descr(

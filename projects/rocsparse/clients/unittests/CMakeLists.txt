@@ -593,8 +593,8 @@ rocsparse_install_unit_test(rocsparse-unit-test-device)
 set(ROCSPARSE_UNIT_TEST_CI_LABELS quick standard comprehensive full)
 
 set_tests_properties(rocsparse-unit-test PROPERTIES LABELS "${ROCSPARSE_UNIT_TEST_CI_LABELS}")
-# A hanging kernel would hold up every device unit test after it. The binary
-# runs in under 30 s in CI; keep TIMEOUT in step with the installed entries below.
+# TIMEOUT bounds kernel hangs for the whole device binary. Allow extra time for
+# sanitizer builds and keep the timeout in sync with the installed entries below.
 set_tests_properties(rocsparse-unit-test-device PROPERTIES
   LABELS "gpu;${ROCSPARSE_UNIT_TEST_CI_LABELS}"
   TIMEOUT 600)
