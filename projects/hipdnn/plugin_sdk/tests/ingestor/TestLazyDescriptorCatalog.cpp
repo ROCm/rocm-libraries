@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <regex>
 #include <set>
@@ -21,7 +22,9 @@
 
 #include <hipdnn_data_sdk/logging/LogLevel.hpp>
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
+#include <hipdnn_data_sdk/utilities/RankingMetrics.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
+#include <hipdnn_plugin_sdk/heuristics/uhd/NativeScorerRegistry.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdParser.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
 #include <hipdnn_plugin_sdk/ingestor/LazyDescriptorCatalog.hpp>
@@ -91,6 +94,16 @@ DescriptorId uuid(const std::string& text)
 constexpr char ROLE_SECOND_PACK = 'b';
 constexpr char ROLE_SECOND_SCHEMA = 'c';
 constexpr char ROLE_EXTRA_KERNEL = 'f';
+constexpr char ROLE_PREDICTION = '0';
+
+/// `predict_engine` scorers resolve through uhd::NativeScorerRegistry, not the ScoreRegistry
+/// that ScopedSymbols fills.
+const std::string PREDICTION_SYMBOL = "lazycatalog.prediction";
+
+double predictionScore(const double* values, size_t count)
+{
+    return count == 0 ? 0.0 : values[0];
+}
 
 void removeDocumentOfType(Documents& documents, std::string_view suffix)
 {
@@ -214,8 +227,53 @@ size_t countLogsMentioning(const SharedLogRecorder& recorder, const std::string&
     }));
 }
 
-/// Every field the eager loader fills, including the ones stamped from where a file was found,
-/// which the descriptors' operator== leaves out.
+template <typename TValue>
+std::vector<std::string> keysOf(const std::map<std::string, TValue>& map)
+{
+    std::vector<std::string> keys;
+    keys.reserve(map.size());
+    for(const auto& entry : map)
+    {
+        keys.push_back(entry.first);
+    }
+    return keys;
+}
+
+/// The authored content operator== compares, plus every field the loader derives from the
+/// file's location or backfills from the role map that names the model.
+void expectSameHeuristic(const HeuristicDescriptor& lazy, const HeuristicDescriptor& eager)
+{
+    EXPECT_EQ(lazy, eager);
+    EXPECT_EQ(lazy.modelArtifactPath, eager.modelArtifactPath);
+    EXPECT_EQ(lazy.baseDir, eager.baseDir);
+    EXPECT_EQ(lazy.treeRoot, eager.treeRoot);
+    EXPECT_EQ(lazy.engineName, eager.engineName);
+    EXPECT_EQ(lazy.role, eager.role);
+    EXPECT_EQ(lazy.arch, eager.arch);
+}
+
+using ModelsByMetric = std::map<std::string, std::map<std::string, HeuristicDescriptor>>;
+
+/// Models by metric, then architecture key: the same keys at both levels, and each model
+/// compared as expectSameHeuristic compares it.
+void expectSameModels(const ModelsByMetric& lazy, const ModelsByMetric& eager)
+{
+    ASSERT_EQ(keysOf(lazy), keysOf(eager));
+    for(const auto& [metric, eagerByArch] : eager)
+    {
+        SCOPED_TRACE("metric '" + metric + "'");
+        const auto& lazyByArch = lazy.at(metric);
+        ASSERT_EQ(keysOf(lazyByArch), keysOf(eagerByArch));
+        for(const auto& [arch, eagerModel] : eagerByArch)
+        {
+            SCOPED_TRACE("arch '" + arch + "'");
+            expectSameHeuristic(lazyByArch.at(arch), eagerModel);
+        }
+    }
+}
+
+/// Every field the eager loader fills, including the ones stamped from where a file was found
+/// and the ones backfilled from the role map, which the descriptors' operator== leaves out.
 void expectSameSet(const DescriptorSet& lazy, const DescriptorSet& eager)
 {
     SCOPED_TRACE("engine " + eager.engine.name);
@@ -228,12 +286,18 @@ void expectSameSet(const DescriptorSet& lazy, const DescriptorSet& eager)
     EXPECT_EQ(lazy.unavailableHeuristicArches, eager.unavailableHeuristicArches);
     EXPECT_EQ(lazy.unavailableEnginePredictionArches, eager.unavailableEnginePredictionArches);
     EXPECT_EQ(engineSelectorDocument(lazy).dump(2), engineSelectorDocument(eager).dump(2));
+    {
+        SCOPED_TRACE("heuristicsByMetric");
+        expectSameModels(lazy.heuristicsByMetric, eager.heuristicsByMetric);
+    }
+    {
+        SCOPED_TRACE("enginePredictionsByMetric");
+        expectSameModels(lazy.enginePredictionsByMetric, eager.enginePredictionsByMetric);
+    }
     ASSERT_EQ(lazy.heuristic.has_value(), eager.heuristic.has_value());
     if(lazy.heuristic)
     {
-        EXPECT_EQ(*lazy.heuristic, *eager.heuristic);
-        EXPECT_EQ(lazy.heuristic->treeRoot, eager.heuristic->treeRoot);
-        EXPECT_EQ(lazy.heuristic->baseDir, eager.heuristic->baseDir);
+        expectSameHeuristic(*lazy.heuristic, *eager.heuristic);
     }
     const auto expectSameOrigins = [](const std::vector<KernelDescriptorPack>& lazyPacks,
                                       const std::vector<KernelDescriptorPack>& eagerPacks) {
@@ -262,10 +326,12 @@ void expectSameSet(const DescriptorSet& lazy, const DescriptorSet& eager)
         ASSERT_EQ(lazySlot.heuristic.has_value(), eagerSlot.heuristic.has_value());
         if(lazySlot.heuristic)
         {
-            EXPECT_EQ(*lazySlot.heuristic, *eagerSlot.heuristic);
-            EXPECT_EQ(lazySlot.heuristic->treeRoot, eagerSlot.heuristic->treeRoot);
+            expectSameHeuristic(*lazySlot.heuristic, *eagerSlot.heuristic);
         }
-        EXPECT_EQ(lazySlot.heuristicsByMetric, eagerSlot.heuristicsByMetric);
+        {
+            SCOPED_TRACE("heuristicsByMetric");
+            expectSameModels(lazySlot.heuristicsByMetric, eagerSlot.heuristicsByMetric);
+        }
         EXPECT_EQ(lazySlot.unavailableHeuristicArches, eagerSlot.unavailableHeuristicArches);
         expectSameOrigins(lazySlot.packs, eagerSlot.packs);
     }
@@ -1895,6 +1961,67 @@ TEST(TestLazyDescriptorCatalog, AUhdReferenceFailureDisablesOnlyItsRole)
             << recorder.getRecordedLogsAsString();
     }
     EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_ERROR, declineText("lazytest:uhd_disable")), 0u);
+    expectCompletionMatchesEager(catalog, {dir.path()});
+}
+
+/// Eager parity with every UHD role resolved: a ranker under `sort_kernel_catalog`, a
+/// `predict_engine` model under two architecture keys and a valid `predict_applicable_kernels`
+/// reference complete to the models, origins and role-map backfill the eager load gives them.
+TEST(TestLazyDescriptorCatalog, ValidUhdReferencesInEveryRoleCompleteToTheEagerModels)
+{
+    const ScopedSymbols symbols;
+    const hipdnn_plugin_sdk::uhd::ScopedNativeScorer prediction(PREDICTION_SYMBOL,
+                                                                &predictionScore);
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const ScopedDirectory dir(uniqueDirectory("uhd_roles"));
+    auto documents = makeSetDocuments('1', "lazytest:uhd_roles");
+    const auto rankerId = testUuid('1', ROLE_HEURISTIC);
+    const auto predictionId = testUuid('1', ROLE_PREDICTION);
+    auto predictionModel = documentOfType(documents, ".uhd.json");
+    predictionModel["id"] = predictionId;
+    predictionModel["name"] = "engine tflops";
+    predictionModel["native"] = {{"symbol", PREDICTION_SYMBOL}};
+    predictionModel["objective"] = std::string(hipdnn_data_sdk::utilities::objectiveOf(
+        *hipdnn_data_sdk::utilities::findRankingMetric("tflops")));
+    predictionModel["score"] = {{"metric", "tflops"}, {"calibrated", true}};
+    auto& ued = documentOfType(documents, ".ued.json");
+    ued["predict_engine"] = {{"gfx942", predictionId}, {"default", predictionId}};
+    ued["predict_applicable_kernels"] = {{"default", rankerId}};
+    documents.push_back({".uhd.json", std::move(predictionModel)});
+    writeDocuments(dir.path(), documents);
+
+    LazyCatalog catalog({dir.path()});
+    const auto completed = catalog.complete(engineIdOf("lazytest:uhd_roles"));
+
+    ASSERT_NE(completed, nullptr) << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_ERROR, ""), 0u) << recorder.getRecordedLogsAsString();
+    const auto& set = completed->set;
+    // Populated maps, so the parity below compares models rather than two empty maps.
+    ASSERT_EQ(keysOf(set.heuristicsByMetric), std::vector<std::string>{""});
+    ASSERT_EQ(keysOf(set.heuristicsByMetric.at("")), std::vector<std::string>{"default"});
+    const auto& ranker = set.heuristicsByMetric.at("").at("default");
+    EXPECT_EQ(toString(ranker.id), rankerId);
+    EXPECT_FALSE(ranker.baseDir.empty());
+    EXPECT_FALSE(ranker.treeRoot.empty());
+    // The role-map backfill is for `predict_engine` models only; a ranker carries none.
+    EXPECT_TRUE(ranker.role.empty());
+    EXPECT_TRUE(ranker.engineName.empty());
+    EXPECT_TRUE(ranker.arch.empty());
+    ASSERT_EQ(keysOf(set.enginePredictionsByMetric), std::vector<std::string>{"tflops"});
+    ASSERT_EQ(keysOf(set.enginePredictionsByMetric.at("tflops")),
+              (std::vector<std::string>{"default", "gfx942"}));
+    for(const auto& [arch, model] : set.enginePredictionsByMetric.at("tflops"))
+    {
+        EXPECT_EQ(toString(model.id), predictionId) << arch;
+        EXPECT_EQ(model.role, "predict_engine") << arch;
+        EXPECT_EQ(model.engineName, "lazytest:uhd_roles") << arch;
+        EXPECT_EQ(model.arch, arch);
+        EXPECT_FALSE(model.baseDir.empty()) << arch;
+    }
+    EXPECT_TRUE(set.unavailableHeuristicArches.empty());
+    EXPECT_TRUE(set.unavailableEnginePredictionArches.empty());
+    ASSERT_EQ(set.engine.predictApplicableKernels.count("default"), 1u);
+
     expectCompletionMatchesEager(catalog, {dir.path()});
 }
 
