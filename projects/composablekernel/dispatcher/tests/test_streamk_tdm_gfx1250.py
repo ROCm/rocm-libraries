@@ -246,8 +246,11 @@ class TestStreamKTdmGate(unittest.TestCase):
         for pipeline in SK_TDM_PIPELINES + ("comp_tdm_pc",):
             epi = tdm_pipeline_epilogue(pipeline)
             self.assertEqual(reason(pipeline, epi), "")
-            # Persistent: standard GEMM only.
+            # Persistent: standard and batched GEMM only.
             self.assertEqual(reason(pipeline, epi, persistent=True), "")
+            self.assertEqual(
+                reason(pipeline, epi, persistent=True, variant="batched"), ""
+            )
             self.assertIn(
                 "persistent kernel only for standard",
                 reason(pipeline, epi, persistent=True, variant="preshuffle"),

@@ -874,22 +874,23 @@ using CLayout = {ns_name}::CLayout;
     def _launch_function_batched(self, config: KernelConfig) -> str:
         """Generate launch function for batched GEMM.
 
-        Mirrors the Tile Engine batched_gemm instance
+        With ``trait.persistent`` off, mirrors the Tile Engine batched_gemm instance
         (gemm_instance_builder.py, kernel_name_prefix == "batched_gemm"):
           * takes ``ck_tile::BatchedGemmHostArgs`` (adds batch_count + per-batch
             strides on top of the single-problem args);
-          * uses the batched-specific ``TileGemmUniversalTraits`` (no persistent/
-            preshuffle/wave-group template tail);
+          * uses the short batched ``TileGemmUniversalTraits`` form, which ends at
+            TransposeC (a fixed vector width extends it);
           * builds ``ck_tile::BatchedGemmKernel`` and sizes the grid with the
             4-arg ``GridSize(M, N, k_batch, batch_count)``.
         Unlike the standard path there is no hot-loop TailHandler branch -- the
         batched kernel launches directly, matching Old-TE.
 
-        A persistent kernel (TDM pipelines only, see gfx1250_pipeline_reject_reason)
-        passes ``UsePersistentKernel`` through the traits, which the short form
-        leaves at its default, and launches on ``MaxOccupancyGridSize(stream)``: the
-        workgroups loop over tile x batch x K split. Non-persistent kernels are
-        unchanged.
+        The Tile Engine instance builder has no persistent batched kernel (it forces
+        persistent off for batched_gemm), so persistent batched kernels come only
+        from this path. ``UsePersistentKernel`` is passed through the traits and
+        the kernel launches on ``MaxOccupancyGridSize(stream)``; its workgroups
+        loop over tile x batch x K split. TDM pipelines additionally go through
+        gfx1250_pipeline_reject_reason.
         """
         traits_tail = self._vector_size_tails(config, short_traits=True)[1]
         if config.trait.persistent and not traits_tail:
