@@ -50,6 +50,10 @@ from ...Common.GlobalParameters import globalParameters
 from ...Common import isMxf4SubtilePath, persistentSpatialCluster, plsinBlockSchedTile
 from ...Common.Utilities import storeCachelineAlignEnabled
 from .SubtileScaleEmit import SCALE_SUBTILES_PER_GROUP
+from .FinalOrderCheck import EmittedFlow, checkFinalOrder
+from .FinalOrderRules import (
+    BarriersFollowReadDrain, ReadsRetireBeforeMfmas, ScaleFixOrder, ScalePrefetchPaths,
+)
 
 
 # ds_load_b128 reads 4 contiguous VGPRs.
@@ -7021,6 +7025,94 @@ class LogicalScheduler:
             raise OddScaleSchemeError("%s: %d of the %d scale reads placed for the next epoch are in the final order"
                                       % (where, counts["nextEpochReads"], len(nextEpoch)))
 
+    def _finalOrderRegions(self, module):
+        """({id(region module): label}, [fused-store arms not in module]) of the preloop, the loop and its exits.
+
+        The regions are the modules _emitLoop named.  The loop of a
+        fused-store arm (NGLL_C<n>_INIT, NLL_C<n>_FUSED) is woven with
+        hoisted instructions into a module of another name, and the arm's
+        store runs behind it ("<label> store"): _fusedExitArms has both.
+        """
+        from .InstructionPredicates import _isCodeModule
+        regions = {id(arm): (label if position == 0 else "%s store" % label)
+                   for label, modules in self._fusedExitArms.items() for position, arm in enumerate(modules)}
+        named = set()
+
+        def walk(container):
+            for item in container.items():
+                if _isCodeModule(item):
+                    named.add(id(item))
+                    if id(item) not in regions and getattr(item, "name", None) in self._regionLabels:
+                        regions[id(item)] = item.name
+                    walk(item)
+
+        walk(module)
+        missing = sorted(label for label, modules in self._fusedExitArms.items() if any(id(arm) not in named for arm in modules))
+        return regions, missing
+
+    def _checkFinalOrder(self, writer, mainloop, module, nextEpochReads):
+        """Hold the preloop, the loop and every exit to the final-order rules (FinalOrderRules), in one walk.
+
+        module is what is emitted, after the last pass that moves or drops
+        an instruction (the pad of the scale fix-ups included).  The walk
+        covers what is in module, the fused-store arms included.  The tail
+        loop is emitted behind it (emitTailLoop) with registers of its own;
+        ScalePrefetchPaths covers it by the rule that no path leaves module
+        with a read in flight.
+
+        Which rules a kernel is held to:
+          - every subtile kernel: ReadsRetireBeforeMfmas;
+          - group-read scales (odd MIWaveTile): ScaleFixOrder;
+          - a kernel that prefetches entry scales, even or odd:
+            ScalePrefetchPaths, with nextEpochReads (the reads _emitLoop
+            placed in a body for the epoch after it);
+          - half-disjoint: BarriersFollowReadDrain.
+              remove_unnecessary_wait_lr_sync drops an opener's drain on the
+              strength of where the opener is placed; this holds the
+              placement to it for every tensor, scales included.
+
+        Returns the counts of checkFinalOrder.
+        """
+        from .SubtileScaleEmit import OddScaleSchemeError
+        kernelName = getattr(writer.states, "kernelName", "")
+        regions, missing = self._finalOrderRegions(module)
+        if missing and not (self.halfDisjoint and self._entry_scales_qualify()):
+            # Every rule goes by what is in module: an arm that is somewhere else would not be held to any.
+            raise RuntimeError("%s: final order: the fused-store arms %s are not part of the loop and its exits"
+                               % (kernelName, ", ".join(missing)))
+        selectors = set()
+        rules = [ReadsRetireBeforeMfmas(requireIn="MAINLOOP_C" if self._mainLoopBodies(mainloop) else None)]
+        if self.config.scaleGroupReadTensors:
+            scaleInfo = self._emitter.tileInfoMap
+            selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
+            rules.append(ScaleFixOrder(selectors, spacing=not writer.states.archCaps.get("HasWmmaArbStallBit", False),
+                                       suffix=" (final order)"))
+        if self.halfDisjoint and self._entry_scales_qualify():
+            where = "%s: %s" % (kernelName, ScalePrefetchPaths.where)
+            # The four-deep tail is another schedule, with registers of its own primed by a
+            # separate read pass (_build_tail_merged); the reads it places are not the ones
+            # handed over here, so its bodies cannot be held to the next-epoch rule.
+            # TODO: support the four-deep tail for MXFP8 and for odd wave tiles. Today it is
+            # built only for MXFP4 MT256x256 (plsinBlockSchedTile), which never prefetches
+            # entry scales this way, so the two cannot meet. Extending the tail to MXFP8 or
+            # to an odd MIWaveTile needs ScalePrefetchPaths to follow the tail's bodies (its
+            # primed registers and the reads its own scheduler places) before this refusal goes.
+            if self._tail_merged_scheduler is not None:
+                raise OddScaleSchemeError(
+                    "%s: the kernel prefetches entry scales and has a four-deep tail, whose bodies this check does not walk" % where)
+            if missing:
+                raise OddScaleSchemeError("%s: the fused-store arms %s are not part of the loop and its exits" % (where, ", ".join(missing)))
+            rules.append(ScalePrefetchPaths(selectors, {id(read) for read in nextEpochReads}))
+        if self.halfDisjoint:
+            rules.append(BarriersFollowReadDrain(within="MAINLOOP_C"))
+        counts = checkFinalOrder(EmittedFlow(module, regions), rules, kernel=kernelName)
+        # A pass that rebuilt the reads would leave the next-epoch rule with nothing to look at.
+        found = counts.get(ScalePrefetchPaths.name)
+        if found is not None and found["nextEpochReads"] != len(nextEpochReads):
+            raise OddScaleSchemeError("%s: %s: %d of the %d scale reads placed for the next epoch are in the final order"
+                                      % (kernelName, ScalePrefetchPaths.where, found["nextEpochReads"], len(nextEpochReads)))
+        return counts
+
     def _followsLoopTail(self, label) -> bool:
         """The NGLL copies the exit from the loop's last body runs."""
         ngll = f"NGLL_C{self.unroll_factor - 1}"
@@ -9449,6 +9541,8 @@ class LogicalScheduler:
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
         self._holdScaleFixesInFinalOrder(writer, (mainloop, module))
+        # The one check of the final order, next to the checks it replaces.
+        self._checkFinalOrder(writer, mainloop, module, list(self._nextEpochScaleReads))
         self._checkScalePrefetchPaths(writer, module)
         from .ScheduleChecks import (
             checkBarriersFollowLocalReadDrain, checkLocalReadsRetireBeforeMfmas,

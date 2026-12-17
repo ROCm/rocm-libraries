@@ -2240,17 +2240,30 @@ def _hazard_distances(src):
     (_ODD_M7_2W, _DU256),
 ])
 def test_no_scale_fix_directly_ahead_of_its_mfma_in_a_kernel(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi, over):
-    """The emitted kernel has no fix-up within two instructions of an MFMA that reads it; without the pass it has."""
+    """The emitted kernel has no fix-up within two instructions of an MFMA that reads it; without the pass it has,
+    and the final-order check (FinalOrderRules.ScaleFixOrder) refuses it."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
     import tensilelite.Components.Subtile.WaitAluInsertion as WAI
     src = _emit(gfx950_iim, assembler, mi, **over)
     assert _hazard_distances(src) == []
     monkeypatch.setattr(WAI, "insertScaleFixMfmaWait", lambda module, selectorVgprs: module)
-    plain = _emit(gfx950_iim, assembler, mi, **over)
+    # what the generator emits without the pass: the distance rule switched off as well
+    rule = LS.ScaleFixOrder
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(LS, "ScaleFixOrder", lambda selectors, spacing=False, suffix="": rule(selectors, spacing=False, suffix=suffix))
+        plain = _emit(gfx950_iim, assembler, mi, **over)
     marker = WAI.SCALE_FIX_MFMA_WAIT_COMMENT
     kept = [l for l in src.splitlines() if marker not in l]
     assert kept == plain.splitlines(), "the pass only adds s_nop lines"
-    assert (len(kept) != len(src.splitlines())) == bool(_hazard_distances(plain))
+    hazards = bool(_hazard_distances(plain))
+    assert (len(kept) != len(src.splitlines())) == hazards
+    # with the rule, a kernel the pass would have padded does not generate
+    if hazards:
+        with pytest.raises(SSE.OddScaleSchemeError, match=r"Cijk_\S+: \w+ \(final order\): an MFMA reads v\d+ with [01] instruction\(s\) "
+                                                         r"between it and the register's scale fix-up; a VALU write needs 2"):
+            _emit(gfx950_iim, assembler, mi, **over)
+    else:
+        _emit(gfx950_iim, assembler, mi, **over)
 
 
 @_BOTH_PATHS
