@@ -2127,8 +2127,11 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             const auto startOffset = static_cast<size_t>(
                 detail::tieKey(request.seed ^ 0x9e3779b97f4a7c15ULL, index) % anchorCount);
             std::vector<bool> exhausted(anchorCount, false);
+            const size_t totalBudget = neighbourhoodQuota * 20;
+            size_t attemptsUsed = 0;
 
-            for(size_t offset = 0; offset < anchorCount && drawnNearby < neighbourhoodQuota;
+            for(size_t offset = 0; offset < anchorCount && drawnNearby < neighbourhoodQuota
+                                   && attemptsUsed < totalBudget;
                 ++offset)
             {
                 const size_t slot = (startOffset + offset) % anchorCount;
@@ -2137,10 +2140,11 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 {
                     continue;
                 }
-                const size_t attempts = target * 20;
+                const size_t attempts = std::min(target * 20, totalBudget - attemptsUsed);
                 size_t admittedForAnchor = 0;
                 for(size_t attempt = 0; attempt < attempts && admittedForAnchor < target; ++attempt)
                 {
+                    ++attemptsUsed;
                     const auto moved
                         = detail::perturbWithinNeighbourhood(metadata, anchored[slot], rng);
                     if(judge(moved) == Verdict::ADMITTED)
@@ -2157,7 +2161,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 }
             }
 
-            if(drawnNearby < neighbourhoodQuota)
+            if(drawnNearby < neighbourhoodQuota && attemptsUsed < totalBudget)
             {
                 std::vector<size_t> active;
                 active.reserve(anchorCount);
@@ -2169,8 +2173,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                         active.push_back(slot);
                     }
                 }
-                const size_t remaining = neighbourhoodQuota - drawnNearby;
-                const size_t spillAttempts = active.empty() ? 0 : remaining * 20;
+                const size_t spillAttempts = active.empty() ? 0 : (totalBudget - attemptsUsed);
                 for(size_t attempt = 0; attempt < spillAttempts && drawnNearby < neighbourhoodQuota;
                     ++attempt)
                 {

@@ -529,7 +529,7 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             {
                 continue;
             }
-            auto existing
+            const auto existing
                 = std::find_if(focusDivisors.begin(),
                                focusDivisors.end(),
                                [i](const FocusDivisorGroup& g) { return g.freeIndex == i; });
@@ -587,15 +587,22 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                     continue;
                 }
                 int64_t effectiveStep = dimension.step;
+                bool overflowed = false;
                 for(const auto& divisorName : group.divisors)
                 {
                     const auto divisor = detail::integerAt(point, divisorName);
                     if(divisor.has_value() && *divisor > 1)
                     {
-                        effectiveStep = detail::safeLcm(effectiveStep, *divisor);
+                        const auto nextStep = detail::safeLcm(effectiveStep, *divisor);
+                        if(!nextStep.has_value())
+                        {
+                            overflowed = true;
+                            break;
+                        }
+                        effectiveStep = *nextStep;
                     }
                 }
-                if(effectiveStep <= dimension.step)
+                if(overflowed || effectiveStep <= 1)
                 {
                     continue;
                 }
@@ -813,6 +820,7 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             }
             lane.fresh.push_back(std::move(point));
         }
+        report();
         return found.stats.distinct;
     };
 
