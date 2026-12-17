@@ -110,8 +110,9 @@ directory and bind it to the active editable installation.
 ```
 cd rocm-libraries/projects/hipblaslt/tensilelite
 
-# install TensileLite and the build task runner in the active environment
-python -m pip install -e . invoke
+# install build prerequisites and TensileLite in the active environment
+python -m pip install -r requirements.txt
+python -m pip install -e .
 
 # install rocisa as an editable package (once after cloning, or after pyproject.toml changes)
 invoke rocisa
@@ -121,7 +122,7 @@ invoke build-client
 invoke configure-client --build-dir build_tmp
 
 # run an individual test directly — no wrapper script needed
-python -m tensilelite run tensilelite/Tests/common/exception/<test>.yaml tensile-out
+python -m tensilelite run tensilelite/Tests/common/exception/f16_cf32_nan.yaml tensile-out
 ```
 
 To use another ROCm installation, set `ROCM_PATH` before building and binding
@@ -170,7 +171,8 @@ running a test. Be sure to pass the hipBLASLt project root when configuring.
 cd rocm-libraries/projects/hipblaslt/tensilelite
 
 # install TensileLite and rocisa (once after cloning)
-python -m pip install -e . invoke
+python -m pip install -r requirements.txt
+python -m pip install -e .
 invoke rocisa
 
 # configure in a custom directory (e.g., my-custom-build)
@@ -182,7 +184,7 @@ cmake --build my-custom-build --parallel
 # bind the custom client and run a test
 python -m tensilelite_configure_client \
   --client "$PWD/my-custom-build/tensilelite/client/tensilelite-client"
-python -m tensilelite run tensilelite/Tests/pre_checkin/<test>.yaml tensile-out
+python -m tensilelite run tensilelite/Tests/common/exception/f16_cf32_nan.yaml tensile-out
 ```
 
 **4. Build with tox (Custom Build Args)**
@@ -254,6 +256,10 @@ checkout), then replace the old command, keeping its arguments:
 `TensileGetPath` has no replacement. For bundled resources in Python, use
 `importlib.resources` instead of depending on the package's filesystem layout.
 These changes do not affect the separate ROCm/Tensile package.
+
+For a new Slurm deployment, supply your cluster's Dockerfile with
+`--benchmark-parameters 'SLURM.DOCKER.DockerBuildFile="/path/to/Dockerfile"'`.
+The installed package does not ship a Dockerfile.
 
 For generator commands, `python -m tensilelite <command>` is equivalent to the
 installed launcher. If you used `--prebuilt-client`, bind the executable with

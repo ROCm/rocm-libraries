@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import shutil
 import subprocess
 import sys
 
-from datetime import date
 from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
-from typing import List
+from typing import TYPE_CHECKING, List
+
+if TYPE_CHECKING:
+    from _tensilelite_client_binding import Installation
 
 logger = logging.getLogger("GEKO")
 
@@ -32,6 +35,9 @@ def _rocm_subprocess_env() -> dict[str, str]:
     """Return env with ROCm tools on PATH for invoke and TensileLite."""
     env = os.environ.copy()
     rocm = env.get("ROCM_PATH", "/opt/rocm")
+    if "ROCM_PATH" in env and rocm.strip():
+        # Invoke runs from the TensileLite source directory, not the caller's cwd.
+        rocm = str(Path(rocm).expanduser().absolute())
     env["ROCM_PATH"] = rocm
     rocm_bins = [str(Path(rocm) / subdir) for subdir in ("bin", "hip/bin", "llvm/bin")]
     path = env.get("PATH", "").split(os.pathsep)
@@ -68,12 +74,49 @@ def run_silent_command(
         raise ValueError(err)
 
 
+def require_tensilelite_checkout(hipblaslt_path: str | Path) -> Installation:
+    """Verify that this interpreter uses TensileLite from the selected checkout."""
+    root = Path(hipblaslt_path).resolve() / "tensilelite"
+    hint = f"Install it before starting GEKO: {sys.executable} -m pip install -e \"{root}\""
+    try:
+        from _tensilelite_client_binding import ClientBindingError, current_installation
+    except ImportError as exc:
+        raise ImportError(f"TensileLite must be installed. {hint}") from exc
+
+    try:
+        installation = current_installation()
+        if not installation.editable or installation.source_root != root:
+            raise ImportError(
+                f"GEKO is using TensileLite at {installation.package_dir}, "
+                f"but the selected hipBLASLt checkout is {root.parent}. {hint}"
+            )
+        return installation
+    except ClientBindingError as exc:
+        raise ImportError(f"Cannot identify the active TensileLite installation. {exc} {hint}") from exc
+
+
+def _client_build_key(
+    source_revision: str | None, gpu_targets: str | None, rocm_env: dict[str, str]
+) -> str | None:
+    if source_revision is None or not gpu_targets or not rocm_env["ROCM_PATH"].strip():
+        # An unknown source or auto-detected GPU may change on the next run.
+        return None
+    root = Path(rocm_env["ROCM_PATH"]).expanduser().resolve()
+    try:
+        version = (root / ".info" / "version").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    if not version:
+        return None
+    return json.dumps([source_revision, str(root), version, gpu_targets])
+
+
 def build_tensilelite_client(
     hipblaslt_path: str | Path,
     build_dir: str | Path | None = None,
     gpu_targets: str | None = None,
 ) -> Path:
-    """Install TensileLite, then build or reuse and bind its native client.
+    """Build or reuse and bind the native client for the installed checkout.
 
     Args:
         hipblaslt_path (str | Path): Path to hipBLASLt installation directory.
@@ -86,49 +129,8 @@ def build_tensilelite_client(
 
     Raises:
         FileNotFoundError: If hipblaslt_path does not exist.
+        ImportError: If the selected checkout is not installed in this interpreter.
     """
-
-    def get_git_revision_hash(path: str | Path) -> str:
-        try:
-            git_dir = Path(path).resolve() / ".git"
-
-            with (git_dir / "HEAD").open("r") as head:
-                line = head.readline().strip()
-
-            # Detached HEAD: the file holds the hash itself, not a ref.
-            if not line.startswith("ref:"):
-                return line
-
-            ref = line.split(" ")[-1].strip()
-
-            loose = git_dir / ref
-            if loose.is_file():
-                with loose.open("r") as git_hash:
-                    return git_hash.readline().strip()
-
-            # Packed refs: `git gc`/`git clone` moves refs out of .git/refs into
-            # .git/packed-refs, where the loose file no longer exists. Reading
-            # only loose refs made this fall back to today's date, which is then
-            # used as the tensilelite client cache key -- so a same-day hipBLASLt
-            # rebuild silently reused a stale client.
-            packed = git_dir / "packed-refs"
-            if packed.is_file():
-                with packed.open("r") as f:
-                    for entry in f:
-                        entry = entry.strip()
-                        if not entry or entry.startswith(("#", "^")):
-                            continue
-                        sha, _, name = entry.partition(" ")
-                        if name.strip() == ref:
-                            return sha
-
-            raise FileNotFoundError(f"no loose or packed ref for '{ref}'")
-
-        except OSError:
-            logger.warning("Error while retrieving repository information, using current date instead of commit hash")
-
-        return str(date.today())
-
     hipblaslt_path = Path(hipblaslt_path).resolve()
 
     if not hipblaslt_path.is_dir():
@@ -136,12 +138,6 @@ def build_tensilelite_client(
 
     tensilelite_path = hipblaslt_path / "tensilelite"
     default_build_dir = tensilelite_path / "build_tmp"
-
-    current_hash = get_git_revision_hash(hipblaslt_path.parent.parent)
-    logger.debug(
-        f"Client build context: hipblaslt_path={hipblaslt_path} tensilelite_path={tensilelite_path} "
-        f"default_build_dir={default_build_dir}"
-    )
 
     if build_dir is None:
         build_dir = default_build_dir
@@ -154,21 +150,7 @@ def build_tensilelite_client(
             "(hipBLASLt/tensilelite/requirements.txt) or: pip install invoke"
         )
 
-    # build-client imports tensilelite.GpuArch, which needs installed metadata.
-    # The editable install has no ROCm identity and uses the caller's environment.
-    run_silent_command(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--no-build-isolation",
-            "--no-deps",
-            "--editable",
-            str(tensilelite_path),
-        ],
-        env=os.environ.copy(),
-    )
+    installation = require_tensilelite_checkout(hipblaslt_path)
     invoke_command = [sys.executable, "-m", "invoke"]
     rocm_env = _rocm_subprocess_env()
     client_path = Path(
@@ -179,44 +161,39 @@ def build_tensilelite_client(
             text=True,
         ).strip()
     )
-    hash_file_path = build_dir / "hash.txt"
+    key_path = build_dir / "hash.txt"
+    build_key = _client_build_key(installation.source_revision, gpu_targets, rocm_env)
+    bind = [
+        sys.executable,
+        "-m",
+        "tensilelite_configure_client",
+        "--ensure-client",
+        str(client_path),
+    ]
+    try:
+        cached_key = key_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        cached_key = None
+    if build_key is not None and build_key == cached_key and client_path.is_file():
+        try:
+            run_silent_command(bind, env=rocm_env)
+        except ValueError as exc:
+            logger.warning("Cached TensileLite client failed validation; rebuilding: %s", exc)
+        else:
+            return client_path
 
-    build = True
-    client_exists = client_path.is_file()
-    hash_exists = hash_file_path.is_file()
-    hash_matches = hash_exists and open(hash_file_path).read().strip() == current_hash
-    logger.debug(
-        f"Client cache state: build_dir={build_dir} client_exists={client_exists} "
-        f"hash_exists={hash_exists} hash_matches={hash_matches}"
-    )
-    if client_exists and hash_exists and hash_matches:
-        build = False
-
-    if build:
-        shutil.rmtree(build_dir, ignore_errors=True)
-
-        logger.info(f"Building tensilelite client in '{build_dir}'")
-        cmd = [*invoke_command, "build-client", "--build-dir", str(build_dir)]
-        if gpu_targets:
-            cmd.extend(["--gpu-targets", gpu_targets])
-        run_silent_command(cmd, cwd=tensilelite_path, env=rocm_env)
-
-        Path(hash_file_path).parent.mkdir(parents=True, exist_ok=True)
-        with open(hash_file_path, "w") as f:
-            f.write(current_hash)
-    else:
-        logger.debug(f"Skipping TensileLite client build, using cached binary at '{client_path}'")
-
-    run_silent_command(
-        [
-            sys.executable,
-            "-m",
-            "tensilelite_configure_client",
-            "--ensure-client",
-            str(client_path),
-        ],
-        env=rocm_env,
-    )
+    key_path.unlink(missing_ok=True)
+    if build_dir.exists():
+        # CMake may retain compiler and ROCm paths from a different cache key.
+        shutil.rmtree(build_dir)
+    logger.info("Building TensileLite client in '%s'", build_dir)
+    cmd = [*invoke_command, "build-client", "--build-dir", str(build_dir)]
+    if gpu_targets:
+        cmd.extend(["--gpu-targets", gpu_targets])
+    run_silent_command(cmd, cwd=tensilelite_path, env=rocm_env)
+    run_silent_command(bind, env=rocm_env)
+    if build_key is not None:
+        key_path.write_text(build_key, encoding="utf-8")
     return client_path
 
 

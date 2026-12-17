@@ -269,9 +269,11 @@ python -m pip install -r requirements-dev.txt
 python -m pip install --no-build-isolation --no-deps -e .
 ```
 
-Use the same Python environment for GEKO and TensileLite, with both built from
-the chosen hipBLASLt checkout. The checkout path passed to GEKO selects its
-build inputs; it does not change Python's import path.
+Install TensileLite and rocisa from the chosen checkout before starting GEKO,
+using the same Python environment that runs GEKO. The checkout path selects
+the native build inputs; GEKO checks that it matches the editable TensileLite
+installation. Use a separate environment for each checkout you tune, or
+reinstall both packages before switching checkouts.
 
 ### 4. Install GEKO Framework
 

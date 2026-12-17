@@ -18,7 +18,7 @@ from geko.config_generator.fork_param_generator import generate_fork_params
 from geko.config_generator.mi_designer import MIDesign
 from geko.config_generator.output_writer import EntityOutputWriter
 from geko.config_generator.shared_utils import ConfigEntry
-from geko.utils import build_tensilelite_client
+from geko.utils import build_tensilelite_client, require_tensilelite_checkout
 
 logger = logging.getLogger("GEKO")
 
@@ -59,10 +59,10 @@ def run(
     client_path = None
     if write_shell_scripts:
         client_path = build_tensilelite_client(
-            hipblaslt_path, 
-            config.get("BUILD_DIR", None), 
-            gpu_targets=_client_gpu_target(config)
+            hipblaslt_path, config.get("BUILD_DIR"), gpu_targets=_client_gpu_target(config)
         )
+    else:
+        require_tensilelite_checkout(hipblaslt_path)
 
     for gp in config["GemmProblems"]:
         _config = copy.deepcopy(config)

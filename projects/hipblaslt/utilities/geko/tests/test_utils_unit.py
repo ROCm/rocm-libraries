@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,15 +33,19 @@ def test_run_silent_command_raises_on_nonzero(monkeypatch: pytest.MonkeyPatch) -
         utils.run_silent_command(["x"])
 
 
-def test_rocm_subprocess_env_adds_rocm_bins_to_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ROCM_PATH", "/opt/rocm-custom")
-    monkeypatch.setenv("PATH", "/usr/bin")
+def test_rocm_subprocess_env_adds_rocm_bins_to_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    root = tmp_path / "rocm-custom"
+    original_bin = str(Path("/usr/bin"))
+    monkeypatch.setenv("ROCM_PATH", str(root))
+    monkeypatch.setenv("PATH", original_bin)
 
     env = utils._rocm_subprocess_env()
 
-    assert env["ROCM_PATH"] == "/opt/rocm-custom"
-    assert env["PATH"].startswith("/opt/rocm-custom/bin:/opt/rocm-custom/hip/bin:/opt/rocm-custom/llvm/bin")
-    assert "/usr/bin" in env["PATH"]
+    assert env["ROCM_PATH"] == str(root)
+    assert env["PATH"].split(os.pathsep) == [
+        *(str(root / entry) for entry in ("bin", "hip/bin", "llvm/bin")),
+        original_bin,
+    ]
 
 
 def test_rocm_subprocess_env_defaults_rocm_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -47,7 +54,13 @@ def test_rocm_subprocess_env_defaults_rocm_path(monkeypatch: pytest.MonkeyPatch)
     env = utils._rocm_subprocess_env()
 
     assert env["ROCM_PATH"] == "/opt/rocm"
-    assert "/opt/rocm/bin" in env["PATH"]
+    assert str(Path("/opt/rocm") / "bin") in env["PATH"].split(os.pathsep)
+
+
+def test_rocm_subprocess_env_resolves_relative_root_before_changing_cwd(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ROCM_PATH", "custom")
+    assert utils._rocm_subprocess_env()["ROCM_PATH"] == str(tmp_path / "custom")
 
 
 def test_run_silent_command_uses_rocm_env_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,6 +126,28 @@ def test_build_tensilelite_client_missing_hip_path_raises(tmp_path: Path) -> Non
         utils.build_tensilelite_client(tmp_path / "missing")
 
 
+def test_require_tensilelite_checkout_needs_installed_package(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "_tensilelite_client_binding", None)
+    with pytest.raises(ImportError, match="pip install -e") as exc:
+        utils.require_tensilelite_checkout(tmp_path)
+    assert str(tmp_path / "tensilelite") in str(exc.value)
+
+
+@pytest.mark.parametrize("editable,other_checkout", [(True, False), (True, True), (False, False)])
+def test_require_tensilelite_checkout_checks_package_identity(monkeypatch, tmp_path, editable, other_checkout):
+    root = tmp_path / "tensilelite"
+    actual = tmp_path / "other" / "tensilelite" if other_checkout else root
+    installation = SimpleNamespace(editable=editable, source_root=actual, package_dir=actual / "tensilelite")
+    binding = SimpleNamespace(ClientBindingError=RuntimeError, current_installation=lambda: installation)
+    monkeypatch.setitem(sys.modules, "_tensilelite_client_binding", binding)
+
+    if editable and not other_checkout:
+        assert utils.require_tensilelite_checkout(tmp_path) is installation
+    else:
+        with pytest.raises(ImportError, match="selected hipBLASLt checkout"):
+            utils.require_tensilelite_checkout(tmp_path)
+
+
 def test_build_tensilelite_client_raises_without_invoke(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     hip = tmp_path / "hip"
     (hip / "tensilelite").mkdir(parents=True)
@@ -125,7 +160,7 @@ def test_build_tensilelite_client_raises_without_invoke(monkeypatch: pytest.Monk
 
 
 @pytest.fixture(params=["tensilelite-client", "tensilelite-client.exe"])
-def client_filename(request, monkeypatch: pytest.MonkeyPatch):
+def client_filename(request, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Model the path returned by the checkout's Linux and Windows build tasks."""
     name = request.param
 
@@ -137,6 +172,13 @@ def client_filename(request, monkeypatch: pytest.MonkeyPatch):
         return str(Path(cmd[-1]) / "tensilelite" / "client" / name) + "\n"
 
     monkeypatch.setattr(utils.subprocess, "check_output", _client_path)
+    monkeypatch.setattr(
+        utils, "require_tensilelite_checkout", lambda _: SimpleNamespace(source_revision="revision")
+    )
+    rocm = tmp_path / "rocm"
+    (rocm / ".info").mkdir(parents=True)
+    (rocm / ".info" / "version").write_text("1")
+    monkeypatch.setenv("ROCM_PATH", str(rocm))
     return name
 
 
@@ -153,7 +195,6 @@ def test_build_tensilelite_client_build_and_cached_paths(
     client.parent.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setattr(utils, "find_spec", lambda _n: object())
-    monkeypatch.delenv("ROCM_PATH", raising=False)
 
     calls = []
 
@@ -167,23 +208,15 @@ def test_build_tensilelite_client_build_and_cached_paths(
 
     monkeypatch.setattr(utils, "run_silent_command", _fake_run)
 
-    out1 = utils.build_tensilelite_client(hip, build_dir=build_dir)
+    out1 = utils.build_tensilelite_client(hip, build_dir=build_dir, gpu_targets="gfx942")
     assert out1 == client
     assert hash_file.is_file()
 
-    out2 = utils.build_tensilelite_client(hip, build_dir=build_dir)
+    out2 = utils.build_tensilelite_client(hip, build_dir=build_dir, gpu_targets="gfx942")
     assert out2 == client
-    install = [
-        utils.sys.executable,
-        "-m",
-        "pip",
-        "install",
-        "--no-build-isolation",
-        "--no-deps",
-        "--editable",
-        str(tensile),
+    build = [
+        sys.executable, "-m", "invoke", "build-client", "--build-dir", str(build_dir), "--gpu-targets", "gfx942"
     ]
-    build = [utils.sys.executable, "-m", "invoke", "build-client", "--build-dir", str(build_dir)]
     bind = [
         utils.sys.executable,
         "-m",
@@ -191,11 +224,84 @@ def test_build_tensilelite_client_build_and_cached_paths(
         "--ensure-client",
         str(client),
     ]
-    assert [cmd for cmd, _, _ in calls] == [install, build, bind, install, bind]
-    assert calls[1][1] == tensile
-    assert calls[0][2] == calls[3][2] == dict(utils.os.environ)
-    assert calls[1][2] == calls[2][2] == calls[4][2]
-    assert calls[1][2]["ROCM_PATH"]
+    assert [cmd for cmd, _, _ in calls] == [build, bind, bind]
+    assert calls[0][1] == tensile
+    assert calls[0][2] == calls[1][2] == calls[2][2]
+    assert calls[0][2]["ROCM_PATH"]
+
+
+@pytest.mark.parametrize("change", ["revision", "unknown revision", "target", "ROCm root", "ROCm version"])
+def test_client_cache_rebuilds_after_build_inputs_change(monkeypatch, tmp_path, client_filename, change):
+    hip = tmp_path / "hip"
+    (hip / "tensilelite").mkdir(parents=True)
+    build = tmp_path / "build"
+    client = build / "tensilelite" / "client" / client_filename
+    installation = SimpleNamespace(source_revision="rev1")
+    monkeypatch.setattr(utils, "require_tensilelite_checkout", lambda _: installation)
+    monkeypatch.setattr(utils, "find_spec", lambda _: object())
+
+    builds = []
+
+    def run(cmd, **_):
+        if cmd[2:4] == ["invoke", "build-client"]:
+            builds.append(cmd)
+            client.parent.mkdir(parents=True)
+            client.touch()
+
+    monkeypatch.setattr(utils, "run_silent_command", run)
+    utils.build_tensilelite_client(hip, build, "gfx942")
+
+    target = "gfx942"
+    if change == "revision":
+        installation.source_revision = "rev2"
+    elif change == "unknown revision":
+        installation.source_revision = None
+    elif change == "target":
+        target = "gfx950"
+    elif change == "ROCm root":
+        new_root = tmp_path / "new-rocm"
+        (new_root / ".info").mkdir(parents=True)
+        (new_root / ".info" / "version").write_text("1")
+        monkeypatch.setenv("ROCM_PATH", str(new_root))
+    else:
+        (Path(os.environ["ROCM_PATH"]) / ".info" / "version").write_text("2")
+
+    utils.build_tensilelite_client(hip, build, target)
+    assert len(builds) == 2
+    assert (build / "hash.txt").is_file() == (change != "unknown revision")
+
+
+def test_client_cache_invalidated_until_binding_succeeds(monkeypatch, tmp_path, client_filename):
+    hip = tmp_path / "hip"
+    (hip / "tensilelite").mkdir(parents=True)
+    build = tmp_path / "build"
+    client = build / "tensilelite" / "client" / client_filename
+    monkeypatch.setattr(utils, "find_spec", lambda _: object())
+    calls = []
+    fail_binding = False
+
+    def run(cmd, **_):
+        if cmd[2:4] == ["invoke", "build-client"]:
+            calls.append("build")
+            client.parent.mkdir(parents=True)
+            client.touch()
+        else:
+            calls.append("bind")
+            if fail_binding:
+                raise ValueError("invalid client")
+
+    monkeypatch.setattr(utils, "run_silent_command", run)
+    utils.build_tensilelite_client(hip, build, "gfx942")
+    fail_binding = True
+    with pytest.raises(ValueError, match="invalid client"):
+        utils.build_tensilelite_client(hip, build, "gfx942")
+    assert calls == ["build", "bind", "bind", "build", "bind"]
+    assert not (build / "hash.txt").exists()
+
+    fail_binding = False
+    utils.build_tensilelite_client(hip, build, "gfx942")
+    assert calls[-2:] == ["build", "bind"]
+    assert (build / "hash.txt").is_file()
 
 
 def test_build_tensilelite_client_passes_gpu_targets(
@@ -251,3 +357,4 @@ def test_build_tensilelite_client_omits_gpu_targets_when_not_given(
     utils.build_tensilelite_client(hip, build_dir=build_dir)
 
     assert "--gpu-targets" not in captured["cmd"]
+    assert not (build_dir / "hash.txt").exists()

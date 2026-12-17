@@ -196,6 +196,8 @@ def test_post_processors_and_optimization_profiles(monkeypatch: pytest.MonkeyPat
 def test_config_generator_orchestrators(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     real_run_per_gemm_type = cg._run_per_gemm_type
     monkeypatch.setattr(cg, "build_tensilelite_client", lambda *_a, **_k: tmp_path / "client")
+    checked = []
+    monkeypatch.setattr(cg, "require_tensilelite_checkout", checked.append)
 
     gt = GemmType.from_tensilelite("N", "N", "H", "H", "S")
     gp0 = type("GP", (), {"gemm_type": gt, "sizes": [[16, 16, 1, 16]], "mx": False, "name": gt.gemm_name})()
@@ -208,6 +210,7 @@ def test_config_generator_orchestrators(monkeypatch: pytest.MonkeyPatch, tmp_pat
     cg.run(base_cfg, tmp_path, tmp_path / "out", write_shell_scripts=True)
     cg.run(base_cfg, tmp_path, tmp_path / "out2", write_shell_scripts=False)
     assert len(calls) == 4
+    assert checked == [tmp_path]
     monkeypatch.setattr(cg, "_run_per_gemm_type", real_run_per_gemm_type)
 
     # _fork_params_entry_for_size success + failure
