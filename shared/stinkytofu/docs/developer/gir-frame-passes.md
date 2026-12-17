@@ -115,7 +115,8 @@ legacy families it owns (`StinkyTofuGirFrameOwnFamilies`, `tdm3` by default,
 where `Mode.ownable` holds), and Off for the others; its
 `StinkyTofuGirFrameMode` global forces Off or Observe. For an owned legacy
 kernel, and under Observe, it hands a contract for the kernels written without
-the loop model that its GIR frame recorder describes (the `tdm3` family),
+the loop model that its GIR frame recorder describes (the `tdm2_pgr2` and
+`tdm3` families),
 derived from the LDS-address swaps the recorder marked; see
 [Contracts from the TensileLite recorder](gir-frame-contract.md#28-contracts-from-the-tensilelite-recorder).
 
