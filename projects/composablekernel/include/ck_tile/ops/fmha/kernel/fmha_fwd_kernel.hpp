@@ -16,6 +16,7 @@
 #include "ck_tile/ops/fmha/kernel/fmha_fwd_workgroup_mapping.hpp"
 #if !defined(__HIPCC_RTC__)
 #include "ck_tile/host/device_prop.hpp"
+#include "ck_tile/host/kernel_launch.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_fwd_topology_override.hpp"
 #endif
 
@@ -245,6 +246,10 @@ struct FmhaFwdKernel
         detail::uses_tdm_affine_dram_path_v<FmhaPipeline, detail::is_named_qr_tdm>;
     static constexpr bool kUsesFixedSegmentedLdsArena =
         detail::uses_fixed_segmented_lds_arena_v<FmhaPipeline>;
+    static constexpr index_t kHeadCluster = detail::head_cluster_size_v<FmhaPipeline>;
+    static_assert(kHeadCluster >= 1 && (kHeadCluster & (kHeadCluster - 1)) == 0 &&
+                      kHeadCluster <= 16,
+                  "FmhaPipeline::kHeadCluster must be a power of two in [1, 16]");
     static_assert(kStoreMaxLogits == FmhaPipeline::Problem::kStoreMaxLogits,
                   "max logits are requested from a pipeline that does not store them");
 
@@ -1770,6 +1775,22 @@ struct FmhaFwdKernel
             }
         }
 
+        if constexpr(kHeadCluster > 1)
+        {
+            // Head-clustered TDM multicast launches kHeadCluster consecutive query heads of the
+            // same KV head as one hardware cluster along grid.x and requires a single V tile.
+            if(kargs.nhead_ratio_qk <= 0 || kargs.nhead_ratio_qk % kHeadCluster != 0 ||
+               kargs.hdim_v > FmhaPipeline::kN1)
+                return false;
+            if(grids.has_value() &&
+               (grids->x == 0u || grids->x % static_cast<uint32_t>(kHeadCluster) != 0u))
+                return false;
+#if !defined(__HIPCC_RTC__)
+            if(ck_tile::get_max_cluster_size() < kHeadCluster)
+                return false;
+#endif
+        }
+
         if constexpr(kPipelineName == "qr_tdm_sched")
         {
             if constexpr(std::is_same_v<FmhaMask, GenericAttentionMask<true, false>>)
@@ -2178,7 +2199,8 @@ struct FmhaFwdKernel
                                               kEnableGroupKvHeadSwizzle,
                                               kOHeadBytes,
                                               kEnableM256StreamOrder,
-                                              kIsGroupMode>(features,
+                                              kIsGroupMode,
+                                              kHeadCluster>(features,
                                                             grid,
                                                             block,
                                                             active_num_xcds,

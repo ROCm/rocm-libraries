@@ -1550,11 +1550,12 @@ template <ck_tile::index_t HDim_,
           bool kPadD_,
           bool kPadDv_,
           bool kUseTrLoad_,
-          bool kSkipMinSeqlenQ_ = false,
-          bool kHasSink_        = false,
-          int kOccupancy_       = -1,
-          bool kStoreMaxLogits_ = false,
-          bool kPackGqa_        = false>
+          bool kSkipMinSeqlenQ_          = false,
+          bool kHasSink_                 = false,
+          int kOccupancy_                = -1,
+          bool kStoreMaxLogits_          = false,
+          bool kPackGqa_                 = false,
+          ck_tile::index_t kHeadCluster_ = 1>
 struct fmha_fwd_traits_
 {
     static constexpr ck_tile::index_t HDim           = HDim_;
@@ -1590,6 +1591,8 @@ struct fmha_fwd_traits_
     static constexpr int kOccupancy = kOccupancy_;
     // Query heads sharing a KV head are packed into the tile's query rows.
     static constexpr bool kPackGqa = kPackGqa_;
+    // Number of consecutive query-head workgroups launched as one hardware cluster along grid.x.
+    static constexpr ck_tile::index_t kHeadCluster = kHeadCluster_;
 };
 
 template <ck_tile::index_t HDim_,

@@ -163,6 +163,11 @@ inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology(hipStream
     hipGetDeviceProperties(&props, 0);
     return {props.multiProcessorCount, 8u};
 }
+inline int get_max_cluster_size() {
+    if(const char* value = std::getenv("FMHA_TEST_MAX_CLUSTER"); value != nullptr)
+        return std::atoi(value);
+    return 16;
+}
 template <bool> struct SimplifiedGenericAttentionMask {};
 enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
 enum class BlockAttentionBiasEnum { NO_BIAS, ELEMENTWISE_BIAS, ALIBI };
@@ -183,7 +188,7 @@ struct FmhaMasks {
 inline constexpr ck_tile::index_t fmha_fwd_largest_n_tile_size = 128;
 template <int, typename, bool, int, int, int, int, int, int, bool, auto, bool,
           typename, auto, bool, bool, auto, bool, bool, bool, bool, bool, bool, bool, int = -1,
-          bool = false, bool = false>
+          bool = false, bool = false, int = 1>
 struct fmha_fwd_traits_ {};
 struct fmha_fwd_traits {
     int hdim_q = 192, hdim_v = 128;
@@ -364,6 +369,8 @@ class _CompiledDispatcher:
                 return getattr(kernel, "F_" + name)
             if name in ("bm0", "bn0", "occupancy"):
                 return getattr(kernel.F_tile, "F_" + name)
+            if name == "head_cluster":
+                return getattr(kernel.F_tile, "F_" + name)
             if name == "pipeline":
                 return kernel.F_pipeline.tag
             return getattr(kernel.F_pipeline, "F_" + name)
@@ -386,6 +393,7 @@ class _CompiledDispatcher:
         stream_device=None,
         stream_num_cus=None,
         default_stream=None,
+        max_cluster=16,
         **changes,
     ):
         case = dict(
@@ -436,6 +444,7 @@ class _CompiledDispatcher:
             ROCR_VISIBLE_DEVICES="",
             FMHA_TEST_DEVICE=device,
             FMHA_TEST_NUM_CUS=str(num_cus),
+            FMHA_TEST_MAX_CLUSTER=str(max_cluster),
         )
         if stream_device is not None or stream_num_cus is not None:
             environment["FMHA_TEST_USE_PEER_STREAM"] = "1"
@@ -546,6 +555,7 @@ class TestGfx125D192Codegen(unittest.TestCase):
         d128_m256_fp16_source = d128_m256_source.replace("_bf16_", "_fp16_").replace(
             "_batch_", "_group_"
         )
+        d128_m256_hc4_source = d128_m256_source.replace("_o1_", "_o1_hc4_")
         d128_m128_source = d128_m256_source.replace(
             "_b256x128x32x128x32x128_r8x1x1_r8x1x1_",
             "_b128x128x32x128x32x128_r4x1x1_r4x1x1_",
@@ -563,6 +573,7 @@ class TestGfx125D192Codegen(unittest.TestCase):
             _D192_GROUP_NMASK_FILENAME,
             d128_m256_source,
             d128_m256_fp16_source,
+            d128_m256_hc4_source,
             d128_m128_source,
             d128_m64_source,
             d256_source,
@@ -623,6 +634,7 @@ endforeach()
                 mx_sched_source,
                 d128_m256_source,
                 d128_m256_fp16_source,
+                d128_m256_hc4_source,
                 d128_m128_source,
             )
             for source in sources:
@@ -3078,7 +3090,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
         m64 = _check_sched_m64_twins(self, family)
         m256 = [k for k in family if k.F_tile.F_bm0 == 256]
-        self.assertEqual(len(m256), 8 if receipt in (0, 600) else 4)
+        self.assertEqual(len(m256), 16 if receipt in (0, 600) else 8)
+        self.assertEqual(
+            sum(k.F_tile.F_head_cluster == 4 for k in m256), len(m256) // 2
+        )
         self.assertEqual(len(family) - len(m64) - len(m256), count)
         self.assertEqual(len(family), len(kernels))
         self.assertEqual(len({k.filename for k in kernels}), len(kernels))
@@ -3107,7 +3122,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
         m64 = _check_sched_m64_twins(self, family)
         m256 = [k for k in family if k.F_tile.F_bm0 == 256]
         self.assertTrue(m64)
-        self.assertEqual(len(m256), 16)
+        self.assertEqual(len(m256), 32)
         self.assertEqual(len(family) - len(m64) - len(m256), 56)
         rule = KernelComponentFactoryGfx125.get_rules()[-1]
         for kernel in family:
@@ -3197,8 +3212,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     for tile in inventory[(hdim, 128)]
                     if factory.is_tile_supported_by_qr_tdm_sched(tile, hdim)
                 ]
-                # D128: M64xN256, M64xN128, M128xN128, M256xN128; D192: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
-                self.assertEqual(len(tiles), 4 if hdim == 128 else 5)
+                # D128: M64xN256, M64xN128, M128xN128, M256xN128_hc4, M256xN128; D192: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
+                self.assertEqual(len(tiles), 5)
                 for tile in tiles:
                     # Runtime selection does not change tile compatibility.
                     self.assertTrue(
@@ -3729,7 +3744,7 @@ int main() {
             self.assertEqual(dispatch.run(**args), [candidate])
             if not mask:
                 m256_candidate = dispatch.expected_id(
-                    pipeline="qr_tdm_sched", bm0=256, **features
+                    pipeline="qr_tdm_sched", bm0=256, head_cluster=1, **features
                 )
                 self.assertEqual(
                     dispatch.run(
@@ -4453,11 +4468,10 @@ class TestGfx125QrReplacement(unittest.TestCase):
                             seen.add(condition)
 
     def test_instance_budget(self):
-        # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter. The bounds are the
-        # counts (12180 / 16756, with the fp8 bm0=64 blockscale tiles) plus under 4% headroom; the
-        # default optdim build is much smaller. They allow further pruning while catching growth.
+        # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter. Includes fp8 bm0=64
+        # blockscale tiles + D128 hc4 TDM multicast tiles with headroom.
         for mask, total, q64_count in (
-            ("simplified", 12500, 160),
+            ("simplified", 12520, 160),
             ("generic", 17300, 192),
         ):
             with self.subTest(mask=mask):
@@ -5279,8 +5293,127 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             sorted({k.F_pipeline.F_mask for k in gen_kernels}),
             ["causal", "no"],
         )
-        self.assertEqual(len(gen_kernels), 8)
+        self.assertEqual(len(gen_kernels), 16)
+        self.assertEqual(
+            sorted(k.F_tile.F_head_cluster for k in gen_kernels),
+            [1] * 8 + [4] * 8,
+        )
         self.assertTrue(gen_pool.pool)
+
+        # GQA hc4 TDM multicast dispatch: R % 4 == 0 with max_cluster >= 4 selects _hc4 ahead of
+        # _hc1; MHA (R=1), R=2, or max_cluster < 4 falls back cleanly to _hc1.
+        def selected_m256(max_cluster=16, **kwargs):
+            selected_id = dispatch.run(
+                device="gfx1250",
+                hdim_q=128,
+                hdim_v=128,
+                layout=0,
+                max_cluster=max_cluster,
+                **kwargs,
+            )[0]
+            k = by_id[selected_id]
+            return (
+                k.F_pipeline.tag,
+                k.F_tile.F_bm0,
+                k.F_tile.F_bn0,
+                k.F_tile.F_head_cluster,
+            )
+
+        self.assertEqual(
+            selected_m256(
+                num_cus=256,
+                group=0,
+                batch=1,
+                nhead_q=128,
+                nhead_k=16,
+                seqlen_q=131072,
+                max_seqlen_q=131072,
+                seqlen_k=131072,
+                mask=1,
+                window_size_left=-1,
+                window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=96,
+                group=1,
+                batch=1,
+                nhead_q=64,
+                nhead_k=16,
+                seqlen_q=32768,
+                max_seqlen_q=32768,
+                seqlen_k=32768,
+                mask=0,
+            ),
+            ("qr_tdm_sched", 256, 128, 4),
+        )
+        # MHA (R=1), GQA R=2, and non-cluster devices (max_cluster=1) stay on hc1.
+        self.assertEqual(
+            selected_m256(
+                num_cus=256,
+                group=0,
+                batch=1,
+                nhead_q=128,
+                nhead_k=128,
+                seqlen_q=131072,
+                max_seqlen_q=131072,
+                seqlen_k=131072,
+                mask=1,
+                window_size_left=-1,
+                window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128, 1),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256,
+                group=0,
+                batch=1,
+                nhead_q=32,
+                nhead_k=16,
+                seqlen_q=65536,
+                max_seqlen_q=65536,
+                seqlen_k=65536,
+                mask=1,
+                window_size_left=-1,
+                window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128, 1),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256,
+                max_cluster=1,
+                group=0,
+                batch=1,
+                nhead_q=128,
+                nhead_k=16,
+                seqlen_q=131072,
+                max_seqlen_q=131072,
+                seqlen_k=131072,
+                mask=1,
+                window_size_left=-1,
+                window_size_right=0,
+            ),
+            ("qr_tdm_sched", 256, 128, 1),
+        )
+        # Rendered _hc4 C++ source must emit make_cluster_kernel with dim3(4, 1, 1),
+        # FmhaTdmSchedPolicyFor<..., 4>, and explicit kHeadCluster_ = 4 trait argument.
+        hc4_kernels = [k for k in gen_kernels if k.F_tile.F_head_cluster == 4]
+        hc1_kernels = [k for k in gen_kernels if k.F_tile.F_head_cluster == 1]
+        self.assertEqual(len(hc4_kernels), 8)
+        hc4_src = hc4_kernels[0].render()
+        self.assertIn("make_cluster_kernel<kBlockPerCu,", hc4_src)
+        self.assertIn("dim3(4, 1, 1)", hc4_src)
+        self.assertIn("CK_TILE_ENABLE_CLUSTER_LAUNCH", hc4_src)
+        self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem, 4>", hc4_src)
+        self.assertIn("fmha_pipeline::kHeadCluster == 4", hc4_src)
+        self.assertIn(", false, 4>;", hc4_src)
+        hc1_src = hc1_kernels[0].render()
+        self.assertNotIn("make_cluster_kernel", hc1_src)
+        self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false", hc1_src)
 
         # Multi-GPU peer-stream dispatch: when the calling thread sits on GPU 0 (256 CUs or gfx942)
         # and s.stream_id_ targets GPU 1 (96 CUs on gfx1250), both GetFmhaFwdCuXccTopology and

@@ -174,7 +174,7 @@ using fmha_kernel = {F_kernel}<fmha_pipeline, fmha_epilogue>;
 
 
 using trait = fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode},{F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout},
-                        {F_pipeline_enum}, {F_logits}, fmha_mask, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}, {F_max_logits}{F_packgqa}>;
+                        {F_pipeline_enum}, {F_logits}, fmha_mask, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}, {F_max_logits}{F_packgqa}{F_head_cluster}>;
 
 template<>
 float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_args a)
@@ -192,7 +192,7 @@ float fmha_fwd_<trait, {F_arch.tag}>(const ck_tile::stream_config& s, fmha_fwd_a
     }}
     const dim3 blocks                      = k_::BlockSize();
     constexpr ck_tile::index_t kBlockPerCu = k_::kBlockPerCu;
-    return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu, {F_kattr}>(k_{{}}, grids, blocks, 0, kargs));
+{F_launch}
 }}
 
 #endif // !defined(__HIP_DEVICE_COMPILE__) || ({F_arch.preprocessor_check})
@@ -311,7 +311,7 @@ FMHA_FWD_API_PER_HDIM_CASE = """{F_if}(t.hdim_q <= {F_hdim} && t.hdim_v <= {F_hd
 }}
 """
 
-FMHA_FWD_TRAIT_TYPE = """fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout}, {F_pipeline_enum}, {F_logits}, {F_mask}, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}, {F_max_logits}{F_packgqa}>"""
+FMHA_FWD_TRAIT_TYPE = """fmha_fwd_traits_<{F_hdim}, {F_dtype}, {F_mode}, {F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}, {F_vlayout}, {F_pipeline_enum}, {F_logits}, {F_mask}, {F_bias}, {F_lse}, {F_dropout}, {F_qscale}, {F_spad}, {F_skpad}, {F_dpad}, {F_dvpad}, {F_trload}, {F_skip}, {F_sink}, {F_occupancy}, {F_max_logits}{F_packgqa}{F_head_cluster}>"""
 
 FMHA_FWD_API_INNER_DISPATCH = """{F_if}((t.is_group_mode == {F_mode}) && (t.is_v_rowmajor == {F_vlayout}) && (t.has_logits_soft_cap == {F_logits}) && ({F_mask_check}) && (t.bias_type == {F_bias_check}) && (t.has_lse == {F_lse})  && (t.has_dropout == {F_dropout}) && (t.qscale_type == {F_qscale_check}) && ({F_skip_check}) &&(t.has_sink == {F_sink}) && ((a.max_logits_ptr != nullptr) == {F_max_logits}) &&
         ({F_scheck}) && ({F_seqtune}) && ({F_skcheck}) && ({F_dcheck}) && ({F_dvcheck}) && ({F_constraint})) {{
@@ -396,6 +396,7 @@ class FmhaFwdApiTrait:
     packgqa: str = "f"
     max_logits: str = "f"  # also store the max logits
     has_tile_constraint: bool = False
+    head_cluster: int = 1
 
     @property
     def name(self) -> str:
@@ -722,7 +723,12 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
         F_bk1=trait.bk1,
         F_bk0max=trait.bk0max,
         F_occupancy=trait.occupancy,
-        F_packgqa=", true" if trait.packgqa == "t" else "",
+        F_packgqa=(
+            ", true"
+            if trait.packgqa == "t"
+            else (", false" if trait.head_cluster > 1 else "")
+        ),
+        F_head_cluster=f", {trait.head_cluster}" if trait.head_cluster > 1 else "",
         F_hdim=hdim,
         F_dtype=FWD_DTYPE_MAP[dtype],
     )
@@ -912,6 +918,9 @@ class FmhaFwdTileSize:
     # paged split-KV only: compile the merge of a K/V tile that straddles two
     # page blocks (a page shorter than F_bn0, or one not aligned to F_bn0)
     F_page_shorter_than_tile: bool = False
+    # Number of consecutive query-head workgroups launched as one hardware cluster along grid.x
+    # for TDM multicast (1: unclustered; 4: gfx1250 hc4).
+    F_head_cluster: int = 1
 
     @property
     def name(self) -> str:
@@ -920,6 +929,7 @@ class FmhaFwdTileSize:
             + f"_r{self.F_rm0}x{self.F_rn0}x{self.F_rk0}_r{self.F_rm1}x{self.F_rn1}x{self.F_rk1}"
             + f"_w{self.F_wm0}x{self.F_wn0}x{self.F_wk0}_w{self.F_wm1}x{self.F_wn1}x{self.F_wk1}"
             + ("" if self.F_occupancy == -1 else f"_o{self.F_occupancy}")
+            + ("" if self.F_head_cluster <= 1 else f"_hc{self.F_head_cluster}")
         )
 
 
@@ -993,12 +1003,39 @@ class FmhaFwdKernel:
 
     def render(self) -> str:
         is_packgqa = self.F_pipeline.F_packgqa == "t"
+        hc = self.F_tile.F_head_cluster
+        kattr = self._kernel_attr()
+        occupancy_contract = (
+            "    static_assert(fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu,\n"
+            f'                  "{self.F_pipeline.tag} codegen occupancy must match '
+            'policy tuning");\n'
+            if self.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_fp8_sched")
+            else ""
+        )
+        if hc > 1:
+            occupancy_contract += (
+                f"    static_assert(fmha_pipeline::kHeadCluster == {hc} && k_::kHeadCluster == {hc},\n"
+                f'                  "{self.F_pipeline.tag} codegen head cluster must match policy");\n'
+            )
+        if hc > 1:
+            launch_stmt = (
+                "#if CK_TILE_ENABLE_CLUSTER_LAUNCH\n"
+                f"    return ck_tile::launch_kernel(s, ck_tile::make_cluster_kernel<kBlockPerCu, {kattr}>(k_{{}}, dim3({hc}, 1, 1), grids, blocks, 0, kargs));\n"
+                "#else\n"
+                '    ck_tile::CK_TILE_ERROR("Cluster launch is not enabled in this build! Skipping fmha_fwd!");\n'
+                "    return -1;\n"
+                "#endif"
+            )
+        else:
+            launch_stmt = (
+                f"    return ck_tile::launch_kernel(s, ck_tile::make_kernel<kBlockPerCu, {kattr}>(k_{{}}, grids, blocks, 0, kargs));"
+            )
         body = type(self)._get_kernel_header(self.F_pipeline.tag) + type(
             self
         )._KERNEL_BODY_TEMPLATE.format(
             F_kname=self.name,
             F_arch=self.F_arch,
-            F_kattr=self._kernel_attr(),
+            F_kattr=kattr,
             F_hdim=self.F_hdim,
             F_dtype=FWD_DTYPE_MAP[self.F_dtype],
             F_bm0=self.F_tile.F_bm0,
@@ -1036,13 +1073,8 @@ class FmhaFwdKernel:
             F_qscale=QSCALE_MAP[self.F_pipeline.F_qscale],
             F_skip=BOOL_MAP[self.F_pipeline.F_skip],
             F_occupancy=self.F_tile.F_occupancy,
-            F_occupancy_contract=(
-                "    static_assert(fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu,\n"
-                f'                  "{self.F_pipeline.tag} codegen occupancy must match '
-                'policy tuning");\n'
-                if self.F_pipeline.tag in ("qr_tdm_sched", "qr_tdm_fp8_sched")
-                else ""
-            ),
+            F_occupancy_contract=occupancy_contract,
+            F_launch=launch_stmt,
             F_pipeline_enum=PIPELINE_ENUM_MAP[self.F_pipeline.tag],
             F_mask=get_mask_cpp_type(self.F_pipeline.F_mask),
             F_mode=MODE_MAP[self.F_mode],
@@ -1054,7 +1086,11 @@ class FmhaFwdKernel:
             F_pipeline=PIPELINE_MAP[self.F_pipeline.tag],
             # Virtual sink: none in qr_tdm_sched, F_sink in qr_tdm_fp8_sched; API checks sink_ptr.
             F_pipeline_extra_args=(
-                ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
+                (
+                    f", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem, {hc}>, false"
+                    if hc > 1
+                    else ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
+                )
                 if self.F_pipeline.tag == "qr_tdm_sched"
                 else (
                     ", ck_tile::FmhaTdmSchedFp8PolicyFor<fmha_pipeline_problem>, "
@@ -1066,7 +1102,8 @@ class FmhaFwdKernel:
             F_kernel=self._get_cpp_kernel_class_name(self.F_pipeline.tag),
             F_kargs_creator=self._get_cpp_kargs_creator_func_name(self.F_pipeline.tag),
             F_sink=BOOL_MAP[self.F_pipeline.F_sink],
-            F_packgqa=", true" if is_packgqa else "",
+            F_packgqa=(", true" if is_packgqa else (", false" if hc > 1 else "")),
+            F_head_cluster=f", {hc}" if hc > 1 else "",
             # Packed GQA wraps the traits so the problem folds query heads into rows.
             F_traits_wrapper_begin=(
                 "ck_tile::TileFmhaMergeHeadsTraits<" if is_packgqa else ""
@@ -1125,6 +1162,7 @@ class FmhaFwdKernel:
             packgqa=self.F_pipeline.F_packgqa,
             max_logits=self.F_pipeline.F_max_logits,
             has_tile_constraint=self.F_tile.F_constraint.bool_expr is not None,
+            head_cluster=self.F_tile.F_head_cluster,
         )
 
     def _pipeline_constraint(self) -> CppConstraint:
@@ -2213,6 +2251,19 @@ GFX125_D128_SCHED_M256_N128_CONSTRAINT = CppConstraint(
     " && (num_cus != 256 || get_num_blocks(256) > 512)))))"
 )
 
+# D128 scheduled M256xN128 hc4 TDM multicast: launches 4 consecutive query-head workgroups of the
+# same KV head as one hardware cluster along grid.x (workgroup_mask = 0xF, 4.00x GL2C K/V request
+# reduction measured on gfx1250 silicon) when the GQA ratio is a multiple of 4 and cluster launch
+# supports >= 4 workgroups per cluster.
+GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT = (
+    GFX125_D128_SCHED_M256_N128_CONSTRAINT
+    & CppConstraint(
+        "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
+        " && (a.nhead_q / a.nhead_k) % 4 == 0"
+        " && ck_tile::get_max_cluster_size() >= 4"
+    )
+)
+
 # D192 scheduled M128xN96: 129 KiB LDS fits at occupancy 2 on multi-wave group-mode dense or
 # unrestricted causal launches with >= 4096 average K prefix beyond Q (from 128 query rows).
 # Crossovers measured on gfx1250 256-CU and 96-CU BF16 group prefill (clang 24, 2026-11-29/30).
@@ -2340,6 +2391,14 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 16, 16, 32, 16, 16, 32,
                 1,
                 F_constraint=GFX125_D128_SCHED_M64_CONSTRAINT,
+            ),
+            FmhaFwdTileSize(
+                256, 128, 32, 128, 32, 128,
+                8, 1, 1, 8, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT,
+                F_head_cluster=4,
             ),
             FmhaFwdTileSize(
                 256, 128, 32, 128, 32, 128,

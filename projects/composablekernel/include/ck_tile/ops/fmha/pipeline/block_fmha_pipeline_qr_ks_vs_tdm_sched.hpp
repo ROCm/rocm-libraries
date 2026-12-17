@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/core/arch/cluster_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
@@ -151,6 +152,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     static constexpr float kLog2e            = detail::kFmhaTdmLog2e;
     static constexpr float kInvLog2e         = detail::kFmhaTdmInvLog2e;
     static constexpr bool kIsPagedKV         = ProblemView::kIsPagedKV;
+    static constexpr index_t kHeadCluster    = Policy::kHeadCluster;
 
     static_assert(CK_TILE_FMHA_FWD_FAST_EXP2,
                   "qr_tdm_sched: every softmax site calls exp2, so log2(e) must be folded into "
@@ -186,6 +188,13 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         tdm_config_v.pad_enable              = LdsPaddingConfigV[I0];
         tdm_config_v.pad_config.pad_amount   = LdsPaddingConfigV[I1];
         tdm_config_v.pad_config.pad_interval = LdsPaddingConfigV[number<2>{}];
+        if constexpr(kHeadCluster > 1)
+        {
+            constexpr uint16_t kClusterMask =
+                static_cast<uint16_t>((1u << static_cast<uint32_t>(kHeadCluster)) - 1u);
+            tdm_config_k.workgroup_mask = kClusterMask;
+            tdm_config_v.workgroup_mask = kClusterMask;
+        }
         return ck_tile::make_tuple(tdm_config_q, tdm_config_k, tdm_config_v);
     }
 
@@ -659,6 +668,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         // as Q / K, with V dram dist switched to trivial tile-major and the
         // V LDS read view kept plain row-major (matches the write view).
         // ---------------------------------------------------------------------
+        static_assert(kHeadCluster == 1, "2-slot qr_tdm_sched path does not use head clustering");
         auto [tdm_config_q, tdm_config_k, tdm_config_v] = MakeTdmConfigs();
 
         // K tile in LDS (sink-aware start)
@@ -1470,6 +1480,10 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
         const auto warp_id    = Policy::GetUniformWarpId();
         const bool is_hi_wave = Policy::IsHighWave(warp_id);
+        if constexpr(kHeadCluster > 1)
+        {
+            cluster_barrier();
+        }
         load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
         if(is_hi_wave)
         {
@@ -1495,7 +1509,17 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                              Policy::template MakeKSuRegTileDistribution<Problem>());
         initial_k_su_window.set_bottom_tensor_view_data_ptr(k_slots[0]);
         auto k_su0_init = load_tile(initial_k_su_window);
-        block_sync_lds<0>();
+        if constexpr(kHeadCluster > 1)
+        {
+            // Ensure every peer in the cluster has finished reading Q from V1+V2 before any peer
+            // issues V(1) multicast into V1, and align initial V(1) multicast submission.
+            s_wait_dscnt<0>();
+            cluster_barrier();
+        }
+        else
+        {
+            block_sync_lds<0>();
+        }
 
         using KSuTileType          = decltype(k_su0_init);
         using VTileType            = decltype(load_tile_transpose(v_lds_read_window));
@@ -1735,6 +1759,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         {
             static_assert(Policy::template UseCombinedPvQkKBase<Problem>(),
                           "UseM256UnifiedUnroll3 requires UseCombinedPvQkKBase");
+            static_assert(!kRowRangeMask || (kM0 / kN0 == 2 && kM0 % kN0 == 0),
+                          "Masked UseM256UnifiedUnroll3 requires kM0 == 2 * kN0 so "
+                          "u + 5 < num_total_loop leaves >= 3 trailing tiles");
             // Issue V(1) -> V_slot[1] once all waves have finished reading Q from V1+V2.
             if(is_hi_wave)
                 issue_v_prefetch(v_slots[1], kN0);
@@ -1746,6 +1773,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 constexpr index_t kSlotCurr  = decltype(slot_curr_c)::value;
                 constexpr index_t kSlotNext  = (kSlotCurr + 1) % 3;
                 constexpr index_t kSlotNext2 = (kSlotCurr + 2) % 3;
+                constexpr bool kClusterSync  = (kHeadCluster > 1) && (kSlotCurr == 0);
                 KDataType* const k_curr_ptr  = (kSlotCurr == 0) ? k_ptr_at(0u) : k_slots[kSlotCurr];
                 VDataType* const v_curr_ptr  = v_slots[kSlotCurr];
                 KDataType* const k_next_ptr  = (kSlotNext == 0) ? k_ptr_at(0u) : k_slots[kSlotNext];
@@ -1759,7 +1787,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     run_qk_with_context(k_su0_cur, k_curr_ptr, v_curr_ptr, qk_ctx);
 
                 Policy::EnterScoreWavePriority();
-                Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount>(warp_id);
+                Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount, kClusterSync>(
+                    warp_id);
 
                 if(is_hi_wave)
                     issue_v_prefetch(v_next2_ptr, kN0);
@@ -1767,7 +1796,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     issue_k_prefetch(k_next2_ptr, kN0);
                 PTileType p_tile = run_softmax_tile(s_acc);
 
-                Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(warp_id);
+                Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount, kClusterSync>(
+                    warp_id);
 
                 auto [next_k_su0, next_pv_ctx] =
                     run_pv_tile(p_tile, v_tile0, v_curr_ptr, k_next_ptr);
@@ -1775,80 +1805,143 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 k_su0_cur = next_k_su0;
             };
 
-            index_t u = 0;
-#pragma unroll 1
-            for(; u + 5 < num_total_loop; u += 3)
+            const bool left_unmasked =
+                !kRowRangeMask ||
+                mask.IsLeftUnmaskedForValidRows(q_origin.at(I0), k_start, number<kM0>{});
+            // For SWA left-edge Q-tiles (kM0 == 2 * kN0), at most the first 3 K-tiles (u = 0,1,2)
+            // can overlap the left window boundary; peeling those 3 masked tiles returns to slot 0
+            // so the remaining interior window runs in the unmasked 3-tile steady loop.
+            const bool peel_left_3 =
+                kRowRangeMask && !left_unmasked && (num_total_loop > 8) &&
+                mask.IsLeftUnmaskedForValidRows(q_origin.at(I0), k_start + 3 * kN0, number<kM0>{});
+            index_t u           = 0;
+            bool run_steady_now = left_unmasked;
+            while(true)
             {
-                run_steady_step(number<0>{});
-                run_steady_step(number<1>{});
-                run_steady_step(number<2>{});
-            }
-
-            // u is always a multiple of 3 on exit from the 3-tile steady loop.
-            v_lds_read_window.set_bottom_tensor_view_data_ptr(v_slots[0]);
-            auto cur_k_ctx = Policy::template PrepareQkSlotLdsReads<Problem>(
-                k_lds_read_view, k_slots[0], v_lds_read_window);
-            uint32_t k_curr_off  = k_slot_offs[0];
-            uint32_t k_next_off  = k_slot_offs[1];
-            uint32_t k_next2_off = k_slot_offs[2];
-            uint32_t v_curr_off  = v_slot_offs[0];
-            uint32_t v_next_off  = v_slot_offs[1];
-            uint32_t v_next2_off = v_slot_offs[2];
-#pragma unroll 1
-            for(; u < num_total_loop; ++u)
-            {
-                const bool has_next      = (u + 1 < num_total_loop);
-                const bool has_prefetch2 = (u + 2 < num_total_loop);
-                KDataType* const k_c_ptr = k_ptr_at(k_curr_off);
-                VDataType* const v_c_ptr = v_ptr_at(v_curr_off);
-                KDataType* const k_n_ptr = k_ptr_at(k_next_off);
-
-                v_lds_read_window.set_bottom_tensor_view_data_ptr(v_c_ptr);
-                const auto qk_ctx = Policy::template PrepareChainedQkSlotLdsReads<Problem>(
-                    cur_k_ctx, k_lds_read_view, k_c_ptr, v_lds_read_window);
-                auto [s_acc, v_tile0] = run_qk_with_context(k_su0_cur, k_c_ptr, v_c_ptr, qk_ctx);
-                mask_score_tile(s_acc, k_start + u * kN0, !has_next);
-
-                Policy::EnterScoreWavePriority();
-                if(has_next)
+                if(run_steady_now)
                 {
-                    Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount>(warp_id);
+#pragma unroll 1
+                    for(; u + 5 < num_total_loop; u += 3)
+                    {
+                        run_steady_step(number<0>{});
+                        run_steady_step(number<1>{});
+                        run_steady_step(number<2>{});
+                    }
                 }
 
-                if(has_prefetch2)
+                // u is always a multiple of 3 here: 0 on SWA left-edge peel / short masked loop,
+                // or the exit index of the 3-tile steady loop.
+                const index_t u_end =
+                    (!run_steady_now && peel_left_3) ? index_t{3} : num_total_loop;
+                v_lds_read_window.set_bottom_tensor_view_data_ptr(v_slots[0]);
+                auto cur_k_ctx = Policy::template PrepareQkSlotLdsReads<Problem>(
+                    k_lds_read_view, k_slots[0], v_lds_read_window);
+                uint32_t k_curr_off  = k_slot_offs[0];
+                uint32_t k_next_off  = k_slot_offs[1];
+                uint32_t k_next2_off = k_slot_offs[2];
+                uint32_t v_curr_off  = v_slot_offs[0];
+                uint32_t v_next_off  = v_slot_offs[1];
+                uint32_t v_next2_off = v_slot_offs[2];
+#pragma unroll 1
+                for(; u < u_end; ++u)
                 {
-                    if(is_hi_wave)
-                        issue_v_prefetch(v_ptr_at(v_next2_off), kN0);
-                    else
-                        issue_k_prefetch(k_ptr_at(k_next2_off), kN0);
-                }
-                PTileType p_tile = run_softmax_tile(s_acc);
+                    const bool has_next      = (u + 1 < num_total_loop);
+                    const bool has_prefetch2 = (u + 2 < num_total_loop);
+                    KDataType* const k_c_ptr = k_ptr_at(k_curr_off);
+                    VDataType* const v_c_ptr = v_ptr_at(v_curr_off);
+                    KDataType* const k_n_ptr = k_ptr_at(k_next_off);
 
-                if(has_next)
-                {
-                    // Keep separate PhaseBarrier blocks per has_prefetch2 arm: merging the CFG
-                    // join before PhaseBarrier spills 2 Lo256 VGPRs on batch BF16 nmask_lse under
-                    // ROCm 10.1 (clang 24 d6f6cb69).
+                    v_lds_read_window.set_bottom_tensor_view_data_ptr(v_c_ptr);
+                    const auto qk_ctx = Policy::template PrepareChainedQkSlotLdsReads<Problem>(
+                        cur_k_ctx, k_lds_read_view, k_c_ptr, v_lds_read_window);
+                    auto [s_acc, v_tile0] =
+                        run_qk_with_context(k_su0_cur, k_c_ptr, v_c_ptr, qk_ctx);
+                    mask_score_tile(s_acc, k_start + u * kN0, !has_next);
+
+                    Policy::EnterScoreWavePriority();
+                    [[maybe_unused]] const bool tail_cluster_sync =
+                        (kHeadCluster > 1) && has_prefetch2 && ((u & 3) == 0);
+                    if(has_next)
+                    {
+                        if constexpr(kHeadCluster > 1)
+                        {
+                            if(tail_cluster_sync)
+                                Policy::template PhaseBarrier<true,
+                                                              0,
+                                                              Geometry::kVStageLoadCount,
+                                                              true>(warp_id);
+                            else
+                                Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount>(
+                                    warp_id);
+                        }
+                        else
+                        {
+                            Policy::template PhaseBarrier<true, 0, Geometry::kVStageLoadCount>(
+                                warp_id);
+                        }
+                    }
+
                     if(has_prefetch2)
-                        Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
-                            warp_id);
-                    else
-                        Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
-                            warp_id);
+                    {
+                        if(is_hi_wave)
+                            issue_v_prefetch(v_ptr_at(v_next2_off), kN0);
+                        else
+                            issue_k_prefetch(k_ptr_at(k_next2_off), kN0);
+                    }
+                    PTileType p_tile = run_softmax_tile(s_acc);
+
+                    if(has_next)
+                    {
+                        // Keep separate PhaseBarrier blocks per has_prefetch2 arm: merging the CFG
+                        // join before PhaseBarrier spills 2 Lo256 VGPRs on batch BF16 nmask_lse
+                        // under ROCm 10.1 (clang 24 d6f6cb69).
+                        if(has_prefetch2)
+                        {
+                            if constexpr(kHeadCluster > 1)
+                            {
+                                if(tail_cluster_sync)
+                                    Policy::template PhaseBarrier<false,
+                                                                  0,
+                                                                  Geometry::kVStageLoadCount,
+                                                                  true>(warp_id);
+                                else
+                                    Policy::
+                                        template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
+                                            warp_id);
+                            }
+                            else
+                            {
+                                Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
+                                    warp_id);
+                            }
+                        }
+                        else
+                            Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
+                                warp_id);
+                    }
+
+                    auto [next_k_su0, next_pv_ctx] = run_pv_tile(p_tile, v_tile0, v_c_ptr, k_n_ptr);
+                    k_su0_cur                      = next_k_su0;
+                    cur_k_ctx                      = next_pv_ctx;
+
+                    uint32_t kt = k_curr_off;
+                    k_curr_off  = k_next_off;
+                    k_next_off  = k_next2_off;
+                    k_next2_off = kt;
+                    uint32_t vt = v_curr_off;
+                    v_curr_off  = v_next_off;
+                    v_next_off  = v_next2_off;
+                    v_next2_off = vt;
                 }
-
-                auto [next_k_su0, next_pv_ctx] = run_pv_tile(p_tile, v_tile0, v_c_ptr, k_n_ptr);
-                k_su0_cur                      = next_k_su0;
-                cur_k_ctx                      = next_pv_ctx;
-
-                uint32_t kt = k_curr_off;
-                k_curr_off  = k_next_off;
-                k_next_off  = k_next2_off;
-                k_next2_off = kt;
-                uint32_t vt = v_curr_off;
-                v_curr_off  = v_next_off;
-                v_next_off  = v_next2_off;
-                v_next2_off = vt;
+                if constexpr(kRowRangeMask)
+                {
+                    if(!run_steady_now && peel_left_3)
+                    {
+                        run_steady_now = true;
+                        continue;
+                    }
+                }
+                break;
             }
             s_wait_dscnt<0>();
         }
@@ -1884,7 +1977,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     v_tile_hi = v_tile_next;
                     Policy::EnterScoreWavePriority();
                     s_wait_tensorcnt<0>();
-                    block_sync_lds<Geometry::kVStageLoadCount>();
+                    Policy::template SplitLoopBarrier<Geometry::kVStageLoadCount,
+                                                      (kHeadCluster > 1)>((u & 3) == 0);
 
                     uint32_t kt = k_prev;
                     k_prev      = k_curr;
@@ -1930,7 +2024,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     v_tile_lo = v_tile_next;
                     Policy::template EnterM256PreBarrierWavePriority<Problem>();
                     s_wait_tensorcnt<0>();
-                    block_sync_lds<Geometry::kVStageLoadCount>();
+                    Policy::template SplitLoopBarrier<Geometry::kVStageLoadCount,
+                                                      (kHeadCluster > 1)>((u & 3) == 0);
 
                     uint32_t kt = k_prev;
                     k_prev      = k_curr;
@@ -1954,6 +2049,11 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         FinalizeRealTokens(output, m, l, lse_acc_dram_window_tmp, scale_s);
 
         s_wait_tensorcnt<0>();
+        if constexpr(kHeadCluster > 1)
+        {
+            __builtin_amdgcn_sched_barrier(0);
+            cluster_barrier();
+        }
         return output;
     }
 

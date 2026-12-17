@@ -374,6 +374,23 @@ struct GenericAttentionMask
         return IsEdgeTile(i_tile_top, i_tile_left, h, w);
     }
 
+    // True when no valid row in [i_tile_top, min(i_tile_top + TileHeight, y_total)) can be masked
+    // by the lower-left window at key column >= i_tile_left. Overflow-free for all int32_t y.
+    template <index_t TileHeight>
+    CK_TILE_HOST_DEVICE constexpr bool
+    IsLeftUnmaskedForValidRows(index_t i_tile_top, index_t i_tile_left, number<TileHeight>) const
+    {
+        if constexpr(!IsMasking || !IsLocal)
+        {
+            return true;
+        }
+        else
+        {
+            const index_t i_y_end = min(i_tile_top + TileHeight, y_total);
+            return (i_y_end - i_tile_left) <= y;
+        }
+    }
+
     // the key sequence length, i.e. one past the last valid X index
     CK_TILE_HOST_DEVICE constexpr index_t GetXTotal() const { return x_total; }
 
@@ -702,6 +719,23 @@ struct SimplifiedGenericAttentionMask
             bool bottom_left_edge = i_y_end > i_x + y;
 
             return top_right_edge || bottom_left_edge;
+        }
+    }
+
+    // True when no valid row in [i_y, min(i_y + TileHeight, y_total)) can be masked by the
+    // lower-left window at key column >= i_x. Overflow-free for all int32_t y (including INT_MAX).
+    template <index_t TileHeight>
+    CK_TILE_HOST_DEVICE constexpr bool
+    IsLeftUnmaskedForValidRows(index_t i_y, index_t i_x, number<TileHeight>) const
+    {
+        if constexpr(!IsMasking)
+        {
+            return true;
+        }
+        else
+        {
+            const index_t i_y_end = min(i_y + TileHeight, y_total);
+            return (i_y_end - i_x) <= y;
         }
     }
 

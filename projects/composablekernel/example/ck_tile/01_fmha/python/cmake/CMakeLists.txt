@@ -27,7 +27,7 @@ add_compile_definitions(CK_CMAKE_GPU_TARGET_IDS=${target_ids_arg})
 if(GPU_TARGETS MATCHES "gfx125")
   # Match CK's top-level CMakeLists: the unified MMA framework is not yet
   # supported on gfx125x, including in the host compilation pass.
-  add_compile_definitions(USE_NEW_UNIFIED_FRAMEWORK=0)
+  add_compile_definitions(USE_NEW_UNIFIED_FRAMEWORK=0 CK_USE_GFX1250)
 endif()
 set(BUILD_TESTING OFF)
 set(FMHA_FWD_ENABLE_APIS "fwd;fwd_splitkv;fwd_appendkv")
