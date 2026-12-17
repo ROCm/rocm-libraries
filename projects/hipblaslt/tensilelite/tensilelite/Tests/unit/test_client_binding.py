@@ -353,12 +353,13 @@ def test_ensure_revalidates_an_unchanged_client(tmp_path, monkeypatch):
     assert validated == [(client, installation)]
 
 
-def test_ensure_repairs_a_malformed_binding(tmp_path, monkeypatch):
+@pytest.mark.parametrize("contents", [b"{", b"\xff"])
+def test_ensure_repairs_a_malformed_binding(tmp_path, monkeypatch, contents):
     monkeypatch.setattr(binding, "user_root", lambda: tmp_path / "home")
     installation = _installation(tmp_path)
     path = binding.binding_path(installation)
     path.parent.mkdir(parents=True)
-    path.write_text("{", encoding="utf-8")
+    path.write_bytes(contents)
     client = tmp_path / "client"
     monkeypatch.setattr(configure_client, "current_installation", lambda: installation)
     monkeypatch.setattr(configure_client, "validate_client", lambda *_: None)

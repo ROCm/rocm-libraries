@@ -123,6 +123,8 @@ def read_binding(installation: Installation | None = None) -> Path | None:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError as exc:
+        raise ClientBindingError(f"Configured client binding is not valid UTF-8: {path}: {exc}") from exc
     except OSError as exc:
         raise ClientBindingError(f"Cannot read configured client binding {path}: {exc}") from exc
 

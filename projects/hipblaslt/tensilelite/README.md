@@ -121,7 +121,7 @@ invoke rocisa
 invoke build-client
 invoke configure-client --build-dir build_tmp
 
-# run an individual test directly — no wrapper script needed
+# run a YAML for your GPU; this example is for gfx942
 python -m tensilelite run tensilelite/Tests/common/exception/f16_cf32_nan.yaml tensile-out
 ```
 
@@ -184,6 +184,7 @@ cmake --build my-custom-build --parallel
 # bind the custom client and run a test
 python -m tensilelite_configure_client \
   --client "$PWD/my-custom-build/tensilelite/client/tensilelite-client"
+# use a YAML for your GPU; this example is for gfx942
 python -m tensilelite run tensilelite/Tests/common/exception/f16_cf32_nan.yaml tensile-out
 ```
 
