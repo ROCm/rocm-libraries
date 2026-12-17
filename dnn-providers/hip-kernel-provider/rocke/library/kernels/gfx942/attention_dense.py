@@ -277,6 +277,7 @@ from kernels.common._attention_dense_strides import (
     dense_slab_bytes,
     emit_dense_slab_ptr,
     packed_launch_strides,
+    unread_launch_strides,
 )
 
 LOG2E = 1.4426950408889634
@@ -3620,15 +3621,20 @@ def attention_dense_runtime_args(spec: AttentionDenseSpec) -> dict[str, int]:
     """Kernarg values for every ``spec.runtime_kernarg_fields`` entry: the shape
     params read off the spec, then the persistent decode's fast-division pairs
     (:func:`~kernels.common.attention_dense_decode.fastdiv_kernargs`), then the 12
-    stride kernargs with the values of packed ``[B, S, H, D]`` tensors in canonical
-    form (:func:`~kernels.common._attention_dense_strides.packed_launch_strides`),
-    the values ``run_attention_dense_torch`` launches packed tensors with.
+    stride kernargs: the values of packed ``[B, S, H, D]`` tensors in canonical form
+    (:func:`~kernels.common._attention_dense_strides.packed_launch_strides`) for a
+    body that reads them (:func:`_reads_dense_strides`), else 0 (a packed batch
+    stride of a large paged cache may not fit the i32 slot).
     Every launcher merges this into its pointer/scale args rather than listing the
     fields itself."""
     spec = _as_gfx942_spec(spec)
     args = {f: int(getattr(spec, f)) for f in spec.runtime_param_fields}
     args.update(fastdiv_kernargs(spec, "gfx942"))
-    args.update(packed_launch_strides(spec))
+    args.update(
+        packed_launch_strides(spec)
+        if _reads_dense_strides(spec)
+        else unread_launch_strides()
+    )
     return args
 
 

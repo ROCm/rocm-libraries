@@ -40,6 +40,7 @@ from kernels.common._attention_dense_strides import (
     dense_operand_from_view,
     dense_strides_admit,
     packed_launch_strides,
+    unread_launch_strides,
 )
 from kernels.gfx942 import attention_dense as k942
 from kernels.gfx950 import attention_dense as k950
@@ -319,7 +320,7 @@ def test_a_gqa_pair_persistent_order_stays_packed_only(arm, order, monkeypatch):
     launches, _ = _record_launches(monkeypatch, k950, spec)
     _run(k950, spec, _packed_views(spec))
     (values,) = launches
-    assert {n: values[n] for n in DENSE_STRIDE_NAMES} == packed_launch_strides(spec)
+    assert {n: values[n] for n in DENSE_STRIDE_NAMES} == unread_launch_strides()
 
 
 @pytest.mark.parametrize("tensor", ["q", "k", "v", "o"])
@@ -361,7 +362,7 @@ def test_the_fp8_kv_cache_body_takes_the_strides_but_stays_packed_only(
     launches, _ = _record_launches(monkeypatch, k950, spec)
     run(_packed_views(spec))
     (values,) = launches
-    assert {n: values[n] for n in DENSE_STRIDE_NAMES} == packed_launch_strides(spec)
+    assert {n: values[n] for n in DENSE_STRIDE_NAMES} == unread_launch_strides()
     assert (values["k_scale"], values["v_scale"]) == (0.5, 0.25)
 
 
@@ -418,7 +419,7 @@ def test_packed_fp8_kv_tensors_pass_admission_at_the_fp8_numeric_shapes(case):
     strides = admit_dense_launch_strides(
         spec, **views, serves_strides=k950.body_serves_strides(spec)
     )
-    assert strides == packed_launch_strides(spec)
+    assert strides == unread_launch_strides()
 
 
 @pytest.mark.parametrize(
@@ -452,6 +453,38 @@ def test_a_gfx950_spec_with_per_sequence_or_partial_extents_stays_packed_only(
         admit_dense_launch_strides(spec, **views, serves_strides=False)
 
 
+@pytest.mark.parametrize("arch", ["gfx950", "gfx942"])
+def test_a_paged_spec_past_the_i32_batch_stride_launches_with_zero_strides(arch):
+    """A paged cache is bounded by its pages, so a batch of long sequences can have a
+    packed K batch stride past i32. The body ignores the stride kernargs: the launch
+    args carry 0 instead of failing to pack a value no instruction reads."""
+    module = _MODULES[arch]
+    spec = dataclasses.replace(
+        _spec(f"{arch}-grid", batch=2),
+        num_kv_heads=32,
+        seqlen_q=128,
+        seqlen_kv=1 << 19,
+        varlen=True,
+        paged=True,
+        block_size=16,
+        num_kv_blocks=65536,
+        use_i64_kv_addr=True,
+    )
+    assert module.body_serves_strides(spec) is False
+    assert packed_launch_strides(spec)["stride_k_batch"] >= 2**31
+    args = module.attention_dense_runtime_args(spec)
+    assert {n: args[n] for n in DENSE_STRIDE_NAMES} == unread_launch_strides()
+
+
+@pytest.mark.parametrize("arm", _SERVED_ARMS)
+def test_a_body_that_reads_the_strides_keeps_the_packed_values_in_its_runtime_args(arm):
+    spec = _spec(arm)
+    module = _MODULES[_ARMS[arm][0]]
+    assert module.body_serves_strides(spec) is True
+    args = module.attention_dense_runtime_args(spec)
+    assert {n: args[n] for n in DENSE_STRIDE_NAMES} == packed_launch_strides(spec)
+
+
 def _varlen_or_paged_spec(case):
     """A factory spec turned varlen (gfx950) or paged (batch 1, 64-row pages)."""
     arm, field = case.rsplit("-", 1)
@@ -477,9 +510,10 @@ def test_a_varlen_or_paged_spec_refuses_a_misaligned_base(case, tensor):
     addresses = {t: _ADDRESSES[t] for t in DENSE_STRIDE_TENSORS}
     views = _packed_views(spec)
     for operands in (addresses, views):
-        assert admit_dense_launch_strides(
-            spec, **operands, serves_strides=False
-        ) == packed_launch_strides(spec)
+        assert (
+            admit_dense_launch_strides(spec, **operands, serves_strides=False)
+            == unread_launch_strides()
+        )
     for operands, shifted in (
         (addresses, _ADDRESSES[tensor] + 8),
         (views, views[tensor].with_ptr(_ADDRESSES[tensor] + 8)),
@@ -535,7 +569,11 @@ def test_packed_views_launch_with_the_canonical_packed_strides(arm, batch, monke
     assert _run(module, spec, views) is views["o"]
     (values,) = launches
     # Extent-1 axes (batch 1) are canonicalized: batch and head stride 0, token D.
-    want = packed_launch_strides(spec)
+    want = (
+        packed_launch_strides(spec)
+        if module.body_serves_strides(spec)
+        else unread_launch_strides()
+    )
     assert {n: values[n] for n in DENSE_STRIDE_NAMES} == want
     # The launcher binds every kernarg of the signature it was built with, and no other.
     (signature,) = signatures
@@ -557,7 +595,12 @@ def test_objects_without_strides_are_taken_as_packed(arm, batch, monkeypatch):
     assert all(not hasattr(a, "stride") for a in addresses.values())
     assert _run(module, spec, addresses) == addresses["o"]
     (values,) = launches
-    assert {n: values[n] for n in DENSE_STRIDE_NAMES} == packed_launch_strides(spec)
+    want = (
+        packed_launch_strides(spec)
+        if module.body_serves_strides(spec)
+        else unread_launch_strides()
+    )
+    assert {n: values[n] for n in DENSE_STRIDE_NAMES} == want
     frozen = module.attention_dense_runtime_args(spec)
     assert {n: values[n] for n in DENSE_STRIDE_NAMES} == {
         n: frozen[n] for n in DENSE_STRIDE_NAMES

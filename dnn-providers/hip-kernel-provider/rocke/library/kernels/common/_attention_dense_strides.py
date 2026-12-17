@@ -266,10 +266,19 @@ def canonical_dense_strides(
 def packed_launch_strides(spec: DenseProblem) -> dict[str, int]:
     """The 12 values a kernel of ``spec`` is launched with for packed
     ``[B, S, H, D]`` tensors: :func:`packed_dense_strides` in canonical form.
-    Every launch path (``attention_dense_runtime_args``, the runners, the SDPA
-    replay export) passes canonical strides, so a frozen launch replays the
-    values the runner gave."""
+    A body that reads its stride kernargs is launched with these (or the
+    caller's admitted strides); every launch path (``attention_dense_runtime_args``,
+    the runners, the SDPA replay export) passes canonical strides, so a frozen
+    launch replays the values the runner gave."""
     return canonical_dense_strides(spec, packed_dense_strides(spec))
+
+
+def unread_launch_strides() -> dict[str, int]:
+    """The 12 values a body that ignores its stride kernargs is launched with.
+    Zero, not the packed strides: a packed batch stride of a large K/V cache can
+    exceed the i32 slot although nothing reads it, and a launch that fails on a
+    value no instruction uses refuses specs the kernel serves."""
+    return {name: 0 for name in DENSE_STRIDE_NAMES}
 
 
 @dataclass(frozen=True)
@@ -708,7 +717,7 @@ def admit_dense_launch_strides(
     * Varlen (packed ``[total_tokens, H, D]``) and paged (a K/V page cache)
       bodies read packed storage only: every view must be packed (judged by its
       strides when it has them, else by ``is_contiguous()``; a raw address is
-      taken as packed), and the kernel gets :func:`packed_launch_strides`. The
+      taken as packed), and the kernel gets :func:`unread_launch_strides`. The
       extents are not checked here: they are not the spec's ``[B, S, H, D]``.
     * Every other body: the four ``[B, S, H, D]`` views go through
       :func:`dense_strides_admit`, and a decline raises with its reason. A raw
@@ -749,7 +758,7 @@ def admit_dense_launch_strides(
                 for t, view in views.items()
             }
         )
-        return packed_launch_strides(spec)
+        return unread_launch_strides()
     operands = {t: _launch_operand(spec, t, view) for t, view in views.items()}
     verdict = dense_strides_admit(spec, operands)
     if not verdict.ok:
@@ -783,7 +792,7 @@ def admit_dense_launch_strides(
                 "dense attention: o is not packed: kv_segments > 1 writes O through "
                 "the combine kernel, which writes packed [B, S, H, D]"
             )
-    return dict(verdict.strides)
+    return dict(verdict.strides) if serves_strides else unread_launch_strides()
 
 
 __all__ = [
@@ -808,4 +817,5 @@ __all__ = [
     "emit_dense_slab_ptr",
     "packed_dense_operand",
     "packed_launch_strides",
+    "unread_launch_strides",
 ]

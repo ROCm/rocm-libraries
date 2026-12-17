@@ -470,6 +470,21 @@ const char* rocke_gfx950_attention_dense_resolved_pv_loop_order(
                                       : "d_major";
 }
 
+bool rocke_gfx950_attention_dense_reads_strides(const rocke_gfx950_attention_dense_spec_t* s)
+{
+    // fp8 K/V reads K and V through plain packed pointers in its dequant loader;
+    // the additive-bias bodies sit at the 256-VGPR budget and keep packed
+    // addressing. scalar_dma_offset does not decide it: a strided body rebases its
+    // per-wave K/V descriptors per slab.
+    if(s->kv_storage_dtype != nullptr || s->use_additive_bias)
+        return false;
+    if(s->base.paged)
+        return false;
+    if(s->base.persistent)
+        return rocke_gfx950_attention_dense_runtime_shape(s);
+    return !(s->base.ragged || s->base.varlen);
+}
+
 bool rocke_gfx950_attention_dense_runtime_shape(const rocke_gfx950_attention_dense_spec_t* s)
 {
     if(s == NULL)
@@ -877,8 +892,11 @@ bool rocke_gfx950_attention_dense_runtime_args(const rocke_gfx950_attention_dens
             out->items[out->count++] = {divisors[i]->shift_name, pairs.shift[i]};
         }
     }
-    int32_t strides[ROCKE_DENSE_STRIDE_COUNT];
-    if(!rocke_attention_dense_packed_launch_strides(&s->base, strides, reason, cap))
+    // A body that ignores its stride kernargs gets 0: the packed batch stride of a
+    // large paged cache may not fit the i32 slot.
+    int32_t strides[ROCKE_DENSE_STRIDE_COUNT] = {};
+    if(rocke_gfx950_attention_dense_reads_strides(s)
+       && !rocke_attention_dense_packed_launch_strides(&s->base, strides, reason, cap))
     {
         *out = {};
         return false;

@@ -273,6 +273,20 @@ _CASES: tuple[dict, ...] = (
         causal_bottom_right=True,
         seqlen_kv=1 << 22,
     ),
+    # A paged batch whose packed K batch stride is past i32: the body ignores the
+    # stride kernargs, so the launch passes 0 instead of refusing the spec.
+    dict(
+        paged=True,
+        block_size=16,
+        num_kv_blocks=65536,
+        use_i64_kv_addr=True,
+        varlen=True,
+        batch=2,
+        num_query_heads=32,
+        num_kv_heads=32,
+        seqlen_q=128,
+        seqlen_kv=1 << 19,
+    ),
     dict(causal_bottom_right=True, seqlen_kv=1 << 22),
     dict(paged=True, block_size=16, num_kv_blocks=64, batch=2),
     dict(paged=True, block_size=16, num_kv_blocks=64, varlen=True),

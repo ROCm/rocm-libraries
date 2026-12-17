@@ -4830,7 +4830,7 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
 
         from kernels.common._attention_dense_strides import (
             DENSE_STRIDE_NAMES,
-            packed_launch_strides,
+            unread_launch_strides,
         )
         from kernels.common.attention_dense_spec import attention_dense_cache_key
         from kernels.gfx950.attention_dense import (
@@ -4857,9 +4857,10 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
                 self.assertFalse(spec.runtime_shape)
                 self.assertEqual(spec.runtime_param_fields, ())
                 self.assertEqual(spec.fastdiv_divisors, ())
-                # No shape kernargs: the only runtime args are the 12 packed strides.
+                # No shape kernargs: the only runtime args are the 12 stride slots,
+                # which these baked bodies ignore.
                 self.assertEqual(
-                    attention_dense_runtime_args(spec), packed_launch_strides(spec)
+                    attention_dense_runtime_args(spec), unread_launch_strides()
                 )
                 self.assertEqual(
                     [a["name"] for a in attention_dense_signature(spec)],
