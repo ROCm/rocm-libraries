@@ -142,7 +142,11 @@ jobs:
   hipdnn-superbuild:
     name: "hipDNN Superbuild"
     needs: changes
-    if: needs.changes.outputs.hipdnn-superbuild == 'true'
+    # Skip release/therock-* branches until hipDNN superbuild resolves per-release
+    # Quartz prerelease/<X.Y> wheels instead of develop nightlies.
+    if: >-
+      needs.changes.outputs.hipdnn-superbuild == 'true' &&
+      !startsWith(github.event_name == 'pull_request' && github.base_ref || github.ref_name, 'release/therock-')
     uses: ./.github/workflows/component-ci-hipdnn-superbuild.yml
 
   component-ci-summary:
