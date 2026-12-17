@@ -127,6 +127,28 @@ static bool enable_combo_2d(const rocke_unified_attention_problem_t* p, const ch
     return true;
 }
 
+/* Python: _GFX950_D64_SMALL_WORK and _gfx950_d64_small_prefill(problem, arch).
+ * Single-batch D64 GQA (4 to 16 query heads per KV head) prefill past 256
+ * query tokens whose query rows times query heads stay at or below 2^15. */
+#define GFX950_D64_SMALL_WORK (1LL << 15)
+static bool gfx950_d64_small_prefill(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return arch_is(arch, "gfx950") && p->num_seqs == 1
+           && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0) && !p->use_fp8
+           && p->softcap == 0 && p->head_size == 64 && nqpk(p) >= 4 && nqpk(p) <= 16
+           && (p->block_size == 16 || p->block_size == 64) && !has_score_bias(p)
+           && p->max_seqlen_q > 256
+           && (long long)p->max_seqlen_q * p->num_query_heads <= GFX950_D64_SMALL_WORK;
+}
+
+/* Python: _gfx950_d64_window_narrow(problem, arch). Small-work D64 window
+ * prefill leaves the combo for the narrow 16x16 path: two warps, the 64-key
+ * tile, waves_per_eu 4. */
+static bool gfx950_d64_window_narrow(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return p->sliding_window > 0 && gfx950_d64_small_prefill(p, arch);
+}
+
 /* Python: _enable_single_batch_combo(problem). Single-batch (num_seqs == 1)
  * d128/d64 prefill -> full 32x32 combo. The combinatorial autotuner proved
  * the full combo is 1.5-2.7x faster than the legacy 16x16x32 path for this cohort
@@ -152,6 +174,10 @@ static bool enable_single_batch_combo(const rocke_unified_attention_problem_t* p
     {
         return false;
     }
+    if(gfx950_d64_window_narrow(p, arch))
+    {
+        return false;
+    }
     /* FP8 K/V rides the combo through the sync-dequant loader (K/V land in LDS
        at the working dtype), with no sliding window and no sinks. */
     if(p->use_fp8 && (p->sliding_window > 0 || p->use_sinks))
@@ -172,6 +198,59 @@ static bool enable_single_batch_combo(const rocke_unified_attention_problem_t* p
         return false;
     }
     return true;
+}
+
+/* Python: _gfx950_d128_window_prefill(problem). */
+static bool gfx950_d128_window_prefill(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return enable_single_batch_combo(p, arch) && p->head_size == 128 && p->sliding_window > 0
+           && !has_score_bias(p);
+}
+
+/* Python: _gfx950_d64_window_prefill(problem). */
+static bool gfx950_d64_window_prefill(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return enable_single_batch_combo(p, arch) && p->head_size == 64 && p->sliding_window > 0
+           && nqpk(p) >= 4 && (p->block_size == 16 || p->block_size == 64) && !has_score_bias(p);
+}
+
+/* Python: _gfx950_d64_sink_small(problem, arch). Small-work D64 sink prefill
+ * without a window stays on the combo at one warp, waves_per_eu 4 and no V
+ * double-buffer. */
+static bool gfx950_d64_sink_small(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return p->use_sinks && p->sliding_window == 0 && gfx950_d64_small_prefill(p, arch);
+}
+
+/* Python: _gfx942_window_ring_prefill(problem). GQA sliding-window prefill
+ * without sinks on the sliced-K ring: head size 64 up to a 4096 window, head
+ * size 128 up to 512. */
+static bool gfx942_window_ring_prefill(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return arch_is(arch, "gfx942")
+           && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0) && !p->use_fp8
+           && !p->use_sinks && p->softcap == 0 && !has_score_bias(p) && p->max_seqlen_q > 1
+           && nqpk(p) > 1 && (p->block_size == 16 || p->block_size == 32 || p->block_size == 64)
+           && ((p->head_size == 64 && p->sliding_window > 0 && p->sliding_window <= 4096)
+               || (p->head_size == 128 && p->sliding_window > 0 && p->sliding_window <= 512));
+}
+
+/* Python: _gfx942_sink_prefill(problem). Attention-sink prefill on the
+ * transposed-x8 path. */
+static bool gfx942_sink_prefill(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    return arch_is(arch, "gfx942") && p->use_sinks
+           && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0) && !p->use_fp8
+           && p->softcap == 0 && !has_score_bias(p) && p->max_seqlen_q > 1
+           && (p->head_size == 64 || p->head_size == 128)
+           && (p->block_size == 16 || p->block_size == 32 || p->block_size == 64);
+}
+
+/* Python: _gfx942_sink_ring(problem). Past this many query elements the
+ * four-warp sliced-K ring beats the two-warp body. */
+static bool gfx942_sink_ring(const rocke_unified_attention_problem_t* p)
+{
+    return (int64_t)p->total_q * p->num_query_heads * p->head_size > ((int64_t)1 << 21);
 }
 
 /* Python: _enable_d128_small_tile(problem). d128 occupancy lever: select
@@ -229,6 +308,17 @@ static bool d256_gfx950_fast(const rocke_unified_attention_problem_t* p, const c
     return arch_is(arch, "gfx950") && d256_gfx950_cohort(p);
 }
 
+/* Python: _gfx950_multibatch_sink_prefill(problem). */
+static bool gfx950_multibatch_sink_prefill(const rocke_unified_attention_problem_t* p,
+                                           const char* arch)
+{
+    return arch_is(arch, "gfx950") && p->num_seqs >= 2 && p->max_seqlen_q > 256 && p->use_sinks
+           && p->sliding_window == 0
+           && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0) && !p->use_fp8
+           && p->softcap == 0 && !has_score_bias(p) && (p->head_size == 64 || p->head_size == 128)
+           && p->block_size == 64;
+}
+
 /* Python: _gfx942_4warp_eligible(problem) -- the clauses shared by the gfx942
  * 4-warp GQA cohorts. Caches > 2 GiB need the i64 path, and an LSE request
  * needs the default builder's LSE store; both fall back to it. */
@@ -253,7 +343,8 @@ static bool d128_gfx942_swa_fast(const rocke_unified_attention_problem_t* p, con
     return gfx942_4warp_eligible(p, arch) && p->head_size == 128
            && (strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0)
            && p->sliding_window > 0
-           && (p->block_size == 16 || p->block_size == 32 || p->block_size == 64);
+           && (p->block_size == 16 || p->block_size == 32 || p->block_size == 64)
+           && !gfx942_window_ring_prefill(p, arch);
 }
 
 /* Python: _TiledRoute.disc -- the cache-key discriminator knobs a gfx942 4-warp
@@ -309,9 +400,10 @@ static bool enable_transposed_qk_32x32(const rocke_unified_attention_problem_t* 
     {
         return false;
     }
-    /* Only softcap and sinks are gated here: the transposed softmax body applies
-       ALiBi and QQ bias per score. */
-    if(p->softcap > 0 || p->use_sinks)
+    /* Only softcap is gated here: the transposed softmax body applies ALiBi and
+       QQ bias per score, and sinks take the scalar-state layout (with a sliding
+       window they stay off, the SW check below). */
+    if(p->softcap > 0)
     {
         return false;
     }
@@ -372,6 +464,10 @@ static bool enable_v_double_buffer(const rocke_unified_attention_problem_t* p, c
     {
         return false;
     }
+    if(gfx950_d64_sink_small(p, arch))
+    {
+        return false;
+    }
     /* d128 (and d192, which follows it): vdbuf is a net drag -> OFF. */
     if(p->head_size != 64)
     {
@@ -416,7 +512,8 @@ static bool enable_gfx942_fp16_flash(const rocke_unified_attention_problem_t* p,
     return arch_is(arch, "gfx942") && (p->head_size == 64 || p->head_size == 128)
            && strcmp(p->dtype, "fp16") == 0 && !p->use_fp8
            && (p->sliding_window == 0 || p->head_size == 128) && !p->use_sinks && p->softcap == 0
-           && !has_score_bias(p) && !(enable_gfx942_small_q_narrow(p, arch) && nqpk(p) > 1);
+           && !has_score_bias(p) && !(enable_gfx942_small_q_narrow(p, arch) && nqpk(p) > 1)
+           && !gfx942_window_ring_prefill(p, arch);
 }
 
 /* Python: _enable_gfx942_d128_fp16_flash(problem). */
@@ -430,16 +527,6 @@ static bool enable_gfx942_d128_fp16_flash(const rocke_unified_attention_problem_
 static bool enable_gfx942_l4(const rocke_unified_attention_problem_t* p, const char* arch)
 {
     return enable_gfx942_d128_fp16_flash(p, arch);
-}
-
-/* Python: _enable_gfx942_sink_prefill_tuned(problem). gfx942 full-causal bf16
- * attention-sink prefill -> nw2/mw16/T32 + register_pv. */
-static bool enable_gfx942_sink_prefill_tuned(const rocke_unified_attention_problem_t* p,
-                                             const char* arch)
-{
-    return arch_is(arch, "gfx942") && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8
-           && p->head_size == 64 && p->block_size == 16 && p->num_seqs <= 1 && p->max_seqlen_q > 1
-           && p->use_sinks && p->sliding_window == 0 && p->softcap == 0 && !has_score_bias(p);
 }
 
 /* Python: _enable_gfx950_sink_prefill_wpe3(problem). gfx950 full-causal bf16/fp16
@@ -460,6 +547,27 @@ static const int k_gfx942_flash_wide_num_warps = 4;
 bool rocke_unified_attn_enable_i64_kv_addr(const rocke_unified_attention_problem_t* p)
 {
     return enable_i64_kv_addr(p);
+}
+
+bool rocke_unified_attn_gfx942_cohort_x8(const rocke_unified_attention_problem_t* p,
+                                         const char* arch,
+                                         bool* use_cfvst,
+                                         bool* use_ring,
+                                         int* ring_depth,
+                                         int* k_slice_hd)
+{
+    bool ring;
+    if(gfx942_window_ring_prefill(p, arch))
+        ring = true;
+    else if(gfx942_sink_prefill(p, arch))
+        ring = gfx942_sink_ring(p);
+    else
+        return false;
+    *use_cfvst = ring;
+    *use_ring = ring;
+    *ring_depth = ring ? 2 : 3;
+    *k_slice_hd = 32;
+    return true;
 }
 
 bool rocke_unified_attn_gfx942_4warp_fast(const rocke_unified_attention_problem_t* p,
@@ -483,7 +591,8 @@ bool rocke_unified_attn_enable_gfx942_bf16_flash(const rocke_unified_attention_p
     return arch_is(arch, "gfx942") && (p->head_size == 64 || p->head_size == 128)
            && strcmp(p->dtype, "bf16") == 0 && !p->use_fp8
            && (p->sliding_window == 0 || p->head_size == 128) && !p->use_sinks && p->softcap == 0
-           && !has_score_bias(p) && p->max_seqlen_q > 1 && !enable_gfx942_small_q_narrow(p, arch);
+           && !has_score_bias(p) && p->max_seqlen_q > 1 && !enable_gfx942_small_q_narrow(p, arch)
+           && !gfx942_window_ring_prefill(p, arch);
 }
 
 bool rocke_unified_attn_enable_gfx942_d128_smalltile_doublek(
@@ -658,6 +767,14 @@ static int select_2d_tile_size(const rocke_unified_attention_problem_t* p, const
     {
         return 64;
     }
+    if(gfx950_multibatch_sink_prefill(p, arch))
+    {
+        return 64;
+    }
+    if(gfx942_window_ring_prefill(p, arch) || gfx942_sink_prefill(p, arch))
+    {
+        return 64;
+    }
     if(gfx942_4warp_route(p, arch, &route))
     {
         return route.tile_size;
@@ -671,11 +788,6 @@ static int select_2d_tile_size(const rocke_unified_attention_problem_t* p, const
     {
         return p->block_size;
     }
-    /* gfx942 full-causal sink prefill: T=2*block_size (paired with mw16). */
-    if(enable_gfx942_sink_prefill_tuned(p, arch))
-    {
-        return 2 * p->block_size;
-    }
     /* gfx942 D64. */
     if(arch_is(arch, "gfx942") && p->head_size == 64)
     {
@@ -687,6 +799,10 @@ static int select_2d_tile_size(const rocke_unified_attention_problem_t* p, const
     }
     /* gfx942 D128 (ALL dtypes): T=64. */
     if(arch_is(arch, "gfx942") && p->head_size == 128)
+    {
+        return 64;
+    }
+    if(gfx950_d64_window_prefill(p, arch) || gfx950_d64_window_narrow(p, arch))
     {
         return 64;
     }
@@ -760,6 +876,22 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attention_problem
     {
         return 2;
     }
+    if(gfx950_multibatch_sink_prefill(p, arch))
+    {
+        return 4;
+    }
+    if(gfx942_window_ring_prefill(p, arch))
+    {
+        return 4;
+    }
+    if(gfx942_sink_prefill(p, arch))
+    {
+        return gfx942_sink_ring(p) ? 4 : 2;
+    }
+    if(gfx950_d64_window_narrow(p, arch))
+    {
+        return 2;
+    }
     if(gfx942_4warp_route(p, arch, &route))
     {
         return route.num_warps;
@@ -777,12 +909,6 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attention_problem
     if(enable_gfx942_l4(p, arch))
     {
         return select_gfx942_flash_num_warps(p, arch);
-    }
-    /* gfx942 full-causal sink prefill: nw2 (with mw16/T32/register_pv) beats the
-       nw4 D64 oracle up to 1.46x. */
-    if(enable_gfx942_sink_prefill_tuned(p, arch))
-    {
-        return 2;
     }
     /* gfx942 D64 oracle. */
     if(arch_is(arch, "gfx942") && p->head_size == 64)
@@ -825,7 +951,11 @@ int rocke_unified_attn_select_2d_num_warps(const rocke_unified_attention_problem
         int HD = p->head_size;
         int BS = p->block_size;
         int T = select_2d_tile_size(p, arch);
-        if(p->head_size == 64)
+        if(gfx950_d64_sink_small(p, arch))
+        {
+            t2 = 1;
+        }
+        else if(p->head_size == 64)
         {
             t2 = 4;
         }
@@ -958,6 +1088,10 @@ int rocke_unified_attn_select_2d_block_m_per_warp(const rocke_unified_attention_
     {
         return 32;
     }
+    if(gfx942_window_ring_prefill(p, arch) || gfx942_sink_prefill(p, arch))
+    {
+        return 32;
+    }
     if(gfx942_4warp_route(p, arch, &route))
     {
         return route.block_m_per_warp;
@@ -967,10 +1101,6 @@ int rocke_unified_attn_select_2d_block_m_per_warp(const rocke_unified_attention_
         return 16;
     }
     if(enable_gfx942_small_q_narrow(p, arch) && !enable_gfx942_fp16_flash(p, arch))
-    {
-        return 16;
-    }
-    if(enable_gfx942_sink_prefill_tuned(p, arch))
     {
         return 16;
     }
@@ -1024,6 +1154,15 @@ bool rocke_unified_attn_select_2d_waves_per_eu(const rocke_unified_attention_pro
     {
         wpe = p->waves_per_eu;
     }
+    else if(gfx950_d64_window_prefill(p, arch) || gfx950_d64_window_narrow(p, arch)
+            || gfx950_d64_sink_small(p, arch) || gfx942_window_ring_prefill(p, arch))
+    {
+        wpe = 4;
+    }
+    else if(gfx942_sink_prefill(p, arch))
+    {
+        wpe = gfx942_sink_ring(p) ? 4 : 2;
+    }
     else if(enable_single_batch_combo(p, arch))
     {
         /* Single-batch combo (re-tuned by the joint num_warps x schedule
@@ -1062,7 +1201,7 @@ static bool enable_register_pv(const rocke_unified_attention_problem_t* p, const
     {
         return false;
     }
-    if(p->use_sinks && !enable_gfx942_sink_prefill_tuned(p, arch))
+    if(p->use_sinks)
     {
         return false;
     }
@@ -1300,7 +1439,42 @@ static rocke_attention_tiled_2d_spec_t
 static rocke_attention_tiled_2d_spec_t
     spec_generic_2d_non_gfx950(const rocke_unified_attention_problem_t* p, const char* arch)
 {
-    return spec_base_2d_generic(p, arch);
+    rocke_attention_tiled_2d_spec_t s = spec_base_2d_generic(p, arch);
+    /* Sliding-window ring prefill: transposed-x8 with the conflict-free V store
+     * and the depth-2 sliced-K ring, plus the scalar softmax state on bf16
+     * (Python _gfx942_window_ring_spec_overrides). */
+    if(gfx942_window_ring_prefill(p, arch))
+    {
+        s.use_mfma_32x32x8 = true;
+        s.use_transposed_qk_32x32 = true;
+        s.use_conflict_free_v_store = true;
+        s.use_k_sliced_ring = true;
+        s.ring_depth = 2;
+        s.k_slice_hd = 32;
+        s.use_transposed_scalar_state = strcmp(p->dtype, "bf16") == 0;
+    }
+    /* Sink prefill: transposed-x8 with the scalar softmax state; the larger
+     * problems add the depth-2 sliced-K ring (Python
+     * _gfx942_sink_prefill_spec_overrides). */
+    if(gfx942_sink_prefill(p, arch))
+    {
+        bool no_window = p->sliding_window == 0;
+        s.use_mfma_32x32x8 = true;
+        s.use_transposed_qk_32x32 = true;
+        s.use_transposed_scalar_state = true;
+        s.use_transposed_invariant_hoist = true;
+        s.use_transposed_mask_once = true;
+        s.use_transposed_mask_limit = no_window;
+        if(gfx942_sink_ring(p))
+        {
+            s.use_transposed_mask_limit = no_window && p->head_size == 128;
+            s.use_conflict_free_v_store = true;
+            s.use_k_sliced_ring = true;
+            s.ring_depth = 2;
+            s.k_slice_hd = 32;
+        }
+    }
+    return s;
 }
 
 /* Python: spec_builder._spec_gfx950_generic(problem, arch). */
@@ -1354,6 +1528,24 @@ static rocke_attention_tiled_2d_spec_t
         s.use_kq_lds_pad = true;
         s.kq_lds_pad_halves = 16;
         s.use_qblock_reverse = true;
+    }
+    /* Multi-batch sink prefill: invariant hoist and the mode-2 interleave on top
+     * of the transposed sub-flags (Python _gfx950_multibatch_sink_spec_overrides). */
+    if(gfx950_multibatch_sink_prefill(p, arch))
+    {
+        s.use_transposed_invariant_hoist = true;
+        s.use_softmax_mfma_interleave = true;
+        s.softmax_interleave_mode = 2;
+        s.softmax_interleave_groups = 4;
+    }
+    /* Single-batch d128 sliding window: K single-buffer, Q straight to registers
+     * and the 16-half K pad (Python _gfx950_d128_window_spec_overrides). */
+    if(gfx950_d128_window_prefill(p, arch))
+    {
+        s.use_k_single_buffer = true;
+        s.use_q_direct_reg = true;
+        s.use_kq_lds_pad = true;
+        s.kq_lds_pad_halves = 16;
     }
     return s;
 }

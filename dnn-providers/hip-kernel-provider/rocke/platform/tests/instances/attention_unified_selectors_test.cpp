@@ -173,6 +173,56 @@ static void test_shared_and_gfx950(void)
     c = make_case("single-batch bf16 D128 bs16 SW", "gfx950", 64, 4, 32, 2, 1);
     c.p.sliding_window = 256;
     run_case(&c);
+    {
+        rocke_attention_tiled_2d_spec_t s
+            = rocke_unified_attn_tiled_spec_from_problem(&c.p, "gfx950");
+        check_spec_flag(c.name, "use_k_single_buffer", s.use_k_single_buffer, true);
+        check_spec_flag(c.name, "use_q_direct_reg", s.use_q_direct_reg, true);
+        check_spec_flag(c.name, "use_kq_lds_pad", s.use_kq_lds_pad, true);
+        check_int(c.name, "kq_lds_pad_halves", s.kq_lds_pad_halves, 16);
+    }
+
+    /* Multi-batch sink prefill without a window: four warps on the 64-key tile,
+       invariant hoist and the mode-2 interleave. */
+    c = make_case("multi-batch sinks bs64", "gfx950", 64, 4, 32, 2, 0);
+    c.p.num_seqs = 4;
+    c.p.num_query_heads = 128;
+    c.p.block_size = 64;
+    c.p.max_seqlen_q = 512;
+    c.p.max_seqlen_k = 512;
+    c.p.use_sinks = true;
+    run_case(&c);
+    {
+        rocke_attention_tiled_2d_spec_t s
+            = rocke_unified_attn_tiled_spec_from_problem(&c.p, "gfx950");
+        check_spec_flag(c.name, "use_transposed_qk_32x32", s.use_transposed_qk_32x32, true);
+        check_spec_flag(
+            c.name, "use_transposed_invariant_hoist", s.use_transposed_invariant_hoist, true);
+        check_spec_flag(c.name, "use_softmax_mfma_interleave", s.use_softmax_mfma_interleave, true);
+        check_int(c.name, "softmax_interleave_mode", s.softmax_interleave_mode, 2);
+    }
+    /* Block size 16 reaches the transposed path but not the cohort geometry. */
+    c.name = "multi-batch sinks bs16";
+    c.p.block_size = 16;
+    c.tile_size = 32;
+    run_case(&c);
+
+    /* Single-batch D64 sliding window at GQA >= 4: 64-key tile, wpe=4. MHA keeps
+       the 128-key tile at wpe=2. */
+    c = make_case("single-batch D64 SW", "gfx950", 64, 4, 32, 4, 1);
+    c.p.head_size = 64;
+    c.p.num_query_heads = 64;
+    c.p.block_size = 64;
+    c.p.sliding_window = 128;
+    c.p.use_sinks = true;
+    run_case(&c);
+    c = make_case("single-batch D64 SW MHA", "gfx950", 128, 4, 32, 2, 1);
+    c.p.head_size = 64;
+    c.p.num_query_heads = 8;
+    c.p.block_size = 64;
+    c.p.sliding_window = 128;
+    c.p.use_sinks = true;
+    run_case(&c);
 }
 
 /* ---------------------------------------------------------------- gfx942 */
@@ -256,7 +306,7 @@ static void check_gate(const char* name, const char* what, bool got, bool want)
 /* --------------------------------------------------- gfx942 flash selectors */
 
 /* The base() problem varied per case id: A bf16 D128, B bf16 D128 bs32,
- * C bf16 D64, D bf16 D128 small-q, E fp16 D128, F fp16 D128 SW, G fp16 D64 MHA. */
+ * C bf16 D64, D bf16 D128 small-q, E fp16 D128, F fp16 D128 SW 1024, G fp16 D64 MHA. */
 static rocke_unified_attention_problem_t flash_problem(char id)
 {
     rocke_unified_attention_problem_t p = base();
@@ -277,7 +327,7 @@ static rocke_unified_attention_problem_t flash_problem(char id)
         break;
     case 'F':
         p.dtype = "fp16";
-        p.sliding_window = 256;
+        p.sliding_window = 1024;
         break;
     case 'G':
         p.dtype = "fp16";
@@ -493,9 +543,9 @@ static void test_fp8_mfma_qk(void)
 
 /* ------------------------------------------------- gfx942 spec from problem */
 
-/* The base() problem varied per case id: A fp16 D128, B fp16 D128 SW (4-warp
- * route), C bf16 D64, D bf16 D128, E bf16 D128 bs32, F bf16 D128 small-q,
- * G fp16 D64 MHA decode. */
+/* The base() problem varied per case id: A fp16 D128, B fp16 D128 SW 1024
+ * (4-warp route), C bf16 D64, D bf16 D128, E bf16 D128 bs32, F bf16 D128
+ * small-q, G fp16 D64 MHA decode, H fp16 D128 SW 256 (sliced-K ring route). */
 static rocke_unified_attention_problem_t spec_problem(char id)
 {
     rocke_unified_attention_problem_t p = base();
@@ -506,10 +556,14 @@ static rocke_unified_attention_problem_t spec_problem(char id)
         break;
     case 'B':
         p.dtype = "fp16";
-        p.sliding_window = 256;
+        p.sliding_window = 1024;
         break;
     case 'C':
         p.head_size = 64;
+        break;
+    case 'H':
+        p.dtype = "fp16";
+        p.sliding_window = 256;
         break;
     case 'E':
         p.block_size = 32;
@@ -588,6 +642,139 @@ static void test_gfx942_spec(void)
                    "k_sliced_ldsseq",
                    rocke_unified_attn_enable_gfx942_flash_k_sliced_ldsseq(&c, "gfx942"),
                    false);
+    }
+    /* A short window leaves the 4-warp route and the flash gate for the
+     * transposed-x8 depth-2 sliced-K ring at waves_per_eu 4 (bf16 with the
+     * scalar softmax state). */
+    {
+        rocke_unified_attention_problem_t h = spec_problem('H');
+        rocke_attention_tiled_2d_spec_t s
+            = rocke_unified_attn_tiled_spec_from_problem(&h, "gfx942");
+        check_gate("H", "4warp_fast", rocke_unified_attn_gfx942_4warp_fast(&h, "gfx942"), false);
+        check_gate(
+            "H", "fp16_flash", rocke_unified_attn_enable_gfx942_fp16_flash(&h, "gfx942"), false);
+        check_int("gfx942 spec H", "num_warps", s.num_warps, 4);
+        check_int("gfx942 spec H", "tile_size", s.has_tile_size ? s.tile_size : -2, 64);
+        check_int("gfx942 spec H", "block_m_per_warp", s.block_m_per_warp, 32);
+        check_int("gfx942 spec H", "waves_per_eu", s.has_waves_per_eu ? s.waves_per_eu : 0, 4);
+        check_spec_flag("gfx942 spec H", "use_mfma_32x32x8", s.use_mfma_32x32x8, true);
+        check_spec_flag(
+            "gfx942 spec H", "use_transposed_qk_32x32", s.use_transposed_qk_32x32, true);
+        check_spec_flag(
+            "gfx942 spec H", "use_conflict_free_v_store", s.use_conflict_free_v_store, true);
+        check_spec_flag("gfx942 spec H", "use_k_sliced_ring", s.use_k_sliced_ring, true);
+        check_int("gfx942 spec H", "ring_depth", s.ring_depth, 2);
+        check_int("gfx942 spec H", "k_slice_hd", s.k_slice_hd, 32);
+        check_spec_flag(
+            "gfx942 spec H", "use_transposed_mask_limit", s.use_transposed_mask_limit, false);
+        check_spec_flag(
+            "gfx942 spec H", "use_transposed_scalar_state", s.use_transposed_scalar_state, false);
+        /* bf16 adds the scalar softmax state. */
+        h.dtype = "bf16";
+        s = rocke_unified_attn_tiled_spec_from_problem(&h, "gfx942");
+        check_spec_flag("gfx942 spec H bf16", "use_k_sliced_ring", s.use_k_sliced_ring, true);
+        check_spec_flag("gfx942 spec H bf16",
+                        "use_transposed_scalar_state",
+                        s.use_transposed_scalar_state,
+                        true);
+        h.dtype = "fp16";
+        h.num_query_heads = h.num_kv_heads;
+        check_gate("H MHA", "4warp_fast", rocke_unified_attn_gfx942_4warp_fast(&h, "gfx942"), true);
+    }
+    /* gfx950 small-work D64 (query rows x query heads <= 2^15): a window leaves
+     * the combo for two narrow warps on the 64-key tile at waves_per_eu 4;
+     * sinks without a window keep the combo at one warp, waves_per_eu 4, no V
+     * double-buffer. One row past 2^15 keeps the combo picks. */
+    {
+        rocke_unified_attention_problem_t w = base();
+        rocke_unified_attention_problem_t k;
+        rocke_attention_tiled_2d_spec_t s;
+        w.num_query_heads = 64;
+        w.head_size = 64;
+        w.block_size = 64;
+        w.total_q = 512;
+        w.max_seqlen_q = 512;
+        w.max_seqlen_k = 512;
+        w.sliding_window = 128;
+        k = w;
+        k.sliding_window = 0;
+        k.use_sinks = true;
+
+        check_gate("small D64 window",
+                   "single_batch_combo",
+                   rocke_unified_attn_enable_single_batch_combo(&w, "gfx950"),
+                   false);
+        s = rocke_unified_attn_tiled_spec_from_problem(&w, "gfx950");
+        check_int("gfx950 small window", "num_warps", s.num_warps, 2);
+        check_int("gfx950 small window", "block_m_per_warp", s.block_m_per_warp, 16);
+        check_int("gfx950 small window", "tile_size", s.has_tile_size ? s.tile_size : -2, 64);
+        check_int(
+            "gfx950 small window", "waves_per_eu", s.has_waves_per_eu ? s.waves_per_eu : 0, 4);
+        check_spec_flag("gfx950 small window", "use_mfma_32x32", s.use_mfma_32x32, false);
+
+        s = rocke_unified_attn_tiled_spec_from_problem(&k, "gfx950");
+        check_int("gfx950 small sinks", "num_warps", s.num_warps, 1);
+        check_int("gfx950 small sinks", "waves_per_eu", s.has_waves_per_eu ? s.waves_per_eu : 0, 4);
+        check_spec_flag("gfx950 small sinks", "use_v_double_buffer", s.use_v_double_buffer, false);
+        check_spec_flag(
+            "gfx950 small sinks", "use_transposed_qk_32x32", s.use_transposed_qk_32x32, true);
+
+        w.total_q = w.max_seqlen_q = w.max_seqlen_k = 513;
+        k.total_q = k.max_seqlen_q = k.max_seqlen_k = 513;
+        check_gate("D64 window past 2^15",
+                   "single_batch_combo",
+                   rocke_unified_attn_enable_single_batch_combo(&w, "gfx950"),
+                   true);
+        s = rocke_unified_attn_tiled_spec_from_problem(&k, "gfx950");
+        check_int("gfx950 sinks past 2^15", "num_warps", s.num_warps, 4);
+    }
+    /* Sink prefill: transposed-x8 with the scalar softmax state. 2048 x 32 x 128
+     * query elements take the four-warp ring; 512 x 32 x 64 the two-warp body. */
+    {
+        rocke_unified_attention_problem_t ring = base();
+        rocke_unified_attention_problem_t small = base();
+        rocke_attention_tiled_2d_spec_t s;
+        ring.use_sinks = true;
+        small.use_sinks = true;
+        small.head_size = 64;
+        small.total_q = 512;
+        small.max_seqlen_q = 512;
+        small.max_seqlen_k = 512;
+        small.sliding_window = 128;
+
+        s = rocke_unified_attn_tiled_spec_from_problem(&ring, "gfx942");
+        check_int("gfx942 sinks ring", "num_warps", s.num_warps, 4);
+        check_int("gfx942 sinks ring", "tile_size", s.has_tile_size ? s.tile_size : -2, 64);
+        check_int("gfx942 sinks ring", "block_m_per_warp", s.block_m_per_warp, 32);
+        check_int("gfx942 sinks ring", "waves_per_eu", s.has_waves_per_eu ? s.waves_per_eu : 0, 4);
+        check_spec_flag("gfx942 sinks ring", "use_mfma_32x32x8", s.use_mfma_32x32x8, true);
+        check_spec_flag("gfx942 sinks ring",
+                        "use_transposed_scalar_state",
+                        s.use_transposed_scalar_state,
+                        true);
+        check_spec_flag(
+            "gfx942 sinks ring", "use_transposed_mask_limit", s.use_transposed_mask_limit, true);
+        check_spec_flag("gfx942 sinks ring", "use_k_sliced_ring", s.use_k_sliced_ring, true);
+        check_spec_flag(
+            "gfx942 sinks ring", "use_conflict_free_v_store", s.use_conflict_free_v_store, true);
+        check_int("gfx942 sinks ring", "ring_depth", s.ring_depth, 2);
+        check_spec_flag("gfx942 sinks ring", "use_register_pv", s.use_register_pv, false);
+
+        s = rocke_unified_attn_tiled_spec_from_problem(&small, "gfx942");
+        check_int("gfx942 sinks small", "num_warps", s.num_warps, 2);
+        check_int("gfx942 sinks small", "tile_size", s.has_tile_size ? s.tile_size : -2, 64);
+        check_int("gfx942 sinks small", "block_m_per_warp", s.block_m_per_warp, 32);
+        check_int("gfx942 sinks small", "waves_per_eu", s.has_waves_per_eu ? s.waves_per_eu : 0, 2);
+        check_spec_flag("gfx942 sinks small",
+                        "use_transposed_scalar_state",
+                        s.use_transposed_scalar_state,
+                        true);
+        check_spec_flag(
+            "gfx942 sinks small", "use_transposed_mask_limit", s.use_transposed_mask_limit, false);
+        check_spec_flag("gfx942 sinks small", "use_k_sliced_ring", s.use_k_sliced_ring, false);
+
+        s = rocke_unified_attn_tiled_spec_from_problem(&ring, "gfx950");
+        check_spec_flag("gfx950 sinks", "use_mfma_32x32x8", s.use_mfma_32x32x8, false);
     }
     {
         rocke_unified_attention_problem_t c = spec_problem('C');
@@ -946,7 +1133,7 @@ static void test_bias(void)
     c = make_case("sink wpe3", "gfx950", 128, 4, 32, 2, NA);
     c.p.head_size = 64;
     c.p.use_sinks = true;
-    c.p.max_seqlen_q = 1024;
+    c.p.max_seqlen_q = 2048; /* above the small-work sinks cohort */
     run_case(&c);
     c.name = "sink wpe3 additive";
     c.waves_per_eu = 2;

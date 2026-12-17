@@ -1066,6 +1066,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_sdpa_declines_gpu.py"
     "test_attention_scalar_block_table_numeric.py"
     "test_attention_unified_lse_numeric.py"
+    "test_attention_paged_dense_route_numeric.py"
     "test_strided_kv_decode_numeric.py"
     "test_strided_kv_decode.py::test_dense_decode_binding_views_device_arrays"
     "test_fmha_mfma_free_stride_numeric.py"

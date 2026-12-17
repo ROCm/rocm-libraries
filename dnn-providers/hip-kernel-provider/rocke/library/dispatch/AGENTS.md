@@ -104,6 +104,21 @@ Registering a kernel makes it reachable; making it an
 arch's default is a separate decision that wants benchmark evidence, so none
 of them silently displaces the unified path its arch routes to today.
 
+Two measured exceptions pin a dense candidate in front of the registry, inside
+`dispatch_attention`, so the candidates themselves stay opt-in:
+
+- `_dense_auto_pin`: an unpinned `layout="dense"` request with more than one
+  query row gets its arch's dense default body.
+- `_paged_dense_auto_pin`: an unpinned `layout="paged"` or `"auto"` request in
+  the paged sliding-window prefill cohort (`paged_dense_route.routes_paged_dense`:
+  one sequence, equal lengths of 512 to 16384, top-left causal with a window
+  of 128 to 4096, bf16/fp16, D64/D128, GQA 4 to 16, no sinks or score
+  features; on gfx942 not pages of 16 or 32 rows at 8192 rows and beyond) gets
+  the paged dense grid body (`attention_gfx942_dense`,
+  `attention_gfx950_dense_grid`). Its result still binds the unified paged
+  operands; `bind_dense_attention_torch` adapts them. `run_unified_attention_torch`
+  does not take this route: it runs the unified kernels only.
+
 ### Dense and unified share one selection model
 
 A dense or unified tuning spec is an `AttentionTuningSpec` (path `dense`, `2d`
@@ -132,9 +147,9 @@ pins a spec on `AttentionRequest`:
 A pin that no longer resolves raises `rocke.dispatch.core.PinRefused` with the
 candidate's reason and never falls back to another kernel.
 
-There is no auto policy for dense: an unpinned request routes to the unified
-path, and nothing picks a tile, persistence or wide DMA on the caller's
-behalf. `attention_tuning_spec(req, spec_id, tuning_id, knobs)` and
+Apart from the two auto-pins above, which take the candidate's default spec,
+there is no auto policy for dense: nothing picks a tile, persistence or wide
+DMA on the caller's behalf. `attention_tuning_spec(req, spec_id, tuning_id, knobs)` and
 `tuning_spec_with_knobs(req, spec_id, knobs)` in `dispatch.attention` are the
 two helpers callers use; both go through dispatch, so they return exactly what
 a pinned request selects.

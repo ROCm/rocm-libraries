@@ -4,10 +4,12 @@
 or block-table entries.
 
 The lean natural-QK body (head_size 192 and 256 bf16 causal prefill) walks 64-key
-tiles and 128-row Q blocks; the D128 body (sliding-window prefill, and any D128
-shape the 4-warp tuning spec is pinned to, decode included) walks 32- or 64-key
-tiles and 128-row Q blocks (32 tokens when head-folded). When a sequence length is
-not a tile multiple, the last tile covers keys and rows past the sequence.
+tiles and 128-row Q blocks; the D128 body (GQA sliding-window prefill with a window
+over 512, and any D128 shape the 4-warp tuning spec is pinned to, decode included)
+walks 32- or 64-key tiles and 128-row Q blocks (32 tokens when head-folded). GQA
+D128 windows up to 512 run the K-sliced ring body instead, which walks 64-key tiles.
+When a sequence length is not a tile multiple, the last tile covers keys and rows
+past the sequence.
 
 Q: the rows past the sequence are never stored, but their loads must stay inside Q. An over-read
 only faults when it leaves Q's allocation and the pages behind it are unmapped. That is only
@@ -121,9 +123,11 @@ def _launch_production(x, seqs, hq, hkv, d, bs, window):
     """Launch through the production route; return O and the name of the kernel that ran (the
     case runs in a fresh process, so the kernel caches hold only what it launched)."""
     problem = _problem(x, seqs, hq, hkv, d, bs, window)
-    assert (
-        au._gfx942_4warp_route(problem, "gfx942") is not None
-    ), "case must exercise a 4-warp body"
+    assert au._gfx942_4warp_route(
+        problem, "gfx942"
+    ) is not None or au._gfx942_window_ring_prefill(
+        problem, "gfx942"
+    ), "case must exercise a 4-warp or window-ring body"
     out = launch_unified(
         problem,
         x.q_device,
@@ -243,6 +247,11 @@ LEAN = [
     _case("d256_kv_far", [(232, 232)], 8, 2, 256, 16, "_4wgqa"),
 ]
 
+# A window over 512 keeps GQA D128 prefill on the 4-warp body; it still clips the
+# longer sequences.
+_D128_4WARP_WINDOW = 600
+_RING = "_ksring_rd2"
+
 D128_SWA = [
     _case(
         f"{_seqs_id(seqs)}_{dt}_h{hq}_{hkv}_bs{bs}",
@@ -253,7 +262,7 @@ D128_SWA = [
         bs,
         suffix,
         dt=dt,
-        window=64,
+        window=_D128_4WARP_WINDOW,
     )
     for seqs in ([(129, 129)], [(339, 367)], [(513, 513), (77, 2001), (1023, 1023)])
     for dt, hq, hkv, bs, suffix in [
@@ -263,7 +272,7 @@ D128_SWA = [
         ("bf16", 32, 8, 64, "_4wgqa"),
     ]
 ] + [
-    _case(id, seqs, 8, 2, 128, bs, suffix, window=64, poison=mode)
+    _case(id, seqs, 8, 2, 128, bs, suffix, window=_D128_4WARP_WINDOW, poison=mode)
     for id, seqs, bs, suffix, mode in [
         ("fold_q_tail", [(240, 512)], 16, "_4wgqa_fold", "far"),
         ("fold_ragged_q_tail", [(100, 128), (240, 512)], 16, "_4wgqa_fold", "far"),
@@ -272,6 +281,38 @@ D128_SWA = [
         ("fold_kv_far", [(232, 232)], 16, "_4wgqa_fold", "far"),
         ("fold_ragged_kv_nan", [(100, 100), (232, 232)], 16, "_4wgqa_fold", "nan"),
         ("nonfold_bs64_kv_nan", [(232, 232)], 64, "_4wgqa", "nan"),
+    ]
+]
+
+D128_SWA_RING = [
+    _case(
+        f"ring_{_seqs_id(seqs)}_{dt}_h{hq}_{hkv}_bs{bs}",
+        seqs,
+        hq,
+        hkv,
+        128,
+        bs,
+        _RING,
+        dt=dt,
+        window=64,
+    )
+    for seqs in ([(129, 129)], [(339, 367)], [(513, 513), (77, 2001), (1023, 1023)])
+    for dt, hq, hkv, bs in [
+        ("bf16", 32, 8, 16),
+        ("fp16", 32, 8, 16),
+        ("bf16", 64, 8, 32),
+        ("bf16", 32, 8, 64),
+    ]
+] + [
+    _case(f"ring_{id}", seqs, 8, 2, 128, bs, _RING, window=64, poison=mode)
+    for id, seqs, bs, mode in [
+        ("q_tail", [(240, 512)], 16, "far"),
+        ("ragged_q_tail", [(100, 128), (240, 512)], 16, "far"),
+        ("bs64_q_tail", [(240, 512)], 64, "far"),
+        ("kv_nan", [(232, 232)], 16, "nan"),
+        ("kv_far", [(232, 232)], 16, "far"),
+        ("ragged_kv_nan", [(100, 100), (232, 232)], 16, "nan"),
+        ("bs64_kv_nan", [(232, 232)], 64, "nan"),
     ]
 ]
 
@@ -351,6 +392,11 @@ def test_lean_body_reads_in_bounds(case, results):
 
 @pytest.mark.parametrize("case", D128_SWA, ids=lambda c: c["id"])
 def test_d128_swa_reads_in_bounds(case, results):
+    _check(results, case)
+
+
+@pytest.mark.parametrize("case", D128_SWA_RING, ids=lambda c: c["id"])
+def test_d128_swa_ring_reads_in_bounds(case, results):
     _check(results, case)
 
 

@@ -6,7 +6,8 @@
 Single-sequence D64/D128 prefill with a sliding window and/or attention sinks
 routes to the transposed 32x32 combo. Sinks seed the per-row running max, which
 only the scalar-state layout maps to the right rows, so every sink request takes
-it.
+it. D64 windows with little work (query rows x query heads <= 2^15) take the
+narrow 16x16 body instead.
 
 The routing assertions run on CPU; the numeric ones need a gfx950 GPU, launch on
 ``rocke.runtime`` device arrays and compare against the FP64 numpy paged
@@ -38,6 +39,9 @@ _CASES = [
     ("d64_bf16_sinks", 64, 2048, 64, 8, 64, "bf16", 0, True),
 ]
 
+# D64 small-work windows: two narrow warps on the 64-key tile.
+_NARROW = {"d64_bf16_w128_sinks_short", "d64_fp16_w256"}
+
 
 def _problem(d, seq, hq, hkv, bs, dtype, window, sinks) -> UnifiedAttentionProblem:
     return UnifiedAttentionProblem(
@@ -57,10 +61,14 @@ def _problem(d, seq, hq, hkv, bs, dtype, window, sinks) -> UnifiedAttentionProbl
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda c: c[0])
 def test_routes_to_transposed_combo(case):
-    _, d, seq, hq, hkv, bs, dtype, window, sinks = case
+    name, d, seq, hq, hkv, bs, dtype, window, sinks = case
     spec = _tiled_spec_from_problem(
         _problem(d, seq, hq, hkv, bs, dtype, window, sinks), "gfx950"
     )
+    if name in _NARROW:
+        assert not spec.use_mfma_32x32 and not spec.use_transposed_qk_32x32
+        assert (spec.num_warps, spec.block_m_per_warp, spec.tile_size) == (2, 16, 64)
+        return
     assert spec.use_mfma_32x32 and spec.use_transposed_qk_32x32
     assert spec.block_m_per_warp == 32
     if window and d == 128:

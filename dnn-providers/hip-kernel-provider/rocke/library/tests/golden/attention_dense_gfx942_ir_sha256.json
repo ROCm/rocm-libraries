@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "2c8d61160e55781403d915846c162581c60224878a038e11ca9b7a9a1619189e",
+  "fingerprint": "6a2fe6636e0db79ddf86662154bc036379bf5b95e8434480d39f189dad39570e",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -182,7 +182,7 @@
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
           "bytes": 115584,
-          "sha256": "ee5684d9ac377e92659d5038f0a3f8c371cd04e04fc66b9dd3516c4c47d5fc3c"
+          "sha256": "a62b16e452df56468ca4258309fb309810cbe7332243f9eb47426b0596a1de1a"
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
           "bytes": 238052,
@@ -506,7 +506,7 @@
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
           "bytes": 115680,
-          "sha256": "2d9c1f33acad8b39dd5bc400f664e6a68657060e730ea15fcb1ba1b5dc6bb370"
+          "sha256": "7c7f8c8c0081200d15f1df72454ec42dd6ee7c66ce64b988277caf73ae751f4d"
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
           "bytes": 238148,
@@ -830,7 +830,7 @@
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
           "bytes": 115744,
-          "sha256": "8c18a36ca9bfcdddfc0dd7c43e12408c5d4a3dce17e187198d1cda1decd2b6ab"
+          "sha256": "48c77119534ab454ec4a20b531f1efebd7d6f9b6d887c8a2927ad9002da884da"
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
           "bytes": 238212,
@@ -1154,7 +1154,7 @@
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
           "bytes": 115734,
-          "sha256": "7ba41bd23cb94ca074fc17f18a4812c2a07c027b3a07472476be42a6510b4f0a"
+          "sha256": "08b6448a1018d951a64141ee12fa4f110c8252ffe0a3b8ad6c27c5700b001618"
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
           "bytes": 238202,

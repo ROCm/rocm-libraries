@@ -345,6 +345,85 @@ def _resolve_fp8_scale(name: str, kwargs: Mapping[str, Any], label: str) -> floa
     return require_fp8_kv_scale(name, kwargs.get(name), label)
 
 
+# The unified paged operands a routed paged dense result also binds.
+_UNIFIED_PAGED_OPERANDS = ("cu_seqlens_q", "seqused_k", "block_table")
+_UNIFIED_LAUNCH_OPTIONS = frozenset({"softmax_scale", "stream", "k_scale", "v_scale"})
+
+
+def _dense_options_from_unified(
+    kwargs: Mapping[str, Any], where: str, fp8: bool
+) -> Dict[str, Any]:
+    """The unified options as dense ones: ``softmax_scale`` is ``scale``, and
+    without fp8 a unit ``k_scale`` / ``v_scale`` (the unified default) is dropped."""
+    renamed = dict(kwargs)
+    for name in ("k_scale", "v_scale"):
+        if not fp8 and name in renamed and float(renamed[name]) == 1.0:
+            del renamed[name]
+    if "softmax_scale" in renamed:
+        if "scale" in renamed:
+            raise TypeError(f"dense attention {where} got both scale and softmax_scale")
+        renamed["scale"] = renamed.pop("softmax_scale")
+    return renamed
+
+
+def _dense_operands_from_unified(
+    request, tensors: Mapping[str, Any], validate: bool
+) -> Dict[str, Any]:
+    """Paged dense operands from the unified paged ones, for one sequence.
+
+    Packed ``q`` / ``out`` ``[Sq, H, D]`` become ``[1, Sq, H, D]`` views
+    (torch tensors or ``DeviceArray`` objects),
+    ``block_table`` becomes ``block_tables`` and ``seqused_k`` becomes
+    ``kv_lens``. ``cu_seqlens_q`` must be ``[0, Sq]`` (its values are checked
+    unless ``validate`` is off) and is not passed on: the dense kernel would
+    read it as a ragged batch.
+    """
+    if any(name in tensors for name in ("block_tables", "kv_lens")):
+        raise ValueError(
+            "paged dense takes either the unified paged operands (block_table, "
+            "seqused_k, cu_seqlens_q) or its own (block_tables, kv_lens), not both"
+        )
+    missing = [name for name in _UNIFIED_PAGED_OPERANDS if tensors.get(name) is None]
+    if missing:
+        raise ValueError(
+            f"unified paged operands for paged dense need {', '.join(missing)}"
+        )
+    for name in ("sinks", "alibi_slopes", "qq_bias"):
+        if tensors.get(name) is not None:
+            raise ValueError(f"paged dense does not take the unified operand {name}")
+    if float(tensors.get("softcap", 0.0) or 0.0) != 0.0:
+        raise ValueError("paged dense does not take a unified softcap")
+    batch, seqlen_q = int(request.batch), int(request.seqlen_q)
+    if batch != 1:
+        raise ValueError(
+            f"paged dense binds unified paged operands for one sequence, got batch={batch}"
+        )
+    adapted = {
+        name: value
+        for name, value in tensors.items()
+        if name not in _UNIFIED_PAGED_OPERANDS
+    }
+    from rocke.runtime.device_array import array_info, host_values, strided_view
+
+    for name in ("q", "out"):
+        info = array_info(tensors[name])
+        shape = info.shape
+        if len(shape) != 3 or shape[0] != seqlen_q:
+            raise ValueError(
+                f"{name} must be packed [{seqlen_q}, heads, head_size], got {list(shape)}"
+            )
+        adapted[name] = strided_view(
+            tensors[name], (batch, *shape), (shape[0] * info.strides[0], *info.strides)
+        )
+    if array_info(tensors["cu_seqlens_q"]).shape != (batch + 1,):
+        raise ValueError(f"cu_seqlens_q must have shape [{batch + 1}]")
+    if validate and host_values(tensors["cu_seqlens_q"]).tolist() != [0, seqlen_q]:
+        raise ValueError(f"cu_seqlens_q must be [0, {seqlen_q}] for one sequence")
+    adapted["block_tables"] = tensors["block_table"]
+    adapted["kv_lens"] = tensors["seqused_k"]
+    return adapted
+
+
 def bind_dense_attention_torch(
     request, tuning_spec, tensors: Mapping[str, Any], **kwargs
 ) -> TorchBinding:
@@ -359,7 +438,20 @@ def bind_dense_attention_torch(
     block-table/kv_lens value checks (graph capture, hot paths), as for the
     unified binding; the structural checks stay. Only for callers that guarantee
     ``kv_lens[i] == seqlen_kv`` and in-range block ids: the kernel trusts both.
+
+    A paged spec for one sequence also binds the unified paged operands (packed
+    ``q`` / ``out``, ``cu_seqlens_q``, ``seqused_k``, ``block_table``, and the
+    ``softmax_scale`` option), so a request that dispatch routes from unified to
+    paged dense keeps its caller's tensors (see
+    :func:`_dense_operands_from_unified`). Its launch then takes only
+    ``softmax_scale`` / ``scale`` and ``stream``.
     """
+    unified_operands = bool(tuning_spec.kernel_spec.paged) and any(
+        name in tensors for name in _UNIFIED_PAGED_OPERANDS
+    )
+    fp8 = getattr(tuning_spec.kernel_spec, "kv_storage_dtype", None) is not None
+    if unified_operands:
+        kwargs = _dense_options_from_unified(kwargs, "bind_torch()", fp8)
     fp8_scales = (
         _DENSE_FP8_SCALE_OPTIONS
         if getattr(tuning_spec.kernel_spec, "kv_storage_dtype", None) is not None
@@ -388,8 +480,15 @@ def bind_dense_attention_torch(
     if getattr(spec, "kv_storage_dtype", None) is not None:
         bind_k_scale = _resolve_fp8_scale("k_scale", kwargs, "fp8 dense")
         bind_v_scale = _resolve_fp8_scale("v_scale", kwargs, "fp8 dense")
+    if unified_operands:
+        tensors = _dense_operands_from_unified(request, tensors, not unsafe_skip)
 
     def launch(**_kw):
+        if unified_operands:
+            _refuse_unknown_keywords(
+                "launch()", _kw, _UNIFIED_LAUNCH_OPTIONS | {"scale"}
+            )
+            _kw = _dense_options_from_unified(_kw, "launch()", fp8)
         _refuse_unknown_keywords("launch()", _kw, _DENSE_LAUNCH_OPTIONS | fp8_scales)
         call = {
             "spec": spec,
