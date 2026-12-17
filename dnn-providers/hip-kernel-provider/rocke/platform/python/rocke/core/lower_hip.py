@@ -1990,6 +1990,12 @@ class _Lowerer:
         # we promote to f32 first.
         self._math1(op, "exp2f")
 
+    def _op_math_exp2_fast(self, op: Op) -> None:
+        # The hardware exponential with no range-reduction guard: the builtin
+        # lowers to one ``v_exp_f32``, like ``llvm.amdgcn.exp2.f32`` on the
+        # direct-LLVM path.
+        self._math1(op, "__builtin_amdgcn_exp2f")
+
     def _op_math_ldexp(self, op: Op) -> None:
         error = _ldexp_op_error(op)
         if error:

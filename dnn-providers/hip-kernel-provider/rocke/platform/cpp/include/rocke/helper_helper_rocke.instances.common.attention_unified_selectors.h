@@ -164,6 +164,17 @@ bool rocke_unified_attn_enable_transposed_half_local_pv(const rocke_unified_atte
 bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem_t* p,
                                            const char* arch);
 
+/* Python: _enable_2d_exp2_fast(problem, arch) -- tiled 2D: P and alpha take the
+ * single-instruction exp2_fast for the kernel bodies an on-silicon A/B measured,
+ * never for softcap / bias / FP8 K/V / LSE / non-default-mask specs or an unmeasured
+ * body. gfx950: the d128 single-sequence interleave body bf16/fp16, the d64 bf16
+ * transposed combo bodies, register-P bf16 one-token decode. gfx942: the bodies in
+ * the table of _GFX942_2D_EXP2_FAST_BODIES (keyed by the resolved geometry and the
+ * group size), never a cohort the 4-wave GQA builder takes, 64-bit KV addressing or
+ * a waves-per-EU pin other than the measured one. */
+bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_problem_t* p,
+                                            const char* arch);
+
 /* Python: _enable_single_batch_combo(problem, arch) -- single-batch (num_seqs==1)
  * d128/d64 prefill full-combo cohort. */
 bool rocke_unified_attn_enable_single_batch_combo(const rocke_unified_attention_problem_t* p,

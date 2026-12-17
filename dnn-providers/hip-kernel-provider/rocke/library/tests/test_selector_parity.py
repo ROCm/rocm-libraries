@@ -449,7 +449,9 @@ class TestI64KvAddr(unittest.TestCase):
         # num_kv_blocks must reach the cache key only through the i64 decision.
         # Keying the raw count would compile a new launcher per cache size, and
         # not keying it at all is the collision above. Across the threshold the
-        # two keys differ in exactly one field, _enable_i64_kv_addr.
+        # two keys differ in the i64 decision and in the gfx950 2D exp2_fast
+        # decision, which is on only for measured bodies and none of them uses
+        # i64 addressing; no other field moves.
         small = _combo_prob(num_kv_blocks=_AT_I32_LIMIT)
         large = _combo_prob(num_kv_blocks=_OVER_I32_LIMIT)
         with _patch_arch("gfx950"):
@@ -457,9 +459,11 @@ class TestI64KvAddr(unittest.TestCase):
             kl = _au._tiled_cache_key(large, "gfx950")
             i64_small = _au._enable_i64_kv_addr(small)
             i64_large = _au._enable_i64_kv_addr(large)
+            fast_small = _au._enable_2d_exp2_fast(small, "gfx950")
+            fast_large = _au._enable_2d_exp2_fast(large, "gfx950")
         self.assertEqual(len(ks), len(kl))
         diffs = [(a, b) for a, b in zip(ks, kl) if a != b]
-        self.assertEqual(diffs, [(i64_small, i64_large)])
+        self.assertCountEqual(diffs, [(i64_small, i64_large), (fast_small, fast_large)])
 
     def test_spec_meta_and_guard_agree_at_every_count(self):
         # The spec builders set use_i64_kv_addr from _enable_i64_kv_addr, and the
@@ -854,6 +858,8 @@ class TestKvAddrLimit(unittest.TestCase):
             "use_staggered_iter_wait",
             "use_sched_barrier",
             "use_softmax_mfma_interleave",
+            # Exponential lowering of P and alpha; touches no loads.
+            "use_exp2_fast",
             # Q loads and grid order.
             "use_q_direct_global",
             "use_q_direct_reg",

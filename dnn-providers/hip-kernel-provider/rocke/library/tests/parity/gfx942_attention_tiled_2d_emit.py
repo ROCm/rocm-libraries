@@ -1164,6 +1164,31 @@ _CONFIGS[50] = dict(
     use_q_major_grid=True,
 )
 
+# --- idx61-74: use_exp2_fast on. Each row is an existing config with the knob
+# on, so every score layout (16x16, register-P, non-transposed and transposed
+# 32x32, the K ring, the causal mask phase split) and every feature the softmax
+# carries into the score (sinks, window, softcap, ALiBi, QQ bias, LSE) reaches
+# both engines' exponential sites. The rows come after the last config above;
+# the bindings' parity table appends its copies in the same order.
+_EXP2_FAST_BASES = (
+    36,  # 16x16, plain
+    7,  # 16x16, register-P
+    15,  # non-transposed 32x32, LSE
+    5,  # transposed 32x32
+    18,  # transposed, conflict-free V store
+    27,  # fp16 K ring
+    28,  # bf16 K ring, mask limit
+    0,  # 16x16, sinks, sliding window
+    1,  # fp16, sinks, softcap
+    23,  # transposed, sinks, ALiBi, QQ bias, sliding window
+    24,  # fp16 transposed, softcap, ALiBi
+    13,  # transposed, LSE
+    31,  # causal mask phase split, conflict-free V store
+    32,  # narrow, mask phase split, softcap, sinks
+)
+for _i, _base in enumerate(_EXP2_FAST_BASES):
+    _CONFIGS[61 + _i] = {**_CONFIGS[_base], "use_exp2_fast": True}
+
 
 def _kernel(idx: int):
     if idx not in _CONFIGS:

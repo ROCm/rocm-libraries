@@ -169,6 +169,10 @@ typedef struct rocke_attention_tiled_2d_spec
      * Adds four kernel params, before lse_ptr. Kept last: inserting a field
      * moves every later one (abi.h). */
     bool use_additive_bias; /* False */
+    /* P and alpha go through the single-instruction exp2_fast instead of the
+     * guarded exp2 (gfx942 and gfx950). Off emits no new IR; on appends the "e2f"
+     * kernel-name token. */
+    bool use_exp2_fast; /* False (Python kw_only) */
 } rocke_attention_tiled_2d_spec_t;
 
 /* Materialise every defaulted field (the dataclass defaults). The required
