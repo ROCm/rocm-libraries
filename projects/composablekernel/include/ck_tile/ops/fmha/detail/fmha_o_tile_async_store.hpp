@@ -13,7 +13,8 @@ inline constexpr index_t kFmhaOTileAsyncStoreBytes = 16;
 // Stores an O tile (M x N, of a block of BlockSize threads) through LDS: o_acc_tile, cast to
 // ODataType, is staged at o_lds in rows of LdsRowElems elements, and each wave copies the rows
 // it staged to o_tile_ptr (rows stride_o elements apart) with 16-byte async stores, so no
-// barrier follows the staging. The stores have no bounds check: the tile's N columns all
+// barrier follows the staging (the staged rows are flushed to the LDS banks ahead of the
+// stores: see lds_flush). The stores have no bounds check: the tile's N columns all
 // exist, rows past num_valid_rows are clamped to the wave's last valid row (a wave without a
 // valid row stores nothing), and a row's byte offset from o_tile_ptr is an unsigned 32-bit
 // one (stride_o >= 0, the tile spanning at most 4 GiB). The callers' kernel refuses other O
@@ -63,6 +64,7 @@ CK_TILE_DEVICE void fmha_store_o_tile_async_from_lds(void* o_lds,
                                          o_acc_tile.get_tile_distribution());
     store_tile(o_lds_window, cast_tile<ODataType>(o_acc_tile));
     s_wait_dscnt<0>();
+    lds_flush(o_lds);
 
     const index_t i_wave = get_warp_id();
     const index_t i_lane = get_lane_id();

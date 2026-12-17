@@ -2026,6 +2026,28 @@ namespace TensileLite
                     // Old bit layout: wgmxccg(31:22) | wgmxcc(21:16) | wgm(15:0)
                     internalArg1 = internalArg1 | (wgmxccg << 22) | (wgmxcc << 16) | (mask16 & wgm);
                 }
+
+                // Cluster kernels skip WGMXCC, so ClusterAIDRemap reads the partition's XCC
+                // count from bits 21:16 and its AID count from bits 31:22 instead; any AID
+                // count but 2 (0 = unknown) makes it skip the AID split.
+                if(sizeMapping.clusterDim.x * sizeMapping.clusterDim.y > 1
+                   && (!sizeMapping.isPersistent() || sizeMapping.isPersistentDataParallel()))
+                {
+                    uint32_t    numXCC    = 0;
+                    uint32_t    numAID    = 0;
+                    auto const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(hardware);
+                    if(hipAMDGPU && hipAMDGPU->analyticalHardware
+                       && hipAMDGPU->analyticalHardware->is_cdna5())
+                    {
+                        numXCC = hipAMDGPU->analyticalHardware->NUM_XCD;
+                        numAID = hipAMDGPU->analyticalHardware->num_l2_domains();
+                    }
+                    if(numXCC > 0x3F || numAID > 0x3FF)
+                        numXCC = numAID = 0;
+                    const uint32_t wgmMask
+                        = sizeMapping.workGroupMappingXCC == -1 ? 0x3FFu : mask16;
+                    internalArg1 = (internalArg1 & wgmMask) | (numAID << 22) | (numXCC << 16);
+                }
             }
             else if(internalArgsSupport.version >= 2 && internalArgsSupport.useSFC)
             {
