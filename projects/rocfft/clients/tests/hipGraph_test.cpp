@@ -25,6 +25,7 @@
 #include "../../shared/params_gen.h"
 #include "../../shared/rocfft_against_fftw.h"
 #include "../../shared/rocfft_hip.h"
+#include "../../shared/rocfft_object_wrapper.h"
 #include "../../shared/rocfft_params.h"
 #include "rocfft/rocfft.h"
 #include <gtest/gtest.h>
@@ -108,41 +109,39 @@ static void init_data(size_t N, T init_val, std::vector<T>& host_data, gpubuf_t<
               hipSuccess);
 }
 
-static void create_forward_fft_plan(size_t N, rocfft_plan& plan)
+static void create_forward_fft_plan(size_t N, rocfft_plan_wrapper_t& plan)
 {
     auto                dim = 1;
     std::vector<size_t> lengths(dim, N);
 
-    ASSERT_EQ(rocfft_plan_create(&plan,
-                                 rocfft_placement_notinplace,
-                                 rocfft_transform_type_complex_forward,
-                                 rocfft_precision_single,
-                                 dim,
-                                 lengths.data(),
-                                 1,
-                                 nullptr),
+    ASSERT_EQ(plan.alloc_with_err(rocfft_placement_notinplace,
+                                  rocfft_transform_type_complex_forward,
+                                  rocfft_precision_single,
+                                  dim,
+                                  lengths.data(),
+                                  1,
+                                  nullptr),
               rocfft_status_success);
 }
 
-static void create_inverse_fft_plan(size_t N, rocfft_plan& plan_inv)
+static void create_inverse_fft_plan(size_t N, rocfft_plan_wrapper_t& plan_inv)
 {
     auto                dim = 1;
     std::vector<size_t> lengths(dim, N);
 
-    ASSERT_EQ(rocfft_plan_create(&plan_inv,
-                                 rocfft_placement_inplace,
-                                 rocfft_transform_type_complex_inverse,
-                                 rocfft_precision_single,
-                                 dim,
-                                 lengths.data(),
-                                 1,
-                                 nullptr),
+    ASSERT_EQ(plan_inv.alloc_with_err(rocfft_placement_inplace,
+                                      rocfft_transform_type_complex_inverse,
+                                      rocfft_precision_single,
+                                      dim,
+                                      lengths.data(),
+                                      1,
+                                      nullptr),
               rocfft_status_success);
 }
 
-static void set_fft_info(hipStream_t stream, rocfft_execution_info& info)
+static void set_fft_info(hipStream_t stream, rocfft_execution_info_wrapper_t& info)
 {
-    EXPECT_EQ(rocfft_execution_info_create(&info), rocfft_status_success);
+    EXPECT_EQ(info.alloc_with_err(), rocfft_status_success);
     EXPECT_EQ(rocfft_execution_info_set_stream(info, stream), rocfft_status_success);
 }
 
@@ -295,9 +294,6 @@ void hipGraphTest_execute(size_t N, bool expect_work_memory)
             GTEST_SKIP() << "memory pool unsupported for execute-time auto-allocation";
     }
 
-    hipGraph_t     graph      = nullptr;
-    hipGraphExec_t graph_exec = nullptr;
-
     size_t seed = 100;
 
     auto offset_1 = rocfft_complex<float>{.1, .1};
@@ -326,10 +322,10 @@ void hipGraphTest_execute(size_t N, bool expect_work_memory)
     init_data<size_t>(N, 0, host_mem_counter, device_mem_counter);
     size_t* counter_ptr = static_cast<size_t*>(device_mem_counter.data());
 
-    rocfft_plan plan;
+    rocfft_plan_wrapper_t plan;
     create_forward_fft_plan(N, plan);
 
-    rocfft_plan plan_inv;
+    rocfft_plan_wrapper_t plan_inv;
     create_inverse_fft_plan(N, plan_inv);
 
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
@@ -341,7 +337,7 @@ void hipGraphTest_execute(size_t N, bool expect_work_memory)
 
     ASSERT_EQ(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal), hipSuccess);
 
-    rocfft_execution_info info;
+    rocfft_execution_info_wrapper_t info;
     set_fft_info(stream, info);
 
     // add offset to device input data
@@ -384,14 +380,15 @@ void hipGraphTest_execute(size_t N, bool expect_work_memory)
     // increment counter
     offset_device_data_real<size_t>(stream, 1, N, counter_ptr);
 
-    ASSERT_EQ(hipStreamEndCapture(stream, &graph), hipSuccess);
+    hipGraph_wrapper_t graph;
+    ASSERT_EQ(graph.alloc_with_err(stream), hipSuccess);
 
     // make sure no actual work has been done for
     // the captured stream before graph execution
     compare_data_exact_match<rocfft_complex<float>>(other_stream, host_mem_out, device_mem_out);
 
-    ASSERT_EQ(hipGraphInstantiate(&graph_exec, graph, NULL, NULL, 0), hipSuccess);
-    ASSERT_EQ(hipGraphDestroy(graph), hipSuccess);
+    hipGraphExec_wrapper_t graph_exec;
+    ASSERT_EQ(graph_exec.alloc_with_err(graph, nullptr, nullptr, 0), hipSuccess);
 
     for(size_t i = 0; i < num_graph_launches; ++i)
         ASSERT_EQ(hipGraphLaunch(graph_exec, stream), hipSuccess);
@@ -407,11 +404,6 @@ void hipGraphTest_execute(size_t N, bool expect_work_memory)
     std::vector<size_t> host_mem_counter_modified(N);
     fill(host_mem_counter_modified.begin(), host_mem_counter_modified.end(), num_graph_launches);
     compare_data_exact_match<size_t>(other_stream, host_mem_counter_modified, device_mem_counter);
-
-    ASSERT_EQ(hipGraphExecDestroy(graph_exec), hipSuccess);
-    ASSERT_EQ(rocfft_execution_info_destroy(info), rocfft_status_success);
-    ASSERT_EQ(rocfft_plan_destroy(plan_inv), rocfft_status_success);
-    ASSERT_EQ(rocfft_plan_destroy(plan), rocfft_status_success);
 
     other_stream.free();
 }
