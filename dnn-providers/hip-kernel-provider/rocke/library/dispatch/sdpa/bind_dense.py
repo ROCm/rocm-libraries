@@ -331,6 +331,37 @@ class _DensePlan:
             name: Operand(name, getattr(req, name), tensors[name])
             for name in ("q", "k", "v", "o")
         }
+        # The bias and stats arrays come first: the aliasing checks below need
+        # only their descriptions, so they refuse before any workspace exists.
+        self.bias = None
+        if req.bias is not None:
+            self.bias = Operand(
+                "bias", req.bias.tensor, bias_rank4(tensors["bias"])
+            ).array
+        self.stats = None
+        if req.stats is not None:
+            # ``Operand`` refuses stats whose dtype is not the request's, so
+            # the copy back from the FP32 LSE never narrows silently.
+            self.stats = Operand("stats", req.stats, tensors["stats"]).array
+        if self.bias is not None:
+            # The bias is read in place on every launch. An in-place O is
+            # written while other workgroups still read it; a copied O or
+            # stats is written back to the caller's array after the launch,
+            # so a later launch would read it as bias. The caller's arrays are
+            # checked, whatever dtype views they are: the check compares byte
+            # spans.
+            bias = array_info(self.bias)
+            for name, array in (
+                ("o", self.operands["o"].array),
+                ("stats", self.stats),
+            ):
+                if array is not None and bias.overlaps(array_info(array)):
+                    raise ValueError(
+                        f"bias shares memory with {name}: the dense launch "
+                        "reads the bias in place and writes the output through "
+                        "that memory"
+                    )
+
         self.views = {}
         self.copied = set()
         for name, op in self.operands.items():
@@ -341,24 +372,8 @@ class _DensePlan:
                 self.views[name] = device_workspace(bshd.shape, dtype, like=like)
                 self.copied.add(name)
 
-        self.bias = None
-        if req.bias is not None:
-            self.bias = Operand(
-                "bias", req.bias.tensor, bias_rank4(tensors["bias"])
-            ).array
-            # The kernels write O while other workgroups still read the bias.
-            if array_info(self.bias).overlaps(array_info(self.views["o"])):
-                raise ValueError(
-                    "bias shares memory with o: the kernels write O while "
-                    "other workgroups still read the bias"
-                )
-
-        self.stats = None
         self.lse = None
-        if req.stats is not None:
-            # ``Operand`` refuses stats whose dtype is not the request's, so
-            # the copy back from the FP32 LSE never narrows silently.
-            self.stats = Operand("stats", req.stats, tensors["stats"]).array
+        if self.stats is not None:
             stats = array_info(self.stats)
             in_place = stats.dtype == "fp32" and usable_in_place(stats)
             self.lse = (
@@ -408,7 +423,7 @@ def sdpa_dense_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBindin
     with the request's strides), ``stats`` when the request sets it and ``bias``
     when it has one (an fp32 array with the request's dims and strides, rank
     below 4 right-aligned as the request does; the kernels read it in place,
-    so it must not share memory with ``o``): torch tensors or
+    so it must not share memory with ``o`` or ``stats``): torch tensors or
     :class:`rocke.runtime.device_array.DeviceArray` s. The launch
     runs the first dense candidate that serves the request, at its default
     spec, on the current stream (Torch's, or HIP's null stream without

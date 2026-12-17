@@ -14,9 +14,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from rocke.tests.host_arrays import HostArray
 
 from dispatch.sdpa.bind_dense import (
     _DECLINED,
+    _DensePlan,
     SDPA_DENSE_FEATURES,
     _dense_candidates,
     sdpa_dense_admits,
@@ -40,6 +42,18 @@ from tests.sdpa.request_cases import (
 
 ARCHES = ("gfx942", "gfx950")
 S = 256
+
+
+class _At(HostArray):
+    """A host-only array claiming the memory ``offset_bytes`` past ``base``'s
+    first byte, in any dtype: the aliasing a caller can hand over."""
+
+    def __init__(self, base, shape, dtype, *, offset_bytes=0, **kwargs):
+        super().__init__(shape, dtype, **kwargs)
+        self._at = base.info().data_ptr + offset_bytes
+
+    def info(self):
+        return replace(super().info(), data_ptr=self._at)
 
 
 def _dense_request(arch="gfx950", d=128, dtype="fp16", s_q=S, s_kv=S, **overrides):
@@ -430,3 +444,89 @@ def test_candidates_is_empty_exactly_when_admits_is_false():
     for req in cases:
         ok, _ = sdpa_dense_admits(req)
         assert bool(sdpa_dense_candidates(req)) == ok
+
+
+# --- the bias must not share memory with a caller-owned output ---------------
+#
+# The check compares byte spans, not dtypes, so an fp16 O and an fp32 bias that
+# alias one allocation pass the gate and reach ``_DensePlan``, which is the only
+# guard. Host-only arrays stand in for the device ones: no GPU or torch.
+
+
+@pytest.fixture
+def host_plan(monkeypatch):
+    """``_DensePlan`` over host arrays: the views and workspaces it would take
+    from the device are host stand-ins at the same address."""
+    monkeypatch.setattr(
+        "dispatch.sdpa.bind_dense.strided_view",
+        lambda array, shape, strides: _At(
+            array, shape, array.info().dtype, strides=strides
+        ),
+    )
+    monkeypatch.setattr(
+        "dispatch.sdpa.bind_dense.device_workspace",
+        lambda shape, dtype, *, like: HostArray(shape, dtype),
+    )
+    return _DensePlan
+
+
+def _host(desc):
+    return HostArray(desc.dims, desc.dtype, strides=desc.strides)
+
+
+def _biased_request(layout, **overrides):
+    req = _dense_request(
+        layout=layout, bias=SdpaBias(packed((2, 4, S, S))), **overrides
+    )
+    assert sdpa_dense_admits(req)[0]
+    return req
+
+
+def _tensors(req):
+    tensors = {n: _host(getattr(req, n)) for n in ("q", "k", "v", "o")}
+    if req.stats is not None:
+        tensors["stats"] = _host(req.stats)
+    return tensors
+
+
+def _bias_over(base, offset_bytes=0):
+    return _At(base, (2, 4, S, S), "fp32", offset_bytes=offset_bytes)
+
+
+# O is used in place for a BSHD request and copied through a workspace for BHSD.
+@pytest.mark.parametrize("layout", [bshd, bhsd], ids=["o_in_place", "o_copied"])
+def test_a_bias_over_o_is_refused(host_plan, layout):
+    req = _biased_request(layout)
+    tensors = _tensors(req)
+    tensors["bias"] = _bias_over(tensors["o"])
+    with pytest.raises(ValueError, match="bias shares memory with o"):
+        host_plan(req, tensors)
+
+
+@pytest.mark.parametrize("layout", [bshd, bhsd], ids=["o_in_place", "o_copied"])
+def test_a_bias_overlapping_o_by_one_element_is_refused(host_plan, layout):
+    req = _biased_request(layout)
+    tensors = _tensors(req)
+    start, end = tensors["o"].info().byte_span()
+    tensors["bias"] = _bias_over(tensors["o"], offset_bytes=end - start - 2)
+    with pytest.raises(ValueError, match="bias shares memory with o"):
+        host_plan(req, tensors)
+
+
+@pytest.mark.parametrize("layout", [bshd, bhsd], ids=["o_in_place", "o_copied"])
+def test_a_bias_after_o_is_accepted(host_plan, layout):
+    """The control: the same arrays, the bias starting at O's end, build."""
+    req = _biased_request(layout)
+    tensors = _tensors(req)
+    start, end = tensors["o"].info().byte_span()
+    tensors["bias"] = _bias_over(tensors["o"], offset_bytes=end - start)
+    assert host_plan(req, tensors).bias is tensors["bias"]
+
+
+@pytest.mark.parametrize("layout", [bshd, bhsd], ids=["o_in_place", "o_copied"])
+def test_a_bias_over_the_stats_is_refused(host_plan, layout):
+    req = _biased_request(layout, stats=packed((2, 4, S, 1)))
+    tensors = _tensors(req)
+    tensors["bias"] = _bias_over(tensors["stats"])
+    with pytest.raises(ValueError, match="bias shares memory with stats"):
+        host_plan(req, tensors)

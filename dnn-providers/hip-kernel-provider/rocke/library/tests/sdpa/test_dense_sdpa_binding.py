@@ -313,9 +313,12 @@ def test_a_bias_that_disagrees_with_the_request_is_refused(case):
 def test_a_bias_that_shares_memory_with_o_is_refused():
     """The kernels write O while other workgroups still read the bias.
 
-    Defence in depth: the dense gate admits only fp16 and bf16 operands, so this
-    is reachable only by building ``_DensePlan`` directly, with O and the bias
-    carved from one allocation (an fp32 request, to share its element type)."""
+    Reachable through ``sdpa_dense_bind``, where this check is the only guard:
+    the overlap test compares byte spans, not dtypes, so an fp16 O and an fp32
+    bias aliasing one allocation (a reinterpreting view, or two tensor UIDs with
+    overlapping device pointers) pass the gate. ``test_dense_sdpa_wiring.py``
+    runs that mixed-dtype case without a GPU. Here the request is fp32 only
+    because one ``DeviceArray`` cannot back two dtypes."""
     req = make_request(d=64, dtype="fp32")
     shared = DeviceArray.zeros((req.o.strides[0] * 2,), "fp32")
     tensors = {n: strided_array_fp32(getattr(req, n)) for n in ("q", "k", "v")}
