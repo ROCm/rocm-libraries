@@ -49,15 +49,21 @@ namespace hipblaslt_py
         freed_  = true;
         void* p = d_.exchange(nullptr);
         if(!p)
+        {
             return;
-            // hipFree can wait for work queued on a stream, including a host callback that needs the
-            // GIL, so it mustn't hold the GIL while it waits (free() doesn't either).
+        }
+
+        // During finalization, a HIP callback cannot re-enter Python. Leave any
+        // remaining allocation to process teardown.
 #if PY_VERSION_HEX >= 0x030D0000
-        bool finalizing = Py_IsFinalizing();
+        if(Py_IsFinalizing())
 #else
-        bool finalizing = _Py_IsFinalizing();
+        if(_Py_IsFinalizing())
 #endif
-        if(!finalizing && PyGILState_Check())
+            return;
+        // hipFree can wait for a Python callback. Release the GIL while the
+        // interpreter still allows callbacks to run.
+        if(PyGILState_Check())
         {
             nb::gil_scoped_release release;
             hipFree(p);

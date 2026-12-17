@@ -409,6 +409,47 @@ def test_dropping_an_array_doesnt_hold_the_gil_while_hip_free_waits():
     assert "callback ran: True" in r.stdout
 
 
+@pytest.mark.gpu
+def test_array_destructor_returns_during_python_finalization():
+    import subprocess
+    import sys
+    import textwrap
+
+    script = """
+        import ctypes, os, sys
+        import hipblaslt, numpy as np
+
+        hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+        stream = ctypes.c_void_p()
+        assert hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0
+
+        @ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+        def callback(_):
+            pass
+
+        class Owner:
+            def __del__(self, launch=hip.hipLaunchHostFunc, stream=stream,
+                        callback=callback, finalizing=sys.is_finalizing, exit=os._exit):
+                if not finalizing() or launch(stream, callback, None) != 0:
+                    exit(2)
+                del self.dev
+                # HIP's own shutdown can also wait for the callback. Exit as soon
+                # as the DeviceArray destructor returns to isolate that destructor.
+                exit(0)
+
+        owner = Owner()
+        owner.dev = hipblaslt.from_numpy(np.zeros(4, np.float32))
+        sys.exit(3)
+        """
+    r = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert r.returncode == 0, r.stderr[-2000:]
+
+
 def test_copy_to_host_says_how_to_fill_a_strided_array():
     with pytest.raises(TypeError, match=r"out\[\.\.\.\] = tmp"):
         _empty().copy_to_host(np.zeros((4, 4), np.float32)[:, ::2])
