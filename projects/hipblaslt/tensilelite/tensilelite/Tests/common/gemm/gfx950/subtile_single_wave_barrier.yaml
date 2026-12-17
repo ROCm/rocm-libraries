@@ -34,7 +34,7 @@ GlobalParameters:
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 2
   DataInitTypeBias: 3
-  DataInitTypeScaleAlphaVec: 3
+  DataInitTypeScaleAlphaVec: 12
   DataInitTypeMXSA: 3
   DataInitTypeMXSB: 3
   MXScaleFormat: 1
