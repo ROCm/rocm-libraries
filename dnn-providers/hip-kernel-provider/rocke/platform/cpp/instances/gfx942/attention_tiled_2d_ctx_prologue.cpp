@@ -799,7 +799,7 @@ rocke_value_t* rocke_gfx942_attn2d_in_warp_row(rocke_gfx942_attn2d_build_ctx_t* 
 rocke_value_t* rocke_gfx942_attn2d_state_row(rocke_gfx942_attn2d_build_ctx_t* ctx, int r)
 {
     if(ctx->USE_MFMA_32X32 && !ctx->TRANSPOSED_QK_32X32)
-        return rocke__mfma_32x32_c_row(ctx->b, ctx->lane, r);
+        return rocke_mfma_32x32_c_row(ctx->b, ctx->lane, r);
     return rocke_gfx942_attn2d_in_warp_row(ctx, r);
 }
 
@@ -995,7 +995,7 @@ void rocke_gfx942_attn2d_emit_licm_hoist(rocke_gfx942_attn2d_build_ctx_t* ctx)
     {
         rocke_value_t* row;
         if(ctx->USE_MFMA_32X32)
-            row = rocke_b_add(b, ctx->wave_row_base, rocke__mfma_32x32_c_row(b, ctx->lane, reg));
+            row = rocke_b_add(b, ctx->wave_row_base, rocke_mfma_32x32_c_row(b, ctx->lane, reg));
         else
             row = rocke_b_add(b, ctx->wave_row_base, rocke_gfx942_attn2d_in_warp_row(ctx, reg));
 
@@ -1052,7 +1052,7 @@ void rocke_gfx942_attn2d_emit_licm_hoist(rocke_gfx942_attn2d_build_ctx_t* ctx)
     if(ctx->USE_MFMA_32X32 && ctx->TRANSPOSED_QK_32X32 && ctx->TRANSPOSED_INVARIANT_HOIST)
     {
         rocke_value_t* st_q_row
-            = rocke_b_add(b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
+            = rocke_b_add(b, ctx->wave_row_base, rocke_mfma_32x32_c_col(b, ctx->lane, 0));
         rocke_value_t* st_qp = rocke_b_add(
             b, ctx->qb_start_pos, rocke_b_div(b, st_q_row, rocke_b_const_i32(b, ctx->NQK)));
         rocke_value_t* st_qh_mul = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, ctx->NQK));
