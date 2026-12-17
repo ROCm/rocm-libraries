@@ -484,13 +484,6 @@ def test_copy_to_host_checks_the_actual_view_strides():
     np.testing.assert_array_equal(backing, np.full_like(backing, -1))
 
 
-    with pytest.raises(TypeError, match="exported a copy"):
-        dev.copy_to_host(out)
-    plain = np.zeros(4, np.int32)
-    dev.copy_to_host(plain)
-    np.testing.assert_array_equal(plain, np.arange(4, dtype=np.int32))
-
-
 def test_empty_checks_its_shape_and_type():
     with pytest.raises(ValueError, match="negative dimensions"):
         c.DeviceArray.empty([2, -1], c.DataType.R_32F)

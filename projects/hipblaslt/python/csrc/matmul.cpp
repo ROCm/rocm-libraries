@@ -78,6 +78,33 @@ namespace
         return v;
     }
 
+    // Lock every object a call uses, in address order so two calls sharing objects can't
+    // deadlock. Call without the GIL: nothing waits for one of these locks while holding it, which
+    // is what makes taking the GIL back while holding them safe.
+    std::vector<std::unique_lock<std::mutex>> lock_all(std::vector<std::mutex*> mutexes)
+    {
+        std::sort(mutexes.begin(), mutexes.end(), std::less<std::mutex*>{});
+        mutexes.erase(std::unique(mutexes.begin(), mutexes.end()), mutexes.end());
+        std::vector<std::unique_lock<std::mutex>> held;
+        nb::gil_scoped_release                    release;
+        for(std::mutex* m : mutexes)
+            held.emplace_back(*m);
+        return held;
+    }
+
+    // Whether a pointer attribute is set: 1 or 0, or -1 for a hipBLASLt that can't read it back
+    // (before #16990).
+    int64_t pointer_set(const MatmulDesc& desc, hipblasLtMatmulDescAttributes_t attr)
+    {
+        void*  v       = nullptr;
+        size_t written = 0;
+        auto   status  = hipblasLtMatmulDescGetAttribute(desc.raw(), attr, &v, sizeof(v), &written);
+        if(status == HIPBLAS_STATUS_INVALID_VALUE)
+            return -1;
+        check_status(status, "hipblasLtMatmulDescGetAttribute");
+        return v != nullptr;
+    }
+
     // hipBLASLt can't read a scale mode back until one has been set, so that reads as -1.
     int64_t scale_mode(const MatmulDesc& desc, hipblasLtMatmulDescAttributes_t attr)
     {
@@ -90,7 +117,8 @@ namespace
         return v;
     }
 
-    Problem problem_of(const MatmulDesc&   desc,
+    Problem problem_of(const Handle&       handle,
+                       const MatmulDesc&   desc,
                        const MatrixLayout& a,
                        const MatrixLayout& b,
                        const MatrixLayout& c,
@@ -101,6 +129,17 @@ namespace
                      {"EPILOGUE", desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE)},
                      {"A_SCALE_MODE", scale_mode(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE)},
                      {"B_SCALE_MODE", scale_mode(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE)},
+                     {"whether A_SCALE_POINTER is set",
+                      pointer_set(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER)},
+                     {"whether B_SCALE_POINTER is set",
+                      pointer_set(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER)},
+                     {"whether C_SCALE_POINTER is set",
+                      pointer_set(desc, HIPBLASLT_MATMUL_DESC_C_SCALE_POINTER)},
+                     {"whether D_SCALE_POINTER is set",
+                      pointer_set(desc, HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER)},
+                     {"whether AMAX_D_POINTER is set",
+                      pointer_set(desc, HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER)},
+                     {"the device", handle.device()},
                      {"the compute type", desc.compute_type()},
                      {"the scale type", desc.scale_type()}};
         const std::pair<const char*, const MatrixLayout*> layouts[]
@@ -129,38 +168,52 @@ namespace
 
     // For an epilogue that uses AUX with a batch stride of 0, hipBLASLt computes the AUX stride as
     // EPILOGUE_AUX_LD times D's columns, and the kernel takes it as uint32_t. (The setter limits
-    // AUX_LD and an explicit stride to 32 bits, but can't see the columns.) Other epilogues never
-    // read these attributes, so neither does this.
+    // AUX_LD and an explicit stride to 32 bits, but can't see the columns.) It computes the product
+    // for every other epilogue too, where it only has to fit in a signed 64 bits.
     void check_aux_stride(const MatmulDesc& desc, const MatrixLayout& d, const char* caller)
     {
-        if(!(desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE) & epilogue_aux_bit))
-            return;
-        // hipBLASLt couldn't read these back before #16990.
-        auto aux = [&](hipblasLtMatmulDescAttributes_t attr, const char* name) {
+        bool uses_aux = desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE) & epilogue_aux_bit;
+        // hipBLASLt couldn't read these back before #16990. That only matters for an epilogue
+        // that uses AUX; otherwise there's nothing to check on such a hipBLASLt.
+        auto aux = [&](hipblasLtMatmulDescAttributes_t attr,
+                       const char*                     name) -> std::optional<int64_t> {
             int64_t v       = 0;
             size_t  written = 0;
             auto    status
                 = hipblasLtMatmulDescGetAttribute(desc.raw(), attr, &v, sizeof(v), &written);
             if(status == HIPBLAS_STATUS_INVALID_VALUE)
+            {
+                if(!uses_aux)
+                    return std::nullopt;
                 throw nb::value_error((std::string(caller) + ": this hipBLASLt can't read " + name
                                        + " back, so the AUX stride can't be checked; an epilogue "
                                          "that uses AUX needs a hipBLASLt with #16990")
                                           .c_str());
+            }
             check_status(status, "hipblasLtMatmulDescGetAttribute");
             return v;
         };
-        if(aux(HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE, "EPILOGUE_AUX_BATCH_STRIDE") != 0)
+        auto batch_stride
+            = aux(HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE, "EPILOGUE_AUX_BATCH_STRIDE");
+        if(!batch_stride || *batch_stride != 0)
             return;
-        uint64_t aux_ld = aux(HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD, "EPILOGUE_AUX_LD");
+        auto aux_ld = aux(HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD, "EPILOGUE_AUX_LD");
+        if(!aux_ld)
+            return;
         uint64_t cols   = layout_attr<uint64_t>(d, HIPBLASLT_MATRIX_LAYOUT_COLS);
         uint64_t stride = 0;
-        if(__builtin_mul_overflow(aux_ld, cols, &stride) || stride > UINT32_MAX)
-            throw nb::value_error((std::string(caller)
-                                   + ": EPILOGUE_AUX_BATCH_STRIDE is 0, so hipBLASLt uses "
-                                     "EPILOGUE_AUX_LD times D's columns ("
-                                   + std::to_string(aux_ld) + " x " + std::to_string(cols)
-                                   + "), which doesn't fit in the 32 bits the kernel takes")
-                                      .c_str());
+        // The kernel takes the stride as uint32_t. hipBLASLt computes the signed product even
+        // for an epilogue that doesn't use it, so that must at least not overflow.
+        uint64_t limit = uses_aux ? UINT32_MAX : INT64_MAX;
+        if(__builtin_mul_overflow(static_cast<uint64_t>(*aux_ld), cols, &stride) || stride > limit)
+            throw nb::value_error(
+                (std::string(caller) + ": EPILOGUE_AUX_BATCH_STRIDE is 0, so hipBLASLt computes "
+                 + "EPILOGUE_AUX_LD times D's columns (" + std::to_string(*aux_ld) + " x "
+                 + std::to_string(cols) + "), which "
+                 + (uses_aux ? "doesn't fit in the 32 bits the kernel takes"
+                             : "overflows the signed 64-bit product, even for an epilogue that "
+                               "doesn't use AUX"))
+                    .c_str());
     }
 
     std::vector<HeuristicResult> heuristic(Handle&       handle,
@@ -174,6 +227,9 @@ namespace
     {
         if(max_results < 1)
             throw nb::value_error("heuristic: max_results must be at least 1");
+        // Another thread can't change the descriptor, layouts or preference meanwhile.
+        auto held = lock_all(
+            {&desc.mutex(), &a.mutex(), &b.mutex(), &c.mutex(), &d.mutex(), &pref.mutex()});
         check_aux_stride(desc, d, "heuristic");
         std::vector<hipblasLtMatmulHeuristicResult_t> raw(max_results);
         int                                           returned = 0;
@@ -189,7 +245,7 @@ namespace
                                                         &returned));
         std::vector<HeuristicResult> out;
         int                          dropped = 0;
-        Problem                      problem = problem_of(desc, a, b, c, d);
+        Problem                      problem = problem_of(handle, desc, a, b, c, d);
         for(int i = 0; i < returned; ++i)
         {
             if(raw[i].state != HIPBLAS_STATUS_SUCCESS)
@@ -576,26 +632,24 @@ namespace
         Scalar alpha_s = scalar(alpha, desc.scale_type(), "alpha");
         Scalar beta_s  = scalar(beta, desc.scale_type(), "beta");
 
-        // Hold every buffer against free() from another thread until the GEMM is done, taking the
-        // locks in address order so two calls sharing buffers can't deadlock. Nothing waits for
-        // one of these locks while holding the GIL, so taking the GIL back while holding them is
-        // safe.
-        std::vector<const DeviceArray*> arrays{&a, &b, &c, &d};
+        // Hold the handle, every buffer, the descriptor and the layouts until the GEMM is done, so
+        // no other thread can close, free or change one in between. Calls on one handle then also
+        // run one at a time, as hipBLASLt needs before a handle moves to another stream.
+        std::vector<std::mutex*> mutexes{&handle.mutex(),
+                                         &a.mutex(),
+                                         &b.mutex(),
+                                         &c.mutex(),
+                                         &d.mutex(),
+                                         &desc.mutex(),
+                                         &la.mutex(),
+                                         &lb.mutex(),
+                                         &lc.mutex(),
+                                         &ld.mutex()};
         if(workspace)
-            arrays.push_back(workspace);
-        std::sort(arrays.begin(), arrays.end(), std::less<const DeviceArray*>{});
-        arrays.erase(std::unique(arrays.begin(), arrays.end()), arrays.end());
-        std::unique_lock<std::mutex>              handle_held;
-        std::vector<std::unique_lock<std::mutex>> held;
-        {
-            nb::gil_scoped_release release;
-            handle_held = handle.hold();
-            for(const DeviceArray* arr : arrays)
-                held.push_back(arr->hold());
-        }
+            mutexes.push_back(&workspace->mutex());
+        auto held = lock_all(mutexes);
 
-        // With the GIL and the locks held, nothing checked from here on can change before the
-        // launch: the descriptor and layouts change only under the GIL.
+        // The checks run with the GIL and every lock held.
         if(desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_POINTER_MODE)
            != HIPBLASLT_POINTER_MODE_HOST)
             throw nb::value_error(
@@ -609,7 +663,7 @@ namespace
         check_aux_stride(desc, ld, "matmul");
         if(result.problem)
         {
-            Problem now = problem_of(desc, la, lb, lc, ld);
+            Problem now = problem_of(handle, desc, la, lb, lc, ld);
             for(size_t i = 0; i < now.size(); ++i)
                 if(now[i].second != (*result.problem)[i].second)
                     throw nb::value_error(
@@ -635,28 +689,34 @@ namespace
                                   "its stream before returning");
         void* ws = workspace && have ? workspace->raw() : nullptr;
 
-        hipblasStatus_t launched = hipblasLtMatmul(handle.raw(),
-                                                   desc.raw(),
-                                                   alpha_s.ptr(),
-                                                   a.raw(),
-                                                   la.raw(),
-                                                   b.raw(),
-                                                   lb.raw(),
-                                                   beta_s.ptr(),
-                                                   c.raw(),
-                                                   lc.raw(),
-                                                   d.raw(),
-                                                   ld.raw(),
-                                                   &result.algo.algo,
-                                                   ws,
-                                                   have,
-                                                   stream);
-        // Wait even after a failed launch: part of the work may be queued, still using the
-        // buffers. The kernel arguments are set at launch, so a descriptor or layout changed while
-        // this waits doesn't affect it.
-        hipError_t synced;
+        // The launch and the wait run without the GIL: hipBLASLt can wait on the stream inside the
+        // launch (fixed-point emulation's NaN check, HIPBLASLT_CHECK_SYNCHRONIZER), and a Python
+        // callback queued there needs the GIL. Everything they use is locked.
+        hipblasLtHandle_t raw_handle = handle.raw();
+        const void *      pa = a.raw(), *pb = b.raw(), *pc = c.raw();
+        void*             pd = d.raw();
+        hipblasStatus_t   launched;
+        hipError_t        synced;
         {
             nb::gil_scoped_release release;
+            launched = hipblasLtMatmul(raw_handle,
+                                       desc.raw(),
+                                       alpha_s.ptr(),
+                                       pa,
+                                       la.raw(),
+                                       pb,
+                                       lb.raw(),
+                                       beta_s.ptr(),
+                                       pc,
+                                       lc.raw(),
+                                       pd,
+                                       ld.raw(),
+                                       &result.algo.algo,
+                                       ws,
+                                       have,
+                                       stream);
+            // Wait even after a failed launch: part of the work may be queued, still using the
+            // buffers.
             synced = hipStreamSynchronize(stream);
         }
         check_status(launched, "hipblasLtMatmul");

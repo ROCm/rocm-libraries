@@ -30,9 +30,9 @@ namespace hipblaslt_py
         void free();
         // Holds the array against free() (and copies) while a call outside the bindings uses its
         // memory.
-        std::unique_lock<std::mutex> hold() const
+        std::mutex& mutex() const
         {
-            return std::unique_lock<std::mutex>(mu_);
+            return mu_;
         }
         void copy_from_host(const void* src, std::size_t nbytes);
         void copy_to_host(void* dst, std::size_t nbytes) const;

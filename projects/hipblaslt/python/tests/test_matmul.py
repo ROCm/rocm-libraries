@@ -1020,3 +1020,184 @@ def test_beta_and_c_that_nearly_cancel_the_product(handle):
     p.cmat = -(p.a.astype(np.float64) @ p.b.astype(np.float64)).astype(np.float32)
     p.dc = hipblaslt.from_numpy(np.ascontiguousarray(p.cmat.T))
     p.check(p.run(handle, p.heuristic(handle)[0], beta=1.0), beta=1.0)
+
+
+@pytest.mark.parametrize(
+    "explicit_stride", [False, True], ids=["computed-stride", "explicit-stride"]
+)
+def test_a_batched_gelu_aux_writes_aux_and_d(handle, explicit_stride):
+    # GELU_AUX writes the pre-activation to AUX and GELU (tanh form) to D, for every batch. With a
+    # batch stride of 0, hipBLASLt computes AUX's stride from AUX_LD and D's columns.
+    t, m, n, k, batch = c.DataType.R_16F, 64, 48, 32, 2
+    rng = np.random.default_rng(22)
+    a = rng.uniform(-1, 1, (batch, m, k)).astype(np.float16)
+    b = rng.uniform(-1, 1, (batch, k, n)).astype(np.float16)
+
+    def layout(rows, cols):
+        out = c.MatrixLayout(t, rows, cols, rows)
+        out.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, batch)
+        out.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, rows * cols)
+        return out
+
+    la, lb, ld = layout(m, k), layout(k, n), layout(m, n)
+    aux = c.DeviceArray.empty([batch * m * n], t)
+    desc = c.MatmulDesc(c.ComputeType.COMPUTE_32F, c.DataType.R_32F)
+    desc.set_attribute(c.MatmulDescAttr.EPILOGUE, c.Epilogue.GELU_AUX)
+    desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_POINTER, aux.ptr)
+    desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD, m)
+    desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_DATA_TYPE, t)
+    if explicit_stride:
+        desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_BATCH_STRIDE, m * n)
+    pref = c.Preference()
+    pref.set_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
+    results = c.heuristic(handle, desc, la, lb, ld, ld, pref)
+    if not results:
+        pytest.skip("no batched fp16 GELU_AUX solution on this GPU")
+    r = results[0]
+    ws = (
+        c.DeviceArray.empty([r.workspace_size], c.DataType.R_8I)
+        if r.workspace_size
+        else None
+    )
+    da = hipblaslt.from_numpy(np.ascontiguousarray(a.transpose(0, 2, 1)))
+    db = hipblaslt.from_numpy(np.ascontiguousarray(b.transpose(0, 2, 1)))
+    dd = c.DeviceArray.empty([batch * m * n], t)
+    c.matmul(handle, desc, 1.0, da, la, db, lb, 0.0, dd, ld, dd, ld, r, ws)
+    pre = np.stack([a[q].astype(np.float64) @ b[q] for q in range(batch)])
+    gelu = 0.5 * pre * (1 + np.tanh(np.sqrt(2 / np.pi) * (pre + 0.044715 * pre**3)))
+    for buf, want in ((aux, pre), (dd, gelu)):
+        got = buf.to_numpy().reshape(batch, n, m).transpose(0, 2, 1)
+        for q in range(batch):
+            _assert_within_bound(
+                got[q], np.abs(a[q]), np.abs(b[q]), want[q], np.float16, np.float32, k
+            )
+
+
+def test_an_aux_stride_product_past_64_bits_is_refused_even_for_default(handle):
+    # hipBLASLt computes AUX_LD times D's columns as a signed 64-bit product even when the
+    # epilogue doesn't use AUX, so that product mustn't overflow.
+    t = c.DataType.R_32F
+    desc = c.MatmulDesc(c.ComputeType.COMPUTE_32F, t)
+    desc.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD, 2**32 - 1)
+    cols = 2**31 + 1
+    la, lb, ld = (
+        c.MatrixLayout(t, 1, 1, 1),
+        c.MatrixLayout(t, 1, cols, 1),
+        c.MatrixLayout(t, 1, cols, 1),
+    )
+    pref = c.Preference()
+    with pytest.raises(ValueError, match="overflows the signed 64-bit product"):
+        c.heuristic(handle, desc, la, lb, ld, ld, pref)
+
+
+def test_a_result_is_refused_after_output_scaling_is_turned_on(handle):
+    # Setting D_SCALE_POINTER changes which kernels apply; a kernel chosen without output scaling
+    # would ignore it.
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    scale = hipblaslt.from_numpy(np.array([2.0], np.float32))
+    p.desc.set_attribute(c.MatmulDescAttr.D_SCALE_POINTER, scale.ptr)
+    _refused(handle, p, r, "whether D_SCALE_POINTER is set has changed")
+
+
+_CALLBACK_DURING_LAUNCH = """
+    import ctypes, time, numpy as np, hipblaslt
+    from hipblaslt import _core as c
+    hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+    t = c.DataType.R_32F
+    with c.Handle() as h:
+        la, lb, ld = (c.MatrixLayout(t, 16, 16, 16) for _ in range(3))
+        desc = c.MatmulDesc(c.ComputeType.COMPUTE_32F, t)
+        pref = c.Preference()
+        pref.set_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
+        r = c.heuristic(h, desc, la, lb, ld, ld, pref)[0]
+        da = hipblaslt.from_numpy(np.ones((16, 16), np.float32))
+        db = hipblaslt.from_numpy(np.ones((16, 16), np.float32))
+        dd = c.DeviceArray.empty([16, 16], t)
+        ws = c.DeviceArray.empty([r.workspace_size], c.DataType.R_8I) if r.workspace_size else None
+        stream = ctypes.c_void_p()
+        assert hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0
+        ran = []
+        callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(lambda _: ran.append(time.sleep(0.2)))
+        assert hip.hipLaunchHostFunc(stream, callback, None) == 0
+        c.matmul(h, desc, 1.0, da, la, db, lb, 0.0, dd, ld, dd, ld, r, ws, stream.value)
+        assert (dd.to_numpy() == 16).all()
+        print("callback ran:", bool(ran))
+    """
+
+
+def test_a_launch_that_waits_on_the_stream_doesnt_hold_the_gil():
+    # With HIPBLASLT_CHECK_SYNCHRONIZER=1, hipblasLtMatmul waits on the stream inside the launch
+    # (fixed-point emulation's NaN check does too), and a Python callback queued there needs the
+    # GIL. In a subprocess, so a hang is a timeout rather than a stuck run.
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    env = dict(os.environ, HIPBLASLT_CHECK_SYNCHRONIZER="1")
+    r = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(_CALLBACK_DURING_LAUNCH)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "callback ran: True" in r.stdout
+
+
+def test_set_attribute_waits_for_a_matmul_using_the_descriptor():
+    # matmul() holds the descriptor until its stream is done, so a change from another thread
+    # (TRANSB, here) can't reach hipBLASLt mid-GEMM; the GEMM computes the problem it checked.
+    import ctypes
+    import threading
+    import time
+
+    h = c.Handle()
+    p = Problem(np.float32, 16, 16, 16, seed=23)
+    r = p.heuristic(h)[0]
+    n = r.workspace_size
+    ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
+    hip, stream = _stream()
+    gate = threading.Event()
+    callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)(lambda _: gate.wait(30))
+    errors = []
+
+    def run(fn):
+        try:
+            fn()
+        except Exception as e:  # reported below
+            errors.append(e)
+
+    worker = threading.Thread(
+        target=run,
+        args=(lambda: c.matmul(
+            h, p.desc, 1.0, p.da, p.la, p.db, p.lb, 0.0, p.dc, p.lc,
+            p.dd, p.ld, r, ws, stream.value,
+        ),),  # fmt: skip
+    )
+    setter = threading.Thread(
+        target=run,
+        args=(lambda: p.desc.set_attribute(c.MatmulDescAttr.TRANSB, c.Operation.T),),
+    )
+    try:
+        assert hip.hipLaunchHostFunc(stream, callback, None) == 0
+        worker.start()
+        deadline = time.monotonic() + 30
+        while not h.in_use:
+            assert time.monotonic() < deadline and worker.is_alive(), errors
+            time.sleep(0.01)
+        setter.start()
+        setter.join(0.5)
+        assert setter.is_alive(), "set_attribute didn't wait for the matmul"
+        gate.set()
+        worker.join(30)
+        setter.join(30)
+    finally:
+        gate.set()
+        hip.hipStreamSynchronize(stream)
+        hip.hipStreamDestroy(stream)
+        h.close()
+    assert not errors, errors
+    p.check(p.dd.to_numpy().T)  # A @ B, as checked, not A @ B^T
