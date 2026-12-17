@@ -1894,7 +1894,10 @@ namespace
 
     INSTANTIATE_TEST_SUITE_P(SingleAndGrouped, ClientScheduling, ::testing::Bool());
 
-    void checkHybridScheduling(hipDeviceProp_t const& properties, int device, bool mockMismatch)
+    void checkHybridScheduling(hipDeviceProp_t const& properties,
+                               int                    device,
+                               bool                   mockMismatch,
+                               bool                   autoMode = false)
     {
         const auto hardware = TensileLite::hip::GetDevice(properties, device);
         ASSERT_NE(hardware, nullptr);
@@ -1925,22 +1928,26 @@ namespace
                                  HIP_R_16BF,
                                  HIP_R_16BF,
                                  HIPBLAS_COMPUTE_32F);
-        // TN 32x128x256 admits the shipped BF16 Hybrid kernels with a small workspace.
-        device_vector<uint16_t> storage(32 * 256 + 128 * 256 + 2 * 32 * 128);
+        // The small TN problem admits the shipped Hybrid kernels. The AUTO
+        // problem has at least 400 tiles for macrotiles up to 256x256.
+        const int64_t           m = autoMode ? 5120 : 32;
+        const int64_t           n = autoMode ? 5120 : 128;
+        constexpr int64_t       k = 256;
+        device_vector<uint16_t> storage(m * k + n * k + 2 * m * n);
         ASSERT_EQ(storage.memcheck(), hipSuccess);
         auto*                     data  = static_cast<uint16_t*>(storage);
         float                     alpha = 1, beta = 0;
         hipblaslt_ext::GemmInputs inputs;
         inputs.setA(data);
-        inputs.setB(data + 32 * 256);
-        inputs.setC(data + 32 * 256 + 128 * 256);
-        inputs.setD(data + 32 * 256 + 128 * 256 + 32 * 128);
+        inputs.setB(data + m * k);
+        inputs.setC(data + m * k + n * k);
+        inputs.setD(data + m * k + n * k + m * n);
         inputs.setAlpha(&alpha);
         inputs.setBeta(&beta);
         hipblaslt_ext::GemmEpilogue epilogue;
         epilogue.setScalingAType(HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
         epilogue.setScalingBType(HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
-        ASSERT_EQ(gemm.setProblem(32, 128, 256, 1, epilogue, inputs), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(gemm.setProblem(m, n, k, 1, epilogue, inputs), HIPBLAS_STATUS_SUCCESS);
         constexpr size_t workspaceBytes = 32 * 1024 * 1024;
         gemm.setMaxWorkspaceBytes(workspaceBytes);
         std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
@@ -1980,7 +1987,7 @@ namespace
         SCOPED_TRACE(hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
         device_vector<unsigned char> workspace(workspaceBytes);
         ASSERT_EQ(workspace.memcheck(), hipSuccess);
-        if(queueUnsupported)
+        if(queueUnsupported && !autoMode)
         {
             hipblaslt_local_matmul_descr desc{
                 HIPBLAS_OP_T, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_32F};
@@ -2010,17 +2017,26 @@ namespace
                                       nullptr),
                       HIPBLAS_STATUS_INVALID_VALUE);
         }
+        if(autoMode)
+        {
+            // A CU budget makes AUTO use the work-stealing heuristic without
+            // relying on other jobs contending for the GPU.
+            ASSERT_EQ(hipblasLtSetSmCountTarget(handle, 16), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(gemm.setProblem(m, n, k, 1, epilogue, inputs), HIPBLAS_STATUS_SUCCESS);
+        }
+        const auto modes = autoMode ? std::vector{HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO}
+                                    : std::vector{HIPBLASLT_STREAMK_TILE_SCHEDULING_ON,
+                                                  HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF};
         hipblaslt_ext::GemmTuning tuning;
         for(bool tuned : {false, true})
         {
             SCOPED_TRACE(tuned ? "tuned initialize" : "initialize");
-            for(auto mode :
-                {HIPBLASLT_STREAMK_TILE_SCHEDULING_ON, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF})
+            for(auto mode : modes)
             {
                 SCOPED_TRACE(mode);
                 gemm.setStreamKTileSchedulingMode(mode);
-                const bool reject
-                    = queueUnsupported && mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
+                const bool dynamic = mode != HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF;
+                const bool reject  = queueUnsupported && dynamic;
                 const auto expected
                     = reject ? HIPBLAS_STATUS_INVALID_VALUE : HIPBLAS_STATUS_SUCCESS;
                 size_t required = 0;
@@ -2034,14 +2050,11 @@ namespace
                     continue;
 
                 uint32_t   packed = 0;
-                const auto name   = mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON
-                                        ? "SKTiles|ModeBit"
-                                        : "MagicShiftItersPerTile";
+                const auto name   = dynamic ? "SKTiles|ModeBit" : "MagicShiftItersPerTile";
                 ASSERT_TRUE(
                     hipblaslt_gemm_argument_for_test(GemmDataAccess::data(gemm), name, &packed));
                 // Hybrid kernels read bit 30 of their third scheduling word to choose the queue.
-                EXPECT_EQ((packed >> 30) & 1u,
-                          mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON ? 1u : 0u);
+                EXPECT_EQ((packed >> 30) & 1u, dynamic ? 1u : 0u);
             }
         }
     }
@@ -2055,6 +2068,8 @@ namespace
         if(std::string(properties.gcnArchName).find("gfx950") != 0)
             GTEST_SKIP() << "requires the gfx950 BF16 Hybrid kernels";
         checkHybridScheduling(properties, device, false);
+        if(!HasFatalFailure())
+            checkHybridScheduling(properties, device, false, true);
     }
 
 #if defined(HIPBLASLT_TEST_XCD_OVERRIDE) && HIP_VERSION_MAJOR >= 7
@@ -2074,6 +2089,8 @@ namespace
             {
                 test_env::ScopedEnv xcdOverride(mockFourXcds, "1");
                 checkHybridScheduling(properties, device, true);
+                if(!HasFatalFailure())
+                    checkHybridScheduling(properties, device, true, true);
                 const auto* result
                     = ::testing::UnitTest::GetInstance()->current_test_info()->result();
                 for(int i = 0; i < result->total_part_count(); ++i)
