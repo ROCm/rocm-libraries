@@ -48,6 +48,7 @@ from geko.concurrency.runner import Runner, Worker
 from geko.utils import (
     build_tensilelite_client,
     parse_devices,
+    require_tuning_checkout,
 )
 from geko.concurrency.utils import wait_process_or_stop, DeviceActivityTracker
 from geko.optim.utils import *
@@ -286,6 +287,7 @@ def run(
         logger.info("No optimizations to run")
         return
 
+    require_tuning_checkout(hipblaslt_path)
     client_path = build_tensilelite_client(
         hipblaslt_path,
         build_dir=client_build_dir,

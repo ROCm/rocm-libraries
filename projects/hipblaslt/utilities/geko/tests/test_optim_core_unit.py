@@ -12,6 +12,11 @@ from geko.optim import optim as ocore
 from geko.schemas import GemmConfig, GemmType
 
 
+@pytest.fixture(autouse=True)
+def stub_tuning_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ocore, "require_tuning_checkout", lambda _: None)
+
+
 def _mk_gemm_config() -> GemmConfig:
     gt = GemmType.from_hipblaslt("N", "N", "f16_r", "f16_r", "f16_r", "f32_r")
     return GemmConfig(gt, [[16, 16, 1, 16]])
@@ -61,6 +66,19 @@ def test_run_validates_inputs_and_empty_configs(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *_a, **_k: called.__setitem__("build", True))
     ocore.run(hip, tmp_path)
     assert called["build"] is False
+
+
+def test_direct_run_checks_tuning_checkout_before_build(monkeypatch, tmp_path):
+    monkeypatch.setattr(ocore, "list_optimization_configs", lambda *_: [tmp_path / "job.yaml"])
+
+    def reject(hip):
+        assert hip == tmp_path
+        raise ImportError("wrong rocisa")
+
+    monkeypatch.setattr(ocore, "require_tuning_checkout", reject)
+    monkeypatch.setattr(ocore, "build_tensilelite_client", lambda *_a, **_kw: pytest.fail("unexpected build"))
+    with pytest.raises(ImportError, match="wrong rocisa"):
+        ocore.run(tmp_path, tmp_path)
 
 
 def test_gpu_targets_from_configs_reads_architecture_name(tmp_path: Path) -> None:

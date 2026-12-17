@@ -277,7 +277,7 @@ reinstall both packages before switching checkouts.
 
 Keep the GEKO working and client build directories outside the checkout or
 under Git-ignored paths so generated files don't invalidate the client cache.
-Concurrent runs with different build inputs should use separate build directories.
+Use separate build directories for concurrent runs, even with identical inputs.
 
 ### 4. Install GEKO Framework
 

@@ -149,23 +149,37 @@ def test_require_tensilelite_checkout_checks_package_identity(monkeypatch, tmp_p
             utils.require_tensilelite_checkout(tmp_path)
 
 
-@pytest.mark.parametrize("origin", ["local editable", "local wheel", "unknown", "other checkout"])
+@pytest.mark.parametrize("origin", ["local editable", "local wheel", "published", "other checkout", "shadow"])
 def test_require_tuning_checkout_checks_known_rocisa_source(monkeypatch, tmp_path, origin):
     monkeypatch.setattr(utils, "require_tensilelite_checkout", lambda _: None)
-    if origin == "unknown":
+    source = tmp_path / "tensilelite" / "rocisa"
+    installed = tmp_path / "site-packages" / "rocisa" / "__init__.py"
+    active = installed
+    files = ("rocisa/__init__.py",)
+    if origin == "published":
         direct_url = None
     else:
-        source = tmp_path / "tensilelite" / "rocisa"
         if origin == "other checkout":
             source = tmp_path / "other" / "tensilelite" / "rocisa"
+        elif origin == "local editable":
+            files = ()
+            active = source / "rocisa" / "__init__.py"
+        elif origin == "shadow":
+            active = tmp_path / "other" / "rocisa" / "__init__.py"
         direct_url = json.dumps({
             "url": source.as_uri(), "dir_info": {"editable": True} if origin == "local editable" else {}
         })
+    monkeypatch.setattr(utils, "find_spec", lambda _: SimpleNamespace(origin=str(active)))
     monkeypatch.setattr(
-        utils.metadata, "distribution", lambda _: SimpleNamespace(read_text=lambda _: direct_url)
+        utils.metadata, "distribution", lambda _: SimpleNamespace(
+            read_text=lambda _: direct_url, files=files, locate_file=lambda _: installed
+        )
     )
     if origin == "other checkout":
         with pytest.raises(ImportError, match="using rocisa installed from"):
+            utils.require_tuning_checkout(tmp_path)
+    elif origin == "shadow":
+        with pytest.raises(ImportError, match="does not match the installed package"):
             utils.require_tuning_checkout(tmp_path)
     else:
         utils.require_tuning_checkout(tmp_path)
@@ -181,11 +195,11 @@ def test_client_cache_distinguishes_therock_nightlies(tmp_path):
     manifest.parent.mkdir(parents=True)
     env = {**os.environ, "ROCM_PATH": str(tmp_path)}
     manifest.write_text(json.dumps({"rocm_package_version": "7.12.0a20261216"}))
-    one = utils._client_build_key(source, "revision", "gfx942", env)
+    one = utils._client_build_rocm(source, env)
     manifest.write_text(json.dumps({"rocm_package_version": "7.12.0a20261217"}))
-    two = utils._client_build_key(source, "revision", "gfx942", env)
-    assert one and "7.12.0a20261216 full" in one
-    assert two and "7.12.0a20261217 full" in two
+    two = utils._client_build_rocm(source, env)
+    assert one == "7.12.0a20261216 full"
+    assert two == "7.12.0a20261217 full"
 
 
 def test_build_tensilelite_client_raises_without_invoke(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -270,6 +284,8 @@ def test_build_tensilelite_client_build_and_cached_paths(
         "tensilelite_configure_client",
         "--check-client",
         str(client),
+        "--expect-build-rocm",
+        "1 base",
     ]
     assert [cmd for cmd, _, _ in calls] == [build, bind, bind]
     assert calls[0][1] == tensile

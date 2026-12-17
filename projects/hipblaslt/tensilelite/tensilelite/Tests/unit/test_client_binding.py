@@ -383,6 +383,18 @@ def test_check_client_does_not_read_or_update_binding(tmp_path, monkeypatch):
     assert path.read_text(encoding="utf-8") == "{"
 
 
+def test_check_client_rejects_mismatched_build_rocm(tmp_path, monkeypatch, capsys):
+    installation = _installation(tmp_path)
+    client = tmp_path / "client"
+    monkeypatch.setattr(configure_client, "current_installation", lambda: installation)
+    monkeypatch.setattr(configure_client, "validate_client", lambda *_: "6.4.0 base")
+
+    with pytest.raises(SystemExit) as exc:
+        configure_client.main(["--check-client", str(client), "--expect-build-rocm", "7.12.0 full"])
+    assert exc.value.code == 1
+    assert "reports build ROCm '6.4.0 base'; expected '7.12.0 full'" in capsys.readouterr().err
+
+
 def test_ensure_rejects_a_stale_client_at_the_unchanged_path(tmp_path, monkeypatch):
     installation = _installation(tmp_path)
     client = (tmp_path / "client").absolute()

@@ -1018,8 +1018,9 @@ def _write_library_yaml_with_default(path: Path, lib_name: str, default_solution
         "gfx950",
         None,
         {
-            "TransposeA": 0,
-            "TransposeB": 0,
+            "TransposeA": False,
+            "TransposeB": False,
+            "GroupedGemm": False,
             "DataType": 0,
             "DestDataType": 0,
             "ComputeDataType": 0,

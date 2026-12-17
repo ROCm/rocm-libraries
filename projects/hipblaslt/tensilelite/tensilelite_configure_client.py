@@ -57,12 +57,19 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--ensure-client", type=Path, help=argparse.SUPPRESS)
     action.add_argument("--check-client", type=Path, help=argparse.SUPPRESS)
     action.add_argument("--reset", action="store_true", help="remove this installation's binding")
+    parser.add_argument("--expect-build-rocm", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.expect_build_rocm is not None and args.check_client is None:
+        parser.error("--expect-build-rocm requires --check-client")
     try:
         if args.reset:
             reset()
         elif args.check_client is not None:
-            validate_client(args.check_client, current_installation())
+            actual = validate_client(args.check_client, current_installation())
+            if args.expect_build_rocm is not None and actual != args.expect_build_rocm:
+                raise ClientBindingError(
+                    f"{args.check_client} reports build ROCm {actual!r}; expected {args.expect_build_rocm!r}"
+                )
         else:
             configure(args.client or args.ensure_client, ensure=args.ensure_client is not None)
     except ClientBindingError as exc:
