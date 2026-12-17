@@ -259,10 +259,11 @@ split `Cores:` between them while they overlap, `RUN` taking the larger share. `
 read `Cores:`: it builds the two sides on two concurrent workers, so count two cores against `Cores:` while it runs.
 
 ```markdown
-Role:      <LANE> | SCOUT<k> | SYNTH | VER-<batch> | WRITER; round <N>; follow-up f<k> if any
+Role:      <LANE> | SCOUT<k> | SYNTH | VER-<batch> | WRITER | DIGEST; round <N>; follow-up f<k> if any
 Context:   read $EVIDENCE/r<N>/dispatch-context.md first (Env, Approved, Builds, Agents, Cores, Mutation, Scope, Hazard knowledge, Contract knowledge)
 Read:      lanes, verifiers: $SKILL/lanes/common.md, findings.md, policy.md, then <brief path>.
-           Scouts, SYNTH: lanes/common.md, lanes/orient.md. WRITER: report.md *REPORT.md*, policy.md
+           Scouts, SYNTH: lanes/common.md, lanes/orient.md. WRITER: report.md *REPORT.md*, policy.md.
+           DIGEST: lanes/digest.md
 Inputs:    under $EVIDENCE/r<N>/: PIN.md; pr/body.md or intent.md; CONTEXT.md and the area
            files for its areas (verifier: the areas of its findings' Where paths);
            packets/<LANE>.md; LEDGER.md rows in scope (round 2 on).
@@ -270,7 +271,8 @@ Inputs:    under $EVIDENCE/r<N>/: PIN.md; pr/body.md or intent.md; CONTEXT.md an
            Verifier: finding IDs and report paths; `versions.txt` (its `Version tip:` line is the live tip SHA the numbers were
            read at, which after a reopen can differ from PIN.md's `TARGET_TIP`). WRITER: LEDGER.md, verify/, PIN.md,
            pr/pr.json (title), CONTEXT.md, lanes/*.md (M-rule lines, RUN execution counts,
-           ROCK not-run items). `RUN`, `ROCK`, `AUTH`, `IMPACT`: the **Options and guards** and
+           ROCK not-run items). DIGEST: $SCRATCH/DIGEST/digest-input.md, REPORT.md, and
+           r<N-1>/DIGEST.md (round 2 on, when present). `RUN`, `ROCK`, `AUTH`, `IMPACT`: the **Options and guards** and
            **Consumers** sections of `CONTEXT.md` and the area files. `EXEC`: the **Options and guards**
            section. Follow-up: the lane report
            path plus the approved request, decision or Handoff.
@@ -279,7 +281,7 @@ Output:    <exact file>; scratch $SCRATCH/<ID>/; first provisional ID <LANE>-p<n
 Overrides: anything that differs from dispatch-context.md for this agent (a narrower
            Approved command, its share of Cores) | none
 Return:    at most 10 lines: IDs, tiers, one-line claims, STOP or approval requests.
-           Scout, SYNTH, WRITER: 5 lines. Verifier: one `<ID>: <verdict> <tier>` per finding.
+           Scout, SYNTH, WRITER, DIGEST: 5 lines. Verifier: one `<ID>: <verdict> <tier>` per finding.
 ```
 
 Put **Approval requests** to the user in one batch. A `STOP:` becomes a ledger row (kind
@@ -386,12 +388,22 @@ from Open questions into Decisions. Run `comments.py draft "$EVIDENCE" <N>` for 
 `## General` item; an `UNVERIFIED` one is marked `(UNVERIFIED: <verifier's Reason>)`. An `OPEN`
 `SUGGESTION` or `FUTURE WORK` finding is its own `## General` item, below a `**<tier>: <kind>**`
 line. Review and edit the
-drafts. To turn the findings into curated, posted PR comments after the user has discussed the round, hand off to [hipdnn-review-comments](../hipdnn-review-comments/SKILL.md) with `findings:ledger:$EVIDENCE:<N>`. Re-dispatch `LEAK` for
-its output sweep ([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the user sees either file; redact each hit it reports in the output and in the published `$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again. Evidence subdirectories are local-only and not swept.
-`comments.py check-sweep "$EVIDENCE" <N>` exits 0 only when the sweep says `Sweep: clean` and is newer than every file it read; a later edit makes it stale.
+drafts. Generate the local plain-English digest ([report.md](report.md) *DIGEST.md*): run
+`digest.py prepare "$EVIDENCE" <N> --out "$SCRATCH/DIGEST/digest-input.md"`. When it prints
+`universe: 0 items`, run `digest.py write-empty "$EVIDENCE" <N>` (no extra agent). Otherwise
+dispatch one fresh `DIGEST` agent ([lanes/digest.md](lanes/digest.md)) to write
+`$EVIDENCE/r<N>/DIGEST.md` and pass `digest.py check "$EVIDENCE" <N>` (passing `--terms` when
+a private terms file was provided). `DIGEST.md` is local-only: do not link it from `REPORT.md`
+and do not publish it to the knowledge base. To turn the findings into curated, posted PR
+comments after the user has discussed the round, hand off to
+[hipdnn-review-comments](../hipdnn-review-comments/SKILL.md) with `findings:ledger:$EVIDENCE:<N>`.
+Re-dispatch `LEAK` for
+its output sweep ([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the user sees the report, digest or draft; redact each hit it reports in the output and in the published `$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again. Evidence subdirectories are local-only and not swept.
+`comments.py check-sweep "$EVIDENCE" <N>` exits 0 only when the sweep says `Sweep: clean` and is newer than every file it read (including `DIGEST.md` when present); a later edit makes it stale.
 
 **Gate:** every statement in `REPORT.md` traces to a ledger row or a lane report, its
-`Closure:` line equals the `ledger.py counts` line, and `comments.py check-sweep` exits 0.
+`Closure:` line equals the `ledger.py counts` line, `digest.py check` exits 0, and
+`comments.py check-sweep` exits 0.
 
 ## Iterate
 

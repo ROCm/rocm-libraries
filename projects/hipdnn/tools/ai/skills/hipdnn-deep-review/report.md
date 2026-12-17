@@ -158,3 +158,16 @@ inside a changed new-side hunk of the diff between `$BASE` and `$HEAD` for that 
 outside every hunk, or about removed content (`$BASE:` anchors), goes under `## General`
 with one `path:line` anchor and its one-line claim; a `$HEAD:path:line` anchor counts as `path:line`. Pasted text carries no code
 fences, `$VAR`s, lane stems, provisional IDs or `$EVIDENCE` paths. Edit the draft before the user sees it.
+
+## DIGEST.md
+
+Local plain-English finding-by-finding summary (`$EVIDENCE/r<N>/DIGEST.md`), written by the
+`DIGEST` agent ([lanes/digest.md](lanes/digest.md)) or `digest.py write-empty` when zero active
+findings remain. It groups shared root causes into `P1` / `P2` entries and a `P3` table with a
+1-to-1 `## Disposition map` covering the same active universe as `comments.py draft` (`OPEN`
+rows plus `UNVERIFIED` `BLOCKING` and `IMPORTANT` rows).
+
+`digest.py check "$EVIDENCE" <N>` enforces exact universe coverage, `BLOCKING`→`P1` and
+`IMPORTANT`→`P1`/`P2` tier floors, `UNVERIFIED` labels, and leak/jargon hygiene. `DIGEST.md` is
+local-only (never linked from `REPORT.md`, never published to the knowledge base, and nothing
+posted to GitHub) and is included in the `LEAK` output sweep whenever present.
