@@ -7,6 +7,7 @@
 #include <hipdnn_corpus_gen/OperationMetadata.hpp>
 #include <hipdnn_corpus_gen/ProblemSpace.hpp>
 #include <hipdnn_corpus_gen/RegimeLabel.hpp>
+#include <hipdnn_corpus_gen/WorkloadSampling.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -514,6 +515,24 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
         return outcome;
     }
 
+    struct FocusDivisor
+    {
+        size_t freeIndex;
+        std::string divisor;
+    };
+    std::vector<FocusDivisor> focusDivisors;
+    for(const auto& [dividend, divisor] : metadata.parameterDivisors)
+    {
+        for(size_t i = 0; i < free.size(); ++i)
+        {
+            if(free[i].name == dividend)
+            {
+                focusDivisors.push_back({i, divisor});
+                break;
+            }
+        }
+    }
+
     const auto complete = [&](const ProblemPoint& categorical, const Shape& shape) {
         auto point = categorical;
         for(size_t i = 0; i < free.size(); ++i)
@@ -534,6 +553,30 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
                 if(found != point.end())
                 {
                     point[dependent] = found->second;
+                }
+            }
+        }
+        // Snap free parameters constrained by `dividend % divisor == 0` onto multiples of their
+        // divisor within their search bounds so unanchored grouped/GQA regimes do not reject
+        // nearly every log-uniform draw.
+        for(size_t pass = 0; pass < focusDivisors.size(); ++pass)
+        {
+            for(const auto& entry : focusDivisors)
+            {
+                const auto& dimension = free[entry.freeIndex];
+                const auto dividend = detail::integerAt(point, dimension.name);
+                const auto divisor = detail::integerAt(point, entry.divisor);
+                if(!dividend.has_value() || !divisor.has_value() || *divisor <= 1)
+                {
+                    continue;
+                }
+                const auto effectiveStep = detail::safeLcm(dimension.step, *divisor);
+                const auto snapped
+                    = detail::snapToStep(*dividend, effectiveStep, dimension.low, dimension.high);
+                if(snapped >= dimension.low && snapped <= dimension.high
+                   && snapped % effectiveStep == 0)
+                {
+                    point[dimension.name] = snapped;
                 }
             }
         }

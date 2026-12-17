@@ -324,6 +324,11 @@ struct OperationMetadata
     /// expressions; a failing point is never proposed. A `range` cannot express these.
     hipdnn_plugin_sdk::uhd::ExpressionSet constraints;
 
+    /// Top-level `(dividend, divisor)` parameter pairs constrained by `divisible($q.X, $q.Y)` or
+    /// `($q.X % $q.Y) == 0`, both declared `int64` parameters. Used by focused regime searches to
+    /// snap free dividends onto multiples of their divisor instead of rejecting nearly every draw.
+    std::vector<std::pair<std::string, std::string>> parameterDivisors;
+
     /// Recorded workload shapes and allowed drift (proposed §4 addition). Empty means the
     /// corpus is exploration only.
     std::vector<Archetype> archetypes;
@@ -420,6 +425,56 @@ inline std::optional<std::pair<std::string, int64_t>> requiredMultiple(const nlo
                && remainder.size() == 1 && remainder.contains("%"))
             {
                 return multiple(remainder.at("%"));
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+/// The `(dividend, divisor)` parameter pair @p clause constrains via `{"divisible": ["$q.X",
+/// "$q.Y"]}` or `{"==": [{"%": ["$q.X", "$q.Y"]}, 0]}` (either side of `==`), with `X != Y`;
+/// nullopt for any other clause.
+inline std::optional<std::pair<std::string, std::string>>
+    requiredParameterDivisor(const nlohmann::json& clause)
+{
+    const auto pairOf
+        = [](const nlohmann::json& operands) -> std::optional<std::pair<std::string, std::string>> {
+        if(!operands.is_array() || operands.size() != 2 || !operands[0].is_string()
+           || !operands[1].is_string())
+        {
+            return std::nullopt;
+        }
+        const auto dividend = queryReference(operands[0].get<std::string>());
+        const auto divisor = queryReference(operands[1].get<std::string>());
+        if(dividend.empty() || divisor.empty() || dividend == divisor)
+        {
+            return std::nullopt;
+        }
+        return std::make_pair(dividend, divisor);
+    };
+    if(!clause.is_object() || clause.size() != 1)
+    {
+        return std::nullopt;
+    }
+    if(clause.contains("divisible"))
+    {
+        return pairOf(clause.at("divisible"));
+    }
+    if(clause.contains("=="))
+    {
+        const auto& sides = clause.at("==");
+        if(!sides.is_array() || sides.size() != 2)
+        {
+            return std::nullopt;
+        }
+        for(const size_t side : {size_t{0}, size_t{1}})
+        {
+            const auto& remainder = sides[side];
+            const auto& zero = sides[1 - side];
+            if(zero.is_number_integer() && zero.get<int64_t>() == 0 && remainder.is_object()
+               && remainder.size() == 1 && remainder.contains("%"))
+            {
+                return pairOf(remainder.at("%"));
             }
         }
     }
@@ -1290,16 +1345,29 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
             // multiple (Parameter::step), the least common multiple when several apply.
             for(const auto& clause : root.at("constraints"))
             {
-                const auto required = detail::requiredMultiple(clause);
-                if(!required.has_value())
+                if(const auto required = detail::requiredMultiple(clause))
                 {
-                    continue;
-                }
-                for(auto& parameter : metadata.parameters)
-                {
-                    if(parameter.name == required->first && parameter.type == ParameterType::INT64)
+                    for(auto& parameter : metadata.parameters)
                     {
-                        parameter.step = std::lcm(parameter.step, required->second);
+                        if(parameter.name == required->first
+                           && parameter.type == ParameterType::INT64)
+                        {
+                            parameter.step = std::lcm(parameter.step, required->second);
+                        }
+                    }
+                }
+                if(const auto divisor = detail::requiredParameterDivisor(clause))
+                {
+                    const auto* lhs = metadata.find(divisor->first);
+                    const auto* rhs = metadata.find(divisor->second);
+                    if(lhs != nullptr && rhs != nullptr && lhs->type == ParameterType::INT64
+                       && rhs->type == ParameterType::INT64
+                       && std::find(metadata.parameterDivisors.begin(),
+                                    metadata.parameterDivisors.end(),
+                                    *divisor)
+                              == metadata.parameterDivisors.end())
+                    {
+                        metadata.parameterDivisors.push_back(*divisor);
                     }
                 }
             }

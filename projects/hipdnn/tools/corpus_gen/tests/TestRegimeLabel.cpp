@@ -785,3 +785,84 @@ TEST_P(TestShippedForms, AFocusedSearchReturnsOnlyPointsOfThatForm)
 INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
                          TestShippedForms,
                          ::testing::Values("sdpa_fwd", "sdpa_bwd"));
+
+TEST(TestRegimeFocus, DivisibilityConstraintsSnapFocusedProposalsToMultiplesOfTheirDivisor)
+{
+    // Unanchored regimes with parameter-to-parameter divisibility constraints (e.g.
+    // pointwise_grouped with C % groups == 0 and K % groups == 0) reject almost every independent
+    // log-uniform draw unless focused proposals snap each free dividend onto a multiple of its
+    // divisor.
+    const auto load = parseOperationMetadata(nlohmann::json::parse(R"({
+      "schema_version": "1.1",
+      "operation": "divisible_focus",
+      "parameters": {
+        "C":      { "type": "int64", "range": [1, 4096] },
+        "K":      { "type": "int64", "range": [1, 4096] },
+        "groups": { "type": "int64", "range": [1, 512] },
+        "R":      { "type": "int64", "range": [1, 7] },
+        "S":      { "type": "int64", "range": [1, 7] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "regime_label": [
+        {
+          "name": "filter",
+          "labels": [ { "label": "pointwise", "when": { "and": [ { "==": ["$q.R", 1] }, { "==": ["$q.S", 1] } ] } } ],
+          "otherwise": "spatial"
+        },
+        {
+          "name": "grouping",
+          "labels": [
+            { "label": "dense", "when": { "==": ["$q.groups", 1] } },
+            { "label": "depthwise", "when": { "==": ["$q.groups", "$q.C"] } }
+          ],
+          "otherwise": "grouped"
+        }
+      ],
+      "graph_builder": { "function": "b", "source": "x.hpp", "arguments": [] },
+      "constraints": [
+        { "<=": ["$q.groups", "$q.C"] },
+        { "==": [{ "%": ["$q.C", "$q.groups"] }, 0] },
+        { "==": [{ "%": ["$q.K", "$q.groups"] }, 0] }
+      ]
+    })"));
+    ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
+    const auto& metadata = *load.metadata;
+    ASSERT_EQ(metadata.parameterDivisors.size(), 2U);
+
+    std::string error;
+    const auto focus = compileRegimeFocus(metadata, "pointwise_grouped", error);
+    ASSERT_TRUE(focus.has_value()) << error;
+
+    for(const uint64_t seed : {uint64_t{4245}, uint64_t{4246}, uint64_t{0}, uint64_t{1}})
+    {
+        auto request = focusRequest();
+        request.seed = seed;
+        const auto found = exploreRegime(metadata, *focus, request, 25, SERVES_EVERYTHING, {}, {});
+        EXPECT_GE(found.problems.size(), 25U)
+            << "seed=" << seed << " saturated=" << found.saturated
+            << " admissible=" << found.admissible << "/" << found.inRegime;
+        EXPECT_FALSE(found.saturated) << "seed=" << seed;
+        EXPECT_GE(found.admissible * 4, found.inRegime)
+            << "seed=" << seed << " low admissible ratio (" << found.admissible << "/"
+            << found.inRegime << ")";
+        for(const auto& point : found.problems)
+        {
+            const auto c = std::get<int64_t>(point.at("C"));
+            const auto k = std::get<int64_t>(point.at("K"));
+            const auto g = std::get<int64_t>(point.at("groups"));
+            EXPECT_GT(g, 1);
+            EXPECT_GT(c, g);
+            EXPECT_EQ(c % g, 0);
+            EXPECT_EQ(k % g, 0);
+            EXPECT_EQ(regimeLabel(metadata, point), "pointwise_grouped");
+        }
+    }
+
+    // Also verify the `divisible` operator form used by SDPA declarations.
+    const auto sdpa = shippedSdpa();
+    EXPECT_NE(std::find(sdpa.parameterDivisors.begin(),
+                        sdpa.parameterDivisors.end(),
+                        std::make_pair(std::string("heads"), std::string("heads_kv"))),
+              sdpa.parameterDivisors.end());
+}
