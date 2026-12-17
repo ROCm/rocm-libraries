@@ -86,9 +86,10 @@ def test_pre_shuffled_operand_reads_by_panel(gp_gfx950, gfx950_iim, assembler, m
     # A lane's global offset is its tile's panel plus its chunk.
     src = emit(gfx950_iim, assembler, mi, problem=problem)
     stride = "StrideA0I" if tc == "A" else "StrideB1J"
-    assert "s_mul_i32 s[sgprFp6PanelBytes%s], s[sgpr%s], 12" % (tc, stride) in src
-    assert re.search(r"v_mul_lo_u32 v\d+, s\[sgprFp6PanelBytes%s\], v\d+" % tc, src)
-    assert "Fp6PanelBytes%s" % other not in src
+    panel = re.search(r"s_mul_i32 (s\d+), s\[sgpr%s\], 12 +// %s: bytes of a 16-row panel" % (stride, tc), src)
+    assert panel
+    assert re.search(r"v_mul_lo_u32 v\d+, %s, v\d+" % panel.group(1), src)
+    assert "%s: bytes of a 16-row panel" % other not in src
 
 
 def test_pre_shuffled_operand_reads_its_lane_bytes(gp_gfx950, gfx950_iim, assembler):
