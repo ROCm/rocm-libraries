@@ -31,7 +31,10 @@ from dataclasses import dataclass
 #         LLVM 20:       ...-p8:128:128-...
 #         LLVM 22 / 23:  ...-p8:128:128:128:48-...
 #
-# Each constant reflects what the installed hipcc actually produces for that
+# LLVM 23 also adds address spaces ``p10``-``p15``, and LLVM 24 no longer sizes
+# ``p12``; see the comments on ``_DATALAYOUT_LLVM23`` and ``_DATALAYOUT_LLVM24``.
+#
+# Each constant reflects what the installed amdclang++ actually produces for that
 # LLVM vintage; the drift guard re-derives them from the toolchain.
 #
 # (Confirmed against clang 20 and current clang 22 amdgcn output.) On the
@@ -42,7 +45,7 @@ from dataclasses import dataclass
 # or a stricter verifier can reject a mismatch, so we emit the correct
 # string up front. Pick by :data:`LLVM_FLAVOR_*` via
 # :func:`_datalayout_for_flavor`. A drift guard
-# (``test_datalayout_matches_hipcc_emitted_ir``) re-derives both from the
+# (``test_datalayout_matches_hip_compiler_emitted_ir``) re-derives both from the
 # installed toolchain; if it fails, regenerate with the clang command above.
 _DATALAYOUT_LLVM20 = (
     "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32"
@@ -69,7 +72,7 @@ _DATALAYOUT_LLVM22 = (
 # This is rocKE's flavor constant, NOT a claim about what every LLVM 23+ /
 # ROCm 7.13+ build emits: compiler builds vary, and older ones -- including some
 # builds numbered LLVM 23 or later -- omit ``p10``-``p15``. The drift guard
-# ``test_datalayout_matches_hipcc_emitted_ir`` accommodates exactly that
+# ``test_datalayout_matches_hip_compiler_emitted_ir`` accommodates exactly that
 # variation.
 #
 # Why we carry the longer form. LLVM's backend has long rejected a module whose
@@ -89,13 +92,34 @@ _DATALAYOUT_LLVM22 = (
 #
 # That is an observation about the builds we exercised, not a proof about every
 # toolchain. It is still the right trade: do NOT "fix" a mismatch against an
-# older hipcc by deleting ``p10``-``p15``, since that re-breaks every kernel on a
-# current toolchain. Regenerate via ``test_datalayout_matches_hipcc_emitted_ir``
+# older amdclang++ by deleting ``p10``-``p15``, since that re-breaks every kernel on a
+# current toolchain. Regenerate via ``test_datalayout_matches_hip_compiler_emitted_ir``
 # if a future build drifts further.
 _DATALAYOUT_LLVM23 = (
     "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32"
     "-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-p10:32:32-p11:32:32"
     "-p12:32:32-p13:32:32-p14:32:32-p15:32:32-i64:64-v16:16-v24:32"
+    "-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048"
+    "-n32:64-S32-A5-G1-ni:7:8:9"
+)
+# Layout emitted for rocKE's ``llvm24`` flavor: the ``llvm23`` layout without
+# ``p12:32:32``. Upstream ``b1d84248e1d8`` ("[AMDGPU] Reserve address space
+# 12") reserves address space 12 for downstream use at the default (64-bit)
+# pointer size, so clang no longer sizes it. Copied from the clang of CI's
+# LLVM 24 build (llvm-project ``0b12d57f0b92``), the same for every wired arch.
+#
+# LLVM 24 builds older than that commit emit an older form: the LLVM 24 build of
+# the ROCm 10.2 release still sizes ``p12``, and that of the ROCm 10.1 release
+# predates ``p10``-``p15`` altogether. rocKE's kernels compiled with this layout
+# on every LLVM 24 build we exercised (llvm-project ``d6f6cb691863`` and
+# ``bdc35841c97f`` of those releases, and CI's ``d196b6e0be62`` and
+# ``0b12d57f0b92``), so rocKE carries the current form, and the drift guard
+# ``test_datalayout_matches_hip_compiler_emitted_ir`` treats the older forms as
+# build variation.
+_DATALAYOUT_LLVM24 = (
+    "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32"
+    "-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-p10:32:32-p11:32:32"
+    "-p13:32:32-p14:32:32-p15:32:32-i64:64-v16:16-v24:32"
     "-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048"
     "-n32:64-S32-A5-G1-ni:7:8:9"
 )
@@ -220,7 +244,7 @@ _PROFILE_LLVM23 = _LlvmEmissionProfile(
     frozenset({_LlvmEmissionCapability.LLVM23_TARGET_OPS}),
 )
 _PROFILE_LLVM24 = _LlvmEmissionProfile(
-    _DATALAYOUT_LLVM23,
+    _DATALAYOUT_LLVM24,
     LlvmDatalayoutKind.P8_INDEXED,
     _LlvmDeclarationAbi.LLVM24,
     frozenset(
@@ -231,8 +255,9 @@ _PROFILE_LLVM24 = _LlvmEmissionProfile(
     ),
 )
 
-# LLVM 24 retains LLVM 23's datalayout and target-op surface, but its named
-# barrier intrinsics changed their pointer ABI from addrspace(3) to addrspace(15).
+# LLVM 24 retains LLVM 23's target-op surface, but its named barrier intrinsics
+# changed their pointer ABI from addrspace(3) to addrspace(15), and its datalayout
+# no longer sizes address space 12.
 _LLVM_EMISSION_PROFILES: dict[str, _LlvmEmissionProfile] = {
     LLVM_FLAVOR_LLVM20: _PROFILE_LLVM20,
     LLVM_FLAVOR_LLVM22: _PROFILE_LLVM22,
@@ -257,9 +282,16 @@ def _emission_profile(flavor: str) -> _LlvmEmissionProfile:
         ) from exc
 
 
-def _supports_llvm23_target_ops(flavor: str) -> bool:
+def supports_llvm23_target_ops(flavor: str) -> bool:
     """Whether ``flavor`` admits the LLVM23-generation target-op surface."""
     return _emission_profile(flavor).has(_LlvmEmissionCapability.LLVM23_TARGET_OPS)
+
+
+class LlvmProfileRefusal(NotImplementedError):
+    """The lowering refuses an op because the LLVM flavor's emission profile
+    lacks what the op's IR needs (an intrinsic declared another way, or not
+    at all, before that profile). The same kernel lowers at a flavor whose
+    profile has it, so a caller can tell this refusal from any other."""
 
 
 def _flavor_at_least(flavor: str, required: str) -> bool:

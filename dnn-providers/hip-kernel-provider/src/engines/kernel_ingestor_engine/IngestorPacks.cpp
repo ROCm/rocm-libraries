@@ -24,6 +24,7 @@ const std::vector<IngestorPack>& ingestorPacks()
          nullptr},
         {"hipkernel:ConvFwd", &registerConvFwdSymbols, &resetConvFwdModuleCache},
         // The HIP MLOps operations (packs/hip_mlops/), one engine per primary operation.
+        {"hipkernel:PRelu", &registerHipMlopsPreluSymbols, nullptr},
         {"hipkernel:ResampleFwd", &registerHipMlopsResampleFwdSymbols, nullptr},
         {"hipkernel:ResampleBwd", &registerHipMlopsResampleBwdSymbols, nullptr},
         {"hipkernel:LayernormFwd", &registerHipMlopsLayernormFwdSymbols, nullptr},
@@ -90,6 +91,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {GFX942_ATTENTION_DENSE_ENGINE_NAME,
          &registerGfx942AttentionDenseSymbols,
          &resetGfx942AttentionDenseModuleCache},
+        {ATTENTION_GENERAL_BWD_ENGINE_NAME,
+         &registerAttentionGeneralBwdSymbols,
+         &resetAttentionGeneralBwdModuleCache},
         {"hipkernel:Gfx1151WmmaAttention",
          &registerGfx1151WmmaAttentionSymbols,
          &resetGfx1151WmmaAttentionModuleCache},

@@ -1,0 +1,1568 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "s1_1d_i64_n2c16_fp32_cl_al4",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 4,
+          "1": 4,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 1169934198,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 171751096
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 28650754
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 899813006
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1090789204
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 340922414
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 4
+          },
+          {
+            "uid": 0,
+            "start_offset": 4
+          }
+        ],
+        "notes": "probe: F10 declared alignment 4 below 16"
+      }
+    },
+    {
+      "id": "s1_1d_i64_n2c16_fp16_cl_al2",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 2,
+          "1": 2,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10",
+          "F13"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 1062823833,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 66192387
+          },
+          "2": {
+            "kind": "free",
+            "lo": -0.5,
+            "hi": 0.5,
+            "seed": 922722623
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.25,
+            "seed": 643221274
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 2102211046
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 97614075
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 2
+          },
+          {
+            "uid": 0,
+            "start_offset": 2
+          }
+        ],
+        "notes": "probe: F10 declared alignment 2 below 16"
+      }
+    },
+    {
+      "id": "s1_1d_i64_n2c16_bf16_cl_al2",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              1024,
+              1,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 2,
+          "1": 2,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10",
+          "F13"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 1710170964,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1502679660
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1740289279
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1097932001
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1243153091
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 846505441
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 2
+          },
+          {
+            "uid": 0,
+            "start_offset": 2
+          }
+        ],
+        "notes": "probe: F10 declared alignment 2 below 16"
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_fp32_cl_al4",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 4,
+          "1": 4,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 271462701,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1188442100
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 905628894
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 1711946124
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 105665950
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 340781746
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 4
+          },
+          {
+            "uid": 0,
+            "start_offset": 4
+          }
+        ],
+        "notes": "probe: F10 declared alignment 4 below 16"
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_fp16_cl_al2",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 2,
+          "1": 2,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10",
+          "F13"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 261311001,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1974008317
+          },
+          "2": {
+            "kind": "free",
+            "lo": -0.5,
+            "hi": 0.5,
+            "seed": 434072744
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.25,
+            "seed": 683544296
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 781809129
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 2131472137
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 2
+          },
+          {
+            "uid": 0,
+            "start_offset": 2
+          }
+        ],
+        "notes": "probe: F10 declared alignment 2 below 16"
+      }
+    },
+    {
+      "id": "s1_2d_i16x16_n2c16_bf16_cl_al2",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 2,
+          "1": 2,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10",
+          "F13"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 687816414,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 138445582
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1987458677
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 833981274
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 182414516
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1052636940
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 2
+          },
+          {
+            "uid": 0,
+            "start_offset": 2
+          }
+        ],
+        "notes": "probe: F10 declared alignment 2 below 16"
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_fp32_cl_al4",
+      "values": {
+        "io_data_type": "float",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 4,
+          "1": 4,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 1441640998,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1573524460
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1455435490
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 593678848
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 1209792807
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1467802237
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 4
+          },
+          {
+            "uid": 0,
+            "start_offset": 4
+          }
+        ],
+        "notes": "probe: F10 declared alignment 4 below 16"
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_fp16_cl_al2",
+      "values": {
+        "io_data_type": "half",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 2,
+          "1": 2,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10",
+          "F13"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 2042199487,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 27294772
+          },
+          "2": {
+            "kind": "free",
+            "lo": -0.5,
+            "hi": 0.5,
+            "seed": 964694344
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.25,
+            "seed": 1464864700
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 673964071
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1085621211
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 2
+          },
+          {
+            "uid": 0,
+            "start_offset": 2
+          }
+        ],
+        "notes": "probe: F10 declared alignment 2 below 16"
+      }
+    },
+    {
+      "id": "s1_3d_i8x8x8_n2c16_bf16_cl_al2",
+      "values": {
+        "io_data_type": "bfloat16",
+        "attributes": {
+          "bn_compute": "float"
+        },
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8,
+              8
+            ],
+            "strides": [
+              8192,
+              1,
+              1024,
+              128,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              1,
+              16,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              16,
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "alignment": {
+          "0": 2,
+          "1": 2,
+          "2": 16,
+          "3": 16,
+          "4": 16,
+          "5": 16
+        }
+      },
+      "metadata": {
+        "format_version": 2,
+        "generator": "generate_batchnorm_inference_bundles.py",
+        "generator_version": "2",
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
+        "operation": "BatchnormInference",
+        "plan_items": [
+          "S1",
+          "F7",
+          "F10",
+          "F13"
+        ],
+        "purpose": "probe",
+        "size_class": "S",
+        "seed": 28576246,
+        "inputs": {
+          "1": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1375448826
+          },
+          "2": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1338177129
+          },
+          "3": {
+            "kind": "free",
+            "lo": 0.5,
+            "hi": 1.5,
+            "seed": 335424558
+          },
+          "4": {
+            "kind": "free",
+            "lo": -0.1,
+            "hi": 0.1,
+            "seed": 590328138
+          },
+          "5": {
+            "kind": "free",
+            "lo": -1.0,
+            "hi": 1.0,
+            "seed": 1427491865
+          }
+        },
+        "start_offsets": [
+          {
+            "uid": 1,
+            "start_offset": 2
+          },
+          {
+            "uid": 0,
+            "start_offset": 2
+          }
+        ],
+        "notes": "probe: F10 declared alignment 2 below 16"
+      }
+    }
+  ]
+}

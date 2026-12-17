@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "552ce4e7-aa77-53ed-83e1-f8f8b613c51d",
+  "id": "348dbc9e-ce31-5d7f-994f-2fd2e49ddb06",
   "name": "hipkernel:flydsl_sdpa_aiw",
   "sdk_version": "1.6.0",
   "graph_match": {
@@ -20,6 +20,9 @@
   },
   "metadata": "1d65d36b-ced8-5d48-8fd9-8747969e0d2b",
   "knobs": [
+    "head_dim",
+    "head_dim_max",
+    "bias_kstrided",
     "block_m",
     "block_n",
     "row_subtiles",

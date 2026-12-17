@@ -31,6 +31,10 @@ namespace logging
  * callback may therefore register, update or remove callbacks, including its own
  * registration. The atomic callback pointer disables the sink instantly when it is
  * unregistered, and waitForIdle() waits for invocations that are already in progress.
+ *
+ * The sink receives only messages logged after it was created. An async logger dispatches a
+ * message to the sinks that exist when its worker thread handles it, so without this a
+ * message queued before the registration could still reach the new callback.
  */
 class UserCallbackSink : public spdlog::sinks::sink
 {
@@ -45,6 +49,13 @@ public:
 
     void log(const spdlog::details::log_msg& msg) override
     {
+        // Logged before this registration (a message the async worker had not yet dispatched):
+        // not for this callback. msg.time is stamped by the logging thread.
+        if(msg.time < _registeredAt)
+        {
+            return;
+        }
+
         // Recursive, so the callback's own thread may re-enter this sink without deadlock.
         const std::lock_guard<std::recursive_mutex> invocationLock(_invocationMutex);
 
@@ -172,6 +183,9 @@ private:
 
     std::shared_ptr<std::atomic<hipdnnUserLogCallback_t>> _callbackHolder;
     hipdnnUserLogCallbackHandle_t _userHandle;
+
+    // Messages stamped earlier than this are not delivered; see the class comment.
+    const spdlog::log_clock::time_point _registeredAt = spdlog::log_clock::now();
 
     // Held around each invocation; see log().
     std::recursive_mutex _invocationMutex;

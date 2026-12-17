@@ -11,6 +11,11 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
   * `--tune-baseline {skip,current,fallback,both}` (default `current`) benchmarks the config rocPRIM currently picks for the tuned GPU, the config of the generic target, or both. The config generator keeps the faster of these unless the tuned config beats it by more than `--baseline-margin` (default 0.05).
   * The results of each benchmark case are saved to `<output_dir>/cases/`. The config generator drops configs whose benchmark hit the noise timeout.
   * `--default-tuning keep` in the config generator (the new default) keeps the config the existing header uses for unknown targets.
+* Added virtual shared memory as a fallback option in `rocprim::device_reduce_by_key` when it exceeds shared memory capacity.
+* Added support for partial `rocprim::warp_scan::inclusive_scan`, `rocprim::warp_scan::exclusive_scan` and `rocprim::warp_scan::scan`.
+* Added `rocprim::warp_scan::scan` variant without initial value.
+* Added support for predicated `rocprim::device_transform`.
+* Added support for nullary transform `rocprim::device_generate`.
 
 ### Changed
 * Changed the following in the kernel tuner (`tuning/`):
@@ -19,6 +24,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
   * It detects the GPU from the device name like rocPRIM does and records it in the results, so the config generator no longer needs `--map-gfx` for new results.
   * `histogram` is also tuned on the range and multi-range benchmarks.
   * `adjacent_difference` configs are limited by their actual shared memory use.
+* Temporary storage size now includes padding so its pointers are aligned.
 
 ### Optimizations
 * Added autotuned gfx950 (MI355X) configs for the following device algorithms:
@@ -36,9 +42,16 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
   * `device_segmented_topk_air`
   * `device_topk_air`
   * `device_upper_bound`
+* Reduced branching in `device_search` and `device_find_end`.
 
 ### Removed
 * Removed `--exclude-default-config` from the kernel tuner. Use `--tune-baseline skip` instead.
+
+### Resolved issues
+
+* Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+* Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
+* Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 

@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <optional>
 #include <unordered_set>
 
 #include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
@@ -278,6 +279,29 @@ bool hasTokenOverlap(const std::vector<int>& a, const std::vector<int>& b) {
     return false;
 }
 
+/// SCC value that taking the edge `pred -> succ` implies, when `pred` ends in an
+/// `s_cbranch_scc0/1` and exactly one of its two successors is the branch target.
+std::optional<bool> edgeScc(const BasicBlock& pred, const BasicBlock& succ) {
+    const IRBase* terminator = pred.getTerminator();
+    const auto* branch = terminator ? dyn_cast<const StinkyInstruction>(terminator) : nullptr;
+    if (branch == nullptr) return std::nullopt;
+    const auto opcode = branch->getUnifiedOpcode();
+    if (opcode != GFX::s_cbranch_scc0 && opcode != GFX::s_cbranch_scc1) return std::nullopt;
+    const auto& succs = pred.getSuccessors();
+    const std::string target = getBranchTarget(*branch);
+    if (succs.size() != 2 || (succs[0]->getLabel() == target) == (succs[1]->getLabel() == target))
+        return std::nullopt;
+    const bool taken = succ.getLabel() == target;
+    return taken == (opcode == GFX::s_cbranch_scc1);
+}
+
+/// Advance every path's scalar branch facts over `inst`. A PHI changes no value
+/// along any one path, so it is skipped by the callers.
+void transferBranchFacts(DataflowState& state, const StinkyInstruction& inst) {
+    for (auto& queues : state.queues)
+        for (auto& q : queues) q.facts.transfer(inst);
+}
+
 // Sorted-unique union of the memory tokens of the tensor_load ops a tensorcnt wait
 // of value `tensorCount` drains: a wait of W keeps the W newest ops of each per-pred
 // queue in flight and drains the older prefix q.ops[0 .. size-W-1]. Since the emitted
@@ -380,16 +404,23 @@ DataflowState WaitDataflow::mergeFromPredecessors(
     // the same PHI is summarised differently on different paths (transient
     // during fixed-point iteration), keep the strictest (min) wait per
     // counter so the consumer stays safe.
+    bool uncoveredPred[CK_Count] = {};
     for (BasicBlock* p : preds) {
         auto it = exitState.find(p);
         if (it == exitState.end()) continue;
         const auto& predState = it->second;
+        const std::optional<bool> scc = edgeScc(*p, bb);
         for (int c = 0; c < CK_Count; ++c) {
+            if (predState.queues[c].empty()) uncoveredPred[c] = true;
             for (const auto& predQ : predState.queues[c]) {
                 PerPredQueue q;
                 q.pred = p;
                 q.ops = predQ.ops;
                 q.saturatedOps = predQ.saturatedOps;
+                q.facts = predQ.facts;
+                // The paths behind this queue cannot take this edge: none of its
+                // ops can be in flight here.
+                if (scc && !q.facts.assumeScc(*scc)) continue;
                 // Dedup identical (pred, ops) queues. A back-edge otherwise
                 // re-copies the same per-pred queue on every fixed-point
                 // iteration: the predecessor's exit already contains the
@@ -399,9 +430,12 @@ DataflowState WaitDataflow::mergeFromPredecessors(
                 // the conservative s_wait_* 0 fallback). Identical queues
                 // yield identical countFrom() results, so collapsing them
                 // is loss-free and restores convergence.
+                // Queues that differ only in their facts keep the facts common
+                // to both, so facts never add queues.
                 bool dup = false;
-                for (const auto& existing : entry.queues[c]) {
-                    if (existing == q) {
+                for (auto& existing : entry.queues[c]) {
+                    if (existing.sameOps(q)) {
+                        existing.facts.merge(q.facts);
                         dup = true;
                         break;
                     }
@@ -421,6 +455,12 @@ DataflowState WaitDataflow::mergeFromPredecessors(
             }
         }
     }
+
+    // A predecessor with no queue has paths no queue stands for. Later ops join
+    // the other queues on those paths too, so their facts no longer hold.
+    for (int c = 0; c < CK_Count; ++c)
+        if (uncoveredPred[c])
+            for (auto& q : entry.queues[c]) q.facts = {};
 
     // Build PhiSummary for each PHI by walking incoming sources against the
     // matching pred's exit state.
@@ -1054,6 +1094,7 @@ void WaitDataflow::transferBlock(BasicBlock& bb, DataflowState& state) {
         auto* inst = dyn_cast<StinkyInstruction>(&ir);
         if (inst == nullptr) continue;
         if (isPhi(*inst)) continue;  // PhiSummary already computed in merge
+        transferBranchFacts(state, *inst);
 
         // A wait already in the stream drains for us; credit it instead of
         // planning a duplicate.
@@ -1248,6 +1289,7 @@ void WaitDataflow::finalizePlan(WaitInsertionPlan& plan) const {
                 auto* inst = dyn_cast<StinkyInstruction>(&ir);
                 if (inst == nullptr) continue;
                 if (isPhi(*inst)) continue;
+                transferBranchFacts(state, *inst);
 
                 if (creditIfObservedWait(*inst, state, emit)) continue;
 

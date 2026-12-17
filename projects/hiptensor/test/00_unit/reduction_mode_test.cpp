@@ -110,10 +110,11 @@ TEST(ReductionModeTest, OutputModeOfInputIsReduced)
     EXPECT_EQ(d, std::vector<float>(4, 3.0f));
 }
 
-TEST(ReductionModeTest, OutputModeMissingFromInputReturnsInvalidValue)
+// The same status as hiptensorCreateReduction for the same rule.
+TEST(ReductionModeTest, OutputModeMissingFromInputReturnsNotSupported)
 {
     std::vector<float> d;
-    EXPECT_EQ(reduceWithOutputMode('x', d), HIPTENSOR_STATUS_INVALID_VALUE);
+    EXPECT_EQ(reduceWithOutputMode('x', d), HIPTENSOR_STATUS_NOT_SUPPORTED);
     // The modes are checked before C is copied, so a failed call leaves D untouched.
     EXPECT_EQ(d, std::vector<float>(4, -1.0f));
 }

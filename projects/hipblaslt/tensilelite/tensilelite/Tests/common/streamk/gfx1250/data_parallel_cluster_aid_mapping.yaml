@@ -1,0 +1,73 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# ClusterAIDMapping -2 on persistent DataParallel spatial clusters: every tile's cluster
+# block is remapped onto the AIDs, for any cluster grid and any number of worker clusters;
+# padded peers stay phantom tiles. Split out of data_parallel_cluster_multicast_boundaries.yaml
+# so this path can carry its own marks. Loaded by unit/test_data_parallel_cluster_aid_mapping_codegen.py.
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
+
+GlobalParameters:
+  Architecture: gfx1250
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: False
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeD: 2
+  DataInitTypeAlpha: 2
+  DataInitTypeBeta: 2
+  ForceGenerateKernel: True
+
+BenchmarkProblems:
+  - - &dp_problem
+      OperationType: GEMM
+      DataType: b
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - BenchmarkCommonParameters: &dp_defaults
+        - KernelLanguage: [Assembly]
+        - MatrixInstruction: [[16, 16, 32, 1, 1, 1, 1, 2, 2]]
+        - DepthU: [64]
+        - TileProcessingStrategy: [DataParallel]
+        - WorkAssignment: [StaticGrid]
+        - TDMInst: [3]
+        - WavefrontSize: [32]
+        - WorkGroupMapping: [1]
+        - GlobalSplitU: [0]
+        - StaggerU: [0]
+        - PrefetchLocalRead: [1]
+        - ForceDisableShadowInit: [False]
+        - ScheduleIterAlg: [4]
+        - 1LDSBuffer: [0]
+        - ExpandPointerSwap: [False]
+        - StoreRemapVectorWidth: [0]
+      ForkParameters:
+        - ClusterDim: [[4, 4], [2, 2]]
+        - ClusterAIDMapping: [-2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0, 1]
+        - WorkGroupMapping: [1, 4, -4]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # MT32x32: a [4, 4] cluster covers 128 x 128, a [2, 2] cluster 64 x 64.
+          # The default grid is 256 x CUOccupancy when that divides the tile count, so
+          # each worker cluster remaps 4 to 6 blocks in turn: 9216 tiles at occupancy 9
+          # (PAP1), 10240 tiles at occupancy 10 (PAP0). At occupancy 9 the 10240 tiles
+          # leave 142 [4, 4] / 569 [2, 2] worker clusters, not a multiple of 8.
+          - Exact: [4096, 2304, 1, 256]
+          - Exact: [2048, 2560, 2, 256]
+          # Padded cluster grids, along M (9216 tiles) and along N (10240 tiles).
+          - Exact: [280, 32768, 1, 256]
+          - Exact: [65536, 150, 1, 256]
+          # Cluster count not a multiple of 8 ([2, 2]: 9 x 7); padded [4, 4] clusters.
+          - Exact: [576, 448, 1, 256]
+          # Padded clusters for both, one tile per worker.
+          - Exact: [1000, 500, 1, 256]

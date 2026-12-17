@@ -203,6 +203,11 @@ namespace TensileLite
                 reportValue_string(key, msg.str());
             }
 
+            virtual void setRowValueProvider(RowValueProvider const& provider) override
+            {
+                m_rowValueProvider = provider;
+            }
+
             void acceptValidation(std::string const& value)
             {
                 if(value == "PASSED" || value == "NO_CHECK")
@@ -368,6 +373,36 @@ namespace TensileLite
                                        reinterpret_cast<std::complex<double> const*>(data),
                                        tensor,
                                        reinterpret_cast<std::complex<double> const*>(ptrVal));
+#ifdef TENSILE_USE_FP6
+                    else if(tensor.dataType() == rocisa::DataType::Float6)
+                        logTensorTyped(level,
+                                       name,
+                                       reinterpret_cast<Float6x32 const*>(data),
+                                       tensor,
+                                       reinterpret_cast<Float6x32 const*>(ptrVal));
+#endif // #ifdef TENSILE_USE_FP6
+#ifdef TENSILE_USE_BF6
+                    else if(tensor.dataType() == rocisa::DataType::BFloat6)
+                        logTensorTyped(level,
+                                       name,
+                                       reinterpret_cast<BFloat6x32 const*>(data),
+                                       tensor,
+                                       reinterpret_cast<BFloat6x32 const*>(ptrVal));
+#endif // #ifdef TENSILE_USE_BF6
+#ifdef TENSILE_USE_FP4
+                    else if(tensor.dataType() == rocisa::DataType::Float4)
+                        logTensorTyped(level,
+                                       name,
+                                       reinterpret_cast<Float4x2 const*>(data),
+                                       tensor,
+                                       reinterpret_cast<Float4x2 const*>(ptrVal));
+#endif // #ifdef TENSILE_USE_FP4
+                    else if(tensor.dataType() == rocisa::DataType::ComplexHalf)
+                        logTensorTyped(level, name, reinterpret_cast<ComplexHalf const*>(data),
+                                       tensor, reinterpret_cast<ComplexHalf const*>(ptrVal));
+                    else if(tensor.dataType() == rocisa::DataType::ComplexBFloat16)
+                        logTensorTyped(level, name, reinterpret_cast<ComplexBFloat16 const*>(data),
+                                       tensor, reinterpret_cast<ComplexBFloat16 const*>(ptrVal));
                     else
                         throw std::runtime_error(
                             concatenate("Can't log tensor of type ", tensor.dataType()));
@@ -394,6 +429,22 @@ namespace TensileLite
             virtual void postSolution() override
             {
                 ScopedTimer timer("post_solution_log");
+                // The provider is only valid for this solution.
+                RowValueProvider rowValueProvider = std::move(m_rowValueProvider);
+                m_rowValueProvider                = nullptr;
+
+                if(m_rowLevel > m_level)
+                {
+                    // The row is not printed at this log level: skip copying it. The header
+                    // is still written on the first solution, as readCurrentRow does.
+                    m_csvOutput.writeHeaderIfFirstRow();
+                    m_csvOutput.pop();
+                    return;
+                }
+
+                if(rowValueProvider)
+                    rowValueProvider(*this);
+
                 std::unordered_map<std::string, std::string> curRow;
                 m_csvOutput.readCurrentRow(curRow);
                 bool  validation    = !(curRow[ResultKey::Validation] == "FAILED"
@@ -443,6 +494,8 @@ namespace TensileLite
             double m_winner           = std::numeric_limits<double>::infinity();
 
             LogLevel m_rowLevel;
+
+            RowValueProvider m_rowValueProvider;
 
             CSVStackFile m_csvOutput;
         };

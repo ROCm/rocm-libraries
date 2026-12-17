@@ -24,11 +24,15 @@
  *
  *******************************************************************************/
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <array>
 #include <limits>
+#include <vector>
 #include "common.hpp"
+#include "origami/gemm_intermediates.hpp"
 
 using Catch::Approx;
 
@@ -2204,7 +2208,7 @@ TEST_CASE("GEMM: compute_epilogue_latency", "[gemm]") {
 
 namespace {
 
-// 22x22 = 484 tiles of 128x128, just over MIN_TILES_FOR_DYNAMIC (480), so the
+// 22x22 = 484 tiles of 128x128, over MIN_TILES_FOR_DYNAMIC (360), so the
 // tile-count gate in select_hybrid_mode() lets the other gates decide.
 inline origami::problem_t make_problem_above_dynamic_tile_gate() {
   return make_problem(/*m=*/128 * 22, /*n=*/128 * 22, /*k=*/4096);
@@ -2230,6 +2234,15 @@ TEST_CASE("GEMM: context_t::tile_schedule records the StreamK sub-path", "[gemm]
     problem.num_cus = 0;
     origami::gemm::context_t ctx(problem, hardware, config);
     REQUIRE(ctx.tile_schedule == origami::hybrid_mode_t::static_);
+  }
+
+  SECTION("no CU budget with unknown contention judges every CU") {
+    // 24x24 = 576 tiles over 256 CUs clears the tiles-per-CU floor.
+    auto problem               = make_problem(128 * 24, 128 * 24, 4096);
+    problem.num_cus            = 0;
+    problem.contention_unknown = true;
+    origami::gemm::context_t ctx(problem, hardware, config);
+    REQUIRE(ctx.tile_schedule == origami::hybrid_mode_t::dynamic);
   }
 
   SECTION("grid at or below the tile gate stays static even with a cotenant") {
@@ -2265,14 +2278,42 @@ TEST_CASE("GEMM: context_t::tile_schedule records the StreamK sub-path", "[gemm]
     // context must not diverge from the heuristic it delegates to.
     for (size_t num_cus : {size_t{0}, hardware.N_CU / 4, hardware.N_CU / 2, hardware.N_CU}) {
       DYNAMIC_SECTION("num_cus=" << num_cus) {
-        auto problem    = make_problem_above_dynamic_tile_gate();
-        problem.num_cus = num_cus;
+        auto problem               = make_problem(128 * 24, 128 * 24, 4096);
+        problem.num_cus            = num_cus;
+        problem.contention_unknown = (num_cus == 0);
         origami::gemm::context_t ctx(problem, hardware, config);
         REQUIRE(ctx.tile_schedule
                 == origami::streamk::select_hybrid_mode(problem, hardware, config, num_cus));
       }
     }
   }
+}
+
+TEST_CASE("GEMM: dynamic StreamK residency follows the kernel occupancy", "[gemm][hybrid]") {
+  // hipBLASLt launches the dynamic work queue as min(tiles, CUs x occupancy), so a
+  // CU holds as many WGs as the occupancy allows.  With one-wave WGs every resident
+  // WG busies another SIMD, so the residency shows in the tile latency.
+  auto hardware = make_hardware(950);
+  auto config   = make_config(128, 128, 64, 32, 32, 8, false, 1, /*occupancy=*/3);
+  config.tensile().wave_group_m = 1;
+  config.tensile().wave_group_n = 1;
+  auto problem    = make_problem_above_dynamic_tile_gate();
+  problem.num_cus = 32;
+
+  origami::gemm::context_t ctx(problem, hardware, config);
+  REQUIRE(ctx.tile_schedule == origami::hybrid_mode_t::dynamic);
+  REQUIRE(ctx.active_cus == ctx.n_cu);
+
+  // A static grid that leaves `per_cu` WGs on every active CU.
+  auto static_latency = [&](size_t per_cu) {
+    auto ctx_static          = ctx;
+    ctx_static.tile_schedule = origami::hybrid_mode_t::static_;
+    ctx_static.num_wgs       = ctx.n_cu * per_cu;
+    return origami::gemm::compute_tile_latency(problem, hardware, config, ctx_static);
+  };
+  const double dynamic_latency = origami::gemm::compute_tile_latency(problem, hardware, config, ctx);
+  REQUIRE(dynamic_latency == static_latency(3));
+  REQUIRE(dynamic_latency != static_latency(2));
 }
 
 TEST_CASE("GEMM: context_t::tile_schedule reports static on untuned architectures",
@@ -2827,6 +2868,61 @@ TEST_CASE("GEMM: gfx1250 hardware describes per-AID L2 domains", "[gemm][gfx1250
   REQUIRE(gfx950.l2_domain_capacity() == gfx950.L2_capacity);
 }
 
+TEST_CASE("GEMM: gfx1250 memory model charges MX block-scale traffic", "[gemm][gfx1250][mx]") {
+  const auto hw = gfx1250_hardware();
+  // Data-parallel 256x256x128 tiles: one K split, so a WG's K range is the whole K.
+  const auto config = gfx1250_config(256, 256, 128, 0);
+
+  auto mx_problem = [](size_t m, size_t n, size_t k, size_t a_block, size_t b_block) {
+    auto p            = make_problem(m, n, k);
+    p.a_dtype         = origami::data_type_t::Float4;
+    p.b_dtype         = origami::data_type_t::Float4;
+    p.mi_dtype        = origami::data_type_t::Float4;
+    p.a_mx_block_size = a_block;
+    p.b_mx_block_size = b_block;
+    return p;
+  };
+  auto traffic = [&](const origami::problem_t& p) {
+    origami::gemm::context_t ctx(p, hw, config);
+    return ctx.traffic;
+  };
+
+  const auto plain  = traffic(mx_problem(8192, 8192, 8192, 0, 0));
+  const auto scaled = traffic(mx_problem(8192, 8192, 8192, 32, 32));
+
+  // No block size, no scale bytes, and the operand bytes never depend on the block size.
+  REQUIRE(plain.a_scale_iter_bytes == 0.0);
+  REQUIRE(plain.b_scale_iter_bytes == 0.0);
+  REQUIRE(scaled.a_iter_bytes == plain.a_iter_bytes);
+  REQUIRE(scaled.b_iter_bytes == plain.b_iter_bytes);
+
+  // One byte per scale: a 256 x 128 panel with one scale per 32 elements is 1024 B per K-iteration.
+  REQUIRE(scaled.a_scale_iter_bytes == Approx(256.0 * 128.0 / 32.0));
+  REQUIRE(scaled.b_scale_iter_bytes == Approx(256.0 * 128.0 / 32.0));
+
+  // A 2D scaling tile covers more elements per scale; each operand follows its own size.
+  const auto tiled = traffic(mx_problem(8192, 8192, 8192, 128, 0));
+  REQUIRE(tiled.a_scale_iter_bytes == Approx(scaled.a_scale_iter_bytes / 4.0));
+  REQUIRE(tiled.b_scale_iter_bytes == 0.0);
+
+  // The scales are read on top of the operands, so the memory time grows with them and shrinks
+  // as the scales get coarser.
+  auto memory = [&](const origami::problem_t& p) {
+    origami::gemm::context_t ctx(p, hw, config);
+    return origami::gemm::compute_memory_latency(p, hw, config, ctx);
+  };
+  for (const auto& shape : std::vector<std::array<size_t, 3>>{
+           {8192, 8192, 8192}, {512, 64, 2048}, {20480, 12840, 256}, {128, 256, 327680}}) {
+    const double none   = memory(mx_problem(shape[0], shape[1], shape[2], 0, 0));
+    const double fine   = memory(mx_problem(shape[0], shape[1], shape[2], 32, 32));
+    const double coarse = memory(mx_problem(shape[0], shape[1], shape[2], 128, 128));
+    INFO(shape[0] << "x" << shape[1] << "x" << shape[2]);
+    REQUIRE(fine > none);
+    REQUIRE(coarse > none);
+    REQUIRE(fine > coarse);
+  }
+}
+
 TEST_CASE("GEMM: tensor-DMA TemporalHint (1,1) refetches narrow rows", "[gemm][gfx1250][cache-hints]") {
   const auto hw = make_hardware(1250);
 
@@ -2855,6 +2951,21 @@ TEST_CASE("GEMM: tensor-DMA TemporalHint (1,1) refetches narrow rows", "[gemm][g
   for (auto* c : {&narrow, &wide}) c->cache_hints_a = c->cache_hints_b = 4;
   REQUIRE(ratio(gemv, narrow) > 1.01);
   REQUIRE(ratio(gemv, wide) == Approx(1.0));
+
+  // One-wave and subtile kernels load A and B separately, so an NT A next to an RT B keeps its
+  // refetch charge; the shared load of a multi-wave TDMFuse 0 kernel drops the hint.
+  auto nt_a_rt_b = [&](int wave_group, bool subtile) {
+    auto c                   = narrow;
+    c.cache_hints_a          = 4;
+    c.cache_hints_b          = 0;
+    c.tensile().wave_group_m = wave_group;
+    c.tensile().wave_group_n = wave_group;
+    c.subtile                = subtile;
+    return ratio(gemv, c);
+  };
+  REQUIRE(nt_a_rt_b(2, false) == Approx(1.0));
+  REQUIRE(nt_a_rt_b(1, false) > 1.01);
+  REQUIRE(nt_a_rt_b(2, true) > 1.01);
 
   // A hint on one operand only costs the same as none (a shared A+B load drops it; separate
   // descriptors were not measured).
@@ -3008,13 +3119,22 @@ TEST_CASE("GEMM: gfx1250 multicast cuts the L2 requests of a 256x256 K-loop",
 TEST_CASE("GEMM: co-resident BF16 WMMA workgroups share only LDS and the matrix pipes",
           "[gemm][gfx1250][occupancy]") {
   const auto hw = gfx1250_hardware();
-  auto one      = gfx1250_config(128, 128, 64, 3);
+  auto one      = gfx1250_config(128, 128, 32, 3);
   auto two      = one;
   two.occupancy = 2;
-  // Thousands of tiles: two resident workgroups per WGP hide each other's waits.
+  // Thousands of tiles: two resident workgroups per WGP hide each other's waits, here the fixed
+  // cost of each K-iteration, which is long next to the LDS reads and WMMAs of a DepthU-32
+  // iteration.
   const auto big = make_problem(8192, 8192, 4096);
   REQUIRE(origami::gemm::compute_total_latency(big, hw, two) <
           origami::gemm::compute_total_latency(big, hw, one));
+  // A 256x256x64 tile keeps LDS and the matrix pipes busy for most of its iteration: the second
+  // workgroup queues behind the first and gains nothing.
+  auto one_wide      = gfx1250_config(256, 256, 64, 3);
+  auto two_wide      = one_wide;
+  two_wide.occupancy = 2;
+  REQUIRE(origami::gemm::compute_total_latency(big, hw, two_wide) >
+          origami::gemm::compute_total_latency(big, hw, one_wide));
   // One wave of tiles: no WGP holds a second workgroup; only the per-kernel occupancy cost differs.
   const auto one_wave = make_problem(2048, 2048, 4096);
   REQUIRE(origami::gemm::compute_total_latency(one_wave, hw, two) - origami::gemm::compute_total_latency(one_wave, hw, one) ==
@@ -3093,6 +3213,29 @@ TEST_CASE("GEMM: gfx1250 non-SourceSwap D stores and per-round fixed cost", "[ge
   ns208.tensile().source_swap = false;
   const auto p208 = make_problem(208 * 64, 8192, 1), p256 = make_problem(256 * 64, 8192, 1);
   REQUIRE(epi(p208, ns208) / (208.0 * 64) > 1.15 * epi(p256, nonswap) / (256.0 * 64));
+  // A raw TemporalHintD decides before the cache_hints code: 1 is priced as NT, 3 (WB) as RT.
+  auto raw_thd = [&](int thd) {
+    auto c                      = nonswap;
+    c.tensile().temporal_hint_d = thd;
+    return epi(p, c);
+  };
+  REQUIRE(raw_thd(1) == epi(p, nonswap_nt));
+  REQUIRE(raw_thd(3) == epi(p, nonswap));
+  REQUIRE(raw_thd(0) == epi(p, nonswap));
+  // Columns under a line (bf16 M < 64): the instruction's 32 B column chunks sit M elements apart.
+  // At M = 16 they form one contiguous run, which stores like the SourceSwap layout; at M = 32
+  // they pack into fewer lines than at M = 64, where each chunk takes its own line.
+  auto nonswap_over_swap = [&](size_t m) {
+    auto s                   = gfx1250_config(m, 256, 64, 3);
+    s.gwvw_d                 = 8;
+    auto ns                  = s;
+    ns.tensile().source_swap = false;
+    const auto small_m       = make_problem(m, 8192, 1);
+    return epi(small_m, ns) / epi(small_m, s);
+  };
+  REQUIRE(nonswap_over_swap(16) == Approx(1.0));
+  REQUIRE(nonswap_over_swap(32) > 1.2);
+  REQUIRE(nonswap_over_swap(64) > 1.2 * nonswap_over_swap(32));
   // Every tile round repeats a fixed cost that grows with the output tile: 16 rounds cost more than 16x the
   // per-round tile model alone would add.
   const auto one = make_problem(256 * 16, 256 * 16, 64), sixteen = make_problem(256 * 16 * 16, 256 * 16, 64);
@@ -3124,11 +3267,11 @@ TEST_CASE("GEMM: AdaptiveGemm widens the edge-tile stores", "[gemm][gfx1250][ada
   REQUIRE(ratio(4000, 65536) <= 1.0);
 }
 
-TEST_CASE("GEMM: PrefetchLocalRead and HalfPLR expose LDS latency on small wave tiles",
-          "[gemm][gfx1250][plr]") {
+TEST_CASE("GEMM: PrefetchLocalRead and HalfPLR do not change the latency", "[gemm][gfx1250][plr]") {
   const auto hw      = make_hardware(1250);
   const auto problem = make_problem(4096, 4096, 4096);
 
+  // No LDS-read latency is charged on gfx1250, so neither knob changes the prediction.
   auto latency = [&](int plr, int half_plr) {
     auto c                          = gfx1250_config(128, 128, 64);
     c.tensile().wave_group_m        = 4;
@@ -3137,32 +3280,13 @@ TEST_CASE("GEMM: PrefetchLocalRead and HalfPLR expose LDS latency on small wave 
     c.tensile().half_plr            = half_plr;
     return origami::gemm::compute_total_latency(problem, hw, c);
   };
+  for (int plr : {-1, 0, 1})
+    for (int half_plr : {0, 1, 2, 3}) {
+      INFO("PrefetchLocalRead " << plr << " HalfPLR " << half_plr);
+      REQUIRE(latency(plr, half_plr) == latency(1, 0));
+    }
 
-  REQUIRE(latency(0, 0) > latency(1, 3));
-  REQUIRE(latency(1, 3) > latency(1, 0));
-  REQUIRE(latency(1, 0) >= latency(-1, 0));
-
-  // HalfPLR 1 / 2 halve only A's / B's early reads: each costs less than both, and the one
-  // halving the operand with fewer reads per sub-iteration (wave.m rows of A, wave.n of B)
-  // costs least.
-  auto per_operand = [&](int wg_m, int wg_n, int half_plr) {
-    auto c                          = gfx1250_config(128, 128, 64);
-    c.tensile().wave_group_m        = wg_m;
-    c.tensile().wave_group_n        = wg_n;
-    c.tensile().prefetch_local_read = 1;
-    c.tensile().half_plr            = half_plr;
-    return origami::gemm::compute_total_latency(problem, hw, c);
-  };
-  for (auto [wg_m, wg_n] : {std::pair{4, 2}, std::pair{2, 4}}) {
-    INFO("waves " << wg_m << "x" << wg_n);
-    REQUIRE(per_operand(wg_m, wg_n, 1) < per_operand(wg_m, wg_n, 3));
-    REQUIRE(per_operand(wg_m, wg_n, 2) < per_operand(wg_m, wg_n, 3));
-    REQUIRE(per_operand(wg_m, wg_n, 0) <= per_operand(wg_m, wg_n, 1));
-  }
-  REQUIRE(per_operand(4, 2, 1) < per_operand(4, 2, 2));  // 32 x 64 per wave: A has fewer reads
-  REQUIRE(per_operand(2, 4, 2) < per_operand(2, 4, 1));  // 64 x 32 per wave: B has fewer reads
-
-  // Architectures without a measured LDS latency keep today's behavior.
+  // The same holds on architectures without a measured LDS latency.
   const auto gfx950                          = make_hardware(950);
   auto c950                                  = make_config(128, 128, 64, 16, 16, 32);
   c950.tensile().prefetch_local_read         = 0;
@@ -3172,22 +3296,26 @@ TEST_CASE("GEMM: PrefetchLocalRead and HalfPLR expose LDS latency on small wave 
           origami::gemm::compute_total_latency(problem, gfx950, c950_unknown));
 }
 
-TEST_CASE("GEMM: PrefetchGL2 hides DRAM latency behind the L2", "[gemm][gfx1250][prefetch]") {
-  // 64 WGPs, latency-bound on their L2 misses.
+TEST_CASE("GEMM: PrefetchGL2 does not change the latency", "[gemm][gfx1250][prefetch]") {
   const auto hw      = gfx1250_hardware();
   const auto problem = make_problem(1024, 1024, 16384);
 
-  auto latency = [&](const origami::hardware_t& h, int prefetch_gl2) {
-    auto c                   = gfx1250_config(128, 128, 64);
-    c.tensile().prefetch_gl2 = prefetch_gl2;
+  // No load-to-use latency is charged on gfx1250, so the L2 prefetch has nothing to hide.
+  auto latency = [&](const origami::hardware_t& h, int pgr, int prefetch_gl2) {
+    auto c                           = gfx1250_config(128, 128, 64);
+    c.tensile().prefetch_global_read = pgr;
+    c.tensile().prefetch_gl2         = prefetch_gl2;
     return origami::gemm::compute_total_latency(problem, h, c);
   };
-  REQUIRE(latency(hw, 2) < latency(hw, 0));
-  REQUIRE(latency(hw, 1) <= latency(hw, 0));
+  for (int pgr : {1, 2}) {
+    INFO("PrefetchGlobalRead " << pgr);
+    REQUIRE(latency(hw, pgr, 2) == latency(hw, pgr, 0));
+    REQUIRE(latency(hw, pgr, 1) == latency(hw, pgr, 0));
+  }
 
   // No GL2 prefetch and no memory latency on CDNA.
   const auto gfx950 = make_hardware(950);
-  REQUIRE(latency(gfx950, 2) == latency(gfx950, 0));
+  REQUIRE(latency(gfx950, 1, 2) == latency(gfx950, 1, 0));
 }
 
 TEST_CASE("GEMM: gfx1250 tensor-DMA bandwidth follows the per-WGP DMA rate",
@@ -3209,12 +3337,13 @@ TEST_CASE("GEMM: gfx1250 tensor-DMA bandwidth follows the per-WGP DMA rate",
 
   // Each WGP's DMA path moves a row per max(row bytes, 256 B) beat, so 256 B rows and larger
   // tiles stream faster.  Tensor loads on gfx1250 reached 16.0-16.4 TB/s from L2 for
-  // 128 x 64 bf16 A + B tiles and 30.9-32.1 TB/s for 256 x 128.  The prefetch depth does not
-  // change this rate: the load latency it leaves exposed is charged by the tile model.
+  // 128 x 64 bf16 A + B tiles and 30.9-32.1 TB/s for 256 x 128.  The WGPs' rate meets the L2 peak
+  // in a hard minimum, so 64 WGPs get 64 x their row rate (17.8 TB/s for the small tile, above the
+  // measured 16.0-16.4).  The prefetch depth does not change this rate.
   const double small = bandwidth(8, 128, 64);
   const double large = bandwidth(8, 256, 128);
-  REQUIRE(small == Catch::Approx(16.2e3).epsilon(0.10));
-  REQUIRE(large == Catch::Approx(31.5e3).epsilon(0.08));
+  REQUIRE(small == Catch::Approx(17.8e3).epsilon(0.02));
+  REQUIRE(large == Catch::Approx(35.6e3).epsilon(0.02));          // measured 30.9-32.1 TB/s
   REQUIRE(bandwidth(8, 128, 128) > 1.7 * bandwidth(8, 256, 64));  // 256 B rows
   REQUIRE(bandwidth(8, 128, 64, 1) == small);
   REQUIRE(hw.mem1_perf_ratio * clk == Catch::Approx(41.93e3));
@@ -3366,4 +3495,132 @@ TEST_CASE("GEMM: gfx1250 ranking prices the WGM the host launches", "[gemm][gfx1
     }
   }
   REQUIRE(discriminates);
+}
+
+TEST_CASE("GEMM: gfx1250 TemporalHint does not change the L2 hit rates",
+          "[gemm][gfx1250][cache-hints]") {
+  const auto hw = gfx1250_hardware();
+  auto with     = [](origami::config_t c, int tha, int thb, int tdm_fuse) {
+    c.tensile().temporal_hint_a = tha;
+    c.tensile().temporal_hint_b = thb;
+    c.tensile().tdm_fuse        = tdm_fuse;
+    return c;
+  };
+  auto hits = [&](const origami::problem_t& p, const origami::config_t& c) {
+    origami::gemm::context_t ctx(p, hw, c);
+    return origami::gemm::estimate_l2_hit_cdna5(p, hw, c, ctx, nullptr);
+  };
+  const auto base = gfx1250_config(256, 256, 64, 3);
+  // One tile column: no tile reuses an A slab (A streams), every tile reads the same B slab.
+  const auto skinny = make_problem(256 * 256, 256, 8192);
+  const auto rt     = hits(skinny, with(base, 0, 0, 0));
+  REQUIRE(std::get<1>(rt) > 0.9);
+
+  // The first wave's A and B fit the L2 of an AID, so the retention priority of a hint (NT and LU
+  // low, RT and HT regular) has nothing to evict: the hit rates are the same for every hint pair,
+  // with a shared load (TDMFuse 0) and with separate ones (TDMFuse 1).
+  for (int tdm_fuse : {0, 1})
+    for (int tha = 0; tha < 8; ++tha)
+      for (int thb = 0; thb < 8; ++thb) REQUIRE(hits(skinny, with(base, tha, thb, tdm_fuse)) == rt);
+  auto coded          = base;
+  coded.cache_hints_a = coded.cache_hints_b = 4;
+  REQUIRE(hits(skinny, coded) == rt);
+
+  // TH 3 is a value of its own: the config does not equal its TH 1 twin.
+  REQUIRE_FALSE(with(base, 3, 3, 0) == with(base, 1, 1, 0));
+  REQUIRE(with(base, 3, 3, 0).hash() != with(base, 1, 1, 0).hash());
+}
+
+TEST_CASE("GEMM: gfx1250 TemporalHintD does not change the SourceSwap D store",
+          "[gemm][gfx1250][cache-hints]") {
+  const auto hw = gfx1250_hardware();
+  auto epi      = [&](const origami::problem_t& p, origami::config_t c, int thd, size_t gwvw) {
+    c.gwvw_d                    = gwvw;
+    c.tensile().temporal_hint_d = thd;
+    origami::gemm::context_t ctx(p, hw, c);
+    return origami::gemm::compute_epilogue_latency(p, hw, c, ctx);
+  };
+  // The model charges a SourceSwap D store the same under every TemporalHintD (the per-instruction
+  // extras of NT / HT / WB and the half-block ceiling of RT / HT / WB stores are not modeled).
+  const auto p64  = gfx1250_config(64, 256, 64, 3);
+  const auto p256 = gfx1250_config(256, 256, 64, 3);
+  const auto prob = make_problem(8192, 8192, 64);
+  const auto odd  = make_problem(8192 + 64, 8192, 64);
+  for (int thd : {1, 2, 3}) {
+    INFO("TemporalHintD " << thd);
+    REQUIRE(epi(prob, p64, thd, 8) == epi(prob, p64, 0, 8));
+    REQUIRE(epi(prob, p256, thd, 8) == epi(prob, p256, 0, 8));
+    REQUIRE(epi(odd, p256, thd, 8) == epi(odd, p256, 0, 8));
+    REQUIRE(epi(prob, p256, thd, 1) == epi(prob, p256, 0, 1));
+  }
+  // Without a raw hint the cache_hints code decides.
+  auto coded          = p64;
+  coded.cache_hints_d = 4;
+  REQUIRE(epi(prob, coded, -1, 8) == Approx(epi(prob, p64, 1, 8)));
+}
+
+TEST_CASE("GEMM: latency terms are the stock latencies' own", "[gemm][intermediates]") {
+  // compute_tile_latency_terms / compute_memory_latency_terms evaluate the same code as
+  // compute_tile_latency / compute_memory_latency, so the totals are bit-identical, and the
+  // recorded terms recombine to the tile total as gemm.cpp sums them.
+  int n = 0, tails = 0, lsus = 0, one_lds = 0, tf32 = 0;
+  for (int arch : test_architectures) {
+    const auto hw = make_hardware(arch);
+    for (const auto& s : std::vector<std::array<size_t, 4>>{
+             {4096, 4096, 4096, 1}, {8192, 1024, 4127, 1}, {7, 4096, 2050, 1}, {1024, 1024, 8192, 4}})
+      for (bool xf32 : {false, true})
+        for (const auto& t : std::vector<std::array<size_t, 6>>{{256, 256, 64, 16, 16, 32},
+                                                                {128, 128, 64, 16, 16, 32},
+                                                                {256, 128, 128, 32, 32, 16},
+                                                                {256, 256, 32, 16, 16, 32}})
+          for (int lsu : {1, 2})
+            for (bool one : {false, true}) {
+              auto p = make_problem(s[0], s[1], s[2], origami::transpose_t::N,
+                                    origami::transpose_t::T, s[3]);
+              set_problem_dtypes(p, xf32 ? origami::data_type_t::XFloat32
+                                         : origami::data_type_t::BFloat16);
+              auto c = make_config(t[0], t[1], t[2], t[3], t[4], t[5], false, 8, 2, 0, 0, 0);
+              auto& tp                = c.tensile();
+              tp.wave_group_m         = 2;
+              tp.wave_group_n         = 2;
+              tp.local_split_u        = lsu;
+              tp.one_lds_buffer       = one;
+              tp.prefetch_global_read = 2;
+              const origami::gemm::context_t ctx(p, hw, c);
+              if (!ctx.is_valid()) continue;
+              const auto terms = origami::gemm::compute_tile_latency_terms(p, hw, c, ctx);
+              REQUIRE(terms.L_tile_total == origami::gemm::compute_tile_latency(p, hw, c, ctx));
+              REQUIRE(terms.memory.L_mem == origami::gemm::compute_memory_latency(p, hw, c, ctx));
+              const auto mem = origami::gemm::compute_memory_latency_terms(p, hw, c, ctx);
+              REQUIRE(mem.L_mem == terms.memory.L_mem);
+              // The recorded terms describe the CDNA3/CDNA4 model; gfx1250 has only the totals.
+              if (hw.is_cdna5()) continue;
+              REQUIRE(mem.L_mem == std::max({mem.L_mem_l2, mem.L_mem_mall, mem.L_mem_dram}));
+              REQUIRE(terms.L_mt_compute ==
+                      static_cast<double>(origami::gemm::compute_mt_compute_latency(p, hw, c)));
+              REQUIRE(terms.L_mainloop == terms.L_main + terms.L_ngll + terms.L_nll + terms.L_tail +
+                                              terms.L_pgr_stall + terms.L_loop_overhead +
+                                              terms.L_single_lds_buffer + terms.L_du_waste);
+              REQUIRE(terms.L_tile_total == (terms.L_prologue + terms.L_mainloop +
+                                             terms.L_epilogue + terms.L_lsu_reduce) *
+                                                terms.weight_tile_total);
+
+              const double total = origami::gemm::compute_total_latency(p, hw, c);
+              const auto   I     = origami::gemm::compute_gemm_intermediates(p, hw, c, total);
+              REQUIRE(I.tile.L_tile_total == terms.L_tile_total);
+              REQUIRE(I.context.num_output_tiles == ctx.num_output_tiles);
+              REQUIRE(I.total_latency == total);
+              REQUIRE(I.tile_waves_304 == static_cast<double>(ctx.num_output_tiles) / 304.0);
+              ++n;
+              tails += terms.L_tail > 0.0;
+              lsus += terms.L_lsu_reduce > 0.0;
+              one_lds += terms.L_single_lds_buffer > 0.0;
+              tf32 += terms.L_cvt > 0.0;
+            }
+  }
+  REQUIRE(n > 0);
+  REQUIRE(tails > 0);
+  REQUIRE(lsus > 0);
+  REQUIRE(one_lds > 0);
+  REQUIRE(tf32 > 0);
 }
