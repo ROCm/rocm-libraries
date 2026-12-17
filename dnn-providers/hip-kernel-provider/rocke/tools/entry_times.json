@@ -15,7 +15,7 @@
       "Linux gfx94X TheRock Multi-Arch CI run 46364326164 at 98ae3c1b747, 2026-11-30: all four standard hipkernelprovider shards": [
         "rocke_entry_time_check"
       ],
-      "Linux gfx942 CI test job run in emulation of 6b9d0cf86c1, 2026-12-15: two runs of the four standard shards, one with pytest --durations=0 --durations-min=0.25": [
+      "Linux gfx942 CI test job run in emulation (CI container; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of an earlier version of 3883547baef, 2026-12-15: two runs of the four standard shards, one with pytest --durations=0 --durations-min=0.25": [
         "rocke_arch_domain_refusal",
         "rocke_arch_domain_reproducibility",
         "rocke_arch_target_identity",
@@ -154,10 +154,10 @@
         "rocke_xf32_bf16x3_lowering",
         "rocke_yield_rules"
       ],
-      "Linux gfx942 CI test job run in emulation of 7525018db93, 2026-12-15: two runs of the four standard shards": [
+      "Linux gfx942 CI test job run in emulation (CI container; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of an earlier version of 32fb08ff939, 2026-12-15: two runs of the four standard shards": [
         "rocke_library_gpu_pytest"
       ],
-      "Linux gfx942 CI test job run in emulation of 4c456bb8b93, 2026-12-15: two runs of the four standard shards": [
+      "Linux gfx942 CI test job run in emulation (CI container; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of an earlier version of b641adfac09, 2026-12-15: two runs of the four standard shards": [
         "rocke_library_mla_pytest"
       ]
     },
