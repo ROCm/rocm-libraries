@@ -1002,11 +1002,10 @@ follows `_ROCKE_INSTALLED_PYTEST` with `_ROCKE_INSTALLED_PYTEST_WORKERS` (`-p
 rocke.tests.ctest_workers --rocke-workers`, `platform/CMakeLists.txt`) and the
 entry's `WORKER_COUNT`, four when it gives none. The library entries whose
 tests spend most of their time on the CPU (`_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT`
-in `library/tests/ctest_lists.cmake`) give eight on Linux: a gfx942
-CI-test-container run with 16 CPUs per shard ran them faster that way, with
-the same peak memory of the shard's process tree. CI's own runners let each
-entry use far more CPUs, so a pull request's own shard logs confirm the times
-there. The
+in `library/tests/ctest_lists.cmake`) give eight on Linux: in a gfx942
+CI-test-container comparison of the four standard shards with 16 CPUs per
+shard, each of them finished sooner on every shard in eight workers than in
+four. The
 entry's process then starts up to that many pytest workers on its own command line,
 each with an equal share of the CPUs the process may use (its own block of them
 on Linux, and `OMP_NUM_THREADS` and the like lowered to the share), and exits

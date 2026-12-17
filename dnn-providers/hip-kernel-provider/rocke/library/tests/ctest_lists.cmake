@@ -78,12 +78,11 @@ function(rocke_library_pytest_entry name)
 endfunction()
 
 # The worker count of the library entries whose tests spend most of their time
-# on the CPU, building, lowering and compiling kernels: eight on Linux, where a
-# gfx942 CI-test-container run with 16 CPUs per shard ran them faster in eight
-# workers than in four, with the same peak memory of the shard's process tree
-# (CI's own runners let each entry use far more CPUs; a pull request's own
-# shard logs confirm the times there); on Windows, where no run has measured
-# eight, the default.
+# on the CPU, building, lowering and compiling kernels: eight on Linux, where in
+# a gfx942 CI-test-container comparison of the four standard shards, with 16
+# CPUs per shard, each of these entries finished sooner on every shard in eight
+# workers than in four; on Windows, where no run has measured eight, the
+# default.
 if(WIN32)
   set(_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT ${_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT})
 else()

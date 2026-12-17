@@ -112,13 +112,12 @@ WORKERS_OPTION = "--rocke-workers"
 #: The mark of a test that needs the device to itself (the module docstring).
 RUN_ALONE_MARKER = "rocke_run_alone"
 #: What the worker split counts for each test of a shard key without a
-#: ``rocke_shard_cost`` mark, in the marks' unit (seconds): about the median,
+#: ``rocke_shard_cost`` mark, in the marks' unit (seconds): roughly the median,
 #: over the worker entries of a gfx942 CI-test-container run of the four
-#: standard shards, of an entry's worker seconds per test (0.17 s; from 0.01 s
-#: to 2.5 s by entry). The worker of a key marked N seconds takes about N
-#: seconds' worth of these tests fewer in an entry of short tests, and more
-#: than that in one of long tests, which leaves it short of work rather than
-#: the last to finish.
+#: standard shards, of an entry's worker seconds per test. The worker of a key
+#: marked N seconds takes about N seconds' worth of these tests fewer in an
+#: entry of short tests, and more than that in one of long tests, which leaves
+#: it short of work rather than the last to finish.
 UNCOSTED_TEST_SECONDS = 0.2
 #: The pid of the process that started a worker.
 _PARENT_ENV = "ROCKE_TEST_WORKER_PARENT"
