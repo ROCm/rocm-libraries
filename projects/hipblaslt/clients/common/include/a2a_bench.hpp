@@ -772,7 +772,7 @@ namespace hipblaslt_bench
             if(res.completion == HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED)
             {
                 const hipblasStatus_t waitStatus
-                    = hipblasLtExperimentalDeviceCommWait(res.handle, channel, 0, res.stream);
+                    = hipblasLtExperimentalDeviceCommWait(res.handle, channel, res.stream);
                 if(waitStatus != HIPBLAS_STATUS_SUCCESS)
                     lastStatus = waitStatus;
             }

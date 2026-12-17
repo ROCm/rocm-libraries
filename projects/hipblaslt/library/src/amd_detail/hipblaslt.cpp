@@ -1476,7 +1476,6 @@ catch(...)
 
 hipblasStatus_t hipblasLtExperimentalDeviceCommWait(hipblasLtHandle_t handle,
                                                     uint32_t          channel,
-                                                    uint32_t          flags,
                                                     hipStream_t       stream)
 try
 {
@@ -1500,13 +1499,6 @@ try
     if(channel >= h->device_comm_channels)
     {
         log_error(__func__, "comm channel out of range", (int)channel);
-        rocblaslt::Debug::Instance().markerStop();
-        return HIPBLAS_STATUS_INVALID_VALUE;
-    }
-
-    if(flags != 0)
-    {
-        log_error(__func__, "flags must be zero", (int)flags);
         rocblaslt::Debug::Instance().markerStop();
         return HIPBLAS_STATUS_INVALID_VALUE;
     }

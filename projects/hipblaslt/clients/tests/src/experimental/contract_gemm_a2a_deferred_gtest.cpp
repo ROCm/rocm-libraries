@@ -31,13 +31,13 @@ TEST_F(pre_checkin_gemm_a2a_deferred_contract_builder, CompletionModeAcceptsDefe
 
 TEST(pre_checkin_gemm_a2a_deferred_contract, WaitRejectsNullHandle)
 {
-    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(nullptr, 0, 0, nullptr),
+    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(nullptr, 0, nullptr),
               HIPBLAS_STATUS_NOT_INITIALIZED);
 }
 
 TEST_F(pre_checkin_gemm_a2a_deferred_contract_comm, WaitRejectsMissingCommunicator)
 {
-    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, 0, 0, nullptr),
+    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, 0, nullptr),
               HIPBLAS_STATUS_INVALID_VALUE);
 }
 
@@ -46,16 +46,7 @@ TEST_F(pre_checkin_gemm_a2a_deferred_contract_comm, WaitRejectsChannelOutsideThe
     void* const one[1] = {flags.ptr};
     ASSERT_EQ(hipblasLtExperimentalSetDeviceComm_v2(handle, 0, 1, 2, one, nullptr),
               HIPBLAS_STATUS_SUCCESS);
-    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, 2, 0, nullptr),
-              HIPBLAS_STATUS_INVALID_VALUE);
-}
-
-TEST_F(pre_checkin_gemm_a2a_deferred_contract_comm, WaitRejectsNonzeroFlags)
-{
-    void* const one[1] = {flags.ptr};
-    ASSERT_EQ(hipblasLtExperimentalSetDeviceComm_v2(handle, 0, 1, 2, one, nullptr),
-              HIPBLAS_STATUS_SUCCESS);
-    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, 0, 1, nullptr),
+    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, 2, nullptr),
               HIPBLAS_STATUS_INVALID_VALUE);
 }
 
@@ -65,7 +56,7 @@ TEST_F(pre_checkin_gemm_a2a_deferred_contract_comm, WaitRejectsAChannelWithNothi
     ASSERT_EQ(hipblasLtExperimentalSetDeviceComm_v2(handle, 0, 1, 2, one, nullptr),
               HIPBLAS_STATUS_SUCCESS);
     for(uint32_t channel = 0; channel < 2; ++channel)
-        EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, channel, 0, nullptr),
+        EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, channel, nullptr),
                   HIPBLAS_STATUS_INVALID_VALUE);
 }
 
@@ -83,6 +74,6 @@ TEST_F(pre_checkin_gemm_a2a_deferred_contract_prologue, RejectsDeferredOnAProlog
               HIPBLAS_STATUS_SUCCESS);
     EXPECT_EQ(heuristic(), HIPBLAS_STATUS_INVALID_VALUE);
     EXPECT_EQ(matmul(a.ptr, b.ptr, d.ptr), HIPBLAS_STATUS_INVALID_VALUE);
-    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, 0, 0, nullptr),
+    EXPECT_EQ(hipblasLtExperimentalDeviceCommWait(handle, 0, nullptr),
               HIPBLAS_STATUS_INVALID_VALUE);
 }

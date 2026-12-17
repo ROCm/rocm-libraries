@@ -256,7 +256,7 @@ namespace hipblaslt_bench
 
         hipblasStatus_t wait(uint32_t channel)
         {
-            return hipblasLtExperimentalDeviceCommWait(res.handle, channel, 0, res.stream);
+            return hipblasLtExperimentalDeviceCommWait(res.handle, channel, res.stream);
         }
 
         bool expect(const char* what, hipblasStatus_t got, hipblasStatus_t wanted)
@@ -464,7 +464,7 @@ namespace hipblaslt_bench
                 return false;
             }
             ok = expect("wait on another stream",
-                        hipblasLtExperimentalDeviceCommWait(res.handle, 0, 0, otherStream),
+                        hipblasLtExperimentalDeviceCommWait(res.handle, 0, otherStream),
                         HIPBLAS_STATUS_INVALID_VALUE)
                  && ok;
             ok = expect("wait on a channel with nothing pending",
