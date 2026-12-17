@@ -1001,17 +1001,15 @@ GPU entry), which
 follows `_ROCKE_INSTALLED_PYTEST` with `_ROCKE_INSTALLED_PYTEST_WORKERS` (`-p
 rocke.tests.ctest_workers --rocke-workers`, `platform/CMakeLists.txt`) and the
 entry's `WORKER_COUNT`, four when it gives none. The library entries whose
-tests spend most of their time on the CPU (`_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT`
-in `library/tests/ctest_lists.cmake`) give eight on Linux: in a gfx942
-CI-test-container comparison of the four standard shards with 16 CPUs per
-shard, each of them finished sooner on every shard in eight workers than in
-four. The
+tests spend most of their time on the CPU give
+`_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT`, eight on Linux; its comment in
+`library/tests/ctest_lists.cmake` says what showed that. The
 entry's process then starts up to that many pytest workers on its own command line,
 each with an equal share of the CPUs the process may use (its own block of them
 on Linux, and `OMP_NUM_THREADS` and the like lowered to the share), and exits
 with their combined status. Each worker keeps the same items the CI shard keeps,
 then its own part of them: the costed keys heaviest first, then the others,
-each counted as `UNCOSTED_TEST_SECONDS` (0.2 s) per test, largest first and
+each counted as `UNCOSTED_TEST_SECONDS` per test, largest first and
 then in the order of a hash salted apart from the shard's, each to the worker
 with the least cost so far,
 so the worker of a heavy key runs fewer of the others. Each item runs in

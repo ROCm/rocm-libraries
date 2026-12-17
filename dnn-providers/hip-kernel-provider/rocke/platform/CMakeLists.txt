@@ -1015,9 +1015,9 @@ if(ROCKE_INSTALL_TESTS)
     endif()
     # A blessed config whose LLVM IR at every flavor is that of a lower config of
     # its family (run_diff.py --blessed-duplicates) is checked by
-    # rocke_differential_golden_ll_blessed_duplicates, in the comprehensive
-    # tier, which no CI job runs yet; the standard entry checks every other
-    # config.
+    # rocke_differential_golden_ll_blessed_duplicates, in the comprehensive tier
+    # (TESTING.md section 5.0.3 says which CI jobs run it); the standard entry
+    # checks every other config.
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(rocke_differential_golden_ll python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all --blessed-duplicates skip${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES

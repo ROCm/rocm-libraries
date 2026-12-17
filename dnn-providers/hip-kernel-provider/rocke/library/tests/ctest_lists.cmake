@@ -79,10 +79,10 @@ endfunction()
 
 # The worker count of the library entries whose tests spend most of their time
 # on the CPU, building, lowering and compiling kernels: eight on Linux, where in
-# a gfx942 CI-test-container comparison of the four standard shards, with 16
-# CPUs per shard, each of these entries finished sooner on every shard in eight
-# workers than in four; on Windows, where no run has measured eight, the
-# default.
+# a gfx942 CI-test-container comparison, one run of the four standard shards at
+# each count with 16 CPUs per shard, each of these entries finished sooner on
+# every shard in eight workers than in four; on Windows, where no run has
+# measured eight, the default.
 if(WIN32)
   set(_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT ${_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT})
 else()
@@ -449,8 +449,8 @@ rocke_library_pytest_entry(rocke_library_attention_cpu_pytest WORKERS
 
 # The exhaustive cases of the same files, which the entry above deselects: the
 # strided gfx950 dense bodies at every legal tile between each body's smallest
-# and largest. Scheduled CI only (the comprehensive tier); no CI job runs that
-# tier yet, so until one does these cases run only by hand.
+# and largest, in the comprehensive tier (TESTING.md section 5.0.3 says which CI
+# jobs run it).
 rocke_library_pytest_entry(rocke_library_attention_cpu_exhaustive_pytest WORKERS
   TESTS ${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS}
   ARGUMENTS -m "exhaustive and not gpu" ${_ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS}
