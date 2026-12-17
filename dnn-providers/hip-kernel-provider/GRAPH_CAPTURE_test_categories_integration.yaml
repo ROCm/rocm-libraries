@@ -36,6 +36,7 @@ _graph_capture_patterns: &graph_capture_patterns
   - "quick_PRelu_ForwardBackward.*"
   - "quick_SdpaFwd_*.*"
   - "quick_SdpaBackward_*.*"
+  - "standard_Gfx950ConvFwd_Smoke.*"
 
 # The two 4096-token fp16 causal bhsd cases cost about two minutes each in the GPU
 # reference on an RDNA iGPU. hipkernel_flydsl_sdpa_test_categories_integration.yaml

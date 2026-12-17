@@ -318,6 +318,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         "quick_PRelu_ForwardBackward.*"
         "quick_SdpaFwd_*.*"
         "quick_SdpaBackward_*.*"
+        "standard_Gfx950ConvFwd_Smoke.*"
         "-*DISABLED*"
         "quick_SdpaBackward_*_fwd_pair*"
         "*_SdpaFwd_bhsd_fp16_hd128_causal_gqa4_Small.*"
@@ -638,6 +639,14 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             ${_hkp_conv_fwd_aot_category_args}
         )
         message(STATUS "Created ${PROJECT_NAME}-gfx950-conv-fwd-aot-external-integration-check target")
+        _hkp_add_graph_capture_lane(
+            ${PROJECT_NAME}-gfx950-conv-fwd-aot "${_hkp_conv_fwd_aot_shard_ctest}"
+            ENGINE_NAME    "hipkernel:Gfx950ConvFwdAot"
+            INSTALL_SUBDIR hip_kernel_provider
+            INSTALL_DESTINATION "${_hkp_conv_fwd_aot_shard_dest}"
+            INSTALL_STAGING_KEY hkp_census_gfx950
+            TEST_CONFIG    "${_hkp_conv_fwd_aot_config}"
+        )
     elseif(NOT _hkp_conv_fwd_aot_available)
         message(STATUS "hipkernel:Gfx950ConvFwdAot not shipped by this configuration - "
                        "skipping gfx950-conv-fwd-aot-external-integration-check")

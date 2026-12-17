@@ -265,6 +265,9 @@ CAPTURE_SAFE = {
     "gfx950_attention_unified_2d",
     "gfx950_attention_unified_3d",
     "attention_general_bwd",
+    "gfx950_conv_fwd_aot",
+    "gfx950_conv_dgrad_aot",
+    "gfx1250_conv_dgrad_aot",
     "gfx1151_wmma_attention",
     "gfx1151_wmma_attention_decode",
 }
