@@ -2756,8 +2756,7 @@ namespace TensileLite
 
         calculateTiles(attributes.tiles, problem);
 
-        const uint32_t autoGsu = calculateAutoGSU(problem, &hardware);
-        const uint32_t gsu = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsu;
+        const auto [autoGsu, gsu] = gsuSettings.split;
         attributes.autoGsu = autoGsu;
         attributes.gsu = gsu;
         // Use the same resolved accumulation as the output-conversion launch in solve().
@@ -5399,7 +5398,8 @@ namespace TensileLite
             }
         }
 
-        const GSUSettings gsuSettings{problem.getAccumulation(hardware, sizeMapping, gsu)};
+        const GSUSettings gsuSettings{problem.getAccumulation(hardware, sizeMapping, gsu),
+                                      GSUSettings::Split{autoGsuVal, gsu}};
 
         // Evaluated immediately before dispatch: this is the first point at which
         // every value the kernel will see is final. The StreamK block above can

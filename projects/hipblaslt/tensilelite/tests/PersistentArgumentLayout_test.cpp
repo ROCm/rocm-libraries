@@ -14,6 +14,7 @@
 #include <origami/hardware.hpp>
 
 #include "FallbackTestUtils.hpp"
+#include "GSUSettingsTestUtils.hpp"
 
 using namespace TensileLite;
 
@@ -126,7 +127,7 @@ TEST_P(PersistentArgumentLayoutTest, PackedLayoutAndLaunch)
     auto device = persistentDevice();
     auto launch = solution.resolvePersistentSettings(problem, device);
     auto invocation = solution.generateSingleCall<true>(
-        problem, persistentInputs(), device, launch, GSUSettings{});
+        problem, persistentInputs(), device, launch, resolvedGSU(solution, problem, device));
     auto const& args = invocation.args;
 
     ASSERT_EQ(launch.totalTiles, 36u);
@@ -197,9 +198,14 @@ TEST(PersistentArgumentLayout, DataParallelV1PayloadChangesOnlySchedulingSlots)
         auto problem = persistentProblem();
         auto device = persistentDevice();
         auto oldCall = legacy.generateSingleCall<true>(
-            problem, persistentInputs(), device, legacy.resolvePersistentSettings(problem, device), GSUSettings{});
+            problem, persistentInputs(), device, legacy.resolvePersistentSettings(problem, device),
+            resolvedGSU(legacy, problem, device));
         auto newCall = dataParallelV1.generateSingleCall<true>(
-            problem, persistentInputs(), device, dataParallelV1.resolvePersistentSettings(problem, device), GSUSettings{});
+            problem,
+            persistentInputs(),
+            device,
+            dataParallelV1.resolvePersistentSettings(problem, device),
+            resolvedGSU(dataParallelV1, problem, device));
         auto const& oldArgs = oldCall.args;
         auto const& newArgs = newCall.args;
         auto oldStart = offset(oldArgs, "itersPerTile");
@@ -227,7 +233,8 @@ TEST(PersistentArgumentLayout, FullTileIterationsAndCoverageIncludeBatchesAndZer
             auto device = persistentDevice(grid);
             auto launch = solution.resolvePersistentSettings(problem, device);
             auto invocation = solution.generateSingleCall<true>(
-                problem, persistentInputs(alpha), device, launch, GSUSettings{});
+                problem, persistentInputs(alpha), device, launch,
+                resolvedGSU(solution, problem, device));
             size_t tiles = ((m + 127) / 128) * ((n + 127) / 128) * batches;
             EXPECT_EQ(launch.totalTiles, tiles);
             EXPECT_EQ(value<uint32_t>(invocation.args, "ItersPerTile"), std::max(size_t{1}, (k + 63) / 64));
@@ -282,7 +289,8 @@ TEST(PersistentArgumentLayout, CustomDescriptorPacksDataParallelPayloadAndReject
     auto problem = persistentProblem();
     auto device = persistentDevice();
     auto launch = solution->resolvePersistentSettings(problem, device);
-    auto invocation = solution->generateCustomCall<true>(problem, persistentInputs(), device, launch, GSUSettings{});
+    auto invocation = solution->generateCustomCall<true>(
+        problem, persistentInputs(), device, launch, resolvedGSU(*solution, problem, device));
     EXPECT_EQ(invocation.kernelName, "prebuilt_data_parallel_v1");
     EXPECT_EQ(invocation.numWorkGroups.x, 7u);
     ASSERT_EQ(invocation.args.size(), 8u);
@@ -327,7 +335,8 @@ TEST(PersistentArgumentLayout, OutputPeerDPassesTheDistanceToThePeersD)
     inputs.d     = buffers;
     inputs.peerD = buffers + 48;
     auto invocation = solution.generateSingleCall<true>(
-        problem, inputs, device, solution.resolvePersistentSettings(problem, device), GSUSettings{});
+        problem, inputs, device, solution.resolvePersistentSettings(problem, device),
+        resolvedGSU(solution, problem, device));
 
     EXPECT_EQ(value<int64_t>(invocation.args, "DeltaPeerD"), 48);
 }
@@ -440,10 +449,12 @@ TEST(PersistentArgumentLayout, DataParallelCustomDescriptorMatchesCompleteNormal
         inputs.batchOffsetA = 0x300000005LL;
         inputs.batchOffsetB = 0x400000007LL;
         auto launch = handwritten->resolvePersistentSettings(problem, device);
-        auto normal = generated->generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+        auto normal = generated->generateSingleCall<true>(
+            problem, inputs, device, launch, resolvedGSU(*generated, problem, device));
         // DP keeps the launch-header count in X workgroups, not physical peers.
         EXPECT_EQ(value<uint32_t>(normal.args, "numWorkGroups"), launch.grid / cluster.y);
-        auto custom = handwritten->generateCustomCall<true>(problem, inputs, device, launch, GSUSettings{});
+        auto custom = handwritten->generateCustomCall<true>(
+            problem, inputs, device, launch, resolvedGSU(*handwritten, problem, device));
         ASSERT_EQ(custom.args.size(), normal.args.size());
         EXPECT_EQ(bytes(custom.args, 0, custom.args.size()), bytes(normal.args, 0, normal.args.size()));
         auto dimensions = [](auto const& value) {
@@ -526,7 +537,8 @@ TEST(PersistentArgumentLayout, ClusterStreamKPacksRaggedBatchedSchedule)
     EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), launch.workspaceBytes);
     EXPECT_EQ(launch.reduction, origami::reduction_t::tree);
     const auto inputs = clusterInputs();
-    const auto call = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+    const auto call = solution.generateSingleCall<true>(
+        problem, inputs, device, launch, resolvedGSU(solution, problem, device));
     EXPECT_EQ(call.numWorkGroups.x, 8u);
     EXPECT_EQ(call.numWorkGroups.y, 4u);
     EXPECT_EQ(call.numWorkGroups.z, 1u);
@@ -594,9 +606,12 @@ TEST(PersistentArgumentLayout, ClusterStreamKWorkspaceFallbackPreservesWholeClus
     EXPECT_EQ(fallback.reduction, origami::reduction_t::tree);
     auto inputs = clusterInputs();
     inputs.ws = nullptr;
-    EXPECT_NO_THROW(solution.generateSingleCall<true>(problem, inputs, device, fallback, GSUSettings{}));
+    EXPECT_NO_THROW(solution.generateSingleCall<true>(
+        problem, inputs, device, fallback, resolvedGSU(solution, problem, device)));
     inputs.Synchronizer = nullptr;
-    EXPECT_THROW(solution.generateSingleCall<true>(problem, inputs, device, fallback, GSUSettings{}), std::runtime_error);
+    EXPECT_THROW(solution.generateSingleCall<true>(
+                     problem, inputs, device, fallback, resolvedGSU(solution, problem, device)),
+                 std::runtime_error);
 }
 
 TEST(PersistentArgumentLayout, ClusterStreamKRejectsOverflowAndBoundsTreeArithmetic)
@@ -634,7 +649,7 @@ TEST(PersistentArgumentLayout, ClusterStreamKVersionZeroKeepsPrebuiltScheduling)
     EXPECT_EQ(launch.totalTiles, 36u);
     EXPECT_EQ(launch.grid, 8u);
     auto invocation = solution.generateSingleCall<true>(
-        problem, clusterInputs(), device, launch, GSUSettings{});
+        problem, clusterInputs(), device, launch, resolvedGSU(solution, problem, device));
     EXPECT_EQ(invocation.numWorkGroups.x, 8u);
     EXPECT_EQ(invocation.numWorkGroups.y, 1u);
     EXPECT_EQ(invocation.numWorkGroups.z, 1u);
@@ -786,7 +801,7 @@ TEST(PersistentArgumentLayout, ClusterUniformOrderKeepsIdenticalSplitSignatures)
             cluster.itersPerTile, launch.grid, false, true));
         EXPECT_TRUE(solution.uniformSummationOrderSupported(problem, device));
         const auto call = solution.generateSingleCall<true>(
-            problem, clusterInputs(), device, launch, GSUSettings{});
+            problem, clusterInputs(), device, launch, resolvedGSU(solution, problem, device));
         EXPECT_EQ(value<uint32_t>(call.args, "magicShiftItersPerTile") & 0x20000000u, 0u);
         // Capability checks still refuse coordinate-dependent partial storage.
         solution.problemType.useInitialStridesCD = true;
@@ -826,7 +841,7 @@ TEST(PersistentArgumentLayout, ClusterStreamKWholeTileGridDoesNotCreateResidentT
         auto inputs = clusterInputs();
         inputs.ws = nullptr;
         const auto call = solution.generateSingleCall<true>(
-            problem, inputs, device, launch, GSUSettings{});
+            problem, inputs, device, launch, resolvedGSU(solution, problem, device));
         EXPECT_EQ(call.numWorkGroups.x * call.numWorkGroups.y, 4096u);
 
         // A genuine K-split request must still respect the cooperative limit.
@@ -925,7 +940,7 @@ TEST(PersistentArgumentLayout, UnevenStaticSplitsStayInsideTheirOutputBlocks)
         const auto device = persistentDevice(test.grid);
         const auto launch = solution.resolvePersistentSettings(problem, device);
         const auto call = solution.generateSingleCall<true>(
-            problem, clusterInputs(), device, launch, GSUSettings{});
+            problem, clusterInputs(), device, launch, resolvedGSU(solution, problem, device));
         const bool active = value<uint32_t>(call.args, "magicShiftItersPerTile") & 0x20000000u;
         ASSERT_EQ(active, capability && test.active);
         if(!active)
@@ -973,7 +988,8 @@ TEST(PersistentArgumentLayout, ClusterParallelEligibilityAndPackedOutputContract
     EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), launch.workspaceBytes);
     auto inputs = clusterInputs();
     inputs.Synchronizer = nullptr;
-    const auto gemm = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+    const auto gemm = solution.generateSingleCall<true>(
+        problem, inputs, device, launch, resolvedGSU(solution, problem, device));
     EXPECT_EQ(value<void*>(gemm.args, "Flags"), nullptr);
     EXPECT_EQ(value<void*>(gemm.args, "ws_d"), inputs.ws);
     EXPECT_EQ(value<uint32_t>(gemm.args, "skTiles"), 4u);
@@ -1048,7 +1064,7 @@ TEST(PersistentArgumentLayout, ClusterParallelPreservesUsefulSplitsAtSpatialEdge
         EXPECT_EQ(cluster.partialSlots, launch.totalTiles * expectedSplits);
         EXPECT_EQ(solution.requiredWorkspaceSize(problem, device), launch.workspaceBytes);
         const auto call = solution.generateSingleCall<true>(
-            problem, clusterInputs(), device, launch, GSUSettings{});
+            problem, clusterInputs(), device, launch, resolvedGSU(solution, problem, device));
         EXPECT_EQ(value<uint32_t>(call.args, "skTiles"), expectedSplits);
         EXPECT_EQ(call.numWorkGroups.x * call.numWorkGroups.y, cluster.physicalGrid);
     }
@@ -1075,7 +1091,7 @@ TEST(PersistentArgumentLayout, OccupancyProbeAbsentWithoutSupportOrForGroupedGem
         SCOPED_TRACE(solution == &plain ? "no probe support" : "grouped gemm");
         auto launch = solution->resolvePersistentSettings(problem, device);
         auto call   = solution->generateSingleCall<true>(
-            problem, persistentInputs(), device, launch, GSUSettings{});
+            problem, persistentInputs(), device, launch, resolvedGSU(*solution, problem, device));
         EXPECT_FALSE(hasArgument(call.args, "ProbeAddr"));
         EXPECT_FALSE(hasArgument(call.args, "ProbeEpoch"));
         EXPECT_FALSE(hasArgument(call.args, "ProbeGrid"));
@@ -1097,7 +1113,7 @@ TEST(PersistentArgumentLayout, OccupancyProbeTailArgs)
                                          persistentInputs(),
                                          device,
                                          plain.resolvePersistentSettings(problem, device),
-                                         GSUSettings{});
+                                         resolvedGSU(plain, problem, device));
 
     auto solutionPtr = persistentSolution(3, 1);
     auto& solution = *solutionPtr;
@@ -1116,7 +1132,7 @@ TEST(PersistentArgumentLayout, OccupancyProbeTailArgs)
         problem.setParams().setOccupancyProbe(c.addr, 41 + c.minGrid, c.minGrid);
         auto launch = solution.resolvePersistentSettings(problem, device);
         auto call   = solution.generateSingleCall<true>(
-            problem, persistentInputs(), device, launch, GSUSettings{});
+            problem, persistentInputs(), device, launch, resolvedGSU(solution, problem, device));
         auto const& args = call.args;
         EXPECT_EQ(launch.grid, 7u);
         EXPECT_EQ(call.numWorkGroups.x, c.expectDispatch);
@@ -1155,7 +1171,7 @@ TEST(PersistentArgumentLayout, OccupancyProbeDisabledForMultiDimGridBelowMinGrid
     problem.setParams().setOccupancyProbe(&probe, 41, 256);
     auto launch = cluster.resolvePersistentSettings(problem, device);
     auto call   = cluster.generateSingleCall<true>(
-        problem, persistentInputs(), device, launch, GSUSettings{});
+        problem, persistentInputs(), device, launch, resolvedGSU(cluster, problem, device));
     ASSERT_GT(call.numWorkGroups.y, 1u);
     EXPECT_LT(call.numWorkGroups.x * call.numWorkGroups.y, 256u);
     EXPECT_EQ(call.numWorkItems.x, call.workGroupSize.x * call.numWorkGroups.x);
@@ -1183,7 +1199,8 @@ TEST(PersistentArgumentLayout, PureGemmArgBitInGemmCount)
     auto gemmCount = [&](ContractionInputs const& inputs) {
         auto launch = solution.resolvePersistentSettings(problem, device);
         auto call
-            = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+            = solution.generateSingleCall<true>(
+                problem, inputs, device, launch, resolvedGSU(solution, problem, device));
         EXPECT_EQ(value<uint32_t>(call.args, "gemm_count"),
                   solution.pureGemmCall(problem, inputs) ? pure : 1u);
         return value<uint32_t>(call.args, "gemm_count");
@@ -1286,7 +1303,8 @@ TEST(PersistentArgumentLayout, UniformOrderStaticGridBelowTilesRunsAllDataParall
 
         const auto inputs = clusterInputs();
         const auto call
-            = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+            = solution.generateSingleCall<true>(
+                problem, inputs, device, launch, resolvedGSU(solution, problem, device));
         EXPECT_EQ(call.numWorkGroups.x, requested);
         EXPECT_EQ(value<uint32_t>(call.args, "skGrid"), requested);
         EXPECT_EQ(value<uint32_t>(call.args, "skTiles"), 0u);

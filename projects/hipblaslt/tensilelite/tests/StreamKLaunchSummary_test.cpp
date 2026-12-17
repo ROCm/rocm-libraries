@@ -39,6 +39,7 @@
 #include <origami/streamk.hpp>
 
 #include "FallbackTestUtils.hpp"
+#include "GSUSettingsTestUtils.hpp"
 
 using namespace TensileLite;
 using namespace TensileLite::testing;
@@ -596,7 +597,7 @@ TEST_P(StreamKArgumentLayoutTest, PacksPartialWorkIntoKernelInvocation)
     inputs.ws = workspace.data();
     inputs.Synchronizer = flags.data();
     auto invocation = solution.generateSingleCall<true>(
-        problem, inputs, env.device, launch, GSUSettings{});
+        problem, inputs, env.device, launch, resolvedGSU(solution, problem, env.device));
     auto const& args = invocation.args;
     EXPECT_EQ(invocation.numWorkGroups.x, test.parallel ? 256u : 64u);
     EXPECT_EQ(invocation.numWorkGroups.y, 1u);
@@ -722,12 +723,14 @@ TEST_P(StreamKDynamicGridCoversQueuesTest, FixedGridIsRaisedToCoverEveryQueue)
     inputs.ws           = workspace.data();
     inputs.Synchronizer = flags.data();
     EXPECT_NO_THROW(
-        solution.generateSingleCall<true>(problem, inputs, env.device, launch, GSUSettings{}));
+        solution.generateSingleCall<true>(
+            problem, inputs, env.device, launch, resolvedGSU(solution, problem, env.device)));
 
     // A grid that bypasses selection and leaves a queue unserved is rejected.
     launch.grid = 2;
     EXPECT_THROW(
-        solution.generateSingleCall<true>(problem, inputs, env.device, launch, GSUSettings{}),
+        solution.generateSingleCall<true>(
+            problem, inputs, env.device, launch, resolvedGSU(solution, problem, env.device)),
         std::runtime_error);
 }
 
@@ -1281,8 +1284,9 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
         inputs.alpha = 1.0f;
         inputs.beta = 0.0f;
         auto generated = generatedSolution.generateSingleCall<true>(
-            problem, inputs, device, launch, GSUSettings{});
-        auto custom = handwritten->generateCustomCall<true>(problem, inputs, device, launch, GSUSettings{});
+            problem, inputs, device, launch, resolvedGSU(generatedSolution, problem, device));
+        auto custom = handwritten->generateCustomCall<true>(
+            problem, inputs, device, launch, resolvedGSU(*handwritten, problem, device));
         for(auto const* invocation : {&generated, &custom})
         {
             EXPECT_EQ(invocation->numWorkGroups.x, clusters * cluster.x);
@@ -2253,7 +2257,8 @@ protected:
         ContractionInputs inputs;
         inputs.alpha = 1.0f;
         inputs.beta = 0.0f;
-        auto invocation = solution.generateSingleCall<true>(problem, inputs, env.device, launch, GSUSettings{});
+        auto invocation = solution.generateSingleCall<true>(
+            problem, inputs, env.device, launch, resolvedGSU(solution, problem, env.device));
         EXPECT_EQ(invocation.numWorkGroups.x, physicalGrid);
         auto arg = KernelArguments::const_iterator(invocation.args, "skGrid");
         ASSERT_NE(arg, invocation.args.end());
