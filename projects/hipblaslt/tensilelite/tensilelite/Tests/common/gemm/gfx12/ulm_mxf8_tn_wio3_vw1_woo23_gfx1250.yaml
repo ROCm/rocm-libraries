@@ -3,12 +3,8 @@
 
 # Shard of ulm_mxf8_tn_wio3_gfx1250.yaml: VectorWidthA 1 and WmmaOuterOrder 2, 3 only (VectorWidthB keeps -1, 1, 2).
 
-# skip-gfx1250-strict and ffm_full: the 61 ulm_* loop-model configs together add over an
-# hour to the per-PR gfx1250-strict hardware job, where several exceed its 600 s per-test
-# timeout, and they are too slow for FFM's per-PR category (ffm-quick), so under FFM they
-# run only in ffm-full. They still run on gfx1250 (non-strict) hardware.
 TestParameters:
-  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict, ffm_full] # not supported by arch; see the note above
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict, ffm_full] # not supported by arch
 GlobalParameters:
   PrintSolutionRejectionReason: False
   SyncsPerBenchmark: 0
