@@ -438,15 +438,16 @@ def test_main_requires_a_command():
         launcher.main([], {})
 
 
-def stale_duration_keys(durations):
-    """Recorded configs that no longer exist (keys are relative to projects/hipblaslt/tensilelite).
+def stale_duration_keys(durations, root=EMULATION.parents[2]):
+    """Recorded configs that no longer exist under `root` (keys are relative to projects/hipblaslt/tensilelite).
 
-    A pull request that deletes or renames a config does not run these tests unless it
-    touches this file, so its stale entry must not fail everyone else's: the launcher only
-    looks up the tests it collects, so a stale entry is unused. The tests below report one
-    for removal instead, as logic/run.py reports a stale known-bugs entry.
+    A stale entry appears when a pull request that edits the durations file merges after one
+    that deletes or renames a config, so failing on it would break everyone else's runs. It
+    does not change which shard a test runs in (shard_items averages only the collected
+    tests), but the longest recorded time, stale or not, is what an unrecorded test counts as
+    when longest_paired_with_shortest orders a shard. The tests below report stale entries
+    for removal, as logic/run.py reports a stale known-bugs entry.
     """
-    root = EMULATION.parents[2]
     return {key for key in durations if not (root / key.removeprefix("test_config[").rstrip("]")).exists()}
 
 
@@ -486,10 +487,13 @@ def test_durations_report_deleted_configs():
         warnings.warn(f"{plugin.DEFAULT_DURATIONS.name} names deleted configs; remove them: {sorted(stale)}")
 
 
-def test_stale_duration_keys_finds_deleted_configs():
-    real = next(iter(json.loads(plugin.DEFAULT_DURATIONS.read_text())))
-    deleted = "test_config[tensilelite/Tests/common/gemm/no_such_config.yaml]"
-    assert stale_duration_keys({real: 1, deleted: 2}) == {deleted}
+def test_stale_duration_keys_finds_deleted_configs(tmp_path):
+    existing = tmp_path / "tensilelite/Tests/common/gemm/kept.yaml"
+    existing.parent.mkdir(parents=True)
+    existing.touch()
+    kept = "test_config[tensilelite/Tests/common/gemm/kept.yaml]"
+    deleted = "test_config[tensilelite/Tests/common/gemm/deleted.yaml]"
+    assert stale_duration_keys({kept: 1, deleted: 2}, root=tmp_path) == {deleted}
 
 
 @linux_only
