@@ -24,10 +24,12 @@
 # label every entry `host`. Its cases create a handle, build a graph and unload and reload
 # the provider, which is not a basic host unit test, so it sits in standard (and, by the
 # tier cascade, every higher tier) and in neither quick nor ffm-quick.
-# It is registered in the build tree only: the fixture tree is installed with the test
-# descriptors, but the entry's HIPDNN_DESCRIPTOR_PATH is an absolute build-tree path, so
-# the installed CTest file (TheRock's GPU jobs) carries no such entry and runs the
-# decline-and-retry case nowhere.
+# Both the build tree and the installed CTest file (TheRock's GPU jobs) carry the entry.
+# On a GPU runner HKP_REQUIRE_RELOAD makes a provider that stays mapped after its last
+# handle a failure, so a pass means a reload happened; with no device CTest reports it
+# Skipped. The installed entry is written with the same labels this category gives it,
+# descriptive ones included, so the label line this file appends to the installed file
+# (which replaces the entry's LABELS) leaves them as written.
 #
 # Each pattern is an exact CTest test name, so it matches only its own entry and never an
 # engine's external-integration-check target, which is categorised separately via that
@@ -56,3 +58,5 @@ test_categories:
       - "standard"
       - "pr"
       - "precheckin"
+      - "integration_test"
+      - "hip-kernel-provider"

@@ -209,6 +209,7 @@ protected:
         ASSERT_EQ(hipdnnSetEnginePluginPaths_ext(
                       paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
                   HIPDNN_STATUS_SUCCESS);
+        _pluginPaths = true;
         // With no live handle, switching to eager unloading unloads the plugins at once.
         ASSERT_EQ(hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_EAGER), HIPDNN_STATUS_SUCCESS);
         _unloadMode = true;
@@ -227,6 +228,16 @@ protected:
         if(_unloadMode)
         {
             EXPECT_EQ(hipdnnSetPluginUnloadMode_ext(HIPDNN_DEFAULT_PLUGIN_UNLOADING_MODE),
+                      HIPDNN_STATUS_SUCCESS);
+        }
+        if(_pluginPaths)
+        {
+            // The first call empties the path set this fixture replaced and the second returns
+            // to the default additive discovery, so later tests in the process start from the
+            // default configuration.
+            EXPECT_EQ(hipdnnSetEnginePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),
+                      HIPDNN_STATUS_SUCCESS);
+            EXPECT_EQ(hipdnnSetEnginePluginPaths_ext(0, nullptr, HIPDNN_PLUGIN_LOADING_ADDITIVE),
                       HIPDNN_STATUS_SUCCESS);
         }
     }
@@ -254,6 +265,7 @@ protected:
 
 private:
     bool _unloadMode = false;
+    bool _pluginPaths = false;
 };
 
 // RFC 0028 § 4.4: every load advertises the same engines, from the UED stage alone, and its

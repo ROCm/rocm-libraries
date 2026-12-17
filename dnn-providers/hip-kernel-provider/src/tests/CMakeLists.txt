@@ -397,14 +397,19 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # value arguments would be joined with ";", which ctest cannot parse.
     set(_hkp_lazy_decline_installed_root
         "../${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${_hkp_lazy_decline_subdir}")
-    set(_hkp_lazy_decline_installed_environment "")
+    set(_hkp_installed_test_environment "")
     foreach(_hkp_env_entry IN LISTS TEST_ENVIRONMENT)
         string(REGEX REPLACE "^[^=]*=" "" _hkp_env_value "${_hkp_env_entry}")
         if(NOT IS_ABSOLUTE "${_hkp_env_value}")
-            list(APPEND _hkp_lazy_decline_installed_environment "${_hkp_env_entry}")
+            list(APPEND _hkp_installed_test_environment "${_hkp_env_entry}")
         endif()
     endforeach()
-    list(APPEND _hkp_lazy_decline_installed_environment
+    # The integration binary's installed reload entry (../integration_tests/CMakeLists.txt)
+    # uses the same fixture root and the same forwarded environment.
+    set(HKP_LAZY_DECLINE_INSTALLED_ROOT "${_hkp_lazy_decline_installed_root}" PARENT_SCOPE)
+    set(HKP_INSTALLED_TEST_ENVIRONMENT "${_hkp_installed_test_environment}" PARENT_SCOPE)
+    set(_hkp_lazy_decline_installed_environment
+        ${_hkp_installed_test_environment}
         "HIPDNN_DESCRIPTOR_PATH=${_hkp_lazy_decline_installed_root}"
         "HKP_REQUIRE_LAZY_DECLINE_ROOT=1")
     string(CONCAT _hkp_lazy_decline_installed_entry
