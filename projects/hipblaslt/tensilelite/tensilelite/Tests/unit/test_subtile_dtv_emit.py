@@ -5,7 +5,7 @@
 The offset arithmetic is checked on the pure helpers and on the buffer_loads
 emitDtvLoads builds; the scheduler tests check the shape of the M1 schedule
 (no A local reads, A loads one DepthU ahead into four rotating operand sets,
-one conservative A drain per body) without a GPU.
+one tagged A wait per slot) without a GPU.
 """
 
 import re
@@ -17,8 +17,9 @@ from tensilelite.Components.Subtile import LogicalScheduler as scheduler_module
 from tensilelite.Components.Subtile.LogicalScheduler import (
     LogicalScheduler, ReadGranularity, SchedulerConfig, UnschedulableKernelError, WaitGRCounts,
 )
+from tensilelite.Components.Subtile.InstructionEmitter import InstructionEmitter
 from tensilelite.Components.Subtile.SubtileDTVEmit import (
-    DtvAOffsets, dtvLoadImmediates, dtvLoadsPerTile, emitDtvLoads, initDtvOffsets,
+    DtvAOffsets, dtvLoadImmediates, dtvLoadsPerDepthU, dtvLoadsPerTile, emitDtvLoads, initDtvOffsets,
 )
 
 pytestmark = pytest.mark.unit
@@ -129,8 +130,8 @@ def _config(**overrides):
     return SchedulerConfig(**params)
 
 
-def _scheduler():
-    scheduler = LogicalScheduler(_config())
+def _scheduler(pgr=1):
+    scheduler = LogicalScheduler(_config(pgr=pgr))
     scheduler.build()
     scheduler.build_preloop()
     scheduler.build_nll()
@@ -146,8 +147,8 @@ def _ops(emitted):
 
 
 def test_config_rejects_unsupported_shapes():
-    with pytest.raises(AssertionError, match="pgr=1 and plr=1"):
-        _config(pgr=2)
+    with pytest.raises(AssertionError, match="pgr=1 or 2 and plr=1"):
+        _config(pgr=3)
     with pytest.raises(AssertionError, match="one MFMA tile and one K window"):
         _config(grA=_grans(2, 1))
     with pytest.raises(AssertionError, match="only supports A"):
@@ -195,6 +196,54 @@ def test_a_loads_are_one_depthu_ahead_and_unaliased_with_the_current_set():
     assert all(gr.mtIteration == 1 for gr in grs)
 
 
+def test_pgr2_has_three_sets_and_three_loop_copies():
+    scheduler = _scheduler(pgr=2)
+    assert scheduler.unroll_factor == 3
+    # Three sets of two K windows are live: the one being read and the two ahead.
+    assert scheduler.tile_peaks["A"] == 3 * 2 * 2
+
+
+def test_pgr2_loads_are_two_depthus_ahead_of_the_set_being_read():
+    scheduler = _scheduler(pgr=2)
+    slots = _slots(scheduler)
+    grs = [gr for slot in slots for gr in slot.grs if gr.tensor == "A"]
+    assert grs and all(gr.mtIteration == 2 for gr in grs)
+    for unrollIter in range(scheduler.unroll_factor):
+        read = _tile_set(slot.mfma.vgpr_tile_maps["A"][unrollIter] for slot in slots)
+        written = _tile_set(gr.vgpr_tile_map[unrollIter] for slot in slots for gr in slot.grs if gr.tensor == "A")
+        ahead = _tile_set(slot.mfma.vgpr_tile_maps["A"][(unrollIter + 2) % 3] for slot in slots)
+        assert not read & written
+        assert written == ahead
+
+
+def test_pgr2_every_a_mfma_slot_has_one_tagged_wait():
+    scheduler = _scheduler(pgr=2)
+    for emitted in (scheduler._emitted, scheduler._nll_emitted):
+        assert emitted[0]
+        for slot in emitted[0]:
+            waits = [em.source for em in slot if em.opType == "wait_gr" and em.source.dtvA]
+            assert len(waits) == 1
+
+
+def test_pgr2_live_operand_check_accepts_the_schedule():
+    _scheduler(pgr=2)._check_dtv_loads_avoid_live_operands()
+
+
+def test_pgr2_live_operand_check_rejects_a_set_shared_within_the_prefetch_distance():
+    scheduler = _scheduler(pgr=2)
+    scheduler._dtv_operand_tiles[("A", 2, 0)] = scheduler._dtv_operand_tiles[("A", 0, 0)]
+    with pytest.raises(AssertionError, match="share operand tiles"):
+        scheduler._check_dtv_loads_avoid_live_operands()
+
+
+def test_pgr2_mfma_gap_check_rejects_a_load_too_close_to_the_last_read(monkeypatch):
+    scheduler = _scheduler(pgr=2)
+    scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
+    monkeypatch.setattr(scheduler_module, "DTV_MIN_MFMA_GAP", 1000)
+    with pytest.raises(UnschedulableKernelError, match="MFMAs after its last read"):
+        scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
+
+
 def test_live_operand_check_accepts_the_schedule():
     _scheduler()._check_dtv_loads_avoid_live_operands()
 
@@ -220,15 +269,33 @@ def test_mfma_gap_check_rejects_a_load_too_close_to_the_last_read(monkeypatch):
         scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
 
 
-def test_exactly_one_a_wait_per_body_and_it_drains_everything():
+def test_one_tagged_a_wait_per_slot_and_it_starts_as_a_drain():
     scheduler = _scheduler()
-    waits = [em.source for em in _ops(scheduler._emitted)
-             if em.opType == "wait_gr" and not em.source.adjustVmcnt]
-    assert len(waits) == 1
-    assert waits[0].wait_gr_counts == WaitGRCounts()
-    # It leads the body, ahead of the first MFMA's other waits.
-    first = [em.opType for em in scheduler._emitted[0][0]]
-    assert "wait_gr" in first
+    for emitted in (scheduler._emitted, scheduler._nll_emitted):
+        for slot in emitted[0]:
+            waits = [em.source for em in slot if em.opType == "wait_gr" and em.source.dtvA]
+            assert len(waits) == 1
+            # The count is set on the final stream, so until then it is a full drain no pass may adjust.
+            assert waits[0].wait_gr_counts == WaitGRCounts()
+            assert not waits[0].adjustVmcnt
+            assert not waits[0].has_sync
+    # Nothing but the tagged waits is a non-adjusting wait, and the tag survives the NLL copy.
+    untagged = [em.source for em in _ops(scheduler._emitted)
+                if em.opType == "wait_gr" and not em.source.adjustVmcnt and not em.source.dtvA]
+    assert not untagged
+
+
+def test_tagged_wait_emits_a_tagged_drain_and_survives_a_copy():
+    import copy
+    scheduler = _scheduler()
+    source = next(em.source for em in _ops(scheduler._emitted)
+                  if em.opType == "wait_gr" and em.source.dtvA)
+    emitter = SimpleNamespace(config=SimpleNamespace(dtvTensors=("A",)),
+                              kernel={"enableTDMA": False, "enableTDMB": False})
+    (wait,) = InstructionEmitter.emit_wait_gr(emitter, source)
+    assert wait.isDtvA and wait.vlcnt == 0 and not wait.adjustVmcnt
+    copied = copy.deepcopy(wait)
+    assert copied.isDtvA and copied.vlcnt == 0
 
 
 def test_other_waits_still_count_b_and_scales():

@@ -729,8 +729,7 @@ class SchedulerConfig:
     def _assertDirectToVgprSupported(self, data_multi_du: bool):
         """Reject the schedule shapes direct-to-VGPR A has not been built for."""
         assert self.dtvTensors == ('A',), f"dtvTensors only supports A, got {self.dtvTensors}"
-        # TODO(M2): PGR2 (three register sets).
-        assert self.pgr == 1 and self.plr == 1, "direct-to-vgpr A requires pgr=1 and plr=1"
+        assert self.pgr in (1, 2) and self.plr == 1, "direct-to-vgpr A requires pgr=1 or 2 and plr=1"
         assert self.numPartitions == 1, "direct-to-vgpr A requires a single compute partition"
         assert not data_multi_du and not self.dualPeriodScale, \
             "direct-to-vgpr A requires a single DepthU and single-period scales"
@@ -1062,6 +1061,9 @@ class WaitGROp(BaseOp):
     force_drain: bool = False
     # Half (0 or 1) whose opening wait this is in a half-disjoint body.
     halfOpener: Optional[int] = None
+    # Wait of a direct-to-VGPR A operand.  Its count is set on the final scheduled stream
+    # (SubtileVmcntWait), so every pass before that sees a full drain.
+    dtvA: bool = False
     # Wait for only a prefix of the issued loads: the emitter adds trailingLoads
     # (younger vmem loads issued after the last prefetch load) to the count.
     progressive: bool = False
@@ -3742,10 +3744,6 @@ class LogicalScheduler:
           - LR depending on GRs   → single wait_gr_sync with per-tensor inflight counts
         """
 
-        # All direct-to-VGPR loads of a body come from the body before it, so one
-        # vmcnt(0) ahead of the body's first reader retires every operand tile.
-        # TODO(M2): count the loads that may stay in flight instead of draining.
-        dtv_drained = False
         for pi, slots in enumerate(self._partitions):
             for slot in slots:
                 # ── MFMA ──
@@ -3758,11 +3756,12 @@ class LogicalScheduler:
                     has_dtv_dep = any(
                         isinstance(d.ref, GRPlacement) and d.ref.tensor in self.config.dtvTensors
                         for d in same + cross)
-                    # A wait_gr links to what follows it, so it leads the chain, ahead of the wait_lr.
-                    if has_dtv_dep and not dtv_drained:
-                        dtv_drained = True
+                    # One wait per slot that reads the operand; SubtileVmcntWait counts it on the
+                    # final stream.  A wait_gr links to what follows it, so it leads the chain,
+                    # ahead of the wait_lr.
+                    if has_dtv_dep:
                         slot.mfma.preOps.append(WaitGROp(wait_gr_counts=WaitGRCounts(),
-                                                         adjustVmcnt=False))
+                                                         adjustVmcnt=False, dtvA=True))
                     if has_lr_dep:
                         slot.mfma.preOps.append(WaitLROp(counted=self.config.lrLookahead >= 2))
 
@@ -5575,7 +5574,10 @@ class LogicalScheduler:
         dual period, no uniform epoch).
         """
         cfg = self.config
-        # TODO(M2): the progressive counts assume every operand arrives through a local read.
+        # Left off for a direct-to-VGPR operand: the loop's counted B and scale waits are sized on the
+        # logical issue order, which the pre-loop's loop-order loads would have to reproduce after the
+        # scheduler interleaves them, and no check sees the pre-loop's loads.  The A waits are exact
+        # regardless, as they are counted on the final pre-loop stream.
         return (cfg.progressiveFirstWait and cfg.pgr == 1 and cfg.hasScale
                 and not cfg.dtvTensors
                 and not self._is_multi_du() and cfg.numPartitions == 1
@@ -5766,6 +5768,8 @@ class LogicalScheduler:
                             subIterK_slot=k,
                             partition=pi,
                             unrollId=uid,
+                            vgpr_tile_map=(self._dtv_load_tile_maps(tensor, mt, tr)
+                                           if tensor in cfg.dtvTensors else []),
                         ))
         if self.halfDisjoint:
             result = self._order_preloop_mt1_by_half(result)
@@ -9331,6 +9335,8 @@ class LogicalScheduler:
         self._dropExitDominatedLgkmWaits(module)
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
+        if self.config.dtvTensors:
+            self._resolveAndCheckDtvWaits(module)
         from .ScheduleChecks import (
             checkBarriersFollowLocalReadDrain, checkLocalReadsRetireBeforeMfmas,
             checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
@@ -9363,6 +9369,115 @@ class LogicalScheduler:
         self._fusedExitArms = {}
 
         return module
+
+    def _dtvRegions(self, module):
+        """{region name: [region modules]} of module, not descending into a region."""
+        from .InstructionPredicates import _isCodeModule
+        found = {}
+
+        def walk(container):
+            for item in container.items():
+                if not _isCodeModule(item):
+                    continue
+                name = getattr(item, "name", "")
+                if name in self._regionLabels:
+                    found.setdefault(name, []).append(item)
+                else:
+                    walk(item)
+
+        walk(module)
+        return found
+
+    def _dtvBodies(self, module):
+        """{region name: region module} for the regions the direct-to-VGPR waits are resolved in.
+
+        A region that is not one of them must carry no tagged wait, and each
+        resolved one must have been emitted once: a fused or duplicated arm
+        would run code this resolver and its checks have not seen.
+        """
+        from .SubtileVmcntWait import isDtvWait, isRegionBody, flattenBody
+        bodies = {}
+        for name, regions in self._dtvRegions(module).items():
+            if not isRegionBody(name):
+                if any(isDtvWait(inst) for region in regions for inst in flattenBody(region)):
+                    raise RuntimeError(f"{name}: a direct-to-vgpr A wait in a region with no wait resolver")
+                continue
+            if len(regions) != 1:
+                raise RuntimeError(f"{name}: emitted {len(regions)} times, the direct-to-vgpr waits expect one")
+            bodies[name] = regions[0]
+        missing = [name for name in self._dtvRequiredRegions() if name not in bodies]
+        if missing:
+            raise RuntimeError(f"direct-to-vgpr waits expect the regions {missing}, which were not emitted")
+        return bodies
+
+    def _dtvRequiredRegions(self):
+        uf, pgr = self.unroll_factor, self.config.pgr
+        kinds = ("MAINLOOP", "NGLL", "NLL") if pgr >= 2 else ("MAINLOOP", "NLL")
+        return ["PRELOOP"] + [f"{kind}_C{c}" for kind in kinds for c in range(uf)]
+
+    def _dtvPaths(self, bodies):
+        """Run-ordered (name, module) paths through the regions of a direct-to-VGPR kernel.
+
+        Unlike _exitPaths this also covers PGR 1, where an exit runs no NGLL,
+        and the paths that leave the preloop.  The loop is walked twice so its
+        back edge counts.  bodies also holds the preloop segments a skip enters
+        through (SubtileVmcntWait.preloopSkipSegments), which stop at the branch.
+        """
+        uf, pgr = self.unroll_factor, self.config.pgr
+        mains = [f"MAINLOOP_C{c}" for c in range(uf)]
+        nllEntry, ngllEntry = ("PRELOOP@NLL", "PRELOOP@NGLL") if pgr >= 2 else ("PRELOOP", "PRELOOP")
+
+        def named(*names):
+            return [(name, bodies[name]) for name in names]
+
+        def exits(c):
+            return ([f"NGLL_C{c}"] if pgr >= 2 else []) + [f"NLL_C{c}"]
+
+        paths = [named("PRELOOP", *mains, *mains)]
+        for c in range(uf):
+            paths.append(named(*mains, *mains, *mains[:c + 1], *exits(c)))
+            paths.append(named("PRELOOP", *mains[:c + 1], *exits(c)))
+            if (c + pgr) % uf == 0:
+                paths.append(named(nllEntry, f"NLL_C{c}"))
+        if pgr >= 2:
+            paths.append(named(ngllEntry, *exits(uf - 1)))
+        return paths
+
+    def _resolveAndCheckDtvWaits(self, module):
+        """Count the A waits on the final stream, then hold the stream to them.
+
+        The counts come from SubtileVmcntWait; the checks simulate the counter
+        on their own and share none of its counting.
+        """
+        from .SubtileVmcntWait import (
+            assignExactDtvWaits, bodyPredecessors, flattenBody, preloopSkipSegments, truncateAfterBranch)
+        from .ScheduleChecks import (
+            _BodySequence, checkDirectToVgprLoadsRetireBeforeUse, checkDirectToVgprReuseGap)
+        regions = self._dtvBodies(module)
+        flat = {name: flattenBody(region) for name, region in regions.items()}
+        segments = {name: truncateAfterBranch(flat["PRELOOP"], label)
+                    for name, label in preloopSkipSegments(self.config.pgr).items()}
+        aRegisters = frozenset(index for tile in self.vgprTilesA for index in tile.regList.indices)
+        assignExactDtvWaits({**flat, **segments}, bodyPredecessors(self.unroll_factor, self.config.pgr),
+                            aRegisters, resolved=flat.keys())
+        paths = self._dtvPaths({**regions, **{name: _BodySequence(name, body)
+                                              for name, body in segments.items()}})
+        for path in paths:
+            if not checkDirectToVgprLoadsRetireBeforeUse(path, aRegisters):
+                raise RuntimeError("the direct-to-vgpr retire check found no A MFMA")
+            if not checkDirectToVgprReuseGap(path, aRegisters, DTV_MIN_MFMA_GAP):
+                raise RuntimeError("the direct-to-vgpr reuse-gap check found no A load")
+        self._checkDtvLdsReads(regions, paths)
+
+    def _checkDtvLdsReads(self, regions, paths):
+        """B and the scales share vmcnt with the A loads, so their waits have to count them."""
+        from .ScheduleChecks import checkMainLoopLdsReads
+        mains = [(f"MAINLOOP_C{c}", regions[f"MAINLOOP_C{c}"]) for c in range(self.unroll_factor)]
+        if not checkMainLoopLdsReads(mains, self._mainLoopOrigins):
+            raise RuntimeError("the main-loop LDS read check found no tagged read")
+        for path in paths:
+            if not path[0][0].startswith("PRELOOP"):
+                checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1)
 
     @staticmethod
     def _isExitBody(label) -> bool:

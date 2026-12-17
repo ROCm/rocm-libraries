@@ -21,7 +21,7 @@ _SWIZZLE = "UseSubtileImpl=1 DirectToVgprA requires SwizzleTensorA"
 _MI = "UseSubtileImpl=1 DirectToVgprA requires the 16x16x128 matrix instruction"
 _DU256 = "UseSubtileImpl=1 DirectToVgprA requires DepthU 256"
 _MULTI_DU = "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration"
-_PGR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1"
+_PGR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1 or 2"
 _PLR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1"
 _DUAL_PERIOD = "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
 _PAP = "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
@@ -72,7 +72,6 @@ _REFUSALS = {
     "depthu-128": (dict(DepthU=128), _DU256),
     "depthu-512": (dict(DepthU=512), _DU256),
     "multi-du": (dict(multiDU=True), _MULTI_DU),
-    "pgr-2": (dict(PrefetchGlobalRead=2), _PGR),
     "pgr-3": (dict(PrefetchGlobalRead=3), _PGR),
     "plr-0": (dict(PrefetchLocalRead=0), _PLR),
     "plr-2": (dict(PrefetchLocalRead=2), _PLR),
@@ -120,7 +119,7 @@ def test_asem_multiple_of_depthu_is_accepted():
 def test_reasons_are_reported_in_a_fixed_order():
     # Each step fixes the leading fault; the next reason in the order must surface.
     args = dict(DirectToVgprB=True, ISA=(9, 4, 2), ProblemType=_problemType(MXBlockB=0, TransposeA=False),
-                MatrixInstK=64, DepthU=128, PrefetchGlobalRead=2, PrefetchLocalRead=0,
+                MatrixInstK=64, DepthU=128, PrefetchGlobalRead=3, PrefetchLocalRead=0,
                 PrefetchAcrossPersistent=1, MIWaveGroup=[3, 2], MIWaveTile=[3, 2], StreamK=3, LocalSplitU=2,
                 GlobalSplitU=2, AssertSummationElementMultiple=128, dualPeriod=True, multiDU=True)
     fixes = [
@@ -179,10 +178,21 @@ def test_accepted_configuration_is_valid(gp_gfx950, gfx950_iim, assembler, capsy
     assert sol["DirectToLds"]
 
 
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+@pytest.mark.parametrize("mi, macroTile", [
+    ([16, 16, 128, 1, 1, 2, 2, 4, 1], (128, 32)),
+    ([16, 16, 128, 1, 1, 2, 4, 4, 1], (128, 64)),
+], ids=["MT128x32", "MT128x64"])
+def test_larger_tiles_along_m_are_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, mi, macroTile):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, mi=mi)
+    assert sol["Valid"], out
+    assert (sol["MacroTile0"], sol["MacroTile1"]) == macroTile
+    assert sol["DirectToVgprA"] is True
+
+
 # Refusals of the gate that a full solution reaches (the rest is pinned by the cases above).
 _SOLUTION_REFUSALS = {
     "dtvb": (dict(DirectToVgprB=True), _DTVB),
-    "pgr-2": (dict(PrefetchGlobalRead=2), _PGR),
     "plr-0": (dict(PrefetchLocalRead=0), _PLR),
     "waves-n": (dict(mi=[16, 16, 128, 1, 1, 2, 2, 2, 2]), _WAVES_N),
     "odd-tile": (dict(mi=[16, 16, 128, 1, 1, 3, 2, 2, 1]), _EVEN_TILE),
@@ -213,3 +223,29 @@ def test_solution_without_direct_to_vgpr_a_is_unchanged(gp_gfx950, gfx950_iim, a
     assert sol["Valid"], out
     assert sol["DirectToLdsA"] and sol["DirectToLdsB"] and sol["DirectToLds"] == 1
     assert sol["DirectToVgprMXSA"] is False
+
+
+@pytest.mark.parametrize("pgr, accepted", [(0, False), (1, True), (2, True), (3, False)])
+def test_prefetch_global_read_truth_table(pgr, accepted):
+    refusal = _refusal(PrefetchGlobalRead=pgr)
+    assert (refusal is None) is accepted
+    if not accepted:
+        assert refusal.startswith(_PGR)
+
+
+@pytest.mark.parametrize("algorithm", ["MultipleBuffer", "SingleBuffer", "AtomicDest"])
+@pytest.mark.parametrize("pgr", [1, 2])
+def test_direct_to_vgpr_a_never_fuses_the_store(gp_gfx950, gfx950_iim, assembler, capsys, pgr, algorithm):
+    # The fused NGLL/NLL arms are not modelled by the DirectToVgprA vmcnt resolver.
+    sol, out = _solve(gfx950_iim, assembler, capsys, PrefetchGlobalRead=pgr, GlobalSplitUAlgorithm=algorithm,
+                      AssertFree0ElementMultiple=16)
+    assert sol["Valid"], out
+    assert sol["PostLoopStoreInNll"] is False
+
+
+@pytest.mark.parametrize("algorithm", ["SingleBuffer", "AtomicDest"])
+def test_other_subtile_kernels_still_fuse_the_store_at_pgr2(gp_gfx950, gfx950_iim, assembler, capsys, algorithm):
+    sol, out = _solve(gfx950_iim, assembler, capsys, DirectToVgprA=False, PrefetchGlobalRead=2,
+                      GlobalSplitUAlgorithm=algorithm, AssertFree0ElementMultiple=16)
+    assert sol["Valid"], out
+    assert sol["PostLoopStoreInNll"] is True

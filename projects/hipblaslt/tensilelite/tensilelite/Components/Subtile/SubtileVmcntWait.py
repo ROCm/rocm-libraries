@@ -1,0 +1,204 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Exact vmcnt waits for a direct-to-VGPR operand.
+
+The A operand of a DirectToVgprA kernel is filled by plain buffer loads into the
+registers its MFMAs read, so the wait ahead of an MFMA has to retire exactly the
+loads that fill those registers and no more.  The loads share one in-order vmcnt
+counter with the B and scale loads that go to LDS, and the scheduler interleaves
+the loads of different tensors inside a slot, so the order that matters only
+exists on the final instruction stream.  The logical schedule therefore tags
+each A wait (SWaitCntEx.isDtvA) with a full drain, and this module replaces the
+drain with the count that covers the MFMAs behind it.
+
+vmcnt(N) guarantees that a load followed by at most N later loads has retired.
+The count of a wait is the fewest loads issued after the latest producer of the
+registers its MFMAs read, over every path that can reach the wait.  Only loads
+are counted: a store in flight makes the real count larger, which keeps more
+ops in flight than assumed on the producer's side but never fewer, whereas
+counting an op that is not issued would be a race.
+"""
+
+import re
+from typing import Collection, Dict, List, Tuple
+
+from rocisa.code import Label
+from .InstructionPredicates import _bodyLeaves, _isBufferLoad, _isMfma, _isWaitCnt
+from .SubtileLgkmWait import _vgprIndices
+
+# vmcnt has six bits; vmcnt(63) never stalls on fewer than 64 ops, which no wave can have in flight.
+MAX_VMCNT = 63
+
+_REGION_NAME = re.compile(r"^(PRELOOP|MAINLOOP_C\d+|NGLL_C\d+|NLL_C\d+)$")
+
+
+def isRegionBody(name: str) -> bool:
+  """Whether name is a region the direct-to-VGPR waits are resolved in."""
+  return _REGION_NAME.match(name) is not None
+
+
+def isDtvWait(inst) -> bool:
+  return _isWaitCnt(inst) and getattr(inst, "isDtvA", False)
+
+
+def flattenBody(module) -> list:
+  """The instructions of a region module in order."""
+  return [inst for _container, inst in _bodyLeaves(module)]
+
+
+def preloopSkipSegments(pgr: int) -> Dict[str, str]:
+  """{segment name: label of the skip that ends it} of the preloop, by the region a skip enters.
+
+  From PGR 2 the preloop issues the loads of the first macro tile, skips to the
+  NLL when the loop runs once, issues the second tile's loads and skips to the
+  NGLL when it runs twice.  A path that takes a skip stops there, so the loads
+  behind the branch are not issued and must not be counted.
+  """
+  if pgr < 2:
+    return {}
+  return {"PRELOOP@NLL": "SkipToNLL", "PRELOOP@NGLL": "SkipToNGLL"}
+
+
+def truncateAfterBranch(body: list, labelName: str) -> list:
+  """The instructions of body up to and including its one branch to label_<labelName>."""
+  target = Label(labelName, "").getLabelName()
+  hits = [i for i, inst in enumerate(body) if "Branch" in type(inst).__name__
+          and getattr(inst, "labelName", None) == target]
+  if len(hits) != 1:
+    raise RuntimeError(f"expected one branch to {target} in the region, found {len(hits)}")
+  return body[:hits[0] + 1]
+
+
+def bodyPredecessors(unrollFactor: int, pgr: int) -> Dict[str, List[str]]:
+  """The regions that can run right before each region.
+
+  Mirrors emitMainAndExitLoops: the preloop falls into copy 0 of the main loop
+  and may skip to the NGLL or NLL behind copy uf - 1 (the NLL at index 0 of the
+  unroll); copy c exits to NGLL_C{c} (PGR 2 and up) and to NLL_C{c}, which the
+  NGLL feeds when there is one.  PGR 3 has two NGLL bodies and is not modelled.
+  A skip enters through the part of the preloop up to its branch
+  (preloopSkipSegments).
+  """
+  assert pgr in (1, 2), "the vmcnt predecessor graph models PGR 1 and 2"
+  last = unrollFactor - 1
+  nllEntry, ngllEntry = ("PRELOOP@NLL", "PRELOOP@NGLL") if pgr >= 2 else ("PRELOOP", "PRELOOP")
+  preds = {"PRELOOP": []}
+  for segment in preloopSkipSegments(pgr):
+    preds[segment] = []
+  for c in range(unrollFactor):
+    preds[f"MAINLOOP_C{c}"] = [f"MAINLOOP_C{(c - 1) % unrollFactor}"] + (["PRELOOP"] if c == 0 else [])
+    nllFrom = f"MAINLOOP_C{c}"
+    if pgr >= 2:
+      preds[f"NGLL_C{c}"] = [f"MAINLOOP_C{c}"] + ([ngllEntry] if c == last else [])
+      nllFrom = f"NGLL_C{c}"
+    preds[f"NLL_C{c}"] = [nllFrom] + ([nllEntry] if (c + pgr) % unrollFactor == 0 else [])
+  return preds
+
+
+def _loadWrites(inst) -> frozenset:
+  """VGPRs a buffer load writes; a load to LDS writes none."""
+  params = inst.getParams()
+  indices = _vgprIndices(params[0] if params else None)
+  if indices is None:
+    raise RuntimeError(f"a buffer load writes a named vgpr, its index is unknown: {inst}")
+  return frozenset(indices)
+
+
+def _mfmaSourceA(inst, aRegisters: frozenset) -> frozenset:
+  """The registers of the direct-to-VGPR operand an MFMA reads as A."""
+  indices = _vgprIndices(getattr(inst, "a", None))
+  if indices is None:
+    raise RuntimeError(f"an MFMA reads a named vgpr as A, its index is unknown: {inst}")
+  return frozenset(indices) & aRegisters
+
+
+def _waitedRegisters(body: list, position: int, aRegisters: frozenset) -> frozenset:
+  """The A registers of the MFMAs behind the wait at position, up to the next tagged wait."""
+  regs = set()
+  for inst in body[position + 1:]:
+    if isDtvWait(inst):
+      break
+    if _isMfma(inst):
+      regs |= _mfmaSourceA(inst, aRegisters)
+  return frozenset(regs)
+
+
+def _checkCovered(name: str, body: list, aRegisters: frozenset):
+  """Every MFMA that reads A has a tagged wait ahead of it in the body."""
+  waited = False
+  for inst in body:
+    waited = waited or isDtvWait(inst)
+    if _isMfma(inst) and not waited and _mfmaSourceA(inst, aRegisters):
+      raise RuntimeError(f"{name}: an MFMA reads A with no direct-to-vgpr wait ahead of it in the body")
+
+
+def _checkStraightLine(name: str, body: list):
+  # A label inside a walked stretch is a join point, so a branch may skip loads this module would count.
+  if any(isinstance(inst, Label) for inst in body):
+    raise RuntimeError(f"{name}: a label inside the region, the load count past it is not exact")
+
+
+def _fewestBehindProducers(bodies, predecessors, name, end, pending, fewest, passed, depth, wait):
+  """Fewest loads behind the latest producer of every register in pending, walking back from body[end].
+
+  Raises when a path leaves a register with no producer, which a wait counting
+  it would otherwise silently ignore.
+  """
+  body = bodies[name]
+  _checkStraightLine(name, body[:end])
+  pending = set(pending)
+  for inst in reversed(body[:end]):
+    if not _isBufferLoad(inst):
+      continue
+    hit = pending & _loadWrites(inst)
+    if hit:
+      pending -= hit
+      fewest = passed if fewest is None else min(fewest, passed)
+    passed += 1
+    if not pending:
+      return fewest
+  if depth == 0 or not predecessors[name]:
+    raise RuntimeError(f"{wait}: no load writes v{sorted(pending)} on a path to it")
+  return min(
+      _fewestBehindProducers(bodies, predecessors, pred, len(bodies[pred]), pending, fewest, passed,
+                             depth - 1, wait)
+      for pred in predecessors[name])
+
+
+def assignExactDtvWaits(bodies: Dict[str, list], predecessors: Dict[str, List[str]],
+                        aRegisters: frozenset, resolved: Collection[str]) -> List[Tuple[str, int, int]]:
+  """Give every tagged A wait the vmcnt that retires the loads of the registers behind it.
+
+  bodies: region name -> its instructions in order (flattenBody).
+  predecessors: region name -> the regions that can run right before it.
+  aRegisters: the VGPRs of the A operand tiles; only an MFMA reading them is waited for.
+  resolved: the regions whose waits are set; the others (the preloop segments)
+  only take part in the walk back, since their waits are the preloop's own.
+
+  Returns the (region, index, count) of every wait it set.  A tagged wait in a
+  region that is not in bodies, one with no MFMA reading A behind it, and a
+  register no load on some path writes are generation errors, as is an MFMA
+  with no tagged wait ahead of it in its body.
+  """
+  assigned = []
+  for name, body in bodies.items():
+    if name not in resolved:
+      continue
+    _checkCovered(name, body, aRegisters)
+    for position, inst in enumerate(body):
+      if not isDtvWait(inst):
+        continue
+      where = f"{name}[{position}]"
+      if name not in predecessors:
+        raise RuntimeError(f"{where}: a direct-to-vgpr wait in a region with no predecessor graph")
+      registers = _waitedRegisters(body, position, aRegisters)
+      if not registers:
+        raise RuntimeError(f"{where}: no MFMA reads A behind the direct-to-vgpr wait")
+      fewest = _fewestBehindProducers(bodies, predecessors, name, position, registers, None, 0,
+                                      len(predecessors), where)
+      count = min(fewest, MAX_VMCNT)
+      inst.vlcnt = count
+      inst.comment = f"Wait GR (direct-to-vgpr A): {count} loads may stay in flight"
+      assigned.append((name, position, count))
+  return assigned

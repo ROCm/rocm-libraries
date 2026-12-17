@@ -433,3 +433,94 @@ def checkBarriersFollowLocalReadDrain(bodies):
                             + " local reads in flight")
                 bound = _lgkmInFlightAfter(bound, inst)
     return checked
+
+
+def _vgprSpanIndices(span):
+    """The VGPR indices of a register span, empty for anything but a concrete VGPR."""
+    if span is None or span[0] != "v" or not isinstance(span[1], int):
+        return frozenset()
+    return frozenset(range(span[1], span[1] + span[2]))
+
+
+def _vgprsTouched(inst, roles=("dst", "src")):
+    """Concrete VGPR indices inst names in one of roles."""
+    regs = set()
+    for role, span in _instructionRegisterSpans(inst):
+        if role in roles:
+            regs |= _vgprSpanIndices(span)
+    return regs
+
+
+def _aLoadRegisters(inst, aRegisters):
+    """The VGPRs a buffer load writes when it fills the direct-to-VGPR operand, else empty."""
+    if not _isBufferLoad(inst):
+        return frozenset()
+    # A buffer load names its destination first; one that fills LDS has none.
+    params = inst.getParams()
+    written = _vgprSpanIndices(_registerSpan(params[0] if params else None))
+    return written if written & aRegisters else frozenset()
+
+
+def checkDirectToVgprLoadsRetireBeforeUse(bodies, aRegisters):
+    """Raise unless every direct-to-VGPR A load has retired before anything touches its registers.
+
+    bodies are (name, module) in run order.  The VMEM loads in flight are kept
+    oldest first: the A loads with the registers they fill, every other load as
+    a placeholder.  Loads retire in order, so a wait for N keeps the last N.  A
+    wait that does not count VMEM ops retires nothing.  Stores are not tracked,
+    which keeps more loads in flight than there are and so only makes the check
+    stricter.  An MFMA that reads a register an in-flight A load fills, and any
+    other instruction that reads or writes one, including a later A load into
+    it or a store that reuses the set, takes whatever the register holds.
+
+    Returns the number of A-reading MFMAs checked.
+    """
+    inFlight, checked = [], 0
+    for name, body in bodies:
+        for _c, inst in _bodyLeaves(body):
+            if _isComment(inst):
+                continue
+            if _isWaitCnt(inst):
+                count = _vmCount(inst)
+                if count is not None:
+                    inFlight = inFlight[-count:] if count else []
+                continue
+            touched = _vgprsTouched(inst)
+            for load in inFlight:
+                if load is not None and load & touched:
+                    raise RuntimeError(
+                        f"{name}: v{sorted(load & touched)[0]} is used by "
+                        f"'{_codeText(inst)}' while the A load that fills it has not retired")
+            if _isMfma(inst) and touched & aRegisters:
+                checked += 1
+            if _isBufferLoad(inst):
+                inFlight.append(_aLoadRegisters(inst, aRegisters) or None)
+    return checked
+
+
+def checkDirectToVgprReuseGap(bodies, aRegisters, minGap):
+    """Raise unless every A load issues at least minGap MFMAs after the last MFMA reading its registers.
+
+    bodies are (name, module) in run order.  A load whose registers no earlier
+    MFMA of the walked sequence reads is not held to a gap.
+
+    Returns the number of A loads checked.
+    """
+    lastRead, issued, checked = {}, 0, 0
+    for name, body in bodies:
+        for _c, inst in _bodyLeaves(body):
+            if _isMfma(inst):
+                issued += 1
+                for reg in _vgprsTouched(inst, ("src",)):
+                    lastRead[reg] = issued
+                continue
+            filled = _aLoadRegisters(inst, aRegisters)
+            if not filled:
+                continue
+            checked += 1
+            for reg in sorted(filled):
+                if reg in lastRead and issued - lastRead[reg] < minGap:
+                    raise RuntimeError(
+                        f"{name}: an A load into v{reg} issues {issued - lastRead[reg]} MFMAs after "
+                        f"the last one reading it, below {minGap}")
+    return checked

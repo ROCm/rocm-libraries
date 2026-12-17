@@ -1249,7 +1249,7 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
     """Why a subtile solution cannot load A directly into VGPRs (DirectToVgprA), or None.
 
     Only the subset the emitters implement is accepted: pre-shuffled MXFP8 A on gfx950, TN, MI 16x16x128,
-    DepthU 256 as a single DepthU per K iteration, PrefetchGlobalRead and PrefetchLocalRead of 1, one
+    DepthU 256 as a single DepthU per K iteration, PrefetchGlobalRead of 1 or 2, PrefetchLocalRead of 1, one
     even-width MIWaveTile[0] with a power-of-two number of M waves and none along N, no K tail and no
     StreamK, LocalSplitU, GlobalSplitU or persistent kernel. B and the scales never load directly into
     VGPRs. Everything else is refused with its own reason rather than accepted and ignored.
@@ -1274,8 +1274,8 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
         return "UseSubtileImpl=1 DirectToVgprA requires DepthU 256"
     if multiDU:
         return "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration (no multi-DU)"
-    if state["PrefetchGlobalRead"] != 1:
-        return "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1"
+    if state["PrefetchGlobalRead"] not in (1, 2):
+        return "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1 or 2"
     if state["PrefetchLocalRead"] != 1:
         return "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1"
     if dualPeriodMXFP8:
@@ -3475,6 +3475,12 @@ class Solution(collections.abc.Mapping):
       # without extracting terminal MFMAs.
       if structuralFail or registerFail or resultFail:
         state["PostLoopStoreInNll"] = False
+
+    # The fused arms (NGLL _INIT, NLL _FUSED and their plain twins) are not modelled by the
+    # DirectToVgprA vmcnt resolver, so a DirectToVgprA subtile kernel keeps the plain epilogue.
+    # A later milestone may lift this.
+    if state.get("UseSubtileImpl") and state.get("DirectToVgprA"):
+      state["PostLoopStoreInNll"] = False
 
     # PLSIN fuses the D store into the No-Load Loop, so it needs a structural NLL
     # (PGR >= 1). Defensive re-check.

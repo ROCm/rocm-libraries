@@ -53,6 +53,11 @@ def dtvLoadsPerAtom(kernel, tileInfo) -> int:
   return dtvLoadsPerTile(_mmaTileBytes(tileInfo), kernel["WavefrontSize"])
 
 
+def dtvLoadsPerDepthU(kernel, tileInfo, numSubIterK: int) -> int:
+  """Buffer loads one wave issues for the whole A operand of one DepthU."""
+  return int(tileInfo.localMMATileGrid[0]) * numSubIterK * dtvLoadsPerAtom(kernel, tileInfo)
+
+
 def dtvLoadImmediates(subIterK: int, mmaTileBytes: int, wavefrontSize: int) -> List[int]:
   """Buffer-load immediates of one A tile at K window subIterK, in register order."""
   base = subIterK * mmaTileBytes

@@ -17,7 +17,7 @@ from .SubtileGREmit import (
 from .SubtileLREmit import (
     emitSingleDsRead, localReadLDSBufferSwap,
 )
-from .SubtileDTVEmit import dtvLoadsPerAtom, emitDtvLoads
+from .SubtileDTVEmit import dtvLoadsPerAtom, dtvLoadsPerDepthU, emitDtvLoads
 from .SubtileScaleEmit import (
     emitScaleDsRead, globalReadDoScaleSubtile, globalReadScalePtrUpdates, scaleLdsReadBytes, scaleOpSel,
     scalePhaseShiftBits, SCALE_SUBTILES_PER_GROUP, OddScaleSchemeError, scaleFixIsIdentity,
@@ -39,11 +39,14 @@ class SWaitCntEx(SWaitCnt):
 
     isWaitGr is a typed marker the instruction scheduler uses to identify the
     wait_gr SWaitCnt (instead of substring-matching the instruction comment).
+    dtvA marks the wait of a direct-to-VGPR A operand: its count is resolved on
+    the final instruction stream (SubtileVmcntWait).
     """
-    def __init__(self, adjustVmcnt=True, isWaitGr=True, **kwargs):
+    def __init__(self, adjustVmcnt=True, isWaitGr=True, dtvA=False, **kwargs):
         super().__init__(**kwargs)
         self._adjustVmcnt = adjustVmcnt
         self._isWaitGr = isWaitGr
+        self._dtvA = dtvA
 
     @property
     def adjustVmcnt(self):
@@ -53,10 +56,15 @@ class SWaitCntEx(SWaitCnt):
     def isWaitGr(self):
         return self._isWaitGr
 
+    @property
+    def isDtvA(self):
+        return self._dtvA
+
     def __deepcopy__(self, memo):
         return SWaitCntEx(
             adjustVmcnt=self._adjustVmcnt,
             isWaitGr=self._isWaitGr,
+            dtvA=self._dtvA,
             vlcnt=self.vlcnt, vscnt=self.vscnt,
             dscnt=self.dscnt, kmcnt=self.kmcnt,
             comment=self.comment)
@@ -540,6 +548,11 @@ class InstructionEmitter:
         if counts is None:
             return []
 
+        if getattr(source, 'dtvA', False):
+            # A placeholder drain: SubtileVmcntWait counts it on the final instruction stream.
+            return [SWaitCntEx(vlcnt=0, vscnt=-1, adjustVmcnt=False, dtvA=True,
+                               comment="Wait GR (direct-to-vgpr A): counted once scheduled")]
+
         # force_drain means "wait for every outstanding global read to retire"
         # (full vmcnt(0) drain); the per-tensor counts are kept only for the
         # diagnostic comment. See WaitGROp.force_drain in LogicalScheduler.py.
@@ -572,7 +585,9 @@ class InstructionEmitter:
             sb_info = self.tileInfoMap.get('SB')
             def _to_loads(n, ratio):
                 return math.ceil(n / ratio) if (n and ratio) else 0
-            nA  = _to_loads(counts.A,  self.tileInfoA.loadRatioGR)
+            # A direct-to-VGPR atom is a fixed number of loads, not a fraction of a subtile.
+            nA  = (counts.A * grMap['A'] if 'A' in self.config.dtvTensors
+                   else _to_loads(counts.A,  self.tileInfoA.loadRatioGR))
             nB  = _to_loads(counts.B,  self.tileInfoB.loadRatioGR)
             nSA = _to_loads(counts.SA, sa_info.loadRatioGR) if sa_info else 0
             nSB = _to_loads(counts.SB, sb_info.loadRatioGR) if sb_info else 0
@@ -588,7 +603,9 @@ class InstructionEmitter:
             # Avoids the grMap formula which miscounts when loadRatioGR >= 1.
             sa_info = self.tileInfoMap.get('SA')
             sb_info = self.tileInfoMap.get('SB')
-            nA  = self.tileInfoA.numGRTotal
+            # numGRTotal describes the LDS path, which a direct-to-VGPR A does not take.
+            nA  = (dtvLoadsPerDepthU(self.kernel, self.tileInfoA, self.config.numSubIterK)
+                   if 'A' in self.config.dtvTensors else self.tileInfoA.numGRTotal)
             nB  = self.tileInfoB.numGRTotal
             nSA = sa_info.numGRTotal if sa_info else 0
             nSB = sb_info.numGRTotal if sb_info else 0

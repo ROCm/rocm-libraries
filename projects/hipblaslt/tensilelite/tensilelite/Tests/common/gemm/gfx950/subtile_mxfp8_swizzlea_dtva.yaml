@@ -2,8 +2,13 @@
 # SPDX-License-Identifier: MIT
 
 # Pre-shuffled MXFP8 A loaded directly into VGPRs (DirectToVgprA, gfx950, UseSubtileImpl).
-# Scope of this file: MXFP8 E4M3 TN, SwizzleTensorA, MI 16x16x128, MT64x32x256 (MIWaveTile 2x2, MIWaveGroup 2x1),
-# DepthU 256 as one DepthU per iteration, PGR1, PLR1, StreamK 0, no K tail (AssertSummationElementMultiple 256).
+# Scope of this file: MXFP8 E4M3 TN, SwizzleTensorA, MI 16x16x128, three macro tiles (MT64x32 = MIWaveTile 2x2 with
+# MIWaveGroup 2x1, MT128x32 = 2x2 with 4x1, MT128x64 = 2x4 with 4x1), DepthU 256 as one DepthU per iteration, PGR1
+# and PGR2 (PGR2 unrolls to 3 loop bodies; K of 1 to 15 DepthU covers the preloop skips and every loop exit), PLR1,
+# StreamK 0, no K tail (AssertSummationElementMultiple 256). Both GlobalSplitUAlgorithm MultipleBuffer and
+# SingleBuffer are built: the latter would otherwise fuse the D store (PostLoopStoreInNll), which DirectToVgprA
+# forces off.
+# The A waits are counted on the final instruction stream (vmcnt of the loads behind the producer), not drained.
 # A has no LDS region and no ds_read; B and both MX scale tensors stay direct-to-LDS. Both A scale layouts are covered:
 # MXBlockA 32 (per-row block scales, mode 1001) and MXBlockA [32, 32] (32x32 block scales, mode 1020).
 # Restrictions (as in subtile_mxfp8_swizzlea.yaml): M is a multiple of 16 (the pre-shuffled block height) and K a
@@ -57,8 +62,11 @@ BenchmarkProblems:
       ForkParameters:
         - MatrixInstruction:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
-        - PrefetchGlobalRead: [1]
+          - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
+          - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
+        - PrefetchGlobalRead: [1, 2]
         - PrefetchLocalRead: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, SingleBuffer]
         - DepthU: [256]
         - AssertSummationElementMultiple: [256]
         - AssertFree0ElementMultiple: [16]
@@ -77,6 +85,9 @@ BenchmarkProblems:
           - Exact: [64, 32, 1, 512]
           - Exact: [64, 32, 1, 768]
           - Exact: [64, 32, 1, 1024]
+          - Exact: [64, 32, 1, 1536]
+          - Exact: [64, 32, 1, 2048]
+          - Exact: [64, 32, 1, 3840]
           - Exact: [128, 64, 1, 5120]
           - Exact: [192, 96, 1, 1280]
           # M not a multiple of the macro tile or of 32.
@@ -111,8 +122,11 @@ BenchmarkProblems:
       ForkParameters:
         - MatrixInstruction:
           - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
-        - PrefetchGlobalRead: [1]
+          - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
+          - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
+        - PrefetchGlobalRead: [1, 2]
         - PrefetchLocalRead: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, SingleBuffer]
         - DepthU: [256]
         - AssertSummationElementMultiple: [256]
         - AssertFree0ElementMultiple: [16]
@@ -131,6 +145,9 @@ BenchmarkProblems:
           - Exact: [64, 32, 1, 512]
           - Exact: [64, 32, 1, 768]
           - Exact: [64, 32, 1, 1024]
+          - Exact: [64, 32, 1, 1536]
+          - Exact: [64, 32, 1, 2048]
+          - Exact: [64, 32, 1, 3840]
           - Exact: [128, 64, 1, 5120]
           - Exact: [192, 96, 1, 1280]
           # M not a multiple of the macro tile or of 32.
