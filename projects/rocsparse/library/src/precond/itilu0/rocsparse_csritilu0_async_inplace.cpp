@@ -156,11 +156,13 @@ namespace rocsparse
                 sum += diag;
             }
 
+            // A non-finite entry makes the residual infinite, not ignored.
             absum = std::abs(sum);
-            if(!std::isinf(absum) && !std::isnan(absum))
+            if(std::isinf(absum) || std::isnan(absum))
             {
-                *nrm_ = (*nrm_ > absum) ? *nrm_ : absum;
+                absum = std::numeric_limits<floating_data_t<T>>::infinity();
             }
+            *nrm_ = (*nrm_ > absum) ? *nrm_ : absum;
         }
 
         absum = std::abs(val);
@@ -565,6 +567,8 @@ namespace rocsparse
             const bool  verbose = (options_ & rocsparse_itilu0_option_verbose) > 0;
             const bool  stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
+            const bool log_nrm_residual
+                = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool convergence_history
                 = (options_ & rocsparse_itilu0_option_convergence_history) > 0;
             const bool use_coo_format = (options_ & rocsparse_itilu0_option_coo_format) > 0;
@@ -585,7 +589,8 @@ namespace rocsparse
             floating_data_t<T>* p_nrm_matrix   = setup.info.nrm_matrix;
             floating_data_t<T>* p_nrm_residual = setup.info.nrm_residual;
             J*                  p_iter         = setup.info.iter;
-            floating_data_t<T>* log_mxresidual = setup.log_mxresidual;
+            floating_data_t<T>* log_mxresidual
+                = (log_nrm_residual) ? setup.log_mxresidual : nullptr;
 
             RETURN_IF_ROCSPARSE_ERROR(
                 rocsparse::nrminf<BLOCKSIZE>(handle_, nnz_, val_, p_nrm_matrix, nullptr, false));
@@ -594,6 +599,7 @@ namespace rocsparse
             //
             floating_data_t<T> nrm_residual_previous = static_cast<floating_data_t<T>>(0);
             bool               converged             = false;
+            bool               residual_overflow     = false;
             for(J iter = 0; iter < nmaxiter; ++iter)
             {
 
@@ -688,7 +694,7 @@ namespace rocsparse
                         p_nrm_residual,
                         p_nrm_matrix);
                 }
-                if(convergence_history)
+                if(convergence_history && log_nrm_residual)
                 {
                     //
                     // Log history of residual.
@@ -721,17 +727,9 @@ namespace rocsparse
                 if(stopping_criteria)
                 {
 
-                    if(std::isinf(nrm_residual))
-                    {
-
-                        nmaxiter_[0] = iter + 1;
-                        converged    = false;
-
-                        RETURN_IF_HIP_ERROR(rocsparse::on_device(p_iter, nmaxiter_, stream));
-
-                        RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
-                    }
-                    else
+                    // An infinite residual can be transient: only the last sweep's is a breakdown.
+                    residual_overflow = std::isinf(nrm_residual);
+                    if(!residual_overflow)
                     {
                         if((nrm_residual <= tol_))
                         {
@@ -765,7 +763,12 @@ namespace rocsparse
             }
             RETURN_IF_HIP_ERROR(
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
-
+            // The copy reads the caller's nmaxiter or a local: finish it before returning.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
+            if(residual_overflow)
+            {
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
+            }
             return rocsparse_status_success;
         }
     };
@@ -1252,18 +1255,7 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
 
             const bool compute_nrm_residual
                 = (options & rocsparse_itilu0_option_compute_nrm_residual) > 0;
-            const bool compute_nrm_corr
-                = (options & rocsparse_itilu0_option_compute_nrm_correction) > 0;
-
-            if(compute_nrm_corr)
-            {
-                RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(data_,
-                                                             convergence_info.log_mxcorr,
-                                                             sizeof(floating_data_t<T>) * niter,
-                                                             hipMemcpyDeviceToHost,
-                                                             handle_->stream));
-            }
-
+            // This driver never computes the correction norm: its entries are left untouched.
             if(compute_nrm_residual)
             {
                 RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(data_ + niter,
@@ -1272,9 +1264,8 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
                                                              hipMemcpyDeviceToHost,
                                                              handle_->stream));
             }
-            //
-            // No synchronization needed here.
-            //
+            // The query is blocking, also for pinned host output.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle_->stream));
             return rocsparse_status_success;
         }
 
@@ -1608,8 +1599,10 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
             // Compute expert routine.
             //
 
-            const bool compute_residual
-                = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
+            const bool compute_residual = (options_
+                                           & (rocsparse_itilu0_option_compute_nrm_residual
+                                              | rocsparse_itilu0_option_stopping_criteria))
+                                          > 0;
 
             if(compute_residual)
             {

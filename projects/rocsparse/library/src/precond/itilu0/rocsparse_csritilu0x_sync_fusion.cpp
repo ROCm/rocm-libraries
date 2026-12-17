@@ -841,9 +841,12 @@ struct rocsparse::csritilu0x_driver_t<deprecated_rocsparse_itilu0_alg_sync_split
                 = (options_ & rocsparse_itilu0_option_convergence_history) > 0;
             const bool compute_nrm_corr
                 = (options_ & rocsparse_itilu0_option_compute_nrm_correction) > 0;
-            const bool compute_nrm_residual
+            const bool log_nrm_residual
                 = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool verbose = (options_ & rocsparse_itilu0_option_verbose) > 0;
+            // The stopping criteria need a norm; default to the residual.
+            const bool compute_nrm_residual
+                = log_nrm_residual || (stopping_criteria && !compute_nrm_corr);
 
             const I nmaxiter      = nmaxiter_[0];
             void*   buffer        = buffer_;
@@ -872,7 +875,7 @@ struct rocsparse::csritilu0x_driver_t<deprecated_rocsparse_itilu0_alg_sync_split
             floating_data_t<T>* log_mxcorr
                 = (compute_nrm_corr) ? convergence_info.log_mxcorr : nullptr;
             floating_data_t<T>* log_mxresidual
-                = (compute_nrm_residual) ? convergence_info.log_mxresidual : nullptr;
+                = (log_nrm_residual) ? convergence_info.log_mxresidual : nullptr;
 
             if(compute_nrm_residual || compute_nrm_corr)
             {
@@ -1054,7 +1057,7 @@ struct rocsparse::csritilu0x_driver_t<deprecated_rocsparse_itilu0_alg_sync_split
                         }
                     }
 
-                    if(compute_nrm_residual)
+                    if(log_nrm_residual)
                     {
                         if(convergence_history)
                         {
