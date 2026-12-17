@@ -166,7 +166,7 @@ void mfma_inst(nb::module_ m_mfma)
         .def("getParams", &rocisa::MFMAInstruction::getParams)
         .def("getIssueLatency", &rocisa::MFMAInstruction::getIssueLatency)
         .def("__str__", &rocisa::MFMAInstruction::toString)
-        .def("__deepcopy__", &deepcopyInstruction<rocisa::MFMAInstruction>, nb::rv_policy::copy)
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::MFMAInstruction>)
         .def(nb::init<rocisa::InstType,
                       rocisa::InstType,
                       const std::vector<int>&,
@@ -200,7 +200,7 @@ void mfma_inst(nb::module_ m_mfma)
         .def("getParams", &rocisa::MFMAInstruction::getParams)
         .def("getIssueLatency", &rocisa::MFMAInstruction::getIssueLatency)
         .def("__str__", &rocisa::MFMAInstruction::toString)
-        .def("__deepcopy__", &deepcopyInstruction<rocisa::MFMAInstruction>, nb::rv_policy::copy);
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::MFMAInstruction>);
 
     nb::class_<rocisa::MXMFMAInstruction, rocisa::Instruction>(m_mfma, "MXMFMAInstruction")
         // The C++ constructor parameter order was reshuffled (mxScaleA/BType moved
@@ -260,7 +260,7 @@ void mfma_inst(nb::module_ m_mfma)
         .def("getParams", &rocisa::MXMFMAInstruction::getParams)
         .def("getIssueLatency", &rocisa::MXMFMAInstruction::getIssueLatency)
         .def("__str__", &rocisa::MXMFMAInstruction::toString)
-        .def("__deepcopy__", &deepcopyInstruction<rocisa::MXMFMAInstruction>, nb::rv_policy::copy)
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::MXMFMAInstruction>)
         .def(nb::init<rocisa::InstType,
                       rocisa::InstType,
                       const std::vector<int>&,
@@ -312,7 +312,7 @@ void mfma_inst(nb::module_ m_mfma)
         .def("getParams", &rocisa::MXMFMAInstruction::getParams)
         .def("getIssueLatency", &rocisa::MXMFMAInstruction::getIssueLatency)
         .def("__str__", &rocisa::MXMFMAInstruction::toString)
-        .def("__deepcopy__", &deepcopyInstruction<rocisa::MXMFMAInstruction>, nb::rv_policy::copy);
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::MXMFMAInstruction>);
 
     nb::class_<rocisa::SMFMAInstruction, rocisa::Instruction>(m_mfma, "SMFMAInstruction")
         .def(nb::init<rocisa::InstType,
@@ -342,5 +342,5 @@ void mfma_inst(nb::module_ m_mfma)
         .def("getParams", &rocisa::SMFMAInstruction::getParams)
         .def("getIssueLatency", &rocisa::SMFMAInstruction::getIssueLatency)
         .def("__str__", &rocisa::SMFMAInstruction::toString)
-        .def("__deepcopy__", &deepcopyInstruction<rocisa::SMFMAInstruction>, nb::rv_policy::copy);
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SMFMAInstruction>);
 }

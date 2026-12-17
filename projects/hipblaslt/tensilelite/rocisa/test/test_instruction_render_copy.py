@@ -18,7 +18,7 @@ import pytest
 
 from rocisa import instruction as I
 from rocisa.code import Module
-from rocisa.container import sgpr, vgpr
+from rocisa.container import Container, sgpr, vgpr
 from rocisa.enum import InstType
 
 pytestmark = pytest.mark.usefixtures("use_isa")
@@ -48,6 +48,14 @@ NOT_SWEPT = {
     "TensorStoreFromLds": "takes sgpr descriptor groups (see test_tdm_modifiers.py)",
     "GlobalPrefetchB8": "not supported on any ISA swept here",
 }
+
+
+def test_deepcopy_propagates_operand_clone_failure():
+    # A bare Container has no implementation of clone(). Its error must
+    # reach the caller even when constructing the copy in Python storage.
+    inst = I.VMovB32(dst=Container(), src=1)
+    with pytest.raises(RuntimeError, match="clone"):
+        copy.deepcopy(inst)
 
 
 def _swept_classes():

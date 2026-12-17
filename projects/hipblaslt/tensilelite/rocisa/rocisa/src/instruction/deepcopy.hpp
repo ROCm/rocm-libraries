@@ -3,14 +3,15 @@
 
 #pragma once
 
-#include <nanobind/nanobind.h>
+#include "../python_item_factory.hpp"
 
 namespace rocisa::detail
 {
-    // With rv_policy::copy, nanobind copy-constructs the result in Python storage.
+    // Copy inside the binding so nanobind translates exceptions from the copy constructor.
     template <typename T>
-    const T& deepcopyInstruction(const T& self, const nanobind::dict&)
+    typename PythonItemFactoryFor<T>::Result deepcopyInstruction(const T& self,
+                                                                  const nanobind::dict&)
     {
-        return self;
+        return PythonItemFactoryFor<T>::template make<T>(self);
     }
 } // namespace rocisa::detail

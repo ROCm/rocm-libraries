@@ -17,19 +17,20 @@ namespace rocisa
 
     namespace detail
     {
-        struct PythonItemFactory
+        template <typename ReturnType>
+        struct PythonItemFactoryFor
         {
 #if NB_VERSION_MAJOR == 2 && NB_VERSION_MINOR < 5
-            // Older nanobind renders typed<object, Item> as object[Item].
-            using Result = std::shared_ptr<Item>;
+            // Older nanobind renders typed<object, T> as object[T].
+            using Result = std::shared_ptr<ReturnType>;
 #else
-            using Result = nanobind::typed<nanobind::object, Item>;
+            using Result = nanobind::typed<nanobind::object, ReturnType>;
 #endif
 
             template <typename T, typename... Args>
             static Result make(Args&&... args)
             {
-                static_assert(std::is_convertible_v<T*, Item*>);
+                static_assert(std::is_convertible_v<T*, ReturnType*>);
                 const auto type = nanobind::type<T>();
                 if(!type.is_valid())
                     throw std::runtime_error("rocISA item type is not registered with nanobind");
@@ -46,5 +47,7 @@ namespace rocisa
 #endif
             }
         };
+
+        using PythonItemFactory = PythonItemFactoryFor<Item>;
     } // namespace detail
 } // namespace rocisa
