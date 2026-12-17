@@ -67,6 +67,8 @@ LABEL_ALGORITHMS = {
     ),
     "dgrad": (
         "direct_dgrad_pp_mfma",
+        # small-C stride-1 dgrad: GEMM over (r, s, c) + col2im in LDS (dgrad ABI)
+        "direct_dgrad_smallc_mfma",
         "direct_depthwise_dgrad_win",
         # the stride-1 dgrad as the rr forward over dY: its weight format reads the
         # dgrad's own filter (``dg``), no transpose

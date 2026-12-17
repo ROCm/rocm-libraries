@@ -26,6 +26,7 @@ from kernels.conv.direct_variants import (
     DIRECT_DGRAD_PATCH_WMMA as _DGRAD_PATCH,
     DIRECT_DGRAD_PP_MFMA as _DGRAD_PP_MFMA,
     DIRECT_DGRAD_SMALLC_WMMA as _DGRAD_SMALLC,
+    DIRECT_DGRAD_SMALLC_MFMA as _DGRAD_SMALLC_MFMA,
     DIRECT_DGRAD_WMMA as _DGRAD_WMMA,
     DIRECT_DEPTHWISE_TILED_DGRAD as _DW_TILED_DGRAD,
     DIRECT_DW_FWD_WMMA as _DW_FWD_WMMA,
@@ -469,6 +470,18 @@ DGRAD_PATCH_KNOBS = (
     (4, 4, 6, 4, 16, 8, 32, False),
     (8, 2, 5, 4, 32, 14, 32, False),
     (8, 2, 5, 4, 32, 14, 32, True),
+)
+# dgrad_smallc_mfma (gfx950): (filter, pad, C) of the small-C stride-1 dgrad
+# layers it serves, and its (waves, out_h, out_w, ck) tiles.
+DGRAD_SMALLC_MFMA_CAPS = ((3, 1, 4), (3, 1, 16))
+DGRAD_SMALLC_MFMA_KNOBS = (
+    (4, 4, 16, 64),
+    (4, 8, 16, 64),
+    (4, 4, 32, 64),
+    (4, 8, 8, 64),
+    (8, 8, 32, 64),
+    (2, 4, 16, 64),
+    (4, 8, 8, 128),
 )
 # dgrad_smallc_wmma: (waves_c, waves_p, tiles_c, tiles_p, out_h, out_w, ck,
 # prefetch); the best few per stem of a tuning sweep.
@@ -3440,6 +3453,13 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for k, pad, st, c in DGRAD_SMALLC_STEMS
         ),
     ),
+    _DGRAD_SMALLC_MFMA: (
+        "dgrad",
+        tuple(
+            DirectCaps(KH=k, PAD=pad, stride=1, cpg=c, kpg=0)
+            for k, pad, c in DGRAD_SMALLC_MFMA_CAPS
+        ),
+    ),
     # Tiled wgrad: dense and grouped, channel counts runtime, stride 1.
     "direct_wgrad_tiled": (
         "wgrad",
@@ -6326,6 +6346,11 @@ def _knob_grid_base(
                 target_blocks=tb,
                 grouped=True,
             )
+    elif variant == _DGRAD_SMALLC_MFMA:
+        if arch != "gfx950":
+            return  # 16-byte LDS DMA and transposing LDS reads: gfx950 only
+        for wv, oh, ow, ck in DGRAD_SMALLC_MFMA_KNOBS:
+            yield dict(waves=wv, out_h=oh, out_w=ow, ck=ck)
     elif variant in (_DGRAD_PATCH, _DGRAD_SMALLC):
         from rocke.core.arch import ArchTarget
 
@@ -7700,6 +7725,22 @@ def probe_problem(
             groups=16,
             cpg=64,
             kpg=64,
+            KH=caps.KH,
+            KW=caps.KW,
+            PAD=caps.PAD,
+            stride=caps.stride,
+            dtype=dtype,
+        )
+    if variant == _DGRAD_SMALLC_MFMA:
+        # Ungrouped small-C dgrad: dX channels baked, 128 dY channels (a
+        # multiple of every ck), a 64x64 image.
+        return DirectConvProblem(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=caps.cpg,
+            kpg=128,
             KH=caps.KH,
             KW=caps.KW,
             PAD=caps.PAD,
