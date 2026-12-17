@@ -38,7 +38,6 @@ using hipdnn_data_sdk::utilities::Tensor;
 using hipdnn_flatbuffers_sdk::data_objects::DataType;
 using hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper;
 
-
 // ============================================================================
 // Host-only descriptor inspection tests (zero GPU required)
 // ============================================================================

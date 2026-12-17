@@ -402,7 +402,7 @@ inline flatbuffers::FlatBufferBuilder
                                                      spec.activIn0Override.value_or(spec.t2.uid),
                                                      spec.activIn1,
                                                      spec.activIn2,
-                                                     spec.y.uid,
+                                                     spec.activOutOverride.value_or(spec.y.uid),
                                                      spec.swishBeta,
                                                      spec.eluAlpha,
                                                      spec.softplusBeta);

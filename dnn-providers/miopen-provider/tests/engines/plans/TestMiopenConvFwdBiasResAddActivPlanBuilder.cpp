@@ -20,6 +20,7 @@
 #include "MiopenContainer.hpp"
 #include "common/ConvFwdBiasResAddActivTestUtils.hpp"
 #include "engines/plans/MiopenConvFwdBiasActivPlanBuilder.hpp"
+#include "engines/plans/MiopenConvFwdBiasResAddActivChecks.hpp"
 #include "engines/plans/MiopenConvFwdBiasResAddActivPlanBuilder.hpp"
 
 using namespace miopen_plugin;
@@ -139,7 +140,8 @@ TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
     }
 }
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, BuildPlanCreatesZeroWorkspacePlanOrThrows)
+TEST_F(StandardGpuMiopenConvFwdBiasResAddActivPlanBuilder,
+       BuildPlanCreatesZeroWorkspacePlanOrThrows)
 {
     const MiopenConvFwdBiasResAddActivPlanBuilder builder;
     const MockEngineConfig engineConfig;

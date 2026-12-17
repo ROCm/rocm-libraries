@@ -57,6 +57,13 @@ bool MiopenConvFwdBiasResAddActivPlanBuilder::isApplicable(
                 << ")");
             return false;
         }
+        if(!conv_fwd_bias_res_add_activ_applicability::isGroupCountSupportedOnArch(
+               arch, config.groupCount))
+        {
+            HIPDNN_PLUGIN_LOG_INFO("ConvFwdBiasResAddActiv plan builder: unsupported groupCount "
+                                   << config.groupCount << " on architecture " << arch);
+            return false;
+        }
         return true;
     }
     catch(const std::exception& e)

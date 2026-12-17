@@ -173,24 +173,14 @@ MiopenTensor MiopenTensor::createWithLayout(int64_t uid,
         dims.push_back(static_cast<int>(d));
     }
 
-    miopenTensorDescriptor_t descriptor{nullptr};
-    THROW_ON_MIOPEN_FAILURE(miopenCreateTensorDescriptor(&descriptor));
-
-    try
-    {
-        THROW_ON_MIOPEN_FAILURE(miopenSetNdTensorDescriptorWithLayout(
-            descriptor,
-            miopen_utils::tensorDataTypeToMiopenDataType(dataType),
-            layout,
-            dims.data(),
-            static_cast<int>(dims.size())));
-        return {uid, descriptor};
-    }
-    catch(...)
-    {
-        miopenDestroyTensorDescriptor(descriptor);
-        throw;
-    }
+    ScopedMiopenTensorDescriptor descriptor;
+    THROW_ON_MIOPEN_FAILURE(miopenSetNdTensorDescriptorWithLayout(
+        descriptor.get(),
+        miopen_utils::tensorDataTypeToMiopenDataType(dataType),
+        layout,
+        dims.data(),
+        static_cast<int>(dims.size())));
+    return {uid, descriptor.release()};
 }
 
 MiopenTensor::MiopenTensor(MiopenTensor&& other) noexcept

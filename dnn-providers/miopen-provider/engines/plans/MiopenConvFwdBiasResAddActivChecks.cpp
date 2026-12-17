@@ -286,7 +286,9 @@ float extractCompileTimeConstantAlpha2(const TensorAttributes& attr, size_t maxR
     {
         decline(e.what());
     }
-    case DataType::DOUBLE:
+
+    if(!std::isfinite(raw)
+       || std::fabs(raw) > static_cast<double>(std::numeric_limits<float>::max()))
     {
         decline("alpha2 scalar must be finite and within float range");
     }

@@ -916,12 +916,8 @@ TEST(TestMiopenConvFwdBiasResAddActivChecks, ArchAndDataTypeSupportMatrix)
         EXPECT_TRUE(isArchAndDataTypeSupported(arch, DataType::BFLOAT16)) << arch;
     }
 
-    // Unsupported architectures (including gfx90a, gfx1103, empty/unknown)
-    for(const std::string& arch : {std::string("gfx90a"),
-                                   std::string("gfx90a:sramecc+:xnack-"),
-                                   std::string("gfx1103"),
-                                   std::string(""),
-                                   std::string("gfx9999")})
+    // Unsupported architectures (gfx1103, empty/unknown)
+    for(const std::string& arch : {std::string("gfx1103"), std::string(""), std::string("gfx9999")})
     {
         EXPECT_FALSE(isArchAndDataTypeSupported(arch, DataType::FLOAT)) << arch;
         EXPECT_FALSE(isArchAndDataTypeSupported(arch, DataType::HALF)) << arch;
