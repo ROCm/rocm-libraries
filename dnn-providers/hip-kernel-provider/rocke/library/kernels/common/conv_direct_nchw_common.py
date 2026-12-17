@@ -40,6 +40,7 @@ __all__ = [
     "NchwStageEmitter",
     "BAKED_PROBLEM_FIELDS",
     "check_nchw_launch",
+    "nchw_operand_bytes",
     "check_nchw_problem",
     "check_positive",
     "halo_vec",
@@ -128,10 +129,26 @@ BAKED_PROBLEM_FIELDS = (
 assert 0 < OOB_BASE <= I32_MAX
 
 
-def check_nchw_launch(spec, problem) -> None:
+def nchw_operand_bytes(spec, problem, eb: int = 2) -> Tuple[int, int]:
+    """``(A, D)`` bytes of a forward or dgrad binary built from ``spec`` and
+    launched on ``problem`` (the forward problem): forward ``X`` / ``Y``, dgrad
+    ``dY`` / ``dX``."""
+    p = problem
+    x = eb * p.N * p.total_c * p.H * p.W
+    y = eb * p.N * p.total_k * p.Ho * p.Wo
+    return (y, x) if spec.a_is_dy else (x, y)
+
+
+def check_nchw_launch(spec, problem, *, a_bytes: int, d_bytes: int) -> None:
     """Host-side launch guard of a forward or dgrad binary built from ``spec``
-    and launched on the runtime ``problem``; ``ValueError`` with the reason
-    when the launch is unsafe.
+    and launched on the runtime ``problem`` with the ``A_bytes`` / ``D_bytes``
+    kernargs ``a_bytes`` / ``d_bytes``; ``ValueError`` with the reason when
+    the launch is unsafe.
+
+    The size kernargs must be exactly the bytes ``problem`` implies
+    (:func:`nchw_operand_bytes`): larger defeats the hardware bounds check,
+    smaller silently reads zeros, and the ``w_tail`` fix re-reads the element
+    at ``A_bytes - 2`` as the last one of A (:func:`tail_end_load`).
 
     The binary takes N, H, W, C and K as kernargs, so the spec-time checks of
     ``spec.problem`` do not bound what is launched. ``problem`` must keep
@@ -151,6 +168,13 @@ def check_nchw_launch(spec, problem) -> None:
             )
     p = problem
     check_positive(N=p.N, H=p.H, W=p.W, C=p.cpg, K=p.kpg, Ho=p.Ho, Wo=p.Wo)
+    want_a, want_d = nchw_operand_bytes(spec, problem)
+    for name, have, want in (
+        ("A_bytes", a_bytes, want_a),
+        ("D_bytes", d_bytes, want_d),
+    ):
+        if isinstance(have, bool) or not isinstance(have, int) or have != want:
+            raise ValueError(f"{name} {have!r} != {want} implied by the problem")
     replace(spec, problem=problem).validate()
 
 
@@ -272,6 +296,10 @@ class NchwMfmaTiling:
     frozen dataclasses). A subclass names its output-channel tile through
     :attr:`m_tiles_total` and carries ``atom``, ``wave_size``, ``tile_i``,
     ``tile_j``, ``ck``, ``waves_m``, ``waves_n`` and ``lds_pad``."""
+
+    #: Whether A (the operand the ``w_tail`` fix re-reads) is ``dY``: the
+    #: dgrad's; the forward's is ``X``.
+    a_is_dy = False
 
     @property
     def S(self) -> int:

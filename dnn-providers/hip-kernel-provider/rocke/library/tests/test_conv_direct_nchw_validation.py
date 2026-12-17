@@ -7,8 +7,8 @@ reason, never an exception: a problem outside the family (groups, dtype, a
 dilated filter off stride 1, stride, an unaligned width), a knob below 1
 (every tile, wave and chunk knob divides somewhere in the derived geometry)
 and an operand that reaches the masked-access offset. The launch guards hold a
-launch to the same bounds: the runtime extents of a forward / dgrad binary
-(:func:`check_nchw_launch`) and the byte-size and ``split`` kernargs of a
+launch to the same bounds: the runtime extents and size kernargs of a forward
+/ dgrad binary (:func:`check_nchw_launch`) and the byte-size and ``split`` kernargs of a
 wgrad one (:func:`check_direct_nchw_wgrad_launch`). The C++ twins refuse
 the same configs; ``tests/parity/conv_direct_nchw_*_emit.{c,py}`` pin that
 both engines agree (a SIGFPE there reads as a CRASH, not a refusal).
@@ -28,6 +28,7 @@ from kernels.common.conv_direct_nchw_common import (
     OOB_BASE,
     check_nchw_launch,
     check_positive,
+    nchw_operand_bytes,
 )
 from kernels.common.conv_direct_nchw_dgrad import (
     DirectNchwDgradSpec,
@@ -174,11 +175,36 @@ def test_an_operand_past_the_masked_access_offset_is_refused(family):
 _RUNTIME_FAMILIES = ("dgrad", "fwd")  # N, H, W, C, K are kernargs
 
 
+def _launch(spec, problem):
+    """check_nchw_launch with the size kernargs ``problem`` implies."""
+    a, d = nchw_operand_bytes(spec, problem)
+    check_nchw_launch(spec, problem, a_bytes=a, d_bytes=d)
+
+
 @pytest.mark.parametrize("family", _RUNTIME_FAMILIES)
 def test_the_launch_guard_accepts_other_runtime_extents(family):
     spec = _spec(family)
-    check_nchw_launch(spec, spec.problem)
-    check_nchw_launch(spec, _problem(N=3, H=17, W=64, cpg=128, kpg=96))
+    _launch(spec, spec.problem)
+    _launch(spec, _problem(N=3, H=17, W=64, cpg=128, kpg=96))
+
+
+@pytest.mark.parametrize("family", _RUNTIME_FAMILIES)
+def test_the_launch_guard_refuses_size_kernargs_off_the_problem(family):
+    # The w_tail fix re-reads the element at A_bytes - 2 as A's last one, and
+    # a larger size defeats the bounds check: both sizes must be exact.
+    spec = _spec(family)
+    a, d = nchw_operand_bytes(spec, spec.problem)
+    p = spec.problem
+    x, y = 2 * p.N * p.total_c * p.H * p.W, 2 * p.N * p.total_k * p.Ho * p.Wo
+    assert (a, d) == ((y, x) if family == "dgrad" else (x, y))
+    for sizes, name in (
+        (dict(a_bytes=a + 2, d_bytes=d), "A_bytes"),
+        (dict(a_bytes=a - 2, d_bytes=d), "A_bytes"),
+        (dict(a_bytes=a, d_bytes=d + 2), "D_bytes"),
+        (dict(a_bytes=True, d_bytes=d), "A_bytes"),
+    ):
+        with pytest.raises(ValueError, match=f"{name} .* implied by the problem"):
+            check_nchw_launch(spec, spec.problem, **sizes)
 
 
 def test_the_masked_access_offset_is_an_i32_offset():
@@ -191,9 +217,9 @@ def test_the_launch_guard_refuses_an_operand_just_past_the_offset(family):
     # accesses reach ck * H * W elements (65536 B) past an operand, so N 16255
     # ends below OOB_BASE (0x7F000000) and N 16256 does not.
     spec = _spec(family)
-    check_nchw_launch(spec, _problem(N=16255))
+    _launch(spec, _problem(N=16255))
     with pytest.raises(ValueError, match="must fit below the masked"):
-        check_nchw_launch(spec, _problem(N=16256))
+        _launch(spec, _problem(N=16256))
 
 
 @pytest.mark.parametrize(
@@ -208,7 +234,7 @@ def test_the_launch_guard_refuses_an_operand_just_past_the_offset(family):
 )
 def test_the_launch_guard_refuses_unaligned_runtime_extents(family, change, needle):
     with pytest.raises(ValueError, match=needle):
-        check_nchw_launch(_spec(family), _problem(**change))
+        _launch(_spec(family), _problem(**change))
 
 
 @pytest.mark.parametrize("family", _RUNTIME_FAMILIES)
@@ -226,14 +252,14 @@ def test_the_launch_guard_refuses_a_problem_the_binary_did_not_bake(
     family, change, name
 ):
     with pytest.raises(ValueError, match=f"launch problem {name} .* differs"):
-        check_nchw_launch(_spec(family), _problem(**change))
+        _launch(_spec(family), _problem(**change))
 
 
 @pytest.mark.parametrize("family", _RUNTIME_FAMILIES)
 @pytest.mark.parametrize("extent", ["N", "H", "W", "cpg", "kpg"])
 def test_the_launch_guard_refuses_an_empty_extent(family, extent):
     with pytest.raises(ValueError, match="must be a positive integer"):
-        check_nchw_launch(_spec(family), _problem(**{extent: 0}))
+        _launch(_spec(family), _problem(**{extent: 0}))
 
 
 def _wgrad_bytes(spec):

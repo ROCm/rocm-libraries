@@ -194,6 +194,7 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
 
     problem: DirectConvProblem
     name: str = "conv_direct_nchw_dgrad"
+    a_is_dy = True  # A is dY (check_nchw_launch)
 
     tile_i: int = 8
     tile_j: int = 32
