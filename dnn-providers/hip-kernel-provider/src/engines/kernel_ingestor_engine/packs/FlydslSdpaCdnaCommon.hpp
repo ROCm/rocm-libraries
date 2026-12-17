@@ -845,8 +845,9 @@ struct CdnaMask
  * mask at all), whose clamp shows each row every key to its right. An offset past Skv - Sq -- top-left with more queries than keys, or a band wider
  * than that -- lets the last rows' diagonals pass the keys: the generic kernel's prefill
  * objects clamp each row's diagonal to the last key (vendored-kernel modification 30), so
- * those rows see every key and the last KV tile's padding stays masked; the dual-wave and
- * split decode objects do not, and their kernel matchers decline such an offset
+ * those rows see every key and the last KV tile's padding stays masked; the dual-wave objects
+ * serve unpadded diagonals past the keys for `seqLenKv >= 256` (masking KV tail padding on
+ * causal builds too), while the split decode objects decline any such offset
  * (`diagonalPassesTheKeys`). An offset past
  * Skv - 1 shows every row every key, as Skv - 1 does, so it is stored as Skv - 1 and
  * stays within int32.
@@ -1807,12 +1808,12 @@ inline bool familyKernelMatches(const MatchContext& context,
     {
         return false;
     }
-    // The dual-wave and split decode objects mask the last KV tile's padding with their
-    // causal compare alone, so they serve only a diagonal that stays inside the keys (the
-    // generic prefill objects clamp it, vendored-kernel modification 30, at any query
-    // length).
-    if((tile->dualwave || tile->splitKv) && *boundCausal != 0
-       && diagonalPassesTheKeys(problem, *diagOffset))
+    // Split decode objects mask the last KV tile's padding with their causal compare alone,
+    // so they serve only a diagonal that stays inside the keys. Dual-wave masks trailing KV
+    // padding explicitly and admits diagonals passing the keys when seqLenKv >= 256;
+    // shorter key lengths stay on the generic 64-row kernel to avoid 4-tile padding overhead.
+    if(*boundCausal != 0 && diagonalPassesTheKeys(problem, *diagOffset)
+       && (tile->splitKv || (tile->dualwave && problem.seqLenKv < 256)))
     {
         return false;
     }

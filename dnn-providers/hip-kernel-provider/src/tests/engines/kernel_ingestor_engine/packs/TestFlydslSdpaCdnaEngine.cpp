@@ -2207,9 +2207,10 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsAnyDiagonalOnTheGenericAndDecodeObjects)
 TEST(TestFlydslSdpaCdnaKernelMatch, RunsADiagonalPastTheKeysOnlyOnTheGenericPrefillObjects)
 {
     // The generic prefill objects clamp each row's diagonal to the last key (modification
-    // 30); the dual-wave and split decode objects mask their last KV tile's padding with the
-    // diagonal alone, so they decline a diagonal that passes the keys, the dual-wave
-    // offset-0 object included (top-left with more queries than keys is offset 0).
+    // 30); split decode masks its last KV tile's padding with the diagonal alone, so it
+    // declines any diagonal that passes the keys. Dual-wave masks trailing KV padding and
+    // admits diagonals past the keys when seqLenKv >= 256 (unpadded), while declining
+    // seqLenKv < 256 so short-key graphs stay on generic BM=64.
     auto topLeft = cdnaSpec();
     topLeft.mask = SdpaMask::TOP_LEFT_CAUSAL;
     topLeft.seqLenQ = 512;
@@ -2221,16 +2222,37 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsADiagonalPastTheKeysOnlyOnTheGenericPref
     shortQuery.mask = SdpaMask::TOP_LEFT_CAUSAL;
     shortQuery.seqLenQ = 40;
     shortQuery.seqLenKv = 20;
+    auto justBelowDualwaveMin = cdnaSpec();
+    justBelowDualwaveMin.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    justBelowDualwaveMin.seqLenQ = 512;
+    justBelowDualwaveMin.seqLenKv = 255;
+
     for(const auto& [name, spec] : {std::pair{"top-left, Sq > Skv", topLeft},
                                     std::pair{"band one past the keys", band},
-                                    std::pair{"40 queries over 20 keys", shortQuery}})
+                                    std::pair{"40 queries over 20 keys", shortQuery},
+                                    std::pair{"top-left, Sq > Skv, Skv=255", justBelowDualwaveMin}})
     {
         SCOPED_TRACE(name);
         EXPECT_TRUE(cdnaAdmits(spec, makeCdnaKernel("generic", 128, 1, "bf16", 128)));
         EXPECT_FALSE(cdnaAdmits(spec, makeCdnaKernel("decode", 128, 1, "bf16", 64)));
-        EXPECT_FALSE(cdnaAdmits(spec, makeCdnaKernel("dualwave", 128, 1)));
-        EXPECT_FALSE(cdnaAdmits(spec, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
     }
+    EXPECT_TRUE(cdnaAdmits(topLeft, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_TRUE(cdnaAdmits(topLeft, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
+    EXPECT_TRUE(cdnaAdmits(band, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(cdnaAdmits(band, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
+    EXPECT_FALSE(cdnaAdmits(shortQuery, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(cdnaAdmits(shortQuery, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
+    EXPECT_FALSE(cdnaAdmits(justBelowDualwaveMin, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(
+        cdnaAdmits(justBelowDualwaveMin, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
+
+    // Padded top-left causal stays declined on dualwave even with seqLenKv >= 256.
+    auto paddedTopLeft = topLeft;
+    paddedTopLeft.batch = 2;
+    setPadding(paddedTopLeft, {512, 256}, {256, 200});
+    EXPECT_TRUE(cdnaAdmits(paddedTopLeft, makeCdnaKernel("generic", 128, 1, "bf16", 128)));
+    EXPECT_FALSE(cdnaAdmits(paddedTopLeft, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(cdnaAdmits(paddedTopLeft, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
     // The control: the same diagonals inside the keys stay on the dual-wave and decode
     // objects, and a non-causal graph with more queries than keys is no diagonal at all.
     auto inside = band;
@@ -2270,7 +2292,8 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsADiagonalThatShowsEveryKeyOnEveryNonCaus
 {
     // A band wide enough that every row sees every key binds as no mask, so the dual-wave and
     // split decode objects' non-causal builds serve it beside the generic one, and no causal
-    // object does. One key short of that, it stays on the generic causal objects alone.
+    // object does. One key short of that, it stays on the causal prefill objects (generic, and
+    // dualwave for unpadded seqLenKv >= 256) and stays off split decode.
     auto everyKey = cdnaSpec();
     everyKey.mask = SdpaMask::TOP_LEFT_CAUSAL;
     everyKey.seqLenQ = 512;
@@ -2294,16 +2317,21 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsADiagonalThatShowsEveryKeyOnEveryNonCaus
 TEST(TestFlydslSdpaCdnaKernelMatch, RunsALeftOnlyWindowOnTheGenericCausalObjects)
 {
     // A left bound alone runs on the generic causal prefill objects, whose clamp holds the
-    // diagonal past the keys (modification 30); the dual-wave objects decline any window and the
-    // split decode objects a diagonal past the keys. At one query row the diagonal is Skv - 1,
-    // inside the keys, so split decode serves it at either corner, but not under top-left
-    // padding, where a batch with fewer keys sees its diagonal pass them.
+    // diagonal past the keys (modification 30), and on unpadded dual-wave causal any_diagonal=1
+    // objects when seqLenKv >= 256; split decode declines any diagonal past the keys. At one
+    // query row the diagonal is Skv - 1, inside the keys, so split decode serves it at either
+    // corner, but not under top-left padding, where a batch with fewer keys sees its diagonal
+    // pass them.
     auto leftOnly = cdnaSpec();
     leftOnly.leftBound = 64;
     EXPECT_TRUE(cdnaAdmits(leftOnly, makeCdnaKernel("generic", 128, 1, "bf16", 128)));
     EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("generic", 128, 0, "bf16", 128)));
-    EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_TRUE(cdnaAdmits(leftOnly, makeCdnaKernel("dualwave", 128, 1)));
+    EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("dualwave", 128, 1, "bf16", 256, 0, 0)));
     EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("dualwave", 128, 0)));
+    auto shortLeftOnly = leftOnly;
+    shortLeftOnly.seqLenKv = 255;
+    EXPECT_FALSE(cdnaAdmits(shortLeftOnly, makeCdnaKernel("dualwave", 128, 1)));
     EXPECT_FALSE(cdnaAdmits(leftOnly, makeCdnaKernel("decode", 128, 1, "bf16", 64)));
     auto oneRow = leftOnly;
     oneRow.seqLenQ = 1;
