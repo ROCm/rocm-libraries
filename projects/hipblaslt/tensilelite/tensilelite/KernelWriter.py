@@ -12084,15 +12084,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
         requiredUnalignedSgprVar.append("SwapA")
         requiredUnalignedSgprVar.append("SwapB")
+        if kernel["ProblemType"]["MXBlockA"]:
+          requiredUnalignedSgprVar.append("SwapMXSA")
+        if kernel["ProblemType"]["MXBlockB"]:
+          requiredUnalignedSgprVar.append("SwapMXSB")
         for tc in ("A", "B"):
           if isSubtileSwizzledFp6Tensor(kernel, tc):
             requiredUnalignedSgprVar.append("Fp6PanelBytes%s" % tc)
             for step in fp6KStepsInSgpr(kernel["DepthU"]):
               requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
-        if kernel["ProblemType"]["MXBlockA"]:
-          requiredUnalignedSgprVar.append("SwapMXSA")
-        if kernel["ProblemType"]["MXBlockB"]:
-          requiredUnalignedSgprVar.append("SwapMXSB")
         # A macrotile that is an odd number of 16-row MMA tiles (one wave, odd
         # MIWaveTile) starts in the second half of a 32-row scale swizzle group
         # for every other workgroup: remember that parity (set per tile in
