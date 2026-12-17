@@ -2062,6 +2062,7 @@ TEST(preconditioners_DeathTest, aichebyshev_rejects_unrepresentable_coefficients
         using R   = real_t<T>;
         const R m = std::numeric_limits<R>::min();
         const R u = std::numeric_limits<R>::denorm_min();
+
         rocalution::AIChebyshev<Matrix<T>, Vector<T>, T> p;
         EXPECT_ASSERT_DEATH(p.Set(3, T(u), T(2 * u)), "finite");
         // Only c overflows: sqrt(32)/m exceeds max, but the scale of D is below 4/m.
