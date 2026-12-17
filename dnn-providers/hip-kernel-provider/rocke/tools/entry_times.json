@@ -15,7 +15,7 @@
       "Linux gfx94X TheRock Multi-Arch CI run 46364326164 at 98ae3c1b747, 2026-11-30: all four standard hipkernelprovider shards": [
         "rocke_entry_time_check"
       ],
-      "Linux gfx942 CI test job run in emulation (CI container; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of an earlier version of 3883547baef, 2026-12-15: two runs of the four standard shards, one with pytest --durations=0 --durations-min=0.25": [
+      "Linux gfx942 CI test job run in emulation (CI container image ghcr.io/rocm/no_rocm_image_ubuntu24_04; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of 3883547baef, but for a blank line, 2026-12-15: two runs of the four standard shards, one with pytest --durations=0 --durations-min=0.25": [
         "rocke_arch_domain_refusal",
         "rocke_arch_domain_reproducibility",
         "rocke_arch_target_identity",
@@ -151,10 +151,10 @@
         "rocke_xf32_bf16x3_lowering",
         "rocke_yield_rules"
       ],
-      "Linux gfx942 CI test job run in emulation (CI container; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of an earlier version of 32fb08ff939, 2026-12-15: two runs of the four standard shards": [
+      "Linux gfx942 CI test job run in emulation (CI container image ghcr.io/rocm/no_rocm_image_ubuntu24_04; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of 32fb08ff939, but for comments, a blank line and these records, 2026-12-15: two runs of the four standard shards": [
         "rocke_library_gpu_pytest"
       ],
-      "Linux gfx942 CI test job run in emulation (CI container; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of an earlier version of b641adfac09, 2026-12-15: two runs of the four standard shards": [
+      "Linux gfx942 CI test job run in emulation (CI container image ghcr.io/rocm/no_rocm_image_ubuntu24_04; TheRock ed701ce717a4, llvm-project 0b12d57f0b92) of b641adfac09, but for comments, a blank line, a test parameter written another way and these records, 2026-12-15: two runs of the four standard shards": [
         "rocke_library_mla_pytest"
       ],
       "Linux local run of the installed entries of 7c2a361d0f1, not a CI job, 2026-12-17: three runs of the four standard shards one after another, each shard on 16 CPUs of a shared host, without torch as in CI's test environment; to be re-recorded from a CI test job log": [
