@@ -22,6 +22,14 @@ from kernels.gfx950.kda_chunkwise import (
     KdaTileSpec,
 )
 
+from ._kda_workspace_cases import (
+    KINDS,
+    TILES,
+    broken_workspace,
+    refusal_pattern,
+    right_workspace,
+)
+
 
 def _stub(shape, dtype=np.uint16):
     return SimpleNamespace(shape=tuple(shape), dtype=np.dtype(dtype))
@@ -384,3 +392,77 @@ def test_direct_prep_and_scan_refuse_undersized_or_missing_workspace():
     ht = _dev_stub((1, dv * dk), "fp32", 4)
     with pytest.raises(ValueError, match="a holds"):
         kda_chunk_split.run_scan(scan, _ws_stub(1, c, dk), v, o, ht, bh=1, nc=2)
+
+
+def _direct_launch(entry):
+    """``(launch(ws), chunk, head_k, num_tiles)`` for the direct ``run_prep`` or
+    ``run_scan``: every operand but the workspace is right, so only ``ws`` can be
+    refused."""
+    if entry == "prep":
+        spec = KdaChunkPrepSpec()
+        c, dk = spec.tile.chunk, spec.head_k
+        q = _dev_stub((2, c * dk), "bf16", 2)
+        k = _dev_stub((2, c * dk), "bf16", 2)
+        g = _dev_stub((2, c * dk), "fp32", 4)
+        beta = _dev_stub((2, c), "fp32", 4)
+
+        def launch(ws):
+            kda_chunk_prep.run_prep(spec, q, k, g, beta, ws, 1.0)
+
+        return launch, c, dk, 2
+    spec = _split_spec()
+    c, dk, dv = spec.tile.chunk, spec.head_k, spec.head_v
+    v = _dev_stub((2, c * dv), "bf16", 2)
+    o = _dev_stub((2, c * dv), "bf16", 2)
+    ht = _dev_stub((1, dv * dk), "fp32", 4)
+
+    def launch(ws):
+        kda_chunk_split.run_scan(spec, ws, v, o, ht, bh=1, nc=2)
+
+    return launch, c, dk, 2
+
+
+@pytest.fixture
+def no_launcher(monkeypatch):
+    """A workspace that passes the guard reaches the launcher: stand in for it."""
+    monkeypatch.setattr(kda_chunk_prep, "make_launcher", _reach)
+    monkeypatch.setattr(kda_chunk_split, "make_launcher", _reach)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("tile", TILES)
+@pytest.mark.parametrize("entry", ["prep", "scan"])
+def test_direct_launches_refuse_every_broken_workspace_tile(
+    no_launcher, entry, tile, kind
+):
+    """Every tile ``check_tiles`` inspects, in every way it refuses one (absent,
+    None, too few elements, wrong dtype, too few bytes), through both direct
+    entry points, with the refusal's whole text."""
+    launch, c, dk, nt = _direct_launch(entry)
+    ws, text = broken_workspace(tile, kind, nt, c, dk)
+    with pytest.raises(ValueError, match=refusal_pattern(text)):
+        launch(ws)
+
+
+@pytest.mark.parametrize("entry", ["prep", "scan"])
+def test_direct_launches_refuse_a_missing_or_unindexable_workspace(no_launcher, entry):
+    launch, *_ = _direct_launch(entry)
+    with pytest.raises(
+        ValueError, match=r"^ws \(ChunkTiles workspace\) must not be None$"
+    ):
+        launch(None)
+    # Not a mapping: ws[name] raises TypeError, which is the missing-tile refusal.
+    with pytest.raises(
+        ValueError, match=refusal_pattern("ws is missing required tile 'a'")
+    ):
+        launch(3)
+
+
+@pytest.mark.parametrize("entry", ["prep", "scan"])
+def test_direct_launches_admit_a_workspace_that_is_right_or_larger(no_launcher, entry):
+    """The guard refuses only what the kernel would over-reach: a workspace for
+    exactly the launch's tiles, or for more, reaches the launcher."""
+    launch, c, dk, nt = _direct_launch(entry)
+    for tiles in (nt, nt + 3):
+        with pytest.raises(_Reached):
+            launch(right_workspace(tiles, c, dk))
