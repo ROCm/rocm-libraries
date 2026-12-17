@@ -314,7 +314,7 @@ struct BiasCell
 /// Every bias cell of SCORE_GOLDENS, in table order.
 const std::vector<BiasCell>& biasCells()
 {
-    static const std::vector<BiasCell> cells = [] {
+    static const std::vector<BiasCell> s_cells = [] {
         std::vector<BiasCell> built;
         for(const auto& golden : SCORE_GOLDENS)
         {
@@ -343,7 +343,7 @@ const std::vector<BiasCell>& biasCells()
         }
         return built;
     }();
-    return cells;
+    return s_cells;
 }
 
 /// A bias candidate on the one-workgroup-per-block grid, its body levers at the policy of its
