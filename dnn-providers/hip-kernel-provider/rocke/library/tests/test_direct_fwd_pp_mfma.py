@@ -97,7 +97,7 @@ def test_reasons():
     assert why(N=0) == "N must be >= 1 (got 0)"
     # "Same" padding on both axes only.
     assert why(PAD=0) is None  # valid padding
-    assert why(PAD=2) == "'same' padding only: PAD must be 1 (got 2)"
+    assert why(PAD=2) == "'same' or 'valid' padding only: PAD must be 1 or 0 (got 2)"
     assert why(pad_w=0) == "one padding for both axes (got PAD=1x0)"
     assert "pad_w must be -1" in why(pad_w=-3)
     assert why(pad_w=1) is None
@@ -393,6 +393,37 @@ def _launch(spec, x, w):
 def test_forward_matches_the_reference(dtype, kh, block_k, C, K):
     current_device_arch_in(("gfx950",), subject="the ping-pong MFMA forward")
     p = _problem(C=C, K=K, KH=kh, dtype=dtype)
+    spec = FwdPpMfmaSpec(problem=p, block_k=block_k)
+    assert fwd_pp_mfma_reason(spec) is None
+    rng = np.random.default_rng(0)
+    x = storage.encode(rng.uniform(-1, 1, (p.N, p.H, p.W, p.cpg)), dtype)
+    w = storage.encode(rng.uniform(-1, 1, (p.kpg, kh, kh, p.cpg)), dtype)
+    y = storage.decode(_launch(spec, x, w), dtype)
+    ref = direct_fwd_reference(p, storage.decode(x, dtype), storage.decode(w, dtype))
+    assert not np.isnan(y).any()
+    tol = 2e-2 if dtype == "bf16" else 5e-3
+    rel = peak_relative_error(y, ref, floor=1.0)
+    assert rel < tol, rel
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize(
+    "kh,block_k,C,K",
+    [
+        (3, 128, 96, 136),  # Ho x Wo = 35 x 39: partial last row and column tiles
+        (5, 64, 72, 100),  # 33 x 37
+        (7, 64, 72, 100),  # 31 x 35
+    ],
+)
+def test_valid_padding_matches_the_reference(dtype, kh, block_k, C, K):
+    """PAD 0 (valid padding): the tile grid, the input window (ih0 = oh0) and
+    the store mask follow Ho / Wo = H - KH + 1 / W - KW + 1; the output starts
+    NaN, so an unwritten pixel fails, and a store past Ho / Wo would land on
+    another pixel of the packed output and break the comparison."""
+    current_device_arch_in(("gfx950",), subject="the ping-pong MFMA forward")
+    p = replace(_problem(C=C, K=K, KH=kh, dtype=dtype), PAD=0)
+    assert (p.Ho % 16, p.Wo % 16) != (0, 0)
     spec = FwdPpMfmaSpec(problem=p, block_k=block_k)
     assert fwd_pp_mfma_reason(spec) is None
     rng = np.random.default_rng(0)

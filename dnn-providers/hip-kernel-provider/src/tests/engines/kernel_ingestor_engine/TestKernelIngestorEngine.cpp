@@ -754,6 +754,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx950_conv_dgrad_aot.dispatch",
         "hipkernel.gfx942_conv_dgrad_aot.dispatch",
         "hipkernel.gfx1250_conv_dgrad_aot.dispatch",
+        "hipkernel.gfx942_conv_wgrad_aot.dispatch",
         "hipkernel.gfx942_attention_unified3d.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v2",
 

@@ -762,7 +762,6 @@ def cases_of(args) -> list:
 
 def run_from_cache(args) -> int:
     from benchmarks.common.case_results import (
-        RUNNERS_UP,
         ResultsWriter,
         measured_keys,
         same_results_file,
@@ -814,7 +813,12 @@ def run_from_cache(args) -> int:
         "winograd",
         args.timing,
         append=same_results_file(args.results, args.skip_measured),
+        runners_up=args.runners_up,
+        settings={},
     )
+    # The run's measurement settings, echoed where the log starts and on
+    # every --results row.
+    print(f"settings: {results_out.settings}", flush=True)
     rt = Runtime()
     rc = 0
     n_skipped = 0
@@ -884,7 +888,7 @@ def run_from_cache(args) -> int:
             candidates=len(res),
             # Every pipeline reported was verified, when --verify asked.
             passed=True if args.verify else None,
-            runners_up=[r["label"] for r in res[1 : 1 + RUNNERS_UP]],
+            runners_up=[r["label"] for r in res[1 : 1 + results_out.runners_up]],
         )
     results_out.close()
     if n_skipped:

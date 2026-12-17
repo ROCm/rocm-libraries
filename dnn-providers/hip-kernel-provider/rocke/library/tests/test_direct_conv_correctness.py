@@ -4108,6 +4108,31 @@ class TestDirectWgradAotKernelsCorrectness(unittest.TestCase):
                     )
                     self.assertEqual(err, 0.0, f"{case_id} {problem.short()} {dtype}")
 
+    def test_l64_is_exact_on_integer_data(self):
+        """``l64`` (64-bit segment bases, image-relative lane offsets) moves no
+        byte a lane reads (test_conv_direct_wgrad_tiled_l64_offsets.py walks
+        the offsets on the host). On integer data the dW of both forms is the
+        exact reference, so knob on and off store the same bits: several
+        images, packed images with an image tail, and several segments per
+        block."""
+        from kernels.common.conv_direct_grouped import DirectConvProblem
+
+        for case_id, variant, shape, knobs in _AOT_WGRAD_CASES:
+            if case_id not in ("tiled_c64", "tiled_unfold4", "tiled_auto_unfold4_tb3"):
+                continue
+            for dtype in ("bf16", "fp16"):
+                problem = DirectConvProblem(dtype=dtype, **shape)
+                for l64 in (False, True):
+                    with self.subTest(case=case_id, dtype=dtype, l64=l64):
+                        err = _run_aot_wgrad_one(
+                            GPU_ARCH,
+                            variant,
+                            problem,
+                            dict(knobs, l64=l64),
+                            integer=True,
+                        )
+                        self.assertEqual(err, 0.0, f"{case_id} {dtype} l64={l64}")
+
 
 # Grouped wgrad on wave32 WMMA (gfx1250): groups packed block-diagonally.
 _AOT_WGRAD_W32_CASES = [

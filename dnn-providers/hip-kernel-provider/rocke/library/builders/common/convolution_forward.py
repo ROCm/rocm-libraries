@@ -99,12 +99,13 @@ from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.ir import KernelDef
 from rocke.core.lower_llvm import LLVM_FLAVORS
 from rocke.helpers.spec import require_bool
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 
 _ARCH = "gfx950"
 _INT32_MAX = (1 << 31) - 1
-_MAX_GRID_DIM_Z = 65535
-# rocKE's grid bounds for the direct kernels: every axis at most 65535.
-_MAX_GRID_DIM = 65535
+_MAX_GRID_DIM_Z = HIP_GRID_YZ_MAX
+# rocKE's grid bounds for the direct kernels: every axis at most the y/z cap.
+_MAX_GRID_DIM = HIP_GRID_YZ_MAX
 _PACKAGED_PIPELINES = ("mem", "compv3", "compv4", "basic")
 
 #: ``kernel_family`` values; the metadata field is also an integer engine knob.

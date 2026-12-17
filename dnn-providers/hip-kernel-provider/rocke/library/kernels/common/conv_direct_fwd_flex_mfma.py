@@ -55,7 +55,11 @@ from typing import Dict, List, Tuple
 from rocke.core.arch import ArchTarget
 from rocke.core.ir import BF16, F16, I8, I32, I64, IRBuilder, KernelDef, Value
 from rocke.core.ir import VectorType
-from rocke.helpers.spec import ceil_div
+from rocke.helpers.spec import (
+    annotated_bool_fields,
+    ceil_div,
+    require_bool_fields,
+)
 
 from kernels.common.conv_direct_grouped import (
     direct_lds_dma_mfma_caps_reason,
@@ -171,6 +175,14 @@ T1_K1 = 1
 S1_G1DMA = 6
 
 
+#: The runtime divisors of :class:`_Div` are below this: the shift comes from
+#: the exponent of float(d - 1) and the magic from an f32 reciprocal, both
+#: exact only for d < 2^24. fwd_flex_mfma_reason bounds the divisors that
+#: can reach it (Ho * Wo, Wo); the others (K tiles, the grid, C / 8) are far
+#: smaller within the i32 tensor-byte limits.
+DIV_MAX = 1 << 24
+
+
 class _Div:
     """Division by a runtime divisor 1 <= d < 2^24 of numerators in
     [0, 2^31): q = (mulhi(n, m) + n) >> l with l = bit length of d - 1 and
@@ -278,7 +290,10 @@ def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) ->
     waits are the only ones (the pass's own waits before fragment reads of
     the other stage cost a DMA round trip per step). Nor does the hazard
     recognizer: on GFX9 an LDS DMA that reads M0 right after an SALU write of
-    M0 needs one wait state, so the ``s_nop 0`` is explicit."""
+    M0 needs one wait state, so the ``s_nop 0`` is explicit. A lane is masked
+    through ``voff`` (the sentinel), never ``soff``: the range check (CDNA4 ISA
+    §9.1.5.1, the load to LDS §9.1.9) leaves the SGPR offset out, and an
+    out-of-range lane writes zero into LDS."""
     b.inline_asm(
         "s_mov_b32 m0, $3\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{memory}",
@@ -393,6 +408,15 @@ class FwdFlexMfmaSpec:
     sw: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
+
+    def __post_init__(self) -> None:
+        # Every flag changes the emitted kernel or its name, so a non-bool
+        # ("false", 1, numpy.bool_) is refused rather than read by truthiness;
+        # the C++ binding refuses the same values (dict_spec_flag). xcd is the
+        # one knob annotated bool that also takes 2 and 3 (ABI 27):
+        # engine_bridge._xcd_int checks it instead.
+        flags, _ = annotated_bool_fields(type(self))
+        require_bool_fields(self, *(name for name in flags if name != "xcd"))
 
     @property
     def kt(self) -> int:
@@ -608,6 +632,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
             return "ds: an output phase without taps"
         if p.Ho < 1 or p.Wo < 1:
             return "empty dY"
+        if p.Wo >= DIV_MAX:
+            return "Wo must be below 2^24 (a runtime divisor, see _Div)"
         if 2 * p.N * p.H * p.W * p.total_c > I32_MAX:
             return f"dX exceeds {I32_MAX} B, the i32 buffer range"
         if 2 * p.total_k * p.KH * p.KW * p.total_c > I32_MAX:
@@ -745,6 +771,9 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return "more than 32 taps (the DMA offset table's LDS)"
     if p.Ho < 1 or p.Wo < 1:
         return "empty output"
+    # Ho * Wo and Wo are runtime divisors (_Div): exact below 2^24 only
+    if p.Ho * p.Wo >= DIV_MAX:
+        return "Ho * Wo must be below 2^24 (a runtime divisor, see _Div)"
     # every buffer offset is an i32 over the whole tensor (or workspace slab)
     nx = p.N * p.Ho * p.Wo
     for what, nbytes in (
@@ -766,9 +795,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     if why is not None:
         raise ValueError(f"invalid FwdFlexMfmaSpec for {arch}: {why}")
     if spec.cs == 4:
-        return _build_cs4(spec, arch)
+        return _build_cs4(spec)
     if spec.cs == 2:
-        return _build_cs2(spec, arch)
+        return _build_cs2(spec)
     p = spec.problem
     dtype = p.dtype
     io_type = _io_type(dtype)
@@ -810,6 +839,15 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         return b.mod(a, ci(n))
 
     c0, c1, c2 = ci(0), ci(1), ci(2)
+    # Out-of-range sentinel (CDNA3 / CDNA4 ISA §9.1.5.1, Range Checking): a
+    # raw buffer access (stride 0) is out of range when its VGPR + instruction
+    # offset is >= num_records; loads then return zero, stores and atomics are
+    # dropped. The SGPR offset (soffset) is not part of that check, so a lane is
+    # masked by putting this sentinel in its VGPR offset (never in soffset,
+    # which the check leaves out), and an in-range lane's VGPR +
+    # soffset stays inside the tensor by construction (the validator's i32 byte
+    # bounds). Loads to LDS (§9.1.9; the 16-byte form is CDNA4's) take the same
+    # check: an out-of-range lane writes zero into LDS.
     oob = ci(I32_MAX)
     p_N, p_Hi, p_Wi = params["p_N"], params["p_Hi"], params["p_Wi"]
     p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
@@ -1786,6 +1824,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         else:
             pc = b.mod(t, ci(SP))
             slab = b.mul(b.mul(NX, K), ci(4))
+            # Rebase (CDNA3 ISA §9.1.5.1): the descriptor built on the moved base
+            # counts num_records from it, so the range check covers this image /
+            # slab only; the 64-bit move itself is checked by no hardware.
             base = b.global_ptr_offset(
                 params["D"], b.mul(b.zext(pc, I64), b.zext(slab, I64))
             )
@@ -2288,7 +2329,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     return b.kernel
 
 
-def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+def _build_cs4(spec: FwdFlexMfmaSpec) -> KernelDef:
     """The ``cs == 4`` kernel: X128 x K128 tiles, the reduction split four
     ways inside the block (see ``FwdFlexMfmaSpec.cs``).
 
@@ -2328,6 +2369,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         return b.mod(a, ci(n))
 
     c0, c1, c2 = ci(0), ci(1), ci(2)
+    # Out-of-range sentinel in the VGPR offset (CDNA3 ISA §9.1.5.1; see above).
     oob = ci(I32_MAX)
     p_N, p_Hi, p_Wi = params["p_N"], params["p_Hi"], params["p_Wi"]
     p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
@@ -2478,9 +2520,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     C2 = b.mul(C, c2)
     RSK = b.mul(ci(RS), K)  # wt: a reduction row of the KRSC filter
 
-    def run_pf2(
-        g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc, head=None
-    ):
+    def run_pf2(g, gb, wlane, frags, bar, reduce_store, zero, vec4, nacc, head=None):
         """Group g's items, taps of a chunk unrolled, DMA look-ahead of two
         steps. Lookahead slot m of a chunk pair (step m from the pair's start,
         m < 2 RS + 2) is chunk cA + 2 (m // RS), tap m % RS; it is live while
@@ -2834,9 +2874,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             b.sched_barrier(0)
             b.scf_yield(c0)
 
-    def run_unrolled(
-        g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc
-    ):
+    def run_unrolled(g, gb, wlane, frags, bar, reduce_store, zero, vec4, nacc):
         """Group g's items with the taps of a chunk unrolled: step k of a
         chunk pair is chunk k // RS, tap k % RS, stage k % 2 (pairs are an
         even step count, so a pair and the odd tail chunk start on stage 0)."""
@@ -3153,6 +3191,9 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             tx, tk = info["tx"], info["tk"]
             if SP > 1:
                 slab = b.mul(b.mul(NX, K), ci(4))
+                # Rebase (CDNA3 ISA §9.1.5.1): the descriptor built on the moved base
+                # counts num_records from it, so the range check covers this image /
+                # slab only; the 64-bit move itself is checked by no hardware.
                 sbase = b.global_ptr_offset(
                     params["D"], b.mul(b.zext(info["pc"], I64), b.zext(slab, I64))
                 )
@@ -3230,8 +3271,6 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             run_pf2(
                 g,
                 gb,
-                h_xin,
-                h_kw,
                 wlane,
                 frags,
                 bar,
@@ -3243,9 +3282,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             )
             return
         if CS4_UNROLL:
-            run_unrolled(
-                g, gb, h_xin, h_kw, wlane, frags, bar, reduce_store, zero, vec4, nacc
-            )
+            run_unrolled(g, gb, wlane, frags, bar, reduce_store, zero, vec4, nacc)
             return
         outer = b.scf_for_iter(
             c0, rounds, c1, [("o_d", c0)], iv_name="rnd", elide_trailing_barrier=False
@@ -3324,7 +3361,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     return b.kernel
 
 
-def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+def _build_cs2(spec: FwdFlexMfmaSpec) -> KernelDef:
     """The ``cs == 2`` kernel: X128 x K256 tiles, the reduction split two
     ways inside the block.
 
@@ -3370,6 +3407,7 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         return b.mod(a, ci(n))
 
     c0, c1, c2 = ci(0), ci(1), ci(2)
+    # Out-of-range sentinel in the VGPR offset (CDNA3 ISA §9.1.5.1; see above).
     oob = ci(I32_MAX)
     p_N, p_Hi, p_Wi = params["p_N"], params["p_Hi"], params["p_Wi"]
     p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
@@ -3685,6 +3723,9 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         tx, tk = info["tx"], info["tk"]
         if SP > 1:
             slab = b.mul(b.mul(NX, K), ci(4))
+            # Rebase (CDNA3 ISA §9.1.5.1): the descriptor built on the moved base
+            # counts num_records from it, so the range check covers this image /
+            # slab only; the 64-bit move itself is checked by no hardware.
             sbase = b.global_ptr_offset(
                 params["D"], b.mul(b.zext(info["pc"], I64), b.zext(slab, I64))
             )

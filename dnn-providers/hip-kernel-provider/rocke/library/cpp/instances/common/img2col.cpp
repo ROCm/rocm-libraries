@@ -41,6 +41,7 @@
 #include "rocke/helper_rocke.helpers.transforms.h" /* unmerge_magic + tid decode */
 #include "rocke/instance_conv_implicit_gemm.h" /* rocke_conv_make_a_descriptor */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
+#include "rocke/launch_limits.h" /* ROCKE_HIP_GRID_YZ_MAX */
 
 /* ===================================================================== *
  *  is_valid_spec(spec, arch) -> (ok, reason)
@@ -205,8 +206,6 @@ rocke_status_t rocke_img2col_grid(const rocke_img2col_spec_t* spec, int out[3])
  *  img2col_block_tile_m_for_M(M, default)
  * ===================================================================== */
 
-#define ROCKE_IMG2COL_HIP_GRID_AXIS_CAP 65535
-
 int rocke_img2col_block_tile_m_for_M(int M, int dflt)
 {
     int ladder[6];
@@ -226,7 +225,7 @@ int rocke_img2col_block_tile_m_for_M(int M, int dflt)
     for(i = 0; i < 6; ++i)
     {
         int cand = ladder[i];
-        if((M + cand - 1) / cand <= ROCKE_IMG2COL_HIP_GRID_AXIS_CAP)
+        if((M + cand - 1) / cand <= ROCKE_HIP_GRID_YZ_MAX)
         {
             return cand;
         }

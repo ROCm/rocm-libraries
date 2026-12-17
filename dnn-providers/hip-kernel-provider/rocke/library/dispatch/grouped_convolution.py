@@ -8,11 +8,10 @@ WHAT IS REGISTERED
 Exactly the instances in the per-arch, per-direction lists under
 ``grouped_convolution_instances/`` (``<arch>_<direction>.json``) -- currently
 forward and backward-data (dgrad) convolutions on gfx950, gfx942 and gfx1250,
-and backward-weight (wgrad) convolutions on gfx950. wgrad has a list on
-gfx950 only; on other arches it is not yet ported to the instance-list
-machinery, so those arches are an explicit, declared gap rather than a silent
-regression -- a request for it is rejected with a reason, not routed to a
-default.
+and backward-weight (wgrad) convolutions on gfx950 and gfx942. gfx1250 wgrad
+has no list: it is not yet ported to the instance-list machinery, so it is an
+explicit, declared gap rather than a silent regression -- a request for it is
+rejected with a reason, not routed to a default.
 
 wgrad binds dY to A and X to B (the opposite of fwd's X/W), and D is dW -- see
 :mod:`kernels.common.conv_abi`. Its implicit-GEMM instances resolve their
@@ -36,6 +35,18 @@ instead store one partial dW slot per block and need a second kernel,
 ``direct_wgrad_fold``, to sum the partitions -- wired the same way the MFMA
 dgrad's weight-transform helpers are
 (:data:`kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED`).
+
+gfx942's wgrad list is the catalog of the packaged ``hipkernel:Gfx942ConvWgradAot``
+engine, and its instances launch as that engine's adapter
+(:mod:`builders.common.convolution_backward_filter_gfx942`) plans them, a test
+pinning the two together: admission adds the bounds of the engine's 32-bit
+launch (:func:`gfx942_wgrad_launch_reason`); the split-K degree comes from
+:func:`resolve_wgrad_split_k`, under which gfx942's CK formula can resolve a
+two-stage instance to degree 1, still launched through its scratch; Stage 2 is
+``direct_wgrad_ws_reduce``
+(:func:`kernels.conv.direct_aot_jobs.wgrad_ws_reduce_identity`); and a 16-bit
+direct wgrad casts its fp32 dW into the request's dW with that same kernel, so
+``dw`` is always in the request's dtype (:func:`_gfx942_direct_wgrad_plan`).
 
 One forward candidate is not an instance: ``conv_winograd_fwd``, the
 Winograd forward on gfx1250 (:mod:`dispatch.conv_winograd_plan`). It is
@@ -192,6 +203,9 @@ __all__ = [
     "CONV_WINOGRAD_ABI_VERSION",
     "DEFAULT_LLVM_FLAVOR",
     "DEFAULT_LLVM_FLAVORS",
+    "DEFAULT_LLVM_FLAVORS_BY_DIRECTION",
+    "DIRECT_WGRAD_CAST_WS_REPLICAS",
+    "default_llvm_flavor",
     "ConvGroupedRequest",
     "ConvInstanceSpec",
     "ConvLaunchPlan",
@@ -202,14 +216,19 @@ __all__ = [
     "conv_grouped_candidates",
     "conv_grouped_sweep_space",
     "dispatch_conv_grouped",
+    "direct_geometry",
     "dispatch_conv_grouped_all",
     "format_instance_list",
+    "gfx942_wgrad_launch_reason",
+    "implicit_wgrad_grid",
     "instance_list_is_set",
     "iter_dispatch_conv_grouped_all",
     "launch_plan_for",
     "load_instance_list",
     "registered_conv_grouped_combos",
     "registered_conv_grouped_instances",
+    "resolve_wgrad_split_k",
+    "wgrad_clears_dw",
 ]
 
 # ---------------------------------------------------------------------------
@@ -241,12 +260,14 @@ _INSTANCE_LISTS: dict[tuple[str, str], str] = {
     ("gfx1250", "fwd"): "gfx1250_fwd.json",
     ("gfx942", "dgrad"): "gfx942_dgrad.json",
     ("gfx942", "fwd"): "gfx942_fwd.json",
+    ("gfx942", "wgrad"): "gfx942_wgrad.json",
 }
 
 # The LLVM flavor a request is admitted against unless it names its own: per
-# arch, the one its registered lists are built for (pinned by
+# arch, the one its registered lists are built for, unless a direction's list is
+# built for another (DEFAULT_LLVM_FLAVORS_BY_DIRECTION; both pinned by
 # test_default_llvm_flavor_is_the_registered_one); DEFAULT_LLVM_FLAVOR for an
-# arch with no list.
+# arch with no list. Read through default_llvm_flavor.
 DEFAULT_LLVM_FLAVOR = "llvm22"
 DEFAULT_LLVM_FLAVORS: dict[str, str] = {
     "gfx950": "llvm22",
@@ -254,12 +275,23 @@ DEFAULT_LLVM_FLAVORS: dict[str, str] = {
     "gfx942": "llvm22",
 }
 # Per-(arch, direction) overrides of DEFAULT_LLVM_FLAVORS: gfx950 wgrad's v2
-# catalog was built at a newer flavor than gfx950's fwd/dgrad lists, which
-# still ship llvm22. Checked before DEFAULT_LLVM_FLAVORS, so every other
-# (arch, direction) combination is unaffected.
+# catalog and gfx942's wgrad list (the packaged gfx942 wgrad engine's catalog,
+# its ranker trained on it) were built at a newer flavor than their arch's
+# fwd/dgrad lists, which still ship llvm22. Checked before DEFAULT_LLVM_FLAVORS,
+# so every other (arch, direction) combination is unaffected.
 DEFAULT_LLVM_FLAVORS_BY_DIRECTION: dict[tuple[str, str], str] = {
     ("gfx950", "wgrad"): "llvm24",
+    ("gfx942", "wgrad"): "llvm24",
 }
+
+
+def default_llvm_flavor(arch: str, direction: str) -> str:
+    """The LLVM flavor ``arch``'s ``direction`` list is built for: the one a
+    request that names none is admitted against."""
+    return DEFAULT_LLVM_FLAVORS_BY_DIRECTION.get(
+        (arch, direction.lower()), DEFAULT_LLVM_FLAVORS.get(arch, DEFAULT_LLVM_FLAVOR)
+    )
+
 
 # The buffers bound to an instance's A, B and D operands, by direction. wgrad
 # binds dY to A and X to B (conv_abi.conv_arg_names: "direction='wgrad' binds
@@ -341,12 +373,7 @@ class ConvGroupedRequest(OperatorRequest):
         the arch's own :data:`DEFAULT_LLVM_FLAVORS` entry)."""
         if self.llvm_flavor is not None:
             return self.llvm_flavor
-        by_direction = DEFAULT_LLVM_FLAVORS_BY_DIRECTION.get(
-            (self.arch, self.direction.lower())
-        )
-        if by_direction is not None:
-            return by_direction
-        return DEFAULT_LLVM_FLAVORS.get(self.arch, DEFAULT_LLVM_FLAVOR)
+        return default_llvm_flavor(self.arch, self.direction)
 
     def normalized(self) -> dict:
         d = asdict(self)
@@ -669,8 +696,39 @@ def _direct_launch_spec(
         return None, str(e)
 
 
+#: The direct wgrad knobs that change what the kernel writes into its output
+#: (a 16-bit dW: dw16 / pk16; per-split fp32 slabs to fold: slab; a
+#: channel-packed or one-split layout: gpack / one_split). gfx942's direct wgrad
+#: plans (:func:`_gfx942_direct_wgrad_plan`) launch an fp32 dW or fp32 scratch
+#: and a cast, which would misread such an output, so a gfx942 identity
+#: spelling one is not offered (the packaged gfx942 adapter refuses the same
+#: knobs by name).
+_UNPLANNED_GFX942_DIRECT_WGRAD_KNOBS = ("dw16", "pk16", "slab", "gpack", "one_split")
+
+
 def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, str]:
-    """Can the AOT binary of ``identity`` run ``req``?"""
+    """Can the AOT binary of ``identity`` run ``req``? rocKE's offer
+    (:func:`_offers`), and for a gfx942 wgrad instance also the bounds of its
+    32-bit launch (:func:`gfx942_wgrad_launch_reason`)."""
+    ok, why = _offers(identity, req)
+    if ok and _is_gfx942_wgrad(identity):
+        why = gfx942_wgrad_launch_reason(identity, req)
+        if why:
+            return False, why
+        return True, "ok"
+    return ok, why
+
+
+def _offers(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, str]:
+    """Does rocKE offer the AOT binary of ``identity`` for ``req``?"""
+    if _is_gfx942_wgrad(identity) and identity.is_direct and identity.knobs:
+        knobs = json.loads(identity.knobs)
+        spelled = [k for k in _UNPLANNED_GFX942_DIRECT_WGRAD_KNOBS if knobs.get(k)]
+        if spelled:
+            return False, (
+                f"direct wgrad knob(s) {', '.join(spelled)} have no launch plan "
+                "here (the plans launch an fp32 dW or an fp32 scratch and a cast)"
+            )
     if not identity.is_direct:
         if identity.direction == "wgrad":
             # WgradConvSpec runs the unfolded problem (see _gemm_problem's
@@ -700,6 +758,8 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
             try:
                 _wgrad_split_k(identity, req)
             except ValueError as e:
+                if _is_gfx942_wgrad(identity):
+                    return False, f"two-stage wgrad: {e}"
                 return False, str(e)
             grid_why = grid_reason(
                 _wgrad_implicit_grid(identity, req),
@@ -751,6 +811,165 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
                 "the fold workspace exceeds the signed 32-bit ws_bytes kernarg",
             )
     return True, why
+
+
+#: The arch whose wgrad instances are the packaged hipkernel:Gfx942ConvWgradAot
+#: catalog, launched through 32-bit kernargs.
+_GFX942_WGRAD_ARCH = "gfx942"
+
+
+def _is_gfx942_wgrad(identity: KernelIdentity) -> bool:
+    return identity.arch == _GFX942_WGRAD_ARCH and identity.direction in (
+        "wgrad",
+        "direct_wgrad",
+    )
+
+
+def gfx942_wgrad_launch_reason(
+    identity: KernelIdentity, req: ConvGroupedRequest
+) -> str:
+    """Why the 32-bit launch of gfx942 wgrad instance ``identity`` cannot run
+    ``req`` (which rocKE offers it), or ``""``.
+
+    The bounds the packaged gfx942 wgrad engine holds the same instance to
+    (``builders.common.convolution_backward_filter_gfx942.gfx942_conv_wgrad_aot_plan``;
+    a test pins the two verdicts together): dY and X (16-bit, over the whole
+    batch) and dW at the widest (fp32) element in signed 32-bit byte counts;
+    every grid within HIP's limits; every by-value kernarg in i32; a direct
+    pass's LDS within gfx942's; and a folded pass's partial slots plus the fp32
+    dW its cast reads in one i32-addressed scratch.
+    """
+    from rocke.helpers.spec import align_up
+
+    from kernels.common.conv_args import ConvArgs
+    from kernels.common.launch_limits import (
+        HIP_GRID_YZ_MAX,
+        INT32_MAX,
+        fits_i32,
+        grid_reason,
+    )
+
+    p = _conv_problem(req)
+    if p is None:
+        return "not a convolution shape"
+    if req.G > HIP_GRID_YZ_MAX:
+        return f"groups must be at most {HIP_GRID_YZ_MAX} (grid z)"
+    cpg = req.C // req.G
+    dy_bytes = p.N * p.Ho * p.Wo * req.K * 2
+    x_bytes = p.N * req.Hi * req.Wi * req.C * 2
+    dw_bytes = req.K * req.Y * req.X * cpg * 2
+    for label, size in (("dY", dy_bytes), ("X", x_bytes), ("dW", 2 * dw_bytes)):
+        if size > INT32_MAX:
+            return f"{label} byte count exceeds the signed 32-bit kernel ABI"
+    tensors = (dy_bytes, x_bytes, dw_bytes)
+
+    if not identity.is_direct:
+        try:
+            split_k = _wgrad_split_k(identity, req)
+        except ValueError as e:
+            return f"two-stage wgrad: {e}"
+        threads = identity.warp_m * identity.warp_n * identity.wave_size
+        why = grid_reason(implicit_wgrad_grid(identity, p, split_k), threads, INT32_MAX)
+        if why:
+            return f"wgrad tile grid: {why}"
+        args = ConvArgs.from_problem(
+            p,
+            direction="wgrad",
+            tile_m=identity.tile_m,
+            tile_n=identity.tile_n,
+            tile_k=identity.tile_k,
+        )
+        extra = {}
+        if identity.needs_stage2:
+            from kernels.common.conv_implicit_gemm_wgrad_two_stage import (
+                wgrad_workspace_nbytes,
+            )
+            from kernels.common.conv_wgrad_workspace_reduce import (
+                WgradReduceSpec,
+                wgrad_reduce_grid,
+            )
+
+            replicas = _ws_replicas(identity)
+            extra = {"ws_ptr": 0, "ws_bytes": wgrad_workspace_nbytes(p, replicas)}
+            reduce_spec = WgradReduceSpec(
+                problem=p,
+                dtype_d=identity.dtype_d,
+                groups=p.groups,
+                ws_replicas=replicas,
+            )
+            why = grid_reason(
+                wgrad_reduce_grid(reduce_spec), reduce_spec.block_size, INT32_MAX
+            )
+            if why:
+                return f"Stage 2: {why}"
+        values = args.to_launch_values(0, 0, 0, *tensors, split_k=split_k, **extra)
+        if not fits_i32(v for v in values.values() if isinstance(v, int)):
+            return "a launch value leaves the signed 32-bit kernel ABI"
+        return ""
+
+    launch_spec, why = _direct_launch_spec(identity, req)
+    if launch_spec is None:
+        return why
+    # rocKE's direct validators budget 160 KiB of LDS on every arch.
+    capacity = ArchTarget.from_gfx(identity.arch).lds_capacity_bytes
+    try:
+        lds = launch_spec.lds_bytes()
+    except (AttributeError, ValueError):
+        return f"{type(launch_spec).__name__} reports no LDS size"
+    if lds > capacity:
+        return f"LDS of {lds} B exceeds {identity.arch}'s {capacity} B"
+    grid, block = direct_geometry(launch_spec)
+    why = grid_reason(grid, block[0], INT32_MAX)
+    if why:
+        return why
+    direct, _ = _direct_problem(req)
+    dw32_bytes = 2 * dw_bytes
+    if _direct_wgrad_casts_dw(identity):
+        from rocke.helpers.spec import ceil_div
+
+        from kernels.common.conv_wgrad_workspace_reduce import wgrad_reduce_aot_spec
+
+        cast = wgrad_reduce_aot_spec(identity.dtype_d, DIRECT_WGRAD_CAST_WS_REPLICAS)
+        wg_n = direct.KH * direct.KW * direct.cpg
+        cast_grid = (
+            ceil_div(wg_n, cast.tile_n),
+            ceil_div(direct.total_k, cast.tile_m),
+            1,
+        )
+        why = grid_reason(cast_grid, cast.block_size, INT32_MAX)
+        if why:
+            return f"cast: {why}"
+    if identity.algorithm in DIRECT_WGRAD_FOLDED:
+        from kernels.common.conv_direct_dw_wgrad import DwWgradFoldSpec
+
+        taps = direct_wgrad_fold_knobs(
+            identity.algorithm, direct.KH, direct.KW, direct.cpg
+        )["taps"]
+        channels = (
+            launch_spec.fold_channels()
+            if hasattr(launch_spec, "fold_channels")
+            else direct.groups
+        )
+        fold_grid, fold_block = DwWgradFoldSpec(taps=taps).launch_geometry(channels)
+        why = grid_reason(fold_grid, fold_block[0], INT32_MAX)
+        if why:
+            return f"fold: {why}"
+        workspace = launch_spec.workspace_bytes()
+        scratch = workspace
+        if _direct_wgrad_casts_dw(identity):
+            # The adapter lays the cast's fp32 dW out past the partial slots.
+            scratch = align_up(workspace, 256) + dw32_bytes
+        if scratch > INT32_MAX:
+            return "the workspace exceeds the signed 32-bit kernel ABI"
+        tensors = (dy_bytes, x_bytes, workspace)
+    else:
+        tensors = (dy_bytes, x_bytes, dw32_bytes)
+    values = ConvArgs.from_problem(direct, direction="wgrad").to_launch_values(
+        0, 0, 0, *tensors
+    )
+    if not fits_i32(v for v in values.values() if isinstance(v, int)):
+        return "a launch value leaves the signed 32-bit kernel ABI"
+    return ""
 
 
 def direct_geometry(spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
@@ -828,6 +1047,79 @@ def _split_c(identity: KernelIdentity) -> int:
     return int(_instance_knobs(identity).get("split_c", 1))
 
 
+def _ws_replicas(identity: KernelIdentity) -> int:
+    """Scratch slabs per group of a two-stage wgrad binary. Identities that
+    predate the field were all built with the default count."""
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
+
+    return wgrad_ws_replicas(identity.ws_replicas)
+
+
+#: The ``ws_replicas`` of the Stage 2 fold (``direct_wgrad_ws_reduce``) a gfx942
+#: direct wgrad instance launches as the cast of its fp32 dW into the request's
+#: 16-bit dW: one slab, so the fold is a single load and a convert. The gfx942
+#: wgrad AOT adapter's cast is the same binary.
+DIRECT_WGRAD_CAST_WS_REPLICAS = 1
+
+
+def _direct_wgrad_casts_dw(identity: KernelIdentity) -> bool:
+    """Whether a gfx942 direct wgrad instance's fp32 dW is cast into a 16-bit
+    one: every direct wgrad pipeline accumulates fp32, the request's dW is in
+    its activation dtype."""
+    return identity.direction == "direct_wgrad" and identity.dtype_a != "fp32"
+
+
+def _gfx942_wgrad_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
+    """The helpers a gfx942 wgrad instance launches, as the packaged gfx942
+    engine's adapter plans them: a two-stage implicit-GEMM instance's Stage 2
+    (``direct_wgrad_ws_reduce``, baking only the dtype and the slab count); a
+    direct instance's fold of its partial slots for a folded family, then the
+    cast of its fp32 dW into a 16-bit one (the same Stage 2 kernel at
+    :data:`DIRECT_WGRAD_CAST_WS_REPLICAS`)."""
+    from kernels.conv.direct_aot_jobs import wgrad_ws_reduce_identity
+
+    if not identity.is_direct:
+        if not identity.needs_stage2:
+            return ()
+        reduce_id = wgrad_ws_reduce_identity(
+            identity.arch,
+            identity.wave_size,
+            _ws_replicas(identity),
+            identity.dtype_d,
+        )
+        return (dataclasses.replace(reduce_id, llvm_flavor=identity.llvm_flavor),)
+    helpers = []
+    if identity.algorithm in DIRECT_WGRAD_FOLDED:
+        from kernels.conv.direct_aot_jobs import _caps_of, _helper_identity
+
+        caps = _caps_of(identity)
+        fold_knobs = direct_wgrad_fold_knobs(
+            identity.algorithm, caps.KH, caps.KW, caps.cpg
+        )
+        helpers.append(
+            _helper_identity(
+                identity.arch,
+                identity.wave_size,
+                DIRECT_WGRAD_FOLD,
+                caps,
+                fold_knobs,
+                identity.dtype_a,
+            )
+        )
+    if _direct_wgrad_casts_dw(identity):
+        helpers.append(
+            wgrad_ws_reduce_identity(
+                identity.arch,
+                identity.wave_size,
+                DIRECT_WGRAD_CAST_WS_REPLICAS,
+                identity.dtype_a,
+            )
+        )
+    return tuple(
+        dataclasses.replace(h, llvm_flavor=identity.llvm_flavor) for h in helpers
+    )
+
+
 def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
     """The helper binaries an instance launches besides its own kernel.
 
@@ -843,8 +1135,12 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
     dtype (:func:`~kernels.conv.direct_aot_jobs.wgrad_reduce_identity`) --
     the Stage 2 fold does not depend on the problem shape at all (its kernel
     reads ``wg_M``/``wg_N``/``groups`` as kernargs), only on how many
-    replicas Stage 1 wrote and what dtype it folds into.
+    replicas Stage 1 wrote and what dtype it folds into. A gfx942 wgrad
+    instance launches the helpers its packaged engine does
+    (:func:`_gfx942_wgrad_helpers`).
     """
+    if _is_gfx942_wgrad(identity):
+        return _gfx942_wgrad_helpers(identity)
     split_c = _split_c(identity)
     if split_c > 1:
         from kernels.conv.direct_aot_jobs import _split_reduce_identity
@@ -943,19 +1239,107 @@ def _sub_gemms(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple:
     return tuple(dgrad_sub_gemms(identity, _gemm_problem(req)))
 
 
+def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int:
+    """The split-K degree a gfx942 implicit-GEMM wgrad instance runs
+    ``problem`` at: the rule the packaged gfx942 wgrad engine
+    (:mod:`builders.common.convolution_backward_filter_gfx942` and its native
+    pack) launches it by.
+
+    Resolved from the real problem shape by the same cost model
+    :func:`~kernels.common.conv_implicit_gemm_wgrad.build_implicit_gemm_conv_wgrad`
+    calls on ``split_k=-1``. ``identity.split_k`` is *not* an un-resolved
+    placeholder the dispatcher is free to override: a binary baked
+    ``split_k == 1`` has no atomic-accumulate epilogue compiled in at all
+    (``WgradConvSpec.__post_init__``'s ``_needs_atomic`` gate) -- only
+    ``split_k > 1`` (recorded canonically as ``2``; the real degree is a
+    launch-time kernarg) built the atomic epilogue in. Handing such a binary
+    a dynamically resolved ``split_k > 1`` makes each grid-z block overwrite
+    ``dW`` instead of accumulating into it -- silently wrong, not a crash.
+
+    Unlike :func:`kernels.common.conv_split_k.resolve_wgrad_identity_split_k`
+    (every other arch's rule), a two-stage instance may resolve to degree 1
+    (gfx942's CK formula does on some shapes), which still launches through
+    its scratch. Raises ``ValueError`` for a two-stage instance on a problem it
+    cannot launch (it has no unsplit form to fall back to).
+    """
+    if identity.split_k == 1:
+        return 1
+    from kernels.common.conv_split_k import resolve_conv_split_k
+
+    resolved = resolve_conv_split_k(
+        "wgrad",
+        problem,
+        arch=identity.arch,
+        dtype=identity.dtype_d,
+        tile_m=identity.tile_m,
+        tile_n=identity.tile_n,
+        tile_k=identity.tile_k,
+        block_size=identity.warp_m * identity.warp_n * identity.wave_size,
+        group_merge=identity.group_merge,
+        ws_replicas=identity.ws_replicas,
+        reduction="workspace" if identity.two_stage else "atomic",
+        epilogue=None if identity.two_stage else identity.epilogue,
+        allow_unsplit=not identity.two_stage,
+    )
+    return resolved.split_k
+
+
 @functools.lru_cache(maxsize=4096)
 def _wgrad_split_k(identity: KernelIdentity, req: ConvGroupedRequest) -> int:
     """The split-K degree an implicit-GEMM wgrad instance runs ``req`` at.
 
-    Delegates to :func:`kernels.common.conv_split_k.resolve_wgrad_identity_split_k`
+    A gfx942 instance: :func:`resolve_wgrad_split_k`, its packaged engine's
+    rule. Every other: :func:`kernels.common.conv_split_k.resolve_wgrad_identity_split_k`
     -- the one function every AOT-cache reader resolves a cached wgrad
     instance's launch degree through, so this dispatcher and the benchmark's
     own cache-side launch path (``benchmarks.common.benchmark_implicit_gemm_conv._extras_and_grid``)
     never disagree.
     """
+    if _is_gfx942_wgrad(identity):
+        return resolve_wgrad_split_k(identity, _conv_problem(req))
     from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
 
     return resolve_wgrad_identity_split_k(identity, _conv_problem(req))
+
+
+def implicit_wgrad_grid(
+    identity: KernelIdentity, problem: ConvProblem, split_k: int
+) -> tuple[int, int, int]:
+    """The grid an implicit-GEMM wgrad instance launches on ``problem`` at the
+    split-K degree ``split_k``.
+
+    WgradConvSpec runs its own (unfolded) problem -- no width-folding
+    patch-embedding trick, unlike fwd/dgrad (see _gemm_problem). Mirrors
+    benchmarks.common.benchmark_implicit_gemm_conv._grid_for("wgrad"):
+    ConvArgs.grid()'s own z (groups * split_k) does not know about
+    group_merge, so the z axis is recomputed here instead (a merged kernel
+    runs one workgroup per Gm groups, sharing z with the split-K slice);
+    gx/gy are unaffected by it.
+    """
+    from kernels.common.conv_args import ConvArgs
+
+    gx, gy, _ = ConvArgs.from_problem(
+        problem,
+        direction="wgrad",
+        tile_m=identity.tile_m,
+        tile_n=identity.tile_n,
+        tile_k=identity.tile_k,
+    ).grid()
+    grid_groups = max(1, problem.groups) // max(1, identity.group_merge)
+    return (gx, gy, grid_groups * split_k)
+
+
+def wgrad_clears_dw(identity: KernelIdentity) -> bool:
+    """Whether a one-stage implicit-GEMM wgrad instance needs dW cleared
+    before every launch.
+
+    A binary baked ``split_k > 1`` has the packed-atomic epilogue compiled in,
+    which adds into dW at every launch degree -- including a resolved degree
+    of 1 -- so dW is cleared whenever the binary is atomic, not only when the
+    resolved degree splits (as the AOT sweep times it:
+    benchmark_implicit_gemm_conv._cached_bind). A binary baked ``split_k == 1``
+    stores dW whole."""
+    return identity.split_k > 1
 
 
 def _wgrad_implicit_grid(
@@ -1186,6 +1570,8 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         _signature(spec),
         _OPERANDS[spec.direction],
     )
+    if _is_gfx942_wgrad(ident):
+        return _gfx942_wgrad_plan(req, spec, step)
     if not ident.is_direct:
         if spec.direction == "wgrad":
             # WgradConvSpec runs the raw (unfolded) problem -- see _grid.
@@ -1397,6 +1783,207 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         )
     )
     return ConvLaunchPlan(tuple(steps), direct_dgrad_workspaces(problem, knobs))
+
+
+def _gfx942_wgrad_plan(
+    req: ConvGroupedRequest, spec: ConvInstanceSpec, step
+) -> ConvLaunchPlan:
+    """A gfx942 wgrad instance's launch, as the packaged gfx942 engine's
+    adapter plans it (``dw`` always in the request's dtype)."""
+    from kernels.common.conv_args import ConvArgs
+
+    ident = spec.identity
+    why = gfx942_wgrad_launch_reason(ident, req)
+    if why:
+        raise ValueError(f"{spec.name} cannot launch this request: {why}")
+    if ident.is_direct:
+        problem, _ = _direct_problem(req)
+        return _gfx942_direct_wgrad_plan(req, spec, problem, step)
+    # WgradConvSpec runs the raw (unfolded) problem -- see _grid.
+    split_k = _wgrad_split_k(ident, req)
+    problem = _conv_problem(req)
+    args = ConvArgs.from_problem(
+        problem,
+        direction="wgrad",
+        tile_m=ident.tile_m,
+        tile_n=ident.tile_n,
+        tile_k=ident.tile_k,
+    )
+    native_dw = {"dw": ident.dtype_d}
+    if not ident.needs_stage2:
+        return ConvLaunchPlan(
+            (step(args),),
+            split_k=split_k,
+            buffer_dtypes=native_dw,
+            zero_outputs=("dw",) if wgrad_clears_dw(ident) else (),
+        )
+    return _gfx942_wgrad_two_stage_plan(spec, problem, step(args), split_k)
+
+
+def _gfx942_direct_wgrad_plan(
+    req: ConvGroupedRequest,
+    spec: ConvInstanceSpec,
+    problem: DirectConvProblem,
+    step,
+) -> ConvLaunchPlan:
+    """A gfx942 direct wgrad instance's launch: its pass, the fold of its
+    partial slots for a folded family, then the cast of its fp32 dW into the
+    request's 16-bit ``dw``.
+
+    Every direct wgrad pipeline accumulates an fp32 dW
+    (:func:`kernels.common.conv_abi.conv_direct_output_dtype`), so on a 16-bit
+    request that dW is a scratch (``ws``; ``ws_dw`` past a folded family's
+    partial slots in ``ws``) and the Stage 2 fold at
+    :data:`DIRECT_WGRAD_CAST_WS_REPLICAS` -- a pure fp32 -> dtype cast over dW
+    as one ``[K, KH*KW*cpg]`` slab -- writes ``dw`` from it, as the gfx942
+    wgrad AOT adapter's plan does. The unfolded pipelines atomic-add into the
+    fp32 dW, which is cleared first; a folded one's pass stores one partial
+    slot per partition into the scratch ``ws`` and the fold sums them into the
+    fp32 dW, written whole (as
+    benchmarks/common/direct_kernel_sweep.direct_plan's wgrad-fold leg).
+    """
+    from kernels.common.conv_args import ConvArgs
+
+    ident = spec.identity
+    casts = _direct_wgrad_casts_dw(ident)
+    folded = ident.algorithm in DIRECT_WGRAD_FOLDED
+    # The fp32 dW: the request's own dw, or on a 16-bit request the scratch
+    # the cast reads -- named as the adapter's plan names it.
+    dw32 = ("ws_dw" if folded else "ws") if casts else "dw"
+    args = ConvArgs.from_problem(problem, direction="wgrad")
+    workspaces: dict[str, int] = {}
+    zero: tuple[str, ...] = ()
+    if folded:
+        from kernels.common.conv_direct_dw_wgrad import (
+            DW_WGRAD_FOLD_ARGS,
+            dw_wgrad_fold_signature,
+        )
+
+        fold_id = spec.helpers[0]
+        launch_spec, _ = _direct_launch_spec(ident, req)
+        fold_spec = make_direct_spec(
+            DIRECT_WGRAD_FOLD, problem, _instance_knobs(fold_id)
+        )
+        channels = (
+            launch_spec.fold_channels()
+            if hasattr(launch_spec, "fold_channels")
+            else problem.groups
+        )
+        grid, block = fold_spec.launch_geometry(channels)
+        fold = ConvLaunchStep(
+            fold_id,
+            grid,
+            block,
+            tuple(dw_wgrad_fold_signature(fold_spec)),
+            ("ws", None, dw32),
+            scalars=tuple(
+                zip(DW_WGRAD_FOLD_ARGS, (launch_spec.n_partitions(), channels))
+            ),
+        )
+        steps = [dataclasses.replace(step(args), buffers=("dy", "x", "ws")), fold]
+        workspaces["ws"] = launch_spec.workspace_bytes()
+    else:
+        steps = [dataclasses.replace(step(args), buffers=("dy", "x", dw32))]
+        zero = (dw32,)
+    if casts:
+        cast, dw32_bytes = _gfx942_direct_wgrad_cast_step(
+            spec.helpers[-1], problem, dw32
+        )
+        steps.append(cast)
+        workspaces[dw32] = dw32_bytes
+    return ConvLaunchPlan(
+        tuple(steps),
+        workspaces,
+        zero_workspaces=tuple(b for b in zero if b in workspaces),
+        zero_outputs=tuple(b for b in zero if b not in workspaces),
+        buffer_dtypes={"dw": ident.dtype_a},
+    )
+
+
+def _gfx942_direct_wgrad_cast_step(
+    cast_id: KernelIdentity, problem: DirectConvProblem, src: str
+) -> tuple[ConvLaunchStep, int]:
+    """The cast of a gfx942 direct wgrad instance's fp32 dW (scratch ``src``)
+    into the 16-bit ``dw``, and the fp32 dW's byte size: the shape-generic
+    Stage 2 fold at :data:`DIRECT_WGRAD_CAST_WS_REPLICAS` over dW as one
+    ``[K, KH*KW*cpg]`` slab (elementwise, so the group split is moot)."""
+    from rocke.helpers.spec import ceil_div
+
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        wgrad_reduce_aot_spec,
+        wgrad_reduce_signature,
+    )
+
+    reduce_spec = wgrad_reduce_aot_spec(cast_id.dtype_d, DIRECT_WGRAD_CAST_WS_REPLICAS)
+    wg_m = problem.total_k
+    wg_n = problem.KH * problem.KW * problem.cpg
+    step = ConvLaunchStep(
+        cast_id,
+        (ceil_div(wg_n, reduce_spec.tile_n), ceil_div(wg_m, reduce_spec.tile_m), 1),
+        (reduce_spec.block_size, 1, 1),
+        tuple(wgrad_reduce_signature(reduce_spec)),
+        (src, None, "dw"),
+        kernargs=(
+            ("buf", src, 0),
+            ("buf", "dw", 0),
+            ("i32", wg_m),
+            ("i32", wg_n),
+            ("bytes", src),
+            ("bytes", "dw"),
+            ("i32", 1),
+        ),
+    )
+    return step, 4 * wg_m * wg_n
+
+
+def _gfx942_wgrad_two_stage_plan(
+    spec: ConvInstanceSpec, problem: ConvProblem, conv: ConvLaunchStep, split_k: int
+) -> ConvLaunchPlan:
+    """Stage 1 f32-atomic-adds its slices into the zeroed scratch ``ws``;
+    Stage 2 (``direct_wgrad_ws_reduce``) folds the scratch's slabs into dW,
+    written whole (as
+    :func:`kernels.common.conv_implicit_gemm_wgrad_two_stage.build_implicit_gemm_conv_wgrad_two_stage`
+    pipelines them)."""
+    from kernels.common.conv_implicit_gemm_wgrad_two_stage import (
+        wgrad_workspace_nbytes,
+    )
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        WgradReduceSpec,
+        wgrad_reduce_grid,
+        wgrad_reduce_signature,
+    )
+
+    (reduce_id,) = spec.helpers
+    reduce_spec = WgradReduceSpec(
+        problem=problem,
+        dtype_d=reduce_id.dtype_d,
+        groups=problem.groups,
+        ws_replicas=_ws_replicas(spec.identity),
+    )
+    fold = ConvLaunchStep(
+        reduce_id,
+        wgrad_reduce_grid(reduce_spec),
+        (reduce_spec.block_size, 1, 1),
+        tuple(wgrad_reduce_signature(reduce_spec)),
+        ("ws", None, "dw"),
+        kernargs=(
+            ("buf", "ws", 0),
+            ("buf", "dw", 0),
+            ("i32", reduce_spec.wg_M),
+            ("i32", reduce_spec.wg_N),
+            ("bytes", "ws"),
+            ("bytes", "dw"),
+            ("i32", problem.groups),
+        ),
+    )
+    ws_bytes = wgrad_workspace_nbytes(problem, _ws_replicas(spec.identity))
+    return ConvLaunchPlan(
+        (dataclasses.replace(conv, ws_buffer="ws"), fold),
+        workspaces={"ws": ws_bytes},
+        zero_workspaces=("ws",),
+        split_k=split_k,
+        buffer_dtypes={"dw": spec.identity.dtype_d},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1748,9 +2335,9 @@ def format_instance_list(lst: InstanceList) -> str:
 #: a hand-tuned family preference (e.g. the windowed depthwise kernel sorting
 #: first in its catalog) that label order does not reproduce, and
 #: re-deriving it needs fresh measurement this change does not make. wgrad's
-#: catalog is the output of a generation sweep, not a curated priority list,
-#: so it defaults to the same unordered-set treatment as dgrad rather than
-#: inventing one.
+#: catalogs (``gfx942_wgrad.json``, ``gfx950_wgrad.json``) are the output of
+#: a generation sweep, not a curated priority list, so they default to the same
+#: unordered-set treatment as dgrad rather than inventing one.
 _SET_SEMANTICS_DIRECTIONS = frozenset({"dgrad", "wgrad"})
 
 

@@ -1821,6 +1821,34 @@ int rocke_direct_depthwise_spatial_threads_per_block(
     return spec->block_waves * spec->wave_size;
 }
 
+/* Python: DW_SPATIAL_MAX_BLOCK_H. A row tile's walk, (block_h - 1) * stride + KH
+ * padded input rows, is a build-time i32 constant, so block_h stays well inside
+ * i32. */
+#define ROCKE_DW_SPATIAL_MAX_BLOCK_H 1024
+
+/* Python: _dw_spatial_block_h_reason. True (and the reason) when block_h is out of
+ * 0..ROCKE_DW_SPATIAL_MAX_BLOCK_H. */
+static bool rocke_dw_spatial_block_h_reason(int block_h, char* reason, size_t reason_cap)
+{
+    if(block_h < 0)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", block_h);
+        return true;
+    }
+    if(block_h > ROCKE_DW_SPATIAL_MAX_BLOCK_H)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "block_h must be <= %d (got %d)",
+                     ROCKE_DW_SPATIAL_MAX_BLOCK_H,
+                     block_h);
+        return true;
+    }
+    return false;
+}
+
 rocke_status_t rocke_direct_depthwise_spatial_kernel_name(
     const rocke_direct_depthwise_spatial_spec_t* spec, char* out, size_t out_cap)
 {
@@ -1975,14 +2003,8 @@ bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_s
         }
         return false;
     }
-    if(spec->block_h < 0)
-    {
-        if(reason && reason_cap > 0)
-        {
-            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", spec->block_h);
-        }
+    if(rocke_dw_spatial_block_h_reason(spec->block_h, reason, reason_cap))
         return false;
-    }
     {
         /* bz = image * row tiles + row tile (direct_launch_geometry): a small
          * block_h on a large N * Ho would launch past the z cap. */
@@ -2045,12 +2067,8 @@ rocke_status_t rocke_direct_depthwise_spatial_validate(
     if(spec == NULL)
         return ROCKE_ERR_VALUE;
     p = &spec->problem;
-    if(spec->block_h < 0)
-    {
-        if(reason && reason_cap > 0)
-            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", spec->block_h);
+    if(rocke_dw_spatial_block_h_reason(spec->block_h, reason, reason_cap))
         return ROCKE_ERR_VALUE;
-    }
     /* if p.dtype not in ("fp16", "bf16"): raise ValueError(...) */
     {
         const char* dt = p->dtype ? p->dtype : "fp16";

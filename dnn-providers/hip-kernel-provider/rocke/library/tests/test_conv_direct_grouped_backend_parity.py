@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import re
 import unittest
 
 from kernels.common import conv_direct_grouped as G
@@ -289,6 +290,38 @@ class TestDepthwiseSpatialRowTile(unittest.TestCase):
                 self.assertLessEqual(
                     G.direct_launch_geometry(spec)[0][2], G.DIRECT_MAX_GRID_DIM
                 )
+
+
+class TestDepthwiseSpatialBlockH(unittest.TestCase):
+    """``DirectDepthwiseSpatialSpec.block_h`` is bounded to
+    ``0..DW_SPATIAL_MAX_BLOCK_H`` and the launch's grid z,
+    ``N * ceil(Ho / block_h)``, to 65535, in the validator and ``validate()``
+    alike; the host ctest ``conv_direct_dw_dgrad_host``
+    (``test_depthwise_spatial_block_h_bounds``) pins the C++ validators to
+    the same literals."""
+
+    def test_bounds(self):
+        cases = [
+            (2, 16, None),
+            (2, 1024, None),
+            (2, -1, "block_h must be >= 0 (got -1)"),
+            (2, 1025, "block_h must be <= 1024 (got 1025)"),
+            (4096, 2, "grid Z 77824 exceeds the hardware cap of 65535"),
+            (65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"),
+        ]
+        for n, block_h, want in cases:
+            with self.subTest(N=n, block_h=block_h):
+                # Ho = 37: block_h 16 leaves a partial last row tile.
+                prob = _pg("fp16", N=n, H=37, W=16, groups=8, cpg=1, kpg=1)
+                spec = G.DirectDepthwiseSpatialSpec(problem=prob, block_h=block_h)
+                ok, why = G.is_valid_depthwise_spatial_spec(spec, "gfx942")
+                if want is None:
+                    self.assertTrue(ok, why)
+                    continue
+                self.assertEqual((ok, why), (False, want))
+                if not 0 <= block_h <= G.DW_SPATIAL_MAX_BLOCK_H:
+                    with self.assertRaisesRegex(ValueError, f"^{re.escape(want)}$"):
+                        spec.validate()
 
 
 class TestSpecToDict(unittest.TestCase):

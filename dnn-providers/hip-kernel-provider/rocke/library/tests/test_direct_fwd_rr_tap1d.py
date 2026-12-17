@@ -269,9 +269,9 @@ def test_rr_reasons():
     assert "c64 needs" in fwd_rr_mfma_reason(
         FwdRrMfmaSpec(problem=three_by_one, c64=True, kw16=2)
     )
-    assert "wastes most" in fwd_rr_mfma_reason(
-        FwdRrMfmaSpec(problem=replace(three_by_one, W=8))
-    )
+    # a narrow 3x1 output is the sweep's preference, not a validity rule
+    # (test_conv_direct_rr_selection.py)
+    assert fwd_rr_mfma_reason(FwdRrMfmaSpec(problem=replace(three_by_one, W=8))) is None
     with pytest.raises(ValueError, match="invalid FwdRrMfmaSpec"):
         build_fwd_rr_mfma(replace(ok, kw16=1))
 

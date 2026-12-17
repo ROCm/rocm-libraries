@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import List
 
 from rocke.core.ir import F32, IRBuilder, KernelDef, Value
-from rocke.helpers.spec import ceil_div
+from rocke.helpers.spec import ceil_div, require_annotated_bool_fields
 
 from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
@@ -447,6 +447,11 @@ class DwWgradLdsSpec:
     # C % block_c != 0 (they share the 128 B lines at the tile seam).
     xcd_pair: bool = False
 
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
+
     @property
     def block_c(self) -> int:
         return self.lane_ch * self.lanes_c
@@ -603,6 +608,8 @@ def build_dw_wgrad_lds(spec: DwWgradLdsSpec, arch: str = "gfx950") -> KernelDef:
     lc = b.mod(tid, ci(LC))
     lw = b.div(tid, ci(LC))
     ctile, part = b.block_id_x(), b.block_id_y()
+    # (xcd_pair re-keys ctile below, so its first channel follows the re-key.)
+    c_blk0 = None if spec.xcd_pair else b.mul(ctile, ci(BC))
     n_ct = b.div(b.add(p_Wo, ci(BWO - 1)), ci(BWO))
     n_hb = b.div(b.add(p_Ho, ci(RPS - 1)), ci(RPS))
     n_units = b.mul(b.mul(params["p_N"], n_ct), n_hb)
@@ -625,7 +632,7 @@ def build_dw_wgrad_lds(spec: DwWgradLdsSpec, arch: str = "gfx950") -> KernelDef:
         )
         ctile = b.readfirstlane(b.select(on, b.mod(b.div(flat, ci(8)), n_tiles), ctile))
         part = b.readfirstlane(b.select(on, rest, part))
-    c_blk0 = b.mul(ctile, ci(BC))
+        c_blk0 = b.mul(ctile, ci(BC))
 
     a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])  # dY
     b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])  # X

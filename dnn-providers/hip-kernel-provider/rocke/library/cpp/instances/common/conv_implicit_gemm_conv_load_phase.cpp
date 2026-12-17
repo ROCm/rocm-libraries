@@ -437,6 +437,23 @@ static void conv_k_decode(rocke_conv_build_ctx_t* ctx,
         b, q_c, ctx->p_magic_k_X_mult, ctx->p_magic_k_X_shift, ctx->p_X, true, y, x);
 }
 
+/* Python a_row_decode: the output pixel (n, ho, wo) of GEMM row m (divide by
+ * Wo, then Ho), the row geometry conv_a_offset_split and conv_a_offset_patch
+ * share. */
+static void conv_a_row_decode(rocke_conv_build_ctx_t* ctx,
+                              rocke_value_t* m_val,
+                              rocke_value_t** n,
+                              rocke_value_t** ho,
+                              rocke_value_t** wo)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t* q_wo = NULL;
+    rocke_conv_magic_divmod(
+        b, m_val, ctx->p_magic_m_Wo_mult, ctx->p_magic_m_Wo_shift, ctx->p_Wo, false, &q_wo, wo);
+    rocke_conv_magic_divmod(
+        b, q_wo, ctx->p_magic_m_Ho_mult, ctx->p_magic_m_Ho_shift, ctx->p_Ho, false, n, ho);
+}
+
 /* Python a_offset_split: the row part (m -> (n, ho, wo), the (hi, wi) origin,
  * the base offset) and the k part (y, x, c), with the strides distributed so
  * the row part is loop-invariant. */
@@ -446,11 +463,8 @@ static rocke_value_t* conv_a_offset_split(rocke_conv_build_ctx_t* ctx,
                                           rocke_value_t** out_valid)
 {
     rocke_ir_builder_t* b = ctx->b;
-    rocke_value_t *q_wo, *wo, *n, *ho;
-    rocke_conv_magic_divmod(
-        b, m_val, ctx->p_magic_m_Wo_mult, ctx->p_magic_m_Wo_shift, ctx->p_Wo, false, &q_wo, &wo);
-    rocke_conv_magic_divmod(
-        b, q_wo, ctx->p_magic_m_Ho_mult, ctx->p_magic_m_Ho_shift, ctx->p_Ho, false, &n, &ho);
+    rocke_value_t *n, *ho, *wo;
+    conv_a_row_decode(ctx, m_val, &n, &ho, &wo);
     rocke_value_t* ho_s = rocke_b_mul(b, ho, ctx->p_sH);
     rocke_value_t* hi0 = rocke_b_add(b, ho_s, ctx->split_neg_pH);
     rocke_value_t* wo_s = rocke_b_mul(b, wo, ctx->p_sW);
@@ -491,11 +505,8 @@ static rocke_value_t* conv_a_offset_patch(rocke_conv_build_ctx_t* ctx,
                                           rocke_value_t** out_valid)
 {
     rocke_ir_builder_t* b = ctx->b;
-    rocke_value_t *q_wo, *wo, *n, *ho;
-    rocke_conv_magic_divmod(
-        b, m_val, ctx->p_magic_m_Wo_mult, ctx->p_magic_m_Wo_shift, ctx->p_Wo, false, &q_wo, &wo);
-    rocke_conv_magic_divmod(
-        b, q_wo, ctx->p_magic_m_Ho_mult, ctx->p_magic_m_Ho_shift, ctx->p_Ho, false, &n, &ho);
+    rocke_value_t *n, *ho, *wo;
+    conv_a_row_decode(ctx, m_val, &n, &ho, &wo);
     rocke_value_t* n_off = rocke_b_mul(b, n, ctx->p_A_stride_n);
     rocke_value_t* ho_s = rocke_b_mul(b, ho, ctx->p_sH);
     rocke_value_t* hi_off = rocke_b_mul(b, ho_s, ctx->p_A_stride_hi);
@@ -571,8 +582,15 @@ rocke_value_t* rocke_conv_b_descriptor(rocke_ir_builder_t* b,
 
     if(ctx->patch)
     {
-        /* W is a row-major [K, Y*C] matrix: no decode. */
-        rocke_value_t* off = rocke_b_add(b, rocke_b_mul(b, k_out, ctx->p_B_stride_k), kg);
+        /* W is [K, Y, C] (X == 1): k_gemm = y*C + c, one divide (as A's). The
+         * row goes through the runtime filter stride, so a filter whose rows
+         * are not packed (stride_y != C) is read as laid out. */
+        rocke_value_t* base = rocke_b_mul(b, k_out, ctx->p_B_stride_k);
+        rocke_value_t *y, *c;
+        rocke_conv_magic_divmod(
+            b, kg, ctx->p_magic_k_cpg_mult, ctx->p_magic_k_cpg_shift, ctx->p_cpg, true, &y, &c);
+        rocke_value_t* y_off = rocke_conv_mul_u24(b, y, ctx->p_B_stride_y);
+        rocke_value_t* off = rocke_b_add(b, rocke_b_add(b, base, y_off), c);
         *out_valid = rocke_b_cmp_lt(b, kg, ctx->patch_kgemm);
         return off;
     }

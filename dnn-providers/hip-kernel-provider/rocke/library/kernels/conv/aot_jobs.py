@@ -2758,7 +2758,8 @@ def count_jobs(
 
     Cheap: it runs only the geometry filter and multiplies out the inner axes,
     without building a single identity -- which is where enumeration spends
-    its time. Used as the denominator of the enumeration progress.
+    its time. Used as the denominator of the enumeration progress. The dgrad
+    grid of :data:`CACHE_DGRAD_PGR_ARCHS` is the exception: it is walked.
 
     Counted per direction rather than once over a shared grid: wgrad walks a
     wider one (see :func:`_grid_axes`).
@@ -2778,6 +2779,22 @@ def count_jobs(
     total = 0
     for direction in directions:
         if direction not in _AOT_ALIAS_PIPELINES:
+            continue
+        if direction == "dgrad" and target.gfx in CACHE_DGRAD_PGR_ARCHS:
+            # The register-prefetch / A-pad twins and the tile_k 128
+            # geometries of :func:`_dgrad_jobs` (WIP) are counted by walking
+            # it: their rules are per job, not products of the axes below.
+            total += sum(
+                1
+                for _ in _dgrad_jobs(
+                    target.gfx,
+                    dtype,
+                    wave_size,
+                    mma_family,
+                    target,
+                    CACHE_DGRAD_MAX_SUB_GEMMS,
+                )
+            )
             continue
         for geo in _geometries(target, mma_family, da, db, direction):
             pipeline = geo[6]

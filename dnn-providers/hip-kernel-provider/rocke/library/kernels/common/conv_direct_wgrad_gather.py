@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 from rocke.core.ir import I64, IRBuilder, KernelDef, Value
-from rocke.helpers.spec import ceil_div
+from rocke.helpers.spec import ceil_div, require_annotated_bool_fields
 
 from kernels.common.conv_direct_grouped import (
     direct_lds_dma_mfma_caps_reason,
@@ -61,7 +61,7 @@ class WgradGatherSpec:
     prefetch: int = 2
     rows_per_seg: int = 16  # output rows per segment (rounded up to the unroll)
     target_blocks: int = 1024
-    # WIP: grouped layers with cpg == kpg in {4, 8, 16} (any stride). A block
+    # WIP: grouped layers with cpg == kpg in {8, 16} (any stride). A block
     # owns block_k output channels = whole groups, and stages only the X
     # channels of those groups ([pixel][block_k] rows, one DMA chunk per
     # pixel slice; a chunk whose column or row is outside the image gets an
@@ -70,6 +70,11 @@ class WgradGatherSpec:
     # channels: the off-diagonal (cross-group) products are computed and
     # dropped by the epilogue.
     grouped: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag is refused unless it is exactly a bool: read by
+        # truthiness, "false" would name and build the flag-on kernel.
+        require_annotated_bool_fields(self)
 
     @property
     def block_k(self) -> int:
@@ -184,8 +189,9 @@ def is_valid_wgrad_gather_spec(
     if why is not None:
         return False, why
     if spec.grouped:
-        if p.groups < 2 or p.cpg != p.kpg or p.kpg not in (4, 8, 16):
-            return False, "grouped needs groups > 1 and cpg == kpg in (4, 8, 16)"
+        # (kpg 4 would also pass the shape test but not the 16-byte dY rows.)
+        if p.groups < 2 or p.cpg != p.kpg or p.kpg not in (8, 16):
+            return False, "grouped needs groups > 1 and cpg == kpg in (8, 16)"
     elif p.groups != 1:
         return False, "dense layers only (grouped=False)"
     if p.dtype not in ("fp16", "bf16"):

@@ -75,7 +75,7 @@ from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.pipeline import SoftwarePipeline
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import require_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields
 from rocke.helpers.tensor_view import (
     make_buffer_resource,
 )
@@ -86,6 +86,7 @@ from rocke.helpers.transforms import (
 )
 from kernels.common.conv_abi import conv_fwd_problem_block
 from kernels.common.conv_fwd_split_k_reduce import FwdSplitKReduceSpec
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exported for callers
     ConvAccumulatorEpilogue,
     ConvDataSpec,
@@ -509,10 +510,11 @@ class ImplicitGemmConvSpec:
     dtl: bool = False
 
     def __post_init__(self) -> None:
-        # These flags change the emitted kernel, so a non-bool ("false", 1,
-        # numpy.bool_) is refused rather than read by truthiness. The C++
-        # binding refuses the same values with the same text (dict_spec_flag).
-        require_bool_fields(self, "prefetch_global_regs", "patch", "dtl")
+        # Every flag changes the emitted kernel or its name, so a non-bool
+        # ("false", 1, numpy.bool_) is refused rather than read by truthiness.
+        # The C++ binding refuses the same values with the same text
+        # (dict_spec_flag).
+        require_annotated_bool_fields(self)
 
     @property
     def block_size(self) -> int:
@@ -995,7 +997,7 @@ def is_valid_spec_for_problem(
     # caps gridDim.y (and .x/.z) at 65535. The M-tile axis maps
     # to gridDim.y so reject specs whose grid would silently truncate and
     # leave output tiles unwritten.
-    _MAX_GRID_DIM = 65535
+    _MAX_GRID_DIM = HIP_GRID_YZ_MAX  # the y/z cap, applied to x too
     _grid_m = (problem.M + spec.tile_m - 1) // spec.tile_m
     _grid_n = (problem.N_gemm + spec.tile_n - 1) // spec.tile_n
     if _grid_m > _MAX_GRID_DIM:
@@ -1990,10 +1992,20 @@ def _build_implicit_gemm_conv_impl(
             c_ok = b_.cmp_lt(kg, _c_C_ir)
             return off, b_.land(k_ok, c_ok)
         if spec.patch:
-            # W is a row-major [K, Y*C] matrix: no decode.
-            return b_.add(b_.mul(k_out, params["p_B_stride_k"]), kg), b_.cmp_lt(
-                kg, patch_kgemm
+            # W is [K, Y, C] (X == 1): k_gemm = y*C + c, one divide (as A's).
+            # The row goes through the runtime filter stride, so a filter
+            # whose rows are not packed (stride_y != C) is read as laid out.
+            base = b_.mul(k_out, params["p_B_stride_k"])
+            y, c = magic_divmod(
+                b_,
+                kg,
+                params["p_magic_k_cpg_mult"],
+                params["p_magic_k_cpg_shift"],
+                p_cpg,
+                u24=True,
             )
+            off = b_.add(b_.add(base, mul_u24(b_, y, params["p_B_stride_y"])), c)
+            return off, b_.cmp_lt(kg, patch_kgemm)
         if split_ab:
             return b_offset_split(b_, k_out, kg)
         return B_desc.offset(b_, k_out=k_out, k_gemm=kg)
@@ -2126,8 +2138,9 @@ def _build_implicit_gemm_conv_impl(
         )
         return y, x, c
 
-    def a_offset_split(b_: IRBuilder, m_val: Value, k_val: Value):
-        # Row part: m -> (n, ho, wo), the (hi, wi) origin and the base offset.
+    def a_row_decode(b_: IRBuilder, m_val: Value):
+        """The output pixel ``(n, ho, wo)`` of GEMM row ``m`` (divide by Wo,
+        then Ho): the row geometry a_offset_split and a_offset_patch share."""
         q_wo, wo = magic_divmod(
             b_,
             m_val,
@@ -2142,6 +2155,11 @@ def _build_implicit_gemm_conv_impl(
             params["p_magic_m_Ho_shift"],
             p_Ho,
         )
+        return n, ho, wo
+
+    def a_offset_split(b_: IRBuilder, m_val: Value, k_val: Value):
+        # Row part: m -> (n, ho, wo), the (hi, wi) origin and the base offset.
+        n, ho, wo = a_row_decode(b_, m_val)
         hi0 = b_.add(b_.mul(ho, p_sH), neg_pH)
         wi0 = b_.add(b_.mul(wo, p_sW), neg_pW)
         base = b_.add(
@@ -2172,20 +2190,7 @@ def _build_implicit_gemm_conv_impl(
 
     def a_offset_patch(b_: IRBuilder, m_val: Value, k_val: Value):
         # Row part as a_offset_split's (no padding: hi0 = ho*sH, wi0 = wo*sW).
-        q_wo, wo = magic_divmod(
-            b_,
-            m_val,
-            params["p_magic_m_Wo_mult"],
-            params["p_magic_m_Wo_shift"],
-            p_Wo,
-        )
-        n, ho = magic_divmod(
-            b_,
-            q_wo,
-            params["p_magic_m_Ho_mult"],
-            params["p_magic_m_Ho_shift"],
-            p_Ho,
-        )
+        n, ho, wo = a_row_decode(b_, m_val)
         base = b_.add(
             b_.add(b_.mul(n, params["p_A_stride_n"]), b_.mul(b_.mul(ho, p_sH), s_hi)),
             b_.mul(b_.mul(wo, p_sW), s_wi),

@@ -1435,6 +1435,35 @@ static void test_wgrad_tiled_geometry(void)
 
 /* pp_sched needs the ping-pong; pk16 sums its splits in fp16, so at most 64
  * of them (Python's texts). */
+/* The tiled wgrad's buffer descriptors take i32 byte counts: without l64 one
+ * spans the whole dY / X, with l64 one spans a segment's unfold_n images
+ * (test_direct_wgrad_tiled_gather.py pins the Python side to the same text). */
+static void test_wgrad_tiled_i32_ranges(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
+    /* 2048 * 56 * 56 * 256 * 2 B = 3.29 GB of X; one image is 1.6 MB. */
+    s.problem = dense_problem(56, 56, 256, 256);
+    s.problem.N = 2048;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled accepted a 3.29 GB X without l64");
+    CHECK(strcmp(reason, "dY / X exceed the i32 buffer range (l64 rebases per segment)") == 0,
+          "wgrad_tiled whole-tensor i32 reason: %s",
+          reason);
+
+    /* One 4096 x 4096 x 64 image is 2 GiB: past a segment's range even with l64. */
+    s.problem = dense_problem(4096, 4096, 64, 64);
+    s.problem.N = 2;
+    s.l64 = true;
+    reason[0] = '\0';
+    CHECK(!rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled l64 accepted a 2 GiB image");
+    CHECK(strcmp(reason, "l64: a segment's images exceed the i32 buffer range") == 0,
+          "wgrad_tiled l64 i32 reason: %s",
+          reason);
+}
+
 static void test_wgrad_tiled_pp_sched_and_pk16_cap(void)
 {
     char reason[ERR_CAP];
@@ -2396,6 +2425,72 @@ static void test_reg_knobs_spatial_and_stream(void)
           reason);
 }
 
+/* DirectDepthwiseSpatialSpec.block_h is bounded to 0..1024 (the row tile's
+ * walk is a build-time i32), and the launch's grid z, N * ceil(Ho / block_h),
+ * to 65535 -- in is_valid_spec and validate() alike, with Python's text
+ * (test_conv_direct_grouped_backend_parity.TestDepthwiseSpatialBlockH). */
+static void test_depthwise_spatial_block_h_bounds(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_depthwise_spatial_spec_t base = rocke_direct_depthwise_spatial_spec_default();
+    base.problem.N = 2;
+    base.problem.H = 37; /* Ho = 37: block_h 16 leaves a partial last row tile */
+    base.problem.W = 16;
+    base.problem.groups = 8;
+    base.problem.cpg = 1;
+    base.problem.kpg = 1;
+    base.problem.KH = 3;
+    base.problem.KW = 3;
+    base.problem.PAD = 1;
+    base.problem.stride = 1;
+
+    const struct
+    {
+        int N;
+        int block_h;
+        const char* want; /* NULL: valid */
+    } cases[] = {
+        {2, 16, NULL},
+        {2, 1024, NULL},
+        {2, -1, "block_h must be >= 0 (got -1)"},
+        {2, 1025, "block_h must be <= 1024 (got 1025)"},
+        {4096, 2, "grid Z 77824 exceeds the hardware cap of 65535"},
+        {65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_direct_depthwise_spatial_spec_t spec = base;
+        spec.problem.N = c.N;
+        spec.block_h = c.block_h;
+        reason[0] = '\0';
+        const bool ok
+            = rocke_direct_depthwise_spatial_is_valid_spec(&spec, "gfx942", reason, sizeof(reason));
+        if(c.want == NULL)
+        {
+            CHECK(ok, "spatial N=%d block_h=%d refused: %s", c.N, c.block_h, reason);
+            continue;
+        }
+        CHECK(!ok, "spatial N=%d block_h=%d accepted", c.N, c.block_h);
+        CHECK(strcmp(reason, c.want) == 0,
+              "spatial N=%d block_h=%d reason: %s",
+              c.N,
+              c.block_h,
+              reason);
+        if(c.block_h < 0 || c.block_h > 1024)
+        {
+            reason[0] = '\0';
+            CHECK(rocke_direct_depthwise_spatial_validate(&spec, reason, sizeof(reason))
+                      == ROCKE_ERR_VALUE,
+                  "spatial validate() accepted block_h=%d",
+                  c.block_h);
+            CHECK(strcmp(reason, c.want) == 0,
+                  "spatial validate() block_h=%d reason: %s",
+                  c.block_h,
+                  reason);
+        }
+    }
+}
+
 int main(void)
 {
     test_wmma_wgrad_remaining_refusals();
@@ -2406,6 +2501,7 @@ int main(void)
     test_wgrad_dilation_reason();
     test_wgrad_tiled_geometry();
     test_wgrad_tiled_pp_sched_and_pk16_cap();
+    test_wgrad_tiled_i32_ranges();
     test_total_channels_past_i32();
     test_ceil_floor_div();
     test_problem_output_extents();
@@ -2438,6 +2534,7 @@ int main(void)
     test_nchw_fwd_name_pieces();
     test_nchw_lds_fits_is_64_bit();
     test_reg_knobs_spatial_and_stream();
+    test_depthwise_spatial_block_h_bounds();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

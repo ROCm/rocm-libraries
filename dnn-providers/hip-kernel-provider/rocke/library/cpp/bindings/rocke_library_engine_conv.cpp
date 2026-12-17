@@ -85,6 +85,15 @@ using rocke_conv_bind::fill_conv_problem;
 /* The Python class whose fields fill_conv_acc_epilogue reads; a refusal names
  * it, as its __post_init__ does. */
 constexpr const char* CONV_ACC_EPILOGUE_OWNER = "ConvAccumulatorEpilogue";
+/* The Python spec whose flags conv_igemm_build_spec reads: each is refused
+ * unless it is exactly a bool, as ImplicitGemmConvSpec.__post_init__ refuses
+ * it (require_annotated_bool_fields). */
+constexpr const char* IGEMM_CONV_OWNER = "ImplicitGemmConvSpec";
+/* The direct-conv and implicit-GEMM wgrad specs whose flags dgg_build_spec and
+ * conv_wgrad_build_spec read, refused as DirectConvSpec / WgradConvSpec
+ * __post_init__ refuse them (require_annotated_bool_fields). */
+constexpr const char* DIRECT_CONV_OWNER = "DirectConvSpec";
+constexpr const char* WGRAD_CONV_OWNER = "WgradConvSpec";
 
 /* ConvAccumulatorEpilogue dict {bias, scale, relu, clamp_min, clamp_max}
  * (clamp_* None => unset). Absent keys keep the identity default. Each field is
@@ -149,8 +158,8 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
     s.warp_tile_n = dict_int(d, "warp_tile_n", s.warp_tile_n);
     s.warp_tile_k = dict_int(d, "warp_tile_k", s.warp_tile_k);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
-    s.async_dma = dict_bool(d, "async_dma", s.async_dma);
-    s.unroll_k = dict_bool(d, "unroll_k", s.unroll_k);
+    s.async_dma = dict_spec_flag(d, IGEMM_CONV_OWNER, "async_dma", s.async_dma);
+    s.unroll_k = dict_spec_flag(d, IGEMM_CONV_OWNER, "unroll_k", s.unroll_k);
     /* The register-prefetch K loop; dropped, the engine would build the plain
      * loop under the spec's name. */
     s.prefetch_global_regs
@@ -162,7 +171,7 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
         s.has_lds_k_pad = true;
         s.lds_k_pad = d["lds_k_pad"].cast<int>();
     }
-    s.chiplet_swizzle = dict_bool(d, "chiplet_swizzle", s.chiplet_swizzle);
+    s.chiplet_swizzle = dict_spec_flag(d, IGEMM_CONV_OWNER, "chiplet_swizzle", s.chiplet_swizzle);
     s.chiplet_wgm = dict_int(d, "chiplet_wgm", s.chiplet_wgm);
     s.chiplet_num_xcds = dict_int(d, "chiplet_num_xcds", s.chiplet_num_xcds);
     s.chiplet_chunk_size = dict_int(d, "chiplet_chunk_size", s.chiplet_chunk_size);
@@ -171,7 +180,7 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
         s.has_waves_per_eu = true;
         s.waves_per_eu = d["waves_per_eu"].cast<int>();
     }
-    s.k0_k1_split = dict_bool(d, "k0_k1_split", s.k0_k1_split);
+    s.k0_k1_split = dict_spec_flag(d, IGEMM_CONV_OWNER, "k0_k1_split", s.k0_k1_split);
     s.groups = dict_int(d, "groups", s.groups);
     s.group_merge = dict_int(d, "group_merge", s.group_merge);
     /* Split-K forward: a different ABI and epilogue (and the cluster form a
@@ -341,29 +350,32 @@ rocke_direct_conv_spec_t dgg_build_spec(const py::dict& d, std::deque<std::strin
     s.block_q = dict_int(d, "block_q", s.block_q);
     s.block_groups = dict_int(d, "block_groups", s.block_groups);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
-    s.double_buffer = dict_bool(d, "double_buffer", s.double_buffer);
+    s.double_buffer = dict_spec_flag(d, DIRECT_CONV_OWNER, "double_buffer", s.double_buffer);
     s.block_h = dict_int(d, "block_h", s.block_h);
     s.waves_q = dict_int(d, "waves_q", s.waves_q);
     s.waves_k = dict_int(d, "waves_k", s.waves_k);
-    s.runtime_k_loop = dict_bool(d, "runtime_k_loop", s.runtime_k_loop);
-    s.persistent_grid = dict_bool(d, "persistent_grid", s.persistent_grid);
+    s.runtime_k_loop = dict_spec_flag(d, DIRECT_CONV_OWNER, "runtime_k_loop", s.runtime_k_loop);
+    s.persistent_grid = dict_spec_flag(d, DIRECT_CONV_OWNER, "persistent_grid", s.persistent_grid);
     s.persistent_rounds = dict_int(d, "persistent_rounds", s.persistent_rounds);
-    s.fold_k32 = dict_bool(d, "fold_k32", s.fold_k32);
-    s.runtime_channels = dict_bool(d, "runtime_channels", s.runtime_channels);
+    s.fold_k32 = dict_spec_flag(d, DIRECT_CONV_OWNER, "fold_k32", s.fold_k32);
+    s.runtime_channels
+        = dict_spec_flag(d, DIRECT_CONV_OWNER, "runtime_channels", s.runtime_channels);
     s.k_atoms = dict_int(d, "k_atoms", s.k_atoms);
     s.m_tiles = dict_int(d, "m_tiles", s.m_tiles);
-    s.preload_weights = dict_bool(d, "preload_weights", s.preload_weights);
-    s.dgrad_fused_weights = dict_bool(d, "dgrad_fused_weights", s.dgrad_fused_weights);
-    s.dgrad_weights_lds = dict_bool(d, "dgrad_weights_lds", s.dgrad_weights_lds);
+    s.preload_weights = dict_spec_flag(d, DIRECT_CONV_OWNER, "preload_weights", s.preload_weights);
+    s.dgrad_fused_weights
+        = dict_spec_flag(d, DIRECT_CONV_OWNER, "dgrad_fused_weights", s.dgrad_fused_weights);
+    s.dgrad_weights_lds
+        = dict_spec_flag(d, DIRECT_CONV_OWNER, "dgrad_weights_lds", s.dgrad_weights_lds);
     s.waves_per_eu = dict_int(d, "waves_per_eu", s.waves_per_eu);
-    s.row_guard = dict_bool(d, "row_guard", s.row_guard);
+    s.row_guard = dict_spec_flag(d, DIRECT_CONV_OWNER, "row_guard", s.row_guard);
     s.prefetch_rows = dict_int(d, "prefetch_rows", s.prefetch_rows);
-    s.lds_only_sync = dict_bool(d, "lds_only_sync", s.lds_only_sync);
+    s.lds_only_sync = dict_spec_flag(d, DIRECT_CONV_OWNER, "lds_only_sync", s.lds_only_sync);
     s.waves_m = dict_int(d, "waves_m", s.waves_m);
-    s.xcd_tiles = dict_bool(d, "xcd_tiles", s.xcd_tiles);
+    s.xcd_tiles = dict_spec_flag(d, DIRECT_CONV_OWNER, "xcd_tiles", s.xcd_tiles);
     s.lds_pad = dict_int(d, "lds_pad", s.lds_pad);
-    s.stage_out = dict_bool(d, "stage_out", s.stage_out);
-    s.row_exit = dict_bool(d, "row_exit", s.row_exit);
+    s.stage_out = dict_spec_flag(d, DIRECT_CONV_OWNER, "stage_out", s.stage_out);
+    s.row_exit = dict_spec_flag(d, DIRECT_CONV_OWNER, "row_exit", s.row_exit);
     return s;
 }
 
@@ -2231,18 +2243,19 @@ rocke_implicit_gemm_conv_wgrad_spec_t conv_wgrad_build_spec(const py::dict& d,
     s.warp_tile_k = dict_int(d, "warp_tile_k", s.warp_tile_k);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     s.split_k = dict_int(d, "split_k", s.split_k);
-    s.two_stage = dict_bool(d, "two_stage", s.two_stage);
+    s.two_stage = dict_spec_flag(d, WGRAD_CONV_OWNER, "two_stage", s.two_stage);
     s.ws_replicas = dict_int(d, "ws_replicas", s.ws_replicas);
-    s.prefetch_addr = dict_bool(d, "prefetch_addr", s.prefetch_addr);
-    s.register_prefetch = dict_bool(d, "register_prefetch", s.register_prefetch);
+    s.prefetch_addr = dict_spec_flag(d, WGRAD_CONV_OWNER, "prefetch_addr", s.prefetch_addr);
+    s.register_prefetch
+        = dict_spec_flag(d, WGRAD_CONV_OWNER, "register_prefetch", s.register_prefetch);
     s.prefetch_global_regs
-        = dict_spec_flag(d, "WgradConvSpec", "prefetch_global_regs", s.prefetch_global_regs);
+        = dict_spec_flag(d, WGRAD_CONV_OWNER, "prefetch_global_regs", s.prefetch_global_regs);
     s.streamk_ctas = dict_int(d, "streamk_ctas", s.streamk_ctas);
     s.group_merge = dict_int(d, "group_merge", s.group_merge);
-    s.async_dma = dict_bool(d, "async_dma", s.async_dma);
-    s.unroll_k = dict_bool(d, "unroll_k", s.unroll_k);
-    s.lds_k_outer = dict_bool(d, "lds_k_outer", s.lds_k_outer);
-    s.chiplet_swizzle = dict_bool(d, "chiplet_swizzle", s.chiplet_swizzle);
+    s.async_dma = dict_spec_flag(d, WGRAD_CONV_OWNER, "async_dma", s.async_dma);
+    s.unroll_k = dict_spec_flag(d, WGRAD_CONV_OWNER, "unroll_k", s.unroll_k);
+    s.lds_k_outer = dict_spec_flag(d, WGRAD_CONV_OWNER, "lds_k_outer", s.lds_k_outer);
+    s.chiplet_swizzle = dict_spec_flag(d, WGRAD_CONV_OWNER, "chiplet_swizzle", s.chiplet_swizzle);
     s.chiplet_wgm = dict_int(d, "chiplet_wgm", s.chiplet_wgm);
     s.chiplet_num_xcds = dict_int(d, "chiplet_num_xcds", s.chiplet_num_xcds);
     s.chiplet_chunk_size = dict_int(d, "chiplet_chunk_size", s.chiplet_chunk_size);
