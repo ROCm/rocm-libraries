@@ -178,6 +178,38 @@ def test_conftest_module_guard_isolates_unwrapped_module_fixture(tmp_path):
     assert "2 passed" in res.stdout, res.stdout + res.stderr
 
 
+def test_unit_conftest_collection_and_unpinned_run_leave_rocisa_cache_clean():
+    target = Path(__file__).resolve().parent / "test_subtile_store_cacheline_align.py"
+    script = (
+        "import pytest, rocisa\n"
+        "ri = rocisa.rocIsa.getInstance()\n"
+        "assert not ri.isInit()\n"
+        "rc = pytest.main([\n"
+        "    '-o', 'addopts=', '-p', 'no:cacheprovider',\n"
+        f"    '--collect-only', '-q', {str(target)!r},\n"
+        "])\n"
+        "assert rc == 0, rc\n"
+        "assert not ri.isInit(), [tuple(k) for k in ri.getData()]\n"
+        "rc = pytest.main([\n"
+        "    '-o', 'addopts=', '-p', 'no:cacheprovider',\n"
+        f"    '-q', {str(target)!r},\n"
+        "])\n"
+        "assert rc == 0, rc\n"
+        "assert not ri.isInit(), [tuple(k) for k in ri.getData()]\n"
+        "k = ri.getKernel()\n"
+        "assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+    )
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
 def test_use_isa_rejects_unknown_arch_without_changing_kernel():
     ri = helpers.use_isa("gfx942", 64)
     with pytest.raises(ValueError, match="Unrecognized gfx architecture"):

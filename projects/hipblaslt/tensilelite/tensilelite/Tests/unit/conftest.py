@@ -21,8 +21,14 @@ _UNIT_DIR = os.path.dirname(__file__)
 if _UNIT_DIR not in sys.path:
     sys.path.insert(0, _UNIT_DIR)
 
-from streamk5_test_helpers import gfx950_rocisa, mock_streamk_writer  # noqa: F401
-from tensilelite.Common.GlobalParameters import defaultSolution
+from rocisa_test_state import preserve_rocisa_kernel_state
+
+# Importing streamk5_test_helpers pulls in Component -> CustomSchedule, whose
+# module-level SWaitCnt() construction touches rocIsa before any ISA is pinned
+# and inserts an empty (0, 0, 0) entry via std::map::operator[].
+with preserve_rocisa_kernel_state():
+    from streamk5_test_helpers import gfx950_rocisa, mock_streamk_writer  # noqa: F401
+    from tensilelite.Common.GlobalParameters import defaultSolution
 from toolchain_test_helpers import (
     cxx_compiler as _cxx_compiler,
     shared_assembler,

@@ -18,7 +18,18 @@ import pytest
 
 from rocisa.code import Module
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import BufferStoreB128, SNop, VAddU32, VPermlane16SwapB32
+from rocisa.instruction import (
+    BufferStoreB128,
+    SNop,
+    VAdd3U32,
+    VAddCCOU32,
+    VAddCOU32,
+    VAddI32,
+    VAddLShiftLeftU32,
+    VAddU32,
+    VLShiftLeftAddU32,
+    VPermlane16SwapB32,
+)
 
 from tensilelite.Common.GlobalParameters import defaultBenchmarkCommonParameters
 from tensilelite.Common.RequiredParameters import getRequiredParametersMin
@@ -620,6 +631,17 @@ def _hoistWriter(**kw):
     return w
 
 
+_ADDR_ADD_INSTS = (
+    VAddU32,
+    VAddCOU32,
+    VAddCCOU32,
+    VAddI32,
+    VAdd3U32,
+    VAddLShiftLeftU32,
+    VLShiftLeftAddU32,
+)
+
+
 def _isPlainAddrAdd(inst, dst):
     """VAddU32 dst, addrDVgpr, rowDelta (checked structurally, independent of ISA spelling)."""
     return (
@@ -692,7 +714,7 @@ def test_later_cacheline_aligns_emit_no_address_work():
     w._pendingPhase2b = None
     insts = _insts(w._emitStaggerCachelineAlign(*_plainPartners(offsetA=128)))
     texts = [_text(i) for i in insts]
-    assert not any(isinstance(i, VAddU32) for i in insts)
+    assert not any(isinstance(i, _ADDR_ADD_INSTS) for i in insts)
     # 4 dwords x (1 save + 2 blends) and nothing for the addresses
     assert sum(t.startswith(("v_mov_b32", "v_cndmask_b32")) for t in texts) == 12
     stores = [i for i in insts if isinstance(i, BufferStoreB128)]

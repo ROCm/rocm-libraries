@@ -50,7 +50,13 @@ def _isa_info_snapshot(info):
 
 @contextmanager
 def _preserve_rocisa_kernel_state():
-    """Restore native rocisa's active kernel, register tracking, options, and cache hygiene."""
+    """Restore native rocisa's active kernel, register tracking, options, and cache hygiene.
+
+    Newly inserted empty ``IsaInfo`` entries (cold ``operator[]`` lookups) are
+    dropped and pre-existing entries removed or replaced via ``setData`` are
+    restored; newly added non-empty entries are retained as compiler-probe cache
+    entries so tests do not re-probe the assembler on every item.
+    """
     ri = rocisa.rocIsa.getInstance()
     previous_kernel = ri.getKernel()
     previous_vgpr_idx = dict(ri.getVgprIdx())

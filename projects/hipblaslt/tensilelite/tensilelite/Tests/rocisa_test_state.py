@@ -34,18 +34,37 @@ def _restore_isa_info_maps(info, snapshot):
         info.asmBugs.update(asm_bugs)
 
 
+def drop_empty_rocisa_cache_entries():
+    """Remove any empty ``IsaInfo`` entries left by cold ``operator[]`` lookups.
+
+    Genuinely probed entries (with populated capability maps) are preserved.
+    """
+    from rocisa import rocIsa
+
+    ri = rocIsa.getInstance()
+    if not (hasattr(ri, "getData") and hasattr(ri, "setData")):
+        return
+    data = ri.getData()
+    non_empty = {k: v for k, v in data.items() if not _is_empty_isa_info(v)}
+    if len(non_empty) != len(data):
+        ri.setData(non_empty)
+
+
 @contextmanager
 def preserve_rocisa_kernel_state():
     """Restore rocisa's active kernel, register tracking, and options after a test scope.
 
     ``rocIsa.init`` intentionally retains genuinely probed per-ISA capability
-    entries so tests do not re-probe the compiler, whereas ``rocIsa.setKernel``
+    entries so tests do not re-probe the compiler (and ``shared_isa_info_map``
+    stays consistent with its Python-side LRU cache), whereas ``rocIsa.setKernel``
     changes the thread's instruction spelling and clears register-name tracking.
     Cold capability lookups (``getAsmCaps`` / ``getIsaInfo`` before ``init``)
     insert empty ``IsaInfo`` entries via ``std::map::operator[]`` that would
     make later ``rocIsa.init`` calls return early without probing; any newly
     inserted empty entries are dropped and any pre-existing entries removed or
-    replaced via ``setData`` are restored on exit.
+    replaced via ``setData`` are restored on exit. Newly added non-empty
+    entries are treated as valid compiler-probe cache entries and retained;
+    tests must not inject synthetic entries for new keys via ``setData``.
 
     ``outputNoComment`` is process-wide. The stinkytofu adaptor returns the
     live options object from ``getOutputOptions()``, so a library emit that
