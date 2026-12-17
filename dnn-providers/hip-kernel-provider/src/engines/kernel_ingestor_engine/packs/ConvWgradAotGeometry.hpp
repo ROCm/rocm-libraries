@@ -327,6 +327,9 @@ struct DirectInstance
     /// summed into dW by HELPER_SLAB_FOLD.
     bool pk16 = false;
     bool slab = false;
+    /// Label-carried kpad: the tile admits kpg below wave_k (ungrouped, waves_k 1); the MFMA
+    /// M side runs padded and the epilogue stores the kpg real rows only.
+    bool kpad = false;
 
     // direct_wgrad_dw (DwWgradLdsSpec)
     int64_t lanesC = 8;
@@ -1621,9 +1624,13 @@ inline bool directAdmits(const Problem& p, const Geometry& g, const DirectInstan
         }
         const auto waveK = 16 * i.waveK16;
         const auto waveC = 16 * i.waveC16;
-        if(g.cpg % 8 != 0 || g.kpg % 4 != 0 || g.kpg < waveK || g.cpg < waveC)
+        if(g.cpg % 8 != 0 || g.kpg % 4 != 0 || g.cpg < waveC)
         {
             return false;
+        }
+        if(i.kpad ? (p.groups != 1 || i.gpack || i.wavesK != 1 || g.kpg >= waveK) : g.kpg < waveK)
+        {
+            return false; // kpad serves only the K a plain tile refuses
         }
         if(i.gpack && (p.groups < 2 || g.kpg != waveK || g.cpg != waveC))
         {
@@ -2993,7 +3000,8 @@ inline std::optional<AotInstance>
     auto& d = *instance.direct;
     d.pk16 = labelFlag(instanceId, "pk16");
     d.slab = labelFlag(instanceId, "slab");
-    if((d.pk16 || d.slab) && d.variant != DirectVariant::DIRECT_WGRAD_TILED)
+    d.kpad = labelFlag(instanceId, "kpad");
+    if((d.pk16 || d.slab || d.kpad) && d.variant != DirectVariant::DIRECT_WGRAD_TILED)
     {
         return std::nullopt;
     }

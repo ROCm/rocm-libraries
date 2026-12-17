@@ -2,13 +2,15 @@
 
 The wgrad AOT spec (:class:`Gfx950ConvWgradAotSpec`) carries the knobs of
 ``direct_wgrad_tiled`` / ``direct_wgrad_gather`` / ``direct_wgrad_grouped_mfma``
-of its own catalog. rocKE's tiled wgrad has three more:
+of its own catalog. rocKE's tiled wgrad has four more:
 
 * ``pp_sched`` selects code only (scheduling fences): launched as its base;
 * ``pk16`` adds packed 16-bit pairs straight into dW: one launch bound to dW,
   which the engine zeroes first (no fp32 workspace, no cast);
 * ``slab`` stores one fp32 slab per split into a ``[n_splits][dW]`` scratch,
-  which ``direct_wgrad_slab_fold`` sums into dW (no zeroing).
+  which ``direct_wgrad_slab_fold`` sums into dW (no zeroing);
+* ``kpad`` launches as its base, admitted only where kpg is below the wave
+  tile's K (ungrouped): the small-K rows the plain tile refuses.
 
 A label-carried instance is the engine's own spec of the *base* identity (the
 label with those knobs removed), except that
@@ -42,7 +44,7 @@ from builders.common import convolution_backward_filter as _cbf
 _ARCH = "gfx950"
 
 #: Knobs a label may carry beyond the engine's spec, and their off value.
-LABEL_CARRIED = {"pp_sched": False, "pk16": False, "slab": False}
+LABEL_CARRIED = {"pp_sched": False, "pk16": False, "slab": False, "kpad": False}
 #: Direct algorithms served label-carried.
 LABEL_ALGORITHMS = (
     _cbf.DIRECT_VARIANT_WGRAD_TILED,

@@ -138,6 +138,11 @@ class DirectWgradTiledSpec:
     # addresses are all formed before its first DMA, so no address register
     # is rewritten while an earlier DMA still reads it.
     pp_sched: bool = False
+    # WIP (small K): admit fewer output channels than one wave tile (kpg <
+    # wave_k, ungrouped). The MFMA M side runs padded: a dY chunk past kpg
+    # reads the next pixels' channels (or zero past the tensor) into dW rows
+    # the epilogue never stores, so the code is the plain tiled kernel's.
+    kpad: bool = False
 
     def __post_init__(self) -> None:
         # Every flag is refused unless it is exactly a bool: read by
@@ -271,6 +276,8 @@ class DirectWgradTiledSpec:
             flags["l64"] = True
         if self.pp_sched:
             flags["pps"] = True
+        if self.kpad:
+            flags["kp"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -383,7 +390,9 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "pk16 adds atomically: not with one_split"
     if spec.gpack and (p.groups < 2 or p.kpg != spec.wave_k or p.cpg != spec.wave_c):
         return False, "gpack needs groups > 1 with kpg == wave_k and cpg == wave_c"
-    if p.kpg < spec.wave_k or p.cpg < spec.wave_c:
+    if spec.kpad and (p.groups != 1 or spec.gpack or spec.waves_k != 1):
+        return False, "kpad: ungrouped, one wave along K"
+    if (p.kpg < spec.wave_k and not spec.kpad) or p.cpg < spec.wave_c:
         return False, "wave tile wider than the group's channels"
     if spec.pk16 and spec.n_splits() > _PK16_MAX_SPLITS:
         return False, f"pk16 sums its splits in fp16: at most {_PK16_MAX_SPLITS}"
