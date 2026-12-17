@@ -6,11 +6,7 @@ Documentation for hipSPARSE is available at
 
 ## (Unreleased) hipSPARSE 4.10.0
 
-### Added
-* Added `cmake/suitesparse`, a helper that downloads SuiteSparse matrices and converts them to the hipSPARSE `.bin` format so that they can be used with `hipsparse-bench --file`. See `cmake/suitesparse/README`.
-
 ### Resolved issues
-* Fixed `deps/convert.cpp` (the Matrix Market to `.bin` converter) producing wrong CSR data for symmetric matrices that don't store every diagonal entry. It also now accepts complex, Hermitian and skew-symmetric matrices, using the magnitude of each value, and rejects malformed input instead of reading past it.
 * Fixed the routines that take an enumeration (`hipDataType`, `hipsparseOperation_t`, `hipsparseFillMode_t`, `hipsparseOrder_t`, the algorithm enumerations, and the others), which could throw a C++ exception out of the C API when the value was not a valid enumerator. They now validate each enumeration in parameter order. A value outside the enumeration returns `HIPSPARSE_STATUS_INVALID_VALUE`. A valid value that the backend does not support, such as `HIPSPARSE_INDEX_16U` with the rocSPARSE backend, returns `HIPSPARSE_STATUS_NOT_SUPPORTED`.
 * Fixed incorrect results from `hipsparseSpMV` with `HIPSPARSE_SPMV_CSR_ALG3` for CSR and CSC matrices. For non-transposed CSR and for transposed or conjugate-transposed CSC, part of the sum of the first row, or of the first column for CSC, could be added to `y[0]` a second time. For transposed or conjugate-transposed CSR and for non-transposed CSC, a NaN or infinity in `x[0]` could incorrectly make `y[0]` NaN even without a `(0, 0)` entry.
 * Fixed `hipsparseXgebsr2gebsc` on AMD GPUs writing through a null `bscColPtr` when the matrix has block rows and block columns but no stored blocks (`mb > 0`, `nb > 0`, `nnzb == 0`). It now returns `HIPSPARSE_STATUS_SUCCESS` without writing, as it already did for `mb == 0` or `nb == 0` and as cuSPARSE does. The documentation now states that the array arguments may be null when `mb`, `nb`, or `nnzb` is zero.
