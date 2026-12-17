@@ -586,7 +586,7 @@ configuration, and the text below names a sampled run where one exists.
 | gfx117X (Linux and Windows) | | Downstream only | Never | TheRock's own family matrix runs it on TheRock's nightly at the quick level, because of limited resources, and its release builds bypass tests. This repository's nightly does not list it |
 | gfx125X (gfx1250) | MI455 | Never | Never | Built on pull requests and in the nightly, not tested: this repository's nightly sets no test runner for it, and TheRock's test configuration excludes gfx125X-dcgpu for these projects (known failures and hangs) |
 | ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | Never | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. `.jenkins/asan.groovy` runs `*quick*:*pre_checkin*`, and this table cites no Math CI ASAN job that reached Test. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
-| ASAN, host-only (Linux) | gfx90a, gfx94X and gfx950 | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built by default, and `ci:gfx90a` also runs its tests. Each `ci:gfx<family>` label adds that family to the host-ASAN build and its tests. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, host-only (Linux) | gfx90a, gfx94X and gfx950 | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built and tested by default, with no `ci:gfx90a` label. Any other `ci:gfx<family>` label adds that family to the host-ASAN build without testing it. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
 | gfx900 / gfx906 | | Never | Never | Older GCN/CDNA |
 
 The "Earlier tier from Math CI" column comes from Math CI. Its `precheckin(rocsparse)` job ran Test
@@ -656,8 +656,8 @@ only on nodes where XNACK is on by default. Setting `HSA_XNACK=1` there is the f
 gfx942. gfx908 (MI100) needs more: `HSA_XNACK=1` alone does not enable XNACK there, and the node's
 kernel also needs `amdgpu.noretry=0`.
 
-**Status:** the TheRock ASAN workflows are opt-in on PRs (`ci:host-asan`; gfx90a builds by default,
-and its tests need `ci:gfx90a`; another family needs its `ci:gfx<family>` label) and run nightly. In
+**Status:** the TheRock ASAN workflows are opt-in on PRs (`ci:host-asan`; gfx90a builds and runs its tests by default,
+and another family needs its `ci:gfx<family>` label and builds without tests) and run nightly. In
 the nightlies of 2026-12-12 and 2026-12-15 the sampled jobs for these libraries did not finish:
 runners lost communication during the Test step, and two hipSPARSE gfx950 shards on 2026-12-12 hit
 the 30-minute step timeout after passing cases. No test failure or sanitizer report was recorded, so
