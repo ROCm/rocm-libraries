@@ -83,6 +83,7 @@ namespace TensileLite
             const std::string ProblemSizes = "problem-sizes";
 
             const std::string BiasType       = "bias-type";
+            const std::string ScaleAlphaVecType = "scaleAlphaVec-type";
             const std::string FactorDim      = "factor-dim";
             const std::string ActivationType = "activation-type";
 
