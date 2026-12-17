@@ -404,11 +404,11 @@ namespace rocalution
         /** \brief Computes the vector norm */
         ValueType Norm_(const VectorType& vec);
 
-        // Only ordinary FixedPoint iterations can defer the extra Linf reduction.
+        /** \brief When to check for NaNs skipped by the infinity-norm reduction. */
         enum ResidualCheck
         {
-            CheckAlways,
-            CheckOnStop
+            CheckAlways, /**< Check initial residuals and every confirmation. */
+            CheckOnStop /**< On FixedPoint updates, check proposed stops and apparent zeros. */
         };
 
         /** \brief Measure a residual, checking for NaNs skipped by Amax. */
