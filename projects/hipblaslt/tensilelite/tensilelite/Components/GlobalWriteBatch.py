@@ -1720,13 +1720,13 @@ class GlobalWriteBatchWriter:
         tmpStartVgprValuC = self.parentWriter.states.c.startVgprValu
         self.parentWriter.states.c.startVgprValu = 0
         module.add(RegSet("v", "vgprValuC", 0))
-      # loop over store instructions within one batch
-      for elementIdx in range(len(self.batchElements)):
-        # loop over scalars within one store instruction
-        for vi in range(self.gwvw):
-          # loop over registers within one scalar
-          for rIdx in range(0, regsPerScalar):
-            module.add(replaceHolder(self.codeAccVgprRead.popFirstItem(), self._epilogueStagingReg(elementIdx, vi, rIdx)))
+      offsets = [
+        self._epilogueStagingReg(elementIdx, vi, rIdx)
+        for elementIdx in range(len(self.batchElements))
+        for vi in range(self.gwvw)
+        for rIdx in range(regsPerScalar)
+      ]
+      module.addWithReplacedHolders(self.codeAccVgprRead, offsets)
 
       if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1:
         self.parentWriter.states.c.startVgprValu = tmpStartVgprValuC

@@ -22,6 +22,8 @@
  * ************************************************************************ */
 #include "code.hpp"
 
+#include <stdexcept>
+
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
@@ -35,6 +37,29 @@ namespace nb = nanobind;
 
 namespace rocisa
 {
+    namespace
+    {
+        void addWithReplacedHolders(Module&                 destination,
+                                    Module&                 source,
+                                    const std::vector<int>& offsets)
+        {
+            if(offsets.empty())
+                return;
+            if(offsets.size() > source.itemsSize())
+                throw std::invalid_argument("source has fewer items than offsets");
+
+            // Reserve first so appending the prefix also works within one module.
+            // Resolve every holder before transferring ownership or changing parents.
+            destination.itemList.reserve(destination.itemsSize() + offsets.size());
+            auto& items = source.itemList;
+            for(size_t i = 0; i < offsets.size(); ++i)
+                replaceHolder(items[i], offsets[i]);
+            for(size_t i = 0; i < offsets.size(); ++i)
+                destination.add(items[i]);
+            items.erase(items.begin(), items.begin() + offsets.size());
+        }
+    } // namespace
+
     std::vector<std::shared_ptr<Item>>
         cloneItemList(const std::vector<std::shared_ptr<Item>>& itemList)
     {
@@ -165,6 +190,11 @@ void init_code(nb::module_ m)
         .def("setInlineAsmPrintMode", &rocisa::Module::setInlineAsmPrintMode)
         .def("addSpaceLine", &rocisa::Module::addSpaceLine)
         .def("add", &rocisa::Module::add, nb::arg("item"), nb::arg("pos") = -1)
+        .def("addWithReplacedHolders",
+             &rocisa::addWithReplacedHolders,
+             "Move one leading item from source per offset and resolve its holders in place.",
+             nb::arg("source"),
+             nb::arg("offsets"))
         // nanobind cannot reliably bind the same method signatures that differ
         // only by const-ness, so indirectly bind via a lambda. This manifests
         // as a mangled name clash on Windows.

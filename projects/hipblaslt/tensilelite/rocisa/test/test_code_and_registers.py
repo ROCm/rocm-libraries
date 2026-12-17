@@ -119,6 +119,55 @@ def test_replace_holder_retains_shared_operands_across_repeated_replacements():
         assert str(load.getParams()[0]) == f"v{base + 3}"
 
 
+def test_move_with_replaced_holders_preserves_order_identity_and_parents():
+    source, dest = Module("reads"), Module("epilogue")
+    first = I.VAccvgprReadB32(vgpr(Holder(idx=2)), accvgpr(1))
+    nested = Module("nested")
+    second = nested.add(I.VMovB32(vgpr(Holder(name="Tmp")), 3))
+    tail = I.SNop(waitState=0)
+    source.addItems([first, nested, tail])
+    prefix = dest.add(TextBlock("prefix\n"))
+
+    dest.addWithReplacedHolders(source, [10, 20])
+    assert dest.getItem(0) is prefix
+    assert dest.getItem(1) is first
+    assert dest.getItem(2) is nested
+    assert first.parent is nested.parent is dest
+    assert second.parent is nested
+    assert str(first.getParams()[0]) == "v12"
+    assert str(second.getParams()[0]) == "v[vgprTmp+20]"
+    assert source.itemsSize() == 1
+    assert source.getItem(0) is tail
+    assert tail.parent is source
+
+    dest.addWithReplacedHolders(source, [0])
+    assert source.itemsSize() == 0
+    assert dest.getItem(3) is tail
+    assert tail.parent is dest
+
+
+def test_move_with_replaced_holders_checks_size_before_mutating():
+    source, dest = Module("reads"), Module("epilogue")
+    item = source.add(I.VMovB32(vgpr(Holder(idx=2)), 1))
+    dest.addWithReplacedHolders(source, [])
+    with pytest.raises(ValueError):
+        dest.addWithReplacedHolders(source, [10, 20])
+    assert dest.itemsSize() == 0
+    assert source.getItem(0) is item
+    assert item.parent is source
+    assert str(item) == "v_mov_b32 v2, 1\n"
+
+
+def test_move_with_replaced_holders_within_one_module_rotates_the_prefix():
+    mod = Module("queue")
+    first = mod.add(I.VMovB32(vgpr(Holder(idx=2)), 1))
+    second = mod.add(I.SNop(waitState=0))
+    mod.addWithReplacedHolders(mod, [10])
+    assert mod.getItem(0) is second
+    assert mod.getItem(1) is first
+    assert str(first) == "v_mov_b32 v12, 1\n"
+
+
 def test_glc_modifier_is_spelled_sc0_on_gfx942():
     gmod = GLOBALModifiers(offset=8, glc=True)
     assert str(gmod) == " offset:8 sc0"
