@@ -327,7 +327,8 @@ hiptensorStatus_t hiptensorCreate(hiptensorHandle_t* handle)
     }
     else
     {
-        newHandle->setPlanCache(std::make_unique<hiptensor::PlanCache>());
+        newHandle->setPlanCache(std::make_unique<hiptensor::PlanCache>(
+            device.getArchName(), static_cast<uint32_t>(device.getCuCount())));
         snprintf(msg, sizeof(msg), "Plan Cache is enabled.");
         logger->logAPITrace("hiptensorCreate", msg);
     }
@@ -427,10 +428,7 @@ hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(hiptensorHandle_t handle,
         return HIPTENSOR_STATUS_SUCCESS;
     }
 
-    hiptensorStatus_t retVal = handle->getPlanCache()->readFile(fileName);
-    if(retVal == HIPTENSOR_STATUS_SUCCESS)
-        (*numCachelinesRead) = handle->getPlanCache()->getCachelinesNum();
-    return retVal;
+    return handle->getPlanCache()->readFile(fileName, *numCachelinesRead);
 }
 
 // The kernel cache belongs to the backend that keeps one. Without such a backend there is
