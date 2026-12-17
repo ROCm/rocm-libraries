@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include <limits>
+#include <set>
 #include <string>
 
 #include "MiopenApi.hpp"
@@ -16,6 +17,7 @@
 #include "engines/plans/MiopenConvBwdPlan.hpp"
 #include "engines/plans/MiopenConvFwdPlan.hpp"
 #include "engines/plans/MiopenConvWrwPlan.hpp"
+#include "engines/plans/MiopenTensorApplicabilityChecks.hpp"
 
 namespace miopen_plugin
 {
@@ -391,6 +393,17 @@ bool MiopenConvPlanBuilder::isGraphApplicable(
         return false;
     }
 
+    if(!opGraph.hasOnlySupportedAttributes(
+           std::set<hipdnn_flatbuffers_sdk::data_objects::NodeAttributes>{
+               hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionFwdAttributes,
+               hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionBwdAttributes,
+               hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionWrwAttributes}))
+    {
+        HIPDNN_PLUGIN_LOG_INFO(
+            "Convolution plan builder is not applicable for this node attribute type");
+        return false;
+    }
+
     if(conv_applicability::hasPassByValueTensor(opGraph.getTensorMap()))
     {
         HIPDNN_PLUGIN_LOG_INFO("Convolution plan builder does not support pass-by-value tensors");
@@ -405,7 +418,8 @@ bool MiopenConvPlanBuilder::isGraphApplicable(
         return false;
     }
 
-    return true;
+    return tensor_applicability::isGraphRaggedAndAlignmentSupported(
+        opGraph, 4, "Convolution plan builder: ");
 }
 
 bool MiopenConvPlanBuilder::isApplicable(

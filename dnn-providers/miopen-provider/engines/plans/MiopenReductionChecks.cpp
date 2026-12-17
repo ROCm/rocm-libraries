@@ -14,6 +14,7 @@
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
 #include "engines/plans/MiopenReductionChecks.hpp"
+#include "engines/plans/MiopenTensorApplicabilityChecks.hpp"
 
 namespace miopen_plugin::reduction_applicability
 {
@@ -320,6 +321,9 @@ void checkSupported(const IGraph& opGraph)
     }
 
     checkOutputDoesNotOverlap(y);
+
+    tensor_applicability::validateNoRaggedTensors(tensorMap);
+    tensor_applicability::validateTensorAlignments(tensorMap, 1);
 }
 
 std::optional<miopenReduceTensorOp_t> toMiopenReduceTensorOp(ReductionMode mode)

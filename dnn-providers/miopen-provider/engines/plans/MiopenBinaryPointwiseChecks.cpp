@@ -10,6 +10,7 @@
 
 #include "engines/plans/MiopenBinaryPointwiseChecks.hpp"
 #include "engines/plans/MiopenPointwiseTensorChecks.hpp"
+#include "engines/plans/MiopenTensorApplicabilityChecks.hpp"
 
 namespace miopen_plugin::binary_pointwise_applicability
 {
@@ -154,13 +155,7 @@ void validateBinaryPointwise(const IGraph& opGraph)
     pointwise_applicability::validatePointwiseIoTensors({in0Attr, in1Attr, outAttr},
                                                         "Binary pointwise");
 
-    if(in0Attr->ragged_offset_tensor_uid().has_value()
-       || in1Attr->ragged_offset_tensor_uid().has_value()
-       || outAttr->ragged_offset_tensor_uid().has_value())
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                                                       "does not support ragged tensors");
-    }
+    tensor_applicability::validateNoRaggedTensors(tensorMap);
 
     if(outUid == in0Uid || outUid == in1UidValue)
     {
@@ -247,6 +242,8 @@ void validateBinaryPointwise(const IGraph& opGraph)
                 "the second input is not broadcastable to the output at axis " + std::to_string(i));
         }
     }
+
+    tensor_applicability::validateTensorAlignments(tensorMap, 16);
 }
 
 } // namespace

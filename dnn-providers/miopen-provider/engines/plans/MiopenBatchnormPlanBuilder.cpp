@@ -16,6 +16,7 @@
 #include "engines/plans/MiopenBatchnormFwdInferencePlan.hpp"
 #include "engines/plans/MiopenBatchnormFwdInferenceWithVariancePlan.hpp"
 #include "engines/plans/MiopenBatchnormFwdTrainingPlan.hpp"
+#include "engines/plans/MiopenTensorApplicabilityChecks.hpp"
 
 namespace miopen_plugin
 {
@@ -520,7 +521,8 @@ bool MiopenBatchnormPlanBuilder::isGraphApplicable(
             return false;
         }
 
-        return true;
+        return tensor_applicability::isGraphRaggedAndAlignmentSupported(
+            opGraph, 16, "Batchnorm plan builder: ");
     }
     case 2:
     {
@@ -600,6 +602,12 @@ bool MiopenBatchnormPlanBuilder::isGraphApplicable(
             }
         }
 
+        if(!tensor_applicability::isGraphRaggedAndAlignmentSupported(
+               opGraph, 16, "Batchnorm plan builder: "))
+        {
+            return false;
+        }
+
         HIPDNN_PLUGIN_LOG_INFO("Batchnorm plan builder applicable for batchnorm inference + "
                                "activation fusion");
         return true;
@@ -641,6 +649,12 @@ bool MiopenBatchnormPlanBuilder::isGraphApplicable(
         catch(const std::exception& e)
         {
             HIPDNN_PLUGIN_LOG_INFO(e.what());
+            return false;
+        }
+
+        if(!tensor_applicability::isGraphRaggedAndAlignmentSupported(
+               opGraph, 16, "Batchnorm plan builder: "))
+        {
             return false;
         }
 

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -17,6 +18,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 
 #include "engines/plans/MiopenResampleFwdChecks.hpp"
 
@@ -1177,4 +1179,179 @@ TEST(TestMiopenResampleFwdChecks, IsSupportedFalseForVolumetricOutputAboveGridLi
         xDims[dim + 2] = GRID_LIMIT + 1;
         expectDeclined(identityWindowSpec(xDims), gridLimitReason(dim));
     }
+}
+
+// ============================================================================
+// Ragged tensors and byte alignment
+// ============================================================================
+
+namespace
+{
+
+namespace fb = hipdnn_flatbuffers_sdk::data_objects;
+
+constexpr int64_t UNREFERENCED_UID = 99;
+
+ResampleFwdGraphSpec specWith(DataType dataType, std::optional<DataType> indexType = std::nullopt)
+{
+    return ResampleFwdGraphSpec::packed(
+        ResampleMode::MAXPOOL, {2, 3, 6, 6}, {3, 3}, {2, 2}, {0, 0}, dataType, indexType);
+}
+
+flatbuffers::FlatBufferBuilder
+    withAlignment(const flatbuffers::FlatBufferBuilder& source, int64_t uid, int64_t alignment)
+{
+    return hipdnn_test_sdk::utilities::mutateGraph(source, [&](fb::GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->alignment = alignment;
+            }
+        }
+    });
+}
+
+flatbuffers::FlatBufferBuilder withRaggedTensor(const flatbuffers::FlatBufferBuilder& source,
+                                                int64_t uid)
+{
+    return hipdnn_test_sdk::utilities::mutateGraph(source, [&](fb::GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->ragged_offset_tensor_uid = ResampleFwdGraphSpec::X_UID;
+                return;
+            }
+        }
+        auto extra = std::make_unique<fb::TensorAttributesT>();
+        extra->uid = uid;
+        extra->name = "unreferenced";
+        extra->data_type = DataType::FLOAT;
+        extra->dims = {1};
+        extra->strides = {1};
+        extra->ragged_offset_tensor_uid = ResampleFwdGraphSpec::X_UID;
+        graph.tensors.push_back(std::move(extra));
+    });
+}
+
+// Each tensor of the graph described by `spec` is accepted at every alignment in `alignments`.
+void expectAlignmentsAccepted(const ResampleFwdGraphSpec& spec,
+                              const std::vector<int64_t>& alignments)
+{
+    std::vector<int64_t> uids = {ResampleFwdGraphSpec::X_UID, ResampleFwdGraphSpec::Y_UID};
+    if(spec.index.has_value())
+    {
+        uids.push_back(ResampleFwdGraphSpec::INDEX_UID);
+    }
+    for(const auto uid : uids)
+    {
+        for(const auto alignment : alignments)
+        {
+            SCOPED_TRACE("uid " + std::to_string(uid) + " alignment " + std::to_string(alignment));
+            const auto fbb = withAlignment(createResampleFwdGraph(spec), uid, alignment);
+            const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+            EXPECT_TRUE(resample_fwd_applicability::isSupported(graph));
+        }
+    }
+}
+
+// Each tensor of the graph described by `spec` is declined at every alignment in `alignments`.
+void expectAlignmentsDeclined(const ResampleFwdGraphSpec& spec,
+                              const std::vector<int64_t>& alignments)
+{
+    std::vector<int64_t> uids = {ResampleFwdGraphSpec::X_UID, ResampleFwdGraphSpec::Y_UID};
+    if(spec.index.has_value())
+    {
+        uids.push_back(ResampleFwdGraphSpec::INDEX_UID);
+    }
+    for(const auto uid : uids)
+    {
+        for(const auto alignment : alignments)
+        {
+            SCOPED_TRACE("uid " + std::to_string(uid));
+            expectDeclined(withAlignment(createResampleFwdGraph(spec), uid, alignment),
+                           "byte alignment " + std::to_string(alignment));
+        }
+    }
+}
+
+} // namespace
+
+TEST(TestMiopenResampleFwdChecks, IsSupportedFalseForUnreferencedRaggedTensor)
+{
+    expectDeclined(
+        withRaggedTensor(createResampleFwdGraph(specWith(DataType::FLOAT)), UNREFERENCED_UID),
+        "Ragged tensors are not supported");
+}
+
+TEST(TestMiopenResampleFwdChecks, IsSupportedFalseForRaggedYAndIndex)
+{
+    const auto base = createResampleFwdGraph(specWith(DataType::FLOAT, DataType::INT32));
+    for(const auto uid : {ResampleFwdGraphSpec::Y_UID, ResampleFwdGraphSpec::INDEX_UID})
+    {
+        SCOPED_TRACE("uid " + std::to_string(uid));
+        expectDeclined(withRaggedTensor(base, uid), "must not be ragged");
+    }
+}
+
+TEST(TestMiopenResampleFwdChecks, AcceptsElementSizeAlignment)
+{
+    expectAlignmentsAccepted(specWith(DataType::FLOAT, DataType::INT32), {4, 8, 16});
+    expectAlignmentsAccepted(specWith(DataType::HALF), {2, 4, 8, 16});
+    expectAlignmentsAccepted(specWith(DataType::BFLOAT16), {2, 4, 8, 16});
+    expectAlignmentsAccepted(specWith(DataType::FLOAT, DataType::INT8), {4, 8, 16});
+    // A one-byte INT8 index needs no more than byte alignment; X and Y keep their default.
+    const auto int8IndexSpec = specWith(DataType::FLOAT, DataType::INT8);
+    for(const int64_t alignment : {1, 2, 4})
+    {
+        SCOPED_TRACE("index alignment " + std::to_string(alignment));
+        const auto fbb = withAlignment(
+            createResampleFwdGraph(int8IndexSpec), ResampleFwdGraphSpec::INDEX_UID, alignment);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(resample_fwd_applicability::isSupported(graph));
+    }
+}
+
+TEST(TestMiopenResampleFwdChecks, DeclinesAlignmentBelowElementSize)
+{
+    expectAlignmentsDeclined(specWith(DataType::FLOAT), {2, 1});
+    expectAlignmentsDeclined(specWith(DataType::HALF), {1});
+    expectAlignmentsDeclined(specWith(DataType::BFLOAT16), {1});
+    // Only the index tensor is below its element size here.
+    const auto spec = specWith(DataType::FLOAT, DataType::INT32);
+    for(const int64_t alignment : {2, 1})
+    {
+        expectDeclined(
+            withAlignment(createResampleFwdGraph(spec), ResampleFwdGraphSpec::INDEX_UID, alignment),
+            "Tensor uid " + std::to_string(ResampleFwdGraphSpec::INDEX_UID) + " byte alignment "
+                + std::to_string(alignment));
+    }
+}
+
+TEST(TestMiopenResampleFwdChecks, DeclinesNonMultipleAndNonPositiveAlignment)
+{
+    expectAlignmentsDeclined(specWith(DataType::FLOAT), {6, 0, -4});
+    expectAlignmentsDeclined(specWith(DataType::HALF), {3, 0, -4});
+}
+
+TEST(TestMiopenResampleFwdChecks, LogsDeclineReasonForMisalignedTensor)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto fbb = withAlignment(
+        createResampleFwdGraph(specWith(DataType::FLOAT)), ResampleFwdGraphSpec::Y_UID, 2);
+
+    // resolve() reports the reason in its exception message.
+    expectDeclined(fbb, "byte alignment 2");
+
+    // isSupported() logs it.
+    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+    EXPECT_FALSE(resample_fwd_applicability::isSupported(graph));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Tensor uid 2"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "byte alignment 2"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "required 4 bytes"))
+        << recorder.getRecordedLogsAsString();
 }

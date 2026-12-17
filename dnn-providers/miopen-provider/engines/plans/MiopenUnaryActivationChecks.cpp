@@ -15,6 +15,7 @@
 #include "MiopenUtils.hpp"
 #include "Workarounds.hpp"
 #include "engines/plans/MiopenPointwiseTensorChecks.hpp"
+#include "engines/plans/MiopenTensorApplicabilityChecks.hpp"
 #include "engines/plans/MiopenUnaryActivationChecks.hpp"
 
 namespace miopen_plugin::unary_activation_applicability
@@ -434,6 +435,9 @@ bool isSupported(const IGraph& opGraph)
                                                                           attrs.out_0_tensor_uid());
             REJECT_IF_WORKAROUND_ISSUE_16024(inputTensor, outputTensor);
         }
+
+        tensor_applicability::validateNoRaggedTensors(opGraph.getTensorMap());
+        tensor_applicability::validateTensorAlignments(opGraph.getTensorMap(), 16);
     }
     catch(const std::exception& e)
     {

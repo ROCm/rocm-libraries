@@ -11,6 +11,7 @@
 #include "Workarounds.hpp"
 #include "engines/plans/MiopenConvApplicabilityChecks.hpp"
 #include "engines/plans/MiopenConvFwdBiasActivPlan.hpp"
+#include "engines/plans/MiopenTensorApplicabilityChecks.hpp"
 
 namespace miopen_plugin
 {
@@ -450,10 +451,16 @@ bool MiopenConvFwdBiasActivPlanBuilder::isGraphApplicable(
         return false;
     }
 
-    return checkComputeTypesLogErrors(opGraph,
-                                      std::get<0>(nodeAttrs.value()),
-                                      std::get<1>(nodeAttrs.value()),
-                                      opGraph.getTensorMap());
+    if(!checkComputeTypesLogErrors(opGraph,
+                                   std::get<0>(nodeAttrs.value()),
+                                   std::get<1>(nodeAttrs.value()),
+                                   opGraph.getTensorMap()))
+    {
+        return false;
+    }
+
+    return tensor_applicability::isGraphRaggedAndAlignmentSupported(
+        opGraph, 4, "ConvFwdBiasActiv plan builder: ");
 }
 
 bool MiopenConvFwdBiasActivPlanBuilder::isApplicable(

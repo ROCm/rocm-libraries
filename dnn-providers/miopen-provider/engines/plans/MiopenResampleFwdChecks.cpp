@@ -15,6 +15,7 @@
 
 #include "Workarounds.hpp"
 #include "engines/plans/MiopenResampleFwdChecks.hpp"
+#include "engines/plans/MiopenTensorApplicabilityChecks.hpp"
 
 namespace miopen_plugin::resample_fwd_applicability
 {
@@ -497,6 +498,9 @@ ResampleFwdConfig resolve(const IGraph& opGraph)
 
         config.indexUid = indexUid;
     }
+
+    tensor_applicability::validateNoRaggedTensors(opGraph.getTensorMap());
+    tensor_applicability::validateTensorAlignments(opGraph.getTensorMap(), 1);
 
     return config;
 }
