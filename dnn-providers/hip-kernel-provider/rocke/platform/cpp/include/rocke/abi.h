@@ -188,7 +188,9 @@ extern "C" {
  *     rocke_attention_dense_check_kv_segments takes the additive bias.
  * 24: rocke_attention_dense_spec_t gained use_i64_kv_addr before
  *     chiplet_num_xcds, which moves that field's offset (the size does not
- *     change). */
+ *     change), and rocke_gfx950_dense_fields_t and
+ *     rocke_gfx950_dense_runtime_args_t hold 24 items (num_kv_blocks is a
+ *     runtime field of paged K/V), which changes their sizes. */
 #define ROCKE_ABI_VERSION 24
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.

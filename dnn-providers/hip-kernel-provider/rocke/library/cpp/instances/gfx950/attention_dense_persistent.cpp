@@ -59,6 +59,8 @@ struct Persistent
 
     DecodeRuntime rt{};
     V stride_q_p{}, stride_k_p{}, n_ktiles_p{};
+    V block_tables{}, kv_lens{}, bt_stride{}, num_kv_blocks_p{}, num_kv_blocks{}, page_bytes{};
+    PageBounds page_bounds{};
     V q{}, k{}, v{}, o{}, sinks{}, lse{}, qk_scale{}, neg_inf{}, rcp_ln2{}, one_f{};
     V wave{}, lane{}, lane_m{}, lane_h{}, d_base{}, wave_s{};
     struct DMATile
@@ -76,6 +78,7 @@ struct Persistent
 
     // Re-established per work item, inside the grid-stride loop.
     V q_tok0{}, k_base{}, vline{}, velem_lane{};
+    PagedSeq paged_seq{};
     std::array<V, max_head_size / 16> q_packs{};
     int rescale_id = 0;
 
@@ -171,6 +174,8 @@ struct Persistent
                     rt.num_query_heads = arg;
                 else if(name == "num_kv_heads")
                     rt.num_kv_heads = arg;
+                else if(name == "num_kv_blocks")
+                    num_kv_blocks_p = arg;
             }
             rt.gqa = OP(div, rt.num_query_heads, rt.num_kv_heads);
             stride_q_p = OP(mul, rt.num_query_heads, c(d));
@@ -178,6 +183,12 @@ struct Persistent
         }
         if(p.use_sinks)
             sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
+        if(p.paged)
+        {
+            block_tables = pointer_param(b, "block_tables", rocke_i32(), false, 4);
+            kv_lens = pointer_param(b, "kv_lens", rocke_i32(), false, 4);
+            bt_stride = OP(param, "block_table_stride", rocke_i32(), nullptr);
+        }
         if(s.emit_lse)
             lse = pointer_param(b, "lse_ptr", rocke_f32(), true, 4);
         // The 12 stride params, last; only the strided body reads them.
@@ -235,6 +246,21 @@ struct Persistent
         zero_soff = c(0);
         kt.addr = OP(smem_addr_of, kt.lds);
         vt.addr = OP(smem_addr_of, vt.lds);
+        if(p.paged)
+        {
+            // Bounded by the page cache: the num_kv_blocks kernarg on the runtime-shape
+            // path, baked where the spec bakes the shape.
+            if(runtime)
+            {
+                page_bytes = paged_page_bytes_ir(b, p.block_size, OP(mul, stride_k_p, c(2)));
+                num_kv_blocks = num_kv_blocks_p;
+            }
+            else
+            {
+                page_bytes = c(paged_page_bytes(s));
+                num_kv_blocks = c(p.num_kv_blocks);
+            }
+        }
         auto kv_extent = [&] {
             return runtime ? OP(mul, OP(mul, rt.batch, rt.seqlen_kv), OP(mul, stride_k_p, c(2)))
                            : c(int64_t(p.batch) * p.seqlen_kv * p.num_kv_heads * d * 2);
@@ -253,6 +279,17 @@ struct Persistent
                 b, rt.seqlen_kv, kt.token_stride, d, ROCKE_DENSE_ELEM_BYTES);
             vt.slab_bytes = rocke_dense_slab_bytes(
                 b, rt.seqlen_kv, vt.token_stride, d, ROCKE_DENSE_ELEM_BYTES);
+        }
+        else if(p.paged)
+        {
+            const PagedKvRsrcs rsrcs
+                = paged_kv_rsrcs(b, k, v, num_kv_blocks, page_bytes, p.use_i64_kv_addr);
+            kt.rsrc = rsrcs.k_rsrc;
+            vt.rsrc = rsrcs.v_rsrc;
+            page_bounds = rsrcs.page_bounds;
+            // The scalar-DMA-offset rebase is the only reader, and it refuses paged.
+            kt.base_ptr = k;
+            vt.base_ptr = v;
         }
         else
         {
@@ -337,7 +374,15 @@ struct Persistent
             return work;
         }
         V q_base = OP(add, OP(mul, OP(mul, work.bt, sq()), stride_q()), OP(mul, work.hq, c(d)));
-        k_base = OP(add, OP(mul, OP(mul, work.bt, skv()), stride_k()), OP(mul, work.hkv, c(d)));
+        if(p.paged)
+        {
+            // The block table places the sequence's keys, so no batch term. Set up per
+            // work item: the sequence (bt) can change between items.
+            k_base = OP(mul, work.hkv, c(d));
+            paged_seq = paged_seq_setup(b, work.bt, kv_lens, bt_stride, p.block_size);
+        }
+        else
+            k_base = OP(add, OP(mul, OP(mul, work.bt, skv()), stride_k()), OP(mul, work.hkv, c(d)));
         V q_tok = OP(add, q_tok0, lane_m);
         for(int ks = 0; ks < k_steps; ++ks)
         {
@@ -354,14 +399,26 @@ struct Persistent
     void async_load(const DMATile& tile, V buf, V key0)
     {
         V buf_off = OP(mul, OP(zext, buf, rocke_i64()), c64(tile.bytes_per_buf));
+        V rsrc = tile.rsrc, wave_key0{};
+        PagedWaveView view{};
+        if(p.paged && !wide)
+        {
+            // A wave's rows sit in one page (spec paged validation), so one block-table
+            // lookup per wave and tile.
+            wave_key0 = OP(add, key0, OP(mul, wave, c(rows_per_wave)));
+            view = paged_wave_view(b,
+                                   tile.base_ptr,
+                                   rsrc,
+                                   block_tables,
+                                   paged_seq.seq_base,
+                                   paged_seq.n_pages,
+                                   wave_key0,
+                                   p.block_size,
+                                   page_bounds);
+            rsrc = view.rsrc;
+        }
         auto issue = [&](V dst, V elem, int dwords) {
-            OP(async_buffer_load_lds_addr,
-               tile.rsrc,
-               dst,
-               OP(mul, elem, c(2)),
-               zero_soff,
-               dwords,
-               0);
+            OP(async_buffer_load_lds_addr, rsrc, dst, OP(mul, elem, c(2)), zero_soff, dwords, 0);
         };
         if(strided && wide)
         {
@@ -446,19 +503,38 @@ struct Persistent
         {
             // Each slab line holds eight rows of 64 elements plus its pad.
             const DmaLanePosition lane_pos = wide_dma_lane_position(b, lane);
+            // Paged: the whole tile sits in one page (spec), so one block-table lookup per
+            // tile serves every wave; the i64 form addresses rows within the page's own
+            // resource.
+            V row0{};
+            if(p.paged)
+            {
+                view = paged_wave_view(b,
+                                       tile.base_ptr,
+                                       rsrc,
+                                       block_tables,
+                                       paged_seq.seq_base,
+                                       paged_seq.n_pages,
+                                       key0,
+                                       p.block_size,
+                                       page_bounds);
+                rsrc = view.rsrc;
+                row0 = view.row_of(b, key0);
+            }
             for(int pass = 0; pass < 8 / waves; ++pass)
             {
                 V line_id = OP(add, wave_s, c(pass * waves));
                 V row = OP(add, key0, OP(add, lane_pos.row(), line_id));
                 V src;
-                if(runtime)
+                if(runtime || p.paged)
                 {
+                    V key_first = p.paged ? row0 : key0;
                     V lane_part = OP(add,
                                      OP(mul, OP(add, lane_pos.row(), line_id), stride_k()),
                                      lane_pos.column());
                     src = OP(add,
                              lane_part,
-                             OP(to_sgpr_u32, OP(add, k_base, OP(mul, key0, stride_k()))));
+                             OP(to_sgpr_u32, OP(add, k_base, OP(mul, key_first, stride_k()))));
                 }
                 else
                     src = OP(add, OP(add, k_base, OP(mul, row, stride_k())), lane_pos.column());
@@ -495,6 +571,30 @@ struct Persistent
                      .lane_voffset = voff_bytes,
                      .zero_soffset = zero_soff,
                      .dwords = dma.narrow});
+            }
+            else if(p.paged)
+            {
+                // The wave's rows are consecutive rows of one page: the first row's cache
+                // row is wave-uniform (readfirstlane keeps it scalar), the lane part is
+                // the column alone.
+                V gcol = lane_pos.column();
+                V off = OP(add,
+                           buf_off,
+                           OP(zext,
+                              OP(mul, OP(mul, wave, c(rows_per_wave)), c(tile.group_bytes)),
+                              rocke_i64()));
+                V row_u = OP(to_sgpr_u32,
+                             OP(add, k_base, OP(mul, view.row_of(b, wave_key0), stride_k())));
+                for(int r = 0; r < rows_per_wave; ++r)
+                {
+                    V dst = OP(smem_ptr_add, tile.addr, off);
+                    issue(dst, OP(add, gcol, row_u), dma.narrow);
+                    if(r + 1 < rows_per_wave)
+                    {
+                        off = OP(add, off, c64(tile.group_bytes));
+                        row_u = OP(to_sgpr_u32, OP(add, row_u, stride_k()));
+                    }
+                }
             }
             else
             {
@@ -563,6 +663,8 @@ struct Persistent
                         add, buf_off, OP(zext, OP(mul, grp, c(tile.group_bytes)), rocke_i64()));
                     V dst = OP(smem_ptr_add, tile.addr, off);
                     V gkey = OP(add, OP(add, key0, row0), sub_row);
+                    if(p.paged)
+                        gkey = view.row_of(b, gkey);
                     issue(
                         dst, OP(add, OP(add, k_base, OP(mul, gkey, stride_k())), col), dma.narrow);
                 }

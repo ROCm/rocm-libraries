@@ -34,13 +34,17 @@ void Grid::configure()
     PAD = spec.lds_k_row_pad;
     W = base.sliding_window;
     Wt = W / BN;
-    DIAG_OFF = base.causal_bottom_right ? Skv - Sq : 0;
+    BR_RUNTIME = base.varlen && base.causal_bottom_right;
+    DIAG_OFF = base.causal_bottom_right && !BR_RUNTIME ? Skv - Sq : 0;
     RIGHT = spec.right_bound;
     DIAG_TILES = rocke_floor_div(int64_t(DIAG_OFF) + RIGHT, BN);
     varlen = base.varlen;
     WINDOW_EMPTY = W > 0 && !varlen && !spec.emit_lse;
     EMPTY_ROWS = WINDOW_EMPTY && Sq > int64_t(Skv) + W - 1;
+    PAGED_VARLEN = varlen && base.paged;
+    KV_CLAMP = PAGED_VARLEN && causal && !base.causal_bottom_right;
     RAGGED = base.ragged;
+    PAGED_I64 = base.paged && base.use_i64_kv_addr;
     KV_FP8 = rocke_gfx950_attention_dense_kv_elem_bytes(&spec) == 1;
     kv_dtype = KV_FP8 ? rocke_fp8e4m3() : dtype;
     use_sinks = base.use_sinks;
@@ -88,6 +92,8 @@ void Grid::declare_params()
     {
         hq_p = rocke_b_param(b, "num_query_heads", rocke_i32(), nullptr);
         hkv_p = rocke_b_param(b, "num_kv_heads", rocke_i32(), nullptr);
+        if(spec.base.paged)
+            num_kv_blocks_p = rocke_b_param(b, "num_kv_blocks", rocke_i32(), nullptr);
         gqa_p = DENSE_OP(div, hq_p, hkv_p);
         stride_q_p = DENSE_OP(mul, hq_p, DENSE_OP(const_i32, D));
         stride_k_p = DENSE_OP(mul, hkv_p, DENSE_OP(const_i32, D));
@@ -95,10 +101,10 @@ void Grid::declare_params()
     if(use_sinks)
         sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
     if(varlen)
-    {
         cu_q = pointer_param(b, "cu_seqlens_q", rocke_i32(), false, 4);
+    // Paged varlen takes the KV lengths from kv_lens instead.
+    if(varlen && !spec.base.paged)
         cu_kv = pointer_param(b, "cu_seqlens_kv", rocke_i32(), false, 4);
-    }
     if(spec.base.paged)
     {
         block_tables = pointer_param(b, "block_tables", rocke_i32(), false, 4);
@@ -182,9 +188,14 @@ void Grid::decode()
         q_seq0 = DENSE_OP(global_load_i32, cu_q, bt, 4);
         V q_seq1 = DENSE_OP(global_load_i32, cu_q, DENSE_OP(add, bt, DENSE_OP(const_i32, 1)), 4);
         seqlen_q_b = DENSE_OP(sub, q_seq1, q_seq0);
-        V kv_seq0 = DENSE_OP(global_load_i32, cu_kv, bt, 4);
-        kv_seq1 = DENSE_OP(global_load_i32, cu_kv, DENSE_OP(add, bt, DENSE_OP(const_i32, 1)), 4);
-        seqlen_kv_b = DENSE_OP(sub, kv_seq1, kv_seq0);
+        V kv_seq0 = nullptr;
+        if(!spec.base.paged)
+        {
+            kv_seq0 = DENSE_OP(global_load_i32, cu_kv, bt, 4);
+            kv_seq1
+                = DENSE_OP(global_load_i32, cu_kv, DENSE_OP(add, bt, DENSE_OP(const_i32, 1)), 4);
+            seqlen_kv_b = DENSE_OP(sub, kv_seq1, kv_seq0);
+        }
         auto guard = DENSE_OP(
             scf_if, DENSE_OP(cmp_ge, DENSE_OP(mul, qb, DENSE_OP(const_i32, BLOCK_M)), seqlen_q_b));
         rocke_b_region_enter(b, guard.then_region);
@@ -192,17 +203,22 @@ void Grid::decode()
         rocke_b_region_leave(b);
         q_base = DENSE_OP(
             add, DENSE_OP(mul, q_seq0, stride_q()), DENSE_OP(mul, hq, DENSE_OP(const_i32, D)));
-        k_base = DENSE_OP(
-            add, DENSE_OP(mul, kv_seq0, stride_k()), DENSE_OP(mul, hkv, DENSE_OP(const_i32, D)));
+        // Paged: the block table places the sequence's keys; no batch term.
+        k_base = spec.base.paged ? DENSE_OP(mul, hkv, DENSE_OP(const_i32, D))
+                                 : DENSE_OP(add,
+                                            DENSE_OP(mul, kv_seq0, stride_k()),
+                                            DENSE_OP(mul, hkv, DENSE_OP(const_i32, D)));
     }
     else
     {
         q_base = DENSE_OP(add,
                           DENSE_OP(mul, DENSE_OP(mul, bt, seqlen_q_p), stride_q()),
                           DENSE_OP(mul, hq, DENSE_OP(const_i32, D)));
-        k_base = DENSE_OP(add,
-                          DENSE_OP(mul, DENSE_OP(mul, bt, seqlen_kv_p), stride_k()),
-                          DENSE_OP(mul, hkv, DENSE_OP(const_i32, D)));
+        // i64 pages: the page base is in the resource; the voffset stays within the page.
+        k_base = PAGED_I64 ? DENSE_OP(mul, hkv, DENSE_OP(const_i32, D))
+                           : DENSE_OP(add,
+                                      DENSE_OP(mul, DENSE_OP(mul, bt, seqlen_kv_p), stride_k()),
+                                      DENSE_OP(mul, hkv, DENSE_OP(const_i32, D)));
     }
 
     if(USE_BIAS)
@@ -221,16 +237,27 @@ void Grid::decode()
 
 void Grid::pipeline()
 {
-    V tiles = varlen          ? DENSE_OP(div, seqlen_kv_b, DENSE_OP(const_i32, BN))
+    // The host checks q_len <= kv_len per sequence under bottom-right, so the shift
+    // is non-negative and the divisions below round like shifts.
+    if(BR_RUNTIME)
+        diag_off_rt = DENSE_OP(sub, seqlen_kv_b, seqlen_q_b);
+    V tiles = PAGED_VARLEN    ? paged_ceil_tiles(b, seqlen_kv_b, BN)
+              : varlen        ? DENSE_OP(div, seqlen_kv_b, DENSE_OP(const_i32, BN))
               : runtime_shape ? DENSE_OP(div, seqlen_kv_p, DENSE_OP(const_i32, BN))
                               : DENSE_OP(const_i32, n_ktiles);
     n_upper = tiles;
     if(causal)
     {
+        // Under BR_RUNTIME, the +1 of the tile count is folded into the numerator.
         n_upper = DENSE_OP(
             add,
             DENSE_OP(mul, qb, DENSE_OP(const_i32, n_per)),
-            DENSE_OP(const_i32, rocke_floor_div(int64_t(BLOCK_M) - 1 + DIAG_OFF + RIGHT, BN) + 1));
+            BR_RUNTIME
+                ? DENSE_OP(div,
+                           DENSE_OP(add, diag_off_rt, DENSE_OP(const_i32, BLOCK_M - 1 + BN)),
+                           DENSE_OP(const_i32, BN))
+                : DENSE_OP(const_i32,
+                           rocke_floor_div(int64_t(BLOCK_M) - 1 + DIAG_OFF + RIGHT, BN) + 1));
         n_upper = DENSE_OP(select, DENSE_OP(cmp_lt, n_upper, tiles), n_upper, tiles);
     }
     if(W > 0)
@@ -242,6 +269,13 @@ void Grid::pipeline()
         if(runtime_shape)
         {
             V last = DENSE_OP(sub, tiles, DENSE_OP(const_i32, 1));
+            // A sequence without keys can still have query rows here; its prologue
+            // loads tile 0, never buffer -1.
+            if(KV_CLAMP)
+                last = DENSE_OP(select,
+                                DENSE_OP(cmp_lt, last, DENSE_OP(const_i32, 0)),
+                                DENSE_OP(const_i32, 0),
+                                last);
             start_tile = DENSE_OP(select, DENSE_OP(cmp_lt, start_tile, last), start_tile, last);
         }
         else if(EMPTY_ROWS)
@@ -386,10 +420,16 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
     }
     V d_half = DENSE_OP(mul, lane_h, DENSE_OP(const_i32, 4));
     V has_key = nullptr;
-    if(spec.emit_lse || (WINDOW_EMPTY && runtime_shape))
+    // Top-left paged varlen can leave a row without keys at run time (SEM-010:
+    // O = 0); bottom-right has q_len <= kv_len, so every row sees its diagonal key.
+    const bool paged_keyless = PAGED_VARLEN && !spec.base.causal_bottom_right;
+    if(spec.emit_lse || (WINDOW_EMPTY && runtime_shape) || paged_keyless)
     {
-        has_key = rocke_dense_row_has_key(
-            b, qtok, varlen ? seqlen_kv_b : seqlen_kv_p, causal, DIAG_OFF, W, RIGHT);
+        V kv_length = varlen ? seqlen_kv_b : seqlen_kv_p;
+        has_key = BR_RUNTIME
+                      ? rocke_dense_row_has_key_runtime_diagonal(
+                            b, qtok, kv_length, causal, diag_off_rt, W, RIGHT)
+                      : rocke_dense_row_has_key(b, qtok, kv_length, causal, DIAG_OFF, W, RIGHT);
         if(USE_BIAS)
             has_key = DENSE_OP(land, has_key, bias_row_live);
     }
@@ -412,6 +452,9 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
         guard = DENSE_OP(scf_if, DENSE_OP(cmp_lt, qtok, DENSE_OP(const_i32, Sq))).then_region;
     if(spec.emit_lse && varlen)
         guard = DENSE_OP(scf_if, exists).then_region;
+    // The sequence's partial last q-block: its tail rows are the next sequence's tokens.
+    if(PAGED_VARLEN)
+        guard = DENSE_OP(scf_if, DENSE_OP(cmp_lt, qtok, seqlen_q_b)).then_region;
     if(guard)
         rocke_b_region_enter(b, guard);
     emit_o_store(b, o_ptr, row, d_half, output, rcp_l, dtype, spec.o_store_width, has_key);

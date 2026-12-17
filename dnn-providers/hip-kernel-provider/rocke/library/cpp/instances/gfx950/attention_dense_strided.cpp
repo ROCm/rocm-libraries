@@ -27,9 +27,11 @@ bool reads_dense_strides(const Spec& s)
     // per-wave K/V descriptors per slab.
     if(s.kv_storage_dtype != nullptr || s.use_additive_bias)
         return false;
+    if(s.base.paged)
+        return false;
     if(s.base.persistent)
         return rocke_gfx950_attention_dense_runtime_shape(&s);
-    return !(s.base.ragged || s.base.varlen || s.base.paged);
+    return !(s.base.ragged || s.base.varlen);
 }
 
 V dense_row_offset(Builder* b, V token_stride, V lane_row, V qb, int block_m, V wave)

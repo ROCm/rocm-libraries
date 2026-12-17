@@ -1439,12 +1439,194 @@ def _gfx950_cases():
     cases += [
         dict(scalar_dma_offset=True, paged=True, block_size=16, num_kv_blocks=64),
         dict(
+            scalar_mask_key=True,
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            varlen=True,
+            batch=2,
+        ),
+        dict(
+            scalar_mask_key=True,
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            varlen=True,
+            batch=2,
+            causal_bottom_right=True,
+        ),
+        dict(
             scalar_dma_offset=True,
             persistent=True,
             num_persistent=16,
             wide_lds_dma=True,
         ),
         dict(scalar_dma_offset=True, kv_storage_dtype="fp8e4m3"),
+        # Paged cohort: per-sequence lengths, the runtime-shape rule, the
+        # kernarg ABI (cu_seqlens_q only, num_kv_blocks) and the name tokens.
+        dict(paged=True, block_size=16, num_kv_blocks=64),
+        dict(paged=True, block_size=64, num_kv_blocks=64, seqlen_q=300, seqlen_kv=300),
+        dict(paged=True, block_size=16, num_kv_blocks=64, ragged=True),
+        dict(paged=True, block_size=16, num_kv_blocks=64, batch=2),
+        dict(paged=True, varlen=True, block_size=16, num_kv_blocks=64, batch=2),
+        dict(paged=True, varlen=True, block_size=64, num_kv_blocks=64, batch=3),
+        dict(paged=True, varlen=True, block_size=16, num_kv_blocks=64, batch=1),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=64,
+            batch=2,
+            num_query_heads=6,
+        ),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=64,
+            batch=2,
+            head_size=64,
+        ),
+        dict(paged=True, varlen=True, block_size=16, num_kv_blocks=64, causal=True),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=64,
+            batch=2,
+            use_sinks=True,
+        ),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=64,
+            batch=2,
+            emit_lse=True,
+        ),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=64,
+            batch=2,
+            causal=True,
+            causal_bottom_right=True,
+        ),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=64,
+            batch=2,
+            causal=True,
+            causal_bottom_right=True,
+            persistent=True,
+            num_persistent=16,
+        ),
+        dict(
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            causal=True,
+            causal_bottom_right=True,
+        ),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=64,
+            batch=2,
+            causal=True,
+            sliding_window=128,
+        ),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=64,
+            batch=2,
+            persistent=True,
+            num_persistent=16,
+        ),
+        # Contiguous varlen with the per-sequence bottom-right diagonal.
+        dict(varlen=True, causal=True, causal_bottom_right=True, batch=2),
+        dict(varlen=True, causal=True, causal_bottom_right=True, seqlen_q=256),
+        dict(varlen=True, use_sinks=True, batch=2),
+        dict(
+            varlen=True,
+            causal=True,
+            causal_bottom_right=True,
+            persistent=True,
+            num_persistent=16,
+        ),
+        dict(varlen=True, causal=True, causal_bottom_right=True, sliding_window=128),
+        # wide_lds_dma admits paged K/V whose page holds a whole KV tile.
+        dict(
+            persistent=True,
+            num_persistent=16,
+            wide_lds_dma=True,
+            lds_v_row_pad=32,
+            paged=True,
+            block_size=64,
+            num_kv_blocks=64,
+        ),
+        dict(
+            persistent=True,
+            num_persistent=16,
+            wide_lds_dma=True,
+            lds_v_row_pad=32,
+            paged=True,
+            block_size=128,
+            num_kv_blocks=64,
+        ),
+        dict(
+            persistent=True,
+            num_persistent=16,
+            wide_lds_dma=True,
+            lds_v_row_pad=32,
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+        ),
+        dict(
+            persistent=True,
+            num_persistent=16,
+            wide_lds_dma=True,
+            lds_v_row_pad=32,
+            paged=True,
+            varlen=True,
+            block_size=64,
+            num_kv_blocks=64,
+        ),
+        # use_i64_kv_addr: name token, runtime args and the cache-size refusal.
+        dict(paged=True, block_size=16, num_kv_blocks=1 << 20, use_i64_kv_addr=True),
+        dict(
+            paged=True,
+            varlen=True,
+            block_size=16,
+            num_kv_blocks=1 << 20,
+            use_i64_kv_addr=True,
+            batch=2,
+        ),
+        dict(paged=True, block_size=16, num_kv_blocks=1 << 20),
+        dict(paged=True, block_size=16, num_kv_blocks=64, use_i64_kv_addr=True),
+        dict(
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            use_i64_kv_addr=True,
+            ragged=True,
+        ),
+        dict(
+            paged=True,
+            block_size=16,
+            num_kv_blocks=1 << 20,
+            use_i64_kv_addr=True,
+            persistent=True,
+            num_persistent=16,
+        ),
+        dict(use_i64_kv_addr=True),
         # scalar_dma_offset i32 soff_bytes prefetch headroom boundary:
         # D=64, Hkv=1, bf16 (128 B/row), block_n=64 => 2*block_n = 128 rows headroom.
         # 16777088 + 128 = 16777216 = 2^31 / 128 -> refused (catches > and 1*block_n);
@@ -1655,8 +1837,60 @@ def test_gfx950_vectors_cover_host_boundaries():
     assert any(c["spec"]["varlen"] and c["spec"]["emit_lse"] for c in supported)
     assert any(c["spec"]["use_sinks"] and c["spec"]["emit_lse"] for c in supported)
     assert any(
-        c["spec"]["varlen"] and c["spec"]["use_sinks"] and not c["expect"]["valid"]
+        c["spec"]["varlen"] and c["spec"]["use_sinks"] and c["expect"]["supports"]
         for c in cases
+    )
+    assert any(
+        c["spec"]["paged"]
+        and c["spec"]["varlen"]
+        and c["spec"]["emit_lse"]
+        and "emit_lse is not yet supported with paged varlen"
+        in (c["expect"]["reason"] or "")
+        for c in cases
+    )
+    assert any(
+        c["spec"]["varlen"]
+        and c["spec"]["causal_bottom_right"]
+        and not c["spec"]["paged"]
+        and c["expect"]["supports"]
+        for c in cases
+    )
+    scalar_mask_paged_varlen = [
+        c
+        for c in cases
+        if c["spec"]["scalar_mask_key"] and c["spec"]["paged"] and c["spec"]["varlen"]
+    ]
+    assert any(
+        not c["spec"]["causal_bottom_right"]
+        and "scalar_mask_key is not supported with top-left causal paged varlen"
+        in (c["expect"]["reason"] or "")
+        for c in scalar_mask_paged_varlen
+    )
+    assert any(
+        c["spec"]["causal_bottom_right"] and c["expect"]["supports"]
+        for c in scalar_mask_paged_varlen
+    )
+    paged_varlen = [
+        c
+        for c in supported
+        if c["spec"]["paged"] and c["spec"]["varlen"] and not c["spec"]["persistent"]
+    ]
+    assert paged_varlen
+    for c in paged_varlen:
+        assert c["expect"]["runtime_param_fields"][-1] == "num_kv_blocks"
+        assert not any("nb" == n[:2] for n in c["expect"]["kernel_name"].split("_"))
+    assert any(c["spec"]["wide_lds_dma"] and c["spec"]["paged"] for c in supported)
+    assert any(
+        c["spec"]["wide_lds_dma"]
+        and c["spec"]["paged"]
+        and "requires block_size >= block_n" in (c["expect"]["reason"] or "")
+        for c in cases
+    )
+    assert any(
+        c["spec"]["use_i64_kv_addr"]
+        and "_i64kv_" in c["expect"]["kernel_name"]
+        and "num_kv_blocks" in c["expect"]["runtime_param_fields"]
+        for c in supported
     )
     # Resolved behavior alone does not identify a binary: explicit default knobs
     # have distinct raw repr hashes even when they resolve to the same policy.

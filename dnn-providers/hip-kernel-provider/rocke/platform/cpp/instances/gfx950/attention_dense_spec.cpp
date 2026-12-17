@@ -49,6 +49,9 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         cap,
                         "kv_storage_dtype must be None or one of ['fp8e4m3'], got %s",
                         s->kv_storage_dtype);
+    if(s->emit_lse && b.paged && b.varlen)
+        ROCKE_SPEC_FAIL(
+            reason, cap, "NOT_YET_IMPLEMENTED: emit_lse is not yet supported with paged varlen");
     if(s->lds_v_row_pad < 0 || s->lds_v_row_pad % 8 != 0)
         ROCKE_SPEC_FAIL(
             reason,
@@ -197,8 +200,6 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
         if(b.sliding_window > 0)
             ROCKE_SPEC_FAIL(
                 reason, cap, "causal_bottom_right is not supported with sliding_window>0");
-        if(b.varlen)
-            ROCKE_SPEC_FAIL(reason, cap, "causal_bottom_right is not supported with varlen=True");
     }
     if(s->wide_lds_dma)
     {
@@ -206,9 +207,16 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires persistent=True");
         if(b.head_size != 128 || b.block_n != 64)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires head_size=128 and block_n=64");
-        if(b.ragged || b.varlen || b.paged)
+        if(b.ragged || b.varlen)
             ROCKE_SPEC_FAIL(
-                reason, cap, "wide_lds_dma is validated only for aligned contiguous K/V");
+                reason, cap, "wide_lds_dma is validated only for aligned single-sequence K/V");
+        if(b.paged && b.block_size < b.block_n)
+            ROCKE_SPEC_FAIL(
+                reason,
+                cap,
+                "wide_lds_dma with paged K/V requires block_size >= block_n (%d), got %d",
+                b.block_n,
+                b.block_size);
         if(b.lds_k_group_pad != 8 || s->lds_k_row_pad != 8 || s->lds_v_row_pad != 32)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires K/V slab padding of 8/32 elements");
     }
@@ -231,6 +239,11 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                             "scalar_dma_offset is not supported with kv_storage_dtype='fp8e4m3': "
                             "fp8 KV uses the sync-dequant loader instead of async DMA");
     }
+    if(s->scalar_mask_key && b.paged && b.varlen && b.causal && !b.causal_bottom_right)
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "scalar_mask_key is not supported with top-left causal paged varlen: "
+                        "its mask has no kv_len - 1 clamp on the causal bound");
     clear_reason(reason, cap);
     return true;
 }
@@ -470,8 +483,9 @@ bool rocke_gfx950_attention_dense_runtime_shape(const rocke_gfx950_attention_den
            || count == 0)
             return false;
     }
-    return !(s->base.ragged || s->base.varlen || s->base.paged
-             || (s->base.causal_bottom_right && s->base.seqlen_q != s->base.seqlen_kv));
+    return !(s->base.ragged || (s->base.varlen && !s->base.paged)
+             || (s->base.causal_bottom_right && !s->base.varlen
+                 && s->base.seqlen_q != s->base.seqlen_kv));
 }
 
 rocke_status_t
@@ -487,6 +501,8 @@ rocke_status_t
             = {"batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads"};
         for(const char* field : fields)
             out->names[out->count++] = field;
+        if(s->base.paged)
+            out->names[out->count++] = "num_kv_blocks";
     }
     return ROCKE_OK;
 }
@@ -795,7 +811,8 @@ rocke_status_t rocke_gfx950_attention_dense_signature(rocke_arena_t* arena,
     if(s->base.varlen)
     {
         rocke_signature_builder_ptr(&sig, "cu_seqlens_q", "i32", "global");
-        rocke_signature_builder_ptr(&sig, "cu_seqlens_kv", "i32", "global");
+        if(!s->base.paged)
+            rocke_signature_builder_ptr(&sig, "cu_seqlens_kv", "i32", "global");
     }
     if(s->base.paged)
     {
@@ -836,7 +853,8 @@ bool rocke_gfx950_attention_dense_runtime_args(const rocke_gfx950_attention_dens
                           s->base.seqlen_q,
                           s->base.seqlen_kv,
                           s->base.num_query_heads,
-                          s->base.num_kv_heads};
+                          s->base.num_kv_heads,
+                          s->base.num_kv_blocks};
     for(size_t i = 0; i < fields.count; ++i)
         out->items[out->count++] = {fields.names[i], values[i]};
     if(s->base.persistent && rocke_gfx950_attention_dense_runtime_shape(s))
