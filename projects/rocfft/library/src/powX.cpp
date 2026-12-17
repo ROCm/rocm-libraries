@@ -779,20 +779,20 @@ void TransformPowX(const rocfft_plan_t&                  plan,
             if(hipDeviceSynchronize() != hipSuccess)
                 throw std::runtime_error("hipDeviceSynchronize failure");
 
-            const auto input_length  = kernel_input->lengths();
-            const auto input_stride  = kernel_input->strides();
-            const auto input_offsets = kernel_input->get_offsets();
-            // in-kernel offsets, on top of data.bufIn (see GetKernelInputDataSet)
+            const auto input_type      = kernel_input->get_array_type();
+            const auto input_precision = kernel_input->get_precision();
+            const auto input_length    = kernel_input->lengths();
+            const auto input_stride    = kernel_input->strides();
+            const auto input_offsets   = kernel_input->get_offsets();
+            // offsets on top of data.bufIn (see GetKernelInputDataSet)
             void* bufInData[2] = {data.bufIn[0], data.bufIn[1]};
             for(size_t plane = 0; plane < kernel_input->num_planes(); ++plane)
-                bufInData[plane] = ptr_offset(bufInData[plane],
-                                              input_offsets[plane],
-                                              data.node->precision,
-                                              data.node->inArrayType);
+                bufInData[plane] = ptr_offset(
+                    bufInData[plane], input_offsets[plane], input_precision, input_type);
 
             std::vector<hostbuf> bufInHost;
-            CopyDeviceBufferToHost(data.node->inArrayType,
-                                   data.node->precision,
+            CopyDeviceBufferToHost(input_type,
+                                   input_precision,
                                    bufInData,
                                    input_length,
                                    input_stride,
@@ -801,8 +801,8 @@ void TransformPowX(const rocfft_plan_t&                  plan,
                                    bufInHost);
 
             DebugPrintBuffer(*kernelio_stream,
-                             data.node->inArrayType,
-                             data.node->precision,
+                             input_type,
+                             input_precision,
                              bufInHost,
                              input_length,
                              input_stride,
@@ -811,8 +811,8 @@ void TransformPowX(const rocfft_plan_t&                  plan,
             *kernelio_stream << "--- --- multiPlanIdx " << multiPlanIdx << " kernel " << i << " ("
                              << PrintScheme(data.node->scheme) << ") input hash: " << std::endl;
             DebugPrintHash(*kernelio_stream,
-                           data.node->inArrayType,
-                           data.node->precision,
+                           input_type,
+                           input_precision,
                            bufInHost,
                            input_length,
                            input_stride,

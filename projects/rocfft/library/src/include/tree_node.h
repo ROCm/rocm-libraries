@@ -643,10 +643,10 @@ public:
         // for fused-Bluestein's BFT_FWD_CHIRP_MUL and BFT_INV_CHIRP_MUL
         // stages (only). These stages re-interpret the padded_length as
         // the product of 2 smaller lengths (1D-via-2D transforms).
-        // Their offsets only describe indexing that is hardcoded in the kernels:
+        // The layouts' offsets only describe indexing that is hardcoded in the kernels:
         // the BFT_INV_CHIRP_MUL SBCC load and the BFT_FWD_CHIRP_MUL SBRC store add
         // padded_length to their indices to skip the chirp's FFT. Unlike the offsets
-        // of a node's I/O data, they must not be applied to the buffer pointers.
+        // of a node's I/O data, these offsets must not be applied to the buffer pointers.
         const std::optional<data_set_t>& get_conv_buf_layout(io_data_label io) const
         {
             return io == io_data_label::INPUT ? conv_buf_layout_in : conv_buf_layout_out;
@@ -1117,10 +1117,15 @@ public:
     // reads the chirp table.
     bool NeedsChirp() const;
 
-    // Data set this node's kernel reads, or nothing if it reads no input buffer.  It is
-    // relative to the input pointer(s) given to the kernel: its offset is only what the
-    // kernel adds to its indices itself, not the offset of the node's input data, which
-    // pointer arithmetic resolves before launch.
+    // Data set that this node's kernel reads from the node's input buffer, or nothing
+    // if the kernel reads none.  The data set is relative to the node's input
+    // pointer(s) (DeviceCallIn::bufIn), in which pointer arithmetic already resolved
+    // the offset of the node's input data: the data set's offset is only what the
+    // kernel, or the code launching it (e.g., RTCKernelBluesteinMulti::get_launch_args
+    // for CS_KERNEL_FFT_MUL), adds on top of those pointer(s).
+    // A kernel that is not special-cased is assumed to read all of the node's input
+    // data, as given by length, inStride, batch and iDist.
+    // TODO: AIFFT-543 should unify logic and clean that up
     std::optional<data_set_t> GetKernelInputDataSet() const;
 
     BluesteinFuseType GetBluesteinFuseType() const

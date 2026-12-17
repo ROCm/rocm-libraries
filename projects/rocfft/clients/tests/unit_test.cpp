@@ -694,12 +694,13 @@ TEST(rocfft_UnitTest, log_levels)
 
         rocfft_setup();
 
-        // Test single-kernel Bluestein, a multi-kernel plan and multi-kernel
-        // Bluestein (fused for the complex transform)
+        // Test single-kernel Bluestein, a multi-kernel plan and multi-kernel Bluestein
+        // (8191 fits a single kernel on some devices, 32749 on none)
         for(const size_t length : {
                 37,
                 64,
                 8191,
+                32749,
                 32768,
             })
         {

@@ -599,7 +599,7 @@ bool TreeNode::NeedsChirp() const
 
 std::optional<data_set_t> TreeNode::GetKernelInputDataSet() const
 {
-    // only the SBCC stages of fused Bluestein read something else than length x inStride
+    // of the fused Bluestein stages, only the SBCC kernels have a special load
     const auto sbcc_fuse
         = scheme == CS_KERNEL_STOCKHAM_BLOCK_CC ? GetBluesteinFuseType() : BFT_NONE;
 
@@ -610,24 +610,43 @@ std::optional<data_set_t> TreeNode::GetKernelInputDataSet() const
     if(sbcc_fuse == BFT_INV_CHIRP_MUL)
         return blue->get_conv_buf_layout(io_data_label::INPUT);
 
-    // TODO: construct the data_set_t directly once untyped ones are ruled out by design
-    NodeMetaData input(nullptr);
-    input.length      = length;
-    input.inStride    = inStride;
-    input.iDist       = iDist;
-    input.batch       = batch;
-    input.precision   = precision;
-    input.inArrayType = inArrayType;
+    auto   input_length = length;
+    auto   input_stride = inStride;
+    size_t input_batch  = batch;
+    // added to the node's input pointer(s) by the kernel or the code launching it
+    std::array<size_t, 2> offsets = {0, 0};
     if(sbcc_fuse == BFT_FWD_CHIRP_MUL)
     {
         // zero-padding is done in-kernel: only the first transform_length
         // elements of the padded dims 0-1 exist in the buffer
-        input.length.erase(input.length.begin(), input.length.begin() + 2);
-        input.length.insert(input.length.begin(), blue->get_transform_length());
-        input.inStride.erase(input.inStride.begin());
+        input_length.erase(input_length.begin(), input_length.begin() + 2);
+        input_length.insert(input_length.begin(), blue->get_transform_length());
+        input_stride.erase(input_stride.begin());
     }
-    // no offset: the one of the node's input data is already in the kernel's pointer(s)
-    return input.data_set_on(io_data_label::INPUT);
+    else if(scheme == CS_KERNEL_FFT_MUL)
+    {
+        // the input is the chirp's FFT, stored after the chirp
+        input_length.resize(1);
+        input_stride.resize(1);
+        input_batch = 1;
+        offsets[0]  = blue->get_padded_length();
+    }
+    else if(scheme == CS_KERNEL_RES_MUL)
+    {
+        // the load skips the chirp and its FFT
+        offsets[0] = 2 * blue->get_padded_length();
+    }
+    else if(ebtype == EmbeddedType::C2Real_PRE)
+    {
+        // the pre-processing loads one more Hermitian element along dim 0
+        ++input_length[0];
+    }
+
+    auto input = data_set_t::full_range(input_length, input_stride, input_batch, iDist);
+    input.set_array_type(inArrayType);
+    input.set_precision(precision);
+    input.set_offsets(offsets);
+    return input;
 }
 
 MultiPlanItem::MultiPlanItem() {}

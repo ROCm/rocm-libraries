@@ -79,6 +79,7 @@ constexpr bool is_hermitian_domain(rocfft_transform_type fft_type, io_data_label
 
 struct NodeMetaData;
 class CC1DNode;
+class TreeNode;
 
 /**
  * @brief Describes a data set in a buffer: a hyper-rectangular logical index range
@@ -755,8 +756,11 @@ private:
     friend struct rocfft_field_t;
     // Node metadata supplies the array type and precision of its I/O layouts.
     friend struct NodeMetaData;
+    // TODO: drop the temporary friends below once untyped data_set_t are ruled out by design.
     // Temporary friend so Bluestein convolution-buffer layouts are typed.
     friend class CC1DNode;
+    // Temporary friend so the data set a node's kernel reads is typed and offset.
+    friend class TreeNode;
     // rocfft-internal-test drives private members directly (see tests/data_set_test_access.h),
     // e.g., reorder_length_axes, or setting array types and precisions as friends do.
     friend struct data_set_test_access;
