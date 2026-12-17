@@ -307,15 +307,24 @@ namespace
      *     solution: The solution the algo names.
      *
      * Returns:
-     *     uint64_t. The solution's UID, or 0 for a JIT or a registered local
-     *     kernel, which are not in the shipped UID map, as
-     *     getSolutionUidFromAlgoIndex reports for them.
+     *     uint64_t. The solution's UID, or 0 for a JIT kernel. For a registered
+     *     local kernel, the UID the local kernel library holds for it now, or
+     *     0: it can give up the UID it kept at registration.
      *
      * Raises:
      *     None.
      */
     uint64_t storedUidOf(const TensileLite::ContractionSolution& solution)
     {
+#ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
+        if(TensileLite::isLocalKernelIndex(solution.index))
+        {
+            auto const local = TensileLite::globalLocalKernelLibrary<
+                TensileLite::ContractionProblemGemm,
+                TensileLite::ContractionSolution>();
+            return local ? local->uidOfIndex(solution.index) : 0;
+        }
+#endif
         return rocblaslt::algo::storableUid(solution.index, solution.solutionUid);
     }
 
@@ -10579,8 +10588,8 @@ uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_ma
     // A negative index is not a TensileLite solution. A JIT kernel stores no
     // UID (see storableUid), and without local kernels compiled in nothing
     // resolves the local range: resolveSolutionByIndex would load an unrelated
-    // shard for it. A registered local kernel reports the UID it kept at
-    // registration, or 0.
+    // shard for it. A registered local kernel reports the UID it has now, or 0
+    // (see storedUidOf).
 #ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
     const bool unresolvable = solutionIndex < 0 || TensileLite::isJitKernelIndex(solutionIndex);
 #else
@@ -10603,7 +10612,7 @@ uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_ma
     auto solution = library->resolveSolutionByIndex(*hardware, solutionIndex);
     if(!solution)
         return 0;
-    return solution->solutionUid;
+    return storedUidOf(*solution);
 }
 
 /***************************************************************
@@ -11218,17 +11227,34 @@ namespace
 
         lock.lock();
 
+        // A journal that replaced the one this process read can order its
+        // payloads differently, or give a UID to a payload this process never
+        // saw, so the owners the old one decided can no longer be told: the
+        // kernels registered for this scope give up the UIDs they kept, which
+        // stay reserved. The payloads of the new journal register after them.
+        const bool replaced = !readIn.empty() && cursor.journal != readIn;
+        if(replaced)
+        {
+            std::vector<int> indices;
+            for(auto const& [key, payload] : registry.payloads)
+                if(key.first == scope)
+                    indices.insert(indices.end(), payload.indices.begin(), payload.indices.end());
+            localLibrary.reserveKeptUids(indices);
+        }
+
         // The first record of a payload skipped for now, because its objects
         // did not verify: this process has not registered it, though every
         // process that can read it does, before the payloads saved after it.
         // Those keep no UID here, since it might be the skipped payload's.
         // A payload skipped for not suiting the device is skipped everywhere.
+        // A payload skipped in a replaced journal is a gap only if the new one
+        // has it, which makes it a candidate here.
         uint64_t                 gapAt = std::numeric_limits<uint64_t>::max();
         std::set<uks::PayloadId> reread;
         for(auto const& c : candidates)
             reread.insert(c.entry->payload.id);
         for(auto const& [skippedKey, skipped] : registry.unverified)
-            if(skippedKey.first == scope && !reread.count(skippedKey.second))
+            if(!replaced && skippedKey.first == scope && !reread.count(skippedKey.second))
                 gapAt = std::min(gapAt, skipped.offset);
 
         std::vector<LoadedPayload> loaded;

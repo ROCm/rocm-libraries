@@ -2322,12 +2322,15 @@ namespace
                    && writePayloadWithUids(stem + ".dat", second.string(), secondUids);
         }
 
-        std::vector<std::string> common(fs::path const& library) const
+        // Workers that check which kernel the UID finds expect `kernel`, by
+        // default the first payload's.
+        std::vector<std::string> common(fs::path const&    library,
+                                        std::string const& kernel = {}) const
         {
             return {libraryEnv(library),
                     env(CODE_OBJECT_ENV, stem + ".co"),
                     env(UID_ENV, std::to_string(uid)),
-                    env(KERNEL_ENV, names[0]),
+                    env(KERNEL_ENV, kernel.empty() ? names[0] : kernel),
                     env(FIRST_ONLY_UID_ENV, std::to_string(firstUids[1]))};
         }
 
@@ -2445,5 +2448,75 @@ TEST(LocalKernelPersist, SkippedPayloadLeavesItsUidsUnclaimed)
     EXPECT_EQ(
         runWorker("LocalKernelPersist.DISABLED_UidOwnerFreshWorker", payloads.common(library)), 0)
         << "a process started afterwards gives it to the first payload";
+}
+
+// Loads the first payload from the journal, whose kernel then has the UID.
+// Once the journal is replaced by one in which the second payload has it,
+// Refresh takes the UID back: it finds no kernel here, and an algo returned
+// before reports no UID.
+TEST(LocalKernelPersist, DISABLED_UidReplacedJournalWorker)
+{
+    char const* library = std::getenv(LIBRARY_ENV);
+    ASSERT_NE(library, nullptr);
+    const fs::path dir = fs::path(library).parent_path();
+
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    std::vector<hipblasLtMatmulHeuristicResult_t> found;
+    ASSERT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {envUid()}, found), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(hipblaslt_ext::getKernelNameFromAlgo(handle, found[0].algo), std::getenv(KERNEL_ENV))
+        << "the first payload's kernel has the UID";
+    hipblasLtMatmulAlgo_t earlier = found[0].algo;
+
+    std::ofstream((dir / "loaded").string());
+    ASSERT_TRUE(waitForFile(dir / "replaced"));
+    size_t added = 0;
+    ASSERT_EQ(hipblasLtLocalKernelRefresh(handle, &added), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_GT(added, 0u) << "the second payload loads from the new journal";
+
+    EXPECT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {envUid()}, found),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_TRUE(found.empty()) << "the UID finds no kernel here";
+    EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, earlier), 0u)
+        << "an algo returned before reports no UID";
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
+
+// The journal is replaced by one in which another payload gives the same UID
+// to another kernel. A process that read the old journal never finds another
+// kernel by the UID than a process started afterwards does.
+TEST(LocalKernelPersist, ReplacedJournalNeverGivesAUidToTwoKernels)
+{
+    TempDir tmp;
+    ASSERT_FALSE(tmp.path.empty());
+    const fs::path    library = tmp.path / "lib";
+    SharedUidPayloads payloads;
+    ASSERT_TRUE(payloads.make(tmp.path)) << "no payload shard with two different kernels";
+
+    const int firstStatus = runWorker("LocalKernelPersist.DISABLED_UidOwnerFirstWorker",
+                                      payloads.with(library, payloads.first, 0));
+    LOCAL_KERNEL_SKIP_WITHOUT_UID_MAP(firstStatus);
+    ASSERT_EQ(firstStatus, 0) << "the first payload keeps the UID";
+
+    const pid_t running = spawnWorker("LocalKernelPersist.DISABLED_UidReplacedJournalWorker",
+                                      payloads.common(library));
+    ASSERT_GT(running, 0);
+    const bool loaded  = waitForFile(tmp.path / "loaded");
+    const bool removed = fs::remove(journalPath(library));
+    const int  secondStatus
+        = runWorker("LocalKernelPersist.DISABLED_UidOwnerFirstWorker",
+                    payloads.with(library, payloads.second, payloads.other));
+    std::ofstream((tmp.path / "replaced").string());
+
+    EXPECT_TRUE(loaded);
+    EXPECT_TRUE(removed);
+    EXPECT_EQ(secondStatus, 0) << "in the new journal, the second payload keeps the UID";
+    EXPECT_EQ(waitWorker(running), 0)
+        << "the process that read the old journal finds no kernel by the UID";
+    EXPECT_EQ(runWorker("LocalKernelPersist.DISABLED_UidOwnerFreshWorker",
+                        payloads.common(library, payloads.names[payloads.other])),
+              0)
+        << "a process started afterwards finds the second payload's kernel";
 }
 #endif

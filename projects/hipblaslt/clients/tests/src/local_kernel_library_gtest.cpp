@@ -383,6 +383,33 @@ TEST(LocalKernelLibrary, smoke_ReservedUidIsKeptByNone)
     EXPECT_EQ(library.indexOfUid(kUidB), -1);
 }
 
+// A kernel that gives up its UID no longer has it, and the UID becomes
+// reserved: it names no kernel, and no kernel registered later keeps it.
+TEST(LocalKernelLibrary, smoke_ReserveKeptUidsTakesUidsBack)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto a         = makeSolution(problem);
+    auto b         = makeSolution(problem);
+    a->solutionUid = kUidA;
+    b->solutionUid = kUidB;
+    auto assigned  = library.addSolutions({a, b});
+    ASSERT_EQ(assigned.size(), 2u);
+    EXPECT_EQ(library.uidOfIndex(assigned[0]), kUidA);
+
+    library.reserveKeptUids({assigned[0]});
+    EXPECT_EQ(library.uidOfIndex(assigned[0]), 0u);
+    EXPECT_EQ(library.indexOfUid(kUidA), -1);
+    EXPECT_EQ(library.uidOfIndex(assigned[1]), kUidB) << "other kernels keep their UIDs";
+
+    auto later         = makeSolution(problem);
+    later->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({later}).size(), 1u);
+    EXPECT_EQ(library.uidOfIndex(later->index), 0u) << "no later kernel keeps a reserved UID";
+    EXPECT_EQ(library.indexOfUid(kUidA), -1);
+}
+
 // A registered kernel is enumerable, but not selectable until it is mapped.
 TEST(LocalKernelLibrary, smoke_RegistrationDoesNotChangeSelection)
 {

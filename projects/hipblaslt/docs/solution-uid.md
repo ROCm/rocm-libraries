@@ -192,7 +192,12 @@ to its own. So the kernels it registers after the skipped payload keep no UID
 and reserve theirs: those UIDs find no kernel in that process, no kernel
 registered later there keeps them, and the kernels still work by index. Once the
 skipped payload loads, through `hipblasLtLocalKernelRefresh` or in a new
-process, it keeps the UIDs not reserved. Payloads are saved per kind of device,
+process, it keeps the UIDs not reserved. Likewise, when the journal is replaced
+(deleted and written again), a process that read the old one cannot tell which
+kernel the new one gives a UID to, so when it reads the new journal, the kernels
+it registered before give up their UIDs, which stay reserved. A local kernel's
+UID is always looked up, so `getUidFromAlgo` reports 0 for it then, even for an
+algo returned earlier. Payloads are saved per kind of device,
 so all this holds for processes whose devices are of one kind, as local kernels
 require. As for
 any UID, it stays the same across rebuilds of the payload only if the logic

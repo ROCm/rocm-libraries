@@ -101,7 +101,11 @@ extern "C" {
  *  damaged, or that cannot read the library back, cannot tell which kernel a
  *  UID belongs to: the kernels it registers after that keep no UID, their UIDs
  *  find no kernel in the process, and no kernel registered later keeps them.
- *  The kernels still work by index.
+ *  The same holds when the library's journal is replaced, for example deleted
+ *  and written again: the kernels a process registered before it reads the
+ *  new journal give up the UIDs they kept, which then find no kernel in the
+ *  process, and an algo returned earlier reports no UID for them either. The
+ *  kernels still work by index.
  *
  *  With a local kernel library, both files are copied into it and the copies
  *  are what is loaded, so the originals may be removed afterwards. Files

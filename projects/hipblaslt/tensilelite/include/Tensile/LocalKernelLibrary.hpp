@@ -264,8 +264,11 @@ namespace TensileLite
      * that can serve the problem.
      *
      * `indexByUid` holds the SolutionUID of each kernel that kept one at
-     * registration (see addSolutions), so a UID names at most one kernel.
-     * `reservedUids` holds UIDs that no kernel may keep and that name none.
+     * registration (see addSolutions), so a UID names at most one kernel, and
+     * `uidByIndex` the same pairs by index. They, not a solution's
+     * `solutionUid`, say which UID a kernel has now: a kernel can give its
+     * UID up (reserveKeptUids). `reservedUids` holds UIDs that no kernel may
+     * keep and that name none.
      */
     template <typename MySolution>
     struct LocalKernelSnapshot
@@ -275,6 +278,7 @@ namespace TensileLite
         std::map<int, std::shared_ptr<MySolution>>                       solutions;
         std::unordered_map<LocalExactKey, Candidates, LocalExactKeyHash> exactTable;
         std::unordered_map<uint64_t, int>                                indexByUid;
+        std::unordered_map<int, uint64_t>                                uidByIndex;
         std::unordered_set<uint64_t>                                     reservedUids;
     };
 
@@ -403,6 +407,44 @@ namespace TensileLite
             return it == snap->indexByUid.end() ? -1 : it->second;
         }
 
+        /// The SolutionUID the registered kernel at `index` has now, or 0.
+        uint64_t uidOfIndex(int index) const
+        {
+            if(!isLocalKernelIndex(index) || !m_hasAny.load(std::memory_order_acquire))
+                return 0;
+
+            auto snap = current();
+            auto it   = snap->uidByIndex.find(index);
+            return it == snap->uidByIndex.end() ? 0 : it->second;
+        }
+
+        /**
+         * The kernels at `indices` give up the UIDs they kept, which become
+         * reserved: they name no kernel from now on, and no kernel registered
+         * later keeps them. For a caller that can no longer tell whether those
+         * kernels are the UIDs' owners, as after the journal they were
+         * registered from is replaced.
+         */
+        void reserveKeptUids(std::vector<int> const& indices)
+        {
+            std::unique_lock<std::shared_mutex> lock(m_snapshotMutex);
+
+            std::shared_ptr<Snapshot> next;
+            for(int index : indices)
+            {
+                auto it = m_snapshot->uidByIndex.find(index);
+                if(it == m_snapshot->uidByIndex.end())
+                    continue;
+                if(!next)
+                    next = std::make_shared<Snapshot>(*m_snapshot);
+                next->indexByUid.erase(it->second);
+                next->reservedUids.insert(it->second);
+                next->uidByIndex.erase(index);
+            }
+            if(next)
+                publishLocked(std::move(next));
+        }
+
         /**
          * Registers solutions and returns their indices in order. Each solution
          * gets a new index in the local range, written back to
@@ -490,6 +532,8 @@ namespace TensileLite
                     continue;
                 }
                 keepsUid[i] = next->indexByUid.emplace(uid, index).second;
+                if(keepsUid[i])
+                    next->uidByIndex.emplace(index, uid);
             }
 
             // Map insertion can throw. Finish allocating before modifying the
