@@ -1047,4 +1047,75 @@ namespace rocisa
         }
         return module;
     }
+
+    ///////////////////////////////////////
+    // Prologue math, one function for every target. Where isStinkyTofuTarget() holds, the
+    // short sequence comes from stinkytofu/codegen/ScalarMath.hpp; elsewhere it is the
+    // sequence the kernel writers emit today. StinkyTofu checks the generation-time
+    // conditions for every target; the aliasing rules below cover both sequences.
+    ///////////////////////////////////////
+
+    // True when the current kernel's ISA (rocIsa::setKernel) has a StinkyTofu pipeline.
+    bool isStinkyTofuTarget();
+
+    // q = ceil(n / divisor), divisor a power of two; UInt31: n <= 2^32 - divisor.
+    // tmpSgprRes: 1 SGPR, not q. q must not be n. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticCeilDivideUInt31(const std::shared_ptr<RegisterContainer>& qReg,
+                                     const std::shared_ptr<RegisterContainer>& nReg,
+                                     int                                       divisor,
+                                     const ContinuousRegister&                 tmpSgprRes);
+
+    // SCC = (wg + 1) * macroTile > size; UInt31: wg < nwg = ceil(size / macroTile) and
+    // size <= 2^32 - macroTile. tmpSgprRes: 2 SGPRs, 4 when macroTile is not a power of
+    // two; none of them may be wg, nwg or size. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticIsEdgeTileUInt31(const ContinuousRegister&                 tmpSgprRes,
+                                     const std::shared_ptr<RegisterContainer>& wgReg,
+                                     const std::shared_ptr<RegisterContainer>& nwgReg,
+                                     const std::shared_ptr<RegisterContainer>& sizeReg,
+                                     int                                       macroTile);
+
+    // As scalarStaticIsEdgeTileUInt31 with wg * macroTile already in wgTimesMtReg.
+    std::shared_ptr<Module> scalarStaticIsEdgeTileFromOffsetUInt31(
+        const ContinuousRegister&                 tmpSgprRes,
+        const std::shared_ptr<RegisterContainer>& wgTimesMtReg,
+        const std::shared_ptr<RegisterContainer>& wgReg,
+        const std::shared_ptr<RegisterContainer>& nwgReg,
+        const std::shared_ptr<RegisterContainer>& sizeReg,
+        int                                       macroTile);
+
+    // dst = q*g + min(g, r): first item of group g when q = N / G, r = N % G. Exact mod
+    // 2^32. dst may be q, not r or g; tmp must not be q, r, g or dst. Clobbers SCC.
+    std::shared_ptr<Module> scalarEvenSplitStart(const std::shared_ptr<RegisterContainer>& dstReg,
+                                                 const std::shared_ptr<RegisterContainer>& qReg,
+                                                 const std::shared_ptr<RegisterContainer>& rReg,
+                                                 const std::shared_ptr<RegisterContainer>& gReg,
+                                                 const std::shared_ptr<RegisterContainer>& tmpReg);
+
+    // dst = q + (g < r): item count of group g. Exact mod 2^32. tmp must not be q, r or g.
+    // Clobbers SCC.
+    std::shared_ptr<Module> scalarEvenSplitCount(const std::shared_ptr<RegisterContainer>& dstReg,
+                                                 const std::shared_ptr<RegisterContainer>& qReg,
+                                                 const std::shared_ptr<RegisterContainer>& rReg,
+                                                 const std::shared_ptr<RegisterContainer>& gReg,
+                                                 const std::shared_ptr<RegisterContainer>& tmpReg);
+
+    // dst = w*stride + ((w*stride) >> log2(padBlock))*padSize + constOffset, for
+    // w*stride < 2^32; padBlock is a power of two when padSize != 0. tmp must not be dst.
+    // Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticPaddedOffset(const std::shared_ptr<RegisterContainer>& dstReg,
+                                 const std::shared_ptr<RegisterContainer>& wReg,
+                                 int                                       stride,
+                                 int                                       padBlock,
+                                 int                                       padSize,
+                                 int                                       constOffset,
+                                 const std::shared_ptr<RegisterContainer>& tmpReg);
+
+    // VGPR dst = src & ~(alignment - 1), alignment a power of two. tmpSgpr: 1 SGPR.
+    std::shared_ptr<Module> vectorStaticAlignDown(const std::shared_ptr<RegisterContainer>& dstReg,
+                                                  const std::shared_ptr<RegisterContainer>& srcReg,
+                                                  int alignment,
+                                                  const std::shared_ptr<RegisterContainer>& tmpSgpr);
 } // namespace rocisa

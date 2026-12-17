@@ -164,6 +164,11 @@ set(UNIT_CORE_TEST_FILES
     unit/core/VersionTest.cpp
 )
 
+# Code-generator math sequences
+set(UNIT_CODEGEN_TEST_FILES
+    unit/codegen/ScalarMathTest.cpp
+)
+
 # Common/Shared Tests
 set(UNIT_COMMON_TEST_FILES
     unit/ErrorHandlingTest.cpp
@@ -181,6 +186,7 @@ set(UNIT_TEST_FILES
     ${UNIT_ASM_TEST_FILES}
     ${UNIT_LOGICAL_TEST_FILES}
     ${UNIT_COMMON_TEST_FILES}
+    ${UNIT_CODEGEN_TEST_FILES}
 )
 list(TRANSFORM UNIT_TEST_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 

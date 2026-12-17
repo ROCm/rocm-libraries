@@ -21,6 +21,8 @@
  *
  * ************************************************************************ */
 #include "functions/f_math.hpp"
+#include "stinkytofu/codegen/ScalarMath.hpp"
+#include "stinkytofu/pipeline/BackendRegistry.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
@@ -332,6 +334,309 @@ namespace rocisa
         scalarMultiply64Bpe<int, int, int>(int, int, float, int, const std::string&);
     template std::shared_ptr<Module>
         scalarMultiply64Bpe<std::string, std::string, int>(std::string, std::string, float, int, const std::string&);
+
+    bool isStinkyTofuTarget()
+    {
+        return stinkytofu::BackendRegistry::getArchPipeline(
+                   rocIsa::getInstance().getKernel().isaVersion)
+               != nullptr;
+    }
+
+    namespace
+    {
+        using RC      = std::shared_ptr<RegisterContainer>;
+        namespace stm = stinkytofu::codegen;
+
+        // Numbers the caller's registers for StinkyTofu: equal registers share a handle.
+        struct MathRegs
+        {
+            std::vector<RC> regs;
+            stm::MathReg    operator()(const RC& r)
+            {
+                for(size_t i = 0; i < regs.size(); ++i)
+                    if(*regs[i] == *r)
+                        return static_cast<stm::MathReg>(i);
+                regs.push_back(r);
+                return static_cast<stm::MathReg>(regs.size() - 1);
+            }
+        };
+
+        uint32_t nonNegative(const char* fn, const char* what, int v)
+        {
+            if(v < 0)
+                throw std::runtime_error(std::string(fn) + ": " + what + " must not be negative");
+            return static_cast<uint32_t>(v);
+        }
+
+        void checkDistinct(const char* fn, const char* rule, const RC& a, const std::vector<RC>& bs)
+        {
+            for(const auto& b : bs)
+                if(*a == *b)
+                    throw std::runtime_error(std::string(fn) + ": " + rule);
+        }
+
+        stm::MathSequence checked(stinkytofu::Expected<stm::MathSequence> seq)
+        {
+            if(!seq)
+                throw std::runtime_error(seq.getError());
+            return std::move(*seq);
+        }
+
+        // The one replay: each StinkyTofu step becomes the rocisa instruction of its opcode.
+        std::shared_ptr<Module>
+            replay(const std::string& name, const stm::MathSequence& seq, const MathRegs& regs)
+        {
+            auto module = std::make_shared<Module>(name);
+            for(const auto& s : seq)
+            {
+                auto src = [&](size_t i) -> InstructionInput {
+                    const auto& o = s.srcs.at(i);
+                    if(o.isImm)
+                        return static_cast<int>(static_cast<int32_t>(o.imm));
+                    return std::shared_ptr<Container>(regs.regs.at(o.reg));
+                };
+                RC dst = s.dst ? regs.regs.at(*s.dst) : nullptr;
+                switch(s.opcode)
+                {
+                case stinkytofu::logical::SMovB32:
+                    module->addT<SMovB32>(dst, src(0), s.comment);
+                    break;
+                case stinkytofu::logical::SAddU32:
+                    module->addT<SAddU32>(dst, src(0), src(1), s.comment);
+                    break;
+                case stinkytofu::logical::SAddCU32:
+                    module->addT<SAddCU32>(dst, src(0), src(1), s.comment);
+                    break;
+                case stinkytofu::logical::SMulI32:
+                    module->addT<SMulI32>(dst, src(0), src(1), s.comment);
+                    break;
+                case stinkytofu::logical::SMinU32:
+                    module->addT<SMinU32>(dst, src(0), src(1), s.comment);
+                    break;
+                case stinkytofu::logical::SLShiftLeftB32: // rocisa takes the shift first
+                    module->addT<SLShiftLeftB32>(dst, src(1), src(0), s.comment);
+                    break;
+                case stinkytofu::logical::SLShiftRightB32:
+                    module->addT<SLShiftRightB32>(dst, src(1), src(0), s.comment);
+                    break;
+                case stinkytofu::logical::SCmpGtU32:
+                    module->addT<SCmpGtU32>(src(0), src(1), s.comment);
+                    break;
+                case stinkytofu::logical::SCmpLtU32:
+                    module->addT<SCmpLtU32>(src(0), src(1), s.comment);
+                    break;
+                case stinkytofu::logical::VAndB32:
+                    module->addT<VAndB32>(dst, src(0), src(1), s.comment);
+                    break;
+                default:
+                    throw std::runtime_error(name + ": no rocisa instruction for "
+                                             + stinkytofu::logical::getOpcodeName(s.opcode));
+                }
+            }
+            return module;
+        }
+    } // namespace
+
+    std::shared_ptr<Module> scalarStaticCeilDivideUInt31(const RC&                 qReg,
+                                                         const RC&                 nReg,
+                                                         int                       divisor,
+                                                         const ContinuousRegister& tmpSgprRes)
+    {
+        const char* fn = "scalarStaticCeilDivideUInt31";
+        MathRegs    regs;
+        auto        seq = checked(stm::scalarStaticCeilDivideUInt31(
+            regs(qReg), regs(nReg), nonNegative(fn, "divisor", divisor)));
+        checkDistinct(fn, "q must not be n", qReg, {nReg});
+        checkDistinct(fn, "tmpSgprRes must not be q", sgpr(tmpSgprRes.idx), {qReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Today: s_lshr_b32 q, n, k ; s_and_b32 tmp, divisor-1, n ; s_addc_u32 q, q, 0.
+        auto module = scalarStaticCeilDivide(qReg, nReg, divisor, tmpSgprRes);
+        module->name = fn;
+        return module;
+    }
+
+    namespace
+    {
+        std::shared_ptr<Module> edgeTile(const char*               fn,
+                                         const ContinuousRegister& tmpSgprRes,
+                                         const RC*                 wgTimesMtReg,
+                                         const RC&                 wgReg,
+                                         const RC&                 nwgReg,
+                                         const RC&                 sizeReg,
+                                         int                       macroTile)
+        {
+            uint32_t mt   = nonNegative(fn, "macroTile", macroTile);
+            MathRegs regs;
+            auto     tmp = regs(sgpr(tmpSgprRes.idx));
+            auto     seq = checked(
+                wgTimesMtReg
+                        ? stm::scalarStaticIsEdgeTileFromOffsetUInt31(
+                            tmp, regs(*wgTimesMtReg), regs(sizeReg), mt)
+                        : stm::scalarStaticIsEdgeTileUInt31(tmp, regs(wgReg), regs(sizeReg), mt));
+            bool pow2 = (mt & (mt - 1)) == 0;
+            if(tmpSgprRes.size < (pow2 ? 2 : 4))
+                throw std::runtime_error(std::string(fn) + ": tmpSgprRes needs "
+                                         + (pow2 ? "2" : "4") + " SGPRs");
+            for(int i = 0; i < tmpSgprRes.size; ++i)
+                checkDistinct(fn,
+                              "tmpSgprRes must not hold wg, nwg or size",
+                              sgpr(tmpSgprRes.idx + i),
+                              {wgReg, nwgReg, sizeReg});
+            if(isStinkyTofuTarget())
+                return replay(fn, seq, regs);
+            // Today: the edge check of KernelWriterAssembly's global write
+            // (rem = size % MT ; wg >= nwg-1 ? rem : 0 ; rem > 0).
+            auto module = std::make_shared<Module>(fn);
+            int  rem = tmpSgprRes.idx, last = tmpSgprRes.idx + 1;
+            module->addModuleAsFlatItems(scalarStaticDivideAndRemainder(
+                last, rem, sizeReg, macroTile, ContinuousRegister(tmpSgprRes.idx + 2, 2), 2));
+            module->addT<SAddU32>(sgpr(last), std::string("-0x1"), nwgReg);
+            module->addT<SCmpGeU32>(wgReg, sgpr(last), "wg >= nwg-1 ?");
+            module->addT<SCSelectB32>(sgpr(rem), sgpr(rem), 0, "set rem");
+            if(capOrDefault(rocIsa::getInstance().getAsmCaps(), "HasSCMPK"))
+            {
+                module->addT<SCmpKGtU32>(sgpr(rem), 0, "rem > 0");
+            }
+            else
+            {
+                module->addT<SMovB32>(sgpr(last), 0);
+                module->addT<SCmpGtU32>(sgpr(rem), sgpr(last), "rem > 0");
+            }
+            return module;
+        }
+    } // namespace
+
+    std::shared_ptr<Module> scalarStaticIsEdgeTileUInt31(const ContinuousRegister& tmpSgprRes,
+                                                         const RC&                 wgReg,
+                                                         const RC&                 nwgReg,
+                                                         const RC&                 sizeReg,
+                                                         int                       macroTile)
+    {
+        return edgeTile("scalarStaticIsEdgeTileUInt31",
+                        tmpSgprRes,
+                        nullptr,
+                        wgReg,
+                        nwgReg,
+                        sizeReg,
+                        macroTile);
+    }
+
+    std::shared_ptr<Module> scalarStaticIsEdgeTileFromOffsetUInt31(
+        const ContinuousRegister& tmpSgprRes,
+        const RC&                 wgTimesMtReg,
+        const RC&                 wgReg,
+        const RC&                 nwgReg,
+        const RC&                 sizeReg,
+        int                       macroTile)
+    {
+        return edgeTile("scalarStaticIsEdgeTileFromOffsetUInt31",
+                        tmpSgprRes,
+                        &wgTimesMtReg,
+                        wgReg,
+                        nwgReg,
+                        sizeReg,
+                        macroTile);
+    }
+
+    std::shared_ptr<Module> scalarEvenSplitStart(
+        const RC& dstReg, const RC& qReg, const RC& rReg, const RC& gReg, const RC& tmpReg)
+    {
+        const char* fn = "scalarEvenSplitStart";
+        MathRegs    regs;
+        auto        seq = checked(stm::scalarEvenSplitStart(
+            regs(dstReg), regs(qReg), regs(rReg), regs(gReg), regs(tmpReg)));
+        checkDistinct(fn, "tmp must not be q, r or g", tmpReg, {qReg, rReg, gReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Today: KernelWriterAssembly.calculateLoopNumIterOffsetGsu.
+        auto module = std::make_shared<Module>(fn);
+        module->addT<SMulI32>(tmpReg, qReg, gReg, "quotient*GSUSumIdx");
+        module->addT<SAddU32>(dstReg, 1, qReg, "quotient+1");
+        module->addT<SAddU32>(tmpReg, tmpReg, rReg, "quotient*GSUSumIdx+remainder");
+        module->addT<SMulI32>(dstReg, dstReg, gReg, "(quotient+1)*GSUSumIdx");
+        module->addT<SCmpLtU32>(gReg, rReg, "gsuSumIdx < numIterPerWgRemainder");
+        module->addT<SCSelectB32>(dstReg, dstReg, tmpReg, "(quotient+1)*GSUSumIdx if needed");
+        return module;
+    }
+
+    std::shared_ptr<Module> scalarEvenSplitCount(
+        const RC& dstReg, const RC& qReg, const RC& rReg, const RC& gReg, const RC& tmpReg)
+    {
+        const char* fn = "scalarEvenSplitCount";
+        MathRegs    regs;
+        auto        seq
+            = checked(stm::scalarEvenSplitCount(regs(dstReg), regs(qReg), regs(rReg), regs(gReg)));
+        checkDistinct(fn, "tmp must not be q, r or g", tmpReg, {qReg, rReg, gReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Today: KernelWriterAssembly.calculateLoopNumIterGsu, which counts in place (dst is q).
+        auto module = std::make_shared<Module>(fn);
+        module->addT<SAddU32>(tmpReg, 1, qReg, "tmp<-numIterMyWg+1");
+        module->addT<SCmpLtU32>(gReg, rReg, "gsuSumIdx < numIterPerWgRemainder");
+        if(*dstReg == *qReg)
+            module->addT<SCMovB32>(dstReg, tmpReg, "numIterMyWg++ if needed");
+        else
+            module->addT<SCSelectB32>(dstReg, tmpReg, qReg, "numIterMyWg++ if needed");
+        return module;
+    }
+
+    std::shared_ptr<Module> scalarStaticPaddedOffset(const RC& dstReg,
+                                                     const RC& wReg,
+                                                     int       stride,
+                                                     int       padBlock,
+                                                     int       padSize,
+                                                     int       constOffset,
+                                                     const RC& tmpReg)
+    {
+        const char* fn = "scalarStaticPaddedOffset";
+        MathRegs    regs;
+        auto        seq = checked(stm::scalarStaticPaddedOffset(regs(dstReg),
+                                                         regs(wReg),
+                                                         nonNegative(fn, "stride", stride),
+                                                         nonNegative(fn, "padBlock", padBlock),
+                                                         nonNegative(fn, "padSize", padSize),
+                                                         static_cast<uint32_t>(constOffset),
+                                                         regs(tmpReg)));
+        checkDistinct(fn, "tmp must not be dst", tmpReg, {dstReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Today: KernelWriterAssembly's TDM LDS address with padding (power-of-two block).
+        auto module = std::make_shared<Module>(fn);
+        module->addT<SMulI32>(dstReg, wReg, stride, "woffset = w * stride");
+        if(padBlock != 0 && padSize != 0)
+        {
+            module->addT<SLShiftRightB32>(tmpReg,
+                                         static_cast<int>(std::log2(padBlock)),
+                                         dstReg,
+                                         "numPadBlocks = woffset >> log2(padBlock)");
+            module->addT<SMulI32>(tmpReg, tmpReg, padSize, "padBytes = numPadBlocks * padSize");
+            module->addT<SAddU32>(dstReg, dstReg, tmpReg, "woffset += padBytes");
+        }
+        module->addT<SAddU32>(dstReg, dstReg, constOffset, "ldsOffset = woffset + ldsConstOffset");
+        return module;
+    }
+
+    std::shared_ptr<Module> vectorStaticAlignDown(const RC& dstReg,
+                                                  const RC& srcReg,
+                                                  int       alignment,
+                                                  const RC& tmpSgpr)
+    {
+        const char* fn = "vectorStaticAlignDown";
+        MathRegs    regs;
+        auto        seq = checked(stm::vectorStaticAlignDown(
+            regs(dstReg), regs(srcReg), nonNegative(fn, "alignment", alignment)));
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Today: the LSU offset of KernelWriterAssembly's local-read final offsets, with its
+        // two right shifts as one.
+        auto module = std::make_shared<Module>(fn);
+        module->addT<VLShiftRightB32>(
+            dstReg, static_cast<int>(std::log2(alignment)), srcReg, "LSU offset: Get LSU wave_id");
+        module->addT<SMovB32>(tmpSgpr, alignment, "LSU offset: stride");
+        module->addT<VMulLOU32>(dstReg, tmpSgpr, dstReg, "LSU offset: lsuoffset = wave_id*stride");
+        return module;
+    }
 } // namespace rocisa
 void math_func(nb::module_ m)
 {
@@ -787,5 +1092,56 @@ void math_func(nb::module_ m)
         nb::arg("bpe"),
         nb::arg("tmp"),
         nb::arg("comment")    = "");
+    m.def("isStinkyTofuTarget", &rocisa::isStinkyTofuTarget);
+    m.def("scalarStaticCeilDivideUInt31",
+          &rocisa::scalarStaticCeilDivideUInt31,
+          nb::arg("qReg"),
+          nb::arg("nReg"),
+          nb::arg("divisor"),
+          nb::arg("tmpSgprRes"));
+    m.def("scalarStaticIsEdgeTileUInt31",
+          &rocisa::scalarStaticIsEdgeTileUInt31,
+          nb::arg("tmpSgprRes"),
+          nb::arg("wgReg"),
+          nb::arg("nwgReg"),
+          nb::arg("sizeReg"),
+          nb::arg("macroTile"));
+    m.def("scalarStaticIsEdgeTileFromOffsetUInt31",
+          &rocisa::scalarStaticIsEdgeTileFromOffsetUInt31,
+          nb::arg("tmpSgprRes"),
+          nb::arg("wgTimesMtReg"),
+          nb::arg("wgReg"),
+          nb::arg("nwgReg"),
+          nb::arg("sizeReg"),
+          nb::arg("macroTile"));
+    m.def("scalarEvenSplitStart",
+          &rocisa::scalarEvenSplitStart,
+          nb::arg("dstReg"),
+          nb::arg("qReg"),
+          nb::arg("rReg"),
+          nb::arg("gReg"),
+          nb::arg("tmpReg"));
+    m.def("scalarEvenSplitCount",
+          &rocisa::scalarEvenSplitCount,
+          nb::arg("dstReg"),
+          nb::arg("qReg"),
+          nb::arg("rReg"),
+          nb::arg("gReg"),
+          nb::arg("tmpReg"));
+    m.def("scalarStaticPaddedOffset",
+          &rocisa::scalarStaticPaddedOffset,
+          nb::arg("dstReg"),
+          nb::arg("wReg"),
+          nb::arg("stride"),
+          nb::arg("padBlock"),
+          nb::arg("padSize"),
+          nb::arg("constOffset"),
+          nb::arg("tmpReg"));
+    m.def("vectorStaticAlignDown",
+          &rocisa::vectorStaticAlignDown,
+          nb::arg("dstReg"),
+          nb::arg("srcReg"),
+          nb::arg("alignment"),
+          nb::arg("tmpSgpr"));
 }
 
