@@ -230,3 +230,77 @@ def test_gfx1250_module_does_not_break_macro_inline_in_same_worker():
     )
     assert res.returncode == 0, res.stdout + res.stderr
     assert "2 passed" in res.stdout, res.stdout + res.stderr
+
+
+def test_class_and_function_guards_isolate_sibling_items(tmp_path):
+    (tmp_path / "conftest.py").write_text(
+        "import importlib.util\n"
+        f"spec = importlib.util.spec_from_file_location('_rocisa_conftest', {str(_TEST_DIR / 'conftest.py')!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "_clean_rocisa_collection_cache = mod._clean_rocisa_collection_cache\n"
+        "_isolate_rocisa_state_module = mod._isolate_rocisa_state_module\n"
+        "_isolate_rocisa_state_class = mod._isolate_rocisa_state_class\n"
+        "_isolate_rocisa_state = mod._isolate_rocisa_state\n"
+    )
+    (tmp_path / "test_siblings.py").write_text(
+        "import pytest, rocisa\n"
+        "def _dirty(isa, wave, name, msb):\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    ri.setKernel(isa, wave)\n"
+        "    _ = ri.getAsmCaps()\n"
+        "    ri.setVgprIdx(name, msb)\n"
+        "    ri.setVgprMsb(msb)\n"
+        "    ri.setForceScaledWMMA(True)\n"
+        "    opts = ri.getOutputOptions()\n"
+        "    opts.outputNoComment = True\n"
+        "    ri.setOutputOptions(opts)\n"
+        "def _assert_clean():\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    k = ri.getKernel()\n"
+        "    assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+        "    assert dict(ri.getVgprIdx()) == {}\n"
+        "    assert ri.getVgprMsb() == 0\n"
+        "    assert ri.getForceScaledWMMA() is False\n"
+        "    assert ri.getOutputOptions().outputNoComment is False\n"
+        "    assert not ri.isInit()\n"
+        "def test_1_fn_producer():\n"
+        "    _dirty((12, 5, 0), 32, 'fn_leak', 7)\n"
+        "def test_2_fn_consumer():\n"
+        "    _assert_clean()\n"
+        "@pytest.fixture(scope='class')\n"
+        "def _free_fn_class_fixture():\n"
+        "    _dirty((12, 5, 0), 32, 'free_cls_leak', 9)\n"
+        "def test_3_free_fn_with_class_fixture(_free_fn_class_fixture):\n"
+        "    assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
+        "def test_4_after_free_fn_class_fixture():\n"
+        "    _assert_clean()\n"
+        "class Test5ClassProducer:\n"
+        "    @pytest.fixture(scope='class', autouse=True)\n"
+        "    def _cls_fixture(self):\n"
+        "        _dirty((12, 5, 0), 32, 'cls_leak', 11)\n"
+        "    def test_in_producer(self):\n"
+        "        assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
+        "class Test6ClassConsumer:\n"
+        "    def test_in_consumer(self):\n"
+        "        _assert_clean()\n"
+    )
+    res = _run_isolated_pytest(str(tmp_path / "test_siblings.py"))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "6 passed" in res.stdout, res.stdout + res.stderr
+
+
+def test_rocm_tool_splits_multipath_rocm_path(tmp_path, monkeypatch):
+    conftest = _load_conftest()
+    bin_dir = tmp_path / "rocm" / "bin"
+    bin_dir.mkdir(parents=True)
+    ext = ".cmd" if sys.platform == "win32" else ""
+    tool = bin_dir / f"fake_rocm_tool{ext}"
+    tool.write_text("@echo off\n" if sys.platform == "win32" else "#!/bin/sh\n")
+    if sys.platform != "win32":
+        tool.chmod(0o755)
+    monkeypatch.setenv(
+        "ROCM_PATH",
+        os.pathsep.join([str(tmp_path / "missing"), str(tmp_path / "rocm")]),
+    )
+    assert conftest._rocm_tool("fake_rocm_tool") == str(tool)

@@ -221,9 +221,25 @@ def _isolate_rocisa_state_module():
         yield
 
 
+def _needs_class_rocisa_guard(request):
+    if request.cls is not None:
+        return True
+    item = getattr(request, "_pyfuncitem", None)
+    finfo = getattr(item, "_fixtureinfo", None)
+    name2defs = getattr(finfo, "name2fixturedefs", None)
+    if name2defs is None:
+        return True
+    return any(
+        fd.scope == "class"
+        for name in request.fixturenames
+        if name != "_isolate_rocisa_state_class"
+        for fd in name2defs.get(name, ())
+    )
+
+
 @pytest.fixture(scope="class", autouse=True)
 def _isolate_rocisa_state_class(request):
-    if request.cls is None:
+    if not _needs_class_rocisa_guard(request):
         yield
         return
     from rocisa_test_state import preserve_rocisa_kernel_state

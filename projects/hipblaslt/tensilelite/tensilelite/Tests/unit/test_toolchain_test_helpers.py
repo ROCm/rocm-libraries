@@ -178,26 +178,45 @@ def test_conftest_module_guard_isolates_unwrapped_module_fixture(tmp_path):
     )
     (tmp_path / "test_c_classes.py").write_text(
         "import pytest, rocisa\n"
+        "def _dirty(name, msb):\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    ri.setKernel((12, 5, 0), 32)\n"
+        "    _ = ri.getAsmCaps()\n"
+        "    ri.setVgprIdx(name, msb)\n"
+        "    ri.setVgprMsb(msb)\n"
+        "    ri.setForceScaledWMMA(True)\n"
+        "    opts = ri.getOutputOptions()\n"
+        "    opts.outputNoComment = True\n"
+        "    ri.setOutputOptions(opts)\n"
+        "def _assert_clean():\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    k = ri.getKernel()\n"
+        "    assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+        "    assert dict(ri.getVgprIdx()) == {}\n"
+        "    assert ri.getVgprMsb() == 0\n"
+        "    assert ri.getForceScaledWMMA() is False\n"
+        "    assert ri.getOutputOptions().outputNoComment is False\n"
+        "    assert not ri.isInit()\n"
+        "def test_1_fn_producer():\n"
+        "    _dirty('fn_leaked', 7)\n"
+        "def test_2_fn_consumer():\n"
+        "    _assert_clean()\n"
+        "@pytest.fixture(scope='class')\n"
+        "def _free_fn_class_fixture():\n"
+        "    _dirty('free_cls_leaked', 9)\n"
+        "def test_3_free_fn_with_class_fixture(_free_fn_class_fixture):\n"
+        "    assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
+        "def test_4_after_free_fn_class_fixture():\n"
+        "    _assert_clean()\n"
         "class TestClassProducer:\n"
         "    @pytest.fixture(scope='class', autouse=True)\n"
         "    def _leak_class_state(self):\n"
-        "        ri = rocisa.rocIsa.getInstance()\n"
-        "        ri.setKernel((12, 5, 0), 32)\n"
-        "        _ = ri.getAsmCaps()\n"
-        "        ri.setVgprIdx('cls_leaked', 5)\n"
-        "        ri.setVgprMsb(11)\n"
-        "        ri.setForceScaledWMMA(True)\n"
+        "        _dirty('cls_leaked', 11)\n"
         "    def test_in_producer_class(self):\n"
         "        assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
         "class TestClassConsumer:\n"
         "    def test_sibling_class_sees_clean_state(self):\n"
-        "        ri = rocisa.rocIsa.getInstance()\n"
-        "        k = ri.getKernel()\n"
-        "        assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
-        "        assert dict(ri.getVgprIdx()) == {}\n"
-        "        assert ri.getVgprMsb() == 0\n"
-        "        assert ri.getForceScaledWMMA() is False\n"
-        "        assert not ri.isInit()\n"
+        "        _assert_clean()\n"
     )
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
@@ -223,7 +242,7 @@ def test_conftest_module_guard_isolates_unwrapped_module_fixture(tmp_path):
         env=env,
     )
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "4 passed" in res.stdout, res.stdout + res.stderr
+    assert "8 passed" in res.stdout, res.stdout + res.stderr
 
 
 def test_unit_conftest_collection_and_unpinned_run_leave_rocisa_cache_clean():
@@ -261,10 +280,20 @@ def test_unit_conftest_collection_and_unpinned_run_leave_rocisa_cache_clean():
 @pytest.mark.parametrize("rocisa_first", [True, False], ids=["rocisa_first", "unit_first"])
 def test_mixed_suite_cleans_collection_cache_before_first_item(rocisa_first):
     repo_root = Path(__file__).resolve().parents[3]
-    rocisa_item = repo_root / "rocisa" / "test" / "test_code.py"
+    rocisa_item = next(
+        (
+            candidate
+            for candidate in (
+                repo_root / "rocisa" / "test" / "test_code.py",
+                repo_root / "rocisa_tests" / "test_code.py",
+            )
+            if candidate.is_file()
+        ),
+        None,
+    )
     unit_item = Path(__file__).resolve().parent / "test_ReuseAcrossPersistent.py"
-    if not rocisa_item.is_file():
-        pytest.skip("rocisa/test not present alongside tensilelite/Tests")
+    if rocisa_item is None:
+        pytest.skip("rocisa test suite not present alongside tensilelite/Tests")
 
     rocisa_node = f"{rocisa_item}::test_signature_metadata_version"
     unit_node = f"{unit_item}::test_rap_is_valid_solution_parameter"

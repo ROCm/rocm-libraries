@@ -22,10 +22,13 @@ DEFAULT_ISA = (9, 4, 2)
 
 def _rocm_tool(name):
     rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
-    search_path = os.pathsep.join(
-        [os.path.join(rocm_path, "bin"), os.path.join(rocm_path, "lib", "llvm", "bin")]
-    )
-    return shutil.which(name, path=search_path)
+    search_dirs = [
+        os.path.join(prefix, sub)
+        for prefix in rocm_path.split(os.pathsep)
+        if prefix
+        for sub in ("bin", os.path.join("lib", "llvm", "bin"))
+    ]
+    return shutil.which(name, path=os.pathsep.join(search_dirs))
 
 
 def _select_isa(isa, wave=64):
@@ -119,9 +122,25 @@ def _isolate_rocisa_state_module():
         yield
 
 
+def _needs_class_rocisa_guard(request):
+    if request.cls is not None:
+        return True
+    item = getattr(request, "_pyfuncitem", None)
+    finfo = getattr(item, "_fixtureinfo", None)
+    name2defs = getattr(finfo, "name2fixturedefs", None)
+    if name2defs is None:
+        return True
+    return any(
+        fd.scope == "class"
+        for name in request.fixturenames
+        if name != "_isolate_rocisa_state_class"
+        for fd in name2defs.get(name, ())
+    )
+
+
 @pytest.fixture(scope="class", autouse=True)
 def _isolate_rocisa_state_class(request):
-    if request.cls is None:
+    if not _needs_class_rocisa_guard(request):
         yield
         return
     with _preserve_rocisa_kernel_state():
