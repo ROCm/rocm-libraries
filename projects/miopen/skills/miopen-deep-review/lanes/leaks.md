@@ -156,7 +156,7 @@ not in the final diff). The lane report may quote a private term; text drafted f
 
 ## Sweeping review output
 
-For the output sweep, search the round's `REPORT.md`, `COMMENTS.md`, `CONTEXT.md`, `facts.md`, every `.md` under `orient/` and `verify/`
+For the output sweep, search the round's `REPORT.md`, `COMMENTS.md`, `DIGEST.md` (when present), `CONTEXT.md`, `facts.md`, every `.md` under `orient/` and `verify/`
 (recursively, except `*-evidence/`), the published copy `$KNOWLEDGE/$KEY-r<N>/*.md` and `LEDGER.md` instead of the
 published change: load them with `meta` (a missing file or `$KNOWLEDGE` copy fails the load), then run step 2 and filter.
 Evidence subdirectories (`verify/<ID>-evidence/`, `lanes/*-evidence/`, `lanes/<ID>/`) are local-only and never shared, so
@@ -171,6 +171,7 @@ load_output() {
     if [ -f "$f" ]; then meta "${f#"$EVIDENCE"/}" < "$f"; n=$((n + 1))
     else echo "sweep: missing $f" >&2; miss=1; fi
   done
+  if [ -f "$R/DIGEST.md" ]; then meta "$RN/DIGEST.md" < "$R/DIGEST.md"; n=$((n + 1)); fi
   while IFS= read -r f; do meta "${f#"$EVIDENCE"/}" < "$f"; n=$((n + 1))
   done < <(find "$R/orient" "$R/verify" -type f -name '*.md' -not -path '*-evidence/*' 2>/dev/null | sort)
   if [ -d "$K" ] && [ -n "$(find "$K" -type f -name '*.md' -print -quit)" ]; then
