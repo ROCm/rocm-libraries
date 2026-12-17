@@ -3323,6 +3323,39 @@ TYPED_TEST(solver_breakdown, gmres_and_fgmres_keep_only_the_nonsingular_columns)
     }
 }
 
+TYPED_TEST(solvers, gmres_and_fgmres_discard_a_column_with_a_nonfinite_pivot)
+{
+    using T = typename TypeParam::value_type;
+    // The second rotated pivot has magnitude hypot(M/sqrt(2), M).
+    // Dividing by infinity could give a finite zero in the backsolve.
+    const T M = std::numeric_limits<T>::max();
+    auto    A = this->make(from_dense(3, 3, Vec<T>{1, 0, 0, 1, M, 0, 0, M, 0}));
+    for(const Method<T>& m : {with_basis<GMRES<T>>("GMRES", 2), with_basis<FGMRES<T>>("FGMRES", 2)})
+    {
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(m.name);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            auto          solver = m.make();
+            solver->Init(0, 1e-6, 1e8, 2);
+            solver->RecordResidualHistory();
+            set_up(*solver, m, *A, precond ? &identity : nullptr);
+
+            const Outcome<T> out
+                = solve_reporting(*solver, *A, {1, 0, 0}, "non-finite Hessenberg pivot");
+            EXPECT_EQ(out.iterations, 1);
+            EXPECT_EQ(out.status, 0);
+            expect_near(out.x, Vec<T>{T(0.5), 0, 0}, tol<T>());
+            EXPECT_NEAR(out.residual, std::sqrt(0.5), tol<T>());
+            const auto history = recorded_residuals(*solver);
+            ASSERT_EQ(history.size(), 2u);
+            EXPECT_EQ(history.front(), 1);
+            EXPECT_NEAR(history.back(), std::sqrt(0.5), 1e-6);
+        }
+    }
+}
+
 TYPED_TEST(solvers, gmres_and_fgmres_keep_a_finite_iterate_on_an_indefinite_diagonal)
 {
     using T = typename TypeParam::value_type;
@@ -3700,21 +3733,30 @@ TYPED_TEST(solvers, qmrcgstab_measures_the_final_residual_once_at_breakdown)
     for(bool precond : {false, true})
     {
         SCOPED_TRACE(precond);
-        // With rel=0.55 the first estimate (0.5) triggers a recheck. With
-        // rel=0 the solver must measure the residual when rho becomes zero.
-        for(double rel : {0.55, 0.0})
+        // With rel=0.55 the first estimate (0.5) triggers a recheck.
+        // Otherwise only the zero-rho breakdown reveals the true residual,
+        // which can exceed the divergence threshold even if the estimate did not.
+        for(const auto& [rel, div] :
+            {std::pair{0.55, 1e8}, std::pair{0.0, 1e8}, std::pair{0.0, 0.55}})
         {
             SCOPED_TRACE(rel);
+            SCOPED_TRACE(div);
             CopySolver<T> identity;
             QMRCGStab<T>  solver;
-            solver.Init(0, rel, 1e8, 10);
+            solver.Init(0, rel, div, 10);
+            solver.RecordResidualHistory();
             set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), A, precond ? &identity : nullptr);
             A.applications       = 0;
             const Outcome<T> out = solve(solver, A, {1, 0, 0}, {0, 0, 0});
             EXPECT_EQ(out.iterations, 1);
-            EXPECT_EQ(out.status, 0);
+            EXPECT_EQ(out.status, std::sqrt(3.0 / 8) >= div ? 3 : 0);
             EXPECT_NEAR(out.residual, std::sqrt(3.0 / 8), tol<T>());
             EXPECT_EQ(A.applications, 4); // Initial Ax, Ap, Ar and final Ax.
+
+            const auto history = recorded_residuals(solver);
+            ASSERT_EQ(history.size(), 2u);
+            EXPECT_EQ(history.front(), 1);
+            EXPECT_NEAR(history.back(), out.residual, 1e-6);
         }
     }
 }
@@ -4043,7 +4085,7 @@ TYPED_TEST(solver_breakdown, linf_skips_extra_reductions_for_nonzero_norms_befor
     solver.SetOperator(*A);
     solver.Verbose(0);
     solver.SetResidualNorm(3);
-    solver.Init(0, 0.75, 1e8, 4, 4);
+    solver.Init(0, 0.75, 1e8, 4, 5);
     ASSERT_TRUE(solver.iter_ctrl_.InitResidual(1));
 
     // The relative tolerance is met on every update, but only step four
@@ -4081,14 +4123,15 @@ TYPED_TEST(solvers, fixed_point_does_not_accept_a_nan_residual_in_the_infinity_n
         }
     };
 
-    auto check = [&](const Csr<T>& ref, const Vec<T>& rhs, int minimum) {
+    auto check = [&](const Csr<T>& ref, const Vec<T>& rhs, int minimum, double rel) {
         SCOPED_TRACE(minimum);
+        SCOPED_TRACE(rel);
         auto           A = this->make(ref);
         auto           b = make_local_vector(*A, rhs);
         auto           x = make_local_vector(*A, Vec<T>(rhs.size(), 0));
         CountingJacobi jacobi;
         FixedPoint<T>  solver;
-        solver.Init(0, 0.25, 1e8, minimum, std::max(1, minimum));
+        solver.Init(0, rel, 1e8, minimum, std::max(1, minimum));
         solver.SetRelaxation(0.5);
         solver.SetResidualNorm(3);
         set_up(solver, fixed_point<T>(), *A, &jacobi);
@@ -4097,12 +4140,14 @@ TYPED_TEST(solvers, fixed_point_does_not_accept_a_nan_residual_in_the_infinity_n
         EXPECT_EQ(solver.GetSolverStatus(), 0);
         EXPECT_EQ(solver.GetIterationCount(), 1);
         EXPECT_TRUE(std::isnan(solver.GetCurrentResidual()));
+        EXPECT_EQ(solver.GetAmaxResidualIndex(), -1);
         EXPECT_EQ(jacobi.calls, 1);
         jacobi.calls = 0;
         solver.SolveZeroSol(*b, x.get());
         EXPECT_EQ(solver.GetSolverStatus(), 0);
         EXPECT_EQ(solver.GetIterationCount(), 1);
         EXPECT_TRUE(std::isnan(solver.GetCurrentResidual()));
+        EXPECT_EQ(solver.GetAmaxResidualIndex(), -1);
         EXPECT_EQ(jacobi.calls, 1);
     };
 
@@ -4111,12 +4156,15 @@ TYPED_TEST(solvers, fixed_point_does_not_accept_a_nan_residual_in_the_infinity_n
     const T d = std::numeric_limits<T>::min();
     for(int minimum : {0, 1, 2})
     {
-        check(from_dense(2, 2, Vec<T>{d, -1, -1, d}), {8, 8}, minimum);
+        check(from_dense(2, 2, Vec<T>{d, -1, -1, d}), {8, 8}, minimum, 0.25);
     }
 
-    // With a finite third component Amax can report 1 instead of zero.
-    // The first update must already check for NaNs when the minimum is one.
-    check(from_dense(3, 3, Vec<T>{d, -1, 0, -1, d, 0, 0, 0, 1}), {8, 8, 2}, 1);
+    // Put the finite component first so Amax can return 1 on either backend.
+    // At the iteration limit 1/8 meets only the looser tolerance.
+    for(double rel : {0.25, 0.1})
+    {
+        check(from_dense(3, 3, Vec<T>{1, 0, 0, 0, d, -1, 0, -1, d}), {2, 8, 8}, 1, rel);
+    }
 }
 
 TYPED_TEST(solvers, fixed_point_solve_zero_sol_returns_zero_when_it_does_not_iterate)

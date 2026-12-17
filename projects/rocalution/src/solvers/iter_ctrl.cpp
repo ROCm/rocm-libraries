@@ -242,6 +242,17 @@ namespace rocalution
         return this->CheckResidualNoCount(res);
     }
 
+    void IterationControl::ConfirmResidual(double res, int64_t index)
+    {
+        this->CheckResidualNoCount(res, index);
+
+        // A breakdown before the first update has no estimate to replace.
+        if(this->rec_ && this->iteration_ > 0 && !this->residual_history_.empty())
+        {
+            this->residual_history_.back() = res;
+        }
+    }
+
     void IterationControl::UpdateResidual(double res, int64_t index)
     {
         assert(this->init_res_ == true);
@@ -293,7 +304,7 @@ namespace rocalution
 
     bool IterationControl::WouldStop(double res, int pending) const
     {
-        assert(this->init_res_ && pending > 0);
+        assert(this->init_res_ && pending >= 0);
         return !rocalution_is_finite(res)
                || this->ResidualStatus(res, this->iteration_ + pending) != 0;
     }

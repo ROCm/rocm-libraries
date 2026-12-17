@@ -36,6 +36,7 @@
 
 #include <cmath>
 #include <complex>
+#include <limits>
 
 namespace rocalution
 {
@@ -481,21 +482,16 @@ namespace rocalution
         residual->ScaleAdd(static_cast<ValueType>(-1), rhs);
         const double norm = std::abs(this->Norm_(*residual));
 
-        // Amax can report zero for an all-NaN residual. Check that case even
-        // before the minimum so we don't pass NaNs back to the preconditioner.
-        // For nonzero norms only check apparent convergence.
-        const IterationControl& control = this->iter_ctrl_;
-        if(this->res_norm_type_ == 3
-           && (norm == 0
-               || (control.GetIterationCount() + pending >= control.GetMinimumIterations()
-                   && control.ConvergenceStatus(norm) != 0)))
+        // Amax can skip NaNs. Check any proposed stop, including the iteration
+        // limit, and apparent zeros even before the minimum iteration count.
+        if(this->res_norm_type_ == 3 && (norm == 0 || this->iter_ctrl_.WouldStop(norm, pending)))
         {
-            // A sum of finite magnitudes can overflow, but cannot be NaN.
-            const double sum = std::abs(residual->Asum());
-            if(std::isnan(sum))
+            // Some backends return NaN directly. Otherwise a sum of finite
+            // magnitudes can overflow, but cannot be NaN.
+            if(std::isnan(norm) || std::isnan(std::abs(residual->Asum())))
             {
                 this->index_ = -1;
-                return sum;
+                return std::numeric_limits<double>::quiet_NaN();
             }
         }
         return norm;

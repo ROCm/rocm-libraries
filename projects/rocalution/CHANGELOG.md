@@ -22,7 +22,8 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * Fixed `QMRCGStab` discarding a valid half-step when the stabilization coefficient is zero.
 * Fixed `GMRES` and `FGMRES` overwriting the solution when back substitution produces a nonfinite coefficient. The solvers now apply, count and record only the usable leading columns.
 * `BiCGStab` and `QMRCGStab` now stop if `alpha` is nonfinite. `QMRCGStab` also rejects nonfinite direction scales and no longer advances a variable preconditioner when `rho` is zero or the first half-step solves the system.
-* Fixed `QMRCGStab` stopping early when the actual residual contradicts an estimate of convergence or divergence. `QMRCGStab` and `FixedPoint` no longer report convergence on a recomputed infinity norm that skipped NaN entries.
+* Fixed `QMRCGStab` stopping early when the actual residual contradicts an estimate of convergence or divergence. On breakdown, the residual history now records the final measurement instead of the estimate for that step.
+* Fixed `QMRCGStab` and `FixedPoint` reporting convergence or reaching the iteration limit when a recomputed infinity norm skipped NaN entries. A NaN residual has no maximum index (`-1`).
 * Fixed `CR` advancing a `VariablePreconditioner` when stopping at the initial residual.
 * Fixed `RecordHistory()` aborting when a solve recorded only the initial residual and took no iterations.
 * Fixed `IterativeLinearSolver::Init()` rejecting a valid pair of iteration limits when the new minimum exceeded the previous maximum. A nonzero initial residual within absolute tolerance no longer bypasses a positive minimum.

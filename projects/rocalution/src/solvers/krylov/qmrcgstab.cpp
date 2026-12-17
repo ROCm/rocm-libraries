@@ -467,7 +467,7 @@ namespace rocalution
         if(!residual_confirmed)
         {
             res_norm = this->ComputeResidual_(rhs, *x, t, 0);
-            this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
+            this->iter_ctrl_.ConfirmResidual(res_norm, this->index_);
         }
 
         log_debug(this, "QMRCGStab::SolveNonPrecond_()", " #*# end");
@@ -676,7 +676,7 @@ namespace rocalution
         if(!residual_confirmed)
         {
             res_norm = this->ComputeResidual_(rhs, *x, t, 0);
-            this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
+            this->iter_ctrl_.ConfirmResidual(res_norm, this->index_);
         }
 
         log_debug(this, "QMRCGStab::SolvePrecond_()", " #*# end");
