@@ -97,7 +97,12 @@ namespace TensileLite
 
         void SynchronizerValidator::preSolution(ContractionSolution* const solution)
         {
-            m_failedInSolution = false;
+            m_failedInSolution   = false;
+            m_mayUseSynchronizer = solutionMayUseSynchronizer(solution);
+        }
+
+        bool solutionMayUseSynchronizer(ContractionSolution const* solution)
+        {
             // Covers the possible uses of the pointer: Flags in singleCallArgs
             // for StreamK, the dstD/Synchronizer block for MBSK, AmaxSync for
             // amaxD, and the AddressFlags/AddressSynchronizer/AmaxSync args of
@@ -117,10 +122,7 @@ namespace TensileLite
             //
             // An unknown solution is scanned rather than skipped.
             if(solution == nullptr)
-            {
-                m_mayUseSynchronizer = true;
-                return;
-            }
+                return true;
 
             auto const& sm               = solution->sizeMapping;
             auto const& ck               = solution->customKernel;
@@ -137,9 +139,9 @@ namespace TensileLite
                                 || a.semantic == CustomArgSemantic::AddressSynchronizer
                                 || a.semantic == CustomArgSemantic::AmaxSync;
                      });
-            m_mayUseSynchronizer = partialReduction || customStreamK || mbsk || customArg
-                                   || solution->problemType.outputAmaxD
-                                   || solution->problemType.fusedA2A != FusedA2A::Disabled;
+            return partialReduction || customStreamK || mbsk || customArg
+                   || solution->problemType.outputAmaxD
+                   || solution->problemType.fusedA2A != FusedA2A::Disabled;
         }
 
         void SynchronizerValidator::postSolution()

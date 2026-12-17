@@ -278,281 +278,34 @@ namespace TensileLite
             }
 
             std::shared_ptr<ProblemInputs>
-                prepareCPUInputs(ContractionProblemGroupedGemm const& problem)
+                prepareCPUInputs(ContractionProblemGroupedGemm const& group)
             {
-                if(m_cpuInit && m_curBoundsCheck == BoundsCheckMode::Disable
-                   && !m_problemDependentData)
-                {
-                    std::vector<void**> bPtr;
-                    if(m_elementsToValidate)
-                        resetOutput(m_cpuPtrs,
-                                    bPtr,
-                                    m_maxElements,
-                                    m_groupedOffsets,
-                                    problem.gemms[0],
-                                    hipMemcpyHostToHost);
-                }
-                else
-                {
-                    if(m_problemDependentData)
-                        initializeCPUInputs(problem);
-                    std::vector<void**> bPtr;
-                    copyInputs(m_cpuPtrs,
-                               bPtr,
-                               m_maxElements,
-                               m_groupedOffsets,
-                               problem.gemms[0],
-                               hipMemcpyHostToHost);
-                    m_cpuInit = false;
-                }
-                initializeConstantInputs(problem.gemms[0]);
-
-                return ConvertToProblemInputs(problem.gemms[0], false);
+                return prepareInputs(group.gemms.at(0), &group, false);
             }
 
             std::shared_ptr<ProblemInputs> prepareCPUInputs(ContractionProblemGemm const& problem)
             {
-                if(m_cpuInit && m_curBoundsCheck == BoundsCheckMode::Disable
-                   && !m_problemDependentData)
-                {
-                    std::vector<void**> bPtr;
-                    if(m_elementsToValidate)
-                        resetOutput(m_cpuPtrs,
-                                    bPtr,
-                                    m_maxElements,
-                                    m_groupedOffsets,
-                                    problem,
-                                    hipMemcpyHostToHost);
-                }
-                else
-                {
-                    if(m_problemDependentData)
-                        initializeCPUInputs(problem);
-                    std::vector<void**> bPtr;
-                    copyInputs(m_cpuPtrs,
-                               bPtr,
-                               m_maxElements,
-                               m_groupedOffsets,
-                               problem,
-                               hipMemcpyHostToHost);
-                    m_cpuInit = false;
-                }
-                initializeConstantInputs(problem);
-
-                return ConvertToProblemInputs(problem, false);
+                return prepareInputs(problem, nullptr, false);
             }
 
-            /**
-   * Returns a ProblemInputs object with pointers to GPU memory,
-   * suitable for using to run the kernel.
-   */
-            // A temporarily wrapper
             std::shared_ptr<ProblemInputs> prepareGPUInputs(ContractionProblem const* problem)
             {
-                if(auto groupedProblem
-                   = dynamic_cast<ContractionProblemGroupedGemm const*>(problem))
-                {
-                    return prepareGPUInputs(*groupedProblem);
-                }
-                else if(auto gemmProblem = dynamic_cast<ContractionProblemGemm const*>(problem))
-                {
-                    return prepareGPUInputs(*gemmProblem);
-                }
-                else
-                    throw std::runtime_error("Failed to cast to any ContractionProblem.");
+                if(auto group = dynamic_cast<ContractionProblemGroupedGemm const*>(problem))
+                    return prepareGPUInputs(*group);
+                if(auto gemm = dynamic_cast<ContractionProblemGemm const*>(problem))
+                    return prepareGPUInputs(*gemm);
+                throw std::runtime_error("Failed to cast to any ContractionProblem.");
             }
 
             std::shared_ptr<ProblemInputs>
-                prepareGPUInputs(ContractionProblemGroupedGemm const& problem)
+                prepareGPUInputs(ContractionProblemGroupedGemm const& group)
             {
-                if(m_numRunsInSolution > 0 && m_curBoundsCheck == BoundsCheckMode::GuardPageFront
-                   && m_boundsCheck == BoundsCheckMode::GuardPageAll)
-                    m_curBoundsCheck = BoundsCheckMode::GuardPageBack;
-
-                hipMemcpyKind kind;
-
-                if(m_keepPristineCopyOnGPU && !m_problemDependentData)
-                {
-                    // use gpu pristine
-                    kind = hipMemcpyDeviceToDevice;
-                }
-                else
-                {
-                    // use cpu pristine
-                    kind = hipMemcpyHostToDevice;
-                }
-
-                if(m_gpuInit && m_curBoundsCheck == BoundsCheckMode::Disable
-                   && !m_problemDependentData)
-                {
-                    if(m_elementsToValidate)
-                    {
-                        resetOutput(m_gpuPtrs,
-                                    m_gpuBatchPtrs,
-                                    m_maxElements,
-                                    m_groupedOffsets,
-                                    problem.gemms[0],
-                                    kind);
-                    }
-                    return m_cachedGPUInputs;
-                }
-                else
-                {
-                    // Update CPU Inputs if prepareGPUInputs is not called.
-                    if(m_cpuPtrs.empty() && m_problemDependentData)
-                        initializeCPUInputs(problem);
-                    if(m_problemDependentData)
-                        copyValidToGPUBuffer(problem.gemms[0]);
-
-                    // gpu to gpu. When this call sets up the fast path above, later, possibly
-                    // larger, problems reuse these buffers without copying: copy them whole.
-                    copyInputs(m_gpuPtrs,
-                               m_gpuBatchPtrs,
-                               m_maxElements,
-                               m_groupedOffsets,
-                               problem.gemms[0],
-                               hipMemcpyDeviceToDevice,
-                               m_curBoundsCheck == BoundsCheckMode::Disable
-                                   && !m_problemDependentData);
-                    m_gpuInit = true;
-                }
-                initializeGPUBatchedInputs(problem.gemms[0]);
-
-                if(m_cpuPtrs.empty())
-                    initializeConstantInputs(problem.gemms[0]);
-
-                m_cachedGPUInputs = ConvertToProblemInputs(problem.gemms[0], true);
-                return m_cachedGPUInputs;
+                return prepareInputs(group.gemms.at(0), &group, true);
             }
 
             std::shared_ptr<ProblemInputs> prepareGPUInputs(ContractionProblemGemm const& problem)
             {
-                if(m_numRunsInSolution > 0 && m_curBoundsCheck == BoundsCheckMode::GuardPageFront
-                   && m_boundsCheck == BoundsCheckMode::GuardPageAll)
-                    m_curBoundsCheck = BoundsCheckMode::GuardPageBack;
-
-                hipMemcpyKind kind;
-
-                bool needSwizzle = problem.swizzleTensorA() || problem.swizzleTensorB();
-                bool needMXSwizzle = (problem.mxBlockA() != 0) || (problem.mxBlockB() != 0);
-                bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
-                                              && !m_problemDependentData && !needSwizzle
-                                              && !needMXSwizzle;
-
-                if(m_keepPristineCopyOnGPU && !m_problemDependentData)
-                {
-                    // use gpu pristine
-                    kind = hipMemcpyDeviceToDevice;
-                }
-                else
-                {
-                    // use cpu pristine
-                    kind = hipMemcpyHostToDevice;
-                }
-
-                if(m_gpuInit && fastPathEligible)
-                {
-                    // The cached inputs point at the batched-pointer arrays, which still hold
-                    // the previous problem's batches; skipped when they are unchanged.
-                    initializeGPUBatchedInputs(problem);
-                    if(m_elementsToValidate)
-                    {
-                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_fast_reset_output",
-                                                           "gpu_input_prep_fast_reset_output"));
-                        resetOutput(m_gpuPtrs,
-                                    m_gpuBatchPtrs,
-                                    m_maxElements,
-                                    m_groupedOffsets,
-                                    problem,
-                                    kind);
-                    }
-                    return m_cachedGPUInputs;
-                }
-                else
-                {
-                    // This slow path is taken on every call when bounds checking is enabled
-                    // (m_curBoundsCheck != Disable), or for problem-dependent data / swizzles.
-                    {
-                        ScopedTimer slowPathMarker(gpuInputCategory("gpu_input_reset_slow_path",
-                                                                    "gpu_input_prep_slow_path"));
-                    }
-                    // Update CPU Inputs if prepareGPUInputs is not called.
-                    if(m_cpuPtrs.empty() && m_problemDependentData && !m_cpuInputsReadyForProblem)
-                    {
-                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_init_cpu_inputs",
-                                                           "gpu_input_prep_init_cpu_inputs"));
-                        initializeCPUInputs(problem);
-                        m_cpuInputsReadyForProblem = m_currentSolution != nullptr;
-                    }
-                    if(m_problemDependentData)
-                    {
-                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_copy_valid_to_gpu",
-                                                           "gpu_input_prep_copy_valid_to_gpu"));
-                        copyValidToGPUBuffer(problem);
-                    }
-                    if(needSwizzle || needMXSwizzle)
-                    {
-                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_copy_swizzled",
-                                                           "gpu_input_prep_copy_swizzled"));
-                        copySwizzledToGPUBuffer(problem);
-                    }
-
-                    // gpu to gpu. When this call sets up the fast path above, later, possibly
-                    // larger, problems reuse these buffers without copying: copy them whole.
-                    {
-                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_copy_inputs_d2d",
-                                                           "gpu_input_prep_copy_inputs_d2d"));
-                        copyInputs(m_gpuPtrs,
-                                   m_gpuBatchPtrs,
-                                   m_maxElements,
-                                   m_groupedOffsets,
-                                   problem,
-                                   hipMemcpyDeviceToDevice,
-                                   fastPathEligible);
-                    }
-                    if(m_rotatingMode == 1 && m_rotatingBuffer > 0)
-                    {
-                        ScopedTimer timer(gpuInputCategory("gpu_input_reset_rotating_init",
-                                                           "gpu_input_prep_rotating_init"));
-                        auto const& mem = m_rm->getRotatingMemory();
-                        // init mode 1 rotating data
-                        for(size_t j = 1; j < mem.size(); j++)
-                            for(size_t i = 0; i < m_vdata.size(); i++)
-                            {
-                                auto& desc = problem.tensors()[i];
-                                auto  it   = m_vdata[i].pristine.find(desc.dataType());
-                                if(it != m_vdata[i].pristine.end())
-                                {
-                                    auto& p = it->second;
-                                    if(i <= ContractionProblemGemm::TENSOR::METADATA)
-                                        HIP_CHECK_EXC(hipMemcpy(mem[j][i].data.get(),
-                                                                p.gpuInput.current.get(),
-                                                                mem[j][i].size,
-                                                                hipMemcpyDeviceToDevice));
-                                }
-                            }
-                    }
-                    m_gpuInit = true;
-                }
-                {
-                    ScopedTimer timer(gpuInputCategory("gpu_input_reset_batched_inputs",
-                                                       "gpu_input_prep_batched_inputs"));
-                    initializeGPUBatchedInputs(problem);
-                }
-
-                if(m_cpuPtrs.empty())
-                {
-                    ScopedTimer timer(gpuInputCategory("gpu_input_reset_constant_inputs",
-                                                       "gpu_input_prep_constant_inputs"));
-                    initializeConstantInputs(problem);
-                }
-
-                {
-                    ScopedTimer timer(gpuInputCategory("gpu_input_reset_convert_to_inputs",
-                                                       "gpu_input_prep_convert_to_inputs"));
-                    m_cachedGPUInputs = ConvertToProblemInputs(problem, true);
-                }
-                return m_cachedGPUInputs;
+                return prepareInputs(problem, nullptr, true);
             }
 
             std::vector<std::shared_ptr<ProblemInputs>>
@@ -1232,9 +985,11 @@ namespace TensileLite
                     current = m_sliceFactory->sliceProblem(problem, m_sliceDevice);
                 m_currentGemmProblem
                     = dynamic_cast<ContractionProblemGemm const*>(current);
-                m_currentSolution          = nullptr;
-                m_mxPreswizzleMiK          = -1;
-                m_cpuInputsReadyForProblem = false;
+                m_currentSolution = nullptr;
+                m_mxPreswizzleMiK = -1;
+                m_preparedProblem = nullptr;
+                m_cpuPtrs.clear();
+                m_rotatingCopies.clear();
             }
             virtual void postProblem() override {}
             virtual void preSolution(ContractionSolution* const solution) override
@@ -1248,7 +1003,7 @@ namespace TensileLite
                     ScopedTimer timer("pre_solution_mx_check");
                     needsMXReinit
                         = m_currentSolution != nullptr && m_currentGemmProblem != nullptr
-                          && !m_gpuPtrs.empty()
+                          && m_preparedProblem == m_currentGemmProblem
                           && needsSolutionDependentMXPreswizzle(*m_currentGemmProblem,
                                                                 m_currentSolution)
                           && static_cast<int>(m_currentSolution->sizeMapping.matrixInstruction[2])
@@ -1257,37 +1012,19 @@ namespace TensileLite
                 if(needsMXReinit)
                 {
                     ScopedDevice device(m_deviceId);
-                    m_mxPreswizzleMiK
-                        = static_cast<int>(m_currentSolution->sizeMapping.matrixInstruction[2]);
-                    // The steps below run for every solution that passes the gate above. Report
-                    // them separately depending on whether initializeMXData rewrote the canonical
-                    // host inputs; GPU-only swizzle rebuilding does not advance the epoch.
+                    // Only refresh what the reference listener needs. A solution may be
+                    // rejected after preSolution; bind the launch buffers only if it runs.
                     InputEpoch const epochBefore = m_inputEpoch;
                     {
                         ScopedTimer timer("pre_solution_mx_init_data");
                         initializeMXData(*m_currentGemmProblem);
                     }
-                    bool const regenerated = m_inputEpoch != epochBefore;
-                    {
-                        ScopedTimer timer(regenerated
-                                              ? "pre_solution_mx_copy_valid_to_gpu_after_regen"
-                                              : "pre_solution_mx_copy_valid_to_gpu_no_regen");
-                        copyValidToGPUBuffer(*m_currentGemmProblem);
-                    }
-                    {
-                        ScopedTimer timer(regenerated
-                                              ? "pre_solution_mx_copy_inputs_d2d_after_regen"
-                                              : "pre_solution_mx_copy_inputs_d2d_no_regen");
-                        copyInputs(m_gpuPtrs,
-                                   m_gpuBatchPtrs,
-                                   m_maxElements,
-                                   m_groupedOffsets,
-                                   *m_currentGemmProblem,
-                                   hipMemcpyDeviceToDevice);
-                    }
-                    // Sync CPU current buffers so the reference matches GPU data.
-                    ScopedTimer cpuSyncTimer(regenerated ? "pre_solution_mx_cpu_sync_after_regen"
-                                                         : "pre_solution_mx_cpu_sync_no_regen");
+                    m_mxPreswizzleMiK
+                        = static_cast<int>(m_currentSolution->sizeMapping.matrixInstruction[2]);
+                    if(m_inputEpoch == epochBefore || m_cpuPtrs.empty())
+                        return;
+
+                    ScopedTimer cpuSyncTimer("pre_solution_mx_cpu_sync_after_regen");
                     for(int ti : {ContractionProblemGemm::TENSOR::A,
                                   ContractionProblemGemm::TENSOR::B,
                                   ContractionProblemGemm::TENSOR::MXSA,
@@ -1298,14 +1035,9 @@ namespace TensileLite
                         if(it == m_vdata[ti].pristine.end())
                             continue;
                         auto& p = it->second;
-                        if(p.cpuInput.valid && p.cpuInput.current)
-                        {
-                            size_t bytes = multiplyElementSize(
-                                p.maxElements, desc.elementBytes());
-                            std::memcpy(p.cpuInput.current.get(),
-                                        p.cpuInput.valid.get(),
-                                        bytes);
-                        }
+                        if(p.hostEpoch > epochBefore && p.cpuInput.valid && m_cpuPtrs[ti])
+                            std::memcpy(
+                                m_cpuPtrs[ti], p.cpuInput.valid.get(), desc.totalAllocatedBytes());
                     }
                 }
             }
@@ -1382,13 +1114,22 @@ namespace TensileLite
             }
 
         protected:
-            // Memory input for class DataInitialization
+            // A current buffer is a prefix of one version of its pristine source.
+            // A timing-only output can stay dirty, but never reuse it as an input.
+            struct CurrentCopy
+            {
+                size_t revision;
+                size_t elements;
+                bool   output;
+            };
+
             struct MemoryInput
             {
                 std::shared_ptr<void>  current;
                 std::shared_ptr<void>  valid;
                 std::shared_ptr<void>  bad;
                 std::shared_ptr<void*> batch;
+                std::optional<CurrentCopy> contents;
             };
 
             // Everything a batched-pointer array (gpuInput.batch) is built from: the start
@@ -1399,10 +1140,39 @@ namespace TensileLite
                 uint8_t*            base = nullptr;
                 std::vector<size_t> batchSizes;
                 std::vector<size_t> batchStrides;
-                size_t              elementBytes = 0;
+                float               elementBytes = 0;
 
                 bool operator==(BatchedPointersKey const&) const = default;
             };
+
+            // A/B staging and the fallback MX permutation depend on the descriptor
+            // (including strides), K padding and orientation. The owning unit fixes
+            // the operand and data type. Keep no extra copy of the staged bytes.
+            struct SwizzledInput
+            {
+                void const*      source;
+                InputEpoch       epoch;
+                TensorDescriptor descriptor;
+                size_t           padUnitK;
+                bool             unrollMajor;
+            };
+
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
+            // Generator inputs not captured by the two initDescriptors. A zero
+            // block denotes non-MX data generated with a discarded scale.
+            struct MXSource
+            {
+                void const* data;
+                void const* scale;
+                InitMode    dataInit;
+                InitMode    scaleInit;
+                size_t      block;
+                size_t      blockFree;
+                bool        transposed;
+
+                bool operator==(MXSource const&) const = default;
+            };
+#endif
 
             // Pristine unit for each allocated memory
             struct PristineUnit
@@ -1413,22 +1183,42 @@ namespace TensileLite
                 MemoryInput                   cpuInput;
                 MemoryInput                   gpuInput;
 
+                // Last write to this allocation. m_inputEpoch is the aggregate
+                // reference version: e.g. changing B must not invalidate A.
+                InputEpoch hostEpoch = 0;
+
                 // What gpuInput.valid holds: the first gpuValidElements elements of
                 // cpuInput.valid as of input epoch gpuValidEpoch. 0 elements means unknown (not
                 // written yet, or last written with another layout, e.g. a swizzled copy).
-                InputEpoch gpuValidEpoch    = 0;
-                size_t     gpuValidElements = 0;
+                InputEpoch  gpuValidEpoch    = 0;
+                size_t      gpuValidElements = 0;
+                void const* gpuValidSource   = nullptr;
+
+                // Version of the device bytes, independent of the host input epoch.
+                // A constructor upload is revision zero. Even a failed overwrite
+                // invalidates any current copy made from the previous revision.
+                size_t                       gpuRevision = 0;
+                std::optional<SwizzledInput> gpuSwizzle;
+
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
+                std::optional<MXSource> mxSource;
+                MXScaleLayout           gpuScaleLayout = MXScaleLayout::None;
+#endif
+
+                bool hasSwizzle(TensorDescriptor const& desc,
+                                size_t                  padUnitK,
+                                bool                    unrollMajor) const
+                {
+                    return gpuSwizzle && gpuSwizzle->epoch == hostEpoch
+                           && gpuSwizzle->source == cpuInput.valid.get()
+                           && gpuSwizzle->padUnitK == padUnitK
+                           && gpuSwizzle->unrollMajor == unrollMajor
+                           && gpuSwizzle->descriptor == desc;
+                }
 
                 // What gpuInput.batch holds: the pointers built from this key. Empty means
                 // unknown (not written yet).
                 std::optional<BatchedPointersKey> gpuBatchKey;
-
-                MemoryInput& getInputByKind(hipMemcpyKind kind)
-                {
-                    if(kind == hipMemcpyHostToHost || kind == hipMemcpyDeviceToHost)
-                        return cpuInput;
-                    return gpuInput;
-                }
             };
 
             // Properties for each tensor (arranged in index)
@@ -1463,11 +1253,17 @@ namespace TensileLite
             // gpuInput.valid.
             void* uploadValidToGPU(TensorDescriptor const& desc, PristineUnit& p, size_t elements);
 
-            // Every writer of gpuInput.valid other than uploadValidToGPU calls this (or sets the
-            // tag to what it wrote).
+            // Call before every overwrite of gpuInput.valid. Publish the new layout
+            // only after the write succeeds.
             static void invalidateGPUValid(PristineUnit& p)
             {
+                ++p.gpuRevision;
                 p.gpuValidElements = 0;
+                p.gpuValidSource   = nullptr;
+                p.gpuSwizzle.reset();
+#if HIPBLASLT_ENABLE_MXDATAGENERATOR
+                p.gpuScaleLayout = MXScaleLayout::None;
+#endif
             }
 
             void initializeGPUBatchedInputs(ContractionProblemGemm const& problem);
@@ -1527,23 +1323,10 @@ namespace TensileLite
                                          size_t                        i,
                                          PristineUnit const&           p) const;
 
-            // Copies each tensor's valid data to its current buffer. Disable mode (and the
-            // GuardPageFront run, which shares its layout) copies the current problem's extent,
-            // or the whole buffers with copyWholeBuffers.
-            void copyInputs(std::vector<void*>&               ptrs,
-                            std::vector<void**>&              batchPtrs,
-                            std::vector<size_t>&              maxElements,
-                            std::vector<std::vector<size_t>>& offsets,
-                            ContractionProblemGemm const&     problem,
-                            hipMemcpyKind                     kind,
-                            bool                              copyWholeBuffers = false);
-
-            void resetOutput(std::vector<void*>&               ptrs,
-                             std::vector<void**>&              batchPtrs,
-                             std::vector<size_t>&              maxElements,
-                             std::vector<std::vector<size_t>>& offsets,
-                             ContractionProblemGemm const&     problem,
-                             hipMemcpyKind                     kind);
+            std::shared_ptr<ProblemInputs> prepareInputs(ContractionProblemGemm const& problem,
+                                                         ContractionProblemGroupedGemm const* group,
+                                                         bool                                 gpu);
+            void copyInputs(ContractionProblemGemm const& problem, bool gpu);
 
             template <typename T>
             void setContractionInputs(std::vector<T*>&                      ptrs,
@@ -1576,10 +1359,20 @@ namespace TensileLite
             std::shared_ptr<void>                 m_workspacePristine;
             std::vector<ConstDataInitProperties>  m_cdata;
 
-            bool m_cpuInit = false;
-            bool m_gpuInit = false;
+            // The host descriptors were checked for this problem. This is not a
+            // promise about device contents; those are tracked per allocation.
+            ContractionProblemGemm const* m_preparedProblem = nullptr;
 
-            std::shared_ptr<ProblemInputs> m_cachedGPUInputs;
+            // Only rotations actually handed to the caller need to be kept in sync.
+            struct RotatingCopy
+            {
+                void*  destination;
+                size_t offset;
+                size_t bytes;
+            };
+            std::vector<std::vector<RotatingCopy>> m_rotatingCopies;
+            std::shared_ptr<void*>                 m_rotatingBatches;
+            size_t                                 m_rotatingBatchCapacity = 0;
 
             size_t m_maxBatch;
 
@@ -1590,15 +1383,11 @@ namespace TensileLite
             int    m_sparse;
             size_t m_aMaxLogicalElements; //for sparse
 
-            bool m_cEqualsD;
-
             ActivationType m_activationType;
 
             int m_elementsToValidate = 0;
 
-            /// If true, we will allocate an extra copy of the inputs on the GPU.
-            /// This will improve performance as we don't have to copy from the CPU
-            /// with each kernel launch, but it will use extra memory.
+            /// Prefer device-to-device copies when restoring validated outputs.
             bool m_keepPristineCopyOnGPU = true;
 
             /// If set "::NaN", we will initialize all out-of-bounds inputs to NaN, and
@@ -1618,8 +1407,7 @@ namespace TensileLite
 
             PruneSparseMode m_pruneMode = PruneSparseMode::PruneRandom;
             /// If true, the data is dependent on the problem size (e.g. serial)
-            /// and must be reinitialized for each problem. Pristine copy on GPU
-            /// cannot be used with problem dependent data.
+            /// and must have its descriptors checked for each problem.
             bool m_problemDependentData = false;
 
             int64_t                         m_rotatingBuffer = 0;
@@ -1633,19 +1421,7 @@ namespace TensileLite
 
             ContractionSolution const*  m_currentSolution   = nullptr;
             ContractionProblemGemm const* m_currentGemmProblem = nullptr;
-            int                           m_mxPreswizzleMiK          = -1;
-            bool                          m_cpuInputsReadyForProblem = false;
-
-            // True when this device swizzles MX scales (gfx950 or gfx1250 layout).
-            bool mxScalesSwizzledByArch() const
-            {
-#if HIPBLASLT_ENABLE_MXDATAGENERATOR
-                return m_mxScaleLayout == MXScaleLayout::GFX1250
-                       || m_mxScaleLayout == MXScaleLayout::GFX950;
-#else
-                return false;
-#endif
-            }
+            int                           m_mxPreswizzleMiK    = -1;
 
             int m_mxScaleFormat = 0;
             /// A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator
@@ -1655,17 +1431,16 @@ namespace TensileLite
             int m_mxDataGenerator = -1;
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
             MXScaleLayout m_mxScaleLayout = MXScaleLayout::None;
-#endif
-            // Set by initializeMXData when a preswizzled scale was uploaded
-            // straight into gpuInput.valid (i.e. copySwizzledToGPUBuffer can
-            // hand back gpuInput.valid as-is rather than re-swizzling).
-            bool m_mxPreswizzledA = false;
-            bool m_mxPreswizzledB = false;
+            MXScaleLayout mxLayoutForSide(ContractionProblemGemm const& problem,
+                                          bool                          isMatrixA) const;
 
-            // Scale descriptor most recently swizzled into gpuInput.valid, per
-            // tensor index. The MX equivalent of g_swizzleCache.
-            std::map<size_t, TensorDescriptor> m_mxSwizzledDescriptor;
-            InputEpoch                         m_inputEpoch = 0;
+            static bool hasMXSwizzle(PristineUnit const& p, MXScaleLayout layout)
+            {
+                return p.gpuScaleLayout == layout && p.gpuValidSource == p.cpuInput.valid.get()
+                       && p.gpuValidEpoch == p.hostEpoch;
+            }
+#endif
+            InputEpoch m_inputEpoch = 0;
 
             // Debug mode (--verify-upload-skip / TENSILELITE_VERIFY_UPLOAD_SKIP=1): every upload
             // skipped by uploadValidToGPU is checked against the host data, every one skipped by

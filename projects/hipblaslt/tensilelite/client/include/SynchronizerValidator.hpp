@@ -64,6 +64,9 @@ namespace TensileLite
         /// leaving *out* untouched; otherwise fills *out* and returns true.
         bool scanSynchronizerResidue(uint8_t const* host, size_t bytes, SynchronizerResidue& out);
 
+        // Preparation must clear the same flags the validator inspects, even with checks off.
+        bool solutionMayUseSynchronizer(ContractionSolution const* solution);
+
         class ClientProblemFactory;
 
         class SynchronizerValidator : public RunListener

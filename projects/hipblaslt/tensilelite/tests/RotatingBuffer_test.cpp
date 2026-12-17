@@ -208,9 +208,7 @@ TEST_P(RotatingBufferSizing, EachProblemRotatesAccordingToItsOwnSize)
             appendRanges(ranges, problem, *std::static_pointer_cast<ContractionInputs>(input));
         expectDisjoint(ranges);
 
-        // Mode 1 only reserves the copies, it does not fill them.
-        if(mode != 0)
-            continue;
+        // Both modes populate only the slots actually selected for this problem.
         size_t const aBytes = problem.tensors()[ContractionProblemGemm::TENSOR::A].totalAllocatedBytes();
         std::vector<uint8_t> const source = readDevice(std::static_pointer_cast<ContractionInputs>(inputArr[0])->a, aBytes);
         for(size_t i = 1; i < inputArr.size(); i++)
@@ -222,7 +220,7 @@ TEST_P(RotatingBufferSizing, EachProblemRotatesAccordingToItsOwnSize)
     }
 }
 
-// Each branch once: C is copied only with beta, and mode 1 does not fill the copies.
+// C is copied only with beta.
 INSTANTIATE_TEST_SUITE_P(Modes,
                          RotatingBufferSizing,
                          testing::Values(std::make_tuple(0, true), std::make_tuple(1, false)),

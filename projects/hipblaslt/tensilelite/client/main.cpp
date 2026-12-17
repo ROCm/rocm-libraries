@@ -1668,12 +1668,8 @@ int main(int argc, const char* argv[])
                     }
                 }
 
-                // The first per-solution iteration must re-upload inputs so that
-                // the upload happens after preSolution() and can read the picked
-                // solution's problemType.mxScaleFormat to pick the correct host
-                // upload layout for MX scale tensors. The extra upload is a no-op
-                // cost on non-MX problems.
-                bool resetInput = true;
+                // Bind inputs after solution selection; only changed layouts and
+                // mutable buffers need to be written again.
                 while(solutionIterator->moreSolutionsInProblem())
                 {
                     ScopedTimer        solutionTotalTimer("solution_total");
@@ -1708,12 +1704,10 @@ int main(int argc, const char* argv[])
                         try
                         {
                             checkFusedA2ASolution(*problem, *solution, *hardware, active.size());
-                            resetCommBuffers(*problem, active);
                             while(listeners.needMoreRunsInSolution())
                             {
                                 ScopedTimer        runIterTotalTimer("run_iteration_total");
                                 ScopeTeardownTimer runIterTeardownTimer("run_iteration_teardown");
-                                if(resetInput)
                                 {
                                     ScopedTimer timer("gpu_input_reset");
                                     struct ResetScope
@@ -1728,7 +1722,9 @@ int main(int argc, const char* argv[])
                                         });
                                     attachFullOutput(problem, 0, 1);
                                 }
-                                resetInput = true;
+                                // Apply the A2A receive-buffer poison after all input
+                                // copies, including verification and guard-page runs.
+                                resetCommBuffers(*problem, active);
                                 synchronizerValidator->beginRunIteration();
 
                                 std::vector<std::vector<std::vector<KernelInvocation>>> kernels;
