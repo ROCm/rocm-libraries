@@ -1358,8 +1358,8 @@ SDPA_CDNA_TIERS: dict[str, dict[tuple[int, int], tuple[CdnaTier, ...]]] = {
         ),
         (128, 1): (
             CdnaTier(_GEN, 128, kv_gpfetch=0),
-            CdnaTier(_GEN, 64, prefer=("rows", 0, 18432)),
-            CdnaTier(_GEN, 256, prefer=("rows", 49152, 0)),
+            CdnaTier(_GEN, 64, prefer=("rows", 0, 24576)),
+            CdnaTier(_GEN, 256, prefer=("rows", 65536, 0)),
             CdnaTier(_GEN, 32, prefer=("seq_q", 0, 33)),
         ),
         # head_dim 256 on gfx942's 64 KiB of LDS: K staged in 128-column chunks
