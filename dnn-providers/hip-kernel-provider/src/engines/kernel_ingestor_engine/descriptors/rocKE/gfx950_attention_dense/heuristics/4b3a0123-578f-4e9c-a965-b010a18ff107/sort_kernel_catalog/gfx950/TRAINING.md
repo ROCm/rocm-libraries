@@ -8,20 +8,22 @@ The gfx950 `sort_kernel_catalog` models of `hipkernel:Gfx950AttentionDense`: `tf
 
 - **Catalog:** the 60 kernels of `artifacts/gfx950_attention_dense.kdp.json`, catalog fingerprint
   `520640f5…` (`engine.trained_catalog_sha256`).
-- **Kernel code:** trained at `76edde2ef049` (#14904), the commit recorded as `trained_at`; the
-  training run recorded no earlier commit. The kernel source changed since, among others in
-  #16327, which passes the strides at launch, and #17197, which groups the bias loads, and the
-  LLVM IR of every launch differs. The models were not retrained: the codegen fingerprint in
-  `engine.trained_codegen`, `47ecad83…`, is the code at the recording commit, with `basis:
-  revalidated`, because the models passed Stage V on that code (below). Any other change to either
-  fingerprint needs a retrain, a re-record or another revalidation, as the IngestorGenerator
-  README describes; `tests/test_trained_rankers.py` fails until it is done.
+- **Kernel code:** trained at `76edde2ef049`, the commit recorded as `trained_at` (on the SDPA
+  staging branch; `refs/pull/17483/head` keeps it reachable); the training run recorded no
+  earlier commit. The kernel source changed since, among others in `e08eddf5b117`, which passes
+  the strides at launch, and the LLVM IR of every launch differs. The models were not
+  retrained: the codegen fingerprint in `engine.trained_codegen`, `47ecad83…`, is the code at
+  the recording commit, with `basis: revalidated`, because the models passed Stage V on that
+  code (below). Any other change to either fingerprint needs a retrain, a re-record or another
+  revalidation, as the IngestorGenerator README describes; `tests/test_trained_rankers.py`
+  fails until it is done or the record is marked stale.
 
 ## Revalidation (Stage V, 2026-12-14)
 
-- **Build:** hipDNN with the provider at `e2f9a765a3b8` (the SDPA staging branch before #17483
-  brought it to develop). Compiled with ROCm 10.3's COMGR (LLVM 24 `d196b6e0be62`), its code
-  objects for these kernels are byte-identical to those of the recording commit.
+- **Build:** hipDNN with the provider at `e2f9a765a3b8` (the SDPA staging branch before it
+  landed on develop; `refs/pull/17483/head` keeps it reachable). Compiled with ROCm 10.3's COMGR
+  (LLVM 24 `d196b6e0be62`), its code objects for these kernels are byte-identical to those of
+  the recording commit.
 - **Device and toolchain:** one gfx950 device; ROCm 10.3 nightly wheels, build `10.3.0a20261203`
   (`rocm[devel]`).
 - **Protocol:** the `hipdnn-uhd` skill's Stage V for `sort_kernel_catalog`: the build's descriptor
@@ -32,12 +34,8 @@ The gfx950 `sort_kernel_catalog` models of `hipkernel:Gfx950AttentionDense`: `tf
   hipkernel:Gfx950AttentionDense --count 200 --seed 3611`. 143 of them offer the model more than
   one kernel (2 to 7), and the results are on those; on the other 57 both arms run the one kernel.
 
-Model time over native time per graph (below 1 is faster):
-
-| Metric | Graphs | Geomean | > 5% faster | > 5% slower | Worst |
-|---|---|---|---|---|---|
-| `tflops` | 143 | 0.952 | 43 | 6 | 1.10× |
-| `time` | 143 | 0.949 | 48 | 3 | 1.08× |
+**Verdict:** passed, for every metric, the revalidation gate in the IngestorGenerator README.
+The pull request that recorded this value gives the measured ratios.
 
 The training data is not kept, so the sample cannot be shown to be held out; it is seeded and
 drawn independently of the training corpora.

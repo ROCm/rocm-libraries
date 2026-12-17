@@ -11,10 +11,12 @@ copies into the slot of `configs/attention_general_bwd.yaml`.
   (`trained_catalog_sha256`).
 - **Kernel code:** the codegen fingerprint in `trained_codegen` at `llvm24`
   (`tools/codegen_fingerprint.py`; 864 launches built from 241 distinct code objects). The model
-  was installed by `9536c09500f4` (#16468), the commit recorded as `trained_at`; the training run
-  recorded no earlier commit. Its fingerprint, `23deb0b2…`, was first recorded after the training,
-  with `basis: re-recorded`. Method: code-object equality. Every launch was built at
+  was installed by `9536c09500f4`, the commit recorded as `trained_at` (on the SDPA staging
+  branch; `refs/pull/17483/head` keeps it reachable); the training run recorded no earlier
+  commit. Its fingerprint, `23deb0b2…`, was first recorded after the training, with
+  `basis: re-recorded`. Method: code-object equality. Every launch was built at
   `9536c09500f4` and at the recording commit and compiled with ROCm 10.3's COMGR (LLVM 24
   `d196b6e0be62`); each code object's sha256 is equal. Any other change to either fingerprint
   needs a retrain, or a re-record as the IngestorGenerator README describes;
-  `tests/test_trained_rankers.py` fails until it is done.
+  `tests/test_trained_rankers.py` fails until it is done or the
+  record is marked stale.

@@ -1142,34 +1142,78 @@ change.
 
 Each entry also states where the value comes from. `trained_at` is a commit (12 to 40 hex
 digits) whose kernels compile from the code the models were timed on: the commit they were
-trained at, or one whose code objects are the same. `basis` is one of:
+trained at, or one whose code objects are the same. It must stay reachable, since the
+re-record methods below rebuild at it: a commit on develop, or one a pull request's head ref
+keeps (`refs/pull/<number>/head`, which GitHub does not delete with the branch); the model's
+`TRAINING.md` names that ref. `basis` is one of:
 
 - `retrained`: the models were trained at `trained_at`, and `sha256` was computed there;
 - `unchanged`: the kernels' code has not changed since `trained_at`, so `sha256` is the
   value computed there;
-- `re-recorded`: `sha256` moved since `trained_at` while the code objects did not, for example
-  when the IR's local values were renamed or the fingerprint's formula changed, and was
-  re-recorded without a retrain;
+- `re-recorded`: `sha256` moved since `trained_at` while the kernels' instructions did not, for
+  example when the IR's local values or a kernel argument were renamed or the fingerprint's
+  formula changed, and was re-recorded without a retrain;
 - `revalidated`: the kernels' code changed since `trained_at`, and the models, not retrained,
-  passed Stage V on the code `sha256` names.
+  passed Stage V on the code `sha256` names;
+- `stale`: the models are not known to rank the current code well. `sha256` keeps the value
+  the entry held when it was marked and is not compared; `stale_since` (required with this
+  basis only) is the develop commit it was marked on top of. A release ships no stale entry.
 
-Re-record only when the code objects are unchanged, shown in the pull request one of two ways:
-
-- build the code objects at `trained_at` and at the new commit under one compiler and show
-  their sha256 are equal; or
-- show the kernels' LLVM IR at the two commits is equal once local value and label names are
-  renumbered, with the same ISA and compile options (enough for a change that only renames).
-
-Name the method in the model's `TRAINING.md`. A step that neither method covers may be split
-at an intermediate commit, each step shown by one of them.
+Re-record only when the code objects are unchanged apart from symbol and metadata names (a
+renamed kernel argument changes the AMDGPU metadata note, and the offsets of the sections
+after it, but no instruction). Show it on machine code: build the code objects at
+`trained_at` and at the new commit under one compiler, and show their sha256 are equal, or
+that they differ only in those names (equal instruction streams, and metadata equal once the
+names are mapped). Equal IR after renumbering local names is not enough on its own: a change
+the IR does not show, such as the datalayout, can still change the code. Record the
+comparison, and the compiler it ran with, in the model's `TRAINING.md`.
 
 When the code changed, revalidate instead: run the `hipdnn-uhd` skill's Stage V for the role
 (`sort_kernel_catalog`: the shipped root against a copy whose UED drops that arch's binding,
 paired interleaved rounds) on a build whose code objects are those of the new commit, on graphs
 where the catalog offers the model more than one kernel (held out from its training data when
-that is kept), and record `sha256` at that commit only if the model passes. The model's `TRAINING.md` names what changed in the code, the commit and toolchain
-Stage V ran on, the sample and how it was drawn, and the per-metric results. A model that
-fails needs a retrain or the binding removed; so does any other move.
+that is kept), and record `sha256` at that commit only if the model passes. The model's
+`TRAINING.md` names what changed in the code, the commit and toolchain Stage V ran on, the
+sample and how it was drawn (commit the sample's shapes and seed beside the model when they are
+not a `hipdnn_corpus_gen` seed), and the verdict per metric. The measured ratios go in the pull
+request that records the value, not in the tree. A model that fails needs a retrain or the
+binding removed; so does any other move.
+
+The model passes when, on at least 30 graphs where it has a choice, the mean of its per-graph
+ratio (model median over native median) is at most 1.0 plus the measured noise slack, and at
+most 5% of those graphs are more than 10% slower than the native scorer's choice. Report the
+mean ratio, the count over 10% and the worst graph in the pull request; reviewers judge
+whether the sample and the worst cases are enough. A model within these numbers may still be
+marked stale (below) when a reviewer judges a worst case too costly.
+
+#### During development and at release
+
+During development a moved codegen fingerprint does not hold up the pull request that moves
+it. `tests/test_trained_rankers.py` fails and names the fix. Either re-record (above), or mark
+the record stale:
+
+```bash
+python3 tools/ranker_records.py mark-stale
+```
+
+It recomputes every bound ranker's fingerprint from the KDPs this checkout has (pull them
+with DVC first), sets `basis: stale` and `stale_since` (HEAD's merge-base with
+`origin/develop`, or `--base`/`--since`) on each moved record in every file that holds it,
+both configs and, for the backward main slot,
+`descriptor-packaging/tools/general_bwd_trained_rankers.yaml`, and notes it in the model's
+`TRAINING.md`. `--engine <name> --arch <arch> [--slot <slot>] --reason <text>` marks one
+record without a moved fingerprint, such as a model whose revalidation a reviewer did not
+accept. The gate then skips a stale record's code comparison. A catalog change is not marked
+stale: it still needs a retrain, since the model would rank kernels it has no features for.
+
+Before a release branch is cut, every stale model is retrained or revalidated, the trained
+rankers (`sort_kernel_catalog`) first, then the engine predictors trained under them, then
+Stage V on both. Retraining a trained ranker expires the engine predictors trained above it.
+`python3 tools/ranker_records.py report --fail-on-stale` lists every record and exits 1 while
+any is stale. A release build registers it as the CTest entry `hipdnn_ranker_release_check`
+by configuring with `-DHIPDNN_ENABLE_TOOLING_TESTS=ON -DHIPDNN_ENABLE_RANKER_RELEASE_CHECK=ON`.
+Other builds leave it unregistered, since CI runs every registered test and development
+branches may carry stale records.
 
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.

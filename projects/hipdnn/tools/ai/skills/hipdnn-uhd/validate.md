@@ -111,9 +111,13 @@ is no new candidate to promote, so compare the shipped tree against a copy whose
 the ranker's arch binding, which leaves the native scorer. Run both arms with
 `HIPDNN_DESCRIPTOR_DIR` on each tree, interleaved over several rounds per graph, and compare
 per-graph medians. Use a build whose code objects are those of the new commit, and graphs
-where the ranker has a choice (above). For a rocke catalog, what to record when the ranker
-passes is in the IngestorGenerator README, "Trained rankers and catalog changes"
-(`basis: revalidated`).
+where the ranker has a choice (above). It passes when, on at least 30 such graphs, the mean
+per-graph ratio (model median over native median) is at most 1.0 plus the noise slack and at
+most 5% of the graphs are more than 10% slower than native; report the mean, the count over
+10% and the worst graph. For a rocke catalog, what to record is in the IngestorGenerator
+README, "Trained rankers and catalog changes": `basis: revalidated` when it passes, else a
+retrain, or `basis: stale` (`tools/ranker_records.py mark-stale`) until one is done. A release
+ships no stale record (`tools/ranker_records.py report --fail-on-stale`).
 
 ## Install (only with the user's go-ahead)
 
@@ -184,7 +188,8 @@ serves every product of its arch once installed; say which products it was valid
 | Symptom | Fix |
 |---|---|
 | the IngestorGenerator loader refuses a binding "over a rocke catalog without" a record | record what the ranker was trained on: IngestorGenerator README, "Shipping a trained model" |
-| `tests/test_trained_rankers.py` reports a catalog or codegen fingerprint mismatch | the catalog or its kernels' code moved since training: re-record (code objects unchanged), revalidate (Stage V above) or retrain, by the rule in the IngestorGenerator README, "Trained rankers and catalog changes" |
+| `tests/test_trained_rankers.py` reports a catalog or codegen fingerprint mismatch | the catalog or its kernels' code moved since training: re-record (instructions unchanged), revalidate (Stage V above) or retrain, by the rule in the IngestorGenerator README, "Trained rankers and catalog changes". A codegen move may instead be marked stale with `tools/ranker_records.py mark-stale` during development; a catalog move always needs a retrain |
+| `hipdnn_ranker_release_check` (`ranker_records.py report --fail-on-stale`) fails | a bound ranker's record is `basis: stale`; retrain or revalidate it before the release |
 | `identity` fails | another document carries the declared id in the tree, or the installed copy differs from the model |
 | `selector_revision` fails | the engine changed since training. `python -m uhd_gen restamp <model> --selector-before <doc> --selector-after <doc>` re-stamps the model when a rule proves the change leaves what it measured valid (a pinned code object moved to another TOC key, a dispatch entry renamed; for a native engine, measured parity) and otherwise lists each change with what to do instead (uhd_gen README, "Re-stamping a model"); the default is to collect at the current revision and retrain. The last resort before retraining is `--force --reason TEXT`: it re-stamps what is not proven, recording `proof: "forced"`, but never overrides an input error and never stamps a model the loader would still refuse or whose engine withdrew a knob (a breaking descriptor revision, a knob removed or renamed, a signature that no longer hashes to its `features_hash`); the model's estimates may not hold, so retrain it later |
 | promote, evaluate or the loader refuses the feature semantics revision | the build's `FEATURE_SEMANTICS_REVISION` moved since training. `python -m uhd_gen restamp <model>` re-stamps it with proof the features it reads did not change (see the uhd_gen README, "Re-stamping a model"): none read, or `--rows-before`/`--rows-after` of its graphs at both revisions publish them identically. It refuses anything else; then retrain, or, as the last resort with the same limits, `--force --reason TEXT`. Rows record the revision they were collected at (`binding.feature_semantics_revision`); `train` counts them in `rows_feature_semantics_revisions` and warns about rows of another revision but does not refuse them, so collect at the current revision before retraining a model that reads a changed feature |
