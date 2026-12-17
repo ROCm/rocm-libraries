@@ -1596,6 +1596,39 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsTheDualwaveTileItsHeadDimBuildsOnly)
         narrow.context(), makeCdnaKernel("dualwave", 128, 0, "bf16", 64), *narrowBound));
 }
 
+TEST(TestFlydslSdpaCdnaKernelMatch, DualwaveAdmitsAsymmetricMla192x128)
+{
+    const auto admits = [](int64_t headDim,
+                           int64_t headDimV,
+                           SdpaMask mask,
+                           DataType dtype,
+                           const KernelDefinition& kernel) {
+        auto spec = cdnaSpec();
+        spec.headDim = headDim;
+        spec.valueHeadDim = headDimV;
+        spec.mask = mask;
+        spec.dataType = dtype;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+        return bound.has_value() && matchesCdnaKernel(fixture.context(), kernel, *bound);
+    };
+
+    for(const auto* dtypeStr : {"bf16", "f16"})
+    {
+        const auto dtype = std::string(dtypeStr) == "bf16" ? DataType::BFLOAT16 : DataType::HALF;
+        const auto mlaNonCausal = makeCdnaKernel("dualwave", 192, 0, dtypeStr, 128, 0, 1, 0, 128);
+        const auto mlaCausal = makeCdnaKernel("dualwave", 192, 1, dtypeStr, 128, 0, 1, 0, 128);
+        const auto mlaWrongBm = makeCdnaKernel("dualwave", 192, 0, dtypeStr, 256, 0, 1, 0, 128);
+
+        EXPECT_TRUE(admits(192, 128, SdpaMask::NONE, dtype, mlaNonCausal));
+        EXPECT_TRUE(admits(192, 128, SdpaMask::TOP_LEFT_CAUSAL, dtype, mlaCausal));
+        EXPECT_FALSE(admits(192, 128, SdpaMask::NONE, dtype, mlaWrongBm));
+        EXPECT_FALSE(admits(192, 192, SdpaMask::NONE, dtype, mlaNonCausal));
+        EXPECT_FALSE(admits(192, 64, SdpaMask::NONE, dtype, mlaNonCausal));
+        EXPECT_FALSE(admits(128, 128, SdpaMask::NONE, dtype, mlaNonCausal));
+    }
+}
+
 TEST(TestFlydslSdpaCdnaKernelMatch, RunsTheOffsetZeroObjectOnlyAtOffsetZero)
 {
     const auto admits = [](SdpaMask mask, int64_t sq, int64_t skv, const KernelDefinition& kernel) {

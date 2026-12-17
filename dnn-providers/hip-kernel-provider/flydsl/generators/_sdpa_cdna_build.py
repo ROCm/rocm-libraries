@@ -444,14 +444,19 @@ def _build_one(instance: Instance, arch: str) -> bytes:
         instance.dtype
     ]
     heads, kv_heads, head_dim = _TRACE_HEADS, _TRACE_KV_HEADS, knobs["head_dim"]
+    head_dim_v = knobs.get("head_dim_v") or head_dim
     q = torch.empty(
         _TRACE_BATCH, _TRACE_SEQ, heads, head_dim, dtype=dtype, device="meta"
     )
     k = torch.empty(
         _TRACE_BATCH, _TRACE_SEQ, kv_heads, head_dim, dtype=dtype, device="meta"
     )
-    v = torch.empty_like(k)
-    o = torch.empty_like(q)
+    v = torch.empty(
+        _TRACE_BATCH, _TRACE_SEQ, kv_heads, head_dim_v, dtype=dtype, device="meta"
+    )
+    o = torch.empty(
+        _TRACE_BATCH, _TRACE_SEQ, heads, head_dim_v, dtype=dtype, device="meta"
+    )
     # The LSE output is compiled in and switched at launch by `lse_on`. The kernels
     # read only its base pointer, so this stand-in exists to give the argument the
     # same rank-4, one-unit-stride layout every other tensor argument has.
@@ -481,6 +486,7 @@ def _build_one(instance: Instance, arch: str) -> bytes:
             # 32 query rows per wave: 4 waves for bm=128, 8 waves for bm=256.
             num_waves=knobs["block_m"] // 32,
             qk_mask=bool(knobs.get("qk_mask", 0)),
+            head_dim_v=head_dim_v,
             **(
                 {"waves_per_eu": knobs["waves_per_eu"]} if knobs["waves_per_eu"] else {}
             ),
