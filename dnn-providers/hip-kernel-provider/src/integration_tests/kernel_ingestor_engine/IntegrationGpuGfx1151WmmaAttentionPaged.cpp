@@ -1511,6 +1511,12 @@ class IntegrationGpuGfx1151WmmaAttentionPagedBiasClamp
 /// and strictly narrower than M * page_size) or seq_len_q[b] exceeds Sq, the kernel clamps
 /// both on the device so neither the bias row nor the output buffer overflows: O / LSE
 /// match the clamped reference and neighbouring device memory stays intact.
+/// How each form observes the seq_len_q clamp: a ragged Q owns only its live rows, so an
+/// unclamped count writes past the last slice of O into the canary. A dense Q's grid and
+/// O / LSE are sized by Sq, so no row past Sq is ever stored; there the clamp shows in
+/// the bottom-right causal diagonal, which sits at seq_len_kv - seq_len_q. Unclamped,
+/// the last dense slice's diagonal moves Sq + 5 - Sq = 5 keys left and its live rows lose
+/// their last 5 visible keys, so O and LSE leave the clamped reference.
 TEST_P(IntegrationGpuGfx1151WmmaAttentionPagedBiasClamp,
        ClampsRuntimeLengthsPastBiasExtentAndKeepsNeighborsIntact)
 {

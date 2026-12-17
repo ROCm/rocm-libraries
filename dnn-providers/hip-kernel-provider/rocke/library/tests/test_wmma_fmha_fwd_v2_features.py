@@ -315,6 +315,14 @@ CASES = {
         kover=(100, 0), dq=64, mask="causal", br=1, wr=0, flags="u",
         bias=("q", (1, 0, 1, 1)),
     ),
+    # A dense Q's grid and O / LSE stop at seqlen_q, so a stale seqused_q past it
+    # stores no extra row; the clamp shows in the bottom-right diagonal
+    # (seqlen_k - seqused_q), which an unclamped count moves 5 keys left.
+    "bias_f32_denseq_used_paged16_seqused_q_past_seqlen_q": dict(
+        layout="paged", ps=16, lens_q=(1, 3), gaps=(2, 0), lens_k=(40, 70),
+        qover=(0, 5), Hq=4, Hkv=2, dq=128, mask="causal", br=1, wr=0, flags="du",
+        bias=("f32", (1, 1, 1, 1)),
+    ),
     # The d96 page-16 objects keep block_m 128; the gfx11 FP32-bias one sits one VGPR
     # under the limit (and spills when built for gfx1151 rather than gfx11-generic),
     # so it runs in both query forms, beside its Q-dtype sibling.

@@ -614,8 +614,10 @@ not in the kernels:
   siblings, and every gfx12 object, do not. `block_n` 16 compiles them without
   scratch; switching needs a timing comparison on gfx11 first. Spills at the VGPR
   limit depend on the compile target and compiler: the shipped objects are built for
-  `gfx11-generic` / `gfx12-generic`; built for `gfx1151` instead, the head 96 page 16
-  FP32-bias object (255 VGPRs as shipped) spills too.
+  `gfx11-generic` / `gfx12-generic`. Built for `gfx1151` instead, two more paged
+  objects spill, neither of them as shipped: head 96 page 16 FP32-bias (24 bytes;
+  255 VGPRs as shipped) and head 128 page 16 no-bias (12 bytes, on develop too;
+  253 VGPRs as shipped).
 
 ### Tuned RDNA WMMA candidates
 

@@ -3,10 +3,12 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,6 +17,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <hip/hip_runtime_api.h>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
@@ -1637,13 +1640,21 @@ TEST(TestGfx1151WmmaAttentionPaged, LaunchRefusesMisalignedDeviceOperands)
         const auto prepared = handler.prepare(fixture.context(), *bound, *matched);
         ASSERT_NE(prepared, nullptr);
 
-        alignas(16) std::array<std::byte, 512> storage{};
+        // Real device memory: should a guard regress, launch() runs the kernel on valid
+        // (if meaningless) operands and the test reaches FAIL() below instead of faulting.
+        constexpr size_t STORAGE_BYTES = 512;
+        void* raw = nullptr;
+        ASSERT_EQ(hipMalloc(&raw, STORAGE_BYTES), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> storage(raw, hipFree);
+        ASSERT_EQ(hipMemset(storage.get(), 0, STORAGE_BYTES), hipSuccess);
         std::vector<hipdnnPluginDeviceBuffer_t> buffers;
         for(int64_t uid = Q_UID; uid <= BIAS_UID; ++uid)
         {
             const auto slot = static_cast<size_t>(uid) * 16U
                               + (uid == misalignedUid ? static_cast<size_t>(offset) : size_t{0});
-            buffers.push_back(hipdnnPluginDeviceBuffer_t{uid, storage.data() + slot});
+            ASSERT_LT(slot, STORAGE_BYTES);
+            buffers.push_back(
+                hipdnnPluginDeviceBuffer_t{uid, static_cast<std::byte*>(storage.get()) + slot});
         }
         const Handle handle;
         try
