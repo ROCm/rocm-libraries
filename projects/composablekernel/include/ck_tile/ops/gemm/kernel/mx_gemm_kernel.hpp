@@ -346,6 +346,16 @@ struct MxGemmKernel
             return false;
     }();
 
+    template <typename T>
+    using has_exp_persist_tiles = decltype(T::kExpPersistTiles);
+    // SCRATCH (experiment): several N tiles per workgroup (see RunGemm)
+    static constexpr bool kExpPersistTiles = []() {
+        if constexpr(is_detected<has_exp_persist_tiles, MxGemmPipeline>{})
+            return static_cast<bool>(MxGemmPipeline::kExpPersistTiles);
+        else
+            return false;
+    }();
+
     // The MX TDM pipelines' partitioner and LDS budget.
     static constexpr bool CheckPipelineConfig()
     {
@@ -1496,6 +1506,40 @@ struct MxGemmKernel
 
         const index_t num_loop =
             amd_wave_read_first_lane(TilePartitioner::GetLoopNum(splitk_batch_offset.splitted_k));
+
+        // SCRATCH (experiment), the pipeline's kExpPersistTiles: this workgroup's output tiles are
+        // block_idx_n, block_idx_n + gridDim.y N tiles, ... (the host launches a grid of
+        // N / tiles-per-workgroup N tiles, in whole clusters). The pipeline loops over them and
+        // runs this epilogue per tile, with its slabs past the pipeline's LDS (the epilogue type
+        // sizes the kernel's LDS for both) and its stores left in flight; the last are retired
+        // here.
+        if constexpr(kExpPersistTiles)
+        {
+            static_assert(DstInMemOp == memory_operation_enum::set && !kClusterSplitK,
+                          "kExpPersistTiles: no split-K");
+            const index_t n_step = amd_wave_read_first_lane(static_cast<index_t>(gridDim.y) *
+                                                            TilePartitioner::NPerBlock);
+            const index_t n_tiles =
+                amd_wave_read_first_lane(integer_divide_ceil(kargs.N - block_idx_n, n_step));
+            void* epi_smem = static_cast<char*>(smem_ptr) + MxGemmPipeline::GetSmemSize();
+            auto epilogue  = [&](const auto& c_tile, index_t j) {
+                auto c_window = BaseKernel::template MakeCBlockWindows<DstInMemOp>(
+                    e_ptr, kargs, block_idx_m_, amd_wave_read_first_lane(block_idx_n + j * n_step));
+                EpiloguePipeline{}.store_deferred(c_window, c_tile, epi_smem);
+            };
+            using Hook = typename MxGemmPipeline::template TileHook<decltype(epilogue)>;
+            MxGemmPipeline{}.template operator()(as_block_window,
+                                                 AElementWise{},
+                                                 bs_block_window,
+                                                 BElementWise{},
+                                                 scale_a_block_window,
+                                                 scale_b_block_window,
+                                                 num_loop,
+                                                 smem_ptr,
+                                                 Hook{n_tiles, n_step, epilogue});
+            s_wait_tensorcnt();
+            return;
+        }
 
         const auto& c_block_tile = MxGemmPipeline{}.template operator()(as_block_window,
                                                                         AElementWise{},

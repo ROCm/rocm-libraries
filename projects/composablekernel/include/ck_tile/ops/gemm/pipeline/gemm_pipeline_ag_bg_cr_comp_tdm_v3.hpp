@@ -199,6 +199,22 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     /// plane.
     static constexpr bool kClusterSplitK = Policy::kClusterSplitK;
 
+    /// SCRATCH (experiment), Policy::kExpPersistTiles: the read-ahead K loop runs n_tiles output
+    /// tiles, dn elements apart in N (same M rows), and hands each C tile to
+    /// epilogue(c_block_tile, j) (the kernel's TDM epilogue, with its slabs past this pipeline's
+    /// LDS and its stores left in flight). NoTileHook: one tile, returned to the caller.
+    static constexpr bool kExpPersistTiles = Policy::kExpPersistTiles;
+    struct NoTileHook
+    {
+    };
+    template <typename Epilogue>
+    struct TileHook
+    {
+        index_t n_tiles;
+        index_t dn;
+        Epilogue epilogue;
+    };
+
     template <GemmPipelineScheduler Scheduler>
     struct PipelineImpl : public PipelineImplBase
     {
@@ -687,7 +703,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                                 is_detected<is_tuple, BsDramBlockWindowTmp>::value,
                                             bool>* = nullptr,
                   typename BlockGemmT              = BlockGemm,
-                  typename ScaleWindowsT           = NoScaleWindows>
+                  typename ScaleWindowsT           = NoScaleWindows,
+                  typename TileHookT               = NoTileHook>
         CK_TILE_DEVICE auto
         wave_specialized_func(const AsDramBlockWindowTmp& a_dram_block_window_tmp,
                               const AElementFunction& a_element_func,
@@ -697,9 +714,12 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                               void* __restrict__ p_smem,
                               index_t warp_id,
                               BlockGemmT block_gemm              = {},
-                              const ScaleWindowsT& scale_windows = {}) const
+                              const ScaleWindowsT& scale_windows = {},
+                              const TileHookT& tile_hook         = {}) const
         {
-            constexpr bool kMx = !std::is_same_v<ScaleWindowsT, NoScaleWindows>;
+            constexpr bool kMx   = !std::is_same_v<ScaleWindowsT, NoScaleWindows>;
+            constexpr bool kHook = !std::is_same_v<TileHookT, NoTileHook>;
+            ignore               = tile_hook;
             auto&& [a_lds_block_views, b_lds_block_views] =
                 this->template GetABLdsTensorViews<num_lds_buffers>(static_cast<char*>(p_smem));
             // TDM issuer roles. LDS stage p is filled by wave 2p (A) and 2p+1 (B) with
@@ -1630,6 +1650,79 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 auto sc_cur = rd_sc(I0{}, I0{});
                 auto b0_cur = rd_b_half(I0{}, I0{}, I0{});
                 auto b1_cur = rd_b_half(I0{}, I0{}, I1{});
+                // kHook, the prologue of the second output tile on: stage 0 already holds the
+                // tile's K tile 0 (loaded during the previous tile's last K tile; its issuers
+                // waited for it before the epilogue) and every window points past it.
+                [[maybe_unused]] auto ra_prologue_next = [&]() {
+                    if(num_loop > 1)
+                    {
+                        ra_fill(I1{});
+                    }
+                    asm volatile("" ::: "memory");
+                    __builtin_amdgcn_s_barrier_signal(-1);
+                    __builtin_amdgcn_s_barrier_wait(-1);
+                    asm volatile("" ::: "memory");
+                    __builtin_amdgcn_sched_barrier(0);
+                    a_cur  = rd_a_all(I0{}, I0{});
+                    sc_cur = rd_sc(I0{}, I0{});
+                    b0_cur = rd_b_half(I0{}, I0{}, I0{});
+                    b1_cur = rd_b_half(I0{}, I0{}, I1{});
+                };
+
+                // kHook: output tile j of n_tiles; the next one is dn elements on in N (same M
+                // rows). Its first fill goes into stage 0 in place of the refill this tile's
+                // second-to-last K tile has no use for: every issuer's window has moved num_loop K
+                // tiles on, as have the scale pointers (every wave counts every fill).
+                [[maybe_unused]] index_t hk_j                  = 0;
+                [[maybe_unused]] index_t hk_n_tiles            = 1;
+                [[maybe_unused]] index_t hk_dn                 = 0;
+                [[maybe_unused]] long_index_t hk_b_scale_words = 0;
+                if constexpr(kHook)
+                {
+                    static_assert(!kCB && Policy::kReadAheadGl2Dist == 0,
+                                  "kExpPersistTiles: no cluster barriers, no L2 prefetch");
+                    static_assert(!is_a_col_major && !is_b_row_major,
+                                  "kExpPersistTiles: row-major A, column-major B");
+                    hk_n_tiles = amd_wave_read_first_lane(tile_hook.n_tiles);
+                    hk_dn      = amd_wave_read_first_lane(tile_hook.dn);
+                    if constexpr(kMx)
+                    {
+                        using St = remove_cvref_t<decltype(scales)>;
+                        constexpr index_t kScaleK =
+                            KPerBlock / Problem::ScaleBlockSize / 4; // packs per row per K tile
+                        const index_t b_kt_total =
+                            integer_divide_ceil(scale_windows.b[number<0>{}]
+                                                    .get_bottom_tensor_view()
+                                                    .get_tensor_descriptor()
+                                                    .get_lengths()[number<1>{}],
+                                                kScaleK);
+                        // [N block][K tile][words]: dn / NPerBlock blocks on, num_loop K tiles back
+                        hk_b_scale_words = amd_wave_read_first_lane(
+                            (static_cast<long_index_t>(hk_dn / NPerBlock) * b_kt_total - num_loop) *
+                            St::kWordsB);
+                    }
+                }
+                [[maybe_unused]] auto ra_fill_next_tile = [&]() {
+                    if constexpr(kHook)
+                    {
+                        const index_t back = -num_loop * KPerBlock;
+                        if(is_a_issuer0 || is_a_issuer1)
+                        {
+                            move_tile_window(a_copy_dram_window, make_array(0, back));
+                        }
+                        if(is_b_issuer0 || is_b_issuer1)
+                        {
+                            move_tile_window(b_copy_dram_window, make_array(hk_dn, back));
+                        }
+                        if constexpr(kMx)
+                        {
+                            using St = remove_cvref_t<decltype(scales)>;
+                            scales.a_glb -= static_cast<long_index_t>(num_loop) * St::kWordsA;
+                            scales.b_glb += hk_b_scale_words;
+                        }
+                        ra_fill(I0{});
+                    }
+                };
 
                 // One K tile t from LDS stage p. Per K atom: the next K atom's A, the first half
                 // of the WMMAs, all of the next K atom's B, the second half. In the last K atom
@@ -1669,6 +1762,13 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 if(t + 2 < num_loop)
                                 {
                                     ra_fill(p);
+                                }
+                                else if constexpr(kHook && pi == 0)
+                                {
+                                    if(hk_j + 1 < hk_n_tiles)
+                                    {
+                                        ra_fill_next_tile();
+                                    }
                                 }
                                 __builtin_amdgcn_sched_barrier(0);
                             }
@@ -1788,40 +1888,104 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         __builtin_trap();
                     }
                 }
-                index_t t = amd_wave_read_first_lane(0);
-                while(t + 2 < num_loop)
-                {
-                    tile(I0{}, t, True{});
-                    tile(I1{}, t + 1, True{});
-                    t += 2;
-                }
-                tile(I0{}, t, True{});
-                tile(I1{}, t + 1, False{});
-                // LDS is reused by the epilogue: every read and fill done, every wave here
-                asm volatile("s_wait_dscnt 0x0" ::: "memory");
-                if constexpr(kMx)
-                {
-                    s_wait_asynccnt_hw<0>();
-                }
-                s_wait_tensorcnt_barrier<0 /*tensorcnt*/, 0 /*lgkmcnt*/>();
-                // the accumulators into the block GEMM's C tile, for the epilogue
-                using CWarpDstr   = typename WarpGemm::CWarpDstr;
-                using CWarpTensor = typename WarpGemm::CWarpTensor;
-                constexpr auto c_y =
-                    to_sequence(CWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
-                constexpr auto c_z = uniform_sequence_gen_t<CWarpDstr::NDimY, 0>{};
-                auto c_block_tile  = block_gemm.MakeCBlockTile();
-                static_for<0, kMI, 1>{}([&](auto m) {
-                    static_for<0, kNI, 1>{}([&](auto n) {
-                        CWarpTensor cw;
-                        __builtin_memcpy(&cw.get_thread_buffer(), &acc[m][n], sizeof(acc[m][n]));
-                        c_block_tile.set_y_sliced_thread_data(
-                            merge_sequences(sequence<m.value, n.value>{}, c_z),
-                            merge_sequences(sequence<1, 1>{}, c_y),
-                            cw.get_thread_buffer());
+                // kHook: the accumulators into the block GEMM's C tile, for the epilogue
+                [[maybe_unused]] auto make_c_block_tile = [&]() {
+                    using CWarpDstr   = typename WarpGemm::CWarpDstr;
+                    using CWarpTensor = typename WarpGemm::CWarpTensor;
+                    constexpr auto c_y =
+                        to_sequence(CWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
+                    constexpr auto c_z = uniform_sequence_gen_t<CWarpDstr::NDimY, 0>{};
+                    auto c_block_tile  = block_gemm.MakeCBlockTile();
+                    static_for<0, kMI, 1>{}([&](auto m) {
+                        static_for<0, kNI, 1>{}([&](auto n) {
+                            CWarpTensor cw;
+                            __builtin_memcpy(
+                                &cw.get_thread_buffer(), &acc[m][n], sizeof(acc[m][n]));
+                            c_block_tile.set_y_sliced_thread_data(
+                                merge_sequences(sequence<m.value, n.value>{}, c_z),
+                                merge_sequences(sequence<1, 1>{}, c_y),
+                                cw.get_thread_buffer());
+                        });
                     });
-                });
-                return c_block_tile;
+                    return c_block_tile;
+                };
+                if constexpr(kHook)
+                {
+                    // (no LICM: values hoisted out of this loop would live through every K
+                    // loop, where the registers are spent; hoisted, the kernel spills)
+#pragma clang loop licm(disable)
+                    while(true)
+                    {
+                        index_t t = amd_wave_read_first_lane(0);
+                        while(t + 2 < num_loop)
+                        {
+                            tile(I0{}, t, True{});
+                            tile(I1{}, t + 1, True{});
+                            t += 2;
+                        }
+                        tile(I0{}, t, True{});
+                        tile(I1{}, t + 1, False{});
+                        // The epilogue's slabs are past this pipeline's LDS, so it need not wait
+                        // for the stages; the next tile's prologue refills stage 1 after the
+                        // epilogue's barriers. Only the next tile's stage-0 fill must land before
+                        // that prologue's barrier publishes it: its issuers wait here (the
+                        // epilogue's stores are issued after it and may stay in flight).
+                        asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                        if(hk_j + 1 < hk_n_tiles && (is_a_issuer0 || is_b_issuer0))
+                        {
+                            wait_own_fills();
+                        }
+                        auto c_block_tile = make_c_block_tile();
+                        tile_hook.epilogue(c_block_tile, hk_j);
+                        hk_j = amd_wave_read_first_lane(hk_j + 1);
+                        if(hk_j >= hk_n_tiles)
+                        {
+                            return c_block_tile;
+                        }
+                        static_for<0, kMI, 1>{}([&](auto m) {
+                            static_for<0, kNI, 1>{}([&](auto n) { acc[m][n] = fp32x8_t{0}; });
+                        });
+                        ra_prologue_next();
+                    }
+                }
+                else
+                {
+                    index_t t = amd_wave_read_first_lane(0);
+                    while(t + 2 < num_loop)
+                    {
+                        tile(I0{}, t, True{});
+                        tile(I1{}, t + 1, True{});
+                        t += 2;
+                    }
+                    tile(I0{}, t, True{});
+                    tile(I1{}, t + 1, False{});
+                    // LDS is reused by the epilogue: every read and fill done, every wave here
+                    asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                    if constexpr(kMx)
+                    {
+                        s_wait_asynccnt_hw<0>();
+                    }
+                    s_wait_tensorcnt_barrier<0 /*tensorcnt*/, 0 /*lgkmcnt*/>();
+                    // the accumulators into the block GEMM's C tile, for the epilogue
+                    using CWarpDstr   = typename WarpGemm::CWarpDstr;
+                    using CWarpTensor = typename WarpGemm::CWarpTensor;
+                    constexpr auto c_y =
+                        to_sequence(CWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
+                    constexpr auto c_z = uniform_sequence_gen_t<CWarpDstr::NDimY, 0>{};
+                    auto c_block_tile  = block_gemm.MakeCBlockTile();
+                    static_for<0, kMI, 1>{}([&](auto m) {
+                        static_for<0, kNI, 1>{}([&](auto n) {
+                            CWarpTensor cw;
+                            __builtin_memcpy(
+                                &cw.get_thread_buffer(), &acc[m][n], sizeof(acc[m][n]));
+                            c_block_tile.set_y_sliced_thread_data(
+                                merge_sequences(sequence<m.value, n.value>{}, c_z),
+                                merge_sequences(sequence<1, 1>{}, c_y),
+                                cw.get_thread_buffer());
+                        });
+                    });
+                    return c_block_tile;
+                }
             }
             else if constexpr(kSplitBarrier)
             {
@@ -2506,6 +2670,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
             typename BElementFunction,
             typename ScaleADramBlockWindowTmp,
             typename ScaleBDramBlockWindowTmp,
+            typename TileHookT               = NoTileHook,
             typename std::enable_if_t<is_detected<is_tuple, AsDramBlockWindowTmp>::value &&
                                           is_detected<is_tuple, BsDramBlockWindowTmp>::value &&
                                           is_detected<is_tuple, ScaleADramBlockWindowTmp>::value &&
@@ -2519,7 +2684,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                    const ScaleADramBlockWindowTmp& scale_a_dram_block_window_tmp,
                    const ScaleBDramBlockWindowTmp& scale_b_dram_block_window_tmp,
                    index_t num_loop,
-                   void* __restrict__ p_smem) const
+                   void* __restrict__ p_smem,
+                   const TileHookT& tile_hook = {}) const
         {
             const index_t warp_id = get_warp_id();
             return wave_specialized_func<HasHotLoop, TailNum>(
@@ -2532,7 +2698,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 warp_id,
                 BlockGemm{},
                 ScaleWindows<ScaleADramBlockWindowTmp, ScaleBDramBlockWindowTmp>{
-                    scale_a_dram_block_window_tmp, scale_b_dram_block_window_tmp});
+                    scale_a_dram_block_window_tmp, scale_b_dram_block_window_tmp},
+                tile_hook);
         }
     };
 
@@ -2612,7 +2779,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
               typename ScaleADramBlockWindowTmp,
               typename ScaleBDramBlockWindowTmp,
               typename AElementFunction,
-              typename BElementFunction>
+              typename BElementFunction,
+              typename TileHookT = NoTileHook>
     CK_TILE_DEVICE auto operator()(const ADramBlockWindowTmp& a_dram_block_window_tmp,
                                    const AElementFunction& a_element_func,
                                    const BDramBlockWindowTmp& b_dram_block_window_tmp,
@@ -2620,7 +2788,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                    const ScaleADramBlockWindowTmp& scale_a_window,
                                    const ScaleBDramBlockWindowTmp& scale_b_window,
                                    index_t num_loop,
-                                   void* p_smem) const
+                                   void* p_smem,
+                                   const TileHookT& tile_hook = {}) const
     {
         const bool has_hot_loop = Base::BlockHasHotloop(num_loop);
         const auto tail_number  = Base::GetBlockLoopTailNum(num_loop);
@@ -2634,7 +2803,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 scale_a_window,
                 scale_b_window,
                 num_loop,
-                p_smem);
+                p_smem,
+                tile_hook);
         };
 
         return Base::TailHandler(RunPipeline, has_hot_loop, tail_number);

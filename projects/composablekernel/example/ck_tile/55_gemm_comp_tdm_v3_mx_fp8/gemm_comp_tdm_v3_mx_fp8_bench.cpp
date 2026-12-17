@@ -164,6 +164,22 @@ struct ReadAheadStagedPolicy : TunedPolicy
     [[maybe_unused]] static constexpr bool kReadAheadPackScales         = true;
     [[maybe_unused]] static constexpr bool kReadAheadAnyK               = true;
 };
+// -policy=readahead_persist (SCRATCH): as above, -persist N tiles per workgroup, the next tile's
+// first K tile loaded during the last, the epilogue's stores drained under the next tile.
+// (the late reads after the second half's WMMAs: with kReadAheadLateAt 8 the tile loop's
+// registers do not fit and the kernel spills)
+struct ReadAheadPersistPolicy : ReadAheadStagedPolicy
+{
+    [[maybe_unused]] static constexpr bool kExpPersistTiles             = true;
+    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadLateAt = -1;
+};
+// -policy=readahead_persist_bb (SCRATCH): as above with all of the next K atom's B before the
+// second half (kReadAheadBlockB) instead
+struct ReadAheadPersistBlockBPolicy : ReadAheadStagedPolicy
+{
+    [[maybe_unused]] static constexpr bool kExpPersistTiles = true;
+    [[maybe_unused]] static constexpr bool kReadAheadBlockB = true;
+};
 // -policy=readahead_anyk_nopf: as above, with cluster barriers (early signal).
 struct ReadAheadAnyKNoPrefetchPolicy : ReadAheadStagedPolicy
 {
@@ -212,15 +228,16 @@ template <ck_tile::index_t TileM,
           ck_tile::index_t EpiLdsPad  = 0>
 struct Instance
 {
-    using CDataType                          = CDataType_;
-    using PipelinePolicy                     = Policy;
-    static constexpr bool kPad               = !TdmEpi; // CShuffle: partial C tiles; TDM clips
-    static constexpr bool kTransC            = true;
-    static constexpr ck_tile::index_t kTileM = TileM;
-    static constexpr ck_tile::index_t kTileN = TileN;
-    static constexpr ck_tile::index_t kWarpM = WarpTile;
-    static constexpr ck_tile::index_t kWarpN = WarpTile;
-    static constexpr bool kCluster           = ClusterM * ClusterN > 1;
+    using CDataType                             = CDataType_;
+    using PipelinePolicy                        = Policy;
+    static constexpr bool kPad                  = !TdmEpi; // CShuffle: partial C tiles; TDM clips
+    static constexpr bool kTransC               = true;
+    static constexpr ck_tile::index_t kTileM    = TileM;
+    static constexpr ck_tile::index_t kTileN    = TileN;
+    static constexpr ck_tile::index_t kWarpM    = WarpTile;
+    static constexpr ck_tile::index_t kWarpN    = WarpTile;
+    static constexpr bool kCluster              = ClusterM * ClusterN > 1;
+    static constexpr ck_tile::index_t kClusterN = ClusterN;
     using TileShape =
         std::conditional_t<kCluster,
                            ck_tile::ClusterTileGemmShape<ck_tile::sequence<ClusterM, ClusterN, 1>,
@@ -293,8 +310,19 @@ struct Instance
                                                       false,
                                                       EpiLdsPad>,
                            ck_tile::TdmEpilogue<EpilogueProblem>>;
-    using Epilogue =
-        std::conditional_t<TdmEpi, TdmEpilogue_, ck_tile::CShuffleEpilogue<EpilogueProblem>>;
+    // SCRATCH (Policy::kExpPersistTiles): the epilogue's slabs past the pipeline's LDS; the
+    // kernel allocates max(pipeline, epilogue) bytes, so the epilogue reports both
+    struct PersistEpilogue : TdmEpilogue_
+    {
+        CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSize()
+        {
+            return Pipeline::GetSmemSize() + TdmEpilogue_::GetSmemSize();
+        }
+    };
+    using Epilogue = std::conditional_t<
+        TdmEpi,
+        std::conditional_t<Policy::kExpPersistTiles, PersistEpilogue, TdmEpilogue_>,
+        ck_tile::CShuffleEpilogue<EpilogueProblem>>;
     using Kernel = ck_tile::MxGemmKernel<Partitioner, Pipeline, Epilogue>;
 };
 
@@ -594,8 +622,18 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
         return 2;
     }
     hipStream_t stream = nullptr;
-    const dim3 grids   = Kernel::GridSize(p.M, p.N, k_batch);
-    const dim3 blocks  = Kernel::BlockSize();
+    // (kExpPersistTiles: a grid of N / persist N tiles, in whole clusters; each workgroup runs
+    // its tile and those a grid apart in N)
+    const ck_tile::index_t persist =
+        Inst::PipelinePolicy::kExpPersistTiles ? std::max(1, arg.get_int("persist")) : 1;
+    const ck_tile::index_t grid_n =
+        persist > 1
+            ? static_cast<ck_tile::index_t>(
+                  ck_tile::integer_divide_ceil(p.N, Inst::kTileN * Inst::kClusterN * persist) *
+                  Inst::kTileN * Inst::kClusterN)
+            : p.N;
+    const dim3 grids  = Kernel::GridSize(p.M, grid_n, k_batch);
+    const dim3 blocks = Kernel::BlockSize();
     // (cluster-fused split-K: the K splits in the cluster's z, ClusterSize(k_batch))
     const dim3 cluster = Kernel::ClusterSize(k_batch);
     auto launch        = [&] {
@@ -933,6 +971,11 @@ int dispatch_policy(const ck_tile::ArgParser& arg)
     EX55_TUNED("readahead_anyk_nopf", ReadAheadAnyKNoPrefetchPolicy, 64, 64, 256, 2, 4, 0, 2, 0)
     EX55_TUNED("readahead_staged", ReadAheadStagedPolicy, 256, 256, 256, 1, 1, 2, 4, 8)
     EX55_TUNED("readahead_staged", ReadAheadStagedPolicy, 256, 256, 256, 2, 4, 2, 4, 8)
+    // SCRATCH: the epilogue's slabs must fit past the pipeline's LDS (two 32-row slabs, or one
+    // 64-row slab, of 264 bf16 columns)
+    EX55_TUNED("readahead_persist", ReadAheadPersistPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
+    EX55_TUNED("readahead_persist", ReadAheadPersistPolicy, 256, 256, 256, 1, 1, 1, 2, 8)
+    EX55_TUNED("readahead_persist_bb", ReadAheadPersistBlockBPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
 #undef EX55_TUNED
     std::printf("unsupported -policy=%s -tile=%s -cluster=%s (see the header)\n",
                 policy.c_str(),
@@ -1000,6 +1043,9 @@ int main(int argc, char* argv[])
                 "default",
                 "default | wide | readahead_anyk | readahead_anyk_nopf | readahead_staged | "
                 "readahead_splitk | readahead_splitk_anyk (tuned; see the header)")
+        .insert("persist",
+                "1",
+                "-policy=readahead_persist (SCRATCH): N tiles per workgroup, a grid apart")
         .insert("mode", "verify-sparse", "verify-sparse | verify-rand | peak | sustained")
         .insert("data", "rand", "input data for peak/sustained: rand | sparse")
         .insert("seed", "12345", "RNG seed for the inputs")

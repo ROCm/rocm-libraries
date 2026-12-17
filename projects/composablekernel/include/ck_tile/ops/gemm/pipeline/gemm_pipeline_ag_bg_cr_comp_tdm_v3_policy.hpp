@@ -107,6 +107,11 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     /// inside the range and at the end of K. Off: an even count of whole K tiles only (rejected on
     /// the host otherwise), and the even-count kernels are unchanged.
     static constexpr bool kReadAheadAnyK = false;
+    /// SCRATCH (experiment): kReadAhead with MxGemmKernel, several N tiles per workgroup, a grid
+    /// apart. The pipeline loops over them and runs the epilogue through the kernel's hook; the
+    /// next tile's first K tile is loaded into stage 0 during the last K tile, and the epilogue's
+    /// slabs live past the pipeline's LDS, so their stores drain under the next tile.
+    static constexpr bool kExpPersistTiles = false;
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.

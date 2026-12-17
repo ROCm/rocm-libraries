@@ -441,7 +441,10 @@ struct TdmEpilogueStaged
     protected:
     // Staged mode of operator(); its barriers must match GetBarrierCount().
     // write_stage(stage_tile, in_lds_window, stage) writes one slab of the accumulator to LDS.
-    template <typename ODramWindow, typename OAccTile, typename WriteStage>
+    // kDeferred (SCRATCH, kExpPersistTiles): p_smem is the epilogue's own LDS, past the
+    // pipeline's, so the pipeline's traffic is not waited for; the stores are left in flight
+    // (the caller retires them before p_smem is reused).
+    template <bool kDeferred = false, typename ODramWindow, typename OAccTile, typename WriteStage>
     CK_TILE_DEVICE void run_staged(ODramWindow& out_dram_window,
                                    const OAccTile& o_acc_tile,
                                    void* p_smem,
@@ -462,7 +465,10 @@ struct TdmEpilogueStaged
         TDMConfig tdm_config;
 
         // The pipeline's LDS traffic must finish before the slabs overwrite its buffers.
-        s_wait_tensorcnt_barrier<0 /*tensor_cnt*/, 0 /*lgkmcnt*/>();
+        if constexpr(!kDeferred)
+        {
+            s_wait_tensorcnt_barrier<0 /*tensor_cnt*/, 0 /*lgkmcnt*/>();
+        }
 
         // Slab s covers rows [s * kStageRows, (s + 1) * kStageRows) of the tile.
         static_for<0, kNumStages, 1>{}([&](auto stage) {
@@ -542,7 +548,27 @@ struct TdmEpilogueStaged
         });
 
         // The stores read p_smem asynchronously; retire them before the caller reuses LDS.
-        s_wait_tensorcnt();
+        if constexpr(!kDeferred)
+        {
+            s_wait_tensorcnt();
+        }
+    }
+
+    public:
+    // SCRATCH (kExpPersistTiles): staged mode with p_smem past the pipeline's LDS and the stores
+    // left in flight (see run_staged's kDeferred).
+    template <typename ODramWindow, typename OAccTile>
+    CK_TILE_DEVICE void
+    store_deferred(ODramWindow& out_dram_window, const OAccTile& o_acc_tile, void* p_smem)
+    {
+        static_assert(kStaged, "store_deferred: the staged mode");
+        static_assert(NumDTensor == 0, "store_deferred: no D tensors");
+        run_staged<true>(out_dram_window,
+                         o_acc_tile,
+                         p_smem,
+                         [&](auto& stage_tile, auto& in_lds_window, auto /*stage*/) {
+                             cast_lds_tile(stage_tile, in_lds_window);
+                         });
     }
 };
 
