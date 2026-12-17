@@ -7467,6 +7467,13 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                 pendingWait->streamKey = _rocblaslt_handle::streamKey(prob.stream);
                 pendingWait->kernels.push_back(
                     solution->generateCommWaitCall(data->problem, skInputs));
+                auto const& wait = pendingWait->kernels.back();
+                if(adapter->initKernel(wait.kernelName, wait.codeObjectFile, wait.isHelperKernel)
+                   != hipSuccess)
+                {
+                    log_error(__func__, "the deferred all-to-all's wait kernel is not loaded");
+                    return rocblaslt_status_not_supported;
+                }
             }
 
             // Remove this after supports getting comgr buffers from hip.
