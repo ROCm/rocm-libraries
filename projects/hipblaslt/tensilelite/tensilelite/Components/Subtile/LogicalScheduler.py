@@ -9503,12 +9503,14 @@ class LogicalScheduler:
     def _checkDtvLdsReads(self, regions, paths):
         """B and the scales share vmcnt with the A loads, so their waits have to count them."""
         from .ScheduleChecks import checkMainLoopLdsReads
+        from ...KernelWriterModules import subtileNeedsBarrier
+        needsBarrier = subtileNeedsBarrier(self._kernel)
         mains = [(f"MAINLOOP_C{c}", regions[f"MAINLOOP_C{c}"]) for c in range(self.unroll_factor)]
-        if not checkMainLoopLdsReads(mains, self._mainLoopOrigins):
+        if not checkMainLoopLdsReads(mains, self._mainLoopOrigins, needsBarrier=needsBarrier):
             raise RuntimeError("the main-loop LDS read check found no tagged read")
         for path in paths:
             if not path[0][0].startswith("PRELOOP"):
-                checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1)
+                checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1, needsBarrier=needsBarrier)
 
     @staticmethod
     def _isExitBody(label) -> bool:

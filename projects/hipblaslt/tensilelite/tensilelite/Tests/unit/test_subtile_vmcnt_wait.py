@@ -552,12 +552,18 @@ def test_a_producer_in_the_same_body_is_counted_up_to_the_wait():
     assert assigned[("MAINLOOP_C0", 3)] == 1
 
 
-def test_the_count_is_clamped_to_the_six_bit_counter():
-    bodies = {"MAINLOOP_C0": [*tileLoads(tile(0, 0)), *[ldsLoad() for _ in range(70)], dtvWait(),
+def test_the_count_at_the_six_bit_limit_is_kept():
+    bodies = {"MAINLOOP_C0": [*tileLoads(tile(0, 0)), *[ldsLoad() for _ in range(63)], dtvWait(),
                               mfma(tile(0, 0))]}
     assigned = counts(resolve(bodies, {"MAINLOOP_C0": []}))
-    assert assigned[("MAINLOOP_C0", 72)] == MAX_VMCNT == 63
-    assert modelCounts(bodies, [["MAINLOOP_C0"]])[("MAINLOOP_C0", 72)] == MAX_VMCNT
+    assert assigned[("MAINLOOP_C0", 65)] == MAX_VMCNT == 63
+
+
+def test_a_count_beyond_the_six_bit_counter_is_refused_not_clamped():
+    bodies = {"MAINLOOP_C0": [*tileLoads(tile(0, 0)), *[ldsLoad() for _ in range(70)], dtvWait(),
+                              mfma(tile(0, 0))]}
+    with pytest.raises(UnschedulableKernelError, match=r"MAINLOOP_C0\[72\].*70 loads in flight.*limit of 63"):
+        resolve(bodies, {"MAINLOOP_C0": []})
 
 
 def test_the_wait_covers_the_registers_of_every_mfma_up_to_the_next_tagged_wait():

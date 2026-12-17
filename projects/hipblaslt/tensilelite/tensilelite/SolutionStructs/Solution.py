@@ -1249,8 +1249,8 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
     """Why a subtile solution cannot load A directly into VGPRs (DirectToVgprA), or None.
 
     Only the subset the emitters implement is accepted: pre-shuffled MXFP8 A on gfx950, TN, MI 16x16x128,
-    DepthU 256 as a single DepthU per K iteration, PrefetchGlobalRead of 1, 2 or 3, PrefetchLocalRead of 1, one
-    even-width MIWaveTile[0] with a power-of-two number of M waves and none along N, a K tail of whole
+    DepthU 256, 512 or 1024 as a single DepthU per K iteration, PrefetchGlobalRead of 1, 2 or 3, PrefetchLocalRead
+    of 1, any MIWaveTile[0] with a power-of-two number of M waves and none along N, a K tail of whole
     128-K windows, and static-grid StreamK or persistent data-parallel kernels (which resolve GlobalSplitU
     to 0 themselves), but no LocalSplitU, GlobalSplitU, dynamic or hybrid work assignment. B and the
     scales never load directly into VGPRs. Everything else is refused with its own reason rather than
@@ -1258,6 +1258,13 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
 
     The number of partitions is chosen by the kernel writer from the register budget, so it cannot be
     refused here: the subtile scheduler must pin a single partition when DirectToVgprA is set.
+
+    MIWaveTile[0] was once required to be even because the first version targeted even tile counts, where
+    two 16-row tiles share a scale dword and a wave owns a contiguous run of row blocks. Odd counts are safe
+    now: with several M waves the "modtile" scale scheme moves the wave's last tile to a mod row block, and
+    SubtileDTVEmit.initDtvOffsets follows that ownership in the A offsets; a single wave along M owns the
+    first row blocks and needs no scheme. The dual-period schedule, the only other source of odd-tile
+    pairing, is refused earlier.
     """
     pt = state["ProblemType"]
     if state["DirectToVgprB"]:
@@ -1272,8 +1279,8 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
         return "UseSubtileImpl=1 DirectToVgprA requires SwizzleTensorA (A is loaded as the pre-shuffled MFMA operand image)"
     if (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstK"]) != (16, 16, 128):
         return "UseSubtileImpl=1 DirectToVgprA requires the 16x16x128 matrix instruction"
-    if state["DepthU"] != 256:
-        return "UseSubtileImpl=1 DirectToVgprA requires DepthU 256"
+    if state["DepthU"] not in (256, 512, 1024):
+        return "UseSubtileImpl=1 DirectToVgprA requires DepthU 256, 512 or 1024"
     if multiDU:
         return "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration (no multi-DU)"
     if state["PrefetchGlobalRead"] not in (1, 2, 3):
@@ -1286,8 +1293,6 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
         return "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
     if state["MIWaveGroup"][1] != 1:
         return "UseSubtileImpl=1 DirectToVgprA requires MIWaveGroup[1] == 1 (no waves along N)"
-    if state["MIWaveTile"][0] % 2 != 0:
-        return "UseSubtileImpl=1 DirectToVgprA requires an even MIWaveTile[0]"
     waveM = state["MIWaveGroup"][0]
     if waveM & (waveM - 1) != 0:
         return "UseSubtileImpl=1 DirectToVgprA requires a power-of-two number of waves along M"

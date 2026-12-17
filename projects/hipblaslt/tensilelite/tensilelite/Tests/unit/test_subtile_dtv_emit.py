@@ -19,7 +19,8 @@ from tensilelite.Components.Subtile.LogicalScheduler import (
 )
 from tensilelite.Components.Subtile.InstructionEmitter import InstructionEmitter
 from tensilelite.Components.Subtile.SubtileDTVEmit import (
-    DtvAOffsets, dtvLoadImmediates, dtvLoadsPerDepthU, dtvLoadsPerTile, emitDtvLoads, initDtvOffsets,
+    DtvAOffsets, allocDtvOffsetRegs, deallocDtvOffsetRegs, dtvLoadOffsets, dtvLoadsPerDepthU, dtvLoadsPerTile,
+    dtvSoffsetBytes, emitDtvLoads, initDtvOffsets,
 )
 
 pytestmark = pytest.mark.unit
@@ -32,19 +33,35 @@ def test_fp8_tile_is_two_wave_loads():
     assert dtvLoadsPerTile(MMA_TILE_BYTES, WAVEFRONT) == 2
 
 
-def test_load_immediates_step_by_half_tile_then_k_window():
-    assert dtvLoadImmediates(0, MMA_TILE_BYTES, WAVEFRONT) == [0, 1024]
-    assert dtvLoadImmediates(1, MMA_TILE_BYTES, WAVEFRONT) == [2048, 3072]
+def test_load_offsets_step_by_half_tile_then_k_window():
+    assert dtvLoadOffsets(0, MMA_TILE_BYTES, WAVEFRONT) == [(0, 0), (0, 1024)]
+    assert dtvLoadOffsets(1, MMA_TILE_BYTES, WAVEFRONT) == [(0, 2048), (0, 3072)]
 
 
-def test_load_immediate_beyond_the_encoding_is_refused():
-    with pytest.raises(AssertionError, match="immediate"):
-        dtvLoadImmediates(2, MMA_TILE_BYTES, WAVEFRONT)
+def test_load_offsets_beyond_the_immediate_move_the_multiple_of_4096_to_soffset():
+    got = {window: dtvLoadOffsets(window, MMA_TILE_BYTES, WAVEFRONT) for window in range(2, 8)}
+    assert got == {
+        2: [(4096, 0), (4096, 1024)], 3: [(4096, 2048), (4096, 3072)],
+        4: [(8192, 0), (8192, 1024)], 5: [(8192, 2048), (8192, 3072)],
+        6: [(12288, 0), (12288, 1024)], 7: [(12288, 2048), (12288, 3072)]}
+
+
+@pytest.mark.parametrize("window", range(8))
+def test_load_offsets_recombine_to_the_byte_offset(window):
+    for half, (soffset, offset12) in enumerate(dtvLoadOffsets(window, MMA_TILE_BYTES, WAVEFRONT)):
+        assert soffset % 4096 == 0 and 0 <= offset12 <= 4095
+        assert soffset + offset12 == window * MMA_TILE_BYTES + half * 1024
+
+
+@pytest.mark.parametrize("numWindows, expected", [(2, []), (4, [4096]), (8, [4096, 8192, 12288])])
+def test_soffset_values_per_depthu(numWindows, expected):
+    assert dtvSoffsetBytes(numWindows, MMA_TILE_BYTES, WAVEFRONT) == expected
 
 
 class _Pool:
     def __init__(self, first):
         self.next = first
+        self.checkedIn = []
 
     def checkOut(self, size=1, **kwargs):
         reg = self.next
@@ -52,16 +69,27 @@ class _Pool:
         return reg
 
     def checkIn(self, reg):
-        pass
+        self.checkedIn.append(reg)
 
 
-def _init(numWavesM=2, numTiles=2):
-    writer = SimpleNamespace(vgprPool=_Pool(40), sgprPool=_Pool(60))
+def _writer(modTile=None):
+    states = SimpleNamespace(modTileGlobalReadDims=set(), regCaps={"MaxSgpr": 102},
+                             kernel={"MIWaveGroup": [1, 1], "MIWaveTile": [1, 1]},
+                             oddScaleScheme=(None, None))
+    if modTile:
+        waves, tiles = modTile
+        states.oddScaleScheme = ("modtile", None)
+        states.kernel = {"MIWaveGroup": [waves, 1], "MIWaveTile": [tiles, 1]}
+    return SimpleNamespace(vgprPool=_Pool(40), sgprPool=_Pool(60), states=states, db={"AssertOnSgprOverflow": False})
+
+
+def _init(numWavesM=2, numTiles=2, soffsets=None, writer=None):
+    writer = writer or _writer()
     tileInfo = SimpleNamespace(mmaTileShape=[16, 128], localMMATileGrid=[numTiles, 2])
-    regs = DtvAOffsets(voffsets=[10 + t for t in range(numTiles)])
+    regs = DtvAOffsets(voffsets=[10 + t for t in range(numTiles)], soffsets=soffsets or {})
     kernel = {"WavefrontSize": WAVEFRONT, "MIWaveGroup": [numWavesM, 1]}
     module = initDtvOffsets(writer, kernel, tileInfo, regs)
-    return [str(inst) for inst in module.flatitems()]
+    return [str(inst).strip() for inst in module.flatitems()]
 
 
 def test_init_gives_every_tile_its_own_vgpr_offset():
@@ -82,12 +110,103 @@ def test_init_masks_the_wave_id_so_the_wave_count_must_be_a_power_of_two():
         _init(numWavesM=3)
 
 
+def test_init_of_a_single_wave_along_m_has_no_wave_id_arithmetic():
+    lines = _init(numWavesM=1, numTiles=3)
+    assert not any("wave id" in line or "wave position" in line or "first tile row block" in line
+                   for line in lines)
+    # The row block of a tile is the tile itself, not a per-tile add of a wave row.
+    assert not any("row block of tile" in line for line in lines)
+    for voffset, tile in ((10, 0), (11, 1), (12, 2)):
+        assert any(re.match(r"v_mul_lo_u32 v%u, s\d+, %u " % (voffset, tile), line) for line in lines)
+
+
+def test_init_of_several_waves_keeps_the_wave_id_arithmetic():
+    lines = _init(numWavesM=4)
+    assert any(line.startswith("v_lshrrev_b32") for line in lines)
+    assert any("v_and_b32" in line and ", 0x3, " in line for line in lines)
+
+
+def test_init_sets_each_soffset_constant_once():
+    lines = _init(soffsets={4096: 70, 8192: 71})
+    movs = [line.split("//")[0].split() for line in lines if line.startswith("s_mov_b32")]
+    assert movs == [["s_mov_b32", "s70,", "0x1000"], ["s_mov_b32", "s71,", "0x2000"]]
+    assert not [line for line in _init() if line.startswith("s_mov_b32")]
+
+
+def test_init_under_the_modtile_ownership_places_the_mod_tile_after_the_pair_parts():
+    # 3 tiles on 2 waves: wave w owns tiles 2w, 2w + 1 and the mod tile at row block 2 * 2 + w.
+    writer = _writer(modTile=(2, 3))
+    lines = _init(numWavesM=2, numTiles=3, writer=writer)
+    assert writer.states.modTileGlobalReadDims == {0}
+    assert any(line.startswith("v_add_u32 v12, vcc_lo, 4, v") and "row block of the mod tile" in line
+               for line in lines)
+    # The pair part starts at w * (n - 1) = w * 2, and the mod tile row block is scaled in place.
+    assert any(line.startswith("v_mul_lo_u32 v40, 2, v40") for line in lines)
+    assert any(line.startswith("v_mul_lo_u32 v12, s60, v12") for line in lines)
+
+
+def test_init_without_a_modtile_scheme_leaves_the_global_read_dims_alone():
+    writer = _writer()
+    _init(numWavesM=2, numTiles=3, writer=writer)
+    assert writer.states.modTileGlobalReadDims == set()
+
+
+def _allocWriter():
+    writer = _writer()
+    writer.stopOnOverflowedResources = lambda kernel: None
+    writer._reportTmpSgprOverflow = lambda num, tag: None
+    return writer
+
+
+def _alloc(depthU, writer=None):
+    writer = writer or _allocWriter()
+    tileInfo = SimpleNamespace(mmaTileShape=[16, 128], bpe=1, localMMATileGrid=[2, 2])
+    kernel = {"DepthU": depthU, "MatrixInstK": 128, "WavefrontSize": WAVEFRONT}
+    return writer, allocDtvOffsetRegs(writer, kernel, tileInfo)
+
+
+def test_alloc_takes_a_sgpr_per_distinct_soffset():
+    _, regs = _alloc(256)
+    assert regs.soffsets == {} and len(regs.voffsets) == 2
+    _, regs = _alloc(512)
+    assert list(regs.soffsets) == [4096]
+    _, regs = _alloc(1024)
+    assert list(regs.soffsets) == [4096, 8192, 12288]
+    assert len(set(regs.soffsets.values())) == 3
+
+
+def test_dealloc_checks_in_the_vgprs_and_the_soffset_sgprs():
+    writer, regs = _alloc(1024)
+    deallocDtvOffsetRegs(writer, regs)
+    assert writer.vgprPool.checkedIn == regs.voffsets
+    assert writer.sgprPool.checkedIn == list(regs.soffsets.values())
+
+
+def test_soffset_sgpr_past_the_cap_is_reported_and_stops_the_kernel():
+    writer = _allocWriter()
+    writer.states.regCaps["MaxSgpr"] = 61
+    reported, stopped = [], []
+    writer._reportTmpSgprOverflow = lambda num, tag: reported.append(tag)
+    writer.stopOnOverflowedResources = lambda kernel: stopped.append(kernel)
+    _alloc(1024, writer)
+    assert reported == ["allocDtvOffsetRegs_soffset8192", "allocDtvOffsetRegs_soffset12288"]
+    assert len(stopped) == 2
+
+
+def test_soffset_sgpr_overflow_raises_under_the_assert_debug_flag():
+    writer = _allocWriter()
+    writer.states.regCaps["MaxSgpr"] = 60
+    writer.db = {"AssertOnSgprOverflow": True}
+    with pytest.raises(RuntimeError, match="soffset SGPR overflow"):
+        _alloc(512, writer)
+
+
 def _tileInfo():
     return SimpleNamespace(mmaTileShape=[16, 128], bpe=1)
 
 
-def _loads(tileId, subIterK):
-    regs = DtvAOffsets(voffsets=[5, 6])
+def _loads(tileId, subIterK, soffsets=None):
+    regs = DtvAOffsets(voffsets=[5, 6], soffsets=soffsets or {})
     dstTile = SimpleNamespace(regList=SimpleNamespace(indices=list(range(20, 28))))
     kernel = {"WavefrontSize": WAVEFRONT, "NonTemporalA": 0}
     module = emitDtvLoads(kernel, _tileInfo(), regs, tileId, subIterK, dstTile)
@@ -104,9 +223,17 @@ def test_first_tile_loads_fill_the_operand_registers(gfx950_rocisa):
 
 
 def test_later_tile_uses_its_own_voffset_and_the_k_window_immediate(gfx950_rocisa):
-    # No soffset: the range check must see the tile step.
+    # The tile step stays in the vgpr offset; soffset is zero while the window fits the immediate.
     got = [_LOAD_RE.match(line).groups() for line in _loads(1, 1)]
     assert got == [("20", "23", "6", "0", "2048"), ("24", "27", "6", "0", "3072")]
+
+
+def test_window_beyond_the_immediate_loads_through_its_soffset_sgpr(gfx950_rocisa):
+    soffsets = {4096: 70, 8192: 71}
+    got = [_LOAD_RE.match(line).groups() for line in _loads(1, 3, soffsets)]
+    assert got == [("20", "23", "6", "s70", "2048"), ("24", "27", "6", "s70", "3072")]
+    got = [_LOAD_RE.match(line).groups() for line in _loads(0, 4, soffsets)]
+    assert got == [("20", "23", "5", "s71", "0"), ("24", "27", "5", "s71", "1024")]
 
 
 def test_operand_tile_must_match_the_load_count():
@@ -242,6 +369,60 @@ def test_pgr2_mfma_gap_check_rejects_a_load_too_close_to_the_last_read(monkeypat
     monkeypatch.setattr(scheduler_module, "DTV_MIN_MFMA_GAP", 1000)
     with pytest.raises(UnschedulableKernelError, match="MFMAs after its last read"):
         scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
+
+
+# ---- DepthU above 256: more K windows per DepthU, one operand set per window and prefetched DepthU ----
+
+def _deepScheduler(pgr, numSubIterK):
+    scheduler = LogicalScheduler(_config(
+        pgr=pgr, numSubIterK=numSubIterK, grB=_grans(2, numSubIterK),
+        grSA=_grans(1, numSubIterK), grSB=_grans(1, numSubIterK)))
+    scheduler.build()
+    scheduler.build_preloop()
+    scheduler.build_nll()
+    return scheduler
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+@pytest.mark.parametrize("numSubIterK", [2, 4, 8])
+def test_operand_sets_and_unroll_follow_the_k_windows(pgr, numSubIterK):
+    scheduler = _deepScheduler(pgr, numSubIterK)
+    numTilesM = 2
+    assert scheduler.config._num_operand_sets("A") == (pgr + 1) * numSubIterK
+    # The A tiles alone close the period: pgr + 1 DepthUs, however many windows each has.
+    assert scheduler.unroll_factor == pgr + 1
+    assert scheduler.tile_peaks["A"] == (pgr + 1) * numSubIterK * numTilesM
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+@pytest.mark.parametrize("numSubIterK", [2, 4, 8])
+def test_every_window_of_a_depthu_is_loaded_once_into_a_set_no_read_shares(pgr, numSubIterK):
+    scheduler = _deepScheduler(pgr, numSubIterK)
+    slots = _slots(scheduler)
+    grs = [gr for slot in slots for gr in slot.grs if gr.tensor == "A"]
+    cells = [(tile, window) for gr in grs
+             for tile in range(gr.tiles.tileId_start, gr.tiles.tileId_end)
+             for window in range(gr.tiles.subIterK_start, gr.tiles.subIterK_end)]
+    assert sorted(cells) == [(tile, window) for tile in range(2) for window in range(numSubIterK)]
+    for unrollIter in range(scheduler.unroll_factor):
+        read = _tile_set(slot.mfma.vgpr_tile_maps["A"][unrollIter] for slot in slots)
+        written = _tile_set(gr.vgpr_tile_map[unrollIter] for gr in grs)
+        ahead = _tile_set(slot.mfma.vgpr_tile_maps["A"][(unrollIter + pgr) % scheduler.unroll_factor]
+                          for slot in slots)
+        assert len(read) == numSubIterK * 2
+        assert not read & written
+        assert written == ahead
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+@pytest.mark.parametrize("numSubIterK", [4, 8])
+def test_deeper_depthu_has_one_tagged_wait_per_a_mfma_slot_and_passes_the_live_operand_checks(pgr, numSubIterK):
+    scheduler = _deepScheduler(pgr, numSubIterK)
+    for emitted in (scheduler._emitted, scheduler._nll_emitted):
+        for slot in emitted[0]:
+            assert len([em for em in slot if em.opType == "wait_gr" and em.source.dtvA]) == 1
+    scheduler._check_dtv_loads_avoid_live_operands()
+    scheduler._check_dtv_mfma_gap("A", _slots(scheduler))
 
 
 def _du_tiles(scheduler, mt):
@@ -418,6 +599,20 @@ def _tailScheduler(pgr=1):
                          "ProblemType": {"DataTypeA": SimpleNamespace(isBFloat16=lambda: False)}}
     scheduler.build_tailloop_pgr0()
     return scheduler
+
+
+@pytest.mark.parametrize("pgr", [1, 3])
+@pytest.mark.parametrize("numSubIterK", [4, 8])
+def test_deeper_depthu_tail_runs_every_window_but_the_last_in_the_main_tiles(pgr, numSubIterK):
+    scheduler = _deepScheduler(pgr, numSubIterK)
+    scheduler._kernel = {"MatrixInstK": 128, "enableTDMA": False, "enableTDMB": False,
+                         "ProblemType": {"DataTypeA": SimpleNamespace(isBFloat16=lambda: False)}}
+    scheduler.build_tailloop_pgr0()
+    assert scheduler._flat_tail_peaks["A"] == 0
+    grs = _tailGrs(scheduler, "A")
+    assert [gr.tiles.subIterK_start for gr in grs] == list(range(numSubIterK - 1))
+    mfmas = [em.source for em in _tailOps(scheduler) if em.opType == "mfma"]
+    assert [m.subIterK for m in mfmas] == list(range(numSubIterK - 1))
 
 
 def _tailOps(scheduler):

@@ -877,7 +877,7 @@ class TileInfo:
 
   def allocOffsetRegisters(self, writer, kernel):
     if self.isDirectToVgpr:
-      self.dtvOffsets = allocDtvOffsetRegs(writer, self)
+      self.dtvOffsets = allocDtvOffsetRegs(writer, kernel, self)
     # A direct-to-VGPR operand bypasses LDS, so it needs no LDS-path GR/LR offsets.
     if self.gr is not None and not self.isDirectToVgpr:
       self.gr.allocOffsetRegisters(self, writer, kernel)

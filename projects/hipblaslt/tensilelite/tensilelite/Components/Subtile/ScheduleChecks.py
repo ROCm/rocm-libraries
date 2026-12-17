@@ -308,7 +308,7 @@ def checkMainLoopLdsOverwrites(bodies, origins):
     return checked
 
 
-def checkMainLoopLdsReads(bodies, origins, repeats=2):
+def checkMainLoopLdsReads(bodies, origins, repeats=2, needsBarrier=True):
     """Raise unless every main-loop A/B read of LDS the loop's own
     direct-to-LDS loads fill comes after those loads have landed.
 
@@ -319,6 +319,8 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
     so every wave's copy has landed. Loads retire in order. Reads of the
     MTs the preloop loads are not checked, nor are scales. An exit path
     is checked by passing its bodies in run order with ``repeats=1``.
+    A single-wave workgroup (needsBarrier False) emits no s_barrier, and its
+    own wait is all that orders its read behind its load.
 
     Returns the number of reads checked.
     """
@@ -341,7 +343,7 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
                     later += _issuedCounts(inst)[1] or 0
             elif _isBarrier(inst):
                 return True
-        return False
+        return retired and not needsBarrier
 
     for at, (_inst, o) in enumerate(seq):
         if not (o and o[0] == "lr" and o[2] >= firstLoaded):

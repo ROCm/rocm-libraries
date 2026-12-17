@@ -10,6 +10,7 @@ RuntimeError that getSourceFileString turns into a per-kernel error code.
 """
 
 import copy
+import re
 import shutil
 from types import SimpleNamespace
 
@@ -182,3 +183,34 @@ def test_direct_to_vgpr_a_k_tail_that_does_not_fit_is_dropped(restoreGlobals, mo
     assert _codegenResult(**_dtvaKwargs(128, PrefetchGlobalRead=pgr)).err == 0
     _inflateTailPeaks(monkeypatch)
     assert _codegenResult(**_dtvaKwargs(128, PrefetchGlobalRead=pgr)).err == -2
+
+
+def _deepDepthUKwargs(mi, workGroup, depthU, pgr):
+    return dict(
+        mi=mi, workGroup=workGroup, problemTypeExtra={"SwizzleTensorA": True},
+        paramsExtra={"DirectToLds": 1, "DirectToVgprA": True, "DepthU": depthU, "PrefetchGlobalRead": pgr,
+                     "AssertSummationElementMultiple": 128, "AssertFree0ElementMultiple": 16})
+
+
+_MT64X32 = ([16, 16, 128, 1, 1, 2, 2, 2, 1], [32, 4, 1])
+_MT16X32 = ([16, 16, 128, 1, 1, 1, 2, 1, 1], [16, 4, 1])
+
+
+@pytest.mark.parametrize("tile, depthU, pgr, reason", [
+    pytest.param(_MT64X32, 1024, 1, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="du1024-registers"),
+    pytest.param(_MT64X32, 512, 3, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="du512-pgr3-registers"),
+    pytest.param(_MT16X32, 512, 3, r"MAINLOOP_C0\[\d+\]: a direct-to-vgpr A wait must leave \d+ loads in flight, "
+                 r"above the vmcnt limit of 63", id="vmcnt-limit"),
+    pytest.param(_MT16X32, 512, 1, r"direct-to-vgpr tail: TAILLOOP: an A load into v\d+ issues \d+ MFMAs after "
+                 r"the last one reading it, below 4", id="tail-reuse-gap"),
+])
+def test_direct_to_vgpr_a_combination_that_does_not_fit_is_dropped_with_its_reason(
+        restoreGlobals, capsys, tile, depthU, pgr, reason):
+    capsys.readouterr()
+    assert _codegenResult(**_deepDepthUKwargs(*tile, depthU, pgr)).err == -2
+    assert re.search(r"Failed to generate assembly source code for .*: " + reason, capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("depthU, pgr", [(512, 1), (512, 2)])
+def test_direct_to_vgpr_a_deeper_depthu_that_fits_is_generated(restoreGlobals, depthU, pgr):
+    assert _codegenResult(**_deepDepthUKwargs(*_MT64X32, depthU, pgr)).err == 0

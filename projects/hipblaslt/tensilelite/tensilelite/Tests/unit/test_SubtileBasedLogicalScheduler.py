@@ -6432,6 +6432,23 @@ class TestMainLoopLdsReads:
         with pytest.raises(RuntimeError, match="before an s_waitcnt retires it and an s_barrier"):
             self._check(c0, [c1[0], c1[2]])
 
+    def test_a_single_wave_needs_no_barrier_behind_the_retiring_wait(self):
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsReads
+        c0, c1 = self._published(SWaitCnt(vlcnt=0))
+        bodies, origins = self._loop(c0, [c1[0], c1[2]])
+        assert checkMainLoopLdsReads(bodies, origins, needsBarrier=False) == 2
+        with pytest.raises(RuntimeError, match="before an s_waitcnt retires it and an s_barrier"):
+            checkMainLoopLdsReads(bodies, origins, needsBarrier=True)
+
+    def test_a_single_wave_still_needs_the_wait_to_retire_the_load(self):
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsReads
+        c0, c1 = self._published(SWaitCnt(vlcnt=1))
+        bodies, origins = self._loop(c0, [c1[0], c1[2]])
+        with pytest.raises(RuntimeError, match="before an s_waitcnt retires it"):
+            checkMainLoopLdsReads(bodies, origins, needsBarrier=False)
+
     def test_vmcnt_retires_only_loads_older_than_the_count(self):
         from rocisa.instruction import SWaitCnt
         with pytest.raises(RuntimeError, match="before an s_waitcnt retires it"):

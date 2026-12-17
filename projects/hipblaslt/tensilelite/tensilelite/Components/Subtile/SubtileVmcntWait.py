@@ -25,9 +25,10 @@ from typing import Collection, Dict, List, Tuple
 
 from rocisa.code import Label
 from .InstructionPredicates import _bodyLeaves, _isBufferLoad, _isMfma, _isWaitCnt
+from .LogicalScheduler import UnschedulableKernelError
 from .SubtileLgkmWait import _vgprIndices
 
-# vmcnt has six bits; vmcnt(63) never stalls on fewer than 64 ops, which no wave can have in flight.
+# vmcnt has six bits, so a wait can leave at most 63 loads in flight.
 MAX_VMCNT = 63
 
 _REGION_NAME = re.compile(r"^(PRELOOP|MAINLOOP_C\d+|NGLLFirst_C\d+|NGLL_C\d+|NLL_C\d+)$")
@@ -240,7 +241,12 @@ def assignExactDtvWaits(bodies: Dict[str, list], predecessors: Dict[str, List[st
         raise RuntimeError(f"{where}: no MFMA reads A behind the direct-to-vgpr wait")
       fewest = _fewestBehindProducers(bodies, predecessors, name, position, registers, None, 0,
                                       len(predecessors), where)
-      count = min(fewest, MAX_VMCNT)
+      if fewest > MAX_VMCNT:
+        # Clamping would silently shorten the prefetch distance the schedule was built for.
+        raise UnschedulableKernelError(
+            f"{where}: a direct-to-vgpr A wait must leave {fewest} loads in flight, "
+            f"above the vmcnt limit of {MAX_VMCNT}")
+      count = fewest
       inst.vlcnt = count
       inst.comment = f"Wait GR (direct-to-vgpr A): {count} loads may stay in flight"
       assigned.append((name, position, count))

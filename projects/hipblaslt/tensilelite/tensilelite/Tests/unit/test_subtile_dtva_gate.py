@@ -19,14 +19,13 @@ _MXFP8 = "UseSubtileImpl=1 DirectToVgprA requires MXFP8"
 _TN = "UseSubtileImpl=1 DirectToVgprA requires a TN layout"
 _SWIZZLE = "UseSubtileImpl=1 DirectToVgprA requires SwizzleTensorA"
 _MI = "UseSubtileImpl=1 DirectToVgprA requires the 16x16x128 matrix instruction"
-_DU256 = "UseSubtileImpl=1 DirectToVgprA requires DepthU 256"
+_DEPTHU = "UseSubtileImpl=1 DirectToVgprA requires DepthU 256, 512 or 1024"
 _MULTI_DU = "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration"
 _PGR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1, 2 or 3"
 _PLR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1"
 _DUAL_PERIOD = "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
 _PAP = "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
 _WAVES_N = "UseSubtileImpl=1 DirectToVgprA requires MIWaveGroup[1] == 1"
-_EVEN_TILE = "UseSubtileImpl=1 DirectToVgprA requires an even MIWaveTile[0]"
 _POW2_WAVES = "UseSubtileImpl=1 DirectToVgprA requires a power-of-two number of waves along M"
 _DYNAMIC_SK = "UseSubtileImpl=1 DirectToVgprA supports only the static-grid StreamK (StreamK 3)"
 _LSU = "UseSubtileImpl=1 DirectToVgprA is not supported with LocalSplitU>1"
@@ -68,8 +67,10 @@ _REFUSALS = {
     "nt-b": (dict(ProblemType=_problemType(TransposeB=True)), _TN),
     "no-swizzle": (dict(ProblemType=_problemType(SwizzleTensorA=False)), _SWIZZLE),
     "mi-32x32": (dict(MatrixInstM=32, MatrixInstN=32, MatrixInstK=64), _MI),
-    "depthu-128": (dict(DepthU=128), _DU256),
-    "depthu-512": (dict(DepthU=512), _DU256),
+    "depthu-64": (dict(DepthU=64), _DEPTHU),
+    "depthu-128": (dict(DepthU=128), _DEPTHU),
+    "depthu-768": (dict(DepthU=768), _DEPTHU),
+    "depthu-2048": (dict(DepthU=2048), _DEPTHU),
     "multi-du": (dict(multiDU=True), _MULTI_DU),
     "pgr-0": (dict(PrefetchGlobalRead=0), _PGR),
     "pgr-4": (dict(PrefetchGlobalRead=4), _PGR),
@@ -79,8 +80,6 @@ _REFUSALS = {
     "pap": (dict(PrefetchAcrossPersistent=1), _PAP),
     "pap-derived": (dict(_PrefetchAcrossPersistentEnabled=True), _PAP),
     "waves-n": (dict(MIWaveGroup=[2, 2]), _WAVES_N),
-    "odd-tile": (dict(MIWaveTile=[3, 2]), _EVEN_TILE),
-    "one-tile": (dict(MIWaveTile=[1, 2]), _EVEN_TILE),
     "waves-m-3": (dict(MIWaveGroup=[3, 1]), _POW2_WAVES),
     "streamk-dynamic": (dict(StreamK=4), _DYNAMIC_SK),
     "streamk-hybrid": (dict(StreamK=5), _DYNAMIC_SK),
@@ -104,10 +103,26 @@ def test_accepted_configuration():
     assert _refusal() is None
 
 
+@pytest.mark.parametrize("depthU", [256, 512, 1024])
+def test_depthu_256_512_and_1024_are_accepted(depthU):
+    assert _refusal(DepthU=depthU) is None
+
+
+def test_depthu_128_is_only_the_dual_period_schedule_which_is_refused():
+    # Non-dual-period MXFP8 needs DepthU % 256 == 0, so 128 is reachable only as the dual-period schedule.
+    assert _refusal(DepthU=128).startswith(_DEPTHU)
+    assert _refusal(DepthU=128, dualPeriod=True).startswith(_DEPTHU)
+
+
 @pytest.mark.parametrize("waveM", [1, 2, 4])
-@pytest.mark.parametrize("tileM", [2, 4])
-def test_even_tiles_and_power_of_two_waves_are_accepted(waveM, tileM):
+@pytest.mark.parametrize("tileM", [1, 2, 3, 4, 5])
+def test_any_tile_count_and_power_of_two_waves_are_accepted(waveM, tileM):
     assert _refusal(MIWaveGroup=[waveM, 1], MIWaveTile=[tileM, 2]) is None
+
+
+@pytest.mark.parametrize("tileM", [1, 2, 3, 5])
+def test_the_dual_period_schedule_is_refused_whatever_the_tile_count(tileM):
+    assert _refusal(dualPeriod=True, MIWaveTile=[tileM, 2]).startswith(_DUAL_PERIOD)
 
 
 def test_e5m2_is_accepted():
@@ -143,14 +158,13 @@ def test_reasons_are_reported_in_a_fixed_order():
         (_MXFP8, dict(ProblemType=_problemType(TransposeA=False))),
         (_TN, dict(ProblemType=_problemType())),
         (_MI, dict(MatrixInstK=128)),
-        (_DU256, dict(DepthU=256)),
+        (_DEPTHU, dict(DepthU=256)),
         (_MULTI_DU, dict(multiDU=False)),
         (_PGR, dict(PrefetchGlobalRead=1)),
         (_PLR, dict(PrefetchLocalRead=1)),
         (_DUAL_PERIOD, dict(dualPeriod=False)),
         (_PAP, dict(PrefetchAcrossPersistent=0)),
         (_WAVES_N, dict(MIWaveGroup=[3, 1])),
-        (_EVEN_TILE, dict(MIWaveTile=[2, 2])),
         (_POW2_WAVES, dict(MIWaveGroup=[2, 1])),
         (_LSU, dict(LocalSplitU=1)),
         # A persistent kernel resolves GlobalSplitU to 0 itself, so it skips the GlobalSplitU reason.
@@ -168,7 +182,7 @@ def dtvaParams(gfx950_iim, scale2D=False, **over):
     """Parameters of the accepted configuration: MT64x32x256 pre-shuffled MXFP8, PGR 1, PLR 1, no K tail by default."""
     over = dict(dict(PrefetchGlobalRead=1, PrefetchLocalRead=1, AssertSummationElementMultiple=256,
                      DirectToVgprA=True, GlobalReadVectorWidthA=16, LocalReadVectorWidth=32), **over)
-    params = make_params(gfx950_iim, over.pop("mi", _M1_MI), 256, **over)
+    params = make_params(gfx950_iim, over.pop("mi", _M1_MI), over.pop("depthU", 256), **over)
     params["ProblemType"]["SwizzleTensorA"] = True
     if "TileProcessingStrategy" in params:
         # The legacy StreamK key would conflict with the explicit strategy.
@@ -234,8 +248,7 @@ _SOLUTION_REFUSALS = {
     "dtvb": (dict(DirectToVgprB=True), _DTVB),
     "plr-0": (dict(PrefetchLocalRead=0), _PLR),
     "waves-n": (dict(mi=[16, 16, 128, 1, 1, 2, 2, 2, 2]), _WAVES_N),
-    "odd-tile": (dict(mi=[16, 16, 128, 1, 1, 3, 2, 2, 1]), _EVEN_TILE),
-    "waves-m-1-tile-1": (dict(mi=[16, 16, 128, 1, 1, 1, 2, 2, 1]), _EVEN_TILE),
+    "depthu-128-is-dual-period": (dict(depthU=128, PrefetchGlobalRead=2, mi=[16, 16, 128, 1, 1, 3, 2, 2, 1]), _DEPTHU),
 }
 
 
@@ -245,6 +258,32 @@ def test_solution_refuses_with_the_reason(gp_gfx950, gfx950_iim, assembler, caps
     sol, out = _solve(gfx950_iim, assembler, capsys, **over)
     assert sol["Valid"] is False
     assert reason in out
+
+
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+@pytest.mark.parametrize("depthU, pgr", [(512, 1), (512, 2), (1024, 1)])
+def test_deeper_depthu_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, depthU, pgr):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, depthU=depthU, PrefetchGlobalRead=pgr,
+                      AssertSummationElementMultiple=128)
+    assert sol["Valid"], out
+    assert sol["DepthU"] == depthU
+    assert sol["DirectToVgprA"] is True
+    assert not sol["DirectToLdsA"]
+
+
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+@pytest.mark.parametrize("mi, macroTile", [
+    ([16, 16, 128, 1, 1, 1, 2, 1, 1], (16, 32)),
+    ([16, 16, 128, 1, 1, 3, 2, 1, 1], (48, 32)),
+    ([16, 16, 128, 1, 1, 3, 2, 2, 1], (96, 32)),
+    ([16, 16, 128, 1, 1, 5, 1, 1, 1], (80, 16)),
+], ids=["MIWT1x2", "MIWT3x2-1wave", "MIWT3x2-2waves", "MIWT5x1"])
+@pytest.mark.parametrize("pgr", [1, 3])
+def test_odd_and_single_tiles_along_m_are_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, mi, macroTile, pgr):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, mi=mi, PrefetchGlobalRead=pgr)
+    assert sol["Valid"], out
+    assert (sol["MacroTile0"], sol["MacroTile1"]) == macroTile
+    assert sol["DirectToVgprA"] is True
 
 
 @pytest.mark.parametrize("asem", [128, 256])
