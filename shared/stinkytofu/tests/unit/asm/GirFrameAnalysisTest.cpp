@@ -5,6 +5,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+
 #include "TestHelpers.hpp"
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
@@ -2497,10 +2502,10 @@ void buildBarrieredEnteredLoop(Function& function) {
 }
 }  // namespace
 
-// Observe hands the region on as Off does: after the import, the dump, the edge check and the
-// drop, no later pass can tell the function from one that never had a contract. Left on, the
-// contract already changes what the implicit-dependency pass makes of the barriers, so the
-// comparison is not vacuous.
+// Observe hands the region on as Off does: after the import, the dump, the edge check, the
+// coverage dump and the drop, no later pass can tell the function from one that never had a
+// contract. Left on, the contract already changes what the implicit-dependency pass makes of the
+// barriers, so the comparison is not vacuous.
 TEST(GirFrameAnalysisTest, ObserveHandsTheRegionOnAsOffDoes) {
     const std::string dumpPath = ::testing::TempDir() + "gir_frame_observe.gfd";
     std::remove(dumpPath.c_str());
@@ -2519,6 +2524,7 @@ TEST(GirFrameAnalysisTest, ObserveHandsTheRegionOnAsOffDoes) {
             pm.addPass(createGirFrameContractImportPass(module));
             pm.addPass(createGirFrameDumpPass(dumpPath));
             pm.addPass(createGirFrameEdgeCheckPass());
+            pm.addPass(createGirFrameCoverageDumpPass(dumpPath));
             if (drop) pm.addPass(createGirFrameContractDropPass());
         }
         pm.addPass(createStinkyBuildImplicitDependencyPass());
@@ -2549,6 +2555,49 @@ TEST(GirFrameAnalysisDeathTest, AnUndeclaredAnchorTransitionIsFatal) {
     StinkyAsmModule module("own_undeclared", {12, 5, 0}, options);
     EXPECT_DEATH(createGirFrameEdgeCheckPass(module)->run(function, context, analyses),
                  "does not declare: 1->1 \\(back edge\\)");
+}
+
+// The coverage dump only reads the frame analysis: it writes an uncovered cross-agent hazard
+// down, keeps every instruction, and records no fence coverage for a later pass to trust.
+TEST(GirFrameAnalysisTest, CoverageDumpStatesAnUncoveredHazardAndChangesNothing) {
+    Function function("coverage");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(entry, loop);
+    function.addEdge(loop, loop);
+    createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8)
+        ->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, true}}});
+    createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20)
+        ->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kEnteredLoopFrames);
+    const auto instructions = [&function] {
+        size_t count = 0;
+        for (BasicBlock& block : function) count += block.size();
+        return count;
+    };
+    const size_t before = instructions();
+
+    const std::string path = ::testing::TempDir() + "gir_frame_coverage_dump.gfd";
+    std::remove(path.c_str());
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirFrameCoverageDumpPass(path)->run(function, context, analyses);
+
+    std::ifstream dump(path);
+    const std::string text((std::istreambuf_iterator<char>(dump)),
+                           std::istreambuf_iterator<char>());
+    EXPECT_NE(text.find("coverage kind=RAW prod=0 cons=1 gap=1 storage=0 paths=1 unfenced=1 "
+                        "fences=-"),
+              std::string::npos)
+        << text;
+    EXPECT_NE(text.find("raw-fence at=loop:0 tensor=1 action=1"), std::string::npos) << text;
+    EXPECT_EQ(instructions(), before);
+    EXPECT_EQ(function.getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey), nullptr);
 }
 
 // Lowering may split ONE GIR block across several asm blocks -- a conditionally-issued movement
