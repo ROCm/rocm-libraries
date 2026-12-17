@@ -73,15 +73,16 @@ __global__ void brightness_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstP
                   ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNH.y) +
                   (id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x * 3);
     uint dstIdx = (id_z * dstStridesNH.x) + (id_y * dstStridesNH.y) + id_x;
+    int remaining = roiTensorPtrSrc[id_z].xywhROI.roiWidth * 3 - id_x;
 
     float4 alpha_f4 = MAKE_FLOAT4(alpha[id_z]);
     float4 beta_f4 = MAKE_FLOAT4(beta[id_z]);
 
     d_float8 src_f8, dst_f8;
 
-    rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+    rpp_hip_load8_upto_and_unpack_to_float8(srcPtr + srcIdx, remaining, &src_f8);
     brightness_hip_compute(srcPtr, &src_f8, &dst_f8, &alpha_f4, &beta_f4);
-    rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+    rpp_hip_pack_float8_and_store8_upto(dstPtr + dstIdx, remaining, &dst_f8);
 }
 
 template <typename T>
@@ -101,30 +102,31 @@ __global__ void brightness_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, T* dst
                   ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNCH.z) +
                   (id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x);
     uint dstIdx = (id_z * dstStridesNCH.x) + (id_y * dstStridesNCH.z) + id_x;
+    int remaining = roiTensorPtrSrc[id_z].xywhROI.roiWidth - id_x;
 
     float4 alpha_f4 = MAKE_FLOAT4(alpha[id_z]);
     float4 beta_f4 = MAKE_FLOAT4(beta[id_z]);
 
     d_float8 src_f8, dst_f8;
 
-    rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+    rpp_hip_load8_upto_and_unpack_to_float8(srcPtr + srcIdx, remaining, &src_f8);
     brightness_hip_compute(srcPtr, &src_f8, &dst_f8, &alpha_f4, &beta_f4);
-    rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+    rpp_hip_pack_float8_and_store8_upto(dstPtr + dstIdx, remaining, &dst_f8);
 
     if (channelsDst == 3) {
         srcIdx += srcStridesNCH.y;
         dstIdx += dstStridesNCH.y;
 
-        rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+        rpp_hip_load8_upto_and_unpack_to_float8(srcPtr + srcIdx, remaining, &src_f8);
         brightness_hip_compute(srcPtr, &src_f8, &dst_f8, &alpha_f4, &beta_f4);
-        rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+        rpp_hip_pack_float8_and_store8_upto(dstPtr + dstIdx, remaining, &dst_f8);
 
         srcIdx += srcStridesNCH.y;
         dstIdx += dstStridesNCH.y;
 
-        rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src_f8);
+        rpp_hip_load8_upto_and_unpack_to_float8(srcPtr + srcIdx, remaining, &src_f8);
         brightness_hip_compute(srcPtr, &src_f8, &dst_f8, &alpha_f4, &beta_f4);
-        rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+        rpp_hip_pack_float8_and_store8_upto(dstPtr + dstIdx, remaining, &dst_f8);
     }
 }
 
@@ -145,17 +147,19 @@ __global__ void brightness_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStridesNH, T
                   ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNH.y) +
                   ((id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x) * 3);
     uint dstIdx = (id_z * dstStridesNCH.x) + (id_y * dstStridesNCH.z) + id_x;
+    int remaining = roiTensorPtrSrc[id_z].xywhROI.roiWidth - id_x;
 
     float4 alpha_f4 = MAKE_FLOAT4(alpha[id_z]);
     float4 beta_f4 = MAKE_FLOAT4(beta[id_z]);
 
     d_float24 src_f24, dst_f24;
 
-    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx, &src_f24);
+    rpp_hip_load24_pkd3_upto_and_unpack_to_float24_pln3(srcPtr + srcIdx, remaining, &src_f24);
     brightness_hip_compute(srcPtr, &src_f24.f8[0], &dst_f24.f8[0], &alpha_f4, &beta_f4);
     brightness_hip_compute(srcPtr, &src_f24.f8[1], &dst_f24.f8[1], &alpha_f4, &beta_f4);
     brightness_hip_compute(srcPtr, &src_f24.f8[2], &dst_f24.f8[2], &alpha_f4, &beta_f4);
-    rpp_hip_pack_float24_pln3_and_store24_pln3(dstPtr + dstIdx, dstStridesNCH.y, &dst_f24);
+    rpp_hip_pack_float24_pln3_and_store24_pln3_upto(dstPtr + dstIdx, dstStridesNCH.y, remaining,
+                                                    &dst_f24);
 }
 
 template <typename T>
@@ -175,17 +179,19 @@ __global__ void brightness_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStridesNCH, 
                   ((id_y + roiTensorPtrSrc[id_z].xywhROI.xy.y) * srcStridesNCH.z) +
                   (id_x + roiTensorPtrSrc[id_z].xywhROI.xy.x);
     uint dstIdx = (id_z * dstStridesNH.x) + (id_y * dstStridesNH.y) + id_x * 3;
+    int remaining = roiTensorPtrSrc[id_z].xywhROI.roiWidth - id_x;
 
     float4 alpha_f4 = MAKE_FLOAT4(alpha[id_z]);
     float4 beta_f4 = MAKE_FLOAT4(beta[id_z]);
 
     d_float24 src_f24, dst_f24;
 
-    rpp_hip_load24_pln3_and_unpack_to_float24_pkd3(srcPtr + srcIdx, srcStridesNCH.y, &src_f24);
+    rpp_hip_load24_pln3_upto_and_unpack_to_float24_pkd3(srcPtr + srcIdx, srcStridesNCH.y, remaining,
+                                                        &src_f24);
     brightness_hip_compute(srcPtr, &src_f24.f8[0], &dst_f24.f8[0], &alpha_f4, &beta_f4);
     brightness_hip_compute(srcPtr, &src_f24.f8[1], &dst_f24.f8[1], &alpha_f4, &beta_f4);
     brightness_hip_compute(srcPtr, &src_f24.f8[2], &dst_f24.f8[2], &alpha_f4, &beta_f4);
-    rpp_hip_pack_float24_pkd3_and_store24_pkd3(dstPtr + dstIdx, &dst_f24);
+    rpp_hip_pack_float24_pkd3_and_store24_pkd3_upto(dstPtr + dstIdx, remaining, &dst_f24);
 }
 
 template <typename T>
