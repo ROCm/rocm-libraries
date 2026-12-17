@@ -1256,10 +1256,12 @@ def test_mt1_not_a_multiple_of_the_waves(gp_gfx1250, gfx1250_iim, assembler, cap
   min(SizeJ, (wg1+1)*MT1), against which each wave tests its skip, and the staged tile is reserved for the columns of
   the waves that transfer: MacroTile1 rounded up to a multiple of a wave's columns. With MacroTile1 a multiple of the
   waves there is no column bound. MacroTile1 80, where one wave's columns straddle the end of the tile, runs in the
-  tdm_store yamls."""
+  tdm_store yamls. The 32 waves are 1024 threads, which get 128 VGPRs each on gfx1250 (two 1024-VGPR SIMDs per CU, two
+  CUs per WGP): the store batch of the default NumElementsPerBatchStore grows the register pool past that and codegen
+  rejects the workgroup (Occupancy limit), so the batch is capped at 16 elements."""
   tdm = 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 1, 3, 8, 1], TDMStoreInst=tdm,
-                       WorkGroup=[16, 16, 4], DepthU=128)
+                       WorkGroup=[16, 16, 4], DepthU=128, NumElementsPerBatchStore=16)
   assert sol.get("Valid"), capsys.readouterr().out
   waves = sol["NumThreads"] // sol["WavefrontSize"]
   assert sol["MacroTile1"] % waves
