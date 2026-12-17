@@ -32,8 +32,8 @@
 namespace rocisa
 {
     // Find ".set AAAAA 0" and convert "s[AAAAA]" into "s0"
-    std::vector<int> _setName2RegNum(RegisterContainer*                    gpr,
-                                     std::unordered_map<std::string, int>& assignmentDict)
+    static void _setName2RegNum(RegisterContainer*                    gpr,
+                                std::unordered_map<std::string, int>& assignmentDict)
     {
         if(gpr->regIdx == -1 && gpr->regName)
         {
@@ -41,12 +41,6 @@ namespace rocisa
             int         num  = assignmentDict[name] + gpr->regName->getTotalOffsets();
             gpr->regIdx      = num;
         }
-        std::vector<int> RegNumList;
-        for(int i = 0; i < gpr->regNum; ++i)
-        {
-            RegNumList.push_back(i + gpr->regIdx);
-        }
-        return std::move(RegNumList);
     }
 
     void _convertTextVariablesToRegisters(std::shared_ptr<Module>               module,
