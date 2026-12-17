@@ -1435,15 +1435,17 @@ def test_tiled_spec_refuses_alibi_pairs_off_the_top_left_diagonal_like_python(
     assert str(py_err.value) in str(cpp_err.value)
 
 
+# gfx942's ``reduce_spec_for`` passes ``causal_top_left=False``: a binding dict
+# that carries ``causal_top_left`` must not lift the refusal.
 @pytest.mark.parametrize(
-    "arch, spec_cls, reduce_spec_for",
+    "arch, spec_cls, reduce_spec_for, cpp_extra",
     [
-        ("gfx942", Gfx942Spec3D, gfx942_reduce_spec_for),
-        ("gfx950", Gfx950Spec3D, gfx950_reduce_spec_for),
+        ("gfx942", Gfx942Spec3D, gfx942_reduce_spec_for, {"causal_top_left": True}),
+        ("gfx950", Gfx950Spec3D, gfx950_reduce_spec_for, {}),
     ],
 )
 def test_split_kv_lse_reduce_refuses_alibi_off_the_top_left_diagonal_like_python(
-    rocke_engine, arch, spec_cls, reduce_spec_for
+    rocke_engine, arch, spec_cls, reduce_spec_for, cpp_extra
 ):
     kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8, num_segments=4)
     spec = spec_cls(**kw, use_alibi=True)
@@ -1452,26 +1454,7 @@ def test_split_kv_lse_reduce_refuses_alibi_off_the_top_left_diagonal_like_python
     reduce_spec_for(spec_cls(**kw), emit_lse=True)
     lower = getattr(rocke_engine, f"{arch}_attention_tiled_3d_lower_llvm")
     with pytest.raises(Exception) as cpp_err:
-        lower({**dataclasses.asdict(spec), "reduce_emit_lse": True}, arch)
-    assert str(py_err.value) in str(cpp_err.value)
-
-
-def test_gfx942_split_kv_lse_reduce_refuses_alibi_even_with_a_top_left_request(
-    rocke_engine,
-):
-    """gfx942's ``reduce_spec_for`` passes ``causal_top_left=False``: a binding
-    dict that carries ``causal_top_left`` must not lift the refusal."""
-    kw = dict(_PROBLEM, num_query_heads=8, num_kv_heads=8, num_segments=4)
-    spec = Gfx942Spec3D(**kw, use_alibi=True)
-    with pytest.raises(ValueError, match="ALiBi with LSE output") as py_err:
-        gfx942_reduce_spec_for(spec, emit_lse=True)
-    fields = {
-        **dataclasses.asdict(spec),
-        "reduce_emit_lse": True,
-        "causal_top_left": True,
-    }
-    with pytest.raises(Exception) as cpp_err:
-        rocke_engine.gfx942_attention_tiled_3d_lower_llvm(fields, "gfx942")
+        lower({**dataclasses.asdict(spec), "reduce_emit_lse": True, **cpp_extra}, arch)
     assert str(py_err.value) in str(cpp_err.value)
 
 

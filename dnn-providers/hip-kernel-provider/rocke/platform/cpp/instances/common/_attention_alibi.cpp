@@ -11,52 +11,53 @@
 #include <stdio.h>
 #include <string.h>
 
-/* _alibi_builtin_slope_exponent(b, head, num_heads) for a runtime num_heads: log2(slope(head)).
+/* _alibi_builtin_slope_exponent(b, head, num_heads): log2(slope(head)) for a runtime num_heads
+ * (num_heads_v, an i32 value) or a baked one (num_heads_v NULL). For the runtime form,
  * floor(log2(H)) is the exponent field of float(H) (exact below 2**24); -8 / n = -(2 ** (3 - e))
  * is rebuilt from the same field. Each op is its own statement so the emission order matches the
  * Python helper (C leaves argument evaluation order unspecified). */
 static rocke_value_t* alibi_builtin_slope_exponent(rocke_ir_builder_t* b,
                                                    rocke_value_t* head,
-                                                   rocke_value_t* num_heads)
+                                                   rocke_value_t* num_heads_v,
+                                                   int num_heads)
 {
-    rocke_value_t* heads_f = rocke_b_sitofp_f32(b, num_heads);
-    rocke_value_t* heads_bits = rocke_b_bitcast(b, heads_f, rocke_i32());
-    rocke_value_t* c23 = rocke_b_const_i32(b, 23);
-    rocke_value_t* biased_e = rocke_b_lshr(b, heads_bits, c23);
-    rocke_value_t* c127 = rocke_b_const_i32(b, 127);
-    rocke_value_t* e = rocke_b_sub(b, biased_e, c127);
-    rocke_value_t* one = rocke_b_const_i32(b, 1);
-    rocke_value_t* n_v = rocke_b_shl(b, one, e);
-    rocke_value_t* c130 = rocke_b_const_i32(b, 127 + 3);
-    rocke_value_t* inv8_e = rocke_b_sub(b, c130, e);
-    rocke_value_t* c23b = rocke_b_const_i32(b, 23);
-    rocke_value_t* inv8_bits = rocke_b_shl(b, inv8_e, c23b);
-    rocke_value_t* inv8 = rocke_b_bitcast(b, inv8_bits, rocke_f32());
-    rocke_value_t* step_v = rocke_b_fneg(b, inv8);
-    /* step * (0.5 - n) = step / 2 + 8: n * step = -8 exactly. */
-    rocke_value_t* half = rocke_b_const_f32(b, 0.5);
-    rocke_value_t* eight = rocke_b_const_f32(b, 8.0);
-    rocke_value_t* tail_off = rocke_b_fma(b, step_v, half, eight);
+    rocke_value_t* n_v;
+    rocke_value_t* step_v;
+    rocke_value_t* tail_off;
+    if(num_heads_v == NULL)
+    {
+        int log2_n = 0;
+        while((num_heads >> (log2_n + 1)) != 0)
+            ++log2_n;
+        const int n = 1 << log2_n;
+        /* A power of two, exact in f32. */
+        const double step = -8.0 / n;
+        n_v = rocke_b_const_i32(b, n);
+        step_v = rocke_b_const_f32(b, step);
+        tail_off = rocke_b_const_f32(b, step * (0.5 - n));
+    }
+    else
+    {
+        rocke_value_t* heads_f = rocke_b_sitofp_f32(b, num_heads_v);
+        rocke_value_t* heads_bits = rocke_b_bitcast(b, heads_f, rocke_i32());
+        rocke_value_t* c23 = rocke_b_const_i32(b, 23);
+        rocke_value_t* biased_e = rocke_b_lshr(b, heads_bits, c23);
+        rocke_value_t* c127 = rocke_b_const_i32(b, 127);
+        rocke_value_t* e = rocke_b_sub(b, biased_e, c127);
+        rocke_value_t* one = rocke_b_const_i32(b, 1);
+        n_v = rocke_b_shl(b, one, e);
+        rocke_value_t* c130 = rocke_b_const_i32(b, 127 + 3);
+        rocke_value_t* inv8_e = rocke_b_sub(b, c130, e);
+        rocke_value_t* c23b = rocke_b_const_i32(b, 23);
+        rocke_value_t* inv8_bits = rocke_b_shl(b, inv8_e, c23b);
+        rocke_value_t* inv8 = rocke_b_bitcast(b, inv8_bits, rocke_f32());
+        step_v = rocke_b_fneg(b, inv8);
+        /* step * (0.5 - n) = step / 2 + 8: n * step = -8 exactly. */
+        rocke_value_t* half = rocke_b_const_f32(b, 0.5);
+        rocke_value_t* eight = rocke_b_const_f32(b, 8.0);
+        tail_off = rocke_b_fma(b, step_v, half, eight);
+    }
     /* h < n: step * (h + 1); otherwise step * (h - n + 0.5). */
-    rocke_value_t* below_n = rocke_b_cmp_lt(b, head, n_v);
-    rocke_value_t* off = rocke_b_select(b, below_n, step_v, tail_off);
-    rocke_value_t* head_f = rocke_b_sitofp_f32(b, head);
-    return rocke_b_fma(b, head_f, step_v, off);
-}
-
-/* _alibi_builtin_slope_exponent for a baked num_heads. */
-static rocke_value_t*
-    alibi_builtin_slope_exponent_baked(rocke_ir_builder_t* b, rocke_value_t* head, int num_heads)
-{
-    int log2_n = 0;
-    while((num_heads >> (log2_n + 1)) != 0)
-        ++log2_n;
-    const int n = 1 << log2_n;
-    /* A power of two, exact in f32. */
-    const double step = -8.0 / n;
-    rocke_value_t* n_v = rocke_b_const_i32(b, n);
-    rocke_value_t* step_v = rocke_b_const_f32(b, step);
-    rocke_value_t* tail_off = rocke_b_const_f32(b, step * (0.5 - n));
     rocke_value_t* below_n = rocke_b_cmp_lt(b, head, n_v);
     rocke_value_t* off = rocke_b_select(b, below_n, step_v, tail_off);
     rocke_value_t* head_f = rocke_b_sitofp_f32(b, head);
@@ -92,9 +93,7 @@ static rocke_value_t* alibi_slope(rocke_ir_builder_t* b,
     rocke_b_region_leave(b);
     rocke_b_region_enter(b, branch.else_region);
     {
-        rocke_value_t* exponent = num_heads_v != NULL
-                                      ? alibi_builtin_slope_exponent(b, head, num_heads_v)
-                                      : alibi_builtin_slope_exponent_baked(b, head, num_heads);
+        rocke_value_t* exponent = alibi_builtin_slope_exponent(b, head, num_heads_v, num_heads);
         rocke_value_t* builtin = rocke_b_exp2(b, exponent);
         rocke_b_scf_yield(b, &builtin, 1);
     }
@@ -126,6 +125,35 @@ const char* rocke_attn_alibi_mode_token(const char* mode)
     return NULL;
 }
 
+/* The unknown-mode and use_alibi steps of Python's check_alibi_mode; the dense kernels
+ * implement every mode but post_score. Writes msg and returns true on a refusal. */
+static bool mode_basic_check(
+    const char* mode, bool use_alibi, bool allow_post_score, char* msg, size_t msg_cap)
+{
+    if(rocke_attn_alibi_mode_token(mode) == NULL
+       || (!allow_post_score && strcmp(mode, "post_score") == 0))
+    {
+        const size_t n = rocke_py_str_repr(mode, NULL, 0);
+        char repr[256];
+        if(n < sizeof(repr))
+            rocke_py_str_repr(mode, repr, sizeof(repr));
+        snprintf(msg,
+                 msg_cap,
+                 allow_post_score ? "alibi_mode must be 'auto' or one of ['post_qk', "
+                                    "'post_score', 'pre_qk', 'pre_qk_invariant'] (got %s)"
+                                  : "alibi_mode must be 'auto' or one of ['post_qk', 'pre_qk', "
+                                    "'pre_qk_invariant'] (got %s)",
+                 n < sizeof(repr) ? repr : "<long string>");
+        return true;
+    }
+    if(!use_alibi)
+    {
+        snprintf(msg, msg_cap, "alibi_mode requires use_alibi");
+        return true;
+    }
+    return false;
+}
+
 const char* rocke_attn_alibi_check_mode(const char* mode,
                                         bool use_alibi,
                                         bool has_softcap,
@@ -139,15 +167,9 @@ const char* rocke_attn_alibi_check_mode(const char* mode,
     /* NULL (a C caller that sets no mode) means "auto", as the Python default. */
     if(mode == NULL || strcmp(mode, "auto") == 0)
         return NULL;
-    if(rocke_attn_alibi_mode_token(mode) == NULL)
-        snprintf(msg,
-                 msg_cap,
-                 "alibi_mode must be 'auto' or one of ['post_qk', 'post_score', 'pre_qk', "
-                 "'pre_qk_invariant'] (got '%s')",
-                 mode);
-    else if(!use_alibi)
-        snprintf(msg, msg_cap, "alibi_mode requires use_alibi");
-    else if(strcmp(mode, "post_score") == 0)
+    if(mode_basic_check(mode, use_alibi, true, msg, msg_cap))
+        return msg;
+    if(strcmp(mode, "post_score") == 0)
     {
         /* The mask-limit softmax folds the mask into per-register thresholds and has
          * no per-score key position to measure the term from. */
@@ -189,25 +211,7 @@ const char*
 {
     if(mode == NULL || strcmp(mode, "auto") == 0)
         return NULL;
-    if(rocke_attn_alibi_mode_token(mode) == NULL || strcmp(mode, "post_score") == 0)
-    {
-        const size_t n = rocke_py_str_repr(mode, NULL, 0);
-        char repr[256];
-        if(n < sizeof(repr))
-            rocke_py_str_repr(mode, repr, sizeof(repr));
-        snprintf(msg,
-                 msg_cap,
-                 "alibi_mode must be 'auto' or one of ['post_qk', 'pre_qk', "
-                 "'pre_qk_invariant'] (got %s)",
-                 n < sizeof(repr) ? repr : "<long string>");
-        return msg;
-    }
-    if(!use_alibi)
-    {
-        snprintf(msg, msg_cap, "alibi_mode requires use_alibi");
-        return msg;
-    }
-    return NULL;
+    return mode_basic_check(mode, use_alibi, false, msg, msg_cap) ? msg : NULL;
 }
 
 const char* rocke_attn_alibi_mask_reason(bool use_alibi,
@@ -224,31 +228,15 @@ const char* rocke_attn_alibi_mask_reason(bool use_alibi,
     return NULL;
 }
 
-static rocke_value_t* alibi_slope_log2(rocke_ir_builder_t* b,
-                                       rocke_value_t* head,
-                                       rocke_value_t* num_heads_v,
-                                       int num_heads,
-                                       rocke_value_t* slopes)
+rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
+                                           rocke_value_t* head,
+                                           rocke_value_t* num_heads_v,
+                                           int num_heads,
+                                           rocke_value_t* slopes)
 {
     rocke_value_t* slope = alibi_slope(b, head, num_heads_v, num_heads, slopes);
     rocke_value_t* log2e = rocke_b_const_f32(b, 1.4426950408889634);
     return rocke_b_fmul(b, slope, log2e);
-}
-
-rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
-                                           rocke_value_t* head,
-                                           rocke_value_t* num_heads,
-                                           rocke_value_t* slopes)
-{
-    return alibi_slope_log2(b, head, num_heads, 0, slopes);
-}
-
-rocke_value_t* rocke_attn_alibi_slope_log2_baked(rocke_ir_builder_t* b,
-                                                 rocke_value_t* head,
-                                                 int num_heads,
-                                                 rocke_value_t* slopes)
-{
-    return alibi_slope_log2(b, head, NULL, num_heads, slopes);
 }
 
 int rocke_attn_alibi_tile_key_offset(int i)
@@ -350,7 +338,7 @@ void rocke_attn_alibi_tiled_state(rocke_ir_builder_t* b,
             head = rocke_b_add(b, head_base, head_off);
             out->anchor[0] = rocke_b_add(b, in->context_len, query);
         }
-        out->slope_log2[0] = rocke_attn_alibi_slope_log2(b, head, in->num_heads, in->slopes);
+        out->slope_log2[0] = rocke_attn_alibi_slope_log2(b, head, in->num_heads, 0, in->slopes);
         out->slope[0]
             = in->pre_qk ? rocke_b_fdiv(b, out->slope_log2[0], in->qk_scale) : out->slope_log2[0];
         out->key_off = rocke_b_mul(b, in->lane_half32, rocke_b_const_i32(b, 4));
@@ -419,7 +407,8 @@ void rocke_attn_alibi_dense_prologue(rocke_ir_builder_t* b,
                                      rocke_attn_alibi_dense_t* out)
 {
     memset(out, 0, sizeof(*out));
-    out->slope = alibi_slope_log2(b, in->head, in->num_heads_v, in->num_heads, in->slopes);
+    out->slope
+        = rocke_attn_alibi_slope_log2(b, in->head, in->num_heads_v, in->num_heads, in->slopes);
     /* The pre_qk modes seed the QK accumulator, so in raw (unscaled) units. */
     out->slope_raw = rocke_b_fdiv(b, out->slope, in->qk_scale);
     rocke_value_t* col = rocke__mfma_32x32_c_col(b, in->lane, 0);

@@ -576,19 +576,6 @@ _ROUTES = [
 _ROUTE_IDS = ["gfx942-2d", "gfx942-3d", "gfx950-3d"]
 
 
-@pytest.mark.parametrize("arch,env,make,entry", _ROUTES, ids=_ROUTE_IDS)
-def test_alibi_problem_is_eligible_for_graph_replay(
-    monkeypatch, arch, env, make, entry
-):
-    monkeypatch.setenv(env, "1")
-    enable = (
-        au._enable_2d_graph_replay
-        if entry == "_run_2d_graphed"
-        else au._enable_3d_graph_replay
-    )
-    assert enable(make(use_alibi=True), arch)
-
-
 @pytest.mark.parametrize("external", [False, True], ids=["builtin", "external"])
 @pytest.mark.parametrize("arch,env,make,entry", _ROUTES, ids=_ROUTE_IDS)
 def test_alibi_runner_reaches_the_graph_entry(

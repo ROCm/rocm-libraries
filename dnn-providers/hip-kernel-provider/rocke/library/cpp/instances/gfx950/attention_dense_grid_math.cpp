@@ -57,6 +57,7 @@ Scores Grid::do_qk(V kbuf, V tile_idx, Offsets& offs)
         }
         for(int i = 0; i < 16; ++i)
             scores[n][i] = DENSE_OP(vec_extract, acc, i);
+        // This body keeps raw scores, so post_qk adds the term after the MFMA.
         if(post_qk)
             for(int i = 0; i < 16; ++i)
                 scores[n][i] = DENSE_OP(fadd, scores[n][i], bias[n * 16 + i]);

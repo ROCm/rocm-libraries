@@ -11,7 +11,7 @@
  *   check_alibi_mode(mode, use_alibi=..., ...)      rocke_attn_alibi_check_mode(mode, ..., msg, cap)
  *   alibi_mask_reason(use_alibi=..., ...)           rocke_attn_alibi_mask_reason(alibi, sinks, lse, tl)
  *   alibi_slope(b, head, num_heads=H, slopes=p)     rocke_attn_alibi_slope(b, head, H, p)
- *   alibi_slope_log2(b, head, num_heads=H, ...)     rocke_attn_alibi_slope_log2(b, head, H, p)
+ *   alibi_slope_log2(b, head, num_heads=H|<int>, ...) rocke_attn_alibi_slope_log2(b, head, Hv, H, p)
  *   alibi_tile_key_offset(i)                        rocke_attn_alibi_tile_key_offset(i)
  *   alibi_tile_base(b, s, k0, lk, a)                rocke_attn_alibi_tile_base(b, s, k0, lk, a)
  *   alibi_tile_term(b, s, base, c)                  rocke_attn_alibi_tile_term(b, s, base, c)
@@ -20,7 +20,6 @@
  *   alibi_invariant_tile_offsets(b, s, k0, a0, n)   rocke_attn_alibi_invariant_tile_offsets(b, s, k0, a0, n, out)
  *   alibi_tiled_state(b, ...)                       rocke_attn_alibi_tiled_state(b, &in, &out)
  *   check_alibi_mode(..., modes=DENSE_ALIBI_MODES)  rocke_attn_alibi_check_dense_mode(mode, alibi, msg, cap)
- *   alibi_slope_log2(b, head, num_heads=<int>, ...) rocke_attn_alibi_slope_log2_baked(b, head, H, p)
  *   alibi_dense_anchor(b, query, ...)               rocke_attn_alibi_dense_anchor(b, query, ...)
  *   alibi_dense_prologue(b, head, ...)              rocke_attn_alibi_dense_prologue(b, &in, &out)
  *   alibi_lse_shift(b, slope_log2, anchor, query)   rocke_attn_alibi_lse_shift(b, s, a, q)
@@ -86,17 +85,13 @@ const char* rocke_attn_alibi_mask_reason(bool use_alibi,
                                          bool emit_lse,
                                          bool causal_top_left);
 
-/* slope(head) * log2(e): the slope in log2-domain score units. */
+/* slope(head) * log2(e): the slope in log2-domain score units. The head count is the i32 value
+ * num_heads_v, or the baked int num_heads when num_heads_v is NULL. */
 rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
                                            rocke_value_t* head,
-                                           rocke_value_t* num_heads,
+                                           rocke_value_t* num_heads_v,
+                                           int num_heads,
                                            rocke_value_t* slopes);
-
-/* rocke_attn_alibi_slope_log2 for a head count baked into the kernel. */
-rocke_value_t* rocke_attn_alibi_slope_log2_baked(rocke_ir_builder_t* b,
-                                                 rocke_value_t* head,
-                                                 int num_heads,
-                                                 rocke_value_t* slopes);
 
 /* Key offset of accumulator element i (0..15) within its 32-key block in the
  * transposed 32x32 MFMA C layout, the lane's (lane / 32) * 4 not included. */

@@ -609,7 +609,7 @@ struct Persistent
         async_load(vt, buf, key0);
     }
 
-    // offs is filled for a folded-scale pre_qk_invariant body only.
+    // Returns whether the caller applies offs (a folded-scale pre_qk_invariant body).
     bool do_qk(Scores& scores, V kbuf, V tile_idx, Offsets& offs)
     {
         const bool pre_qk = alibi && std::strcmp(alibi_mode, "pre_qk") == 0;
@@ -1189,11 +1189,11 @@ struct Persistent
             V m_lse = m_i;
             if(alibi && (!p.causal || right))
             {
-                V slope_e
-                    = runtime
-                          ? rocke_attn_alibi_slope_log2(b, e.hq, rt.num_query_heads, alibi_slopes)
-                          : rocke_attn_alibi_slope_log2_baked(
-                                b, e.hq, p.num_query_heads, alibi_slopes);
+                V slope_e = rocke_attn_alibi_slope_log2(b,
+                                                        e.hq,
+                                                        runtime ? rt.num_query_heads : nullptr,
+                                                        int(p.num_query_heads),
+                                                        alibi_slopes);
                 V anchor_e = rocke_attn_alibi_dense_anchor(
                     b, qtok, p.causal, right, runtime ? rt.seqlen_kv : nullptr, int(p.seqlen_kv));
                 V shift = rocke_attn_alibi_lse_shift(b, slope_e, anchor_e, qtok);

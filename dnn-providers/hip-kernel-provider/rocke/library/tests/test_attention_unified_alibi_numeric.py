@@ -12,7 +12,6 @@ from numpy arrays copied to ``DeviceArray``s (no torch).
 
 from __future__ import annotations
 
-import itertools
 import math
 from dataclasses import replace
 
@@ -24,20 +23,16 @@ from dispatch.attention.gfx942_unified import GFX942_TUNING_VARIANTS
 from dispatch.attention.gfx950_unified import GFX950_TUNING_VARIANTS
 from dispatch.attention.unified_rules import canonicalize_tuning_spec
 from kernels.common._attention_alibi import ALIBI_MODES
-from kernels.common.attention_unified import (
-    UnifiedAttentionProblem,
-    run_unified_attention_torch,
-)
-from rocke.numeric.sdpa_reference import alibi_slopes
+from kernels.common.attention_unified import UnifiedAttentionProblem
+from rocke.numeric.sdpa_reference import alibi_bias, alibi_slopes
 from rocke.runtime.device_array import DeviceArray
 from rocke.tests.gpu import current_device_arch_in
 
-from ._attention_paged_reference import (
-    decode_half,
-    encode_half,
-    paged_attention_reference_with_lse,
-)
+from ._attention_paged_reference import paged_attention_reference_with_lse
+from ._attention_tiled_launch import launch_unified
+from ._attention_tolerance import LSE_TOLERANCE, OUTPUT_ATOL
 from ._attention_unified_support import random_half
+from ._dense_numeric_gpu import assert_close
 
 # Each distinct kernel compiles once per process, so the tests that pass the same
 # kernel-selecting parameters share a CI shard (rocke.tests.ctest_shard).
@@ -54,10 +49,6 @@ def arch():
     return current_device_arch_in(
         ("gfx942", "gfx950"), "the unified ALiBi numeric lane"
     )
-
-
-def _tolerance(dtype):
-    return 2e-2 if dtype == "fp16" else 4e-2
 
 
 def _inputs(q_lens, kv_lens, hq, hkv, d, bs, dtype, external, seed):
@@ -125,13 +116,13 @@ def _reference(q, kc, vc, bt, q_lens, kv_lens, scale, *, slopes, sinks, top_left
 
 def _alibi_bias(slopes, q_len, kv_len, top_left):
     """hipDNN's term ``slope * (k - diag)``, ``diag`` the query's own diagonal
-    position. The shared ``alibi_score_bias`` is row-independent (AITER's form):
-    the same O, but an LSE (and a sink's weight) off by ``slope * row``."""
-    diag = np.arange(q_len, dtype=np.float64)[:, None]
-    if not top_left:
-        diag = diag + (kv_len - q_len)
-    offsets = np.arange(kv_len, dtype=np.float64)[None, :] - diag
-    return np.asarray(slopes, dtype=np.float64)[:, None, None] * offsets[None]
+    position. ``alibi_score_bias`` is row-independent (AITER's form): the same
+    O, but an LSE (and a sink's weight) off by ``slope * row``."""
+    shift = 0 if top_left else kv_len - q_len
+    return (
+        alibi_bias(slopes, q_len, kv_len)[0]
+        - shift * np.asarray(slopes, dtype=np.float64)[:, None, None]
+    )
 
 
 def _transposed32_tuning_spec(problem, arch, knobs, alibi_mode):
@@ -237,31 +228,27 @@ def _run_case(
                 kernel_spec=replace(spec, alibi_mode=alibi_mode),
                 num_kv_blocks=problem.num_kv_blocks,
             )
-    out = DeviceArray(encode_half(np.full(q.shape, np.nan), dtype), dtype)
     lse_buf = (
         DeviceArray(np.full((problem.total_q, hq, 1), np.nan, np.float32))
         if lse
         else None
     )
     scale = 1.0 / math.sqrt(d)
-    run_unified_attention_torch(
-        problem=problem,
-        q=DeviceArray(encode_half(q, dtype), dtype),
-        k=DeviceArray(encode_half(kc, dtype), dtype),
-        v=DeviceArray(encode_half(vc, dtype), dtype),
-        out=out,
-        cu_seqlens_q=DeviceArray(
-            np.array([0, *itertools.accumulate(q_lens)], np.int32)
-        ),
-        seqused_k=DeviceArray(np.array(kv_lens, np.int32)),
-        softmax_scale=scale,
-        block_table=DeviceArray(bt),
-        softcap=softcap,
-        sinks=DeviceArray(encode_half(sink_values, dtype), dtype) if sinks else None,
+    o = launch_unified(
+        problem,
+        q,
+        kc,
+        vc,
+        bt,
+        scale,
+        q_lens=q_lens,
+        kv_lens=kv_lens,
         backend=backend,
-        alibi_slopes=DeviceArray(slopes) if external else None,
-        lse=lse_buf,
         tuning_spec=tuning_spec,
+        softcap=softcap,
+        sinks=sink_values,
+        alibi_slopes=slopes if external else None,
+        lse=lse_buf,
     )
     o_ref, lse_ref = _reference(
         q,
@@ -277,12 +264,11 @@ def _run_case(
         softcap=softcap,
         top_left=top_left,
     )
-    tol = _tolerance(dtype)
-    assert np.abs(decode_half(out.values(), dtype) - o_ref).max() < tol
+    assert np.abs(o - o_ref).max() < OUTPUT_ATOL[dtype]
     if lse:
         finite = np.isfinite(lse_ref)
         got = lse_buf.values().reshape(lse_ref.shape)
-        assert np.abs(got[finite] - lse_ref[finite]).max() < tol
+        assert_close(got[finite], lse_ref[finite], LSE_TOLERANCE)
 
 
 _SHAPES = [
@@ -310,7 +296,7 @@ def test_top_left_with_lse(arch, backend, q_lens, kv_lens):
     _run_case(arch, q_lens, kv_lens, backend=backend, top_left=True, lse=True)
 
 
-# The paths that kept the per-score add from before the mode arms.
+# Paths that add the term per score (no fused arm).
 _PER_SCORE_ADD = "post_score"
 # The modes fused into the scale op or the QK accumulator; the mode tests run
 # them on paths with another default (the mask-limit softmax refuses

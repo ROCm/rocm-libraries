@@ -169,7 +169,6 @@ void Grid::decode()
     q_tok0 = DENSE_OP(add,
                       DENSE_OP(mul, qb, DENSE_OP(const_i32, BLOCK_M)),
                       DENSE_OP(mul, wave, DENSE_OP(const_i32, 32)));
-    // This body keeps raw scores, so post_qk adds the term after the MFMA.
     if(ALIBI)
     {
         rocke_attn_alibi_dense_in_t in{};

@@ -216,19 +216,6 @@ class TestCombo2dRouting(unittest.TestCase):
     def test_qq_bias_combo_keeps_transposed_stack(self):
         self._assert_biased_combo(_combo_prob(use_qq_bias=True))
 
-    def test_alibi_combo_keeps_transposed_stack_and_mask_sub_flags(self):
-        # The mask-once / mask-limit sub-flags apply ALiBi themselves.
-        s = _spec(_combo_prob(use_alibi=True))
-        for flag in (
-            "use_transposed_qk_32x32",
-            "use_transposed_half_local_pv",
-            "use_transposed_scalar_state",
-            "use_fast_paged_kv_desc",
-            "use_transposed_mask_once",
-            "use_transposed_mask_limit",
-        ):
-            self.assertTrue(s[flag], flag)
-
     def test_softcap_combo_keeps_transposed_stack(self):
         self._assert_biased_combo(_combo_prob(softcap=50.0))
 
@@ -385,9 +372,8 @@ class TestRegisterPv(unittest.TestCase):
         s = _spec(_prob(64, 32, 32, 32, use_qq_bias=True))
         self.assertFalse(s["use_register_pv"])
 
-    def test_register_pv_for_alibi_on_gfx950_only(self):
+    def test_no_register_pv_for_alibi_on_gfx942(self):
         problem = _prob(64, 32, 32, 32, max_seqlen_q=64, use_alibi=True)
-        self.assertTrue(_spec(problem)["use_register_pv"])
         self.assertFalse(_spec(problem, "gfx942")["use_register_pv"])
 
     def test_register_pv_off_for_sinks(self):

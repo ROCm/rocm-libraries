@@ -20,7 +20,7 @@ import pytest
 from rocke.numeric.sdpa_reference import alibi_bias, alibi_slopes, sdpa_reference
 from rocke.tests.gpu import current_device_arch_in
 
-from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
+from ._attention_tolerance import LSE_TOLERANCE, OUTPUT_ATOL, attention_tolerance
 from ._dense_numeric_gpu import assert_close, filled, fp8_kv, operand, upload, values
 
 # Each distinct kernel compiles once per process (the runner's cache), so the tests
@@ -147,14 +147,9 @@ def _run_case(
     return values(out), lse_np, ref_o.transpose(0, 2, 1, 3), ref_lse
 
 
-# An absolute cap on top of the element-wise bound, which allows more near
-# large outputs of a row whose other outputs are small.
-_OUTPUT_ATOL = {"fp16": 2e-2, "bf16": 4e-2}
-
-
 def _assert_output(out, ref, dtype):
     assert_close(out, ref, attention_tolerance(dtype))
-    assert np.abs(out - ref).max() < _OUTPUT_ATOL[dtype]
+    assert np.abs(out - ref).max() < OUTPUT_ATOL[dtype]
 
 
 def _check(case, dtype, *, lse=True):
