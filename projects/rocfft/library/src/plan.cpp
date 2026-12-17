@@ -293,6 +293,10 @@ try
               "out_distance",
               out_distance);
 
+    if((in_strides != nullptr) != (in_strides_size != 0)
+       || (out_strides != nullptr) != (out_strides_size != 0))
+        return rocfft_status_invalid_strides;
+
     for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
     {
         // object's I/O member to (re)set
