@@ -7006,9 +7006,11 @@ class IRBuilder:
 
         Returns ``<8 x fp8e4m3>`` (or ``<8 x bf8e5m2>``) per lane: the
         operand shape needed by ``mfma_f32_16x16x32_fp8``. This is the
-        8-bit sibling of :meth:`ds_read_tr16_b64`, exposed through inline
-        asm in the LLVM lowering because ROCm 7.0's public intrinsic list
-        only exposes the b16 variant.
+        8-bit sibling of :meth:`ds_read_tr16_b64`; the LLVM lowering calls
+        ``llvm.amdgcn.ds.read.tr8.b64`` as that read calls
+        ``llvm.amdgcn.ds.read.tr16.b64``. LLVM orders it as it orders any
+        LDS load, so it may move across a :meth:`sync` without a ``fence``
+        (see there).
         """
         if dtype.name not in ("fp8e4m3", "bf8e5m2", "i8"):
             raise ValueError(

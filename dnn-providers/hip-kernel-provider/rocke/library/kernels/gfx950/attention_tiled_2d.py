@@ -4585,12 +4585,11 @@ def build_unified_attention_2d_tiled(
                         # `lane_rg = lane/16` already exists; we re-use it
                         # as the K-chunk group selector.
                         # The b8 transpose-read takes a single (smem,
-                        # indices) tuple and emits the inline-asm op; per
-                        # lane the address is computed from the indices
-                        # the same way smem_load_vN does, so we point at
-                        # V_lds[buf=0, stripe=n, k_start=lane_rg*8 +
-                        # (lane_col/2), col=0] for read0, and col=8 for
-                        # read1.
+                        # indices) tuple; per lane the address is computed
+                        # from the indices the same way smem_load_vN does,
+                        # so we point at V_lds[buf=0, stripe=n,
+                        # k_start=lane_rg*8 + (lane_col/2), col=0] for
+                        # read0, and col=8 for read1.
                         k_row_per_lane = b.add(
                             b.mul(lane_rg, b.const_i32(8)),
                             b.div(lane_col, b.const_i32(2)),
