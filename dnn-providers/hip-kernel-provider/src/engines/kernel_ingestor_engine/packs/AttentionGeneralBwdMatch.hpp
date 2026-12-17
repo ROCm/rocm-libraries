@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -362,6 +363,43 @@ std::string listOf(const T& values)
     }
     out << "]";
     return out.str();
+}
+
+/// A double as Python's repr prints it (shortest round trip, ".0" on a whole number).
+inline std::string pyRepr(double value)
+{
+    if(std::isnan(value))
+    {
+        return "nan";
+    }
+    if(std::isinf(value))
+    {
+        return value < 0 ? "-inf" : "inf";
+    }
+    std::array<char, 32> buffer{};
+    const auto end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value).ptr;
+    std::string text(buffer.data(), end);
+    if(text.find_first_of(".e") == std::string::npos)
+    {
+        text += ".0";
+    }
+    return text;
+}
+
+/// Why a scale is outside the backward's range (rocKE's `scale_range_detail`); nullopt:
+/// inside.
+inline std::optional<std::string> scaleRangeDetail(double scale)
+{
+    if(!std::isfinite(scale))
+    {
+        return "scale " + pyRepr(scale) + " is not finite";
+    }
+    if(std::fabs(scale) > generated::BWD_MAX_ABS_SCALE)
+    {
+        return "|scale| " + pyRepr(std::fabs(scale)) + " exceeds "
+               + pyRepr(generated::BWD_MAX_ABS_SCALE);
+    }
+    return std::nullopt;
 }
 
 } // namespace checks
@@ -1654,6 +1692,13 @@ inline std::optional<Decline> requestChecks(const Request& req, std::string_view
     if(req.scaleIsDeviceTensor)
     {
         return Decline{Reason::SCALE_DEVICE_TENSOR, "scale is a device-buffer tensor"};
+    }
+    if(req.scale.has_value())
+    {
+        if(const auto why = checks::scaleRangeDetail(*req.scale))
+        {
+            return Decline{Reason::SCALE_RANGE, *why};
+        }
     }
     const std::array<Operand, 5> inputs
         = {{Operand::Q, Operand::K, Operand::V, Operand::O, Operand::DO}};

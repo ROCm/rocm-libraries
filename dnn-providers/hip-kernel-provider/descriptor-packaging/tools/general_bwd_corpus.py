@@ -449,6 +449,11 @@ def _boundary_rows() -> dict:
             }
         ),
         "dv_interleaved_short": _req(strides={"dv": (s * 2 * h * d, d, h * d - 1, 1)}),
+        "scale_16": _req(scale=16.0),
+        "scale_neg_16": _req(scale=-16.0),
+        "scale_zero": _req(scale=0.0),
+        "scale_above_16": _req(scale=16.5),
+        "scale_neg_above_16": _req(scale=-16.5),
         "window_left_1": _req(left_bound=0, right_bound=0),
         "window_far": _req(left_bound=2**30 - 1, right_bound=-1),
         "s_q_1_long_kv": _req(s_q=1, s_kv=4097, h_k=1, h_v=1),
@@ -792,7 +797,9 @@ def m_features(g, rng):
         inputs["scale_tensor_uid"] = add_tensor(g, "attn_scale", "float", *scalar)
     elif choice == "scale_attr":
         p["attn_scale_value"] = f32(
-            rng.choice((0.125, 0.3, 2.0, 1.0 / math.sqrt(s["d_qk"] or 1)))
+            rng.choice(
+                (0.125, 0.3, 2.0, 16.0, 24.0, -32.0, 1.0 / math.sqrt(s["d_qk"] or 1))
+            )
         )
     else:
         if choice != "seq_len_only":

@@ -226,6 +226,20 @@ std::vector<DeclineCase> declineCases()
              });
          },
          "SCALE_DEVICE_TENSOR"},
+        {"SCALE_RANGE_Above",
+         [] {
+             GraphSpec spec;
+             spec.scale = 16.5;
+             return graphWith(spec);
+         },
+         "SCALE_RANGE"},
+        {"SCALE_RANGE_NegativeAbove",
+         [] {
+             GraphSpec spec;
+             spec.scale = -1024.0;
+             return graphWith(spec);
+         },
+         "SCALE_RANGE"},
         {"EMPTY",
          [] {
              GraphSpec spec;
@@ -479,6 +493,22 @@ INSTANTIATE_TEST_SUITE_P(,
                          [](const ::testing::TestParamInfo<DeclineCase>& info) {
                              return std::string(info.param.name);
                          });
+
+TEST(TestAttentionGeneralBwdMatch, ScaleRangeBoundaryIsSixteenInclusiveAndZeroIsServed)
+{
+    for(const double scale : {16.0, -16.0, 0.0, -0.5, 1e-40})
+    {
+        GraphSpec spec;
+        spec.scale = scale;
+        EXPECT_TRUE(graphMatch(graphWith(spec)).has_value()) << scale;
+    }
+
+    GraphSpec above;
+    above.scale = 16.5;
+    const auto decline = loggedDecline(graphWith(above));
+    EXPECT_EQ(decline.code, "SCALE_RANGE");
+    EXPECT_EQ(decline.detail, "|scale| 16.5 exceeds 16.0");
+}
 
 TEST(TestAttentionGeneralBwdMatch, DeclinesAnUnshippedArchitectureFirst)
 {
