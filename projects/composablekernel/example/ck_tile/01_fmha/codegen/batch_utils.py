@@ -87,6 +87,8 @@ def _flag_bucket_for_filename(filename: str) -> str:
         "_nlse",
         "_lse",
         "_ndeterministic_",
+        "_maxq0_",
+        "_dmaxq32_",
     ):
         if tok in filename:
             flags.append(tok)
