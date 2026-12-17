@@ -434,7 +434,11 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         )
         self.assertEqual(gen_res.returncode, 0, gen_res.stdout[-4000:])
         simp_matches = sorted(simp_dir.glob("fmha_fwd_d128_*.cpp"))
-        self.assertEqual(len(simp_matches), 1, f"Expected 1 simplified M256 blob, got {simp_matches}")
+        self.assertEqual(
+            len(simp_matches),
+            1,
+            f"Expected 1 simplified M256 blob, got {simp_matches}",
+        )
         simp_mask_blob = simp_matches[0]
         self.assertIn(
             "using fmha_mask = ck_tile::SimplifiedGenericAttentionMask<true>;",
@@ -448,10 +452,26 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         # UseM256UnifiedUnroll3 (-Os), CausalMask (-O3 -UNDEBUG and -O1), and
         # default-shipping SimplifiedGenericAttentionMask (-O1).
         cases = (
-            (self.selected["d128_m256_batch_unmasked"], ("-O3", "-DNDEBUG"), "unmasked_o3_ndebug"),
-            (self.selected["d128_m256_group_unmasked"], ("-Os", "-DNDEBUG"), "group_unmasked_os_ndebug"),
-            (self.selected["d128_m256_batch_causal"], ("-O3", "-UNDEBUG"), "causal_o3_undebug"),
-            (self.selected["d128_m256_batch_causal"], ("-O1", "-DNDEBUG"), "causal_o1_ndebug"),
+            (
+                self.selected["d128_m256_batch_unmasked"],
+                ("-O3", "-DNDEBUG"),
+                "unmasked_o3_ndebug",
+            ),
+            (
+                self.selected["d128_m256_group_unmasked"],
+                ("-Os", "-DNDEBUG"),
+                "group_unmasked_os_ndebug",
+            ),
+            (
+                self.selected["d128_m256_batch_causal"],
+                ("-O3", "-UNDEBUG"),
+                "causal_o3_undebug",
+            ),
+            (
+                self.selected["d128_m256_batch_causal"],
+                ("-O1", "-DNDEBUG"),
+                "causal_o1_ndebug",
+            ),
             (simp_mask_blob, ("-O1", "-DNDEBUG"), "simplified_mask_o1_ndebug"),
         )
 
