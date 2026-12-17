@@ -440,21 +440,21 @@ Only L0 and L1 evict at runtime. The core decides when and what may go; for L1 t
 
 | Limit | Default | Notes |
 |---|---|---|
-| L1 bytes | 2 GiB; 256 MiB on a RAM-backed root (tmpfs, ramfs) | One cap for all of L1. A RAM-backed root counts against the job's memory cgroup, and on MI300A that memory is the GPU's HBM. |
+| L1 bytes | 10 GiB; 256 MiB on a RAM-backed root (tmpfs, ramfs) | One cap for all of L1. A RAM-backed root counts against the job's memory cgroup, and on MI300A that memory is the GPU's HBM. |
 | L1 entries | 100,000 | On GPFS and Lustre the inode limit can be reached before the byte limit (PyTorch #196993). The file store uses about two inodes per entry. |
-| Pinned budget | min(25 % of the byte cap, 128 MiB); 25 % of the entry cap | Pinned: selection, kernel benchmark and tuning records, which cost a sweep to remake. Rotating: code objects, heuristic outputs and everything else. The 128 MiB ceiling keeps a large L1 from reserving gigabytes for small records. |
-| L0 bytes and entries | 64 MiB and 16,384 entries per process | Fixed, not configurable. Each entry is charged its key bytes and a fixed overhead as well as its value, so empty negative entries cannot grow L0 without bound. Least recently used first. |
-| Largest entry | 1 MiB for records, 16 MiB for code objects | A larger entry is not stored and is counted (§12). |
-| Free-space floor | 10 % of the filesystem | Below it, L1 stops writing until pruning recovers space. |
+| Pinned budget | min(25 % of the byte cap, 128 MiB); 25 % of the entry cap | Pinned: selection, kernel benchmark and tuning records, which cost a sweep to remake. Rotating: code objects, heuristic outputs and everything else. The 128 MiB ceiling keeps a large L1 from reserving gigabytes for small records. A configured reserve replaces the default share and never exceeds its cap. |
+| L0 bytes and entries | 1 GiB and 16,384 entries per process | Each entry is charged its key bytes and a fixed overhead as well as its value, so empty negative entries cannot grow L0 without bound. Least recently used first. A cap of 0 keeps nothing in L0. |
+| Largest entry | 1 MiB for records, 16 MiB for code objects | A larger entry is not stored and is counted (§12). The file store also refuses an entry file over 64 MiB. |
+| Free-space floor | 10 % of the filesystem | Below it, L1 stops writing until space recovers. A floor of 0 turns the check off. |
 
-- Caps are fixed numbers, set with `HIPDNN_CACHE_MAX_SIZE` and `HIPDNN_CACHE_MAX_ENTRIES` (§11.2). They do not move with other users' writes, and tests can rely on them.
+- Every limit in this table can be set with an environment variable (§11.2), so a site can fit the cache to its memory and disk. Caps are fixed numbers, not shares of free space: they do not move with other users' writes, and tests can rely on them.
 - Rotating entries go first, least recently used first. An L1 hit refreshes the entry's last-use time at most once an hour, best effort; a failed refresh is ignored. An L0 hit on an entry that is also in L1 refreshes it the same way, so other processes do not evict an entry this process keeps using from memory. Pinned entries go only when the pinned budget is exceeded, least recently used first.
 - One budget covers all namespaces and plugins. A plugin can fill the rotating share; it cannot evict pinned records beyond the budget.
 - Usage is tracked incrementally, not by scanning the store on every write (JAX #42080). Every 1,000 writes, 10 minutes, or one eighth of the byte cap written since the last scan, whichever comes first, the core reads usage from the store again, so processes that share an L1 do not each overshoot the caps on their own estimate.
 - L2 has no cap at runtime. Processes do not prune a shared tier: on a shared filesystem the prune would run without a lock from many nodes, and readers never refresh last use there (C3), so least-recently-used order means little. Publish, merge and import do not prune either. Whoever publishes an L2 bounds it with the prune call (§11.2) on their own schedule; a networked store prunes under its own lock.
 - Pruning tolerates entries that disappear during the prune or were left behind by another process.
 - `EDQUOT` and `ENOSPC` are write failures: a miss for the consumer, logged once (§12).
-- The defaults hold a normal working set: at the sizes in §5.2, the rotating share of 2 GiB holds about 24,000 code objects of 67 KB. With a 32 MB driver cache and 54 MB of kernels, llama.cpp users got no hits at all (#29513). The §13 step 1 census for `hip_mlops`, over the nine MLOps integration bundles (about 10,000 tests), stored 4,525 code objects in 54 MB, about 12 KB each: 2.6 % of the 2 GiB cap, and 21 % of the 256 MiB RAM-backed cap. The census for autotune and ingestor records follows their steps (4 and 5).
+- The defaults hold a normal working set: at the sizes in §5.2, the 100,000-entry cap binds before the 10 GiB byte cap, which holds 100,000 code objects of up to 107 KB each. With a 32 MB driver cache and 54 MB of kernels, llama.cpp users got no hits at all (#29513). The §13 step 1 census for `hip_mlops`, over the nine MLOps integration bundles (about 10,000 tests), stored 4,525 code objects in 54 MB, about 12 KB each: 0.5 % of the 10 GiB cap, and 21 % of the 256 MiB RAM-backed cap. The census for autotune and ingestor records follows their steps (4 and 5).
 
 ### 8.8 Default store: per-entry files
 
@@ -557,7 +557,7 @@ Not yet built. Names in this section are proposals.
 | `graph.set_kernel_cache(cache)` | Native frontend and Python; the shim forwards |
 | `CUDNN_BACKEND_KERNEL_CACHE_DESCRIPTOR` with `OPERATION_GRAPH`, `IS_ENGINECFG_KERNEL_CACHED`, `JSON_REPRESENTATION`, `REVISION`, `ENTRY_COUNT` | `HIPDNN_BACKEND_KERNEL_CACHE_DESCRIPTOR` with `HIPDNN_ATTR_KERNEL_CACHE_*` equivalents: `IS_ENGINECFG_KERNEL_CACHED` is 1100 (exists); the four new ones take 1101-1104. cuDNN numbers them 2400-2404, which in hipDNN are already RMSNorm attributes, so these numbers differ from cuDNN's on purpose, as 1100 already does. |
 | `CUDNN_ATTR_EXECUTION_PLAN_KERNEL_CACHE` | `HIPDNN_ATTR_EXECUTION_PLAN_KERNEL_CACHE` (306, exists) |
-| Default kernel cache: one per device, in memory, LRU | One per device in memory, LRU, separate from the cache core's fixed 64 MiB L0 (§8.7) so it honours per-device sizing and the `0` (no inserts) and negative (unlimited) values of `HIPDNN_KERNEL_CACHE_SIZE_MB`. A graph with no `KernelCache` set uses it, as in cudnn-frontend 1.24, which the shim pins. |
+| Default kernel cache: one per device, in memory, LRU | One per device in memory, LRU, separate from the cache core's process-wide L0 (§8.7) so it honours per-device sizing and the `0` (no inserts) and negative (unlimited) values of `HIPDNN_KERNEL_CACHE_SIZE_MB`. A graph with no `KernelCache` set uses it, as in cudnn-frontend 1.24, which the shim pins. |
 | `CUDNN_ENABLE_DEFAULT_KERNEL_CACHE`, `CUDNN_KERNEL_CACHE_SIZE_MB` | `HIPDNN_ENABLE_DEFAULT_KERNEL_CACHE`, `HIPDNN_KERNEL_CACHE_SIZE_MB`, with the same values and defaults (100 MiB default per device, `0` = read-only / no inserts, `< 0` = unlimited). The shim also reads the `CUDNN_*` names; where both are set, `HIPDNN_*` wins. |
 
 The serialized form behind `JSON_REPRESENTATION` is hipDNN's own; cuDNN does not specify its contents. It carries version, target and compiler stamps, and entries that do not match are dropped on load.
@@ -594,6 +594,10 @@ Without dynamic shapes, cuDNN's default cache still caches some operations whose
 | `HIPDNN_CACHE_STALE_SELECTION` | `use` (default) uses stale selection records; `reject` treats them as misses (§7.4) | New |
 | `HIPDNN_CACHE_L2_WRITER` | Runtime writer mode: `off` (default), `this-process`, `all` (§8.6) | Branches |
 | `HIPDNN_CACHE_MAX_SIZE`, `HIPDNN_CACHE_MAX_ENTRIES` | L1 caps (§8.7) | Branches |
+| `HIPDNN_CACHE_MAX_PINNED_SIZE`, `HIPDNN_CACHE_MAX_PINNED_ENTRIES` | Pinned reserve within the L1 caps (§8.7) | Branches |
+| `HIPDNN_CACHE_L0_MAX_SIZE`, `HIPDNN_CACHE_L0_MAX_ENTRIES` | L0 caps per process; `0` keeps nothing in L0 (§8.7) | Branches |
+| `HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE`, `HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE` | Largest record and code object stored (§8.7) | Branches |
+| `HIPDNN_CACHE_MIN_FREE_PERCENT` | Free-space floor for L1 writes; `0` turns it off (§8.7) | Branches |
 | `HIPDNN_CACHE_NAMESPACES` | Per-namespace mode, for example `selection=memory;plugins/*/code=local`. Modes: `off`, `memory` (L0), `local` (L0 and L1), `full` (default, all tiers). Local-only namespaces never go above `local` (§8.5). | Branches |
 | `HIPDNN_DISABLE_EXACT_ENGINE_CACHE` | Same as `selection=off`, and wins over `HIPDNN_CACHE_NAMESPACES`. Today it gates only autotune rankings; because `selection` also holds model results, it now turns their caching off too. | Exists |
 | `HIPDNN_CACHE_SHARED_L1` | Keep a shared root as L1 (§9.2) | Branches |
@@ -814,7 +818,7 @@ Each question raised in review has a proposed decision, so implementation can st
 | OQ-3 | Are kernel caches persisted? | No. The default kernel cache and application `KernelCache` objects are memory-only, as in cuDNN; code bytes persist through `plugins/<name>/code` (§11.1). |
 | OQ-4 | Global build stamp in keys? | No. Each namespace keys on its own code identities: engine revisions, compiler fingerprint, source hash, model entries (§7.1, §7.3). Code keys also carry the owning plugin's version and build ID. Unknown identity means memory-only. |
 | OQ-5 | Runtime writes to L2 | Publish call by default; opt-in runtime writer, `this-process` or `all`, named by the application, never inferred; `all` only on a store with `shared_write_safe` and `atomic_merge` (§8.6). Maintenance is API-first; the Python module and the optional `hipdnn-cache` command line wrap the calls (§11.2). Identical ranks that start together gain little; a pre-warm step covers them (§8.5). |
-| OQ-6 | L1 caps, pinned budget, order | Fixed caps: 2 GiB and 100,000 entries, 256 MiB on RAM-backed roots; pinned reserve min(25 %, 128 MiB) for records; one budget for all namespaces; LRU with throttled refresh from L1 and L0 hits; usage re-read every 1,000 writes, 10 minutes or 1/8 of the byte cap written; fixed L0 caps of 64 MiB and 16,384 entries; no runtime cap on L2 (§8.7). |
+| OQ-6 | L1 caps, pinned budget, order | Default caps: 10 GiB and 100,000 entries, 256 MiB on RAM-backed roots; pinned reserve min(25 %, 128 MiB) for records; one budget for all namespaces; LRU with throttled refresh from L1 and L0 hits; usage re-read every 1,000 writes, 10 minutes or 1/8 of the byte cap written; L0 caps of 1 GiB and 16,384 entries; no runtime cap on L2. Every memory and disk limit is configurable from the environment (§8.7, §11.2). |
 | OQ-7 | L1 on shared storage | hipDNN's own filesystem allowlist; unknown types are shared. A shared root moves L1 to a per-user node-local directory and becomes the user's L2 and publish target. `HIPDNN_CACHE_SHARED_L1=1` keeps it, with a warning (§9.2). |
 | OQ-8 | Host standard headers in JIT kernels | Hermetic kernels, enforced by a provider test; a kernel that cannot be made hermetic is memory-only (§10.1). |
 | OQ-9 | Entry counts and sizes | Limits set from known sizes (§5.2, §8.7); the §13 step 1 census checks the defaults before the first consumer ships (step 3). Winner records do not store a second copy of the graph; the key holds it. |
