@@ -134,7 +134,7 @@ def assemble(changelog, entries):
 def lookup_fragment_pr(rel_path, repo, token, ref="develop"):
     if not repo:
         return None, None
-    query = urllib.parse.urlencode({"sha": ref, "path": rel_path, "per_page": 100})
+    query = urllib.parse.urlencode({"sha": ref, "path": rel_path, "per_page": 1})
     url = f"https://api.github.com/repos/{repo}/commits?{query}"
     headers = {
         "Accept": "application/vnd.github+json",
@@ -148,9 +148,13 @@ def lookup_fragment_pr(rel_path, repo, token, ref="develop"):
             commits = json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError):
         return None, None
-    if not commits:
+    if not isinstance(commits, list) or not commits or not isinstance(commits[0], dict):
         return None, None
-    subject = commits[-1].get("commit", {}).get("message", "").splitlines()[0].strip()
+    commit = commits[0].get("commit")
+    message = commit.get("message") if isinstance(commit, dict) else None
+    if not isinstance(message, str):
+        return None, None
+    subject = message.partition("\n")[0].strip()
     match = PR_SUBJECT.fullmatch(subject)
     if match:
         return int(match[2]), match[1].strip()
