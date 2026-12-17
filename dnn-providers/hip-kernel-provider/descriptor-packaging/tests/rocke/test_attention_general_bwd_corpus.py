@@ -660,7 +660,7 @@ _CODEGEN_942 = (
         (
             "sort_kernel_catalog:\n  gfx942: [10c3f054-934d-4c8d-98ca-f8c9111c8009]\n"
             "trained_catalog_sha256:\n  gfx942: " + "a" * 64 + "\n",
-            False,
+            True,
         ),
         (
             "sort_kernel_catalog:\n  gfx942: [10c3f054-934d-4c8d-98ca-f8c9111c8009]\n"
@@ -695,7 +695,7 @@ _CODEGEN_942 = (
     ],
     ids=[
         "empty",
-        "bound-and-gated",
+        "no-codegen",
         "no-fingerprint",
         "no-binding",
         "arch-mismatch",
@@ -704,7 +704,7 @@ _CODEGEN_942 = (
         "codegen-arch-mismatch",
     ],
 )
-def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprint(
+def test_trained_rankers_file_binds_an_arch_only_with_its_fingerprints(
     generator_deps, tmp_path, text, fails
 ):
     sys.path.insert(0, str(TOOLS))

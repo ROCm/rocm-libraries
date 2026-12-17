@@ -342,9 +342,9 @@ def trained_rankers(path: Path = TRAINED_RANKERS) -> dict:
     An empty file adds nothing to the config. A binding must carry the fingerprint of the
     catalog its models were trained on, for exactly the arches it binds (the config loader
     enforces the key match; requiring the fingerprint at all is stricter, so a bound ranker
-    is never left without the retrain gate), and a fingerprint needs a binding. A
-    `trained_codegen` record, when present, covers exactly the bound arches too; the config
-    loader checks each entry's fields."""
+    is never left without the retrain gate), and a fingerprint needs a binding. The
+    `trained_codegen` record covers exactly the bound arches too: the config loader refuses
+    a rocke slot binding without it and checks each entry's fields."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     unknown = set(raw) - {
         "sort_kernel_catalog",
@@ -362,7 +362,7 @@ def trained_rankers(path: Path = TRAINED_RANKERS) -> dict:
             f"the fingerprint of the catalog its model was trained on, or neither"
         )
     codegen = raw.get("trained_codegen") or {}
-    if codegen and set(codegen) != set(bound):
+    if set(codegen) != set(bound):
         raise CatalogError(
             f"{path.name}: trained_codegen records {sorted(codegen)} but "
             f"sort_kernel_catalog binds {sorted(bound)}; record the codegen fingerprint "
