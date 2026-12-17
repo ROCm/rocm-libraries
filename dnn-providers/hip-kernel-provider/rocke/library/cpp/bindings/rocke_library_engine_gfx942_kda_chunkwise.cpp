@@ -88,11 +88,15 @@ struct PrepSpec
     explicit PrepSpec(const py::dict& d)
     {
         size_t recognized = 0;
-        spec.head_k = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkPrepSpec"));
-        spec.head_v = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkPrepSpec"));
-        strings[0] = read_str("dtype", dict_get_required(d, "dtype", recognized, "KdaChunkPrepSpec"), spec.dtype);
+        spec.head_k
+            = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkPrepSpec"));
+        spec.head_v
+            = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkPrepSpec"));
+        strings[0] = read_str(
+            "dtype", dict_get_required(d, "dtype", recognized, "KdaChunkPrepSpec"), spec.dtype);
         parse_tile_attr(d, recognized, spec.tile, "KdaChunkPrepSpec");
-        strings[1] = read_str("name", dict_get_required(d, "name", recognized, "KdaChunkPrepSpec"), spec.name);
+        strings[1] = read_str(
+            "name", dict_get_required(d, "name", recognized, "KdaChunkPrepSpec"), spec.name);
         if(recognized != d.size())
             throw py::type_error("unexpected field in KdaChunkPrepSpec");
     }
@@ -106,15 +110,31 @@ struct FusedSpec
     explicit FusedSpec(const py::dict& d)
     {
         size_t recognized = 0;
-        spec.head_k = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkFusedSpec"));
-        spec.head_v = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkFusedSpec"));
-        strings[0] = read_str("dtype", dict_get_required(d, "dtype", recognized, "KdaChunkFusedSpec"), spec.dtype);
+        spec.head_k
+            = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkFusedSpec"));
+        spec.head_v
+            = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkFusedSpec"));
+        strings[0] = read_str(
+            "dtype", dict_get_required(d, "dtype", recognized, "KdaChunkFusedSpec"), spec.dtype);
         parse_tile_attr(d, recognized, spec.tile, "KdaChunkFusedSpec");
-        spec.has_initial_state = read_bool("KdaChunkFusedSpec", "has_initial_state", dict_get_required(d, "has_initial_state", recognized, "KdaChunkFusedSpec"));
-        spec.store_final_state = read_bool("KdaChunkFusedSpec", "store_final_state", dict_get_required(d, "store_final_state", recognized, "KdaChunkFusedSpec"));
-        spec.prefetch_inputs = read_bool("KdaChunkFusedSpec", "prefetch_inputs", dict_get_required(d, "prefetch_inputs", recognized, "KdaChunkFusedSpec"));
-        spec.overlay_lds = read_bool("KdaChunkFusedSpec", "overlay_lds", dict_get_required(d, "overlay_lds", recognized, "KdaChunkFusedSpec"));
-        strings[1] = read_str("name", dict_get_required(d, "name", recognized, "KdaChunkFusedSpec"), spec.name);
+        spec.has_initial_state
+            = read_bool("KdaChunkFusedSpec",
+                        "has_initial_state",
+                        dict_get_required(d, "has_initial_state", recognized, "KdaChunkFusedSpec"));
+        spec.store_final_state
+            = read_bool("KdaChunkFusedSpec",
+                        "store_final_state",
+                        dict_get_required(d, "store_final_state", recognized, "KdaChunkFusedSpec"));
+        spec.prefetch_inputs
+            = read_bool("KdaChunkFusedSpec",
+                        "prefetch_inputs",
+                        dict_get_required(d, "prefetch_inputs", recognized, "KdaChunkFusedSpec"));
+        spec.overlay_lds
+            = read_bool("KdaChunkFusedSpec",
+                        "overlay_lds",
+                        dict_get_required(d, "overlay_lds", recognized, "KdaChunkFusedSpec"));
+        strings[1] = read_str(
+            "name", dict_get_required(d, "name", recognized, "KdaChunkFusedSpec"), spec.name);
         if(recognized != d.size())
             throw py::type_error("unexpected field in KdaChunkFusedSpec");
     }
@@ -128,14 +148,25 @@ struct ScanSpec
     explicit ScanSpec(const py::dict& d)
     {
         size_t recognized = 0;
-        spec.head_k = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkScanSpec"));
-        spec.head_v = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkScanSpec"));
-        strings[0] = read_str("dtype", dict_get_required(d, "dtype", recognized, "KdaChunkScanSpec"), spec.dtype);
+        spec.head_k
+            = read_int("head_k", dict_get_required(d, "head_k", recognized, "KdaChunkScanSpec"));
+        spec.head_v
+            = read_int("head_v", dict_get_required(d, "head_v", recognized, "KdaChunkScanSpec"));
+        strings[0] = read_str(
+            "dtype", dict_get_required(d, "dtype", recognized, "KdaChunkScanSpec"), spec.dtype);
         parse_tile_attr(d, recognized, spec.tile, "KdaChunkScanSpec");
-        spec.has_initial_state = read_bool("KdaChunkScanSpec", "has_initial_state", dict_get_required(d, "has_initial_state", recognized, "KdaChunkScanSpec"));
-        spec.store_final_state = read_bool("KdaChunkScanSpec", "store_final_state", dict_get_required(d, "store_final_state", recognized, "KdaChunkScanSpec"));
-        spec.min_occupancy = read_int("min_occupancy", dict_get_required(d, "min_occupancy", recognized, "KdaChunkScanSpec"));
-        strings[1] = read_str("name", dict_get_required(d, "name", recognized, "KdaChunkScanSpec"), spec.name);
+        spec.has_initial_state
+            = read_bool("KdaChunkScanSpec",
+                        "has_initial_state",
+                        dict_get_required(d, "has_initial_state", recognized, "KdaChunkScanSpec"));
+        spec.store_final_state
+            = read_bool("KdaChunkScanSpec",
+                        "store_final_state",
+                        dict_get_required(d, "store_final_state", recognized, "KdaChunkScanSpec"));
+        spec.min_occupancy = read_int(
+            "min_occupancy", dict_get_required(d, "min_occupancy", recognized, "KdaChunkScanSpec"));
+        strings[1] = read_str(
+            "name", dict_get_required(d, "name", recognized, "KdaChunkScanSpec"), spec.name);
         if(recognized != d.size())
             throw py::type_error("unexpected field in KdaChunkScanSpec");
     }
