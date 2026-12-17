@@ -50,7 +50,7 @@ from ...Common.GlobalParameters import globalParameters
 from ...Common import isMxf4SubtilePath, persistentSpatialCluster, plsinBlockSchedTile
 from ...Common.Utilities import storeCachelineAlignEnabled
 from .SubtileScaleEmit import SCALE_SUBTILES_PER_GROUP
-from .FinalOrderCheck import EmittedFlow, checkFinalOrder
+from .FinalOrderCheck import ENTRY_DRAINED, EmittedFlow, checkFinalOrder
 from .FinalOrderRules import (
     BarriersFollowReadDrain, ReadsRetireBeforeMfmas, ScaleFixOrder, ScalePrefetchPaths,
 )
@@ -6898,61 +6898,62 @@ class LogicalScheduler:
             self._placeEntryScaleSpill(module, self._entryScaleSpill)
             if self.halfDisjoint:
                 keepValuBehindLeader(module, followerSlots)
-        # The order as scheduled.  _holdScaleFixesInFinalOrder repeats this once the
-        # loop is complete; it is done here as well because the passes that run in
-        # between (the C0 edits made while C1 is emitted, the wait and barrier
-        # drops) place against the padded order, and a region that fails names
-        # itself before the regions behind it are built.
+        # The order as scheduled.  The pad is repeated and the order is held again
+        # once the loop is complete (_padScaleFixesInFinalOrder, _checkFinalOrder);
+        # it is done here as well because the passes that run in between (the C0
+        # edits made while C1 is emitted, the wait and barrier drops) place
+        # against the padded order, and a region that fails names itself before
+        # the regions behind it are built.
         self._padAndCheckScaleFixes(writer, module, label)
         return module
+
+    def _scaleFixSelectors(self):
+        """The selector registers of the scale fix-ups: one per group-read tensor (odd MIWaveTile)."""
+        scaleInfo = self._emitter.tileInfoMap
+        return {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
 
     def _padAndCheckScaleFixes(self, writer, module, where):
         """Hold the scale fix-ups of one loop region to the order module has now.
 
         Every scale register of a group-read tensor (odd MIWaveTile) has to be
-        read, waited for and fixed before it is used (checkScaleFixOrder).
+        read, waited for and fixed before it is used (FinalOrderRules.ScaleFixOrder).
         gfx950: a fix-up is a VALU write and needs two instructions before the
         MFMA that reads the register (gfx1250 waits otherwise), so it is
-        padded first.  The pad is made in place: MAINLOOP_C0 is kept
-        (_mainloopC0Schedule) and edited again while C1 is emitted, and the
-        loops of the fused-store arms are kept in _fusedExitArms, so a region
-        must stay the same object.  Kernels without group-read scales are not
-        touched.
+        padded first; the rule holds the distance.  The pad is made in place:
+        MAINLOOP_C0 is kept (_mainloopC0Schedule) and edited again while C1 is
+        emitted, and the loops of the fused-store arms are kept in
+        _fusedExitArms, so a region must stay the same object.  Kernels
+        without group-read scales are not touched.
+
+        The region is checked on its own, as if nothing were in flight where
+        it is entered: what the bodies around it leave in flight is held once
+        the loop is complete (_checkFinalOrder).
         """
         if not self.config.scaleGroupReadTensors:
             return
-        scaleInfo = self._emitter.tileInfoMap
-        selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
-        if not writer.states.archCaps.get("HasWmmaArbStallBit", False):
+        selectors = self._scaleFixSelectors()
+        gfx950 = not writer.states.archCaps.get("HasWmmaArbStallBit", False)
+        if gfx950:
             _padScaleFixesInPlace(module, selectors)
-        checkScaleFixOrder(module, selectors, "%s: %s" % (writer.states.kernelName, where))
+        checkFinalOrder(EmittedFlow(module, name=where, entry=ENTRY_DRAINED), [ScaleFixOrder(selectors, spacing=gfx950)],
+                        kernel=writer.states.kernelName)
 
-    def _holdScaleFixesInFinalOrder(self, writer, containers):
-        """Pad and check the scale fix-ups of every loop region once more, in its final order.
-
-        _emitLoop does both when a region is emitted, but a half-disjoint
-        region is edited after that: emitting MAINLOOP_C1 moves reads and VALU
-        in MAINLOOP_C0, and the passes over the finished loop and its exits
-        drop waits and barriers (dropRelaxedFencesThatRetireNothing,
-        _dropExitDominatedLgkmWaits, _dropRedundantExitSyncs).  A dropped
-        instruction can leave a fix-up closer to its MFMA than the two slots
-        a VALU write needs, and a dropped relaxed wait is one the order check
-        counted on, so both are redone on what is emitted.
+    def _scaleFixRegions(self, containers):
+        """[(region module, label)] whose scale fix-ups are held in the final order.
 
         The regions are the modules of containers that _emitLoop named, and
         the loops of the fused-store arms (_fusedExitArms): the loop of an
         arm that was woven with hoisted instructions is a module of another
         name, and _dropRedundantExitSyncs edits it like any other exit.
+        Each region once.
         """
         from .InstructionPredicates import _isCodeModule
-        if not self.config.scaleGroupReadTensors:
-            return
-        held = set()
+        held, found = set(), []
 
         def hold(region, label):
             if id(region) not in held:
                 held.add(id(region))
-                self._padAndCheckScaleFixes(writer, region, "%s (final order)" % label)
+                found.append((region, label))
 
         def walk(container):
             for item in container.items():
@@ -6967,63 +6968,37 @@ class LogicalScheduler:
             walk(container)
         for label, modules in self._fusedExitArms.items():
             hold(modules[0], label)
+        return found
 
-    def _checkScalePrefetchPaths(self, writer, module):
-        """Hold the scale reads of a kernel that prefetches entry scales to checkScalePrefetchPaths, in the final order.
+    def _padScaleFixesInFinalOrder(self, writer, containers):
+        """Pad the scale fix-ups of every loop region once more, in its final order (gfx950).
 
-        module is the preloop, the loop and every exit, after the last pass
-        that moves or drops an instruction (the pad of
-        _holdScaleFixesInFinalOrder included).  An even kernel is held to it
-        like an odd one: it has no selector register and no fix-up.
-
-        The walk covers what is in module, the fused-store arms included.
-        The tail loop is emitted behind it (emitTailLoop) with registers of
-        its own, and is covered by the rule that no path leaves module with
-        a read in flight.  A kernel with a four-deep tail is refused.
+        _emitLoop pads a region when it is emitted, but a half-disjoint
+        region is edited after that: emitting MAINLOOP_C1 moves reads and VALU
+        in MAINLOOP_C0, and the passes over the finished loop and its exits
+        drop waits and barriers (dropRelaxedFencesThatRetireNothing,
+        _dropExitDominatedLgkmWaits, _dropRedundantExitSyncs).  A dropped
+        instruction can leave a fix-up closer to its MFMA than the two slots
+        a VALU write needs.  This only rewrites; the order is held by
+        _checkFinalOrder, which runs behind it.
         """
-        from .InstructionPredicates import _isCodeModule
-        from .SubtileScaleEmit import OddScaleSchemeError
-        nextEpoch, self._nextEpochScaleReads = self._nextEpochScaleReads, []
-        if not (self.halfDisjoint and self._entry_scales_qualify()):
+        if not self.config.scaleGroupReadTensors or writer.states.archCaps.get("HasWmmaArbStallBit", False):
             return
-        where = "%s: scale prefetch (final order)" % writer.states.kernelName
-        # The four-deep tail is another schedule, with registers of its own primed by a
-        # separate read pass (_build_tail_merged); the reads it places are not the ones
-        # handed over here, so its bodies cannot be held to the next-epoch rule.
-        # TODO: support the four-deep tail for MXFP8 and for odd wave tiles. Today it is
-        # built only for MXFP4 MT256x256 (plsinBlockSchedTile), which never prefetches
-        # entry scales this way, so the two cannot meet. Extending the tail to MXFP8 or
-        # to an odd MIWaveTile needs this check to walk the tail's bodies (its primed
-        # registers and the reads its own scheduler places) before this refusal goes.
-        if self._tail_merged_scheduler is not None:
-            raise OddScaleSchemeError(
-                "%s: the kernel prefetches entry scales and has a four-deep tail, whose bodies this check does not walk" % where)
-        # The loop of a fused-store arm (NGLL_C<n>_INIT, NLL_C<n>_FUSED) is woven with
-        # hoisted instructions into a module of another name, and the arm's store runs
-        # behind it: _fusedExitArms has both.
-        regions = {id(arm): (label if position == 0 else "%s store" % label)
-                   for label, modules in self._fusedExitArms.items() for position, arm in enumerate(modules)}
-        named = set()
+        selectors = self._scaleFixSelectors()
+        for region, _label in self._scaleFixRegions(containers):
+            _padScaleFixesInPlace(region, selectors)
 
-        def walk(container):
-            for item in container.items():
-                if _isCodeModule(item):
-                    named.add(id(item))
-                    if id(item) not in regions and getattr(item, "name", None) in self._regionLabels:
-                        regions[id(item)] = item.name
-                    walk(item)
+    def _holdScaleFixesInFinalOrder(self, writer, containers):
+        """Pad and check the scale fix-ups of every loop region of containers, each on its own, in its final order.
 
-        walk(module)
-        missing = sorted(label for label, modules in self._fusedExitArms.items() if any(id(arm) not in named for arm in modules))
-        if missing:
-            raise OddScaleSchemeError("%s: the fused-store arms %s are not part of the loop and its exits" % (where, ", ".join(missing)))
-        scaleInfo = self._emitter.tileInfoMap
-        selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
-        counts = checkScalePrefetchPaths(module, selectors, where, regions, {id(read) for read in nextEpoch})
-        # A pass that rebuilt the reads would leave the next-epoch rule with nothing to look at.
-        if counts["nextEpochReads"] != len(nextEpoch):
-            raise OddScaleSchemeError("%s: %d of the %d scale reads placed for the next epoch are in the final order"
-                                      % (where, counts["nextEpochReads"], len(nextEpoch)))
+        For code that is not part of the loop and its exits (the tail loop):
+        there the regions are padded by _padScaleFixesInFinalOrder and held
+        together by _checkFinalOrder.
+        """
+        if not self.config.scaleGroupReadTensors:
+            return
+        for region, label in self._scaleFixRegions(containers):
+            self._padAndCheckScaleFixes(writer, region, "%s (final order)" % label)
 
     def _finalOrderRegions(self, module):
         """({id(region module): label}, [fused-store arms not in module]) of the preloop, the loop and its exits.
@@ -7050,7 +7025,7 @@ class LogicalScheduler:
         missing = sorted(label for label, modules in self._fusedExitArms.items() if any(id(arm) not in named for arm in modules))
         return regions, missing
 
-    def _checkFinalOrder(self, writer, mainloop, module, nextEpochReads):
+    def _checkFinalOrder(self, writer, mainloop, module):
         """Hold the preloop, the loop and every exit to the final-order rules (FinalOrderRules), in one walk.
 
         module is what is emitted, after the last pass that moves or drops
@@ -7064,8 +7039,8 @@ class LogicalScheduler:
           - every subtile kernel: ReadsRetireBeforeMfmas;
           - group-read scales (odd MIWaveTile): ScaleFixOrder;
           - a kernel that prefetches entry scales, even or odd:
-            ScalePrefetchPaths, with nextEpochReads (the reads _emitLoop
-            placed in a body for the epoch after it);
+            ScalePrefetchPaths, with the reads _emitLoop placed in a body
+            for the epoch after it (_nextEpochScaleReads);
           - half-disjoint: BarriersFollowReadDrain.
               remove_unnecessary_wait_lr_sync drops an opener's drain on the
               strength of where the opener is placed; this holds the
@@ -7075,6 +7050,7 @@ class LogicalScheduler:
         """
         from .SubtileScaleEmit import OddScaleSchemeError
         kernelName = getattr(writer.states, "kernelName", "")
+        nextEpochReads, self._nextEpochScaleReads = self._nextEpochScaleReads, []
         regions, missing = self._finalOrderRegions(module)
         if missing and not (self.halfDisjoint and self._entry_scales_qualify()):
             # Every rule goes by what is in module: an arm that is somewhere else would not be held to any.
@@ -7083,8 +7059,7 @@ class LogicalScheduler:
         selectors = set()
         rules = [ReadsRetireBeforeMfmas(requireIn="MAINLOOP_C" if self._mainLoopBodies(mainloop) else None)]
         if self.config.scaleGroupReadTensors:
-            scaleInfo = self._emitter.tileInfoMap
-            selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
+            selectors = self._scaleFixSelectors()
             rules.append(ScaleFixOrder(selectors, spacing=not writer.states.archCaps.get("HasWmmaArbStallBit", False),
                                        suffix=" (final order)"))
         if self.halfDisjoint and self._entry_scales_qualify():
@@ -9540,16 +9515,17 @@ class LogicalScheduler:
         self._dropExitDominatedLgkmWaits(module)
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
-        self._holdScaleFixesInFinalOrder(writer, (mainloop, module))
-        # The one check of the final order, next to the checks it replaces.
-        self._checkFinalOrder(writer, mainloop, module, list(self._nextEpochScaleReads))
-        self._checkScalePrefetchPaths(writer, module)
-        from .ScheduleChecks import (
-            checkBarriersFollowLocalReadDrain, checkLocalReadsRetireBeforeMfmas,
-            checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
-        bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
-        exitPaths = self._exitPaths(bodies, module) + self._fusedExitPaths(bodies)
+        self._padScaleFixesInFinalOrder(writer, (mainloop, module))
+        # What is emitted from here on is final: one walk holds it to the
+        # final-order rules.
+        self._checkFinalOrder(writer, mainloop, module)
         if self.halfDisjoint:
+            # The two main-loop LDS checks go by the placement each load and
+            # read was emitted for (_mainLoopOrigins) and by the iteration a
+            # body is in, which the path model does not carry: they keep the
+            # loop laid out twice and the exit sequences.
+            from .ScheduleChecks import checkMainLoopLdsOverwrites, checkMainLoopLdsReads
+            bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
             # A pass that rebuilt the tagged instructions would leave both
             # checks with nothing to look at, so an empty check is an error.
             if not checkMainLoopLdsOverwrites(bodies, self._mainLoopOrigins):
@@ -9558,20 +9534,8 @@ class LogicalScheduler:
             if not checkMainLoopLdsReads(bodies, self._mainLoopOrigins):
                 raise RuntimeError(
                     "the main-loop LDS read check found no tagged read")
-            for path in exitPaths:
+            for path in self._exitPaths(bodies, module) + self._fusedExitPaths(bodies):
                 checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1)
-            # remove_unnecessary_wait_lr_sync drops an opener's drain on the
-            # strength of where the opener is placed; this holds the placement
-            # to it for every tensor, scales included.
-            if not checkBarriersFollowLocalReadDrain(bodies):
-                raise RuntimeError(
-                    "the main-loop barrier check found no s_barrier")
-        # Every subtile kernel, half-disjoint or not: the loop, and each exit
-        # that runs an NGLL and an NLL (_exitPaths).
-        if bodies and not checkLocalReadsRetireBeforeMfmas(bodies * 2):
-            raise RuntimeError("the main-loop MFMA operand check found no MFMA")
-        for path in exitPaths:
-            checkLocalReadsRetireBeforeMfmas(path)
         self._mainLoopOrigins = {}
         self._fusedExitArms = {}
 
@@ -9586,8 +9550,9 @@ class LogicalScheduler:
         return False
 
     def _exitPaths(self, bodies, module):
-        """The body sequences that leave the loop: two iterations, the next
-        one up to C<n>, then NGLL_C<n> and NLL_C<n>.
+        """The body sequences that leave the loop, for the main-loop LDS read
+        check: two iterations, the next one up to C<n>, then NGLL_C<n> and
+        NLL_C<n>.
 
         A path is given only when each of its exit bodies was emitted once,
         as a plain region. The fused-store arms are _fusedExitPaths; the

@@ -314,20 +314,24 @@ def test_every_read_reports_its_first_failure_when_asked():
 # ---------------------------------------------------------------------------
 # Real kernels: the check runs on the final order, and refuses mutations of it.
 # ---------------------------------------------------------------------------
-def _emit_checked(gfx950_iim, assembler, mi):
-    """What the generator gave the check for one kernel, and what it returned."""
+def _emit_checked(gfx950_iim, assembler, mi, **over):
+    """What the generator gave the final-order check for one kernel, and what the prefetch rule returned:
+    ((module, selector registers, kernel name, regions, ids of the next-epoch reads), counts)."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
     seen = []
-    check = LS.checkScalePrefetchPaths
+    check = LS.LogicalScheduler._checkFinalOrder
 
-    def record(module, selectorVgprs, where, regions, nextEpochReads=(), failures=None):
-        counts = check(module, selectorVgprs, where, regions, nextEpochReads, failures)
-        seen.append(((module, set(selectorVgprs), where, dict(regions), set(nextEpochReads)), counts))
+    def record(self, writer, mainloop, module):
+        selectors = self._scaleFixSelectors() if self.config.scaleGroupReadTensors else set()
+        given = (module, selectors, writer.states.kernelName, self._finalOrderRegions(module)[0],
+                 {id(read) for read in self._nextEpochScaleReads})
+        counts = check(self, writer, mainloop, module)
+        seen.append((given, counts["scalePrefetchPaths"]))
         return counts
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(LS, "checkScalePrefetchPaths", record)
-        _emit(gfx950_iim, assembler, mi, **_DU128)
+        mp.setattr(LS.LogicalScheduler, "_checkFinalOrder", record)
+        _emit(gfx950_iim, assembler, mi, **dict(_DU128, **over))
     assert len(seen) == 1, "the check runs once, on the kernel's final order"
     return seen[0]
 
@@ -338,8 +342,12 @@ def odd_kernel(gp_gfx950, gfx950_iim, assembler):
 
 
 def _run(args, failures=None):
-    from tensilelite.Components.Subtile.LogicalScheduler import checkScalePrefetchPaths
-    return checkScalePrefetchPaths(*args, failures=failures)
+    """The prefetch rule alone on what the generator gave the check (and on a mutation of it)."""
+    from tensilelite.Components.Subtile.FinalOrderCheck import EmittedFlow, checkFinalOrder
+    from tensilelite.Components.Subtile.FinalOrderRules import ScalePrefetchPaths
+    module, selectors, kernel, regions, nextEpoch = args
+    return checkFinalOrder(EmittedFlow(module, regions), [ScalePrefetchPaths(selectors, nextEpoch, failures=failures)],
+                           kernel=kernel)["scalePrefetchPaths"]
 
 
 def _leaves(module, regions, label):
@@ -486,10 +494,13 @@ def test_prefetch_read_missing_from_the_final_order_is_an_error(gp_gfx950, gfx95
     """The next-epoch rule looks the reads up by identity: a pass that rebuilt them must not leave it empty."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
     from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
-    check = LS.checkScalePrefetchPaths
+
+    class Forgetful(LS.ScalePrefetchPaths):
+        def __init__(self, selectorVgprs, nextEpochReads=(), failures=None):
+            super().__init__(selectorVgprs, set(), failures)
+
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(LS, "checkScalePrefetchPaths", lambda module, selectors, where, regions, nextEpochReads=(), failures=None:
-                   check(module, selectors, where, regions, set(), failures))
+        mp.setattr(LS, "ScalePrefetchPaths", Forgetful)
         with pytest.raises(OddScaleSchemeError, match=r"scale prefetch \(final order\): 0 of the \d+ scale reads placed for the next epoch"):
             _emit(gfx950_iim, assembler, _ODD_9X8, **_DU128)
 
@@ -637,20 +648,7 @@ _FUSED_5X4 = [16, 16, 128, 1, 1, 5, 4, 2, 2]     # with StreamK 3 the kernel has
 
 @pytest.fixture(scope="module")
 def fused_kernel(gp_gfx950, gfx950_iim, assembler):
-    import tensilelite.Components.Subtile.LogicalScheduler as LS
-    seen = []
-    check = LS.checkScalePrefetchPaths
-
-    def record(module, selectorVgprs, where, regions, nextEpochReads=(), failures=None):
-        counts = check(module, selectorVgprs, where, regions, nextEpochReads, failures)
-        seen.append(((module, set(selectorVgprs), where, dict(regions), set(nextEpochReads)), counts))
-        return counts
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(LS, "checkScalePrefetchPaths", record)
-        _emit(gfx950_iim, assembler, _FUSED_5X4, StreamK=3, **_DU128)
-    assert len(seen) == 1
-    return seen[0]
+    return _emit_checked(gfx950_iim, assembler, _FUSED_5X4, StreamK=3)
 
 
 _FUSED_ARMS = ("NGLL_C0_INIT", "NLL_C0_FUSED", "NGLL_C1_INIT", "NLL_C1_FUSED")
@@ -677,13 +675,17 @@ def test_fused_arm_that_consumes_ahead_of_its_wait_is_refused(fused_kernel):
 
 
 def _scheduler(**over):
+    """A scheduler that has only what LogicalScheduler._checkFinalOrder reads, with an empty loop."""
     from rocisa.code import Module
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
     scheduler = types.SimpleNamespace(
         halfDisjoint=True, _entry_scales_qualify=lambda: True, _nextEpochScaleReads=[], _tail_merged_scheduler=None,
         _fusedExitArms={}, _regionLabels=set(), config=types.SimpleNamespace(scaleGroupReadTensors=()),
         _emitter=types.SimpleNamespace(tileInfoMap={}))
     scheduler.__dict__.update(over)
-    writer = types.SimpleNamespace(states=types.SimpleNamespace(kernelName="some_kernel"))
+    for method in ("_finalOrderRegions", "_mainLoopBodies"):
+        setattr(scheduler, method, types.MethodType(getattr(LogicalScheduler, method), scheduler))
+    writer = types.SimpleNamespace(states=types.SimpleNamespace(kernelName="some_kernel", archCaps={}))
     return scheduler, writer, Module("MainAndExitLoops")
 
 
@@ -694,10 +696,10 @@ def test_kernel_with_a_four_deep_tail_that_prefetches_stops_the_build():
     scheduler, writer, module = _scheduler(_tail_merged_scheduler=object())
     with pytest.raises(OddScaleSchemeError, match=r"^some_kernel: scale prefetch \(final order\): the kernel prefetches entry scales "
                                                   r"and has a four-deep tail, whose bodies this check does not walk"):
-        LogicalScheduler._checkScalePrefetchPaths(scheduler, writer, module)
-    # a kernel that does not prefetch is not this check's business
-    scheduler, writer, module = _scheduler(_tail_merged_scheduler=object(), _entry_scales_qualify=lambda: False)
-    LogicalScheduler._checkScalePrefetchPaths(scheduler, writer, module)
+        LogicalScheduler._checkFinalOrder(scheduler, writer, module, module)
+    # a kernel that does not prefetch is not held to the prefetch rule
+    scheduler, writer, module = _scheduler(_tail_merged_scheduler=object(), halfDisjoint=False)
+    assert "scalePrefetchPaths" not in LogicalScheduler._checkFinalOrder(scheduler, writer, module, module)
 
 
 def test_fused_arm_outside_the_loop_module_stops_the_build():
@@ -706,4 +708,8 @@ def test_fused_arm_outside_the_loop_module_stops_the_build():
     from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
     scheduler, writer, module = _scheduler(_fusedExitArms={"NLL_C0_FUSED": [Module("elsewhere")]})
     with pytest.raises(OddScaleSchemeError, match=r"the fused-store arms NLL_C0_FUSED are not part of the loop and its exits"):
-        LogicalScheduler._checkScalePrefetchPaths(scheduler, writer, module)
+        LogicalScheduler._checkFinalOrder(scheduler, writer, module, module)
+    # every rule goes by what is in the module: a kernel that does not prefetch is stopped as well
+    scheduler, writer, module = _scheduler(_fusedExitArms={"NLL_C0_FUSED": [Module("elsewhere")]}, halfDisjoint=False)
+    with pytest.raises(RuntimeError, match=r"^some_kernel: final order: the fused-store arms NLL_C0_FUSED are not part of the loop and its exits$"):
+        LogicalScheduler._checkFinalOrder(scheduler, writer, module, module)

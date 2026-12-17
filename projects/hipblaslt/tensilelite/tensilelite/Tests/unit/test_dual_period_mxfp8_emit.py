@@ -1659,20 +1659,26 @@ def test_exit_paths_through_the_fused_arms_are_checked(monkeypatch):
     """Building a fused-store kernel checks the exits through its fused arms
     like the plain ones: each MFMA's operand reads have retired, the store
     section's MFMAs included."""
-    from tensilelite.Components.Subtile import ScheduleChecks
-    real = ScheduleChecks.checkLocalReadsRetireBeforeMfmas
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    real = ls.checkFinalOrder
     seen = []
 
-    def spy(bodies):
-        seen.append(([name for name, _module in bodies], real(bodies)))
-        return seen[-1][1]
+    def spy(flow, rules, kernel=""):
+        counts = real(flow, rules, kernel=kernel)
+        if any(isinstance(rule, ls.ReadsRetireBeforeMfmas) for rule in rules):
+            seen.append(counts["readsRetireBeforeMfmas"]["regions"])
+        return counts
 
-    monkeypatch.setattr(ScheduleChecks, "checkLocalReadsRetireBeforeMfmas", spy)
+    monkeypatch.setattr(ls, "checkFinalOrder", spy)
     res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2), extra={"StreamK": 3})
     assert res.err == 0
-    tails = {tuple(names[-2:]): count for names, count in seen}
-    assert tails[("NGLL_C0_INIT", "NLL_C0_FUSED")] == tails[("NGLL_C0", "NLL_C0")] > 0
-    assert tails[("NGLL_C1_INIT", "NLL_C1_FUSED")] == tails[("NGLL_C1", "NLL_C1")] > 0
+    assert len(seen) == 1, "one walk of the loop and its exits"
+    mfmas = seen[0]
+    for n in (0, 1):
+        # The arm's loop and the store behind it run the MFMAs of the plain body between them.
+        assert mfmas[f"NGLL_C{n}_INIT"] == mfmas[f"NGLL_C{n}"] > 0
+        assert mfmas[f"NLL_C{n}_FUSED store"] > 0
+        assert mfmas[f"NLL_C{n}_FUSED"] + mfmas[f"NLL_C{n}_FUSED store"] == mfmas[f"NLL_C{n}"] > 0
 
 
 def _emit_loop_errors(monkeypatch, label, before):
@@ -1751,22 +1757,19 @@ def test_a_short_balance_lead_is_no_error_without_a_balanced_read(monkeypatch):
 @pytest.mark.parametrize("check, message", [
     ("checkMainLoopLdsOverwrites", "the main-loop LDS overwrite check found no tagged load"),
     ("checkMainLoopLdsReads", "the main-loop LDS read check found no tagged read"),
-    ("checkBarriersFollowLocalReadDrain", "the main-loop barrier check found no s_barrier"),
-    ("checkLocalReadsRetireBeforeMfmas", "the main-loop MFMA operand check found no MFMA"),
+    ("BarriersFollowReadDrain.barrier", "the main-loop barrier check found no s_barrier"),
+    ("ReadsRetireBeforeMfmas.mfma", "the main-loop MFMA operand check found no MFMA"),
 ])
 def test_a_main_loop_check_that_finds_nothing_to_check_fails_the_build(
         monkeypatch, check, message):
-    """Each main-loop check returns how much it checked. A pass that rebuilt
-    or dropped what a check looks for would leave it with nothing to look
-    at, so a count of zero fails the build instead of passing it."""
-    from tensilelite.Components.Subtile import LogicalScheduler as ls, ScheduleChecks
-    real = getattr(ScheduleChecks, check)
+    """Each main-loop check counts what it checked. A pass that rebuilt or
+    dropped what a check looks for would leave it with nothing to look at,
+    so a count of zero fails the build instead of passing it. The two LDS
+    checks return their count; a rule of the final-order check counts the
+    instructions its event is shown."""
+    from tensilelite.Components.Subtile import FinalOrderRules, LogicalScheduler as ls, ScheduleChecks
     emit = ls.LogicalScheduler.emitMainAndExitLoops
     raised = []
-
-    def findsNothing(*args, **kwargs):
-        assert real(*args, **kwargs) > 0
-        return 0
 
     def spy(self, *args, **kwargs):
         try:
@@ -1775,10 +1778,23 @@ def test_a_main_loop_check_that_finds_nothing_to_check_fails_the_build(
             raised.append(str(error))
             raise
 
-    monkeypatch.setattr(ScheduleChecks, check, findsNothing)
+    if "." in check:
+        rule, event = check.split(".")
+        shown = []
+        monkeypatch.setattr(getattr(FinalOrderRules, rule), event, lambda self, st, own, i: shown.append(i))
+    else:
+        real = getattr(ScheduleChecks, check)
+
+        def findsNothing(*args, **kwargs):
+            assert real(*args, **kwargs) > 0
+            return 0
+
+        monkeypatch.setattr(ScheduleChecks, check, findsNothing)
     monkeypatch.setattr(ls.LogicalScheduler, "emitMainAndExitLoops", spy)
     assert _codegen_kernel().err != 0
     assert raised == [message]
+    if "." in check:
+        assert shown, "the rule was shown the instructions it would have counted"
 
 
 def test_exit_bodies_schedule_the_two_cells_of_a_split_partition_together(monkeypatch):

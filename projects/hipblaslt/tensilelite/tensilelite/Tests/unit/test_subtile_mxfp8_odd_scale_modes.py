@@ -2135,11 +2135,11 @@ def test_scale_fix_order_is_checked_for_every_loop_section(gp_gfx950, gfx950_iim
     import tensilelite.Components.Subtile.LogicalScheduler as LS
     import tensilelite.Components.Subtile.InstructionEmitter as IE
     seen = []
-    real = LS.checkScaleFixOrder
-    def check(module, selectorVgprs, where):
-        seen.append(where.rsplit(": ", 1)[-1])
-        return real(module, selectorVgprs, where)
-    monkeypatch.setattr(LS, "checkScaleFixOrder", check)
+    real = LS.LogicalScheduler._padAndCheckScaleFixes
+    def check(self, writer, module, where):
+        seen.append(where)
+        return real(self, writer, module, where)
+    monkeypatch.setattr(LS.LogicalScheduler, "_padAndCheckScaleFixes", check)
     src = _emit(gfx950_iim, assembler, mi, **over)
     assert {name for name in _regions(src)} <= set(seen), "every emitted loop body was checked"
     assert any(name.startswith("MAINLOOP") for name in seen)
@@ -2152,9 +2152,9 @@ def test_scale_fix_order_is_checked_for_every_loop_section(gp_gfx950, gfx950_iim
 @_BOTH_PATHS
 def test_scale_fix_order_is_not_checked_for_even_kernels(gp_gfx950, gfx950_iim, assembler, monkeypatch, path):
     import tensilelite.Components.Subtile.LogicalScheduler as LS
-    def check(module, selectorVgprs, where):
-        raise AssertionError("checked " + where)
-    monkeypatch.setattr(LS, "checkScaleFixOrder", check)
+    def rule(*args, **kwargs):
+        raise AssertionError("an even kernel was given the scale fix order rule")
+    monkeypatch.setattr(LS, "ScaleFixOrder", rule)
     _emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 4, 4, 2, 2], **path)
 
 
@@ -2257,9 +2257,9 @@ def test_no_scale_fix_directly_ahead_of_its_mfma_in_a_kernel(gp_gfx950, gfx950_i
     assert kept == plain.splitlines(), "the pass only adds s_nop lines"
     hazards = bool(_hazard_distances(plain))
     assert (len(kept) != len(src.splitlines())) == hazards
-    # with the rule, a kernel the pass would have padded does not generate
+    # with the rule, a kernel the pass would have padded does not generate: the region names itself when it is emitted
     if hazards:
-        with pytest.raises(SSE.OddScaleSchemeError, match=r"Cijk_\S+: \w+ \(final order\): an MFMA reads v\d+ with [01] instruction\(s\) "
+        with pytest.raises(SSE.OddScaleSchemeError, match=r"Cijk_\S+: \w+: an MFMA reads v\d+ with [01] instruction\(s\) "
                                                          r"between it and the register's scale fix-up; a VALU write needs 2"):
             _emit(gfx950_iim, assembler, mi, **over)
     else:
