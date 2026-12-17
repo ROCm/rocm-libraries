@@ -39,8 +39,9 @@
  * only when the library is really unmapped. A platform that keeps the provider mapped after its
  * last handle (the library is not unloaded by the loader) cannot show a reload; the cases skip
  * there and say so, as they do on a host with no device. HKP_REQUIRE_RELOAD, which the
- * hip-kernel-provider-lazy-reload CTest entry sets, turns each of those skips into a failure,
- * so a pass of that entry means the reload happened.
+ * hip-kernel-provider-lazy-reload CTest entry sets, turns the stays-mapped skips into failures,
+ * so a pass of that entry on a device means the reload happened. A run with no device still
+ * skips, and that entry reports it as Skipped.
  *
  * The decline case needs the LazyDecline fixture root (two UEDs that pass the UED stage and
  * decline when they complete) on the descriptor path; only the hip-kernel-provider-lazy-reload
@@ -187,8 +188,8 @@ constexpr const char* STAYS_MAPPED = "the provider stays mapped with no handle u
 constexpr const char* STAYED_MAPPED = "the provider stayed mapped after its last handle under "
                                       "HIPDNN_PLUGIN_UNLOAD_EAGER, so no reload follows";
 
-/// True when HKP_REQUIRE_RELOAD is set: a run that cannot show a reload fails instead of
-/// skipping.
+/// True when HKP_REQUIRE_RELOAD is set: a provider that stays mapped fails instead of skipping.
+/// A run with no device still skips.
 bool reloadRequired()
 {
     return !hipdnn_data_sdk::utilities::getEnv("HKP_REQUIRE_RELOAD").empty();
@@ -199,13 +200,6 @@ class IntegrationGpuLazyEngineReload : public ::testing::Test
 protected:
     void SetUp() override
     {
-        if(reloadRequired())
-        {
-            int deviceCount = 0;
-            const auto result = hipGetDeviceCount(&deviceCount);
-            ASSERT_TRUE(result == hipSuccess && deviceCount > 0)
-                << "HKP_REQUIRE_RELOAD is set, but no device is available";
-        }
         SKIP_IF_NO_DEVICES();
 
         const auto pluginPath = std::filesystem::weakly_canonical(

@@ -279,12 +279,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # LazyDecline fixture root the unit tests stage (HKP_LAZY_DECLINE_BUILD_DIR,
     # ../tests/CMakeLists.txt) added to the descriptor path, so its decline case runs here and
     # HKP_REQUIRE_LAZY_DECLINE_ROOT turns a missing root into a failure. HKP_REQUIRE_RELOAD
-    # turns the cases' other skips (no device, or a provider that stays mapped after its last
-    # handle) into failures, so a pass of this entry means a reload happened. Every other run
-    # of this binary skips the decline case and keeps those skips. The entry exists for
-    # build-tree runs only: the fixture tree is installed with the test descriptors, but the
-    # entry's HIPDNN_DESCRIPTOR_PATH is an absolute build-tree path, so the installed CTest
-    # file (HIPKERNELPROVIDER_CTEST_INSTALL_FILE, TheRock's GPU jobs) has no such entry.
+    # turns the skip for a provider that stays mapped after its last handle into a failure, so
+    # a pass of this entry means a reload happened. With no device every case skips in SetUp
+    # before anything else runs, and SKIP_REGULAR_EXPRESSION makes CTest report the entry
+    # Skipped rather than Passed, so GPU-less runners (superbuild CI) stay green without a
+    # skip being counted as a pass. Every other run of this binary skips the decline case and
+    # keeps the stays-mapped skips. The entry exists for build-tree runs only: the fixture tree
+    # is installed with the test descriptors, but the entry's HIPDNN_DESCRIPTOR_PATH is an
+    # absolute build-tree path, so the installed CTest file (HIPKERNELPROVIDER_CTEST_INSTALL_FILE,
+    # TheRock's GPU jobs) has no such entry.
     if(HKP_LAZY_DECLINE_BUILD_DIR)
         add_test(NAME hip-kernel-provider-lazy-reload
                  COMMAND hip_kernel_provider_integration_tests
@@ -297,7 +300,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "HKP_REQUIRE_RELOAD=1")
         set_tests_properties(hip-kernel-provider-lazy-reload PROPERTIES
             LABELS "integration_test;hip-kernel-provider"
-            ENVIRONMENT "${_hkp_lazy_reload_environment}")
+            ENVIRONMENT "${_hkp_lazy_reload_environment}"
+            SKIP_REGULAR_EXPRESSION "No devices available\\. Skipping test\\.")
         if(TEST_ENVIRONMENT_MODIFICATION)
             set_tests_properties(hip-kernel-provider-lazy-reload PROPERTIES
                 ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")

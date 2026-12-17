@@ -19,11 +19,11 @@
 #
 # The other is hip-kernel-provider-lazy-reload (src/integration_tests/CMakeLists.txt):
 # a filtered run of hip_kernel_provider_integration_tests with the LazyDecline fixture
-# root on its descriptor path. It needs a device, so it takes these tier labels and not
-# HKP_PACK_test_categories_external.yaml's, whose blocks label every entry `host`. Its
-# cases create a handle, build a graph and unload and reload the provider, which is not a
-# basic host unit test, so it sits in standard (and, by the tier cascade, every higher
-# tier) and in neither quick nor ffm-quick.
+# root on its descriptor path. It needs a device (without one CTest reports it Skipped), so
+# it takes these tier labels and not HKP_PACK_test_categories_external.yaml's, whose blocks
+# label every entry `host`. Its cases create a handle, build a graph and unload and reload
+# the provider, which is not a basic host unit test, so it sits in standard (and, by the
+# tier cascade, every higher tier) and in neither quick nor ffm-quick.
 # It is registered in the build tree only: the fixture tree is installed with the test
 # descriptors, but the entry's HIPDNN_DESCRIPTOR_PATH is an absolute build-tree path, so
 # the installed CTest file (TheRock's GPU jobs) carries no such entry and runs the
