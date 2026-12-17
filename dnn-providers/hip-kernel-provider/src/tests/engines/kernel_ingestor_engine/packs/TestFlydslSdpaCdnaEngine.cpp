@@ -10331,7 +10331,7 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
                       256,
                       256,
                       hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16};
-        EXPECT_EQ(candidateSplits(p, decode128, 304, 1, 32767, 31744), 4);
+        EXPECT_EQ(candidateSplits(p, decode128, 304, 1, 32767, 31744), 16);
     }
     // 3. dv_split=4 MLA keeps wgPerCu=4..6 (not 2).
     {
@@ -10420,6 +10420,52 @@ TEST(TestFlydslSdpaCdnaCandidateSplits, HandlesSwaMlaSaturationAndChunkedWorkspa
         EXPECT_LE(candidateSplits(p, decode64, 256, 1, 4095, NO_WINDOW), 32);
         p.seqLenKv = 1024;
         EXPECT_EQ(candidateSplits(p, decode64, 256, 1, 1023, NO_WINDOW), 1);
+    }
+    // 9. Narrow decode (Sq=1, blockM=32) uses 32-key split tiles and raises cap to 64 when
+    //    totalGrid < CU.
+    {
+        const CdnaTile decode32{false, 32, true, true, 1, 0};
+        SdpaProblem p{
+            6, 4, 1, 1, 1, 1042, 256, 256, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
+        EXPECT_EQ(candidateSplits(p, decode32, 304, 1, 1041, NO_WINDOW), 33);
+        SdpaProblem longKv{
+            1, 16, 1, 1, 1, 3841, 64, 64, hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT16};
+        EXPECT_EQ(candidateSplits(longKv, decode32, 304, 1, 3840, NO_WINDOW), 64);
+    }
+}
+
+TEST(TestFlydslSdpaCdnaScore, DecodePrefersNarrowTileWhenPackedQueryFitsIn32Rows)
+{
+    using flydsl_sdpa_cdna::decodeScore;
+
+    const auto decode32 = makeCdnaKernel("decode", 128, 1, "bf16", 32);
+    const auto decode64 = makeCdnaKernel("decode", 128, 1, "bf16", 64);
+
+    // Sq=1, gqa=8 -> packedQ=8 <= 32: narrow block_m=32 outranks block_m=64.
+    {
+        auto spec = cdnaSpec();
+        spec.batch = 4;
+        spec.heads = 32;
+        spec.kvHeads = 4;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1024;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_GT(decodeScore(fixture.context(), decode32),
+                  decodeScore(fixture.context(), decode64));
+    }
+    // Sq=8, gqa=8 -> packedQ=64 > 32: block_m=64 outranks block_m=32.
+    {
+        auto spec = cdnaSpec();
+        spec.batch = 4;
+        spec.heads = 32;
+        spec.kvHeads = 4;
+        spec.seqLenQ = 8;
+        spec.seqLenKv = 1024;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_GT(decodeScore(fixture.context(), decode64),
+                  decodeScore(fixture.context(), decode32));
     }
 }
 

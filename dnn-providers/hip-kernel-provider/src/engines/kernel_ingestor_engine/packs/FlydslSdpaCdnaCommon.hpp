@@ -1541,32 +1541,39 @@ inline int64_t candidateSplits(const SdpaProblem& problem,
         effectiveKvLen
             = std::clamp(std::min(problem.seqLenKv, maxKey), int64_t{1}, problem.seqLenKv);
     }
-    if(effectiveKvLen <= 128)
+    const int64_t splitTile
+        = (problem.seqLenQ == 1 && tile.blockM == 32 && problem.headDim != 512) ? 32 : SPLIT_TILE;
+    const int64_t minKvForSplit = (problem.seqLenQ == 1 && windowLo == NO_WINDOW) ? splitTile : 128;
+    if(effectiveKvLen <= minKvForSplit)
     {
         return 1;
     }
     const int64_t cu = computeUnits > 0 ? computeUnits : SPLIT_FALLBACK_COMPUTE_UNITS;
     const int64_t totalGrid = std::max<int64_t>(1, (*grid)[0]) * std::max<int64_t>(1, (*grid)[2]);
     const int64_t noSplitGridLimit
-        = (problem.seqLenQ == 1 && effectiveKvLen >= 2048) ? (4 * cu) : (2 * cu);
+        = (problem.seqLenQ == 1 && effectiveKvLen >= 512) ? (4 * cu) : (2 * cu);
     if(totalGrid >= noSplitGridLimit)
     {
         return 1;
     }
     int64_t wgPerCu = 4;
-    if(effectiveKvLen < 512)
-    {
-        wgPerCu = SPLIT_WORKGROUPS_PER_UNIT;
-    }
-    else if(totalGrid <= cu && problem.seqLenQ == 1)
+    if(problem.seqLenQ == 1 && totalGrid <= cu)
     {
         wgPerCu = 6;
     }
+    else if(effectiveKvLen < 512)
+    {
+        wgPerCu = SPLIT_WORKGROUPS_PER_UNIT;
+    }
     const int64_t units = cu * wgPerCu;
     const int64_t byDevice = std::max<int64_t>(1, units / totalGrid);
-    const int64_t tiles = (effectiveKvLen + SPLIT_TILE - 1) / SPLIT_TILE;
-    const int64_t byWork = std::max<int64_t>(1, tiles / SPLIT_MIN_TILES);
-    const int64_t splitCap = (problem.seqLenQ == 1) ? 32 : 16;
+    const int64_t tiles = (effectiveKvLen + splitTile - 1) / splitTile;
+    const int64_t minTiles
+        = (problem.seqLenQ == 1 && totalGrid < cu)
+              ? 1
+              : ((problem.seqLenQ == 1 && effectiveKvLen < 512) ? 2 : SPLIT_MIN_TILES);
+    const int64_t byWork = std::max<int64_t>(1, tiles / minTiles);
+    const int64_t splitCap = (problem.seqLenQ == 1) ? 64 : 16;
     int64_t splits = std::min({byDevice, byWork, splitCap});
     if(problem.seqLenQ == 1 && effectiveKvLen >= 2048 && totalGrid < 4 * cu)
     {
@@ -1956,6 +1963,38 @@ inline bool isPreferredFor(const SdpaProblem& problem, const KernelDefinition& k
         return false;
     }
     return *value >= *low && (*high == 0 || *value < *high);
+}
+
+/// Scores a decode candidate: prefers the narrow 1-wave tile (`block_m == 32`) when the
+/// packed GQA query rows (`seq_len_q * (num_heads / num_kv_heads)`) fit in 32 rows.
+inline double decodeScore(const MatchContext& context, const KernelDefinition& kernel)
+{
+    double score = static_cast<double>(kernel.priority);
+    const auto* attributes = sdpaNode(context);
+    if(attributes == nullptr)
+    {
+        return score;
+    }
+    const auto* q = findTensor(context, attributes->q_tensor_uid());
+    const auto* k = findTensor(context, attributes->k_tensor_uid());
+    if(q == nullptr || k == nullptr)
+    {
+        return score;
+    }
+    const auto problem = problemFor(*q, *k, findTensor(context, attributes->v_tensor_uid()));
+    const auto tile = candidateTile(kernel, CdnaFamily::DECODE);
+    if(!tile.has_value() || problem.headDim == 512)
+    {
+        return score;
+    }
+    const int64_t gqa = problem.numHeads / std::max<int64_t>(1, problem.numKvHeads);
+    const auto packedQ = checkedProduct({problem.seqLenQ, gqa});
+    const bool preferNarrow = packedQ.has_value() && *packedQ <= 32;
+    if((preferNarrow && tile->blockM == 32) || (!preferNarrow && tile->blockM >= 64))
+    {
+        score += static_cast<double>(PREFER_BONUS);
+    }
+    return score;
 }
 
 // ---------------------------------------------------------------------------

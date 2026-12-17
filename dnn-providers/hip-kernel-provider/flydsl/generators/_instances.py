@@ -1520,17 +1520,48 @@ SDPA_CDNA_DECODE_TIERS: dict[str, dict[tuple[int, int], tuple[CdnaTier, ...]]] =
             (head_dim, causal): (
                 CdnaTier(
                     _GEN,
-                    # The 64-row tile spills at 256 with the split's and the packing's
-                    # bookkeeping.
-                    128 if head_dim == 256 else 64,
-                    waves_per_eu=1 if head_dim == 256 and arch == "gfx950" else 0,
+                    64,
                     split_kv=1,
                     pack_gqa=1,
-                    # Preferred for decode and short multi-token steps.
+                    prefer=("seq_q", 0, SDPA_CDNA_DECODE_SEQ_Q),
+                ),
+                CdnaTier(
+                    _GEN,
+                    32,
+                    block_n=32,
+                    waves_per_eu=2 if head_dim == 64 else 0,
+                    split_kv=1,
+                    pack_gqa=1,
                     prefer=("seq_q", 0, SDPA_CDNA_DECODE_SEQ_Q),
                 ),
             )
-            for head_dim in (64, 128, 256)
+            for head_dim in (64, 128)
+            for causal in (0, 1)
+        },
+        **{
+            (256, causal): (
+                CdnaTier(
+                    _GEN,
+                    64,
+                    waves_per_eu=1 if arch == "gfx950" else 0,
+                    split_kv=1,
+                    pack_gqa=1,
+                    kv_gpfetch=1 if arch == "gfx950" else 0,
+                    k_chunk=0 if arch == "gfx950" else 128,
+                    prefer=("seq_q", 0, SDPA_CDNA_DECODE_SEQ_Q),
+                ),
+                CdnaTier(
+                    _GEN,
+                    32,
+                    block_n=32,
+                    waves_per_eu=1 if arch == "gfx950" else 0,
+                    split_kv=1,
+                    pack_gqa=1,
+                    kv_gpfetch=0,
+                    k_chunk=128,
+                    prefer=("seq_q", 0, SDPA_CDNA_DECODE_SEQ_Q),
+                ),
+            )
             for causal in (0, 1)
         },
         **{
@@ -2789,7 +2820,6 @@ SDPA_CDNA_FAMILY_CONSTANTS = {
         "prefer_max": 0,
     },
     "sdpa_cdna_decode": {
-        "block_n": 64,
         "kernel": "generic",
         "setprio": 1,
         "any_diagonal": 1,
@@ -2803,7 +2833,7 @@ SDPA_CDNA_FAMILY_CONSTANTS = {
 }
 # The decode objects' rule preferred them over the prefill objects for short queries;
 # another engine's objects now, so it is dropped rather than restored.
-_SDPA_CDNA_DECODE_DROPPED = ("prefer_feature", "prefer_min", "prefer_max")
+_SDPA_CDNA_DECODE_DROPPED = ("block_n", "prefer_feature", "prefer_min", "prefer_max")
 
 
 def _sdpa_cdna_family(arch: str, op: str, belongs) -> list[Instance]:
