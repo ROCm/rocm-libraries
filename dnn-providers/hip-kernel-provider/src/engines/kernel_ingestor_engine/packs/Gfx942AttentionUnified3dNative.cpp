@@ -1152,16 +1152,6 @@ public:
                 "the kernels address");
         }
         const auto problem = problemFor(*q, *k);
-        if(!gfx942Unified3dIndicesFitInt32(
-               problem.batch, problem.numQueryHeads, traits->numSegments, problem.headSize))
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "gfx942 unified 3d: kernel '" + toString(kernel.kernelId)
-                    + "' would index segm_output past 2^31 elements at batch "
-                    + std::to_string(problem.batch) + " with " + std::to_string(traits->numSegments)
-                    + " segments (i32 offsets)");
-        }
         // A non-dividing pair would floor to a shipped ratio and leave query heads unwritten.
         if(problem.numKvHeads <= 0 || problem.numQueryHeads % problem.numKvHeads != 0
            || traits->numQueriesPerKv != problem.numQueryHeads / problem.numKvHeads)
@@ -1172,6 +1162,17 @@ public:
                     + std::to_string(traits->numQueriesPerKv) + ", which "
                     + std::to_string(problem.numQueryHeads) + " query heads over "
                     + std::to_string(problem.numKvHeads) + " key/value heads do not form");
+        }
+
+        if(!gfx942Unified3dIndicesFitInt32(
+               problem.batch, problem.numQueryHeads, traits->numSegments, problem.headSize))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "gfx942 unified 3d: kernel '" + toString(kernel.kernelId)
+                    + "' would index segm_output past 2^31 elements at batch "
+                    + std::to_string(problem.batch) + " with " + std::to_string(traits->numSegments)
+                    + " segments (i32 offsets)");
         }
 
         // Both launches' recorded argument lists are compared before either is loaded:
