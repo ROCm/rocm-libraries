@@ -1466,7 +1466,25 @@ namespace
                 ADD_FAILURE_AT(r.file_name() ? r.file_name() : "", r.line_number()) << r.message();
         }
     }
-    INSTANTIATE_TEST_CATEGORIES(tensile_mx_layout_test);
+    // The MX layout data is gfx950-only. An empty suite is expected on other GPUs,
+    // including on Windows, where INSTANTIATE_TEST_CATEGORIES does not allow it.
+    GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(tensile_mx_layout_test);
+    INSTANTIATE_TEST_CATEGORY(tensile_mx_layout_test, _);
+
+    TEST(HostUnitTensileMxLayout, smoke_allows_empty_parameterized_suite)
+    {
+        // Inspect registration because CI's tier filters do not run GoogleTestVerification.
+        const auto* tests = ::testing::UnitTest::GetInstance();
+        for(int i = 0; i < tests->total_test_suite_count(); ++i)
+        {
+            const auto* suite = tests->GetTestSuite(i);
+            if(std::strcmp(suite->name(), "GoogleTestVerification") != 0)
+                continue;
+            for(int j = 0; j < suite->total_test_count(); ++j)
+                EXPECT_STRNE("UninstantiatedParameterizedTestSuite<tensile_mx_layout_test>",
+                             suite->GetTestInfo(j)->name());
+        }
+    }
 
 #ifdef HIPBLASLT_USE_ROCROLLER
     // ----------------------------------------------------------------------------
