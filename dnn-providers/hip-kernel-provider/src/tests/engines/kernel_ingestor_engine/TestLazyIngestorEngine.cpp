@@ -30,9 +30,13 @@
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/engine_config_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_plugin_sdk/EnginePluginApi.h>
+#include <hipdnn_plugin_sdk/PluginApi.h>
+#include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DeviceProperties.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IDeviceResolver.hpp>
@@ -1336,6 +1340,82 @@ TEST_P(TestLazyDecline, AnEngineThatDeclinesAtCompletionStaysAdvertisedAndAnswer
         << recorder.getRecordedLogsAsString();
     EXPECT_EQ(countLogsContaining(HIPDNN_SEV_INFO, "'" + name + "' completed ("), 0u)
         << recorder.getRecordedLogsAsString();
+}
+
+/// The message the plugin API recorded for the calling thread's last failed call.
+std::string lastPluginError()
+{
+    const char* message = nullptr;
+    hipdnnPluginGetLastErrorString(&message);
+    return message == nullptr ? std::string() : std::string(message);
+}
+
+// RFC 0028 § 4.2, through the plugin C API the backend calls. getPrediction names the engine,
+// so it completes it; the engine declines and the call fails with INVALID_VALUE
+// "Engine with ID n not found.", which EnginePluginResourceManager::getEnginePrediction reports
+// as a prediction of status INVALID with that message in its reason. NOT_APPLICABLE or SUCCESS
+// would reach the backend as an answer that is not INVALID. The applicable ids leave the engine
+// out, which is what fails a pinned EngineDescriptor::finalize() with BAD_PARAM, and creating
+// an execution context for it fails with the same INVALID_VALUE and returns no context.
+TEST_P(TestLazyDecline, ThePluginApiAnswersADeclinedEngineNotFoundAndNeverOffersIt)
+{
+    const std::string name = GetParam();
+    const auto record = findRecord(name);
+    ASSERT_TRUE(record.has_value()) << "the UED stage did not advertise '" << name << "'";
+    const auto engineId = record->engineId;
+    const std::string notFound = "Engine with ID " + std::to_string(engineId) + " not found.";
+
+    Handle handle;
+    handle.container = std::make_shared<Container>();
+    const auto graphBuilder = packs::buildPointwiseGraph();
+    const hipdnnPluginConstData_t graph{graphBuilder.GetBufferPointer(), graphBuilder.GetSize()};
+    flatbuffers::FlatBufferBuilder configBuilder;
+    configBuilder.Finish(data_objects::CreateEngineConfig(configBuilder, engineId));
+    const hipdnnPluginConstData_t config{configBuilder.GetBufferPointer(), configBuilder.GetSize()};
+    ASSERT_EQ(stateOf(engineId), CompletionState::NOT_STARTED);
+
+    for(const auto kind : {HIPDNN_ENGINE_PREDICTION_ENGINE, HIPDNN_ENGINE_PREDICTION_CONFIGURATION})
+    {
+        SCOPED_TRACE(kind);
+        for(const int32_t evaluate : {0, 1})
+        {
+            SCOPED_TRACE(evaluate);
+            hipdnnPluginConstData_t prediction{};
+            EXPECT_EQ(hipdnnEnginePluginGetPrediction(
+                          &handle, &config, &graph, kind, evaluate, &prediction),
+                      HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+            EXPECT_EQ(lastPluginError(), notFound);
+            EXPECT_EQ(prediction.ptr, nullptr);
+            if(prediction.ptr != nullptr)
+            {
+                static_cast<void>(hipdnnEnginePluginDestroyEngineDetails(&handle, &prediction));
+            }
+            EXPECT_EQ(stateOf(engineId), CompletionState::DECLINED);
+        }
+    }
+
+    std::vector<int64_t> applicable(handle.container->getEngineManager().getAllEngineIds().size());
+    uint32_t applicableCount = 0;
+    ASSERT_EQ(hipdnnEnginePluginGetApplicableEngineIds(&handle,
+                                                       &graph,
+                                                       applicable.data(),
+                                                       static_cast<uint32_t>(applicable.size()),
+                                                       &applicableCount),
+              HIPDNN_PLUGIN_STATUS_SUCCESS)
+        << lastPluginError();
+    ASSERT_LE(applicableCount, applicable.size());
+    applicable.resize(applicableCount);
+    EXPECT_EQ(std::find(applicable.begin(), applicable.end(), engineId), applicable.end());
+
+    hipdnnEnginePluginExecutionContext_t context = nullptr;
+    EXPECT_EQ(hipdnnEnginePluginCreateExecutionContext(&handle, &config, &graph, &context),
+              HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+    EXPECT_EQ(lastPluginError(), notFound);
+    EXPECT_EQ(context, nullptr);
+    if(context != nullptr)
+    {
+        static_cast<void>(hipdnnEnginePluginDestroyExecutionContext(&handle, context));
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Fixtures, TestLazyDecline, ::testing::ValuesIn(LAZY_DECLINE_ENGINES));
