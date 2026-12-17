@@ -29,14 +29,20 @@
 
 #include "type_traits_impl.hpp"
 
+// ROCWMMA_DETAIL_PP_IS_BOOL(X) is 1 only if X expands to the token 0 or 1.
+// Plain #if arithmetic cannot do this: it evaluates unknown identifiers such as
+// ON, OFF or TRUE (common CMake values) as 0, silently selecting a mode.
+#define ROCWMMA_DETAIL_PP_CAT_IMPL(A, B) A##B
+#define ROCWMMA_DETAIL_PP_CAT(A, B) ROCWMMA_DETAIL_PP_CAT_IMPL(A, B)
+#define ROCWMMA_DETAIL_PP_IS_BOOL_0 1
+#define ROCWMMA_DETAIL_PP_IS_BOOL_1 1
+#define ROCWMMA_DETAIL_PP_IS_BOOL(X) ROCWMMA_DETAIL_PP_CAT(ROCWMMA_DETAIL_PP_IS_BOOL_, X)
+
 // Applications may define ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS as 0 or 1.
-// (0 - X - 1) == 1 detects an empty definition, which would otherwise cause
-// obscure errors in later #if tests. Library headers test the normalized
-// ROCWMMA_DETAIL_LEGACY_STD_TRAITS_ENABLED instead.
+// Any other value, including an empty definition, is an error. Library headers
+// test the normalized ROCWMMA_DETAIL_LEGACY_STD_TRAITS_ENABLED instead.
 #if defined(ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS)
-#if(0 - ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS - 1) == 1  \
-    || ((ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS + 0) != 0 \
-        && (ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS + 0) != 1)
+#if !ROCWMMA_DETAIL_PP_IS_BOOL(ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS)
 #error "ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS must be defined as 0 or 1"
 #define ROCWMMA_DETAIL_LEGACY_STD_TRAITS_ENABLED 0
 #elif ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS
@@ -137,10 +143,16 @@ namespace rocwmma
 #endif
 
 // Defined as 1 or empty, ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION removes
-// the deprecation attributes without changing any trait answers.
-#if defined(ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION)           \
-    && ((0 - ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION - 1) == 1 \
-        || (ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION + 0) != 0)
+// the deprecation attributes without changing any trait answers. 0 keeps them;
+// any other value is an error. (0 - X - 1) == 1 detects an empty definition.
+#if !defined(ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION)
+#define ROCWMMA_DETAIL_DEPRECATED_STD_TRAIT(MSG) [[deprecated(MSG)]]
+#elif(0 - ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION - 1) == 1
+#define ROCWMMA_DETAIL_DEPRECATED_STD_TRAIT(MSG)
+#elif !ROCWMMA_DETAIL_PP_IS_BOOL(ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION)
+#error "ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION must be empty or defined as 0 or 1"
+#define ROCWMMA_DETAIL_DEPRECATED_STD_TRAIT(MSG)
+#elif ROCWMMA_SUPPRESS_LEGACY_STD_TRAIT_DEPRECATION
 #define ROCWMMA_DETAIL_DEPRECATED_STD_TRAIT(MSG)
 #else
 #define ROCWMMA_DETAIL_DEPRECATED_STD_TRAIT(MSG) [[deprecated(MSG)]]

@@ -92,8 +92,9 @@ Select the permanent behavior throughout an application using:
        ROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS=0)
 
 The equivalent compiler option is ``-DROCWMMA_LEGACY_STD_TRAIT_SPECIALIZATIONS=0``.
-Use ``=1`` only as temporary compatibility through rocWMMA 4.0.0. Values other
-than 0 and 1 are unsupported. In 5.0.0, ``=0`` remains accepted as a no-op so
+Use ``=1`` only as temporary compatibility through rocWMMA 4.0.0. Other values,
+including CMake-style ``ON`` and ``OFF`` and an empty definition, are rejected at
+compile time. In 5.0.0, ``=0`` remains accepted as a no-op so
 migrated build scripts continue to work; ``=1`` reports the removal.
 
 Set the option before any rocWMMA includes and consistently across translation
