@@ -31,7 +31,10 @@ from .common import (
     _unified_path_coverage,
 )
 from .dense_rules import DenseSpace, DenseSupports
-from .tuning_specs import additive_bias_geometry_ok
+from .tuning_specs import (
+    additive_bias_geometry_ok,
+    validate_explicit_fp8_encoding,
+)
 from .unified_rules import TUNING_ALGORITHM, AttentionGeometryVariant, unified_space
 
 # The dense selectors. gfx942's tuned candidate has a space covering both bodies
@@ -77,8 +80,6 @@ def make_tuning_candidate(variant: AttentionGeometryVariant) -> KernelCandidate:
     """One unified tuning candidate."""
 
     def build(spec, arch):
-        from .tuning_specs import validate_explicit_fp8_encoding
-
         validate_explicit_fp8_encoding(
             arch=arch,
             use_fp8=spec.kernel_spec.kv_storage_dtype == "fp8e4m3",

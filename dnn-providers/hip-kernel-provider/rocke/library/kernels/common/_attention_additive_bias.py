@@ -71,7 +71,8 @@ class AdditiveBiasParams:
 def declare_additive_bias_params(
     b: IRBuilder, *, floored: bool = False
 ) -> AdditiveBiasParams:
-    """The four kernel params, appended after all others; must match
+    """The four kernel params, declared after the kernel's runtime kernargs and before
+    any optional LSE pointer; must match
     :func:`append_additive_bias_signature`. ``floored`` also builds the
     :class:`BiasFloor` constants once, for kernels whose masked score is -inf:
     without it a finite bias below about -2.36e38 (``finfo(float32).min`` padding)

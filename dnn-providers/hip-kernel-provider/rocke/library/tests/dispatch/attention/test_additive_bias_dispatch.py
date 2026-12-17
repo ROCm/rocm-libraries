@@ -23,6 +23,7 @@ from dispatch.attention import (
     attention_execution_candidates,
     dispatch_attention,
 )
+from dispatch.attention.candidate import _variant_features
 from dispatch.attention.common import (
     AttentionSpec,
     attention_problem,
@@ -257,6 +258,20 @@ class TestRouting(unittest.TestCase):
 
 
 class TestTuningCandidates(unittest.TestCase):
+    def test_every_3d_variant_advertises_bias(self):
+        # The 3D spec has one score path that adds the bias, so no 3D codepath
+        # may carry a knob that additive_bias_geometry_ok refuses.
+        from dispatch.attention.gfx942_unified import GFX942_TUNING_VARIANTS
+        from dispatch.attention.gfx950_unified import GFX950_TUNING_VARIANTS
+
+        variants = [
+            v for v in GFX942_TUNING_VARIANTS + GFX950_TUNING_VARIANTS if v.path == "3d"
+        ]
+        self.assertTrue(variants)
+        for v in variants:
+            with self.subTest(variant=v.variant_id, arch=v.arch):
+                self.assertIn("attn_bias", _variant_features(v))
+
     def test_bias_geometries_build_bias_specs(self):
         for prefix in (
             "attention_gfx950_u2d_narrow_nw2_mw16_t4xb_llvm",
