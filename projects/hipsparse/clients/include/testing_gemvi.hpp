@@ -251,7 +251,7 @@ void testing_gemvi(Arguments argus)
         // Verify results against host
         CHECK_HIP_ERROR(hipMemcpy(hy.data(), dy, sizeof(T) * m, hipMemcpyDeviceToHost));
 
-        unit_check_near(m, 1, 1, hy_gold.data(), hy.data());
+        CHECK_UNIT_ERROR(unit_check_near(m, 1, 1, hy_gold.data(), hy.data()));
     }
 
     if(argus.timing)

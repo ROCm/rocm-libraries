@@ -125,7 +125,8 @@ void testing_coo2csr(Arguments argus)
         host_coo2csr(m, nnz, hcoo_row_ind.data(), hcsr_row_ptr_gold.data(), idx_base);
 
         // Unit check
-        unit_check_general(1, m + 1, 1, hcsr_row_ptr_gold.data(), hcsr_row_ptr.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, m + 1, 1, hcsr_row_ptr_gold.data(), hcsr_row_ptr.data()));
     }
 
     if(argus.timing)

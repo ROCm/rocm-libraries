@@ -23,94 +23,291 @@
 * ************************************************************************ */
 
 #include "hipsparse_arguments_config.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <sstream>
+#include <utility>
+
+namespace
+{
+    template <typename T>
+    [[noreturn]] void invalid_value(const char* name, T value, const std::string& expected)
+    {
+        std::ostringstream message;
+        message << "Invalid value for --" << name << ": '" << value << "' (expected " << expected
+                << ")";
+        throw std::invalid_argument(message.str());
+    }
+
+    template <typename T>
+    void check_nonnegative(const char* name, T value)
+    {
+        if(value < 0)
+            invalid_value(name, value, "a non-negative value");
+    }
+
+    void check_positive(const char* name, int value)
+    {
+        if(value < 1)
+            invalid_value(name, value, "a positive integer");
+    }
+
+    bool is_int32_scalar(const std::string& text, double value)
+    {
+        if(value == 0)
+            return true;
+        if(value < std::numeric_limits<int32_t>::min()
+           || value > std::numeric_limits<int32_t>::max() || std::trunc(value) != value)
+            return false;
+
+        // A fraction such as 1.00000000000000001 can already have rounded to an integer
+        // in double. Check that the last nonzero digit precedes the shifted decimal point.
+        const auto e        = text.find_first_of("eE");
+        const int  exponent = e == std::string::npos ? 0 : std::stoi(text.substr(e + 1));
+        auto       digits   = text.substr(0, e);
+        const auto point    = digits.find('.');
+        if(point != std::string::npos)
+            digits.erase(point, 1);
+        const int64_t decimal = point == std::string::npos ? digits.size() : point;
+        return static_cast<int64_t>(digits.find_last_not_of('0')) < decimal + exponent;
+    }
+
+    template <size_t N>
+    void copy_option(const char* name, const std::string& value, char (&dest)[N])
+    {
+        if(value.size() >= N)
+            invalid_value(name, value, "at most " + std::to_string(N - 1) + " bytes");
+        std::memcpy(dest, value.c_str(), value.size() + 1);
+    }
+
+    // CLI codes need not match the underlying hipSPARSE enum values.
+    template <typename Enum>
+    Enum parse_code(const char*                                  name,
+                    char                                         value,
+                    std::initializer_list<std::pair<char, Enum>> options)
+    {
+        std::string expected;
+        for(const auto& [code, option] : options)
+        {
+            if(value == code)
+                return option;
+            if(!expected.empty())
+                expected += ", ";
+            expected += code;
+        }
+        invalid_value(name, value, expected);
+    }
+
+    hipsparseOperation_t parse_operation(const char* name, char value)
+    {
+        return parse_code<hipsparseOperation_t>(name,
+                                                value,
+                                                {{'N', HIPSPARSE_OPERATION_NON_TRANSPOSE},
+                                                 {'T', HIPSPARSE_OPERATION_TRANSPOSE},
+                                                 {'C', HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE}});
+    }
+
+    // Validate integer IDs before casting. Some enum sets have holes and vary by toolkit.
+    template <typename Enum>
+    Enum parse_enum(const char* name, int value, const std::vector<int>& choices)
+    {
+        if(std::find(choices.begin(), choices.end(), value) == choices.end())
+        {
+            std::string expected;
+            for(int choice : choices)
+            {
+                if(!expected.empty())
+                    expected += ", ";
+                expected += std::to_string(choice);
+            }
+            invalid_value(name, value, expected);
+        }
+        return static_cast<Enum>(value);
+    }
+
+    template <typename Enum>
+    Enum parse_default_algorithm(const char* name, int value, Enum default_algorithm)
+    {
+        if(value != static_cast<int>(default_algorithm))
+            invalid_value(name, value, std::to_string(default_algorithm));
+        return default_algorithm;
+    }
+
+    const std::vector<int> formats = {
+        HIPSPARSE_FORMAT_CSR,
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 11021
+        HIPSPARSE_FORMAT_CSC,
+#endif
+        HIPSPARSE_FORMAT_COO,
+#if !defined(CUDART_VERSION) || CUDART_VERSION < 12000
+        HIPSPARSE_FORMAT_COO_AOS,
+#endif
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 11021
+        HIPSPARSE_FORMAT_BLOCKED_ELL,
+#endif
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 12011
+        HIPSPARSE_FORMAT_SLICED_ELL,
+#endif
+#if !defined(CUDART_VERSION)
+        HIPSPARSE_FORMAT_BSR,
+#endif
+    };
+
+    std::vector<int> spmv_algorithms(const std::string& function = {})
+    {
+        std::vector<int> ids{spmv_alg_support::get_default_algorithm()};
+        const bool       all = function != "coomv" && function != "csrmv" && function != "sellmv";
+        if(all || function == "coomv")
+        {
+#if defined(CUDART_VERSION) && CUDART_VERSION < 11021
+            ids.push_back(HIPSPARSE_COOMV_ALG);
+#else
+            ids.insert(ids.end(), {HIPSPARSE_SPMV_COO_ALG1, HIPSPARSE_SPMV_COO_ALG2});
+#endif
+        }
+        if(all || function == "csrmv")
+        {
+#if defined(CUDART_VERSION) && CUDART_VERSION < 11021
+            ids.insert(ids.end(), {HIPSPARSE_CSRMV_ALG1, HIPSPARSE_CSRMV_ALG2});
+#else
+            ids.insert(ids.end(), {HIPSPARSE_SPMV_CSR_ALG1, HIPSPARSE_SPMV_CSR_ALG2});
+#endif
+#if !defined(CUDART_VERSION)
+            ids.push_back(HIPSPARSE_SPMV_CSR_ALG3);
+#endif
+        }
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 12011
+        if(all || function == "sellmv")
+            ids.push_back(HIPSPARSE_SPMV_SELL_ALG1);
+#endif
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 13001
+        if(all)
+            ids.push_back(HIPSPARSE_SPMV_BSR_ALG1);
+#endif
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    }
+
+    std::vector<int> spmm_algorithms(const std::string& function = {})
+    {
+        std::vector<int> ids{spmm_alg_support::get_default_algorithm()};
+        const bool       all = function != "coomm" && function != "csrmm" && function != "cscmm";
+        if(all || function == "coomm")
+        {
+#if defined(CUDART_VERSION) && CUDART_VERSION < 11003
+            ids.insert(ids.end(),
+                       {HIPSPARSE_COOMM_ALG1, HIPSPARSE_COOMM_ALG2, HIPSPARSE_COOMM_ALG3});
+#else
+            ids.insert(ids.end(),
+                       {HIPSPARSE_SPMM_COO_ALG1,
+                        HIPSPARSE_SPMM_COO_ALG2,
+                        HIPSPARSE_SPMM_COO_ALG3,
+                        HIPSPARSE_SPMM_COO_ALG4});
+#endif
+        }
+        if(all || function == "csrmm" || function == "cscmm")
+        {
+#if defined(CUDART_VERSION) && CUDART_VERSION < 11003
+            ids.push_back(HIPSPARSE_CSRMM_ALG1);
+#else
+            ids.insert(ids.end(), {HIPSPARSE_SPMM_CSR_ALG1, HIPSPARSE_SPMM_CSR_ALG2});
+#endif
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 11021
+            ids.push_back(HIPSPARSE_SPMM_CSR_ALG3);
+#endif
+        }
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 11003
+        if(all)
+            ids.push_back(HIPSPARSE_SPMM_BLOCKED_ELL_ALG1);
+#endif
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 12051
+        if(all)
+            ids.push_back(HIPSPARSE_SPMM_BSR_ALG1);
+#endif
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    }
+
+    const std::vector<int> spgemm_algorithms = {
+        HIPSPARSE_SPGEMM_DEFAULT,
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 11031
+        HIPSPARSE_SPGEMM_CSR_ALG_DETERMINISTIC,
+        HIPSPARSE_SPGEMM_CSR_ALG_NONDETERMINISTIC,
+#endif
+#if !defined(CUDART_VERSION) || CUDART_VERSION >= 12000
+        HIPSPARSE_SPGEMM_ALG1,
+        HIPSPARSE_SPGEMM_ALG2,
+        HIPSPARSE_SPGEMM_ALG3,
+#endif
+    };
+
+    template <typename Enum>
+    std::string describe_choices(const std::string&      label,
+                                 const std::vector<int>& choices,
+                                 const char* (*to_string)(Enum))
+    {
+        std::string result    = label + ": ";
+        const char* separator = "";
+        for(int id : choices)
+        {
+            result += separator + std::to_string(id) + " = " + to_string(static_cast<Enum>(id));
+            separator = ", ";
+        }
+        return result;
+    }
+
+    hipsparseIndexType_t
+        parse_index_type(const char* name, const std::string& value, hipsparseIndexType_t fallback)
+    {
+        if(value == "auto")
+            return fallback;
+        for(auto type : {HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_64I})
+            if(value == hipsparse_indextype2string(type))
+                return type;
+        invalid_value(name, value, "i32, i64 or auto");
+    }
+
+    hipDataType parse_data_type(const char* name, const std::string& value, hipDataType fallback)
+    {
+        if(value == "auto")
+            return fallback;
+        for(auto type : {HIP_R_8I,
+                         HIP_R_32I,
+                         HIP_R_16F,
+                         HIP_R_16BF,
+                         HIP_R_32F,
+                         HIP_R_64F,
+                         HIP_C_32F,
+                         HIP_C_64F})
+            if(value == hipsparse_datatype2string(type))
+                return type;
+        invalid_value(
+            name, value, "i8_r, i32_r, f16_r, bf16_r, f32_r, f64_r, f32_c, f64_c or auto");
+    }
+
+    bool parse_flag(const char* name, int value)
+    {
+        if(value != 0 && value != 1)
+            invalid_value(name, value, "0 or 1");
+        return value != 0;
+    }
+}
 
 hipsparse_arguments_config::hipsparse_arguments_config()
 {
-    {
-        this->M              = 0;
-        this->N              = 0;
-        this->K              = 0;
-        this->nnz            = 0;
-        this->block_dim      = 0;
-        this->row_block_dimA = 0;
-        this->col_block_dimA = 0;
-        this->row_block_dimB = 0;
-        this->col_block_dimB = 0;
-
-        this->lda = 0;
-        this->ldb = 0;
-        this->ldc = 0;
-
-        this->batch_count = 1;
-
-        this->filename[0] = '\0';
-        this->function[0] = '\0';
-        this->category[0] = '\0';
-
-        this->index_type_I = HIPSPARSE_INDEX_32I;
-        this->index_type_J = HIPSPARSE_INDEX_32I;
-        this->compute_type = HIP_R_32F;
-        this->x_type       = HIP_R_32F;
-        this->y_type       = HIP_R_32F;
-
-        this->alpha      = 0.0;
-        this->alphai     = 0.0;
-        this->beta       = 0.0;
-        this->betai      = 0.0;
-        this->threshold  = 0.0;
-        this->percentage = 0.0;
-        this->c          = 1.0;
-        this->s          = 1.0;
-
-        this->transA = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-        this->transB = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-        this->baseA  = HIPSPARSE_INDEX_BASE_ZERO;
-        this->baseB  = HIPSPARSE_INDEX_BASE_ZERO;
-        this->baseC  = HIPSPARSE_INDEX_BASE_ZERO;
-        this->baseD  = HIPSPARSE_INDEX_BASE_ZERO;
-
-        this->action       = HIPSPARSE_ACTION_NUMERIC;
-        this->part         = HIPSPARSE_HYB_PARTITION_AUTO;
-        this->diag_type    = HIPSPARSE_DIAG_TYPE_NON_UNIT;
-        this->fill_mode    = HIPSPARSE_FILL_MODE_LOWER;
-        this->solve_policy = HIPSPARSE_SOLVE_POLICY_NO_LEVEL;
-
-        this->dirA    = HIPSPARSE_DIRECTION_ROW;
-        this->orderA  = HIPSPARSE_ORDER_COL;
-        this->orderB  = HIPSPARSE_ORDER_COL;
-        this->orderC  = HIPSPARSE_ORDER_COL;
-        this->formatA = HIPSPARSE_FORMAT_COO;
-        this->formatB = HIPSPARSE_FORMAT_COO;
-
-        this->csr2csc_alg      = csr2csc_alg_support::get_default_algorithm();
-        this->dense2sparse_alg = dense2sparse_alg_support::get_default_algorithm();
-        this->sparse2dense_alg = sparse2dense_alg_support::get_default_algorithm();
-        this->sddmm_alg        = sddmm_alg_support::get_default_algorithm();
-        this->spgemm_alg       = spgemm_alg_support::get_default_algorithm();
-        this->spmm_alg         = spmm_alg_support::get_default_algorithm();
-        this->spmv_alg         = spmv_alg_support::get_default_algorithm();
-        this->spsm_alg         = spsm_alg_support::get_default_algorithm();
-        this->spsv_alg         = spsv_alg_support::get_default_algorithm();
-
-        this->numericboost = 0;
-        this->boosttol     = 0.0;
-        this->boostval     = 0.0;
-        this->boostvali    = 0.0;
-
-        this->ell_width = 0;
-        this->permute   = 0;
-        this->gpsv_alg  = 0;
-        this->gtsv_alg  = 0;
-
-        this->precision = 's';
-        this->indextype = 's';
-    }
+    this->timing = 1;
 }
 
 void hipsparse_arguments_config::set_description(options_description& desc)
 {
-    desc.add_options()("help,h", "produces this help message")
-        // clang-format off
+    desc.reject_duplicates();
+
+    // Keep the options in Arguments declaration order, followed by benchmark-only options.
+    // clang-format off
+    desc.add_options()
     ("sizem,m",
      value<int>(&this->M)->default_value(128),
      "Specific matrix size testing: sizem is only applicable to SPARSE-2 "
@@ -166,21 +363,63 @@ void hipsparse_arguments_config::set_description(options_description& desc)
      value<int>(&this->batch_count)->default_value(1),
      "Batch count (default: 1)")
 
-    ("file",
-     value<std::string>(&this->b_filename)->default_value(""),
-     "read from file with file extension detection.")
+    ("index_type_I",
+     value<std::string>(&this->b_index_type_I)->default_value("auto"),
+     "Offset or single index type: i32 or i64. Overrides --indextype.")
+
+    ("index_type_J",
+     value<std::string>(&this->b_index_type_J)->default_value("auto"),
+     "Row/column index type: i32 or i64. Overrides --indextype. Valid I/J: i32/i32, i64/i32, i64/i64.")
+
+    ("a_type",
+     value<std::string>(&this->b_a_type)->default_value("auto"),
+     "Matrix A storage type. Individual types default to f32_r when --precision is omitted. "
+     "Type names: i8_r, i32_r, f16_r, bf16_r, f32_r, f64_r, f32_c, f64_c. Support depends on routine.")
+
+    ("b_type",
+     value<std::string>(&this->b_b_type)->default_value("auto"),
+     "Matrix B storage type for SpMM and SDDMM. See --a_type.")
+
+    ("c_type",
+     value<std::string>(&this->b_c_type)->default_value("auto"),
+     "Matrix C storage type for SpMM and SDDMM. See --a_type.")
+
+    ("x_type",
+     value<std::string>(&this->b_x_type)->default_value("auto"),
+     "Vector X storage type. See --a_type.")
+
+    ("y_type",
+     value<std::string>(&this->b_y_type)->default_value("auto"),
+     "Vector Y storage type. See --a_type.")
+
+    ("compute_type",
+     value<std::string>(&this->b_compute_type)->default_value("auto"),
+     "Compute and scalar type. See --a_type. Scalars must fit the compute type; "
+     "i32_r requires integer values (no truncation).")
 
     ("alpha",
      value<double>(&this->alpha)->default_value(1.0), "specifies the scalar alpha")
 
+    ("alphai",
+     value<double>(&this->alphai)->default_value(0.0), "Imaginary part of alpha")
+
     ("beta",
      value<double>(&this->beta)->default_value(0.0), "specifies the scalar beta")
+
+    ("betai",
+     value<double>(&this->betai)->default_value(0.0), "Imaginary part of beta")
 
     ("threshold",
      value<double>(&this->threshold)->default_value(1.0), "specifies the scalar threshold")
 
     ("percentage",
      value<double>(&this->percentage)->default_value(0.0), "specifies the scalar percentage")
+
+    ("c",
+     value<double>(&this->c)->default_value(1.0), "Cosine parameter for roti")
+
+    ("s",
+     value<double>(&this->s)->default_value(1.0), "Sine parameter for roti")
 
     ("transposeA",
      value<char>(&this->b_transA)->default_value('N'),
@@ -227,36 +466,6 @@ void hipsparse_arguments_config::set_description(options_description& desc)
      value<char>(&this->b_spol)->default_value('N'),
      "N = no level data, L = level data, (default = N)")
 
-    ("function,f",
-     value<std::string>(&function_name)->default_value("axpyi"),
-     "SPARSE function to test. Options:\n"
-     "  Level1: axpyi, doti, dotci, gthr, gthrz, roti, sctr\n"
-     "  Level2: bsrsv2, coomv, csrmv, csrsv, gemvi, hybmv\n"
-     "  Level3: bsrmm, bsrsm2, coomm, cscmm, csrmm, coosm, csrsm, gemmi\n"
-     "  Extra: csrgeam, csrgemm\n"
-     "  Preconditioner: bsric02, bsrilu02, csric02, csrilu02, gtsv2, gtsv2_nopivot, gtsv2_strided_batch, gtsv_interleaved_batch, gpsv_interleaved_batch\n"
-     "  Conversion: bsr2csr, csr2coo, csr2csc, csr2hyb, csr2bsr, csr2gebsr, csr2csr_compress, coo2csr, hyb2csr, csr2dense, csc2dense, coo2dense\n"
-     "              dense2csr, dense2csc, dense2coo, gebsr2csr, gebsr2gebsc, gebsr2gebsr\n")
-
-    ("verify,v",
-     value<int>(&this->unit_check)->default_value(0),
-     "Validate GPU results with CPU? 0 = No, 1 = Yes (default: No)")
-
-    ("indextype",
-     value<char>(&this->indextype)->default_value('s'),
-     "Specify index types to be int32_t (s), int64_t (d) or mixed (m). Options: s,d,m")
-
-    ("precision,r",
-     value<char>(&this->precision)->default_value('s'), "Options: s,d,c,z")
-
-    ("iters,i",
-     value<int>(&this->iters)->default_value(10),
-     "Iterations to run inside timing loop")
-
-    ("device,d",
-     value<int>(&this->device_id)->default_value(0),
-     "Set default device to be used for subsequent program runs")
-
     ("dirA",
      value<int>(&this->b_dir)->default_value(HIPSPARSE_DIRECTION_ROW),
      "Indicates whether BSR blocks should be laid out in row-major storage or by column-major storage: row-major storage = 0, column-major storage = 1 (default: 0)")
@@ -273,17 +482,13 @@ void hipsparse_arguments_config::set_description(options_description& desc)
      value<int>(&this->b_orderC)->default_value(HIPSPARSE_ORDER_COL),
      "Indicates whether a dense matrix is laid out in column-major storage: 1, or row-major storage 0 (default: 1)")
 
-    ("format",
+    ("formatA,format",
      value<int>(&this->b_formatA)->default_value(HIPSPARSE_FORMAT_COO),
-     "Indicates whether a sparse matrix is laid out in coo format: 0, coo_aos format: 1, csr format: 2, csc format: 3, bell format: 4 (default:0)")
-
-    ("formatA",
-     value<int>(&this->b_formatA)->default_value(HIPSPARSE_FORMAT_COO),
-     "Indicates whether a sparse matrix is laid out in coo format: 0, coo_aos format: 1, csr format: 2, csc format: 3, bell format: 4 (default:0)")
+     describe_choices("Sparse matrix A format", formats, hipsparse_format2string))
 
     ("formatB",
      value<int>(&this->b_formatB)->default_value(HIPSPARSE_FORMAT_COO),
-     "Indicates whether a sparse matrix is laid out in coo format: 0, coo_aos format: 1, csr format: 2, csc format: 3, bell format: 4 (default:0)")
+     describe_choices("Sparse matrix B format", formats, hipsparse_format2string))
 
     ("csr2csc_alg",
      value<int>(&this->b_csr2csc_alg)->default_value(csr2csc_alg_support::get_default_algorithm()),
@@ -307,11 +512,11 @@ void hipsparse_arguments_config::set_description(options_description& desc)
 
     ("spmm_alg",
      value<int>(&this->b_spmm_alg)->default_value(spmm_alg_support::get_default_algorithm()),
-     spmm_alg_support::get_description())
+     describe_choices<hipsparseSpMMAlg_t>("SpMM algorithm", spmm_algorithms(), hipsparse_spmmalg2string))
 
     ("spmv_alg",
      value<int>(&this->b_spmv_alg)->default_value(spmv_alg_support::get_default_algorithm()),
-     spmv_alg_support::get_description())
+     describe_choices("SpMV algorithm", spmv_algorithms(), hipsparse_spmvalg2string))
 
     ("spsm_alg",
      value<int>(&this->b_spsm_alg)->default_value(spsm_alg_support::get_default_algorithm()),
@@ -321,27 +526,111 @@ void hipsparse_arguments_config::set_description(options_description& desc)
      value<int>(&this->b_spsv_alg)->default_value(spsv_alg_support::get_default_algorithm()),
      spsv_alg_support::get_description())
 
+    ("numericboost",
+     value<int>(&this->numericboost)->default_value(0), "Enable numeric boost for ILU (0 or 1)")
+
+    ("boosttol",
+     value<double>(&this->boosttol)->default_value(0.0), "Tolerance for numeric boost")
+
+    ("boostval",
+     value<double>(&this->boostval)->default_value(0.0), "Real part of the boost value")
+
+    ("boostvali",
+     value<double>(&this->boostvali)->default_value(0.0), "Imaginary part of the boost value")
+
+    ("slice_size",
+     value<int>(&this->slice_size)->default_value(2),
+     "Number of rows per sliced ELL slice for sellmv (must be positive)")
+
     ("ell_width",
      value<int>(&this->ell_width)->default_value(0),
-     "ELL width (default 0)")
+     "Non-negative ELL width (default 0); csr2hyb also accepts -33 for automatic width")
 
     ("permute",
      value<int>(&this->permute)->default_value(0),
      "Using permutation vector in coosort, csrsort, cscsort. Do not use vector: 0, Use vector: 1 (default 0)")
 
-    ("gpsv_alg",
-     value<int>(&this->gpsv_alg)->default_value(0),
-     "Algorithm for gpsv routine. Currently only qr supported: 0, (default 0)")
-
+#if !defined(CUDART_VERSION)
     ("gtsv_alg",
      value<int>(&this->gtsv_alg)->default_value(0),
-     "Algorithm for gtsv routine. Possibly choices are thomas: 1, lu: 2, qr: 3, (default 0)");
+     "GTSV algorithm: 0 = default, 1 = Thomas, 2 = LU, 3 = QR")
+
+    ("gpsv_alg",
+     value<int>(&this->gpsv_alg)->default_value(0),
+     "GPSV algorithm: 0 = default, 1 = QR")
+#else
+    ("gtsv_alg",
+     value<int>(&this->gtsv_alg)->default_value(0),
+     "GTSV algorithm: 0 = Thomas, 1 = LU, 2 = QR")
+
+    ("gpsv_alg",
+     value<int>(&this->gpsv_alg)->default_value(0),
+     "GPSV algorithm: 0 = QR")
+#endif
+
+    ("verify,v",
+     value<int>(&this->unit_check)->default_value(0),
+     "Validate GPU results with CPU? 0 = No, 1 = Yes (default: No)")
+
+    ("iters,i",
+     value<int>(&this->iters)->default_value(10),
+     "Iterations to run inside timing loop")
+
+    ("graph_test",
+     value<int>(&this->b_graph_test)->default_value(0),
+     "Test graph capture where supported (0 or 1)")
+
+    ("call_preprocess",
+     value<int>(&this->b_call_preprocess)->default_value(1),
+     "Call optional preprocessing for SpMV, SpMM and SDDMM (0 or 1)")
+
+    ("file",
+     value<std::string>(&this->b_filename)->default_value(""),
+     "read from file with file extension detection.")
+
+    ("function,f",
+     value<std::string>(&function_name)->default_value("axpyi"),
+     "SPARSE function to test. Options:\n"
+     "  Level1: axpyi, doti, dotci, gthr, gthrz, roti, sctr\n"
+     "  Level2: bsrsv2, coomv, csrmv, sellmv, csrsv, cscsv, gemvi, hybmv\n"
+     "  Level3: bsrmm, bsrsm2, coomm, cscmm, csrmm, coosm, csrsm, cscsm, gemmi\n"
+     "  Sampled dense-dense matrix multiplication: sddmm_coo, sddmm_coo_aos, sddmm_csc, sddmm_csr\n"
+     "  Extra: csrgeam, csrgemm\n"
+     "  Preconditioner: bsric02, bsrilu02, csric02, csrilu02, gtsv2, gtsv2_nopivot, gtsv2_strided_batch, gtsv_interleaved_batch, gpsv_interleaved_batch\n"
+     "  Conversion: bsr2csr, csr2coo, csr2csc, csr2hyb, csr2bsr, csr2gebsr, csr2csr_compress, coo2csr, hyb2csr, csr2dense, csc2dense, coo2dense,\n"
+     "              dense2csr, dense2csc, dense2coo, gebsr2csr, gebsr2gebsc, gebsr2gebsr\n")
+
+    ("indextype",
+     value<char>(&this->indextype)->default_value('s'),
+     "Specify index types to be int32_t (s), int64_t (d) or mixed (m). Options: s,d,m")
+
+    ("precision,r",
+     value<char>(&this->precision)->default_value('s'),
+     "Uniform storage and compute precision: s = single, d = double, c = complex single, "
+     "z = complex double. Support depends on the routine.\n"
+     "  --precision h requests FP16 storage and FP16 compute. No benchmark routine currently supports FP16 compute.\n"
+     "  For mixed precision, omit --precision and set the individual types. Example with FP16 storage and FP32 compute:\n"
+     "  hipsparse-bench -f csrmm --a_type f16_r --b_type f16_r --c_type f16_r --compute_type f32_r")
+
+    ("device,d",
+     value<int>(&this->device_id)->default_value(0),
+     "Set default device to be used for subsequent program runs")
+
+    ("help,h", "Show this help. Specify each option only once, including aliases. "
+               "For sweeps, list multiple values after one option.");
+    // clang-format on
 }
 
-int hipsparse_arguments_config::parse(int&argc,char**&argv, options_description&desc)
+int hipsparse_arguments_config::parse(int& argc, char**& argv, options_description& desc)
 {
+    for(int i = 1; i < argc; ++i)
+    {
+        if(std::strcmp(argv[i], "--timing") == 0 || std::strncmp(argv[i], "--timing=", 9) == 0)
+            throw std::invalid_argument("--timing is not configurable; benchmarking always runs");
+    }
+
     variables_map vm;
-    store(parse_command_line(argc, argv, desc,  sizeof(hipsparse_arguments_config)), vm);
+    store(parse_command_line(argc, argv, desc), vm);
     notify(vm);
 
     if(vm.count("help"))
@@ -350,161 +639,180 @@ int hipsparse_arguments_config::parse(int&argc,char**&argv, options_description&
         return -2;
     }
 
-    if(this->b_transA == 'N')
-    {
-        this->transA = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    }
-    else if(this->b_transA == 'T')
-    {
-        this->transA = HIPSPARSE_OPERATION_TRANSPOSE;
-    }
-    else if(this->b_transA == 'C')
-    {
-        this->transA = HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE;
-    }
+    check_nonnegative("sizem", M);
+    check_nonnegative("sizen", N);
+    check_nonnegative("sizek", K);
+    check_nonnegative("sizennz", nnz);
+    check_positive("blockdim", block_dim);
+    check_positive("row-blockdimA", row_block_dimA);
+    check_positive("col-blockdimA", col_block_dimA);
+    check_positive("row-blockdimB", row_block_dimB);
+    check_positive("col-blockdimB", col_block_dimB);
+    check_positive("lda", lda);
+    check_positive("ldb", ldb);
+    check_positive("ldc", ldc);
+    check_positive("batch_count", batch_count);
 
-    if(this->b_transB == 'N')
-    {
-        this->transB = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-    }
-    else if(this->b_transB == 'T')
-    {
-        this->transB = HIPSPARSE_OPERATION_TRANSPOSE;
-    }
-    else if(this->b_transB == 'C')
-    {
-        this->transB = HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE;
-    }
+    if(nnz > N
+       && (function_name == "axpyi" || function_name == "doti" || function_name == "dotci"
+           || function_name == "gthr" || function_name == "gthrz" || function_name == "roti"
+           || function_name == "sctr" || function_name == "gemvi"))
+        invalid_value("sizennz", nnz, "at most --sizen for " + function_name);
 
-    this->baseA = (this->b_baseA == 0) ? HIPSPARSE_INDEX_BASE_ZERO : HIPSPARSE_INDEX_BASE_ONE;
-    this->baseB = (this->b_baseB == 0) ? HIPSPARSE_INDEX_BASE_ZERO : HIPSPARSE_INDEX_BASE_ONE;
-    this->baseC = (this->b_baseC == 0) ? HIPSPARSE_INDEX_BASE_ZERO : HIPSPARSE_INDEX_BASE_ONE;
-    this->baseD = (this->b_baseD == 0) ? HIPSPARSE_INDEX_BASE_ZERO : HIPSPARSE_INDEX_BASE_ONE;
+    // Explicit index types override --indextype independently of argv order.
+    if(indextype != 's' && indextype != 'd' && indextype != 'm')
+        invalid_value("indextype", indextype, "s, d, m");
 
-    this->action      = (this->b_action == 0) ? HIPSPARSE_ACTION_NUMERIC : HIPSPARSE_ACTION_SYMBOLIC;
-    this->part        = (this->b_part == 0)   ? HIPSPARSE_HYB_PARTITION_AUTO
-        : (this->b_part == 1) ? HIPSPARSE_HYB_PARTITION_USER
-        : HIPSPARSE_HYB_PARTITION_MAX;
-    this->diag_type = (this->b_diag == 'N') ? HIPSPARSE_DIAG_TYPE_NON_UNIT : HIPSPARSE_DIAG_TYPE_UNIT;
-    this->fill_mode = (this->b_uplo == 'L') ? HIPSPARSE_FILL_MODE_LOWER : HIPSPARSE_FILL_MODE_UPPER;
-    this->solve_policy = (this->b_spol == 'N') ? HIPSPARSE_SOLVE_POLICY_NO_LEVEL : HIPSPARSE_SOLVE_POLICY_USE_LEVEL;
+    index_type_I = parse_index_type("index_type_I",
+                                    b_index_type_I,
+                                    indextype == 's' ? HIPSPARSE_INDEX_32I : HIPSPARSE_INDEX_64I);
+    index_type_J = parse_index_type("index_type_J",
+                                    b_index_type_J,
+                                    indextype == 'd' ? HIPSPARSE_INDEX_64I : HIPSPARSE_INDEX_32I);
 
-    this->dirA = (this->b_dir == 0) ? HIPSPARSE_DIRECTION_ROW : HIPSPARSE_DIRECTION_COLUMN;
-    this->orderA  = (this->b_orderA == 0) ? HIPSPARSE_ORDER_ROW : HIPSPARSE_ORDER_COL;
-    this->orderB  = (this->b_orderB == 0) ? HIPSPARSE_ORDER_ROW : HIPSPARSE_ORDER_COL;
-    this->orderC  = (this->b_orderC == 0) ? HIPSPARSE_ORDER_ROW : HIPSPARSE_ORDER_COL;
-    this->formatA = (hipsparseFormat_t)this->b_formatA;
-    this->formatB = (hipsparseFormat_t)this->b_formatB;
+    // COO has only one index type. Preserve the historical use of I for --indextype m.
+    if(function_name == "coomv" || function_name == "coomm" || function_name == "coosm"
+       || function_name == "sddmm_coo" || function_name == "sddmm_coo_aos"
+       || function_name == "coo2dense" || function_name == "dense2coo")
+    {
+        if(b_index_type_J != "auto" && index_type_J != index_type_I)
+            throw std::invalid_argument("COO requires matching --index_type_I and --index_type_J");
+        index_type_J = index_type_I;
+    }
+    if(index_type_I == HIPSPARSE_INDEX_32I && index_type_J == HIPSPARSE_INDEX_64I)
+        throw std::invalid_argument("Unsupported index combination: i32/i64");
 
-    this->csr2csc_alg = (hipsparseCsr2CscAlg_t)this->b_csr2csc_alg;
-    this->dense2sparse_alg = (hipsparseDenseToSparseAlg_t)this->b_dense2sparse_alg;
-    this->sparse2dense_alg = (hipsparseSparseToDenseAlg_t)this->b_sparse2dense_alg;
-    this->sddmm_alg = (hipsparseSDDMMAlg_t)this->b_sddmm_alg;
-    this->spgemm_alg = (hipsparseSpGEMMAlg_t)this->b_spgemm_alg;
-    this->spmm_alg = (hipsparseSpMMAlg_t)this->b_spmm_alg;
-    this->spmv_alg = (hipsparseSpMVAlg_t)this->b_spmv_alg;
-    this->spsm_alg = (hipsparseSpSMAlg_t)this->b_spsm_alg;
-    this->spsv_alg = (hipsparseSpSVAlg_t)this->b_spsv_alg;
+    const auto storage = parse_code<hipDataType>(
+        "precision",
+        precision,
+        {{'s', HIP_R_32F}, {'d', HIP_R_64F}, {'c', HIP_C_32F}, {'z', HIP_C_64F}, {'h', HIP_R_16F}});
 
-    strncpy(this->filename, this->b_filename.c_str(), this->b_filename.length());
-    this->filename[this->b_filename.length()] = '\0';
+    a_type       = parse_data_type("a_type", b_a_type, storage);
+    b_type       = parse_data_type("b_type", b_b_type, storage);
+    c_type       = parse_data_type("c_type", b_c_type, storage);
+    x_type       = parse_data_type("x_type", b_x_type, storage);
+    y_type       = parse_data_type("y_type", b_y_type, storage);
+    compute_type = parse_data_type("compute_type", b_compute_type, storage);
 
-    strncpy(this->function, this->function_name.c_str(), this->function_name.length());
-    this->function[this->function_name.length()] = '\0';
+    if(vm.count("precision")
+       && (a_type != storage || b_type != storage || c_type != storage || x_type != storage
+           || y_type != storage || compute_type != storage))
+        throw std::invalid_argument(
+            "--precision sets uniform storage and compute types; "
+            "omit --precision and use individual types for mixed precision");
 
-    if(this->M < 0 || this->N < 0)
-    {
-        std::cerr << "Invalid dimension" << std::endl;
-        return -1;
-    }
+    // All inputs are finite doubles. Check narrowing only after resolving the compute type.
+    const auto check_scalar = [&](const char* name, double scalar) {
+        const auto option = vm.find(name);
+        if(option == vm.end())
+            return;
+        const auto& text = option->second.text;
+        if(compute_type == HIP_R_32F || compute_type == HIP_C_32F)
+        {
+            if(std::abs(scalar) > std::numeric_limits<float>::max())
+                invalid_value(name, text, "a value within the FP32 range");
+            if(scalar != 0 && static_cast<float>(scalar) == 0)
+                invalid_value(
+                    name, text, "zero or a value that does not underflow to zero in FP32");
+        }
+        else if(compute_type == HIP_R_32I && !is_int32_scalar(text, scalar))
+            invalid_value(name, text, "an integer in [-2147483648, 2147483647] for i32_r compute");
+    };
+    check_scalar("alpha", alpha);
+    check_scalar("alphai", alphai);
+    check_scalar("beta", beta);
+    check_scalar("betai", betai);
+    check_scalar("threshold", threshold);
+    check_scalar("percentage", percentage);
+    check_scalar("c", c);
+    check_scalar("s", s);
+    check_nonnegative("threshold", threshold);
+    if(percentage < 0 || percentage > 100)
+        invalid_value("percentage", percentage, "a value from 0 to 100");
 
-    if(this->block_dim < 1)
-    {
-        std::cerr << "Invalid value for --blockdim" << std::endl;
-        return -1;
-    }
+    transA = parse_operation("transposeA", b_transA);
+    transB = parse_operation("transposeB", b_transB);
+    if(function_name == "sellmv" && transA != HIPSPARSE_OPERATION_NON_TRANSPOSE)
+        invalid_value("transposeA", b_transA, "N for sellmv");
 
-    if(this->row_block_dimA < 1)
-    {
-        std::cerr << "Invalid value for --row-blockdimA" << std::endl;
-        return -1;
-    }
+    baseA
+        = parse_flag("indexbaseA", b_baseA) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
+    baseB
+        = parse_flag("indexbaseB", b_baseB) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
+    baseC
+        = parse_flag("indexbaseC", b_baseC) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
+    baseD
+        = parse_flag("indexbaseD", b_baseD) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
+    action = parse_flag("action", b_action) ? HIPSPARSE_ACTION_SYMBOLIC : HIPSPARSE_ACTION_NUMERIC;
+    part   = parse_enum<hipsparseHybPartition_t>(
+        "hybpart",
+        b_part,
+        {HIPSPARSE_HYB_PARTITION_AUTO, HIPSPARSE_HYB_PARTITION_USER, HIPSPARSE_HYB_PARTITION_MAX});
+    diag_type = parse_code<hipsparseDiagType_t>(
+        "diag", b_diag, {{'N', HIPSPARSE_DIAG_TYPE_NON_UNIT}, {'U', HIPSPARSE_DIAG_TYPE_UNIT}});
+    fill_mode = parse_code<hipsparseFillMode_t>(
+        "uplo", b_uplo, {{'L', HIPSPARSE_FILL_MODE_LOWER}, {'U', HIPSPARSE_FILL_MODE_UPPER}});
+    solve_policy = parse_code<hipsparseSolvePolicy_t>(
+        "solve_policy",
+        b_spol,
+        {{'N', HIPSPARSE_SOLVE_POLICY_NO_LEVEL}, {'L', HIPSPARSE_SOLVE_POLICY_USE_LEVEL}});
 
-    if(this->col_block_dimA < 1)
-    {
-        std::cerr << "Invalid value for --col-blockdimA" << std::endl;
-        return -1;
-    }
+    dirA   = parse_flag("dirA", b_dir) ? HIPSPARSE_DIRECTION_COLUMN : HIPSPARSE_DIRECTION_ROW;
+    orderA = parse_flag("orderA", b_orderA) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
+    orderB = parse_flag("orderB", b_orderB) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
+    orderC = parse_flag("orderC", b_orderC) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
+    const auto format = vm.find("formatA");
+    formatA           = parse_enum<hipsparseFormat_t>(
+        format != vm.end() && format->second.name == "--format" ? "format" : "formatA",
+        b_formatA,
+        formats);
+    formatB = parse_enum<hipsparseFormat_t>("formatB", b_formatB, formats);
 
-    if(this->row_block_dimB < 1)
-    {
-        std::cerr << "Invalid value for --row-blockdimB" << std::endl;
-        return -1;
-    }
+    csr2csc_alg = parse_enum<hipsparseCsr2CscAlg_t>(
+        "csr2csc_alg", b_csr2csc_alg, csr2csc_alg_support::get_supported_algorithms());
+    dense2sparse_alg = parse_default_algorithm(
+        "dense2sparse_alg", b_dense2sparse_alg, dense2sparse_alg_support::get_default_algorithm());
+    sparse2dense_alg = parse_default_algorithm(
+        "sparse2dense_alg", b_sparse2dense_alg, sparse2dense_alg_support::get_default_algorithm());
+    sddmm_alg = parse_default_algorithm(
+        "sddmm_alg", b_sddmm_alg, sddmm_alg_support::get_default_algorithm());
+    spgemm_alg = parse_enum<hipsparseSpGEMMAlg_t>("spgemm_alg", b_spgemm_alg, spgemm_algorithms);
+    spmm_alg
+        = parse_enum<hipsparseSpMMAlg_t>("spmm_alg", b_spmm_alg, spmm_algorithms(function_name));
+    spmv_alg
+        = parse_enum<hipsparseSpMVAlg_t>("spmv_alg", b_spmv_alg, spmv_algorithms(function_name));
+    spsm_alg = parse_default_algorithm(
+        "spsm_alg", b_spsm_alg, spsm_alg_support::get_default_algorithm());
+    spsv_alg = parse_default_algorithm(
+        "spsv_alg", b_spsv_alg, spsv_alg_support::get_default_algorithm());
 
-    if(this->col_block_dimB < 1)
-    {
-        std::cerr << "Invalid value for --col-blockdimB" << std::endl;
-        return -1;
-    }
+    parse_flag("numericboost", numericboost);
+    // boosttol is always passed to the backend as a double.
+    check_nonnegative("boosttol", boosttol);
+    check_scalar("boostval", boostval);
+    check_scalar("boostvali", boostvali);
+    check_positive("slice_size", slice_size);
+    if(function_name != "csr2hyb" || ell_width != -33)
+        check_nonnegative("ell_width", ell_width);
+    parse_flag("permute", permute);
+#if !defined(CUDART_VERSION)
+    if(gtsv_alg < 0 || gtsv_alg > 3)
+        invalid_value("gtsv_alg", gtsv_alg, "0, 1, 2, 3");
+    parse_flag("gpsv_alg", gpsv_alg);
+#else
+    if(gtsv_alg < 0 || gtsv_alg > 2)
+        invalid_value("gtsv_alg", gtsv_alg, "0, 1, 2");
+    if(gpsv_alg != 0)
+        invalid_value("gpsv_alg", gpsv_alg, "0");
+#endif
 
-    switch(this->indextype)
-    {
-    case 's':
-    {
-        this->index_type_I   = HIPSPARSE_INDEX_32I;
-        this->index_type_J   = HIPSPARSE_INDEX_32I;
-        break;
-    }
-    case 'd':
-    {
-	    this->index_type_I   = HIPSPARSE_INDEX_64I;
-	    this->index_type_J   = HIPSPARSE_INDEX_64I;
-	    break;
-    }
-
-    case 'm':
-    {
-	    this->index_type_I   = HIPSPARSE_INDEX_64I;
-	    this->index_type_J   = HIPSPARSE_INDEX_32I;
-	    break;
-    }
-    default:
-    {
-	    std::cerr << "Invalid value for --indextype" << std::endl;
-	    return -1;
-    }
-    }
-
-    switch(this->precision)
-    {
-    case 's':
-    {
-	    this->compute_type = HIP_R_32F;
-        break;
-    }
-    case 'd':
-    {
-	    this->compute_type = HIP_R_64F;
-	    break;
-    }
-
-    case 'c':
-    {
-	    this->compute_type = HIP_C_32F;
-	    break;
-    }
-    case 'z':
-    {
-	    this->compute_type = HIP_C_64F;
-	    break;
-    }
-    default:
-    {
-	    std::cerr << "Invalid value for --precision" << std::endl;
-	    return -1;
-    }
-    }
+    parse_flag("verify", unit_check);
+    check_positive("iters", iters);
+    graph_test      = parse_flag("graph_test", b_graph_test);
+    call_preprocess = parse_flag("call_preprocess", b_call_preprocess);
+    copy_option("file", b_filename, filename);
+    copy_option("function", function_name, function);
+    check_nonnegative("device", device_id);
 
     return 0;
 }

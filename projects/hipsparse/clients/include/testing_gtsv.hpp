@@ -181,7 +181,7 @@ void testing_gtsv2(Arguments argus)
             }
         }
 
-        unit_check_near(m, n, ldb, hB_original.data(), hresult.data());
+        CHECK_UNIT_ERROR(unit_check_near(m, n, ldb, hB_original.data(), hresult.data()));
     }
 
     if(argus.timing)

@@ -91,7 +91,7 @@ void testing_identity(Arguments argus)
         CHECK_HIP_ERROR(hipMemcpy(hp.data(), dp, sizeof(int) * n, hipMemcpyDeviceToHost));
 
         // Unit check
-        unit_check_general(1, n, 1, hp_gold.data(), hp.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, n, 1, hp_gold.data(), hp.data()));
     }
 
     if(argus.timing)

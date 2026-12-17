@@ -448,9 +448,11 @@ void testing_gebsr2csr(Arguments argus)
                              csr_idx_base);
 
         // Unit check
-        unit_check_general(1, m + 1, 1, dh_csr_row_ptr.data(), h_csr_row_ptr.data());
-        unit_check_general(1, nnz, 1, dh_csr_col_ind.data(), h_csr_col_ind.data());
-        unit_check_general(1, nnz, 1, dh_csr_val.data(), h_csr_val.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, m + 1, 1, dh_csr_row_ptr.data(), h_csr_row_ptr.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, dh_csr_col_ind.data(), h_csr_col_ind.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, dh_csr_val.data(), h_csr_val.data()));
     }
 
     if(argus.timing)

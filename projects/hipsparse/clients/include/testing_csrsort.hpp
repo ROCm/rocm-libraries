@@ -237,11 +237,13 @@ void testing_csrsort(Arguments argus)
         }
 
         // Unit check
-        unit_check_general(1, nnz, 1, hcsr_col_ind.data(), hcsr_col_ind_unsorted.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcsr_col_ind.data(), hcsr_col_ind_unsorted.data()));
 
         if(permute)
         {
-            unit_check_general(1, nnz, 1, hcsr_val.data(), hcsr_val_unsorted.data());
+            CHECK_UNIT_ERROR(
+                unit_check_general(1, nnz, 1, hcsr_val.data(), hcsr_val_unsorted.data()));
         }
     }
 

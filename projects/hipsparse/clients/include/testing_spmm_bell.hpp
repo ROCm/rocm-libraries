@@ -358,11 +358,11 @@ void testing_spmm_bell(Arguments argus)
                     idxBase);
 
         CHECK_HIP_ERROR(hipMemcpy(hC_1.data(), dC_1, sizeof(T) * nnz_C, hipMemcpyDeviceToHost));
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
 
 #if(!defined(CUDART_VERSION))
         CHECK_HIP_ERROR(hipMemcpy(hC_2.data(), dC_2, sizeof(T) * nnz_C, hipMemcpyDeviceToHost));
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
 #endif
     }
 

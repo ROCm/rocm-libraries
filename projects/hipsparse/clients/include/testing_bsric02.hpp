@@ -615,16 +615,18 @@ void testing_bsric02(Arguments argus)
 
 #ifndef __HIP_PLATFORM_NVIDIA__
         // Do not check pivots in cusparse
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1);
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2));
 #endif
 
         if(h_analysis_pivot_gold == -1 && h_solve_pivot_gold == -1)
         {
-            unit_check_near(1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_1.data());
-            unit_check_near(1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_2.data());
+            CHECK_UNIT_ERROR(unit_check_near(
+                1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(
+                1, nnzb * block_dim * block_dim, 1, hbsr_val.data(), result_2.data()));
         }
     }
 

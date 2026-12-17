@@ -42,6 +42,8 @@ endif()
 # calls in them are guarded to match the public headers.
 set(_hipsparse_test_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/hipsparse_gtest_main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../benchmarks/hipsparse_arguments_config.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_arguments.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_device_malloc.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_check_error.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_get_version.cpp")

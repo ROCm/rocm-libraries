@@ -69,15 +69,8 @@ std::string hipsparse_get_version()
 void hipsparse_bench::parse(int& argc, char**& argv, hipsparse_arguments_config& config)
 {
     config.set_description(this->desc);
-    config.unit_check = 0;
-    config.timing     = 1;
 
-    int i = config.parse(argc, argv, this->desc);
-    if(i == -1)
-    {
-        throw_hipsparse_error("hipsparse_bench::parse", HIPSPARSE_STATUS_INTERNAL_ERROR);
-    }
-    else if(i == -2)
+    if(config.parse(argc, argv, this->desc) == -2)
     {
         // Help.
         hipsparse_bench_cmdlines::help(std::cout);
@@ -122,7 +115,7 @@ hipsparse_bench& hipsparse_bench::operator()(int& argc, char**& argv)
 
 hipsparseStatus_t hipsparse_bench::run()
 {
-    return this->routine.dispatch(this->config.precision, this->config.indextype, this->config);
+    return this->routine.dispatch(this->config);
 }
 
 int hipsparse_bench::get_device_id() const

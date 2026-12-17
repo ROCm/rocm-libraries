@@ -206,6 +206,8 @@ struct hipsparse_test_invalid
             << "index_type_I=" << hipsparse_indextype2string(arg.index_type_I)
             << ", index_type_J=" << hipsparse_indextype2string(arg.index_type_J)
             << ", a_type=" << hipsparse_datatype2string(arg.a_type)
+            << ", b_type=" << hipsparse_datatype2string(arg.b_type)
+            << ", c_type=" << hipsparse_datatype2string(arg.c_type)
             << ", x_type=" << hipsparse_datatype2string(arg.x_type)
             << ", y_type=" << hipsparse_datatype2string(arg.y_type)
             << ", compute_type=" << hipsparse_datatype2string(arg.compute_type);

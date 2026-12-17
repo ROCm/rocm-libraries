@@ -44,7 +44,7 @@
 using namespace hipsparse;
 using namespace hipsparse_test;
 
-template <typename I, typename J, typename T>
+template <typename I, typename J, typename TA, typename TB, typename TC, typename T>
 void testing_sddmm_csc_bad_arg(const Arguments& argus)
 {
 #if(!defined(CUDART_VERSION))
@@ -173,7 +173,7 @@ void testing_sddmm_csc_bad_arg(const Arguments& argus)
 #endif
 }
 
-template <typename I, typename J, typename T>
+template <typename I, typename J, typename TA, typename TB, typename TC, typename T>
 void testing_sddmm_csc(Arguments argus)
 {
 // only csr format supported when using cusparse backend
@@ -194,6 +194,9 @@ void testing_sddmm_csc(Arguments argus)
     // Index and data type
     hipsparseIndexType_t typeI = getIndexType<I>();
     hipsparseIndexType_t typeJ = getIndexType<J>();
+    hipDataType          typeA = getDataType<TA>();
+    hipDataType          typeB = getDataType<TB>();
+    hipDataType          typeC = getDataType<TC>();
     hipDataType          typeT = getDataType<T>();
 
     // hipSPARSE handle
@@ -202,7 +205,7 @@ void testing_sddmm_csc(Arguments argus)
     // Host structures
     std::vector<I> hcsc_col_ptr;
     std::vector<J> hcsc_row_ind;
-    std::vector<T> hcsc_val;
+    std::vector<TC> hcsc_val;
 
     // Initial Data on CPU
     srand(12345ULL);
@@ -247,31 +250,34 @@ void testing_sddmm_csc(Arguments argus)
     int64_t nnz_A = nrowA * ncolA;
     int64_t nnz_B = nrowB * ncolB;
 
-    std::vector<T> hA(nnz_A);
-    std::vector<T> hB(nnz_B);
+    std::vector<TA> hA(nnz_A);
+    std::vector<TB> hB(nnz_B);
 
-    hipsparseInit<T>(hA, nnz_A, 1);
-    hipsparseInit<T>(hB, nnz_B, 1);
+    hipsparseInit<TA>(hA, nnz_A, 1);
+    hipsparseInit<TB>(hB, nnz_B, 1);
+
+    // Redefine the sparse matrix values, values read from a file can overflow in fp16
+    hipsparseInit<TC>(hcsc_val, hcsc_val.size(), 1);
 
     // allocate memory on device
     auto dptr_managed  = hipsparse_unique_ptr{device_malloc(sizeof(I) * (C_n + 1)), device_free};
     auto dind_managed  = hipsparse_unique_ptr{device_malloc(sizeof(J) * nnz), device_free};
-    auto dval1_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz), device_free};
-    auto dval2_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz), device_free};
+    auto dval1_managed = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz), device_free};
+    auto dval2_managed = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz), device_free};
 
-    auto dA_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_A), device_free};
-    auto dB_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_B), device_free};
+    auto dA_managed = hipsparse_unique_ptr{device_malloc(sizeof(TA) * nnz_A), device_free};
+    auto dB_managed = hipsparse_unique_ptr{device_malloc(sizeof(TB) * nnz_B), device_free};
 
     auto d_alpha_managed = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
     auto d_beta_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
 
     I* dptr  = (I*)dptr_managed.get();
     J* dind  = (J*)dind_managed.get();
-    T* dval1 = (T*)dval1_managed.get();
-    T* dval2 = (T*)dval2_managed.get();
+    TC* dval1 = (TC*)dval1_managed.get();
+    TC* dval2 = (TC*)dval2_managed.get();
 
-    T* dA      = (T*)dA_managed.get();
-    T* dB      = (T*)dB_managed.get();
+    TA* dA      = (TA*)dA_managed.get();
+    TB* dB      = (TB*)dB_managed.get();
     T* d_alpha = (T*)d_alpha_managed.get();
     T* d_beta  = (T*)d_beta_managed.get();
 
@@ -279,20 +285,20 @@ void testing_sddmm_csc(Arguments argus)
     CHECK_HIP_ERROR(
         hipMemcpy(dptr, hcsc_col_ptr.data(), sizeof(I) * (C_n + 1), hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dind, hcsc_row_ind.data(), sizeof(J) * nnz, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dval1, hcsc_val.data(), sizeof(T) * nnz, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dval2, hcsc_val.data(), sizeof(T) * nnz, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dA, hA.data(), sizeof(T) * nnz_A, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dB, hB.data(), sizeof(T) * nnz_B, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dval1, hcsc_val.data(), sizeof(TC) * nnz, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dval2, hcsc_val.data(), sizeof(TC) * nnz, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dA, hA.data(), sizeof(TA) * nnz_A, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dB, hB.data(), sizeof(TB) * nnz_B, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_alpha, &h_alpha, sizeof(T), hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // Create matrices
-    hipsparseLocalCsc C1(C_m, C_n, nnz, dptr, dind, dval1, typeI, typeJ, idx_base, typeT);
-    hipsparseLocalCsc C2(C_m, C_n, nnz, dptr, dind, dval2, typeI, typeJ, idx_base, typeT);
+    hipsparseLocalCsc C1(C_m, C_n, nnz, dptr, dind, dval1, typeI, typeJ, idx_base, typeC);
+    hipsparseLocalCsc C2(C_m, C_n, nnz, dptr, dind, dval2, typeI, typeJ, idx_base, typeC);
 
     // Create dense matrices
-    hipsparseLocalDnMat A(A_m, A_n, lda, dA, typeT, orderA);
-    hipsparseLocalDnMat B(B_m, B_n, ldb, dB, typeT, orderB);
+    hipsparseLocalDnMat A(A_m, A_n, lda, dA, typeA, orderA);
+    hipsparseLocalDnMat B(B_m, B_n, ldb, dB, typeB, orderB);
 
     // Query SDDMM buffer
     size_t bufferSize;
@@ -302,15 +308,18 @@ void testing_sddmm_csc(Arguments argus)
     auto  buffer_managed = hipsparse_unique_ptr{device_malloc(bufferSize), device_free};
     void* buffer         = buffer_managed.get();
 
-    // HIPSPARSE pointer mode host
-    CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
-    CHECK_HIPSPARSE_ERROR(testing::hipsparseSDDMM_preprocess(
-        handle, transA, transB, &h_alpha, A, B, &h_beta, C1, typeT, alg, buffer));
+    if(argus.call_preprocess)
+    {
+        // HIPSPARSE pointer mode host
+        CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
+        CHECK_HIPSPARSE_ERROR(testing::hipsparseSDDMM_preprocess(
+            handle, transA, transB, &h_alpha, A, B, &h_beta, C1, typeT, alg, buffer));
 
-    // HIPSPARSE pointer mode device
-    CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_DEVICE));
-    CHECK_HIPSPARSE_ERROR(testing::hipsparseSDDMM_preprocess(
-        handle, transA, transB, d_alpha, A, B, d_beta, C2, typeT, alg, buffer));
+        // HIPSPARSE pointer mode device
+        CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_DEVICE));
+        CHECK_HIPSPARSE_ERROR(testing::hipsparseSDDMM_preprocess(
+            handle, transA, transB, d_alpha, A, B, d_beta, C2, typeT, alg, buffer));
+    }
 
     if(argus.unit_check)
     {
@@ -323,33 +332,43 @@ void testing_sddmm_csc(Arguments argus)
             handle, transA, transB, d_alpha, A, B, d_beta, C2, typeT, alg, buffer));
 
         // copy output from device to CPU.
-        std::vector<T> hval1(nnz);
-        std::vector<T> hval2(nnz);
-        CHECK_HIP_ERROR(hipMemcpy(hval1.data(), dval1, sizeof(T) * nnz, hipMemcpyDeviceToHost));
-        CHECK_HIP_ERROR(hipMemcpy(hval2.data(), dval2, sizeof(T) * nnz, hipMemcpyDeviceToHost));
+        std::vector<TC> hval1(nnz);
+        std::vector<TC> hval2(nnz);
+        CHECK_HIP_ERROR(hipMemcpy(hval1.data(), dval1, sizeof(TC) * nnz, hipMemcpyDeviceToHost));
+        CHECK_HIP_ERROR(hipMemcpy(hval2.data(), dval2, sizeof(TC) * nnz, hipMemcpyDeviceToHost));
 
         // Host SDDMM CSC
+        // The host reference runs in the compute type
+        std::vector<T> hA_T = testing_cast_vector<T>(hA);
+        std::vector<T> hB_T = testing_cast_vector<T>(hB);
+        std::vector<T> hC_T = testing_cast_vector<T>(hcsc_val);
+
         host_sddmm_csc(C_m,
                        C_n,
                        k,
                        nnz,
                        h_alpha,
-                       hA.data(),
+                       hA_T.data(),
                        lda,
                        orderA,
                        transA,
-                       hB.data(),
+                       hB_T.data(),
                        ldb,
                        orderB,
                        transB,
                        h_beta,
-                       hcsc_val.data(),
+                       hC_T.data(),
                        hcsc_col_ptr.data(),
                        hcsc_row_ind.data(),
                        idx_base);
 
-        unit_check_near(1, nnz, 1, hval1.data(), hcsc_val.data());
-        unit_check_near(1, nnz, 1, hval2.data(), hcsc_val.data());
+        for(int64_t i = 0; i < nnz; ++i)
+        {
+            hcsc_val[i] = testing_cast<TC>(hC_T[i]);
+        }
+
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hval1.data(), hcsc_val.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hval2.data(), hcsc_val.data()));
     }
 
     if(argus.timing)
@@ -378,7 +397,8 @@ void testing_sddmm_csc(Arguments argus)
         gpu_time_used = (get_time_us() - gpu_time_used) / number_hot_calls;
 
         double gflop_count = sddmm_gflop_count(k, nnz, h_beta != make_DataType<T>(0));
-        double gbyte_count = sddmm_csc_gbyte_count<T>(m, n, k, nnz, h_beta != make_DataType<T>(0));
+        double gbyte_count
+            = sddmm_csc_gbyte_count<TA, TB, TC, I, J>(m, n, k, nnz, h_beta != make_DataType<T>(0));
 
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);

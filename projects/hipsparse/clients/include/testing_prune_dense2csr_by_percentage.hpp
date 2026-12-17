@@ -473,8 +473,8 @@ void testing_prune_dense2csr_by_percentage(Arguments argus)
 
     if(argus.unit_check)
     {
-        unit_check_general<int>(
-            1, 1, 1, h_nnz_total_dev_host_ptr.data(), h_nnz_total_copied_from_device.data());
+        CHECK_UNIT_ERROR(unit_check_general<int>(
+            1, 1, 1, h_nnz_total_dev_host_ptr.data(), h_nnz_total_copied_from_device.data()));
     }
 
     auto d_csr_col_ind_managed = hipsparse_unique_ptr{
@@ -534,12 +534,14 @@ void testing_prune_dense2csr_by_percentage(Arguments argus)
                                            h_csr_row_ptr_cpu,
                                            h_csr_col_ind_cpu);
 
-        unit_check_general<int>(1, 1, 1, h_nnz_cpu.data(), h_nnz_total_dev_host_ptr.data());
-        unit_check_general<int>(1, (M + 1), 1, h_csr_row_ptr_cpu.data(), h_csr_row_ptr.data());
-        unit_check_general<int>(
-            1, h_nnz_total_dev_host_ptr[0], 1, h_csr_col_ind_cpu.data(), h_csr_col_ind.data());
-        unit_check_general<T>(
-            1, h_nnz_total_dev_host_ptr[0], 1, h_csr_val_cpu.data(), h_csr_val.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general<int>(1, 1, 1, h_nnz_cpu.data(), h_nnz_total_dev_host_ptr.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general<int>(1, (M + 1), 1, h_csr_row_ptr_cpu.data(), h_csr_row_ptr.data()));
+        CHECK_UNIT_ERROR(unit_check_general<int>(
+            1, h_nnz_total_dev_host_ptr[0], 1, h_csr_col_ind_cpu.data(), h_csr_col_ind.data()));
+        CHECK_UNIT_ERROR(unit_check_general<T>(
+            1, h_nnz_total_dev_host_ptr[0], 1, h_csr_val_cpu.data(), h_csr_val.data()));
     }
 
     if(argus.timing)

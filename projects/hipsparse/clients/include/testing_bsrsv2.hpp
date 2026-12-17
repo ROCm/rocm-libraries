@@ -670,16 +670,16 @@ void testing_bsrsv2(Arguments argus)
               &struct_position_gold,
               &position_gold);
 
-        unit_check_general(1, 1, 1, &position_gold, &hposition_1);
-        unit_check_general(1, 1, 1, &position_gold, &hposition_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_2));
 
         if(hposition_1 != -1 || hposition_2 != -1)
         {
             return;
         }
 
-        unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_1.data());
-        unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)

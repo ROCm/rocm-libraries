@@ -232,8 +232,8 @@ void testing_csx2dense(const Arguments& argus, FUNC1& csx2dense, FUNC2& dense2cs
 
         void* buffer = malloc(sizeof(T) * LD * N);
         CHECK_HIP_ERROR(hipMemcpy(buffer, d_dense_val, sizeof(T) * LD * N, hipMemcpyDeviceToHost));
-        unit_check_general(M, N, LD, h_dense_val.data(), (T*)buffer);
-        unit_check_general(M, N, LD, h_dense_val.data(), h_dense_val_ref.data());
+        CHECK_UNIT_ERROR(unit_check_general(M, N, LD, h_dense_val.data(), (T*)buffer));
+        CHECK_UNIT_ERROR(unit_check_general(M, N, LD, h_dense_val.data(), h_dense_val_ref.data()));
         free(buffer);
         buffer = nullptr;
     }

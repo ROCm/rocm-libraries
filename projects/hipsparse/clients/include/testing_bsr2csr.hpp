@@ -401,11 +401,12 @@ void testing_bsr2csr(Arguments argus)
                            hcsr_val_gold);
 
         // Unit check
-        unit_check_general(1, m + 1, 1, hcsr_row_ptr_gold.data(), hcsr_row_ptr.data());
-        unit_check_general(
-            1, nnzb * block_dim * block_dim, 1, hcsr_col_ind_gold.data(), hcsr_col_ind.data());
-        unit_check_general(
-            1, nnzb * block_dim * block_dim, 1, hcsr_val_gold.data(), hcsr_val.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, m + 1, 1, hcsr_row_ptr_gold.data(), hcsr_row_ptr.data()));
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, nnzb * block_dim * block_dim, 1, hcsr_col_ind_gold.data(), hcsr_col_ind.data()));
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, nnzb * block_dim * block_dim, 1, hcsr_val_gold.data(), hcsr_val.data()));
     }
 
     if(argus.timing)

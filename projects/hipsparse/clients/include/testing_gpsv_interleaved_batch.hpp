@@ -234,7 +234,8 @@ void testing_gpsv_interleaved_batch(Arguments argus)
             }
         }
 
-        unit_check_near<T>(1, m * batch_count, 1, hx_original.data(), hresult.data());
+        CHECK_UNIT_ERROR(
+            unit_check_near<T>(1, m * batch_count, 1, hx_original.data(), hresult.data()));
     }
 
     if(argus.timing)

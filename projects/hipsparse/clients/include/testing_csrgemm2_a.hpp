@@ -1308,8 +1308,8 @@ void testing_csrgemm2_a(Arguments argus)
         CHECK_HIP_ERROR(hipMemcpy(&hnnz_C_2, dnnz_C, sizeof(int), hipMemcpyDeviceToHost));
 
         // Check nnz of C
-        unit_check_general(1, 1, 1, &nnz_C_gold, &hnnz_C_1);
-        unit_check_general(1, 1, 1, &nnz_C_gold, &hnnz_C_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnz_C_gold, &hnnz_C_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnz_C_gold, &hnnz_C_2));
 
         // Compute csrgemm2
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
@@ -1357,9 +1357,12 @@ void testing_csrgemm2_a(Arguments argus)
         CHECK_HIP_ERROR(hipMemset(dCval, 0, sizeof(T) * nnz_C_gold));
 
         // Check structure and entries of C
-        unit_check_general(1, M + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data());
-        unit_check_general(1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data());
-        unit_check_near(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C_1.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, M + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data()));
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_near(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C_1.data()));
 
 #ifdef __HIP_PLATFORM_AMD__
         // Device pointer mode
@@ -1396,7 +1399,8 @@ void testing_csrgemm2_a(Arguments argus)
             hipMemcpy(hcsr_val_C_2.data(), dCval, sizeof(T) * nnz_C_gold, hipMemcpyDeviceToHost));
 
         // Check device pointer results
-        unit_check_near(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C_2.data());
+        CHECK_UNIT_ERROR(
+            unit_check_near(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C_2.data()));
 #endif
     }
 #endif

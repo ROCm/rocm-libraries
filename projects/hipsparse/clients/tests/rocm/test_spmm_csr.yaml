@@ -32,6 +32,18 @@ Tests:
   indextype: *i32_i64
   precision: *single_double_precisions_complex_real
 
+- name: spmm_csr_mixed
+  category: quick
+  function: spmm_csr
+  indextype: *i32i32_i64i32_i64i64
+  precision: *spmm_mixed_precisions
+  M: 64
+  N: 48
+  K: 32
+  alpha: 2.0
+  beta: 1.0
+  call_preprocess: true
+
 - name: spmm_csr
   category: quick
   function: spmm_csr

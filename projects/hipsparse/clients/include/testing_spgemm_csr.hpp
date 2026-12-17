@@ -695,10 +695,12 @@ void testing_spgemm_csr(Arguments argus)
                                            HIPSPARSE_INDEX_BASE_ZERO);
 
     // Verify nnz and row pointer array
-    unit_check_general(1, 1, 1, &nnz_C_gold, &nnz_C_1);
-    unit_check_general(1, 1, 1, &nnz_C_gold, &nnz_C_2);
-    unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C_1.data());
-    unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C_2.data());
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnz_C_gold, &nnz_C_1));
+    CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnz_C_gold, &nnz_C_2));
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C_1.data()));
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C_2.data()));
 
     // Compute SpGEMM on host
     std::vector<J> hcsr_col_ind_C_gold(nnz_C_gold);
@@ -727,10 +729,14 @@ void testing_spgemm_csr(Arguments argus)
                   HIPSPARSE_INDEX_BASE_ZERO);
 
     // Verify column and value array
-    unit_check_general(1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C_1.data());
-    unit_check_general(1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C_2.data());
-    unit_check_general(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C_1.data());
-    unit_check_general(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C_2.data());
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C_1.data()));
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C_2.data()));
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C_1.data()));
+    CHECK_UNIT_ERROR(
+        unit_check_general(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C_2.data()));
 
     // Assign completely new values to A (keeping the same sparsity pattern) and
     // recompute C = alpha * A * B by reusing the descriptor and external buffers
@@ -806,8 +812,8 @@ void testing_spgemm_csr(Arguments argus)
 
         // C must now reflect the new A values. A no-op reuse (issue #8878) would
         // still hold the original product and fail this check.
-        unit_check_general(
-            1, nnz_C_gold, 1, hcsr_val_C_reuse_gold.data(), hcsr_val_C_1_reuse.data());
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, nnz_C_gold, 1, hcsr_val_C_reuse_gold.data(), hcsr_val_C_1_reuse.data()));
     }
 
     // Clean up

@@ -403,8 +403,8 @@ void testing_gemmi(Arguments argus)
                    hC_gold.data(),
                    ldc);
 
-        unit_check_near(M, N, ldc, hC_gold.data(), hC_1.data());
-        unit_check_near(M, N, ldc, hC_gold.data(), hC_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(M, N, ldc, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(M, N, ldc, hC_gold.data(), hC_2.data()));
     }
 
     if(argus.timing)

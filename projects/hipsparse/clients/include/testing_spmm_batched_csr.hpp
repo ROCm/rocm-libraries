@@ -422,8 +422,8 @@ void testing_spmm_batched_csr(Arguments argus)
                                     idx_base,
                                     false);
 
-        unit_check_near(1, batch_count_C * nnz_C, 1, hC_gold.data(), hC_1.data());
-        unit_check_near(1, batch_count_C * nnz_C, 1, hC_gold.data(), hC_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, batch_count_C * nnz_C, 1, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, batch_count_C * nnz_C, 1, hC_gold.data(), hC_2.data()));
     }
 
     if(argus.timing)

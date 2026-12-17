@@ -26,7 +26,7 @@
 
 TEST_ROUTINE_WITH_CONFIG(sddmm_coo_aos,
                          generic,
-                         hipsparse_test_config_it,
+                         hipsparse_test_config_iabct_sddmm,
                          arg.M,
                          arg.N,
                          arg.K,

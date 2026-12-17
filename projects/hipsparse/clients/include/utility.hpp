@@ -598,6 +598,19 @@ inline T testing_cast(const U& v)
     return testing_cast_impl<T, U>::apply(v);
 }
 
+/*! \brief Convert a vector of \p U to a vector of \p T with testing_cast, e.g. to run a host reference
+ *  in the compute type when the matrices are stored in a lower precision. */
+template <typename T, typename U>
+inline std::vector<T> testing_cast_vector(const std::vector<U>& in)
+{
+    std::vector<T> out(in.size());
+    for(size_t i = 0; i < in.size(); ++i)
+    {
+        out[i] = testing_cast<T>(in[i]);
+    }
+    return out;
+}
+
 /* ============================================================================================ */
 /*! \brief mult */
 template <typename T>
@@ -4862,11 +4875,6 @@ inline void host_bsric02(hipsparseDirection_t    direction,
     *struct_pivot  = -1;
     *numeric_pivot = -1;
 
-    if(bsr_col_ind.size() == 0 && bsr_val.size() == 0)
-    {
-        return;
-    }
-
     // pointer of upper part of each row
     std::vector<int> diag_block_offset(Mb);
     std::vector<int> diag_offset(M, -1);
@@ -7769,7 +7777,8 @@ hipDataType getDataType()
 #define ELL_IND(i, el, m, width) ELL_IND_ROW(i, el, m, width)
 
 template <typename T>
-void host_hybmv(int                  m,
+void host_hybmv(hipsparseOperation_t transA,
+                int                  m,
                 int                  n,
                 T                    alpha,
                 int                  ell_nnz,
@@ -7787,6 +7796,40 @@ void host_hybmv(int                  m,
 {
     T zero = make_DataType<T>(0.0);
     T one  = make_DataType<T>(1.0);
+
+    if(transA != HIPSPARSE_OPERATION_NON_TRANSPOSE)
+    {
+        // Scale once before accumulating both HYB parts into the original columns.
+        for(int col = 0; col < n; ++col)
+        {
+            y[col] = (beta == zero) ? zero : testing_mult(beta, y[col]);
+        }
+
+        const bool conjugate  = transA == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE;
+        auto       accumulate = [&](int row, int col, T val) {
+            y[col] = testing_fma(testing_mult(alpha, testing_conj(val, conjugate)), x[row], y[col]);
+        };
+
+        for(int row = 0; row < m; ++row)
+        {
+            for(int p = 0; p < ell_width; ++p)
+            {
+                const int idx = ELL_IND(row, p, m, ell_width);
+                const int col = ell_col_ind[idx] - idx_base;
+                if(col < 0 || col >= n)
+                {
+                    break;
+                }
+                accumulate(row, col, ell_val[idx]);
+            }
+        }
+
+        for(int i = 0; i < coo_nnz; ++i)
+        {
+            accumulate(coo_row_ind[i] - idx_base, coo_col_ind[i] - idx_base, coo_val[i]);
+        }
+        return;
+    }
 
     // ELL part
     if(ell_nnz > 0)
@@ -7851,7 +7894,9 @@ void host_hybmv(int                  m,
 /* ============================================================================================ */
 /*! \brief  Host coomv (COO matrix-vector multiplication) */
 template <typename I, typename A, typename X, typename Y, typename T>
-void host_coomv(I                    m,
+void host_coomv(hipsparseOperation_t transA,
+                I                    m,
+                I                    n,
                 I                    nnz,
                 T                    alpha,
                 const I*             coo_row_ind,
@@ -7862,10 +7907,18 @@ void host_coomv(I                    m,
                 Y*                   y,
                 hipsparseIndexBase_t idx_base)
 {
+    const bool transpose = transA != HIPSPARSE_OPERATION_NON_TRANSPOSE;
+    const bool conjugate = transA == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE;
+    const I    y_size    = transpose ? n : m;
+
+    // Transposing COO only exchanges the roles of the row and column indices.
+    if(transpose)
+        std::swap(coo_row_ind, coo_col_ind);
+
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1024)
 #endif
-    for(I i = 0; i < m; ++i)
+    for(I i = 0; i < y_size; ++i)
     {
         T yi = static_cast<T>(y[i]);
         yi   = testing_mult(beta, yi);
@@ -7876,10 +7929,10 @@ void host_coomv(I                    m,
     {
         const I row = coo_row_ind[i] - idx_base;
         const I col = coo_col_ind[i] - idx_base;
+        const T val = testing_conj(testing_cast<T>(coo_val[i]), conjugate);
         T       yi  = static_cast<T>(y[row]);
-        yi          = testing_fma(
-            testing_mult(alpha, testing_cast<T>(coo_val[i])), static_cast<T>(x[col]), yi);
-        y[row] = static_cast<Y>(yi);
+        yi          = testing_fma(testing_mult(alpha, val), static_cast<T>(x[col]), yi);
+        y[row]      = static_cast<Y>(yi);
     }
 }
 

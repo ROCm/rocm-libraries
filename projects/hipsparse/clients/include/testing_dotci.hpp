@@ -141,8 +141,8 @@ void testing_dotci(Arguments argus)
 
         // enable unit check, notice unit check is not invasive, but norm check is,
         // unit check and norm check can not be interchanged their order
-        unit_check_general(1, 1, 1, &hresult_gold, &hresult_1);
-        unit_check_general(1, 1, 1, &hresult_gold, &hresult_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hresult_gold, &hresult_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hresult_gold, &hresult_2));
     }
 
     if(argus.timing)

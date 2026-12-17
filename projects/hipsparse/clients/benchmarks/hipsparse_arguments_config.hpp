@@ -36,6 +36,16 @@ public:
     std::string function_name{};
 
 private:
+    std::string b_index_type_I{};
+    std::string b_index_type_J{};
+    std::string b_a_type{};
+    std::string b_b_type{};
+    std::string b_c_type{};
+    std::string b_x_type{};
+    std::string b_y_type{};
+    std::string b_compute_type{};
+    int         b_graph_test{};
+    int         b_call_preprocess{};
     std::string b_filename{};
     char        b_transA{};
     char        b_transB{};

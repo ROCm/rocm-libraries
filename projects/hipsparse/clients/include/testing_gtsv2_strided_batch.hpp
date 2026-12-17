@@ -205,7 +205,8 @@ void testing_gtsv2_strided_batch(Arguments argus)
             }
         }
 
-        unit_check_near<T>(1, batch_stride * batch_count, 1, hx_original.data(), hresult.data());
+        CHECK_UNIT_ERROR(unit_check_near<T>(
+            1, batch_stride * batch_count, 1, hx_original.data(), hresult.data()));
     }
 
     if(argus.timing)

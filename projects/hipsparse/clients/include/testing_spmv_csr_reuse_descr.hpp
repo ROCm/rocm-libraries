@@ -162,8 +162,8 @@ static void call_spmv(hipsparseHandle_t&     handle,
                                  hy_gold.data(),
                                  idx_base);
 
-    unit_check_near(1, y_size, 1, hy_gold.data(), hy_1.data());
-    unit_check_near(1, y_size, 1, hy_gold.data(), hy_2.data());
+    CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_gold.data(), hy_1.data()));
+    CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_gold.data(), hy_2.data()));
 }
 
 // Exercises the multi-configuration cache path: query bufferSize once per
@@ -285,7 +285,7 @@ static void call_spmv_shared_buffer(hipsparseHandle_t&                       han
                                              hy_ref.data(),
                                              idx_base);
 
-                unit_check_near(1, y_size, 1, hy_ref.data(), hy_out.data());
+                CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_ref.data(), hy_out.data()));
             }
         }
     }

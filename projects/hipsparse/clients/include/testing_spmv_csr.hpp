@@ -314,8 +314,8 @@ void testing_spmv_csr(Arguments argus)
                                      hy_gold.data(),
                                      idx_base);
 
-        unit_check_near(1, y_size, 1, hy_gold.data(), hy_1.data());
-        unit_check_near(1, y_size, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, y_size, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)

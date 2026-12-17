@@ -288,8 +288,8 @@ void testing_bsrmv(Arguments argus)
     int                  m         = argus.M;
     int                  n         = argus.N;
     int                  block_dim = argus.block_dim;
-    T                    h_alpha   = make_DataType<T>(argus.alpha);
-    T                    h_beta    = make_DataType<T>(argus.beta);
+    T                    h_alpha   = argus.get_alpha<T>();
+    T                    h_beta    = argus.get_beta<T>();
     hipsparseOperation_t transA    = argus.transA;
     hipsparseIndexBase_t idx_base  = argus.baseA;
     hipsparseDirection_t dir       = argus.dirA;
@@ -478,8 +478,8 @@ void testing_bsrmv(Arguments argus)
                    hy_gold.data(),
                    idx_base);
 
-        unit_check_near(1, m, 1, hy_gold.data(), hy_1.data());
-        unit_check_near(1, m, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)

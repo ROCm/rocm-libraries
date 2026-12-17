@@ -168,6 +168,40 @@ The `install.sh` script builds and installs hipSPARSE on Ubuntu with a single co
 * `example_*` - Sample executables (when `HIPSPARSE_ENABLE_SAMPLES=ON`)
 * `coverage` - Code coverage target (when `HIPSPARSE_ENABLE_COVERAGE=ON`)
 
+## Benchmark arguments
+
+Use `hipsparse-bench --help` for all options. `--precision` (`-r`) sets **all** matrix,
+vector, and compute types to the same precision. For example, `-r d` selects FP64
+throughout. `-r h` requests FP16 computation as well as FP16 storage, so routines
+such as CSR SpMM that require FP32 computation for FP16 inputs reject it.
+
+For mixed precision, omit `--precision` and set the individual types. Unspecified
+types default to `f32_r`. SpMM and SDDMM use `--a_type`, `--b_type`, and `--c_type`;
+SpMV uses `--a_type`, `--x_type`, and `--y_type`. `--compute_type` sets the precision
+of the computation and scalars. These examples use FP16 inputs with FP32 output and
+computation:
+
+```bash
+hipsparse-bench -f csrmm --a_type f16_r --b_type f16_r --c_type f32_r --compute_type f32_r -v 1
+hipsparse-bench -f csrmv --index_type_I i64 --index_type_J i32 \
+    --a_type f16_r --x_type f16_r --y_type f32_r --compute_type f32_r -v 1
+```
+
+Supported combinations depend on the routine and backend. SpMM requires matching
+A and B types. Individual index types override `--indextype` in any order. COO uses
+a single index type (`--index_type_I`).
+
+Timing output and sweep exports report index types (`itype`, `jtype`), storage
+types (`a_type`, `b_type`, `c_type`, `x_type`, `y_type`), and `compute_type`.
+Scripts that read the former `ctype` column for compute precision should use
+`compute_type`.
+
+* `--alphai` and `--betai` set the imaginary parts of the scalars. `--c` and `--s` set the rotation parameters for `roti`.
+* `--numericboost 1` enables ILU boosting with `--boosttol`, `--boostval` and `--boostvali`.
+* `-f sellmv --slice_size 8` uses eight rows per sliced ELL slice.
+* Timing is always enabled. Use `-v 1` to verify results in addition to benchmarking.
+* `--graph_test 1` enables graph testing where supported. `--call_preprocess 0` skips optional preprocessing for SpMV, SpMM and SDDMM.
+
 ## Supported functions
 
 See the hipSPARSE documentation for a list of

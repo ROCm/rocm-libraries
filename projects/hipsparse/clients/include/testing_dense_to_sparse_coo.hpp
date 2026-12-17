@@ -267,9 +267,11 @@ void testing_dense_to_sparse_coo(Arguments argus)
             }
         }
 
-        unit_check_general(1, nnz, 1, hcoo_row_ind_cpu.data(), hcoo_row_ind.data());
-        unit_check_general(1, nnz, 1, hcoo_col_ind_cpu.data(), hcoo_col_ind.data());
-        unit_check_general(1, nnz, 1, hcoo_val_cpu.data(), hcoo_val.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcoo_row_ind_cpu.data(), hcoo_row_ind.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcoo_col_ind_cpu.data(), hcoo_col_ind.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcoo_val_cpu.data(), hcoo_val.data()));
     }
 
     if(argus.timing)

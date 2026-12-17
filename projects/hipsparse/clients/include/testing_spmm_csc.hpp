@@ -44,7 +44,7 @@
 using namespace hipsparse;
 using namespace hipsparse_test;
 
-template <typename I, typename J, typename T>
+template <typename I, typename J, typename TA, typename TB, typename TC, typename T>
 void testing_spmm_csc_bad_arg(const Arguments& argus)
 {
 #if(!defined(CUDART_VERSION))
@@ -176,7 +176,7 @@ void testing_spmm_csc_bad_arg(const Arguments& argus)
 #endif
 }
 
-template <typename I, typename J, typename T>
+template <typename I, typename J, typename TA, typename TB, typename TC, typename T>
 void testing_spmm_csc(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11061)
@@ -203,6 +203,9 @@ void testing_spmm_csc(Arguments argus)
     // Index and data type
     hipsparseIndexType_t typeI = getIndexType<I>();
     hipsparseIndexType_t typeJ = getIndexType<J>();
+    hipDataType          typeA = getDataType<TA>();
+    hipDataType          typeB = getDataType<TB>();
+    hipDataType          typeC = getDataType<TC>();
     hipDataType          typeT = getDataType<T>();
 
     // hipSPARSE handle
@@ -211,7 +214,7 @@ void testing_spmm_csc(Arguments argus)
     // Host structures
     std::vector<I> hcsc_col_ptr;
     std::vector<J> hcsc_row_ind;
-    std::vector<T> hcsc_val;
+    std::vector<TA> hcsc_val;
 
     // Initial Data on CPU
     srand(12345ULL);
@@ -228,7 +231,7 @@ void testing_spmm_csc(Arguments argus)
                             idx_base));
 
     // Redefine sparse matrix values
-    hipsparseInit<T>(hcsc_val, hcsc_val.size(), 1);
+    hipsparseInit<TA>(hcsc_val, hcsc_val.size(), 1);
 
     // Some matrix properties
     J A_m = (transA == HIPSPARSE_OPERATION_NON_TRANSPOSE) ? m : k;
@@ -262,13 +265,13 @@ void testing_spmm_csc(Arguments argus)
     int64_t nnz_C = nrowC * ncolC;
 
     // Allocate host memory for vectors
-    std::vector<T> hB(nnz_B);
-    std::vector<T> hC_1(nnz_C);
-    std::vector<T> hC_2(nnz_C);
-    std::vector<T> hC_gold(nnz_C);
+    std::vector<TB> hB(nnz_B);
+    std::vector<TC> hC_1(nnz_C);
+    std::vector<TC> hC_2(nnz_C);
+    std::vector<TC> hC_gold(nnz_C);
 
-    hipsparseInit<T>(hB, nnz_B, 1);
-    hipsparseInit<T>(hC_1, nnz_C, 1);
+    hipsparseInit<TB>(hB, nnz_B, 1);
+    hipsparseInit<TC>(hC_1, nnz_C, 1);
 
     // copy vector is easy in STL; hC_gold = hB: save a copy in hy_gold which will be output of CPU
     hC_2    = hC_1;
@@ -277,19 +280,19 @@ void testing_spmm_csc(Arguments argus)
     // allocate memory on device
     auto dptr_managed    = hipsparse_unique_ptr{device_malloc(sizeof(I) * (A_n + 1)), device_free};
     auto drow_managed    = hipsparse_unique_ptr{device_malloc(sizeof(J) * nnz_A), device_free};
-    auto dval_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_A), device_free};
-    auto dB_managed      = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_B), device_free};
-    auto dC_1_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_C), device_free};
-    auto dC_2_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_C), device_free};
+    auto dval_managed    = hipsparse_unique_ptr{device_malloc(sizeof(TA) * nnz_A), device_free};
+    auto dB_managed      = hipsparse_unique_ptr{device_malloc(sizeof(TB) * nnz_B), device_free};
+    auto dC_1_managed    = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz_C), device_free};
+    auto dC_2_managed    = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz_C), device_free};
     auto d_alpha_managed = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
     auto d_beta_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
 
     I* dptr    = (I*)dptr_managed.get();
     J* drow    = (J*)drow_managed.get();
-    T* dval    = (T*)dval_managed.get();
-    T* dB      = (T*)dB_managed.get();
-    T* dC_1    = (T*)dC_1_managed.get();
-    T* dC_2    = (T*)dC_2_managed.get();
+    TA* dval    = (TA*)dval_managed.get();
+    TB* dB      = (TB*)dB_managed.get();
+    TC* dC_1    = (TC*)dC_1_managed.get();
+    TC* dC_2    = (TC*)dC_2_managed.get();
     T* d_alpha = (T*)d_alpha_managed.get();
     T* d_beta  = (T*)d_beta_managed.get();
 
@@ -297,20 +300,20 @@ void testing_spmm_csc(Arguments argus)
     CHECK_HIP_ERROR(
         hipMemcpy(dptr, hcsc_col_ptr.data(), sizeof(I) * (A_n + 1), hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(drow, hcsc_row_ind.data(), sizeof(J) * nnz_A, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dval, hcsc_val.data(), sizeof(T) * nnz_A, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dB, hB.data(), sizeof(T) * nnz_B, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dC_1, hC_1.data(), sizeof(T) * nnz_C, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dC_2, hC_2.data(), sizeof(T) * nnz_C, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dval, hcsc_val.data(), sizeof(TA) * nnz_A, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dB, hB.data(), sizeof(TB) * nnz_B, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dC_1, hC_1.data(), sizeof(TC) * nnz_C, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dC_2, hC_2.data(), sizeof(TC) * nnz_C, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_alpha, &h_alpha, sizeof(T), hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // Create matrices
-    hipsparseLocalCsc A(A_m, A_n, nnz_A, dptr, drow, dval, typeI, typeJ, idx_base, typeT);
+    hipsparseLocalCsc A(A_m, A_n, nnz_A, dptr, drow, dval, typeI, typeJ, idx_base, typeA);
 
     // Create dense matrices
-    hipsparseLocalDnMat B(B_m, B_n, ldb, dB, typeT, orderB);
-    hipsparseLocalDnMat C1(C_m, C_n, ldc, dC_1, typeT, orderC);
-    hipsparseLocalDnMat C2(C_m, C_n, ldc, dC_2, typeT, orderC);
+    hipsparseLocalDnMat B(B_m, B_n, ldb, dB, typeB, orderB);
+    hipsparseLocalDnMat C1(C_m, C_n, ldc, dC_1, typeC, orderC);
+    hipsparseLocalDnMat C2(C_m, C_n, ldc, dC_2, typeC, orderC);
 
     // Query SpMM buffer
     size_t bufferSize;
@@ -356,10 +359,14 @@ void testing_spmm_csc(Arguments argus)
             handle, transA, transB, d_alpha, A, B, d_beta, C2, typeT, alg, buffer));
 
         // copy output from device to CPU
-        CHECK_HIP_ERROR(hipMemcpy(hC_1.data(), dC_1, sizeof(T) * nnz_C, hipMemcpyDeviceToHost));
-        CHECK_HIP_ERROR(hipMemcpy(hC_2.data(), dC_2, sizeof(T) * nnz_C, hipMemcpyDeviceToHost));
+        CHECK_HIP_ERROR(hipMemcpy(hC_1.data(), dC_1, sizeof(TC) * nnz_C, hipMemcpyDeviceToHost));
+        CHECK_HIP_ERROR(hipMemcpy(hC_2.data(), dC_2, sizeof(TC) * nnz_C, hipMemcpyDeviceToHost));
 
-        // CPU
+        // CPU, the reference runs in the compute type
+        std::vector<T> hA_T      = testing_cast_vector<T>(hcsc_val);
+        std::vector<T> hB_T      = testing_cast_vector<T>(hB);
+        std::vector<T> hC_gold_T = testing_cast_vector<T>(hC_gold);
+
         host_cscmm(A_m,
                    n,
                    A_n,
@@ -368,18 +375,23 @@ void testing_spmm_csc(Arguments argus)
                    h_alpha,
                    hcsc_col_ptr.data(),
                    hcsc_row_ind.data(),
-                   hcsc_val.data(),
-                   hB.data(),
+                   hA_T.data(),
+                   hB_T.data(),
                    (J)ldb,
                    orderB,
                    h_beta,
-                   hC_gold.data(),
+                   hC_gold_T.data(),
                    (J)ldc,
                    orderC,
                    idx_base);
 
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+        for(int64_t i = 0; i < nnz_C; ++i)
+        {
+            hC_gold[i] = testing_cast<TC>(hC_gold_T[i]);
+        }
+
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
     }
 
     if(argus.timing)
@@ -411,7 +423,7 @@ void testing_spmm_csc(Arguments argus)
             = spmm_gflop_count(n, nnz_A, (I)C_m * (I)C_n, h_beta != make_DataType<T>(0));
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
 
-        double gbyte_count = cscmm_gbyte_count<T>(
+        double gbyte_count = spmm_csr_gbyte_count<TA, TB, TC, I, J>(
             A_n, nnz_A, (I)B_m * (I)B_n, (I)C_m * (I)C_n, h_beta != make_DataType<T>(0));
         double gpu_gbyte = get_gpu_gbyte(gpu_time_used, gbyte_count);
 

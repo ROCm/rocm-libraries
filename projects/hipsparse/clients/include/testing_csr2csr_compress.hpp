@@ -313,7 +313,7 @@ void testing_csr2csr_compress(Arguments argus)
 {
     int                  m        = argus.M;
     int                  n        = argus.N;
-    T                    tol      = make_DataType<T>(argus.alpha, argus.alphai);
+    T                    tol      = argus.get_alpha<T>();
     hipsparseIndexBase_t idx_base = argus.baseA;
     std::string          filename = argus.filename;
 
@@ -381,7 +381,7 @@ void testing_csr2csr_compress(Arguments argus)
         CHECK_HIP_ERROR(
             hipMemcpy(&hnnz_C_copied_from_device, dnnz_C, sizeof(int), hipMemcpyDeviceToHost));
 
-        unit_check_general(1, 1, 1, &hnnz_C_copied_from_device, &hnnz_C);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hnnz_C_copied_from_device, &hnnz_C));
 
         if(hnnz_C == 0)
         {
@@ -441,9 +441,11 @@ void testing_csr2csr_compress(Arguments argus)
                                     tol);
 
         // Unit check
-        unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data());
-        unit_check_general(1, hnnz_C, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data());
-        unit_check_general(1, hnnz_C, 1, hcsr_val_gold.data(), hcsr_val_C.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, hnnz_C, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, hnnz_C, 1, hcsr_val_gold.data(), hcsr_val_C.data()));
     }
 
     if(argus.timing)

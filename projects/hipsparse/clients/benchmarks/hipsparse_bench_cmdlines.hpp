@@ -23,9 +23,14 @@
 * ************************************************************************ */
 #pragma once
 
+#include <algorithm>
+#include <cctype>
 #include <iostream>
+#include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <string.h>
+#include <string>
 #include <vector>
 
 //
@@ -218,33 +223,23 @@ private:
             int detected_option_bench_n
                 = detect_option(argc, argv, "--bench-n", this->m_bench_nruns);
 
-            if(detected_option_bench_n == -1)
-            {
-                std::cerr << "missing parameter ?" << std::endl;
-                exit(1);
-            }
-
             //
             // Try to get the option --bench-o.
             //
             int detected_option_bench_o
                 = detect_option_string(argc, argv, "--bench-o", this->m_ofilename);
-            if(detected_option_bench_o == -1)
-            {
-                std::cerr << "missing parameter ?" << std::endl;
-                exit(1);
-            }
+            if(detected_option_bench_o && (!*this->m_ofilename || is_option(this->m_ofilename)))
+                throw std::invalid_argument("Missing value for --bench-o");
 
             //
             // Try to get the option --bench-x.
             //
             const char* option_x        = nullptr;
             int detected_option_bench_x = detect_option_string(argc, argv, "--bench-x", option_x);
-            if(detected_option_bench_x == -1 || false == is_option(option_x))
-            {
-                std::cerr << "wrong position of option --bench-x  ?" << std::endl;
-                exit(1);
-            }
+            if(detected_option_bench_x != 1 || !is_option(option_x)
+               || !strncmp(option_x, "--bench-", 8))
+                throw std::invalid_argument(
+                    "--bench-x must be followed by an option and its values");
 
             this->m_name = argv[0];
             this->m_has_bench_option
@@ -268,11 +263,12 @@ private:
             while(iarg < argc)
             {
                 //
-                // Any argument starting with the character '-' is considered as an option.
+                // Negative numbers are values, not options.
                 //
                 if(is_option(argv[iarg]))
                 {
-                    if(!strcmp(argv[iarg], "--bench-std"))
+                    if(!strcmp(argv[iarg], "--bench-std")
+                       || !strcmp(argv[iarg], "--bench-no-rawdata"))
                     {
                         ++iarg;
                     }
@@ -312,6 +308,9 @@ private:
 
                         if(jarg == iarg) //
                         {
+                            if(option_nargs == 0)
+                                throw std::invalid_argument(std::string("Missing sweep values for ")
+                                                            + option_x);
                             this->m_option_index_x = this->m_options.size();
                         }
 
@@ -332,11 +331,16 @@ private:
                 }
             }
 
+            if(this->m_option_index_x >= this->m_options.size())
+                throw std::invalid_argument("Missing sweep option after --bench-x");
+
             this->m_nsamples = 1;
             for(size_t ioption = 0; ioption < this->m_options.size(); ++ioption)
             {
-                size_t n = this->m_options[ioption].args.size();
-                this->m_nsamples *= std::max(n, static_cast<size_t>(1));
+                const size_t n = std::max<size_t>(1, this->m_options[ioption].args.size());
+                if(n > static_cast<size_t>(std::numeric_limits<int>::max() / this->m_nsamples))
+                    throw std::invalid_argument("Too many benchmark sweep combinations");
+                this->m_nsamples *= n;
             }
         }
 
@@ -481,14 +485,13 @@ private:
                     if(iarg < argc)
                     {
                         std::istringstream iss(argv[iarg]);
-                        iss >> value;
+                        if(!(iss >> value) || !iss.eof() || value < 1)
+                            throw std::invalid_argument(std::string("Invalid value for ")
+                                                        + option_name + ": '" + argv[iarg]
+                                                        + "' (expected a positive integer)");
                         return 1;
                     }
-                    else
-                    {
-                        std::cerr << "missing value for option --bench-n " << std::endl;
-                        return -1;
-                    }
+                    throw std::invalid_argument(std::string("Missing value for ") + option_name);
                 }
             }
             return 0;
@@ -507,11 +510,7 @@ private:
                         value = argv[iarg];
                         return 1;
                     }
-                    else
-                    {
-                        std::cerr << "missing value for option " << option_name << std::endl;
-                        return -1;
-                    }
+                    throw std::invalid_argument(std::string("Missing value for ") + option_name);
                 }
             }
             return 0;
@@ -540,7 +539,9 @@ private:
 
         static inline bool is_option(const char* arg)
         {
-            return arg[0] == '-';
+            // Negative scalars (including -.5) belong to the preceding option.
+            return arg[0] == '-' && !std::isdigit(static_cast<unsigned char>(arg[1]))
+                   && arg[1] != '.';
         }
 
         //
@@ -559,7 +560,7 @@ private:
         std::vector<cmdline_arg> m_args;
         bool                     m_has_bench_option{};
         int                      m_bench_nruns{1};
-        size_t                   m_option_index_x;
+        size_t                   m_option_index_x{std::numeric_limits<size_t>::max()};
         int                      m_nsamples;
         bool                     m_is_stdout_disabled{true};
         bool                     m_no_rawdata{};
@@ -574,7 +575,7 @@ public:
     static void help(std::ostream& out)
     {
         out << "Example:" << std::endl;
-        out << "hipsparse-bench -f csrmv --bench-x -M 10 20 30 40" << std::endl;
+        out << "hipsparse-bench -f csrmv --bench-x -m 10 20 30 40" << std::endl;
     }
 
     //

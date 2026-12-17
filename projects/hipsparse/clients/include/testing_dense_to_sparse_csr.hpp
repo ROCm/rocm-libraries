@@ -298,9 +298,11 @@ void testing_dense_to_sparse_csr(Arguments argus)
             }
         }
 
-        unit_check_general(1, (m + 1), 1, hcsr_row_ptr_cpu.data(), hcsr_row_ptr.data());
-        unit_check_general(1, nnz, 1, hcsr_col_ind_cpu.data(), hcsr_col_ind.data());
-        unit_check_general(1, nnz, 1, hcsr_val_cpu.data(), hcsr_val.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, (m + 1), 1, hcsr_row_ptr_cpu.data(), hcsr_row_ptr.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnz, 1, hcsr_col_ind_cpu.data(), hcsr_col_ind.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsr_val_cpu.data(), hcsr_val.data()));
     }
 
     if(argus.timing)

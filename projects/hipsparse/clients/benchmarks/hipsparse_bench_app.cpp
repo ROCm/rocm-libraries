@@ -28,6 +28,7 @@
 #include <chrono>
 #include <fstream>
 #include <random>
+#include <vector>
 
 hipsparse_bench_app* hipsparse_bench_app::s_instance = nullptr;
 
@@ -46,13 +47,20 @@ hipsparseStatus_t hipsparse_bench_app_base::run_case(int isample, int irun, int 
 
 hipsparseStatus_t hipsparse_bench_app_base::run_cases()
 {
-    int    sample_argc;
-    char** sample_argv = nullptr;
-    //
-    // Loop over cases.
-    //
-    int nruns    = this->m_bench_cmdlines.get_nruns();
-    int nsamples = this->m_bench_cmdlines.get_nsamples();
+    const int nruns    = this->m_bench_cmdlines.get_nruns();
+    const int nsamples = this->m_bench_cmdlines.get_nsamples();
+
+    // Validate every expanded command before any sample selects a device or runs.
+    int                sample_argc;
+    std::vector<char*> args(m_initial_argc);
+    for(int isample = 0; isample < nsamples; ++isample)
+    {
+        char** sample_argv = args.data();
+        this->m_bench_cmdlines.get(isample, sample_argc, sample_argv);
+        hipsparse_bench check;
+        check(sample_argc, sample_argv);
+    }
+
     if(is_stdout_disabled())
     {
         printf("// start benchmarking ... (nsamples = %d, nruns = %d)\n", nsamples, nruns);
@@ -71,19 +79,13 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
             //
             // Get command line arguments, copy each time since it is mutable afterwards.
             //
-            if(sample_argv == nullptr)
-            {
-                this->m_bench_cmdlines.get_argc(this->m_isample, sample_argc);
-                sample_argv = new char*[sample_argc];
-            }
-
-            this->m_bench_cmdlines.get(this->m_isample, sample_argc, sample_argv);
+            this->m_bench_cmdlines.get(this->m_isample, sample_argc, args.data());
 
             //
             // Run the case.
             //
             hipsparseStatus_t status
-                = this->run_case(this->m_isample, this->m_irun, sample_argc, sample_argv);
+                = this->run_case(this->m_isample, this->m_irun, sample_argc, args.data());
             if(status != HIPSPARSE_STATUS_SUCCESS)
             {
                 std::cerr << "run_cases::run_case failed at line " << __LINE__ << std::endl;
@@ -106,10 +108,6 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
         printf("\r// benchmarking done.\n");
     }
 
-    if(sample_argv != nullptr)
-    {
-        delete[] sample_argv;
-    }
     return HIPSPARSE_STATUS_SUCCESS;
 };
 

@@ -31,6 +31,19 @@ Tests:
   function: sddmm_coo_aos_bad_arg
   indextype: *i32_i64
   precision: *single_double_precisions_complex_real
+
+- name: sddmm_coo_aos_mixed
+  category: quick
+  function: sddmm_coo_aos
+  indextype: *i32_i64
+  precision: *sddmm_mixed_precisions
+  M: 64
+  N: 48
+  K: 32
+  alpha: 2.0
+  beta: 1.0
+  call_preprocess: true
+
 - name: sddmm_coo_aos
   category: quick
   function: sddmm_coo_aos

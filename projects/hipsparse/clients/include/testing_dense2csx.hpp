@@ -272,15 +272,16 @@ void testing_dense2csx(const Arguments& argus, FUNC& dense2csx)
 
         // Transfer and check results.
         CHECK_HIP_ERROR(hipMemcpy(buffer, d_csx_val, sizeof(T) * nnz, hipMemcpyDeviceToHost));
-        unit_check_general(1, nnz, 1, cpu_csx_val.data(), (T*)buffer);
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, cpu_csx_val.data(), (T*)buffer));
         CHECK_HIP_ERROR(
             hipMemcpy(buffer, d_csx_col_row_ind, sizeof(int) * nnz, hipMemcpyDeviceToHost));
-        unit_check_general(1, nnz, 1, cpu_csx_col_row_ind.data(), (int*)buffer);
+        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, cpu_csx_col_row_ind.data(), (int*)buffer));
 
         CHECK_HIP_ERROR(hipMemcpy(
             buffer, d_csx_row_col_ptr, sizeof(int) * (DIMDIR + 1), hipMemcpyDeviceToHost));
 
-        unit_check_general(1, (DIMDIR + 1), 1, cpu_csx_row_col_ptr.data(), (int*)buffer);
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, (DIMDIR + 1), 1, cpu_csx_row_col_ptr.data(), (int*)buffer));
 
         free(buffer);
         buffer = nullptr;

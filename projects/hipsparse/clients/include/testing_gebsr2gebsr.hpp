@@ -1104,7 +1104,7 @@ void testing_gebsr2gebsr(Arguments argus)
     if(argus.unit_check)
     {
         // Check that using host and device pointer mode gives the same result
-        unit_check_general(1, 1, 1, &hnnzb_C_copied_from_device, &hnnzb_C);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hnnzb_C_copied_from_device, &hnnzb_C));
     }
 
     // Allocate memory on the device
@@ -1179,14 +1179,16 @@ void testing_gebsr2gebsr(Arguments argus)
         int nnzb_C_gold = hbsr_row_ptr_C_gold[mb_C] - hbsr_row_ptr_C_gold[0];
 
         // Unit check
-        unit_check_general(1, 1, 1, &nnzb_C_gold, &hnnzb_C);
-        unit_check_general(1, mb_C + 1, 1, hbsr_row_ptr_C_gold.data(), hbsr_row_ptr_C.data());
-        unit_check_general(1, hnnzb_C, 1, hbsr_col_ind_C_gold.data(), hbsr_col_ind_C.data());
-        unit_check_general(1,
-                           hnnzb_C * row_block_dim_C * col_block_dim_C,
-                           1,
-                           hbsr_val_C_gold.data(),
-                           hbsr_val_C.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnzb_C_gold, &hnnzb_C));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, mb_C + 1, 1, hbsr_row_ptr_C_gold.data(), hbsr_row_ptr_C.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, hnnzb_C, 1, hbsr_col_ind_C_gold.data(), hbsr_col_ind_C.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1,
+                                            hnnzb_C * row_block_dim_C * col_block_dim_C,
+                                            1,
+                                            hbsr_val_C_gold.data(),
+                                            hbsr_val_C.data()));
     }
 
     if(argus.timing)

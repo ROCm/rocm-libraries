@@ -244,7 +244,7 @@ void testing_sparse_to_dense_coo(Arguments argus)
             }
         }
 
-        unit_check_general(1, nrows * ncols, 1, hdense_cpu.data(), hdense.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, nrows * ncols, 1, hdense_cpu.data(), hdense.data()));
     }
 
     if(argus.timing)
