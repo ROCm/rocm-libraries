@@ -86,6 +86,23 @@ The workspace has undefined contents when ``execute()`` starts.
 The capture works in ``hipStreamCaptureModeGlobal`` (the PyTorch default),
 ``hipStreamCaptureModeThreadLocal``, and ``hipStreamCaptureModeRelaxed``.
 
+Restored execution plans
+------------------------
+
+Deserialized execution plans follow the same capture and lifetime rules as freshly built plans:
+
+- Deserialize the plan (via ``Graph::deserialize(handle, data)``,
+  ``Graph::deserialize_compiled_plan()``, or
+  ``hipdnnBackendCreateAndDeserializeExecutionPlan_ext()``) **before** calling
+  ``hipStreamBeginCapture()``, never inside a capture. Deserialization loads
+  the saved kernel code objects onto the device.
+- Restored plans for ``SUPPORTS_GRAPH_CAPTURE`` engines are capturable on their first
+  ``execute()`` with no warm-up run required.
+- Do not destroy a restored execution plan while another thread is in a
+  ``hipStreamCaptureModeGlobal`` capture. Destroying a restored plan unloads its owned HIP module
+  via ``hipModuleUnload()``, which can free device allocations and invalidate an active Global-mode
+  capture on another thread (see `Plan build on another thread`_).
+
 Check whether an engine supports capture
 ========================================
 
