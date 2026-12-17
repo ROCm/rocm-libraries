@@ -2278,6 +2278,70 @@ TEST(LocalKernelPersist, DISABLED_UidOwnerFreshWorker)
     EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
 }
 
+namespace
+{
+    constexpr char FIRST_ONLY_UID_ENV[] = "HIPBLASLT_LOCAL_KERNEL_TEST_FIRST_ONLY_UID";
+
+    // One shard, written to `dir` as two payloads that give one UID to kernels
+    // of different names: the first payload to its solution 0, the second to
+    // its solution `other`, the first whose kernel name differs. Every other
+    // UID is fresh, so the first payload's solution 1 has a UID only it has.
+    struct SharedUidPayloads
+    {
+        std::string              stem;
+        std::vector<std::string> names;
+        size_t                   other = 0;
+        uint64_t                 uid   = 0;
+        std::vector<uint64_t>    firstUids;
+        fs::path                 first, second;
+
+        bool make(fs::path const& dir)
+        {
+            for(auto const& candidate : candidatePayloads())
+            {
+                names = payloadKernelNames(candidate + ".dat");
+                for(size_t i = 1; i < names.size() && stem.empty(); ++i)
+                    if(names[i] != names[0])
+                        stem = candidate, other = i;
+                if(!stem.empty())
+                    break;
+            }
+            if(stem.empty())
+                return false;
+
+            uid = freshUid();
+            std::vector<uint64_t> secondUids(names.size());
+            firstUids.resize(names.size());
+            for(size_t i = 0; i < names.size(); ++i)
+                firstUids[i] = freshUid(), secondUids[i] = freshUid();
+            firstUids[0]      = uid;
+            secondUids[other] = uid;
+            first             = dir / "first.dat";
+            second            = dir / "second.dat";
+            return writePayloadWithUids(stem + ".dat", first.string(), firstUids)
+                   && writePayloadWithUids(stem + ".dat", second.string(), secondUids);
+        }
+
+        std::vector<std::string> common(fs::path const& library) const
+        {
+            return {libraryEnv(library),
+                    env(CODE_OBJECT_ENV, stem + ".co"),
+                    env(UID_ENV, std::to_string(uid)),
+                    env(KERNEL_ENV, names[0]),
+                    env(FIRST_ONLY_UID_ENV, std::to_string(firstUids[1]))};
+        }
+
+        std::vector<std::string>
+            with(fs::path const& library, fs::path const& payload, size_t position) const
+        {
+            auto all = common(library);
+            all.push_back(env(PAYLOAD_ENV, payload.string()));
+            all.push_back(env(POSITION_ENV, std::to_string(position)));
+            return all;
+        }
+    };
+}
+
 // Two payloads give one UID to different kernels. The payload saved first
 // keeps it in every process: in one that was running when it was saved and
 // then registers the other payload, and in one started afterwards.
@@ -2285,52 +2349,17 @@ TEST(LocalKernelPersist, UidGoesToThePayloadSavedFirst)
 {
     TempDir tmp;
     ASSERT_FALSE(tmp.path.empty());
-    const fs::path library = tmp.path / "lib";
+    const fs::path    library = tmp.path / "lib";
+    SharedUidPayloads payloads;
+    ASSERT_TRUE(payloads.make(tmp.path)) << "no payload shard with two different kernels";
 
-    // One shard, written as two payloads that give the UID to kernels of
-    // different names: the first payload to its solution 0, the second to the
-    // first solution whose kernel name differs.
-    std::string              stem;
-    std::vector<std::string> names;
-    size_t                   other = 0;
-    for(auto const& candidate : candidatePayloads())
-    {
-        names = payloadKernelNames(candidate + ".dat");
-        for(size_t i = 1; i < names.size() && stem.empty(); ++i)
-            if(names[i] != names[0])
-                stem = candidate, other = i;
-        if(!stem.empty())
-            break;
-    }
-    ASSERT_FALSE(stem.empty()) << "no payload shard with two different kernels";
-
-    const uint64_t        uid = freshUid();
-    std::vector<uint64_t> firstUids(names.size()), secondUids(names.size());
-    for(size_t i = 0; i < names.size(); ++i)
-        firstUids[i] = freshUid(), secondUids[i] = freshUid();
-    firstUids[0]       = uid;
-    secondUids[other]  = uid;
-    const fs::path first = tmp.path / "first.dat", second = tmp.path / "second.dat";
-    ASSERT_TRUE(writePayloadWithUids(stem + ".dat", first.string(), firstUids));
-    ASSERT_TRUE(writePayloadWithUids(stem + ".dat", second.string(), secondUids));
-
-    const std::vector<std::string> common{libraryEnv(library),
-                                          env(CODE_OBJECT_ENV, stem + ".co"),
-                                          env(UID_ENV, std::to_string(uid)),
-                                          env(KERNEL_ENV, names[0])};
-    auto with = [&](fs::path const& payload, size_t position) {
-        auto all = common;
-        all.push_back(env(PAYLOAD_ENV, payload.string()));
-        all.push_back(env(POSITION_ENV, std::to_string(position)));
-        return all;
-    };
-
-    const pid_t later = spawnWorker("LocalKernelPersist.DISABLED_UidOwnerLaterWorker",
-                                    with(second, other));
+    const pid_t later
+        = spawnWorker("LocalKernelPersist.DISABLED_UidOwnerLaterWorker",
+                      payloads.with(library, payloads.second, payloads.other));
     ASSERT_GT(later, 0);
     ASSERT_TRUE(waitForFile(tmp.path / "started"));
-    const int firstStatus
-        = runWorker("LocalKernelPersist.DISABLED_UidOwnerFirstWorker", with(first, 0));
+    const int firstStatus = runWorker("LocalKernelPersist.DISABLED_UidOwnerFirstWorker",
+                                      payloads.with(library, payloads.first, 0));
     std::ofstream((tmp.path / "first-saved").string());
     const int laterStatus = waitWorker(later);
 
@@ -2338,7 +2367,83 @@ TEST(LocalKernelPersist, UidGoesToThePayloadSavedFirst)
     ASSERT_EQ(firstStatus, 0) << "the first payload keeps the UID";
     EXPECT_EQ(laterStatus, 0) << "a running process that registers the second payload gives "
                                  "the UID to the first";
-    EXPECT_EQ(runWorker("LocalKernelPersist.DISABLED_UidOwnerFreshWorker", common), 0)
+    EXPECT_EQ(
+        runWorker("LocalKernelPersist.DISABLED_UidOwnerFreshWorker", payloads.common(library)), 0)
         << "a process started afterwards gives the UID to the first payload";
+}
+
+// Starts while the first payload's shard is missing from the library, so it
+// skips that payload, and registers the second one: it keeps no UID, and the
+// UID finds no kernel. Once the shard is back, Refresh loads the first
+// payload, which keeps the UID only it has, but the shared UID still finds no
+// kernel here, so it never finds the second payload's kernel.
+TEST(LocalKernelPersist, DISABLED_UidGapWorker)
+{
+    char const* library = std::getenv(LIBRARY_ENV);
+    ASSERT_NE(library, nullptr);
+    const fs::path dir = fs::path(library).parent_path();
+
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(registeredCount(handle), 0u) << "the first payload is skipped";
+    EXPECT_EQ(registerAndReportUid(handle), 0u) << "a payload after a skipped one keeps no UID";
+
+    std::vector<hipblasLtMatmulHeuristicResult_t> found;
+    EXPECT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {envUid()}, found),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_TRUE(found.empty()) << "the UID finds no kernel while the first payload is missing";
+
+    std::ofstream((dir / "registered").string());
+    ASSERT_TRUE(waitForFile(dir / "restored"));
+    size_t added = 0;
+    ASSERT_EQ(hipblasLtLocalKernelRefresh(handle, &added), HIPBLAS_STATUS_SUCCESS);
+    EXPECT_GT(added, 0u) << "the first payload loads once its shard is back";
+
+    EXPECT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {envUid()}, found),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_TRUE(found.empty()) << "the shared UID still finds no kernel here";
+
+    const uint64_t firstOnly = std::strtoull(std::getenv(FIRST_ONLY_UID_ENV), nullptr, 10);
+    ASSERT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {firstOnly}, found), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(found.size(), 1u) << "a UID only the first payload has finds its kernel";
+    EXPECT_GE(algoIndex(found[0].algo), LOCAL_INDEX_BASE);
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
+
+// A process that skips a saved payload, because one of its files is missing,
+// cannot tell which kernel that payload's UIDs belong to, so the payloads it
+// registers afterwards keep no UID. It never gives a UID to another kernel than
+// a process that loads the skipped payload does.
+TEST(LocalKernelPersist, SkippedPayloadLeavesItsUidsUnclaimed)
+{
+    TempDir tmp;
+    ASSERT_FALSE(tmp.path.empty());
+    const fs::path    library = tmp.path / "lib";
+    SharedUidPayloads payloads;
+    ASSERT_TRUE(payloads.make(tmp.path)) << "no payload shard with two different kernels";
+
+    const int firstStatus = runWorker("LocalKernelPersist.DISABLED_UidOwnerFirstWorker",
+                                      payloads.with(library, payloads.first, 0));
+    LOCAL_KERNEL_SKIP_WITHOUT_UID_MAP(firstStatus);
+    ASSERT_EQ(firstStatus, 0) << "the first payload keeps the UID";
+
+    const fs::path object
+        = library / "objects" / (objectName(readFile(payloads.first)) + ".dat");
+    const fs::path hidden = tmp.path / "hidden.dat";
+    ASSERT_TRUE(fs::exists(object)) << object;
+    fs::rename(object, hidden);
+
+    const pid_t gap = spawnWorker("LocalKernelPersist.DISABLED_UidGapWorker",
+                                  payloads.with(library, payloads.second, payloads.other));
+    ASSERT_GT(gap, 0);
+    const bool registered = waitForFile(tmp.path / "registered");
+    fs::rename(hidden, object);
+    std::ofstream((tmp.path / "restored").string());
+    EXPECT_TRUE(registered);
+    EXPECT_EQ(waitWorker(gap), 0)
+        << "the running process gives the shared UID to neither payload";
+    EXPECT_EQ(
+        runWorker("LocalKernelPersist.DISABLED_UidOwnerFreshWorker", payloads.common(library)), 0)
+        << "a process started afterwards gives it to the first payload";
 }
 #endif

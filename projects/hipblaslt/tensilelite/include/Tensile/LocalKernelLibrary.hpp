@@ -265,6 +265,7 @@ namespace TensileLite
      *
      * `indexByUid` holds the SolutionUID of each kernel that kept one at
      * registration (see addSolutions), so a UID names at most one kernel.
+     * `reservedUids` holds UIDs that no kernel may keep and that name none.
      */
     template <typename MySolution>
     struct LocalKernelSnapshot
@@ -274,6 +275,7 @@ namespace TensileLite
         std::map<int, std::shared_ptr<MySolution>>                       solutions;
         std::unordered_map<LocalExactKey, Candidates, LocalExactKeyHash> exactTable;
         std::unordered_map<uint64_t, int>                                indexByUid;
+        std::unordered_set<uint64_t>                                     reservedUids;
     };
 
     /**
@@ -410,10 +412,17 @@ namespace TensileLite
          * other solution can be found by it: `uidTaken` says whether a UID is
          * already in use elsewhere, such as in the shipped library, and a UID
          * an earlier registered kernel kept, or an earlier solution in this
-         * call, is in use too. Otherwise its `solutionUid` is set to 0, and it
-         * can be found by index only. A payload copied from a shipped library
-         * file therefore keeps no UID, since its UIDs are the shipped
-         * solutions'. `uidTaken` is called before the library is locked.
+         * call, is in use too, and so is a reserved UID. Otherwise its
+         * `solutionUid` is set to 0, and it can be found by index only. A
+         * payload copied from a shipped library file therefore keeps no UID,
+         * since its UIDs are the shipped solutions'. `uidTaken` is called
+         * before the library is locked.
+         *
+         * A solution marked in `reserveUid` keeps no UID either, and reserves
+         * its UID if no kernel has kept it: no solution registered later keeps
+         * it, and it names no kernel. A caller marks a solution whose UID might
+         * belong to a solution it has not registered yet, which would keep it
+         * if registered first.
          *
          * The library keeps and modifies the objects passed in, so it takes
          * only solutions with no index yet (a negative one). A solution the
@@ -438,7 +447,8 @@ namespace TensileLite
          * hold them all. A call that registers none changes no solution.
          */
         std::vector<int> addSolutions(std::vector<std::shared_ptr<MySolution>> const& incoming,
-                                      std::function<bool(uint64_t)> const&            uidTaken = {})
+                                      std::function<bool(uint64_t)> const& uidTaken   = {},
+                                      std::vector<bool> const&             reserveUid = {})
         {
             std::vector<bool> takenElsewhere(incoming.size(), false);
             for(size_t i = 0; i < incoming.size(); ++i)
@@ -471,8 +481,15 @@ namespace TensileLite
                 assigned.push_back(index);
 
                 const uint64_t uid = incoming[i]->solutionUid;
-                if(uid != 0 && !takenElsewhere[i])
-                    keepsUid[i] = next->indexByUid.emplace(uid, index).second;
+                if(uid == 0 || takenElsewhere[i] || next->reservedUids.count(uid))
+                    continue;
+                if(i < reserveUid.size() && reserveUid[i])
+                {
+                    if(!next->indexByUid.count(uid))
+                        next->reservedUids.insert(uid);
+                    continue;
+                }
+                keepsUid[i] = next->indexByUid.emplace(uid, index).second;
             }
 
             // Map insertion can throw. Finish allocating before modifying the

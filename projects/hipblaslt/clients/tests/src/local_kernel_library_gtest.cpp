@@ -354,6 +354,35 @@ TEST(LocalKernelLibrary, smoke_RejectedRegistrationKeepsUids)
     EXPECT_EQ(library.indexOfUid(kUidA), index);
 }
 
+// A solution marked to reserve its UID keeps none, and no solution registered
+// later keeps that UID, which names no kernel. A UID a kernel already kept
+// stays with it.
+TEST(LocalKernelLibrary, smoke_ReservedUidIsKeptByNone)
+{
+    auto         problem = makeProblem();
+    LocalLibrary library;
+
+    auto owner         = makeSolution(problem);
+    owner->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({owner}).size(), 1u);
+
+    auto reserving       = makeSolution(problem);
+    auto alreadyKept     = makeSolution(problem);
+    reserving->solutionUid   = kUidB;
+    alreadyKept->solutionUid = kUidA;
+    ASSERT_EQ(library.addSolutions({reserving, alreadyKept}, {}, {true, true}).size(), 2u);
+    EXPECT_EQ(reserving->solutionUid, 0u);
+    EXPECT_EQ(alreadyKept->solutionUid, 0u);
+    EXPECT_EQ(library.indexOfUid(kUidB), -1) << "a reserved UID names no kernel";
+    EXPECT_EQ(library.indexOfUid(kUidA), owner->index) << "a kept UID stays with its kernel";
+
+    auto later         = makeSolution(problem);
+    later->solutionUid = kUidB;
+    ASSERT_EQ(library.addSolutions({later}).size(), 1u);
+    EXPECT_EQ(later->solutionUid, 0u) << "no later solution keeps a reserved UID";
+    EXPECT_EQ(library.indexOfUid(kUidB), -1);
+}
+
 // A registered kernel is enumerable, but not selectable until it is mapped.
 TEST(LocalKernelLibrary, smoke_RegistrationDoesNotChangeSelection)
 {

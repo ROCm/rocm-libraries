@@ -10969,6 +10969,10 @@ namespace
     {
         uks::PayloadRecord   record;
         LocalKernelSolutions solutions;
+        // This process may not have registered every payload saved before
+        // this one, so its UIDs might be theirs: it keeps none and reserves
+        // them (LocalKernelLibrary::addSolutions).
+        bool reserveUids = false;
     };
 
     using UidTaken = std::function<bool(uint64_t)>;
@@ -11012,13 +11016,17 @@ namespace
                                     UidTaken const&                   uidTaken)
     {
         std::vector<std::shared_ptr<TensileLite::ContractionSolution>> list;
+        std::vector<bool>                                              reserve;
         for(auto const& payload : payloads)
             for(auto const& entry : payload.solutions)
+            {
                 list.push_back(entry.second);
+                reserve.push_back(payload.reserveUids);
+            }
         if(list.empty())
             return true;
 
-        const auto assigned = localLibrary.addSolutions(list, uidTaken);
+        const auto assigned = localLibrary.addSolutions(list, uidTaken, reserve);
         if(assigned.size() != list.size())
         {
             log_error(__func__, "local kernel index range exhausted");
@@ -11209,27 +11217,48 @@ namespace
         const UidTaken uidTaken = shippedUidTaken(shipped, gpu, needUidMap);
 
         lock.lock();
+
+        // The first record of a payload skipped for now, because its objects
+        // did not verify: this process has not registered it, though every
+        // process that can read it does, before the payloads saved after it.
+        // Those keep no UID here, since it might be the skipped payload's.
+        // A payload skipped for not suiting the device is skipped everywhere.
+        uint64_t                 gapAt = std::numeric_limits<uint64_t>::max();
+        std::set<uks::PayloadId> reread;
+        for(auto const& c : candidates)
+            reread.insert(c.entry->payload.id);
+        for(auto const& [skippedKey, skipped] : registry.unverified)
+            if(skippedKey.first == scope && !reread.count(skippedKey.second))
+                gapAt = std::min(gapAt, skipped.offset);
+
         std::vector<LoadedPayload> loaded;
         for(auto& c : candidates)
         {
             const Key key{scope, c.entry->payload.id};
             if(registry.payloads.count(key))
                 continue; // registered meanwhile
-            const bool stillSkipped = (c.unverified && *c.unverified == c.state)
-                                      || (c.rejected && *c.rejected == c.state);
-            if(stillSkipped)
+            const bool stillUnverified = c.unverified && *c.unverified == c.state;
+            if(stillUnverified || (c.rejected && *c.rejected == c.state))
+            {
+                if(stillUnverified)
+                    gapAt = std::min(gapAt, c.entry->offset);
                 continue;
+            }
             if(!c.verified)
             {
                 registry.rejected.erase(key);
                 registry.unverified[key] = {c.state, c.entry->payload, c.entry->offset};
+                gapAt = std::min(gapAt, c.entry->offset);
                 continue;
             }
             registry.unverified.erase(key);
             if(c.other)
                 registry.add(key, *c.other);
             else if(!c.loaded.solutions.empty())
+            {
+                c.loaded.reserveUids = c.entry->offset > gapAt;
                 loaded.push_back(std::move(c.loaded));
+            }
             else
                 registry.rejected[key] = c.state;
         }
@@ -11510,8 +11539,9 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
     // With a library, the payload is registered by reading the journal back,
     // after what other processes saved before it, as every later process
     // registers it: it keeps a UID only if no payload saved before it has the
-    // UID. If the read back fails, it is registered directly below, and what
-    // other processes saved before it is registered after it here.
+    // UID. If the read back fails, or does not register it, it is registered
+    // directly below, possibly before payloads other processes saved earlier,
+    // so it keeps no UID and reserves its UIDs.
     if(store)
     {
         size_t      added = 0;
@@ -11539,6 +11569,7 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
         }
     }
 
+    payload.reserveUids     = store != nullptr;
     const UidTaken uidTaken = shippedUidTaken(shipped, *gpu, carriesUid(payload.solutions));
 
     // Another thread may have registered it since the lookup, for this scope

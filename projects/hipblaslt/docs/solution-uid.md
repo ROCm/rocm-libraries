@@ -185,8 +185,16 @@ registration saves the payload, then registers it together with what other
 processes saved before it, in the order they were saved, and a later process
 registers the saved payloads in that order. So every process that loads the
 library gives a UID to the same kernel, and a UID saved in one process finds
-that kernel in the next. Payloads are saved per kind of device, so this holds
-for processes whose devices are of one kind, as local kernels require. As for
+that kernel in the next. A process that skips a saved payload because its files
+are missing or damaged, or that cannot read the library back, would otherwise
+give that payload's UIDs to later kernels, which a process that loads it gives
+to its own. So the kernels it registers after the skipped payload keep no UID
+and reserve theirs: those UIDs find no kernel in that process, no kernel
+registered later there keeps them, and the kernels still work by index. Once the
+skipped payload loads, through `hipblasLtLocalKernelRefresh` or in a new
+process, it keeps the UIDs not reserved. Payloads are saved per kind of device,
+so all this holds for processes whose devices are of one kind, as local kernels
+require. As for
 any UID, it stays the same across rebuilds of the payload only if the logic
 YAML it is built from stores it.
 

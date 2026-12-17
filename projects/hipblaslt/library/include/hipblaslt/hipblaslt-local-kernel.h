@@ -96,7 +96,12 @@ extern "C" {
  *  payload is saved, then registered together with what other processes saved
  *  before it, as \ref hipblasLtLocalKernelRefresh would, and a later process
  *  registers the saved payloads in the order they were saved. So every process
- *  that loads the library gives a UID to the same kernel.
+ *  that loads the library gives a UID to the same kernel. A process that
+ *  cannot load a payload saved earlier, because its files are missing or
+ *  damaged, or that cannot read the library back, cannot tell which kernel a
+ *  UID belongs to: the kernels it registers after that keep no UID, their UIDs
+ *  find no kernel in the process, and no kernel registered later keeps them.
+ *  The kernels still work by index.
  *
  *  With a local kernel library, both files are copied into it and the copies
  *  are what is loaded, so the originals may be removed afterwards. Files
