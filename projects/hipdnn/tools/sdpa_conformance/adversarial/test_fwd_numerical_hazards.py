@@ -100,7 +100,11 @@ def test_fwd_lazy_rescale_skip_branch_drift(sdpa_device, d, dtype, with_stats):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("with_stats", [True, False])
 def test_fwd_causal_wave_row_independence(sdpa_device, d, dtype, with_stats):
-    """Causal wave-row independence: perturbing key s-1 must not change output rows 0..s-2."""
+    """Causal wave-row independence: perturbing key k_idx must not change output rows 0..k_idx-1.
+
+    Probes both an interior diagonal key (287, inside the dual-wave SWP main loop on
+    BLOCK_M=256/BLOCK_N=64) and the final key (s-1, inside the epilogue / RDNA final tile).
+    """
     torch.manual_seed(484 + d)
     b, h, s = 1, 2, 512
     scale = 1.0 / math.sqrt(d)
@@ -124,15 +128,21 @@ def test_fwd_causal_wave_row_independence(sdpa_device, d, dtype, with_stats):
 
     try:
         hipdnn_sdpa.sdpa_fwd(q, k, v, o=o1, stats=stats1, scale=scale, mask=mask)
-        k2 = k.clone()
-        k2[:, :, -1, :] = 16.0 * torch.where(q[:, :, -1, :] >= 0, 1.0, -1.0).to(dtype)
-        hipdnn_sdpa.sdpa_fwd(q, k2, v, o=o2, stats=stats2, scale=scale, mask=mask)
     except hipdnn_sdpa.EngineDeclined as exc:
         pytest.skip(f"declined: {exc.direction} {exc.reason}")
 
-    assert torch.equal(
-        o1[:, :, :-1, :], o2[:, :, :-1, :]
-    ), "causal rows 0..s-2 changed when only key s-1 was perturbed"
+    for k_idx in (287, s - 1):
+        k2 = k.clone()
+        k2[:, :, k_idx, :] = 16.0 * torch.where(q[:, :, k_idx, :] >= 0, 1.0, -1.0).to(
+            dtype
+        )
+        try:
+            hipdnn_sdpa.sdpa_fwd(q, k2, v, o=o2, stats=stats2, scale=scale, mask=mask)
+        except hipdnn_sdpa.EngineDeclined as exc:
+            pytest.skip(f"declined: {exc.direction} {exc.reason}")
+        assert torch.equal(
+            o1[:, :, :k_idx, :], o2[:, :, :k_idx, :]
+        ), f"causal rows 0..{k_idx - 1} changed when only key {k_idx} was perturbed"
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
