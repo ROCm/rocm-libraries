@@ -22,6 +22,8 @@
  * ************************************************************************ */
 #include "instruction/branch.hpp"
 
+#include "deepcopy.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/shared_ptr.h>
@@ -33,6 +35,8 @@ namespace nb = nanobind;
 
 void branch_inst(nb::module_ m_branch)
 {
+    using rocisa::detail::deepcopyInstruction;
+
     nb::class_<rocisa::BranchInstruction, rocisa::Instruction>(m_branch, "BranchInstruction")
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("labelName"),
@@ -45,48 +49,37 @@ void branch_inst(nb::module_ m_branch)
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("labelName"),
              nb::arg("comment") = "")
-        .def("__deepcopy__",
-             [](const rocisa::SBranch& self, nb::dict&) { return new rocisa::SBranch(self); });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SBranch>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SCBranchSCC0, rocisa::BranchInstruction>(m_branch, "SCBranchSCC0")
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("labelName"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SCBranchSCC0& self, nb::dict&) {
-            return new rocisa::SCBranchSCC0(self);
-        });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SCBranchSCC0>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SCBranchSCC1, rocisa::BranchInstruction>(m_branch, "SCBranchSCC1")
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("labelName"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SCBranchSCC1& self, nb::dict&) {
-            return new rocisa::SCBranchSCC1(self);
-        });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SCBranchSCC1>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SAddPCI64_SIMM, rocisa::BranchInstruction>(m_branch, "SAddPCI64_SIMM")
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("src"),
              nb::arg("comment") = "")
-        .def("__deepcopy__",
-             [](const rocisa::SAddPCI64_SIMM& self, nb::dict&) { return new rocisa::SAddPCI64_SIMM(self); 
-        });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SAddPCI64_SIMM>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SCBranchVCCNZ, rocisa::BranchInstruction>(m_branch, "SCBranchVCCNZ")
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("labelName"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SCBranchVCCNZ& self, nb::dict&) {
-            return new rocisa::SCBranchVCCNZ(self);
-        });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SCBranchVCCNZ>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SCBranchVCCZ, rocisa::BranchInstruction>(m_branch, "SCBranchVCCZ")
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("labelName"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SCBranchVCCZ& self, nb::dict&) {
-            return new rocisa::SCBranchVCCZ(self);
-        });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SCBranchVCCZ>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SSetPCB64, rocisa::BranchInstruction>(m_branch, "SSetPCB64")
         .def(nb::init<const std::shared_ptr<rocisa::Container>&, const std::string&>(),
@@ -95,8 +88,7 @@ void branch_inst(nb::module_ m_branch)
         // Long-branch target hint -- see SSetPCB64::longBranchLabel in branch.hpp.
         // Metadata only; does not affect the emitted assembly.
         .def_rw("longBranchLabel", &rocisa::SSetPCB64::longBranchLabel)
-        .def("__deepcopy__",
-             [](const rocisa::SSetPCB64& self, nb::dict&) { return new rocisa::SSetPCB64(self); });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SSetPCB64>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SSwapPCB64, rocisa::BranchInstruction>(m_branch, "SSwapPCB64")
         .def(nb::init<const std::shared_ptr<rocisa::Container>&,
@@ -106,23 +98,17 @@ void branch_inst(nb::module_ m_branch)
              nb::arg("src"),
              nb::arg("comment") = "")
         .def_rw("calleeFuncs", &rocisa::SSwapPCB64::calleeFuncs)
-        .def("__deepcopy__", [](const rocisa::SSwapPCB64& self, nb::dict&) {
-            return new rocisa::SSwapPCB64(self);
-        });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SSwapPCB64>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SCBranchExecZ, rocisa::BranchInstruction>(m_branch, "SCBranchExecZ")
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("labelName"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SCBranchExecZ& self, nb::dict&) {
-            return new rocisa::SCBranchExecZ(self);
-        });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SCBranchExecZ>, nb::rv_policy::copy);
 
     nb::class_<rocisa::SCBranchExecNZ, rocisa::BranchInstruction>(m_branch, "SCBranchExecNZ")
         .def(nb::init<const std::string&, const std::string&>(),
              nb::arg("labelName"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SCBranchExecNZ& self, nb::dict&) {
-            return new rocisa::SCBranchExecNZ(self);
-        });
+        .def("__deepcopy__", &deepcopyInstruction<rocisa::SCBranchExecNZ>, nb::rv_policy::copy);
 }
