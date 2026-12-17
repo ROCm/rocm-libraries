@@ -482,3 +482,45 @@ def test_the_native_wgrad_cost_model_mirrors_the_python_constants():
         "LADDER_MARGIN": model.ladder_margin,
         "NUM_XCDS": model.num_xcds,
     }
+
+
+def test_the_native_wgrad_replica_and_reduce_constants_mirror_the_python_ones():
+    """The pack's hand copies of the two-stage workspace constants
+    (``DEFAULT_WS_REPLICAS``, ``TILED_CAST_WS_REPLICAS``, the reduce helper's
+    tile) equal the Python ones, and ``effectiveWsReplicas``'s unset-0 rule is
+    ``wgrad_ws_replicas``'s. Every shipped two-stage instance states its
+    ``ws_replicas``, so the unset path never reaches the golden digests: this is
+    its only pin."""
+    import re
+
+    from builders.common.convolution_backward_filter import TILED_CAST_WS_REPLICAS
+    from kernels.common.conv_implicit_gemm_wgrad import (
+        _DEFAULT_WS_REPLICAS,
+        wgrad_ws_replicas,
+    )
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        _DEFAULT_TILE_M,
+        _DEFAULT_TILE_N,
+    )
+
+    header = (
+        _REPO
+        / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
+        / "packs/ConvWgradAotGeometry.hpp"
+    ).read_text()
+
+    def native(name):
+        found = re.findall(rf"constexpr\s+int64_t\s+{name}\s*=\s*(\d+);", header)
+        assert len(found) == 1, name
+        return int(found[0])
+
+    assert native("DEFAULT_WS_REPLICAS") == _DEFAULT_WS_REPLICAS
+    assert native("TILED_CAST_WS_REPLICAS") == TILED_CAST_WS_REPLICAS
+    assert native("REDUCE_TILE_M") == _DEFAULT_TILE_M
+    assert native("REDUCE_TILE_N") == _DEFAULT_TILE_N
+    assert wgrad_ws_replicas(0) == native("DEFAULT_WS_REPLICAS")
+    assert re.search(
+        r"effectiveWsReplicas\(int64_t wsReplicas\)\s*\{\s*return wsReplicas != 0 \? "
+        r"wsReplicas : DEFAULT_WS_REPLICAS;",
+        header,
+    )

@@ -381,6 +381,12 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
                                       {"group_merge", int64_t{3}},
                                       {"group_merge", int64_t{128}},
                                       {"vector_size_a", PAST_I32},
+                                      // lds_k_pad is in [0, INT32_MAX].
+                                      {"lds_k_pad", PAST_I32},
+                                      {"lds_k_pad", int64_t{-1}},
+                                      // A block holds at most 1024 threads: two warp counts
+                                      // near INT32_MAX would overflow the plan's product.
+                                      {"warp_m", int64_t{std::numeric_limits<int32_t>::max()}},
                                       {"warp_tile_m", int64_t{0}},
                                       {"warp_tile_k", PAST_I32},
                                       {"lds_k_outer", int64_t{2}},
@@ -408,6 +414,8 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
                                     {"epilogue", std::string("cshuffle")},
                                     {"lds_layout", std::string("swizzled")},
                                     {"prefetch", PAST_I32},
+                                    {"waves_k", int64_t{std::numeric_limits<int32_t>::max()}},
+                                    {"q_groups", int64_t{std::numeric_limits<int32_t>::max()}},
                                     {"target_blocks", PAST_I32},
                                     {"filter_h", PAST_I32},
                                     // Knobs direct_wgrad_tiled does not read (_direct_error).
@@ -443,6 +451,43 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
             EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
                 << entry->text("direct_variant") << " " << field;
         }
+    }
+}
+
+// supports_gfx950_conv_wgrad_aot: a single-stage split-K instance must state vector_size_c
+// (the native plan has no default store width), so one that leaves it 0 is refused at parse
+// time instead of staying in the candidate list and refusing every problem.
+TEST(TestGfx950ConvWgradGeometry, SingleStageSplitKWithoutVectorSizeCIsRefused)
+{
+    const auto& single = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0
+               && e.integer("split_k") > 1;
+    });
+    ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{single.fields}));
+    auto fields = single.fields;
+    fields["vector_size_c"] = int64_t{0};
+    EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}));
+    // The same field is legal where the reduce helper (and a two-stage instance) leaves it.
+    const auto& twoStage = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 1;
+    });
+    fields = twoStage.fields;
+    fields["vector_size_c"] = int64_t{0};
+    EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}));
+}
+
+// A direct_wgrad_dw block of lanes_c * lanes_w threads past 1024 is refused when parsed.
+TEST(TestGfx950ConvWgradGeometry, DwLaneCountsPastTheBlockSizeAreRefused)
+{
+    const auto& dw = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.text("direct_variant") == "direct_wgrad_dw";
+    });
+    ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{dw.fields}));
+    for(const auto* field : {"lanes_c", "lanes_w"})
+    {
+        auto fields = dw.fields;
+        fields[field] = int64_t{std::numeric_limits<int32_t>::max()};
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << field;
     }
 }
 
@@ -824,6 +869,22 @@ TEST(TestGfx950ConvWgradGeometry, ImplicitGridYPastTheHardwareCapIsRefused)
     EXPECT_FALSE(wgrad::deriveGeometry({1, 1, 1, 65536, 65536, 1, 1, 1, 1, 0, 0, 1, 1, 65536}));
 }
 
+// A padded extent one short of the effective filter, with stride 2, has no output on that
+// axis (Python's flooring division gives 0 rows; truncating -1 / 2 + 1 would give 1 and
+// admit it): deriveGeometry checks padded >= effective filter before it divides.
+TEST(TestGfx950ConvWgradGeometry, PaddedExtentBelowTheFilterIsRefusedPerAxis)
+{
+    // {n, hi, wi, c, k, y, x, strideH, strideW, padH, padW, dilationH, dilationW, groups}
+    EXPECT_FALSE(wgrad::deriveGeometry({1, 2, 8, 8, 8, 3, 3, 2, 1, 0, 1, 1, 1, 1}))
+        << "height 2 < filter 3";
+    EXPECT_FALSE(wgrad::deriveGeometry({1, 8, 2, 8, 8, 3, 3, 1, 2, 1, 0, 1, 1, 1}))
+        << "width 2 < filter 3";
+    // Dilation widens the effective filter: (2 - 1) * 2 + 1 = 3 over a height of 2.
+    EXPECT_FALSE(wgrad::deriveGeometry({1, 2, 8, 8, 8, 2, 3, 2, 1, 0, 1, 2, 1, 1}));
+    EXPECT_TRUE(wgrad::deriveGeometry({1, 3, 8, 8, 8, 3, 3, 2, 1, 0, 1, 1, 1, 1}));
+    EXPECT_TRUE(wgrad::deriveGeometry({1, 8, 3, 8, 8, 3, 3, 1, 2, 1, 0, 1, 1, 1}));
+}
+
 // selectSplitKDegree's z cap: the split-K degree multiplies the grid's z extent (batch =
 // groups / Gm), so a batch past 65535 has no degree at all (zCap < 1), and a batch of 65535
 // can only run unsplit.
@@ -1109,26 +1170,39 @@ TEST(TestGfx950ConvWgradGeometry, LaunchBuffersAreCheckedBeforeAnyLaunch)
     constexpr uintptr_t BASE = 0x100000;
     const std::array<int64_t, 3> bytes{4096, 4096, 1024};
     const std::array<uintptr_t, 3> good{BASE, BASE + 4096, BASE + 8192};
-    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, false, 0), std::nullopt);
-    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, true, BASE + 16384), std::nullopt);
+    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, false, 0, 0), std::nullopt);
+    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, true, BASE + 16384, 2048), std::nullopt);
     for(size_t i = 0; i < good.size(); ++i)
     {
         auto nullOne = good;
         nullOne[i] = 0;
-        EXPECT_TRUE(wgrad::launchBuffersError(nullOne, bytes, false, 0)) << "null " << i;
+        EXPECT_TRUE(wgrad::launchBuffersError(nullOne, bytes, false, 0, 0)) << "null " << i;
         auto misaligned = good;
         misaligned[i] += 8;
-        EXPECT_TRUE(wgrad::launchBuffersError(misaligned, bytes, false, 0)) << "misaligned " << i;
+        EXPECT_TRUE(wgrad::launchBuffersError(misaligned, bytes, false, 0, 0))
+            << "misaligned " << i;
     }
     // X starting inside dY, and dW overlapping X's last 16 bytes.
-    EXPECT_TRUE(wgrad::launchBuffersError({BASE, BASE + 2048, BASE + 8192}, bytes, false, 0));
-    EXPECT_TRUE(wgrad::launchBuffersError({BASE, BASE + 4096, BASE + 8192 - 16}, bytes, false, 0));
+    EXPECT_TRUE(wgrad::launchBuffersError({BASE, BASE + 2048, BASE + 8192}, bytes, false, 0, 0));
+    EXPECT_TRUE(
+        wgrad::launchBuffersError({BASE, BASE + 4096, BASE + 8192 - 16}, bytes, false, 0, 0));
     // An empty extent cannot be laid out.
-    EXPECT_TRUE(wgrad::launchBuffersError(good, {4096, 0, 1024}, false, 0));
+    EXPECT_TRUE(wgrad::launchBuffersError(good, {4096, 0, 1024}, false, 0, 0));
     // A plan with a workspace needs one, aligned; without one the pointer is not read.
-    EXPECT_TRUE(wgrad::launchBuffersError(good, bytes, true, 0));
-    EXPECT_TRUE(wgrad::launchBuffersError(good, bytes, true, BASE + 16384 + 4));
-    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, false, BASE + 4), std::nullopt);
+    EXPECT_TRUE(wgrad::launchBuffersError(good, bytes, true, 0, 2048));
+    EXPECT_TRUE(wgrad::launchBuffersError(good, bytes, true, BASE + 16384 + 4, 2048));
+    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, false, BASE + 4, 0), std::nullopt);
+    // The workspace must overlap no tensor: one starting inside dY, X or dW, one that begins
+    // before a tensor and runs into it, and one that wraps the address space are refused.
+    for(size_t i = 0; i < good.size(); ++i)
+    {
+        EXPECT_TRUE(wgrad::launchBuffersError(good, bytes, true, good[i] + 16, 2048))
+            << "workspace inside tensor " << i;
+        EXPECT_TRUE(wgrad::launchBuffersError(good, bytes, true, good[i] - 1024, 2048))
+            << "workspace running into tensor " << i;
+    }
+    EXPECT_TRUE(wgrad::launchBuffersError(
+        good, bytes, true, std::numeric_limits<uintptr_t>::max() - 31, 2048));
 }
 
 } // namespace

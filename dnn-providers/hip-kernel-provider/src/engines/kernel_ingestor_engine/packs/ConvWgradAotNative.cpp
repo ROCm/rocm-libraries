@@ -114,12 +114,16 @@ struct MatchedProblem
 };
 
 /// The graph contract: one ConvolutionWrwAttributes node on gfx950 (at wave64) with
-/// FLOAT accumulation, cross-correlation, 2-D padding (symmetric per axis is NOT required
-/// here -- deriveGeometry/the instance's own admission decide whether an asymmetric-padding
-/// problem is servable; only direct_wgrad_tiled bakes one), three distinct device tensors of
+/// FLOAT accumulation, cross-correlation, 2-D padding that is symmetric per axis (pre ==
+/// post on H and on W, enforced by conv_aot::matchBackwardConvNode: wgrad::Problem carries
+/// one padding per axis, so a graph whose post padding differs would lose it). pH need not
+/// equal pW; deriveGeometry/the instance's own admission decide whether the pair is servable
+/// (only direct_wgrad_tiled bakes pH != pW), three distinct device tensors of
 /// one 16-bit dtype in packed NHWC/NHWK/KYXC (dims [N|K, C|K, H, W] with the channel-like
 /// extent always at position 1, matching conv_aot::hasPackedNhwcStrides and dgrad's own W),
-/// dY NHWK, X NHWC, dW KYXC, groups = X.dims[1] / dW.dims[1] dividing dY's K.
+/// dY NHWK, X NHWC, dW KYXC, groups = X.dims[1] / dW.dims[1] dividing dY's K. NOT YET
+/// IMPLEMENTED: NCHW staging for wgrad (the fwd and dgrad packs stage NCHW operands through
+/// ConvNchwTranspose.hpp); an NCHW graph is refused here and served by another engine.
 std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 {
     const auto* node
@@ -622,12 +626,18 @@ public:
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.dw, deviceBuffers, numDeviceBuffers).ptr;
         const auto& bytes = wgradPrepared.bytes();
         const auto& workspaces = wgradPrepared.workspaces();
+        int64_t workspaceBytes = 0;
+        for(const auto& entry : workspaces)
+        {
+            workspaceBytes = std::max(workspaceBytes, entry.offset + entry.bytes);
+        }
         if(const auto error = wgrad::launchBuffersError({reinterpret_cast<uintptr_t>(dy),
                                                          reinterpret_cast<uintptr_t>(x),
                                                          reinterpret_cast<uintptr_t>(dw)},
                                                         bytes,
                                                         !workspaces.empty(),
-                                                        reinterpret_cast<uintptr_t>(workspace)))
+                                                        reinterpret_cast<uintptr_t>(workspace),
+                                                        workspaceBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                                                            engineMessage(*error));

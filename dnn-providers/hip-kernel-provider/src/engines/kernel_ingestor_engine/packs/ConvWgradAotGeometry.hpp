@@ -351,17 +351,9 @@ struct AotInstance
     std::optional<ImplicitInstance> implicit;
     std::optional<DirectInstance> direct;
 
-    bool isDirect() const
-    {
-        return family != KernelFamily::IMPLICIT_GEMM;
-    }
     bool isHelper() const
     {
         return family == KernelFamily::WGRAD_HELPER;
-    }
-    bool isReduceHelper() const
-    {
-        return isHelper() && direct && direct->variant == DirectVariant::HELPER_REDUCE;
     }
     bool isFolded() const
     {
@@ -1893,13 +1885,17 @@ inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& ins
 /// Why launch() must refuse its bound buffers, or nullopt when they are usable: dY, X and dW
 /// (@p tensors, in that order, sized by @p bytes) non-null, 16-byte aligned and pairwise
 /// nonoverlapping, and, when the plan lays out a workspace (@p needsWorkspace), a non-null
-/// 16-byte aligned @p workspace. Host-only (addresses, no HIP call), so each refusal is
-/// testable without a device. The workspace's size is not checked here: the caller sized it
-/// from workspaceBytes, which the SDK passes in, and launch() receives no size to compare.
+/// 16-byte aligned @p workspace that shares no byte with dY, X or dW (the plan's workspace
+/// regions span @p workspaceBytes from @p workspace: Stage 1 zeroes and atomically
+/// accumulates into them, so an overlapping tensor would be corrupted). Host-only
+/// (addresses, no HIP call), so each refusal is testable without a device. The workspace's
+/// capacity is not checked here: the caller sized it from workspaceBytes, which the SDK
+/// passes in, and launch() receives no size to compare.
 inline std::optional<std::string_view> launchBuffersError(const std::array<uintptr_t, 3>& tensors,
                                                           const std::array<int64_t, 3>& bytes,
                                                           bool needsWorkspace,
-                                                          uintptr_t workspace)
+                                                          uintptr_t workspace,
+                                                          int64_t workspaceBytes)
 {
     constexpr uintptr_t ALIGNMENT = 16;
     for(const auto address : tensors)
@@ -1916,6 +1912,11 @@ inline std::optional<std::string_view> launchBuffersError(const std::array<uintp
     if(needsWorkspace && (workspace == 0 || workspace % ALIGNMENT != 0))
     {
         return "requires a workspace aligned to 16 bytes";
+    }
+    if(needsWorkspace
+       && !conv_aot::workspaceOverlapsNoTensor(tensors, bytes, workspace, workspaceBytes))
+    {
+        return "requires a workspace that overlaps no gradient, input, or weight-gradient tensor";
     }
     return std::nullopt;
 }
@@ -2337,6 +2338,7 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
                                  "group_merge",
                                  "ws_replicas",
                                  "split_k",
+                                 "lds_k_pad",
                                  "vector_size_a",
                                  "vector_size_b",
                                  "vector_size_c"})
@@ -2346,6 +2348,12 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
             {
                 return std::nullopt;
             }
+        }
+        // supports_gfx950_conv_wgrad_aot: lds_k_pad is in [0, INT32_MAX] (read for that
+        // domain only: the plan never uses it).
+        if(*metadata.intField("lds_k_pad") < 0)
+        {
+            return std::nullopt;
         }
         for(const auto* field : {"warp_tile_m", "warp_tile_n", "warp_tile_k"})
         {
@@ -2408,11 +2416,25 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         instance.vectorSizeB = *vectorSizeB;
         instance.vectorSizeC = *vectorSizeC;
         instance.grouped = *grouped == 1;
+        // A block holds at most MAX_BLOCK_THREADS threads (is_valid_wgrad_spec): refused here
+        // so the plan's int64 products below never see two knobs near INT32_MAX.
+        if(const auto threads = wideProduct({instance.warpM, instance.warpN, WAVE_SIZE});
+           !threads || *threads > MAX_BLOCK_THREADS)
+        {
+            return std::nullopt;
+        }
         // supports_gfx950_conv_wgrad_aot: split_k is -1 (auto), 1 or > 1; 0 and anything
         // below -1 are refused above.
         if(instance.twoStage && instance.splitK == 1)
         {
             return std::nullopt; // "two_stage=1 requires split_k != 1"
+        }
+        if(!instance.twoStage && instance.splitK > 1 && instance.vectorSizeC == 0)
+        {
+            // supports_gfx950_conv_wgrad_aot: a single-stage split-K instance must state
+            // vector_size_c (rocKE would re-derive it; implicitAdmits has no such fallback,
+            // so the instance would be a dead candidate for every problem).
+            return std::nullopt;
         }
         if(!instance.twoStage && instance.splitK == -1)
         {
@@ -2644,6 +2666,21 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         ok = false;
     }
     if(!ok)
+    {
+        return std::nullopt;
+    }
+    // The block sizes the plan multiplies out (tiledGeometry: waves_k * waves_c * q_groups
+    // waves, dwGeometry: lanes_c * lanes_w threads): a block holds at most MAX_BLOCK_THREADS
+    // threads, so a knob pair near INT32_MAX is refused here instead of overflowing the
+    // plan's int64 arithmetic.
+    const auto threadsOf = [](std::initializer_list<int64_t> factors) {
+        const auto threads = wideProduct(factors);
+        return threads && *threads <= MAX_BLOCK_THREADS;
+    };
+    if((*variant == DirectVariant::DIRECT_WGRAD_TILED
+        && !threadsOf({instance.wavesK, instance.wavesC, instance.qGroups, WAVE_SIZE}))
+       || (*variant == DirectVariant::DIRECT_WGRAD_DW
+           && !threadsOf({instance.lanesC, instance.lanesW})))
     {
         return std::nullopt;
     }

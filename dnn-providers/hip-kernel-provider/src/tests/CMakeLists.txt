@@ -1304,6 +1304,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 DeclaresItsConfiguredBehaviorNotes
                 CarriesNoGraphScopedMatcher
                 CarriesExactlyOneSharedKernelScopedMatcher
+                RegistersItsScoreSymbol
         )
         # Its trained ranker, bound under the gfx950 key: the model loads and scores every
         # shipped kernel (a categorical value it cannot code fails here).
