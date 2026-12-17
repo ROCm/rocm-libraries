@@ -80,7 +80,6 @@ common = [
     ".github/workflows/hipblaslt-asan-ci.yml",
     ".github/workflows/hipblaslt-drop-build.yml",
     ".github/workflows/hipblaslt-local-kernels-ci.yml",
-    ".github/workflows/hipdnn-superbuild-ci.yml",
     ".github/workflows/hostnumerics-ci.yml",
     ".github/workflows/issue-import.yml",
     ".github/workflows/labeler.yml",

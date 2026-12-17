@@ -14,7 +14,7 @@ environment, it holds ROCm and rocKE's test dependencies, and no torch:
 1. read ``therock-ref`` from this checkout and ask GitHub which llvm-project
    commit that TheRock revision pins (``compiler/amd-llvm``);
 2. on the package index CI installs ROCm from (the ``--index-url`` of the
-   ``rocm[...]`` installs in ``.github/workflows/hipdnn-superbuild-ci.yml``),
+   ``rocm[...]`` installs in ``.github/workflows/component-ci-hipdnn-superbuild.yml``),
    find the newest ROCm nightly whose ``rocm-sdk-core`` wheel was built from
    that same LLVM commit (its ``share/therock/therock_manifest.json`` says so)
    and that has the device wheel for this GPU's arch;
@@ -122,7 +122,7 @@ def log(message: str) -> None:
 CI_ENV = ".github/actions/ci-env/action.yml"
 # The workflow whose ROCm install the rocKE CI tests run on; its pip
 # ``--index-url`` for ``rocm[...]`` is the one home of the nightly index.
-CI_WORKFLOW = ".github/workflows/hipdnn-superbuild-ci.yml"
+CI_WORKFLOW = ".github/workflows/component-ci-hipdnn-superbuild.yml"
 
 
 def read_ci_files(start: Path) -> tuple[Path, str, str]:

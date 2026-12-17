@@ -55,6 +55,7 @@ class ComponentCIPathsTest(unittest.TestCase):
         cases = {
             ".github/workflows/component-ci-stinkytofu.yml": "stinkytofu",
             ".github/workflows/component-ci-rocisa.yml": "rocisa",
+            ".github/workflows/component-ci-hipdnn-superbuild.yml": "hipdnn_superbuild",
         }
         for workflow_path, expected_component in cases.items():
             with self.subTest(workflow_path=workflow_path):
@@ -177,6 +178,37 @@ class MiopenProseSelectionTest(unittest.TestCase):
             env["BASE_REF"] = "HEAD^"
             outputs = run_component_ci(repo, env)
         self.assertEqual(outputs["miopen"], "true")
+
+
+class HipdnnSuperbuildSelectionTest(unittest.TestCase):
+    DOCS = {
+        "projects/hipdnn/README.md",
+        "projects/hipdnn/docs/user-guides/conceptual/architecture.rst",
+        "dnn-providers/hip-kernel-provider/README.md",
+        "dnn-providers/hip-kernel-provider/docs/gfx950_conv_fwd/README.md",
+    }
+
+    def test_docs_only_change_skips_hipdnn_superbuild(self):
+        self.assertFalse(detect_changed_components(self.DOCS)["hipdnn_superbuild"])
+
+    def test_docs_with_other_component_code_skips_hipdnn_superbuild(self):
+        changed = detect_changed_components(self.DOCS | {"shared/stinkytofu/a.cpp"})
+        self.assertFalse(changed["hipdnn_superbuild"])
+        self.assertTrue(changed["stinkytofu"])
+
+    def test_hipdnn_or_provider_source_runs_hipdnn_superbuild(self):
+        for path in (
+            "projects/hipdnn/backend/src/Backend.cpp",
+            "dnn-providers/hip-kernel-provider/src/HipKernelProvider.cpp",
+            ".github/requirements-hipdnn-superbuild-ci.txt",
+        ):
+            with self.subTest(path=path):
+                changed = detect_changed_components(self.DOCS | {path})
+                self.assertTrue(changed["hipdnn_superbuild"])
+
+    def test_building_md_exception_runs_hipdnn_superbuild(self):
+        changed = detect_changed_components({"projects/hipdnn/docs/Building.md"})
+        self.assertTrue(changed["hipdnn_superbuild"])
 
 
 class DiffBaseTest(unittest.TestCase):

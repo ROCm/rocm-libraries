@@ -12,6 +12,7 @@ Outputs boolean flags per component via GITHUB_OUTPUT:
   - hipblaslt_jit=true/false
   - hipblaslt_python=true/false
   - hipblaslt_python_all_lanes=true/false
+  - hipdnn_superbuild=true/false
   - diff_base=<sha>, the commit the changes were diffed against, or empty when
     there was no diff: every component runs, or none does for a branch
     deletion
@@ -163,6 +164,12 @@ COMPONENTS = {
         ".github/workflows/component-ci-hipblaslt-python.yml",
         ".github/scripts/hipblaslt_python_lanes.py",
     ],
+    "hipdnn_superbuild": [
+        "projects/hipdnn/**",
+        "dnn-providers/**",
+        ".github/workflows/component-ci-hipdnn-superbuild.yml",
+        ".github/requirements-hipdnn-superbuild-ci.txt",
+    ],
 }
 
 # Prose that no step of a component's CI reads. A change confined to these
@@ -173,6 +180,13 @@ EXCLUSIONS = {
         "projects/miopen/*.md",
         "projects/miopen/*.rst",
     ],
+    "hipdnn_superbuild": [
+        "projects/hipdnn/*.md",
+        "projects/hipdnn/*.rst",
+        "projects/hipdnn/docs/**",
+        "dnn-providers/*.md",
+        "dnn-providers/**/docs/**",
+    ],
 }
 
 # Files matching an exclusion that still trigger the component.
@@ -181,6 +195,11 @@ EXCLUSION_EXCEPTIONS = {
         # rocm_create_package installs the top-level license into the package
         # that the MIOpen workflow builds.
         "projects/miopen/LICENSE.md",
+    ],
+    "hipdnn_superbuild": [
+        # hipdnn-linux-superbuild checks that Building.md names the pinned
+        # clang-tidy version from .github/requirements-hipdnn-superbuild-ci.txt.
+        "projects/hipdnn/docs/Building.md",
     ],
 }
 
