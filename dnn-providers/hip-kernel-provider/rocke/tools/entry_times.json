@@ -179,9 +179,11 @@
         "rocke_library_conv_pytest",
         "rocke_library_gpu_pytest"
       ],
-      "Linux: the CI-recorded seconds of each entry scaled by its test count, which grew with the gfx1250 conv engines and the SDPA merge (an estimate, not a measurement; replace it from the first CI run of these tests)": [
+      "Linux gfx94X TheRock Multi-Arch CI run 49796603704 at 981909974938, 2026-12-16, hipkernelprovider shard 1/4 (first attempt)": [
         "rocke_differential_golden_canonical",
-        "rocke_differential_golden_ll",
+        "rocke_differential_golden_ll"
+      ],
+      "Linux: the CI-recorded seconds of each entry scaled by its test count, which grew with the gfx1250 conv engines and the SDPA merge (an estimate, not a measurement; replace it from the first CI run of these tests)": [
         "rocke_hip_source_identity",
         "rocke_library_attention_bwd_gpu_pytest",
         "rocke_pytest_instances_dispatch",
@@ -224,8 +226,8 @@
       "rocke_conv_reference_unit_pytest": 5.65,
       "rocke_ctest_shard_pytest": 7.63,
       "rocke_dense_fp8_k128_hip": 0.0,
-      "rocke_differential_golden_canonical": 38.95,
-      "rocke_differential_golden_ll": 66.28,
+      "rocke_differential_golden_canonical": 33.32,
+      "rocke_differential_golden_ll": 62.84,
       "rocke_dtypes": 0.0,
       "rocke_engine_modules_check": 0.22,
       "rocke_entry_time_check": 22.27,
@@ -898,8 +900,8 @@
       "rocke_conv_gpu_gfx942_pytest": 35,
       "rocke_conv_reference_unit_pytest": 151,
       "rocke_ctest_shard_pytest": 103,
-      "rocke_differential_golden_canonical": 4903,
-      "rocke_differential_golden_ll": 19866,
+      "rocke_differential_golden_canonical": 4918,
+      "rocke_differential_golden_ll": 19926,
       "rocke_golden_static": 238,
       "rocke_hip_lowering_parity": 832,
       "rocke_hip_source_identity": 153,

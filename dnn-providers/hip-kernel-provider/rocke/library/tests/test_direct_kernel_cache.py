@@ -588,8 +588,8 @@ def test_windowed_depthwise_dgrad_binary_is_found_by_identity():
 
 
 def test_windowed_depthwise_dgrad_wmma_cached_scope(jobs):
-    """gfx1250 caches the Toeplitz form on the wave32 WMMA: 'same'-padded 5x5
-    and 7x7 (9x9 exceeds the wave32 fragment budget), with the taller 28- and
+    """gfx1250 caches the Toeplitz form on the wave32 WMMA: 'same'-padded 3x3,
+    5x5 and 7x7 (9x9 exceeds the wave32 fragment budget), with the taller 28- and
     32-row tiles on top of the MFMA grid's; the gfx950 MFMA grid keeps its
     own row tiles. Every WMMA binary is built at wave size 32."""
     from kernels.conv.direct_aot_jobs import DW_WIN_MFMA_BLOCK_H, DW_WIN_WMMA_BLOCK_H
@@ -603,7 +603,11 @@ def test_windowed_depthwise_dgrad_wmma_cached_scope(jobs):
         )
         if j.identity.algorithm == _WIN and j.spec_kwargs.get("mfma")
     ]
-    assert {(j.identity.filter_h, j.identity.pad_h) for j in wmma} == {(5, 2), (7, 3)}
+    assert {(j.identity.filter_h, j.identity.pad_h) for j in wmma} == {
+        (3, 1),
+        (5, 2),
+        (7, 3),
+    }
     assert {j.spec_kwargs["block_h"] for j in wmma} == set(
         DW_WIN_MFMA_BLOCK_H + DW_WIN_WMMA_BLOCK_H
     )
