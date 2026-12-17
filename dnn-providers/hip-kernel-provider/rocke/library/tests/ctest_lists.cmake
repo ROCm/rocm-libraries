@@ -451,7 +451,7 @@ rocke_library_pytest_entry(rocke_library_attention_cpu_pytest WORKERS
 # The exhaustive cases of the same files, which the entry above deselects: the
 # strided gfx950 dense bodies at every legal tile between each body's smallest
 # and largest. Scheduled CI only (the comprehensive tier); no CI job runs that
-# tier today (AICK-3471), so until one does these cases run only by hand.
+# tier yet, so until one does these cases run only by hand.
 rocke_library_pytest_entry(rocke_library_attention_cpu_exhaustive_pytest WORKERS
   TESTS ${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS}
   ARGUMENTS -m "exhaustive and not gpu" ${_ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS}
