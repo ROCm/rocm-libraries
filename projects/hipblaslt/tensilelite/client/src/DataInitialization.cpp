@@ -2637,6 +2637,25 @@ namespace TensileLite
                                                        kFast,
                                                        takeMXScaleTileMax(dataInitMode,
                                                                           unsignedExponentScale));
+                          // Rows that took a larger tile scale keep their generated value.
+                          // FP4 and FP6 data are not re-quantized.
+                          bool const fp8Data = dataDesc.dataType() == rocisa::DataType::Float8
+                                               || dataDesc.dataType() == rocisa::DataType::BFloat8;
+                          if(mxBlockFree > 1 && fp8Data
+                             && takeMXScaleTileMax(dataInitMode, unsignedExponentScale))
+                              detail::requantizeMXFp8ToTileScales(
+                                  dataPtr,
+                                  stride,
+                                  genScalePtr,
+                                  scalePtr,
+                                  compactFree,
+                                  dataDesc.sizes()[boundIdx],
+                                  mxBlock,
+                                  mxBlockFree,
+                                  kFast,
+                                  dataDesc.dataType() == rocisa::DataType::Float8
+                                      ? detail::MXFp8Kind::E4M3
+                                      : detail::MXFp8Kind::E5M2);
                           if(shouldVaryMXScaleFreeTiles(
                                  dataInitMode, scaleInitMode, mxBlockFree, unsignedExponentScale))
                               varyMXScaleFreeTiles(scalePtr, tiledFree, compactKBlocks, kFast);

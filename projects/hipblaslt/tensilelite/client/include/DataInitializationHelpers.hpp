@@ -164,11 +164,12 @@ namespace TensileLite
             // elements, but DGen::ScaleBlockLayout only blocks one axis and always
             // emits one scale per free element. Collapse those groups here.
             //
-            // The representative is the group maximum: the data bytes were
-            // quantized against the scales being dropped, so a max can only shrink
-            // a product, never overflow it to inf. Byte-wise max is exact for E8
-            // (UE8M0, byte == unsigned exponent); other encodings take the first
-            // element. Reference and kernel both read what this writes, so they
+            // The representative is the group maximum. The data bytes were quantized
+            // against the scales being dropped, so a row whose scale grows scales its
+            // products up by 2^(tile-own) and can overflow or lose accuracy; the caller
+            // re-quantizes those rows (requantizeMXFp8ToTileScales). Byte-wise max is
+            // exact for E8 (UE8M0, byte == unsigned exponent); other encodings take the
+            // first element. Reference and kernel both read what this writes, so they
             // agree either way -- only value conditioning is lost, not consistency.
             // ----------------------------------------------------------------
             inline void downsampleMXScaleFreeDim(uint8_t*       dst,
@@ -219,6 +220,134 @@ namespace TensileLite
                     }
                 }
             }
+            // ----------------------------------------------------------------
+            //  requantizeMXFp8ToTileScales
+            //
+            // downsampleMXScaleFreeDim replaces a row's own E8 scale by its tile's
+            // maximum, which is larger or equal. The row's FP8 codes are rescaled by
+            // 2^-(tile-own) with round-to-nearest-even, so code * tileScale stays the
+            // generated value and the row's products keep their magnitude. Without it
+            // a row can grow by 2^(tile-own) and the inner-sum rounding of the scaled
+            // MFMA exceeds the validation tolerance.
+            // ----------------------------------------------------------------
+            enum class MXFp8Kind
+            {
+                E4M3,
+                E5M2,
+            };
+
+            // Largest finite magnitude code of the format.
+            constexpr uint8_t mxFp8MaxFiniteCode(MXFp8Kind kind)
+            {
+                return kind == MXFp8Kind::E4M3 ? 0x7E : 0x7B;
+            }
+
+            constexpr int32_t mxFp8MantissaBits(MXFp8Kind kind)
+            {
+                return kind == MXFp8Kind::E4M3 ? 3 : 2;
+            }
+
+            constexpr int32_t mxFp8ExponentBias(MXFp8Kind kind)
+            {
+                return kind == MXFp8Kind::E4M3 ? 7 : 15;
+            }
+
+            // E4M3 has a NaN code and no infinity; E5M2 has both (exponent field all ones).
+            inline bool isMXFp8NonFinite(uint8_t code, MXFp8Kind kind)
+            {
+                uint8_t const magnitude = code & 0x7F;
+                return kind == MXFp8Kind::E4M3 ? magnitude == 0x7F : magnitude >= 0x7C;
+            }
+
+            // Value of a finite code.
+            inline double decodeMXFp8Finite(uint8_t code, MXFp8Kind kind)
+            {
+                int32_t const manBits  = mxFp8MantissaBits(kind);
+                int32_t const bias     = mxFp8ExponentBias(kind);
+                int32_t const exponent = (code & 0x7F) >> manBits;
+                int32_t const mantissa = code & ((1 << manBits) - 1);
+                // The implicit leading one is absent in subnormals.
+                double const magnitude
+                    = exponent == 0
+                          ? std::ldexp(mantissa, 1 - bias - manBits)
+                          : std::ldexp((1 << manBits) + mantissa, exponent - bias - manBits);
+                return (code & 0x80) ? -magnitude : magnitude;
+            }
+
+            // Magnitude code (sign bit clear) nearest to a non-negative value, ties to even
+            // code, saturating at the largest finite value.
+            inline uint8_t encodeMXFp8Magnitude(double value, MXFp8Kind kind)
+            {
+                int32_t const manBits = mxFp8MantissaBits(kind);
+                int32_t const bias    = mxFp8ExponentBias(kind);
+                int32_t const minExp  = 1 - bias;
+                // Subnormals share the lattice of the smallest normal binade, so each binade
+                // holds steps of 2^(binade - manBits) and one code per step.
+                int32_t const binade
+                    = value < std::ldexp(1.0, minExp) ? minExp : std::ilogb(value);
+                double const  quantum = std::ldexp(1.0, binade - manBits);
+                int32_t const steps   = static_cast<int32_t>(std::nearbyint(value / quantum));
+                // The top step of a binade carries into the next exponent field, as wanted.
+                int32_t const code = ((binade + bias - 1) << manBits) + steps;
+                return static_cast<uint8_t>(std::min<int32_t>(code, mxFp8MaxFiniteCode(kind)));
+            }
+
+            // The code nearest to decode(code) * 2^-delta. NaN, infinity and delta <= 0 keep
+            // the code; a result that rounds to zero keeps the sign.
+            inline uint8_t requantizeMXFp8Code(uint8_t code, int32_t delta, MXFp8Kind kind)
+            {
+                if(delta <= 0 || isMXFp8NonFinite(code, kind))
+                    return code;
+                double const magnitude = std::fabs(decodeMXFp8Finite(code, kind));
+                double const scaled    = std::ldexp(magnitude, -delta);
+                return (code & 0x80) | encodeMXFp8Magnitude(scaled, kind);
+            }
+
+            // Re-quantizes the FP8 data of every row (free element) in every K block from its
+            // own scale (ownScale, one per free element, as generateMXInput emits them) to the
+            // scale of its tile (tileScale, as downsampleMXScaleFreeDim writes them). Rows with
+            // an unchanged scale, or whose own or tile scale is NaN (0xFF), are skipped. The
+            // data element (free f, k) is at f * dataStride + k when kFast, else
+            // k * dataStride + f.
+            inline void requantizeMXFp8ToTileScales(uint8_t*       data,
+                                                    size_t         dataStride,
+                                                    uint8_t const* ownScale,
+                                                    uint8_t const* tileScale,
+                                                    size_t         compactFreeDim,
+                                                    size_t         kExtent,
+                                                    size_t         mxBlock,
+                                                    size_t         mxBlockFree,
+                                                    bool           kFast,
+                                                    MXFp8Kind      kind)
+            {
+                size_t const kBlocks        = (kExtent + mxBlock - 1) / mxBlock;
+                size_t const tiledFreeDim   = (compactFreeDim + mxBlockFree - 1) / mxBlockFree;
+                size_t const ownFreeStride  = kFast ? kBlocks : 1;
+                size_t const ownKStride     = kFast ? 1 : compactFreeDim;
+                size_t const tileFreeStride = kFast ? kBlocks : 1;
+                size_t const tileKStride    = kFast ? 1 : tiledFreeDim;
+                size_t const dataFreeStride = kFast ? dataStride : 1;
+                size_t const dataKStride    = kFast ? 1 : dataStride;
+
+                for(size_t f = 0; f < compactFreeDim; f++)
+                {
+                    for(size_t kb = 0; kb < kBlocks; kb++)
+                    {
+                        int32_t const own = ownScale[f * ownFreeStride + kb * ownKStride];
+                        int32_t const tile
+                            = tileScale[(f / mxBlockFree) * tileFreeStride + kb * tileKStride];
+                        if(own == 0xFF || tile == 0xFF)
+                            continue;
+                        size_t const kEnd = std::min(kExtent, (kb + 1) * mxBlock);
+                        for(size_t k = kb * mxBlock; k < kEnd; k++)
+                        {
+                            uint8_t& code = data[f * dataFreeStride + k * dataKStride];
+                            code          = requantizeMXFp8Code(code, tile - own, kind);
+                        }
+                    }
+                }
+            }
+
             // Whether downsampleMXScaleFreeDim keeps each tile's largest E8 scale (passed as its
             // unsignedExponentScale). The MAF data modes prescribe their scale distribution, and
             // a tile maximum skews it: with two free elements per tile, P(scale <= median) drops

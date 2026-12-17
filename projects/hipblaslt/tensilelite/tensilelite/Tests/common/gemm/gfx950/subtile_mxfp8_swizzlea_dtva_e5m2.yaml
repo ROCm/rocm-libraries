@@ -5,9 +5,6 @@
 # UseSubtileImpl): the A loads and waits do not depend on the element format, so this covers E5M2 through the main
 # loop, the K tail (AssertSummationElementMultiple 128) and M/N tails, with PGR1, PGR2 and PGR3 and scale modes 1001 and
 # 1020. BoundsCheck: 1 (NaN poison) and RandomNarrow operand data (DataInitType 16) turn a stray load into a miscompare.
-# Scale mode 1020 at M=192, N=96 (K=3968 and K=3712) miscompares a few elements. It reproduces with DirectToVgprA
-# False and the same tiles and PGR, with the same wrong values, so it is independent of the A load. The 1020 group
-# uses (192, 64, 1, 3712) instead, which passes.
 
 TestParameters:
   marks: [skip-gfx1250, skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
@@ -137,7 +134,8 @@ BenchmarkProblems:
           - Exact: [128, 64, 2, 768]
           # K tails, M and N tails
           - Exact: [64, 32, 1, 384]
-          - Exact: [192, 64, 1, 3712]
+          - Exact: [192, 96, 1, 3968]
+          - Exact: [192, 96, 1, 3712]
           - Exact: [48, 24, 1, 640]
           - Exact: [208, 100, 1, 128]
           # K = n * 256 + 128 for n up to 8 (and whole DepthUs, see above), so every PGR 3 (unroll 4) preloop skip and loop exit runs
