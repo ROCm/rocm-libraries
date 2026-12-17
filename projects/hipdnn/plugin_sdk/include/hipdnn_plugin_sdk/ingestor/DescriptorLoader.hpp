@@ -18,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -4005,10 +4006,20 @@ inline DeclaredEnginePredictions resolveDeclaredEnginePredictions(
 namespace detail
 {
 
+/// Guards registeredEngineNames() and every read or write of the engine id-to-name map
+/// (getEngineIdToNameMap(), EngineRegistrar) this loader performs, since the eager loader, the
+/// lazy UED stage, and lazy per-engine completion can run on different threads.
+inline std::mutex& engineNameRegistryMutex()
+{
+    static std::mutex s_mutex;
+    return s_mutex;
+}
+
 /// The engine names this loader has registered, held in a deque because EngineRegistrar
 /// stores a string_view into whatever it was handed: the referenced storage must outlive
 /// the process-wide map, and a deque never relocates the elements already in it. Also what
 /// tells a name this loader registered on an earlier call apart from a foreign engine's.
+/// Callers hold engineNameRegistryMutex().
 inline std::deque<std::string>& registeredEngineNames()
 {
     static std::deque<std::string> s_names;
@@ -4053,17 +4064,20 @@ inline std::string missingGraphMatchSymbol(const EngineDescriptor& engine)
 /// silence.
 inline std::string foreignEngineIdCollision(const std::string& name)
 {
-    const auto& registered = hipdnn_data_sdk::utilities::getEngineIdToNameMap();
-    const auto claimed = registered.find(hipdnn_data_sdk::utilities::engineNameToId(name));
-    const auto& ours = registeredEngineNames();
-    if(claimed == registered.end() || std::find(ours.begin(), ours.end(), name) != ours.end())
+    std::string message;
     {
-        return {};
+        const std::lock_guard<std::mutex> lock(engineNameRegistryMutex());
+        const auto& registered = hipdnn_data_sdk::utilities::getEngineIdToNameMap();
+        const auto claimed = registered.find(hipdnn_data_sdk::utilities::engineNameToId(name));
+        const auto& ours = registeredEngineNames();
+        if(claimed == registered.end() || std::find(ours.begin(), ours.end(), name) != ours.end())
+        {
+            return {};
+        }
+        message = "engine '" + name + "' collides with already-registered '"
+                  + std::string(claimed->second) + "' on engine id "
+                  + hipdnn_data_sdk::utilities::formatEngineIdHex(claimed->first) + "; dropping it";
     }
-    std::string message = "engine '" + name + "' collides with already-registered '"
-                          + std::string(claimed->second) + "' on engine id "
-                          + hipdnn_data_sdk::utilities::formatEngineIdHex(claimed->first)
-                          + "; dropping it";
     HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: " << message);
     return message;
 }
@@ -4072,19 +4086,25 @@ inline std::string foreignEngineIdCollision(const std::string& name)
 /// collisions, so a throw here means an earlier call already registered this name.
 inline void registerEngineName(const std::string& name)
 {
-    auto& registeredNames = registeredEngineNames();
-    try
+    std::string failure;
     {
-        registeredNames.push_back(name);
-        const hipdnn_data_sdk::utilities::EngineRegistrar registrar{registeredNames.back()};
-        static_cast<void>(registrar);
+        const std::lock_guard<std::mutex> lock(engineNameRegistryMutex());
+        auto& registeredNames = registeredEngineNames();
+        try
+        {
+            registeredNames.push_back(name);
+            const hipdnn_data_sdk::utilities::EngineRegistrar registrar{registeredNames.back()};
+            static_cast<void>(registrar);
+            return;
+        }
+        catch(const std::exception& error)
+        {
+            registeredNames.pop_back();
+            failure = error.what();
+        }
     }
-    catch(const std::exception& error)
-    {
-        registeredNames.pop_back();
-        HIPDNN_PLUGIN_LOG_INFO("descriptor loader: engine name '"
-                               << name << "' was not registered for diagnostics: " << error.what());
-    }
+    HIPDNN_PLUGIN_LOG_INFO("descriptor loader: engine name '"
+                           << name << "' was not registered for diagnostics: " << failure);
 }
 
 /**
