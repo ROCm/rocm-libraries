@@ -295,8 +295,7 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
         check_linker_flag(CXX "LINKER:--export-dynamic-symbol=hipDeviceGetAttribute"
             HIPBLASLT_TEST_CAN_EXPORT_XCD_QUERY)
         if(HIPBLASLT_TEST_CAN_EXPORT_XCD_QUERY)
-            set_property(SOURCE tests/src/matmul_gtest.cpp APPEND PROPERTY
-                COMPILE_DEFINITIONS HIPBLASLT_TEST_XCD_OVERRIDE)
+            target_sources(hipblaslt-test PRIVATE tests/src/hip_xcd_query_override.cpp)
             target_link_options(hipblaslt-test PRIVATE
                 "LINKER:--export-dynamic-symbol=hipDeviceGetAttribute")
         endif()
