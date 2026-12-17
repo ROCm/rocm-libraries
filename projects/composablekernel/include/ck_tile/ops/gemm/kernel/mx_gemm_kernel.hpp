@@ -680,15 +680,15 @@ struct MxGemmKernel
 
     /// For a pipeline that checks problems itself (kPipelineChecks): nullptr if this instance runs
     /// an M x N x K problem, else why not: the pipeline's reason, then E's element offsets past
-    /// 2^31 on an epilogue that does not rebase E (kMxTdmWideDReasonMessage).
+    /// 2^31 on an epilogue that does not rebase E (kMxTdmWideEReasonMessage).
     CK_TILE_HOST static const char* GetUnsupportedReason(index_t M, index_t N, index_t K)
     {
         static_assert(kPipelineChecks, "MX GEMM: the pipeline does not check problems itself");
         if(const char* why = MxGemmPipeline::GetUnsupportedReason(M, N, K))
             return why;
         if(!BaseKernel::EpilogueRebasesE &&
-           MxTdmSpans<typename MxGemmPipeline::Problem>(M, N, K).wide_d())
-            return kMxTdmWideDReasonMessage;
+           MxTdmSpans<typename MxGemmPipeline::Problem>(M, N, K).wide_e())
+            return kMxTdmWideEReasonMessage;
         return nullptr;
     }
 

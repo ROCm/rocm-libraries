@@ -460,7 +460,7 @@ TEST(MxGemmTdmScheduledHost, Fp6MabWideA)
     const auto t = ck_tile::MxTdmScheduledSelectTraits<typename Wide::Problem>(65536, 16, 65536);
     EXPECT_TRUE(t.wide_a);
     EXPECT_FALSE(t.wide_b);
-    EXPECT_FALSE(t.wide_d);
+    EXPECT_FALSE(t.wide_e);
     const char* why = Wide::GetUnsupportedReason(65536, 16, 65536);
     EXPECT_EQ(why, nullptr) << why;
     EXPECT_STREQ(Narrow::GetUnsupportedReason(65536, 16, 65536),

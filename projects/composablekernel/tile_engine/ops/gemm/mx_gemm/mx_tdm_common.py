@@ -53,7 +53,7 @@ class Spans(NamedTuple):
         """B's byte offsets pass 2^31 (WideB)."""
         return self.span_n * self.packed_k > I32_SPAN
 
-    def wide_d(self) -> bool:
+    def wide_e(self) -> bool:
         """E's element offsets pass 2^31 (an epilogue that rebases E)."""
         return self.span_m * self.span_n > I32_SPAN
 

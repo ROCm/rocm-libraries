@@ -686,9 +686,9 @@ PARITY_CASES = [
         fit=False,
     ),
     _row(
-        "needs_wide_d",
+        "needs_wide_e",
         T256X256X512,
-        "wide_d",
+        "wide_e",
         tuning=NO_CLUSTER,
         mnk=(65536, 65536, 512),
         fit=False,
@@ -800,7 +800,7 @@ def _cpp_row(row):
         check = f'check_instance<P, Policy>("{row["name"]}", "{row["reason"]}");'
     else:
         m, n, k = row["mnk"]
-        rebase_e = "true" if sched.normalize_tuning(tuning)["wide_d"] else "false"
+        rebase_e = "true" if sched.normalize_tuning(tuning)["wide_e"] else "false"
         check = (
             f'check_problem<P, Policy, {rebase_e}>("{row["name"]}", {m}, {n}, {k}, '
             f'"{row["reason"]}");'

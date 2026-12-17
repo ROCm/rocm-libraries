@@ -61,7 +61,7 @@ struct MxTdmGemmTraits : TileGemmUniversalTraits<EdgeM_,
     static constexpr bool kHasTail      = TailSteps_ != 0;
 };
 
-/// The MxTdmGemmTraits values of one M x N x K problem, as host values, and wide_d: whether its
+/// The MxTdmGemmTraits values of one M x N x K problem, as host values, and wide_e: whether its
 /// E needs an epilogue that rebases E (MxTdmStoreEpilogue's RebaseE).
 struct MxTdmShapeTraits
 {
@@ -69,15 +69,15 @@ struct MxTdmShapeTraits
     bool edge_n;
     bool wide_a;
     bool wide_b;
-    bool wide_d;
+    bool wide_e;
     index_t tail_steps;
 };
 
 /// The code and message of the kernel's check of E (MxGemmKernel::GetUnsupportedReason), which
-/// follows the pipeline's: E's element offsets pass 2^31 (MxTdmProblemSpans::wide_d) and the
+/// follows the pipeline's: E's element offsets pass 2^31 (MxTdmProblemSpans::wide_e) and the
 /// epilogue does not rebase E's view per tile.
-inline constexpr const char* kMxTdmWideDReasonCode = "wide_d";
-inline constexpr const char* kMxTdmWideDReasonMessage =
+inline constexpr const char* kMxTdmWideEReasonCode = "wide_e";
+inline constexpr const char* kMxTdmWideEReasonMessage =
     "E's offsets pass 2^31: needs an epilogue that rebases E (MxTdmStoreEpilogue's RebaseE)";
 
 namespace mx_tdm {
@@ -139,7 +139,7 @@ struct MxTdmProblemSpans
     /// B's byte offsets pass 2^31 (WideB).
     CK_TILE_HOST_DEVICE constexpr bool wide_b() const { return span_n * packed_k > kSpan; }
     /// E's element offsets pass 2^31 (an epilogue that rebases E).
-    CK_TILE_HOST_DEVICE constexpr bool wide_d() const { return span_m * span_n > kSpan; }
+    CK_TILE_HOST_DEVICE constexpr bool wide_e() const { return span_m * span_n > kSpan; }
     /// The K-major scales of A or B pass 2^31 bytes; their offsets stay 32-bit.
     CK_TILE_HOST_DEVICE constexpr bool scale_span() const
     {
@@ -186,7 +186,7 @@ MxTdmSelectTraits(long_index_t M, long_index_t N, long_index_t K)
             N % Shape::kN != 0,
             spans.wide_a(),
             spans.wide_b(),
-            spans.wide_d(),
+            spans.wide_e(),
             // A partial tile of every K step runs in the loop (comp_tdm_scheduled's GetFullTiles).
             k_tail > Shape::kK - atom_k
                 ? 0

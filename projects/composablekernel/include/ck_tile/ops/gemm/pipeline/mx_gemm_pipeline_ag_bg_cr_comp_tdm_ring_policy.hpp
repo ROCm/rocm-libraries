@@ -486,13 +486,13 @@ struct MxGemmPipelineAgBgCrCompTDMRingPolicy : MxGemmPipelineAgBgCrTDMBasePolicy
 template <bool WideA = false, bool WideB = false, bool KTail = false>
 using MxTdmRingGemmTraits = MxTdmGemmTraits<false, false, WideA, WideB, KTail ? 1 : 0>;
 
-/// The MxTdmRingGemmTraits values of one M x N x K problem, as host values, and wide_d: whether
+/// The MxTdmRingGemmTraits values of one M x N x K problem, as host values, and wide_e: whether
 /// its E needs an epilogue that rebases E (MxTdmStoreEpilogue's RebaseE).
 struct MxTdmRingShapeTraits
 {
     bool wide_a;
     bool wide_b;
-    bool wide_d;
+    bool wide_e;
     bool k_tail;
 };
 
@@ -508,7 +508,7 @@ MxTdmRingSelectTraits(long_index_t M, long_index_t N, long_index_t K)
     const auto need = MxTdmSelectTraits<Problem>(M, N, K);
     return {need.wide_a,
             need.wide_b,
-            need.wide_d,
+            need.wide_e,
             K % MxGemmPipelineAgBgCrCompTDMRingPolicy<>::kPeriodK != 0};
 }
 

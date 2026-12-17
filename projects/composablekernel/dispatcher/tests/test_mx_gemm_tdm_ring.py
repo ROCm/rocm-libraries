@@ -214,7 +214,7 @@ class TestRules(unittest.TestCase):
             (c1, (11008, 256, 2048 * 128), "wide_a"),
             (c1, (256, 11008, 2048 * 128), "wide_b"),
             (c1, (32768, 33024, 2048), "ok"),
-            (c1, (46592, 46592, 2048), "wide_d"),
+            (c1, (46592, 46592, 2048), "wide_e"),
             ({**c1, "wide_a": True}, (262144, 256, 2048 * 140), "scale_span"),
         ):
             with self.subTest(tuning=tuning, mnk=mnk):
@@ -225,7 +225,7 @@ class TestRules(unittest.TestCase):
         for tuning, mnk in (
             ({**c1, "wide_a": True}, (11008, 256, 2048 * 128)),
             ({**c1, "wide_b": True}, (256, 11008, 2048 * 128)),
-            ({**c1, "wide_d": True}, (46592, 46592, 2048)),
+            ({**c1, "wide_e": True}, (46592, 46592, 2048)),
             ({**c1, "wide": True}, (65536, 256, 2048 * 128)),
             ({**c1, "tail_steps": 1}, (256, 256, 4096)),
         ):
@@ -234,7 +234,7 @@ class TestRules(unittest.TestCase):
         # E's offsets are in elements, whatever its type: exactly 2^31 of them run.
         self.assertEqual(
             _spec(tuning=c1, out="fp8e4m3", mnk=(46592, 46592, 2048)).validate(),
-            "wide_d",
+            "wide_e",
         )
         self.assertEqual(_spec(tuning=c1, mnk=(32768, 65536, 2048)).validate(), "ok")
         # A wide instance takes only the operands it widens.
@@ -279,7 +279,7 @@ class TestTuning(unittest.TestCase):
         t = ring.normalize_tuning({"cluster_dim": [2, 4], "wide": True})
         self.assertEqual(t["cluster_dim"], (2, 4, 1))
         self.assertEqual(
-            [t[k] for k in ("wide_a", "wide_b", "wide_d")], [True, True, True]
+            [t[k] for k in ("wide_a", "wide_b", "wide_e")], [True, True, True]
         )
         self.assertNotIn("wide", t)
         # The alias next to one of its traits is an error, as in comp_tdm_scheduled.
@@ -318,7 +318,7 @@ class TestTuning(unittest.TestCase):
         )
 
     def test_names_and_spelling(self):
-        # wide_d is the epilogue's RebaseE, not a traits argument.
+        # wide_e is the epilogue's RebaseE, not a traits argument.
         for tuning, suffix, policy, traits in (
             ({}, "_c4x4", "<4>", "<false, false, false>"),
             (
@@ -346,8 +346,8 @@ class TestTuning(unittest.TestCase):
                 "<true, false, false>",
             ),
             (
-                {"tail_steps": 1, "wide_b": True, "wide_d": True},
-                "_c4x4_tail_widebd",
+                {"tail_steps": 1, "wide_b": True, "wide_e": True},
+                "_c4x4_tail_widebe",
                 "<4>",
                 "<false, true, true>",
             ),
@@ -366,7 +366,7 @@ class TestTuning(unittest.TestCase):
                 self.assertEqual(
                     ring.cpp_epilogue_type(spec, tuning),
                     "ck_tile::MxTdmStoreEpilogue<P, true>"
-                    if spec.wide_d
+                    if spec.wide_e
                     else "ck_tile::MxTdmStoreEpilogue<P>",
                 )
         # The alias takes a K tail flag: no TailSteps of 2.
@@ -753,7 +753,7 @@ class TestDispatcher(unittest.TestCase):
         self.assertIsNone(fit(maf, 2048, 2048, 2048 + 16))  # K is not a whole period
         wide = fit(maf, 2048, 2048, (1 << 21) + 2048 * 16)
         self.assertEqual(
-            (wide["wide_a"], wide["wide_b"], wide["wide_d"]), (True, True, False)
+            (wide["wide_a"], wide["wide_b"], wide["wide_e"]), (True, True, False)
         )
         tail = _kernel_config(tuning={"cluster_dim": (1, 1), "tail_steps": 1})
         self.assertEqual(fit(tail, 256, 2048, 2048 + 16)["tail_steps"], 1)
@@ -761,7 +761,7 @@ class TestDispatcher(unittest.TestCase):
         # Fitting sets exactly the wide traits a problem needs: it narrows a wide tuning too.
         narrowed = fit(_kernel_config(tuning={"wide": True}), 3072, 4096, 65536)
         self.assertEqual(
-            (narrowed["wide_a"], narrowed["wide_b"], narrowed["wide_d"]),
+            (narrowed["wide_a"], narrowed["wide_b"], narrowed["wide_e"]),
             (False, False, False),
         )
         c1 = _kernel_config(tuning={"cluster_dim": (1, 1)})

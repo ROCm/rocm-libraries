@@ -74,7 +74,7 @@ class TestTuning(unittest.TestCase):
             sched.normalize_tuning({"store_width": 1})
 
     def test_shape_defaults_and_aliases(self):
-        shape = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d", "tail_steps")
+        shape = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_e", "tail_steps")
 
         def traits(tuning):
             t = sched.normalize_tuning(tuning)
@@ -91,14 +91,14 @@ class TestTuning(unittest.TestCase):
         # An alias next to a trait it stands for is ambiguous.
         for tuning in (
             {"edge": True, "edge_m": False},
-            {"wide": False, "wide_d": True},
+            {"wide": False, "wide_e": True},
         ):
             with self.assertRaisesRegex(ValueError, "set one or the other"):
                 sched.normalize_tuning(tuning)
 
     def test_shape_trait_names(self):
         # Each trait has its own key; the name gives the traits that are not the defaults.
-        # wide_d is the epilogue's RebaseE, not a traits argument.
+        # wide_e is the epilogue's RebaseE, not a traits argument.
         spec = sched.spec_from_tile(TILE, {}, out_dtype="fp16")
         for tuning, suffix, traits in (
             ({}, "_c4x4", "true, true, false, false"),
@@ -108,8 +108,8 @@ class TestTuning(unittest.TestCase):
             ({"wide": True}, "_c4x4_wide", "true, true, true, true"),
             ({"wide_a": True}, "_c4x4_widea", "true, true, true, false"),
             (
-                {"edge_n": False, "wide_a": True, "wide_d": True},
-                "_c4x4_edgem_widead",
+                {"edge_n": False, "wide_a": True, "wide_e": True},
+                "_c4x4_edgem_wideae",
                 "true, false, true, false",
             ),
         ):
@@ -122,7 +122,7 @@ class TestTuning(unittest.TestCase):
                 self.assertEqual(
                     sched.cpp_epilogue_type(spec, tuning),
                     "ck_tile::MxTdmStoreEpilogue<P, true>"
-                    if sched.normalize_tuning(tuning)["wide_d"]
+                    if sched.normalize_tuning(tuning)["wide_e"]
                     else "ck_tile::MxTdmStoreEpilogue<P>",
                 )
 
@@ -240,7 +240,7 @@ class TestTuning(unittest.TestCase):
         )
         self.assertEqual(
             sched.cpp_kernel_traits(
-                spec, {"edge_m": False, "wide_a": True, "wide_d": 1}
+                spec, {"edge_m": False, "wide_a": True, "wide_e": 1}
             ),
             "ck_tile::MxTdmGemmTraits<false, true, true, false, 0>",
         )
@@ -314,7 +314,7 @@ class TestTuning(unittest.TestCase):
             sched.instance_name_suffix(spec, {**t, "tail_steps": 2}), "_c2x2_lsi0_tail2"
         )
         # Every trait combination names its own kernel.
-        flags = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d")
+        flags = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_e")
         suffixes = {
             sched.instance_name_suffix(spec, dict(zip(flags, on)))
             for on in itertools.product((False, True), repeat=len(flags))
@@ -328,7 +328,7 @@ class TestTuning(unittest.TestCase):
             ({"edge_m": False}, "_edgen"),
             ({"wide": True}, "_wide"),
             ({"wide_b": True}, "_wideb"),
-            ({"wide_a": True, "wide_d": True}, "_widead"),
+            ({"wide_a": True, "wide_e": True}, "_wideae"),
             ({"edge": False, "tail_steps": 1, "wide": True}, "_noedge_tail1_wide"),
         ):
             with self.subTest(tuning=tuning):
@@ -411,7 +411,7 @@ class TestTuning(unittest.TestCase):
 class TestShapeTuning(unittest.TestCase):
     """shape_tuning and the dispatcher's per-problem specialization."""
 
-    SHAPE_KEYS = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d", "tail_steps")
+    SHAPE_KEYS = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_e", "tail_steps")
 
     def traits(self, M, N, K, tile=TILE, tuning=None, **kw):
         spec = sched.spec_from_tile(tile, tuning, M=M, N=N, K=K, **kw)
@@ -435,7 +435,7 @@ class TestShapeTuning(unittest.TestCase):
             self.traits(7680, 2304, 830336), self.on("wide_a", tail_steps=3)
         )
         self.assertEqual(
-            self.traits(44416, 56832, 1280), self.on("edge_m", "wide_d", tail_steps=2)
+            self.traits(44416, 56832, 1280), self.on("edge_m", "wide_e", tail_steps=2)
         )
 
     def test_configured_traits(self):
@@ -739,7 +739,7 @@ class TestParity(unittest.TestCase):
                 for trait in sched.SHAPE_ALIASES["wide"]:
                     self.assertTrue(t[trait] or not getattr(spec, trait), trait)
                 wide = [t[trait] for trait in sched.SHAPE_ALIASES["wide"]]
-                self.assertEqual(any(wide), spec.wide_a or spec.wide_b or spec.wide_d)
+                self.assertEqual(any(wide), spec.wide_a or spec.wide_b or spec.wide_e)
                 self.assertEqual(t["tail_steps"], spec.tail_steps)
 
     def test_enum_matches_reasons(self):

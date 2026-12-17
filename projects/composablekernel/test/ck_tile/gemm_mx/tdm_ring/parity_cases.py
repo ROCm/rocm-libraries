@@ -153,24 +153,24 @@ PARITY_CASES = [
         mnk=(256, 11008, 2048 * 128),
     ),
     # E's offsets are in elements: 32768 x 33024 bf16 (past 2^31 bytes) runs, 46592 x 46592 (past
-    # 2^31 elements) needs an epilogue that rebases E (wide_d) in any E type, exactly 2^31
+    # 2^31 elements) needs an epilogue that rebases E (wide_e) in any E type, exactly 2^31
     # elements runs.
     _row("e_bf16", T256X256, "ok", tuning=NO_CLUSTER, mnk=(32768, 33024, 2048)),
     _row("e_2e31", T256X256, "ok", tuning=NO_CLUSTER, mnk=(32768, 65536, 2048)),
-    _row("e_46592", T256X256, "wide_d", tuning=NO_CLUSTER, mnk=(46592, 46592, 2048)),
+    _row("e_46592", T256X256, "wide_e", tuning=NO_CLUSTER, mnk=(46592, 46592, 2048)),
     _row(
         "e_46592_fp8",
         T256X256,
-        "wide_d",
+        "wide_e",
         out="fp8e4m3",
         tuning=NO_CLUSTER,
         mnk=(46592, 46592, 2048),
     ),
     _row(
-        "e_46592_wide_d",
+        "e_46592_wide_e",
         T256X256,
         "ok",
-        tuning={**NO_CLUSTER, "wide_d": True},
+        tuning={**NO_CLUSTER, "wide_e": True},
         mnk=(46592, 46592, 2048),
     ),
     # 52.5 GiB of A on a WideA instance: its scales pass 2^31 bytes. At 262144 rows they are
@@ -271,7 +271,7 @@ def _cpp_row(row):
         check = f'check_instance<P, RowPolicy>("{row["name"]}", "{row["reason"]}");'
     else:
         m, n, k = row["mnk"]
-        rebase_e = "true" if row_spec(row).wide_d else "false"
+        rebase_e = "true" if row_spec(row).wide_e else "false"
         check = (
             f'check_problem<P, RowPolicy, {rebase_e}>("{row["name"]}", {m}, {n}, {k}, '
             f'"{row["reason"]}");'

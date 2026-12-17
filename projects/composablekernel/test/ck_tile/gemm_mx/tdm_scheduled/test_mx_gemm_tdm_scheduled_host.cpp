@@ -522,18 +522,18 @@ template <typename P, typename Policy, bool RebaseE>
 void check_problem(const char* name, index_t M, index_t N, index_t K, const char* want)
 {
     using Pipe = PipelineOf<P, Policy>;
-    // The kernel's reason: the pipeline's, then E's (kMxTdmWideDReasonCode), each with its message,
+    // The kernel's reason: the pipeline's, then E's (kMxTdmWideEReasonCode), each with its message,
     // nullptr when the instance runs the problem.
     const MxTdmScheduledReason reason = Pipe::GetUnsupportedReasonCode(M, N, K);
     const char* message               = KernelOf<Pipe, RebaseE>::GetUnsupportedReason(M, N, K);
     const char* code                  = reason != MxTdmScheduledReason::Ok
                                             ? ck_tile::mx_tdm_scheduled_reason_code(reason)
-                                            : (message ? ck_tile::kMxTdmWideDReasonCode : "ok");
+                                            : (message ? ck_tile::kMxTdmWideEReasonCode : "ok");
     EXPECT_STREQ(code, want) << name;
     if(reason != MxTdmScheduledReason::Ok)
         EXPECT_STREQ(message, ck_tile::mx_tdm_scheduled_reason_message(reason)) << name;
     else if(message)
-        EXPECT_STREQ(message, ck_tile::kMxTdmWideDReasonMessage) << name;
+        EXPECT_STREQ(message, ck_tile::kMxTdmWideEReasonMessage) << name;
 }
 
 // The rows of parity_cases.py, which dispatcher/tests/test_mx_gemm_tdm_scheduled.py checks

@@ -101,7 +101,7 @@ TEST(MxGemmTdmScheduledLargeCases, Fp6WideA)
 }
 
 // E past 2^31 bytes: 33024 x 33024 FP16 (2.03 GiB), on an epilogue that rebases E.
-TEST(MxGemmTdmScheduledLargeCases, WideD)
+TEST(MxGemmTdmScheduledLargeCases, WideE)
 {
     using K = KernelOf<Pipeline<pk_fp4_t,
                                 pk_fp4_t,
@@ -122,7 +122,7 @@ TEST(MxGemmTdmScheduledLargeCases, WideD)
 // element count in an index_t, so a tile whose offset is past 2^31 wraps and the store faults.
 // The epilogue's RebaseE must keep the offset 64-bit; the 33024 x 33024 case above stays under
 // 2^31 elements. Rows past 2^31 / N = 46092 are sampled: the last tile of rows is.
-TEST(MxGemmTdmScheduledLargeCases, WideDPast2e31Elements)
+TEST(MxGemmTdmScheduledLargeCases, WideEPast2e31Elements)
 {
     using K             = KernelOf<Pipeline<pk_fp4_t,
                                             pk_fp4_t,

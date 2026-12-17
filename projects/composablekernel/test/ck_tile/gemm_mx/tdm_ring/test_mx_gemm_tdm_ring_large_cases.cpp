@@ -107,7 +107,7 @@ TEST(MxGemmTdmRingLargeCases, EPast2e31BytesKTail)
 
 // E past 2^31 elements: 46592 x 46592 bf16 (4.04 GiB), with a K tail, on a 2x2 cluster, on an
 // epilogue that rebases E.
-TEST(MxGemmTdmRingLargeCases, WideDKTail)
+TEST(MxGemmTdmRingLargeCases, WideEKTail)
 {
     check_sampled<KernelOf<RingPipeline<bf16_t, 2, 2, 4, MxTdmRingGemmTraits<false, false, true>>,
                            /*RebaseE=*/true>>(46592, 46592, 2048 + 48);

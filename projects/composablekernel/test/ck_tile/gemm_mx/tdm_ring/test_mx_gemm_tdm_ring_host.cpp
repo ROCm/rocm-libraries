@@ -48,16 +48,16 @@ template <typename P, typename InstancePolicy, bool RebaseE>
 void check_problem(const char* name, index_t M, index_t N, index_t K, const char* want)
 {
     using Pipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMRing<P, InstancePolicy>;
-    // The kernel's reason: the pipeline's, then E's (kMxTdmWideDReasonCode), each with its message.
+    // The kernel's reason: the pipeline's, then E's (kMxTdmWideEReasonCode), each with its message.
     const R reason   = Pipeline::GetUnsupportedReasonCode(M, N, K);
     const char* why  = KernelOf<Pipeline, RebaseE>::GetUnsupportedReason(M, N, K);
     const char* code = reason != R::Ok ? ck_tile::mx_tdm_ring_reason_code(reason)
-                                       : (why ? ck_tile::kMxTdmWideDReasonCode : "ok");
+                                       : (why ? ck_tile::kMxTdmWideEReasonCode : "ok");
     EXPECT_STREQ(code, want) << name;
     if(reason != R::Ok)
         EXPECT_STREQ(why, ck_tile::mx_tdm_ring_reason_message(reason)) << name;
     else if(why)
-        EXPECT_STREQ(why, ck_tile::kMxTdmWideDReasonMessage) << name;
+        EXPECT_STREQ(why, ck_tile::kMxTdmWideEReasonMessage) << name;
 }
 
 // The rows of parity_cases.py, which dispatcher/tests/test_mx_gemm_tdm_ring.py checks against
@@ -104,11 +104,11 @@ TEST(MxGemmTdmRingHost, Rejects)
     // E's offsets are in elements, and the kernel checks them: 32768 x 33024 bf16, past 2^31
     // bytes, runs; 46592 x 46592 is past 2^31 elements, in any E type; exactly 2^31 elements runs
     // (the last one's offset, 2^31 - 1, is 32-bit).
-    const std::string wide_d = ck_tile::kMxTdmWideDReasonMessage;
+    const std::string wide_e = ck_tile::kMxTdmWideEReasonMessage;
     EXPECT_EQ((kernel_why<P>(32768, 33024, 2048)), "");
     EXPECT_EQ((why<P>(46592, 46592, 2048)), "");
-    EXPECT_EQ((kernel_why<P>(46592, 46592, 2048)), wide_d);
-    EXPECT_EQ((kernel_why<RingPipeline<fp8_t, 1, 1>>(46592, 46592, 2048)), wide_d);
+    EXPECT_EQ((kernel_why<P>(46592, 46592, 2048)), wide_e);
+    EXPECT_EQ((kernel_why<RingPipeline<fp8_t, 1, 1>>(46592, 46592, 2048)), wide_e);
     EXPECT_EQ((kernel_why<P>(32768, 65536, 2048)), "");
 }
 
@@ -233,7 +233,7 @@ TEST(MxGemmTdmRingHost, SelectTraits)
     using P        = typename RingPipeline<bf16_t, 1, 1>::Problem;
     const auto get = [](index_t M, index_t N, index_t K) {
         const auto t = ck_tile::MxTdmRingSelectTraits<P>(M, N, K);
-        return std::to_string(t.wide_a) + std::to_string(t.wide_b) + std::to_string(t.wide_d) +
+        return std::to_string(t.wide_a) + std::to_string(t.wide_b) + std::to_string(t.wide_e) +
                std::to_string(t.k_tail);
     };
     EXPECT_EQ(get(256, 256, 2048 * 3), "0000");
