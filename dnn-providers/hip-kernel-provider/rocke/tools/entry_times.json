@@ -161,6 +161,7 @@
       ],
       "two gfx942 runs of the four standard shards at 4929a97f965 in the CI container, 2026-12-13, each shard run twice by CI's retry": [
         "rocke_library_attention_bias_gpu_pytest",
+        "rocke_library_attention_cpu_pytest",
         "rocke_library_attention_gpu_pytest",
         "rocke_library_attention_strided_gpu_pytest",
         "rocke_library_gpu_pytest",
@@ -168,9 +169,6 @@
       ],
       "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
         "rocke_pytest_other"
-      ],
-      "local run, amd-staging LLVM 24, no GPU": [
-        "rocke_library_attention_cpu_pytest"
       ]
     },
     "seconds": {
@@ -242,7 +240,7 @@
       "rocke_library_attention_bwd_hipdnn_pytest": 10.17,
       "rocke_library_attention_cache_key_pytest": 12.68,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
-      "rocke_library_attention_cpu_pytest": 69.16,
+      "rocke_library_attention_cpu_pytest": 90.91,
       "rocke_library_attention_dense_bias_gpu_pytest": 33.59,
       "rocke_library_attention_gpu_pytest": 9.31,
       "rocke_library_attention_pytest": 28.74,
