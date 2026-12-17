@@ -53,6 +53,11 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
 from rocke.core.arch import ArchTarget
+from rocke.core.codegen_policy import (
+    CodegenPolicy,
+    SchedulerStrategy,
+    apply_codegen_policy,
+)
 from rocke.core.ir import BF16, F16, I8, I32, I64, IRBuilder, KernelDef, Value
 from rocke.core.ir import VectorType
 from rocke.helpers.spec import ceil_div
@@ -393,6 +398,12 @@ class FwdFlexMfmaSpec:
     # neighbouring pixels of one 8-channel group). cs 1 / 2, split_c 1, no
     # ds / grp / k_tail.
     onchw: bool = False
+    # WIP register budget (bits; 0: off). 1: the machine scheduler that
+    # minimises register pressure (the bk 256 cs 1 tile then fits without
+    # spills); 2: cs 1, the lane-derived LDS bases (fragment rows, table
+    # row, input granule, transposing-read lane part) formed again from an
+    # opaque lane at each use instead of held through the kernel.
+    rb: int = 0
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -420,6 +431,7 @@ class FwdFlexMfmaSpec:
             f"sc{self.split_c}",
             f"x{self.bx}" if self.bx != 256 else "",
             f"zl{self.zl}" if self.zl else "",
+            f"rb{self.rb}" if self.rb else "",
             flags={
                 "bf16": p.dtype == "bf16",
                 "xcd": self.xcd,
@@ -581,6 +593,10 @@ def _nxi(spec: FwdFlexMfmaSpec) -> int:
 
 def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | None":
     p = spec.problem
+    if spec.rb not in (0, 1, 2, 3):
+        return "rb: 0..3"
+    if spec.rb & 2 and spec.cs != 1:
+        return "rb 2: cs 1 only"
     if spec.zf and not spec.ds:
         # (checked here: the ds branch below goes on with ds off and zf kept)
         return "zf: needs ds"
@@ -761,6 +777,15 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     why = fwd_flex_mfma_reason(spec, arch)
     if why is not None:
         raise ValueError(f"invalid FwdFlexMfmaSpec for {arch}: {why}")
+    kernel = _build_flex(spec, arch)
+    if spec.rb & 1:
+        apply_codegen_policy(
+            kernel, CodegenPolicy(scheduler_strategy=SchedulerStrategy.ITERATIVE_MINREG)
+        )
+    return kernel
+
+
+def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     if spec.cs == 4:
         return _build_cs4(spec, arch)
     if spec.cs == 2:
@@ -782,6 +807,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     SW = spec.sw  # positions-inner sweep (see FwdFlexMfmaSpec.sw)
     NT = R * S  # sw: the taps of a chunk
     assert not (SW and P2_WFIRST)
+    RB_LB = bool(spec.rb & 2)  # lane bases formed at each use (FwdFlexMfmaSpec.rb)
     if WT:
         # wt: NH halves of HK outputs, each [64 reduction rows][128]; a wave
         # DMAs pieces q = wave * NWI + i of 4 rows (1 KiB), half q // 16
@@ -834,12 +860,14 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     wk = md(wq, WKN)
     wx = dv(wq, WKN)
 
-    def lane_bases():
+    def lane_bases(ln=None):
         """Lane-derived LDS bases, formed once (the fragment reads add
-        constants): input granule, input / weight fragment rows, table row."""
-        h_r16, h_q = md(lane, 16), dv(lane, 16)
-        h_l8 = dv(lane, 8)
-        h_gran = b.mul(b.xor(md(lane, 8), h_l8), ci(16))
+        constants): input granule, input / weight fragment rows, table row
+        (``ln``: from that lane value instead of ``lane``)."""
+        lane_ = lane if ln is None else ln
+        h_r16, h_q = md(lane_, 16), dv(lane_, 16)
+        h_l8 = dv(lane_, 8)
+        h_gran = b.mul(b.xor(md(lane_, 8), h_l8), ci(16))
         h_xin, h_kw = [], []
         for h in range(2):
             sl = b.mul(b.xor(b.add(ci(h * 4), h_q), md(h_r16, 8)), ci(8))
@@ -1405,17 +1433,20 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             tap = b.select(g_ok, f_cg.div(fl_g), c0)
             fl_gran = b.mul(b.sub(fl_g, b.mul(tap, CG)), ci(16))
         if "x" in parts:
+            x_gran, x_tab = h_gran, h_tab
+            if RB_LB:
+                x_gran, _, _, x_tab = lane_bases(opaque_lane())
             if stap is not None:
-                ta = b.add(h_tab, ci(stap * 64 * NXI))
+                ta = b.add(x_tab, ci(stap * 64 * NXI))
             else:
-                ta = b.add(b.mul(tap, ci(64 * NXI)), h_tab)
+                ta = b.add(b.mul(tap, ci(64 * NXI)), x_tab)
             if TB2:
                 ta = b.add(ta, b.mul(b.land(cur["i"], c1), ci(TABN)))
             ent = b.smem_load_vN(tab_s, c0, ta, dtype=I32, n=NXI)
             soff = c0 if FLAT else b.mul(cur["ch"], ci(_CK * 2))
             for i in range(NXI):
                 e = ent if NXI == 1 else b.vec_extract(ent, i)
-                voff = b.add(e, fl_gran if FLAT else h_gran)
+                voff = b.add(e, fl_gran if FLAT else x_gran)
                 if CT or FLAT:
                     voff = b.select(g_ok, voff, oob)
                 ops.append(("x", i, xr, voff, soff))
@@ -1495,6 +1526,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             xin = [b.add(v, xo) for v in h_xin]
             kw = None if WT else [b.add(v, wo_) for v in h_kw]
             st = 0
+        elif RB_LB:
+            _, xin, kw, _ = lane_bases(opaque_lane())
+            wo_ = None
         else:
             xin, kw, wo_ = h_xin, h_kw, None
 
@@ -1522,7 +1556,9 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                     # KT 8: the XORs stay in the step (the 8 addresses kept
                     # in registers spill)
                     tl = wt_l
-                    if KT >= 8:
+                    if RB_LB:
+                        tl = wt_lane(opaque_lane())
+                    elif KT >= 8:
                         tl = b.inline_asm("", "=v,0", [wt_l], I32, sideeffect=True)
                     if wo_ is not None:
                         # (the stage offset, 2^15, is above the XORed bits)
