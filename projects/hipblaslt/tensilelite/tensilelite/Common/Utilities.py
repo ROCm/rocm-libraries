@@ -334,11 +334,9 @@ def plsinStoreScope(kernel) -> bool:
     return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
 
 
-def fp6KStepsInSgpr(depthU) -> list:
-    """K steps of a pre-shuffled fp6 DepthU too far for a load's 12-bit immediate;
-    each takes an SGPR soffset (Fp6KStepBytes<tc><step>)."""
-    return [step for step in range(1, depthU // SWIZZLE_FP6_BLOCK_K)
-            if step * SWIZZLE_FP6_BLOCK_BYTES > SWIZZLE_DTL_OFFSET12_MAX]
+def swizzledFp6DepthUFitsLoadImmediate(depthU) -> bool:
+    """Whether every K step of a pre-shuffled fp6 DepthU fits a load's 12-bit immediate."""
+    return (depthU // SWIZZLE_FP6_BLOCK_K - 1) * SWIZZLE_FP6_BLOCK_BYTES <= SWIZZLE_DTL_OFFSET12_MAX
 
 
 def isSubtileSwizzledFp6Tensor(kernel, tc) -> bool:

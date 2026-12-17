@@ -1848,6 +1848,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
   if tileInfo.isPreShuffledFp6:
     assert int(tileInfo.mmaTileShape[1] * tileInfo.subtileShape[1]) == SWIZZLE_FP6_BLOCK_K
     offsetK = sId1 * SWIZZLE_FP6_BLOCK_BYTES
+    assert offsetK <= SWIZZLE_DTL_OFFSET12_MAX
   else:
     offsetK = _globalKBytes(tileInfo, sId1)
     if tileInfo.isPreShuffled:
@@ -1896,9 +1897,6 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     if baseSoffset != 0:
       module.add(SAddU32(dst=sgpr(kWindowSoffset), src0=sgpr(kWindowSoffset),
                  src1=baseSoffset, comment="%s: + subtile-row M soffset" % tc))
-  fp6StepSoffset = None
-  if tileInfo.isPreShuffledFp6 and offsetK > SWIZZLE_DTL_OFFSET12_MAX:
-    fp6StepSoffset = sgpr("Fp6KStepBytes%s%u" % (tc, sId1))
   for i in range(tileInfo.numGRPerSubtile):
     if isTLU1:
       m0Offset = int(i * subtileOffset
@@ -1910,15 +1908,12 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     # read applies the same pad. See SubtileTLUSwizzle.
     if padBytes:
       m0Offset += i * padBytes
-    if isTLU1 or fp6StepSoffset is not None:
+    if isTLU1:
       # LDS m0 already carries the window placement; the K-window global step
       # rides on soffset, so no offset12 immediate is needed here.
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=m0Offset))
       mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-      if fp6StepSoffset is not None:
-        soffset = fp6StepSoffset
-      else:
-        soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
+      soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
     else:
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offsetK)))
       mubuf = MUBUFModifiers(offen=True, offset12=offsetK, glc=isGlc, slc=isSlc, nt=isNT, lds=True)

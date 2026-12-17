@@ -118,7 +118,7 @@ from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgp
 from .OccupancyMeasure import compute_occupancy_from_asm_source, _arch_caps_for_kernel
 from .Common.DebugInstrMask import applyDebugDisableInstrMask
 from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
-from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, isSubtileSwizzledFp6Tensor, fp6KStepsInSgpr, plsinStoreScope, SWIZZLE_BLOCK_ROWS, SWIZZLE_FP6_BLOCK_BYTES, SWIZZLE_FP6_BLOCK_K
+from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, isSubtileSwizzledFp6Tensor, plsinStoreScope, SWIZZLE_BLOCK_ROWS, SWIZZLE_FP6_BLOCK_BYTES, SWIZZLE_FP6_BLOCK_K
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
@@ -6918,9 +6918,6 @@ class KernelWriterAssembly(KernelWriter):
           panelBytesPerK = SWIZZLE_FP6_BLOCK_BYTES // SWIZZLE_FP6_BLOCK_K
           module.add(SMulI32(dst=sgpr("Fp6PanelBytes%s"%tc), src0=strideF, src1=panelBytesPerK,
                              comment="%s: bytes of a 16-row panel = K * %u" % (tc, panelBytesPerK)))
-          for step in fp6KStepsInSgpr(kernel["DepthU"]):
-            module.add(SMovB32(dst=sgpr("Fp6KStepBytes%s%u"%(tc, step)), src=step * SWIZZLE_FP6_BLOCK_BYTES,
-                               comment="%s: offset of K step %u" % (tc, step)))
           module.add(SSubU32(dst=sgpr(stmp+0), src0=self.sizeRef(freeIdx), src1=sgpr(tileStart+0),
                              comment="%s: rows left = size - WG*MT" % tc))
           module.add(SMinU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=kernel[tP["mt"]],

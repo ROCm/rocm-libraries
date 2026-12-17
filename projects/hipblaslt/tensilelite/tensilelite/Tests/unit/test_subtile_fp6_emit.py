@@ -11,7 +11,7 @@ import re
 
 import pytest
 
-from subtile_fp6_test_helpers import emit
+from subtile_fp6_test_helpers import emit, solve
 
 pytestmark = pytest.mark.unit
 
@@ -98,12 +98,7 @@ def test_pre_shuffled_operand_reads_its_lane_bytes(gp_gfx950, gfx950_iim, assemb
     assert "A: canonical operand" not in src
 
 
-def test_pre_shuffled_k_step_past_the_immediate(gp_gfx950, gfx950_iim, assembler):
-    # A pre-shuffled K step is 1536 B: at DepthU 512, K steps 1 and 2 fit the
-    # 12-bit load immediate and K step 3 (4608 B) takes an SGPR soffset.
-    src = emit(gfx950_iim, assembler, _MT64x64, depth_u=512, problem=_STA)
-    loads = _dtlLoads(src, "A")
-    assert any("offset:1536 lds" in l for l in loads)
-    assert any("offset:3072 lds" in l for l in loads)
-    assert "s_mov_b32 s[sgprFp6KStepBytesA3], 4608" in src
-    assert any("s[sgprFp6KStepBytesA3] offen offset:0 lds" in l for l in loads)
+def test_pre_shuffled_depth_u_stops_at_the_load_immediate(gfx950_iim, assembler):
+    # A pre-shuffled K step is 1536 B; at DepthU 512 the fourth passes the 12-bit load immediate.
+    assert solve(gfx950_iim, assembler, _MT64x64, 256, _STA).get("Valid")
+    assert not solve(gfx950_iim, assembler, _MT64x64, 512, _STA).get("Valid")

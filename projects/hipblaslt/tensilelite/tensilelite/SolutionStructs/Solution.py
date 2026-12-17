@@ -110,7 +110,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import complexWmmaSplitSupported, isSubtileSwizzledFp6Tensor, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import complexWmmaSplitSupported, isSubtileSwizzledFp6Tensor, swizzledFp6DepthUFitsLoadImmediate, isMxf4SubtilePath, isSubtileSwizzledMxf4Tensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
 def _oneSidedMX(state):
@@ -7282,6 +7282,9 @@ class Solution(collections.abc.Mapping):
         if state["ProblemType"][f"SwizzleTensor{tc}"] and not swizzleTcIsTDM:
           # swizzleGeometry's lane size does not model fp6's 24 B lane.
           if isSubtileSwizzledFp6Tensor(state, tc):
+            if not swizzledFp6DepthUFitsLoadImmediate(state["DepthU"]):
+              reject(state, printRejectionReason,
+                     f"SwizzleTensor{tc} fp6 doesn't support DepthU {state['DepthU']}: a K step passes the load immediate")
             continue
           if not state["EnableMatrixInstruction"]:
             reject(state, printRejectionReason, f"Tensor {tc} swizzling supports MI only")

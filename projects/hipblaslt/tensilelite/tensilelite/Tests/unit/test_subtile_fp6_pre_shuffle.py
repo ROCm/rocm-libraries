@@ -1,18 +1,18 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The pre-shuffled fp6 K-step SGPRs and gate."""
+"""The pre-shuffled fp6 DepthU limit and gate."""
 
 import pytest
 
 from tensilelite.Common.DataType import DataType
-from tensilelite.Common.Utilities import fp6KStepsInSgpr, isSubtileSwizzledFp6Tensor
+from tensilelite.Common.Utilities import isSubtileSwizzledFp6Tensor, swizzledFp6DepthUFitsLoadImmediate
 
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("depthU, steps", [(256, []), (512, [3]), (1024, [3, 4, 5, 6, 7])])
-def test_k_steps_past_the_load_immediate(depthU, steps):
-    assert fp6KStepsInSgpr(depthU) == steps
+@pytest.mark.parametrize("depthU, fits", [(128, True), (256, True), (512, False)])
+def test_depth_u_fits_the_load_immediate(depthU, fits):
+    assert swizzledFp6DepthUFitsLoadImmediate(depthU) is fits
 
 
 @pytest.mark.parametrize("dtype, swizzle, subtile, expected", [

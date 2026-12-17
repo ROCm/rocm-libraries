@@ -88,7 +88,7 @@ from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
 from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
-  swizzleGeometry, isMxf4SubtilePath, isSubtileSwizzledFp6Tensor, fp6KStepsInSgpr
+  swizzleGeometry, isMxf4SubtilePath, isSubtileSwizzledFp6Tensor
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
@@ -12091,8 +12091,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         for tc in ("A", "B"):
           if isSubtileSwizzledFp6Tensor(kernel, tc):
             requiredUnalignedSgprVar.append("Fp6PanelBytes%s" % tc)
-            for step in fp6KStepsInSgpr(kernel["DepthU"]):
-              requiredUnalignedSgprVar.append("Fp6KStepBytes%s%u" % (tc, step))
         # A macrotile that is an odd number of 16-row MMA tiles (one wave, odd
         # MIWaveTile) starts in the second half of a 32-row scale swizzle group
         # for every other workgroup: remember that parity (set per tile in
