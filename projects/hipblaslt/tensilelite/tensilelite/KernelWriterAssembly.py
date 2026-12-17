@@ -3309,9 +3309,9 @@ class KernelWriterAssembly(KernelWriter):
     cap by only 2 registers and does it by freeing a contiguous kernarg run,
     which any change to the kernarg layout or to the store epilogue's peak
     can undo -- so for these kernels make it loud rather than silent.
-    A subtile DirectToVgprA kernel is held to the same rule (dtvaExitsOnRegisterOverflow):
-    its A register sets and its tail's tiles can outgrow what the scheduler's
-    budget check foresaw.
+    A subtile DirectToVgprA kernel is held to the same rule (dtvaExitsOnRegisterOverflow),
+    fused store or not: its A register sets and its tail's tiles can outgrow what the
+    scheduler's budget check foresaw, and so can the fused store's registers on top of them.
 
     Library builds exit. An error tolerant writer (tuning) raises RuntimeError
     instead, so getSourceFileString drops the candidate (error -2): aborting
@@ -3331,7 +3331,7 @@ class KernelWriterAssembly(KernelWriter):
     foresee, and no shipped kernel relies on it, so it is rejected as too many
     registers like any search candidate instead of aborting the run.
     """
-    # DirectToVgprA kernels are not PostLoopStoreInNll ones (the latter is forced off for them).
+    # A DirectToVgprA kernel that is also a PostLoopStoreInNll one is held to the DirectToVgprA rule.
     dtva = self.states.dtvaExitsOnRegisterOverflow
     if not dtva and (not self.states.postLoopStoreInNll or self.states.plsinDropsOnRegisterOverflow):
       return

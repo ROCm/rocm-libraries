@@ -30,6 +30,7 @@ from bisect import bisect_left
 import copy
 import io
 import math
+import re
 
 from rocisa.instruction import SBitcmp1B32
 
@@ -9452,11 +9453,15 @@ class LogicalScheduler:
         """{region name: region module} for the regions the direct-to-VGPR waits are resolved in.
 
         A region that is not one of them must carry no tagged wait, and each
-        resolved one must have been emitted once: a fused or duplicated arm
-        would run code this resolver and its checks have not seen.
+        resolved one must have been emitted once: a duplicated arm would run
+        code this resolver and its checks have not seen.  The fused-store arms
+        are rebuilt by the init and store weaves, so they are not found by name:
+        they come from _fusedExitArms, the NLL arm as its loop and its store in
+        run order.
         """
+        from .ScheduleChecks import _BodySequence
         from .SubtileVmcntWait import isDtvWait, isRegionBody, flattenBody
-        bodies = {}
+        bodies = {label: _BodySequence(label, modules) for label, modules in self._fusedExitArms.items()}
         for name, regions in self._dtvRegions(module).items():
             if not isRegionBody(name):
                 if any(isDtvWait(inst) for region in regions for inst in flattenBody(region)):
@@ -9471,9 +9476,15 @@ class LogicalScheduler:
         return bodies
 
     def _dtvRequiredRegions(self):
-        from .SubtileVmcntWait import loadFreeStages
-        kinds = ("MAINLOOP", *loadFreeStages(self.config.pgr))
-        return ["PRELOOP"] + [f"{kind}_C{c}" for kind in kinds for c in range(self.unroll_factor)]
+        from .SubtileVmcntWait import fusedArmName, loadFreeStages
+        stages = loadFreeStages(self.config.pgr)
+        kinds = ("MAINLOOP", *stages)
+        required = ["PRELOOP"] + [f"{kind}_C{c}" for kind in kinds for c in range(self.unroll_factor)]
+        if not self._fusedExitArms:
+            return required
+        # PostLoopStoreInNll puts a fused arm next to the plain one of every exit copy's NLL and NGLL.
+        return required + [fusedArmName(stage, c) for stage in ("NGLL", "NLL") if stage in stages
+                           for c in range(self.unroll_factor)]
 
     def _dtvPaths(self, bodies):
         """Run-ordered (name, module) paths through the regions of a direct-to-VGPR kernel.
@@ -9483,7 +9494,7 @@ class LogicalScheduler:
         back edge counts.  bodies also holds the preloop segments a skip enters
         through (SubtileVmcntWait.preloopSkipSegments), which stop at the branch.
         """
-        from .SubtileVmcntWait import loadFreeStages, preloopEntry
+        from .SubtileVmcntWait import fusedArmName, loadFreeStages, preloopEntry
         uf, pgr = self.unroll_factor, self.config.pgr
         stages = loadFreeStages(pgr)
         mains = [f"MAINLOOP_C{c}" for c in range(uf)]
@@ -9491,15 +9502,25 @@ class LogicalScheduler:
         def named(*names):
             return [(name, bodies[name]) for name in names]
 
+        def exitChains(c):
+            """The stages an exit from copy c runs, as the plain arms and, if there is one, the fused arms."""
+            chains = [[f"{stage}_C{c}" for stage in stages]]
+            if fusedArmName("NLL", c) in bodies:
+                # The two guards are the same loop-invariant test, so a wave runs the fused arm of the NGLL
+                # and of the NLL or neither; the mixed pairs the resolver allows never run.
+                chains.append([fusedArmName(stage, c) if stage in ("NGLL", "NLL") else f"{stage}_C{c}"
+                               for stage in stages])
+            return chains
+
         paths = [named("PRELOOP", *mains, *mains)]
         for c in range(uf):
-            exits = [f"{stage}_C{c}" for stage in stages]
-            paths.append(named(*mains, *mains, *mains[:c + 1], *exits))
-            paths.append(named("PRELOOP", *mains[:c + 1], *exits))
-            # A skip to the j-th stage behind an exit enters the copies whose j-th stage is at unroll index 0.
-            for j, stage in enumerate(stages, start=1):
-                if (c + j) % uf == 0:
-                    paths.append(named(preloopEntry(pgr, stage), *exits[j - 1:]))
+            for exits in exitChains(c):
+                paths.append(named(*mains, *mains, *mains[:c + 1], *exits))
+                paths.append(named("PRELOOP", *mains[:c + 1], *exits))
+                # A skip to the j-th stage behind an exit enters the copies whose j-th stage is at unroll index 0.
+                for j, stage in enumerate(stages, start=1):
+                    if (c + j) % uf == 0:
+                        paths.append(named(preloopEntry(pgr, stage), *exits[j - 1:]))
         return paths
 
     def _resolveAndCheckDtvWaits(self, module):
@@ -9512,13 +9533,15 @@ class LogicalScheduler:
             assignExactDtvWaits, bodyPredecessors, flattenBody, preloopSkipSegments, preloopTailSegment,
             truncateAfterBranch)
         from .ScheduleChecks import (
-            _BodySequence, checkDirectToVgprLoadsRetireBeforeUse, checkDirectToVgprReuseGap)
+            _BodySequence, checkDirectToVgprKeepsLiveA, checkDirectToVgprLoadsRetireBeforeUse,
+            checkDirectToVgprReuseGap)
         regions = self._dtvBodies(module)
         flat = {name: flattenBody(region) for name, region in regions.items()}
         segments = {name: truncateAfterBranch(flat["PRELOOP"], label)
                     for name, label in preloopSkipSegments(self.config.pgr).items()}
         aRegisters = frozenset(index for tile in self.vgprTilesA for index in tile.regList.indices)
-        assignExactDtvWaits({**flat, **segments}, bodyPredecessors(self.unroll_factor, self.config.pgr),
+        assignExactDtvWaits({**flat, **segments},
+                            bodyPredecessors(self.unroll_factor, self.config.pgr, fused=bool(self._fusedExitArms)),
                             aRegisters, resolved=flat.keys())
         paths = self._dtvPaths({**regions, **{name: _BodySequence(name, body)
                                               for name, body in segments.items()}})
@@ -9527,13 +9550,16 @@ class LogicalScheduler:
                 raise RuntimeError("the direct-to-vgpr retire check found no A MFMA")
             if not checkDirectToVgprReuseGap(path, aRegisters, DTV_MIN_MFMA_GAP):
                 raise RuntimeError("the direct-to-vgpr reuse-gap check found no A load")
+            if not checkDirectToVgprKeepsLiveA(path, aRegisters):
+                raise RuntimeError("the direct-to-vgpr live-register check found no A MFMA")
         self._checkDtvLdsReads(regions, paths)
         # The tail is emitted later and runs behind every NLL, and behind the preloop when K < DepthU.
         self._dtvMainARegisters = aRegisters
         self._dtvTailEntryPaths = []
         if self._kernel["NoTailLoop"]:
             return
-        self._dtvTailEntryPaths = [path for path in paths if path[-1][0].startswith("NLL_C")]
+        # The fused arm is no-tail (its guard tests SizesSum % DepthU == 0), so only the plain NLL enters the tail.
+        self._dtvTailEntryPaths = [path for path in paths if re.fullmatch(r"NLL_C\d+", path[-1][0])]
         self._dtvTailEntryPaths.append(
             [("PRELOOP@TAIL", _BodySequence("PRELOOP@TAIL", preloopTailSegment(flat["PRELOOP"])))])
 

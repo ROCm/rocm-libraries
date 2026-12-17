@@ -7,8 +7,9 @@
 # PGR2 and PGR3 (PGR3 loads A three DepthUs ahead and unrolls to 4 loop bodies, each exit running two NGLL bodies and the
 # NLL; B and the scales keep its three-buffer LDS ring; K of 1 to 16 and 20 whole DepthUs covers every preloop skip and loop exit), PLR1,
 # StreamK 0, no K tail (AssertSummationElementMultiple 256). Both GlobalSplitUAlgorithm MultipleBuffer and
-# SingleBuffer are built: the latter would otherwise fuse the D store (PostLoopStoreInNll), which DirectToVgprA
-# forces off. K tails, E5M2, StreamK and persistent kernels are in subtile_mxfp8_swizzlea_dtva_{tail,e5m2,streamk}.yaml.
+# SingleBuffer are built: the latter fuses the D store into the NLL (PostLoopStoreInNll) at PGR2, which
+# subtile_mxfp8_swizzlea_dtva_plsin.yaml covers in depth. K tails, E5M2, StreamK and persistent kernels are in
+# subtile_mxfp8_swizzlea_dtva_{tail,e5m2,streamk}.yaml.
 # The A waits are counted on the final instruction stream (vmcnt of the loads behind the producer), not drained.
 # A has no LDS region and no ds_read; B and both MX scale tensors stay direct-to-LDS. Both A scale layouts are covered:
 # MXBlockA 32 (per-row block scales, mode 1001) and MXBlockA [32, 32] (32x32 block scales, mode 1020).

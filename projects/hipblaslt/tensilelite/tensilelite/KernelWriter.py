@@ -167,9 +167,9 @@ def dtvaExitsOnRegisterOverflow(kernel):
   """Whether a register overflow of this kernel is reported instead of emitting an empty shell.
 
   A subtile DirectToVgprA kernel holds PrefetchGlobalRead + 1 sets of A registers, which the
-  scheduler's budget check can still miss (the tail's tiles, registers the epilogue takes), so
-  an overflow must not silently remove it from a library. With PrefetchLocalRead 2+ the deeper
-  B and scale sets are dropped like any other kernel of that schedule (plsinDropsOnRegisterOverflow).
+  scheduler's budget check can still miss (the tail's tiles, the fused store's registers or those the
+  epilogue takes), so an overflow must not silently remove it from a library. With PrefetchLocalRead 2+
+  the deeper B and scale sets are dropped like any other kernel of that schedule (plsinDropsOnRegisterOverflow).
   """
   return bool(kernel["UseSubtileImpl"] and kernel["DirectToVgprA"]) and not plsinDropsOnRegisterOverflow(kernel)
 

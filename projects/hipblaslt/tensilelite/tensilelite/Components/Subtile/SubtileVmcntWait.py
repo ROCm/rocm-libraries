@@ -24,14 +24,23 @@ import re
 from typing import Collection, Dict, List, Tuple
 
 from rocisa.code import Label
-from .InstructionPredicates import _bodyLeaves, _isBufferLoad, _isMfma, _isWaitCnt
+from .InstructionPredicates import _bodyLeaves, _isMfma, _isVmemLoad, _isWaitCnt
 from .LogicalScheduler import UnschedulableKernelError
 from .SubtileLgkmWait import _vgprIndices
 
 # vmcnt has six bits, so a wait can leave at most 63 loads in flight.
 MAX_VMCNT = 63
 
-_REGION_NAME = re.compile(r"^(PRELOOP|MAINLOOP_C\d+|NGLLFirst_C\d+|NGLL_C\d+|NLL_C\d+)$")
+_REGION_NAME = re.compile(r"^(PRELOOP|MAINLOOP_C\d+|NGLLFirst_C\d+|NGLL_C\d+(_INIT)?|NLL_C\d+(_FUSED)?)$")
+
+# The stages whose PostLoopStoreInNll kernel has a second arm next to the plain one, and the arm's name suffix.
+# The owner's NGLL arm only adds VALU; the fused NLL arm also holds the D store behind it.
+_FUSED_ARM_SUFFIX = {"NGLL": "_INIT", "NLL": "_FUSED"}
+
+
+def fusedArmName(stage: str, copy: int) -> str:
+  """The region name of the fused-store arm of stage (NGLL or NLL) after a copy-<copy> exit."""
+  return f"{stage}_C{copy}{_FUSED_ARM_SUFFIX[stage]}"
 
 
 def isRegionBody(name: str) -> bool:
@@ -78,7 +87,14 @@ def preloopEntry(pgr: int, stage: str) -> str:
   return f"PRELOOP@{stage}" if pgr >= 2 else "PRELOOP"
 
 
+def _isLongBranch(inst) -> bool:
+  """Whether inst is the s_setpc_b64 that ends a 32-bit branch (PostLoopStoreInNll kernels use them)."""
+  return bool(getattr(inst, "longBranchLabel", ""))
+
+
 def _isBranchTo(inst, target: str) -> bool:
+  if _isLongBranch(inst):
+    return inst.longBranchLabel == target
   return "Branch" in type(inst).__name__ and getattr(inst, "labelName", None) == target
 
 
@@ -103,7 +119,7 @@ def preloopTailSegment(body: list) -> list:
   return truncateAfterBranch(body[starts[0]:], "SkipToEnd")
 
 
-def bodyPredecessors(unrollFactor: int, pgr: int) -> Dict[str, List[str]]:
+def bodyPredecessors(unrollFactor: int, pgr: int, fused: bool = False) -> Dict[str, List[str]]:
   """The regions that can run right before each region.
 
   Mirrors emitMainAndExitLoops: the preloop falls into copy 0 of the main loop;
@@ -112,6 +128,12 @@ def bodyPredecessors(unrollFactor: int, pgr: int) -> Dict[str, List[str]]:
   that is the j-th behind an exit enters the copies with (c + j) % uf == 0 (the
   stage a copy c exit runs j-th is at unroll index (c + j) % uf).  A skip enters
   through the part of the preloop up to its branch (preloopSkipSegments).
+
+  fused: the kernel is a PostLoopStoreInNll one, whose NGLL and NLL each come as a
+  plain arm and a fused-store arm (fusedArmName) behind the same guard.  An arm
+  has the predecessors of its plain twin, and what follows a stage can follow
+  either of its arms, which allows the arm pairs the guard never mixes.  Both
+  arms issue the same loads, so allowing them costs no exactness.
   """
   assert pgr in (1, 2, 3), "the vmcnt predecessor graph models PGR 1 to 3"
   stages = loadFreeStages(pgr)
@@ -120,11 +142,15 @@ def bodyPredecessors(unrollFactor: int, pgr: int) -> Dict[str, List[str]]:
     preds[segment] = []
   for c in range(unrollFactor):
     preds[f"MAINLOOP_C{c}"] = [f"MAINLOOP_C{(c - 1) % unrollFactor}"] + (["PRELOOP"] if c == 0 else [])
-    previous = f"MAINLOOP_C{c}"
+    previous = [f"MAINLOOP_C{c}"]
     for j, stage in enumerate(stages, start=1):
       entry = [preloopEntry(pgr, stage)] if (c + j) % unrollFactor == 0 else []
-      preds[f"{stage}_C{c}"] = [previous] + entry
-      previous = f"{stage}_C{c}"
+      arms = [f"{stage}_C{c}"]
+      if fused and stage in _FUSED_ARM_SUFFIX:
+        arms.append(fusedArmName(stage, c))
+      for arm in arms:
+        preds[arm] = previous + entry
+      previous = arms
   return preds
 
 
@@ -176,10 +202,25 @@ def _isTailOnlyJoin(label, rest: list) -> bool:
   return label.getLabelName() == skipGR and any(_isBranchTo(inst, toTail) for inst in rest)
 
 
+def _isLoadFreeJoin(label, before: list) -> bool:
+  """Whether label is only entered by branches that skip no buffer load.
+
+  Every path through the stretch then issues the same loads, so the walk may
+  count it straight through.  The short branch around a 32-bit conditional branch
+  and the scalar-only address setups of a PostLoopStoreInNll kernel (its preloop
+  guard, the fused store's batch address) are of this kind.
+  """
+  target = label.getLabelName()
+  sources = [i for i, inst in enumerate(before) if _isBranchTo(inst, target)]
+  return bool(sources) and not any(_isVmemLoad(inst) for inst in before[sources[0] + 1:])
+
+
 def _checkStraightLine(name: str, body: list):
   # A label inside a walked stretch is a join point, so a branch may skip loads this module would count.
   for position, inst in enumerate(body):
-    if isinstance(inst, Label) and not _isTailOnlyJoin(inst, body[position + 1:]):
+    if not isinstance(inst, Label):
+      continue
+    if not _isTailOnlyJoin(inst, body[position + 1:]) and not _isLoadFreeJoin(inst, body[:position]):
       raise RuntimeError(f"{name}: a label inside the region, the load count past it is not exact")
 
 
@@ -193,7 +234,7 @@ def _fewestBehindProducers(bodies, predecessors, name, end, pending, fewest, pas
   _checkStraightLine(name, body[:end])
   pending = set(pending)
   for inst in reversed(body[:end]):
-    if not _isBufferLoad(inst):
+    if not _isVmemLoad(inst):
       continue
     hit = pending & _loadWrites(inst)
     if hit:

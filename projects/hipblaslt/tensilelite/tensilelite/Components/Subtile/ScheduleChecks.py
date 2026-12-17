@@ -6,7 +6,7 @@
 from rocisa.code import Label, TextBlock
 from rocisa.instruction import LocalReadInstruction, SNop
 from .InstructionPredicates import (
-    _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _isBarrier, _isBufferLoad, _isBufferStore,
+    _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _isBarrier, _isBufferLoad, _isBufferStore, _isVmemLoad,
     _instructionRegisterSpans, _isComment, _isControlFlow, _isDsRead, _isMfma, _isWaitCnt,
     _issuedCounts, _lgkmCount, _lgkmInFlightAfter, _mayIncrementLgkm, _registerIndex, _registerSpan, _spansOverlap,
     _vmCount,
@@ -455,7 +455,7 @@ def _vgprsTouched(inst, roles=("dst", "src")):
 
 def _aLoadRegisters(inst, aRegisters):
     """The VGPRs a buffer load writes when it fills the direct-to-VGPR operand, else empty."""
-    if not _isBufferLoad(inst):
+    if not _isVmemLoad(inst):
         return frozenset()
     # A buffer load names its destination first; one that fills LDS has none.
     params = inst.getParams()
@@ -495,7 +495,7 @@ def checkDirectToVgprLoadsRetireBeforeUse(bodies, aRegisters):
                         f"'{_codeText(inst)}' while the A load that fills it has not retired")
             if _isMfma(inst) and touched & aRegisters:
                 checked += 1
-            if _isBufferLoad(inst):
+            if _isVmemLoad(inst):
                 inFlight.append(_aLoadRegisters(inst, aRegisters) or None)
     return checked
 
@@ -525,4 +525,34 @@ def checkDirectToVgprReuseGap(bodies, aRegisters, minGap):
                     raise RuntimeError(
                         f"{name}: an A load into v{reg} issues {issued - lastRead[reg]} MFMAs after "
                         f"the last one reading it, below {minGap}")
+    return checked
+
+
+def checkDirectToVgprKeepsLiveA(bodies, aRegisters):
+    """Raise unless no instruction overwrites an A register that an MFMA behind it still reads.
+
+    bodies are (name, module) in run order.  The fused store of a PostLoopStoreInNll
+    kernel takes registers from operand sets it believes dead, and its MFMAs moved
+    behind it still need theirs: a set lent too early is read as the store's data.
+    An A load refills the register, and an instruction that reads the register it
+    writes keeps its value (a K mask).
+
+    Returns the number of A-reading MFMAs checked.
+    """
+    leaves = [(name, inst) for name, body in bodies for _c, inst in _bodyLeaves(body) if not _isComment(inst)]
+    live, checked = set(), 0
+    for name, inst in reversed(leaves):
+        if _isMfma(inst):
+            sources = _vgprsTouched(inst, ("src",)) & aRegisters
+            checked += bool(sources)
+            live |= sources
+            continue
+        filled = _aLoadRegisters(inst, aRegisters)
+        if filled:
+            live -= filled
+            continue
+        clobbered = (_vgprsTouched(inst, ("dst",)) & live) - _vgprsTouched(inst, ("src",))
+        if clobbered:
+            raise RuntimeError(
+                f"{name}: '{_codeText(inst)}' overwrites v{sorted(clobbered)[0]}, an A register a later MFMA reads")
     return checked

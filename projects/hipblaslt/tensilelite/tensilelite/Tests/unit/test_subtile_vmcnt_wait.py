@@ -15,10 +15,10 @@ from types import SimpleNamespace
 import pytest
 
 from rocisa.code import Label, Module
-from rocisa.container import MUBUFModifiers, VOP3PModifiers, sgpr, vgpr
+from rocisa.container import ContinuousRegister, MUBUFModifiers, VOP3PModifiers, sgpr, vgpr
 from rocisa.enum import InstType
 from rocisa.instruction import (
-    BufferLoadB128, BufferStoreB128, MXMFMAInstruction, SCBranchSCC1, SWaitCnt, VMovB32,
+    BufferLoadB128, BufferStoreB128, MXMFMAInstruction, SCBranchSCC1, SCLongBranchScc1, SLoadB32, SWaitCnt, VMovB32,
 )
 
 from test_subtile_unschedulable_kernel import _codegenResult, restoreGlobals  # noqa: F401
@@ -27,10 +27,10 @@ from tensilelite.Components.Subtile.LogicalScheduler import (
     DTV_MIN_MFMA_GAP, LogicalScheduler, UnschedulableKernelError, WaitGRCounts,
 )
 from tensilelite.Components.Subtile.ScheduleChecks import (
-    checkDirectToVgprLoadsRetireBeforeUse, checkDirectToVgprReuseGap,
+    _BodySequence, checkDirectToVgprKeepsLiveA, checkDirectToVgprLoadsRetireBeforeUse, checkDirectToVgprReuseGap,
 )
 from tensilelite.Components.Subtile.SubtileVmcntWait import (
-    MAX_VMCNT, assignExactDtvWaits, bodyPredecessors, flattenBody, isRegionBody, loadFreeStages,
+    MAX_VMCNT, assignExactDtvWaits, bodyPredecessors, flattenBody, fusedArmName, isRegionBody, loadFreeStages,
     preloopSkipSegments, preloopTailSegment, truncateAfterBranch,
 )
 
@@ -235,9 +235,10 @@ def test_pgr3_preloop_skips_end_at_their_own_branch():
 
 @pytest.mark.parametrize("name, accepted", [
     ("PRELOOP", True), ("MAINLOOP_C0", True), ("NGLLFirst_C3", True), ("NGLL_C12", True), ("NLL_C0", True),
+    ("NGLL_C0_INIT", True), ("NLL_C12_FUSED", True),
     ("PRELOOP@NGLLFirst", False), ("NGLLFirst_C", False), ("NGLLFirst", False), ("NGLLFirst_C0_INIT", False),
-    ("NLL_C0_FUSED", False), ("TAILLOOP", False)])
-def test_region_names_include_the_first_ngll_body(name, accepted):
+    ("NLL_C0_INIT", False), ("NGLL_C0_FUSED", False), ("NLL_C_FUSED", False), ("TAILLOOP", False)])
+def test_region_names_include_the_first_ngll_body_and_the_fused_arms(name, accepted):
     assert isRegionBody(name) is accepted
 
 
@@ -294,6 +295,58 @@ def test_the_pgr2_graph_is_what_it_was_before_the_pgr3_model():
 def test_the_prefetch_depth_must_be_modelled():
     with pytest.raises(AssertionError, match="PGR 1 to 3"):
         bodyPredecessors(4, 4)
+
+
+def test_predecessors_of_a_fused_pgr2_loop_give_both_arms_the_predecessors_of_the_plain_one():
+    preds = bodyPredecessors(2, 2, fused=True)
+    assert preds["NGLL_C0_INIT"] == preds["NGLL_C0"] == ["MAINLOOP_C0"]
+    assert preds["NGLL_C1_INIT"] == preds["NGLL_C1"] == ["MAINLOOP_C1", "PRELOOP@NGLL"]
+    # What follows an NGLL can follow either of its arms, and the preloop skip feeds both NLL arms.
+    assert preds["NLL_C0"] == preds["NLL_C0_FUSED"] == ["NGLL_C0", "NGLL_C0_INIT", "PRELOOP@NLL"]
+    assert preds["NLL_C1"] == preds["NLL_C1_FUSED"] == ["NGLL_C1", "NGLL_C1_INIT"]
+    assert preds["MAINLOOP_C0"] == ["MAINLOOP_C1", "PRELOOP"]
+
+
+def test_predecessors_of_a_fused_pgr1_loop_have_only_the_nll_arm():
+    preds = bodyPredecessors(2, 1, fused=True)
+    assert preds["NLL_C0_FUSED"] == preds["NLL_C0"] == ["MAINLOOP_C0"]
+    assert preds["NLL_C1_FUSED"] == preds["NLL_C1"] == ["MAINLOOP_C1", "PRELOOP"]
+    assert not any(name.endswith("_INIT") for name in preds)
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+@pytest.mark.parametrize("unrollFactor", [1, 2, 3, 6])
+def test_a_plain_loop_has_no_fused_arm_and_a_fused_one_only_adds_them(unrollFactor, pgr):
+    plain = bodyPredecessors(unrollFactor, pgr)
+    assert bodyPredecessors(unrollFactor, pgr, fused=False) == plain
+    assert not any(name.endswith(("_INIT", "_FUSED")) for name in plain)
+    fused = bodyPredecessors(unrollFactor, pgr, fused=True)
+    assert all(name in plain or name.endswith(("_INIT", "_FUSED")) for name in fused)
+    for name, befores in plain.items():
+        assert [before for before in fused[name] if not before.endswith("_INIT")] == befores
+
+
+@pytest.mark.parametrize("unrollFactor", [1, 2, 3, 6])
+def test_the_fused_graph_allows_every_run_of_the_runtime_control_flow(unrollFactor):
+    """A wave takes both fused arms or both plain ones; the graph also lets the arms mix, and nothing else."""
+    preds = bodyPredecessors(unrollFactor, 2, fused=True)
+    armed = {"NGLL": "_INIT", "NLL": "_FUSED"}
+    seen = set()
+    for sequence in runtimeSequences(unrollFactor, 2, 3 * unrollFactor + 4):
+        for chain in (sequence, [name + armed[name.split("_")[0]] if name.split("_")[0] in armed else name
+                                 for name in sequence]):
+            for before, after in zip(chain, chain[1:]):
+                seen.add((before, after))
+                assert before in preds[after], (before, after)
+    edges = {(before, name) for name, befores in preds.items() for before in befores}
+    mixed = {(before, after) for before, after in edges - seen
+             if before.startswith("NGLL_C") and after.startswith("NLL_C")}
+    assert edges - seen == mixed
+
+
+def test_the_fused_arm_names():
+    assert fusedArmName("NGLL", 3) == "NGLL_C3_INIT" and fusedArmName("NLL", 0) == "NLL_C0_FUSED"
+    assert isRegionBody(fusedArmName("NGLL", 3)) and isRegionBody(fusedArmName("NLL", 0))
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +417,133 @@ def test_an_ngll_entry_through_the_preloop_is_the_least_of_its_paths():
 def test_a_branch_the_skip_segment_cannot_find_is_refused():
     with pytest.raises(RuntimeError, match="expected one branch"):
         truncateAfterBranch([ldsLoad(), ldsLoad()], "SkipToNLL")
+
+
+# ---------------------------------------------------------------------------
+# The fused arms (PostLoopStoreInNll) on synthetic bodies: one copy, PGR 2.
+# ---------------------------------------------------------------------------
+def biasLoad():
+    return BufferLoadB128(dst=vgpr(100, 4), vaddr=vgpr(2), saddr=sgpr("SrdBias", 4), soffset=0,
+                          mubuf=MUBUFModifiers(offen=True), comment="bias load")
+
+
+def fusedBodies(loopLoads=()):
+    """Plain arms and fused arms of one PGR 2 copy.
+
+    The fused NLL arm is its loop part and a store part, in run order: the store holds a bias load and the
+    MFMA of the second window that the weave moved out of the loop part, behind the last tagged wait.
+    loopLoads are issued in the loop part between the first MFMA and the second wait.
+    """
+    window = [*tileLoads(tile(0, 0)), *tileLoads(tile(0, 1))]
+    nll = [dtvWait(), mfma(tile(0, 0)), *loopLoads, dtvWait(), mfma(tile(0, 1))]
+    loop = Module("NLL_C0_FUSED")
+    for inst in nll[:-1]:
+        loop.add(inst)
+    store = toModule("store", [biasLoad(), mfma(tile(0, 1), acc=76)])
+    fused = flattenBody(_BodySequence("NLL_C0_FUSED", [loop, store]))
+    plain = [dtvWait(), mfma(tile(0, 0)), *loopLoads, dtvWait(), mfma(tile(0, 1))]
+    bodies = {"PRELOOP": [ldsLoad(), *window, *tileLoads(tile(1, 0)), ldsLoad()],
+              "PRELOOP@NLL": [*window, ldsLoad(), ldsLoad(), ldsLoad()],
+              "PRELOOP@NGLL": [ldsLoad(), *window, *tileLoads(tile(1, 0))],
+              "MAINLOOP_C0": [*window, ldsLoad(), ldsLoad()],
+              "NGLL_C0": [ldsLoad()],
+              "NGLL_C0_INIT": [ldsLoad(), VMovB32(dst=vgpr(120), src=0, comment="coord")],
+              "NLL_C0": plain,
+              "NLL_C0_FUSED": fused}
+    return bodies
+
+
+FUSED_PATHS = [["MAINLOOP_C0", "NGLL_C0", "NLL_C0"], ["MAINLOOP_C0", "NGLL_C0_INIT", "NLL_C0_FUSED"],
+               ["PRELOOP@NLL", "NLL_C0"], ["PRELOOP@NLL", "NLL_C0_FUSED"],
+               ["PRELOOP@NGLL", "NGLL_C0", "NLL_C0"], ["PRELOOP@NGLL", "NGLL_C0_INIT", "NLL_C0_FUSED"]]
+
+
+def test_the_waits_of_both_fused_arms_agree_with_the_counter_model_on_every_run():
+    bodies = fusedBodies()
+    resolve(bodies, bodyPredecessors(1, 2, fused=True), THREE_SETS, resolved=["NLL_C0", "NLL_C0_FUSED"])
+    expected = modelCounts(bodies, FUSED_PATHS)
+    assert len(expected) == 4
+    for (name, index), count in expected.items():
+        assert bodies[name][index].vlcnt == count, (name, index)
+    # Both arms issue the same loads, so they wait alike; the second wait is the nonzero one.
+    plain = [inst.vlcnt for inst in bodies["NLL_C0"] if isinstance(inst, SWaitCntEx)]
+    fused = [inst.vlcnt for inst in bodies["NLL_C0_FUSED"] if isinstance(inst, SWaitCntEx)]
+    assert plain == fused and plain[1] > 0
+
+
+def test_a_load_of_the_fused_arm_between_the_producer_and_the_wait_is_counted_and_one_after_the_wait_is_not():
+    without, withLoad = fusedBodies(), fusedBodies(loopLoads=[biasLoad()])
+    for bodies in (without, withLoad):
+        resolve(bodies, bodyPredecessors(1, 2, fused=True), THREE_SETS, resolved=["NLL_C0_FUSED"])
+    waits = lambda bodies: [inst.vlcnt for inst in bodies["NLL_C0_FUSED"] if isinstance(inst, SWaitCntEx)]
+    # The bias load of the store part runs behind the last wait in both bodies; the one in the loop part is behind
+    # the first wait and ahead of the second.
+    assert waits(withLoad)[0] == waits(without)[0]
+    assert waits(withLoad)[1] == waits(without)[1] + 1
+
+
+def test_the_weave_moved_mfma_in_the_store_part_is_covered_by_the_last_wait_of_the_loop_part():
+    bodies = fusedBodies()
+    resolve(bodies, bodyPredecessors(1, 2, fused=True), THREE_SETS, resolved=["NLL_C0_FUSED"])
+    body = bodies["NLL_C0_FUSED"]
+    last = max(i for i, inst in enumerate(body) if isinstance(inst, SWaitCntEx))
+    assert [type(inst).__name__ for inst in body[last + 1:]] == ["BufferLoadB128", "MXMFMAInstruction"]
+    # The check of the fused run sees the retiring wait ahead of the moved MFMA, and the bias load is no A load.
+    run = [(name, toModule(name, bodies[name])) for name in ("MAINLOOP_C0", "NGLL_C0_INIT", "NLL_C0_FUSED")]
+    assert checkDirectToVgprLoadsRetireBeforeUse(run, THREE_SETS) == 2
+
+
+def test_a_fused_arm_with_a_moved_mfma_and_no_wait_ahead_of_it_is_an_error():
+    body = flattenBody(_BodySequence("NLL_C0_FUSED", [toModule("store", [mfma(tile(0, 1))])]))
+    with pytest.raises(RuntimeError, match="no direct-to-vgpr wait ahead"):
+        assignExactDtvWaits({"NLL_C0_FUSED": body}, bodyPredecessors(1, 1, fused=True), THREE_SETS,
+                            resolved=["NLL_C0_FUSED"])
+
+
+# ---------------------------------------------------------------------------
+# A store that takes registers from the A sets it believes dead.
+# ---------------------------------------------------------------------------
+def storeTemp(first, comment="store temp"):
+    return VMovB32(dst=vgpr(first), src=0, comment=comment)
+
+
+def test_a_store_temp_in_an_a_set_a_later_mfma_reads_is_refused():
+    broken = [aLoad(tile(0, 1)), aLoad(tile(0, 1) + 4), dtvWait(0), storeTemp(tile(0, 1) + 2), mfma(tile(0, 1))]
+    with pytest.raises(RuntimeError, match=f"overwrites v{tile(0, 1) + 2}, an A register a later MFMA reads"):
+        checkDirectToVgprKeepsLiveA(runOrder(broken), A_REGISTERS)
+
+
+def test_a_store_temp_in_a_dead_set_is_allowed_and_so_is_one_after_the_last_read():
+    lent = [mfma(tile(0, 0)), storeTemp(tile(1, 0)), storeTemp(tile(0, 0)), mfma(tile(0, 1))]
+    assert checkDirectToVgprKeepsLiveA(runOrder(lent), A_REGISTERS) == 2
+
+
+def test_a_store_temp_that_the_next_a_load_refills_before_the_read_is_allowed():
+    body = [storeTemp(tile(0, 0)), aLoad(tile(0, 0)), aLoad(tile(0, 0) + 4), dtvWait(0), mfma(tile(0, 0))]
+    assert checkDirectToVgprKeepsLiveA(runOrder(body), A_REGISTERS) == 1
+
+
+def test_an_instruction_that_updates_an_a_register_in_place_keeps_its_value():
+    inPlace = VMovB32(dst=vgpr(tile(0, 0)), src=vgpr(tile(0, 0)), comment="mask")
+    assert checkDirectToVgprKeepsLiveA(runOrder([aLoad(tile(0, 0)), dtvWait(0), inPlace, mfma(tile(0, 0))]),
+                                       A_REGISTERS) == 1
+
+
+def test_the_live_check_walks_across_bodies_and_counts_only_the_mfmas_that_read_a():
+    loopPart, storePart = [mfma(tile(0, 0)), mfma(tile(1, 0))], [storeTemp(tile(1, 0))]
+    assert checkDirectToVgprKeepsLiveA(runOrder(loopPart, storePart), A_REGISTERS) == 2
+    with pytest.raises(RuntimeError, match="body0"):
+        checkDirectToVgprKeepsLiveA(runOrder(storePart, loopPart), A_REGISTERS)
+    assert checkDirectToVgprKeepsLiveA(runOrder([ldsLoad(), plainWait(0)]), A_REGISTERS) == 0
+
+
+def test_a_store_temp_in_a_set_whose_load_is_still_in_flight_is_refused_by_the_retire_check():
+    # The lent set of the negative control: a store takes a set the next tile's load is filling.
+    lent = [aLoad(tile(1, 0)), storeTemp(tile(1, 0))]
+    with pytest.raises(RuntimeError, match=f"v{tile(1, 0)} is used"):
+        checkDirectToVgprLoadsRetireBeforeUse(runOrder(lent), A_REGISTERS)
+    assert checkDirectToVgprLoadsRetireBeforeUse(runOrder([aLoad(tile(1, 0)), dtvWait(0), storeTemp(tile(1, 0))]),
+                                                 A_REGISTERS) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -624,6 +804,61 @@ def test_a_label_inside_a_region_is_an_error():
         resolve(bodies, {"MAINLOOP_C0": []})
 
 
+def kernargLoad():
+    return SLoadB32(dst=sgpr(78), base=sgpr("KernArgAddress", 2), soffset=0x78, comment="kernarg")
+
+
+def test_a_scalar_load_between_the_producer_and_the_wait_is_not_counted():
+    # s_load is counted by lgkmcnt: counting it as a load behind the producer would let the wait pass too early.
+    body = [*tileLoads(tile(0, 0)), ldsLoad(), kernargLoad(), kernargLoad(), dtvWait(), mfma(tile(0, 0))]
+    resolve({"MAINLOOP_C0": body}, {"MAINLOOP_C0": []})
+    assert body[-2].vlcnt == 1
+
+
+def test_the_retire_check_does_not_count_a_scalar_load_as_a_vmem_op_in_flight():
+    # vmcnt(1) leaves only the B load behind the tile in flight; a counted s_load would keep the tile's load there.
+    body = [*tileLoads(tile(0, 0)), ldsLoad(), kernargLoad(), dtvWait(1), mfma(tile(0, 0))]
+    assert checkDirectToVgprLoadsRetireBeforeUse(runOrder(body), A_REGISTERS) == 1
+
+
+def joinBranch():
+    return SCBranchSCC1(labelName=Label("join", "").getLabelName(), comment="skip")
+
+
+def test_a_label_that_only_a_branch_over_load_free_code_enters_is_walked_through():
+    body = [*tileLoads(tile(0, 0)), ldsLoad(), joinBranch(), VMovB32(dst=vgpr(120), src=0, comment="valu"),
+            Label("join", ""), dtvWait(), mfma(tile(0, 0))]
+    resolve({"MAINLOOP_C0": body}, {"MAINLOOP_C0": []})
+    assert body[-2].vlcnt == 1
+
+
+def test_a_label_that_a_branch_over_a_load_enters_is_an_error():
+    body = [*tileLoads(tile(0, 0)), joinBranch(), ldsLoad(), Label("join", ""), dtvWait(), mfma(tile(0, 0))]
+    with pytest.raises(RuntimeError, match="label inside the region"):
+        resolve({"MAINLOOP_C0": body}, {"MAINLOOP_C0": []})
+
+
+def longBranchTo(name):
+    """The 32-bit conditional branch a PostLoopStoreInNll preloop uses, as its instructions."""
+    branch = SCLongBranchScc1(Label(name, ""), ContinuousRegister(4, 3), f"NoBranch_{name}", f"Positive_{name}", 1,
+                              "skip")
+    return list(branch.flatitems())
+
+
+def test_a_32_bit_branch_ends_the_skip_segment_at_its_s_setpc():
+    body = [*preloop(), *longBranchTo("SkipToNLL"), ldsLoad()]
+    segment = truncateAfterBranch(body, "SkipToNLL")
+    assert segment == body[:-2]
+    assert type(segment[-1]).__name__ == "SSetPCB64" and not [inst for inst in segment if isinstance(inst, Label)]
+
+
+def test_a_skipped_32_bit_branch_does_not_stop_the_walk_through_the_preloop():
+    bodies = {"PRELOOP": [*tileLoads(tile(0, 0)), *longBranchTo("SkipToNLL"), ldsLoad(), ldsLoad()],
+              "NLL_C0": [dtvWait(), mfma(tile(0, 0))]}
+    resolve(bodies, {"PRELOOP": [], "NLL_C0": ["PRELOOP"]}, resolved=["NLL_C0"])
+    assert bodies["NLL_C0"][0].vlcnt == 2
+
+
 def test_a_named_vgpr_as_the_mfma_source_is_an_error_not_no_hazard():
     named = MXMFMAInstruction(
         instType=InstType.INST_F8, accType=InstType.INST_F32, variant=[16, 16, 128, 1],
@@ -651,8 +886,9 @@ def test_flatten_body_walks_nested_modules_in_order():
 # ---------------------------------------------------------------------------
 # The region walk of the scheduler.
 # ---------------------------------------------------------------------------
-def fakeScheduler(unroll, pgr, labels):
-    fake = SimpleNamespace(unroll_factor=unroll, config=SimpleNamespace(pgr=pgr), _regionLabels=set(labels))
+def fakeScheduler(unroll, pgr, labels, fusedArms=None):
+    fake = SimpleNamespace(unroll_factor=unroll, config=SimpleNamespace(pgr=pgr), _regionLabels=set(labels),
+                           _fusedExitArms=fusedArms or {})
     fake._dtvRegions = lambda module: LogicalScheduler._dtvRegions(fake, module)
     fake._dtvRequiredRegions = lambda: LogicalScheduler._dtvRequiredRegions(fake)
     return fake
@@ -723,6 +959,57 @@ def test_the_required_regions_of_pgr3_name_both_ngll_bodies():
     required = LogicalScheduler._dtvRequiredRegions(fakeScheduler(4, 3, []))
     assert required[0] == "PRELOOP" and len(required) == 1 + 4 * 4
     assert all(f"{kind}_C{c}" in required for kind in ("MAINLOOP", "NGLLFirst", "NGLL", "NLL") for c in range(4))
+
+
+def fusedFake(unroll, pgr, names):
+    """A scheduler whose every exit copy has fused arms, the NLL one a loop part and a store part."""
+    arms = {}
+    for c in range(unroll):
+        if pgr >= 2:
+            arms[fusedArmName("NGLL", c)] = [toModule("woven", [dtvWait(), mfma(tile(0, 0))])]
+        arms[fusedArmName("NLL", c)] = [toModule("woven", [dtvWait(), mfma(tile(0, 0))]), toModule("store", [biasLoad()])]
+    return fakeScheduler(unroll, pgr, names, arms)
+
+
+def test_the_fused_arms_are_resolved_regions_whose_body_is_the_loop_part_and_the_store():
+    names = ["PRELOOP", "MAINLOOP_C0", "NGLL_C0", "NLL_C0"]
+    fake = fusedFake(1, 2, names)
+    module = toModule("all", [toModule(name, [mfma(tile(0, 0))]) for name in names])
+    bodies = LogicalScheduler._dtvBodies(fake, module)
+    assert {"NGLL_C0_INIT", "NLL_C0_FUSED"} <= bodies.keys()
+    assert [type(inst).__name__ for inst in flattenBody(bodies["NLL_C0_FUSED"])] == [
+        "SWaitCntEx", "MXMFMAInstruction", "BufferLoadB128"]
+
+
+def test_a_missing_fused_arm_of_a_fused_kernel_is_refused():
+    names = ["PRELOOP", "MAINLOOP_C0", "MAINLOOP_C1", "NGLL_C0", "NGLL_C1", "NLL_C0", "NLL_C1"]
+    fake = fusedFake(2, 2, names)
+    del fake._fusedExitArms["NLL_C1_FUSED"]
+    module = toModule("all", [toModule(name, [mfma(tile(0, 0))]) for name in names])
+    with pytest.raises(RuntimeError, match=r"expect the regions \['NLL_C1_FUSED'\]"):
+        LogicalScheduler._dtvBodies(fake, module)
+
+
+def test_the_required_regions_of_a_fused_kernel_add_the_arms_of_each_stage_that_has_them():
+    assert LogicalScheduler._dtvRequiredRegions(fusedFake(2, 1, [])) == [
+        "PRELOOP", "MAINLOOP_C0", "MAINLOOP_C1", "NLL_C0", "NLL_C1", "NLL_C0_FUSED", "NLL_C1_FUSED"]
+    required = LogicalScheduler._dtvRequiredRegions(fusedFake(2, 2, []))
+    assert required[-4:] == ["NGLL_C0_INIT", "NGLL_C1_INIT", "NLL_C0_FUSED", "NLL_C1_FUSED"]
+
+
+def test_paths_of_a_fused_pgr2_loop_run_the_arms_in_pairs():
+    names = ["PRELOOP", "PRELOOP@NLL", "PRELOOP@NGLL", "MAINLOOP_C0", "NGLL_C0", "NLL_C0", "NGLL_C0_INIT",
+             "NLL_C0_FUSED"]
+    fake = fusedFake(1, 2, names)
+    paths = [[name for name, _ in path] for path in
+             LogicalScheduler._dtvPaths(fake, {name: object() for name in names})]
+    assert ["MAINLOOP_C0"] * 3 + ["NGLL_C0", "NLL_C0"] in paths
+    assert ["MAINLOOP_C0"] * 3 + ["NGLL_C0_INIT", "NLL_C0_FUSED"] in paths
+    assert ["PRELOOP@NGLL", "NGLL_C0_INIT", "NLL_C0_FUSED"] in paths
+    assert ["PRELOOP@NLL", "NLL_C0_FUSED"] in paths and ["PRELOOP@NLL", "NLL_C0"] in paths
+    # The two guards are one test, so an INIT arm is never followed by the plain NLL.
+    assert not any("NGLL_C0_INIT" in path and path[-1] == "NLL_C0" for path in paths)
+    assert not any("NGLL_C0" in path and path[-1] == "NLL_C0_FUSED" for path in paths)
 
 
 def test_a_tagged_wait_outside_the_resolved_regions_is_refused():
@@ -1094,7 +1381,9 @@ def loopCopies(src):
     copies, current = [], []
     for line in lines[begin + 1:end + 1]:
         current.append(line)
-        if line.startswith(("s_cbranch_scc1 label_ExitC", "s_cbranch_scc0 label_LoopBeginL")):
+        # A PostLoopStoreInNll kernel leaves through the s_setpc_b64 of a 32-bit branch instead of the short one.
+        if line.startswith(("s_cbranch_scc1 label_ExitC", "s_cbranch_scc0 label_LoopBeginL")) or (
+                line.startswith("s_setpc_b64") and "branch to label_ExitC" in line):
             copies.append(parseEvents(current))
             current = []
     return copies
@@ -1126,8 +1415,9 @@ def test_generated_kernel_counts_its_a_waits_and_never_drains_in_the_loop(restor
     params = dict(_PARAMS, PrefetchGlobalRead=pgr, GlobalSplitUAlgorithm=algorithm)
     result = _codegenResult(_MI, [32, 4, 1], problemType, params)
     assert result.err == 0
-    # The fused store arms are not modelled, so the kernel keeps its plain epilogue under every algorithm.
-    assert "FUSED" not in result.src and "_INIT start" not in result.src
+    # Only SingleBuffer at PGR 2 fuses the store; the fused arms of that kernel are in the tests below.
+    fuses = pgr == 2 and algorithm == "SingleBuffer"
+    assert ("NLL_C0_FUSED start" in result.src) == ("NGLL_C0_INIT start" in result.src) == fuses
     copies = loopCopies(result.src)
     # The PGR 2 loop unrolls to six copies and the PGR 3 loop to four, each with both NGLL bodies behind an exit.
     assert len(copies) == {1: 2, 2: 6, 3: 4}[pgr]
@@ -1150,3 +1440,98 @@ def test_generated_kernel_counts_its_a_waits_and_never_drains_in_the_loop(restor
     for copy in copies:
         assert sum(1 for event in copy if event[0] == "wait" and event[2]) == 2
         assert sum(1 for event in copy if event[0] == "mfma") == 8
+
+
+# ---------------------------------------------------------------------------
+# The fused arms of real PostLoopStoreInNll kernels.
+# ---------------------------------------------------------------------------
+def regionLines(src, first, last):
+    """The asm lines from the line holding first up to (not including) the next line holding last."""
+    lines = src.splitlines()
+    begin = next(i for i, line in enumerate(lines) if first in line)
+    end = next(i for i in range(begin + 1, len(lines)) if last in lines[i])
+    return lines[begin:end]
+
+
+@pytest.fixture
+def fusedRun(monkeypatch):
+    """Records the paths of _dtvPaths and the paths the retire check ran on."""
+    record = {"paths": [], "retired": [], "tail": []}
+    realPaths, realResolve = LogicalScheduler._dtvPaths, LogicalScheduler._resolveAndCheckDtvWaits
+
+    def paths(self, bodies):
+        found = realPaths(self, bodies)
+        record["paths"] = [[name for name, _ in path] for path in found]
+        return found
+
+    def resolveAndCheck(self, module):
+        realResolve(self, module)
+        record["tail"] = [[name for name, _ in path] for path in self._dtvTailEntryPaths]
+        record["arms"] = {label: flattenBody(_BodySequence(label, modules))
+                          for label, modules in self._fusedExitArms.items()}
+
+    from tensilelite.Components.Subtile import ScheduleChecks
+    realRetire = ScheduleChecks.checkDirectToVgprLoadsRetireBeforeUse
+
+    def retire(bodies, aRegisters):
+        record["retired"].append([name for name, _ in bodies])
+        return realRetire(bodies, aRegisters)
+
+    monkeypatch.setattr(LogicalScheduler, "_dtvPaths", paths)
+    monkeypatch.setattr(LogicalScheduler, "_resolveAndCheckDtvWaits", resolveAndCheck)
+    monkeypatch.setattr(ScheduleChecks, "checkDirectToVgprLoadsRetireBeforeUse", retire)
+    return record
+
+
+@pytest.mark.parametrize("hasTail", [False, True], ids=["no-tail", "tail"])
+@pytest.mark.parametrize("plr", [1, 2])
+@pytest.mark.parametrize("scaleFree", [None, 32], ids=["scale-1001", "scale-1020"])
+def test_generated_fused_kernel_counts_the_waits_of_its_arms_and_checks_their_paths(
+        restoreGlobals, fusedRun, scaleFree, plr, hasTail):
+    problemType = {"SwizzleTensorA": True}
+    if scaleFree:
+        problemType["MXBlockFreeA"] = scaleFree
+    params = dict(_PARAMS, PrefetchGlobalRead=2, PrefetchLocalRead=plr, GlobalSplitUAlgorithm="SingleBuffer",
+                  PostLoopStoreInNll=True, AssertSummationElementMultiple=128 if hasTail else 256)
+    result = _codegenResult(_MI, [32, 4, 1], problemType, params)
+    assert result.err == 0 and "_PLSIN1_" in result.src
+    uf = 6
+    # Both arms of every exit copy are emitted and none is left with the placeholder count of its tagged wait.
+    for c in range(uf):
+        assert f"NGLL_C{c}_INIT start" in result.src and f"NLL_C{c}_FUSED start" in result.src
+        assert fusedRun["arms"][f"NGLL_C{c}_INIT"] and fusedRun["arms"][f"NLL_C{c}_FUSED"]
+    assert "counted once scheduled" not in result.src
+    tagged = [inst for body in fusedRun["arms"].values() for inst in body if isinstance(inst, SWaitCntEx) and inst.isDtvA]
+    assert len(tagged) == 2 * 2 * uf and all("loads may stay in flight" in inst.comment for inst in tagged)
+    # The arms run in pairs, and the retire check saw every pair after the loop.
+    for c in range(uf):
+        pair = [fusedArmName("NGLL", c), fusedArmName("NLL", c)]
+        assert any(path[-2:] == pair for path in fusedRun["paths"])
+        assert any(path[-2:] == pair for path in fusedRun["retired"])
+    # The fused arm is no-tail: only a plain NLL enters the tail.
+    assert bool(fusedRun["tail"]) is hasTail
+    assert all(re.fullmatch(r"NLL_C\d+", path[-1]) or path[-1] == "PRELOOP@TAIL" for path in fusedRun["tail"])
+
+
+@pytest.mark.parametrize("scaleFree", [None, 32], ids=["scale-1001", "scale-1020"])
+def test_generated_fused_arms_wait_as_the_counter_model_does_on_the_asm(restoreGlobals, scaleFree):
+    problemType = {"SwizzleTensorA": True}
+    if scaleFree:
+        problemType["MXBlockFreeA"] = scaleFree
+    params = dict(_PARAMS, PrefetchGlobalRead=2, GlobalSplitUAlgorithm="SingleBuffer", PostLoopStoreInNll=True)
+    result = _codegenResult(_MI, [32, 4, 1], problemType, params)
+    assert result.err == 0
+    copies = loopCopies(result.src)
+    steady = [event for copy in copies * 2 for event in copy]
+    checked = 0
+    # Exits from the copies no preloop skip enters: the loop is the only way in, so the model needs no other path.
+    for c in range(len(copies) - 2):
+        init = parseEvents(regionLines(result.src, f"NGLL_C{c}_INIT start", f"NGLL_C{c}_INIT end"))
+        fused = parseEvents(regionLines(result.src, f"NLL_C{c}_FUSED start", f"label_NLL_C{c}_PlainNLL:"))
+        events = steady + [event for copy in copies[:c + 1] for event in copy] + init + fused
+        for at in range(len(events) - len(init) - len(fused), len(events)):
+            if events[at][0] != "wait" or not events[at][2]:
+                continue
+            assert events[at][1] == modelWaitCount(events, at), (c, at)
+            checked += 1
+    assert checked == 2 * 2 * (len(copies) - 2)

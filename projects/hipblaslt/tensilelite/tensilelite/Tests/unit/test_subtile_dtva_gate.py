@@ -399,14 +399,60 @@ def test_deeper_local_read_solution_is_valid(gp_gfx950, gfx950_iim, assembler, c
     assert not sol["DirectToLdsA"]
 
 
-@pytest.mark.parametrize("algorithm", ["MultipleBuffer", "SingleBuffer", "AtomicDest"])
-@pytest.mark.parametrize("pgr", [1, 2, 3])
-def test_direct_to_vgpr_a_never_fuses_the_store(gp_gfx950, gfx950_iim, assembler, capsys, pgr, algorithm):
-    # The fused NGLL/NLL arms are not modelled by the DirectToVgprA vmcnt resolver.
-    sol, out = _solve(gfx950_iim, assembler, capsys, PrefetchGlobalRead=pgr, GlobalSplitUAlgorithm=algorithm,
-                      AssertFree0ElementMultiple=16)
+_FUSED_STORE = "PostLoopStoreInNll resolved False (this kernel already has the fused store)"
+
+
+@pytest.mark.parametrize("algorithm, pgr, fuses", [
+    ("SingleBuffer", 1, False), ("SingleBuffer", 2, True), ("SingleBuffer", 3, False),
+    ("AtomicDest", 1, False), ("AtomicDest", 2, True), ("AtomicDest", 3, False),
+    # MultipleBuffer accumulates through a workspace, which the paired store cannot do.
+    ("MultipleBuffer", 1, False), ("MultipleBuffer", 2, False), ("MultipleBuffer", 3, False),
+])
+def test_direct_to_vgpr_a_fuses_the_store_where_the_other_subtile_kernels_do(
+        gp_gfx950, gfx950_iim, assembler, capsys, pgr, algorithm, fuses):
+    # The fused store is structurally off at PGR 3, and held off MX fp8 at PGR 1; DirectToVgprA adds no hold.
+    kwargs = dict(PrefetchGlobalRead=pgr, GlobalSplitUAlgorithm=algorithm, AssertFree0ElementMultiple=16)
+    sol, out = _solve(gfx950_iim, assembler, capsys, **kwargs)
+    assert sol["Valid"], out
+    assert sol["PostLoopStoreInNll"] is fuses
+    plain, out = _solve(gfx950_iim, assembler, capsys, DirectToVgprA=False, **kwargs)
+    assert plain["Valid"], out
+    assert plain["PostLoopStoreInNll"] is fuses
+
+
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+@pytest.mark.parametrize("hasTail", [False, True], ids=["no-tail", "tail"])
+def test_the_fused_store_is_kept_with_and_without_a_k_tail(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, hasTail):
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, PrefetchGlobalRead=2,
+                      GlobalSplitUAlgorithm="SingleBuffer", AssertFree0ElementMultiple=16,
+                      AssertSummationElementMultiple=128 if hasTail else 256)
+    assert sol["Valid"], out
+    assert sol["PostLoopStoreInNll"] is True
+    assert sol["NoTailLoop"] is not hasTail
+
+
+def test_asking_for_no_fused_store_is_honored(gp_gfx950, gfx950_iim, assembler, capsys):
+    sol, out = _solve(gfx950_iim, assembler, capsys, PrefetchGlobalRead=2, GlobalSplitUAlgorithm="SingleBuffer",
+                      AssertFree0ElementMultiple=16, PostLoopStoreInNll=False)
     assert sol["Valid"], out
     assert sol["PostLoopStoreInNll"] is False
+
+
+@pytest.mark.parametrize("plsin", [True, False], ids=["fused", "not-fused"])
+def test_direct_store_epilogue_composes_with_direct_to_vgpr_a_as_it_does_without_it(
+        gp_gfx950, gfx950_iim, assembler, capsys, plsin):
+    # PostLoopStoreInNll is resolved before DirectStoreEpilogue is judged, so a fused kernel refuses the direct
+    # store for that reason and an unfused one is judged on the same limits as a kernel that loads A through LDS.
+    kwargs = dict(PrefetchGlobalRead=2, GlobalSplitUAlgorithm="SingleBuffer", AssertFree0ElementMultiple=16,
+                  PostLoopStoreInNll=plsin)
+    dtva, out = _solve(gfx950_iim, assembler, capsys, **kwargs)
+    assert dtva["Valid"], out
+    plain, out = _solve(gfx950_iim, assembler, capsys, DirectToVgprA=False, **kwargs)
+    assert plain["Valid"], out
+    assert dtva["PostLoopStoreInNll"] is plain["PostLoopStoreInNll"] is plsin
+    unmet = Solution.directStoreEpilogueUnmet(dtva)
+    assert unmet == Solution.directStoreEpilogueUnmet(plain)
+    assert (_FUSED_STORE in unmet) is plsin
 
 
 @pytest.mark.parametrize("algorithm", ["SingleBuffer", "AtomicDest"])

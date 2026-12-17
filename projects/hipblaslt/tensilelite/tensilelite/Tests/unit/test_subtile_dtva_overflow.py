@@ -69,6 +69,22 @@ def test_a_plsin_kernel_keeps_its_own_message(vgprs, sgprs, msg):
 
 
 @pytest.mark.parametrize("vgprs, sgprs, msg", OVERFLOWS)
+def test_a_fused_store_direct_to_vgpr_a_kernel_is_held_to_the_direct_to_vgpr_a_rule(vgprs, sgprs, msg):
+    # Both rules are on for it; the DirectToVgprA one names it first, so the message is the same as unfused.
+    with pytest.raises(RuntimeError, match=msg):
+        _dtvaWriter(True, postLoopStoreInNll=True).exitOnPostLoopStoreInNllRegisterOverflow(vgprs, sgprs)
+
+
+@pytest.mark.parametrize("errorTolerant", [False, True])
+def test_a_fused_store_direct_to_vgpr_a_kernel_with_deep_local_reads_is_dropped_like_its_unfused_twin(errorTolerant):
+    # PrefetchLocalRead 2+: plsinDropsOnRegisterOverflow, so neither rule exits and the overflow takes the drop path.
+    kernel = {"UseSubtileImpl": True, "DirectToVgprA": True, "PrefetchLocalRead": 2}
+    kw = _dtvaWriter(errorTolerant, dtva=dtvaExitsOnRegisterOverflow(kernel), postLoopStoreInNll=True)
+    kw.states.plsinDropsOnRegisterOverflow = True
+    kw.exitOnPostLoopStoreInNllRegisterOverflow(MAX_VGPR + 1, MAX_SGPR + 1)
+
+
+@pytest.mark.parametrize("vgprs, sgprs, msg", OVERFLOWS)
 def test_get_source_file_string(vgprs, sgprs, msg):
     def initKernel(kw):
         return lambda kernel, tPA, tPB: kw.exitOnPostLoopStoreInNllRegisterOverflow(vgprs, sgprs)

@@ -3481,12 +3481,6 @@ class Solution(collections.abc.Mapping):
       if structuralFail or registerFail or resultFail:
         state["PostLoopStoreInNll"] = False
 
-    # The fused arms (NGLL _INIT, NLL _FUSED and their plain twins) are not modelled by the
-    # DirectToVgprA vmcnt resolver, so a DirectToVgprA subtile kernel keeps the plain epilogue.
-    # A later milestone may lift this.
-    if state.get("UseSubtileImpl") and state.get("DirectToVgprA"):
-      state["PostLoopStoreInNll"] = False
-
     # PLSIN fuses the D store into the No-Load Loop, so it needs a structural NLL
     # (PGR >= 1). Defensive re-check.
     if state["PostLoopStoreInNll"] and state["PrefetchGlobalRead"] < 1:
