@@ -985,8 +985,12 @@ namespace TensileLite
                         if((problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A)
                            || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
                         {
-                            numAllocatedElements = detail::swizzledTensorNumAllocatedElements(
-                                problem.tensors()[i], /*padTo64Bytes=*/true);
+                            //TODO: support more swizzle types,
+                            //      currently, if A then it means MiM = 16, if B then it means MiN = 16
+                            size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
+                            detail::calculateKforSwizzling(dataType, MiK, MiKv, PackK);
+                            numAllocatedElements = detail::getSwizzledTensorNumAllocatedElements(
+                                problem.tensors()[i], MiM_N, MiK, PackK, /*padTo64Bytes=*/true);
                         }
                         if (i == ContractionProblemGemm::TENSOR::MXSA && problem.mxBlockA() != 0)
                         {
@@ -1642,9 +1646,13 @@ namespace TensileLite
                     if((problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A)
                        || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
                     {
+                        //TODO: support more swizzle types,
+                        //      currently, if A then it means MiM = 16, if B then it means MiN = 16
+                        size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
+                        detail::calculateKforSwizzling(problem.tensors()[i].dataType(), MiK, MiKv, PackK);
                         padding = pUnit.maxElements
-                                  - detail::swizzledTensorNumAllocatedElements(
-                                      problem.tensors()[i], /*padTo64Bytes=*/true);
+                                  - detail::getSwizzledTensorNumAllocatedElements(
+                                      problem.tensors()[i], MiM_N, MiK, PackK, /*padTo64Bytes=*/true);
                     }
                 }
                 padding = multiplyElementSize(
@@ -3013,9 +3021,11 @@ namespace TensileLite
                || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
             {
                 // Same swizzle shape as the allocation in the constructor.
+                size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
+                detail::calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
                 elements = std::max(elements,
-                                    detail::swizzledTensorNumAllocatedElements(
-                                        desc, /*padTo64Bytes=*/true));
+                                    detail::getSwizzledTensorNumAllocatedElements(
+                                        desc, MiM_N, MiK, PackK, /*padTo64Bytes=*/true));
             }
             return std::min(elements, p.maxElements);
         }
@@ -3091,9 +3101,13 @@ namespace TensileLite
                         if(problem.swizzleTensorA() && i == ContractionProblemGemm::TENSOR::A
                            || (problem.swizzleTensorB() && i == ContractionProblemGemm::TENSOR::B))
                         {
+                            //TODO: support more swizzle types,
+                            //      currently, if A then it means MiM = 16, if B then it means MiN = 16
+                            size_t MiM_N = 16, MiK = 0, MiKv = 0, PackK = 0;
+                            detail::calculateKforSwizzling(desc.dataType(), MiK, MiKv, PackK);
                             swizzlePadding
-                                = detail::swizzledTensorNumAllocatedElements(
-                                      desc, /*padTo64Bytes=*/true)
+                                = detail::getSwizzledTensorNumAllocatedElements(
+                                      desc, MiM_N, MiK, PackK, /*padTo64Bytes=*/true)
                                   - desc.totalAllocatedElements();
                         }
 
