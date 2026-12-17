@@ -340,6 +340,10 @@ INSTANTIATE_TEST_SUITE_P(daily_lapack,
                          SYEVDX_INPLACE,
                          Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
 
+INSTANTIATE_TEST_SUITE_P(daily_lapack_degenerate,
+                         SYEVDX_INPLACE,
+                         Combine(ValuesIn(degenerate_size_range), ValuesIn(degenerate_op_range)));
+
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          SYEVDX_INPLACE,
                          Combine(ValuesIn(size_range), ValuesIn(op_range)));
@@ -347,6 +351,10 @@ INSTANTIATE_TEST_SUITE_P(checkin_lapack,
 INSTANTIATE_TEST_SUITE_P(daily_lapack,
                          HEEVDX_INPLACE,
                          Combine(ValuesIn(large_size_range), ValuesIn(op_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack_degenerate,
+                         HEEVDX_INPLACE,
+                         Combine(ValuesIn(degenerate_size_range), ValuesIn(degenerate_op_range)));
 
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          HEEVDX_INPLACE,

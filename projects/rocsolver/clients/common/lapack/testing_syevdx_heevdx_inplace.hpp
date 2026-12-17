@@ -179,37 +179,96 @@ void syevdx_heevdx_inplace_initData(const rocblas_handle handle,
                                     const rocblas_int bc,
                                     Th& hA,
                                     std::vector<T>& A,
-                                    bool test = true)
+                                    bool test = true,
+                                    const bool singular = false,
+                                    const rocblas_int iu = 0)
 {
+    using S = decltype(std::real(T{}));
+
     if(CPU)
     {
         rocblas_init<T>(hA, true);
 
-        // construct well conditioned matrix A such that all eigenvalues are in (-20, 20)
-        for(rocblas_int b = 0; b < bc; ++b)
+        if(!singular)
         {
-            for(rocblas_int i = 0; i < n; i++)
+            // construct well conditioned matrix A such that all eigenvalues are in (-20, 20)
+            for(rocblas_int b = 0; b < bc; ++b)
             {
-                for(rocblas_int j = i; j < n; j++)
+                for(rocblas_int i = 0; i < n; i++)
                 {
-                    if(i == j)
-                        hA[b][i + j * lda] = std::real(hA[b][i + j * lda]) + 10;
-                    else
+                    for(rocblas_int j = i; j < n; j++)
                     {
-                        if(j == i + 1)
-                        {
-                            hA[b][i + j * lda] = (hA[b][i + j * lda] - 5) / 10;
-                            hA[b][j + i * lda] = sconj(hA[b][i + j * lda]);
-                        }
+                        if(i == j)
+                            hA[b][i + j * lda] = std::real(hA[b][i + j * lda]) + 10;
                         else
-                            hA[b][j + i * lda] = hA[b][i + j * lda] = 0;
+                        {
+                            if(j == i + 1)
+                            {
+                                hA[b][i + j * lda] = (hA[b][i + j * lda] - 5) / 10;
+                                hA[b][j + i * lda] = sconj(hA[b][i + j * lda]);
+                            }
+                            else
+                                hA[b][j + i * lda] = hA[b][i + j * lda] = 0;
+                        }
+                    }
+                    if(i == n / 4 || i == n / 2 || i == n - 1 || i == n / 7 || i == n / 5
+                       || i == n / 3)
+                        hA[b][i + i * lda] *= -1;
+                }
+            }
+        }
+        else
+        {
+            // construct matrix A with prescribed eigenvalues in [-1, 1], including a degenerate
+            // pair at positions iu and iu + 1 (1-based)
+            std::vector<T> hDiag(n * n);
+            std::vector<T> hTau(n);
+            std::vector<T> hWork(n);
+
+            for(rocblas_int b = 0; b < bc; ++b)
+            {
+                // create diag(lambda)
+                for(rocblas_int i = 0; i < n; i++)
+                {
+                    for(rocblas_int j = 0; j < n; j++)
+                    {
+                        if(i == j)
+                            hDiag[i + j * n] = S(-1.0 + 2.0 * i / (n - 1));
+                        else
+                            hDiag[i + j * n] = 0;
                     }
                 }
-                if(i == n / 4 || i == n / 2 || i == n - 1 || i == n / 7 || i == n / 5 || i == n / 3)
-                    hA[b][i + i * lda] *= -1;
-            }
+                if(iu > 0 && iu < n)
+                    hDiag[iu + iu * n] = hDiag[(iu - 1) + (iu - 1) * n];
 
-            // make copy of original data to test vectors if required
+                // Q = unitary factor of QR(random matrix)
+                cpu_geqrf<T>(n, n, hA[b], lda, hTau.data(), hWork.data(), n);
+
+                // form Q * diag(lambda) * Q^H
+                rocblas_operation trans
+                    = (rocblas_is_complex<T> ? rocblas_operation_conjugate_transpose
+                                             : rocblas_operation_transpose);
+                cpu_ormqr_unmqr<T>(rocblas_side_left, rocblas_operation_none, n, n, n, hA[b], lda,
+                                   hTau.data(), hDiag.data(), n, hWork.data(), n);
+                cpu_ormqr_unmqr<T>(rocblas_side_right, trans, n, n, n, hA[b], lda, hTau.data(),
+                                   hDiag.data(), n, hWork.data(), n);
+
+                // set A = Q * diag(lambda) * Q^H and make exactly Hermitian
+                for(rocblas_int i = 0; i < n; i++)
+                {
+                    hA[b][i + i * lda] = std::real(hDiag[i + i * n]);
+                    for(rocblas_int j = i + 1; j < n; j++)
+                    {
+                        hA[b][i + j * lda] = hDiag[i + j * n];
+                        hA[b][j + i * lda] = sconj(hDiag[i + j * n]);
+                    }
+                }
+            }
+        }
+
+        // make copy of original data to test vectors if required
+        for(rocblas_int b = 0; b < bc; ++b)
+        {
             if(test && evect == rocblas_evect_original)
             {
                 for(rocblas_int i = 0; i < n; i++)
@@ -254,7 +313,8 @@ void syevdx_heevdx_inplace_getError(const rocblas_handle handle,
                                     Sh& hWRes,
                                     Ih& hinfo,
                                     Ih& hinfoRes,
-                                    double* max_err)
+                                    double* max_err,
+                                    const bool singular)
 {
     constexpr bool COMPLEX = rocblas_is_complex<T>;
 
@@ -271,7 +331,8 @@ void syevdx_heevdx_inplace_getError(const rocblas_handle handle,
     std::vector<int> ifail(n);
 
     // input data initialization
-    syevdx_heevdx_inplace_initData<true, true, T>(handle, evect, n, dA, lda, bc, hA, A);
+    syevdx_heevdx_inplace_initData<true, true, T>(handle, evect, n, dA, lda, bc, hA, A, true,
+                                                  singular, iu);
 
     // execute computations
     // GPU lapack
@@ -381,7 +442,8 @@ void syevdx_heevdx_inplace_getPerfData(const rocblas_handle handle,
                                        const rocblas_int hot_calls,
                                        const int profile,
                                        const bool profile_kernels,
-                                       const bool perf)
+                                       const bool perf,
+                                       const bool singular)
 {
     constexpr bool COMPLEX = rocblas_is_complex<T>;
 
@@ -402,7 +464,8 @@ void syevdx_heevdx_inplace_getPerfData(const rocblas_handle handle,
 
     if(!perf)
     {
-        syevdx_heevdx_inplace_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+        syevdx_heevdx_inplace_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, 0,
+                                                       singular, iu);
 
         // cpu-lapack performance (only if not in perf mode)
         *cpu_time_used = get_time_us_no_sync();
@@ -413,7 +476,8 @@ void syevdx_heevdx_inplace_getPerfData(const rocblas_handle handle,
         *cpu_time_used = get_time_us_no_sync() - *cpu_time_used;
     }
 
-    syevdx_heevdx_inplace_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, 0);
+    syevdx_heevdx_inplace_initData<true, false, T>(handle, evect, n, dA, lda, bc, hA, A, 0,
+                                                   singular, iu);
 
     // cold calls
     for(int iter = 0; iter < 2; iter++)
@@ -596,9 +660,10 @@ void testing_syevdx_heevdx_inplace(Arguments& argus)
         // check computations
         if(argus.unit_check || argus.norm_check)
         {
-            syevdx_heevdx_inplace_getError<STRIDED, T>(
-                handle, evect, erange, uplo, n, dA, lda, stA, vl, vu, il, iu, abstol, hNevRes, dW,
-                stW, dinfo, bc, hA, hARes, hNev, hW, hWres, hinfo, hinfoRes, &max_error);
+            syevdx_heevdx_inplace_getError<STRIDED, T>(handle, evect, erange, uplo, n, dA, lda, stA,
+                                                       vl, vu, il, iu, abstol, hNevRes, dW, stW,
+                                                       dinfo, bc, hA, hARes, hNev, hW, hWres, hinfo,
+                                                       hinfoRes, &max_error, argus.singular);
         }
 
         // collect performance data
@@ -607,7 +672,7 @@ void testing_syevdx_heevdx_inplace(Arguments& argus)
             syevdx_heevdx_inplace_getPerfData<STRIDED, T>(
                 handle, evect, erange, uplo, n, dA, lda, stA, vl, vu, il, iu, abstol, hNevRes, dW,
                 stW, dinfo, bc, hA, hNev, hW, hinfo, &gpu_time_used, &cpu_time_used, hot_calls,
-                argus.profile, argus.profile_kernels, argus.perf);
+                argus.profile, argus.profile_kernels, argus.perf, argus.singular);
         }
     }
 
@@ -637,9 +702,10 @@ void testing_syevdx_heevdx_inplace(Arguments& argus)
         // check computations
         if(argus.unit_check || argus.norm_check)
         {
-            syevdx_heevdx_inplace_getError<STRIDED, T>(
-                handle, evect, erange, uplo, n, dA, lda, stA, vl, vu, il, iu, abstol, hNevRes, dW,
-                stW, dinfo, bc, hA, hARes, hNev, hW, hWres, hinfo, hinfoRes, &max_error);
+            syevdx_heevdx_inplace_getError<STRIDED, T>(handle, evect, erange, uplo, n, dA, lda, stA,
+                                                       vl, vu, il, iu, abstol, hNevRes, dW, stW,
+                                                       dinfo, bc, hA, hARes, hNev, hW, hWres, hinfo,
+                                                       hinfoRes, &max_error, argus.singular);
         }
 
         // collect performance data
@@ -648,7 +714,7 @@ void testing_syevdx_heevdx_inplace(Arguments& argus)
             syevdx_heevdx_inplace_getPerfData<STRIDED, T>(
                 handle, evect, erange, uplo, n, dA, lda, stA, vl, vu, il, iu, abstol, hNevRes, dW,
                 stW, dinfo, bc, hA, hNev, hW, hinfo, &gpu_time_used, &cpu_time_used, hot_calls,
-                argus.profile, argus.profile_kernels, argus.perf);
+                argus.profile, argus.profile_kernels, argus.perf, argus.singular);
         }
     }
 
