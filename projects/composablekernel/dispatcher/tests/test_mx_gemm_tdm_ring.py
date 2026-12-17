@@ -318,37 +318,38 @@ class TestTuning(unittest.TestCase):
         )
 
     def test_names_and_spelling(self):
+        # wide_d is the epilogue's RebaseE, not a traits argument.
         for tuning, suffix, policy, traits in (
-            ({}, "_c4x4", "<4>", "<false, false, false, false>"),
+            ({}, "_c4x4", "<4>", "<false, false, false>"),
             (
                 {"cluster_dim": (2, 4), "gl2_prefetch_distance": 2},
                 "_c2x4_pf2",
                 "<2>",
-                "<false, false, false, false>",
+                "<false, false, false>",
             ),
             (
                 {"tail_steps": 1},
                 "_c4x4_tail",
                 "<4>",
-                "<false, false, false, true>",
+                "<false, false, true>",
             ),
             (
                 {"wide": True},
                 "_c4x4_wide",
                 "<4>",
-                "<true, true, true, false>",
+                "<true, true, false>",
             ),
             (
                 {"wide_a": True},
                 "_c4x4_widea",
                 "<4>",
-                "<true, false, false, false>",
+                "<true, false, false>",
             ),
             (
                 {"tail_steps": 1, "wide_b": True, "wide_d": True},
                 "_c4x4_tail_widebd",
                 "<4>",
-                "<false, true, true, true>",
+                "<false, true, true>",
             ),
         ):
             with self.subTest(tuning=tuning):
@@ -361,6 +362,12 @@ class TestTuning(unittest.TestCase):
                 self.assertEqual(
                     ring.cpp_kernel_traits(spec, tuning),
                     f"ck_tile::MxTdmRingGemmTraits{traits}",
+                )
+                self.assertEqual(
+                    ring.cpp_epilogue_type(spec, tuning),
+                    "ck_tile::MxTdmStoreEpilogue<P, true>"
+                    if spec.wide_d
+                    else "ck_tile::MxTdmStoreEpilogue<P>",
                 )
         # The alias takes a K tail flag: no TailSteps of 2.
         with self.assertRaisesRegex(ValueError, "tail_steps is 0 or 1"):
@@ -408,7 +415,9 @@ class TestParity(unittest.TestCase):
         rows = {row["reason"] for row in parity_cases.PARITY_CASES}
         unreachable = set(parity_cases.HOST_UNREACHABLE)
         self.assertFalse(rows & unreachable)
-        self.assertEqual(rows | unreachable, set(ring.REASONS))
+        self.assertEqual(
+            rows | unreachable, set(ring.REASONS) | set(ring.KERNEL_REASONS)
+        )
 
     def test_unreachable_reasons_are_unreachable(self):
         # Every FP6 tile the ring's rules name (tile_m and tile_n 16 to 512, tile_k 128 to 512) with
@@ -441,6 +450,10 @@ class TestParity(unittest.TestCase):
         )
         self.assertEqual([name for name, _ in cases], names)
         self.assertEqual(tuple(code for _, code in cases), ring.REASONS)
+        # The kernel's reasons follow the pipeline's (MxGemmKernel::GetUnsupportedReason).
+        problem = _POLICY_HPP.with_name("mx_gemm_tdm_problem.hpp").read_text()
+        kernel = re.findall(r'kMxTdm\w+ReasonCode = "(\w+)";', problem)
+        self.assertEqual(tuple(kernel), ring.KERNEL_REASONS)
 
 
 class TestValidationUtils(unittest.TestCase):
@@ -674,17 +687,16 @@ class TestDispatcher(unittest.TestCase):
             "using Policy = ck_tile::MxGemmPipelineAgBgCrCompTDMRingPolicy<4>;", header
         )
         self.assertIn(
-            "using Traits = ck_tile::MxTdmRingGemmTraits<true, true, true, true>;",
+            "using Traits = ck_tile::MxTdmRingGemmTraits<true, true, true>;",
             header,
         )
         self.assertIn(
             "using Pipeline = ck_tile::MxGemmPipelineAgBgCrCompTDMRing<", header
         )
         self.assertIn("ck_tile::MxGemmTdmProblem<", header)
-        self.assertIn("ck_tile::MxTdmStoreEpilogue<P>", header)
+        self.assertIn("ck_tile::MxTdmStoreEpilogue<P, true>>;", header)
         self.assertIn(
-            "return Pipeline::GetUnsupportedReasonCode(m, n, k) == "
-            "ck_tile::MxTdmRingReason::Ok;",
+            "return KernelOf<Pipeline>::GetUnsupportedReason(m, n, k) == nullptr;",
             header,
         )
         self.assertIn("KMajorScales = true", header)
@@ -795,7 +807,8 @@ class TestConfigs(unittest.TestCase):
             ).read_text()
         self.assertIn("using Cluster = ck_tile::sequence<4, 4, 1>;", header)
         self.assertIn("CompTDMRingPolicy<4>;", header)
-        self.assertIn("MxTdmRingGemmTraits<false, false, false, true>;", header)
+        self.assertIn("MxTdmRingGemmTraits<false, false, true>;", header)
+        self.assertIn("ck_tile::MxTdmStoreEpilogue<P>>;", header)
 
     def test_tuning_config(self):
         path = _CONFIGS / "comp_tdm_ring_fp6_tuning_gfx1250.json"
