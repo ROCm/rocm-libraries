@@ -955,6 +955,74 @@ TEST_F(TestIngestorPlanRestoreChecks, EveryLegacyAttentionDenseContractRestoresO
     }
 }
 
+// The saved block order and the order the code object was built at must agree. Both orders take
+// the same arguments, so the signature check cannot tell them apart, and a plan that pairs a
+// code object with the other order's grid would launch it over the wrong blocks with no error.
+// The kernel symbol carries the order (a `_`-separated token; qb_minor has none).
+TEST_F(TestIngestorPlanRestoreChecks, Gfx950AttentionDenseRefusesACodeObjectBuiltAtAnotherOrder)
+{
+    constexpr const char* QB_SYMBOL = "rocke_attention_dense_d128_bn64_bf16_kpad8_causal_lazyrs";
+    constexpr const char* BT_SYMBOL
+        = "rocke_attention_dense_d128_bn64_bf16_kpad8_causal_lazyrs_npbthkvmin";
+    constexpr const char* SWZ_SYMBOL
+        = "rocke_attention_dense_d128_bn64_bf16_kpad8_causal_lazyrs_nphqminswz";
+    const auto payloadFor = [](const char* symbol, const char* savedOrder) {
+        auto payload = gfx950AttentionDenseStridedPayload(/*recordsStrides=*/true);
+        payload.symbol = symbol;
+        payload.launchValues["grid_order"] = std::string(savedOrder);
+        return payload;
+    };
+
+    for(const auto& [symbol, order] :
+        {std::pair{QB_SYMBOL, "qb_minor"}, std::pair{BT_SYMBOL, "bt_hkv_minor"}})
+    {
+        SCOPED_TRACE(symbol);
+        const std::string restored = restoreOnNoDevice(payloadFor(symbol, order));
+        EXPECT_NE(restored.find("which names no device"), std::string::npos) << restored;
+    }
+
+    expectRefusal(payloadFor(BT_SYMBOL, "qb_minor"),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                  "was built at bt_hkv_minor, but the plan launches the qb_minor grid");
+    expectRefusal(payloadFor(QB_SYMBOL, "bt_hkv_minor"),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                  "was built at qb_minor, but the plan launches the bt_hkv_minor grid");
+    expectRefusal(payloadFor(SWZ_SYMBOL, "bt_hkv_minor"),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                  "was built at hq_minor_swz, but the plan launches the bt_hkv_minor grid");
+    expectRefusal(payloadFor("rocke_attention_dense_npbthkvmin_nphqminswz", "qb_minor"),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                  "was built at two block orders");
+
+    // A tag is a whole `_`-separated token, not a substring of another.
+    const std::string lookalike
+        = restoreOnNoDevice(payloadFor("rocke_attention_dense_xnpbthkvmin_lazyrs", "qb_minor"));
+    EXPECT_NE(lookalike.find("which names no device"), std::string::npos) << lookalike;
+}
+
+// A contract that saves no grid restores at qb_minor, so a code object built at another order
+// is refused under it too.
+TEST_F(TestIngestorPlanRestoreChecks, LegacyAttentionDenseContractsRefuseANonQbMinorCodeObject)
+{
+    for(const auto* arch : {&gfx950AttentionDenseArch(), &gfx942AttentionDenseArch()})
+    {
+        SCOPED_TRACE(std::string(arch->label));
+        for(const auto& contract : arch->legacyContracts)
+        {
+            if(contract.symbol.empty())
+            {
+                continue;
+            }
+            SCOPED_TRACE(std::string(contract.symbol));
+            auto payload = legacyAttentionDensePayload(*arch, contract);
+            payload.symbol = "rocke_attention_dense_d128_bn64_bf16_kpad8_causal_lazyrs_npbthkvmin";
+            expectRefusal(payload,
+                          HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                          "was built at bt_hkv_minor, but the plan launches the qb_minor grid");
+        }
+    }
+}
+
 // The saved grid selects the argument list before anything is checked: a persistent plan
 // restores the code object that takes its decode's fast-division pairs (and lse_ptr after
 // them), reaching the launch-value check, which a broken block_m then refuses.

@@ -1629,6 +1629,34 @@ AttentionDenseGrid savedGridSelector(const SavedLaunchInputs& inputs)
     return grid;
 }
 
+/// Refuses a plan whose saved block order is not the one its code object was built at. The
+/// launch takes the order from the plan while the code object decodes its block index for the
+/// order it was built at, so a disagreement runs the kernel over the wrong blocks with no error.
+/// Both orders take the same arguments, so the signature check cannot see it; the kernel symbol
+/// carries the order (nonpersistSymbolTag). Only on an arch that serves grids, and not for the
+/// persistent grid, whose arguments differ and are checked there.
+void requireSymbolMatchesGrid(const AttentionDenseArch& arch,
+                              const std::string& symbol,
+                              const AttentionDenseGrid& grid,
+                              const std::string& kernelName)
+{
+    if(!arch.servesGrids() || grid.persistent())
+    {
+        return;
+    }
+    const auto built = nonpersistOrderOfSymbol(symbol);
+    if(built == grid.order)
+    {
+        return;
+    }
+    serialization::refuseIngestorPlan(
+        serialization::IngestorPlanRefusal::INCOMPATIBLE,
+        "the saved kernel '" + kernelName + "' (symbol '" + symbol + "') was built at "
+            + (built.has_value() ? std::string(gridOrderName(*built))
+                                 : std::string("two block orders"))
+            + ", but the plan launches the " + std::string(gridOrderName(grid.order)) + " grid");
+}
+
 } // namespace
 
 /// The kernel signature a contract's launch passes, for a kernel on @p grid that writes LSE
@@ -2105,11 +2133,16 @@ public:
             = _servesBias && _arch.contractNamed(inputs.dispatchSymbol) == &_arch.biasContract;
         const AttentionDenseContract contract = savedWithBias ? _arch.biasContract : _contract;
         // The saved code object must take this contract's arguments (checked first, inside
-        // restoreIngestorLaunch), and its values must be saved under this contract's name.
-        const auto readThisContract = [this, contract](const SavedLaunchInputs& saved) {
-            requireLaunchContract(saved, contract.symbol);
-            return readLaunchInputs(saved, _arch);
-        };
+        // restoreIngestorLaunch), its values must be saved under this contract's name, and the
+        // block order they save must be the one its symbol was built at.
+        const std::string symbol = code.symbol;
+        const auto readThisContract
+            = [this, contract, symbol, kernelName](const SavedLaunchInputs& saved) {
+                  requireLaunchContract(saved, contract.symbol);
+                  auto launch = readLaunchInputs(saved, _arch);
+                  requireSymbolMatchesGrid(_arch, symbol, launch.grid, kernelName);
+                  return launch;
+              };
         // Which of the contract's argument lists the saved kernel must take is selected by
         // the saved stats uid and grid, read before restoreIngestorLaunch checks anything. A
         // kernel whose arguments disagree with them -- an LSE kernel saved without a stats
