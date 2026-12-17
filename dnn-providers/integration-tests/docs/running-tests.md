@@ -449,8 +449,9 @@ CTest ignores the exit code of a check with a pass pattern, so a non-zero exit
 after the summary that prints none of these still passes; a crash on a signal
 still fails. The MIOpen lane runs
 `quick_BatchnormFwdInference_Inference.*` this way in the quick tier. On a runner
-with no HIP device both checks pass without running anything, as the binary
-skips itself.
+with no HIP device, `hipdnn_integration_tests_benchmark_reference_refusal` still
+validates CLI refusal before the HIP device check, while the smoke target skips
+itself after CLI parsing.
 
 ### The build reads a copy of the bundles
 
@@ -485,6 +486,7 @@ Otherwise, you test the old tree.
 | `--benchmark-warmup` | | 30 | Untimed executions before timing. Requires `--benchmark`. |
 | `--graph-capture` | | off | Capture each verified bundle test into a HIP graph and replay it. See [Check stream capture](#5-check-stream-capture---graph-capture). |
 | `--graph-capture-first-execute` | | off | Capture the first execute of a freshly built plan in the Global, ThreadLocal and Relaxed stream capture modes and replay it. Fails the test if free device memory changes across the captured `execute()`. See [First execute](#first-execute---graph-capture-first-execute). |
+| `--require-verified-on-arch <arch>` | | off | On the named base GPU architecture, require at least one numerical bundle comparison (golden, GPU or CPU reference). With `--graph-capture` or `--graph-capture-first-execute`, also require a verified replay. Skips and expected rejections do not count. |
 | `--benchmark-reference` | | off | Time reference preparation, compute or golden-output loading, and expected-output transfers. See [Time the reference](#6-time-the-reference---benchmark-reference). |
 | `--gtest_*` | | | Passed through to GTest. |
 
@@ -506,14 +508,17 @@ The binary refuses these flag combinations (exit 1):
 - `--graph-capture` together with `--graph-capture-first-execute`.
 - `--benchmark-reference` with bundle tests off (`--no-bundles` or
   `HIPDNN_TEST_ALLOW_BUNDLES=0`). The flag measures bundle tests only.
+- `--require-verified-on-arch` with an empty base architecture, or together with
+  `--skip-graph-validation`, `--no-bundles` (`HIPDNN_TEST_ALLOW_BUNDLES=0`),
+  `--capture-bundles`, or `--write-support-claims`.
 
 `--enforce-support-claims=false` is accepted in every combination. If
 enforcement is only inherited and there is no `--test-engine`, the run
 enforces nothing and prints no claim summary.
 
 If the machine has no HIP device, the binary prints
-`No HIP devices available; skipping …` and exits 0 immediately. It does this
-before it reads any other flag.
+`No HIP devices available; skipping …` and exits 0 after CLI parsing and
+argument validation.
 
 Bundle inputs of at least 2^14 elements (float, half, bfloat16 and double) are
 generated on the device with rocRAND. Smaller tensors, sub-byte types and fixed
@@ -660,7 +665,7 @@ it passes all of them.
 | 2 | `exclude_gpu` in the tier YAML | configure (suites) and `ctest` (selection) | Adds per-arch variant suites (`…_<category>_<arch>_suite`, label `ex_gpu_<arch>`) carrying that arch's negative patterns, or `DISABLED` for `"*"`. To pick the variant, use `-L ex_gpu_<arch>`. A plain `-L quick` also runs the unfiltered suite. See `shared/ctest/README.md`. |
 | 3 | `ctest -L` / `-LE` / `-R` | ctest invocation | Selects suites by label or name. |
 | 4 | `--gtest_filter` (from the YAML, or yours) | binary start | Selects cases by GTest name. Bundles that the filter excludes are dropped **before** they are loaded, which keeps startup fast. The harness applies the filter to each sweep folder by its suite name before it parses the `sweep.json`. It does not parse the `sweep.json` of a folder that the filter cannot select: it reads the file only to count its cases. With `--write-support-claims`, the harness parses every folder. The harness also parses a `sweep.json` when the case count cannot read its structure. |
-| 5 | Metadata guards and TOML `test_skips` | each test's `SetUp()` | Skip on VRAM, arch-locked golden data, or a recorded engine limitation. |
+| 5 | Metadata guards and TOML `test_skips` | `main()` (for `"*"`) or each test's `SetUp()` | Skip on VRAM, arch-locked golden data, or a recorded engine limitation. A matching `test_skips` entry with exact filter `"*"` exits `main()` with status `0` before plugin loading and bundle parsing (unless `--write-support-claims`, `--generate-support-matrix`, `--gtest_list_tests`, `--gtest_output`, or `--gtest_stream_result_to` is active). |
 | 6 | The engine's ranked list | each test body | The engine declines the graph → the case is skipped (or fails if a claim promised support). |
 
 A bundle that fails to load (bad JSON, a sweep case with a missing placeholder
