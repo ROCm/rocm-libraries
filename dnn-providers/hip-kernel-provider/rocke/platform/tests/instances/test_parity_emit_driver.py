@@ -160,11 +160,29 @@ def test_a_refused_config_prints_the_acknowledgement_alone(monkeypatch):
     assert split_llvm_flavor_frames(captured.getvalue().encode()) == {}
 
 
-def test_ll_at_flavors_without_flavors_is_a_usage_error(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "flavor_argument", [[], [","]], ids=["no-flavor-argument", "a-stray-comma"]
+)
+def test_ll_at_flavors_without_flavors_is_a_usage_error(
+    monkeypatch, capsys, flavor_argument
+):
     driver = _emit_driver()
-    monkeypatch.setattr(sys, "argv", ["probe_emit.py", "0", LL_AT_FLAVORS_MODE])
+    monkeypatch.setattr(
+        sys, "argv", ["probe_emit.py", "0", LL_AT_FLAVORS_MODE, *flavor_argument]
+    )
     assert driver.run_emit(lambda _index: ("spec", _ARCH), None) == 2
-    assert LL_AT_FLAVORS_MODE in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.err == f"usage: <config_index> {LL_AT_FLAVORS_MODE} <flavor,...>\n"
+    assert captured.out == ""
+
+
+def test_an_unknown_mode_is_a_usage_error(monkeypatch, capsys):
+    driver = _emit_driver()
+    monkeypatch.setattr(sys, "argv", ["probe_emit.py", "0", "ll-at-every-flavor"])
+    assert driver.run_emit(lambda _index: ("spec", _ARCH), None) == 2
+    captured = capsys.readouterr()
+    assert captured.err == "unknown mode ll-at-every-flavor\n"
+    assert captured.out == ""
 
 
 def test_output_without_the_acknowledgement_has_no_frames():
@@ -173,11 +191,43 @@ def test_output_without_the_acknowledgement_has_no_frames():
 
 
 @pytest.mark.parametrize(
-    "frame",
-    ["; rocke llvm-flavor llvm20 99\nshort", "; rocke llvm-flavor llvm20\n", "text"],
-    ids=["cut-short", "no-byte-count", "not-a-frame-line"],
+    ("frame", "refusal"),
+    [
+        (
+            "; rocke llvm-flavor llvm20 99\nshort",
+            "LLVM flavor frame of 'llvm20' is cut short",
+        ),
+        (
+            "; rocke llvm-flavor llvm20\n",
+            "LLVM flavor frame of 'llvm20' has no byte count",
+        ),
+        ("text", "not an LLVM flavor frame line: b'text'"),
+        (
+            "text\n; rocke llvm-flavor llvm20 0\n",
+            "not an LLVM flavor frame line: b'text'",
+        ),
+        (
+            "; rocke llvm-flavor llvm20 0",
+            "not an LLVM flavor frame line: b'; rocke llvm-flavor llvm20 0'",
+        ),
+        # The message shows the first 80 bytes of a long line: five of the
+        # 16-byte pieces.
+        (
+            "define void @k()" * 8 + "\n",
+            f"not an LLVM flavor frame line: {('define void @k()' * 5).encode()!r}",
+        ),
+    ],
+    ids=[
+        "cut-short",
+        "no-byte-count",
+        "not-a-frame-line",
+        "a-line-before-a-frame",
+        "a-frame-line-without-its-end",
+        "a-long-line",
+    ],
 )
-def test_a_malformed_frame_is_refused(frame):
+def test_a_malformed_frame_is_refused(frame, refusal):
     output = (LL_AT_FLAVORS_ACKNOWLEDGEMENT + frame).encode("utf-8")
-    with pytest.raises(ValueError, match="LLVM flavor frame"):
+    with pytest.raises(ValueError) as refused:
         split_llvm_flavor_frames(output)
+    assert str(refused.value) == refusal

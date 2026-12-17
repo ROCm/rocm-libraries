@@ -5,8 +5,9 @@
 
 The batch worker reports one record per config and flavor: a flavor whose
 lowering failed, or a config the builder refused, has no output and a failing
-exit code; the worker refuses --flavor outside the plain ll mode; and run_diff
-refuses a worker whose records come in another flavor order.
+exit code; an emitter that refuses the ll-at-flavors mode runs once per
+flavor instead; the worker refuses --flavor outside the plain ll mode; and
+run_diff refuses a worker whose records come in another flavor order.
 
 They live here rather than beside run_diff.py for the reason
 test_differential_golden_routing.py gives: this directory is installed.
@@ -14,6 +15,7 @@ test_differential_golden_routing.py gives: this directory is installed.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import textwrap
@@ -81,6 +83,38 @@ def test_the_per_flavor_fallback_puts_the_environment_flavor_back(monkeypatch):
     python_batch_worker._run_one_per_flavor(main, Path("fam_emit.py"), 0, _FLAVORS)
     assert seen == _FLAVORS
     assert python_batch_worker.os.environ[python_batch_worker.FLAVOR_ENV] == "llvm24"
+
+
+def test_an_emitter_that_refuses_the_mode_runs_once_per_flavor(monkeypatch, capsys):
+    """An emitter that predates the ll-at-flavors mode refuses it as any mode
+    it does not know: the worker asks once, then runs each config in the ll
+    mode once per flavor."""
+    monkeypatch.delenv(python_batch_worker.FLAVOR_ENV, raising=False)
+    calls = []
+
+    def main():
+        mode = sys.argv[2]
+        flavor = python_batch_worker.os.environ.get(python_batch_worker.FLAVOR_ENV)
+        calls.append((mode, flavor))
+        if mode != "ll":
+            sys.stderr.write(f"unknown mode {mode}\n")
+            return 2
+        sys.stdout.write(f"ir at {flavor}\n")
+        return 0
+
+    status = python_batch_worker._report_at_flavors(
+        main, Path("fam_emit.py"), [0, 1], _FLAVORS
+    )
+    assert status == 0
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(r["idx"], r["flavor"], r["returncode"]) for r in records] == [
+        (index, flavor, 0) for index in (0, 1) for flavor in _FLAVORS
+    ]
+    assert len({r["sha256"] for r in records if r["idx"] == 0}) == len(_FLAVORS)
+    assert calls == [
+        (llvm_flavor_frames.LL_AT_FLAVORS_MODE, None),
+        *(("ll", flavor) for _index in (0, 1) for flavor in _FLAVORS),
+    ]
 
 
 def test_the_worker_refuses_a_flavor_outside_the_ll_mode(tmp_path):
