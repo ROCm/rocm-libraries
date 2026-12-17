@@ -26,7 +26,24 @@ using Problem = miopen::conv::ProblemDescription;
 constexpr std::size_t BlockSize    = 128;
 constexpr std::size_t Tile         = 8;
 constexpr std::size_t MaxSplits    = 256;
-constexpr std::size_t MaxWorkspace = 64 * 1024 * 1024;
+constexpr std::size_t MaxWorkspace = std::size_t{64} * 1024 * 1024;
+
+// The cache key omits the input batch size and the first two weight dimensions.
+// Check these relationships again when reusing a cached invoker.
+bool ValidGroupedShapes(const TensorDescriptor& dy,
+                        const TensorDescriptor& weights,
+                        const TensorDescriptor& input,
+                        int groups)
+{
+    const auto& x = input.GetLengths();
+    const auto& y = dy.GetLengths();
+    const auto& w = weights.GetLengths();
+    if(groups <= 0 || x.size() != 5 || y.size() != 5 || w.size() != 5)
+        return false;
+
+    const auto g = static_cast<std::size_t>(groups);
+    return x[0] == y[0] && y[1] == w[0] && y[1] % g == 0 && x[1] % g == 0 && x[1] / g == w[1];
+}
 
 // The main kernel writes one FP32 partial per weight, independent of the I/O type.
 std::size_t PartialBytes(const Problem& p)
@@ -65,7 +82,8 @@ bool ConvHipImplicitGemmFmaWrW3d::IsApplicable(const ExecutionContext& ctx, cons
     if(!p.Is3d() || !p.IsDirectionBackwardWrW() || (!p.IsFp32() && !p.IsFp16() && !p.IsBfp16()) ||
        p.GetConv().paddingMode != miopenPaddingDefault || p.GetAlphaBetaCase() != DEFAULT ||
        p.IsTensorsCasted() || (!p.IsLayoutDefault() && !p.IsLayoutNHWC()) ||
-       p.HasNonPackedTensors() || !p.AllTensorsLengthsFitIntoInt())
+       p.HasNonPackedTensors() || !p.AllTensorsLengthsFitIntoInt() ||
+       !ValidGroupedShapes(p.GetIn(), p.GetWeights(), p.GetOut(), p.GetGroupCount()))
         return false;
 
     // Keep flattened tensor offsets and the last loop increment in signed int range.
@@ -116,8 +134,8 @@ ConvSolution ConvHipImplicitGemmFmaWrW3d::GetSolution(const ExecutionContext& ct
     else if(problem.IsBfp16())
         dtype = "__hip_bfloat16";
     KernelInfo kernel;
-    kernel.comp_options =
-        " -DIO_DTYPE=" + dtype + " -DCONV_CHANNELS_LAST=" + std::to_string(problem.IsLayoutNHWC());
+    kernel.comp_options = " -DIO_DTYPE=" + dtype + " -DCONV_CHANNELS_LAST=" +
+                          std::to_string(static_cast<int>(problem.IsLayoutNHWC()));
     kernel.kernel_file = "MIOpenConvWrW3dFmaHip.cpp";
     kernel.kernel_name = "MIOpenConvWrW3dFmaHip";
     kernel.l_wk        = {BlockSize, 1, 1};
@@ -157,6 +175,8 @@ ConvSolution ConvHipImplicitGemmFmaWrW3d::GetSolution(const ExecutionContext& ct
         return [=](const Handle& handle, const AnyInvokeParams& params) {
             const auto& invoke = params.CastTo<miopen::conv::WrWInvokeParams>();
             const auto& t      = invoke.tensors;
+            if(!ValidGroupedShapes(t.dyDesc, t.dwDesc, t.xDesc, groups))
+                MIOPEN_THROW(miopenStatusBadParm, "Inconsistent 3D weight gradient tensor shapes");
             if(invoke.workSpace == nullptr || invoke.workSpaceSize < bytes)
                 MIOPEN_THROW(miopenStatusBadParm, "Insufficient workspace for weight gradients");
             handle.Run(main)(t.x,
