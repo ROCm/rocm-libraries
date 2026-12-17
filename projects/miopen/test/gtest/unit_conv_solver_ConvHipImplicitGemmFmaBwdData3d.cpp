@@ -18,6 +18,8 @@ auto GetConvTestCases(miopenDataType_t datatype)
         TestCase{{2, 5, 8, 9, 13}, {7, 5, 2, 3, 2}, {1, 1, 0}, {2, 3, 4}, {2, 1, 1}, 1, datatype},
         TestCase{{1, 67, 4, 5, 6}, {3, 67, 3, 3, 3}, {1, 1, 1}, {2, 2, 2}, {1, 1, 1}, 1, datatype},
         TestCase{{1, 7, 6, 9, 8}, {13, 7, 3, 2, 3}, {1, 0, 2}, {1, 2, 1}, {1, 1, 2}, datatype, miopenTensorNDHWC},
+        // Each NDHWC group has a second channel tile with just one active channel.
+        TestCase{{1, 258, 3, 4, 5}, {6, 129, 2, 2, 2}, {0, 0, 0}, {1, 2, 1}, {1, 1, 1}, 2, datatype, miopenTensorNDHWC},
         // clang-format on
     };
 }
@@ -106,6 +108,30 @@ TEST_P(CPU_UnitTestConvSolverHipImplicitGemmFmaBwdData3dBounds_NONE,
 
     EXPECT_FALSE(IsApplicableFor(
         ctx, {1, 8, 64, 8, 8}, {8, 8, 3, 3, 3}, {1, 1, 1}, {17, 1, 1}, {1, 1, 1}, 1, miopenFloat));
+}
+
+TEST_P(CPU_UnitTestConvSolverHipImplicitGemmFmaBwdData3dBounds_NONE, GroupedDescriptors)
+{
+    auto gfx1010             = MockHandle{DevDescription{"gfx1010", 40, 32}, true};
+    auto ctx                 = miopen::ExecutionContext{&gfx1010};
+    constexpr auto direction = miopen::conv::Direction::BackwardData;
+    const auto base =
+        miopen::unit_tests::ConvTestCase{
+            {2, 6, 5, 5, 5}, {8, 3, 3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, 2, miopenFloat}
+            .GetProblemDescription(direction);
+    const auto applicable = [&](int batch, int channels, int filters, int channels_per_group) {
+        const miopen::TensorDescriptor dy{miopenFloat, {batch, channels, 5, 5, 5}};
+        const miopen::TensorDescriptor weights{miopenFloat, {filters, channels_per_group, 3, 3, 3}};
+        const miopen::conv::ProblemDescription problem{
+            dy, weights, base.GetOut(), base.GetConv(), direction};
+        problem.SetupFloats(ctx);
+        return miopen::solver::conv::ConvHipImplicitGemmFmaBwdData3d{}.IsApplicable(ctx, problem);
+    };
+    EXPECT_TRUE(applicable(2, 8, 8, 3));
+    EXPECT_FALSE(applicable(3, 8, 8, 3)); // Batch mismatch
+    EXPECT_FALSE(applicable(2, 8, 6, 3)); // Fewer filters than dy channels
+    EXPECT_FALSE(applicable(2, 8, 8, 2)); // Too few channels per filter
+    EXPECT_FALSE(applicable(2, 7, 7, 3)); // Uneven output groups
 }
 
 // Quick tests

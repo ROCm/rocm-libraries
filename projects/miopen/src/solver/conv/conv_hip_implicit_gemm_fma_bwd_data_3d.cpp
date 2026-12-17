@@ -24,6 +24,23 @@ using Problem                   = miopen::conv::ProblemDescription;
 constexpr std::size_t BlockSize = 256;
 constexpr std::size_t TileM     = 128;
 
+// The cache key omits the input batch size and the first two weight dimensions.
+// Check these relationships again when reusing a cached invoker.
+bool ValidGroupedShapes(const TensorDescriptor& dy,
+                        const TensorDescriptor& weights,
+                        const TensorDescriptor& input,
+                        int groups)
+{
+    const auto& x = input.GetLengths();
+    const auto& y = dy.GetLengths();
+    const auto& w = weights.GetLengths();
+    if(groups <= 0 || x.size() != 5 || y.size() != 5 || w.size() != 5)
+        return false;
+
+    const auto g = static_cast<std::size_t>(groups);
+    return x[0] == y[0] && y[1] == w[0] && y[1] % g == 0 && x[1] % g == 0 && x[1] / g == w[1];
+}
+
 std::size_t TileN(const Problem& p)
 {
     const auto channels = p.GetOutChannels() / p.GetGroupCount();
@@ -36,7 +53,9 @@ std::size_t GridX(const Problem& p)
     const std::size_t sd = p.GetKernelStrideD();
     const std::size_t sh = p.GetKernelStrideH();
     const std::size_t sw = p.GetKernelStrideW();
-    const auto m         = p.GetBatchSize() * ((p.GetOutDepth() + sd - 1) / sd) *
+    if(sd == 0 || sh == 0 || sw == 0)
+        return 0;
+    const auto m = p.GetBatchSize() * ((p.GetOutDepth() + sd - 1) / sd) *
                    ((p.GetOutHeight() + sh - 1) / sh) * ((p.GetOutWidth() + sw - 1) / sw);
     return ((m + TileM - 1) / TileM) * sd * sh * sw * BlockSize;
 }
@@ -73,7 +92,8 @@ bool ConvHipImplicitGemmFmaBwdData3d::IsApplicable(const ExecutionContext& ctx,
     if(!p.Is3d() || !p.IsDirectionBackwardData() || (!p.IsFp32() && !p.IsFp16() && !p.IsBfp16()) ||
        p.GetConv().paddingMode != miopenPaddingDefault || p.GetAlphaBetaCase() != DEFAULT ||
        p.IsTensorsCasted() || (!p.IsLayoutDefault() && !p.IsLayoutNHWC()) ||
-       p.HasNonPackedTensors() || !p.AllTensorsLengthsFitIntoInt())
+       p.HasNonPackedTensors() || !p.AllTensorsLengthsFitIntoInt() ||
+       !ValidGroupedShapes(p.GetIn(), p.GetWeights(), p.GetOut(), p.GetGroupCount()))
         return false;
 
     if(!ValidAxis(p.GetOutDepth(),
@@ -98,7 +118,8 @@ bool ConvHipImplicitGemmFmaBwdData3d::IsApplicable(const ExecutionContext& ctx,
     if(p.GetWeights().GetElementSize() > max || p.GetInChannels() > max - 16 ||
        p.GetOutChannels() > max - 128 || p.GetOut().GetElementSize() > max)
         return false;
-    return GridX(p) <= 0x7fffffff && GridY(p) <= 0xffff;
+    const auto grid_x = GridX(p);
+    return grid_x > 0 && grid_x <= 0x7fffffff && GridY(p) <= 0xffff;
 }
 
 ConvSolution ConvHipImplicitGemmFmaBwdData3d::GetSolution(const ExecutionContext&,
@@ -115,8 +136,8 @@ ConvSolution ConvHipImplicitGemmFmaBwdData3d::GetSolution(const ExecutionContext
     kernel.kernel_name  = "MIOpenConvDgrad3dFmaHip";
     kernel.l_wk         = {BlockSize, 1, 1};
     kernel.g_wk         = {GridX(problem), GridY(problem), 1};
-    kernel.comp_options = " -DIO_DTYPE=" + dtype +
-                          " -DCONV_CHANNELS_LAST=" + std::to_string(problem.IsLayoutNHWC()) +
+    kernel.comp_options = " -DIO_DTYPE=" + dtype + " -DCONV_CHANNELS_LAST=" +
+                          std::to_string(static_cast<int>(problem.IsLayoutNHWC())) +
                           " -DTILE_N=" + std::to_string(TileN(problem));
     result.construction_params.push_back(kernel);
 
@@ -148,6 +169,8 @@ ConvSolution ConvHipImplicitGemmFmaBwdData3d::GetSolution(const ExecutionContext
         const auto kern = kernels[0];
         return [=](const Handle& handle, const AnyInvokeParams& params) {
             const auto& t = params.CastTo<miopen::conv::DataInvokeParams>().tensors;
+            if(!ValidGroupedShapes(t.inDesc, t.wDesc, t.outDesc, groups))
+                MIOPEN_THROW(miopenStatusBadParm, "Inconsistent 3D input gradient tensor shapes");
             handle.Run(kern)(t.in,
                              t.w,
                              t.out,
