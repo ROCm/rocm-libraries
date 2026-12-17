@@ -110,6 +110,7 @@ POLICY_MFMA16 = {
 }
 POLICY_MFMA16_GFX942 = {
     **POLICY_MFMA16,
+    256: (1, 4, 16),
 }
 DEFAULT_WAVES_PER_EU = 2
 # The values of a policy row's `sched_strategy`: `max-memory-clause` (AOTriton's value at hd 512) and the dK/dV knob's
