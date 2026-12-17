@@ -49,6 +49,7 @@ __all__ = [
     "require_annotated_bool_fields",
     "require_bool",
     "require_bool_fields",
+    "require_int_fields",
     "salted_kernel_name",
     "sig_param",
     "sig_scalar",
@@ -214,6 +215,21 @@ def require_annotated_bool_fields(owner: object) -> None:
     reasons = annotated_bool_flag_reasons(owner)
     if reasons:
         raise ValueError(f"{type(owner).__name__} failed - {reasons[0]}")
+
+
+def require_int_fields(owner: object, *names: str) -> None:
+    """Raise ``TypeError`` ``"<name> must be an int"`` on the first named field
+    of ``owner`` that is not exactly an ``int``.
+
+    The exact-int twin of :func:`require_bool_fields`: ``type(value) is int``,
+    so a ``bool``, a ``float`` and an ``int`` subclass are refused. A C++
+    binding that reads the field into a C ``int`` takes it the same way
+    (``PyLong_CheckExact``), and raises the same text, so both engines refuse
+    alike. For a dataclass's ``__post_init__``.
+    """
+    for name in names:
+        if type(getattr(owner, name)) is not int:
+            raise TypeError(f"{name} must be an int")
 
 
 # ---------------------------------------------------------------------
