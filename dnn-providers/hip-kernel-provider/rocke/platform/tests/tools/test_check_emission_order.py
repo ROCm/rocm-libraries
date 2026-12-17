@@ -196,6 +196,94 @@ def test_the_sequenced_call_exemption_is_load_bearing(monkeypatch):
     ), "SEQUENCED_CALLS exempts nothing; drop it or fix it"
 
 
+def _tree_definitions() -> dict[str, set[str]]:
+    """{name: names called} across every scanned file, merged."""
+    merged: dict[str, set[str]] = {}
+    for root in ceo.DEFAULT_ROOTS:
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in ceo.SUFFIXES:
+                continue
+            text = ceo.strip_source(path.read_text(encoding="utf-8", errors="replace"))
+            for name, calls in ceo._definitions(text).items():
+                merged.setdefault(name, set()).update(calls)
+    return merged
+
+
+@pytest.fixture(scope="module")
+def tree_definitions():
+    return _tree_definitions()
+
+
+@pytest.mark.parametrize("name", sorted(ceo.NON_OP))
+def test_each_non_op_name_is_defined_and_calls_no_op(name, tree_definitions):
+    """The exemption is by NAME, so the name must still mean what it claims.
+
+    ``_calls_an_op`` treats every ``rocke_b_`` name as emitting except these.
+    Nothing checks that the exempt name still exists, or that its body is still
+    free of emitting calls, so a helper that grows one would keep its exemption
+    and take every caller out of the scan with it. A name nobody defines any
+    more is the other failure: dead weight that reads like a live decision.
+    """
+    assert name in tree_definitions, (
+        f"{name} is exempt in NON_OP but nothing in the scanned trees defines "
+        "it; drop the entry"
+    )
+    callees = tree_definitions[name]
+    emitting = sorted(
+        n for n in callees if n == ceo._CALLBACK or n.startswith("rocke_b_")
+    )
+    emitting = [n for n in emitting if n not in ceo.NON_OP]
+    assert not emitting, (
+        f"{name} is exempt in NON_OP as a type or info helper, but its body "
+        f"calls {emitting}, so it emits; remove the exemption"
+    )
+
+
+def test_the_non_op_exemption_is_load_bearing(monkeypatch):
+    """Emptying NON_OP must change the verdict on the real tree.
+
+    The same argument as the SEQUENCED_CALLS vacuity test: an exemption that
+    suppresses nothing has gone stale, and nobody notices a stale one.
+    """
+    monkeypatch.setattr(ceo, "NON_OP", frozenset())
+    assert ceo.problems(
+        ceo.scan(ceo.DEFAULT_ROOTS)
+    ), "NON_OP exempts nothing; drop it or fix it"
+
+
+@pytest.mark.parametrize(
+    "src,why",
+    [
+        ("if(x) { f(b, g(b)); }", "control flow is not a definition"),
+        ("while(x) { f(b, g(b)); }", "control flow is not a definition"),
+        ("auto f = [&](int i) { return i; };", "a lambda has no definition name"),
+    ],
+)
+def test_header_refuses_what_is_not_a_function_definition(src, why):
+    """``_header`` decides what owns a body, and a wrong answer is silent.
+
+    Mistaking an ``if`` block for a function definition would register an
+    emitting function under the name before it, which then exempts or
+    implicates every call to that name across the trees.
+    """
+    text = ceo.strip_source(src)
+    brace = text.find("{")
+    head = ceo._header(text, brace)
+    assert head is None or head[0] is None, f"{why}: got {head!r} for {src!r}"
+
+
+def test_a_lambda_body_is_not_found_past_a_statement_end():
+    """``_lambda_body`` must not walk over a ``;`` to find an unrelated brace.
+
+    ``auto f = [&]();`` is a declaration, and the next ``{`` belongs to
+    whatever follows it. Treating that block as f's body would judge f by code
+    it does not run.
+    """
+    text = ceo.strip_source("auto f = [&](int i); struct S { void g() { } };")
+    capture = text.find("[")
+    assert ceo._lambda_body(text, capture) is None
+
+
 def test_a_wrapper_passed_in_emits():
     # Not given the builder or a build context, so nothing says it emits until
     # the tree's derivation does.
