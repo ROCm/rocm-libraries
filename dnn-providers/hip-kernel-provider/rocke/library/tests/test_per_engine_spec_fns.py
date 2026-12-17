@@ -35,6 +35,8 @@ import kernels.common.attention_unified as au
 import kernels.common.attention_unified as _kau
 from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
+    _enable_2d_boundary_tile_mask,
+    _enable_2d_exp2_fast,
     _enable_combo_2d,
     _enable_early_v_schedule,
     _enable_fp8_mfma_qk,
@@ -157,6 +159,8 @@ def _reference_gfx942_fp16_flash(problem):
         use_q_direct_global=_enable_gfx942_flash_q_direct(problem, "gfx942"),
         kv_cache_policy=_gfx942_flash_kv_cache_policy(problem),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, "gfx942"),
+        use_boundary_tile_mask=_enable_2d_boundary_tile_mask(problem, "gfx942"),
     )
 
 
@@ -207,6 +211,8 @@ def _reference_gfx942_bf16_flash(problem):
         use_q_direct_global=_enable_gfx942_flash_q_direct(problem, "gfx942"),
         kv_cache_policy=_gfx942_flash_kv_cache_policy(problem),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, "gfx942"),
+        use_boundary_tile_mask=_enable_2d_boundary_tile_mask(problem, "gfx942"),
     )
 
 
@@ -266,6 +272,8 @@ def _reference_gfx942_generic(problem):
         use_register_pv=_enable_register_pv(problem, "gfx942"),
         use_fp8_mfma_qk=_enable_fp8_mfma_qk(problem, "gfx942"),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, "gfx942"),
+        use_boundary_tile_mask=_enable_2d_boundary_tile_mask(problem, "gfx942"),
     )
 
 
@@ -336,6 +344,8 @@ def _reference_gfx950_generic(problem):
         use_register_pv=_enable_register_pv(problem, "gfx950"),
         use_fp8_mfma_qk=_enable_fp8_mfma_qk(problem, "gfx950"),
         use_i64_kv_addr=_enable_i64_kv_addr(problem),
+        use_exp2_fast=_enable_2d_exp2_fast(problem, "gfx950"),
+        use_boundary_tile_mask=_enable_2d_boundary_tile_mask(problem, "gfx950"),
         **sched,
     )
     if _kau._d256_gfx950_fast(problem, "gfx950"):

@@ -301,78 +301,6 @@ GFX942_ATTENTION_TILED_2D = [
         "use_i64_kv_addr": True,
     },
     {
-        "head_size": 128,
-        "block_size": 32,
-        "num_query_heads": 8,
-        "num_kv_heads": 1,
-        "dtype": "bf16",
-        "use_sinks": False,
-        "sliding_window": 0,
-        "has_softcap": False,
-        "num_warps": 2,
-        "block_m_per_warp": 32,
-        "tile_size": 32,
-        "use_mfma_32x32x8": True,
-        "use_transposed_qk_32x32": True,
-        "use_k_single_buffer": False,
-        "use_q_direct_global": True,
-    },
-    {
-        "head_size": 128,
-        "block_size": 32,
-        "num_query_heads": 8,
-        "num_kv_heads": 1,
-        "dtype": "bf16",
-        "use_sinks": False,
-        "sliding_window": 0,
-        "has_softcap": False,
-        "num_warps": 2,
-        "block_m_per_warp": 32,
-        "tile_size": 32,
-        "use_mfma_32x32x8": True,
-        "use_transposed_qk_32x32": True,
-        "use_k_single_buffer": False,
-        "use_k_hbm_direct": True,
-    },
-    {
-        "head_size": 64,
-        "block_size": 32,
-        "num_query_heads": 32,
-        "num_kv_heads": 8,
-        "dtype": "fp16",
-        "use_sinks": True,
-        "sliding_window": 0,
-        "has_softcap": False,
-        "num_warps": 4,
-        "block_m_per_warp": 32,
-        "tile_size": 64,
-        "use_mfma_32x32x8": True,
-        "use_transposed_qk_32x32": True,
-        "use_k_hbm_direct": True,
-    },
-    {
-        "head_size": 128,
-        "block_size": 64,
-        "num_query_heads": 32,
-        "num_kv_heads": 8,
-        "dtype": "bf16",
-        "use_sinks": False,
-        "sliding_window": 0,
-        "has_softcap": False,
-        "num_seqs": 1,
-        "num_warps": 2,
-        "waves_per_eu": 2,
-        "tile_size": 64,
-        "block_m_per_warp": 32,
-        "use_mfma_32x32x8": True,
-        "use_transposed_qk_32x32": True,
-        "use_transposed_scalar_state": True,
-        "use_transposed_mask_once": True,
-        "use_k_single_buffer": True,
-        "kv_cache_policy": "all",
-        "use_k_hbm_direct": True,
-    },
-    {
         "head_size": 64,
         "block_size": 64,
         "num_query_heads": 32,
@@ -3294,6 +3222,83 @@ GFX942_ATTENTION_TILED_2D += [
     },
 ]
 
+# idx56-59: Q read from global memory, K read from global memory, four warps with
+# sinks and K from global memory, and a one-slot K stub with K from global memory.
+GFX942_ATTENTION_TILED_2D += [
+    {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_q_direct_global": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_k_hbm_direct": True,
+    },
+    {
+        "head_size": 64,
+        "block_size": 32,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "fp16",
+        "use_sinks": True,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 4,
+        "block_m_per_warp": 32,
+        "tile_size": 64,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_hbm_direct": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 64,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 1,
+        "num_warps": 2,
+        "waves_per_eu": 2,
+        "tile_size": 64,
+        "block_m_per_warp": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_transposed_scalar_state": True,
+        "use_transposed_mask_once": True,
+        "use_k_single_buffer": True,
+        "kv_cache_policy": "all",
+        "use_k_hbm_direct": True,
+    },
+]
+
 # idx60: K and V both read from global memory, so neither takes page copies.
 GFX942_ATTENTION_TILED_2D += [
     {
@@ -3314,6 +3319,139 @@ GFX942_ATTENTION_TILED_2D += [
         "use_k_hbm_direct": True,
         "use_v_hbm_direct": True,
     },
+]
+
+# idx61-74: an existing row with use_exp2_fast on, the emitter's _EXP2_FAST_BASES in
+# the same order. The knob blocks below are the last GFX942_ATTENTION_TILED_2D blocks:
+# the bases are looked up by emitter index.
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[_base], "use_exp2_fast": True}
+    for _base in (36, 7, 15, 5, 18, 27, 28, 0, 1, 23, 24, 13, 31, 32)
+]
+
+# idx75-92: an existing row with use_boundary_tile_mask on and the causal mask phase
+# split off, the emitter's _BTM_BASES in the same order; the two production specs (a
+# dict, as the emitter carries them) are rows 88 and 90.
+_GFX942_BTM_FP16_D128_RING_BS16_G4 = dict(
+    head_size=128,
+    block_size=16,
+    num_query_heads=32,
+    num_kv_heads=8,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=4,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    ring_depth=2,
+    kv_cache_policy="all",
+    use_exp2_fast=True,
+    use_boundary_tile_mask=True,
+)
+_GFX942_BTM_D256_FP16_SW_NARROW = dict(
+    head_size=256,
+    block_size=16,
+    num_query_heads=16,
+    num_kv_heads=2,
+    dtype="fp16",
+    use_sinks=False,
+    sliding_window=128,
+    has_softcap=False,
+    num_seqs=1,
+    waves_per_eu=2,
+    tile_size=32,
+    use_boundary_tile_mask=True,
+)
+_GFX942_BTM_BF16_D64_RING_BS16_G8 = dict(
+    head_size=64,
+    block_size=16,
+    num_query_heads=32,
+    num_kv_heads=4,
+    dtype="bf16",
+    use_sinks=False,
+    sliding_window=0,
+    has_softcap=False,
+    num_seqs=1,
+    num_warps=4,
+    waves_per_eu=2,
+    tile_size=64,
+    block_m_per_warp=32,
+    use_mfma_32x32x8=True,
+    use_transposed_qk_32x32=True,
+    use_transposed_scalar_state=True,
+    use_transposed_invariant_hoist=True,
+    use_transposed_mask_once=True,
+    use_transposed_mask_limit=True,
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    k_slice_hd=16,
+    use_q_direct_global=True,
+    kv_cache_policy="all",
+    use_exp2_fast=True,
+    use_boundary_tile_mask=True,
+)
+_GFX942_BTM_FP16_D64_RING_BS32_G8 = {
+    **_GFX942_BTM_BF16_D64_RING_BS16_G8,
+    "block_size": 32,
+    "num_query_heads": 64,
+    "num_kv_heads": 8,
+    "dtype": "fp16",
+}
+GFX942_ATTENTION_TILED_2D += [
+    (
+        dict(_base)
+        if isinstance(_base, dict)
+        else {
+            **GFX942_ATTENTION_TILED_2D[_base],
+            "use_boundary_tile_mask": True,
+            "use_causal_mask_phase_split": False,
+        }
+    )
+    for _base in (
+        36,
+        0,
+        2,
+        1,
+        7,
+        5,
+        13,
+        30,
+        29,
+        59,
+        20,
+        22,
+        28,
+        _GFX942_BTM_FP16_D128_RING_BS16_G4,
+        32,
+        _GFX942_BTM_D256_FP16_SW_NARROW,
+        67,
+        73,
+    )
+]
+
+# idx93-95: the knob on a config its branch does not cover (ALiBi, the causal mask
+# phase split, the non-transposed 32x32 layout); both engines refuse.
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[_base], "use_boundary_tile_mask": True}
+    for _base in (23, 31, 15)
+]
+
+# idx96-97: the other production bodies the knob defaults on for (D64 K ring, bf16 at
+# block size 16 and fp16 at block size 32, 8 groups).
+GFX942_ATTENTION_TILED_2D += [
+    dict(_GFX942_BTM_BF16_D64_RING_BS16_G8),
+    dict(_GFX942_BTM_FP16_D64_RING_BS32_G8),
 ]
 
 
@@ -4033,6 +4171,57 @@ GFX950_ATTENTION_TILED_2D += [
     },
 ]
 
+# idx124-140: an existing row with use_exp2_fast on, the emitter's _EXP2_FAST_BASES in
+# the same order.
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[_base], "use_exp2_fast": True}
+    for _base in (0, 29, 83, 38, 43, 48, 55, 53, 85, 78, 15, 109, 94, 64, 62, 60, 67)
+]
+
+# idx141-165: an existing row with use_boundary_tile_mask on and the mask phase
+# split off, the emitter's _BTM_BASES in the same order.
+GFX950_ATTENTION_TILED_2D += [
+    {
+        **GFX950_ATTENTION_TILED_2D[_base],
+        "use_boundary_tile_mask": True,
+        "use_mask_phase_split": False,
+    }
+    for _base in (
+        0,
+        6,
+        7,
+        97,
+        66,
+        38,
+        42,
+        60,
+        94,
+        95,
+        99,
+        100,
+        102,
+        103,
+        106,
+        43,
+        47,
+        54,
+        64,
+        90,
+        85,
+        105,
+        128,
+        132,
+        136,
+    )
+]
+
+# idx166-171: the knob on a config its branch does not cover (ALiBi, QQ bias,
+# additive bias, the mask phase split, grouped KV2, the non-transposed 32x32
+# layout); both engines refuse.
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[_base], "use_boundary_tile_mask": True}
+    for _base in (16, 15, 107, 85, 33, 32)
+]
 
 GFX942_ATTENTION_TILED_3D += [
     {

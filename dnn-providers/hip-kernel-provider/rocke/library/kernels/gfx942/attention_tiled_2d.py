@@ -41,7 +41,13 @@ from typing import ClassVar, Optional, Tuple
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
 from kernels.common._lse_store import lse_row_has_mass, lse_store
 from kernels.common.attention_mask_type import band_mask_type
+from kernels.common.attention_tiled_2d_boundary_tile import (
+    boundary_tile_bounds,
+    boundary_tile_is_interior,
+    boundary_tile_select,
+)
 from kernels.common.attention_tiled_2d_rules import (
+    validate_boundary_tile_mask,
     validate_skip_legacy_qreg,
     validate_transposed_softmax_valu_opts,
     validate_transposed_sub_knobs,
@@ -520,6 +526,30 @@ class UnifiedAttention2DTiledSpec:
     # only when the kernel is VALU/throughput-bound (the x8 conflict-free-V
     # path); no-op-guarded to sliding_window==0.
     use_causal_mask_phase_split: bool = False
+    # use_exp2_fast: take P and alpha through the single-instruction ``exp2_fast``
+    #   (``v_exp_f32``, no range-reduction guard) instead of the guarded ``exp2``.
+    #   Every exponent argument of the online softmax is ``s - m_new`` or
+    #   ``m_old - m_new`` with ``m_new`` the running max, so it is ``<= 0`` or
+    #   ``-inf``. ``exp2_fast`` equals ``exp2`` bit for bit down to -126 and flushes
+    #   the results below 2^-126 to zero; the running sum ``l`` is at least 1 once a
+    #   key is seen, so the flush cannot move it. Covers the narrow and the wide
+    #   (including transposed) score layouts. The softcap helper's own
+    #   exponential pair is outside this knob, and so is the 4-wave GQA builder
+    #   (which names its kernels from this spec and chooses its exponential on its
+    #   own). Off emits no new IR; the on/off decision for a cohort belongs to the
+    #   dispatcher, never to the emitter.
+    use_exp2_fast: bool = field(default=False, kw_only=True)
+    # use_boundary_tile_mask: test each KV tile once, from the workgroup's tile
+    #   bounds against the causal / prefix / sliding-window limits, and apply the
+    #   per-element score mask only on boundary tiles (a uniform branch around the
+    #   mask: on an interior tile ``select(true, s, -inf)`` is ``s``, so the
+    #   scores are used as they are). Covers the transposed 32x32 and the 16x16
+    #   score layouts; the causal mask phase split (its own peel) is refused, and
+    #   so is the 4-wave GQA builder, which names its kernels from this spec but
+    #   keeps its own masked / interior / masked peel. Off emits no new IR; the
+    #   on/off decision for a cohort belongs to the dispatcher, never to the
+    #   emitter.
+    use_boundary_tile_mask: bool = field(default=False, kw_only=True)
     # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
     #   [total_q, num_query_heads, 1] through a trailing ``lse_ptr`` argument.
     #   Off by default; off emits no new IR, so shipped kernels are unchanged.
@@ -844,6 +874,19 @@ class UnifiedAttention2DTiledSpec:
         ok, reason = validate_transposed_softmax_valu_opts(self)
         if not ok:
             raise ValueError(reason)
+        ok, reason = validate_boundary_tile_mask(
+            self,
+            wide_32x32=self.use_mfma_32x32 or self.use_mfma_32x32x8,
+            extra=(
+                (
+                    "the causal mask phase split",
+                    "use_causal_mask_phase_split",
+                    self.use_causal_mask_phase_split,
+                ),
+            ),
+        )
+        if not ok:
+            raise ValueError(reason)
         if self.use_fast_paged_kv_desc:
             if not (
                 self.dtype == "bf16"
@@ -1080,6 +1123,8 @@ class UnifiedAttention2DTiledSpec:
             "iglp1" if self.use_iglp_opt else "",
             "cmps" if self.use_causal_mask_phase_split else "",
             "k1buf" if self.use_k_single_buffer else "",
+            "e2f" if self.use_exp2_fast else "",
+            "btm" if self.use_boundary_tile_mask else "",
             "lse" if self.emit_lse else "",
         )
 
@@ -1551,6 +1596,9 @@ def build_unified_attention_2d_tiled(
 
     name = spec.kernel_name()
     b = IRBuilder(name)
+    # Single-instruction exp2 for P and alpha when the spec asks for it (see
+    # ``use_exp2_fast``); the softcap helper keeps its own guarded pair.
+    _exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2
     b.kernel.attrs["max_workgroup_size"] = THREADS
     if spec.waves_per_eu is not None:
         b.kernel.attrs["waves_per_eu"] = spec.waves_per_eu
@@ -2294,6 +2342,19 @@ def build_unified_attention_2d_tiled(
     else:
         tile_start = b.const_i32(0)
         tile_end = num_tiles
+
+    BTM = spec.use_boundary_tile_mask
+    if BTM:
+        # Interior tiles (every key visible to every valid row of this q-block)
+        # skip the per-element mask; the range is wave-uniform.
+        btm_lo, btm_hi = boundary_tile_bounds(
+            b,
+            tile_size=T,
+            max_seq_prefix_len=max_seq_prefix_len,
+            first_row_last_key=b.add(context_len, qb_start_pos),
+            last_row_diag=(b.add(context_len, qpos_hi) if SLIDING_WINDOW > 0 else None),
+            window=sw_const if SLIDING_WINDOW > 0 else None,
+        )
 
     # ---------------- online softmax registers ----------------
     # Each lane owns 4 row slots within its warp's BLOCK_M_PER_WARP=16 rows
@@ -4228,7 +4289,9 @@ def build_unified_attention_2d_tiled(
     # loops cost more in I-cache / code size than the masking VALU it saved.
     # Kept as a single masked loop. ``skip_mask`` is wired through (always
     # False here) so the experiment can be re-tried behind a flag if a future
-    # change makes the kernel throughput-bound.
+    # change makes the kernel throughput-bound. The ``use_boundary_tile_mask``
+    # knob is the one-body variant of this experiment: a branch around the mask
+    # inside the same loop body, no second loop.
     def _emit_kv_body(kv_tile_iv, carry, skip_mask, v_tail=True):
         _cur_kv_tile[0] = kv_tile_iv
         if USE_IGLP_OPT:
@@ -4564,7 +4627,9 @@ def build_unified_attention_2d_tiled(
                 st_groups = [(ST32_n, tile_off)]
                 if GROUPED_KV2:
                     st_groups.append((ST32_n_g1, tile_off_g1))
-                if TRANSPOSED_MASK_LIMIT and not skip_mask:
+
+                def _t32_mask_limit_setup():
+                    """The per-tile threshold of the transposed mask-limit mask."""
                     row_ok = st_row_ok if TRANSPOSED_INVARIANT_HOIST else st_row_ok_iter
                     causal_lim = (
                         st_causal_lim
@@ -4575,7 +4640,7 @@ def build_unified_attention_2d_tiled(
                     valid_tail = b.select(
                         b.cmp_lt(causal_lim, prefix_tail), causal_lim, prefix_tail
                     )
-                    st_row_half_base = b.mul(lane_half32, b.const_i32(4))
+                    half_base = b.mul(lane_half32, b.const_i32(4))
                     # VALU reduction for the per-element mask (algebraically
                     # identical to ``land(row_ok, col_abs <= valid_tail)``):
                     #   * Fold the per-lane ``row_ok`` into the threshold once
@@ -4590,12 +4655,17 @@ def build_unified_attention_2d_tiled(
                     # pre-subtract is 16 v_sub / tile (hoisted out of the n loop).
                     _NEG_BIG = b.const_i32(-(1 << 30))
                     valid_tail_eff = b.select(row_ok, valid_tail, _NEG_BIG)
-                    st_mask_thresh = [
+                    thresh = [
                         b.sub(valid_tail_eff, b.const_i32((reg // 4) * 8 + (reg % 4)))
                         for reg in range(16)
                     ]
+                    return half_base, thresh
+
+                # With the boundary-tile branch the setup moves into the boundary
+                # path, so interior tiles do not pay for it.
+                if TRANSPOSED_MASK_LIMIT and not skip_mask and not BTM:
+                    st_row_half_base, st_mask_thresh = _t32_mask_limit_setup()
                 else:
-                    valid_tail = None
                     st_mask_thresh = None
                     st_row_half_base = None
 
@@ -4632,7 +4702,96 @@ def build_unified_attention_2d_tiled(
                 else:
                     slope_for_lane = None
 
-                for group_idx, (st_regs, group_tile_off) in enumerate(st_groups):
+                def _t32_generic_mask(group_tile_off, n, reg):
+                    """The element mask of the plain transposed layout, with the
+                    row coordinates the bias terms below reuse."""
+                    k_local = b.add(
+                        b.const_i32(n * 32),
+                        _mfma_32x32_c_row(b, lane, reg),
+                    )
+                    if TRANSPOSED_INVARIANT_HOIST:
+                        qp_r = st_qp
+                        row_ok = st_row_ok
+                        causal_lim = st_causal_lim
+                    elif TRANSPOSED_MASK_ONCE:
+                        qp_r = st_qp_iter
+                        row_ok = st_row_ok_iter
+                        causal_lim = st_causal_lim_iter
+                    else:
+                        q_row_t = b.add(wave_row_base, _mfma_32x32_c_col(b, lane, 0))
+                        qp_r = b.add(qb_start_pos, b.div(q_row_t, b.const_i32(NQK)))
+                        qh_r = b.add(
+                            b.mul(kv_head_idx, b.const_i32(NQK)),
+                            b.mod(q_row_t, b.const_i32(NQK)),
+                        )
+                        _row_ok_inner_t = b.land(
+                            b.cmp_lt(qp_r, cur_batch_q_len),
+                            b.cmp_lt(qh_r, num_qh_p),
+                        )
+                        row_ok = (
+                            b.land(
+                                _row_ok_inner_t,
+                                b.cmp_lt(q_row_t, b.const_i32(VALID_ROWS)),
+                            )
+                            if VALID_ROWS < BLOCK_M
+                            else _row_ok_inner_t
+                        )
+                    col_abs = b.add(group_tile_off, k_local)
+                    if not (TRANSPOSED_INVARIANT_HOIST or TRANSPOSED_MASK_ONCE):
+                        causal_lim = b.add(context_len, qp_r)
+                    causal_ok = b.cmp_le(col_abs, causal_lim)
+                    in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
+                    m_ok = b.land(b.land(row_ok, causal_ok), in_prefix)
+                    if SLIDING_WINDOW > 0:
+                        dist = b.sub(causal_lim, col_abs)
+                        m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
+                    return m_ok, col_abs, qp_r, row_ok
+
+                if BTM:
+                    # Boundary-tile branch: scale (and softcap) every score, then
+                    # mask them only when the tile is not interior. ALiBi, QQ bias
+                    # and the grouped second tile are refused by the spec, so the
+                    # scores are the whole group-0 mask path.
+                    btm_scaled = []
+                    for n in range(QK_N_TILES):
+                        for reg in range(16):
+                            s_scaled = b.fmul(b.vec_extract(ST32_n[n], reg), qk_scale)
+                            if USE_SOFTCAP:
+                                s_scaled = b.fmul(
+                                    _apply_softcap(b, s_scaled, softcap_p), rcp_ln2
+                                )
+                            btm_scaled.append(s_scaled)
+
+                    def _t32_boundary_keep():
+                        keep = []
+                        if TRANSPOSED_MASK_LIMIT:
+                            half_base, thresh = _t32_mask_limit_setup()
+                        for n in range(QK_N_TILES):
+                            if TRANSPOSED_MASK_LIMIT:
+                                col_abs_base = b.add(
+                                    b.add(tile_off, b.const_i32(n * 32)), half_base
+                                )
+                            for reg in range(16):
+                                if TRANSPOSED_MASK_LIMIT:
+                                    keep.append(b.cmp_le(col_abs_base, thresh[reg]))
+                                else:
+                                    keep.append(_t32_generic_mask(tile_off, n, reg)[0])
+                        return keep
+
+                    btm_scores = boundary_tile_select(
+                        b,
+                        boundary_tile_is_interior(b, kv_tile_iv, btm_lo, btm_hi),
+                        btm_scaled,
+                        _t32_boundary_keep,
+                        neg_inf,
+                    )
+                    for idx, score in enumerate(btm_scores):
+                        st_scores[(0, idx // 16, idx % 16)] = score
+                        st_local_max = b.fmax(st_local_max, score)
+
+                for group_idx, (st_regs, group_tile_off) in enumerate(
+                    () if BTM else st_groups
+                ):
                     for n in range(QK_N_TILES):
                         if TRANSPOSED_MASK_LIMIT and not skip_mask:
                             col_abs_base = b.add(
@@ -4654,52 +4813,9 @@ def build_unified_attention_2d_tiled(
                                 # with row_ok already folded into the threshold.
                                 m_ok = b.cmp_le(col_abs_base, st_mask_thresh[reg])
                             else:
-                                k_local = b.add(
-                                    b.const_i32(n * 32),
-                                    _mfma_32x32_c_row(b, lane, reg),
+                                (m_ok, col_abs, qp_r, row_ok) = _t32_generic_mask(
+                                    group_tile_off, n, reg
                                 )
-                                if TRANSPOSED_INVARIANT_HOIST:
-                                    qp_r = st_qp
-                                    row_ok = st_row_ok
-                                    causal_lim = st_causal_lim
-                                elif TRANSPOSED_MASK_ONCE:
-                                    qp_r = st_qp_iter
-                                    row_ok = st_row_ok_iter
-                                    causal_lim = st_causal_lim_iter
-                                else:
-                                    q_row_t = b.add(
-                                        wave_row_base, _mfma_32x32_c_col(b, lane, 0)
-                                    )
-                                    qp_r = b.add(
-                                        qb_start_pos, b.div(q_row_t, b.const_i32(NQK))
-                                    )
-                                    qh_r = b.add(
-                                        b.mul(kv_head_idx, b.const_i32(NQK)),
-                                        b.mod(q_row_t, b.const_i32(NQK)),
-                                    )
-                                    _row_ok_inner_t = b.land(
-                                        b.cmp_lt(qp_r, cur_batch_q_len),
-                                        b.cmp_lt(qh_r, num_qh_p),
-                                    )
-                                    row_ok = (
-                                        b.land(
-                                            _row_ok_inner_t,
-                                            b.cmp_lt(q_row_t, b.const_i32(VALID_ROWS)),
-                                        )
-                                        if VALID_ROWS < BLOCK_M
-                                        else _row_ok_inner_t
-                                    )
-                                col_abs = b.add(group_tile_off, k_local)
-                                if not (
-                                    TRANSPOSED_INVARIANT_HOIST or TRANSPOSED_MASK_ONCE
-                                ):
-                                    causal_lim = b.add(context_len, qp_r)
-                                causal_ok = b.cmp_le(col_abs, causal_lim)
-                                in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
-                                m_ok = b.land(b.land(row_ok, causal_ok), in_prefix)
-                                if SLIDING_WINDOW > 0:
-                                    dist = b.sub(causal_lim, col_abs)
-                                    m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
                             s_raw = b.vec_extract(st_regs[n], reg)
                             s_scaled = b.fmul(s_raw, qk_scale)
                             if USE_SOFTCAP:
@@ -4761,7 +4877,7 @@ def build_unified_attention_2d_tiled(
                 for group_idx in range(len(st_groups)):
                     for n in range(QK_N_TILES):
                         for reg in range(16):
-                            p_t = b.exp2(
+                            p_t = _exp2(
                                 b.fsub(st_scores[(group_idx, n, reg)], st_m_new)
                             )
                             PT32_groups[group_idx][n][reg] = p_t
@@ -4983,7 +5099,7 @@ def build_unified_attention_2d_tiled(
                 row = hoist_row[reg]
                 sum_p = zero_f
                 for n in range(QK_N_TILES):
-                    p = b.exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
+                    p = _exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
                     col = _mfma_32x32_c_col(b, lane, n)
                     b.smem_store_vN(P_lds, [row, col], b.cast_f32_to(p, dtype), 1)
                     sum_p = b.fadd(sum_p, p)
@@ -4991,23 +5107,58 @@ def build_unified_attention_2d_tiled(
 
         else:
             masked = {}
-            for reg in range(REGS_PER_LANE):
+
+            def _narrow_mask(reg, n):
+                """The element mask of score ``(reg, n)`` and its absolute key."""
+                col_abs = b.add(
+                    b.add(tile_off, b.mul(b.const_i32(n), b.const_i32(16))),
+                    lane_col,
+                )
+                causal_ok = b.cmp_le(col_abs, hoist_causal_lim[reg])
+                in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
+                m_ok = b.land(b.land(hoist_row_ok[reg], causal_ok), in_prefix)
+                if SLIDING_WINDOW > 0:
+                    dist = b.sub(hoist_causal_lim[reg], col_abs)
+                    m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
+                return m_ok, col_abs
+
+            if BTM:
+                # Boundary-tile branch: scale (and softcap) every score, then mask
+                # them only when the tile is not interior. ALiBi and QQ bias are
+                # refused by the spec.
+                btm_scaled = []
+                for reg in range(REGS_PER_LANE):
+                    for n in range(QK_N_TILES):
+                        s_scaled = b.fmul(
+                            b.vec_extract(S_n[reg // 4][n], reg % 4), qk_scale
+                        )
+                        if USE_SOFTCAP:
+                            s_scaled = b.fmul(
+                                _apply_softcap(b, s_scaled, softcap_p), rcp_ln2
+                            )
+                        btm_scaled.append(s_scaled)
+                btm_scores = boundary_tile_select(
+                    b,
+                    boundary_tile_is_interior(b, kv_tile_iv, btm_lo, btm_hi),
+                    btm_scaled,
+                    lambda: [
+                        _narrow_mask(reg, n)[0]
+                        for reg in range(REGS_PER_LANE)
+                        for n in range(QK_N_TILES)
+                    ],
+                    neg_inf,
+                )
+                for idx, score in enumerate(btm_scores):
+                    masked[(idx % QK_N_TILES, idx // QK_N_TILES)] = score
+
+            for reg in range(0 if BTM else REGS_PER_LANE):
                 atom = reg // 4
                 in_atom = reg % 4
                 qp_r = hoist_qp_r[reg]
                 row_ok = hoist_row_ok[reg]
                 causal_lim = hoist_causal_lim[reg]
                 for n in range(QK_N_TILES):
-                    col_abs = b.add(
-                        b.add(tile_off, b.mul(b.const_i32(n), b.const_i32(16))),
-                        lane_col,
-                    )
-                    causal_ok = b.cmp_le(col_abs, causal_lim)
-                    in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
-                    m_ok = b.land(b.land(row_ok, causal_ok), in_prefix)
-                    if SLIDING_WINDOW > 0:
-                        dist = b.sub(causal_lim, col_abs)
-                        m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
+                    m_ok, col_abs = _narrow_mask(reg, n)
                     s_raw = b.vec_extract(S_n[atom][n], in_atom)
                     s_scaled = b.fmul(s_raw, qk_scale)
                     if USE_SOFTCAP:
@@ -5079,7 +5230,7 @@ def build_unified_attention_2d_tiled(
             for reg in range(REGS_PER_LANE):
                 sum_p = zero_f
                 for n in range(QK_N_TILES):
-                    p = b.exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
+                    p = _exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
                     p_regs_f32[reg][n] = p
                     if not REGISTER_PV:
                         row = hoist_row[reg]
@@ -5099,7 +5250,7 @@ def build_unified_attention_2d_tiled(
 
         # alpha and L update (still per-lane registers; matches FA-2 paper)
         alpha_regs = [
-            b.exp2(b.fsub(m_vals[r], m_new[r])) for r in range(SOFTMAX_STATE_SLOTS)
+            _exp2(b.fsub(m_vals[r], m_new[r])) for r in range(SOFTMAX_STATE_SLOTS)
         ]
         new_l_vals = [
             b.fadd(b.fmul(l_vals[r], alpha_regs[r]), l_local[r])
@@ -6123,6 +6274,14 @@ def _online_softmax_rescale(
     return m_new, alpha, l_new, Bp
 
 
+# The 4-wave GQA builders name their kernels from the 2D spec but have their own
+# mask structure (the general body already peels masked / interior / masked), so a
+# spec with the knob on would carry the ``btm`` name token without its branch.
+_4WGQA_BOUNDARY_TILE_MASK_REFUSAL = (
+    "the gfx942 4-wave GQA builders do not support use_boundary_tile_mask"
+)
+
+
 def _build_gfx942_4warp_gqa_lean(
     spec: UnifiedAttention2DTiledSpec,
     *,
@@ -6132,6 +6291,8 @@ def _build_gfx942_4warp_gqa_lean(
     from ..common.attention_arch import require_tiled_attention_arch
 
     require_tiled_attention_arch(arch)
+    if spec.use_boundary_tile_mask:
+        raise NotImplementedError(_4WGQA_BOUNDARY_TILE_MASK_REFUSAL)
     if spec.dtype != "bf16":
         raise NotImplementedError("4-warp GQA kernel is bf16-only")
     dtype = spec.dtype_ir
@@ -6409,6 +6570,8 @@ def build_gfx942_4warp_gqa(
     from ..common.attention_unified import _GFX942_4WARP_LSE_REFUSAL
 
     require_tiled_attention_arch(arch)
+    if spec.use_boundary_tile_mask:
+        raise NotImplementedError(_4WGQA_BOUNDARY_TILE_MASK_REFUSAL)
     if spec.emit_lse:
         # This body has no LSE store; refuse rather than build a kernel that
         # carries the "lse" name but takes no lse_ptr and writes nothing.
@@ -7039,6 +7202,8 @@ def supports_gfx942_4warp_gqa_spec(
 ) -> Tuple[bool, str]:
     """:func:`supports_tiled_2d_spec` for ``build_gfx942_4warp_gqa``, the
     ``use_d256_fast=True`` path."""
+    if spec.use_boundary_tile_mask:
+        return False, _4WGQA_BOUNDARY_TILE_MASK_REFUSAL
     return _supports_tiled_2d_spec(spec, arch=arch, use_d256_fast=True)
 
 

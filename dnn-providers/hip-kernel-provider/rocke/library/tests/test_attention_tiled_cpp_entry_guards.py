@@ -968,6 +968,8 @@ _TILED_2D_NATIVE_FLAGS = frozenset(
         "use_early_v_schedule",
         "use_fast_paged_kv_desc",
         "use_qblock_reverse",
+        "use_exp2_fast",
+        "use_boundary_tile_mask",
         "emit_lse",
         "use_mfma_32x32x8",
         "use_q_major_grid",

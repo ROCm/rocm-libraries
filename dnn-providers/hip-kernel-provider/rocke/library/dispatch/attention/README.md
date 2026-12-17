@@ -411,9 +411,14 @@ a newly added behavior-neutral default: validate the replacement ids before
 publishing them and remove the old ids from the external tuning store. The
 refusal reports the stored id and the newly canonicalized id; it never adopts
 the replacement silently. A change to the payload or the canonicalization
-rules bumps `TUNING_ID_VERSION` in `rocke.dispatch.tuning.identity`. gfx942 dense
-resolves `persistent` and `waves_per_eu` per problem, so those two are always
-recorded with their effective value. Pins match on `config_key`; the
+rules bumps `TUNING_ID_VERSION` in `rocke.dispatch.tuning.identity`. The default-off
+kernel flags listed in `DEFAULT_OFF_KERNEL_OPTIONS` (gfx942 and gfx950 2D
+`use_exp2_fast` and `use_boundary_tile_mask`) are the exception: they stay out of the
+defaults fingerprint and the explicit cache key while False, so every id and spec hash
+of a kernel that has not opted in is the one stored before the flag existed; turned on,
+the flag is a recorded knob and part of both. gfx942 dense resolves `persistent` and
+`waves_per_eu` per problem, so those two are always recorded with their effective
+value. Pins match on `config_key`; the
 `{variant_id}_wpe{N}` stem (`tuning.WavesPerEuSpace`: `waves_per_eu` is the
 attention spaces' outer knob) is only read to skip variants a bare id cannot name
 (`KnobSpace.stem_prefix`). Knob values take the type their axis declares, so

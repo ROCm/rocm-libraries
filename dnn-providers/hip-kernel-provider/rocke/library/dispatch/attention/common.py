@@ -98,6 +98,10 @@ QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
 # Default-off split-KV reduce flags omitted from tuning cache keys and defaults
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
 DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
+# Default-off kernel flags of the gfx942 and gfx950 tiled 2D specs, omitted the same way:
+# a kernel that has not opted in keeps the config_key, tuning_id and spec_hash it had
+# before the flag existed.
+DEFAULT_OFF_KERNEL_OPTIONS = ("use_exp2_fast", "use_boundary_tile_mask")
 # The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
 ATTN_BIAS_DTYPES = ("f32", "q")
 
@@ -1144,7 +1148,9 @@ class AttentionTuningSpec:
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
             # of the same names) and the opt-in gfx950 split-KV reduce flag
-            # ``use_scalar_reduce`` are left out the same way while they are off.
+            # ``use_scalar_reduce`` are left out the same way while they are off, and
+            # so are the default-off kernel flags (``use_exp2_fast``,
+            # ``use_boundary_tile_mask``).
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
@@ -1153,6 +1159,7 @@ class AttentionTuningSpec:
                     in (
                         "emit_lse",
                         *DEFAULT_OFF_REDUCE_OPTIONS,
+                        *DEFAULT_OFF_KERNEL_OPTIONS,
                         *QUERY_SIDE_OPTIONS,
                     )
                     and not getattr(spec, f.name)

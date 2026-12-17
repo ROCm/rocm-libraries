@@ -114,6 +114,44 @@ bool rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts(
                                                   reason_cap);
 }
 
+bool rocke_attention_tiled_2d_validate_boundary_tile_mask(
+    const rocke_attention_tiled_2d_spec_t* spec,
+    bool wide_32x32,
+    const rocke_attention_tiled_2d_refusal_t* extra,
+    size_t num_extra,
+    char* reason,
+    size_t reason_cap)
+{
+    if(!spec->use_boundary_tile_mask)
+        return true;
+    if(wide_32x32 && !spec->use_transposed_qk_32x32)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "use_boundary_tile_mask requires the transposed 32x32 or the 16x16 "
+                        "score layout - use_transposed_qk_32x32=False, expected True");
+    const rocke_t2d_feature_t common[] = {
+        {"ALiBi", "use_alibi", spec->use_alibi},
+        {"QQ bias", "use_qq_bias", spec->use_qq_bias},
+        {"grouped-KV2 softmax", "use_grouped_kv2_softmax", spec->use_grouped_kv2_softmax},
+    };
+    if(!rocke_i_t2d_refuse_unsupported_feature("use_boundary_tile_mask does not support",
+                                               common,
+                                               sizeof(common) / sizeof(common[0]),
+                                               reason,
+                                               reason_cap))
+        return false;
+    for(size_t i = 0; i < num_extra; ++i)
+    {
+        if(extra[i].enabled)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_boundary_tile_mask does not support %s - %s=True, expected False",
+                            extra[i].feature,
+                            extra[i].field);
+    }
+    return true;
+}
+
 bool rocke_attention_tiled_2d_validate_grouped_kv2_and_early_v(
     const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
 {

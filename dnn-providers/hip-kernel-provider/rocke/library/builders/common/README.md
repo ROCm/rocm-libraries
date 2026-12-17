@@ -190,6 +190,96 @@ naively introduces.  Gfx950 only; see the gfx950 attention
 [README](../gfx950/attention/README.md) "Single-batch d128" section for measured
 results.
 
+**`use_exp2_fast`** — Takes P (every score layout) and alpha of the online
+softmax through `exp2_fast`, a single `v_exp_f32`, instead of the guarded
+`exp2`.  Gfx942 and gfx950 2D specs, default OFF on the spec, kernel name gains an
+`e2f` token.  On gfx942 it covers the narrow, wide and transposed score layouts of
+the main builder; the 4-wave GQA builder shares the kernel name but picks its
+exponential itself, so the knob never reaches it and no 4-wave route resolves it.
+Every exponent argument is `s - m_new` or `m_old - m_new` with `m_new` the
+running max, so it is `<= 0` or `-inf`; `exp2_fast` equals `exp2` bit for bit
+down to -126 and returns zero below it.  The running sum is at least 1 once a
+key is seen, so the flush cannot move it, and the fp16 and fp8 P operands are
+unchanged; only bf16 P in the denormal range and `acc * alpha` with a denormal
+alpha can differ, by far less than an output ULP.  The softcap helper's own
+exponential pair stays guarded.  The spec-selection layer
+(`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`, mirrored by the
+native `spec_gfx950_generic`) turns it on only for the kernel bodies a paired A/B on
+gfx950 silicon measured and put ahead, by resolved spec body and never by sequence
+length: the single-sequence softmax-MFMA interleave body at head size 128 (block
+size 16 or 64, no sinks, any group size; without a window bf16 at either block
+size and fp16 at block size 64, with a window bf16 at block size 16 and group
+size 4 only); at head size 64, bf16, group size 8, the no-window no-sinks block
+size 32 combo and the single-sequence block size 16 sink combo (tile 64 without a
+window, tile 128 with one); and the register-P body for one-token queries (head
+size 64 at block size 16 and group size 8, head size 128 at block size 64 and
+group size 4, head size 256 at block size 64 and group size 8).  64-bit KV
+addressing keeps it off.  It stays off for every other body (including the 16x16
+P-through-LDS bodies, multi-sequence sink bodies and register-P prefill), for head
+size 128 multi-sequence prefill, head size 256 prefill, and for every spec with
+softcap, ALiBi, QQ bias, additive bias, FP8 K/V storage, an LSE output or a
+non-default mask.  A grid test holds every knob-on resolution to the list of
+measured bodies.  The decision is part of `_tiled_cache_key`.  Explicit
+tuning variants name the knob themselves (`tuning_spec_with_knobs`), and while it
+is False it stays out of the tuning cache key and the config defaults
+fingerprint, so stored ids do not move.  Both engines carry the field on gfx950; the
+fastKV register-P wrapper refuses it in both.  The measured gfx950 scope and ratios
+are in
+[gfx950_exp2_fast_tiled_2d_ab_results.md](../gfx950/attention/gfx950_exp2_fast_tiled_2d_ab_results.md).
+
+On gfx942 both engines carry the field too.  The selection layer
+(`_enable_gfx942_2d_exp2_fast`, mirrored by `enable_gfx942_2d_exp2_fast` in the
+native selectors) turns it on for the resolved bodies of the table
+`_GFX942_2D_EXP2_FAST_BODIES` (native: `k_gfx942_2d_exp2_fast_bodies`), each at the
+group sizes it was measured at, or at every group size where the table says so.  A
+body is keyed by what the spec builders resolve (`_gfx942_2d_body`: dtype, head
+size, block size, waves (`num_warps`), tile, rows per wave, register-resident P,
+sinks, window and how the wide transposed body stages K), never by sequence length
+or batch size.  The
+table lists the narrow and wide bodies of head sizes 64, 128 and 256 whose paired A/B
+on a gfx942 part put the whole body ahead, with no shape behind and no scratch or
+spill growth on the compiler the sweep ran with (LLVM 22).  On LLVM 20 two adopted
+bodies do spill more with the knob on: the fp16 head size 128 block size 64 K/V ring
+body in scratch (its allowance in the LLVM 20 budget table was raised to match), and
+the bf16 head size 128 block size 16 register-P body with one wave in SGPR spill
+lanes, with no scratch.
+Bodies that were measured and did not qualify (the block size 64 bf16 head size 128
+wide body and register-P body with one wave, the head size 64 fp16 sinks plus window
+body) and every unmeasured body stay guarded, as does any spec with softcap, ALiBi,
+QQ bias, FP8 K/V storage, an LSE output, a non-default mask, 64-bit KV addressing,
+an explicit hipcc backend or a waves-per-EU pin other than the measured one, and
+every cohort the 4-wave GQA builder takes (it shares the main spec's kernel name and
+chooses its exponential itself).  `exp2_fast_2d_ab.py` in
+[gfx942/attention/prefill](../gfx942/attention/prefill/exp2_fast_2d_ab.py) runs the
+sweep and prints the table entries; its docstring has the decision rule and the
+steps. The measured gfx942 scope and ratios are in
+[gfx942_exp2_fast_tiled_2d_ab_results.md](../gfx942/attention/prefill/gfx942_exp2_fast_tiled_2d_ab_results.md).
+
+**`use_boundary_tile_mask`** — Tests each KV tile once, from workgroup-uniform
+bounds against the causal, band, prefix and sliding-window limits (the window is
+the runtime kernarg), and applies the per-element score mask only on boundary
+tiles; interior tiles use the scaled scores as they are, since
+`select(true, s, -inf) == s`.  Gfx942 and gfx950 2D specs, default OFF on the spec,
+kernel name gains a `btm` token.  It is a branch around the mask only, inside the
+KV loop (an `scf.if_else` on a loop-index compare), so unlike the mask phase split
+it does not duplicate the loop body; it does split the scheduling region of the
+softmax.  It covers the transposed 32x32 and the 16x16 score layouts and refuses
+the non-transposed 32x32 layout, ALiBi, QQ bias, grouped-KV2 softmax, the mask
+phase split of its arch (`use_mask_phase_split`, `use_causal_mask_phase_split`),
+gfx950 additive bias and the fastKV register-P wrapper; the gfx942 4-wave GQA
+builders refuse it too (they name their kernels from this spec and keep their own
+masked / interior / masked peel).  The spec-selection layer
+(`_enable_2d_boundary_tile_mask`) owns the per-cohort decision and its result is
+part of `_tiled_cache_key`; it turns the knob on only for the gfx942 bodies a paired
+A/B on silicon put ahead as a whole cohort (the wide transposed K-ring bodies of
+head size 64 and, in fp16, head size 128 for causal prefill, and the fp16 head size
+256 sliding-window body at the measured window widths), by resolved spec body, group
+size and window width, and never for gfx950.  While it is False the field stays out of
+the tuning cache key and the config defaults fingerprint.  Both native engines carry
+the field and emit the same IR as the Python builders.  The measured scope and the
+bodies that did not qualify are in
+[gfx942_boundary_tile_mask_tiled_2d_ab_results.md](../gfx942/attention/prefill/gfx942_boundary_tile_mask_tiled_2d_ab_results.md).
+
 **`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
 query-to-query bias to the scores (section 1 of the gfx950 attention
 [ALGORITHM](../gfx950/attention/ALGORITHM.md) gives the formula).  Enabled by

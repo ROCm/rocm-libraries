@@ -29,6 +29,12 @@
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 
+/* Python _4WGQA_BOUNDARY_TILE_MASK_REFUSAL: the 4-wave GQA builders name their
+ * kernels from the 2D spec but keep their own mask structure, so a spec with the
+ * use_boundary_tile_mask knob on would carry the "btm" token without its branch. */
+#define FWG_BOUNDARY_TILE_MASK_REFUSAL \
+    "the gfx942 4-wave GQA builders do not support use_boundary_tile_mask"
+
 #define FWG_LOG2E 1.4426950408889634
 /* Query heads sharing the 128-row M-tile under the head-fold (tile geometry). */
 #define FWG_FOLD_HEADS 4
@@ -154,6 +160,11 @@ bool rocke_gfx942_attention_4warp_gqa_supports_spec(const rocke_attention_tiled_
                                                     char* reason,
                                                     size_t reason_cap)
 {
+    if(spec != NULL && spec->use_boundary_tile_mask)
+    {
+        fwg_set_msg(reason, reason_cap, FWG_BOUNDARY_TILE_MASK_REFUSAL);
+        return false;
+    }
     return fwg_supports_spec(spec, arch, true, reason, reason_cap);
 }
 
@@ -1400,6 +1411,11 @@ static rocke_kernel_def_t*
         return NULL;
     if(!rocke_require_tiled_attention_arch(b, arch))
         return NULL;
+    if(spec->use_boundary_tile_mask)
+    {
+        fwg_fail(b, ROCKE_ERR_NOTIMPL, FWG_BOUNDARY_TILE_MASK_REFUSAL);
+        return NULL;
+    }
     if(spec->emit_lse)
     {
         /* This body has no LSE store; refuse rather than build a kernel that

@@ -147,6 +147,15 @@ def _reject_cases():
         ("head_size", d128, _ARCH, replace(d128, head_size=64)),
         ("lean_fp16", d256, _ARCH, replace(d256, dtype="fp16")),
         ("lean_window", d256, _ARCH, replace(d256, sliding_window=1024)),
+        # The builders keep their own mask peel; a knob-on spec would carry the
+        # "btm" name token without its branch.
+        ("boundary_tile_mask", d128, _ARCH, replace(d128, use_boundary_tile_mask=True)),
+        (
+            "boundary_tile_mask_lean",
+            d256,
+            _ARCH,
+            replace(d256, use_boundary_tile_mask=True),
+        ),
         ("arch", d128, "gfx90a", d128),
     ]
 
@@ -205,6 +214,29 @@ def test_spec_wrappers_match_python(engine, arch):
             ),
         ):
             assert tuple(cpp_fn(d, arch)) == py_fn(spec, arch=arch), (arch, spec)
+        compared += 1
+    assert compared
+
+
+@pytest.mark.parametrize("arch", [_ARCH, "gfx90a"])
+def test_spec_wrappers_judge_the_boundary_tile_mask_like_python(engine, arch):
+    """The 4-wave predicate refuses a knob-on spec in both engines with Python's text,
+    where the 2D predicate does not read the knob and still admits it."""
+    compared = 0
+    for spec in _routed_specs():
+        on = replace(spec, use_boundary_tile_mask=True)
+        d = asdict(on)
+        assert tuple(
+            engine.gfx942_attention_4warp_gqa_supports_spec(d, arch)
+        ) == supports_gfx942_4warp_gqa_spec(on, arch=arch), (arch, on)
+        assert tuple(
+            engine.gfx942_attention_tiled_2d_supports_spec(d, arch)
+        ) == supports_tiled_2d_spec(on, arch=arch), (arch, on)
+        ok, why = supports_gfx942_4warp_gqa_spec(on, arch=arch)
+        assert not ok and "use_boundary_tile_mask" in why
+        assert supports_tiled_2d_spec(on, arch=arch) == supports_tiled_2d_spec(
+            spec, arch=arch
+        )
         compared += 1
     assert compared
 

@@ -401,6 +401,20 @@ static bool g950_atom_softmax_and_bias_rules(const rocke_attention_tiled_2d_spec
        || !rocke_attention_tiled_2d_validate_skip_legacy_qreg(spec, reason, reason_cap)
        || !rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts(spec, reason, reason_cap))
         return false;
+    {
+        const rocke_attention_tiled_2d_refusal_t btm_extra[] = {
+            {"additive bias", "use_additive_bias", spec->use_additive_bias},
+            {"the mask phase split", "use_mask_phase_split", spec->use_mask_phase_split},
+        };
+        if(!rocke_attention_tiled_2d_validate_boundary_tile_mask(spec,
+                                                                 spec->use_mfma_32x32,
+                                                                 btm_extra,
+                                                                 sizeof(btm_extra)
+                                                                     / sizeof(btm_extra[0]),
+                                                                 reason,
+                                                                 reason_cap))
+            return false;
+    }
     /* The additive bias is emitted only on the 16x16 and plain transposed 32x32
      * score paths (Python: score_path_adds_bias in
      * kernels/gfx950/attention_tiled_2d.py). */
@@ -1398,6 +1412,8 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
             s->use_fp8_mfma_pv ? "fp8pv" : "",
             s->use_register_pv ? "regpv" : "",
             s->use_qblock_reverse ? "qrev" : "",
+            s->use_exp2_fast ? "e2f" : "",
+            s->use_boundary_tile_mask ? "btm" : "",
             s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);

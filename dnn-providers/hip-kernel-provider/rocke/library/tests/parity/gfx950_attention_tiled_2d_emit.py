@@ -1357,6 +1357,25 @@ _EXPECTED_REJECTIONS = {
     ),
     115: r"additive bias failed - use_grouped_kv2_softmax=True, expected False",
     116: r"additive bias failed - use_transposed_mask_limit=True, expected False",
+    # use_boundary_tile_mask with a feature or layout its branch does not cover.
+    166: r"use_boundary_tile_mask does not support ALiBi - use_alibi=True, expected False",
+    167: r"use_boundary_tile_mask does not support QQ bias - use_qq_bias=True, expected False",
+    168: (
+        r"use_boundary_tile_mask does not support additive bias - "
+        r"use_additive_bias=True, expected False"
+    ),
+    169: (
+        r"use_boundary_tile_mask does not support the mask phase split - "
+        r"use_mask_phase_split=True, expected False"
+    ),
+    170: (
+        r"use_boundary_tile_mask does not support grouped-KV2 softmax - "
+        r"use_grouped_kv2_softmax=True, expected False"
+    ),
+    171: (
+        r"use_boundary_tile_mask requires the transposed 32x32 or the 16x16 "
+        r"score layout - use_transposed_qk_32x32=False, expected True"
+    ),
 }
 
 # --- idx75-76: fp8 K in LDS on each 32x32 QK path.
@@ -1994,6 +2013,85 @@ _CONFIGS[123] = {
     "use_k_single_buffer": False,
     "use_v_double_buffer": True,
 }
+
+# --- idx124-140: use_exp2_fast on. Each row is an existing config with the knob
+# on, so every score layout (16x16, register-P, non-transposed and transposed
+# 32x32, grouped KV2, the D256 mask phase split) and every feature the softmax
+# carries into the score (sinks, window, softcap, ALiBi, QQ bias, additive bias,
+# LSE) reaches both engines' exponential sites.
+_EXP2_FAST_BASES = (
+    0,  # 16x16, plain
+    29,  # 16x16, register-P
+    83,  # non-transposed 32x32
+    38,  # transposed 32x32
+    43,  # transposed 32x32, mask limit
+    48,  # transposed, grouped KV2
+    55,  # transposed, sinks
+    53,  # D128 softmax-MFMA interleave
+    85,  # D256 mask phase split
+    78,  # transposed, ALiBi
+    15,  # QQ bias
+    109,  # transposed, additive bias
+    94,  # softcap, sinks, sliding window
+    64,  # sinks, LSE
+    62,  # sinks, sliding window, block size 64
+    60,  # fp16 sinks, sliding window, interleave
+    67,  # ALiBi, LSE
+)
+for _i, _base in enumerate(_EXP2_FAST_BASES):
+    _CONFIGS[124 + _i] = {**_CONFIGS[_base], "use_exp2_fast": True}
+
+# --- idx141-165: use_boundary_tile_mask on. Each row is an existing config with
+# the knob on (and the mask phase split off where the base has it, the two are
+# mutually exclusive), so every score layout the branch covers (16x16, transposed
+# 32x32 with and without the mask-limit threshold, with and without the hoisted and
+# per-iteration row terms) and every feature the mask carries (sinks, sliding
+# window, softcap, the top-left and right-bound band, LSE, fp8 K) reaches both
+# engines' boundary branch.
+_BTM_BASES = (
+    0,  # 16x16, plain
+    6,  # 16x16, sinks, softcap, sliding window
+    7,  # 16x16, sinks, window of one key
+    97,  # 16x16, top-left
+    66,  # 16x16, LSE
+    38,  # transposed 32x32, plain
+    42,  # transposed, mask-once
+    60,  # transposed, sinks, sliding window
+    94,  # transposed, softcap, sinks, sliding window
+    95,  # fp16 D128 sliding window, interleave
+    99,  # transposed, sinks, unbounded band
+    100,  # transposed, top-left, right bound, softcap, sliding window
+    102,  # mask limit, right bound 4
+    103,  # mask limit, unbounded band
+    106,  # mask limit, top-left, right bound 2
+    43,  # transposed, mask limit
+    47,  # mask limit, mask-once
+    54,  # mask limit, sinks
+    64,  # mask limit, sinks, LSE
+    90,  # transposed, fp8 K in LDS
+    85,  # D256 mask phase split (off in the row)
+    105,  # D256 top-left, right bound 7, mask phase split (off in the row)
+    128,  # mask limit, exp2_fast
+    132,  # D256 mask phase split (off in the row), exp2_fast
+    136,  # softcap, sinks, sliding window, exp2_fast
+)
+for _i, _base in enumerate(_BTM_BASES):
+    _CONFIGS[141 + _i] = {
+        **_CONFIGS[_base],
+        "use_boundary_tile_mask": True,
+        "use_mask_phase_split": False,
+    }
+
+# --- idx166-171: the knob on a config its branch does not cover; both engines
+# refuse with the same reason (_EXPECTED_REJECTIONS): ALiBi (idx16), QQ bias
+# (idx15), additive bias (idx107), the mask phase split (idx85), grouped KV2
+# (idx33), the non-transposed 32x32 layout (idx32).
+_CONFIGS[166] = {**_CONFIGS[16], "use_boundary_tile_mask": True}
+_CONFIGS[167] = {**_CONFIGS[15], "use_boundary_tile_mask": True}
+_CONFIGS[168] = {**_CONFIGS[107], "use_boundary_tile_mask": True}
+_CONFIGS[169] = {**_CONFIGS[85], "use_boundary_tile_mask": True}
+_CONFIGS[170] = {**_CONFIGS[33], "use_boundary_tile_mask": True}
+_CONFIGS[171] = {**_CONFIGS[32], "use_boundary_tile_mask": True}
 
 
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:

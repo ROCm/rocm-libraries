@@ -45,6 +45,7 @@
 #include "rocke/helper_rocke.helpers.attention.h" /* rocke_warp_xor_reduce_sum */
 #include "rocke/helper_rocke.helpers.mfma_attention.h" /* rocke_mfma_attn_mfma_32x32x16_for_dtype */
 #include "rocke/helper_rocke.helpers.schedule.h" /* ROCKE_SCHED_DS_READ / ROCKE_SCHED_MFMA, T8 */
+#include "rocke/helper_rocke.instances.common.attention_tiled_2d_boundary_tile.h"
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 
 /* ===================================================================== *
@@ -52,6 +53,13 @@
  *
  *  These mirror lines 1892-1910 + 2014-2017 of the Python prologue 1:1.
  * ===================================================================== */
+
+/* Python's ``_exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2``: the
+ * exponential of P and alpha. The softcap helper keeps its own guarded pair. */
+static rocke_value_t* fh_exp2(rocke_gfx942_attn2d_build_ctx_t* ctx, rocke_value_t* x)
+{
+    return ctx->spec->use_exp2_fast ? rocke_b_exp2_fast(ctx->b, x) : rocke_b_exp2(ctx->b, x);
+}
 
 static rocke_value_t* fh_neg_inf(rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
@@ -375,9 +383,249 @@ void rocke_gfx942_attn2d_reset_softmax_scratch(void)
     memset(p_regs_f32_buf, 0, sizeof(p_regs_f32_buf));
 }
 
+/* ===================================================================== *
+ *  Transposed-32x32 mask pieces, shared by the plain softmax path and the
+ *  use_boundary_tile_mask boundary branch (Python: _t32_mask_limit_setup and
+ *  _t32_generic_mask).
+ * ===================================================================== */
+
+/* The per-tile threshold of the transposed mask-limit mask: fold row_ok into the
+ * valid tail (invalid row -> -BIG) and pre-subtract the compile-time row offset,
+ * so each element is a single cmp_le of col_abs_base against thresh[reg]. */
+static void t32_mask_limit_setup(rocke_gfx942_attn2d_build_ctx_t* ctx,
+                                 rocke_value_t* max_seq_prefix_len,
+                                 rocke_value_t* lane_half,
+                                 rocke_value_t* st_row_ok_iter,
+                                 rocke_value_t* st_causal_lim_iter,
+                                 rocke_value_t** half_base,
+                                 rocke_value_t** thresh)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t* mlim_row_ok
+        = ctx->TRANSPOSED_INVARIANT_HOIST ? ctx->st_row_ok_hoist : st_row_ok_iter;
+    rocke_value_t* mlim_causal_lim
+        = ctx->TRANSPOSED_INVARIANT_HOIST ? ctx->st_causal_lim_hoist : st_causal_lim_iter;
+    rocke_value_t* prefix_tail = rocke_b_sub(b, max_seq_prefix_len, rocke_b_const_i32(b, 1));
+    rocke_value_t* valid_tail = rocke_b_select(
+        b, rocke_b_cmp_lt(b, mlim_causal_lim, prefix_tail), mlim_causal_lim, prefix_tail);
+    *half_base = rocke_b_mul(b, lane_half, rocke_b_const_i32(b, 4));
+    rocke_value_t* neg_big = rocke_b_const_i32(b, -(1 << 30));
+    rocke_value_t* valid_tail_eff = rocke_b_select(b, mlim_row_ok, valid_tail, neg_big);
+    for(int reg = 0; reg < 16; ++reg)
+        thresh[reg]
+            = rocke_b_sub(b, valid_tail_eff, rocke_b_const_i32(b, (reg / 4) * 8 + (reg % 4)));
+}
+
+/* The element mask of the plain transposed layout (no mask-limit), with the row
+ * coordinates the bias terms reuse. */
+typedef struct t32_generic_mask
+{
+    rocke_value_t* m_ok;
+    rocke_value_t* col_abs;
+    rocke_value_t* qp_r;
+    rocke_value_t* row_ok;
+    rocke_value_t* causal_lim;
+} t32_generic_mask_t;
+
+static t32_generic_mask_t t32_generic_mask(rocke_gfx942_attn2d_build_ctx_t* ctx,
+                                           rocke_value_t* group_tile_off,
+                                           int n,
+                                           int reg,
+                                           rocke_value_t* max_seq_prefix_len,
+                                           rocke_value_t* sw_const,
+                                           rocke_value_t* st_qp_iter,
+                                           rocke_value_t* st_row_ok_iter,
+                                           rocke_value_t* st_causal_lim_iter)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    t32_generic_mask_t r = {NULL, NULL, NULL, NULL, NULL};
+    /* Python emits const(n*32) before _mfma_32x32_c_row (left-to-right); bind it
+     * first to keep the value numbering. */
+    rocke_value_t* k_local_base = rocke_b_const_i32(b, n * 32);
+    rocke_value_t* k_local
+        = rocke_b_add(b, k_local_base, rocke__mfma_32x32_c_row(b, ctx->lane, reg));
+    /* Inline fallback (no hoist, no mask-once) recomputes the per-lane query row
+     * in source order: q_row_t, qp_r, qh_r, row_ok BEFORE col_abs, then
+     * causal_lim AFTER col_abs. */
+    bool mask_fallback = false;
+    if(ctx->TRANSPOSED_INVARIANT_HOIST)
+    {
+        r.row_ok = ctx->st_row_ok_hoist;
+        r.causal_lim = ctx->st_causal_lim_hoist;
+        r.qp_r = ctx->st_qp_hoist;
+    }
+    else if(ctx->TRANSPOSED_MASK_ONCE)
+    {
+        r.row_ok = st_row_ok_iter;
+        r.causal_lim = st_causal_lim_iter;
+        r.qp_r = st_qp_iter;
+    }
+    else
+    {
+        mask_fallback = true;
+    }
+    if(mask_fallback)
+    {
+        rocke_value_t* q_row_t
+            = rocke_b_add(b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
+        r.qp_r = rocke_b_add(
+            b, ctx->qb_start_pos, rocke_b_div(b, q_row_t, rocke_b_const_i32(b, ctx->NQK)));
+        /* qh_r = kv_head*NQK + q_row_t%NQK (mul before mod). */
+        rocke_value_t* qh_mul = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, ctx->NQK));
+        rocke_value_t* qh_mod = rocke_b_mod(b, q_row_t, rocke_b_const_i32(b, ctx->NQK));
+        rocke_value_t* qh_r = rocke_b_add(b, qh_mul, qh_mod);
+        /* row_ok = land(qp<q_len, qh<NUM_QH[, q_row_t<VALID_ROWS]). Skip the
+         * VALID_ROWS guard when VALID_ROWS == BLOCK_M. */
+        rocke_value_t* ok_pos = rocke_b_cmp_lt(b, r.qp_r, ctx->cur_batch_q_len);
+        rocke_value_t* ok_qh = rocke_b_cmp_lt(b, qh_r, ctx->num_qh_p);
+        rocke_value_t* ok_inner = rocke_b_land(b, ok_pos, ok_qh);
+        if(ctx->VALID_ROWS < ctx->BLOCK_M)
+        {
+            rocke_value_t* ok_vr
+                = rocke_b_cmp_lt(b, q_row_t, rocke_b_const_i32(b, ctx->VALID_ROWS));
+            r.row_ok = rocke_b_land(b, ok_inner, ok_vr);
+        }
+        else
+        {
+            r.row_ok = ok_inner;
+        }
+    }
+    r.col_abs = rocke_b_add(b, group_tile_off, k_local);
+    if(mask_fallback)
+        r.causal_lim = rocke_b_add(b, ctx->context_len, r.qp_r);
+    rocke_value_t* causal_ok = rocke_b_cmp_le(b, r.col_abs, r.causal_lim);
+    rocke_value_t* in_prefix = rocke_b_cmp_lt(b, r.col_abs, max_seq_prefix_len);
+    r.m_ok = rocke_b_land(b, rocke_b_land(b, r.row_ok, causal_ok), in_prefix);
+    if(ctx->SLIDING_WINDOW > 0)
+    {
+        rocke_value_t* dist = rocke_b_sub(b, r.causal_lim, r.col_abs);
+        r.m_ok = rocke_b_land(b, r.m_ok, rocke_b_cmp_lt(b, dist, sw_const));
+    }
+    return r;
+}
+
+/* The boundary path of the transposed layout: every element mask of the tile, in
+ * (n, reg) order (Python: _t32_boundary_keep). */
+typedef struct t32_boundary_keep_user
+{
+    rocke_gfx942_attn2d_build_ctx_t* ctx;
+    rocke_value_t* tile_off;
+    rocke_value_t* lane_half;
+    rocke_value_t* max_seq_prefix_len;
+    rocke_value_t* sw_const;
+    rocke_value_t* st_qp_iter;
+    rocke_value_t* st_row_ok_iter;
+    rocke_value_t* st_causal_lim_iter;
+} t32_boundary_keep_user_t;
+
+static void t32_boundary_keep(void* user_v, rocke_value_t** keep)
+{
+    const t32_boundary_keep_user_t* u = (const t32_boundary_keep_user_t*)user_v;
+    rocke_gfx942_attn2d_build_ctx_t* ctx = u->ctx;
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t* half_base = NULL;
+    rocke_value_t* thresh[16];
+    if(ctx->TRANSPOSED_MASK_LIMIT)
+        t32_mask_limit_setup(ctx,
+                             u->max_seq_prefix_len,
+                             u->lane_half,
+                             u->st_row_ok_iter,
+                             u->st_causal_lim_iter,
+                             &half_base,
+                             thresh);
+    int idx = 0;
+    for(int n = 0; n < ctx->QK_N_TILES; ++n)
+    {
+        rocke_value_t* col_abs_base = NULL;
+        if(ctx->TRANSPOSED_MASK_LIMIT)
+            col_abs_base = rocke_b_add(
+                b, rocke_b_add(b, u->tile_off, rocke_b_const_i32(b, n * 32)), half_base);
+        for(int reg = 0; reg < 16; ++reg)
+        {
+            if(ctx->TRANSPOSED_MASK_LIMIT)
+                keep[idx++] = rocke_b_cmp_le(b, col_abs_base, thresh[reg]);
+            else
+                keep[idx++] = t32_generic_mask(ctx,
+                                               u->tile_off,
+                                               n,
+                                               reg,
+                                               u->max_seq_prefix_len,
+                                               u->sw_const,
+                                               u->st_qp_iter,
+                                               u->st_row_ok_iter,
+                                               u->st_causal_lim_iter)
+                                  .m_ok;
+        }
+    }
+}
+
+/* The element mask of score (reg, n) of the 16x16 layout and its absolute key
+ * (Python: _narrow_mask). */
+static rocke_value_t* narrow_mask(rocke_gfx942_attn2d_build_ctx_t* ctx,
+                                  rocke_value_t* tile_off,
+                                  rocke_value_t* lane_col,
+                                  rocke_value_t* max_seq_prefix_len,
+                                  rocke_value_t* sw_const,
+                                  int reg,
+                                  int n,
+                                  rocke_value_t** col_abs_out)
+{
+    rocke_ir_builder_t* b = ctx->b;
+    rocke_value_t* row_ok = ctx->hoist_row_mask[reg];
+    rocke_value_t* causal_lim = ctx->hoist_state_row[reg];
+    /* col_abs = (tile_off + n*16) + lane_col (lines 4394-4397) */
+    rocke_value_t* col_abs;
+    {
+        rocke_value_t* cn = rocke_b_const_i32(b, n);
+        rocke_value_t* c16 = rocke_b_const_i32(b, 16);
+        col_abs = rocke_b_add(b, rocke_b_add(b, tile_off, rocke_b_mul(b, cn, c16)), lane_col);
+    }
+    rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
+    rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
+    rocke_value_t* m_ok = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
+    if(ctx->SLIDING_WINDOW > 0)
+    {
+        rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);
+        m_ok = rocke_b_land(b, m_ok, rocke_b_cmp_lt(b, dist, sw_const));
+    }
+    *col_abs_out = col_abs;
+    return m_ok;
+}
+
+typedef struct narrow_boundary_keep_user
+{
+    rocke_gfx942_attn2d_build_ctx_t* ctx;
+    rocke_value_t* tile_off;
+    rocke_value_t* lane_col;
+    rocke_value_t* max_seq_prefix_len;
+    rocke_value_t* sw_const;
+} narrow_boundary_keep_user_t;
+
+static void narrow_boundary_keep(void* user_v, rocke_value_t** keep)
+{
+    const narrow_boundary_keep_user_t* u = (const narrow_boundary_keep_user_t*)user_v;
+    int idx = 0;
+    for(int reg = 0; reg < u->ctx->REGS_PER_LANE; ++reg)
+    {
+        for(int n = 0; n < u->ctx->QK_N_TILES; ++n)
+        {
+            rocke_value_t* col_abs = NULL;
+            keep[idx++] = narrow_mask(u->ctx,
+                                      u->tile_off,
+                                      u->lane_col,
+                                      u->max_seq_prefix_len,
+                                      u->sw_const,
+                                      reg,
+                                      n,
+                                      &col_abs);
+        }
+    }
+}
+
 void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
     rocke_ir_builder_t* b = ctx->b;
+    const bool btm = ctx->spec->use_boundary_tile_mask;
 
     /* ---- iter-start IGLP hint (line 3702-3703) ---- */
     if(ctx->USE_IGLP_OPT)
@@ -662,23 +910,16 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
         rocke_value_t* st_row_half_base = NULL;
         for(int r = 0; r < 16; ++r)
             st_mask_thresh[r] = NULL;
-        if(mask_limit)
-        {
-            rocke_value_t* mlim_row_ok
-                = ctx->TRANSPOSED_INVARIANT_HOIST ? ctx->st_row_ok_hoist : st_row_ok_iter;
-            rocke_value_t* mlim_causal_lim
-                = ctx->TRANSPOSED_INVARIANT_HOIST ? ctx->st_causal_lim_hoist : st_causal_lim_iter;
-            rocke_value_t* prefix_tail
-                = rocke_b_sub(b, max_seq_prefix_len, rocke_b_const_i32(b, 1));
-            rocke_value_t* valid_tail = rocke_b_select(
-                b, rocke_b_cmp_lt(b, mlim_causal_lim, prefix_tail), mlim_causal_lim, prefix_tail);
-            st_row_half_base = rocke_b_mul(b, lane_half, rocke_b_const_i32(b, 4));
-            rocke_value_t* neg_big = rocke_b_const_i32(b, -(1 << 30));
-            rocke_value_t* valid_tail_eff = rocke_b_select(b, mlim_row_ok, valid_tail, neg_big);
-            for(int reg = 0; reg < 16; ++reg)
-                st_mask_thresh[reg] = rocke_b_sub(
-                    b, valid_tail_eff, rocke_b_const_i32(b, (reg / 4) * 8 + (reg % 4)));
-        }
+        /* With the boundary-tile branch the setup moves into the boundary path,
+         * so interior tiles do not pay for it. */
+        if(mask_limit && !btm)
+            t32_mask_limit_setup(ctx,
+                                 max_seq_prefix_len,
+                                 lane_half,
+                                 st_row_ok_iter,
+                                 st_causal_lim_iter,
+                                 &st_row_half_base,
+                                 st_mask_thresh);
 
         /* Per-lane ALiBi slope: the hoisted or per-iter load when one exists,
          * else loaded inline here once for every (n, reg). */
@@ -713,7 +954,54 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             }
         }
 
-        for(int group_idx = 0; group_idx < n_groups; ++group_idx)
+        if(btm)
+        {
+            /* Boundary-tile branch: scale (and softcap) every score, then mask them
+             * only when the tile is not interior. ALiBi, QQ bias and the grouped
+             * second tile are refused by the spec, so the scores are the whole
+             * group-0 mask path. */
+            rocke_value_t* btm_scaled[ROCKE_GFX942_ATTN2D_MAX_N_TILES * 16];
+            rocke_value_t* btm_scores[ROCKE_GFX942_ATTN2D_MAX_N_TILES * 16];
+            for(int n = 0; n < QK_N_TILES; ++n)
+            {
+                for(int reg = 0; reg < 16; ++reg)
+                {
+                    rocke_value_t* s_scaled
+                        = rocke_b_fmul(b, rocke_b_vec_extract(b, ST32_n[n], reg), qk_scale);
+                    if(ctx->USE_SOFTCAP)
+                        s_scaled = rocke_b_fmul(b, fh_apply_softcap(ctx, s_scaled), rcp_ln2);
+                    btm_scaled[n * 16 + reg] = s_scaled;
+                }
+            }
+            t32_boundary_keep_user_t keep_user = {ctx,
+                                                  tile_off,
+                                                  lane_half,
+                                                  max_seq_prefix_len,
+                                                  sw_const,
+                                                  st_qp_iter,
+                                                  st_row_ok_iter,
+                                                  st_causal_lim_iter};
+            rocke_value_t* interior = rocke_attention_tiled_2d_boundary_tile_is_interior(
+                b, ctx->kv_tile_iv, ctx->btm_lo, ctx->btm_hi);
+            rocke_attention_tiled_2d_boundary_tile_select(b,
+                                                          interior,
+                                                          btm_scaled,
+                                                          QK_N_TILES * 16,
+                                                          t32_boundary_keep,
+                                                          &keep_user,
+                                                          neg_inf,
+                                                          btm_scores);
+            for(int n = 0; n < QK_N_TILES; ++n)
+            {
+                for(int reg = 0; reg < 16; ++reg)
+                {
+                    st_scores0[n][reg] = btm_scores[n * 16 + reg];
+                    st_local_max = rocke_b_fmax(b, st_local_max, btm_scores[n * 16 + reg]);
+                }
+            }
+        }
+
+        for(int group_idx = 0; group_idx < (btm ? 0 : n_groups); ++group_idx)
         {
             rocke_value_t* const* st_regs = (group_idx == 0) ? ST32_n : ST32_n_g1;
             rocke_value_t* group_tile_off = (group_idx == 0) ? tile_off : tile_off_g1;
@@ -728,7 +1016,6 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 for(int reg = 0; reg < 16; ++reg)
                 {
                     rocke_value_t* row_ok = NULL;
-                    rocke_value_t* causal_lim = NULL;
                     rocke_value_t* qp_r = NULL;
                     rocke_value_t* col_abs = NULL;
                     rocke_value_t* m_ok = NULL;
@@ -742,72 +1029,19 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                     }
                     else
                     {
-                        /* Python emits const(n*32) before _mfma_32x32_c_row (left-to-
-                     * right); bind it first to keep the value numbering. */
-                        rocke_value_t* k_local_base = rocke_b_const_i32(b, n * 32);
-                        rocke_value_t* k_local = rocke_b_add(
-                            b, k_local_base, rocke__mfma_32x32_c_row(b, ctx->lane, reg));
-                        /* Inline fallback (no hoist, no mask-once) recomputes the
-                     * per-lane query row in source order: q_row_t, qp_r, qh_r,
-                     * row_ok BEFORE col_abs, then causal_lim AFTER col_abs. */
-                        bool mask_fallback = false;
-                        if(ctx->TRANSPOSED_INVARIANT_HOIST)
-                        {
-                            row_ok = ctx->st_row_ok_hoist;
-                            causal_lim = ctx->st_causal_lim_hoist;
-                            qp_r = ctx->st_qp_hoist;
-                        }
-                        else if(ctx->TRANSPOSED_MASK_ONCE)
-                        {
-                            row_ok = st_row_ok_iter;
-                            causal_lim = st_causal_lim_iter;
-                            qp_r = st_qp_iter;
-                        }
-                        else
-                        {
-                            mask_fallback = true;
-                        }
-                        if(mask_fallback)
-                        {
-                            rocke_value_t* q_row_t = rocke_b_add(
-                                b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
-                            qp_r = rocke_b_add(
-                                b,
-                                ctx->qb_start_pos,
-                                rocke_b_div(b, q_row_t, rocke_b_const_i32(b, ctx->NQK)));
-                            /* qh_r = kv_head*NQK + q_row_t%NQK (mul before mod). */
-                            rocke_value_t* qh_mul
-                                = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, ctx->NQK));
-                            rocke_value_t* qh_mod
-                                = rocke_b_mod(b, q_row_t, rocke_b_const_i32(b, ctx->NQK));
-                            rocke_value_t* qh_r = rocke_b_add(b, qh_mul, qh_mod);
-                            /* row_ok = land(qp<q_len, qh<NUM_QH[, q_row_t<VALID_ROWS]).
-                         * Skip the VALID_ROWS guard when VALID_ROWS == BLOCK_M. */
-                            rocke_value_t* ok_pos = rocke_b_cmp_lt(b, qp_r, ctx->cur_batch_q_len);
-                            rocke_value_t* ok_qh = rocke_b_cmp_lt(b, qh_r, ctx->num_qh_p);
-                            rocke_value_t* ok_inner = rocke_b_land(b, ok_pos, ok_qh);
-                            if(ctx->VALID_ROWS < ctx->BLOCK_M)
-                            {
-                                rocke_value_t* ok_vr = rocke_b_cmp_lt(
-                                    b, q_row_t, rocke_b_const_i32(b, ctx->VALID_ROWS));
-                                row_ok = rocke_b_land(b, ok_inner, ok_vr);
-                            }
-                            else
-                            {
-                                row_ok = ok_inner;
-                            }
-                        }
-                        col_abs = rocke_b_add(b, group_tile_off, k_local);
-                        if(mask_fallback)
-                            causal_lim = rocke_b_add(b, ctx->context_len, qp_r);
-                        rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
-                        rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
-                        m_ok = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
-                        if(ctx->SLIDING_WINDOW > 0)
-                        {
-                            rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);
-                            m_ok = rocke_b_land(b, m_ok, rocke_b_cmp_lt(b, dist, sw_const));
-                        }
+                        const t32_generic_mask_t gm = t32_generic_mask(ctx,
+                                                                       group_tile_off,
+                                                                       n,
+                                                                       reg,
+                                                                       max_seq_prefix_len,
+                                                                       sw_const,
+                                                                       st_qp_iter,
+                                                                       st_row_ok_iter,
+                                                                       st_causal_lim_iter);
+                        m_ok = gm.m_ok;
+                        col_abs = gm.col_abs;
+                        qp_r = gm.qp_r;
+                        row_ok = gm.row_ok;
                     } /* end non-mask-limit mask path */
                     rocke_value_t* s_raw = rocke_b_vec_extract(b, st_regs[n], reg);
                     rocke_value_t* s_scaled = rocke_b_fmul(b, s_raw, qk_scale);
@@ -879,7 +1113,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 {
                     rocke_value_t* score
                         = (group_idx == 0) ? st_scores0[n][reg] : st_scores1[n][reg];
-                    rocke_value_t* p_t = rocke_b_exp2(b, rocke_b_fsub(b, score, st_m_new));
+                    rocke_value_t* p_t = fh_exp2(ctx, rocke_b_fsub(b, score, st_m_new));
                     pt32[n * 16 + reg] = p_t;
                     st_l_local = rocke_b_fadd(b, st_l_local, p_t);
                 }
@@ -965,7 +1199,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
          *  transposed path threads broadcast m_new/l_local. Two-pass order.
          * ============================================================ */
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
-            alpha_regs[r] = rocke_b_exp2(b, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
+            alpha_regs[r] = fh_exp2(ctx, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
         {
             new_l_vals[r]
@@ -1159,7 +1393,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             rocke_value_t* sum_p = zero_f;
             for(int n = 0; n < QK_N_TILES; ++n)
             {
-                rocke_value_t* p = rocke_b_exp2(b, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
+                rocke_value_t* p = fh_exp2(ctx, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
                 rocke_value_t* col = rocke__mfma_32x32_c_col(b, ctx->lane, n);
                 rocke_value_t* idx[2] = {row, col};
                 rocke_value_t* p_d = rocke_b_cast_f32_to(b, p, ctx->dtype);
@@ -1171,7 +1405,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
 
         /* ---- alpha + running-L update (Python 4491-4498), two-pass order. ---- */
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
-            alpha_regs[r] = rocke_b_exp2(b, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
+            alpha_regs[r] = fh_exp2(ctx, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
         {
             new_l_vals[r]
@@ -1296,36 +1530,56 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
          * ============================================================ */
         rocke_value_t* masked[ROCKE_GFX942_ATTN2D_MAX_N_TILES]
                              [ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE]; /* [n][reg] */
-        for(int reg = 0; reg < REGS_PER_LANE; ++reg)
+        if(btm)
+        {
+            /* Boundary-tile branch: scale (and softcap) every score, then mask them
+             * only when the tile is not interior. ALiBi and QQ bias are refused by
+             * the spec. */
+            rocke_value_t*
+                btm_scaled[ROCKE_GFX942_ATTN2D_MAX_N_TILES * ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+            rocke_value_t*
+                btm_scores[ROCKE_GFX942_ATTN2D_MAX_N_TILES * ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
+            int num_btm = 0;
+            for(int reg = 0; reg < REGS_PER_LANE; ++reg)
+            {
+                for(int n = 0; n < QK_N_TILES; ++n)
+                {
+                    rocke_value_t* s_scaled = rocke_b_fmul(
+                        b, rocke_b_vec_extract(b, S_n[n][reg / 4], reg % 4), qk_scale);
+                    if(ctx->USE_SOFTCAP)
+                        s_scaled = rocke_b_fmul(b, fh_apply_softcap(ctx, s_scaled), rcp_ln2);
+                    btm_scaled[num_btm++] = s_scaled;
+                }
+            }
+            narrow_boundary_keep_user_t keep_user
+                = {ctx, tile_off, lane_col, max_seq_prefix_len, sw_const};
+            rocke_value_t* interior = rocke_attention_tiled_2d_boundary_tile_is_interior(
+                b, ctx->kv_tile_iv, ctx->btm_lo, ctx->btm_hi);
+            rocke_attention_tiled_2d_boundary_tile_select(b,
+                                                          interior,
+                                                          btm_scaled,
+                                                          num_btm,
+                                                          narrow_boundary_keep,
+                                                          &keep_user,
+                                                          neg_inf,
+                                                          btm_scores);
+            for(int idx = 0; idx < num_btm; ++idx)
+                masked[idx % QK_N_TILES][idx / QK_N_TILES] = btm_scores[idx];
+        }
+        for(int reg = 0; reg < (btm ? 0 : REGS_PER_LANE); ++reg)
         {
             int atom = reg / 4;
             int in_atom = reg % 4;
             rocke_value_t* qp_r = ctx->hoist_q_pos[reg];
             rocke_value_t* row_ok = ctx->hoist_row_mask[reg];
-            rocke_value_t* causal_lim = ctx->hoist_state_row[reg]; /* see note */
             /* NOTE: hoist_* field naming. The LICM phase stores per-reg
-             * qp_r/qh_r/row_ok/causal_lim into the ctx->hoist_* arrays; this half
-             * reads qp_r=hoist_q_pos, row_ok=hoist_row_mask, causal_lim is carried
-             * in hoist_state_row by the LICM phase for this bucket's use. */
+             * qp_r/qh_r/row_ok/causal_lim into the ctx->hoist_* arrays; narrow_mask
+             * reads row_ok=hoist_row_mask and causal_lim=hoist_state_row. */
             for(int n = 0; n < QK_N_TILES; ++n)
             {
-                /* col_abs = (tile_off + n*16) + lane_col (lines 4394-4397) */
-                rocke_value_t* col_abs;
-                {
-                    rocke_value_t* cn = rocke_b_const_i32(b, n);
-                    rocke_value_t* c16 = rocke_b_const_i32(b, 16);
-                    col_abs = rocke_b_add(
-                        b, rocke_b_add(b, tile_off, rocke_b_mul(b, cn, c16)), lane_col);
-                }
-                rocke_value_t* causal_ok = rocke_b_cmp_le(b, col_abs, causal_lim);
-                rocke_value_t* in_prefix = rocke_b_cmp_lt(b, col_abs, max_seq_prefix_len);
-                rocke_value_t* m_ok
-                    = rocke_b_land(b, rocke_b_land(b, row_ok, causal_ok), in_prefix);
-                if(ctx->SLIDING_WINDOW > 0)
-                {
-                    rocke_value_t* dist = rocke_b_sub(b, causal_lim, col_abs);
-                    m_ok = rocke_b_land(b, m_ok, rocke_b_cmp_lt(b, dist, sw_const));
-                }
+                rocke_value_t* col_abs = NULL;
+                rocke_value_t* m_ok = narrow_mask(
+                    ctx, tile_off, lane_col, max_seq_prefix_len, sw_const, reg, n, &col_abs);
                 rocke_value_t* s_raw = rocke_b_vec_extract(b, S_n[n][atom], in_atom);
                 rocke_value_t* s_scaled = rocke_b_fmul(b, s_raw, qk_scale);
                 if(ctx->USE_SOFTCAP)
@@ -1403,7 +1657,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             rocke_value_t* sum_p = zero_f;
             for(int n = 0; n < QK_N_TILES; ++n)
             {
-                rocke_value_t* p = rocke_b_exp2(b, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
+                rocke_value_t* p = fh_exp2(ctx, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
                 /* Python stores p_regs_f32[reg][n] = p ALWAYS (line 4474), then
                  * only writes P_lds when not REGISTER_PV. The register-P PV bucket
                  * consumes p_regs_f32 flattened [reg*QK_N_TILES + n]. */
@@ -1452,7 +1706,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
         /* Python emits ALL alpha_regs first (one comprehension), THEN all
          * new_l_vals (a second comprehension); keep that two-pass order. */
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
-            alpha_regs[r] = rocke_b_exp2(b, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
+            alpha_regs[r] = fh_exp2(ctx, rocke_b_fsub(b, ctx->m_cur[r], m_new[r]));
         for(int r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
         {
             new_l_vals[r]
