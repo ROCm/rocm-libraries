@@ -685,6 +685,21 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         __builtin_amdgcn_sched_barrier(0);
     }
 
+    // load_tile_tdm with a 64-bit instruction directly behind the tensor load. A context
+    // save landing behind a tensor load that a 32-bit instruction follows leaves the wave
+    // unable to resume. The sched_barriers keep the scheduler from moving another
+    // instruction between the two.
+    template <typename TDMConfig_, typename LdsTileWindow_, typename TileWindow_>
+    CK_TILE_DEVICE static void IssueTileTdm(const TDMConfig_& tdm_config,
+                                            LdsTileWindow_& lds_tile,
+                                            const TileWindow_& tile_window)
+    {
+        __builtin_amdgcn_sched_barrier(0);
+        load_tile_tdm(tdm_config, lds_tile, tile_window);
+        asm volatile("v_nop_e64" : : :);
+        __builtin_amdgcn_sched_barrier(0);
+    }
+
     // A finite sink's score in the row max's domain.
     CK_TILE_DEVICE static SMPLComputeDataType SinkRowMax(float sink_v, float scale_s)
     {
@@ -1813,7 +1828,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                              Policy::template MakeQRegTileDistribution<Problem>());
 
         if constexpr(!Carry::kEnabled)
-            load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
+            IssueTileTdm(tdm_config_q, q_lds_store_window, q_dram_window);
 
         // K tile in LDS
         // For sink: kv_load_start is 0 when there are sink tokens (we start
@@ -1855,7 +1870,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
         // issued while Q is still in flight
         if constexpr(!Carry::kEnabled)
-            load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
+            IssueTileTdm(tdm_config_k, k_lds_write_window, k_dram_window);
 
         // S tile in LDS, only used where gemm_0's warps on N exchange S (kExchangeS)
         auto s_lds = make_tensor_view<address_space_enum::lds>(
@@ -1902,7 +1917,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }
             else
             {
-                load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
+                IssueTileTdm(tdm_config_v, v_lds_write_window, v_dram_window);
                 move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
                 s_wait_tensorcnt_barrier<2>();
             }
@@ -1922,7 +1937,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         {
             // Q spans both V buffers: V0 goes out once every wave holds its Q
             block_sync_lds();
-            load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
+            IssueTileTdm(tdm_config_v, v_lds_write_window, v_dram_window);
             move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
         }
 
@@ -2089,7 +2104,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 {
                     v_lds_write_window.set_bottom_tensor_view_data_ptr(k_buf_is_even ? v_smem_buf1
                                                                                      : v_smem_buf0);
-                    load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
+                    IssueTileTdm(tdm_config_v, v_lds_write_window, v_dram_window);
                     move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
                 }
                 else if constexpr(Carry::kEnabled)
@@ -2099,7 +2114,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }
             else
             {
-                load_tile_tdm(tdm_config_v, v_lds_write_window, v_dram_window);
+                IssueTileTdm(tdm_config_v, v_lds_write_window, v_dram_window);
                 move_tile_window(v_dram_window, multi_index<2>{kN0, 0});
             }
 
@@ -2117,7 +2132,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 if(has_next_tile)
                 {
                     k_lds_write_window.set_bottom_tensor_view_data_ptr(k_write_ptr);
-                    load_tile_tdm(tdm_config_k, k_lds_write_window, k_dram_window);
+                    IssueTileTdm(tdm_config_k, k_lds_write_window, k_dram_window);
                 }
                 else if constexpr(Carry::kEnabled)
                     carry.issue_next_k(k_write_ptr);
@@ -2445,7 +2460,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 auto window =
                     make_tile_window(item_views(next).at(number<2>{}),
                                      Policy::template MakeQDramTileDistribution<Problem>());
-                load_tile_tdm(tdm_config_q, q_lds_window, window);
+                IssueTileTdm(tdm_config_q, q_lds_window, window);
             }
         };
         const auto issue_k = [&](KDataType* buf) {
@@ -2456,7 +2471,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                      {0, 0},
                                      Policy::template MakeKDramTileDistribution<Problem, true>());
                 k_lds_window.set_bottom_tensor_view_data_ptr(buf);
-                load_tile_tdm(tdm_config_k, k_lds_window, window);
+                IssueTileTdm(tdm_config_k, k_lds_window, window);
             }
         };
         const auto issue_v = [&](VDataType* buf) {
@@ -2467,7 +2482,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                      multi_index<2>{0, 0},
                                      Policy::template MakeVDramTileDistribution<Problem>());
                 v_lds_window.set_bottom_tensor_view_data_ptr(buf);
-                load_tile_tdm(tdm_config_v, v_lds_window, window);
+                IssueTileTdm(tdm_config_v, v_lds_window, window);
             }
         };
 
