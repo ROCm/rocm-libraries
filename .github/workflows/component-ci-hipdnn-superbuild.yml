@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
+  group: component-ci-hipdnn-superbuild-${{ github.workflow == 'Component CI' && github.run_id || github.sha }}
   cancel-in-progress: true
 
 jobs:

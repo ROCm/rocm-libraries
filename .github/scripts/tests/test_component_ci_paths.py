@@ -210,6 +210,7 @@ class HipdnnSuperbuildSelectionTest(unittest.TestCase):
             "dnn-providers/CMakeLists.txt",
             "dnn-providers/hip-kernel-provider/src/HipKernelProvider.cpp",
             ".github/requirements-hipdnn-superbuild-ci.txt",
+            ".github/scripts/check_wheel_freshness.py",
         ):
             with self.subTest(path=path):
                 changed = detect_changed_components(self.DOCS | {path})

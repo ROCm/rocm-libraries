@@ -169,6 +169,7 @@ COMPONENTS = {
         "dnn-providers/**",
         ".github/workflows/component-ci-hipdnn-superbuild.yml",
         ".github/requirements-hipdnn-superbuild-ci.txt",
+        ".github/scripts/check_wheel_freshness.py",
     ],
 }
 

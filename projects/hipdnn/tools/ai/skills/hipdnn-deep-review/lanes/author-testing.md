@@ -15,11 +15,11 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
    the run id is the `/runs/<id>/` segment of a check's `html_url`. Save each log, never print it:
    `mkdir -p "$EVIDENCE/r<N>/lanes/AUTH-evidence"; gh run view <id> -R <owner>/<repo> --log > "$EVIDENCE/r<N>/lanes/AUTH-evidence/run-<id>.log"`, then `"$GREP"` the file. With no PR or no checks, record "no CI"; absent CI is a finding only
    where step 3 requires an executed run. Sources:
-   - `.github/workflows/hipdnn-superbuild-ci.yml` (PRs touching `projects/hipdnn/**` or `dnn-providers/**`): ctest and pytest on one
+   - `.github/workflows/component-ci-hipdnn-superbuild.yml` (via `component-ci.yml` on PRs touching `projects/hipdnn/**` or `dnn-providers/**`): ctest and pytest on one
      Linux and one Windows target. `GPU_TARGET` selects only the build target. The runners (`azure-*-scale-rocm`) have shown no GPU
      (`no ROCm-capable device is detected`), and ctest reports a self-skipping gtest as Passed. Credit an architecture only with a
      device line in the log or per-test output that is not `[  SKIPPED ]`.
-   - `.github/workflows/hipdnn-superbuild-ci.yml`, job `HipDNN Linux L1 Census`: the host census of shipped heuristic models.
+   - `.github/workflows/component-ci-hipdnn-superbuild.yml`, job `HipDNN Linux L1 Census`: the host census of shipped heuristic models.
      Credit it only within the PR CI coverage that [build-validate.md](build-validate.md) *Shipped heuristic models* states.
    - `.github/workflows/therock-multi-arch-ci.yml`: read the setup job's `tests disabled (...)` lines; count a family only from
      executed test counts ([../policy.md](../policy.md) *Review rules*, green is not coverage).
