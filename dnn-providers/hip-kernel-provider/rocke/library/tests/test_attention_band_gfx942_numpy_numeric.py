@@ -236,7 +236,9 @@ def _launch_unified(problem, inp, path, *, tuning_spec=None, **features):
     seqs = len(kv_lens)
     for name in ("sinks", "alibi_slopes", "qq_bias"):
         if features.get(name) is not None:
-            features[name] = DeviceArray(features[name])
+            # sinks are the model dtype's bits (bf16 has no numpy type of its own)
+            dtype = problem.dtype if name == "sinks" else None
+            features[name] = DeviceArray(features[name], dtype)
     features.setdefault("softcap", 0.0)
     out = DeviceArray(
         _encode(np.full(inp["q"].shape, np.nan), problem.dtype), problem.dtype
