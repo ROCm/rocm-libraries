@@ -99,10 +99,13 @@ Derived derive(const rocke_direct_nchw_wgrad_spec_t* s)
     d.halo_l = pad_w;
     int halo_r = (p->KW - 1) * p->dil_w + 1 - pad_w - d.S;
     d.halo_r = halo_r > 0 ? halo_r : 0;
-    d.wide_halo = (d.halo_l > d.halo_r ? d.halo_l : d.halo_r) > kRun;
-    d.halo_runs_l = cdiv(d.halo_l, kRun);
-    d.halo_runs_r = cdiv(d.halo_r, kRun);
-    d.col_lead = d.wide_halo ? kRun * d.halo_runs_l - d.halo_l : 0;
+    {
+        rocke_dnchw::WideHalo wh = rocke_dnchw::wide_halo_of(d.halo_l, d.halo_r);
+        d.wide_halo = wh.wide;
+        d.halo_runs_l = wh.runs_l;
+        d.halo_runs_r = wh.runs_r;
+        d.col_lead = wh.col_lead;
+    }
     if(s->grouped)
     {
         d.cc = p->cpg;
@@ -1733,18 +1736,10 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
             return e.land(g1, g2);
         };
         auto tail_has = [&](V base, int size, V count) {
-            V last = e.subi(count, 1);
-            V h1 = rocke_b_cmp_le(b, base, last);
-            V h2 = e.addi(base, size);
-            V h3 = e.lt(last, h2);
-            return e.land(h1, h3);
+            return rocke_dnchw::tail_has(e, base, size, count);
         };
-        auto tail_end_load = [&](V rsrc, V nbytes) {
-            V off = e.subi(nbytes, 2);
-            V k0 = e.ci(0);
-            return bf16 ? rocke_b_buffer_load_bf16(b, rsrc, off, k0)
-                        : rocke_b_buffer_load_f16(b, rsrc, off, k0);
-        };
+        auto tail_end_load
+            = [&](V rsrc, V nbytes) { return rocke_dnchw::tail_end_load(e, bf16, rsrc, nbytes); };
         struct Item
         {
             V ok, k_row, c, tap, rs, o;

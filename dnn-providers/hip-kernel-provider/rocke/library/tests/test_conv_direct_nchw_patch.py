@@ -176,7 +176,7 @@ class _FakeBuilder:
     def _ld(self, rsrc, voff, soff, n):
         off = np.asarray(voff + soff, np.int64)
         if n > 1:
-            assert np.all((off % 8 == 0) | (off >= pt._OOB_BASE)), "unaligned load"
+            assert np.all((off % 8 == 0) | (off >= pt.OOB_BASE)), "unaligned load"
         out = []
         for e in range(n):
             o = off + 2 * e

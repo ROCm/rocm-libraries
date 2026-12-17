@@ -26,8 +26,10 @@
 #include "rocke/arch_target.h"
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
+#include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
+using rocke_dnchw::kOobBase;
 using rocke_dwg::cdiv;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
@@ -41,7 +43,6 @@ using rocke_dwg::V;
 namespace
 {
 
-constexpr int32_t kOobBase = 0x7F000000;
 constexpr int kV = 4; /* fp32 elements of one 16-byte LDS read */
 constexpr int kMaxTaps = 128; /* taps held in registers per thread */
 constexpr int kMaxAcc = 64; /* accumulators per thread */
@@ -419,24 +420,8 @@ bool is_valid(const Spec& s, const char* arch, char* reason, size_t cap)
         return false;
     }
     Geo g = geo(s);
-    if(s.wave_size != target->wave_size)
-    {
-        rocke_spec_set_reason(reason, cap, "wave size mismatch");
-        return false;
-    }
-    if(g.tpb > rocke_arch_max_threads_per_block(target))
-    {
-        rocke_spec_set_reason(reason, cap, "too many threads for arch");
-        return false;
-    }
-    Lds l = lds_of(s, g);
-    if(!rocke_arch_fits_lds(target, l.lds_bytes))
-    {
-        rocke_spec_set_reasonf(
-            reason, cap, "LDS %lld B exceeds %d B", l.lds_bytes, target->lds_capacity_bytes);
-        return false;
-    }
-    return true;
+    return rocke_dnchw::launch_arch_check(
+        target, s.wave_size, g.tpb, lds_of(s, g).lds_bytes, reason, cap);
 }
 
 rocke_status_t kernel_name(const Spec& s, char* out, size_t out_cap)

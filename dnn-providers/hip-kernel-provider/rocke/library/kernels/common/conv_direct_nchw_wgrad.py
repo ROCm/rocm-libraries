@@ -96,7 +96,7 @@ past column ``W`` (a run crossing the row end holds the next row's columns);
 with ``W`` (``Wo``) odd the run that ends ``X`` (``dY``) reads its last element
 as zero, so the workgroups whose tiles read it (their split against the
 element's window) add its products to ``dW`` after the epilogue
-(:func:`kernels.common.conv_direct_nchw_fwd.tail_end_load`).
+(:func:`kernels.common.conv_direct_nchw_common.tail_end_load`).
 ``tile_m | K`` and ``tile_c | C`` likewise: the ``c_tail`` binaries serve the
 rows where either fails instead (and only those, ``C`` and ``K`` multiples of
 8, "lds" epilogue): the tile grid is rounded up, the ``dY`` channels at or
@@ -123,14 +123,18 @@ from rocke.helpers.magic_division import (
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
-from kernels.common.conv_direct_nchw_fwd import tail_end_load, tail_has
 
 # Masked loads are redirected past every operand's num_records (reads zero).
 from kernels.common.conv_direct_nchw_common import I32_MAX as _I32_MAX
 from kernels.common.conv_direct_nchw_common import OOB_BASE as _OOB_BASE
 from kernels.common.conv_direct_nchw_common import check_nchw_problem, check_positive
 from kernels.common.conv_direct_nchw_common import halo_vec as _halo_vec
-from kernels.common.conv_direct_nchw_common import max_operand_bytes
+from kernels.common.conv_direct_nchw_common import (
+    WideHalo,
+    max_operand_bytes,
+    tail_end_load,
+    tail_has,
+)
 
 _ATOM = 16  # mfma 16x16x32
 _AK = 32  # reduction depth of one MFMA
@@ -152,7 +156,7 @@ _MUTATIONS: frozenset = frozenset()
 
 
 @dataclass(frozen=True)
-class DirectNchwWgradSpec:
+class DirectNchwWgradSpec(WideHalo):
     """One direct-style native-NCHW wgrad configuration.
 
     ``tile_m`` output channels x ``tile_c`` input channels x (``KH/y_groups *
@@ -281,20 +285,6 @@ class DirectNchwWgradSpec:
             nl, nr = self.halo_runs
             return self.S * self.tile_w + _RUN * (nl + nr)
         return self.halo_l + self.S * self.tile_w + self.halo_r
-
-    @property
-    def wide_halo(self) -> bool:
-        """A halo past 8 columns: whole 8-column halo runs (see the module doc)."""
-        return max(self.halo_l, self.halo_r) > _RUN
-
-    @property
-    def halo_runs(self) -> Tuple[int, int]:
-        return ceil_div(self.halo_l, _RUN), ceil_div(self.halo_r, _RUN)
-
-    @property
-    def col_lead(self) -> int:
-        """LDS columns before window column 0 (the far left run's slack)."""
-        return _RUN * self.halo_runs[0] - self.halo_l if self.wide_halo else 0
 
     @property
     def lds_w_stride(self) -> int:

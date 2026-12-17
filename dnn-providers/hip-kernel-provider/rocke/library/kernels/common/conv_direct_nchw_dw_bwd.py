@@ -56,8 +56,8 @@ from kernels.common.conv_direct_grouped import (
     _scalar_load,
     emit_direct_params,
 )
+from kernels.common.conv_direct_nchw_common import OOB_BASE
 from kernels.common.conv_direct_nchw_dw_fwd import (
-    _OOB_BASE,
     _V,
     DirectNchwDwFwdSpec,
     _stage_window,
@@ -256,7 +256,7 @@ def build_direct_conv_nchw_dw_wgrad(
 
     c0 = k(0)
     eb = k(2)
-    oob = k(_OOB_BASE)
+    oob = k(OOB_BASE)
     dy_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
     x_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
 

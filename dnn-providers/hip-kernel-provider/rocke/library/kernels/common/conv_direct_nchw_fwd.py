@@ -83,8 +83,8 @@ buffer load is per dword, so with ``W`` odd the run that ends ``X`` reads its
 last element (sharing a dword with the first element past the end) as zero: the
 tiles that hold that element's outputs add its products after the epilogue, and
 run first (the ``w_tail`` binaries walk the tiles in reverse;
-:func:`tail_end_load`). Likewise ``C % ck == 0``: the ``c_tail`` binaries serve
-``C % ck != 0`` instead (and only those, ``C % 8 == 0``): ``ceil(C / ck)``
+:func:`~kernels.common.conv_direct_nchw_common.tail_end_load`). Likewise
+``C % ck == 0``: the ``c_tail`` binaries serve ``C % ck != 0`` instead (and only those, ``C % 8 == 0``): ``ceil(C / ck)``
 chunks, the X staging groups and W fragments at or past channel ``C`` take the
 out-of-bounds offset (read zero), so the last chunk is zero-filled. The
 ``c_mask`` binaries serve ``C % 8 != 0`` (and only those, the small-C stems):
@@ -119,45 +119,12 @@ from kernels.common.conv_direct_nchw_common import (
     check_positive,
     is_valid_nchw_mfma_spec,
     max_operand_bytes,
+    tail_end_load,
+    tail_in,
 )
 
 # Widest halo (columns per side) the multi-run halo staging takes.
 _MAX_HALO = 64
-
-
-def tail_end_load(b: IRBuilder, dtype: str, rsrc: Value, nbytes: Value) -> Value:
-    """``w_tail``: the buffer's last element, with a 2-byte load (in range).
-
-    The range check of a multi-dword buffer load is per dword: the runs start
-    at multiples of 8 columns, so with an odd width the run that ends the
-    buffer has an odd count left, and the dword that holds the last element
-    and the first one past the end reads zero -- the staged copy of the last
-    element is zero, nothing else is lost. The kernels re-read it with this
-    load after their epilogue, only in the workgroups whose tiles hold its
-    products (a uniform branch; forward / dgrad walk the tiles in reverse so
-    those run first, off the tail of the grid), and add them to their outputs
-    (forward: Y, dgrad: dX, wgrad: their dW slice), the items by lane and the
-    loads issued together. The main loop is the plain one; the fix reads no
-    per-thread value from before it (the lane is ``lane_id``), which keeps
-    what the main loop holds in registers as without it.
-    """
-    off = b.sub(nbytes, b.const_i32(2))
-    if dtype == "bf16":
-        return b.buffer_load_bf16(rsrc, off, b.const_i32(0))
-    return b.buffer_load_f16(rsrc, off, b.const_i32(0))
-
-
-def tail_has(b: IRBuilder, base: Value, size: int, count: Value) -> Value:
-    """Whether the tile ``base .. base + size - 1`` holds index ``count - 1``."""
-    last = b.sub(count, b.const_i32(1))
-    return b.land(b.cmp_le(base, last), b.cmp_lt(last, b.add(base, b.const_i32(size))))
-
-
-def tail_in(b: IRBuilder, x: Value, n: Value) -> Value:
-    """``0 <= x < n`` (``n`` a Value or an int)."""
-    if isinstance(n, int):
-        n = b.const_i32(n)
-    return b.land(b.cmp_ge(x, b.const_i32(0)), b.cmp_lt(x, n))
 
 
 def repack_weights_krsc(W_kcyx, c_align: int = 1):

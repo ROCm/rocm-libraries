@@ -45,7 +45,13 @@ __all__ = [
     "halo_vec",
     "max_operand_bytes",
     "is_valid_nchw_mfma_spec",
+    "launch_arch_reason",
     "mfma_arch_reason",
+    "mma_reason",
+    "tail_end_load",
+    "tail_has",
+    "tail_in",
+    "WideHalo",
 ]
 
 #: Storage dtypes every native-NCHW family builds.
@@ -148,23 +154,46 @@ def check_nchw_launch(spec, problem) -> None:
     replace(spec, problem=problem).validate()
 
 
+def mma_reason(
+    target, arch: str, atom: str, tile: int, k: int, dtype: str
+) -> Optional[str]:
+    """Why ``target`` (the :class:`~rocke.core.arch.ArchTarget` of ``arch``)
+    has no ``tile x tile x k`` MFMA ``atom`` with fp32 accumulation for the
+    16-bit storage ``dtype``, or ``None``."""
+    ab = "bf16" if dtype == "bf16" else "f16"
+    if not target.mma.has_shape(
+        a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=tile, n=tile, k=k
+    ):
+        return f"missing mfma {atom} {ab} on {arch}"
+    return None
+
+
+def launch_arch_reason(
+    target, wave_size: int, threads_per_block: int, lds_bytes: int
+) -> Optional[str]:
+    """Why ``target`` cannot launch a block of ``threads_per_block`` threads
+    in waves of ``wave_size`` using ``lds_bytes`` of LDS, or ``None``: the
+    arch checks every native-NCHW family runs after its own validation."""
+    if wave_size != target.wave_size:
+        return "wave size mismatch"
+    if threads_per_block > target.max_threads_per_block:
+        return "too many threads for arch"
+    if not target.fits_lds(lds_bytes):
+        return f"LDS {lds_bytes} B exceeds {target.lds_capacity_bytes} B"
+    return None
+
+
 def mfma_arch_reason(spec, arch: str) -> Optional[str]:
     """Why ``arch`` cannot run the already-validated :class:`NchwMfmaTiling`
     spec ``spec`` (its atom, wave size, block size or LDS), or ``None``."""
     from rocke.core.arch import ArchTarget
 
     target = ArchTarget.from_gfx(arch)
-    t, k = spec.atom_tile, spec.atom_k
-    ab = "bf16" if spec.problem.dtype == "bf16" else "f16"
-    if not target.mma.has_shape(a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=t, n=t, k=k):
-        return f"missing mfma {spec.atom} {ab} on {arch}"
-    if spec.wave_size != target.wave_size:
-        return "wave size mismatch"
-    if spec.threads_per_block > target.max_threads_per_block:
-        return "too many threads for arch"
-    if not target.fits_lds(spec.lds_bytes):
-        return f"LDS {spec.lds_bytes} B exceeds {target.lds_capacity_bytes} B"
-    return None
+    return mma_reason(
+        target, arch, spec.atom, spec.atom_tile, spec.atom_k, spec.problem.dtype
+    ) or launch_arch_reason(
+        target, spec.wave_size, spec.threads_per_block, spec.lds_bytes
+    )
 
 
 def is_valid_nchw_mfma_spec(spec, arch: str) -> Tuple[bool, str]:
@@ -179,6 +208,63 @@ def is_valid_nchw_mfma_spec(spec, arch: str) -> Tuple[bool, str]:
     except (ValueError, KeyError) as e:
         return False, str(e)
     return (False, why) if why else (True, "ok")
+
+
+def tail_end_load(b: IRBuilder, dtype: str, rsrc: Value, nbytes: Value) -> Value:
+    """``w_tail``: the buffer's last element, with a 2-byte load (in range).
+
+    The range check of a multi-dword buffer load is per dword: the runs start
+    at multiples of 8 columns, so with an odd width the run that ends the
+    buffer has an odd count left, and the dword that holds the last element
+    and the first one past the end reads zero -- the staged copy of the last
+    element is zero, nothing else is lost. The kernels re-read it with this
+    load after their epilogue, only in the workgroups whose tiles hold its
+    products (a uniform branch; forward / dgrad walk the tiles in reverse so
+    those run first, off the tail of the grid), and add them to their outputs
+    (forward: Y, dgrad: dX, wgrad: their dW slice), the items by lane and the
+    loads issued together. The main loop is the plain one; the fix reads no
+    per-thread value from before it (the lane is ``lane_id``), which keeps
+    what the main loop holds in registers as without it.
+    """
+    off = b.sub(nbytes, b.const_i32(2))
+    if dtype == "bf16":
+        return b.buffer_load_bf16(rsrc, off, b.const_i32(0))
+    return b.buffer_load_f16(rsrc, off, b.const_i32(0))
+
+
+def tail_has(b: IRBuilder, base: Value, size: int, count: Value) -> Value:
+    """Whether the tile ``base .. base + size - 1`` holds index ``count - 1``."""
+    last = b.sub(count, b.const_i32(1))
+    return b.land(b.cmp_le(base, last), b.cmp_lt(last, b.add(base, b.const_i32(size))))
+
+
+def tail_in(b: IRBuilder, x: Value, n: Value) -> Value:
+    """``0 <= x < n`` (``n`` a Value or an int)."""
+    if isinstance(n, int):
+        n = b.const_i32(n)
+    return b.land(b.cmp_ge(x, b.const_i32(0)), b.cmp_lt(x, n))
+
+
+class WideHalo:
+    """The wide-halo geometry of the dgrad and wgrad specs (a mixin; a
+    subclass carries ``halo_l`` / ``halo_r``, the window's columns left and
+    right of the tile): a halo past :data:`ALIGN` columns is staged as whole
+    ``ALIGN``-column runs, and the window starts :attr:`col_lead` columns
+    into the far left run. The C++ twin is ``wide_halo_of``."""
+
+    @property
+    def wide_halo(self) -> bool:
+        """A halo past 8 columns: whole 8-column halo runs."""
+        return max(self.halo_l, self.halo_r) > ALIGN
+
+    @property
+    def halo_runs(self) -> Tuple[int, int]:
+        return ceil_div(self.halo_l, ALIGN), ceil_div(self.halo_r, ALIGN)
+
+    @property
+    def col_lead(self) -> int:
+        """LDS columns before window column 0 (the far left run's slack)."""
+        return ALIGN * self.halo_runs[0] - self.halo_l if self.wide_halo else 0
 
 
 class NchwMfmaTiling:

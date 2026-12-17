@@ -22,8 +22,10 @@
 #include "rocke/arch_target.h"
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
+#include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, fail_invalid, build_new */
 
+using rocke_dnchw::kOobBase;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
 using rocke_dwg::problem_dtype_ok;
@@ -33,7 +35,6 @@ using rocke_dwg::V;
 namespace
 {
 
-constexpr int32_t kOobBase = 0x7F000000;
 constexpr int kAt = 32; /* MFMA 32x32x8: output tile */
 constexpr int kAk = 8; /* reduction depth of one MFMA */
 constexpr int kFrag = 4; /* 16-bit elements per lane per operand */
@@ -134,23 +135,7 @@ bool validate_common(const rocke_direct_nchw_patch_spec_t* s, char* reason, size
             reason, cap, "accumulators need %d registers per lane", acc_vgprs(s));
         return false;
     }
-    const long long eb = 2;
-    long long total_c = rocke_direct_conv_problem_total_c(p);
-    long long total_k = rocke_direct_conv_problem_total_k(p);
-    long long Ho = rocke_direct_conv_problem_Ho(p);
-    long long Wo = rocke_direct_conv_problem_Wo(p);
-    long long big = eb * p->N * total_c * p->H * p->W;
-    long long b2 = eb * total_c * total_k * p->KH * p->KW;
-    long long b3 = eb * p->N * total_k * Ho * Wo;
-    if(b2 > big)
-    {
-        big = b2;
-    }
-    if(b3 > big)
-    {
-        big = b3;
-    }
-    if(big >= kOobBase)
+    if(rocke_dnchw::max_operand_bytes(p) > kOobBase)
     {
         rocke_spec_set_reason(reason, cap, "tensors must fit below the masked-access offset");
         return false;
@@ -237,7 +222,7 @@ bool validate_wgrad(const rocke_direct_nchw_patch_spec_t* s, char* reason, size_
         rocke_spec_set_reason(reason, cap, "target_blocks >= 1");
         return false;
     }
-    if(rocke_direct_nchw_patch_wgrad_workspace_bytes(s) >= kOobBase)
+    if(rocke_direct_nchw_patch_wgrad_workspace_bytes(s) > kOobBase)
     {
         rocke_spec_set_reason(reason, cap, "partial-slot workspace must fit below 2 GiB");
         return false;
@@ -271,23 +256,10 @@ bool is_valid(
     {
         return false;
     }
-    const char* ab = problem_is_bf16(&s->problem) ? "bf16" : "f16";
-    if(!rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", kAt, kAt, kAk))
-    {
-        rocke_spec_set_reasonf(reason, cap, "missing mfma 32x32x8 %s on %s", ab, arch);
-        return false;
-    }
-    if(s->wave_size != target->wave_size)
-    {
-        rocke_spec_set_reason(reason, cap, "wave size mismatch");
-        return false;
-    }
-    if(threads_per_block(s) > rocke_arch_max_threads_per_block(target))
-    {
-        rocke_spec_set_reason(reason, cap, "too many threads for arch");
-        return false;
-    }
-    return true;
+    return rocke_dnchw::mma_check(
+               target, arch, "32x32x8", kAt, kAk, problem_is_bf16(&s->problem), reason, cap)
+           && rocke_dnchw::launch_arch_check(
+               target, s->wave_size, threads_per_block(s), 0, reason, cap);
 }
 
 rocke_status_t kernel_name(Dir dir, const rocke_direct_nchw_patch_spec_t* s, char* out, size_t cap)

@@ -1558,10 +1558,7 @@ rocke_kernel_def_t*
         }
         e.if_(hit, [&]() {
             rocke_b_sync_fence(b, "workgroup"); /* the epilogue's stores */
-            V nb = e.subi(params.A_bytes, 2);
-            V k0 = e.ci(0);
-            V xl = bf16 ? rocke_b_buffer_load_bf16(b, x_rsrc, nb, k0)
-                        : rocke_b_buffer_load_f16(b, x_rsrc, nb, k0);
+            V xl = rocke_dnchw::tail_end_load(e, bf16, x_rsrc, params.A_bytes);
             V x = rocke_b_cast_to_f32(b, xl);
             V y_img = e.mul(T.n_img, y_n_stride);
             if(SC > 1)
@@ -1618,12 +1615,7 @@ rocke_kernel_def_t*
                     V m3 = e.eq(rem, c0);
                     ok = e.land(ok, m3);
                 }
-                auto tail_in = [&](V xv, int n) {
-                    V nv = e.ci(n);
-                    V t1 = e.gei(xv, 0);
-                    V t2 = e.lt(xv, nv);
-                    return e.land(t1, t2);
-                };
+                auto tail_in = [&](V xv, int n) { return rocke_dnchw::tail_in(e, xv, n); };
                 V d1 = e.sub(ho, T.i0);
                 V d2 = tail_in(d1, TI);
                 ok = e.land(ok, d2);

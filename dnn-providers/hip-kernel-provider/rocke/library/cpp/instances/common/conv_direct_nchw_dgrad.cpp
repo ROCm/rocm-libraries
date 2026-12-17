@@ -151,10 +151,13 @@ Derived derive(const rocke_direct_nchw_dgrad_spec_t* s, const Atom& a)
     span(d.taps_w, &d.d_w_lo, &d.d_w_hi);
     d.halo_l = d.d_w_lo < 0 ? -d.d_w_lo : 0;
     d.halo_r = d.d_w_hi > 0 ? d.d_w_hi : 0;
-    d.wide_halo = (d.halo_l > d.halo_r ? d.halo_l : d.halo_r) > kAlign;
-    d.halo_runs_l = cdiv(d.halo_l, kAlign);
-    d.halo_runs_r = cdiv(d.halo_r, kAlign);
-    d.col_lead = d.wide_halo ? kAlign * d.halo_runs_l - d.halo_l : 0;
+    {
+        rocke_dnchw::WideHalo wh = rocke_dnchw::wide_halo_of(d.halo_l, d.halo_r);
+        d.wide_halo = wh.wide;
+        d.halo_runs_l = wh.runs_l;
+        d.halo_runs_r = wh.runs_r;
+        d.col_lead = wh.col_lead;
+    }
     d.lds_h = s->row_bands ? p->KH * s->tile_i : s->tile_i + d.d_h_hi - d.d_h_lo;
     d.lds_w = d.wide_halo ? s->tile_j + kAlign * (d.halo_runs_l + d.halo_runs_r)
                           : s->tile_j + d.d_w_hi - d.d_w_lo;
@@ -826,10 +829,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         }
         e.if_(hit, [&]() {
             rocke_b_sync_fence(b, "workgroup"); /* the epilogue's stores */
-            V nb_off = e.subi(params.A_bytes, 2);
-            V k0 = e.ci(0);
-            V dyl = bf16 ? rocke_b_buffer_load_bf16(b, dy_rsrc, nb_off, k0)
-                         : rocke_b_buffer_load_f16(b, dy_rsrc, nb_off, k0);
+            V dyl = rocke_dnchw::tail_end_load(e, bf16, dy_rsrc, params.A_bytes);
             V dy = rocke_b_cast_to_f32(b, dyl);
             V dx_img_t = e.mul(n_img, dx_n_stride);
             /* Every wave does all the items, by lane (nothing per thread kept
@@ -861,12 +861,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
             };
             std::vector<Item> items;
             const int n_items = cdiv(TC * N_TAPS, WAVE);
-            auto tail_in = [&](V xv, int n) {
-                V nv = e.ci(n);
-                V t1 = e.gei(xv, 0);
-                V t2 = e.lt(xv, nv);
-                return e.land(t1, t2);
-            };
+            auto tail_in = [&](V xv, int n) { return rocke_dnchw::tail_in(e, xv, n); };
             for(int j = 0; j < n_items; ++j)
             {
                 V it = j ? e.addi(ti, (int64_t)j * WAVE) : ti;

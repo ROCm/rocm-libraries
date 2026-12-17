@@ -256,26 +256,36 @@ inline bool lds_fits(const rocke_arch_target_t* target, long long lds_bytes)
     return target != NULL && lds_bytes >= 0 && lds_bytes <= (long long)target->lds_capacity_bytes;
 }
 
-/* mfma_arch_reason: whether target can run an already-validated forward /
- * dgrad spec (its atom, wave size, block size and LDS). */
-inline bool mfma_arch_check(const rocke_arch_target_t* target,
-                            const char* arch,
-                            const char* atom_name,
-                            const Atom& atom,
-                            bool bf16,
-                            int wave_size,
-                            long long threads_per_block,
-                            long long lds_bytes,
-                            char* reason,
-                            size_t reason_cap)
+/* mma_reason: whether target has the tile x tile x k MFMA `atom_name` with
+ * fp32 accumulation for the 16-bit storage type (bf16 or f16). */
+inline bool mma_check(const rocke_arch_target_t* target,
+                      const char* arch,
+                      const char* atom_name,
+                      int tile,
+                      int k,
+                      bool bf16,
+                      char* reason,
+                      size_t reason_cap)
 {
     const char* ab = bf16 ? "bf16" : "f16";
-    if(!rocke_mma_catalog_has_shape(
-           &target->mma, "mma", ab, ab, "fp32", atom.tile, atom.tile, atom.k))
+    if(!rocke_mma_catalog_has_shape(&target->mma, "mma", ab, ab, "fp32", tile, tile, k))
     {
         rocke_spec_set_reasonf(reason, reason_cap, "missing mfma %s %s on %s", atom_name, ab, arch);
         return false;
     }
+    return true;
+}
+
+/* launch_arch_reason: whether target can launch a block of threads_per_block
+ * threads in waves of wave_size using lds_bytes of LDS -- the arch checks
+ * every native-NCHW family runs after its own validation. */
+inline bool launch_arch_check(const rocke_arch_target_t* target,
+                              int wave_size,
+                              long long threads_per_block,
+                              long long lds_bytes,
+                              char* reason,
+                              size_t reason_cap)
+{
     if(wave_size != target->wave_size)
     {
         rocke_spec_set_reason(reason, reason_cap, "wave size mismatch");
@@ -293,6 +303,76 @@ inline bool mfma_arch_check(const rocke_arch_target_t* target,
         return false;
     }
     return true;
+}
+
+/* mfma_arch_reason: whether target can run an already-validated forward /
+ * dgrad spec (its atom, wave size, block size and LDS). */
+inline bool mfma_arch_check(const rocke_arch_target_t* target,
+                            const char* arch,
+                            const char* atom_name,
+                            const Atom& atom,
+                            bool bf16,
+                            int wave_size,
+                            long long threads_per_block,
+                            long long lds_bytes,
+                            char* reason,
+                            size_t reason_cap)
+{
+    return mma_check(target, arch, atom_name, atom.tile, atom.k, bf16, reason, reason_cap)
+           && launch_arch_check(
+               target, wave_size, threads_per_block, lds_bytes, reason, reason_cap);
+}
+
+/* WideHalo: the wide-halo geometry of the dgrad and wgrad specs. A halo past
+ * kAlign columns (halo_l / halo_r: the window's columns left and right of the
+ * tile) is staged as whole kAlign-column runs, and the window starts col_lead
+ * columns into the far left run. */
+struct WideHalo
+{
+    bool wide;
+    int runs_l, runs_r;
+    int col_lead;
+};
+
+inline WideHalo wide_halo_of(int halo_l, int halo_r)
+{
+    WideHalo h;
+    h.wide = (halo_l > halo_r ? halo_l : halo_r) > kAlign;
+    h.runs_l = (halo_l + kAlign - 1) / kAlign;
+    h.runs_r = (halo_r + kAlign - 1) / kAlign;
+    h.col_lead = h.wide ? kAlign * h.runs_l - halo_l : 0;
+    return h;
+}
+
+/* tail_end_load: w_tail's re-read of the buffer's last element, a 2-byte
+ * load at nbytes - 2 (in range). */
+inline rocke_dwg::V
+    tail_end_load(const rocke_dwg::Em& e, bool bf16, rocke_dwg::V rsrc, rocke_dwg::V nbytes)
+{
+    rocke_dwg::V off = e.subi(nbytes, 2);
+    rocke_dwg::V k0 = e.ci(0);
+    return bf16 ? rocke_b_buffer_load_bf16(e.b, rsrc, off, k0)
+                : rocke_b_buffer_load_f16(e.b, rsrc, off, k0);
+}
+
+/* tail_has: whether the tile base .. base + size - 1 holds index count - 1. */
+inline rocke_dwg::V
+    tail_has(const rocke_dwg::Em& e, rocke_dwg::V base, int size, rocke_dwg::V count)
+{
+    rocke_dwg::V last = e.subi(count, 1);
+    rocke_dwg::V h1 = rocke_b_cmp_le(e.b, base, last);
+    rocke_dwg::V h2 = e.addi(base, size);
+    rocke_dwg::V h3 = e.lt(last, h2);
+    return e.land(h1, h3);
+}
+
+/* tail_in: 0 <= x < n. */
+inline rocke_dwg::V tail_in(const rocke_dwg::Em& e, rocke_dwg::V x, int n)
+{
+    rocke_dwg::V nv = e.ci(n);
+    rocke_dwg::V t1 = e.gei(x, 0);
+    rocke_dwg::V t2 = e.lt(x, nv);
+    return e.land(t1, t2);
 }
 
 /* One X staging unit: a byte offset select (OOB-masked), the window columns

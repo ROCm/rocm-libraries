@@ -68,9 +68,12 @@ from kernels.common.conv_direct_grouped import (
     _scalar_store,
     emit_direct_params,
 )
+from kernels.common.conv_direct_nchw_common import (
+    DTYPES,
+    OOB_BASE,
+    launch_arch_reason,
+)
 
-_DTYPES = ("fp16", "bf16")
-_OOB_BASE = 0x7F000000
 _V = 4  # fp32 elements of one 16-byte LDS read
 _MAX_TAPS = 128  # taps held in registers per thread
 _MAX_ACC = 64  # accumulators per thread
@@ -262,7 +265,7 @@ class DirectNchwDwFwdSpec:
 
     def validate(self) -> None:
         p = self.problem
-        if p.dtype not in _DTYPES:
+        if p.dtype not in DTYPES:
             raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
         if p.cpg != 1 or p.kpg != 1:
             raise ValueError(
@@ -303,7 +306,7 @@ class DirectNchwDwFwdSpec:
             eb * p.N * p.total_c * p.Ho * p.Wo,
             eb * p.total_c * self.taps,
         )
-        if big > _OOB_BASE:
+        if big > OOB_BASE:
             raise ValueError("tensors must fit below the masked-access offset")
 
 
@@ -313,15 +316,11 @@ def is_valid_direct_nchw_dw_fwd_spec(spec: DirectNchwDwFwdSpec, arch: str = "gfx
     try:
         target = ArchTarget.from_gfx(arch)
         spec.validate()
-        if spec.wave_size != target.wave_size:
-            return False, "wave size mismatch"
-        if spec.threads_per_block > target.max_threads_per_block:
-            return False, "too many threads for arch"
-        if not target.fits_lds(spec.lds_bytes):
-            return (
-                False,
-                f"LDS {spec.lds_bytes} B exceeds {target.lds_capacity_bytes} B",
-            )
+        why = launch_arch_reason(
+            target, spec.wave_size, spec.threads_per_block, spec.lds_bytes
+        )
+        if why:
+            return False, why
     except (ValueError, KeyError) as e:
         return False, str(e)
     return True, "ok"
@@ -487,7 +486,7 @@ def build_direct_conv_nchw_dw_fwd(
 
     c0 = k(0)
     eb = k(2)
-    oob = k(_OOB_BASE)
+    oob = k(OOB_BASE)
     x_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
     w_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
     y_rsrc = b.buffer_rsrc(params["D"], params["D_bytes"])

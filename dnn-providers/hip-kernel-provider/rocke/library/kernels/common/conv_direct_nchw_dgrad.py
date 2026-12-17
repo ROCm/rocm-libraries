@@ -96,7 +96,7 @@ at or past column ``Wo`` (the next row's first columns); with ``Wo`` odd the
 run that ends ``dY`` reads its last element as zero, so the tiles that hold its
 ``dX`` add its products after the epilogue, and run first (the ``w_tail``
 binaries walk the tiles in reverse;
-:func:`kernels.common.conv_direct_nchw_fwd.tail_end_load`). Likewise
+:func:`kernels.common.conv_direct_nchw_common.tail_end_load`). Likewise
 ``K % ck == 0``: the ``c_tail`` binaries serve ``K % ck != 0`` instead (and only
 those, ``K % 8 == 0``): ``ceil(K / ck)`` chunks, the dY staging groups and W
 fragments at or past channel ``K`` take the out-of-bounds offset (read zero).
@@ -128,10 +128,12 @@ from kernels.common.conv_direct_nchw_common import (
     NchwMfmaTiling,
     NchwStageEmitter,
     check_nchw_problem,
+    WideHalo,
     is_valid_nchw_mfma_spec,
     max_operand_bytes,
+    tail_end_load,
+    tail_in,
 )
-from kernels.common.conv_direct_nchw_fwd import tail_end_load, tail_in
 
 # Widest halo (columns per side) the multi-run halo staging takes.
 _MAX_HALO = 64
@@ -181,7 +183,7 @@ def repack_weights_cyxk(W_kcyx, k_align: int = 1, groups: int = 1):
 
 
 @dataclass(frozen=True)
-class DirectNchwDgradSpec(NchwMfmaTiling):
+class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
     """One native-NCHW dgrad kernel configuration.
 
     ``problem`` is the *forward* problem (``H``/``W`` are ``dX``'s extents,
@@ -271,20 +273,6 @@ class DirectNchwDgradSpec(NchwMfmaTiling):
             return self.tile_j + _ALIGN * (nl + nr)
         lo, hi = self.d_w
         return self.tile_j + hi - lo
-
-    @property
-    def wide_halo(self) -> bool:
-        """A halo past 8 columns: whole 8-column halo runs (see the module doc)."""
-        return max(self.halo_l, self.halo_r) > _ALIGN
-
-    @property
-    def halo_runs(self) -> Tuple[int, int]:
-        return ceil_div(self.halo_l, _ALIGN), ceil_div(self.halo_r, _ALIGN)
-
-    @property
-    def col_lead(self) -> int:
-        """LDS columns before window column 0 (the far left run's slack)."""
-        return _ALIGN * self.halo_runs[0] - self.halo_l if self.wide_halo else 0
 
     @property
     def halo_l(self) -> int:

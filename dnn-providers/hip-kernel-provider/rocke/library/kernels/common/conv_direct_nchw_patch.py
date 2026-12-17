@@ -76,9 +76,14 @@ from kernels.common.conv_direct_grouped import (
     _trunc_f32,
     emit_direct_params,
 )
+from kernels.common.conv_direct_nchw_common import (
+    DTYPES,
+    OOB_BASE,
+    launch_arch_reason,
+    max_operand_bytes,
+    mma_reason,
+)
 
-_DTYPES = ("fp16", "bf16")
-_OOB_BASE = 0x7F000000
 _AT = 32  # MFMA 32x32x8: output tile
 _AK = 8  # reduction depth of one MFMA
 _FRAG = 4  # 16-bit elements per lane per operand
@@ -151,7 +156,7 @@ class _PatchSpec:
 
     def _validate_common(self) -> None:
         p = self.problem
-        if p.dtype not in _DTYPES:
+        if p.dtype not in DTYPES:
             raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
         if p.groups != 1:
             raise ValueError("groups==1 only")
@@ -169,13 +174,7 @@ class _PatchSpec:
             raise ValueError("ku must be 1, 2 or 4")
         if self.acc_vgprs > 128:
             raise ValueError(f"accumulators need {self.acc_vgprs} registers per lane")
-        eb = 2
-        big = max(
-            eb * p.N * p.total_c * p.H * p.W,
-            eb * p.total_c * p.total_k * p.KH * p.KW,
-            eb * p.N * p.total_k * p.Ho * p.Wo,
-        )
-        if big >= _OOB_BASE:
+        if max_operand_bytes(p) > OOB_BASE:
             raise ValueError("tensors must fit below the masked-access offset")
 
 
@@ -302,7 +301,7 @@ class DirectNchwPatchWgradSpec(_PatchSpec):
             raise ValueError(f"K {p.kpg} must be a multiple of 4")
         if self.target_blocks < 1:
             raise ValueError("target_blocks >= 1")
-        if self.workspace_bytes() >= _OOB_BASE:
+        if self.workspace_bytes() > OOB_BASE:
             raise ValueError("partial-slot workspace must fit below 2 GiB")
 
 
@@ -312,15 +311,11 @@ def _is_valid(spec: _PatchSpec, arch: str):
     try:
         target = ArchTarget.from_gfx(arch)
         spec.validate()
-        ab = "bf16" if spec.problem.dtype == "bf16" else "f16"
-        if not target.mma.has_shape(
-            a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=_AT, n=_AT, k=_AK
-        ):
-            return False, f"missing mfma 32x32x8 {ab} on {arch}"
-        if spec.wave_size != target.wave_size:
-            return False, "wave size mismatch"
-        if spec.threads_per_block > target.max_threads_per_block:
-            return False, "too many threads for arch"
+        why = mma_reason(
+            target, arch, "32x32x8", _AT, _AK, spec.problem.dtype
+        ) or launch_arch_reason(target, spec.wave_size, spec.threads_per_block, 0)
+        if why:
+            return False, why
     except (ValueError, KeyError) as e:
         return False, str(e)
     return True, "ok"
@@ -351,7 +346,7 @@ class _Ctx:
         self.dtype = spec.problem.dtype
         self.io = _io_type(self.dtype)
         self.c0 = b.const_i32(0)
-        self.oob = b.const_i32(_OOB_BASE)
+        self.oob = b.const_i32(OOB_BASE)
         tid = b.thread_id_x()
         lane = b.mod(tid, self.ci(_WAVE))
         wave = b.div(tid, self.ci(_WAVE))
