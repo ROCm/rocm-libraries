@@ -890,9 +890,10 @@ def _grComputeOffsetsPreShuffledFp6(module, writer, kernel, tileInfo, laneId, ro
 
   A tile's K step is its LDS image, so as for canonical fp6
   (_grComputeOffsetsFp6Rows) lane L of a tile's first or second load fills
-  chunk q = 32 * second + L; with t the tile's index in the macro tile:
+  chunk q = 32 * second + L; with t the tile's index in the macro tile and a
+  16-row panel 12 * stride bytes:
 
-      offset = Fp6PanelBytes * t + 16 * q
+      offset = 12 * stride * t + 16 * q
 
   The K step is added per load (emitSingleBufferLoad).
   """
@@ -906,6 +907,10 @@ def _grComputeOffsetsPreShuffledFp6(module, writer, kernel, tileInfo, laneId, ro
   assert rowsPerTile == SWIZZLE_BLOCK_ROWS and loadRows % rowsPerLoad == 0 and rowStep % rowsPerLoad == 0
   assert secondShift == 32
 
+  strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
+  panelBytes = writer.sgprPool.checkOut(1, tag="_grComputeOffsetsPreShuffledFp6_panel", preventOverflow=False)
+  module.add(SMulI32(dst=sgpr(panelBytes), src0=sgpr(strideRef), src1=SWIZZLE_FP6_BLOCK_BYTES // SWIZZLE_FP6_BLOCK_K,
+                     comment="%s: bytes of a 16-row panel" % tc))
   v = writer.vgprPool.checkOut(2, tag="_grComputeOffsetsPreShuffledFp6_v")
   row, chunk = v, v + 1
   for regId, rl in enumerate(tileInfo.localSubtilesRegister):
@@ -921,10 +926,11 @@ def _grComputeOffsetsPreShuffledFp6(module, writer, kernel, tileInfo, laneId, ro
                                 comment="%s: chunk * %u" % (tc, chunkBytes)))
       module.add(VLShiftRightB32(dst=vgpr(row), shiftHex=hex(rowsPerTile.bit_length() - 1), src=vgpr(row),
                                  comment="%s: tile" % tc))
-      module.add(VMulLOU32(dst=vgpr(row), src0=sgpr("Fp6PanelBytes%s" % tc), src1=vgpr(row),
+      module.add(VMulLOU32(dst=vgpr(row), src0=sgpr(panelBytes), src1=vgpr(row),
                            comment="%s: tile * panel bytes" % tc))
       module.add(VAddU32(dst=vgpr(dst), src0=vgpr(row), src1=vgpr(dst), comment="%s: GR offset" % tc))
   writer.vgprPool.checkIn(v)
+  writer.sgprPool.checkIn(panelBytes)
 
 
 def _grComputeOffsetsFp6Rows(module, writer, kernel, tileInfo, laneId, rowOffset):
