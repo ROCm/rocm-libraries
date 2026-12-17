@@ -344,7 +344,12 @@ struct Instance
     {
         CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSize()
         {
-            return Pipeline::GetSmemSize() + TdmEpilogue_::GetSmemSize();
+            // (a 3-stage pipeline holds the first slab in its A stage 2)
+            if constexpr(Pipeline::num_lds_buffers == 3)
+                return Pipeline::GetSmemSize() + TdmEpilogue_::GetSmemSize() -
+                       TdmEpilogue_::kSlabBytes;
+            else
+                return Pipeline::GetSmemSize() + TdmEpilogue_::GetSmemSize();
         }
     };
     using Epilogue = std::conditional_t<

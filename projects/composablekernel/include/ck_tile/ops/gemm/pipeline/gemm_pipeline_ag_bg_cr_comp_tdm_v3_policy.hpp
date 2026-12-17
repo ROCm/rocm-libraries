@@ -120,6 +120,10 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     static constexpr index_t kReadAheadInterleave    = 0;
     static constexpr index_t kReadAheadInterleaveW   = 1; ///< WMMAs per interleave group
     static constexpr index_t kReadAheadInterleavePre = 0; ///< reads per WMMA before a barrier
+    /// SCRATCH (experiment), kReadAhead: LDS stages (2 or 3). With 3 the stage a K tile frees is
+    /// refilled three K tiles on, so each fill has two K tiles to land; one issuer per operand
+    /// (waves 0 and 1), a K tile count that is a multiple of 3, no kReadAheadAnyK.
+    static constexpr index_t kReadAheadStages = 2;
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.

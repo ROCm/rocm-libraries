@@ -114,7 +114,9 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                                   max(k_id - num_full, index_t{0}) * partial_k
                                             : (k_id < num_full ? full_k : partial_k);
                 const index_t tiles   = integer_divide_ceil(split_k, kKPerBlock);
-                if(split_k <= 0 || tiles < 2 || tiles % 2 != 0)
+                // (kReadAheadStages 3: a multiple of three, at least three)
+                if(split_k <= 0 || tiles < Policy::kReadAheadStages ||
+                   tiles % Policy::kReadAheadStages != 0)
                 {
                     return false;
                 }
@@ -166,10 +168,25 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     static constexpr index_t kScalePacksKAlign =
         kMxScaleSwizzled ? Problem::BlockGemmShape::kK / 128 : 1;
 
+    // LDS stages: 2, or (SCRATCH, Policy::kReadAheadStages) 3 in the read-ahead K loop
+    static constexpr index_t num_lds_buffers = Policy::kReadAheadStages;
+    static_assert(num_lds_buffers == 2 ||
+                      (num_lds_buffers == 3 && Policy::kReadAhead && !Policy::kReadAheadAnyK),
+                  "kReadAheadStages: 2, or 3 in the read-ahead K loop (no kReadAheadAnyK)");
+    // bytes of one A LDS stage (the A stages first, then the B stages; see GetABLdsTensorViews)
+    CK_TILE_HOST_DEVICE static constexpr index_t GetALdsStageBytes()
+    {
+        using ALdsType          = typename Policy::template ALdsDataType_<Problem>;
+        constexpr auto a_desc   = Policy::template MakeALdsBlockDescriptor<Problem>();
+        constexpr index_t kPack = numeric_traits<remove_cvref_t<ALdsType>>::PackedSize;
+        return integer_least_multiple(
+            static_cast<index_t>(sizeof(ALdsType)) * a_desc.get_element_space_size() / kPack, 16);
+    }
+
     // kMxScaleLds: one K tile of scales per operand per stage, KPerBlock / 128 int32 per row.
     static constexpr index_t kMxScaleRingBytes =
         kMxScaleLdsActive
-            ? 2 * (Problem::BlockGemmShape::kM + Problem::BlockGemmShape::kN) *
+            ? num_lds_buffers * (Problem::BlockGemmShape::kM + Problem::BlockGemmShape::kN) *
                   (Problem::BlockGemmShape::kK / 128) * static_cast<index_t>(sizeof(int32_t))
             : 0;
 
@@ -177,8 +194,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     {
         constexpr index_t smem_size = Policy::template GetSmemSize<Problem>();
 
-        // two LDS stages (plus, with kMxScaleLds, the two-stage scale ring)
-        return 2 * smem_size + kMxScaleRingBytes;
+        // the LDS stages (plus, with kMxScaleLds, the scale ring of as many stages)
+        return num_lds_buffers * smem_size + kMxScaleRingBytes;
     }
 
     static constexpr bool UseDataCachePrefetch =
@@ -955,7 +972,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             st.b_glb = b_tile0 + State::kWordsB;
                             st.ring  = reinterpret_cast<int32_t*>(
                                 static_cast<char*>(p_smem) +
-                                2 * Policy::template GetSmemSize<Problem>());
+                                num_lds_buffers * Policy::template GetSmemSize<Problem>());
                             st.a_word0 = a_word0;
                             st.b_word0 = b_word0;
                             st.load_first(a_tile0, b_tile0);
@@ -1024,35 +1041,79 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 static_assert(kNI % 2 == 0 && kAtoms >= 1 && KPerBlock % kKAtom == 0,
                               "kReadAhead: an even N iteration count, whole K atoms");
 
+                // SCRATCH, kStages 3 (Policy::kReadAheadStages): tile t in stage t % 3, filled by
+                // waves 0 (A) and 1 (B) from one DRAM window per operand that moves one K tile on
+                constexpr index_t kStages = num_lds_buffers;
+                // kStages 3 with kHook: the C tile's first slab goes into A stage 2 (free after the
+                // output tile's last K tile), the others past the pipeline's LDS (the kernel's
+                // epilogue(c, j, p_buf0)); see the tile hook loop below
+                [[maybe_unused]] void* const p_a_stage2 =
+                    static_cast<char*>(p_smem) + 2 * OuterClass::GetALdsStageBytes();
                 // stage f's fill (tile t into stage t % 2) from its issuers, whose DRAM windows
                 // then move two K tiles on
                 auto ra_fill = [&](auto f) {
                     constexpr index_t s = decltype(f)::value;
-                    auto& a_window      = std::get<s>(std::tie(a_copy_dram_window, a_dram_window1));
-                    auto& b_window      = std::get<s>(std::tie(b_copy_dram_window, b_dram_window1));
-                    // MX: the issuers also copy the same tile's scale words into scale ring
-                    // stage s (async loads, published with the data)
-                    if(s == 0 ? is_a_issuer0 : is_a_issuer1)
+                    if constexpr(kStages == 3)
                     {
+                        // the issuer role read again here (volatile): tested where it is used,
+                        // so the K loop is not unswitched into a copy per role (which spills)
+                        index_t w = warp_id;
+                        asm volatile("" : "+s"(w));
+                        if(w == 0)
+                        {
+                            if constexpr(kMx)
+                            {
+                                scales.template issue_a<s>();
+                            }
+                            Base::GlobalPrefetchTDM(
+                                tdm_config_a[0], a_copy_lds_windows[f], a_copy_dram_window);
+                            move_tile_window(a_copy_dram_window, a_dram_tile_window_step);
+                        }
+                        if(w == 1)
+                        {
+                            if constexpr(kMx)
+                            {
+                                scales.template issue_b<s>();
+                            }
+                            Base::GlobalPrefetchTDM(
+                                tdm_config_b[0], b_copy_lds_windows[f], b_copy_dram_window);
+                            move_tile_window(b_copy_dram_window, b_dram_tile_window_step);
+                        }
                         if constexpr(kMx)
                         {
-                            scales.template issue_a<s>();
+                            scales.template filled<s>();
                         }
-                        Base::GlobalPrefetchTDM(tdm_config_a[s], a_copy_lds_windows[f], a_window);
-                        move_tile_window(a_window, a_dram_tile_window_step_stride);
                     }
-                    if(s == 0 ? is_b_issuer0 : is_b_issuer1)
+                    else
                     {
+                        auto& a_window = std::get<s>(std::tie(a_copy_dram_window, a_dram_window1));
+                        auto& b_window = std::get<s>(std::tie(b_copy_dram_window, b_dram_window1));
+                        // MX: the issuers also copy the same tile's scale words into scale ring
+                        // stage s (async loads, published with the data)
+                        if(s == 0 ? is_a_issuer0 : is_a_issuer1)
+                        {
+                            if constexpr(kMx)
+                            {
+                                scales.template issue_a<s>();
+                            }
+                            Base::GlobalPrefetchTDM(
+                                tdm_config_a[s], a_copy_lds_windows[f], a_window);
+                            move_tile_window(a_window, a_dram_tile_window_step_stride);
+                        }
+                        if(s == 0 ? is_b_issuer0 : is_b_issuer1)
+                        {
+                            if constexpr(kMx)
+                            {
+                                scales.template issue_b<s>();
+                            }
+                            Base::GlobalPrefetchTDM(
+                                tdm_config_b[s], b_copy_lds_windows[f], b_window);
+                            move_tile_window(b_window, b_dram_tile_window_step_stride);
+                        }
                         if constexpr(kMx)
                         {
-                            scales.template issue_b<s>();
+                            scales.template filled<s>();
                         }
-                        Base::GlobalPrefetchTDM(tdm_config_b[s], b_copy_lds_windows[f], b_window);
-                        move_tile_window(b_window, b_dram_tile_window_step_stride);
-                    }
-                    if constexpr(kMx)
-                    {
-                        scales.template filled<s>();
                     }
                 };
                 // own fills landed (TDM and, MX, the scale words' async loads)
@@ -1062,6 +1123,51 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         s_wait_asynccnt_hw<0>();
                     }
                     s_wait_tensorcnt<0>();
+                };
+                // kStages 3: own fills landed but the last kNewer (a wave's TDM loads and, MX,
+                // async scale loads each retire in issue order)
+                auto wait_own_fills_but = [&](auto newer) {
+                    constexpr index_t kNewer = decltype(newer)::value;
+                    if constexpr(kMx)
+                    {
+                        using St = remove_cvref_t<decltype(scales)>;
+                        // async loads per fill: copy_words' passes of the issuer's operand
+                        constexpr auto passes = [](index_t words) {
+                            return (words / 4 + get_warp_size() - 1) / get_warp_size();
+                        };
+                        constexpr index_t kPa = passes(St::kWordsA);
+                        constexpr index_t kPb = passes(St::kWordsB);
+                        if constexpr(kPa == kPb)
+                        {
+                            s_wait_asynccnt_hw<kNewer * kPa>();
+                        }
+                        else if(is_a_issuer0)
+                        {
+                            s_wait_asynccnt_hw<kNewer * kPa>();
+                        }
+                        else
+                        {
+                            s_wait_asynccnt_hw<kNewer * kPb>();
+                        }
+                    }
+                    s_wait_tensorcnt<kNewer>();
+                };
+                // as wait_own_fills_but, with kTc outstanding TDM operations (loads or stores)
+                auto wait_own_fills_tc = [&](auto newer, auto tc) {
+                    constexpr index_t kNewer = decltype(newer)::value;
+                    constexpr index_t kTc    = decltype(tc)::value;
+                    if constexpr(kMx)
+                    {
+                        using St              = remove_cvref_t<decltype(scales)>;
+                        constexpr auto passes = [](index_t words) {
+                            return (words / 4 + get_warp_size() - 1) / get_warp_size();
+                        };
+                        constexpr index_t kPa = passes(St::kWordsA);
+                        constexpr index_t kPb = passes(St::kWordsB);
+                        static_assert(kPa == kPb, "wait_own_fills_tc: as many A as B scale loads");
+                        s_wait_asynccnt_hw<kNewer * kPa>();
+                    }
+                    s_wait_tensorcnt<kTc>();
                 };
                 // MX: the scale ring holds tile t's scales in stage t % 2, like the data (the
                 // state was built for the kMxScaleLds loop, which runs one K tile ahead)
@@ -1291,14 +1397,27 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 });
 
                 // acc(m, n) += A(m) * B(n) for K atom k, with the scales of K atom k (MX)
+                // zc (SCRATCH, kStages 3 with kHook): the first K atom of an output tile, C in = 0
+                // (no accumulators to clear between output tiles)
                 auto wmma = [&](auto m,
                                 auto n,
                                 auto,
                                 const int32x16_t& a,
                                 const int32x16_t& b,
-                                const AtomScales& sc) {
+                                const AtomScales& sc,
+                                auto zc) {
                     constexpr index_t mi = decltype(m)::value;
                     constexpr index_t ni = decltype(n)::value;
+                    const fp32x8_t c_in  = [&]() {
+                        if constexpr(decltype(zc)::value)
+                        {
+                            return fp32x8_t{0};
+                        }
+                        else
+                        {
+                            return acc[mi][ni];
+                        }
+                    }();
                     if constexpr(kMx)
                     {
                         const int32_t scale_a = sc.a[mi % kSA];
@@ -1311,39 +1430,13 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         // WarpGemmAttributeWmma's kTransC path)
                         if constexpr(Problem::TransposeC)
                         {
-                            acc[mi][ni] =
-                                __builtin_amdgcn_wmma_scale_f32_16x16x128_f8f6f4(0,
-                                                                                 b,
-                                                                                 0,
-                                                                                 a,
-                                                                                 0,
-                                                                                 acc[mi][ni],
-                                                                                 kSelB,
-                                                                                 0,
-                                                                                 scale_b,
-                                                                                 kSelA,
-                                                                                 0,
-                                                                                 scale_a,
-                                                                                 0,
-                                                                                 0);
+                            acc[mi][ni] = __builtin_amdgcn_wmma_scale_f32_16x16x128_f8f6f4(
+                                0, b, 0, a, 0, c_in, kSelB, 0, scale_b, kSelA, 0, scale_a, 0, 0);
                         }
                         else
                         {
-                            acc[mi][ni] =
-                                __builtin_amdgcn_wmma_scale_f32_16x16x128_f8f6f4(0,
-                                                                                 a,
-                                                                                 0,
-                                                                                 b,
-                                                                                 0,
-                                                                                 acc[mi][ni],
-                                                                                 kSelA,
-                                                                                 0,
-                                                                                 scale_a,
-                                                                                 kSelB,
-                                                                                 0,
-                                                                                 scale_b,
-                                                                                 0,
-                                                                                 0);
+                            acc[mi][ni] = __builtin_amdgcn_wmma_scale_f32_16x16x128_f8f6f4(
+                                0, a, 0, b, 0, c_in, kSelA, 0, scale_a, kSelB, 0, scale_b, 0, 0);
                         }
 #else
                         ignore = scale_a;
@@ -1355,15 +1448,15 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     else
                     {
 #if defined(__gfx125__)
-                        acc[mi][ni] = Problem::TransposeC
-                                          ? __builtin_amdgcn_wmma_f32_16x16x128_f8f6f4(
-                                                0, b, 0, a, 0, acc[mi][ni])
-                                          : __builtin_amdgcn_wmma_f32_16x16x128_f8f6f4(
-                                                0, a, 0, b, 0, acc[mi][ni]);
+                        acc[mi][ni] =
+                            Problem::TransposeC
+                                ? __builtin_amdgcn_wmma_f32_16x16x128_f8f6f4(0, b, 0, a, 0, c_in)
+                                : __builtin_amdgcn_wmma_f32_16x16x128_f8f6f4(0, a, 0, b, 0, c_in);
 #endif
                     }
                     ignore = a;
                     ignore = b;
+                    ignore = c_in;
                 };
                 // the WMMAs of one half of the N iterations (B-outer, as rocKE's loop)
                 // bh: the kHalf B fragments of half h
@@ -1374,21 +1467,22 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                            const auto& bh,
                                            const auto& sc,
                                            auto lo,
-                                           auto hi) {
+                                           auto hi,
+                                           auto zc) {
                     static_for<0, kHalf, 1>{}([&](auto j) {
                         static_for<0, kMI, 1>{}([&](auto m) {
                             constexpr index_t idx = j.value * kMI + m.value;
                             if constexpr(decltype(lo)::value <= idx && idx < decltype(hi)::value)
                             {
                                 constexpr auto n = number<decltype(h)::value * kHalf + j.value>{};
-                                wmma(m, n, k, a[m], bh[j], sc);
+                                wmma(m, n, k, a[m], bh[j], sc, zc);
                             }
                         });
                     });
                 };
                 auto wmma_half =
-                    [&](auto h, auto k, const auto& a, const auto& bh, const auto& sc) {
-                        wmma_half_range(h, k, a, bh, sc, number<0>{}, number<kHalf * kMI>{});
+                    [&](auto h, auto k, const auto& a, const auto& bh, const auto& sc, auto zc) {
+                        wmma_half_range(h, k, a, bh, sc, number<0>{}, number<kHalf * kMI>{}, zc);
                     };
 
                 // Policy::kReadAheadGl2Dist = D > 0: at the top of K tile t every wave of the
@@ -1627,32 +1721,75 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 }
 
                 // prologue: tiles 0 and 1 into stages 0 and 1, tile 0's scales, tile 0 published
-                if(is_a_issuer1)
+                if constexpr(kStages == 3)
                 {
-                    move_tile_window(a_dram_window1, a_dram_tile_window_step);
-                }
-                if(is_b_issuer1)
-                {
-                    move_tile_window(b_dram_window1, b_dram_tile_window_step);
-                }
-                ra_fill(I0{});
-                if(num_loop > 1)
-                {
+                    // (kStages 3: tiles 0, 1 and 2; the issuers wait for tile 0's fill only)
+                    // (at least three K tiles: the host checks, the K loop traps)
+                    ra_fill(I0{});
                     ra_fill(I1{});
+                    ra_fill(I2{});
+                    if(is_a_issuer0 || is_b_issuer0)
+                    {
+                        // (kHook: tile 1's fill as well, as every later output tile's prologue
+                        // waits for it, so their first K tiles wait alike)
+                        wait_own_fills_but(number < kHook ? 1 : 2 > {});
+                    }
                 }
-                if(is_a_issuer0 || is_b_issuer0)
+                else
                 {
-                    wait_own_fills();
+                    if(is_a_issuer1)
+                    {
+                        move_tile_window(a_dram_window1, a_dram_tile_window_step);
+                    }
+                    if(is_b_issuer1)
+                    {
+                        move_tile_window(b_dram_window1, b_dram_tile_window_step);
+                    }
+                    ra_fill(I0{});
+                    if(num_loop > 1)
+                    {
+                        ra_fill(I1{});
+                    }
+                    if(is_a_issuer0 || is_b_issuer0)
+                    {
+                        wait_own_fills();
+                    }
                 }
-                asm volatile("" ::: "memory");
-                __builtin_amdgcn_s_barrier_signal(-1);
-                __builtin_amdgcn_s_barrier_wait(-1);
-                asm volatile("" ::: "memory");
-                __builtin_amdgcn_sched_barrier(0);
-                auto a_cur  = rd_a_all(I0{}, I0{});
-                auto sc_cur = rd_sc(I0{}, I0{});
-                auto b0_cur = rd_b_half(I0{}, I0{}, I0{});
-                auto b1_cur = rd_b_half(I0{}, I0{}, I1{});
+                // kStages 3 with kHook: the barrier and K tile 0's reads open every output tile
+                // in the loop below (nothing of the reads lives through the loop's back edge)
+                constexpr bool kTopReads = kStages == 3 && kHook;
+                if constexpr(!kTopReads)
+                {
+                    asm volatile("" ::: "memory");
+                    __builtin_amdgcn_s_barrier_signal(-1);
+                    __builtin_amdgcn_s_barrier_wait(-1);
+                    asm volatile("" ::: "memory");
+                    __builtin_amdgcn_sched_barrier(0);
+                }
+                auto a_cur = [&]() {
+                    if constexpr(kTopReads)
+                        return decltype(rd_a_all(I0{}, I0{})){};
+                    else
+                        return rd_a_all(I0{}, I0{});
+                }();
+                auto sc_cur = [&]() {
+                    if constexpr(kTopReads)
+                        return decltype(rd_sc(I0{}, I0{})){};
+                    else
+                        return rd_sc(I0{}, I0{});
+                }();
+                auto b0_cur = [&]() {
+                    if constexpr(kTopReads)
+                        return decltype(rd_b_half(I0{}, I0{}, I0{})){};
+                    else
+                        return rd_b_half(I0{}, I0{}, I0{});
+                }();
+                auto b1_cur = [&]() {
+                    if constexpr(kTopReads)
+                        return decltype(rd_b_half(I0{}, I0{}, I1{})){};
+                    else
+                        return rd_b_half(I0{}, I0{}, I1{});
+                }();
                 // kHook, the prologue of the second output tile on: stage 0 already holds the
                 // tile's K tile 0 (loaded during the previous tile's last K tile; its issuers
                 // waited for it before the epilogue) and every window points past it.
@@ -1665,6 +1802,40 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     __builtin_amdgcn_s_barrier_signal(-1);
                     __builtin_amdgcn_s_barrier_wait(-1);
                     asm volatile("" ::: "memory");
+                    __builtin_amdgcn_sched_barrier(0);
+                    a_cur  = rd_a_all(I0{}, I0{});
+                    sc_cur = rd_sc(I0{}, I0{});
+                    b0_cur = rd_b_half(I0{}, I0{}, I0{});
+                    b1_cur = rd_b_half(I0{}, I0{}, I1{});
+                };
+                // kStages 3, the same: stages 0 and 1 hold (or are getting) K tiles 0 and 1,
+                // filled during the previous tile's last K tiles. Stage 2 holds the previous
+                // tile's first C slab until its TDM store has read it: a wave's TENSORcnt runs
+                // [K tile 1 (issuers)][slab 0][slabs 1..3], so at most three outstanding means
+                // slab 0 is stored (and, issuers, K tiles 0 and 1 landed); the barrier extends it
+                // to every wave and publishes K tile 0, then stage 2 is refilled.
+                // (kTopReads: at the top of every output tile; the first, after the prologue's
+                // waits, only publishes K tile 0)
+                [[maybe_unused]] auto ra_prologue_next3 = [&](index_t j) {
+                    if(j != 0)
+                    {
+                        s_wait_tensorcnt<3>();
+                        if constexpr(kMx)
+                        {
+                            s_wait_asynccnt_hw<0>();
+                        }
+                    }
+                    asm volatile("" ::: "memory");
+                    __builtin_amdgcn_s_barrier_signal(-1);
+                    __builtin_amdgcn_s_barrier_wait(-1);
+                    asm volatile("" ::: "memory");
+                    if(j != 0)
+                    {
+                        if constexpr(kStages == 3) // (2 stages: one buffer short of I2)
+                        {
+                            ra_fill(I2{});
+                        }
+                    }
                     __builtin_amdgcn_sched_barrier(0);
                     a_cur  = rd_a_all(I0{}, I0{});
                     sc_cur = rd_sc(I0{}, I0{});
@@ -1689,18 +1860,37 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     static_assert(!is_a_col_major && !is_b_row_major,
                                   "kExpPersistTiles: row-major A, column-major B");
                 }
-                [[maybe_unused]] auto ra_fill_next_tile = [&]() {
+                // the windows (and scale pointers) moved to the next output tile's K tile 0
+                [[maybe_unused]] auto ra_next_tile_windows = [&]() {
                     if constexpr(kHook)
                     {
                         const index_t dn   = amd_wave_read_first_lane(tile_hook.dn());
                         const index_t back = -num_loop * KPerBlock;
-                        if(is_a_issuer0 || is_a_issuer1)
+                        if constexpr(kStages == 3)
                         {
-                            move_tile_window(a_copy_dram_window, make_array(0, back));
+                            // (the role read again, volatile: the tile loop is not unswitched
+                            // into a copy per role)
+                            index_t w = warp_id;
+                            asm volatile("" : "+s"(w));
+                            if(w == 0)
+                            {
+                                move_tile_window(a_copy_dram_window, make_array(0, back));
+                            }
+                            if(w == 1)
+                            {
+                                move_tile_window(b_copy_dram_window, make_array(dn, back));
+                            }
                         }
-                        if(is_b_issuer0 || is_b_issuer1)
+                        else
                         {
-                            move_tile_window(b_copy_dram_window, make_array(dn, back));
+                            if(is_a_issuer0 || is_a_issuer1)
+                            {
+                                move_tile_window(a_copy_dram_window, make_array(0, back));
+                            }
+                            if(is_b_issuer0 || is_b_issuer1)
+                            {
+                                move_tile_window(b_copy_dram_window, make_array(dn, back));
+                            }
                         }
                         if constexpr(kMx)
                         {
@@ -1712,6 +1902,12 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             scales.b_glb +=
                                 ((dn / NPerBlock) * (ra_last_tile + 1) - num_loop) * St::kWordsB;
                         }
+                    }
+                };
+                [[maybe_unused]] auto ra_fill_next_tile = [&]() {
+                    if constexpr(kHook)
+                    {
+                        ra_next_tile_windows();
                         ra_fill(I0{});
                     }
                 };
@@ -1720,28 +1916,79 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // of the WMMAs, all of the next K atom's B, the second half. In the last K atom
                 // (when tile t + 1 exists) each wave first drains its LDS reads and its own fill,
                 // and the barrier publishes tile t + 1 and frees stage p for tile t + 2.
-                auto tile = [&](auto p, index_t t, auto has_next) {
+                // (kStages 3, ph: the K tile's place, -1 in the main loop, where three more K tiles
+                // follow, 0 and 1 the tail's first two: what it waits for and refills, at compile
+                // time. The K tile count is a multiple of three.)
+                auto tile_ph = [&](auto p, index_t t, auto has_next, auto ph) {
+                    constexpr index_t kPh   = decltype(ph)::value;
+                    ignore                  = kPh;
                     constexpr index_t pi    = decltype(p)::value;
                     constexpr bool kHasNext = decltype(has_next)::value;
                     ignore                  = pi;
                     gl2_prefetch(t);
                     static_for<0, kAtoms, 1>{}([&](auto s) {
                         constexpr bool kLast = s.value + 1 == kAtoms;
+                        using Zc =
+                            bool_constant<kStages == 3 && kHook && kPh == -2 && s.value == 0>;
                         if constexpr(kLast && !kHasNext)
                         {
                             __builtin_amdgcn_sched_barrier(0);
-                            wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
-                            wmma_half(I1{}, s, a_cur, b1_cur, sc_cur);
+                            wmma_half(I0{}, s, a_cur, b0_cur, sc_cur, Zc{});
+                            wmma_half(I1{}, s, a_cur, b1_cur, sc_cur, Zc{});
                         }
                         else
                         {
-                            constexpr auto sp = number < kLast ? 1 - pi : pi > {};
+                            constexpr auto sp = number < kLast ? (pi + 1) % kStages : pi > {};
                             constexpr auto sk = number < kLast ? 0 : s.value + 1 > {};
                             __builtin_amdgcn_sched_barrier(0);
                             if constexpr(kLast)
                             {
                                 asm volatile("s_wait_dscnt 0x0" ::: "memory");
-                                wait_own_fills();
+                                if constexpr(kStages == 3)
+                                {
+                                    // tile t + 1's fill landed; tile t + 2's may be in flight
+                                    // (kHook: ph 1 has the next output tile's K tile 0 in
+                                    // flight behind it; ph -2, the first K tile of output tile
+                                    // j > 0, the previous tile's slabs 1..3 too: TENSORcnt
+                                    // [slabs 1..3][K tile 2], with K tile 1 waited for already)
+                                    if constexpr(kPh == -2)
+                                    {
+                                        // (K tile 1 landed: waited for in the prologue)
+                                        wait_own_fills_tc(number<1>{}, number<4>{});
+                                    }
+                                    else if constexpr(kPh == -3)
+                                    {
+                                        // the main loop's first K tile at run time: K tile 0
+                                        // is ph -2's
+                                        if(t == 0)
+                                        {
+                                            wait_own_fills_tc(number<1>{}, number<4>{});
+                                        }
+                                        else
+                                        {
+                                            wait_own_fills_but(number<1>{});
+                                        }
+                                    }
+                                    else if constexpr(kPh == 1 && kHook)
+                                    {
+                                        if(hk_next)
+                                        {
+                                            wait_own_fills_but(number<1>{});
+                                        }
+                                        else
+                                        {
+                                            wait_own_fills_but(number<0>{});
+                                        }
+                                    }
+                                    else
+                                    {
+                                        wait_own_fills_but(number < kPh < 1 ? 1 : 0 > {});
+                                    }
+                                }
+                                else
+                                {
+                                    wait_own_fills();
+                                }
                                 asm volatile("" ::: "memory");
                                 __builtin_amdgcn_s_barrier_signal(-1);
                                 __builtin_amdgcn_s_barrier_wait(-1);
@@ -1751,7 +1998,27 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                     cl_signal();
                                 }
                                 cl_wait();
-                                if(t + 2 < num_loop)
+                                if constexpr(kStages == 3)
+                                {
+                                    if constexpr(kPh < 0)
+                                    {
+                                        ra_fill(p);
+                                    }
+                                    else if constexpr(kHook)
+                                    {
+                                        // the tail's first two K tiles free stages 0 and 1:
+                                        // the next output tile's K tiles 0 and 1
+                                        if(hk_next)
+                                        {
+                                            if constexpr(kPh == 0)
+                                            {
+                                                ra_next_tile_windows();
+                                            }
+                                            ra_fill(p);
+                                        }
+                                    }
+                                }
+                                else if(t + 2 < num_loop)
                                 {
                                     ra_fill(p);
                                 }
@@ -1778,13 +2045,15 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 auto sc_nxt = rd_sc(sp, sk);
                                 auto b0_nxt = rd_b_half(sp, sk, I0{});
                                 auto b1_nxt = rd_b_half(sp, sk, I1{});
-                                wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
-                                wmma_half(I1{}, s, a_cur, b1_cur, sc_cur);
+                                wmma_half(I0{}, s, a_cur, b0_cur, sc_cur, Zc{});
+                                wmma_half(I1{}, s, a_cur, b1_cur, sc_cur, Zc{});
                                 // Policy::kReadAheadInterleavePre: in the K atom before a K tile's
                                 // barrier (whose reads are drained there) that many reads per WMMA,
                                 // so they land before the drain
+                                // (one K atom per K tile: every K atom is that atom)
                                 constexpr bool kPre = Policy::kReadAheadInterleavePre > 0 &&
-                                                      kHasNext && s.value + 2 == kAtoms;
+                                                      kHasNext &&
+                                                      (s.value + 2 == kAtoms || kAtoms == 1);
                                 constexpr index_t kR  = kPre ? Policy::kReadAheadInterleavePre
                                                              : Policy::kReadAheadInterleave;
                                 constexpr index_t kWg = kPre ? 1 : Policy::kReadAheadInterleaveW;
@@ -1814,7 +2083,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 }();
                                 auto sc_nxt = rd_sc(sp, sk);
                                 __builtin_amdgcn_sched_barrier(0);
-                                wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
+                                wmma_half(I0{}, s, a_cur, b0_cur, sc_cur, Zc{});
                                 __builtin_amdgcn_sched_barrier(0);
                                 // Policy::kReadAheadBlockB: all of the next K atom's B before the
                                 // second half; otherwise its first half here, its second after
@@ -1827,7 +2096,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                         cl_signal();
                                     }
                                     __builtin_amdgcn_sched_barrier(0);
-                                    wmma_half(I1{}, s, a_cur, b1_cur, sc_cur);
+                                    wmma_half(I1{}, s, a_cur, b1_cur, sc_cur, Zc{});
                                     b1_cur = b1_nxt;
                                 }
                                 else
@@ -1844,8 +2113,14 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                                    : kW)
                                             : kW;
                                     __builtin_amdgcn_sched_barrier(0);
-                                    wmma_half_range(
-                                        I1{}, s, a_cur, b1_cur, sc_cur, number<0>{}, number<kAt>{});
+                                    wmma_half_range(I1{},
+                                                    s,
+                                                    a_cur,
+                                                    b1_cur,
+                                                    sc_cur,
+                                                    number<0>{},
+                                                    number<kAt>{},
+                                                    Zc{});
                                     __builtin_amdgcn_sched_barrier(0);
                                     auto b1_nxt = rd_b_half(sp, sk, I1{});
                                     auto a_nxt1 = [&]() {
@@ -1870,7 +2145,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                                     b1_cur,
                                                     sc_cur,
                                                     number<kAt>{},
-                                                    number<kW>{});
+                                                    number<kW>{},
+                                                    Zc{});
                                     b1_cur = b1_nxt;
                                     if constexpr(Policy::kReadAheadSplitA)
                                     {
@@ -1911,6 +2187,10 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                     });
                 };
 
+                auto tile = [&](auto p, index_t t, auto has_next) {
+                    tile_ph(p, t, has_next, number<-1>{});
+                };
+
                 using True  = bool_constant<true>;
                 using False = bool_constant<false>;
                 // K tiles run in pairs (one two-tile loop and a two-tile tail; a one-tile tail
@@ -1918,7 +2198,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // is rejected on the host (IsSupportedKSplit); the trap guards a direct launch.
                 if constexpr(!Policy::kReadAheadAnyK)
                 {
-                    if(num_loop % 2 != 0)
+                    if(num_loop % kStages != 0)
                     {
                         __builtin_trap();
                     }
@@ -1948,10 +2228,111 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 {
                     // (no LICM: values hoisted out of this loop would live through every K
                     // loop, where the registers are spent; hoisted, the kernel spills)
-#pragma clang loop licm(disable)
-                    while(true)
+                    if constexpr(kStages == 3)
                     {
-                        index_t t = amd_wave_read_first_lane(0);
+                        // kStages 3: the first K tile of every output tile but the first waits
+                        // past the previous tile's C stores (ph -2); the tail's first two K tiles
+                        // load the next output tile's K tiles 0 and 1 (ph 0, 1); after the last,
+                        // every wave's reads of stage 2 are done (the barrier) and the epilogue
+                        // puts the C tile's first slab there, its stores left in flight. At least
+                        // six K tiles.
+                        if(num_loop < 6)
+                        {
+                            __builtin_trap();
+                        }
+#pragma clang loop licm(disable)
+                        while(true)
+                        {
+                            ra_prologue_next3(hk_j);
+                            index_t t = amd_wave_read_first_lane(0);
+#pragma clang loop unroll(disable)
+                            while(t + 3 < num_loop)
+                            {
+                                tile_ph(I0{}, t, True{}, number<-3>{});
+                                tile(I1{}, t + 1, True{});
+                                tile(I2{}, t + 2, True{});
+                                t += 3;
+                            }
+                            tile_ph(I0{}, t, True{}, number<0>{});
+                            tile_ph(I1{}, t + 1, True{}, number<1>{});
+                            tile(I2{}, t + 2, False{});
+                            asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                            __builtin_amdgcn_s_barrier_signal(-1);
+                            __builtin_amdgcn_s_barrier_wait(-1);
+                            asm volatile("" ::: "memory");
+                            auto c_block_tile = make_c_block_tile();
+                            tile_hook.epilogue(c_block_tile, hk_j, p_a_stage2);
+                            if(!hk_next)
+                            {
+                                return c_block_tile;
+                            }
+                            hk_j    = amd_wave_read_first_lane(hk_j + 1);
+                            hk_next = tile_hook.has_next(hk_j);
+                            static_for<0, kMI, 1>{}([&](auto m) {
+                                static_for<0, kNI, 1>{}([&](auto n) { acc[m][n] = fp32x8_t{0}; });
+                            });
+                        }
+                    }
+                    else
+                    {
+#pragma clang loop licm(disable)
+                        while(true)
+                        {
+                            index_t t = amd_wave_read_first_lane(0);
+                            while(t + 2 < num_loop)
+                            {
+                                tile(I0{}, t, True{});
+                                tile(I1{}, t + 1, True{});
+                                t += 2;
+                            }
+                            tile(I0{}, t, True{});
+                            tile(I1{}, t + 1, False{});
+                            // The epilogue's slabs are past this pipeline's LDS, so it need not
+                            // wait for the stages; the next tile's prologue refills stage 1 after
+                            // the epilogue's barriers. Only the next tile's stage-0 fill must land
+                            // before that prologue's barrier publishes it: its issuers wait here
+                            // (the epilogue's stores are issued after it and may stay in flight).
+                            asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                            if(hk_next && (is_a_issuer0 || is_b_issuer0))
+                            {
+                                wait_own_fills();
+                            }
+                            auto c_block_tile = make_c_block_tile();
+                            tile_hook.epilogue(c_block_tile, hk_j);
+                            if(!hk_next)
+                            {
+                                return c_block_tile;
+                            }
+                            hk_j    = amd_wave_read_first_lane(hk_j + 1);
+                            hk_next = tile_hook.has_next(hk_j);
+                            static_for<0, kMI, 1>{}([&](auto m) {
+                                static_for<0, kNI, 1>{}([&](auto n) { acc[m][n] = fp32x8_t{0}; });
+                            });
+                            ra_prologue_next();
+                        }
+                    }
+                }
+                else
+                {
+                    index_t t = amd_wave_read_first_lane(0);
+                    if constexpr(kStages == 3)
+                    {
+                        // K tiles in threes, the last three as the tail (not unrolled: the
+                        // copies spill)
+#pragma clang loop unroll(disable)
+                        while(t + 3 < num_loop)
+                        {
+                            tile(I0{}, t, True{});
+                            tile(I1{}, t + 1, True{});
+                            tile(I2{}, t + 2, True{});
+                            t += 3;
+                        }
+                        tile_ph(I0{}, t, True{}, number<0>{});
+                        tile_ph(I1{}, t + 1, True{}, number<1>{});
+                        tile(I2{}, t + 2, False{});
+                    }
+                    else
+                    {
                         while(t + 2 < num_loop)
                         {
                             tile(I0{}, t, True{});
@@ -1960,41 +2341,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         }
                         tile(I0{}, t, True{});
                         tile(I1{}, t + 1, False{});
-                        // The epilogue's slabs are past this pipeline's LDS, so it need not wait
-                        // for the stages; the next tile's prologue refills stage 1 after the
-                        // epilogue's barriers. Only the next tile's stage-0 fill must land before
-                        // that prologue's barrier publishes it: its issuers wait here (the
-                        // epilogue's stores are issued after it and may stay in flight).
-                        asm volatile("s_wait_dscnt 0x0" ::: "memory");
-                        if(hk_next && (is_a_issuer0 || is_b_issuer0))
-                        {
-                            wait_own_fills();
-                        }
-                        auto c_block_tile = make_c_block_tile();
-                        tile_hook.epilogue(c_block_tile, hk_j);
-                        if(!hk_next)
-                        {
-                            return c_block_tile;
-                        }
-                        hk_j    = amd_wave_read_first_lane(hk_j + 1);
-                        hk_next = tile_hook.has_next(hk_j);
-                        static_for<0, kMI, 1>{}([&](auto m) {
-                            static_for<0, kNI, 1>{}([&](auto n) { acc[m][n] = fp32x8_t{0}; });
-                        });
-                        ra_prologue_next();
                     }
-                }
-                else
-                {
-                    index_t t = amd_wave_read_first_lane(0);
-                    while(t + 2 < num_loop)
-                    {
-                        tile(I0{}, t, True{});
-                        tile(I1{}, t + 1, True{});
-                        t += 2;
-                    }
-                    tile(I0{}, t, True{});
-                    tile(I1{}, t + 1, False{});
                     // LDS is reused by the epilogue: every read and fill done, every wave here
                     asm volatile("s_wait_dscnt 0x0" ::: "memory");
                     if constexpr(kMx)

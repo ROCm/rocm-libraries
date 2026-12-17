@@ -444,11 +444,18 @@ struct TdmEpilogueStaged
     // kDeferred (SCRATCH, kExpPersistTiles): p_smem is the epilogue's own LDS, past the
     // pipeline's, so the pipeline's traffic is not waited for; the stores are left in flight
     // (the caller retires them before p_smem is reused).
-    template <bool kDeferred = false, typename ODramWindow, typename OAccTile, typename WriteStage>
+    // kBuf0Apart (SCRATCH, kExpPersistTiles with a 3-stage pipeline): slab buffer 0 at p_buf0,
+    // buffers 1, 2, ... from p_smem on.
+    template <bool kDeferred  = false,
+              bool kBuf0Apart = false,
+              typename ODramWindow,
+              typename OAccTile,
+              typename WriteStage>
     CK_TILE_DEVICE void run_staged(ODramWindow& out_dram_window,
                                    const OAccTile& o_acc_tile,
                                    void* p_smem,
-                                   const WriteStage& write_stage)
+                                   const WriteStage& write_stage,
+                                   void* p_buf0 = nullptr)
     {
         static_assert(std::is_same_v<ELayout, tensor_layout::gemm::RowMajor>,
                       "TdmEpilogueStaged supports only row-major E");
@@ -485,8 +492,20 @@ struct TdmEpilogueStaged
                 block_sync_lds();
             }
 
-            auto lds_view = impl::tdm_row_major_lds_view<ODataType, kStageRows, kLdsRow>(
-                static_cast<ODataType*>(p_smem) + buffer * kStageRows * kLdsRow);
+            ODataType* const p_buffer = [&]() {
+                if constexpr(kBuf0Apart)
+                {
+                    return buffer == 0 ? static_cast<ODataType*>(p_buf0)
+                                       : static_cast<ODataType*>(p_smem) +
+                                             (buffer - 1) * kStageRows * kLdsRow;
+                }
+                else
+                {
+                    ignore = p_buf0;
+                    return static_cast<ODataType*>(p_smem) + buffer * kStageRows * kLdsRow;
+                }
+            }();
+            auto lds_view = impl::tdm_row_major_lds_view<ODataType, kStageRows, kLdsRow>(p_buffer);
             auto in_lds_window =
                 make_tile_window(lds_view,
                                  make_tuple(number<kStageRows>{}, number<kNPerBlock>{}),
@@ -569,6 +588,28 @@ struct TdmEpilogueStaged
                          [&](auto& stage_tile, auto& in_lds_window, auto /*stage*/) {
                              cast_lds_tile(stage_tile, in_lds_window);
                          });
+    }
+    // SCRATCH: as store_deferred, slab buffer 0 at p_buf0 (written and stored first) and buffers
+    // 1, 2, ... from p_smem on
+    static constexpr index_t kSlabBytes =
+        kStageRows * kLdsRow * static_cast<index_t>(sizeof(ODataType));
+    template <typename ODramWindow, typename OAccTile>
+    CK_TILE_DEVICE void store_deferred_buf0(ODramWindow& out_dram_window,
+                                            const OAccTile& o_acc_tile,
+                                            void* p_buf0,
+                                            void* p_smem)
+    {
+        static_assert(kStaged && kNumStageBuffers == kNumStages,
+                      "store_deferred_buf0: the staged mode, a buffer per slab");
+        static_assert(NumDTensor == 0, "store_deferred_buf0: no D tensors");
+        run_staged<true, true>(
+            out_dram_window,
+            o_acc_tile,
+            p_smem,
+            [&](auto& stage_tile, auto& in_lds_window, auto /*stage*/) {
+                cast_lds_tile(stage_tile, in_lds_window);
+            },
+            p_buf0);
     }
 };
 

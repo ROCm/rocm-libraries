@@ -1593,7 +1593,8 @@ struct MxGemmKernel
             const auto dn = [=]() {
                 return amd_wave_read_first_lane(grid_y() * TilePartitioner::NPerBlock);
             };
-            const auto epilogue = [=](const auto& c_tile, index_t j) {
+            // (a 3-stage pipeline also passes where the C tile's first slab goes, p_buf0)
+            const auto epilogue = [=](const auto& c_tile, index_t j, auto... p_buf0) {
                 const auto ka       = kargs_again();
                 const auto [bx, by] = wg_xy();
                 const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(bx, by);
@@ -1604,8 +1605,24 @@ struct MxGemmKernel
                     amd_wave_read_first_lane(tile_n(j) * TilePartitioner::NPerBlock),
                     BaseKernel::MakeDefaultETensorDescriptor(ka->M, ka->N, ka->stride_E));
                 // (the kernel's LDS is a static array: this address is a constant)
-                EpiloguePipeline{}.store_deferred(
-                    c_window, c_tile, static_cast<char*>(smem_ptr) + MxGemmPipeline::GetSmemSize());
+                if constexpr(sizeof...(p_buf0) > 0)
+                {
+                    static_assert(EpiloguePipeline::kSlabBytes <=
+                                      MxGemmPipeline::GetALdsStageBytes(),
+                                  "kExpPersistTiles, 3 stages: a C slab fits an A LDS stage");
+                    EpiloguePipeline{}.store_deferred_buf0(c_window,
+                                                           c_tile,
+                                                           p_buf0...,
+                                                           static_cast<char*>(smem_ptr) +
+                                                               MxGemmPipeline::GetSmemSize());
+                }
+                else
+                {
+                    EpiloguePipeline{}.store_deferred(c_window,
+                                                      c_tile,
+                                                      static_cast<char*>(smem_ptr) +
+                                                          MxGemmPipeline::GetSmemSize());
+                }
             };
             using Hook = typename MxGemmPipeline::
                 template TileHook<decltype(epilogue), decltype(has_next), decltype(dn)>;
