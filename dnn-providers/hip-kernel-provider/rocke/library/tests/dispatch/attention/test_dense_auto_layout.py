@@ -309,8 +309,8 @@ def test_other_arches_keep_their_packed_route(single_row):
 
 class _Packed:
     """Host-only stand-in for a packed device array (the two methods of
-    ``DescribedArray``): a shape, and the view an ``unsqueeze(0)`` gives.
-    ``reads`` counts host reads of its values."""
+    ``DescribedArray``) with a row-major ``stride()``. ``reads`` counts host
+    reads of its values."""
 
     def __init__(self, shape, dtype="torch.bfloat16", values=None):
         self.shape = tuple(shape)
@@ -319,11 +319,12 @@ class _Packed:
         self._values = values
         self.reads = 0
 
-    def unsqueeze(self, dim):
-        assert dim == 0
-        view = _Packed((1, *self.shape), self.dtype)
-        view.base = self
-        return view
+    def stride(self):
+        strides, step = [], 1
+        for extent in reversed(self.shape):
+            strides.append(step)
+            step *= extent
+        return tuple(reversed(strides))
 
     def info(self):
         raise NotImplementedError("the binding reads values, not layouts")
@@ -356,15 +357,27 @@ def test_packed_binding_runs_the_dense_runner_on_one_row_views(arch):
     tensors = _packed_tensors()
     seen = {}
     runner = importlib.import_module(_RUNNER_MODULE[arch])
+
+    def strided_view(array, shape, strides):
+        view = _Packed(shape, array.dtype)
+        view.base, view.strides = array, tuple(strides)
+        return view
+
     with mock.patch.object(
         runner, "run_attention_dense_torch", lambda **kw: seen.update(kw)
-    ):
+    ), mock.patch("rocke.runtime.device_array.strided_view", strided_view):
         binding = result.bind_torch(tensors)
         reads = [tensors[name].reads for name in ("cu_seqlens_q", "cu_seqlens_k")]
         binding.launch()
     for name in ("q", "k", "v", "out"):
         assert seen[name].shape == (1, *tensors[name].shape)
         assert seen[name].base is tensors[name]
+        # The new leading axis steps over the whole packed tensor.
+        packed = tensors[name]
+        assert seen[name].strides == (
+            packed.shape[0] * packed.stride()[0],
+            *packed.stride(),
+        )
     # The packing is dropped: the dense runner takes no cu_seqlens for one row.
     assert not {"cu_seqlens_q", "cu_seqlens_k", "cu_seqlens_kv"} & set(seen)
     # The pair is read once each, at bind time; launching reads no host values.

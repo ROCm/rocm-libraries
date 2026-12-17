@@ -357,7 +357,7 @@ def _dense_views_of_packed_sequence(request, tensors: Mapping[str, Any]) -> dict
     dropped: the dense runner takes none for one sequence. Their values are read
     here, at bind time, so a launch in a captured graph stays free of host syncs.
     """
-    from rocke.runtime.device_array import host_values
+    from rocke.runtime.device_array import host_values, strided_view
 
     names = ("q", "k", "v", "out", "cu_seqlens_q", "cu_seqlens_k")
     missing = [name for name in names if tensors.get(name) is None]
@@ -393,18 +393,10 @@ def _dense_views_of_packed_sequence(request, tensors: Mapping[str, Any]) -> dict
         if key not in ("cu_seqlens_q", "cu_seqlens_k", "cu_seqlens_kv")
     }
     for name in ("q", "k", "v", "out"):
-        views[name] = _with_leading_row(tensors[name])
+        t = tensors[name]
+        shape, strides = tuple(t.shape), tuple(t.stride())
+        views[name] = strided_view(t, (1, *shape), (shape[0] * strides[0], *strides))
     return views
-
-
-def _with_leading_row(tensor):
-    """``tensor`` with a new leading extent-1 axis over the same storage: a torch
-    tensor through ``unsqueeze``, a device array through ``view`` at its strides."""
-    unsqueeze = getattr(tensor, "unsqueeze", None)
-    if callable(unsqueeze):
-        return unsqueeze(0)
-    shape, strides = tuple(tensor.shape), tuple(tensor.stride())
-    return tensor.view((1, *shape), strides=(shape[0] * strides[0], *strides))
 
 
 def bind_dense_attention_torch(
