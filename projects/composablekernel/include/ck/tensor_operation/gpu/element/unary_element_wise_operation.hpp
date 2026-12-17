@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck/utility/data_type.hpp"
+#include "ck/utility/dtype_complex.hpp"
 #include "ck/utility/math.hpp"
 #include "ck/utility/math_v2.hpp"
 #include "ck/utility/type_convert.hpp"
@@ -687,6 +688,17 @@ struct Scale
     };
 
     float scale_;
+};
+
+struct ComplexConjugate
+{
+    static constexpr const char* name = "ComplexConjugate";
+
+    template <typename T>
+    __host__ __device__ void operator()(complex_t<T>& y, const complex_t<T>& x) const
+    {
+        y = conj(x);
+    }
 };
 
 struct ScaleAndResetNaNToMinusInfinity
