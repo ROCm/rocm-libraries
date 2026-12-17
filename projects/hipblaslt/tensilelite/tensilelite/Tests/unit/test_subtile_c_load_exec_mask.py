@@ -23,6 +23,7 @@ import pytest
 import yaml
 
 from config_harness import emit_kernels_from_config
+from tensilelite.Components.GlobalWriteBatch import _isGfx950
 
 pytestmark = pytest.mark.unit
 
@@ -194,3 +195,15 @@ def test_fused_full_tile_store_has_no_c_loads(tmp_path):
 def test_no_exec_mask_without_beta(tmp_path):
     lines = _emit(tmp_path, GSU_SEED, forks=_GSU_FORKS, problem={"UseBeta": False})
     assert not _mask_sites(lines)
+
+
+@pytest.mark.parametrize("kernel, expected", [
+    ({"ISA": (9, 5, 0)}, True),
+    ({"ISA": [9, 5, 0]}, True),
+    ({"ISA": (9, 4, 2)}, False),
+    ({"ISA": (9, 0, 10)}, False),
+    ({"ISA": ()}, False),
+    ({}, False),
+])
+def test_is_gfx950_matches_only_isa_950(kernel, expected):
+    assert _isGfx950(kernel) is expected
