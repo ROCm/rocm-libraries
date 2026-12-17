@@ -43,7 +43,7 @@
 -- alone leaves them in flight (the prefetch of the next tile across a compute barrier).
 -- Targets: "regs" all (VERIFIED(hw) gfx1151, gfx942, gfx950 through the GEMM kernels std was extracted from,
 -- since removed; in tree: tests/kernels/gemm_blocks and gemm_sched through std.block.gemm); "dma" CDNA
--- (COMPILED; the same intrinsic is VERIFIED(hw) in flydsl_sdpa_cdna);
+-- (COMPILED; UNVERIFIED(hw) in tree);
 -- "async" CDNA (VERIFIED(hw) gfx942 / gfx950 by tests/std/selftest/buffer.jitkc).
 -- Do not use when: the tile needs a transform on the way (convert, transpose): issue, transform the
 -- registers, then commit.

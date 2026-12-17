@@ -4,7 +4,7 @@
 // Redundant with the CMake gate on purpose: a future edit that puts this file back on
 // an ungated source list then yields an empty translation unit rather than a pack that
 // names a kpack archive nothing staged.
-#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_PACK_FLYDSL_SDPA_CDNA)
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
 
 #include <array>
 #include <cmath>
@@ -79,15 +79,21 @@ bool flydslSdpaCdnaKernelMatches(const MatchContext& context,
 
 /**
  * @brief The default ranking: an object's priority, plus PREFERRED_BONUS where its
- *        class's measured rule prefers it for this graph's size: the generic kernel's
- *        tiles ranked against each other, the engine's interim native ranker until a
- *        trained UHD ranker replaces it.
+ *        class's measured rule prefers it for this graph's size, minus a width-band penalty
+ *        for bucket objects (qk_mask != 0) so exact objects and narrower buckets always
+ *        outrank wider buckets regardless of preferred tile bonuses.
  */
 double flydslSdpaCdnaScore(const MatchContext& context,
                            const BoundTokens& /*bound*/,
                            const KernelDefinition& kernel)
 {
     auto score = static_cast<double>(kernel.priority);
+    if(integerMetadata(kernel, QK_MASK_FIELD).value_or(0) != 0)
+    {
+        const int64_t width
+            = std::max<int64_t>(integerMetadata(kernel, HEAD_DIM_FIELD).value_or(0), 1);
+        score -= static_cast<double>(width) * (PREFERRED_BONUS * 2.0);
+    }
     const auto* attributes = sdpaNode(context);
     if(attributes == nullptr)
     {
@@ -151,4 +157,4 @@ void registerFlydslSdpaCdnaSymbols(SymbolScope<Handle>& scope)
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_PACK_FLYDSL_SDPA_CDNA
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL

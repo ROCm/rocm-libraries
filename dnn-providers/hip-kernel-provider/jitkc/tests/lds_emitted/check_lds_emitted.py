@@ -53,6 +53,9 @@ B = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(B, "kb", "tools"))
 import jitkc_lds as LDS  # noqa: E402
 
+sys.path.insert(0, os.path.join(B, "tools"))
+import jitkc_ctypes  # noqa: E402
+
 DESC = os.path.join(HERE, "lds_emitted.jitkcd.json")
 # targets with an LDS model row and an f16 std.mma atom (generic targets share their family's code paths)
 TARGETS = [
@@ -2228,9 +2231,7 @@ def main():
         "--json", action="store_true", help="--report: the analysis as JSON"
     )
     a = ap.parse_args()
-    jitkc = os.path.join(a.build, "jitkc")
-    if not os.path.exists(jitkc) and os.path.exists(jitkc + ".exe"):
-        jitkc += ".exe"
+    jitkc = jitkc_ctypes.jitkc_path(a.build)
     if a.report:
         knobs = dict(kv.split("=", 1) for kv in a.knob)
         args = {k: int(v, 0) for k, v in (kv.split("=", 1) for kv in a.arg)}

@@ -9,7 +9,7 @@ The oracle taxonomy is derived from rocKE `TESTING.md` §2, applied to jitkc's a
 |---|---|---|
 | **Reference** | the math is right, on the inputs tried | GPU run compared with an independent f64 reference. The kernel tests (`B/kernels/<family>/tests/test_*.cpp`) carry CPU references; `jitkc-tools run --check cpu` uses the operation's `reference`; `jitkc-tools run --check torch` uses its `torch_reference` (torch float64 on the CPU). Both come from the operation library (`B/ops/`, functions in `B/tools/jitkc_run/refs.py`) |
 | **Oracle-free (closed form)** | the math is right on constructed inputs, with no reference to share a bug | none yet |
-| **Differential (pseudo-oracle)** | two objects agree | `jitkc-tools run --check variant:'{knobs}'` (another variant, same inputs) or `--check artifact:PREFIX` (an earlier code object, e.g. before a compiler change). It certifies the tolerance only with `--baseline-bound B` (ErrorBudget, `tolerances.md`); otherwise the record says `agreement (pseudo-oracle …)`. `--exact` requires bit-identical outputs. The FlyDSL tests' "matches the shipped object" is this oracle |
+| **Differential (pseudo-oracle)** | two objects agree | `jitkc-tools run --check variant:'{knobs}'` (another variant, same inputs) or `--check artifact:PREFIX` (an earlier code object, e.g. before a compiler change). It certifies the tolerance only with `--baseline-bound B` (ErrorBudget, `tolerances.md`); otherwise the record says `agreement (pseudo-oracle …)`. `--exact` requires bit-identical outputs. A port's "matches the shipped object" check is this oracle |
 | **Regression / characterization** | the compiled object did not change, or kept a stated property | resource budgets and ISA rules (`B/tools/golden.py`, below; the recorded statistics are a report, not a check), `B/tools/check_determinism.py` (byte-identical code objects across processes) |
 | **Implicit** | no crash, NaN, hang or unwritten output | `jitkc-tools run` and the C++ tests pre-fill outputs with `0xff` (NaN), and `relmax1` counts non-finite elements; the worker tests (`jitkc_test_worker`) cover compiler crashes and hangs |
 
@@ -106,7 +106,8 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
 ## Resource budgets, ISA rules and the codegen change report (`B/tools/golden.py`)
 
 `golden.py check BUILD ROOT...` (ctest `jitkc_kernels_budgets` and `jitkc_ported_budgets` for the kernel trees,
-`jitkc_resource_budgets` for the test kernels; all `nogpu`) does three things. Only budgets and ISA rules can fail.
+`jitkc_resource_budgets` for the test kernels, `golden.py budgets` in `jitkc_std_budgets` for the std self-tests; all
+`nogpu`) does three things. Only budgets and ISA rules can fail.
 None needs a GPU.
 
 - **Budgets: the gate.** Budgets are hand-written statements of what a kernel must keep.

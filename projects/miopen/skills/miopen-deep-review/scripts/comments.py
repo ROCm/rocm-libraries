@@ -11,9 +11,11 @@ Exits 1 with a one-line reason on failure.
 """
 
 import argparse
+import hashlib
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,6 +28,24 @@ ANCHOR = re.compile(r"^\s*`?([^\s:`,$]+):(\d+)")
 # `$HEAD:path:line` anchors a head-side line; `$BASE:` content is removed, so it stays General.
 HEAD_ANCHOR = re.compile(r"^(\s*`?)\$HEAD:")
 BASE_ANCHOR = re.compile(r"^\s*`?\$BASE:([^\s:`,$]+):(\d+)")
+PR_URL = re.compile(r"^(https?://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+)\b")
+
+
+def pr_anchor_link(pr_url, head, path, line, inside):
+    """Hybrid GitHub link suffix for PR mode: `[diff]` for in-hunk lines, `[file]` otherwise."""
+    if not pr_url:
+        return ""
+    norm = re.sub(r"^(?:\./)+", "", path)
+    if inside:
+        digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+        return f" ([diff]({pr_url}/files#diff-{digest}R{line}))"
+    if head:
+        repo_url = pr_url.rsplit("/pull/", 1)[0]
+        encoded = urllib.parse.quote(norm, safe="/")
+        return f" ([file]({repo_url}/blob/{head}/{encoded}#L{line}))"
+    return ""
+
+
 # Review-process references that mean nothing to the PR author: provisional IDs, lane
 # reports, evidence paths and the $HEAD:/$BASE: prefixes of inline references.
 _LANES = "|".join(partition.REPORT_LANES)
@@ -154,7 +174,10 @@ def cmd_draft(a):
     another anchor form) it is a `## General` item with one `path:line` anchor. A `$HEAD:`
     prefix is dropped before the anchor match. OPEN SUGGESTION and FUTURE WORK findings are
     one General item each, with the same anchor, below a `**<tier>: <kind>**` line per tier
-    and kind (`###` stays reserved for inline entries). Pasted text loses fenced code,
+    and kind (`###` stays reserved for inline entries). In PR mode (when PIN.md's `Change:`
+    starts with a PR URL), `path:line` anchors (inline and General; not `$BASE:` removed
+    anchors) get a `([diff](...))` suffix when inside a changed hunk and `([file](...))`
+    otherwise. Pasted text loses fenced code,
     provisional IDs, lane reports, `$EVIDENCE`
     paths and `$HEAD:`/`$BASE:` prefixes."""
     rp = rl.round_dir(a.evidence, a.round)
@@ -163,6 +186,9 @@ def cmd_draft(a):
     pins = {k: rl.pin_value(rp, k) for k in ("CLONE", "BASE", "HEAD")}
     if not all(pins.values()):
         raise rl.Fail("PIN.md lacks CLONE, BASE or HEAD")
+    change = rl.pin_value(rp, "Change") or ""
+    pr_match = PR_URL.match(change)
+    pr_url = pr_match.group(1) if pr_match else ""
     tables = ledger.load_ledger(a.evidence)
     blocks = finding_blocks(a.evidence)
     ranges = {}
@@ -183,15 +209,17 @@ def cmd_draft(a):
             anchor = re.split(r"[,;]\s*", strip_fences(where))[0]
         fix = strip_fences(block.get("Fix", ""))
         fix_text = f" Fix: {fix}" if fix else ""
+        path, line = (m.group(1), int(m.group(2))) if m else (None, None)
+        inside, link = False, ""
+        if m and (tier in rl.TIERS[:2] or pr_url):
+            norm = re.sub(r"^(?:\./)+", "", path)
+            if norm not in ranges:
+                ranges[norm] = new_side_ranges(
+                    pins["CLONE"], pins["BASE"], pins["HEAD"], norm
+                )
+            inside = any(lo <= line <= hi for lo, hi in ranges[norm])
+            link = pr_anchor_link(pr_url, pins["HEAD"], norm, line, inside)
         if tier in rl.TIERS[:2]:
-            inside = False
-            if m:
-                path, line = m.group(1), int(m.group(2))
-                if path not in ranges:
-                    ranges[path] = new_side_ranges(
-                        pins["CLONE"], pins["BASE"], pins["HEAD"], path
-                    )
-                inside = any(lo <= line <= hi for lo, hi in ranges[path])
             if inside:
                 narrowed = row["Verdict"] == "PARTIAL" or "Actual" not in block
                 body = [
@@ -206,18 +234,18 @@ def cmd_draft(a):
                         rl.TIERS.index(tier),
                         path,
                         line,
-                        f"### {path}:{line} ({fid}, {tier}){note}\n\n"
+                        f"### {path}:{line}{link} ({fid}, {tier}){note}\n\n"
                         + "\n\n".join(body),
                     )
                 )
             else:
                 general.append(
-                    f"- {anchor or fid} ({fid}, {tier}; not in a changed hunk){note}: {claim}"
+                    f"- {anchor or fid}{link} ({fid}, {tier}; not in a changed hunk){note}: {claim}"
                     + fix_text
                 )
         else:
             groups.setdefault((tier, row["Kind"]), []).append(
-                f"- {anchor or fid} ({fid}): {claim}{fix_text}"
+                f"- {anchor or fid}{link} ({fid}): {claim}{fix_text}"
             )
     out = ["# Draft comments (nothing posted)", ""]
     for entry in sorted(inline, key=lambda e: e[:3]):

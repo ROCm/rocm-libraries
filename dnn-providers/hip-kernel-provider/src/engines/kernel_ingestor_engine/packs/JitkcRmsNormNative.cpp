@@ -18,6 +18,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/rmsnorm_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
+#include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
@@ -30,7 +31,6 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/JitkcKernelCode.hpp"
-#include "engines/kernel_ingestor_engine/packs/FlydslRmsNormCommon.hpp"
 
 /**
  * @file JitkcRmsNormNative.cpp
@@ -58,7 +58,184 @@ namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 namespace
 {
 
-using namespace flydsl_norm;
+// Graph checks of the RMS-norm matcher: the normalised-axes split, the packed-layout rule
+// and the dtype vocabulary, the same rules the provider's other RMS-norm packs apply.
+const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
+{
+    const auto& tensors = context.graph.getTensorMap();
+    const auto it = tensors.find(uid);
+    return it == tensors.end() ? nullptr : it->second;
+}
+
+/// Runs on an unvalidated graph, so must be total: a caller can present a tensor the
+/// frontend would have rejected, with null or mismatched dims/strides.
+bool hasUsableShape(const data_objects::TensorAttributes& tensor, uint32_t minimumRank)
+{
+    const auto* dims = tensor.dims();
+    const auto* strides = tensor.strides();
+    return dims != nullptr && strides != nullptr && strides->size() == dims->size()
+           && dims->size() >= minimumRank;
+}
+
+/// Dense row-major: innermost stride 1 and every outer stride the product of the extents
+/// inside it. Stronger than the descriptor strictly needs -- it could carry a padded row
+/// stride -- but it is what makes collapsing rank > 2 to (M, N) sound, since one row stride
+/// has to describe all of the leading axes at once.
+///
+/// An axis of extent 1 is never stepped along, so its stride is not checked: frameworks
+/// write anything there (hipdnn_torch gives an `F.rms_norm` weight stride 0 on its unit
+/// axes), and the data SDK's own packed test exempts it the same way.
+bool isPackedRowMajor(const data_objects::TensorAttributes& tensor)
+{
+    const auto* dims = tensor.dims();
+    const auto* strides = tensor.strides();
+    int64_t expected = 1;
+    for(auto axis = static_cast<int64_t>(dims->size()) - 1; axis >= 0; --axis)
+    {
+        const auto index = static_cast<flatbuffers::uoffset_t>(axis);
+        const int64_t extent = dims->Get(index);
+        // A non-positive extent, or one whose product would overflow, describes no tensor
+        // the kernel can address.
+        if((extent != 1 && strides->Get(index) != expected) || extent <= 0
+           || expected > std::numeric_limits<int64_t>::max() / extent)
+        {
+            return false;
+        }
+        expected *= extent;
+    }
+    return true;
+}
+
+/// The largest operand the kernel addresses: it views each operand as one buffer whose
+/// offsets are 32-bit bytes, and takes M and N as int32. The matcher bounds the row
+/// operands' bytes (x and y, of the same shape and dtype) by it.
+constexpr int64_t MAX_OPERAND_BYTES = 2147483647LL;
+
+/// Product of x's extents over [begin, end). -1 for a non-positive extent or a product
+/// past MAX_OPERAND_BYTES, which no launch could address anyway.
+int64_t extentProduct(const flatbuffers::Vector<int64_t>& dims,
+                      flatbuffers::uoffset_t begin,
+                      flatbuffers::uoffset_t end)
+{
+    int64_t product = 1;
+    for(auto axis = begin; axis < end; ++axis)
+    {
+        const int64_t extent = dims.Get(axis);
+        if(extent <= 0 || product > MAX_OPERAND_BYTES / extent)
+        {
+            return -1;
+        }
+        product *= extent;
+    }
+    return product;
+}
+
+/// x as the kernel sees it: `rows` independent rows of `columns` normalised elements.
+struct RowSplit
+{
+    int64_t rows = 0;
+    int64_t columns = 0;
+    /// The first normalised axis: axes before it are rows, it and those after are columns.
+    flatbuffers::uoffset_t start = 0;
+};
+
+/// The frontend's normalised shape (`validateScaleNormalizedShape`): the longest trailing
+/// run of axes where gamma's extent equals x's, never including the batch axis 0, with
+/// gamma 1 on every axis before it. So cuDNN's `x {B*S, D, 1, 1}` with
+/// `gamma {1, D, 1, 1}` normalises over D. A gamma of lower rank -- which the frontend
+/// rejects, but the matcher must be total -- is aligned at the innermost axis, its missing
+/// leading axes read as 1. Packed x then makes the axes before the run the rows and the
+/// run itself one contiguous row of `columns` elements; packed gamma makes it one vector.
+std::optional<RowSplit> normalisedSplit(const data_objects::TensorAttributes& x,
+                                        const data_objects::TensorAttributes& scale)
+{
+    const auto& xDims = *x.dims();
+    const auto& scaleDims = *scale.dims();
+    const auto rank = xDims.size();
+    if(scaleDims.size() > rank)
+    {
+        return std::nullopt;
+    }
+    const auto offset = rank - scaleDims.size();
+    const auto scaleExtent = [&](flatbuffers::uoffset_t axis) -> int64_t {
+        return axis < offset ? 1 : scaleDims.Get(axis - offset);
+    };
+
+    auto start = rank;
+    while(start > 1 && scaleExtent(start - 1) == xDims.Get(start - 1))
+    {
+        --start;
+    }
+    if(start == rank)
+    {
+        return std::nullopt;
+    }
+    for(flatbuffers::uoffset_t axis = 0; axis < start; ++axis)
+    {
+        if(scaleExtent(axis) != 1)
+        {
+            return std::nullopt;
+        }
+    }
+
+    const RowSplit split{extentProduct(xDims, 0, start), extentProduct(xDims, start, rank), start};
+    if(split.rows <= 0 || split.columns <= 0)
+    {
+        return std::nullopt;
+    }
+    return split;
+}
+
+bool sameShape(const data_objects::TensorAttributes& lhs, const data_objects::TensorAttributes& rhs)
+{
+    const auto* lhsDims = lhs.dims();
+    const auto* rhsDims = rhs.dims();
+    if(lhsDims->size() != rhsDims->size())
+    {
+        return false;
+    }
+    for(flatbuffers::uoffset_t axis = 0; axis < lhsDims->size(); ++axis)
+    {
+        if(lhsDims->Get(axis) != rhsDims->Get(axis))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// A regular device operand: real storage, readable by the kernel through a pointer, and not
+/// a ragged view the kernel would read as dense.
+bool isDeviceOperand(const data_objects::TensorAttributes& tensor)
+{
+    return !tensor.virtual_() && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&tensor)
+           && !tensor.ragged_offset_tensor_uid().has_value();
+}
+
+/// The dtypes the kernel's catalog covers; see the `dtype` knob in rmsnorm.jitkcd.json.
+bool isSupportedDataType(data_objects::DataType dataType)
+{
+    return dataType == data_objects::DataType::BFLOAT16 || dataType == data_objects::DataType::HALF
+           || dataType == data_objects::DataType::FLOAT;
+}
+
+/// The kernel metadata spelling of a graph dtype. Deliberately not `EnumNameDataType`: the
+/// descriptors say `bf16`/`f16`/`f32`, the flatbuffer enum says `BFLOAT16`/`HALF`/`FLOAT`,
+/// and this is the one place the two vocabularies meet.
+std::optional<std::string> kernelDataTypeName(data_objects::DataType dataType)
+{
+    switch(dataType)
+    {
+    case data_objects::DataType::BFLOAT16:
+        return std::string("bf16");
+    case data_objects::DataType::HALF:
+        return std::string("f16");
+    case data_objects::DataType::FLOAT:
+        return std::string("f32");
+    default:
+        return std::nullopt;
+    }
+}
 
 constexpr std::string_view GRAPH_MATCHER_SYMBOL = "jitkc.rmsnorm.graph_match";
 constexpr std::string_view KERNEL_MATCHER_SYMBOL = "jitkc.rmsnorm.kernel_match";

@@ -220,6 +220,18 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML
     )
 
+    # The SdpaBackward bundles hipkernel:AttentionGeneralBwd's external integration entry
+    # serves, and the engines whose entry is written out by hand below rather than read from
+    # a table row: <bundle filter variable> <categories YAML variable> per engine.
+    # test_attention_bundle_filters.py reads these pairs as well as the table's.
+    string(JOIN ":" HKP_ATTENTION_GENERAL_BWD_GTEST_FILTER
+        "quick_SdpaBackward_*.*" "standard_SdpaBackward_*.*"
+        "comprehensive_SdpaBackward_*.*" "full_SdpaBackward_*.*")
+    set(HKP_HANDWRITTEN_ATTENTION_ENGINES
+        HKP_ATTENTION_GENERAL_BWD_GTEST_FILTER
+            HIPKERNELPROVIDER_ATTENTION_GENERAL_BWD_INTEGRATION_CATEGORIES_YAML
+    )
+
     add_subdirectory(tests)
     add_subdirectory(integration_tests)
 
@@ -286,9 +298,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # Graph-capture lanes. Every engine that reports SUPPORTS_GRAPH_CAPTURE and has an
     # external integration lane below gets a sibling lane, pinned to the same engine, that
     # runs a few quick bundle suites with --graph-capture: each case the engine verifies is
-    # also captured into a HIP graph, replayed, and verified again. The suites are
-    # GRAPH_CAPTURE_test_categories_integration.yaml under YAML categorization and this
-    # filter otherwise; keep the two in step.
+    # also captured into a HIP graph, replayed, and verified again. A further lane per
+    # engine passes --graph-capture-first-execute instead, for the first execute of a
+    # freshly built plan. The suites are GRAPH_CAPTURE_test_categories_integration.yaml
+    # (GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml for the second lane)
+    # under YAML categorization and this filter otherwise; keep them in step.
     set(HKP_GRAPH_CAPTURE_GTEST_FILTER
         "quick_Batchnorm_Default.*"
         "quick_BatchnormBackward_Default.*"
@@ -309,29 +323,44 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         "*_SdpaFwd_bhsd_fp16_hd128_causal_mha_Small.*"
     )
 
-    # _hkp_add_graph_capture_lane(<stem> <install test file> <lane arguments>...)
-    #   Registers <stem>-graph-capture-external-integration-check. The lane arguments are
-    #   those of the engine's own lane (engine, TOML, reference executor, install routing);
-    #   <install test file> receives the categorized suites, as the engine's own lane's do.
-    function(_hkp_add_graph_capture_lane stem install_test_file)
+    # _hkp_add_graph_capture_lane_variant(<lane> <flag> <categories yaml> <stem>
+    #                                     <install test file> <lane arguments>...)
+    #   Registers <stem>-<lane>-external-integration-check, which passes <flag>.
+    function(_hkp_add_graph_capture_lane_variant lane flag categories_yaml stem install_test_file)
         set(_category_args "")
         if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
             list(APPEND _category_args
-                TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
+                TEST_CATEGORIES_YAML "${categories_yaml}"
                 INSTALL_TEST_FILE "${install_test_file}"
-                TEST_NAME_PREFIX ${stem}-graph-capture-external-integration
+                TEST_NAME_PREFIX ${stem}-${lane}-external-integration
             )
         endif()
         add_external_integration_test_target(
-            TARGET_NAME    ${stem}-graph-capture-external-integration-check
+            TARGET_NAME    ${stem}-${lane}-external-integration-check
             PLUGIN_TARGET  hip_kernel_provider
-            EXTRA_ARGS     --graph-capture
+            EXTRA_ARGS     ${flag}
             GTEST_FILTER   ${HKP_GRAPH_CAPTURE_GTEST_FILTER}
             ENVIRONMENT    ${TEST_ENVIRONMENT}
             ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
             ${ARGN}
             ${_category_args}
         )
+    endfunction()
+
+    # _hkp_add_graph_capture_lane(<stem> <install test file> <lane arguments>...)
+    #   Registers <stem>-graph-capture-external-integration-check and
+    #   <stem>-graph-capture-first-execute-external-integration-check. The second passes
+    #   --graph-capture-first-execute: it captures the first execute of a freshly built
+    #   plan in every stream capture mode, with the same suites. The lane arguments are
+    #   those of the engine's own lane (engine, TOML, reference executor, install routing);
+    #   <install test file> receives the categorized suites, as the engine's own lane's do.
+    function(_hkp_add_graph_capture_lane stem install_test_file)
+        _hkp_add_graph_capture_lane_variant(graph-capture --graph-capture
+            "${HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML}"
+            ${stem} "${install_test_file}" ${ARGN})
+        _hkp_add_graph_capture_lane_variant(graph-capture-first-execute --graph-capture-first-execute
+            "${HIPKERNELPROVIDER_GRAPH_CAPTURE_FIRST_EXECUTE_INTEGRATION_CATEGORIES_YAML}"
+            ${stem} "${install_test_file}" ${ARGN})
     endfunction()
 
     if(TARGET hipdnn_integration_tests)
@@ -817,29 +846,93 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         message(STATUS "Created the FlyDSL external integration targets (one per engine and architecture)")
     endif()
 
+    # hipkernel:AttentionGeneralBwd against the shared SdpaBackward bundles, one entry per
+    # architecture it ships for (gfx942, gfx950), routed into that architecture's shard
+    # like the entries above and for the same reasons. Pinning plus the bundles' support
+    # claims select what runs. Each entry's generated TOML skips the other shipped
+    # architecture, so a tree holding both entries runs the suite once.
+    # hkp_product_ships_engine_for_arch() lives in HkpPackaging.cmake, which only an
+    # ingestor build includes -- hence the guard.
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR AND HIPDNN_ENABLE_SDPA AND TARGET hipdnn_integration_tests)
+        set(_general_bwd_engine "hipkernel:AttentionGeneralBwd")
+        set(_general_bwd_archs "")
+        foreach(_arch IN ITEMS gfx942 gfx950)
+            hkp_product_ships_engine_for_arch(_ships "${_general_bwd_engine}" ${_arch})
+            if(_ships)
+                list(APPEND _general_bwd_archs ${_arch})
+            endif()
+        endforeach()
+        # The engine's TOML (the SdpaBackward tolerance classes) heads every entry's copy.
+        set(_general_bwd_config "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_AttentionGeneralBwd.toml")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_general_bwd_config}")
+        file(READ "${_general_bwd_config}" _general_bwd_config_text)
+        foreach(_arch IN LISTS _general_bwd_archs)
+            set(_others "${_general_bwd_archs}")
+            list(REMOVE_ITEM _others "${_arch}")
+            set(_toml "${CMAKE_CURRENT_BINARY_DIR}/attention_general_bwd_integration/hipkernel_AttentionGeneralBwd_${_arch}.toml")
+            string(CONCAT _toml_text
+                "# Generated by hip-kernel-provider/src/CMakeLists.txt for ${_general_bwd_engine}, ${_arch} shard.\n"
+                "${_general_bwd_config_text}")
+            if(_others)
+                list(TRANSFORM _others PREPEND "\"")
+                list(TRANSFORM _others APPEND "\"")
+                list(JOIN _others ", " _others_toml)
+                string(APPEND _toml_text
+                    "\n[[test_skips]]\narchs = [${_others_toml}]\nfilters = [\"*\"]\n"
+                    "reason = \"${_general_bwd_engine}: this entry runs on ${_arch} only\"\n")
+            endif()
+            file(WRITE "${_toml}" "${_toml_text}")
+
+            _hkp_census_external_test_file(_shard_ctest ${_arch})
+            hkp_reserve_census_shard(_shard_dest ${_arch} FILES "${_toml}")
+
+            set(_category_args "")
+            if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
+                list(APPEND _category_args
+                    TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_ATTENTION_GENERAL_BWD_INTEGRATION_CATEGORIES_YAML}"
+                    INSTALL_TEST_FILE "${_shard_ctest}"
+                    TEST_NAME_PREFIX ${PROJECT_NAME}-attention-general-bwd-${_arch}-external-integration)
+            endif()
+            add_external_integration_test_target(
+                TARGET_NAME    ${PROJECT_NAME}-attention-general-bwd-${_arch}-external-integration-check
+                PLUGIN_TARGET  hip_kernel_provider
+                ENGINE_NAME    "${_general_bwd_engine}"
+                INSTALL_SUBDIR hip_kernel_provider
+                INSTALL_DESTINATION "${_shard_dest}"
+                INSTALL_STAGING_KEY hkp_census_${_arch}
+                TEST_CONFIG    "${_toml}"
+                GTEST_FILTER   "${HKP_ATTENTION_GENERAL_BWD_GTEST_FILTER}:-*_fwd_pair*"
+                ENVIRONMENT    ${TEST_ENVIRONMENT}
+                ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
+                ${_category_args}
+            )
+        endforeach()
+        if(_general_bwd_archs)
+            message(STATUS "Created the hipkernel:AttentionGeneralBwd external integration targets for ${_general_bwd_archs}")
+        else()
+            message(STATUS "hipkernel:AttentionGeneralBwd is not shipped by this configuration - skipping its external integration targets")
+        endif()
+    endif()
+
     # The jitkc engines against the shared bundles, one engine-pinned entry per engine and
     # architecture it compiled an AOT catalog for (HKP_JITKC_AOT_ARCHS_<name>, set by
     # hkp_add_jitkc_aot), routed into that architecture's shard like the FlyDSL entries
     # above. The configure-time probe never sees the generated catalogs, so the arch lists
     # come from the AOT wiring instead. Each entry's TOML skips every other architecture
-    # the engine compiled for. jitkc:flydsl_sdpa_cdna takes the FlyDSL SDPA forward
-    # configuration: the same TOML, the LSE validator and HIPDNN_TEST_VALIDATOR=cpu. No
-    # jitkc engine declares graph-capture support, so none gets a graph-capture lane.
+    # the engine compiled for. No jitkc engine declares graph-capture support, so none gets a
+    # graph-capture lane.
     if(HIPKERNELPROVIDER_ENABLE_JITKC AND TARGET hipdnn_integration_tests)
-        set(_jitkc_sdpa_static "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_flydsl_sdpa.toml")
         set(_jitkc_lanes_registered 0)
-        foreach(_name IN ITEMS rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma flydsl_sdpa_cdna)
+        foreach(_name IN ITEMS rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma)
             set(_archs "${HKP_JITKC_AOT_ARCHS_${_name}}")
             if(NOT _archs)
                 continue()
             endif()
-            set(_toml_static "")
             set(_toml_trailer "")
-            set(_lane_environment ${TEST_ENVIRONMENT})
             if(_name STREQUAL "rmsnorm")
                 set(_bundles RMSNorm RMSNormPointwise)
                 set(_yaml "${HIPKERNELPROVIDER_JITKC_RMSNORM_INTEGRATION_CATEGORIES_YAML}")
-            elseif(_name MATCHES "^conv_fwd_")
+            else()
                 set(_bundles ConvolutionFwd ConvolutionFwdPointwise)
                 set(_yaml "${HIPKERNELPROVIDER_JITKC_CONV_FWD_INTEGRATION_CATEGORIES_YAML}")
                 # The gfx11 WMMA accumulation sits slightly outside the SDK's "sum in float, round
@@ -859,18 +952,6 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     "engine executes it, but neither the GPU nor the CPU reference implements that "
                     "operand order with a half bias node, so the case is unverifiable; reference "
                     "gap tracked in ALMIOPEN-3227\"\n")
-            else()
-                if(NOT HIPDNN_ENABLE_SDPA)
-                    continue()
-                endif()
-                set(_bundles SdpaFwd SdpaFwdPlan)
-                set(_yaml "${HIPKERNELPROVIDER_JITKC_SDPA_FWD_INTEGRATION_CATEGORIES_YAML}")
-                set(_toml_static "${_jitkc_sdpa_static}")
-                string(CONCAT _toml_trailer
-                    "\n[[validator_overrides]]\nfilters = [\"*_SdpaFwd*\"]\n"
-                    "tensors = [\"LSE\", \"*::Stats\"]\n"
-                    "validator = \"allclose_matching_infinities\"\n")
-                list(APPEND _lane_environment "HIPDNN_TEST_VALIDATOR=cpu")
             endif()
             set(_engine "jitkc:${_name}")
             string(REPLACE "_" "-" _name_dash "${_name}")
@@ -888,7 +969,6 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     ENGINE "${_engine}"
                     ARCH "${_arch}"
                     GENERATED_BY "hip-kernel-provider/src/CMakeLists.txt"
-                    STATIC_TOML "${_toml_static}"
                     ARCHS ${_archs}
                     TRAILER "${_toml_trailer}")
 
@@ -912,7 +992,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     TEST_CONFIG    "${_toml}"
                     REFERENCE_EXECUTOR gpu
                     GTEST_FILTER   "${_filter}"
-                    ENVIRONMENT    ${_lane_environment}
+                    ENVIRONMENT    ${TEST_ENVIRONMENT}
                     ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                     ${_category_args}
                 )

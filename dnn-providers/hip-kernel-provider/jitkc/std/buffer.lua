@@ -29,7 +29,7 @@
 --            32-bit data format), 0x31027000 (gfx10.3+ raw with OOB_SELECT = 3), 0x21027000
 --            (OOB_SELECT = 2, used on both families by the FlyDSL norm kernels).
 --   pointee  "i32" (default) or "i8": the element type of the resource pointer (ptr<i8,buffer> is
---            what jitkc.buffer and the FlyDSL ports use; LLVM ignores it, the BIR text does not).
+--            what jitkc.buffer uses, as FlyDSL's kernels do; LLVM ignores it, the BIR text does not).
 --   unsigned true: a device i32 extent is zero-extended to the i64 record count instead
 --            of sign-extended; an extent >= 2^31 bytes then works. The code object differs.
 --   policy   the cache policy of every load and store through the resource (default "default"); one access

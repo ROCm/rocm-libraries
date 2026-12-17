@@ -30,7 +30,8 @@
 --            same values).
 --   rcp    = "fast" (finish: v_rcp_f32, empty rows selected by the caller) | "ieee" (1/l, 0 for empty)
 -- Targets: all for the arithmetic; the default combine (xor16) is wave32 gfx10+: pass `peer` on
--- other layouts. VERIFIED(hw) gfx1151 (sdpa_fwd_rdna).
+-- other layouts. COMPILED gfx11 (tests/std/selftest/blocks.jitkc runs it through std.block.attn without
+-- checking its values); UNVERIFIED(hw) in tree.
 -- Do not use when: the whole row is in one lane (no combine needed: use std.reduce.lanes).
 
 local M = {}

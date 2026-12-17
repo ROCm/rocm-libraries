@@ -420,6 +420,12 @@ def cmd_check(a, tc, drift=True):
         gold = json.load(open(gp)) if os.path.exists(gp) else None
         if gold:
             gold_tc = gold.get("toolchain")
+        elif drift:
+            drifts.append(
+                "CHANGED %s: no recorded statistics (golden.py update BUILD ROOT --kernels %s)"
+                % (kernel, kernel)
+            )
+        # every target gets its budgets and ISA rules, also for a kernel with no recorded statistics
         for target, new in sorted(per.items()):
             n += 1
             if "resources" in new:
@@ -437,14 +443,8 @@ def cmd_check(a, tc, drift=True):
                     kernel_policy.isa_rules_for(desc_of[kernel], target),
                     toolchain_str(tc),
                 )
-            if not drift:
+            if not drift or gold is None:
                 continue
-            if gold is None:
-                drifts.append(
-                    "CHANGED %s: no recorded statistics (golden.py update BUILD ROOT --kernels %s)"
-                    % (kernel, kernel)
-                )
-                break
             old = gold["targets"].get(target)
             if old is None:
                 drifts.append(

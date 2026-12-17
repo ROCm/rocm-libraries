@@ -15,6 +15,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools"))
+import jitkc_ctypes  # noqa: E402
+
 DESC = os.path.join(HERE, "mma_lp.jitkcd.json")
 LLVM_BIN = os.path.join(os.environ.get("ROCM_PATH", "/opt/rocm"), "lib/llvm/bin")
 TARGETS = [
@@ -124,7 +127,7 @@ def forms():
 
 def main():
     build = sys.argv[1]
-    jitkc = os.path.join(build, "jitkc")
+    jitkc = jitkc_ctypes.jitkc_path(build)
     out = os.path.join(tempfile.mkdtemp(prefix="jitkc-mma-lp-"), "k")
     bad = 0
     counts = {"ok": 0, "unsupported": 0}

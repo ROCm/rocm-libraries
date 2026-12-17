@@ -18,9 +18,9 @@ strategy** for scaling to more toolchains and more targets.
 >
 > **Historical architecture snapshot.** §1–§2 predate the explicit LLVM24
 > compiler lane and emission-profile model. Current code separates qualified
-> compiler lanes from structural profiles; LLVM24 retains LLVM23's datalayout
-> and target-op surface but has a distinct named-barrier pointer ABI, and future
-> compiler majors fail closed. The authoritative current description
+> compiler lanes from structural profiles; LLVM24 retains LLVM23's target-op
+> surface but has a distinct named-barrier pointer ABI and a datalayout that no
+> longer sizes address space 12, and future compiler majors fail closed. The authoritative current description
 > is [`../ir_lowering/backend_details.md`](../ir_lowering/backend_details.md#llvm-intrinsic-flavor).
 > §4's R1 also shipped as `tools/gen_arch_domain.py`; committed columns cover
 > llvm20, llvm22, llvm23, and llvm24. Treat the remaining tables and proposals as historical design
@@ -155,7 +155,7 @@ Twelve tests. They fall into three groups, and the sizes are the interesting par
 |---|---|---|
 | internal consistency | 9 | the partition is exhaustive, markers match constants, no hand-rolled lists, unknown flavors raise, compiler majors map to baseline flavors |
 | cross-engine agreement | 2 | `test_cpp_engine_accepts_exactly_the_python_flavor_set`, `test_cpp_backend_path_accepts_every_known_flavor` |
-| **toolchain conformance** | **1** | `test_datalayout_matches_hipcc_emitted_ir` — the only one that compares against a real toolchain, and only for the flavor of the `hipcc` on PATH |
+| **toolchain conformance** | **1** | `test_datalayout_matches_hip_compiler_emitted_ir` — the only one that compares against a real toolchain, and only for the flavor of the `amdclang++` on PATH |
 
 ### 1.7 How the three gates treat the flavor axis
 

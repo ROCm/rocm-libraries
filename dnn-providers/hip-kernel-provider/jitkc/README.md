@@ -61,6 +61,107 @@ Every compile, on demand through the C API or ahead of time through `jitkc`, run
 
 Each kernel declares which of these it supports, and declines others with a diagnostic that says why.
 
+## Using jitkc
+
+The examples run from this directory, with jitkc built in `build/` (see [Building](#building)). They use the
+example kernel in [`examples/vector_add/`](examples/vector_add/): `c = a + b`, with knobs `dtype` (`f16`, `bf16`,
+`f32`) and `block` (64 to 512).
+
+### Compile a kernel from the command line
+
+```bash
+# Check a knob vector for a target, without compiling
+build/jitkc check examples/vector_add/vector_add.jitkcd.json --target gfx942 --knobs '{"dtype": "f16", "block": 256}'
+
+# List the valid variants for a target
+build/jitkc enumerate examples/vector_add/vector_add.jitkcd.json --target gfx942
+
+# Compile one variant: writes out/vector_add.co (the code object) and out/vector_add.json (the launch metadata)
+build/jitkc compile examples/vector_add/vector_add.jitkcd.json --target gfx942 \
+    --knobs '{"dtype": "f16", "block": 256}' -o out/vector_add
+```
+
+Each command prints one JSON object with `"ok": true` or `false`. `enumerate` reports the size of the knob space
+(12 vectors here, all valid on gfx942) and the valid vectors. A rejected vector names the reason:
+
+```json
+{
+  "diagnostic": "knob 'block' = 100 is not in its domain {64, 128, 256, 512}",
+  "ok": false,
+  "stage": "knobs",
+  "status": "unsupported"
+}
+```
+
+`compile` also reports the symbol, the content key and the resource usage. The
+[command-line guide](docs/cli.md) covers every command and option.
+
+### Compile and launch from your program (C API)
+
+Link `libjitkc` and include `jitkc/jitkc.h`. A minimal flow loads the kernel, sets knobs, compiles for the device's
+target and launches on your stream:
+
+```c
+jitkcContextOptions_t options = {0};
+options.structSize = sizeof(options);
+jitkcContext_t* ctx = NULL;
+jitkcContextCreate(&options, &ctx); /* compiles run in jitkc-worker, found beside libjitkc */
+
+jitkcDiag_t* diag = NULL;
+jitkcKernel_t* kernel = NULL;
+jitkcKernelLoadFile(ctx, "examples/vector_add/vector_add.jitkcd.json", &kernel, &diag);
+
+jitkcKnobs_t* knobs = NULL;
+jitkcKnobsCreate(kernel, &knobs);
+jitkcKnobsSetJson(knobs, "{\"dtype\": \"f32\", \"block\": 256}", &diag);
+jitkcCheck(kernel, knobs, "gfx942", &diag); /* validates without compiling */
+
+jitkcCompileOptions_t copts = {0};
+copts.structSize = sizeof(copts);
+jitkcArtifact_t* art = NULL;
+jitkcCompile(ctx, kernel, knobs, "gfx942", &copts, &art, &diag);
+
+jitkcArgs_t* args = NULL; /* runtime values, bound by the descriptor's parameter names */
+jitkcArgsCreate(&args);
+jitkcArgsSetPtr(args, "a", a);
+jitkcArgsSetPtr(args, "b", b);
+jitkcArgsSetPtr(args, "c", c);
+jitkcArgsSetInt(args, "n", n);
+
+uint32_t grid[3], block[3], lds = 0; /* the geometry, for a launch of your own */
+jitkcArtifactLaunchDims(art, args, grid, block, &lds, &diag);
+jitkcLaunch(art, args, stream, &diag); /* or let jitkc launch on your stream */
+```
+
+Every call returns a `jitkcStatus_t`; on failure, `diag` holds the diagnostic. The complete program,
+[`examples/c_api_vecadd/main.c`](examples/c_api_vecadd/main.c) (CMake target `jitkc_example_c_api_vecadd`), adds
+error handling, a fused variant, saving and reloading an artifact, and HIP graph capture. The
+[C API guide](docs/c-api.md) explains each step, and [`kb/language/c-api.md`](kb/language/c-api.md) is the
+call-sequence reference.
+
+### Use jitkc kernels in hipDNN
+
+jitkc is part of the hip kernel provider, and off by default. Configure the provider with
+`-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (it needs the kernel ingestor, `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, the
+default). The provider build then:
+
+- builds jitkc and stages its compile worker, `jitkc-worker`, beside the provider plugin (and installs it there);
+- adds the engines `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma` and `jitkc:conv_fwd_dw_rowtile`;
+- compiles each engine's prebuilt (AOT) catalog for the selected GPU architectures, through
+  `cmake/HkpJitkcAot.cmake`, and packs it with the provider's other kernels. Graphs the catalog covers run the
+  prebuilt object; fused graphs and other knob vectors compile at plan build.
+
+An engine's hipDNN descriptor files are generated from its jitkc descriptor, never written by hand:
+
+```bash
+build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/hipdnn --arch gfx942
+```
+
+writes the engine, knob, matcher, heuristic and dispatch descriptors, a descriptor pack with one entry per valid
+variant (55 for RMSNorm on gfx942), and the kernel sources the provider compiles from. Add `--aot` to compile the
+variants into prebuilt objects. See [hipDNN integration](docs/hipdnn-integration.md) and
+[`hipdnn`](docs/cli.md#hipdnn-hipdnn-descriptor-files) in the command-line guide.
+
 ## Where to go next
 
 - **People:** start with the [documentation](docs/README.md): the design, kernel development best

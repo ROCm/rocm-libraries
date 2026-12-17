@@ -19,6 +19,13 @@ behind it are in the [design](../design.md).
 - **Device language:** loops with explicit loop-carried values, `if` blocks that return values, ordered atomics
   and compare-and-swap, fences, ordered loads and stores, spin loops, waits, an LDS-only barrier, and inline
   assembly with several outputs.
+- **Code generation controls:** a per-kernel machine-scheduler strategy (`jitkc.fn_attr("amdgpu-sched-strategy",
+  ...)`, applied to the kernel's device functions too; no target sets one by default), scheduling fences and
+  hot-loop schedule hints, and an allow-list of LLVM options. The KB's
+  [scheduling playbook](../../kb/playbooks/scheduling.md) says which lever to use on CDNA and RDNA.
+- **Kernel-argument loads.** Where scalar loads share a wait counter with LDS (gfx9 to gfx11), the kernel
+  arguments an outermost LDS loop uses, and those used after it up to the next loop, are read before the loop, so
+  its LDS waits are not drained by a pending argument load.
 - **Determinism.** The same inputs give the same bytes. The content key covers the descriptor, kernel source,
   every imported module, knobs, target, fusion request, toolchain and the compiler's build identity.
 
@@ -30,7 +37,7 @@ behind it are in the [design](../design.md).
 - A small pool runs compiles in parallel. A key that failed is remembered for the life of the process.
 - Supervision is implemented for Linux (`posix_spawn`) and Windows (a Job Object). Only Linux is validated.
 
-## C API (`include/jitkc/jitkc.h`, version 6)
+## C API (`include/jitkc/jitkc.h`, version 9)
 
 - Available: loading a descriptor and kernel from files or memory; setting and checking knobs; checking a
   problem's applicability without compiling (`jitkcKernelCheckArgs`); compiling with an optional fusion
@@ -38,6 +45,8 @@ behind it are in the [design](../design.md).
   reloading artifacts; argument packing and launch geometry; launching on the caller's stream (`jitkcLaunch`)
   and preparing for HIP graph capture (`jitkcArtifactPrepare`); diagnostics with a failure class and a log
   callback. The HIP runtime is loaded on first launch, never linked.
+- Argument checks: an integer parameter must fit its type's signed range, and a launch whose grid passes one
+  dispatch's 2^32 - 1 work items on an axis is refused, both in the applicability check and at launch.
 - Not yet available: workspace size and preconditions; variant enumeration (the command line has it); a fusion
   admission check; three-state applicability (an expression naming an unsupplied parameter is skipped today); a
   SOVERSION and an ABI policy.
@@ -46,25 +55,37 @@ behind it are in the [design](../design.md).
 
 - `jitkc` compiles to files, emits intermediate forms, checks knobs, enumerates variants, prints a kernel's
   schema, and writes hipDNN descriptor files with `jitkc hipdnn`, for JIT or with prebuilt objects (`--aot`),
-  with a manifest and `--verify`.
+  with a manifest and `--verify`. A descriptor's `hipdnn.revision` sets the engine descriptor's content revision,
+  so a kernel or catalog change bumps the revision while the engine id stays fixed.
 - The CMake function `jitkc_add_aot_catalog` builds prebuilt catalogs incrementally, with dependency files.
 - `tools/jitkc-tools` runs, checks and times one variant on a GPU, keeps resource budgets and a codegen change
   report, and predicts LDS bank conflicts. It is Python and never in the compile path.
+- LDS analysis: a bank-conflict model per target with measured access classes (including `st64` pairs, RDNA
+  `b64` pairs and sub-dword accesses), a probe that measures them, and an evaluator of the emitted ISA
+  (`tests/lds_emitted/check_lds_emitted.py`) that follows control flow, models lane masks, `exec` and kernel
+  arguments, prices later loop iterations and checks address ranges.
+- `tools/gemm_tile_plan.py` plans GEMM macro tiles that fill a GPU's CUs within the LDS and register budgets.
 
 ## Standard library, operations and knowledge base
 
-- `std/`: 35 modules at version 1.1.0, in five layers from target atoms to blocks, compiled into the client
+- `std/`: 36 modules at version 1.1.0, in five layers from target atoms to blocks, compiled into the client
   library. A descriptor pins the std major; `jitkc hipdnn` bundles every imported module with its digest. See
-  [standard library design](std-library-design.md).
+  [standard library design](std-library-design.md). `std.target` holds per-target facts, gfx906 included.
+- `std.block.gemm` (module version 11): caller layouts, overlapped fragment reads, fused compute and chunked sums;
+  gfx950's double-K MFMA atoms for 16-bit tiles; K-major operands, read with `ds_read_b64_tr_b16` on gfx950 or
+  loaded straight into registers (`kmajor = "regs"`); AGPR accumulators (`acc = "agpr"` or `"auto"`) with only the
+  waits the ISA requires; vector stores of a register-B tile; RDNA WMMA tiles of 128 accumulators a lane; and
+  gfx11 replicated-fragment options.
+- `std.fma_tile`: a VALU register-tile GEMM, issued in RDNA dual-issue order and as CDNA packed FMAs.
 - `ops/`: one definition per operation (roles, references, tolerance classes, smoke problems), used by
   `jitkc-tools run`.
-- `kb/`: language reference, playbooks, GPU pages and test policy, checked against the source by
-  `kb/tools/check_kb.py` and `check_reference.py`. [`kb/AGENTS.md`](../../kb/AGENTS.md) is the entry point.
+- `kb/`: language reference, playbooks (scheduling levers by target among them), pitfalls (including holding a
+  load at its issue point with an `asm` statement on its base), GPU pages and test policy, checked against the
+  source by `kb/tools/check_kb.py` and `check_reference.py`. [`kb/AGENTS.md`](../../kb/AGENTS.md) is the entry point.
 
 ## Kernels
 
 - `kernels/norm`: RMSNorm with fused epilogues.
-- `kernels/attention`: a CDNA scaled dot-product attention forward derived from FlyDSL's prefill kernel.
 - `kernels/conv`: direct (2-D NHWC), small-group WMMA and 3-D convolution forward. GPU-tested, not hipDNN
   engines.
 - `ported/hipdnn`: the hip kernel provider's implicit-GEMM (WMMA) and depthwise convolution forward kernels,
@@ -73,8 +94,8 @@ behind it are in the [design](../design.md).
 ## hipDNN integration
 
 - hipDNN's plugin SDK has a `jitkc` kernel-source kind, with an optional knob vector.
-- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitkc and four engines: `jitkc:rmsnorm`,
-  `jitkc:conv_fwd_igemm_wmma`, `jitkc:conv_fwd_dw_rowtile` and `jitkc:flydsl_sdpa_cdna`. Each ranks after the
+- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitkc and three engines: `jitkc:rmsnorm`,
+  `jitkc:conv_fwd_igemm_wmma` and `jitkc:conv_fwd_dw_rowtile`. Each ranks after the
   existing engines it overlaps.
 - **AOT with JIT fallback.** `HkpJitkcAot.cmake` compiles each engine's catalog for the selected architectures
   and the descriptor packer packs it. Unfused graphs run the shipped object after checking its symbol, target
@@ -86,7 +107,10 @@ behind it are in the [design](../design.md).
 ## Tests and CI
 
 - CTest labels separate `nogpu` from `gpu`, with `slow`, `worker`, `kb` and `jitkc` labels. GPU tests run on
-  `JITKC_TEST_TARGET`.
+  `JITKC_TEST_TARGET`, under the lock `JITKC_GPU_LOCK` names (an environment variable of that name sets it, so jobs
+  that each own a GPU on one node can use their own lock).
+- `JITKC_TEST_EMULATOR=<profile>` runs the `gpu` tests on TheRock's rocjitsu emulator through `tools/emu_run.py`,
+  which proves each run is emulated and never reaches a real GPU; tests can select a smaller case set there.
 - The Linux hipDNN superbuild lane builds jitkc and runs its `nogpu` tests and the AOT verify checks, with slow
   tests nightly. The Windows lane builds with jitkc off.
 - **Not yet validated at the branch tip:** the GPU tests and the provider's jitkc lanes on gfx950, gfx942 and

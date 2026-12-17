@@ -327,7 +327,7 @@ const auto SETREG = std::to_array<Setreg>({
     {.simm16 = 1 | (8 << 6),
      .classes = CDNA,
      .what
-     = "hwreg(HW_REG_MODE, 8, 1): DX10_CLAMP, on CDNA (FlyDSL CDNA attention clears it so v_exp "
+     = "hwreg(HW_REG_MODE, 8, 1): DX10_CLAMP, on CDNA (an attention kernel may clear it so v_exp "
        "passes NaN)"},
     {.simm16 = 1 | (24 << 6),
      .classes = R1250,

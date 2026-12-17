@@ -3119,19 +3119,38 @@ int runCli(int argc, char** argv)
         = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const std::string out
         = a.out.empty() ? std::string(jitkcKernelName(k)) + "." + a.target : a.out;
+    // -o names a path prefix: its directory is created, and a file that cannot be written fails the command
+    // instead of being listed as written.
+    const auto writeFailed = [](const std::string& path) {
+        return report(false, {{"stage", "write"}, {"diagnostic", "cannot write " + path}});
+    };
+    if(const std::filesystem::path dir = std::filesystem::path(out).parent_path(); !dir.empty())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+    }
     const void* bytes;
     size_t n;
     jitkcArtifactCodeObject(art, &bytes, &n);
-    writeFile(out + ".co", bytes, n);
+    if(!writeFile(out + ".co", bytes, n))
+    {
+        return writeFailed(out + ".co");
+    }
     std::string md = jitkcArtifactMetadataJson(art);
-    writeFile(out + ".json", md.data(), md.size());
+    if(!writeFile(out + ".json", md.data(), md.size()))
+    {
+        return writeFailed(out + ".json");
+    }
     json files = {out + ".co", out + ".json"};
     for(auto [what, ext] :
         {std::pair{"bir", ".bir"}, std::pair{"llvm", ".ll"}, std::pair{"isa", ".s"}})
     {
         if(const char* t = jitkcArtifactText(art, what))
         {
-            writeFile(out + ext, t, std::strlen(t));
+            if(!writeFile(out + ext, t, std::strlen(t)))
+            {
+                return writeFailed(out + ext);
+            }
             files.push_back(out + ext);
         }
     }

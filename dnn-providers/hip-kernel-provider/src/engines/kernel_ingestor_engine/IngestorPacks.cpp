@@ -54,15 +54,9 @@ const std::vector<IngestorPack>& ingestorPacks()
          &registerFlydslSdpaRdnaDecodeSymbols,
          &resetFlydslSdpaRdnaDecodeModuleCache},
         {"hipkernel:FlydslSdpaAiw", &registerFlydslSdpaAiwSymbols, &resetFlydslSdpaAiwModuleCache},
-#endif
-#ifdef HIPDNN_PACK_FLYDSL_SDPA_CDNA
-        // Serves both hipkernel:flydsl_sdpa_cdna (FlyDSL's objects) and
-        // jitkc:flydsl_sdpa_cdna (jitkc's port), so it is compiled whenever either is.
         {"hipkernel:FlydslSdpaCdna",
          &registerFlydslSdpaCdnaSymbols,
          &resetFlydslSdpaCdnaModuleCache},
-#endif
-#ifdef HIPDNN_ENGINE_FLYDSL
         {"hipkernel:FlydslSdpaCdnaDualwave",
          &registerFlydslSdpaCdnaDualwaveSymbols,
          &resetFlydslSdpaCdnaDualwaveModuleCache},
@@ -103,6 +97,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {GFX942_ATTENTION_DENSE_ENGINE_NAME,
          &registerGfx942AttentionDenseSymbols,
          &resetGfx942AttentionDenseModuleCache},
+        {ATTENTION_GENERAL_BWD_ENGINE_NAME,
+         &registerAttentionGeneralBwdSymbols,
+         &resetAttentionGeneralBwdModuleCache},
         {"hipkernel:Gfx1151WmmaAttention",
          &registerGfx1151WmmaAttentionSymbols,
          &resetGfx1151WmmaAttentionModuleCache},

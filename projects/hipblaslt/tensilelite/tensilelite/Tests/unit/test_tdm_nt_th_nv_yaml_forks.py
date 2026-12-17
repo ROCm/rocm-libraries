@@ -27,7 +27,8 @@ def _abHints(fork):
 @pytest.mark.parametrize("config, index", _GROUPS, ids=["%s:%u" % group for group in _GROUPS])
 def test_tdm_nt_th_nv_rejects_exactly_the_hints_no_tdm_load_carries(config, index):
     """96 configurations per benchmark problem: 61 accepted, 35 rejected."""
-    from tensilelite.BenchmarkProblems import _generateForkedSolutions
+    from tensilelite.BenchmarkBuild import runBuildStages
+    from tensilelite.BenchmarkProblems import _candidateSolutionStages
     from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
     from tensilelite.Common.Types import makeDebugConfig
 
@@ -44,8 +45,9 @@ def test_tdm_nt_th_nv_rejects_exactly_the_hints_no_tdm_load_carries(config, inde
         for fork in constructForkPermutations(step.forkParams, step.paramGroups):
             mi = fork["MatrixInstruction"]
             cell = (mi[7] * mi[8], fork["TDMFuse"])
-            accepted = len(_generateForkedSolutions(process.problemType, step.constantParams, [fork], assembler,
-                                                    debugConfig, iim))
+            stages = _candidateSolutionStages(process.problemType, step.constantParams, [fork],
+                                              assembler, debugConfig, iim)
+            accepted = len(runBuildStages([stages], 1)[0].result())
             hintsA, hintsB = _abHints(fork)
             for counts in (cells[cell],) + ((disagreeing[cell],) if hintsA != hintsB else ()):
                 counts[0] += 1

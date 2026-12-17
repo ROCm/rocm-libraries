@@ -30,6 +30,7 @@
 #include "emulation.hpp"
 #include "handle.h"
 #include "hipblaslt_internal.hpp"
+#include "rocblaslt_algo_fields.hpp"
 #include "utility.hpp"
 #include <Debug.hpp>
 #include <algorithm>
@@ -1774,9 +1775,7 @@ namespace hipblaslt_ext
 
     int getIndexFromAlgo(hipblasLtMatmulAlgo_t& algo)
     {
-        int* algo_ptr = (int*)algo.data;
-
-        return *algo_ptr;
+        return rocblaslt::algo::buildIndex(algo);
     }
 
     std::string getSolutionNameFromAlgo(hipblasLtHandle_t handle, hipblasLtMatmulAlgo_t& algo)

@@ -23,10 +23,12 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwise.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestBatchnormInferencePointwisePack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvFwdPack.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseDeclarativeMatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDensePersistent.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950AttentionDenseMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDenseGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDenseSignature.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDenseStrides.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDenseDispatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionDenseMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionUnified3dGeometry.cpp
@@ -50,6 +52,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionUnified2DDispatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestUnifiedAttentionGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestUnifiedAttentionIdentityMetadata.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestSdpaGraphMatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdAotSelection.cpp
@@ -60,6 +63,10 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvDgradMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradMatchers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdMatch.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdGeometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdSignature.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdReplay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1151WmmaAttentionPaged.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestIngestorDispatchAliases.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestIngestorScalarBindings.cpp
@@ -69,6 +76,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanMultiKernelCodec.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanLaunchContractGoldens.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestSerializableSourceKind.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwiseV2.cpp
 )
 
 # The jitkc adapter: its host cases read the rmsnorm descriptor from the jitkc source tree
@@ -80,15 +88,6 @@ if(HIPKERNELPROVIDER_ENABLE_JITKC)
     )
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
         HKP_JITKC_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/kernels")
-    # The arches each jitkc engine has a catalog for (HKP_JITKC_CONTENT_ARCHS_<name>, set by
-    # hkp_add_jitkc_aot), comma-separated: core/TestContainer.cpp expects an engine wherever the
-    # device's shard is staged and the engine has a catalog for it.
-    foreach(_jitkc_engine rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma flydsl_sdpa_cdna)
-        string(REPLACE ";" "," _jitkc_archs "${HKP_JITKC_CONTENT_ARCHS_${_jitkc_engine}}")
-        string(TOUPPER "${_jitkc_engine}" _jitkc_engine_upper)
-        target_compile_definitions(hip_kernel_provider_tests PRIVATE
-            HKP_JITKC_CONTENT_ARCHS_${_jitkc_engine_upper}="${_jitkc_archs}")
-    endforeach()
 endif()
 
 # The HIP MLOps code the HipMlops pack shares (packs/hip_mlops/): each family's applicability
@@ -172,6 +171,66 @@ foreach(_tests hip_kernel_provider_tests hip_kernel_provider_census_tests)
     target_include_directories(${_tests} PRIVATE "${_rocke_table_generated}")
 endforeach()
 
+# Which dense bodies read their strides, as rocKE answers it for every kernel the pack ships and
+# for one flip of each body class, for the census to hold the engine's rule to (the census suites
+# TestGfx9[45]0AttentionDenseCatalogTiles). Same mechanism as the tables above: generated into the
+# build tree from the rocKE source tree, never committed. The input is each arch's shipped kernel
+# descriptor pack (`*_attention_dense.kdp.json`, which records the rocKE spec each kernel is built
+# from), found under the production source root the pack step compiles from; with none the table is
+# empty and the census says so. The driver and the `_rocke_table_*` paths are the ones above; the
+# kernel descriptor packs reach the generator as its arguments.
+set(_dense_served_args)
+set(_dense_served_inputs)
+foreach(_arch gfx950 gfx942)
+    set(_kdp)
+    if(HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT)
+        file(GLOB_RECURSE _kdp
+             "${HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT}/*${_arch}_attention_dense.kdp.json")
+    endif()
+    if(_kdp)
+        list(GET _kdp 0 _kdp)
+        list(APPEND _dense_served_args "--generator-arg=${_arch}=${_kdp}")
+        list(APPEND _dense_served_inputs "${_kdp}")
+    endif()
+endforeach()
+set(_dense_served_inc "${_rocke_table_generated}/AttentionDenseServedSetTable.inc")
+add_custom_command(
+    OUTPUT "${_dense_served_inc}"
+    COMMAND "${Python3_EXECUTABLE}" -I
+            "${_rocke_table_packs}/gen_rocke_table.py"
+            "${_rocke_table_packs}/gen_attention_dense_served_set.py"
+            --out "${_dense_served_inc}" --depfile "${_dense_served_inc}.d"
+            ${_dense_served_args}
+    DEPENDS "${_rocke_table_packs}/gen_rocke_table.py"
+            "${_rocke_table_packs}/gen_attention_dense_served_set.py"
+            ${_dense_served_inputs}
+    DEPFILE "${_dense_served_inc}.d"
+    COMMENT "Generating the dense attention served-set table from rocKE"
+    VERBATIM)
+add_custom_target(hkp_dense_served_set_table DEPENDS "${_dense_served_inc}"
+                  COMMENT "dense attention served-set table generated from rocKE")
+add_dependencies(hip_kernel_provider_census_tests hkp_dense_served_set_table)
+target_include_directories(hip_kernel_provider_census_tests PRIVATE "${_rocke_table_generated}")
+
+# The dense stride predicate's C++ twin is held to the vectors file rocKE's Python predicate
+# is held to (TestAttentionDenseStrides). rocKE owns the file, so the test reads it from the
+# rocKE tree, embedded into the test binary at configure time as rocKE's own C++ twin tests do,
+# so an installed test needs no data path. configure_file rewrites the .inc only when the bytes
+# change, so a reconfigure does not force a recompile.
+set(_dense_stride_vectors
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../rocke/platform/tests/golden/attention_dense_stride_vectors.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dense_stride_vectors}")
+file(READ "${_dense_stride_vectors}" _dense_stride_vectors_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _dense_stride_vectors_bytes
+                     "${_dense_stride_vectors_hex}")
+string(REGEX REPLACE "(0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,)"
+                     "\\1\n" _dense_stride_vectors_bytes "${_dense_stride_vectors_bytes}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/attention_dense_stride_vectors.inc.tmp"
+     "${_dense_stride_vectors_bytes}\n")
+configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/attention_dense_stride_vectors.inc.tmp"
+               "${CMAKE_CURRENT_BINARY_DIR}/generated/attention_dense_stride_vectors.inc"
+               COPYONLY)
+
 # The schema hash test compares the pinned constant with the hash of the schema file. Line
 # ends are normalised to LF, so a CRLF checkout gives the same hash.
 set(HKP_INGESTOR_PLAN_SOURCE_DIR
@@ -204,6 +263,7 @@ target_sources(hip_kernel_provider_census_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950AttentionUnified2DCatalogTiles.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionUnified2DPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionUnified2DCatalogTiles.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionUnified2DModelBinding.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950AttentionUnified3DPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950AttentionUnified3DCatalogTiles.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx942AttentionDensePacks.cpp
@@ -216,6 +276,8 @@ target_sources(hip_kernel_provider_census_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradAotPacks.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ConvDgradAotModelBinding.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestShippedEnginePredictors.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdPacks.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestAttentionGeneralBwdModelBinding.cpp
 )
 
 # Every (engine, architecture key) the product root binds an L1 model under, read from the

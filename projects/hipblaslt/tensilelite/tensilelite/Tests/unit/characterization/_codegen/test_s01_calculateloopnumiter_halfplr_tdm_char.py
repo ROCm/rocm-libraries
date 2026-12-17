@@ -65,10 +65,7 @@ def test_s01_calculateloopnumiter_halfplr_tdm_reports_reason(capsys, monkeypatch
     """The rejection names TDMSplit instead of silently dropping the config."""
     import tensilelite.BenchmarkProblems as benchmark_problems
 
-    def serial_map(function, objects, *_args, **_kwargs):
-        return [function(*args) for args in objects]
-
-    monkeypatch.setattr(benchmark_problems, "ParallelMap2", serial_map)
+    monkeypatch.setattr(benchmark_problems, "_poolSize", lambda: 1)
     emit_kernels_from_config(_CONFIG, limit=8, arch=_ARCH)
     assert "reject: TDMSplit is currently disabled" in capsys.readouterr().out
 

@@ -370,9 +370,9 @@ For more information, see :doc:`Use High-Density Mesh (HDM) solution selection <
       - **Value**
 
     * - | ``TENSILE_USE_MESHBASED``
-        | Enables the mesh-based solution selection library, a dense precomputed lookup table that maps problem sizes to the best-performing kernel found by exhaustive benchmarking.
-      - | 0 or unset: Disabled (default)
-        | 1: Enable mesh-based selection
+        | Controls the mesh-based solution selection library, a dense precomputed lookup table that maps problem sizes to the best-performing kernel found by exhaustive benchmarking.
+      - | 1 or unset: Enabled (default)
+        | 0: Disable mesh-based selection
 
 .. _env-fp-emulation:
 

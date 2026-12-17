@@ -37,7 +37,11 @@ code:
   U:put(2, st.n, n)
   -- scans of integers (exact)
   local iv = (x[tid + 128] & 15) + 1
-  local function seq(lo, hi) local a = jitkc.const("i32", 0); for t = 0, NT - 1 do a = jitkc.select(jitkc.and_(jitkc.const("i32", t):ge(lo), jitkc.const("i32", t):le(hi)), a + ((x[t + 128] & 15) + 1), a) end return a end
+  -- serial sum of the scanned values over [lo, hi] (a device loop: an unrolled select per t makes a lane mask
+  -- per t, which LLVM keeps live across the scans and spills to VGPR lanes)
+  local function seq(lo, hi)
+    return jitkc.for_(lo, hi + 1, 1, {jitkc.const("i32", 0)}, function(t, a) return a + ((x[t + 128] & 15) + 1) end)
+  end
   local wbase = wave * WS
   U:put(3, scan.wave(iv, scan.sum), seq(wbase, tid))
   U:put(4, scan.wave(iv, scan.sum, {exclusive = true}), seq(wbase, tid - 1))

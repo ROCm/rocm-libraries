@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +14,7 @@
 
 #include <msgpack.hpp>
 
+#include <Tensile/ContractionProblemPredicates.hpp>
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/Distance.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
@@ -91,6 +93,16 @@ namespace
             if(e.find(substr) != std::string::npos)
                 return true;
         return false;
+    }
+
+    std::vector<std::string> deserializeMeshPredicate(msgpack::sbuffer const&               buf,
+                                                      Predicates::Contraction::MeshBasedMatching& pred)
+    {
+        auto             handle = msgpack::unpack(buf.data(), buf.size());
+        MessagePackInput reader(handle.get());
+        Serialization::MappingTraits<Predicates::Contraction::MeshBasedMatching,
+                                     MessagePackInput>::mapping(reader, pred);
+        return reader.error;
     }
 }
 
@@ -186,4 +198,152 @@ TEST(MeshBasedTableBinTest, InvalidSolutionIndexSetsError)
     EXPECT_FALSE(errors.empty());
     EXPECT_TRUE(hasError(errors, "Invalid solution index"))
         << "no invalid-index error found";
+}
+
+TEST(MeshBasedMatchingSerializationTest, ReadsRegions)
+{
+    msgpack::sbuffer                  buf;
+    msgpack::packer<msgpack::sbuffer> pk(buf);
+    pk.pack_map(1);
+    pk.pack(std::string("value"));
+    pk.pack(std::vector<std::vector<int64_t>>{{1, 4096, 1, 4096, -1, -1, 1, 8192},
+                                              {8192, -1, 1, 256, 1, 1, -1, -1}});
+
+    Predicates::Contraction::MeshBasedMatching pred;
+    auto                                       errors = deserializeMeshPredicate(buf, pred);
+    ASSERT_TRUE(errors.empty()) << "unexpected error: " << errors[0];
+    ASSERT_EQ(pred.regions.size(), 2u);
+    EXPECT_EQ(pred.regions[0],
+              (Predicates::Contraction::MeshRegion{1, 4096, 1, 4096, -1, -1, 1, 8192}));
+    EXPECT_EQ(pred.regions[1],
+              (Predicates::Contraction::MeshRegion{8192, -1, 1, 256, 1, 1, -1, -1}));
+}
+
+// Libraries written before MeshRegions carry a bare MeshBasedMatching.
+TEST(MeshBasedMatchingSerializationTest, BarePredicateHasNoRegions)
+{
+    msgpack::sbuffer                  buf;
+    msgpack::packer<msgpack::sbuffer> pk(buf);
+    pk.pack_map(0);
+
+    Predicates::Contraction::MeshBasedMatching pred;
+    auto                                       errors = deserializeMeshPredicate(buf, pred);
+    ASSERT_TRUE(errors.empty()) << "unexpected error: " << errors[0];
+    EXPECT_TRUE(pred.regions.empty());
+}
+
+namespace
+{
+    msgpack::sbuffer packMeshRegions(std::vector<std::vector<int64_t>> const& rows)
+    {
+        msgpack::sbuffer                  buf;
+        msgpack::packer<msgpack::sbuffer> pk(buf);
+        pk.pack_map(1);
+        pk.pack(std::string("value"));
+        pk.pack(rows);
+        return buf;
+    }
+
+    const std::vector<int64_t> validRow{1, 4096, 1, 512, 1, 1, 8192, 8192};
+}
+
+// Each malformed row fails the load and leaves no regions behind, even after a valid row.
+TEST(MeshBasedMatchingSerializationTest, RejectsShortRow)
+{
+    Predicates::Contraction::MeshBasedMatching pred;
+    auto errors = deserializeMeshPredicate(
+        packMeshRegions({validRow, {1, 4096, 1, 512, 1, 1, 8192}}), pred);
+    EXPECT_TRUE(hasError(errors, "MeshBasedMatching region 1: expected 8 bounds, got 7"));
+    EXPECT_TRUE(pred.regions.empty());
+}
+
+TEST(MeshBasedMatchingSerializationTest, RejectsLongRow)
+{
+    Predicates::Contraction::MeshBasedMatching pred;
+    auto errors = deserializeMeshPredicate(
+        packMeshRegions({validRow, {1, 4096, 1, 512, 1, 1, 8192, 8192, 9}}), pred);
+    EXPECT_TRUE(hasError(errors, "MeshBasedMatching region 1: expected 8 bounds, got 9"));
+    EXPECT_TRUE(pred.regions.empty());
+}
+
+TEST(MeshBasedMatchingSerializationTest, RejectsBoundBelowMinusOne)
+{
+    Predicates::Contraction::MeshBasedMatching pred;
+    auto errors = deserializeMeshPredicate(
+        packMeshRegions({{1, 4096, -2, 512, 1, 1, 8192, 8192}}), pred);
+    EXPECT_TRUE(hasError(errors, "MeshBasedMatching region 0: bound -2 is below -1"));
+    EXPECT_TRUE(pred.regions.empty());
+}
+
+TEST(MeshBasedMatchingSerializationTest, RejectsMinAboveMax)
+{
+    Predicates::Contraction::MeshBasedMatching pred;
+    auto errors = deserializeMeshPredicate(
+        packMeshRegions({{1, 4096, 600, 512, 1, 1, 8192, 8192}}), pred);
+    EXPECT_TRUE(hasError(errors, "MeshBasedMatching region 0: min 600 exceeds max 512"));
+    EXPECT_TRUE(pred.regions.empty());
+}
+
+namespace
+{
+    using GemmPredicate = std::shared_ptr<Predicates::Predicate<ContractionProblemGemm>>;
+
+    // Writes a predicate the way a library writes its rows (through the base pointer, so
+    // the "type" key is included), and returns the bytes.
+    std::string writePredicate(GemmPredicate pred)
+    {
+        Serialization::MessagePackOutput out;
+        out.output(pred);
+        EXPECT_TRUE(out.error.empty()) << "unexpected error: " << out.error[0];
+        return std::string(out.buffer.data(), out.buffer.size());
+    }
+
+    std::vector<std::string> mapKeys(std::string const& bytes)
+    {
+        auto handle = msgpack::unpack(bytes.data(), bytes.size());
+        EXPECT_EQ(handle.get().type, msgpack::type::MAP);
+        std::vector<std::string> keys;
+        for(uint32_t i = 0; i < handle.get().via.map.size; ++i)
+            keys.push_back(handle.get().via.map.ptr[i].key.as<std::string>());
+        std::sort(keys.begin(), keys.end());
+        return keys;
+    }
+
+    GemmPredicate readPredicate(std::string const& bytes)
+    {
+        auto             handle = msgpack::unpack(bytes.data(), bytes.size());
+        MessagePackInput reader(handle.get());
+        GemmPredicate    pred;
+        reader.input(pred);
+        EXPECT_TRUE(reader.error.empty()) << "unexpected error: " << reader.error[0];
+        return pred;
+    }
+}
+
+// A bare predicate is written as {type} only, matching what the Python build writes.
+TEST(MeshBasedMatchingSerializationTest, BarePredicateRoundTripsWithoutValue)
+{
+    auto bytes = writePredicate(std::make_shared<Predicates::Contraction::MeshBasedMatching>());
+    EXPECT_EQ(mapKeys(bytes), (std::vector<std::string>{"type"}));
+
+    auto mesh = std::dynamic_pointer_cast<Predicates::Contraction::MeshBasedMatching>(
+        readPredicate(bytes));
+    ASSERT_NE(mesh, nullptr);
+    EXPECT_TRUE(mesh->regions.empty());
+    EXPECT_EQ(writePredicate(mesh), bytes);
+}
+
+TEST(MeshBasedMatchingSerializationTest, PopulatedPredicateRoundTripsWithValue)
+{
+    std::vector<Predicates::Contraction::MeshRegion> regions{
+        {1, 4096, 1, 512, 1, 1, 8192, 8192}, {8192, -1, 1, 256, -1, -1, -1, -1}};
+    auto bytes = writePredicate(
+        std::make_shared<Predicates::Contraction::MeshBasedMatching>(regions));
+    EXPECT_EQ(mapKeys(bytes), (std::vector<std::string>{"type", "value"}));
+
+    auto mesh = std::dynamic_pointer_cast<Predicates::Contraction::MeshBasedMatching>(
+        readPredicate(bytes));
+    ASSERT_NE(mesh, nullptr);
+    EXPECT_EQ(mesh->regions, regions);
+    EXPECT_EQ(writePredicate(mesh), bytes);
 }

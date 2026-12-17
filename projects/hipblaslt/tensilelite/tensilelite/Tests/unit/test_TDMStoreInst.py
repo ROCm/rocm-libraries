@@ -2324,6 +2324,10 @@ _DS_READS = ("ds_load", "ds_read", "ds_swizzle", "ds_permute", "ds_bpermute", "d
              "ds_direct_load")
 _NOOP_OR = re.compile(r"^ds_or_b32 (v\S+), \1$")
 _LABEL_ADD = re.compile(r"^s_add_i32 (\S+), (label_\w+), ")
+# Lines from a long branch's label-offset s_add_i32 back to its farthest s_setpc_b64: SCLongBranchScc1's positive arm,
+# s_getpc_b64 .. s_add_i32 / s_cmp_ge_i32 / s_cbranch_scc1 / s_abs_i32 / s_sub_u32 / s_subb_u32 / s_setpc_b64 / label /
+# s_add_u32 / s_addc_u32 / s_setpc_b64, is 10 lines away.
+_LONG_BRANCH_WINDOW = 12
 
 
 def _sgprBase(reg):
@@ -2334,9 +2338,10 @@ def _sgprBase(reg):
 def _longBranchTarget(lines, labels, i):
   """The label of the long branch ending at the s_setpc_b64 of line i: s_getpc_b64 into the pair, s_add_i32 of the
   label's offset into a temporary, then the temporary added into the pair (forward) or, after s_abs_i32, subtracted
-  from it (backward). None when the pair was not loaded so."""
+  from it (backward). SCLongBranchScc1 emits both directions back to back, so the s_setpc_b64 of its positive arm is
+  _LONG_BRANCH_WINDOW lines after the s_add_i32. None when the pair was not loaded so."""
   pair = _sgprBase(lines[i][len("s_setpc_b64 "):])
-  for j in range(i - 1, max(-1, i - 7), -1):
+  for j in range(i - 1, max(-1, i - 1 - _LONG_BRANCH_WINDOW), -1):
     m = _LABEL_ADD.match(lines[j])
     if m:
       into = re.compile(r"^s_(?:add|sub)_u32 (\S+), \1, %s$" % re.escape(m.group(1)))

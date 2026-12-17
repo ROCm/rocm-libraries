@@ -153,7 +153,7 @@ kernels/
 
 ## 4. Code generation through the LLVM C API
 
-The compiler builds LLVM IR through the LLVM C API, optimizes it with one O3 pipeline (as hipcc and FlyDSL do),
+The compiler builds LLVM IR through the LLVM C API, optimizes it with one O3 pipeline (as hipcc does),
 and emits a relocatable object, all through the C API. The final link, from the relocatable object to the executable code object, runs through the
 code-object manager (comgr), with its link action and nothing else. Both libraries come from the ROCm
 installation, and both are linked dynamically: LLVM's shared library (`libLLVM.so` on Linux, `LLVM-C.dll` on
@@ -195,8 +195,8 @@ did. A change to a default changes most code objects and every content key.
 | 2026-12-04 | `contract` on float ops: a multiply feeding an add may fuse into an FMA | `-ffp-contract=fast-honor-pragmas` | `jitkc.fast_math("nocontract", fn)` | `kb/language/reference.md`, `jitkc.fast_math` |
 | 2026-12-04 | `nsw` on i32 / i64 add, sub, mul, negation and a `for_` step (not on `<<`, not on i8 / i16): a signed overflow is poison, so constant and uniform terms leave sign-extended indices (immediate offsets, `ds_read2` / `ds_write2` pairs) | signed `int` / `long` arithmetic | `jitkc.ir_flags("wrap", fn)` (`"nuw"` for unsigned sums) | `kb/language/reference.md`, `jitkc.ir_flags`; `kb/language/pitfalls.md` row 39 |
 
-Ports of originals compiled without these facts build in the opt-out scopes to keep the original's ISA (FlyDSL
-lowers through MLIR, whose arith ops carry neither).
+Ports of originals compiled without these facts build in the opt-out scopes to keep the original's ISA (an
+MLIR-based DSL's arith ops carry neither).
 
 Facts that clang takes from what the source says, rather than from a language default, are opt-in in jitkc too,
 stated where they hold:

@@ -70,7 +70,7 @@
 -- quiet NaN, inf stays inf), once where a fragment is loaded, not at every MFMA that reuses it.
 -- Modifiers (cbsz, abid, blgp): 0 unless opts.mods is a table {cbsz, abid, blgp} (meanings at M.blgp_src).
 -- opts.mods = "const" creates one i32 0 at atom() and passes it three times (one shared constant); "inline"
--- (default) passes jkl 0s (a fresh constant per call, the FlyDSL ports' form). Same instruction; the BIR text
+-- (default) passes jkl 0s (a fresh constant per call, FlyDSL's form). Same instruction; the BIR text
 -- (and so the byte-identity of a migration) depends on it.
 -- Accumulator register file (opts.acc_file): "vgpr" (default) leaves it to LLVM, which on gfx90a / gfx942 / gfx950
 -- selects the MFMAs' VGPR form and, past 256 registers, copies accumulators between VGPRs and AGPRs inside the K loop

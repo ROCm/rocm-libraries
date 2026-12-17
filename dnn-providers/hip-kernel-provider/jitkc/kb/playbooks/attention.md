@@ -44,8 +44,9 @@ prior art), named in words.
    threshold (8 in log2 units), and skip the `O`/`l` rescale when no lane needs it. The skip needs a
    wave-uniform branch (a wave vote); a branch-free select still issues the multiply and gains nothing.
    Evidence: +2% on gfx950 dense prefill with a wave vote; +1-6% (geomean 3%) on every row of a second gfx950 prefill
-   kernel (`flydsl_sdpa_cdna`, 17 real-model rows); on gfx942 flat without a vote and +3% with one (the same
-   `flydsl_sdpa_cdna` rows on MI325X, 0.995-1.051x; VALU per MFMA -13%). Write the anchor test without fast
+   kernel (17 real-model rows); on gfx942 flat without a vote and +3% with one (the same rows on MI325X,
+   0.995-1.051x; VALU per MFMA -13%). The second kernel has since been removed from the tree, so those two
+   measurements are UNVERIFIED in tree. Write the anchor test without fast
    flags: its first evaluation is (finite - (-inf)).
 7. **Split-KV for decode.** Give each KV segment its own workgroup and merge the partial `(m, l, o)` exactly
    (re-base to the global max, sum the denominators). Size the segment count from the work available (about
@@ -84,13 +85,13 @@ differences between the two follow from that list.
   balanced by pairing query block p with NQB−1−p (constant combined cost) or by longest-first order.
 - **When it helps.** Many work items per CU; GQA with enough work per KV head. Large causal MHA prefers a
   band of query heads per XCD (Swizzled Head-first) because one head never fills an XCD.
-- **Further evidence (gfx950, `flydsl_sdpa_cdna`).** Longest-query-tile-first alone: 1.03-1.22x on full causal rows
+- **Further evidence (gfx950, a prefill kernel since removed from the tree: UNVERIFIED in tree).** Longest-query-tile-first alone: 1.03-1.22x on full causal rows
   (d256 1.22x), nothing on windowed and non-causal rows, and L2 hit 10% -> 63% as a side effect (concurrent
   workgroups start together on equally long tiles). Putting each GQA group on one XCD on top raised L2 hit to ~91%
   for ~1% more time: once the tail is gone the L2 lever is small on that kernel (one arch). On gfx942 (MI325X, 4 MB
   L2 per 38 CUs) the same two orders: longest-first 1.07x geomean over 17 rows (full causal 1.04-1.20x), L2 hit
   43% -> 73%; the GQA-group-per-XCD order on top 93% and a further 1.017x (up to 1.125x on short batched causal
-  prefill). The L2 lever is worth more where L2 per unit of work is smaller (`kernels/attention/NOTES.md`).
+  prefill). The L2 lever is worth more where L2 per unit of work is smaller.
 - **When it hurts.** One wave of work (work items ≤ CUs) leaves no tail to shape; very long items (S ≥ 16K)
   make the tail negligible. A sliding window shorter than the keys equalizes work, so balancing orders add
   nothing. On gfx942 at D64 the non-persistent grid measured ahead.
@@ -155,7 +156,8 @@ differences between the two follow from that list.
 - **Store-side transpose on gfx942.** Without transpose reads, store V transposed through registers
   (`v_perm_b32`) so the PV operand read is one contiguous wide read. Its value is fewer and wider LDS
   instructions; the transposing store itself conflicts unless its layout is derived from its lane-to-bank map
-  (`gpu/gfx942.md` LDS: a column-group XOR on a 33-dword row stride). On `flydsl_sdpa_cdna` the element-by-element
+  (`gpu/gfx942.md` LDS: a column-group XOR on a 33-dword row stride). On one prefill kernel (since removed from the
+  tree; UNVERIFIED in tree) the element-by-element
   store at d256 cost 7.5 conflict cycles per MFMA; the permuting store with the XOR took it to 0.5, 1.32x. At D64 the kernel is VGPR-bound and the register round trip costs
   more than it saves.
 - **Evidence.** gfx942, fp16 D128: K single-buffered took LDS 48 → 32 KB and occupancy from 1 to 2 workgroups
@@ -240,9 +242,9 @@ Shape-determined values belong in the planner, not in the tuning space. Rules me
   interleave is the exception (§2.4).
 - **Two 16-row atoms per wave** (32 query rows per wave) only together with the 32x32 path; with 16x16 atoms
   it doubled the tile and ran ~1.4x slower.
-- **gfx942 d128 prefill (`flydsl_sdpa_cdna`)**: block_m 256 (8 waves) beats 128 by 1.25-1.43x: the 512-thread
-  workgroup fits 2 waves/SIMD (<= 256 registers) while the 128-row objects need 257-260 and run 1 wave/SIMD;
-  FlyDSL's gfx942 set ships the 256-row instances, so the gfx950 block_m lesson is already in it (one arch).
+- **gfx942 d128 prefill** (one kernel, since removed from the tree; UNVERIFIED in tree): block_m 256 (8 waves)
+  beats 128 by 1.25-1.43x: the 512-thread workgroup fits 2 waves/SIMD (<= 256 registers) while the 128-row
+  objects need 257-260 and run 1 wave/SIMD.
 - **`waves_per_eu`**: a VGPR-limited body (~137 VGPRs, 3 workgroups per CU) at 3 reached 4 workgroups per CU
   (+15%, no spills), 4 another ~5% on full attention; sliding window stays at 3 to avoid an occupancy cliff.
   On a VALU-heavier fp8-dequant body, 3 instead of 2 was 1.24x.
@@ -335,6 +337,6 @@ mapping, attention sinks, LSE output if requested, f16/bf16 inputs with f32 soft
 32-bit buffer range (`gpu/cdna-common.md`). Compare against an f32/f64 CPU reference.
 
 > **How to do it with jitkc.** Tolerances come from `kb/policy/tolerances.md` (classes `attention` for O,
-> `lse` for the LSE). Kernels and the journal are under `kernels/attention/` and its `NOTES.md`, the operation in `B/ops/sdpa_fwd.json`;
-> FlyDSL ports stay under `ported/` until they move there. Time a variant with `B/tools/jitkc-tools run`
+> `lse` for the LSE). The operation is `B/ops/sdpa_fwd.json`; a new attention kernel goes in a new
+> `attention` family of the kernel tree, with its `NOTES.md`, a port under `ported/` until it moves there. Time a variant with `B/tools/jitkc-tools run`
 > under the GPU lock; compare engines through hipDNN autotune with a fresh cache.

@@ -23,24 +23,38 @@ jitkc lands with `HIPKERNELPROVIDER_ENABLE_JITKC` off, so the MVP proves two thi
 changes, and with it on the trial engines work. Everything that only matters for turning the flag on by default
 is under [Before default on](#before-default-on).
 
-1. **Trial engines with AOT and JIT fallback.** `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma`,
-   `jitkc:conv_fwd_dw_rowtile` and `jitkc:flydsl_sdpa_cdna`, built by `HkpJitkcAot.cmake` under
+| Item | State |
+|---|---|
+| 6, 7, 8 | Done |
+| 9 | Done in substance: every gap the trial found is fixed on this branch |
+| 1, 3, 4, 5 | Built and tested during development; to be confirmed at the landing tip, where CI and GPU validation are pending |
+| 2 | Pending: the flag-off package comparison with `develop` has not been run |
+| 10 | In review: licence coverage, README and docs brought to the tip |
+| 11 | Pending: the deep review of the landing branch |
+| 12 | Pending: the landing PR |
+
+1. **Trial engines with AOT and JIT fallback.** `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma` and
+   `jitkc:conv_fwd_dw_rowtile`, built by `HkpJitkcAot.cmake` under
    `HIPKERNELPROVIDER_ENABLE_JITKC`. Unfused graphs run the shipped object; fused graphs and knob vectors
-   outside the catalog compile JIT.
+   outside the catalog compile JIT. Ports of the FlyDSL attention kernels are a separate, later effort.
    - **Gate:** the provider builds with the option on and off; every `jitkc_aot_verify_<engine>` check passes.
 2. **Nothing changes with jitkc off.** The provider's build, packed content and packages match `develop`, and
    the existing engines, convolutions included, behave as before.
    - **Gate:** with the flag off, the packed content and packages match `develop`, and hipDNN's convolution test
      bundles give the same results as on `develop`.
+   - **State:** pending.
 3. **TheRock multi-arch dry run, jitkc off.** TheRock's multi-arch CI builds the branch.
    - **Gate:** the dry run is green and its packages match `develop`.
+   - **State:** to be confirmed at the tip.
 4. **CI.** The Linux superbuild lane builds jitkc and runs its `nogpu` tests and the AOT verify checks (slow
    tests nightly). The Windows lane builds with jitkc off and guards that build.
    - **Gate:** both lanes are green on the landing PR.
-5. **GPU validation on gfx950, gfx942 and gfx1151.** Not yet run at the branch tip.
+   - **State:** to be confirmed at the tip.
+5. **GPU validation on gfx950, gfx942 and gfx1151.**
    - **Gate:** on each GPU, jitkc's `gpu` tests and the jitkc integration lanes pass; each engine runs its AOT
      object for an unfused graph and compiles JIT for a fused graph or an uncatalogued knob vector, both
      matching the reference.
+   - **State:** to be confirmed at the tip.
 6. **The kernel language.** Done: kernel code is jkl, run by jitkc's own interpreter (`src/jkl`), with no
    third-party language runtime ([jkl.md](../../kb/language/jkl.md)).
 7. **Device `while_`, `break_` and `continue_`.** Loops with a data-dependent end and early exits (persistent and
@@ -49,6 +63,7 @@ is under [Before default on](#before-default-on).
    - **Gate:** existing kernels keep identical code objects; the new tests (uniform and divergent conditions,
      nesting, carried values, zero-trip loops, one decline per misuse) pass, and the GPU tests pass on gfx950,
      gfx942 and gfx1151.
+   - **State:** done.
 8. **Windows guardrails.** jitkc's output does not depend on the OS, and what breaks Windows fails on Linux too.
    - One portability check over all of jitkc's C and C++ and std's jkl (`jitkc_portable`): compiler extensions,
      platform code outside the platform layer, the environment, locale, paths, C runtime text for doubles and
@@ -58,19 +73,26 @@ is under [Before default on](#before-default-on).
    - The worker's failure exit is 70, so a crash is classified the same on Linux and Windows.
    - **Gate:** `jitkc_portable`, `jitkc_float_text` and the jkl semantics pass; compile, enumerate and
      `jitkc hipdnn` output on Linux is byte-identical to the previous tip; jitkc's `nogpu` tests pass on Windows.
+   - **State:** done.
 9. **Conv trial port (input to the MVP).** Before the MVP lands, the new convolutions are ported on a branch off
    this one, as a test that jitkc provides everything those kernels need. Findings feed fixes into the MVP
    branch.
    - **Gate:** the trial found no missing core functionality, or each gap is fixed on the MVP branch or
      scheduled.
+   - **State:** done in substance. Every gap the trial found is fixed on this branch, among them the launch and
+     integer-parameter range checks, the convolution operations for `jitkc-tools run`, the emulator test tooling
+     and KB pitfalls 43 and 44.
 10. **Licensing, README and docs.** `THIRD_PARTY_LICENSES.md` covers every derived file (today only
     `src/jkl/sort_lua_derived.cpp`, from Lua's `ltablib.c`, MIT); the README, the docs and the
     [reviewer guide](../reviewer-guide.md) match the landing tip.
     - **Gate:** the licence review and the doc review are signed off.
+    - **State:** in review.
 11. **Deep review.** The landing branch goes through `hipdnn-deep-review` rounds.
     - **Gate:** no blocking or important finding is open.
+    - **State:** pending.
 12. **The landing PR,** as one body of work.
     - **Gate:** items 1 to 11 are closed, the branch is merged with `develop`, and the PR is reviewed and merged.
+    - **State:** pending.
 
 ## Before default on
 

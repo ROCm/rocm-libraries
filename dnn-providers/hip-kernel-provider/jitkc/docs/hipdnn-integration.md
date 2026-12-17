@@ -113,8 +113,8 @@ With them the provider launches the prebuilt object without starting `jitkc-work
 artifact's symbol and target match the UKD and the device and that its argument layout matches the object's. A
 fused graph compiles the artifact's knob vector from `jitkc_descriptor` at plan build, as JIT does. Knob vectors
 the build does not compile (`--aot-select defaults`) ship as `jitkc` UKDs in `<kernel>.kdp.json`, beside the
-bundle. Catalogs too large to carry the metadata in every UKD (`flydsl_sdpa_cdna`) use `--no-artifact-fields` and
-load their objects through the prebuilt engine's own path.
+bundle. A catalog too large to carry the metadata in every UKD can use `--no-artifact-fields`; its objects then
+load through a pack's own prebuilt path.
 
 **Drift checks.** `--verify` checks the output against the descriptor and the manifest's object digests at build
 time, and `jitkc_aot_verify_<NAME>` repeats the check as a CTest, so an object changed after the build fails it.
@@ -132,24 +132,11 @@ The provider serves these jitkc engines when jitkc is enabled:
 | Engine | Kernel | Fusion |
 |---|---|---|
 | RMSNorm (`jitkc:rmsnorm`) | `rmsnorm` | One pointwise operation applied to the output |
-| Scaled dot-product attention forward, CDNA prefill (`jitkc:flydsl_sdpa_cdna`) | `flydsl_sdpa_cdna` | None |
 | Convolution forward, implicit GEMM (`jitkc:conv_fwd_igemm_wmma`) | `conv_fwd_igemm_wmma` | Pointwise epilogue chains: the arithmetic, min/max and activation modes, with scalar, per-channel or full-tensor operands |
 | Convolution forward, depthwise (`jitkc:conv_fwd_dw_rowtile`) | `conv_fwd_dw_rowtile` | Pointwise epilogue chains, as above |
 
 Each engine declines graphs outside its kernel's scope (for example, a data type or layout it does not serve)
 and logs the reason.
-
-`jitkc:flydsl_sdpa_cdna` is a drop-in for the provider's prebuilt FlyDSL CDNA engine
-(`hipkernel:flydsl_sdpa_cdna`): the same kernel symbol, argument list, launch and metadata fields, and the same
-variants (FlyDSL's own instance set per target), plus jitkc's own variants (`jitkc_*`). Its KMD also carries
-jitkc's tuning knobs (`k_pipe`, `path`, ...), which the shared kernel matcher and score do not read: they give each
-variant a metadata tuple of its own, and a `jitkc` UKD's metadata is its whole knob vector. Its descriptor names
-that engine's native symbols, so both engines share one graph matcher, kernel matcher, score and dispatch; the
-dispatch compiles a `jitkc` UKD at plan build and loads a prebuilt one from its kernel pack. That pack is compiled
-only when the provider builds its FlyDSL engines, so `jitkc:flydsl_sdpa_cdna` needs those too. The two are
-separate engines with their own ids, so autotune and the heuristics choose between them. A graph that needs one of
-FlyDSL's prebuilt helper kernels (head-dim padding, the dropout RNG dump) is declined by the jitkc engine, whose
-descriptor tree has none.
 
 ## How applicability works today
 

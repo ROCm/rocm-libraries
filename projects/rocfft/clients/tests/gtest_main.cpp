@@ -268,8 +268,10 @@ void precompile_test_kernels(const std::string& precompile_file)
 
                     params_forward.free();
 
-                    // some adhoc tokens might be inverse already
-                    if(params_forward.is_forward())
+                    // some adhoc tokens might be inverse already; transforms with fields
+                    // don't run a round-trip inverse (yet)
+                    if(params_forward.is_forward() && params_forward.ifields.empty()
+                       && params_forward.ofields.empty())
                     {
                         rocfft_params params_inverse;
                         params_inverse.inverse_from_forward(params_forward);

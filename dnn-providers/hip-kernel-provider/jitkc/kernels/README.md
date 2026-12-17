@@ -10,7 +10,6 @@ package only, and would eventually move out to the libraries that ship its kerne
 
 | Family | Algorithms |
 |---|---|
-| `attention/` | `fwd_prefill_flydsl/` (derived from FlyDSL's CDNA generic prefill) |
 | `conv/` | `direct/`, `grouped/`, `zring/` (more convolution kernels are ports, in `../ported/hipdnn/`) |
 | `norm/` | `rmsnorm/` |
 
@@ -36,6 +35,4 @@ ctest --test-dir build-kernels -L '^gpu$'
 The tests: each family's `tests/test_<name>.cpp` against a CPU reference, resource budgets and the codegen change
 report (`golden.py`), cross-process determinism (`check_determinism.py`), a dry run of every kernel and `jitkc-tools run`
 against the reference for one kernel per family (`run_cases.py`, `tests/run_cases.json`), the tree's layout and
-notes (`check_kernel_tree.py`), and `flydsl_sdpa_cdna`'s operation binding against the packing of the hip kernel
-provider's engine (`attention/tests/check_flydsl_sdpa_cdna_binding.py`). `tools/bench_vs_torch.py` times a convolution
-kernel against PyTorch.
+notes (`check_kernel_tree.py`). `tools/bench_vs_torch.py` times a convolution kernel against PyTorch.

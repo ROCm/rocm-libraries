@@ -41,7 +41,7 @@ key. A kernel's test policy (its own tolerance rows and resource budgets) lives 
 | `align` | pointer alignment promise in bytes; lets wide loads be emitted without a runtime check |
 | `facts` | boolean expressions over integer params and knobs (e.g. `"n >= 1"`, `"P == (H + 2*pad - dil*(R-1) - 1)/stride + 1"`). The host checks them before launch (`jitkcArtifactCheckArgs`); codegen does not use them today. |
 | `doc` | free text: layout, packing, units. Write it; agents read it. |
-| `fields` | with `"type": "struct"`: a by-value C-layout struct kernarg (natural alignment) of scalar fields `[{name, type, doc}]`. Each field is a named value in kernel code and expressions and is set through `jitkcArgs_t` by its field name (e.g. FlyDSL's `{i32 M, i32 N, i64 stride}` tensor descriptors). |
+| `fields` | with `"type": "struct"`: a by-value C-layout struct kernarg (natural alignment) of scalar fields `[{name, type, doc}]`. Each field is a named value in kernel code and expressions and is set through `jitkcArgs_t` by its field name (e.g. a `{i32 M, i32 N, i64 stride}` tensor descriptor). |
 | `tensor` | pointer params only: `{"dims": [...], "strides": [...]}`, expressions over params, knobs, lets and target facts, in the bound operation's logical axis order (a channels-last conv input: dims `[N, C, H, W]`, strides `[H*W*C, 1, W*C, C]`). `strides` omitted: packed row-major. Dims and strides counts must match. |
 | `host_only` | `true`: a launch value (e.g. a grid's batch count) usable in `launch`/applicability/facts and set through `jitkcArgs_t`, but not a kernel argument and not visible to the kernel code. |
 
@@ -164,7 +164,7 @@ Semantics and the request format: fusion.md.
 ## `catalog`
 
 `"catalog": "<file>.catalog.json"` (beside the descriptor): `{"archs": {arch: [{"name", "priority", "knobs"}]}}`, the exact
-variant list per arch (e.g. a FlyDSL instance table). `jitkc hipdnn` emits these UKDs (names and priorities kept) instead of the
+variant list per arch (e.g. another library's instance table). `jitkc hipdnn` emits these UKDs (names and priorities kept) instead of the
 Cartesian product; a catalog variant that fails the constraints is an error.
 
 ## `hipdnn`
@@ -187,7 +187,7 @@ provider compiles that vector instead of the metadata; the metadata may then hol
 another producer's variant fields. AOT (`hsaco`) UKDs never carry `knobs`. The symbols name native escape-hatch
 functions in the provider until declarative graph matching exists.
 `engine` defaults to `jitkc:<name>`. One descriptor is one kernel and every code object holds one kernel: an
-operation with several launches (FlyDSL's decode + merge, RMSNorm-bwd partial + reduce) has one descriptor per launch,
+operation with several launches (split-KV decode + merge, RMSNorm-bwd partial + reduce) has one descriptor per launch,
 and the consumer ships one code object per kernel; `auxiliaries` ships the other launches' descriptors with the engine.
 
 ## Artifact metadata (`<out>.json`, schema `jitkc.artifact/v0`)

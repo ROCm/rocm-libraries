@@ -89,7 +89,7 @@ multiplied by `sqrt(n / n_ref)`: the random-walk growth of f32 accumulation erro
 ## ErrorBudget: comparing against a pinned object
 
 Comparing a kernel with **another variant or an earlier code object** (`jitkc-tools run --check variant:… /
-artifact:…`; the FlyDSL tests' "matches the shipped object") is a differential check. That check is a
+artifact:…`; a port's "matches the shipped object") is a differential check. That check is a
 **pseudo-oracle**: two objects can agree on a wrong answer.
 
 It certifies the tolerance `T` against the truth only through an error budget, derived from rocKE's ErrorBudget

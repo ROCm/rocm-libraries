@@ -106,7 +106,7 @@ struct ParamDecl
     {
         return !fields.empty();
     }
-    // A launch value that is not a kernel argument (e.g. FlyDSL's batch_size, used only by the
+    // A launch value that is not a kernel argument (e.g. a batch size used only by the
     // grid): usable in launch/applicability/facts expressions and set through jitkcArgs_t like a
     // param, but absent from the kernel signature and invisible to the kernel code.
     bool hostOnly = false;

@@ -25,9 +25,9 @@ target_sources(hip_kernel_provider_impl PRIVATE
     # bundle also sits in descriptor-packaging/examples/descriptors, where the superbuild CI
     # lane points the production source root. Gfx950AttentionDense, Gfx950AttentionUnified2D,
     # Gfx950AttentionUnified3D, Gfx942AttentionUnified2D, Gfx942AttentionDense,
-    # Gfx950ConvFwdAot, Gfx950ConvDgradAot and Gfx1250ConvDgradAot ship from descriptors/; the
-    # two dense attention engines share AttentionDenseNative.cpp, the two dgrad engines
-    # ConvDgradAotNative.cpp.
+    # Gfx950ConvFwdAot, Gfx950ConvDgradAot, Gfx1250ConvDgradAot and AttentionGeneralBwd ship
+    # from descriptors/; the two dense attention engines share AttentionDenseNative.cpp, the
+    # two dgrad engines ConvDgradAotNative.cpp.
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/PointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/BatchnormInferencePointwiseNative.cpp
@@ -35,6 +35,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/AttentionDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionUnified3dNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/AttentionGeneralBwdNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionUnified2DNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionUnified3DNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionUnified2DNative.cpp
@@ -44,6 +45,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDgradAotNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanCodec.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseV2Native.cpp
 )
 
 # serialization/ingestor_plan_generated.h is committed, and the build compiles against it.
@@ -251,6 +253,7 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaRdnaNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaRdnaDecodeNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaAiwNative.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaDualwaveNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaDecodeNative.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaDropoutMaskNative.cpp
@@ -259,17 +262,6 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaBwdSplitNative.cpp
     )
     target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_FLYDSL=1)
-endif()
-
-# The FlyDSL CDNA SDPA pack serves hipkernel:flydsl_sdpa_cdna (FlyDSL's objects) and
-# jitkc:flydsl_sdpa_cdna (jitkc's port, same symbols and dispatch), so it is compiled when
-# either engine is. HIPDNN_ENGINE_FLYDSL implies HIPDNN_PACK_FLYDSL_SDPA_CDNA, so the other
-# FlyDSL packs, which include its headers, still compile.
-if(HIPKERNELPROVIDER_FLYDSL_ACTIVE OR HIPKERNELPROVIDER_ENABLE_JITKC)
-    target_sources(hip_kernel_provider_impl PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/packs/FlydslSdpaCdnaNative.cpp
-    )
-    target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_PACK_FLYDSL_SDPA_CDNA=1)
 endif()
 
 # The HIP MLOps operations (ALMIOPEN-3066), one engine per primary operation: their pack

@@ -4,7 +4,7 @@
 #pragma once
 
 // Redundant with the CMake gate on purpose; see FlydslSdpaCdnaNative.cpp.
-#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_PACK_FLYDSL_SDPA_CDNA)
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
 
 #include <algorithm>
 #include <array>
@@ -49,8 +49,6 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaVarlen.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
-
-#include "engines/kernel_ingestor_engine/PrebuiltOrJitKernelCode.hpp"
 
 /**
  * @file FlydslSdpaCdnaCommon.hpp
@@ -107,6 +105,7 @@ inline constexpr std::string_view V_MASK_FIELD = "v_mask";
 inline constexpr int V_MASK_WIDTH_SHIFT = 16;
 inline constexpr std::string_view CAUSAL_FIELD = "causal";
 inline constexpr std::string_view BLOCK_M_FIELD = "block_m";
+inline constexpr std::string_view BLOCK_N_FIELD = "block_n";
 /// 0 for an object that serves any key length; otherwise the multiple the key length must
 /// be, because the object skips the KV tail mask.
 inline constexpr std::string_view KV_ALIGN_FIELD = "kv_align";
@@ -124,8 +123,9 @@ inline constexpr std::string_view PREFER_MIN_FIELD = "prefer_min";
 inline constexpr std::string_view PREFER_MAX_FIELD = "prefer_max";
 inline constexpr std::string_view PREFER_ROWS = "rows";
 inline constexpr std::string_view PREFER_SEQ_Q = "seq_q";
-/// Added to a preferred object's priority: more than any gap between priorities, so a
-/// preferred object outranks every one that is not.
+/// Added to a preferred object's priority within its head-dim tier; bucket objects
+/// (qk_mask != 0) carry a width-band penalty strictly larger than PREFERRED_BONUS so
+/// preferred tiles never cross into a narrower or exact tier.
 inline constexpr double PREFERRED_BONUS = 1000.0;
 
 inline constexpr std::string_view Q_TOKEN = "flydsl_sdpa_cdna.q.uid";
@@ -177,17 +177,16 @@ inline constexpr int32_t SINK_QUERY_DTYPE = 1;
 inline constexpr int32_t SINK_FLOAT = 2;
 /// 1 for an object built to add an attention sink's logit to its softmax (modification 19).
 inline constexpr std::string_view HAS_SINK_FIELD = "has_sink";
-/// The uids of the per-batch query and key lengths under padding, or NO_SEQ_LEN for a dense
-/// graph (vendored-kernel modification 32).
-inline constexpr std::string_view SEQ_LEN_Q_TOKEN = "flydsl_sdpa_cdna.seq_len_q.uid";
-inline constexpr std::string_view SEQ_LEN_KV_TOKEN = "flydsl_sdpa_cdna.seq_len_kv.uid";
 /// 1 when the mask's diagonal is bottom-right aligned, which under padding moves with each
 /// batch's own lengths (modification 32); 0 for top-left or no mask.
 inline constexpr std::string_view DIAG_BOTTOM_RIGHT_TOKEN = "flydsl_sdpa_cdna.diag_bottom_right";
-/// The uids of the ragged-offset tables packed (THD) Q/O and K/V go through, or NO_SEQ_LEN
-/// for unpacked operands (FlydslSdpaVarlen.hpp servablePackedVarlen; modification 34).
-inline constexpr std::string_view RAGGED_OFFSET_Q_TOKEN = "flydsl_sdpa_cdna.ragged_offset_q.uid";
-inline constexpr std::string_view RAGGED_OFFSET_KV_TOKEN = "flydsl_sdpa_cdna.ragged_offset_kv.uid";
+/// Bound-token names for SdpaVarlen (padding lengths, ragged offset tables, multipliers, and
+/// cumulative flags; FlydslSdpaVarlen.hpp).
+inline const SdpaVarlenTokens& cdnaVarlenTokens()
+{
+    static const SdpaVarlenTokens s_tokens{"flydsl_sdpa_cdna."};
+    return s_tokens;
+}
 
 /// The generic kernel's `varlen_flags` bits (modification 32): per-batch lengths are passed,
 /// and a padded query row is stored as O = 0, LSE = -inf (hipDNN's reference contract);
@@ -201,6 +200,8 @@ inline constexpr int32_t VARLEN_PADDED = 1;
 inline constexpr int32_t VARLEN_BOTTOM_RIGHT = 2;
 inline constexpr int32_t VARLEN_PACKED = 4;
 inline constexpr int32_t VARLEN_QUERY_FROM_TABLE = 8;
+inline constexpr int32_t VARLEN_CU_SEQ_Q = 16;
+inline constexpr int32_t VARLEN_CU_SEQ_KV = 32;
 /// Dropout (vendored-kernel modification 33): the probability's f32 bits (0 for none), and
 /// the uids of the Philox seed and offset tensors, or NO_DROPOUT_TENSOR.
 inline constexpr std::string_view DROPOUT_P_TOKEN = "flydsl_sdpa_cdna.dropout_p";
@@ -217,10 +218,15 @@ inline constexpr std::string_view HAS_DROPOUT_FIELD = "has_dropout";
 /// modification 43), the generic kernel two per row.
 inline constexpr int64_t DUALWAVE_THREADS_PER_ROW = 2;
 inline constexpr int64_t GENERIC_THREADS_PER_ROW = 2;
-/// The dual-wave kernel's row tile is a function of the head dim: 128 rows at 256, 256 below.
-constexpr int64_t dualwaveBlockM(int64_t headDim)
+/// The dual-wave kernel's row tile: 128 or 256 rows for headDim <= 128, and 128 rows for
+/// headDim == 192 or 256.
+constexpr bool dualwaveBlockMValid(int64_t headDim, int64_t blockM)
 {
-    return headDim == 256 ? 128 : 256;
+    if(headDim == 192 || headDim == 256)
+    {
+        return blockM == 128;
+    }
+    return blockM == 256 || (headDim <= 128 && blockM == 128);
 }
 
 /// 1 for a generic object built to split the keys across workgroups (vendored-kernel
@@ -234,12 +240,11 @@ inline constexpr std::string_view PACK_GQA_FIELD = "pack_gqa";
 inline constexpr std::string_view DV_SPLIT_FIELD = "dv_split";
 /// The split count: enough workgroups to fill the device -- SPLIT_WORKGROUPS_PER_UNIT per
 /// reported compute unit -- but no split shorter than SPLIT_MIN_TILES key tiles of
-/// SPLIT_TILE keys, and at most SPLIT_MAX. Deterministic in the problem and the device,
-/// so workspaceBytes and prepare agree.
+/// SPLIT_TILE keys, capped by candidateSplits(). Deterministic in the problem and the
+/// device, so workspaceBytes and prepare agree.
 inline constexpr int64_t SPLIT_WORKGROUPS_PER_UNIT = 2;
 inline constexpr int64_t SPLIT_TILE = 64;
 inline constexpr int64_t SPLIT_MIN_TILES = 4;
-inline constexpr int64_t SPLIT_MAX = 64;
 inline constexpr int64_t SPLIT_FALLBACK_COMPUTE_UNITS = 256;
 /// Threads per merge workgroup, one (batch, head, query) row each.
 inline constexpr int64_t MERGE_THREADS = 64;
@@ -549,7 +554,8 @@ inline std::optional<StridedBiasView> stridedBiasView(const data_objects::Tensor
     }
     StridedBiasView view{BiasStrides{stride[0], stride[1], stride[2], stride[3], f32, false},
                          std::nullopt};
-    const auto lastRow = checkedProduct({problem.seqLenQ - 1, stride[2]});
+    const int64_t tileRows = std::min<int64_t>(problem.seqLenQ, 256);
+    const auto lastRow = checkedProduct({tileRows - 1, stride[2]});
     const auto lastKey = checkedProduct({problem.seqLenKv - 1, stride[3]});
     if(lastRow.has_value() && lastKey.has_value())
     {
@@ -592,6 +598,7 @@ inline std::optional<BiasStrides> servableStridedBias(const data_objects::Tensor
 inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
                                const SdpaProblem& problem)
 {
+    const int64_t elementBytes = cdnaElementBytes(problem.dataType);
     const auto* dims = bias.dims();
     const auto* strides = bias.strides();
     if(dims == nullptr || strides == nullptr || dims->empty() || dims->size() > SDPA_RANK
@@ -599,12 +606,6 @@ inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
        || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&bias)
        || bias.ragged_offset_tensor_uid().has_value()
        || !declaresAlignment(bias, VECTOR_ELEMENTS * BYTES_PER_ELEMENT))
-    {
-        return false;
-    }
-    // The vectorized objects read 2-byte elements (vendored-kernel modification 12); an f32
-    // graph's bias runs on the strided objects (modification 31), which read f32.
-    if(problem.dataType == data_objects::DataType::FLOAT)
     {
         return false;
     }
@@ -634,9 +635,10 @@ inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
     {
         return false;
     }
+    const int64_t strideElements = (elementBytes == 4) ? int64_t{4} : VECTOR_ELEMENTS;
     for(size_t axis = 0; axis < 3; ++axis)
     {
-        if(stride[axis] < 0 || stride[axis] % VECTOR_ELEMENTS != 0 || stride[axis] > INT32_LIMIT)
+        if(stride[axis] < 0 || stride[axis] % strideElements != 0 || stride[axis] > INT32_LIMIT)
         {
             return false;
         }
@@ -649,8 +651,9 @@ inline bool servableVectorBias(const data_objects::TensorAttributes& bias,
     {
         return false;
     }
-    const auto span = checkedProduct({problem.seqLenQ - 1, stride[2]});
-    return span.has_value() && (*span + problem.seqLenKv) * BYTES_PER_ELEMENT <= INT32_LIMIT;
+    const int64_t tileRows = std::min<int64_t>(problem.seqLenQ, 256);
+    const auto span = checkedProduct({tileRows - 1, stride[2]});
+    return span.has_value() && (*span + problem.seqLenKv) * elementBytes <= INT32_LIMIT;
 }
 
 /**
@@ -691,10 +694,31 @@ inline std::string describeBiasDecline(const data_objects::TensorAttributes* bia
     const auto view = stridedBiasView(*bias, problem);
     if(view.has_value() && (!view->viewBytes.has_value() || *view->viewBytes > INT32_LIMIT))
     {
-        return operand + ": one (batch, head) view spans "
+        return operand + ": one query-tile view spans "
                + (view->viewBytes.has_value() ? std::to_string(*view->viewBytes) + " bytes"
                                               : std::string("more than 2^63 bytes"))
                + ", past the 32-bit limit of " + std::to_string(INT32_LIMIT) + " bytes";
+    }
+    if(bias->dims() != nullptr && bias->strides() != nullptr
+       && bias->dims()->size() == bias->strides()->size() && !bias->dims()->empty()
+       && bias->dims()->size() <= SDPA_RANK)
+    {
+        const auto rank = static_cast<int64_t>(bias->dims()->size());
+        for(int64_t axis = 0; axis < 2; ++axis)
+        {
+            const int64_t declared = axis - (SDPA_RANK - rank);
+            if(declared >= 0
+               && bias->dims()->Get(static_cast<flatbuffers::uoffset_t>(declared)) > 1)
+            {
+                const int64_t stride
+                    = bias->strides()->Get(static_cast<flatbuffers::uoffset_t>(declared));
+                if(stride > INT32_LIMIT)
+                {
+                    return operand + ": batch or head stride " + std::to_string(stride)
+                           + " exceeds the 32-bit limit of " + std::to_string(INT32_LIMIT);
+                }
+            }
+        }
     }
     return operand + " is not one the kernels read (dtype, alignment, strides, or extents)";
 }
@@ -709,10 +733,8 @@ inline std::string describeBiasDecline(const data_objects::TensorAttributes* bia
  */
 inline bool servableVectorZeroBias(const SdpaProblem& problem)
 {
-    // The vectorized objects read 2-byte elements; an f32 graph's bias objects are the strided
-    // ones (servableVectorBias).
-    return problem.dataType != data_objects::DataType::FLOAT && problem.seqLenKv % 4 == 0
-           && problem.seqLenKv * BYTES_PER_ELEMENT <= INT32_LIMIT;
+    return problem.seqLenKv % 4 == 0
+           && problem.seqLenKv * cdnaElementBytes(problem.dataType) <= INT32_LIMIT;
 }
 
 /// The zero bias's strides as the kernels take them: 0 on every axis, in the query's dtype,
@@ -980,18 +1002,17 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     // lengths, sequence b is its length's tokens from its table entry, wherever the table's next
     // entry lies (vendored-kernel modification 47): the kernel clamps the length to the launch's,
     // writes no token outside the sequence, and reads no key past its length.
-    // Cumulative lengths (cu_seq_len_*) are a different form from the per-batch lengths the
-    // varlen helpers read; the kernels do not implement them.
-    if(attributes.cu_seq_len_q_tensor_uid().has_value()
-       || attributes.cu_seq_len_kv_tensor_uid().has_value())
-    {
-        return std::nullopt;
-    }
     const auto varlen = hasRaggedOperand(context, attributes)
                             ? servablePackedVarlenWithLengths(context, attributes, problem.batch)
                             : servableVarlenAsReferenceReads(context, attributes, problem.batch);
     const auto dropout = servableDropout(context, attributes);
     if(!varlen.has_value() || !dropout.has_value())
+    {
+        return std::nullopt;
+    }
+    if(varlen->packed()
+       && (varlen->mulQ > INT32_LIMIT || varlen->mulK > INT32_LIMIT || varlen->mulV > INT32_LIMIT
+           || varlen->mulO > INT32_LIMIT || varlen->mulStats > INT32_LIMIT))
     {
         return std::nullopt;
     }
@@ -1081,12 +1102,12 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
             = stats == nullptr
                   ? std::nullopt
                   : servableStatsStrides(*stats, problem.batch, problem.numHeads, problem.seqLenQ);
-        // Under packed operands the LSE is packed through Q's own table, one row per query
-        // token in token-major [T, H] or head-major (H, T) order (a dense one would need each
-        // sequence's batch base, which a packed launch does not index); otherwise it is dense.
+        // Under packed operands the LSE uses its own RowOffLse table and multiplier (lse_off_mul),
+        // one row per query token in token-major [T, H] or head-major (H, T) order; otherwise it
+        // is dense.
         const bool lseLayoutServed
             = stats != nullptr
-              && (varlen->packed() ? isPackedStatsThrough(*stats, varlen->raggedOffsetQ)
+              && (varlen->packed() ? isPackedStatsThrough(*stats, varlen->raggedOffsetStats)
                                    : !stats->ragged_offset_tensor_uid().has_value());
         if(!lseStrides.has_value() || !lseLayoutServed || !declaresAlignment(*stats, sizeof(float))
            || !elementsDoNotOverlap(*stats, isRaggedTensor(*stats))
@@ -1213,11 +1234,8 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     bound[std::string(SINK_FLOAT_TOKEN)] = sinkFloat ? 1 : 0;
     bound[std::string(SCALE_SOURCE_TOKEN)] = static_cast<int64_t>(scaleSource);
     bound[std::string(SCALE_TOKEN)] = scaleToken;
-    bound[std::string(SEQ_LEN_Q_TOKEN)] = varlen->seqLenQ;
-    bound[std::string(SEQ_LEN_KV_TOKEN)] = varlen->seqLenKv;
     bound[std::string(DIAG_BOTTOM_RIGHT_TOKEN)] = mask->bottomRight ? 1 : 0;
-    bound[std::string(RAGGED_OFFSET_Q_TOKEN)] = varlen->raggedOffsetQ;
-    bound[std::string(RAGGED_OFFSET_KV_TOKEN)] = varlen->raggedOffsetKv;
+    bindVarlenTokens(bound, cdnaVarlenTokens(), *varlen);
     int32_t probabilityBits = 0;
     static_assert(sizeof(probabilityBits) == sizeof(dropout->probability),
                   "float must be 32-bit to round-trip");
@@ -1230,7 +1248,7 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
 }
 
 /// The bindings a match established, re-read for dispatch.
-struct FlydslSdpaCdnaBinding
+struct FlydslSdpaCdnaBinding : SdpaVarlen
 {
     int64_t q = 0;
     int64_t k = 0;
@@ -1249,20 +1267,11 @@ struct FlydslSdpaCdnaBinding
     bool sinkFloat = false;
     ScaleSource scaleSource = ScaleSource::VALUE;
     int64_t scale = 0;
-    int64_t seqLenQ = NO_SEQ_LEN;
-    int64_t seqLenKv = NO_SEQ_LEN;
     int64_t bottomRight = 0;
-    int64_t raggedOffsetQ = NO_SEQ_LEN;
-    int64_t raggedOffsetKv = NO_SEQ_LEN;
     float dropoutProbability = 0.0F;
     int64_t dropoutSeed = NO_DROPOUT_TENSOR;
     int64_t dropoutOffset = NO_DROPOUT_TENSOR;
     int64_t rngDump = NO_RNG_DUMP;
-
-    bool padded() const
-    {
-        return seqLenQ != NO_SEQ_LEN;
-    }
 
     /// The kernel's sink_on argument: the sink's dtype, or SINK_OFF for a graph without one.
     int32_t sinkOn() const
@@ -1272,12 +1281,6 @@ struct FlydslSdpaCdnaBinding
             return SINK_OFF;
         }
         return sinkFloat ? SINK_FLOAT : SINK_QUERY_DTYPE;
-    }
-
-    /// Whether the graph packs its sequences (THD, through ragged-offset tables).
-    bool packed() const
-    {
-        return raggedOffsetQ != NO_SEQ_LEN;
     }
 
     /// Whether any probability is dropped: a probability of 0 runs the plain objects.
@@ -1317,11 +1320,8 @@ inline FlydslSdpaCdnaBinding flydslSdpaCdnaBinding(const BoundTokens& bound)
     binding.sinkFloat = read(SINK_FLOAT_TOKEN) != 0;
     binding.scaleSource = static_cast<ScaleSource>(read(SCALE_SOURCE_TOKEN));
     binding.scale = read(SCALE_TOKEN);
-    binding.seqLenQ = read(SEQ_LEN_Q_TOKEN);
-    binding.seqLenKv = read(SEQ_LEN_KV_TOKEN);
     binding.bottomRight = read(DIAG_BOTTOM_RIGHT_TOKEN);
-    binding.raggedOffsetQ = read(RAGGED_OFFSET_Q_TOKEN);
-    binding.raggedOffsetKv = read(RAGGED_OFFSET_KV_TOKEN);
+    static_cast<SdpaVarlen&>(binding) = readVarlenBinding(cdnaVarlenTokens(), read);
     const auto probabilityBits = static_cast<int32_t>(read(DROPOUT_P_TOKEN));
     std::memcpy(&binding.dropoutProbability, &probabilityBits, sizeof(probabilityBits));
     binding.dropoutSeed = read(DROPOUT_SEED_TOKEN);
@@ -1341,9 +1341,7 @@ inline std::optional<int64_t>
     };
     static constexpr std::array<Constant, 3> GENERIC_CONSTANTS{
         {{"any_diagonal", 1}, {"split_kv", 0}, {"pack_gqa", 0}}};
-    static constexpr std::array<Constant, 9> DUALWAVE_CONSTANTS{{{"kv_align", 0},
-                                                                 {"qk_mask", 0},
-                                                                 {"has_sink", 0},
+    static constexpr std::array<Constant, 7> DUALWAVE_CONSTANTS{{{"kv_align", 0},
                                                                  {"dv_split", 1},
                                                                  {"split_kv", 0},
                                                                  {"pack_gqa", 0},
@@ -1396,6 +1394,8 @@ struct CdnaTile
     int64_t dvSplit = 1;
     /// O's columns per slice when dvSplit > 1: the object's V head dim over dvSplit.
     int64_t dvTile = 0;
+    /// Explicit workgroup thread count when it differs from blockM * THREADS_PER_ROW (0 = default).
+    int64_t blockThreads = 0;
 };
 
 inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, CdnaFamily family)
@@ -1410,7 +1410,7 @@ inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, Cdn
         // Its wave count follows the row tile, and the tile the head dim: an object whose
         // two disagree would launch the wrong workgroup.
         const auto headDim = integerMetadata(kernel, HEAD_DIM_FIELD);
-        if(!headDim.has_value() || *blockM != dualwaveBlockM(*headDim))
+        if(!headDim.has_value() || !dualwaveBlockMValid(*headDim, *blockM))
         {
             return std::nullopt;
         }
@@ -1433,12 +1433,30 @@ inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, Cdn
         }
         dvTile = *headDimV / *dvSplit;
     }
-    return CdnaTile{false, *blockM, *splitKv == 1, *packGqa == 1, *dvSplit, dvTile};
+    int64_t blockThreads = 0;
+    if(*splitKv == 0 && *dvSplit == 1 && (*blockM == 32 || *blockM == 64) && *packGqa == 0
+       && integerMetadata(kernel, HEAD_DIM_FIELD).value_or(0) == 512
+       && integerMetadata(kernel, HEAD_DIM_V_FIELD).value_or(0) == 512
+       && integerMetadata(kernel, BLOCK_N_FIELD).value_or(64) == 32
+       && integerMetadata(kernel, QK_MASK_FIELD).value_or(0) == 0
+       && integerMetadata(kernel, HAS_BIAS_FIELD).value_or(0) == 0
+       && integerMetadata(kernel, HAS_SINK_FIELD).value_or(0) == 0
+       && integerMetadata(kernel, HAS_DROPOUT_FIELD).value_or(0) == 0
+       && stringMetadata(kernel, DTYPE_FIELD).value_or("") != "f32")
+    {
+        blockThreads = (*blockM / 16) * 64;
+    }
+    return CdnaTile{false, *blockM, *splitKv == 1, *packGqa == 1, *dvSplit, dvTile, blockThreads};
 }
 
-/// Work-items per workgroup: blockM rows, each served by a fixed thread count per kernel family.
+/// Work-items per workgroup: blockM rows, each served by a fixed thread count per kernel family
+/// (or explicit tile.blockThreads for 16-row/wave D=512 dv_split=1).
 inline int64_t candidateThreads(const CdnaTile& tile)
 {
+    if(tile.blockThreads > 0)
+    {
+        return tile.blockThreads;
+    }
     return tile.blockM * (tile.dualwave ? DUALWAVE_THREADS_PER_ROW : GENERIC_THREADS_PER_ROW);
 }
 
@@ -1487,22 +1505,6 @@ inline std::optional<std::array<int64_t, 3>> candidateGrid(const SdpaProblem& pr
     return std::array<int64_t, 3>{*gridX, 1, slices};
 }
 
-/// How many ways a split object divides the keys; 1 for any other object.
-inline int64_t candidateSplits(const SdpaProblem& problem, const CdnaTile& tile, int computeUnits)
-{
-    const auto grid = candidateGrid(problem, tile);
-    if(!tile.splitKv || !grid.has_value())
-    {
-        return 1;
-    }
-    const int64_t units = (computeUnits > 0 ? computeUnits : SPLIT_FALLBACK_COMPUTE_UNITS)
-                          * SPLIT_WORKGROUPS_PER_UNIT;
-    const int64_t byDevice = std::max<int64_t>(1, units / std::max<int64_t>(1, (*grid)[0]));
-    const int64_t tiles = (problem.seqLenKv + SPLIT_TILE - 1) / SPLIT_TILE;
-    const int64_t byWork = std::max<int64_t>(1, tiles / SPLIT_MIN_TILES);
-    return std::min({byDevice, byWork, SPLIT_MAX});
-}
-
 /// The split workspace: a normalized f32 partial O per (batch, query head, query
 /// position, split), then each partial's LSE; nothing when one split writes O directly.
 inline std::optional<size_t> splitWorkspaceBytes(const SdpaProblem& problem, int64_t splits)
@@ -1518,6 +1520,67 @@ inline std::optional<size_t> splitWorkspaceBytes(const SdpaProblem& problem, int
         return std::nullopt;
     }
     return static_cast<size_t>(*elements) * sizeof(float);
+}
+
+/// How many ways a split object divides the keys; 1 for any other object.
+inline int64_t candidateSplits(const SdpaProblem& problem,
+                               const CdnaTile& tile,
+                               int computeUnits,
+                               int64_t causal = 0,
+                               int64_t diagOffset = 0,
+                               int64_t windowLo = NO_WINDOW)
+{
+    const auto grid = candidateGrid(problem, tile);
+    if(!tile.splitKv || !grid.has_value())
+    {
+        return 1;
+    }
+    int64_t effectiveKvLen = problem.seqLenKv;
+    if(causal != 0 && windowLo != NO_WINDOW)
+    {
+        const int64_t maxKey = (problem.seqLenQ - 1 + diagOffset) - windowLo + 1;
+        effectiveKvLen
+            = std::clamp(std::min(problem.seqLenKv, maxKey), int64_t{1}, problem.seqLenKv);
+    }
+    if(effectiveKvLen <= 128)
+    {
+        return 1;
+    }
+    const int64_t cu = computeUnits > 0 ? computeUnits : SPLIT_FALLBACK_COMPUTE_UNITS;
+    const int64_t totalGrid = std::max<int64_t>(1, (*grid)[0]) * std::max<int64_t>(1, (*grid)[2]);
+    if(totalGrid >= 2 * cu)
+    {
+        return 1;
+    }
+    int64_t wgPerCu = 4;
+    if(effectiveKvLen < 512)
+    {
+        wgPerCu = SPLIT_WORKGROUPS_PER_UNIT;
+    }
+    else if(totalGrid <= cu && problem.seqLenQ == 1)
+    {
+        wgPerCu = 6;
+    }
+    const int64_t units = cu * wgPerCu;
+    const int64_t byDevice = std::max<int64_t>(1, units / totalGrid);
+    const int64_t tiles = (effectiveKvLen + SPLIT_TILE - 1) / SPLIT_TILE;
+    const int64_t byWork = std::max<int64_t>(1, tiles / SPLIT_MIN_TILES);
+    const int64_t splitCap = (problem.seqLenQ == 1) ? 32 : 16;
+    int64_t splits = std::min({byDevice, byWork, splitCap});
+    if(problem.seqLenQ > 1)
+    {
+        constexpr size_t MAX_CHUNKED_WORKSPACE_BYTES = size_t{32} * 1024 * 1024;
+        while(splits > 1)
+        {
+            const auto ws = splitWorkspaceBytes(problem, splits);
+            if(ws.has_value() && *ws <= MAX_CHUNKED_WORKSPACE_BYTES)
+            {
+                break;
+            }
+            --splits;
+        }
+    }
+    return splits;
 }
 
 /// The bytes from @p tensor's first element to one past its last, through @p strides, or
@@ -1649,11 +1712,22 @@ inline bool familyKernelMatches(const MatchContext& context,
     }
     // A split object carries its merge kernel by name, and its partials must fit the
     // workspace's 32-bit addressing.
+    const auto diagOffset = tryGetBoundInt(bound, DIAG_OFFSET_TOKEN);
+    const auto windowLo = tryGetBoundInt(bound, WINDOW_TOKEN);
+    const auto boundCausal = tryGetBoundInt(bound, CAUSAL_TOKEN);
+    if(!diagOffset.has_value() || !windowLo.has_value() || !boundCausal.has_value())
+    {
+        return false;
+    }
     if(tile->splitKv
        && (stringMetadata(kernel, MERGE_SYMBOL_FIELD).value_or("").empty()
-           || !splitWorkspaceBytes(
-                   problem,
-                   candidateSplits(problem, *tile, context.deviceProperties.multiProcessorCount))
+           || !splitWorkspaceBytes(problem,
+                                   candidateSplits(problem,
+                                                   *tile,
+                                                   context.deviceProperties.multiProcessorCount,
+                                                   *boundCausal,
+                                                   *diagOffset,
+                                                   *windowLo))
                    .has_value()))
     {
         return false;
@@ -1688,9 +1762,8 @@ inline bool familyKernelMatches(const MatchContext& context,
         return false;
     }
     const auto anyDiagonal = familyKnob(kernel, ANY_DIAGONAL_FIELD, family);
-    const auto diagOffset = tryGetBoundInt(bound, DIAG_OFFSET_TOKEN);
-    if(!anyDiagonal.has_value() || !diagOffset.has_value()
-       || (*anyDiagonal == 0 && *diagOffset != 0))
+    if(!anyDiagonal.has_value()
+       || (*anyDiagonal == 0 && (*diagOffset != 0 || *windowLo != NO_WINDOW)))
     {
         return false;
     }
@@ -1698,10 +1771,8 @@ inline bool familyKernelMatches(const MatchContext& context,
     // causal compare alone, so they serve only a diagonal that stays inside the keys (the
     // generic prefill objects clamp it, vendored-kernel modification 30, at any query
     // length).
-    const auto boundCausal = tryGetBoundInt(bound, CAUSAL_TOKEN);
-    if(!boundCausal.has_value()
-       || ((tile->dualwave || tile->splitKv) && *boundCausal != 0
-           && diagonalPassesTheKeys(problem, *diagOffset)))
+    if((tile->dualwave || tile->splitKv) && *boundCausal != 0
+       && diagonalPassesTheKeys(problem, *diagOffset))
     {
         return false;
     }
@@ -1710,7 +1781,8 @@ inline bool familyKernelMatches(const MatchContext& context,
     // keep the plain causal compare, so under padding they serve a bottom-right diagonal
     // only, held inside the keys above and so inside every batch's own; a top-left one
     // passes the keys of any batch with more queries than keys.
-    const auto seqLenQ = tryGetBoundInt(bound, SEQ_LEN_Q_TOKEN);
+    const auto& varlenTokens = cdnaVarlenTokens();
+    const auto seqLenQ = tryGetBoundInt(bound, varlenTokens.seqLenQ);
     const auto bottomRight = tryGetBoundInt(bound, DIAG_BOTTOM_RIGHT_TOKEN);
     if(!seqLenQ.has_value() || !bottomRight.has_value())
     {
@@ -1724,9 +1796,17 @@ inline bool familyKernelMatches(const MatchContext& context,
     // Packed (THD) sequences run on the generic prefill objects, which read the row-offset
     // tables (vendored-kernel modification 34); the dual-wave, split and packed-GQA (decode)
     // objects index every operand by batch.
-    const auto raggedOffsetQ = tryGetBoundInt(bound, RAGGED_OFFSET_Q_TOKEN);
+    const auto raggedOffsetQ = tryGetBoundInt(bound, varlenTokens.raggedOffsetQ);
     if(!raggedOffsetQ.has_value()
        || (*raggedOffsetQ != NO_SEQ_LEN && (tile->dualwave || tile->splitKv || tile->packGqa)))
+    {
+        return false;
+    }
+    const auto queryCumulative = tryGetBoundInt(bound, varlenTokens.queryCumulative);
+    const auto keyCumulative = tryGetBoundInt(bound, varlenTokens.keyCumulative);
+    if(!queryCumulative.has_value() || !keyCumulative.has_value()
+       || ((*queryCumulative != 0 || *keyCumulative != 0)
+           && (tile->dualwave || tile->splitKv || tile->packGqa)))
     {
         return false;
     }
@@ -1768,10 +1848,9 @@ inline bool familyKernelMatches(const MatchContext& context,
     {
         return false;
     }
-    // Only the generic kernel takes a window (vendored-kernel modification 11), or an LSE
+    // Dual-wave supports causal SWA on any_diagonal=1 objects, but not non-causal SWA or an LSE
     // with strides of its own (modification 20).
-    const auto windowLo = tryGetBoundInt(bound, WINDOW_TOKEN);
-    if(!windowLo.has_value() || (*windowLo != NO_WINDOW && tile->dualwave))
+    if(tile->dualwave && *windowLo != NO_WINDOW && (*boundCausal == 0 || *anyDiagonal == 0))
     {
         return false;
     }
@@ -1806,7 +1885,8 @@ inline bool familyKernelMatches(const MatchContext& context,
     // V with strides of its own at Q/K's head dim: only an object on the masked path reads
     // V through them.
     const auto vOwnStrides = tryGetBoundInt(bound, V_OWN_STRIDES_TOKEN);
-    if(!vOwnStrides.has_value() || (*vOwnStrides == 1 && *qkMask == 0 && *headDimV == *headDim))
+    if(!vOwnStrides.has_value()
+       || (*vOwnStrides == 1 && !tile->dualwave && *qkMask == 0 && *headDimV == *headDim))
     {
         return false;
     }
@@ -1834,12 +1914,6 @@ inline bool familyKernelMatches(const MatchContext& context,
         }
     }
     else if(vFollowsQk ? problem.headDimV != problem.headDim : *headDimV != problem.headDimV)
-    {
-        return false;
-    }
-    // The merge kernel and the split workspace know only the baked V width: a split object
-    // whose V follows a narrower runtime width would overrun both.
-    if(vFollowsQk && tile->splitKv && problem.headDimV != *headDimV)
     {
         return false;
     }
@@ -1928,10 +2002,11 @@ inline FlydslLayout4 bshdLayout(int64_t batch, int64_t sequence, int64_t heads, 
  * and the same seven strides (i32), then the window, the bias and its strides, V's strides,
  * the Q/K head dim, the split workspace and count, the sink and its stride and switch,
  * the LSE's batch, head and token strides, and the bias's key stride and f32 switch
- * (vendored-kernel modification 31) (i32); then RowOffQ, RowOffKv, DropoutSeed and
+ * (vendored-kernel modification 31) (i32); then RowOffQ, RowOffK, DropoutSeed and
  * DropoutOffset, the dropout offset's two by-value words and idropout_p (i32) and
  * dropout_scale (f32), appended once for the varlen and dropout changes
- * (modification 32); then v_group (i32, Hq / Hv: V's own head count, modification 42). A
+ * (modification 32); then v_group (i32, Hq / Hv: V's own head count, modification 42);
+ * then RowOffV, RowOffO, RowOffLse, and mul_q, mul_k, mul_v, mul_o, mul_lse (i32). A
  * 4-byte scalar slot is the same to the
  * signature check whichever type it holds, so each list is written as runs of tensors
  * and scalars.
@@ -1968,7 +2043,7 @@ inline std::vector<KernelArgument> signatureOf(std::initializer_list<ArgumentRun
 
 inline const std::vector<KernelArgument>& dualwaveSignature()
 {
-    static const std::vector<KernelArgument> s_signature = signatureOf({{12, true}, {22, false}});
+    static const std::vector<KernelArgument> s_signature = signatureOf({{12, true}, {28, false}});
     return s_signature;
 }
 
@@ -1986,6 +2061,8 @@ inline const std::vector<KernelArgument>& genericSignature()
                                                                         {2, false},
                                                                         {5, false},
                                                                         {4, true},
+                                                                        {5, false},
+                                                                        {3, true},
                                                                         {5, false}});
     return s_signature;
 }
@@ -2159,7 +2236,8 @@ public:
                            std::optional<DropoutMaskLaunch> dropoutMask = std::nullopt,
                            bool rawScores = true,
                            std::optional<size_t> zeroBiasAt = std::nullopt,
-                           bool vMask = false)
+                           bool vMask = false,
+                           bool splitVFollowsQk = false)
         : _code(std::move(code))
         , _binding(binding)
         , _problem(problem)
@@ -2174,6 +2252,7 @@ public:
         , _rawScores(rawScores)
         , _zeroBiasAt(zeroBiasAt)
         , _vMask(vMask)
+        , _splitVFollowsQk(splitVFollowsQk)
     {
     }
 
@@ -2252,6 +2331,10 @@ public:
     {
         return _dualwave;
     }
+    bool splitVFollowsQk() const
+    {
+        return _splitVFollowsQk;
+    }
 
     /// Set when the scale is a pass-by-value tensor, read at each launch.
     const std::optional<hipdnn_plugin_sdk::ScalarOperand>& scaleOperand() const
@@ -2274,24 +2357,8 @@ private:
     bool _rawScores = true;
     std::optional<size_t> _zeroBiasAt;
     bool _vMask = false;
+    bool _splitVFollowsQk = false;
 };
-
-/**
- * @brief A candidate's code: its prebuilt object, or, for a `jitkc` UKD (engine
- *        `jitkc:flydsl_sdpa_cdna`), jitkc's port of the generic kernel compiled for the
- *        plan's device at plan build. The port keeps FlyDSL's symbol and argument list, so the
- *        rest of this dispatch serves both alike.
- */
-inline IngestorKernelCode cdnaKernelCode(const compilation::IKernelCompiler& kernelCompiler,
-                                         const compilation::KpackKernelLoader& kpackLoader,
-                                         const MatchContext& context,
-                                         const KernelDefinition& kernel,
-                                         const compilation::KernelCompileOptions& options,
-                                         const std::vector<KernelArgument>& signature)
-{
-    return prebuiltOrJitKernelCode(
-        kernelCompiler, kpackLoader, context, kernel, options, signature);
-}
 
 /**
  * @brief The native dispatch behind this pack's UDD. Everything graph/kernel-derived
@@ -2331,7 +2398,8 @@ public:
         {
             return used;
         }
-        return zeroBiasOffset(used) + zeroBiasBytes(problem.seqLenKv);
+        return zeroBiasOffset(used)
+               + zeroBiasBytes(problem.seqLenKv, cdnaElementBytes(problem.dataType));
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -2360,16 +2428,21 @@ public:
         }
 
         const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
-        auto code = cdnaKernelCode(_kernelCompiler,
-                                   _kpackLoader,
-                                   context,
-                                   kernel,
-                                   options,
-                                   tile->dualwave ? dualwaveSignature() : genericSignature());
+        auto code
+            = buildIngestorKernelCode(_kernelCompiler,
+                                      _kpackLoader,
+                                      context,
+                                      kernel,
+                                      options,
+                                      tile->dualwave ? dualwaveSignature() : genericSignature());
         const int64_t threads = candidateThreads(*tile);
         // A split object runs one grid row per split (vendored-kernel modification 14).
-        const auto splits
-            = candidateSplits(problem, *tile, context.deviceProperties.multiProcessorCount);
+        const auto splits = candidateSplits(problem,
+                                            *tile,
+                                            context.deviceProperties.multiProcessorCount,
+                                            binding.causal,
+                                            binding.diagOffset,
+                                            binding.windowLo);
         code.setBlockSize(static_cast<unsigned int>(threads), 1, 1);
         code.setGridSize(static_cast<unsigned int>((*grid)[0]),
                          static_cast<unsigned int>((*grid)[1] * splits),
@@ -2467,6 +2540,11 @@ public:
                                               problem.numHeads,
                                               problem.seqLenQ,
                                               problem.seqLenKv);
+        const auto qkMask = familyKnob(kernel, QK_MASK_FIELD, _family);
+        const auto headDim = integerMetadata(kernel, HEAD_DIM_FIELD);
+        const auto headDimV = integerMetadata(kernel, HEAD_DIM_V_FIELD);
+        const bool splitVFollowsQk = tile->splitKv && qkMask == 1 && headDim.has_value()
+                                     && headDimV.has_value() && *headDimV == *headDim;
         return std::make_unique<PreparedFlydslSdpaCdna>(std::move(code),
                                                         binding,
                                                         problem,
@@ -2481,7 +2559,8 @@ public:
                                                         rawScores,
                                                         zeroBiasAt,
                                                         familyKnob(kernel, V_MASK_FIELD, _family)
-                                                            == 1);
+                                                            == 1,
+                                                        splitVFollowsQk);
     }
 
     void launch(const Handle& handle,
@@ -2552,7 +2631,8 @@ public:
                                  *preparedSdpa.zeroBiasAt(),
                                  problem.seqLenKv,
                                  handle.getStream(),
-                                 "flydsl_sdpa_cdna");
+                                 "flydsl_sdpa_cdna",
+                                 cdnaElementBytes(problem.dataType));
         }
         const auto& biasStrides = preparedSdpa.biasStrides();
         // Read by the strided bias objects only (vendored-kernel modification 31).
@@ -2605,7 +2685,8 @@ public:
                                              binding.seqLenQ, deviceBuffers, numDeviceBuffers)
                                              .ptr,
                                          binding.seqLenQ,
-                                         binding.raggedOffsetQ)
+                                         binding.raggedOffsetQ,
+                                         binding.queryCumulative)
                   : o;
         void* seqLensKv = binding.padded() ? hipdnn_plugin_sdk::findDeviceBuffer(
                                                  binding.seqLenKv, deviceBuffers, numDeviceBuffers)
@@ -2619,18 +2700,37 @@ public:
                                       binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers)
                                       .ptr
                                 : o;
-        void* rowOffsetsKv = binding.packed()
-                                 ? hipdnn_plugin_sdk::findDeviceBuffer(
-                                       binding.raggedOffsetKv, deviceBuffers, numDeviceBuffers)
-                                       .ptr
-                                 : o;
+        void* rowOffsetsK = binding.packed()
+                                ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                      binding.raggedOffsetK, deviceBuffers, numDeviceBuffers)
+                                      .ptr
+                                : o;
+        void* rowOffsetsV = binding.packed()
+                                ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                      binding.raggedOffsetV, deviceBuffers, numDeviceBuffers)
+                                      .ptr
+                                : o;
+        void* rowOffsetsO = binding.packed()
+                                ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                      binding.raggedOffsetO, deviceBuffers, numDeviceBuffers)
+                                      .ptr
+                                : o;
+        void* rowOffsetsLse = (binding.packed() && lseOn)
+                                  ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                        binding.raggedOffsetStats, deviceBuffers, numDeviceBuffers)
+                                        .ptr
+                                  : rowOffsetsQ;
         const bool perSequence = binding.padded() || binding.packed();
         const int32_t varlenFlags
             = (binding.padded() ? VARLEN_PADDED : 0) | (binding.packed() ? VARLEN_PACKED : 0)
               | (perSequence && binding.bottomRight != 0 ? VARLEN_BOTTOM_RIGHT : 0)
-              | (binding.packed() && queryLengthsFromOffsets(binding.seqLenQ, binding.raggedOffsetQ)
+              | (binding.packed()
+                         && queryLengthsFromOffsets(
+                             binding.seqLenQ, binding.raggedOffsetQ, binding.queryCumulative)
                      ? VARLEN_QUERY_FROM_TABLE
-                     : 0);
+                     : 0)
+              | (binding.queryCumulative ? VARLEN_CU_SEQ_Q : 0)
+              | (binding.keyCumulative ? VARLEN_CU_SEQ_KV : 0);
         // Dropout (vendored-kernel modification 33): the seed and offset1 pointers, offset2's
         // two words, the keep threshold and the scale; read only by a dropout object.
         const auto dropout = cdnaDropoutArgs(binding,
@@ -2672,7 +2772,7 @@ public:
                           qLayout, // read for its pointer only
                           o, // AlibiSlopes
                           qLayout,
-                          o, // Sink
+                          sink,
                           qLayout,
                           seqLenQ,
                           seqLenKv,
@@ -2695,7 +2795,13 @@ public:
                           i32(strides.kv.batch),
                           i32(strides.kv.head),
                           i32(biasStrides.batch),
-                          i32(biasStrides.head));
+                          i32(biasStrides.head),
+                          static_cast<int32_t>(binding.windowLo),
+                          i32(strides.v.sequence),
+                          i32(strides.v.batch),
+                          i32(strides.v.head),
+                          sinkStride,
+                          sinkOn);
             return;
         }
         kernel.launch(handle.getStream(),
@@ -2758,7 +2864,7 @@ public:
                       biasF32,
                       rowOffsetsQ,
                       qLayout, // read for its pointer only
-                      rowOffsetsKv,
+                      rowOffsetsK,
                       qLayout, // read for its pointer only
                       dropout.seed,
                       qLayout, // read for its pointer only
@@ -2768,7 +2874,18 @@ public:
                       offset2High,
                       dropout.threshold,
                       dropout.scale,
-                      vGroup);
+                      vGroup,
+                      rowOffsetsV,
+                      qLayout, // read for its pointer only
+                      rowOffsetsO,
+                      qLayout, // read for its pointer only
+                      rowOffsetsLse,
+                      qLayout, // read for its pointer only
+                      i32(binding.mulQ),
+                      i32(binding.mulK),
+                      i32(binding.mulV),
+                      i32(binding.mulO),
+                      i32(binding.mulStats));
         // The keep mask the launch above applied, on its stream after it (a dropout object is
         // never a split one).
         if(preparedSdpa.dropoutMask().has_value())
@@ -2783,6 +2900,11 @@ public:
         }
         if(splits > 1)
         {
+            const auto mergeVarlenFlags
+                = preparedSdpa.splitVFollowsQk()
+                      ? static_cast<int32_t>((static_cast<uint32_t>(problem.headDimV) << 16)
+                                             | (static_cast<uint32_t>(varlenFlags) & 0xFFFFU))
+                      : varlenFlags;
             // Changing this argument list means changing mergeSignature() with it.
             preparedSdpa.mergeForStream(handle.getStream())
                 .launch(handle.getStream(),
@@ -2812,7 +2934,7 @@ public:
                         qLayout, // read for its pointer only
                         o, // RowOffQ
                         qLayout,
-                        varlenFlags);
+                        mergeVarlenFlags);
         }
     }
 
@@ -2836,8 +2958,14 @@ private:
             return cdnaPhiloxSources(context, binding).needWorkspace() ? DROPOUT_WORKSPACE_BYTES
                                                                        : 0;
         }
-        const auto bytes = splitWorkspaceBytes(
-            problem, candidateSplits(problem, tile, context.deviceProperties.multiProcessorCount));
+        const auto bytes
+            = splitWorkspaceBytes(problem,
+                                  candidateSplits(problem,
+                                                  tile,
+                                                  context.deviceProperties.multiProcessorCount,
+                                                  binding.causal,
+                                                  binding.diagOffset,
+                                                  binding.windowLo));
         if(!bytes.has_value())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -2854,4 +2982,4 @@ private:
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa_cdna
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_PACK_FLYDSL_SDPA_CDNA
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL

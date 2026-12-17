@@ -25,7 +25,8 @@ def test_every_tdm_store_configuration_generates(config, index):
   of the group gives a TDMStoreInst solution that no other configuration gives, and every kernel generates without the
   error code of such a drop and stores D with tensor_store_from_lds. The store vector widths of a group that lists one
   MatrixInstruction per vector width are 1, 2, 4 and 8."""
-  from tensilelite.BenchmarkProblems import _generateForkedSolutions
+  from tensilelite.BenchmarkBuild import runBuildStages
+  from tensilelite.BenchmarkProblems import _candidateSolutionStages
   from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
   from tensilelite.Common.Types import DebugConfig, makeDebugConfig
   from tensilelite.create_library.run import generateKernelObjectsFromSolutions
@@ -41,7 +42,8 @@ def test_every_tdm_store_configuration_generates(config, index):
     step = process[0]
     solutions = []
     for fork in constructForkPermutations(step.forkParams, step.paramGroups):
-      forked = _generateForkedSolutions(process.problemType, step.constantParams, [fork], assembler, debugConfig, iim)
+      stages = _candidateSolutionStages(process.problemType, step.constantParams, [fork], assembler, debugConfig, iim)
+      forked = runBuildStages([stages], 1)[0].result()
       assert len(forked) == 1 and forked[0]["TDMStoreInst"], (config, index, fork)
       solutions += forked
     assert len(set(solutions)) == len(solutions), (config, index, [str(solution) for solution in solutions])

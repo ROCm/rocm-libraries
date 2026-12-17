@@ -36,9 +36,6 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
-#ifdef HIPDNN_ENGINE_JITKC
-#include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
-#endif
 #ifdef HIPDNN_ENGINE_FLYDSL
 #include "tests/engines/kernel_ingestor_engine/packs/FlydslNormDeviceTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
@@ -103,25 +100,6 @@ static std::vector<std::string> expectedEngineNames()
 #endif
     return names;
 }
-
-#ifdef HIPDNN_ENGINE_JITKC
-/// Whether this install ships jitkc:flydsl_sdpa_cdna for @p arch: the engine has a catalog for
-/// it (HKP_JITKC_CONTENT_ARCHS_FLYDSL_SDPA_CDNA, from cmake/HkpJitkcAot.cmake) and the install
-/// staged the arch's shard.
-static bool jitkcFlydslSdpaCdnaShipsFor(const std::string& arch)
-{
-    const std::string_view archs = HKP_JITKC_CONTENT_ARCHS_FLYDSL_SDPA_CDNA;
-    std::size_t start = 0;
-    bool listed = false;
-    while(start <= archs.size() && !listed)
-    {
-        const std::size_t end = std::min(archs.find(',', start), archs.size());
-        listed = archs.substr(start, end - start) == arch;
-        start = end + 1;
-    }
-    return listed && kernel_ingestor_engine::testing::shardStagedFor(arch);
-}
-#endif
 
 /// Upper bound for the fixed-size buffers below. Raise it when a configuration exposes
 /// more engines than this. FlyDSL alone adds one engine per kernel family, and the HIP MLOps
@@ -517,9 +495,11 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
 // so do the nine HIP MLOps engines on the ingestor (their UEDs' sdk_version; their graph matches
 // gate the same fields), and the ASM SDPA engine and the six FlyDSL SDPA forward engines claim
 // 1.6.0 (their forward matchers also gate cu_seq_len). The two FlyDSL SDPA backward engines
-// declare 1.7.0 in their UEDs for the backward extensions. The RDNA WMMA prefill engine
-// declares 1.4.0; its matcher gates paged K/V, ragged Q / O and their offset multipliers,
-// and every declared alignment. The gfx950 rocKE conv dgrad engine
+// declare 1.7.0 in their UEDs for the backward extensions. The general SDPA backward engine
+// claims 1.4.0 (its UED's sdk_version; its matcher reviewed against every field up to it, and a
+// backward graph never carries cu_seq_len). The RDNA WMMA prefill engine declares 1.4.0; its
+// matcher gates paged K/V, ragged Q / O and their offset multipliers, and every declared
+// alignment. The gfx950 rocKE conv dgrad engine
 // claims 1.3.0: its graph matcher gates alignment (multiples of 16 bytes) and declines ragged
 // tensors. Every other engine stays at or below the 1.2.0 baseline, so ragged, aligned and
 // multiplier graphs never reach it. Opting an engine in is an edit here, reviewed with that
@@ -528,6 +508,7 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
 {
     const std::map<std::string, std::string> optedIn{
         {"hipkernel:Gfx950ConvDgradAot", "1.3.0"},
+        {"hipkernel:AttentionGeneralBwd", "1.4.0"},
         {"hipkernel:Gfx1151WmmaAttention", "1.4.0"},
         {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.6.0"},
         {"hipkernel:ResampleFwd", "1.4.0"},
@@ -547,13 +528,7 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
         {"hipkernel:flydsl_sdpa_bwd_merged", "1.7.0"},
-        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"},
-#ifdef HIPDNN_ENGINE_JITKC
-        // jitkc's port of the FlyDSL CDNA SDPA forward engine: the same graph matcher, so the
-        // same 1.6.0 claim. The other jitkc engines stay at the baseline.
-        {"jitkc:flydsl_sdpa_cdna", "1.6.0"},
-#endif
-    };
+        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"}};
     Container container;
     const auto& manager = container.getEngineManager();
     const auto baseline = providerBaselineGraphSchema();
@@ -653,16 +628,27 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
         }
     }
 #endif
-#ifdef HIPDNN_ENGINE_JITKC
-    // jitkc's port of FlyDSL's CDNA SDPA forward: its catalog has a bf16 head-dim-128 non-causal
-    // kernel for every arch it covers, so it serves this graph wherever it ships.
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+    // The rocKE dense engine of gfx942 and gfx950 serves this head-major (BHSD) graph: the
+    // strides are launch arguments, and both catalogs ship bf16 D128 non-causal kernels whose
+    // bodies read them. Wherever this install loaded the device's dense catalog the engine must
+    // serve the graph; anywhere else it is not counted, and the total says it must not apply.
     {
-        const bool ships = jitkcFlydslSdpaCdnaShipsFor(deviceString);
-        EXPECT_EQ(applies(hipdnn_data_sdk::utilities::engineNameToId("jitkc:flydsl_sdpa_cdna")),
-                  ships)
-            << "jitkc:flydsl_sdpa_cdna";
-        if(ships)
+        std::string_view denseEngine;
+        if(deviceString == "gfx942")
         {
+            denseEngine = kernel_ingestor_engine::GFX942_ATTENTION_DENSE_ENGINE_NAME;
+        }
+        else if(deviceString == "gfx950")
+        {
+            denseEngine = kernel_ingestor_engine::GFX950_ATTENTION_DENSE_ENGINE_NAME;
+        }
+        if(!denseEngine.empty()
+           && kernel_ingestor_engine::testing::findLoadedSet(denseEngine) != nullptr)
+        {
+            EXPECT_TRUE(
+                applies(hipdnn_data_sdk::utilities::engineNameToId(std::string(denseEngine))))
+                << denseEngine << " declined a head-major graph its catalog serves";
             ++expected;
         }
     }
@@ -736,9 +722,7 @@ TEST(TestContainer, RoutesAPackedSdpaGraphOnlyToTheFlydslEngines)
     {
         const char* name = nullptr;
         ASSERT_EQ(Container::getEngineName(engineId, &name), HIPDNN_PLUGIN_STATUS_SUCCESS);
-        // FlyDSL's engines and jitkc's port of its CDNA forward, which shares their matcher.
-        EXPECT_TRUE(std::string_view(name).rfind("hipkernel:flydsl_sdpa", 0) == 0
-                    || std::string_view(name) == "jitkc:flydsl_sdpa_cdna")
+        EXPECT_EQ(std::string_view(name).rfind("hipkernel:flydsl_sdpa", 0), 0U)
             << name << " claims a graph past its schema";
         rdna = rdna || std::string_view(name) == FLYDSL_SDPA_RDNA.engineName;
     }

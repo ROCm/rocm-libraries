@@ -32,7 +32,7 @@ configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`, which is off by default.
 | Operation library | `ops/` | One definition per operation (RMSNorm, convolution, attention, ...): roles, references, tolerances, smoke problems |
 | Developer tools | `tools/` | `jitkc-tools` (run, check and time one variant; resource budgets; LDS conflicts), determinism and boundary checks. Never in the compile path |
 | Knowledge base | `kb/` | Language reference, playbooks, GPU facts and test policy, for agents and people |
-| Kernel trees | `kernels/`, `ported/` | Native kernels by family (RMSNorm, the CDNA attention forward derived from FlyDSL, and direct, small-group and 3-D convolution) and the hip kernel provider's convolution kernels ported to jitkc. hipDNN's jitkc engines use RMSNorm, the attention forward and the two ported convolutions. Built with jitkc, not part of it |
+| Kernel trees | `kernels/`, `ported/` | Native kernels by family (RMSNorm, and direct, small-group and 3-D convolution) and the hip kernel provider's convolution kernels ported to jitkc. hipDNN's jitkc engines use RMSNorm, the attention forward and the two ported convolutions. Built with jitkc, not part of it |
 
 The [design](design.md) explains why the parts are separate and the rules that keep them apart.
 
@@ -48,8 +48,6 @@ On the provider side (paths under `dnn-providers/hip-kernel-provider/src/engines
   at plan build through the C API, and launches it.
 - `packs/Jitkc*.cpp` are the per-engine packs: RMSNorm and convolution. Each matches graphs, binds tensors to
   kernel parameters, and translates fused pointwise operations into a jitkc fusion request.
-- `PrebuiltOrJitKernelCode.hpp` lets an engine whose kernels also ship prebuilt share matching and dispatch with
-  its jitkc port. The FlyDSL CDNA attention forward pack uses it for `jitkc:flydsl_sdpa_cdna`.
 
 The [hipDNN integration](hipdnn-integration.md) page covers the details.
 
@@ -90,8 +88,10 @@ The main CTest labels:
 | `gpu` | Needs a HIP device. Use `-L '^gpu$'`: `-L` is a regular expression, and plain `gpu` also matches `nogpu` |
 | `slow` | Takes more than about 30 seconds. `-L nogpu -LE slow` is the quick loop |
 | `jitkc` | Every jitkc test, and every `jitkc_aot_verify_*` check a host registers. Selects them in a host build such as the hip kernel provider's |
+| `emulated` | A `gpu` test run on the rocjitsu emulator (`-DJITKC_TEST_EMULATOR=<profile>`) instead of a GPU |
 
-GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it to your GPU.
+GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it to your GPU. They take the lock
+file `JITKC_GPU_LOCK` names (default `/tmp/jitkc-gpu.lock`; the environment variable of that name overrides it).
 
 ## Known gaps
 
@@ -105,8 +105,9 @@ GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it
 - **Generic targets with artifact fields.** An artifact names one processor, so `--artifact-fields` rejects
   `-generic` targets; list the processors instead.
 - **Ranking.** A jitkc engine ranks after the shipped engines it overlaps until measurements justify otherwise.
-- **LLVM 24 resource budgets.** The recorded budgets and codegen statistics come from LLVM 23. A
-  register-allocation regression in LLVM 24 can push a kernel past its resource budget there.
+- **Recorded codegen statistics.** Each kernel's recorded statistics (`<kernel>.golden.json`) come from one
+  toolchain, a TheRock nightly with LLVM 24. jitkc also builds against LLVM 23, whose code differs; there
+  `tools/golden.py` reports the toolchain mismatch with any difference.
 - **Windows.** The compile worker and the full test suite are not validated on native Windows.
 
 What lands, what follows and in which order is in the [plan](wip/plan.md); designs beyond it are listed under

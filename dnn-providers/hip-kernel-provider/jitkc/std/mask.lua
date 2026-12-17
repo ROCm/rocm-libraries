@@ -11,7 +11,7 @@
 --   s = mask.fill(ok, s)                                    -- -inf where not visible
 --   local okc = mask.causal(q, kv, off)                     -- kv <= q + off (plain causal)
 --
--- Semantics (the hipDNN / FlyDSL SDPA convention, kernels flydsl_sdpa_rdna{,_decode}):
+-- Semantics (the hipDNN SDPA convention, which the hip kernel provider's FlyDSL SDPA kernels also follow):
 --   align      = align_br != 0 ? seq_kv - seq_q : 0          (bottom-right diagonal)
 --   causal_off = align + right                               (key kv visible iff kv <= q + causal_off)
 --   window_lo  = left >= 0 ? align - left : no_window        (key kv visible iff kv >= q + window_lo)

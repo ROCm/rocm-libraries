@@ -289,6 +289,9 @@ class WorkAssignment(Component):
                 unaligned.append("PersistentTileID")
             if writer.isPrefetchAcrossPersistentEnabled(kernel):
                 unaligned.append("PersistentPrefetchState")
+            from .WorkGroupMappingAlgos import persistentClusterAIDRemap
+            if persistentClusterAIDRemap(kernel):
+                unaligned.append("ClusterAIDStart")
             if kernel["ReuseAcrossPersistent"]:
                 unaligned.append("RAPResidentBatch")
                 unaligned.append(writer.rapResidentTileSgpr(kernel))
@@ -842,6 +845,8 @@ class StaticGrid(WorkAssignment):
                                    comment="DP fold: peerX"))
                 module.add(SLShiftRightB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs)), src=sgpr("WorkGroup0"),
                                            comment="DP fold: cluster"))
+                from .WorkGroupMappingAlgos import loadClusterAIDStart
+                module.add(loadClusterAIDStart(kernel, "WorkGroup0"))
                 module.add(SLShiftLeftB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs * ck)), src=sgpr("WorkGroup0"),
                                           comment="DP fold: cluster * Cs*Ck"))
                 module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(t0),
@@ -1275,7 +1280,8 @@ class Hybrid(WorkAssignment):
 
         # No USO prologue. Bit 30 must still be extracted and cleared above:
         # WorkAssignmentMode's dispatch is a plain SCmpEQU32==0 and the SKTiles
-        # alias needs a clean tile count. Bit 29 needs neither.
+        # alias needs a clean tile count. Bit 29 is not USO here (see
+        # _HYBRID_DYNAMIC_PARALLEL_BIT in StreamK.py).
 
         module.add(processing.initializePartition(writer, kernel))
         return module

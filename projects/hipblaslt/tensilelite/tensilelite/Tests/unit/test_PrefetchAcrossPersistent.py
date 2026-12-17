@@ -28,6 +28,7 @@ from tensilelite.Components.WorkAssignment import StaticGrid, DynamicWorkQueue, 
 from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
 from tensilelite.Common.RequiredParameters import getRequiredParametersMin
 from tensilelite.Common.Types import IsaInfo, IsaVersion, SemanticVersion
+from tensilelite.Common.Utilities import persistentSpatialCluster
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.Contractions import SizeMapping
 from tensilelite.SolutionStructs.Solution import (
@@ -86,9 +87,11 @@ class _ClassicPapWriter:
             b=SimpleNamespace(numVgprGlobalReadOffsets=2),
             dcpTokenGate=False,
             kernel={"TDMPlusLdsBuf": 0},
+            ldsReadTokenIdx=0,
             ldsTensorTokenIdx=0,
             memTokenLdsBuffer0=0,
             memTokenLdsBuffer1=1,
+            numItersPLR=0,
             numLDSBlk=2,
             staggerUCode=False,
             unrollIdx=0,
@@ -162,6 +165,7 @@ class _ClassicPapWriter:
 
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
 _ClassicPapWriter._nextLdsToken = KernelWriter._nextLdsToken
+_ClassicPapWriter._papWriteToken = KernelWriter._papWriteToken
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
@@ -1137,6 +1141,60 @@ def test_classic_tdm_pap_skips_loads_for_next_range_without_full_iteration(no_ta
     assert len(checks) == len(skips) == len(joins) == 1
     assert checks[0] < skips[0] < gr_a
     assert gr_b < joins[0] < primed
+
+
+@pytest.mark.parametrize(
+    "plr, read_token, tensor_token, written",
+    [(0, 0, 1, 0), (0, 1, 0, 1), (1, 0, 0, 1), (2, 1, 1, 0)],
+    ids=["plr0-bank0", "plr0-bank1", "plr1", "plr2"],
+)
+def test_classic_pap_tags_its_loads_with_the_bank_they_write(plr, read_token, tensor_token, written):
+    """The PAP group refills the bank the last trip read: the read token with
+    PLR0, the other bank once the read-ahead has swapped it. The tensor token
+    names neither, and is advanced as before once the group is issued."""
+    writer = _ClassicPapWriter()
+    writer.states.numItersPLR = plr
+    writer.states.ldsReadTokenIdx = read_token
+    writer.states.ldsTensorTokenIdx = tensor_token
+    tags = []
+
+    def global_read_do(kernel, offset, tensor_parameters):
+        tags.append(writer.states.ldsTensorTokenIdx)
+        return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
+
+    writer.globalReadDo = global_read_do
+    tpa, tpb = _tensor_parameters()
+    writer.setupPrefetchAcrossPersistentLoads(_classic_kernel(), tpa, tpb)
+
+    assert len(tags) == 2 and set(tags) == {written}
+    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(tensor_token)
+
+
+@pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
+def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
+    """A DataParallel spatial cluster orders the group behind its cluster
+    handoff (drain, barrier, cluster sync), so the group keeps the tensor
+    token: a bank tag would make the planner and the cluster barrier pass add
+    a second barrier and cluster sync."""
+    writer = _ClassicPapWriter()
+    writer.states.numItersPLR = plr
+    # Outside a cluster the group would be tagged with bank 0 for both PLRs.
+    writer.states.ldsReadTokenIdx = 0 if plr == 0 else 1
+    writer.states.ldsTensorTokenIdx = 1
+    tags = []
+
+    def global_read_do(kernel, offset, tensor_parameters):
+        tags.append(writer.states.ldsTensorTokenIdx)
+        return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
+
+    writer.globalReadDo = global_read_do
+    tpa, tpb = _tensor_parameters()
+    kernel = _classic_kernel(TileProcessingStrategy="DataParallel", ClusterDim=[2, 2])
+    assert persistentSpatialCluster(kernel)
+    writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb)
+
+    assert len(tags) == 2 and set(tags) == {1}
+    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(1)
 
 
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):

@@ -548,8 +548,8 @@ LUA_SNIPPETS = [
     "jitkc.intrinsic('llvm.amdgcn.global.load.lds', 'void', jitkc.const('i32', 0), jitkc.lds('f32', 4), 4, 0, 0)",
     "jitkc.intrinsic('llvm.amdgcn.make.buffer.rsrc.p8.p1', 'ptr<f32,buffer>', jitkc.lds('f32', 4), jitkc.const('i16', 0), 0, 0)",
     "jitkc.intrinsic('llvm.amdgcn.raw.ptr.buffer.load.f32', 'f32', jitkc.lds('f32', 4), 0, 0, 0)",
-    # Integration round 3 (jitkc-flydsl-all): the buffer-load/store overloads, permlanex16 and FP
-    # intrinsics the FlyDSL ports use, plus the fn_attr / llvm_option allow-lists.
+    # Integration round 3: the buffer-load/store overloads, permlanex16 and FP intrinsics that
+    # ported kernels use, plus the fn_attr / llvm_option allow-lists.
     "local r = jitkc.intrinsic('llvm.amdgcn.make.buffer.rsrc.p8.p1', 'ptr<i8,buffer>', a, jitkc.const('i16', 0), jitkc.const('i64', 1024), target.buffer_rsrc_word3) local _ = jitkc.intrinsic('llvm.amdgcn.raw.ptr.buffer.load.i16', 'i16', r, 0, 0, 0)",
     "local r = jitkc.intrinsic('llvm.amdgcn.make.buffer.rsrc.p8.p1', 'ptr<i8,buffer>', a, jitkc.const('i16', 0), jitkc.const('i64', 1024), target.buffer_rsrc_word3) local _ = jitkc.intrinsic('llvm.amdgcn.raw.ptr.buffer.load.v4i32', 'vec<i32,4>', r, 0, 0, 0)",
     "local r = jitkc.intrinsic('llvm.amdgcn.make.buffer.rsrc.p8.p1', 'ptr<i8,buffer>', a, jitkc.const('i16', 0), jitkc.const('i64', 1024), target.buffer_rsrc_word3) jitkc.intrinsic('llvm.amdgcn.raw.ptr.buffer.store.f32', 'void', jitkc.const('f32', 1), r, 0, 0, 0)",
