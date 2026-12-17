@@ -224,8 +224,27 @@ def explain_hipdnn_fwd(
     graph_json: Mapping[str, Any], arch: str, *, num_cus: int | None = None
 ) -> dict[str, Any]:
     """:func:`explain_fwd` of a hipDNN graph's ``SdpaAttributes`` node, with the
-    translation's ``unsupported`` list passed on (see :func:`explain_hipdnn_bwd`)."""
-    return _explain_hipdnn("fwd", graph_json, arch, num_cus)
+    translation's ``unsupported`` list passed on (see :func:`explain_hipdnn_bwd`).
+
+    ``selected`` is what rocKE's Python ``dispatch_attention`` picks for the
+    node. On the band arches that is the route ``dispatch.sdpa`` binds;
+    ``dispatch.sdpa`` registers no RDNA candidate. A hipDNN graph run through
+    the shipped engines takes the C++ ingestor packs instead, which on the
+    RDNA arches run a prebuilt catalog object rather than the kernel the
+    Python route builds, so a supported result there carries a ``notes``
+    entry saying ``selected.kernel`` is not the shipped engine's kernel."""
+    info = _explain_hipdnn("fwd", graph_json, arch, num_cus)
+    if info.get("supported") and is_rdna(info["target"]["arch"]):
+        info["notes"] = [RDNA_HIPDNN_KERNEL_NOTE]
+    return info
+
+
+RDNA_HIPDNN_KERNEL_NOTE = (
+    "selected.kernel is the kernel rocKE's Python route builds for this "
+    "problem; hipDNN's shipped RDNA engines run the prebuilt catalog object of "
+    "the tightest head-width bucket pair, of the graph's causal or "
+    "non-causal class, instead"
+)
 
 
 def _asked_band(spec: AttentionSpec):
@@ -249,6 +268,7 @@ def _computed_band(result):
     whose unified kernels are bottom-right causal only)."""
     from dispatch.attention.common import Alignment, AttentionBand
     from dispatch.sdpa.bind_shared import computed_band
+    from rocke.numeric.sdpa_reference import window_to_hipdnn_left
 
     req = result.request
     if is_rdna(req.arch):
@@ -256,7 +276,7 @@ def _computed_band(result):
 
         bottom_right, left, right = mask_arguments(req)
         return AttentionBand(
-            None if left < 0 else left + 1,  # window_left W keeps W + 1 keys
+            window_to_hipdnn_left(left),
             None if right < 0 else right,
             Alignment.BOTTOM_RIGHT if bottom_right else Alignment.TOP_LEFT,
         )
@@ -269,7 +289,8 @@ def _computed_band(result):
 
 def _band_refusal(spec: AttentionSpec, result) -> str | None:
     """Why the selected kernel would keep other keys than ``spec.mask`` names
-    (the check hipDNN's SDPA gates make with ``keeps_asked_keys``), or None."""
+    (the check rocKE's Python ``dispatch.sdpa`` gates make with
+    ``keeps_asked_keys``), or None."""
     from dispatch.sdpa.bind_shared import band_text, keeps_band_keys
 
     asked, band = _asked_band(spec), _computed_band(result)
@@ -278,7 +299,7 @@ def _band_refusal(spec: AttentionSpec, result) -> str | None:
         band,
         spec.max_seq_q,
         spec.max_seq_kv,
-        fixed_lengths=spec.varlen is None,
+        fixed_lengths=spec.fixed_lengths,
     ):
         return None
     return (
@@ -369,7 +390,7 @@ def explain_fwd(
     return _explain(
         "fwd",
         req,
-        req.num_cus,
+        req.num_cus or None,  # unset: dispatch resolves it, as for bwd
         registry=ATTENTION_REGISTRY,
         dispatch=dispatch_attention,
         unsupported=unsupported,

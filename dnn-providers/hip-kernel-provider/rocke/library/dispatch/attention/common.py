@@ -720,6 +720,67 @@ def _implied_alignment(mask_type) -> Alignment:
     )
 
 
+# The attention kernels add a window bound to a query index and the alignment
+# offset in int32; below this length sum no such index can wrap when bounds of
+# ``seqlen_q + seqlen_k`` or more are normalised to unbounded.
+_MAX_LENGTH_SUM = 2**30
+
+
+def band_field_error(
+    req: AttentionRequest, *, require_bound: bool = True
+) -> "str | None":
+    """Why ``req``'s band fields (``mask_type``, ``sliding_window``,
+    ``right_bound``, ``diagonal_alignment``) name no band on any arch, or None.
+
+    The arch-independent half of :func:`normalize_band`, shared with the RDNA
+    WMMA candidates (``gfx1151._band_field_refusal``), which translate the same
+    fields into their own window arguments: an out-of-range field, a right bound
+    on a causal kind (which fixes it at 0), an alignment that contradicts the
+    causal kind's own, and (``require_bound``) a ``SLIDING_WINDOW`` with no
+    positive bound.
+    """
+    if int(req.seqlen_q) + int(req.seqlen_k) >= _MAX_LENGTH_SUM:
+        return (
+            f"seqlen_q + seqlen_k must be below 2**30 (got "
+            f"{int(req.seqlen_q) + int(req.seqlen_k)}): the kernels form "
+            "window indices in int32"
+        )
+    try:
+        mask_type = _parse_attention_mask_type(req.mask_type)
+    except ValueError as exc:
+        return str(exc)
+    right = int(req.right_bound)
+    alignment = req.diagonal_alignment
+    if right < -1:
+        return f"right_bound must be >= -1 (-1 = unbounded), got {right}"
+    if alignment is not None and int(alignment) not in (0, 1):
+        return f"diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), got {alignment}"
+    if mask_type in (
+        AttentionMaskType.TOP_LEFT_CAUSAL,
+        AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+    ):
+        if right not in (-1, 0):
+            return (
+                "right_bound applies only to NO_MASK / SLIDING_WINDOW; the causal "
+                "mask kinds fix it at 0"
+            )
+        align = _implied_alignment(mask_type)
+        if alignment is not None and Alignment(int(alignment)) is not align:
+            return (
+                f"diagonal_alignment={int(alignment)} contradicts mask_type "
+                f"{mask_type.name}, which is {align.name}; leave it unset"
+            )
+        return None
+    if (
+        require_bound
+        and mask_type == AttentionMaskType.SLIDING_WINDOW
+        and int(req.sliding_window) <= 0
+        and right <= 0
+    ):
+        return _BAND_NEEDS_BOUND_ERROR
+    return None
+
+
 def normalize_band(
     req: AttentionRequest, *, uniform_lengths: bool = False
 ) -> AttentionBand:
@@ -744,36 +805,24 @@ def normalize_band(
       lengths: a known limitation.
     """
     mask_type = _parse_attention_mask_type(req.mask_type)
+    error = band_field_error(req)
+    if error is not None:
+        raise ValueError(error)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
+    past_every_key = sq + sk
     right = int(req.right_bound)
+    if right >= past_every_key:
+        right = -1
     alignment = req.diagonal_alignment
     window = int(req.sliding_window)
-    if right < -1:
-        raise ValueError(f"right_bound must be >= -1 (-1 = unbounded), got {right}")
-    if alignment is not None and int(alignment) not in (0, 1):
-        raise ValueError(
-            f"diagonal_alignment must be 0 (TOP_LEFT) or 1 (BOTTOM_RIGHT), got {alignment}"
-        )
-    left_bound = window if window > 0 else None
+    left_bound = window if 0 < window < past_every_key else None
     if mask_type in (
         AttentionMaskType.TOP_LEFT_CAUSAL,
         AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
     ):
-        if right not in (-1, 0):
-            raise ValueError(
-                "right_bound applies only to NO_MASK / SLIDING_WINDOW; the causal "
-                "mask kinds fix it at 0"
-            )
         right_bound = 0
         align = _implied_alignment(mask_type)
-        if alignment is not None and Alignment(int(alignment)) is not align:
-            raise ValueError(
-                f"diagonal_alignment={int(alignment)} contradicts mask_type "
-                f"{mask_type.name}, which is {align.name}; leave it unset"
-            )
     else:
-        if mask_type == AttentionMaskType.SLIDING_WINDOW and window <= 0 and right <= 0:
-            raise ValueError(_BAND_NEEDS_BOUND_ERROR)
         if not _has_no_mask_kernel(req.arch):
             if mask_type == AttentionMaskType.NO_MASK and right == -1:
                 # KNOWN GAP (see above): the legacy causal body, window included.
@@ -813,6 +862,14 @@ def _problem_with_num_cus(
     req: AttentionRequest, num_cus: int
 ) -> UnifiedAttentionProblem:
     band = attention_band(req)
+    explicit = req.window_left is not None or (
+        req.window_right is not None and int(req.window_right) >= 0
+    )
+    sliding_window = (
+        (0 if band.left_bound is None else band.left_bound)
+        if _uses_band_dispatch(req, explicit)
+        else int(req.sliding_window)
+    )
     # total_q = batch * seqlen_q (the flattened query rows). num_seqs = batch.
     return UnifiedAttentionProblem(
         total_q=int(req.batch) * int(req.seqlen_q),
@@ -824,7 +881,7 @@ def _problem_with_num_cus(
         max_seqlen_q=int(req.seqlen_q),
         max_seqlen_k=int(req.seqlen_k),
         dtype=req.dtype.lower(),
-        sliding_window=int(req.sliding_window),
+        sliding_window=sliding_window,
         use_sinks=bool(req.use_sinks),
         use_fp8=bool(req.use_fp8),
         fp8_fnuz=bool(req.fp8_fnuz),

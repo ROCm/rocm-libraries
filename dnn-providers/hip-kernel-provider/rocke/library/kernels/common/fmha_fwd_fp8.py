@@ -154,7 +154,7 @@ def is_valid_spec(spec: FmhaFwdFp8Spec, arch: str = "gfx950") -> Tuple[bool, str
 
     # G3: OCP-fp8 K/V on a fnuz-decoding target is silently wrong. Reject
     # unless the caller declares fnuz-quantised inputs (``fp8_fnuz=True``).
-    if target.target_family in _FNUZ_FP8_TARGET_FAMILIES and not spec.fp8_fnuz:
+    if fp8_is_fnuz(arch) and not spec.fp8_fnuz:
         return False, (
             f"fp8 K/V on {arch} (target_family={target.target_family!r}) "
             f"decodes via the native e4m3fnuz/e5m2fnuz format, not OCP "

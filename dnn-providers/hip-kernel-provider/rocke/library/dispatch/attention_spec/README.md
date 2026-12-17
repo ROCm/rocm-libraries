@@ -28,7 +28,7 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 |---|---|
 | `spec.py` | `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
 | `schema_v1.json` | The same format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
-| `target.py` | The arch and CU count: an argument, else `target`, else the device. |
+| `target.py` | The arch (an argument, else `target`, else the device) and CU count (an argument, else `target`, else unset: dispatch resolves it). |
 | `tailor.py` | `tailor(spec)` -> `{"fwd": Tailored, "bwd": Tailored}` (request, scale, declines). |
 | `tailor_fwd.py` | The forward problem as an `AttentionRequest` (see [Forward](#forward)). |
 | `tailor_bwd.py` | The backward problem as an `AttentionBwdRequest` (see [Backward](#backward)). |
@@ -38,8 +38,6 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 | `cli.py` | `rocke-attention-spec validate \| explain \| run`. |
 | `features.py` | Generates [`FEATURES.md`](FEATURES.md), what each arch serves. |
 | `examples/` | Example specs; every one is loaded by the tests, and every one except `softcap_sinks` (no gfx942 / gfx950 forward kernel serves softcap) is run by the GPU tests. |
-
-A follow-up change builds the attention benchmark harness on `run()`.
 
 ## Fields
 
@@ -74,7 +72,7 @@ A follow-up change builds the attention benchmark harness on `run()`.
 | `fp8` | `{"kv": true}` = K and V stored as FP8; FNUZ vs OCP follows the arch | off |
 | `fwd` | `{"lse": true}` also writes the row log-sum-exp | `lse` false |
 | `bwd` | `{"deterministic": bool, "dbias": bool}`; `dbias` needs a `bias` | both false |
-| `target` | `{"arch": "gfx950", "num_cus": 256}`; `arch` is stored canonical, as `canonical_arch` stores it (`GFX950:sramecc+` → `gfx950`) | `arch` is detected from the device (`target.py`); `num_cus` is what dispatch resolves: the live count only for gfx942 / gfx950 on a matching box (RDNA: 2x the WGPs on a matching box), else a placeholder (120; RDNA: the 40-CU reference part). That count drives 2D / 3D routing, so give both for GPU-less `explain`, CPU tests, benchmarks and reproducible routing |
+| `target` | `{"arch": "gfx950", "num_cus": 256}`; `arch` is stored canonical, as `canonical_arch` stores it (`GFX950:sramecc+` → `gfx950`) | `arch` is detected from the device (`target.py`); `num_cus` stays unset and dispatch resolves it, each candidate family its own way: the unified candidates take the live count on a matching gfx942 / gfx950 box (gfx950's floored at 120 for partitioned devices, `dispatch.attention.common._resolve_num_cus`), else the placeholder 120; the opt-in dense candidates take their persistent-grid size (304 on gfx942, 256 on gfx950); RDNA takes 2x the WGPs on a matching box, else the 40-CU reference part. That count drives 2D / 3D routing, so give both for GPU-less `explain`, CPU tests, benchmarks and reproducible routing |
 | `expert` | `{"algorithm", "spec_id", "tuning_id", "knobs"}`: kernel pins, for benchmarks only | none |
 | `id`, `label` | Free text | none |
 | `labels` | Free-form object (`model`, `variant`, `suite`, `priority`, `requires_arch`, ...) | none |
@@ -190,7 +188,7 @@ What the tailoring layer derives, so that a user does not set it:
 | `mask_type`, `sliding_window`, `right_bound`, `diagonal_alignment` (band arches); `window_left/right/window_bottom_right` (RDNA); `left_bound`, `right_bound`, `bottom_right` (backward) | `mask` |
 | `tensor_layout`, `layout`, `kv_layout`, stride dicts | `layout`, `varlen`, `kv_cache` |
 | `kv_block_size`, `seqused_q`, `max_total_q/kv`, ragged offsets | `kv_cache.page_size`, `varlen` |
-| `num_cus`, `num_xcds`, `target_ctas` | `target`, or detected from the device |
+| `num_cus` | `target`, else unset (dispatch resolves it); `num_xcds` and `target_ctas` are not tailored |
 | `use_fp8`, `fp8_fnuz` | `fp8.kv` + the arch |
 | `emit_lse`, LSE dims/strides | `fwd.lse` (forced on when the spec also runs backward) |
 | `use_attn_bias`, `attn_bias_dtype`, `want_dbias` | `bias`, `bwd.dbias` |
@@ -214,12 +212,17 @@ explain(spec, arch="gfx950")  # {"fwd": {"supported", "selected": {"candidate", 
 ```
 
 The request is the one today's callers build, so dispatch picks the same kernel:
-for every hipDNN forward golden the spec can hold, the spec is supported exactly
-when hipDNN's unified SDPA gate admits it, and then selects the same candidate
-and path and launches the same kernel.
+on the band arches, for every hipDNN forward golden the spec can hold, the spec
+is supported exactly when the unified gate of rocKE's Python `dispatch.sdpa`
+route admits it, and then selects the same candidate and path and names the
+same `auto` launch kernel. `dispatch.sdpa` registers no RDNA candidate; there
+`selected` is what `dispatch_attention` picks.
+That route is not the C++ ingestor packs shipped hipDNN graphs run; on the RDNA
+arches those run a prebuilt catalog object, so a supported `explain_hipdnn_fwd`
+result there carries a `notes` entry saying `selected.kernel` is not that engine's kernel.
 
 `explain` reports a spec as supported only when the selected kernel keeps the
-keys the spec's mask names (the check hipDNN's SDPA gates make). Off gfx950 the
+keys the spec's mask names (the check the `dispatch.sdpa` gates make). Off gfx950 the
 unified kernels are bottom-right causal only, so there full attention, and any
 band that keeps other keys, is a `mask:` decline; the opt-in dense kernels
 (`expert` pins) serve some of them. `selected.kernel` is the kernel the launch
@@ -235,10 +238,10 @@ own.
 | layout, RDNA | `dense` (+ `tensor_layout` `bshd` / `bhsd`), `ragged`, or `paged` |
 | mask, gfx942 / gfx950 / gfx1250 | `mask_type` + `sliding_window = left` (`left: null` -> `sliding_window = 0`), `right_bound` (`right: null` -> `-1`), `diagonal_alignment`, as hipDNN's lowering does (`bind_shared.band_request_fields`). Bottom-right causal on a square problem with fixed lengths is `TOP_LEFT_CAUSAL`, as hipDNN classifies it. |
 | mask, RDNA | `mask_type`, or a window as the explicit `window_left = left - 1` (FlashAttention's window; `null` -> `-1`), `window_right` (`null` -> `-1`), `window_bottom_right`. See the RDNA section of [dispatch/attention/README.md](../attention/README.md#rdna-wmma-inference-gfx11-and-gfx12) for how those kernels read a mask. |
-| `fp8.kv` | `use_fp8`, `fp8_fnuz` from the arch (gfx942 FNUZ, others OCP) |
+| `fp8.kv` | `use_fp8`, `fp8_fnuz` from the arch (gfx908 / gfx90a / gfx942 FNUZ, others OCP; `fp8_is_fnuz`) |
 | `softcap`, `alibi`, `sinks`, `bias` | `use_softcap`, `use_alibi`, `use_sinks`, `use_attn_bias` + `attn_bias_dtype` |
 | `fwd.lse`, or a `bwd` block | `emit_lse` |
-| `target` | `arch`, `num_cus`: never 0; unset, it is the count dispatch would resolve (`dispatch.attention.resolved_num_cus`) |
+| `target` | `arch`, `num_cus` (unset: 0, which dispatch resolves per candidate family; `explain` reports it as `null`) |
 | `expert` | `algorithm`, `spec_id`, `tuning_id`, `tuning_knobs` |
 | `dropout`, `packed_qkv` | no kernel: a `field: NOT_YET_IMPLEMENTED: reason` decline |
 

@@ -37,8 +37,10 @@ class Tailored:
 
     @property
     def num_cus(self) -> int | None:
+        """The CU count the request carries; ``None`` when unset (dispatch
+        resolves it)."""
         req = self.request
-        return req.num_cus if self.direction == "fwd" else req.problem.num_cus
+        return (req.num_cus or None) if self.direction == "fwd" else req.problem.num_cus
 
 
 def tailor(

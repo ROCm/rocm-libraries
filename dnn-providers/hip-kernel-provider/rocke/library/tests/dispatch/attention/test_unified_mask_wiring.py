@@ -246,6 +246,51 @@ class TestAttentionBand(unittest.TestCase):
                 self.assertEqual("full_attention" in feats, want.is_full)
                 self.assertEqual("causal" in feats, want.is_causal)
 
+    def test_bounds_past_every_key_normalize_to_unbounded(self):
+        """A bound of ``seqlen_q + seqlen_k`` or more reaches past every key and
+        normalizes to unbounded so ``2**31 - 1`` cannot wrap in int32 tiled IR."""
+        big = 2**31 - 1
+        req = _req(
+            arch="gfx950",
+            seqlen_q=33,
+            seqlen_k=41,
+            mask_type=NO_MASK,
+            right_bound=big,
+            diagonal_alignment=BR_ALIGN,
+        )
+        self.assertEqual(normalize_band(req), AttentionBand(None, None, BR))
+        problem = attention_problem(req)
+        self.assertEqual(problem.right_bound, -1)
+        self.assertEqual(problem.sliding_window, 0)
+
+        sw_req = _req(
+            arch="gfx950",
+            seqlen_q=33,
+            seqlen_k=41,
+            mask_type=SLIDING_WINDOW,
+            sliding_window=big,
+            right_bound=0,
+        )
+        self.assertEqual(normalize_band(sw_req), AttentionBand(None, 0, TL))
+        self.assertEqual(attention_problem(sw_req).sliding_window, 0)
+
+    def test_lengths_whose_indices_could_wrap_are_refused(self):
+        half = 2**29
+        for arch in ("gfx942", "gfx950", "gfx1250"):
+            with self.subTest(arch=arch):
+                req = _req(arch=arch, seqlen_q=half, seqlen_k=half)
+                with self.assertRaisesRegex(
+                    ValueError, "seqlen_q \\+ seqlen_k must be below 2\\*\\*30"
+                ):
+                    normalize_band(req)
+                ok = _req(
+                    arch=arch,
+                    seqlen_q=half,
+                    seqlen_k=half - 1,
+                    mask_type=BOTTOM_RIGHT,
+                )
+                self.assertEqual(normalize_band(ok).right_bound, 0)
+
 
 class TestBandInputRules(unittest.TestCase):
     """Inputs that would otherwise be silently ignored or loosely accepted."""

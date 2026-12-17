@@ -542,13 +542,13 @@ def _reject_fp8_format_arch_mismatch(
         return None
     from rocke.core.arch import ArchTarget
 
-    from .fmha_fwd_fp8 import _FNUZ_FP8_TARGET_FAMILIES
+    from .fmha_fwd_fp8 import fp8_is_fnuz
 
     try:
         target = ArchTarget.from_gfx(arch)
     except KeyError as e:
         return False, str(e)
-    arch_is_fnuz = target.target_family in _FNUZ_FP8_TARGET_FAMILIES
+    arch_is_fnuz = fp8_is_fnuz(arch)
     if problem.fp8_fnuz != arch_is_fnuz:
         native = "e4m3fnuz/e5m2fnuz" if arch_is_fnuz else "OCP e4m3fn/e5m2"
         declared = "fnuz" if problem.fp8_fnuz else "OCP"
@@ -5413,9 +5413,11 @@ def auto_launch_path(problem: UnifiedAttentionProblem, arch: str) -> str:
     """The path ``run_unified_attention_torch`` launches for ``problem`` with
     ``backend="auto"`` and no tuning spec: ``"3d"``, ``"2d"`` or ``"scalar"``.
 
-    Split-KV when :func:`auto_prefers_2d` says so and its gate admits the
-    problem, else tiled 2D when its gate does, else the scalar fallback (which
-    an LSE request does not reach: the runner raises instead).
+    Split-KV when :func:`auto_prefers_2d` says not and the split-KV gate admits
+    the problem, else tiled 2D when its gate does, else the scalar fallback
+    (which an LSE request does not reach: the runner raises instead). The
+    runner makes the same choice inline;
+    ``tests/dispatch/attention/test_auto_launch_path.py`` checks the two agree.
     """
     if (
         not auto_prefers_2d(problem, arch)

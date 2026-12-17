@@ -562,7 +562,29 @@ TEST(TestGfx1151WmmaAttentionMatchers, BindsCudnnLeftBoundAsFlashAttentionWindow
     EXPECT_EQ(tryGetBoundInt(*diagonalOnly, "gfx1151_wmma_attention.mask"), 2); // window
     EXPECT_EQ(tryGetBoundInt(*diagonalOnly, "gfx1151_wmma_attention.window_left"), 0);
 
+    // A bound >= seqLenQ + seqLenK reaches past every key and binds as -1
+    // so INT32_MAX cannot wrap in the kernels' int32 window arithmetic.
+    spec.leftBound = -1;
+    spec.rightBound = std::numeric_limits<int32_t>::max();
+    const auto rightPastEveryKey = matchGraph(spec);
+    ASSERT_TRUE(rightPastEveryKey.has_value());
+    EXPECT_EQ(tryGetBoundInt(*rightPastEveryKey, "gfx1151_wmma_attention.mask"), 0); // none
+    EXPECT_EQ(tryGetBoundInt(*rightPastEveryKey, "gfx1151_wmma_attention.window_left"), -1);
+    EXPECT_EQ(tryGetBoundInt(*rightPastEveryKey, "gfx1151_wmma_attention.window_right"), -1);
+
+    spec.leftBound = 7;
+    spec.rightBound = std::numeric_limits<int32_t>::max();
+    const auto leftBoundedRightPastEveryKey = matchGraph(spec);
+    ASSERT_TRUE(leftBoundedRightPastEveryKey.has_value());
+    EXPECT_EQ(tryGetBoundInt(*leftBoundedRightPastEveryKey, "gfx1151_wmma_attention.mask"),
+              2); // window
+    EXPECT_EQ(tryGetBoundInt(*leftBoundedRightPastEveryKey, "gfx1151_wmma_attention.window_left"),
+              6);
+    EXPECT_EQ(tryGetBoundInt(*leftBoundedRightPastEveryKey, "gfx1151_wmma_attention.window_right"),
+              -1);
+
     spec.leftBound = 0;
+    spec.rightBound = 3;
     EXPECT_FALSE(matchGraph(spec).has_value());
 }
 

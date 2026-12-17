@@ -193,6 +193,34 @@ class TestMaskTheKernelComputes:
             )
             assert info["supported"], (mask, info["reason"])
 
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx90a"])
+    @pytest.mark.parametrize(
+        "lengths",
+        [
+            {
+                "batch": None,
+                "seq_len": None,
+                "varlen": {"seq_lens_q": [64, 17], "seq_lens_kv": [64, 40]},
+            },
+            {"seq_len": {"q": 64}, "kv_cache": {"paged": True, "page_size": 16}},
+        ],
+        ids=["varlen", "paged"],
+    )
+    def test_square_maxima_without_fixed_lengths_is_declined(self, arch, lengths):
+        """Square maxima are not square sequences: with varlen lengths or a KV
+        cache (per-sequence context lengths) top-left causal keeps other keys
+        than the bottom-right causal these kernels compute (``fixed_lengths``)."""
+        spec = _spec(
+            mask={"type": "causal", "align": "top_left"},
+            target={"arch": arch, "num_cus": 304},
+            **lengths,
+        )
+        assert spec.max_seq_q == spec.max_seq_kv and not spec.fixed_lengths
+        info = explain_fwd(spec)
+        assert info["supported"] is False
+        assert info["reason"].startswith("mask: "), info["reason"]
+        assert info["reason"].endswith("for the spec's left=None right=0 top_left")
+
     def test_gfx950_serves_every_band(self):
         for mask in ("none", {"type": "sliding_window", "left": 8, "right": 4}):
             assert explain_fwd(_spec(mask=mask))["supported"]

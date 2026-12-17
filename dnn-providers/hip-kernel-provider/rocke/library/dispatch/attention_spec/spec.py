@@ -883,6 +883,14 @@ class AttentionSpec:
         return self.varlen.max_kv if self.varlen is not None else self.seq_len.kv  # type: ignore[union-attr,return-value]
 
     @property
+    def fixed_lengths(self) -> bool:
+        """Every sequence is exactly ``max_seq_q`` x ``max_seq_kv`` long: no
+        varlen lengths and no KV cache (a paged cache's per-sequence context is
+        a runtime length). Only then do top-left and bottom-right alignment
+        keep the same keys on a square problem."""
+        return self.varlen is None and self.kv_cache is None
+
+    @property
     def softmax_scale(self) -> float:
         """``scale`` if given, else 1/sqrt(head_dim.qk)."""
         return (
