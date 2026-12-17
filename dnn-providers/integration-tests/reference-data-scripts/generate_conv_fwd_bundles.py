@@ -663,6 +663,8 @@ def rules(lv):
         add(v_type(b.S("S3", 2, P1), "fp8_e4m3"))
         add(v_type(b.S("S3", 2, P1), "double"))
         for ti, topo in enumerate(P.FUSED):
+            if topo == "scaled_res_add_bias_relu":
+                continue
             for r in P.RANKS:
                 sids = b.sids(r, P.S_QUICK)
                 for j, pair in enumerate(P.PAIRS):
@@ -684,18 +686,6 @@ def rules(lv):
                 for pair in P.PAIRS:
                     c = b.S("S3", r, pair)
                     add(c if topo == "conv" else fuse(c, topo, act="relu"))
-        # 5-node scaled residual conv + mul(z, alpha2) + add + add(bias) + relu (3D NDHWC)
-        for dt in ("float", "half", "bfloat16"):
-            for alpha2 in (0.5, 2.0):
-                add(
-                    fuse(
-                        b.S("S3", 3, ("cl", dt)),
-                        "scaled_res_add_bias_relu",
-                        act="relu",
-                        scale="const",
-                        scale_val=alpha2,
-                    )
-                )
 
     elif lv == 1:  # PR: what must we test on every PR?
         for r in (1, 2, 3, 4):
@@ -717,6 +707,24 @@ def rules(lv):
         for i, m in enumerate(P.M_PR):
             add(b.M(m, P.PAIRS[(2 * i + 2) % 6]))
         for ti, topo in enumerate(P.FUSED):
+            if topo == "scaled_res_add_bias_relu":
+                for r in P.RANKS:
+                    if r == 1:
+                        continue
+                    for pair in P.PAIRS:
+                        if pair[0] != "cl":
+                            continue
+                        for alpha2 in (0.5, 2.0):
+                            add(
+                                fuse(
+                                    b.S("S3", r, pair),
+                                    topo,
+                                    act="relu",
+                                    scale="const",
+                                    scale_val=alpha2,
+                                )
+                            )
+                continue
             rounds = 2 if topo in P.HAS_ACT_PLACEHOLDERS else 1
             for rd in range(rounds):
                 for r in P.RANKS:

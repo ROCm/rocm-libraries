@@ -125,7 +125,7 @@ TOPOLOGIES = (
     "act_add",  # conv -> relu -> add(residual)
     "scaled_res_add_bias_relu",  # conv -> mul(z, alpha2) -> add -> add(bias) -> relu
 )
-FUSED = TOPOLOGIES[1:7]
+FUSED = TOPOLOGIES[1:]
 BUNDLE_DIR = {
     "conv": ("ConvolutionFwd", "Default"),
     "act": ("ConvolutionFwdPointwise", "Default"),
@@ -1011,9 +1011,7 @@ E_SHAPES = {
 UNEXECUTED_TOPOLOGIES = (
     "scale_bias_act",
     "add_relu",
-    "bias_add_relu",
     "act_add",
-    "scaled_res_add_bias_relu",
 )
 # Geometry classes added from the corpus analysis and the engine review (plan
 # section 3.1), and their L forms.
@@ -1027,7 +1025,7 @@ TRIMS = {
         trigger="an engine executes the activation: add it to EXECUTED_ACTS",
     ),
     "T9": dict(
-        product="comprehensive and full: plain repeats of the four fused topologies no engine executes",
+        product="comprehensive and full: plain repeats of the three fused topologies no engine executes",
         trigger="an engine executes the topology: remove it from UNEXECUTED_TOPOLOGIES",
     ),
     "T11": dict(
