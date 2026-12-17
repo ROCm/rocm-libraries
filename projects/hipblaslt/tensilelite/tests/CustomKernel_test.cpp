@@ -272,6 +272,34 @@ TEST(CustomKernelTest, SplitKFallsBackToTheCompiledGsu)
     EXPECT_EQ(emittedSplitK(/*compiled*/ 16, /*runtime*/ 0), 4u);
 }
 
+TEST(CustomKernelTest, InternalArgPackingRunsOnlyWhenRequested)
+{
+    using S = CustomArgSemantic;
+    auto problem = dummyProblem();
+    problem.setParams().setGSU(4096);
+    auto device = probeDevice();
+    auto pack = [&](S semantic) {
+        auto descriptor   = probeDescriptor({CustomArgType::uint32, semantic});
+        descriptor.grid.y = CustomGridSize::TilesYGSU;
+        auto solution = makeProbeSolution(std::move(descriptor));
+        solution->internalArgsSupport.version = 3;
+        solution->sizeMapping.globalSplitU    = 1;
+        return solution->generateCustomCall<false>(
+            problem, ContractionInputs{}, device, StreamKSettings{}, GSUSettings{});
+    };
+
+    // This GSU fits the external kernel's log2 field but not Tensile's internal word.
+    auto invocation = pack(S::SplitK);
+    ASSERT_EQ(invocation.args.size(), sizeof(uint32_t));
+    uint32_t splitK = 0;
+    std::memcpy(&splitK, invocation.args.data(), sizeof(splitK));
+    EXPECT_EQ(splitK, 12u);
+
+    for(auto semantic : {S::InternalArgs, S::InternalArgs1, S::TensileInternalArg0,
+                         S::TensileInternalArg1})
+        EXPECT_THROW(pack(semantic), std::runtime_error);
+}
+
 // A layout version out of range is reported as that, not as a version-1 descriptor.
 TEST(CustomKernelTest, OutOfRangeLayoutVersionIsNotCheckedAsVersionOne)
 {
