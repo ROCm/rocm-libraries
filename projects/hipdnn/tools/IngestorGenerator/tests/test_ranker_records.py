@@ -152,8 +152,11 @@ def test_marking_edits_the_config_and_notes_the_model(config_path, tmp_path):
         _OLD,
     )
     assert twin.read_text() == path.read_text()
-    assert f"## Stale since `{_SINCE}`" in note.read_text()
-    assert "Kernel code changed." in note.read_text()
+    # written as UTF-8 whatever the locale's encoding
+    text = note.read_bytes().decode("utf-8")
+    assert f"## Stale since `{_SINCE}`" in text
+    assert "Kernel code changed." in text
+    assert "…" in text
 
 
 def test_marking_a_record_its_config_does_not_hold_is_refused(config_path, tmp_path):
@@ -202,6 +205,27 @@ def test_marking_by_hand_needs_a_reason_and_both_names(monkeypatch):
     assert (
         ranker_records.main([*base, "--engine", "hipkernel:E", "--arch", "gfx942"]) == 2
     )
+
+
+def test_marking_with_no_kdp_pulled_is_unusable_input(monkeypatch, capsys):
+    monkeypatch.setattr(ranker_records, "records", lambda: [_record("revalidated")])
+    monkeypatch.setattr(ranker_records, "shipped_fingerprint", lambda r: None)
+    assert ranker_records.main(["mark-stale", "--since", _SINCE]) == 2
+    captured = capsys.readouterr()
+    assert "no moved codegen fingerprint" not in captured.out
+    assert "dvc pull" in captured.err
+
+
+def test_marking_names_the_records_it_could_not_check(monkeypatch, capsys):
+    checked, unchecked = _record("revalidated"), _record("retrained")
+    monkeypatch.setattr(ranker_records, "records", lambda: [checked, unchecked])
+    monkeypatch.setattr(
+        ranker_records,
+        "shipped_fingerprint",
+        lambda r: _OLD if r is checked else None,
+    )
+    assert ranker_records.main(["mark-stale", "--since", _SINCE]) == 0
+    assert "1 record(s) not checked" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

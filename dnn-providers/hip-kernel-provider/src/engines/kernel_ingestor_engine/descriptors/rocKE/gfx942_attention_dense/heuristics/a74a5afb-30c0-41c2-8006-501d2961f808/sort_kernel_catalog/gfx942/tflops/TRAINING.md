@@ -30,14 +30,14 @@ The gfx942 `sort_kernel_catalog` model of `hipkernel:Gfx942AttentionDense`: `tfl
   one kernel (2 to 9), and the results are on those; on the other 75 both arms run the one kernel.
 
 **Verdict:** passed, for every metric, the revalidation gate in the IngestorGenerator README,
-but one graph is 2.13 times slower than the native scorer (see "Stale since" below). The pull
-request that recorded this value gives the measured ratios.
+but the model ranks one graph much slower than the native scorer does (see "Stale since"
+below). The pull request that recorded this value gives the measured ratios.
 
 The training data is not kept, so the sample cannot be shown to be held out; it is seeded and
 drawn independently of the training corpora.
 
 ## Stale since `4727f43da406`
 
-Stage V on this code found a graph the model ranks 2.13 times slower than the native scorer, in
+Stage V on this code found a graph the model ranks much slower than the native scorer does, in
 every round. The record keeps the codegen fingerprint `a5a7cd5c…`. A release ships no stale model:
 retrain or revalidate it first (IngestorGenerator README, "Trained rankers and catalog changes").

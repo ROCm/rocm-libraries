@@ -31,7 +31,6 @@ from unittest import mock
 
 import pytest
 from rocke.core.ir import KernelDef, Region
-import rocke.helpers.compile as compile_helpers
 from rocke.helpers.compile import (
     KernelModule,
     accepted_comgr_options,

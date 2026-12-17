@@ -645,7 +645,7 @@ def test_the_codegen_fingerprint_builds_through_the_packer(monkeypatch):
 _CODEGEN_MOVED = (
     "their generated code changed under unchanged specs, so the model ranks kernels it "
     "never timed. Mark the record stale with `python3 tools/ranker_records.py "
-    "mark-stale`, re-record it if the code objects are unchanged, or retrain "
+    "mark-stale`, re-record it if the kernels' instructions are unchanged, or retrain "
     '(README, "Trained rankers and catalog changes").'
 )
 

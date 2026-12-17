@@ -16,7 +16,8 @@ bound ranker whose KDPs this checkout has, and marks each record whose value mov
 note to the model's ``TRAINING.md``. ``--engine``/``--arch`` (and ``--slot``) mark one
 record stale without a moved fingerprint, with ``--reason`` saying why.
 
-Exit 0, 1 for ``report --fail-on-stale`` with a stale record, 2 on unusable input.
+Exit 0, 1 for ``report --fail-on-stale`` with a stale record, 2 on unusable input
+(including ``mark-stale`` when no record's KDPs are pulled, so nothing was checked).
 """
 
 from __future__ import annotations
@@ -100,7 +101,7 @@ def selection_configs(configs: Path = _CONFIGS) -> list[Path]:
         p
         for p in sorted(configs.glob("*.yaml"))
         if not p.name.endswith(".engine.yaml")
-        and _binds_a_ranker(yaml.safe_load(p.read_text()) or {})
+        and _binds_a_ranker(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
     ]
 
 
@@ -137,7 +138,7 @@ def shipped_fingerprint(record: Record) -> str | None:
     import codegen_fingerprint
 
     return codegen_fingerprint.codegen_fingerprints(
-        [json.loads(k.read_text()) for k in record.kdps],
+        [json.loads(k.read_text(encoding="utf-8")) for k in record.kdps],
         record.arch,
         record.entry["llvm_flavor"],
     )
@@ -255,10 +256,10 @@ def mark_stale(
     changed = []
     for path in files if files is not None else record_files(configs):
         text, marked = mark_entry_stale(
-            path.read_text(), record.arch, record.entry["sha256"], since
+            path.read_text(encoding="utf-8"), record.arch, record.entry["sha256"], since
         )
         if marked:
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8")
             changed.append(path)
     if record.config not in changed:
         raise ValueError(
@@ -277,7 +278,7 @@ def mark_stale(
             f"{record.config.name}: the edit did not load as stale: {entry}"
         )
     for note in training_notes(record):
-        with note.open("a") as out:
+        with note.open("a", encoding="utf-8") as out:
             out.write(stale_note(record, since, reason, shipped))
         changed.append(note)
     return changed
@@ -343,14 +344,24 @@ def _mark(args) -> int:
             print(f"{args.engine} {args.arch}: already stale")
             return 0
     else:
+        checked = unchecked = 0
         for r in found:
             if r.stale:
                 continue
             shipped = shipped_fingerprint(r)
             if shipped is None:
+                unchecked += 1
                 print(f"{r.engine} {r.owner} {r.arch}: KDPs not pulled, not checked")
-            elif shipped != r.entry["sha256"]:
+                continue
+            checked += 1
+            if shipped != r.entry["sha256"]:
                 todo.append((r, shipped))
+        if unchecked and not checked:
+            print(
+                f"{unchecked} record(s) not checked and none checked: dvc pull the KDPs first",
+                file=sys.stderr,
+            )
+            return 2
     reason = args.reason or "The kernels' code changed"
     for r, shipped in todo:
         if args.dry_run:
@@ -362,6 +373,10 @@ def _mark(args) -> int:
             print(f"  {path.relative_to(_REPO)}")
     if not todo:
         print("no moved codegen fingerprint")
+        if not forced and unchecked:
+            print(
+                f"{unchecked} record(s) not checked: dvc pull their KDPs to check them"
+            )
     return 0
 
 
