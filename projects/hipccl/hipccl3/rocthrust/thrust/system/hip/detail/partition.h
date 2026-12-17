@@ -54,6 +54,7 @@
 
 #  include _THRUST_STD_INCLUDE(__iterator/distance.h)
 #  include _THRUST_STD_INCLUDE(__utility/pair.h)
+#  include _THRUST_STD_INCLUDE(algorithm)
 #  include _THRUST_STD_INCLUDE(cstdint)
 
 // rocprim include
@@ -711,8 +712,8 @@ template <class Derived, class ItemsIt, class Predicate>
 bool THRUST_HOST_DEVICE
 is_partitioned(execution_policy<Derived>& policy, ItemsIt first, ItemsIt last, Predicate predicate)
 {
-  ItemsIt boundary = hip_rocprim::find_if_not(policy, first, last, predicate);
-  ItemsIt end      = hip_rocprim::find_if(policy, boundary, last, predicate);
+  ItemsIt boundary = _THRUST_STD::find_if_not(policy, first, last, predicate);
+  ItemsIt end      = _THRUST_STD::find_if(policy, boundary, last, predicate);
   return end == last;
 }
 
