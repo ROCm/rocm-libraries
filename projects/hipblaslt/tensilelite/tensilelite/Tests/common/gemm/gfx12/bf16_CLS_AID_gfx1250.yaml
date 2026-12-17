@@ -221,6 +221,9 @@ BenchmarkProblems:
         - BiasTypeArgs: ['h']
         - ActivationArgs:
           - [Enum: none]
+        # Same kernels as a pure call (host pure-gemm bit 1) and a beta-1 call: the StreamK, MultipleBuffer and
+        # MultipleBufferSingleKernel kernels with the CompactLoopStore pure pass.
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]
         # - ICacheFlush: [True]
 
   ########################################
@@ -414,4 +417,7 @@ BenchmarkProblems:
         - BiasTypeArgs: ['h']
         - ActivationArgs:
           - [Enum: none]
+        # Same kernels as a pure call (host pure-gemm bit 1) and a beta-1 call: the StreamK, MultipleBuffer and
+        # MultipleBufferSingleKernel kernels with the CompactLoopStore pure pass.
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]
         # - ICacheFlush: [True]

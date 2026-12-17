@@ -82,3 +82,50 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [64, 64, 3, 12544]
+  # Fused CompactLoopStore kernel with the pure pass: the host pure-gemm bit with pointer arrays (ArgType 3),
+  # called as Epilogue / Pure / PureBetaOne (PureGemmCall).
+  -
+    - # ProblemType: bias M + ScaleAlphaVec + runtime activation
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseBias: 1
+      SupportUserArgs: True
+      BiasDataTypeList: ['s', 'B']
+      Batched: True
+      StridedBatched: True
+      UseScaleAlphaVec: 1
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - TDMInst: [3]
+        - ClusterDim: [[1,1]]
+        - CompactLoopStore: [true]
+        - ActivationFuncCall: [true]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 128]       # full tiles, GSU 1
+          - Exact: [1031, 517, 1, 257]       # edge
+          - Exact: [127, 129, 2, 520]
+        - BiasTypeArgs: ['s']
+        - ActivationArgs:
+          - [Enum: relu]
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]

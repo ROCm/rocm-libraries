@@ -6,7 +6,21 @@ TestParameters:
 #   Epilogue    bias + ScaleAlphaVec + relu, beta 1    -> host bit 0, epilogue store pass
 #   Pure        bias/ScaleAlphaVec null, no activation, beta 0 -> host bit 1, pure store pass via the bit
 #   PureBetaOne same but beta 1                        -> host bit 0 (beta keeps it off the pure pass)
-# GSU 1 and GSU 2 (MultipleBuffer), edge M/N/K.
+# Every kernel here has the CompactLoopStore pure pass and the bit capability. Alpha 1, so full tiles at GSU 1 also take
+# the optimized NLL store; edge sizes take the ordinary one. Problems:
+#   1. Bias (M) + ScaleAlphaVec + hipblaslt_all, non-persistent: GSU 1 / 2 / -1 MultipleBuffer, GSU -1
+#      MultipleBufferSingleKernel (its optimized NLL store has the pure pass), LocalSplitU 2.
+#   2. The same problem type on persistent StreamK: StaticGrid, DynamicWorkQueue, Hybrid, LocalSplitU 2,
+#      PrefetchAcrossPersistent (a set bit zeroes the per-tile store kernargs). StreamK on a spatial cluster: bf16_CLS_AID.
+#   3. ScaleAlphaVec only, GSU -1 AtomicDest (it allows no bias or activation), sizes that run at GSU 1: at GSU > 1
+#      (512x256x2048) it gives wrong results on develop in every call mode (known issue).
+#   4. Grouped gemm with host arguments (the bit rides in the gemm count): GSU 1 MultipleBuffer, GSU 2
+#      MultipleBufferSingleKernel. Grouped GSU 2 MultipleBuffer is left out: intermittent wrong results on develop
+#      (known issue, also with the bit clear).
+#   5. GSU -1 SingleBuffer, sizes that run at GSU 1: at GSU > 1 (1024x512x1024, 512x256x2048, 127x129x2x520) its
+#      Epilogue calls give wrong results on develop (known issue, also with the bit clear).
+# 4096x2048x256 is avoided: intermittent wrong results on develop (known issue, also with the bit clear); 4096x4096x128
+# gives the same many-tiles / full-tile coverage.
 GlobalParameters:
   SyncsPerBenchmark: 0
   NumElementsToValidate: -1
@@ -16,7 +30,8 @@ GlobalParameters:
   DataInitTypeA: 3
   DataInitTypeB: 3
   DataInitTypeC: 3
-  DataInitTypeAlpha: 2
+  DataInitTypeAlpha: 1
+  UniformSummationOrder: 0     # GSU > 1 / AtomicDest: the summation order is not row-uniform
   DataInitTypeBeta: 1
   DataInitTypeBias: 3
   DataInitTypeScaleAlphaVec: 3
@@ -56,8 +71,167 @@ BenchmarkProblems:
         - DepthU: [64]
         - TDMInst: [3]
         - ClusterDim: [[1,1]]
-        - GlobalSplitU: [1, 2]
-        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+        - Groups:
+          -
+            - GlobalSplitU: 1
+              GlobalSplitUAlgorithm: MultipleBuffer
+            - GlobalSplitU: 2
+              GlobalSplitUAlgorithm: MultipleBuffer
+            - GlobalSplitU: -1
+              GlobalSplitUAlgorithm: MultipleBuffer
+            - GlobalSplitU: -1
+              GlobalSplitUAlgorithm: MultipleBufferSingleKernel
+            - GlobalSplitU: 1                    # LocalSplitU 2
+              GlobalSplitUAlgorithm: MultipleBuffer
+              WorkGroup: [32, 4, 2]
+        - CompactLoopStore: [true]
+        - ActivationFuncCall: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 1024]
+          - Exact: [4096, 4096, 1, 128]       # full tiles, GSU 1 for GSU -1: optimized NLL
+          - Exact: [512, 256, 1, 2048]        # GSU > 1 for GSU -1
+          - Exact: [255, 257, 1, 200]
+          - Exact: [127, 129, 2, 520]
+        - BiasTypeArgs: ['s']
+        - ActivationArgs:
+          - [Enum: relu]
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseBias: 1
+      SupportUserArgs: True
+      BiasDataTypeList: ['s', 'B']
+      Batched: True
+      UseScaleAlphaVec: 1
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
+          - [16, 16, 32, 1, 1, 1, 4, 1, 4]     # MT16x256
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - TDMInst: [3]
+        - ClusterDim: [[1,1]]
+        - CompactLoopStore: [true]
+        - ActivationFuncCall: [true]
+        - Groups:
+          -
+            - TileProcessingStrategy: StreamK
+              WorkAssignment: StaticGrid
+            - TileProcessingStrategy: StreamK
+              WorkAssignment: DynamicWorkQueue
+            - TileProcessingStrategy: StreamK
+              WorkAssignment: Hybrid
+            - TileProcessingStrategy: StreamK     # LocalSplitU 2
+              WorkAssignment: StaticGrid
+              WorkGroup: [32, 4, 2]
+            - TileProcessingStrategy: StreamK     # PrefetchAcrossPersistent (TDM needs StaggerU 0)
+              WorkAssignment: StaticGrid
+              PrefetchAcrossPersistent: 1
+              StaggerU: 0
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 1024]       # 128 / 32 tiles: split tiles, fixup
+          - Exact: [4096, 4096, 1, 128]       # 4096 / 1024 tiles: several tiles per workgroup (4096x2048x256 hits a known intermittent develop issue)
+          - Exact: [1031, 517, 1, 257]
+          - Exact: [127, 129, 2, 520]
+        - BiasTypeArgs: ['s']
+        - ActivationArgs:
+          - [Enum: relu]
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]
+  -
+    - # ProblemType: ScaleAlphaVec only (AtomicDest accepts no bias or activation)
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      SupportUserArgs: True
+      Batched: True
+      UseScaleAlphaVec: 1
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - TDMInst: [3]
+        - ClusterDim: [[1,1]]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: ["AtomicDest"]
+        - AssertFree0ElementMultiple: [2]      # packed BF16 atomics write element pairs
+        - CompactLoopStore: [true]
+        - ActivationFuncCall: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 512, 1, 128]       # full tiles, GSU 1
+          - Exact: [1030, 517, 1, 257]       # edge (M even)
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseBias: 1
+      SupportUserArgs: True
+      BiasDataTypeList: ['s', 'B']
+      Batched: True
+      GroupedGemm: True
+      UseScaleAlphaVec: 1
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
+          - [16, 16, 32, 1, 1, 1, 4, 1, 4]     # MT16x256
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - TDMInst: [3]
+        - ClusterDim: [[1,1]]
+        - Groups:
+          -
+            - GlobalSplitU: 1
+              GlobalSplitUAlgorithm: MultipleBuffer
+            - GlobalSplitU: 2
+              GlobalSplitUAlgorithm: MultipleBufferSingleKernel
         - CompactLoopStore: [true]
         - ActivationFuncCall: [true]
         - UseLoopModel: [False, True]
@@ -67,6 +241,51 @@ BenchmarkProblems:
           - Exact: [1024, 512, 1, 1024]
           - Exact: [255, 257, 1, 200]
           - Exact: [127, 129, 2, 520]
+          - Exact: [64, 1000, 1, 64]
+        - BiasTypeArgs: ['s']
+        - ActivationArgs:
+          - [Enum: relu]
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]
+  -
+    - # ProblemType: GSU -1 SingleBuffer
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseBias: 1
+      SupportUserArgs: True
+      BiasDataTypeList: ['s', 'B']
+      Batched: True
+      UseScaleAlphaVec: 1
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
+          - [16, 16, 32, 1, 1, 1, 4, 1, 4]     # MT16x256
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - TDMInst: [3]
+        - ClusterDim: [[1,1]]
+        - GlobalSplitU: [-1]
+        - GlobalSplitUAlgorithm: ["SingleBuffer"]
+        - CompactLoopStore: [true]
+        - ActivationFuncCall: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [4096, 4096, 1, 128]       # full tiles, GSU 1: optimized NLL
+          - Exact: [255, 257, 1, 200]         # edge, GSU 1 (GSU > 1: known develop issue, see the header)
         - BiasTypeArgs: ['s']
         - ActivationArgs:
           - [Enum: relu]

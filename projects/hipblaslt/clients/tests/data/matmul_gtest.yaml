@@ -205,6 +205,33 @@ Tests:
   unit_check: 0
   norm_check: 1
 
+# Pure calls (beta 0, no bias or scale-alpha vector, no activation) next to the
+# fused and beta-1 calls of the same shapes. A pure call sets the pure-gemm
+# kernarg bit. The shapes are exact entries of the gfx1250 192-CU and 96-CU BBS TN
+# bias libraries that both map to StreamK CompactLoopStore kernels (pure pass,
+# bit capability), so there the bit runs the persistent path that zeroes the
+# per-tile epilogue kernargs.
+- name: matmul_pure_bit_bf16_tn
+  category: pre_checkin
+  function:
+    matmul: *hpa_bf16_precision
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 512, N: 1024, K: 2048 }
+    - { M: 126, N: 30, K: 112 }
+    - { M: 112, N: 16, K: 256 }
+  alpha: 1
+  beta: [0, 1]
+  batch_count: 1
+  bias_vector: [0, 1]
+  bias_type: bf16_r
+  scaleAlpha_vector: [0, 1]
+  activation_type: [none, relu]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '1250'
+
 - name: matmul_skinny_f16_tn_bias
   category: pre_checkin
   function:

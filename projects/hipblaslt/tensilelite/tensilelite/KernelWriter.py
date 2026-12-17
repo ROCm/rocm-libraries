@@ -663,9 +663,16 @@ class StateValues:
   dcpTokenGate: bool                     = False
   # Number of WaveIdx bits packed from ArgType bit 8.
   tdmWaveIdBitsInArgType: int            = 0
-  # The host selects the pure-gemm store pass through ArgType bit 29
-  # (KernelWriterAssembly.pureGemmArgBitEnabled).
+  # The host selects the pure-gemm store pass through ArgType bit 29: a store takes it when this
+  # (the capability) and KernelWriterAssembly.pureGemmArgBitEnabled hold on its kernel state.
   pureGemmArgBit: bool                   = False
+  # A store emitted the bit test, so the prologue copies the bit into ArgType
+  # (KernelWriterAssembly.pureGemmArgBitPrologue fills the prologue slot once all stores are done).
+  pureGemmArgBitUsed: bool               = False
+  pureGemmArgBitPrologue: Optional[tuple] = None
+  # StreamK: a set bit makes endSummation zero the store kernargs instead of loading
+  # them; the pure pass is then entered after storeBranches (pureGemmArgBitEnabled).
+  pureGemmArgBitZeroArgs: bool           = False
   scheduleGROverBarrier: bool            = False
   numLDSBlk: int                         = 0
   # Loop bodies emitted per unroll-loop iteration. Each advances the LDS tokens
@@ -6363,6 +6370,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if isinstance(item, (TensorLoadToLds, TensorStoreFromLds)):
           item.parent.add(VNop(1, "required after a tensor op"), item.parent.findIndex(item) + 1)
 
+    self.pureGemmArgBitPrologue()
     moduleKernelBody.addBody(module)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
     self.applyOverflowVerdict(kernel, moduleKernelBody)
@@ -8669,6 +8677,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if self.states.mxsInterleave:
       self.remapMXScaleInterleave(module)
 
+    # Every store is generated: the prologue copies the pure-gemm bit if one of them takes it.
+    self.pureGemmArgBitPrologue()
     moduleKernelBody.addBody(module)
     # Judge, defer, act. The middle step is this path's alone: it runs the
     # allocation pipeline below and resolves the deferral.

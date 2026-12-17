@@ -2108,12 +2108,13 @@ namespace TensileLite
 
     bool ContractionSolution::pureGemmCall(Problem const& problem, ContractionInputs const& inputs) const
     {
-        if(!internalArgsSupport.pureGemmArgBit || problemType.groupedGemm)
+        if(!internalArgsSupport.pureGemmArgBit)
             return false;
         // Features the pure-gemm pass has no copy of (the capability excludes them already).
+        // OutputPeerD is not one: the pure pass stores the peer D too.
         if(problemType.useGradient || problemType.useE || problemType.useGateResidual
            || problemType.useScaleCD || !problemType.useScaleAB.empty() || problemType.outputAmaxD
-           || problemType.outputPeerD || problem.getParams().deviceScalarAlpha())
+           || problem.getParams().deviceScalarAlpha())
             return false;
         if(problemType.useBeta)
         {
@@ -2134,6 +2135,17 @@ namespace TensileLite
         if(problemType.activationType != ActivationType::None
            && problem.getParams().activationEnum() != ActivationType::None)
             return false;
+        return true;
+    }
+
+    bool ContractionSolution::pureGemmCall(std::vector<Problem> const& problems,
+                                           GroupedInputs const&        inputs) const
+    {
+        if(problems.empty() || inputs.grouped.size() < problems.size())
+            return false;
+        for(size_t idx = 0; idx < problems.size(); idx++)
+            if(!pureGemmCall(problems[idx], inputs.grouped[idx]))
+                return false;
         return true;
     }
 
@@ -2446,7 +2458,10 @@ namespace TensileLite
                           << ", StaggerUStrideShift: " << autoStaggerUStrideShift << std::endl;
             }
             AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, &hardware);
-            uint32_t const   gemmCount = 1 | (pureGemmCall(problem, inputs) ? PureGemmArgBit : 0);
+            uint32_t const   gemmCount
+                = 1
+                  | (!problemType.groupedGemm && pureGemmCall(problem, inputs) ? PureGemmArgBit
+                                                                                : 0);
             if(T_Debug)
                 std::cout << "PureGemmArgBit: " << ((gemmCount & PureGemmArgBit) ? 1 : 0)
                           << " (capability " << internalArgsSupport.pureGemmArgBit << ")"
@@ -3931,7 +3946,16 @@ namespace TensileLite
                 {
                     argType = KERNELARGTYPE::USERARGS;
                 }
-                kernelArgs<T_Debug, false>(problems.size(),
+                // Host arguments: the host knows every gemm's epilogue (with device user
+                // arguments it does not, and tensile_host clears the bit).
+                uint32_t gemmCount = static_cast<uint32_t>(problems.size());
+                if(argType == KERNELARGTYPE::HBM && pureGemmCall(problems, inputs))
+                    gemmCount |= PureGemmArgBit;
+                if(T_Debug)
+                    std::cout << "PureGemmArgBit: " << ((gemmCount & PureGemmArgBit) ? 1 : 0)
+                              << " (capability " << internalArgsSupport.pureGemmArgBit << ")"
+                              << std::endl;
+                kernelArgs<T_Debug, false>(gemmCount,
                                            (uint32_t)argType,
                                            rv.args,
                                            getNumWorkGroups(rv),

@@ -706,24 +706,29 @@ def _supportOccupancyProbe(state):
 def _supportPureGemmArgBit(state):
   """Whether the host may set the pure-gemm bit (kernarg dword 0 bit 29) for this solution.
 
-  A state-level superset of KernelWriterAssembly.pureGemmArgBitEnabled: non-persistent
-  CompactLoopStore kernels whose only epilogue features are bias, scaleAlphaVec and a
-  runtime activation. A kernel without the codegen ignores the bit: it sits in the gemm
-  count, which only grouped gemm reads, and the host sets it only for single calls.
+  A state-level superset of KernelWriterAssembly.pureGemmArgBitEnabled: CompactLoopStore
+  kernels whose only epilogue features are bias, scaleAlphaVec and a runtime activation.
+  Persistent kernels (GlobalSplitU forced to 0) qualify too: StreamK has the pure pass,
+  DataParallel honors the bit once it has one. OutputPeerD qualifies: a set bit still loads
+  the peer D distance. A kernel without the codegen ignores the bit: it sits in the gemm
+  count, which only grouped gemm reads, and the host sets it for a grouped call only with
+  host arguments, where grouped kernels with the codegen clear it from the count.
   """
   pt = state["ProblemType"]
   if state["KernelLanguage"] != "Assembly" or isCustomKernelConfig(state):
     return False
-  if not state["CompactLoopStore"] or isPersistent(state) or state["GlobalSplitU"] == 0:
+  if not state["CompactLoopStore"] or (state["GlobalSplitU"] == 0 and not isPersistent(state)):
     return False
   if not state["InternalSupportParams"].get("UseUniversalArgs", True):
     return False
   if state.get("UseSubtileImpl") or state.get("PostLoopStoreInNll") or state["StoreRemapVectorWidth"]:
     return False
-  if state["AdaptiveGemmGSUA"] or state.get("_GlobalAccumulation") == "MultipleBufferSingleKernel":
+  # MultipleBufferSingleKernel qualifies: its optimized NLL store is a GlobalSplitU=1 copy
+  # with the pure pass (the GSU != 1 store has none and keeps loading the kernargs).
+  if state["AdaptiveGemmGSUA"]:
     return False
   if any(pt[k] for k in ("Gradient", "UseE", "UseScaleAB", "UseScaleCD", "OutputAmaxD", "Sparse")) \
-      or pt.get("UseGateResidual") or pt.get("OutputPeerD"):
+      or pt.get("UseGateResidual"):
     return False
   activation = pt["ActivationType"].value
   if activation not in ("none", "all", "hipblaslt_all"):

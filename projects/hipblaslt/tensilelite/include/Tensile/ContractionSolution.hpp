@@ -919,8 +919,8 @@ namespace TensileLite
                                    uint32_t                            autoGsuVal,
                                    AdaptiveGemmNTAB                    ntab) const;
 
-        // Bit of the gemm_count arg (ArgType is bits 30-31) set for a single call that is a
-        // pure gemm, see pureGemmCall. Only grouped gemm reads the count.
+        // Bit of the gemm_count arg (ArgType is bits 30-31) set for a call that is a pure gemm,
+        // see pureGemmCall. Grouped kernels with the capability clear it from the count.
         static constexpr uint32_t PureGemmArgBit = 1u << 29;
 
         // True when the kernel's pure-gemm store pass gives this call's result: beta == 0,
@@ -928,6 +928,8 @@ namespace TensileLite
         // (KernelWriterAssembly.pureGemmEpilogueFlag); false unless the solution has the
         // pureGemmArgBit capability.
         bool pureGemmCall(Problem const& problem, ContractionInputs const& inputs) const;
+        // Grouped call with host arguments: true when every gemm of the group is a pure gemm.
+        bool pureGemmCall(std::vector<Problem> const& problems, GroupedInputs const& inputs) const;
 
         // Common kernel related arguments (e.g. gemm_count, arg type, MT, GSU...)
         template <bool T_Debug, bool Legacy, typename KA>
