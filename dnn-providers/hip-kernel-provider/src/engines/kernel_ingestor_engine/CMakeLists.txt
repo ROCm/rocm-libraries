@@ -23,9 +23,11 @@ target_sources(hip_kernel_provider_impl PRIVATE
     # bundle also sits in descriptor-packaging/examples/descriptors, where the superbuild CI
     # lane points the production source root. Gfx950AttentionDense, Gfx950AttentionUnified2D,
     # Gfx950AttentionUnified3D, Gfx942AttentionUnified2D, Gfx942AttentionDense,
-    # Gfx950ConvFwdAot, Gfx950ConvDgradAot, Gfx1250ConvDgradAot and AttentionGeneralBwd ship
-    # from descriptors/; the two dense attention engines share AttentionDenseNative.cpp, the
-    # two dgrad engines ConvDgradAotNative.cpp.
+    # Gfx950ConvFwdAot, Gfx942ConvFwdAot, Gfx1250ConvFwdAot, Gfx950ConvDgradAot,
+    # Gfx942ConvDgradAot, Gfx1250ConvDgradAot, Gfx950ConvWgradAot, Gfx942ConvWgradAot and
+    # AttentionGeneralBwd ship from descriptors/; the two dense attention engines share
+    # AttentionDenseNative.cpp, the three fwd engines ConvFwdAotNative.cpp and the three dgrad
+    # engines ConvDgradAotNative.cpp.
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/PointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/BatchnormInferencePointwiseNative.cpp
@@ -37,10 +39,12 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionUnified2DNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionUnified3DNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionUnified2DNative.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950ConvFwdNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvFwdAotNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx1151WmmaAttentionNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvDgradAotNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942ConvWgradNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvWgradAotNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/IngestorPlanCodec.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseV2Native.cpp

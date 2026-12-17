@@ -114,6 +114,12 @@
 #   108 -- the same base at split_k = 1 with vector_size_c = 2: the cshuffle
 #         store epilogue must honour the explicit dW width (C = 64 alone
 #         would pick 8) in both engines.
+#   (NOT YET IMPLEMENTED in the C++ engine: group_merge > 1, the merged-tile wgrad the
+#    shipped gfx950 two-stage depthwise instances use. Python builds it, so there is
+#    no "both engines must reject" config for it: it is a one-sided gap. Its IR is
+#    pinned on the Python side only, by the conv_wgrad_two_stage cases
+#    n2h14c64k64r3g64/dw_gm4_compv4_pfaddr and dw_gm8_mem_pfaddr of
+#    tests/test_conv_ir_golden.py; porting it needs a config here first.)
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is

@@ -353,6 +353,25 @@ itself is measured with the Python lowerer at one LLVM flavor.
 package emits gets a lowering test parametrized over `ENGINES`.
 
 ---
+
+## 9. gfx950 direct conv forward rowstream — Python-only kernel builder
+
+`conv_direct_fwd_rowstream_mfma` (`library/kernels/common/`) has no C++
+builder and no parity family, so the byte-identity gate does not cover it. It
+is a WIP kernel of the gfx950 direct-conv AOT cache: no dispatcher list
+registers it (`PYTHON_ONLY_DIRECT_VARIANTS`), so no packaged binary reaches the
+C++ engine through it.
+
+| What's missing | Where |
+|---|---|
+| A C builder and spec twin, with its validator (`fwd_rowstream_mfma_reason`) | `library/cpp/instances/common/` |
+| Parity emitter and goldens | `library/tests/parity/` |
+
+What unblocks it: a C++ mirror (its kernel, name, launch geometry and
+validator), with parity configs, before it is registered in a dispatcher list.
+
+---
+
 ## Structural debt (not per-family gaps)
 
 These are codebase-level risks worth tracking independently of any single

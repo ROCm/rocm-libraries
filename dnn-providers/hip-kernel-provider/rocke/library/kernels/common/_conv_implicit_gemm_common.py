@@ -1353,6 +1353,129 @@ def emit_wavelet_kloop_dynamic(
 
 
 # -----------------------------------------------------------------------
+# Register-prefetch K loop (prefetch_global_regs) — forward and wgrad
+# -----------------------------------------------------------------------
+
+# The register-prefetch loop carries every global load of the next tile as a
+# loop value. The C++ engine stages them in ROCKE_CTL_MAX_VECS_PER_THREAD slots
+# per operand (helper_rocke.helpers.loads.h); both engines refuse more.
+PGR_MAX_STAGED_CHUNKS = 32
+
+
+def emit_prefetch_global_regs_kloop(
+    b: IRBuilder,
+    *,
+    tid: Value,
+    k_lo: Value,
+    k_hi: Value,
+    c_block_k: Value,
+    A_smem: Value,
+    B_smem: Value,
+    a_loader,
+    b_loader,
+    a_descriptor: Callable,
+    b_descriptor: Callable,
+    a_rsrc: Value,
+    b_rsrc: Value,
+    k_off_capture: List,
+    accs: Sequence[Value],
+    emit_mfma_phase: Callable,
+) -> List[Value]:
+    """The register-prefetch form of the single-buffer synchronous K loop.
+
+    The prologue issues tile ``k_lo``'s global reads into VGPRs
+    (``CoalescedTileLoader.load_global``). Each iteration writes the tile it
+    carries to LDS, publishes it, and only then issues tile k+1's reads,
+    which stay in flight under tile k's MFMAs and arrive as the next
+    iteration's carried values. Both barriers are LDS-only: a full barrier
+    would wait for those reads too. The reads issued in the last iteration
+    lie past ``k_hi`` and are never stored (past the tensor they read zero:
+    buffer loads, whose VGPR offset at or past num_records is out of range,
+    CDNA3 / CDNA4 ISA §9.1.5.1; a last tile inside the tensor reads live
+    data that is never stored).
+
+    Shared by the forward (``ImplicitGemmConvSpec.prefetch_global_regs``) and
+    wgrad (``WgradConvSpec.prefetch_global_regs``) builders; each keeps the
+    loops this one does not replace (async_dma, unroll_k, ...) off it.
+    Returns the final accumulators.
+    """
+
+    def _load_regs(k_off: Value):
+        k_off_capture[0] = k_off
+        a_st = a_loader.load_global(b, tid=tid, descriptor=a_descriptor, rsrc=a_rsrc)
+        b_st = b_loader.load_global(b, tid=tid, descriptor=b_descriptor, rsrc=b_rsrc)
+        return a_st, b_st
+
+    _a0, _b0 = _load_regs(k_lo)
+    _n_acc = len(accs)
+    _n_a = len(_a0)
+    _iter = (
+        list(accs)
+        + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(_a0)]
+        + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(_b0)]
+    )
+    for_op = b.scf_for_iter(k_lo, k_hi, c_block_k, _iter, iv_name="k0")
+    with for_op as (k0, iter_vars):
+        # The (row, col) of each chunk depends only on tid, so the
+        # prologue's slots address the carried values of every tile.
+        _av = iter_vars[_n_acc : _n_acc + _n_a]
+        _bv = iter_vars[_n_acc + _n_a :]
+        a_loader.store_lds(
+            b, smem_dst=A_smem, staged=[(r, c, v) for (r, c, _), v in zip(_a0, _av)]
+        )
+        b_loader.store_lds(
+            b, smem_dst=B_smem, staged=[(r, c, v) for (r, c, _), v in zip(_b0, _bv)]
+        )
+        b.sync_lds_only()
+        _an, _bn = _load_regs(b.add(k0, c_block_k))
+        k_off_capture[0] = k0
+        new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:_n_acc]))
+        b.sync_lds_only()
+        b.scf_yield(*new_accs, *[v for _, _, v in _an], *[v for _, _, v in _bn])
+    return list(for_op.results)[:_n_acc]
+
+
+def dma_lds_at(
+    b: IRBuilder, rsrc: Value, base: Value, imm: int, voff: Value, soff: Value
+) -> None:
+    """One 16-byte DRAM->LDS DMA per lane (``buffer_load_dwordx4 ... lds``) into
+    LDS at the wave-uniform ``base`` (an SGPR) plus the constant ``imm``: one
+    SGPR per stage instead of one per instruction. Inline asm, so the K loop's
+    explicit ``s_waitcnt`` is the only wait on it. Used by the ``dtl`` K loops
+    of the forward and dgrad builders."""
+    b.inline_asm(
+        f"s_add_u32 m0, $3, {imm}\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        "v,s,s,s,~{m0},~{scc},~{memory}",
+        [voff, rsrc, soff, base],
+    )
+
+
+def dtl_arch_reason(arch: Optional[str]) -> str:
+    """Why ``arch`` cannot run the dtl K loops' 16-byte DRAM->LDS DMA, or ``""``.
+
+    :func:`dma_lds_at` is ``buffer_load_dwordx4 ... lds``, which only an arch
+    whose per-lane DMA moves four dwords encodes (CDNA4); on CDNA3 the
+    assembler would refuse it late. ``arch=None`` (``validate``, which has no
+    target) skips the check. Shared by the forward and dgrad dtl gates; C++
+    twin: ``rocke_conv_dtl_arch_reason``.
+    """
+    if arch is None:
+        return ""
+    from rocke.core.arch import ArchTarget
+
+    try:
+        max_dwords = ArchTarget.from_gfx(arch).async_lds_max_dwords
+    except ValueError:
+        return ""  # an unknown arch is refused by the caller itself
+    if max_dwords < 4:
+        return (
+            f"dtl: {arch} has no 16-byte DRAM->LDS DMA (the dtl K loop is "
+            f"buffer_load_dwordx4 ... lds)"
+        )
+    return ""
+
+
+# -----------------------------------------------------------------------
 # Dynamic (AOT) descriptor builders — shared by all conv directions
 # -----------------------------------------------------------------------
 

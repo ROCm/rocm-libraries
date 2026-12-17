@@ -86,7 +86,6 @@ os.environ.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
 
 from benchmarks.common import batched_timing, conv_fill  # noqa: E402
 from benchmarks.common.case_results import (  # noqa: E402
-    RUNNERS_UP,
     ResultsWriter,
     add_results_arg,
     add_skip_measured_arg,
@@ -137,8 +136,13 @@ _WARP_MN_GFX1250 = _WARP_MN + (16,)
 # and its K-loop branch ignores it, so one canonical value stands for all of
 # _PIPELINES there. "mem" is the neutral one: no scheduling hints.
 _ASYNC_PIPELINE = "mem"
+# --poison-out: verification fills D with 0xFF bytes (NaN) rather than zero
+# before an atomic launch, so a kernel that leaves outputs unwritten (dgrad
+# zero residues) fails instead of passing on the zeros. Set from the CLI.
+_POISON_OUT = False
 # Split-K degrees swept when --split-k 0 (auto) is passed for wgrad.
-_SPLIT_K_AUTO = (128, 64, 32, 16, 8, 4, 2, 1)
+# 384: the packed-atomic fp16 wgrad of the patch-embed 1x1 s2 rows (n128 112^2/128^2 C32 K224) is fastest there.
+_SPLIT_K_AUTO = (384, 128, 64, 32, 16, 8, 4, 2, 1)
 # The spec split_k that builds the wgrad split-K kernel. Any value > 1 builds
 # the same kernel (the degree is a kernarg); this one is only its label.
 _SPLIT_K_BUILD = 2
@@ -507,7 +511,9 @@ def _grid_for_wgrad_spec(spec, split_k: int):
     tile_m, tile_n = spec.tile_m, spec.tile_n
     gx = (spec.grid_N + tile_n - 1) // tile_n
     gy = (spec.grid_M + tile_m - 1) // tile_m
-    return (gx, gy, spec.grid_groups * split_k)
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
+
+    return wgrad_launch_grid(gx, gy, spec.problem.groups, spec.group_merge, split_k)
 
 
 def sample_combos(combos: list, frac: float, seed: int) -> list:
@@ -743,7 +749,9 @@ def _verify_kernel(
         matched the reference within tolerance.
     """
     if zero_init_out:
-        rt.memset(out_dev, 0, out_t.nbytes)
+        # --poison-out: fill with 0xFF instead, so a kernel that leaves output
+        # elements unwritten (dgrad zero residues) fails verification.
+        rt.memset(out_dev, 0xFF if _POISON_OUT else 0, out_t.nbytes)
 
     if launch_fn is not None:
         launch_fn()
@@ -1870,13 +1878,23 @@ def main() -> int:
 
     conv_fill.add_argument(parser)
     parser.add_argument(
+        "--poison-out",
+        action="store_true",
+        dest="poison_out",
+        help="verify: fill the output with NaN (0xFF bytes) instead of zero "
+        "before a launch that expects a zeroed output, so an unwritten element "
+        "fails verification",
+    )
+    parser.add_argument(
         "--kernels-file",
         default=None,
         help="--run-from-cache only: run just the cached kernels whose labels the file "
         "lists (a label without its fwd-/dgrad-/wgrad- prefix names every direction)",
     )
     args = parser.parse_args()
-    conv_fill.set_mode(args.fill)
+    conv_fill.set_mode(args.fill, args.fill_normal)
+    global _POISON_OUT
+    _POISON_OUT = args.poison_out
     if args.skip_measured and not args.run_from_cache:
         print(
             "error: --skip-measured resumes an AOT sweep; pass " "--run-from-cache DIR",
@@ -4974,7 +4992,12 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
         "implicit",
         args.timing,
         append=same_results_file(args.results, args.skip_measured),
+        runners_up=args.runners_up,
+        settings={"fill": conv_fill.describe(), "poison_out": _POISON_OUT},
     )
+    # The run's measurement settings, echoed where the log starts and on
+    # every --results row.
+    print(f"settings: {results_out.settings}", flush=True)
     n_skipped = 0
     _u8 = as_u8_buffer
 
@@ -5484,7 +5507,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                 kernel=label,
                 candidates=n_compatible,
                 # The tail of the Top-N just printed, names only.
-                runners_up=[r[-1] for r in results[1 : 1 + RUNNERS_UP]],
+                runners_up=[r[-1] for r in results[1 : 1 + results_out.runners_up]],
             )
 
     results_out.close()
@@ -5920,11 +5943,9 @@ def _ws_replicas_of(ident) -> int:
     Recorded in the identity; entries that predate the field were all built
     with the default count.
     """
-    if ident.ws_replicas:
-        return ident.ws_replicas
-    from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
 
-    return _DEFAULT_WS_REPLICAS
+    return wgrad_ws_replicas(ident.ws_replicas)
 
 
 def _stage2_reduce(problem, dtype_d, arch, compiled, KernelLauncher, ws_replicas):
@@ -6570,10 +6591,15 @@ def _cached_bind(
     # The stream ``bind`` resolved ``cfg.stream`` to, so a zeroing step below
     # queues ahead of this kernel's launches rather than draining for them.
     stream = resolve_stream(cfg.stream)
+    # wgrad: the dispatcher's rule (wgrad_clears_dw); dgrad: the same
+    # packed-atomic epilogue rule on dX
+    from dispatch.grouped_convolution import wgrad_clears_dw
+
+    atomic_out = wgrad_clears_dw(ident) if direction == "wgrad" else ident.split_k > 1
     if (
         zero_dw
         and direction in ("wgrad", "dgrad")
-        and ident.split_k > 1
+        and atomic_out
         and not ident.two_stage
         and ident.streamk == "off"
     ):
@@ -6587,6 +6613,14 @@ def _cached_bind(
 
         def run(_launch=_launch, dw_ptr=ptrs[2], dw_bytes=sizes[2], stream=stream):
             rt.memset_async(dw_ptr, 0, dw_bytes, stream)
+            _launch()
+
+    elif direction == "dgrad" and extras.get("zero_dx"):
+        # Honest timing: the product path memsets dX inside the call.
+        _launch = run
+
+        def run(_launch=_launch, dx_ptr=ptrs[2], dx_bytes=sizes[2], stream=stream):
+            rt.memset_async(dx_ptr, 0, dx_bytes, stream)
             _launch()
 
     elif direction == "wgrad" and ident.needs_stage2:
@@ -6745,6 +6779,13 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
         # budget (see _extras_bytes). The table is small, but the accounting
         # should name everything it holds.
         extras["sub_gemm_bytes"] = int(flat.nbytes)
+        # The product plan (ConvDgradAotPlan.zero_dx) zeroes dX first when the
+        # sub-GEMMs leave residues unwritten (1x1 at stride 2): part of the
+        # cost, charged as the plan runs it (also where the kernel zeroes its
+        # own residues, dgrad_fuses_dx_zero_fill).
+        from builders.common.convolution_backward_data import _dx_fully_written
+
+        extras["zero_dx"] = not _dx_fully_written(problem, sub_gemms, bool(ident.patch))
         blocks = sum(
             -(-sg.gemm_m // ident.tile_m) * -(-sg.gemm_n // ident.tile_n)
             for sg in sub_gemms
@@ -6756,9 +6797,14 @@ def _extras_and_grid(direction, problem, ident, rt, dtype, split_k=None):
     if direction == "wgrad":
         # The degree is a launch parameter; ConvArgs turns it into the
         # ks/ks_count pair the kernel reads. A split-K binary is launched at
-        # the degree the caller picked.
+        # the degree the caller picked; with none picked, resolve it the same
+        # way every other AOT-cache reader does (identity.split_k is only a
+        # 1-or-2 split-capable flag, never the real degree -- see
+        # resolve_wgrad_identity_split_k).
         if split_k is None:
-            split_k = max(1, ident.split_k)
+            from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
+
+            split_k = resolve_wgrad_identity_split_k(ident, problem)
         extras["split_k"] = split_k
         if ident.two_stage:
             # One slab per (group, replica), not per K-slice: the slices
@@ -6810,11 +6856,16 @@ def _grid_for(direction, problem, ident, split_k=None):
         gx, gy, _ = ConvArgs.from_problem(
             problem, direction="wgrad", tile_m=tm, tile_n=tn, tile_k=ident.tile_k
         ).grid()
-        sk = split_k if split_k is not None else max(1, ident.split_k)
-        # A group-merged kernel runs one workgroup per Gm groups; the group
-        # and the K-slice share z (z = groups/Gm * split_k).
-        grid_groups = max(1, problem.groups) // max(1, ident.group_merge)
-        return gx, gy, grid_groups * sk
+        # identity.split_k is a split-capable flag, never the degree: the
+        # caller resolves the degree first (_extras_and_grid does).
+        if split_k is None:
+            raise ValueError(
+                "a wgrad grid needs the resolved split-K degree "
+                "(resolve_wgrad_identity_split_k)"
+            )
+        from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
+
+        return wgrad_launch_grid(gx, gy, problem.groups, ident.group_merge, split_k)
     if direction == "dgrad":
         return ConvArgs.from_problem(
             problem, direction="dgrad", tile_m=tm, tile_n=tn

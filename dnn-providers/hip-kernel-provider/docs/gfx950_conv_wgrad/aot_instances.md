@@ -1,0 +1,71 @@
+# Shape-generic AOT instances: hipkernel:Gfx950ConvWgradAot
+
+`hipkernel:Gfx950ConvWgradAot` packages rocKE's backward-weight (wgrad) convolution
+binaries on gfx950 as shape-generic **instances**, in fp16 and bf16, and matches them to
+a graph by capability. The instance model is the one of
+[`hipkernel:Gfx950ConvFwdAot`](../gfx950_conv_fwd/aot_instances.md) (an instance is a
+rocKE `KernelIdentity` holding configuration and capability fields and no problem
+extents); this page records what is specific to wgrad and where its catalog and ranker
+come from.
+
+## Where the catalog comes from
+
+The source list is rocKE's registered wgrad list,
+`rocke/library/dispatch/grouped_convolution_instances/gfx950_wgrad.json`, a baked sweep
+result at the `llvm24` flavor (`stable_hash()` covers `llvm_flavor`, so the packaged
+identities are valid for that flavor only). Edit it with
+`rocke/library/benchmarks/common/grouped_conv/instance_list.py`.
+
+`projects/hipdnn/tools/IngestorGenerator/tools/enumerate_conv_wgrad_aot_instances.py`
+reads that list, adds the helper each instance launches (the fold of a folded direct
+family, the Stage 2 reduce of a two-stage or cast-through-workspace instance) and writes
+`configs/gfx950_conv_wgrad_aot_{fp16,bf16}.instances.json`. The KDPs are generated from
+those lists by `make_conv_wgrad_aot_config.py` (see its docstring for the flow). The
+shipped KDPs are not 1:1 with the registered list, by design: rocKE's
+`PROVIDER_HELD_DIRECT_VARIANTS` (`direct_wgrad_dw_cols` and the fold helper only it
+needs) is kept out of the KDPs until a ranker trained on a shape it serves codes it, while
+rocKE's own dispatcher still serves it. A test in
+`rocke/library/tests/test_convolution_backward_filter_aot_packaging.py` pins the
+divergence.
+
+## What the pack serves
+
+- Dense NHWC storage, fp16 or bf16 only. NCHW staging through the shared transposes
+  (as the fwd and dgrad engines do) is NOT YET IMPLEMENTED for wgrad; an NCHW graph is
+  served by another engine.
+- Implicit-GEMM instances: single-stage (split-K through the packed 16-bit atomic, which
+  `atomic_16bit_split_k` pins off) and two-stage (an fp32 workspace and a reduce helper).
+  `async_dma` is not modelled by the native plan.
+- Direct families, with their fold and reduce helpers.
+
+The launch plan (zeroing, steps, workspace regions) is `gfx950_conv_wgrad_aot_plan`; the
+host geometry and the golden vectors that pin the native plan to it are described in the
+header of `ConvWgradAotGeometry.hpp`.
+
+## The ranker
+
+The UED binds a trained `sort_kernel_catalog` ranker under the gfx950 key
+(`descriptors/rocKE/gfx950_conv_wgrad_aot/heuristics/<id>/sort_kernel_catalog/gfx950/tflops/`,
+`model.bin` in DVC). It is a gradient-boosted tree ranker on measured TFLOPS, trained on
+graphs measured on gfx950 with the catalog's flavor and validated on held-out graphs
+before it was bound (`heuristic.uhd.json` records its feature signature and the
+descriptor revisions it was trained against). When the model does not load, the pack's
+registered score symbol (`hipkernel.gfx950_conv_wgrad_aot.score`) gives the
+deterministic fallback order.
+
+To retrain: regenerate the heuristic for engine `hipkernel:Gfx950ConvWgradAot`, role
+`sort_kernel_catalog`, on gfx950 hardware, at a commit whose catalog and descriptors are
+the ones to ship; replace `model.bin` (through DVC) and the UED's heuristic binding with
+the generated ones, and keep the document ids of the other descriptors. Retrain after any
+change to the catalog's families or knobs: the model codes each categorical value it was
+trained on, and one it has not seen fails the census's scoring test
+(`TheBoundL2KernelRankerScoresEveryShippedKernel`).
+
+## Known follow-ups
+
+- NCHW staging for wgrad (above).
+- `direct_wgrad_dw_cols` stays out of the KDPs until a ranker trained on a shape it
+  serves codes it.
+- Plain `direct_wgrad` has no cast-through-workspace plan yet.
+- GPU runs of the packed pack (census against a packed product pack, numerics) need
+  gfx950 hardware.

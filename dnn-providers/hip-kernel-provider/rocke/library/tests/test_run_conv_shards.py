@@ -1116,7 +1116,7 @@ def test_compare_forwards_an_miopen_command_to_winograd(tmp_path, monkeypatch):
     "extra, why",
     [
         ([], "no Winograd cache"),
-        (["--direction", "wgrad"], "forward direction only"),
+        (["--direction", "wgrad"], "forward and dgrad directions only"),
         (["--skip-winograd"], None),
     ],
 )
@@ -1224,8 +1224,9 @@ def test_winograd_reads_the_directions_of_an_miopen_line():
         ("wgrad", "bf16"),
     ]
     reasons = [W.winograd_case_reason(p, dt, d) for p, dt, d in cases]
-    assert reasons[0] is None
-    assert all("forward direction only" in r for r in reasons[1:])
+    # fwd and dgrad both run; only wgrad is refused.
+    assert reasons[:2] == [None, None]
+    assert "forward and dgrad directions only" in reasons[2]
     # --dtype / --direction override the line, as in the other sweeps.
     over = W.cases_of(_wino_args("--miopen-cmd", line, "--dtype", "fp16",
                                  "--direction", "fwd"))  # fmt: skip
@@ -1271,3 +1272,49 @@ def test_a_winograd_run_with_no_winograd_case_loads_nothing(tmp_path, capsys):
     )
     assert rc == 0
     assert "not a Winograd case: stride != 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text", ["-1", "65", "two", "1.5"])
+def test_runners_up_is_validated(text):
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    case_results.add_results_arg(parser, merged=False)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--runners-up", text])
+    with pytest.raises(argparse.ArgumentTypeError):
+        case_results.runners_up_count(text)
+    with pytest.raises(ValueError, match="runners_up"):
+        case_results.ResultsWriter(None, "direct", runners_up=65)
+
+
+def test_the_writer_echoes_its_settings_and_keeps_n_runners_up(tmp_path):
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    case_results.add_results_arg(parser, merged=False)
+    assert parser.parse_args([]).runners_up == case_results.RUNNERS_UP
+    n = parser.parse_args(["--runners-up", "3"]).runners_up
+    f = tmp_path / "rows.jsonl"
+    settings = {"fill": "uniform", "poison_out": True}
+    with case_results.ResultsWriter(
+        str(f), "implicit", runners_up=n, settings=settings
+    ) as writer:
+        assert writer.runners_up == 3
+        assert writer.settings == {**settings, "runners_up": 3}
+        writer.row(
+            key="k",
+            case=1,
+            shape="s",
+            dtype="fp16",
+            direction="fwd",
+            tflops=1.0,
+            ms=1.0,
+            gbps=1.0,
+            kernel="a",
+            candidates=6,
+            runners_up=["b", "c", "d", "e", "f"],
+        )
+    (row,) = case_results.read_rows(f)
+    assert row["runners_up"] == ["b", "c", "d"]
+    assert row["settings"] == {"fill": "uniform", "poison_out": True, "runners_up": 3}

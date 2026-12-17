@@ -269,6 +269,43 @@ bool rocke_direct_problem_dims_reason(const rocke_direct_conv_problem_t* p,
     return false;
 }
 
+/* direct_lds_dma_mfma_caps_reason: declared in rocke/instance_conv_direct_grouped.h. */
+bool rocke_direct_lds_dma_mfma_caps_reason(const rocke_arch_target_t* target,
+                                           const char* arch,
+                                           const char* family,
+                                           int wave_size,
+                                           bool needs_ds_read_tr,
+                                           bool bf16,
+                                           char* why,
+                                           size_t why_cap)
+{
+    if(target->wave_size != 64 || wave_size != 64)
+    {
+        rocke_spec_set_reasonf(why, why_cap, "%s is a wave64 MFMA kernel", family);
+        return true;
+    }
+    if(needs_ds_read_tr && !target->memory.has_ds_read_tr)
+    {
+        rocke_spec_set_reasonf(
+            why, why_cap, "%s needs ds_read_b64_tr_b16 (absent on %s)", family, arch);
+        return true;
+    }
+    if(rocke_archtarget_async_lds_max_dwords(target) < 4)
+    {
+        rocke_spec_set_reasonf(
+            why, why_cap, "%s needs the 16-byte LDS DMA (absent on %s)", family, arch);
+        return true;
+    }
+    const char* ab = bf16 ? "bf16" : "f16";
+    if(!rocke_mma_catalog_has_shape(
+           rocke_archtarget_mma(target), "mma", ab, ab, "fp32", 16, 16, 32))
+    {
+        rocke_spec_set_reasonf(why, why_cap, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
+        return true;
+    }
+    return false;
+}
+
 /* dilation_reason(p): declared in rocke/instance_conv_direct_grouped.h. */
 bool rocke_direct_dilation_reason(const rocke_direct_conv_problem_t* p, char* why, size_t why_cap)
 {
@@ -1465,15 +1502,25 @@ int rocke_direct_depthwise_block_ch(const rocke_direct_depthwise_spec_t* spec)
     return spec->block_waves * spec->wave_size * spec->cpl;
 }
 
+int rocke_direct_depthwise_acc_rows(const rocke_direct_depthwise_spec_t* spec)
+{
+    /* @property acc_rows -> ceil(KH / stride) if stride_skip else KH */
+    const rocke_direct_conv_problem_t* p = &spec->problem;
+    if(spec->stride_skip)
+        return (p->KH + p->stride - 1) / p->stride;
+    return p->KH;
+}
+
 rocke_status_t rocke_direct_depthwise_kernel_name(const rocke_direct_depthwise_spec_t* spec,
                                                   char* out,
                                                   size_t out_cap)
 {
     char prob_short[128];
-    const char* parts[4];
+    const char* parts[7];
     char bw_buf[24];
     char bwv_buf[24];
     char cpl_buf[24];
+    char bh_buf[24];
     int n_parts = 3;
 
     if(spec == NULL || out == NULL || out_cap == 0)
@@ -1485,7 +1532,8 @@ rocke_status_t rocke_direct_depthwise_kernel_name(const rocke_direct_depthwise_s
         return ROCKE_ERR_VALUE;
     }
     /* kernel_name_join(name, p.short(), f"bw{block_w}", f"bw{block_waves}wv",
-     *                  flags={"bf16": dtype=="bf16"}) */
+     *                  [f"cpl{cpl}"], ["ss"], [f"bh{block_h}"],
+     *                  flags=_scalar_name_flags(dtype)) */
     snprintf(bw_buf, sizeof(bw_buf), "bw%d", spec->block_w);
     snprintf(bwv_buf, sizeof(bwv_buf), "bw%dwv", spec->block_waves);
     parts[0] = prob_short;
@@ -1495,6 +1543,13 @@ rocke_status_t rocke_direct_depthwise_kernel_name(const rocke_direct_depthwise_s
     {
         snprintf(cpl_buf, sizeof(cpl_buf), "cpl%d", spec->cpl);
         parts[n_parts++] = cpl_buf;
+    }
+    if(spec->stride_skip)
+        parts[n_parts++] = "ss";
+    if(spec->block_h)
+    {
+        snprintf(bh_buf, sizeof(bh_buf), "bh%d", spec->block_h);
+        parts[n_parts++] = bh_buf;
     }
     {
         /* flags=_scalar_name_flags(dtype) */
@@ -1573,6 +1628,21 @@ bool rocke_dconv_depthwise_cpl_reason(
         return true;
     }
     return false;
+}
+
+/* Python _grid_z_reason: whether a launch grid Z of grid_z blocks exceeds the
+ * hardware cap; writes the reason when it does. */
+bool rocke_dconv_grid_z_reason(long long grid_z, char* reason, size_t reason_cap)
+{
+    if(grid_z <= ROCKE_DCONV_MAX_GRID_DIM)
+        return false;
+    if(reason && reason_cap > 0)
+        snprintf(reason,
+                 reason_cap,
+                 "grid Z %lld exceeds the hardware cap of %d",
+                 grid_z,
+                 ROCKE_DCONV_MAX_GRID_DIM);
+    return true;
 }
 
 bool rocke_direct_depthwise_is_valid_spec(const rocke_direct_depthwise_spec_t* spec,
@@ -1664,24 +1734,47 @@ bool rocke_direct_depthwise_is_valid_spec(const rocke_direct_depthwise_spec_t* s
     }
     if(rocke_dconv_depthwise_cpl_reason(spec->cpl, p->groups, p->dtype, reason, reason_cap))
         return false;
-    if(spec->cpl > 1
-       && (spec->cpl * taps > ROCKE_DCONV_DW_MAX_PRELOAD_TAPS
-           || spec->cpl * spec->block_w * p->KH > ROCKE_DCONV_DW_CPL_MAX_ACC))
+    if(spec->stride_skip && (spec->cpl == 1 || p->stride == 1))
     {
-        /* Past these the packed weights or accumulator slots spill. */
-        if(reason && reason_cap > 0)
-        {
-            snprintf(reason,
-                     reason_cap,
-                     "cpl=%d holds %d weights and %d accumulator-rows per lane "
-                     "(max %d / %d)",
-                     spec->cpl,
-                     spec->cpl * taps,
-                     spec->cpl * spec->block_w * p->KH,
-                     ROCKE_DCONV_DW_MAX_PRELOAD_TAPS,
-                     ROCKE_DCONV_DW_CPL_MAX_ACC);
-        }
+        rocke_spec_set_reason(reason, reason_cap, "stride_skip needs cpl > 1 and stride > 1");
         return false;
+    }
+    if(spec->block_h < 0 || (spec->block_h && spec->cpl == 1))
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "block_h %d needs cpl > 1 (and >= 0)", spec->block_h);
+        return false;
+    }
+    {
+        const int acc = rocke_direct_depthwise_acc_rows(spec);
+        if(spec->cpl > 1
+           && (spec->cpl * taps > ROCKE_DCONV_DW_MAX_PRELOAD_TAPS
+               || spec->cpl * spec->block_w * acc > ROCKE_DCONV_DW_CPL_MAX_ACC))
+        {
+            /* Past these the packed weights or accumulator slots spill. */
+            if(reason && reason_cap > 0)
+            {
+                snprintf(reason,
+                         reason_cap,
+                         "cpl=%d holds %d weights and %d accumulator-rows per lane "
+                         "(max %d / %d)",
+                         spec->cpl,
+                         spec->cpl * taps,
+                         spec->cpl * spec->block_w * acc,
+                         ROCKE_DCONV_DW_MAX_PRELOAD_TAPS,
+                         ROCKE_DCONV_DW_CPL_MAX_ACC);
+            }
+            return false;
+        }
+    }
+    {
+        /* Grid Z = N * row blocks (direct_launch_geometry). */
+        long long grid_z
+            = (long long)p->N
+              * (spec->block_h ? rocke_ceil_div(rocke_direct_conv_problem_Ho(p), spec->block_h)
+                               : 1);
+        if(rocke_dconv_grid_z_reason(grid_z, reason, reason_cap))
+            return false;
     }
     block_ch = rocke_direct_depthwise_block_ch(spec);
     (void)block_ch;
@@ -1701,6 +1794,9 @@ rocke_direct_depthwise_spatial_spec_t rocke_direct_depthwise_spatial_spec_defaul
     spec.name = "direct_depthwise_spatial";
     spec.block_waves = 1;
     spec.wave_size = 64;
+    spec.block_h = 0;
+    spec.dgrad = 0;
+    spec.row_tile = 0;
     return spec;
 }
 
@@ -1725,12 +1821,43 @@ int rocke_direct_depthwise_spatial_threads_per_block(
     return spec->block_waves * spec->wave_size;
 }
 
+/* Python: DW_SPATIAL_MAX_BLOCK_H. A row tile's walk, (block_h - 1) * stride + KH
+ * padded input rows, is a build-time i32 constant, so block_h stays well inside
+ * i32. */
+#define ROCKE_DW_SPATIAL_MAX_BLOCK_H 1024
+
+/* Python: _dw_spatial_block_h_reason. True (and the reason) when block_h is out of
+ * 0..ROCKE_DW_SPATIAL_MAX_BLOCK_H. */
+static bool rocke_dw_spatial_block_h_reason(int block_h, char* reason, size_t reason_cap)
+{
+    if(block_h < 0)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "block_h must be >= 0 (got %d)", block_h);
+        return true;
+    }
+    if(block_h > ROCKE_DW_SPATIAL_MAX_BLOCK_H)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "block_h must be <= %d (got %d)",
+                     ROCKE_DW_SPATIAL_MAX_BLOCK_H,
+                     block_h);
+        return true;
+    }
+    return false;
+}
+
 rocke_status_t rocke_direct_depthwise_spatial_kernel_name(
     const rocke_direct_depthwise_spatial_spec_t* spec, char* out, size_t out_cap)
 {
     char prob_short[128];
-    const char* parts[2];
+    const char* parts[4];
     char bwv_buf[32];
+    char bh_buf[32];
+    char ry_buf[32];
+    int n_parts = 2;
 
     if(spec == NULL || out == NULL || out_cap == 0)
     {
@@ -1740,20 +1867,51 @@ rocke_status_t rocke_direct_depthwise_spatial_kernel_name(
     {
         return ROCKE_ERR_VALUE;
     }
-    /* kernel_name_join(name, p.short(), f"bwv{block_waves}", flags={"bf16": dtype=="bf16"}) */
+    /* kernel_name_join(name, p.short(), f"bwv{block_waves}",
+     *                  *([f"bh{block_h}"] if block_h else []),
+     *                  *([f"ry{row_tile}"] if row_tile else []),
+     *                  flags={"dg": dgrad, **_scalar_name_flags(dtype)}) */
     snprintf(bwv_buf, sizeof(bwv_buf), "bwv%d", spec->block_waves);
     parts[0] = prob_short;
     parts[1] = bwv_buf;
+    /* *([f"bh{block_h}"] if block_h else []) */
+    if(spec->block_h)
     {
-        /* flags=_scalar_name_flags(dtype) */
-        const char* flag_names[2] = {"bf16", "f32"};
-        int flag_on[2];
-        const char* dt = spec->problem.dtype ? spec->problem.dtype : "fp16";
-        flag_on[0] = (strcmp(dt, "bf16") == 0) ? 1 : 0;
-        flag_on[1] = rocke_dconv_scalar_f32_flag(dt);
-        return rocke_kernel_name_join(
-            spec->name, parts, 2, flag_names, flag_on, 2, out, out_cap, NULL);
+        snprintf(bh_buf, sizeof(bh_buf), "bh%d", spec->block_h);
+        parts[n_parts++] = bh_buf;
     }
+    /* *([f"ry{row_tile}"] if row_tile else []) */
+    if(spec->row_tile)
+    {
+        snprintf(ry_buf, sizeof(ry_buf), "ry%d", spec->row_tile);
+        parts[n_parts++] = ry_buf;
+    }
+    {
+        /* flags={"dg": dgrad, **_scalar_name_flags(dtype)} + optional dot2 */
+        const char* flag_names[4] = {"dg", "bf16", "f32", "dot2"};
+        int flag_on[4];
+        const char* dt = spec->problem.dtype ? spec->problem.dtype : "fp16";
+        flag_on[0] = spec->dgrad ? 1 : 0;
+        flag_on[1] = (strcmp(dt, "bf16") == 0) ? 1 : 0;
+        flag_on[2] = rocke_dconv_scalar_f32_flag(dt);
+        flag_on[3] = spec->dot2 ? 1 : 0;
+        return rocke_kernel_name_join(
+            spec->name, parts, n_parts, flag_names, flag_on, 4, out, out_cap, NULL);
+    }
+}
+
+/* Shared arch-free dot2 validation (Python: _dw_spatial_dot2_reason). */
+static bool dw_spatial_dot2_reason(const rocke_direct_depthwise_spatial_spec_t* spec,
+                                   char* reason,
+                                   size_t reason_cap)
+{
+    if(spec->dot2 && rocke_dconv_is_f32_storage(spec->problem.dtype))
+    {
+        rocke_spec_set_reason(
+            reason, reason_cap, "DirectDepthwiseSpatialSpec: dot2 requires 16-bit storage");
+        return true;
+    }
+    return false;
 }
 
 bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_spatial_spec_t* spec,
@@ -1793,6 +1951,9 @@ bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_s
             return false;
         }
     }
+    /* The row stream offsets columns by PAD alone. */
+    if(rocke_direct_conv_one_padding_reason(p, "", reason, reason_cap))
+        return false;
     if(p->cpg != 1 || p->kpg != 1)
     {
         if(reason && reason_cap > 0)
@@ -1842,6 +2003,59 @@ bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_s
         }
         return false;
     }
+    if(rocke_dw_spatial_block_h_reason(spec->block_h, reason, reason_cap))
+        return false;
+    {
+        /* bz = image * row tiles + row tile (direct_launch_geometry): a small
+         * block_h on a large N * Ho would launch past the z cap. */
+        long long grid_z
+            = (long long)p->N
+              * (spec->block_h ? rocke_ceil_div(rocke_direct_conv_problem_Ho(p), spec->block_h)
+                               : 1);
+        if(rocke_dconv_grid_z_reason(grid_z, reason, reason_cap))
+            return false;
+    }
+    if(spec->dgrad && p->stride != 1)
+    {
+        if(reason && reason_cap > 0)
+        {
+            snprintf(reason, reason_cap, "the dgrad mode needs stride 1 (got %d)", p->stride);
+        }
+        return false;
+    }
+    if(spec->dgrad && p->KH != p->KW)
+    {
+        if(reason && reason_cap > 0)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "the dgrad mode needs a square filter (got %dx%d)",
+                     p->KH,
+                     p->KW);
+        }
+        return false;
+    }
+    if(spec->row_tile < 0)
+    {
+        if(reason && reason_cap > 0)
+        {
+            snprintf(reason, reason_cap, "row_tile must be >= 0 (got %d)", spec->row_tile);
+        }
+        return false;
+    }
+    if(spec->block_h && spec->row_tile)
+    {
+        rocke_spec_set_reason(reason, reason_cap, ROCKE_DCONV_DW_SPATIAL_BH_RT_REASON);
+        return false;
+    }
+    if(dw_spatial_dot2_reason(spec, reason, reason_cap))
+        return false;
+    if(spec->dot2 && strcmp(arch, "gfx950") != 0)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "dot2 needs one of ('gfx950',) (got %s)", arch);
+        return false;
+    }
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -1853,6 +2067,8 @@ rocke_status_t rocke_direct_depthwise_spatial_validate(
     if(spec == NULL)
         return ROCKE_ERR_VALUE;
     p = &spec->problem;
+    if(rocke_dw_spatial_block_h_reason(spec->block_h, reason, reason_cap))
+        return ROCKE_ERR_VALUE;
     /* if p.dtype not in ("fp16", "bf16"): raise ValueError(...) */
     {
         const char* dt = p->dtype ? p->dtype : "fp16";
@@ -1869,6 +2085,38 @@ rocke_status_t rocke_direct_depthwise_spatial_validate(
                      p->kpg);
         return ROCKE_ERR_VALUE;
     }
+    if(spec->dgrad && p->stride != 1)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "DirectDepthwiseSpatialSpec(dgrad=True) needs stride 1 (got %d)",
+                     p->stride);
+        return ROCKE_ERR_VALUE;
+    }
+    if(spec->dgrad && p->KH != p->KW)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason,
+                     reason_cap,
+                     "DirectDepthwiseSpatialSpec(dgrad=True) needs a square filter (got %dx%d)",
+                     p->KH,
+                     p->KW);
+        return ROCKE_ERR_VALUE;
+    }
+    if(spec->row_tile < 0)
+    {
+        if(reason && reason_cap > 0)
+            snprintf(reason, reason_cap, "row_tile must be >= 0 (got %d)", spec->row_tile);
+        return ROCKE_ERR_VALUE;
+    }
+    if(spec->block_h && spec->row_tile)
+    {
+        rocke_spec_set_reason(reason, reason_cap, ROCKE_DCONV_DW_SPATIAL_BH_RT_REASON);
+        return ROCKE_ERR_VALUE;
+    }
+    if(dw_spatial_dot2_reason(spec, reason, reason_cap))
+        return ROCKE_ERR_VALUE;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return ROCKE_OK;
 }
@@ -2372,6 +2620,10 @@ bool rocke_direct_depthwise_col_is_valid_spec(const rocke_direct_depthwise_col_s
         }
         return false;
     }
+    /* Grid Z = N * ceil(Ho / block_h) (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(
+           (long long)p->N * rocke_ceil_div(Ho, spec->block_h), reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -2680,6 +2932,9 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
         }
         return false;
     }
+    /* Grid Z = N (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(p->N, reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -2762,6 +3017,10 @@ static bool rocke_wgrad_image_reason(const rocke_direct_conv_wgrad_spec_t* spec,
                             spec->sub_steps,
                             spec->vec_x,
                             spec->uniform_wave ? "True" : "False");
+    }
+    if(spec->small_k)
+    {
+        ROCKE_WGRAD_IMG_WHY("small_k needs small_c=True");
     }
     blocked = spec->wave_tiles_k > 1 || spec->wave_tiles_c > 1;
     if(!spec->image_per_block)
@@ -2905,7 +3164,40 @@ static bool rocke_wgrad_small_c_reason(const rocke_direct_conv_wgrad_spec_t* spe
     {
         ROCKE_WGRAD_SC_WHY("small_c needs groups=1 (got %d)", p->groups);
     }
-    if(p->kpg % 8)
+    if(p->cpg < 1 || p->kpg < 1)
+    {
+        ROCKE_WGRAD_SC_WHY(
+            "small_c needs cpg >= 1 and kpg >= 1 (got cpg %d, kpg %d)", p->cpg, p->kpg);
+    }
+    if(spec->small_k)
+    {
+        int pad_w = rocke_direct_conv_problem_pad_w(p);
+        if(p->stride != 1)
+        {
+            ROCKE_WGRAD_SC_WHY("small_k swaps X and dY, which needs stride 1 (got %d)", p->stride);
+        }
+        if(p->KH != p->KW || pad_w != p->PAD)
+        {
+            ROCKE_WGRAD_SC_WHY("small_k needs a square filter and one padding "
+                               "(got %dx%d, PAD %d, pad_w %d)",
+                               p->KH,
+                               p->KW,
+                               p->PAD,
+                               pad_w);
+        }
+        if(!(0 <= p->PAD && p->PAD <= p->KH - 1))
+        {
+            ROCKE_WGRAD_SC_WHY(
+                "small_k needs 0 <= PAD <= KH - 1 (got PAD %d, KH %d)", p->PAD, p->KH);
+        }
+        if(p->cpg % 8)
+        {
+            ROCKE_WGRAD_SC_WHY(
+                "small_k loads X as 8-channel vectors; cpg must be a multiple of 8 (got %d)",
+                p->cpg);
+        }
+    }
+    else if(p->kpg % 8)
     {
         ROCKE_WGRAD_SC_WHY(
             "small_c loads dY as 8-channel vectors; kpg must be a multiple of 8 (got %d)", p->kpg);
@@ -3023,12 +3315,29 @@ rocke_direct_conv_wgrad_spec_t rocke_direct_conv_wgrad_spec_default(void)
     spec.sub_steps = 1;
     spec.vec_x = 0;
     spec.uniform_wave = 0;
+    spec.small_k = 0;
     return spec;
+}
+
+int rocke_direct_conv_wgrad_sc_cpg(const rocke_direct_conv_wgrad_spec_t* spec)
+{
+    return spec->small_k ? spec->problem.kpg : spec->problem.cpg;
+}
+
+int rocke_direct_conv_wgrad_sc_kpg(const rocke_direct_conv_wgrad_spec_t* spec)
+{
+    return spec->small_k ? spec->problem.cpg : spec->problem.kpg;
+}
+
+int rocke_direct_conv_wgrad_sc_pad(const rocke_direct_conv_wgrad_spec_t* spec)
+{
+    const rocke_direct_conv_problem_t* p = &spec->problem;
+    return spec->small_k ? p->KH - 1 - p->PAD : p->PAD;
 }
 
 int rocke_direct_conv_wgrad_small_c_run(const rocke_direct_conv_wgrad_spec_t* spec)
 {
-    int run = spec->problem.KW * spec->problem.cpg;
+    int run = spec->problem.KW * rocke_direct_conv_wgrad_sc_cpg(spec);
     if(spec->vec_x)
         return (run + spec->vec_x - 1) / spec->vec_x * spec->vec_x;
     return run;
@@ -3097,8 +3406,8 @@ rocke_status_t rocke_direct_conv_wgrad_kernel_name(const rocke_direct_conv_wgrad
     char bc_buf[24];
     char hpb_buf[24];
     char mk_buf[24];
-    const char* flag_names[18];
-    int flag_on[18];
+    const char* flag_names[19];
+    int flag_on[19];
     char tk_buf[24];
     char tc_buf[24];
     char rps_buf[24];
@@ -3136,7 +3445,7 @@ rocke_status_t rocke_direct_conv_wgrad_kernel_name(const rocke_direct_conv_wgrad
     parts[3] = hpb_buf;
     parts[4] = mk_buf;
     /* Python: flags={"wq": waves_q} if waves_q > 1 else {}, then w32, img,
-     * tk<n>, tc<n>, rps<n>, rb<n>, tdm<n>, wsr<n>, ldsepi, sc, ss<n>, vx<n>, uw, bf16 and
+     * tk<n>, tc<n>, rps<n>, rb<n>, tdm<n>, wsr<n>, ldsepi, sc, sk, ss<n>, vx<n>, uw, bf16 and
      * rtc, each only when set.
      * kernel_name_join appends the NAME (not the value) for a truthy entry, so
      * a false entry and an absent one name the same kernel. Order matches the
@@ -3164,6 +3473,8 @@ rocke_status_t rocke_direct_conv_wgrad_kernel_name(const rocke_direct_conv_wgrad
     flag_on[nf++] = spec->lds_epilogue ? 1 : 0;
     flag_names[nf] = "sc";
     flag_on[nf++] = spec->small_c ? 1 : 0;
+    flag_names[nf] = "sk";
+    flag_on[nf++] = spec->small_k ? 1 : 0;
     flag_names[nf] = ss_buf;
     flag_on[nf++] = (spec->sub_steps > 1) ? 1 : 0;
     flag_names[nf] = vx_buf;
@@ -3824,6 +4135,15 @@ bool rocke_direct_depthwise_tiled_is_valid_spec(const rocke_direct_depthwise_til
                      ROCKE_DCONV_DW_TILED_UNROLL_MAX_FMAS);
         return false;
     }
+    {
+        /* Grid Z = N * ceil(out_h / block_h) (direct_launch_geometry). */
+        int out_h = 0;
+        int out_w = 0;
+        rocke_direct_depthwise_tiled_out_hw(spec, &out_h, &out_w);
+        if(rocke_dconv_grid_z_reason(
+               (long long)p->N * rocke_ceil_div(out_h, spec->block_h), reason, reason_cap))
+            return false;
+    }
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -4193,13 +4513,6 @@ static bool dconv_gen_row_stream_reason(const rocke_direct_conv_spec_t* spec, ch
     return false;
 }
 
-/* The XCD count the xcd_tiles remap is built for (_XCD_TILES_ARCHES); 0 when
- * the target has none. */
-static int dconv_gen_xcd_tiles_count(const char* arch)
-{
-    return (arch != NULL && strcmp(arch, "gfx950") == 0) ? 8 : 0;
-}
-
 rocke_status_t rocke_direct_conv_validate(const rocke_direct_conv_spec_t* spec,
                                           char* reason,
                                           size_t reason_cap)
@@ -4388,7 +4701,7 @@ bool rocke_direct_conv_is_valid_spec(const rocke_direct_conv_spec_t* spec,
             reason, reason_cap, "dgrad_weights_lds needs ds_read_b64_tr_b16 (absent on %s)", arch);
     if(dconv_gen_row_stream_reason(spec, why, sizeof why))
         ROCKE_SPEC_FAIL(reason, reason_cap, "%s", why);
-    if(spec->xcd_tiles && dconv_gen_xcd_tiles_count(arch) == 0)
+    if(spec->xcd_tiles && rocke_direct_conv_xcd_tiles_count(arch) == 0)
         ROCKE_SPEC_FAIL(
             reason, reason_cap, "xcd_tiles is built for ['gfx950'] only (got %s)", arch);
     if(spec->block_groups <= 0 || p->groups % spec->block_groups != 0)

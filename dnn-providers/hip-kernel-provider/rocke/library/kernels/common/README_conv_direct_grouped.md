@@ -150,7 +150,7 @@ direct ABI over that problem and the buffers `A = dY`, `B = W`, `D = dX`.
   `DCONV4C_MAX_ROW_PASSES`, `DCONV4C_MAX_THREADS` or the target's LDS.
 
 AOT cache variant `direct_grouped_dgrad_4c` (see
-[Dgrad AOT cache variants](#dgrad-aot-cache-variants-gfx950)).
+[Dgrad AOT cache variants](#dgrad-aot-cache-variants-gfx950-gfx942)).
 
 ### cpg = 8 — `DirectConv8cSpec`
 
@@ -273,14 +273,14 @@ the "whole image" of a JIT build is a cached tile height
 [`../conv/docs/convolution.md`](../conv/docs/convolution.md) ("Generic Kernel
 dgrad: fused weights").
 
-### Dgrad AOT cache variants (gfx950)
+### Dgrad AOT cache variants (gfx950, gfx942)
 
 The single-kernel direct dgrad forms are AOT cache variants
 (`library/kernels/conv/direct_aot_jobs.py`); each cached binary is a variant
 plus a knob dict, and `make_direct_spec` in
 `library/kernels/conv/direct_variants.py` builds its spec. The grouped-convolution
-dispatcher serves them through its gfx950 backward-data instance list
-(`library/dispatch/grouped_convolution_instances/gfx950_dgrad.json`);
+dispatcher serves them through its gfx950 and gfx942 backward-data instance lists
+(`library/dispatch/grouped_convolution_instances/<arch>_dgrad.json`);
 `benchmark_direct_conv --run-from-cache <cache> --direction dgrad --variants
 <variant> --verify` runs one on a shape.
 
@@ -775,7 +775,9 @@ For a backward-weights pass on gfx942 use the implicit-GEMM wgrad kernel
 | Backward-data, gfx1250 | The gfx1250 backward-data instance list (`library/dispatch/grouped_convolution_instances/gfx1250_dgrad.json`): WMMA direct kernels, depthwise dgrad and implicit GEMM (`mem` and `wavelet` pipelines) |
 | Other directions, gfx1250 | Implicit-GEMM, or the WMMA direct kernels where they apply |
 | Depthwise (`cpg = 1`, `stride = 1`) | Direct-conv depthwise |
-| Backward-data, gfx950 | Run the cached candidates ([Dgrad AOT cache variants](#dgrad-aot-cache-variants-gfx950)): windowed depthwise, 4c / fused generic direct, and implicit GEMM; keep the faster |
+| Forward, gfx942 | The gfx942 forward instance list (`library/dispatch/grouped_convolution_instances/gfx942_fwd.json`): implicit GEMM (`mem`, `compv3` and `compv4` pipelines; 16x16x16 and 32x32x8 atoms; group-merged depthwise at degrees 4, 16 and 32), and direct non-grouped, grouped (`cpg` 4, 16 and 32) and depthwise (standard, tiled, column and spatial) kernels |
+| Backward-data, gfx942 | The gfx942 backward-data instance list (`library/dispatch/grouped_convolution_instances/gfx942_dgrad.json`): windowed and streaming depthwise, 4c / fused generic and MFMA direct dgrad, and implicit GEMM (`mem`, `compv3` and `compv4` pipelines) |
+| Backward-data, gfx950 | Run the cached candidates ([Dgrad AOT cache variants](#dgrad-aot-cache-variants-gfx950-gfx942)): windowed depthwise, 4c / fused generic direct, and implicit GEMM; keep the faster |
 | Backward-weights, gfx950, `cpg` and `kpg` ≥ 16, `stride = 1` | Direct-conv wgrad |
 | Backward-weights, anything else | Implicit-GEMM wgrad |
 | Non-grouped (`groups = 1`), `stride ≤ 2` | Sweep `conv_direct_nongrouped` and implicit-GEMM, keep the faster ([`README_conv_direct_nongrouped.md`](README_conv_direct_nongrouped.md)) |
@@ -868,6 +870,20 @@ For a backward-weights pass on gfx942 use the implicit-GEMM wgrad kernel
   the MFMA operands from spatial-major tiles.  `dW` is fp32 and accumulated with
   `global_atomic_add`, so the caller must zero it first.  gfx950 only;
   `stride = 1` only; `cpg` and `kpg` are independent.
+
+  gfx950 adds, on the Toeplitz MFMA form, the dense (`dense`) channel form
+  with swizzled LDS staging (`lds_swz`), XCD-local tile order (`xcd_tiles`)
+  and LDS-DMA loads of dY (`dma`) and weights (`wdma`), 2/4-channel
+  block-diagonal forward groups and up to 16 waves; the spatial
+  depthwise kernel takes a row tile `block_h`. All default off; see
+  `conv/docs/convolution.md` (Windowed Depthwise Dgrad Kernel). Depthwise
+  wgrad gains lane-channel (`lane_ch`) and XCD-pair (`xcd_pair`) variants and
+  a stride-2 MFMA form (see the wgrad table there). C++ mirror:
+  `conv_direct_grouped_build_depthwise_dgrad_win.cpp`,
+  `conv_direct_grouped_build_depthwise_spatial.cpp`,
+  `conv_direct_dw_wgrad{,_mfma}.cpp`. Tests:
+  `library/tests/test_direct_grouped_dw_gfx950.py` (CPU and gfx950-runner GPU
+  cases); parity configs in `conv_direct_dgrad_ext_emit`.
 
 ---
 

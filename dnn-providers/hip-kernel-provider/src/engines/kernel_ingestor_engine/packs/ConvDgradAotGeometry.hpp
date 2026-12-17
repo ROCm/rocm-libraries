@@ -20,10 +20,11 @@
 
 /// @file ConvDgradAotGeometry.hpp
 /// The launch contract of the shape-generic backward-data (dgrad) AOT-instance engines,
-/// hipkernel:Gfx950ConvDgradAot and hipkernel:Gfx1250ConvDgradAot (one per Target): the
-/// instances a catalog describes, the problem an engine matches, and the launch plan of
-/// one instance on one problem -- the served predicate, the kernels it launches with
-/// their grids and arguments, the workspace and the dX zero-fill. It ports
+/// hipkernel:Gfx950ConvDgradAot, hipkernel:Gfx942ConvDgradAot and
+/// hipkernel:Gfx1250ConvDgradAot (one per Target): the instances a catalog describes, the
+/// problem an engine matches, and the launch plan of one instance on one problem -- the
+/// served predicate, the kernels it launches with their grids and arguments, the workspace
+/// and the dX zero-fill. It ports
 /// conv_dgrad_aot_plan of the rocKE adapter
 /// rocke/library/builders/common/convolution_backward_data.py, which is rocKE's own offer
 /// (identity_supports_problem, direct_spec_for_problem) plus the launch bounds; the unit
@@ -33,35 +34,29 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_dgrad_aot
 {
 
 // The helpers the conv AOT engines share (ConvAotGeometryCommon.hpp).
+using conv_aot::boundedProduct;
 using conv_aot::bufferRangesDoNotOverlap;
 using conv_aot::ceilDiv;
+using conv_aot::ceilDivSigned;
 using conv_aot::DIRECT_KERNARG_NAMES;
 using conv_aot::DW_DGRAD_MFMA_CH;
 using conv_aot::DW_DGRAD_WIN_MAX_TENSOR_BYTES;
+using conv_aot::fitsI32;
+using conv_aot::gridFits;
+using conv_aot::I32_MAX;
+using conv_aot::I32_MIN;
 using conv_aot::LaunchGeometry;
 using conv_aot::MagicDivision;
 using conv_aot::magicDivision;
+using conv_aot::MAX_BLOCK_THREADS;
+using conv_aot::MAX_DISPATCH_ITEMS;
+using conv_aot::MAX_GRID_DIM;
 using conv_aot::wideProduct;
 
-constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
-constexpr int64_t I32_MIN = std::numeric_limits<int32_t>::min();
-/// The hardware cap of grid y and z, and of every axis of the DirectConvSpec compute grids.
-constexpr int64_t MAX_GRID_DIM = 65535;
-/// A dispatch's x extent in work-items is 32-bit.
-constexpr int64_t MAX_DISPATCH_ITEMS = (int64_t{1} << 32) - 1;
-constexpr int64_t MAX_BLOCK_THREADS = 1024;
-
-/// One architecture's packaged dgrad engine (TARGETS in convolution_backward_data.py):
-/// its wave size and LDS per workgroup (ArchTarget.lds_capacity_bytes).
-struct Target
-{
-    std::string_view arch;
-    int64_t waveSize;
-    int64_t ldsCapacityBytes;
-};
-
-inline constexpr Target GFX950{"gfx950", 64, 163840};
-inline constexpr Target GFX1250{"gfx1250", 32, 327680};
+using conv_aot::GFX1250;
+using conv_aot::GFX942;
+using conv_aot::GFX950;
+using conv_aot::Target;
 
 /// Record and magic-table widths of the implicit-GEMM sub_gemm_buf, in i32
 /// (SUB_GEMM_RECORD_FIELDS, SUB_GEMM_MAGIC_FIELDS in convolution_backward_data.py).
@@ -70,7 +65,7 @@ constexpr int64_t SUB_GEMM_MAGIC_FIELDS = 8;
 /// identity_supports_problem's bound for an identity that recorded no max_sub_gemms.
 constexpr int64_t DEFAULT_MAX_SUB_GEMMS = 64;
 /// The MFMA pipelines' ws_coa starts at ws_t's size rounded up to this.
-constexpr int64_t MFMA_WORKSPACE_ALIGNMENT = 256;
+constexpr int64_t MFMA_WORKSPACE_ALIGNMENT = conv_aot::WORKSPACE_ALIGNMENT;
 /// conv_direct_grouped: the persistent grid's blocks and the rounds each walks.
 constexpr int64_t DIRECT_PERSISTENT_BLOCKS = 256;
 constexpr int64_t DIRECT_PERSISTENT_ROUNDS = 64;
@@ -81,33 +76,6 @@ constexpr int64_t MFMA_PRELOAD_VGPR_BUDGET = 384;
 constexpr int64_t RTC_WIDE_Q_PRELOAD_VGPR_BUDGET = 216;
 /// DgradConvSpec.num_load_waves: the load waves the wavelet pipeline adds to a workgroup.
 constexpr int64_t WAVELET_LOAD_WAVES = 4;
-
-inline bool fitsI32(int64_t value)
-{
-    return value >= I32_MIN && value <= I32_MAX;
-}
-
-/// ceil(a / b) for any a and b > 0, as Python's -(-a // b).
-inline int64_t ceilDivSigned(int64_t a, int64_t b)
-{
-    return a >= 0 ? ceilDiv(a, b) : -((-a) / b);
-}
-
-/// The product of @p factors when it is in [0, I32_MAX], else std::nullopt; every factor
-/// must be nonnegative. Checked per step, so no intermediate product overflows.
-inline std::optional<int64_t> boundedProduct(std::initializer_list<int64_t> factors)
-{
-    int64_t product = 1;
-    for(const auto factor : factors)
-    {
-        if(factor < 0 || (factor != 0 && product > I32_MAX / factor))
-        {
-            return std::nullopt;
-        }
-        product *= factor;
-    }
-    return product;
-}
 
 // ---------------------------------------------------------------------------------------
 // The problem
@@ -484,36 +452,18 @@ inline std::optional<std::vector<int32_t>>
     return buffer;
 }
 
-/// width_fold: the largest f fold_width can fold the width by (1: none) -- f divides the
-/// filter width, the W stride, the input width and the W padding, on a 2-D ungrouped
-/// undilated-along-W problem.
+/// width_fold: the largest f fold_width can fold @p p's width by (1: none; widthFold in
+/// ConvAotGeometryCommon.hpp).
 inline int64_t widthFold(const Problem& p)
 {
-    if(p.groups != 1 || p.dilationW != 1)
-    {
-        return 1;
-    }
-    return std::gcd(std::gcd(p.x, p.strideW), std::gcd(p.wi, p.padW));
+    return conv_aot::widthFold(p);
 }
 
 /// conv_dgrad_aot_launch_problem: the problem the implicit-GEMM kernels run @p p
-/// as -- its width folded into the channels when it folds (fold_width: f adjacent W
-/// positions become f * C channels, X / f taps, stride sW / f, padding pW / f, width
-/// Wi / f; the same bytes in all three tensors).
+/// as -- its width folded into the channels when it folds (widthFoldedProblem).
 inline Problem implicitLaunchProblem(const Problem& p)
 {
-    const auto f = widthFold(p);
-    if(f <= 1)
-    {
-        return p;
-    }
-    Problem folded = p;
-    folded.wi = p.wi / f;
-    folded.c = p.c * f;
-    folded.x = p.x / f;
-    folded.strideW = p.strideW / f;
-    folded.padW = p.padW / f;
-    return folded;
+    return conv_aot::widthFoldedProblem(p);
 }
 
 /// Test seam: the per-image byte limit batchChunks() slices at, in place of the kernels'
@@ -766,7 +716,7 @@ inline bool targetPackages(const Target& target, DirectVariant variant)
     case DirectVariant::NONE:
         return false;
     default:
-        return target.arch == GFX950.arch;
+        return target.arch == GFX950.arch || target.arch == GFX942.arch;
     }
 }
 
@@ -814,19 +764,7 @@ struct ImplicitInstance
 
 /// What a direct or helper binary compiles in. 0 cpg / kpg: runtime channel counts
 /// (the runtime-channel pipeline and its transforms).
-struct DirectCapabilities
-{
-    int64_t filterH;
-    int64_t filterW;
-    int64_t strideH;
-    int64_t strideW;
-    int64_t padH;
-    int64_t padW;
-    int64_t dilationH;
-    int64_t dilationW;
-    int64_t cpg;
-    int64_t kpg;
-};
+using conv_aot::DirectCapabilities;
 
 /// The knobs of a direct or helper instance, as the descriptor states them: 0 where the
 /// instance left a knob to rocKE's default (the effective* helpers below apply it).
@@ -857,7 +795,8 @@ struct DirectKnobs
     int64_t wavesPerEu = 0;
     int64_t xcdTiles = 0;
     int64_t stageRows = 0;
-    // gfx1250: the streaming depthwise channels per lane, and the WMMA pipelines' knobs.
+    // gfx942 and gfx1250: the streaming depthwise channels per lane; gfx1250: the WMMA
+    // pipelines' knobs.
     int64_t cpl = 0;
     int64_t ck = 0;
     int64_t prefetch = 0;
@@ -876,9 +815,12 @@ struct DirectKnobs
     int64_t rBlk = 0;
 };
 
+/// A KMD knob field and its member.
+using DirectKnobField = std::pair<std::string_view, int64_t DirectKnobs::*>;
+
 /// The knob fields every engine's KMD holds, in KMD order (_KNOB_DEFAULTS in
 /// convolution_backward_data.py), each with its member.
-constexpr std::array<std::pair<std::string_view, int64_t DirectKnobs::*>, 25> DIRECT_KNOB_FIELDS{{
+constexpr std::array<DirectKnobField, 25> DIRECT_KNOB_FIELDS{{
     {"block_w", &DirectKnobs::blockW},
     {"block_waves", &DirectKnobs::blockWaves},
     {"block_h", &DirectKnobs::blockH},
@@ -908,25 +850,64 @@ constexpr std::array<std::pair<std::string_view, int64_t DirectKnobs::*>, 25> DI
 
 /// The knob fields gfx1250's KMD holds after DIRECT_KNOB_FIELDS, in KMD order
 /// (_GFX1250_KNOB_DEFAULTS), each with its member; "sched" is a string field of its own.
-constexpr std::array<std::pair<std::string_view, int64_t DirectKnobs::*>, 16>
-    GFX1250_DIRECT_KNOB_FIELDS{{
-        {"cpl", &DirectKnobs::cpl},
-        {"ck", &DirectKnobs::ck},
-        {"prefetch", &DirectKnobs::prefetch},
-        {"stages", &DirectKnobs::stages},
-        {"tiles_c", &DirectKnobs::tilesC},
-        {"tiles_p", &DirectKnobs::tilesP},
-        {"waves_c", &DirectKnobs::wavesC},
-        {"waves_p", &DirectKnobs::wavesP},
-        {"pack_groups", &DirectKnobs::packGroups},
-        {"split_barrier", &DirectKnobs::splitBarrier},
-        {"batch_tile", &DirectKnobs::batchTile},
-        {"tile_w", &DirectKnobs::tileW},
-        {"wave_epilogue", &DirectKnobs::waveEpilogue},
-        {"out_h", &DirectKnobs::outH},
-        {"out_w", &DirectKnobs::outW},
-        {"r_blk", &DirectKnobs::rBlk},
-    }};
+constexpr std::array<DirectKnobField, 16> GFX1250_DIRECT_KNOB_FIELDS{{
+    {"cpl", &DirectKnobs::cpl},
+    {"ck", &DirectKnobs::ck},
+    {"prefetch", &DirectKnobs::prefetch},
+    {"stages", &DirectKnobs::stages},
+    {"tiles_c", &DirectKnobs::tilesC},
+    {"tiles_p", &DirectKnobs::tilesP},
+    {"waves_c", &DirectKnobs::wavesC},
+    {"waves_p", &DirectKnobs::wavesP},
+    {"pack_groups", &DirectKnobs::packGroups},
+    {"split_barrier", &DirectKnobs::splitBarrier},
+    {"batch_tile", &DirectKnobs::batchTile},
+    {"tile_w", &DirectKnobs::tileW},
+    {"wave_epilogue", &DirectKnobs::waveEpilogue},
+    {"out_h", &DirectKnobs::outH},
+    {"out_w", &DirectKnobs::outW},
+    {"r_blk", &DirectKnobs::rBlk},
+}};
+
+/// The knob fields gfx942's KMD holds after DIRECT_KNOB_FIELDS (_GFX942_KNOB_DEFAULTS).
+/// Listed on their own, not as a prefix of gfx1250's: neither list's order binds the other.
+constexpr std::array<DirectKnobField, 1> GFX942_DIRECT_KNOB_FIELDS{{
+    {"cpl", &DirectKnobs::cpl},
+}};
+
+/// A run of knob fields.
+struct DirectKnobFieldRange
+{
+    const DirectKnobField* first = nullptr;
+    const DirectKnobField* last = nullptr;
+
+    const DirectKnobField* begin() const
+    {
+        return first;
+    }
+    const DirectKnobField* end() const
+    {
+        return last;
+    }
+    bool contains(std::string_view field) const
+    {
+        return std::any_of(first, last, [&](const auto& f) { return f.first == field; });
+    }
+};
+
+/// The knob fields @p target's KMD holds after DIRECT_KNOB_FIELDS: gfx1250's and gfx942's
+/// own lists, none on gfx950.
+inline DirectKnobFieldRange targetExtraKnobFields(const Target& target)
+{
+    const auto range = [](const auto& fields) {
+        return DirectKnobFieldRange{fields.data(), fields.data() + fields.size()};
+    };
+    if(target.arch == GFX1250.arch)
+    {
+        return range(GFX1250_DIRECT_KNOB_FIELDS);
+    }
+    return target.arch == GFX942.arch ? range(GFX942_DIRECT_KNOB_FIELDS) : DirectKnobFieldRange{};
+}
 
 /// The 0/1 knobs (_BOOL_KNOBS).
 constexpr std::array<std::string_view, 14> DIRECT_FLAG_KNOBS{"fold_k32",
@@ -946,7 +927,8 @@ constexpr std::array<std::string_view, 14> DIRECT_FLAG_KNOBS{"fold_k32",
 
 /// Whether @p variant states @p knob (the spec class's DIRECT_KNOBS); every other knob
 /// holds 0 (sched ""). A transpose states fold_k32 too, always 0 (the helper lookup keys on
-/// it). Only gfx1250's depthwise dgrad states cpl, and only its KMD has the field.
+/// it). Only gfx942's and gfx1250's depthwise dgrad states cpl, and only their KMDs have
+/// the field.
 inline bool directVariantUses(DirectVariant variant, std::string_view knob)
 {
     const auto among = [&](std::initializer_list<std::string_view> knobs) {
@@ -1013,13 +995,27 @@ inline bool directVariantUses(DirectVariant variant, std::string_view knob)
 }
 
 /// One direct or helper instance (the direct fields of ConvDgradAotSpec), and its
-/// binary's wave size.
+/// binary's wave size and LDS budget. Built from the Target it runs on, so no construction
+/// path can leave either at another target's value.
 struct DirectInstance
 {
+    DirectInstance(DirectVariant variant,
+                   const DirectCapabilities& compiled,
+                   const Target& target,
+                   const DirectKnobs& knobs = {})
+        : variant(variant)
+        , compiled(compiled)
+        , knobs(knobs)
+        , waveSize(target.waveSize)
+        , ldsCapacityBytes(target.ldsCapacityBytes)
+    {
+    }
+
     DirectVariant variant;
     DirectCapabilities compiled;
-    DirectKnobs knobs{};
-    int64_t waveSize = GFX950.waveSize;
+    DirectKnobs knobs;
+    int64_t waveSize;
+    int64_t ldsCapacityBytes;
 };
 
 /// A knob's value, or rocKE's spec default where the instance left it at 0.
@@ -1118,14 +1114,19 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
         return std::nullopt;
     }
     const bool gfx1250 = target.arch == GFX1250.arch;
-    // gfx1250's knobs past the shared ones: a gfx950 kernel carries none of them, and a
-    // gfx1250 one holds every one (0 where its variant does not use it).
+    // The knobs past the shared ones: a gfx950 kernel carries none of them, a gfx942 one
+    // holds gfx942's and a gfx1250 one gfx1250's (0 where its variant does not use it); a
+    // knob of another target's list is refused, even at 0.
+    const auto extra = targetExtraKnobFields(target);
+    const auto foreignKnob = [&](const DirectKnobField& f) {
+        return !extra.contains(f.first) && metadata.intField(f.first).has_value();
+    };
     const auto* sched = metadata.stringField("sched");
-    if(gfx1250 ? sched == nullptr
-               : (sched != nullptr
-                  || std::any_of(GFX1250_DIRECT_KNOB_FIELDS.begin(),
-                                 GFX1250_DIRECT_KNOB_FIELDS.end(),
-                                 [&](const auto& f) { return metadata.intField(f.first); })))
+    if((gfx1250 ? sched == nullptr : sched != nullptr)
+       || std::any_of(
+           GFX1250_DIRECT_KNOB_FIELDS.begin(), GFX1250_DIRECT_KNOB_FIELDS.end(), foreignKnob)
+       || std::any_of(
+           GFX942_DIRECT_KNOB_FIELDS.begin(), GFX942_DIRECT_KNOB_FIELDS.end(), foreignKnob))
     {
         return std::nullopt;
     }
@@ -1155,11 +1156,9 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
            || !std::all_of(DIRECT_KNOB_FIELDS.begin(),
                            DIRECT_KNOB_FIELDS.end(),
                            [&](const auto& f) { return isZero(f.first); })
-           || (gfx1250
-               && (!sched->empty()
-                   || !std::all_of(GFX1250_DIRECT_KNOB_FIELDS.begin(),
-                                   GFX1250_DIRECT_KNOB_FIELDS.end(),
-                                   [&](const auto& f) { return isZero(f.first); }))))
+           || (gfx1250 && !sched->empty())
+           || !std::all_of(
+               extra.begin(), extra.end(), [&](const auto& f) { return isZero(f.first); }))
         {
             return std::nullopt;
         }
@@ -1350,20 +1349,26 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
             return std::nullopt;
         }
     }
+    for(const auto& [field, member] : extra)
+    {
+        if(!readKnob(field, member))
+        {
+            return std::nullopt;
+        }
+    }
     if(gfx1250)
     {
-        for(const auto& [field, member] : GFX1250_DIRECT_KNOB_FIELDS)
-        {
-            if(!readKnob(field, member))
-            {
-                return std::nullopt;
-            }
-        }
         // The schedule only selects emission; a variant without one holds "".
         if(!directVariantUses(*variant, "sched") && !sched->empty())
         {
             return std::nullopt;
         }
+    }
+    // The windowed depthwise kernel's MFMA (Toeplitz) form is built with gfx950 atoms and
+    // ds_read_tr: gfx942's engine refuses it, as the forward engine refuses its win kernel.
+    if(target.arch == GFX942.arch && *variant == DirectVariant::DEPTHWISE_WIN && knobs.mfma != 0)
+    {
+        return std::nullopt;
     }
     // A transpose writes the plain layout; only a reorganize helper is keyed on fold_k32.
     if((*variant == DirectVariant::TRANSPOSE || *variant == DirectVariant::TRANSPOSE_RTC)
@@ -1371,8 +1376,15 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
     {
         return std::nullopt;
     }
+    // gfx942 shares gfx950's pipelines but not its 16x16x32 MFMA or ds_read_tr: a kernel
+    // stating a knob that emits one is not a binary its target can run.
+    if((knobs.foldK32 != 0 && !target.hasMfma16x16x32)
+       || (knobs.dgradWeightsLds != 0 && !target.hasDsReadTr))
+    {
+        return std::nullopt;
+    }
     return AotInstance{
-        *family, std::nullopt, DirectInstance{*variant, capabilities, knobs, target.waveSize}};
+        *family, std::nullopt, DirectInstance{*variant, capabilities, target, knobs}};
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1541,26 +1553,7 @@ inline std::vector<int64_t> serializePlan(const Plan& plan)
 /// little-endian bytes.
 inline uint64_t planDigest(const Plan& plan)
 {
-    uint64_t hash = 0xCBF29CE484222325ULL;
-    for(const auto value : serializePlan(plan))
-    {
-        const auto bits = static_cast<uint64_t>(value);
-        for(int byte = 0; byte < 8; ++byte)
-        {
-            hash ^= (bits >> (8 * byte)) & 0xFFU;
-            hash *= 0x100000001B3ULL;
-        }
-    }
-    return hash;
-}
-
-/// _grid_reason: a grid of @p block-thread workgroups launches when every axis is
-/// positive, x is at most @p xCap and a 32-bit dispatch, and y and z at most 65535.
-inline bool gridFits(const std::array<int64_t, 3>& grid, int64_t block, int64_t xCap)
-{
-    return block >= 1 && block <= MAX_BLOCK_THREADS && grid[0] >= 1 && grid[1] >= 1 && grid[2] >= 1
-           && grid[0] <= xCap && grid[0] * block <= MAX_DISPATCH_ITEMS && grid[1] <= MAX_GRID_DIM
-           && grid[2] <= MAX_GRID_DIM;
+    return conv_aot::fnv1a64(serializePlan(plan));
 }
 
 /// The by-value i32 block of the 44-argument dgrad implicit-GEMM ABI, after
@@ -2030,8 +2023,8 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>>
     const auto passes = ceilDiv(chunks, threads);
     const auto staging = passes * threads * loadVec * 2 * 2;
     const auto reduction = wavesK > 1 ? wavesQ * wavesK * instance.waveSize * 4 * 4 : 0;
-    // The forward-on-transposed pipelines are gfx950's.
-    if(staging + reduction > GFX950.ldsCapacityBytes)
+    // The forward-on-transposed pipelines are gfx950's and gfx942's.
+    if(staging + reduction > instance.ldsCapacityBytes)
     {
         return std::nullopt;
     }
@@ -2198,9 +2191,10 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>>
 }
 
 /// _direct_plan: rocKE's offer for a direct instance and its plan_for steps.
-///   * depthwise_dgrad: groups a multiple of cpl (gfx1250's channels per lane, else 1),
-///     then one direct-dgrad launch, (ceil(Wi / block_w), ceil(groups / (64 * block_waves
-///     * cpl)), N) of 64 * block_waves threads (a logical wave64 on every target).
+///   * depthwise_dgrad: groups a multiple of cpl (gfx942's and gfx1250's channels per
+///     lane, else 1), then one direct-dgrad launch, (ceil(Wi / block_w),
+///     ceil(groups / (64 * block_waves * cpl)), N) of 64 * block_waves threads (a logical
+///     wave64 on every target).
 ///   * depthwise_dgrad_win: groups a multiple of ch_per_lane (of 8 in the MFMA form) and
 ///     dY and dX within the kernel's 2^30-byte sentinel range, then one direct-dgrad
 ///     launch of DirectDepthwiseDgradWindowedSpec.grid().
@@ -2244,7 +2238,8 @@ inline std::optional<Plan> directPlan(const Problem& problem, const DirectInstan
     {
         const auto blockW = knobOr(knobs.blockW, 8);
         const auto threads = knobOr(knobs.blockWaves, 1) * specWaveSize(instance);
-        // gfx1250's lanes may own cpl adjacent channels each (DirectDepthwiseDgradStreamSpec).
+        // gfx942's and gfx1250's lanes may own cpl adjacent channels each
+        // (DirectDepthwiseDgradStreamSpec).
         const auto cpl = knobOr(knobs.cpl, 1);
         const std::array<int64_t, 3> grid{
             ceilDiv(problem.wi, blockW), ceilDiv(problem.groups, threads * cpl), problem.n};
@@ -2466,22 +2461,23 @@ inline std::optional<Plan> instancePlan(const Problem& problem, const AotInstanc
 // ---- the deterministic fallback order --------------------------------------------------
 
 /// Deterministic order among the instances serving one problem, used only when nothing is
-/// benchmarked, recorded or trained; higher is better. Both engines share it; gfx1250's
-/// UED ranks tflops requests with its trained model, so there this decides only for
-/// other metrics or without the model. The
-/// direct pipelines rank above implicit GEMM (whose N tile is mostly idle at these few
-/// channels per group): the single-kernel ones (gfx950's windowed and streaming
-/// depthwise, fused, 4c; gfx1250's depthwise and WMMA dense, small-C and patch) in
-/// [3, 3.5], gfx950's MFMA pipelines in [2, 2.5); implicit GEMM in [0, 1.01) by the
-/// fraction of the launched tile area that is real output times how well the grid fills
-/// a device of 256 compute units, with wider vectors breaking ties.
-inline double planScore(const AotInstance& instance, const Plan& plan)
+/// benchmarked, recorded or trained; higher is better. Every dgrad engine shares it; an
+/// engine whose UED binds a trained model ranks tflops requests with it, so there this
+/// decides only for other metrics or without the model. The direct pipelines rank above
+/// implicit GEMM (whose N tile is mostly idle at these few channels per group): the
+/// single-kernel ones (gfx950's and gfx942's windowed and streaming depthwise, fused, 4c;
+/// gfx1250's depthwise and WMMA dense, small-C and patch) in [3, 3.5], the MFMA pipelines
+/// (gfx950, gfx942) in [2, 2.5); implicit GEMM in [0, 1.01) by the fraction of the
+/// launched tile area that is real output times how well the grid fills the device's
+/// @p computeUnits (every grid counts as full when that is unknown, at most 0), with wider
+/// vectors breaking ties.
+inline double planScore(const AotInstance& instance, const Plan& plan, int64_t computeUnits)
 {
-    constexpr double CU_COUNT = 256.0;
     const auto& compute = plan.steps.back();
     const auto blocks = static_cast<double>(compute.grid[0]) * static_cast<double>(compute.grid[1])
                         * static_cast<double>(compute.grid[2]);
-    const auto fill = blocks >= CU_COUNT ? 1.0 : blocks / CU_COUNT;
+    const auto units = static_cast<double>(computeUnits);
+    const auto fill = computeUnits <= 0 || blocks >= units ? 1.0 : blocks / units;
     if(instance.direct)
     {
         return (isMfmaVariant(instance.direct->variant) ? 2.0 : 3.0) + 0.49 * fill;

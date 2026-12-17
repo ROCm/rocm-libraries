@@ -987,6 +987,13 @@ PENDING: tuple[PendingTest, ...] = (
         node="TestNongroupedF32Gpu::test_sweep_candidates",
     ),
     _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_gfx950_wip_cells_numeric.py",
+        "it builds about 900 conv kernels and needs gfx950: it runs only in "
+        "rocke_library_conv_gfx950_wip_gpu_pytest, a comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
         "library/tests/test_attention_tiled_cache_key.py",
         "the invariant sweep runs only in "
         "rocke_library_attention_cache_key_sweep_pytest, a comprehensive-tier entry",
@@ -1226,6 +1233,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attn_tiled_2d_gfx950_k_lds_read.py",
         "library/tests/test_conv_engine_bridge_sched.py",
         "library/tests/test_conv_fwd_split_k.py",
+        "library/tests/test_conv_implicit_gemm_gfx950_variants.py",
         "library/tests/test_conv_implicit_gemm_vector_width.py",
         "library/tests/test_conv_wgrad_prefetch_global_regs.py",
         "library/tests/test_conv_wgrad_streamk.py",
@@ -1233,7 +1241,9 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_conv_winograd_gen_cpu.py",
         "library/tests/test_direct_dgrad_pp_mfma.py",
         "library/tests/test_direct_fwd_flex_mfma.py",
+        "library/tests/test_direct_fwd_flex_knobs.py",
         "library/tests/test_direct_fwd_pp_mfma.py",
+        "library/tests/test_direct_fwd_rr_tap1d.py",
         "library/tests/test_strided_kv_decode.py",
     ),
     *_waiting(
@@ -1468,7 +1478,11 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_convolution_forward_aot_numeric.py",
         "library/tests/test_direct_dgrad_pp_mfma.py",
         "library/tests/test_direct_fwd_flex_mfma.py",
+        "library/tests/test_direct_fwd_flex_knobs.py",
         "library/tests/test_direct_fwd_pp_mfma.py",
+        "library/tests/test_direct_fwd_rr_tap1d.py",
+        "library/tests/test_direct_grouped_dw_gfx950.py",
+        "library/tests/test_direct_wgrad_tiled_gather.py",
         "library/tests/test_dsa_indexer_numeric.py",
         "library/tests/test_extended_parity_attention.py",
         "library/tests/test_fwd_small_mfma.py",
@@ -1488,6 +1502,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_conv_dgrad_correctness.py",
         "library/tests/test_conv_dgrad_depthwise_windowed.py",
         "library/tests/test_conv_fwd_split_k.py",
+        "library/tests/test_conv_implicit_gemm_gfx950_variants.py",
         "library/tests/test_conv_wgrad_correctness.py",
         "library/tests/test_direct_conv_correctness.py",
     ),
@@ -1701,22 +1716,31 @@ _GDN_DECODE_FUSED = "library/tests/test_gdn_decode_fused.py"
 _GDN_DECODE_SPEC = "library/tests/test_gdn_decode_spec.py"
 _MLA_PREFILL = "library/tests/test_mla_prefill_gfx942.py"
 _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
-# The llvm-project commits of four LLVM 24 compiler builds: the one CI pinned
+# The llvm-project commits of five LLVM 24 compiler builds: the one CI pinned
 # when most records here were measured, the one CI used after its TheRock
-# update to 38faae63e02b, the one CI uses since its TheRock update to
-# ed701ce717a4, and one a ROCm install ships.
+# update to 38faae63e02b, the one the hipDNN superbuild CI uses since its
+# TheRock update to ed701ce717a4, the one the TheRock test jobs of that pin
+# load, and one a ROCm install ships.
 _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
 _LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
 _LLVM_24_THEROCK_ED701CE_COMMIT = "0b12d57f0b92"
+_LLVM_24_THEROCK_ED701CE_TEST_COMMIT = "79da138facb8"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 # The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
 _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
-# CI's current LLVM 24 build (TheRock ed701ce717a4, a ROCm 10.4 development build).
+# CI's current LLVM 24 builds (TheRock ed701ce717a4, a ROCm 10.4 development
+# build): the superbuild's and the TheRock test jobs'. The kernels the TheRock
+# test jobs report as over their budget spill there the bytes recorded for the
+# superbuild's build.
 _LLVM_24_THEROCK_ED701CE = Compilers(
-    llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_ED701CE_COMMIT,)
+    llvm_major=24,
+    llvm_commits=(
+        _LLVM_24_THEROCK_ED701CE_COMMIT,
+        _LLVM_24_THEROCK_ED701CE_TEST_COMMIT,
+    ),
 )
 # CI's LLVM 24 builds before its TheRock update to ed701ce717a4.
 _LLVM_24_CI_BEFORE_ED701CE = Compilers(

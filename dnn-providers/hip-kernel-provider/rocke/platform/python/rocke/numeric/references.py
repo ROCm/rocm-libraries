@@ -16,7 +16,26 @@ import math
 
 import numpy as np
 
-__all__ = ["dense_attention_reference"]
+__all__ = ["batchnorm2d_reference", "dense_attention_reference"]
+
+
+def batchnorm2d_reference(x, gamma, beta, eps: float, *, mean=None, var=None):
+    """``(x - mean) / sqrt(var + eps) * gamma + beta`` per channel (fp64 math).
+
+    ``x`` is NCHW; ``gamma``/``beta`` (and ``mean``/``var`` when given) are
+    length-C. ``mean``/``var`` default to the batch statistics over (N, H, W)
+    with the biased variance, which is what training-mode normalization uses;
+    pass them explicitly for inference (running statistics).
+    """
+    x = np.asarray(x, dtype=np.float64)
+    if mean is None:
+        mean = x.mean(axis=(0, 2, 3))
+    if var is None:
+        var = ((x - np.asarray(mean, dtype=np.float64)[None, :, None, None]) ** 2).mean(
+            axis=(0, 2, 3)
+        )
+    per_c = lambda a: np.asarray(a, dtype=np.float64)[None, :, None, None]  # noqa: E731
+    return (x - per_c(mean)) / np.sqrt(per_c(var) + eps) * per_c(gamma) + per_c(beta)
 
 
 def dense_attention_reference(

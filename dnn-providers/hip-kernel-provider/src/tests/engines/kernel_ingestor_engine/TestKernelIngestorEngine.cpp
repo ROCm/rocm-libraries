@@ -752,7 +752,9 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.batchnorm_backward.dispatch",
         "hipkernel.conv_fwd.dispatch",
         "hipkernel.gfx950_conv_dgrad_aot.dispatch",
+        "hipkernel.gfx942_conv_dgrad_aot.dispatch",
         "hipkernel.gfx1250_conv_dgrad_aot.dispatch",
+        "hipkernel.gfx942_conv_wgrad_aot.dispatch",
         "hipkernel.gfx942_attention_unified3d.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v2",
 
@@ -778,9 +780,12 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx950_attention_unified_3d.dispatch",
         "hipkernel.gfx942_attention_unified_2d.dispatch",
         "hipkernel.gfx950_conv_fwd_aot.dispatch",
+        "hipkernel.gfx942_conv_fwd_aot.dispatch",
+        "hipkernel.gfx1250_conv_fwd_aot.dispatch",
         "hipkernel.gfx942_attention_dense.dispatch",
         "hipkernel.gfx1151_wmma_attention.dispatch",
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",
+        "hipkernel.gfx950_conv_wgrad_aot.dispatch",
         "hipkernel.attention_general_bwd.main_dispatch",
     };
     // Standalone pointwise retains the v1 handler for saved plans.

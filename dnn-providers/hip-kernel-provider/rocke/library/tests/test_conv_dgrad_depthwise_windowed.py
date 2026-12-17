@@ -133,6 +133,57 @@ class TestWindowedSpec(unittest.TestCase):
             ]
         )
 
+    def _grouped(self, cpg):
+        return DirectConvProblem(
+            N=2, H=12, W=14, groups=4, cpg=cpg, kpg=cpg, KH=3, KW=3, PAD=1,
+            stride=1, dtype="fp16",
+        )  # fmt: skip
+
+    def test_the_lds_swz_xcd_tiles_and_dense_knobs(self):
+        """dense, lds_swz and xcd_tiles (parity configs 89..120 of
+        conv_direct_dgrad_ext_emit): each builds on gfx950 in the forms it
+        serves and is refused elsewhere."""
+        mfma = dict(mfma=True, block_waves=8, block_h=14, prefetch_rows=2)
+        depthwise = _problem(2, 14, 14, 64, 3, 3, 1, "bf16")
+        for knob in ("lds_swz", "xcd_tiles"):
+            spec = DirectDepthwiseDgradWindowedSpec(
+                problem=depthwise, **mfma, **{knob: True}
+            )
+            self.assertTrue(self._ok(spec, "gfx950")[0], knob)
+            self.assertFalse(self._ok(spec, "gfx942")[0], knob)
+            with self.assertRaises(ValueError):
+                build_direct_depthwise_dgrad_windowed(spec, arch="gfx942")
+            # the VALU form has no staging to swizzle and no MFMA tile order
+            self._refused(
+                DirectDepthwiseDgradWindowedSpec(problem=depthwise, **{knob: True}),
+                "require mfma",
+            )
+            # the wave32 (WMMA) form has neither
+            self._refused(
+                DirectDepthwiseDgradWindowedSpec(
+                    problem=depthwise, **mfma, wave_size=32, **{knob: True}
+                ),
+                "lds_swz needs the wave64 MFMA" if knob == "lds_swz" else "xcd_tiles",
+                arch="gfx1250",
+            )
+        dense = DirectDepthwiseDgradWindowedSpec(
+            problem=self._grouped(32), **dict(mfma, block_h=8, block_waves=4),
+            dense=True,
+        )  # fmt: skip
+        self.assertTrue(self._ok(dense, "gfx950")[0])
+        self._refused(replace(dense, problem=self._grouped(8)), "cpg % 32 == 0")
+        self._refused(
+            DirectDepthwiseDgradWindowedSpec(problem=depthwise, **mfma, dense=True),
+            "dense needs",
+        )
+
+    def _refused(self, spec, text, arch="gfx950"):
+        ok, why = self._ok(spec, arch)
+        self.assertFalse(ok)
+        self.assertIn(text, why)
+        with self.assertRaisesRegex(ValueError, text):
+            build_direct_depthwise_dgrad_windowed(spec, arch=arch)
+
     def test_unroll_cap_follows_the_tile_not_the_image(self):
         p = _problem(1, 64, 64, 64, 7, 7, 3)
         tall = DirectDepthwiseDgradWindowedSpec(problem=p, block_w=16, block_h=64)
@@ -222,7 +273,9 @@ class TestMfmaSpec(unittest.TestCase):
             ({"w_fold": 3}, "w_fold must be 1, 2 or 4"),
             ({"prefetch_rows": 0}, "prefetch_rows must be >= 1"),
             ({"prefetch_rows": 5}, "prefetch_rows must be <= 4"),
-            ({"block_waves": 16}, "block_waves <= 8"),
+            # 16 waves (DW_DGRAD_MFMA_MAX_WAVES) are 1024 threads at wave64,
+            # so the thread limit refuses the next count first.
+            ({"block_waves": 17}, "1..1024 threads"),
             ({"problem": _problem(1, 24, 24, 64, 15, 15, 7)}, "VGPRs"),
             ({"block_h": 224}, "MFMAs"),
         ]
@@ -567,12 +620,16 @@ def _launch(
     problem: DirectConvProblem | None = None,
     inf_at=(),
     nan_at=(),
+    guard_bytes: int = 0,
 ):
     """Launch ``spec``'s binary on ``problem`` (default ``spec.problem``) with
     a NaN-filled dX; return ``(dx, ref)``.
 
     ``inf_at`` / ``nan_at`` list ``(n, ho, wo, c)`` dY entries set to +Inf /
-    NaN before the 16-bit rounding (both survive it).
+    NaN before the 16-bit rounding (both survive it). ``guard_bytes`` of
+    0xFF (NaN in fp16 and bf16) follow dY and W in their allocations, outside
+    the byte counts the kernel is given: a read past either that the buffer
+    range does not clamp returns NaN.
     """
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
@@ -601,8 +658,13 @@ def _launch(
 
     rt = Runtime()
     dx_bytes = p.N * p.H * p.W * p.groups * 2
-    dY_d, W_d, dX_d = rt.alloc(dy_b.nbytes), rt.alloc(w_b.nbytes), rt.alloc(dx_bytes)
+    dY_d = rt.alloc(dy_b.nbytes + guard_bytes)
+    W_d = rt.alloc(w_b.nbytes + guard_bytes)
+    dX_d = rt.alloc(dx_bytes)
     try:
+        if guard_bytes:
+            rt.memset(dY_d, 0xFF, dy_b.nbytes + guard_bytes)
+            rt.memset(W_d, 0xFF, w_b.nbytes + guard_bytes)
         rt.memcpy_h2d(dY_d, dy_b.ctypes.data_as(ctypes.c_void_p), dy_b.nbytes)
         rt.memcpy_h2d(W_d, w_b.ctypes.data_as(ctypes.c_void_p), w_b.nbytes)
         rt.memset(dX_d, 0xFF, dx_bytes)  # NaN in both fp16 and bf16
@@ -1045,9 +1107,10 @@ def _fwd_reference(x: np.ndarray, w: np.ndarray, p: DirectConvProblem) -> np.nda
     return y
 
 
-def _fwd_launch(knobs: dict, p: DirectConvProblem, arch: str):
+def _fwd_launch(knobs: dict, p: DirectConvProblem, arch: str, guard_bytes: int = 0):
     """Build the ``direct_depthwise_win`` kernel for ``p`` and run it through
-    the forward ABI on a NaN-filled output; return ``(y, ref)``."""
+    the forward ABI on a NaN-filled output; return ``(y, ref)``. ``guard_bytes``
+    of 0xFF (NaN) follow X and W in their allocations, as in :func:`_launch`."""
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
     from kernels.conv.direct_variants import (
@@ -1073,8 +1136,13 @@ def _fwd_launch(knobs: dict, p: DirectConvProblem, arch: str):
 
     rt = Runtime()
     y_bytes = ref.size * 2
-    X_d, W_d, Y_d = rt.alloc(x_b.nbytes), rt.alloc(w_b.nbytes), rt.alloc(y_bytes)
+    X_d = rt.alloc(x_b.nbytes + guard_bytes)
+    W_d = rt.alloc(w_b.nbytes + guard_bytes)
+    Y_d = rt.alloc(y_bytes)
     try:
+        if guard_bytes:
+            rt.memset(X_d, 0xFF, x_b.nbytes + guard_bytes)
+            rt.memset(W_d, 0xFF, w_b.nbytes + guard_bytes)
         rt.memcpy_h2d(X_d, x_b.ctypes.data_as(ctypes.c_void_p), x_b.nbytes)
         rt.memcpy_h2d(W_d, w_b.ctypes.data_as(ctypes.c_void_p), w_b.nbytes)
         rt.memset(Y_d, 0xFF, y_bytes)  # NaN in both fp16 and bf16
@@ -1144,6 +1212,121 @@ class TestForwardNumerics(unittest.TestCase):
                 self.assertEqual(
                     int(np.count_nonzero(~ok)), 0, f"max err {float(err.max())}"
                 )
+
+
+# The WIP knobs of the windowed kernel (parity configs 89..120 of
+# conv_direct_dgrad_ext_emit): the swizzled LDS staging (lds_swz), the
+# XCD-contiguous tile order (xcd_tiles) and the dense channel form (dense,
+# grouped cpg 32), forward through the forward ABI and depthwise dgrad.
+_KNOB_FWD_CASES = (
+    (2, 16, 20, 64, 1, 3, 1, "bf16", dict(block_waves=8, block_h=16, w_fold=1, lds_swz=True, xcd_tiles=True)),
+    (2, 13, 15, 40, 1, 5, 1, "fp16", dict(block_waves=4, block_h=8, w_fold=2, lds_swz=True)),
+    (2, 12, 14, 4, 32, 3, 1, "fp16", dict(block_waves=4, block_h=8, w_fold=1, dense=True)),
+    (2, 12, 14, 4, 32, 3, 1, "bf16", dict(block_waves=2, block_h=6, w_fold=2, dense=True)),
+    (2, 12, 14, 4, 32, 3, 1, "fp16", dict(block_waves=8, block_h=12, w_fold=1, dense=True, lds_swz=True, xcd_tiles=True)),
+)  # fmt: skip
+_KNOB_DGRAD_CASES = (
+    _MfmaCase("5x5_lds_swz_fold2", 2, 13, 15, 64, 5, 5, 2, "fp16", 4, 2, 2, 8),
+    _MfmaCase("3x3_xcd_tiles", 2, 14, 14, 64, 3, 3, 1, "bf16", 8, 1, 2, 14),
+    _MfmaCase("7x7_both_ragged", 3, 13, 15, 40, 7, 7, 3, "bf16", 4, 2, 2, 4),
+)
+
+
+@unittest.skipUnless(
+    GPU_ARCH == "gfx950",
+    arch_skip_reason(("gfx950",), f"needs gfx950, got {GPU_ARCH!r}"),
+)
+class TestKnobNumerics(unittest.TestCase):
+    def test_forward_with_the_knobs(self):
+        for N, H, W, G, cpg, K, S, dtype, knobs in _KNOB_FWD_CASES:
+            p = DirectConvProblem(
+                N=N, H=H, W=W, groups=G, cpg=cpg, kpg=cpg, KH=K, KW=K,
+                PAD=(K - 1) // 2, stride=S, dtype=dtype,
+            )  # fmt: skip
+            with self.subTest(problem=p.short(), dtype=dtype, **knobs):
+                y, ref = _fwd_launch(dict(knobs, prefetch_rows=2), p, GPU_ARCH)
+                ok, err = _elementwise_ok(y, ref)
+                self.assertEqual(
+                    int(np.count_nonzero(~ok)), 0, f"max err {float(err.max())}"
+                )
+
+    def test_dgrad_with_the_knobs(self):
+        knobs = {
+            "5x5_lds_swz_fold2": dict(lds_swz=True),
+            "3x3_xcd_tiles": dict(xcd_tiles=True),
+            "7x7_both_ragged": dict(lds_swz=True, xcd_tiles=True),
+        }
+        for c in _KNOB_DGRAD_CASES:
+            spec = replace(_mfma_spec(c), **knobs[c.id])
+            with self.subTest(case=c.id):
+                bad, max_err = run_windowed(spec, GPU_ARCH)
+                self.assertEqual(bad, 0, f"{c.id}: bad={bad} max_err={max_err:.3e}")
+
+
+_GUARD_BYTES = 64 * 1024
+
+# The windowed knobs reorder no arithmetic of a lane: lds_swz moves the staged
+# chunks in LDS and xcd_tiles the tile order. Knob on and off must store the
+# same dX / Y bits, with the inputs followed by a NaN guard and the output
+# NaN-poisoned: an unwritten output, or an input read past its allocation by
+# an address the buffer range does not clamp, shows up (a buffer load past its
+# range reads zero, which the bit comparison against knob off catches when
+# only one side does it).
+# The cases take ragged tails: partial channel blocks, odd image extents, N
+# not a multiple of w_fold, a tile height that does not divide the image.
+_KNOB_BIT_FWD_CASES = (
+    ((3, 13, 17, 40, 1, 5, 1, "fp16"), dict(block_waves=4, block_h=8, w_fold=2), "lds_swz"),
+    ((3, 13, 17, 40, 1, 5, 1, "bf16"), dict(block_waves=4, block_h=8, w_fold=2), "xcd_tiles"),
+    ((2, 12, 14, 4, 32, 3, 1, "fp16"), dict(block_waves=4, block_h=8, w_fold=1, dense=True), "lds_swz"),
+    ((3, 11, 13, 3, 32, 3, 1, "bf16"), dict(block_waves=2, block_h=6, w_fold=2, dense=True), "xcd_tiles"),
+)  # fmt: skip
+_KNOB_BIT_DGRAD_CASES = (
+    (_MfmaCase("5x5_ragged_fold2", 3, 13, 15, 40, 5, 5, 2, "fp16", 4, 2, 2, 8), "lds_swz"),
+    (_MfmaCase("7x7_ragged_fold2", 3, 13, 15, 40, 7, 7, 3, "bf16", 4, 2, 2, 4), "xcd_tiles"),
+    (_MfmaCase("3x3_odd_fold1", 2, 11, 9, 64, 3, 3, 1, "bf16", 8, 1, 2, 6), "lds_swz"),
+)  # fmt: skip
+
+
+def _same_bits(a: np.ndarray, b: np.ndarray) -> bool:
+    return a.shape == b.shape and np.array_equal(a.view(np.uint32), b.view(np.uint32))
+
+
+@unittest.skipUnless(
+    GPU_ARCH == "gfx950",
+    arch_skip_reason(("gfx950",), f"needs gfx950, got {GPU_ARCH!r}"),
+)
+class TestKnobBitEquality(unittest.TestCase):
+    """Each layout knob of the windowed kernel off vs on: 0 ULP."""
+
+    def test_forward_knob_off_and_on_store_the_same_bits(self):
+        for (N, H, W, G, cpg, K, S, dtype), base, knob in _KNOB_BIT_FWD_CASES:
+            p = DirectConvProblem(
+                N=N, H=H, W=W, groups=G, cpg=cpg, kpg=cpg, KH=K, KW=K,
+                PAD=(K - 1) // 2, stride=S, dtype=dtype,
+            )  # fmt: skip
+            with self.subTest(problem=p.short(), knob=knob, **base):
+                off, _ = _fwd_launch(
+                    dict(base, prefetch_rows=2), p, GPU_ARCH, _GUARD_BYTES
+                )
+                on, _ = _fwd_launch(
+                    dict(base, prefetch_rows=2, **{knob: True}),
+                    p,
+                    GPU_ARCH,
+                    _GUARD_BYTES,
+                )
+                self.assertTrue(np.isfinite(off).all())
+                self.assertTrue(_same_bits(off, on))
+
+    def test_dgrad_knob_off_and_on_store_the_same_bits(self):
+        for c, knob in _KNOB_BIT_DGRAD_CASES:
+            spec = _mfma_spec(c)
+            with self.subTest(case=c.id, knob=knob):
+                off, _ = _launch(spec, GPU_ARCH, guard_bytes=_GUARD_BYTES)
+                on, _ = _launch(
+                    replace(spec, **{knob: True}), GPU_ARCH, guard_bytes=_GUARD_BYTES
+                )
+                self.assertTrue(np.isfinite(off).all())
+                self.assertTrue(_same_bits(off, on))
 
 
 if __name__ == "__main__":

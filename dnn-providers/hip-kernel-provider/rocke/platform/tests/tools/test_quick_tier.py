@@ -54,8 +54,10 @@ if check is None:
 # so it lists only its own.
 _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 
-# What each column fails today, by entry: nothing. Keep it that way: a new gap
-# fails here, and so does a listed one that no longer fails.
+# What each column fails today, by entry. A new gap fails here, and so does a
+# listed one that no longer fails. An entry with no measured time yet (it needs
+# a `ctest -V` log of its operating system) goes here until check_entry_times.py
+# records it.
 _KNOWN_GAPS = {
     "linux": frozenset(),
     "windows": frozenset(),

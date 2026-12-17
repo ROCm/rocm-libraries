@@ -12,7 +12,7 @@
 #include "rocke/ir_internal.h" /* rocke_i_set_err for Python-ValueError parity */
 
 /* ------------------------------------------------------------------------
- * chiplet_transform_chunked_dynamic (file-local; Python helper)
+ * chiplet_transform_chunked_dynamic (public)
  *
  *   block = num_xcds * chunk_size
  *   c_num_xcds   = b.const_i32(int(num_xcds))
@@ -29,11 +29,11 @@
  *   in_full_block = b.cmp_lt(wgid, limit)
  *   return b.select(in_full_block, new_wgid, wgid)
  * ------------------------------------------------------------------------ */
-static rocke_value_t* rocke_i_chiplet_transform_chunked_dynamic(rocke_ir_builder_t* b,
-                                                                rocke_value_t* wgid,
-                                                                rocke_value_t* num_wgs,
-                                                                int num_xcds,
-                                                                int chunk_size)
+rocke_value_t* rocke_chiplet_transform_chunked_dynamic(rocke_ir_builder_t* b,
+                                                       rocke_value_t* wgid,
+                                                       rocke_value_t* num_wgs,
+                                                       int num_xcds,
+                                                       int chunk_size)
 {
     int block;
     rocke_value_t* c_num_xcds;
@@ -167,7 +167,7 @@ rocke_super_tile_swizzle_result_t rocke_chiplet_aware_super_tile_dynamic(rocke_i
     rocke_value_t* remapped;
 
     num_wgs = rocke_b_mul(b, num_pid_m, num_pid_n);
-    remapped = rocke_i_chiplet_transform_chunked_dynamic(b, wgid, num_wgs, num_xcds, chunk_size);
+    remapped = rocke_chiplet_transform_chunked_dynamic(b, wgid, num_wgs, num_xcds, chunk_size);
     return rocke_i_super_tile_swizzle_dynamic(b, remapped, num_pid_m, num_pid_n, wgm);
 }
 

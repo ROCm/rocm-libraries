@@ -56,12 +56,12 @@
 #include "ScopedPluginLogCapture.hpp"
 
 /// @file IntegrationGpuConvDgradAot.hpp
-/// The GPU suites of the dgrad AOT-instance engines (hipkernel:Gfx950ConvDgradAot,
-/// hipkernel:Gfx1250ConvDgradAot), shared: a backward-data graph, the shipped catalog read
-/// from the product tree main() loads, the CPU reference, and ConvDgradAotHarness, whose
-/// members are the suites' test bodies. Each engine's file supplies its Traits -- the
-/// engine, its architecture, its direct_variant families and its graphs, each with how many
-/// catalog instances of every family serve it as conv_dgrad_aot_plan in
+/// The GPU suites of the dgrad AOT-instance engines (one per Target: gfx950, gfx942,
+/// gfx1250), shared: a backward-data graph, the shipped catalog read from the product tree
+/// main() loads, the CPU reference, and ConvDgradAotHarness, whose members are the suites'
+/// test bodies. Each engine's file supplies its Traits -- the engine, its architecture, its
+/// direct_variant families and its graphs, each with how many catalog instances of every
+/// family serve it as conv_dgrad_aot_plan in
 /// rocke/library/builders/common/convolution_backward_data.py counts them -- and
 /// instantiates the suites.
 ///
@@ -210,11 +210,12 @@ inline std::vector<DgradVariant> dtypeVariants()
 }
 
 /// @p alignment is each tensor's declared byte alignment; anything but 16 makes the graph
-/// need graph schema 1.3.0.
+/// need graph schema 1.3.0. @p nchw marks the operands stored NCHW.
 inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,
                                               const DgradProblem& problem,
                                               const std::string& name,
-                                              int64_t alignment = 16)
+                                              int64_t alignment = 16,
+                                              const NchwOperands& nchw = {})
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name(name)
@@ -224,21 +225,21 @@ inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,
 
     const auto ho = problem.ho();
     const auto wo = problem.wo();
-    // dY [N, K, Ho, Wo] stored NHWK.
+    // dY [N, K, Ho, Wo] stored NHWK (or NKHW).
     const auto dy = std::make_shared<TensorAttributes>();
     dy->set_uid(DY_UID)
         .set_name("DY")
         .set_dim({problem.n, problem.k, ho, wo})
-        .set_stride({problem.k * ho * wo, 1, wo * problem.k, problem.k})
+        .set_stride(packedStrides({problem.n, problem.k, ho, wo}, nchw[0]))
         .set_data_type(dtype)
         .set_alignment(alignment);
-    // W [K, C/groups, Y, X] stored KYXC over the group's channels.
+    // W [K, C/groups, Y, X] stored KYXC (or KCYX) over the group's channels.
     const auto cpg = problem.cpg();
     const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(W_UID)
         .set_name("W")
         .set_dim({problem.k, cpg, problem.y, problem.x})
-        .set_stride({cpg * problem.y * problem.x, 1, problem.x * cpg, cpg})
+        .set_stride(packedStrides({problem.k, cpg, problem.y, problem.x}, nchw[1]))
         .set_data_type(dtype)
         .set_alignment(alignment);
 
@@ -248,11 +249,11 @@ inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,
         .set_stride({problem.strideH, problem.strideW})
         .set_dilation({problem.dilationH, problem.dilationW});
     const auto dx = graph->conv_dgrad(dy, w, attributes);
-    // dX [N, C, Hi, Wi] stored NHWC.
+    // dX [N, C, Hi, Wi] stored NHWC (or NCHW).
     dx->set_uid(DX_UID)
         .set_name("DX")
         .set_dim({problem.n, problem.c, problem.hi, problem.wi})
-        .set_stride({problem.c * problem.hi * problem.wi, 1, problem.wi * problem.c, problem.c})
+        .set_stride(packedStrides({problem.n, problem.c, problem.hi, problem.wi}, nchw[2]))
         .set_output(true)
         .set_data_type(dtype)
         .set_alignment(alignment);
@@ -526,7 +527,7 @@ enum class PinOutcome
 ///
 /// Goes through the plugin's exported
 /// hipdnnEnginePluginSetConvDgradAotBatchChunkByteLimitForTesting symbol
-/// (setProviderDgradBatchChunkByteLimit; both dgrad engines share the limit), not the
+/// (setProviderDgradBatchChunkByteLimit; every dgrad engine shares the limit), not the
 /// header's inline batchChunkByteLimitForTesting() directly: this TU and the loaded
 /// provider .so are separate binaries, each with its own copy of that function-local
 /// static, so setting this TU's copy would leave the provider's own limit at I32_MAX and
@@ -551,12 +552,44 @@ public:
     ScopedBatchChunkLimit& operator=(const ScopedBatchChunkLimit&) = delete;
 };
 
+/// The direct_variant lists of the wave64 MFMA engines (gfx950, gfx942), whose Traits
+/// derive from it: they package the same direct pipelines.
+struct MfmaDgradVariants
+{
+    /// Every direct_variant a selectable kernel carries, "none" being implicit GEMM; the
+    /// order of a DgradGraph's counts.
+    static const Names& variants()
+    {
+        static const Names s_variants{"none",
+                                      "depthwise_dgrad",
+                                      "depthwise_dgrad_win",
+                                      "grouped_dgrad_fused",
+                                      "grouped_dgrad_4c",
+                                      "grouped_dgrad_mfma",
+                                      "dgrad_mfma_rtc"};
+        return s_variants;
+    }
+    /// The single-kernel direct pipelines, which the fallback score ranks first.
+    static const Names& singleKernelVariants()
+    {
+        static const Names s_variants{
+            "depthwise_dgrad", "depthwise_dgrad_win", "grouped_dgrad_fused", "grouped_dgrad_4c"};
+        return s_variants;
+    }
+    /// The MFMA pipelines, which launch weight transforms before their compute pass.
+    static const Names& mfmaVariants()
+    {
+        static const Names s_variants{"grouped_dgrad_mfma", "dgrad_mfma_rtc"};
+        return s_variants;
+    }
+};
+
 /// The harness of one engine's suites. @p Traits supplies:
 ///   ENGINE_NAME, DESCRIPTOR_PREFIX (the bundle slug), ARCH, GRAPH_NAME, CACHE_TAG,
 ///   SELECTABLE_INSTANCES and HELPER_INSTANCES per dtype, variants() (every direct_variant
 ///   a selectable kernel carries, "none" first), singleKernelVariants() and mfmaVariants()
 ///   (the fallback score's tiers: single-kernel direct pipelines above the MFMA ones above
-///   implicit GEMM), and graphs().
+///   implicit GEMM; MfmaDgradVariants' for the wave64 MFMA engines), and graphs().
 template <typename Traits>
 class ConvDgradAotHarness
     : public test_utilities::IntegrationGraphVerificationHarness<float, DgradVariant>
@@ -608,10 +641,12 @@ protected:
         return Traits::graphs().at(variant.graph.value());
     }
 
-    static std::shared_ptr<Graph>
-        buildGraph(DataType dtype, const DgradProblem& problem, int64_t alignment = 16)
+    static std::shared_ptr<Graph> buildGraph(DataType dtype,
+                                             const DgradProblem& problem,
+                                             int64_t alignment = 16,
+                                             const NchwOperands& nchw = {})
     {
-        return buildDgradGraph(dtype, problem, Traits::GRAPH_NAME, alignment);
+        return buildDgradGraph(dtype, problem, Traits::GRAPH_NAME, alignment, nchw);
     }
 
     /// How many catalog instances of @p variant serve @p graph in @p dtype.
@@ -694,10 +729,13 @@ protected:
         ASSERT_TRUE(error.empty()) << error;
     }
 
-    Reference makeReference(const DgradVariant& variant, const DgradProblem& problem, unsigned seed)
+    Reference makeReference(const DgradVariant& variant,
+                            const DgradProblem& problem,
+                            unsigned seed,
+                            const NchwOperands& nchw = {})
     {
         // Any built graph of the problem has the same tensors as every plan's graph.
-        const auto graph = buildGraph(variant.dtype, problem);
+        const auto graph = buildGraph(variant.dtype, problem, 16, nchw);
         const auto built = graph->build_operation_graph(_handle);
         EXPECT_EQ(built.code, ErrorCode::OK) << built.err_msg;
         Reference reference;
@@ -1119,20 +1157,22 @@ protected:
     /// replay, and each replay's dX is checked against the reference. Stride 6 with a 6x6
     /// filter makes 36 tilde sub-GEMMs, whose 1080 table words take more than one
     /// table-upload launch; padding 1 keeps the width from folding into the channels.
-    void aCapturedPlanRestoresItsTablesOnEveryReplay()
+    /// With @p nchw operands the captured plan also replays the transposes around the
+    /// convolution, reading and writing their NHWC copies in the same workspace.
+    void aCapturedPlanRestoresItsTablesOnEveryReplay(const NchwOperands& nchw = {})
     {
         const DgradVariant variant{"GraphReplay", DataType::HALF, std::nullopt};
         const DgradProblem problem{2, 32, 32, 36, 36, 6, 6, 6, 6, 1, 1, 1, 1, 1};
         const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
                                              benchmarkingKnob(false)};
-        auto reference = makeReference(variant, problem, 43);
-        const auto graph = buildGraph(variant.dtype, problem);
+        auto reference = makeReference(variant, problem, 43, nchw);
+        const auto graph = buildGraph(variant.dtype, problem, 16, nchw);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
 
         int64_t workspaceSize = -1;
         const auto sized = graph->get_workspace_size(workspaceSize);
         ASSERT_EQ(sized.code, ErrorCode::OK) << sized.err_msg;
-        ASSERT_GE(workspaceSize, int64_t{36 * (22 + 8) * 4}) << "the plan has no record tables";
+        ASSERT_GE(workspaceSize, int64_t{36} * (22 + 8) * 4) << "the plan has no record tables";
         void* workspace = nullptr;
         ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize)), hipSuccess);
         const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
@@ -1185,6 +1225,94 @@ protected:
         }
     }
 
+    /// A graph holding dY, W or dX packed NCHW (W as KCYX) is served through NHWC copies
+    /// in the workspace: the plan transposes its NCHW inputs in, runs the NHWC kernels,
+    /// and transposes an NCHW dX out. The problems make the run-time choice of vector
+    /// width land on each shipped width (rows and cols of 64 x 196, 64 x 256, 64 x 210 and
+    /// 64 x 225 choose 4, 8, 2 and 1; a 3x3 filter's [C, 9] always 1), each operand NCHW
+    /// alone and all together, dense, grouped and depthwise, and an NCHW dX the plan
+    /// zero-fills (a stride larger than the filter), in both dtypes.
+    void servesNchwOperandsThroughTransposes()
+    {
+        struct NchwCase
+        {
+            std::string name;
+            DgradProblem problem;
+            NchwOperands nchw;
+        };
+        const NchwOperands all{true, true, true};
+        const std::vector<NchwCase> cases{
+            {"Width4", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, all},
+            {"Width8", {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}, all},
+            {"Width2", {2, 64, 64, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 1}, all},
+            {"Width1Strided", {2, 64, 64, 29, 29, 3, 3, 2, 2, 1, 1, 1, 1, 1}, all},
+            {"DyOnly", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {true, false, false}},
+            {"WOnly", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {false, true, false}},
+            {"DxOnly", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {false, false, true}},
+            {"Pointwise", {2, 64, 128, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 1}, all},
+            // Stride 2 over a 1x1 filter leaves dX rows and columns no record writes: the
+            // plan zero-fills dX's NHWC copy before the kernels and transposes it out.
+            {"PointwiseStride2DxOnly",
+             {2, 32, 64, 14, 13, 1, 1, 2, 2, 0, 0, 1, 1, 1},
+             {false, false, true}},
+            {"Grouped", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 4}, all},
+            {"Depthwise", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, all}};
+        unsigned int seed = 211;
+        for(const auto& variant : dtypeVariants())
+        {
+            for(const auto& nchwCase : cases)
+            {
+                SCOPED_TRACE(variant.name + " " + nchwCase.name);
+                auto reference = makeReference(variant, nchwCase.problem, seed++, nchwCase.nchw);
+                const auto graph = buildGraph(variant.dtype, nchwCase.problem, 16, nchwCase.nchw);
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+                int64_t workspaceSize = -1;
+                ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
+                // Every case holds an NCHW operand with several channels and spatial elements, so a copy.
+                EXPECT_GT(workspaceSize, 0);
+                ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+            }
+        }
+    }
+
+    /// An NCHW operand's NHWC copy lives in the caller's workspace, so a plan that copies
+    /// one refuses to launch without a workspace, with one off 16-byte alignment, or with
+    /// one over a graph tensor, before any kernel runs.
+    void refusesNchwOperandsWithoutAnAlignedWorkspace()
+    {
+        const auto variant = dtypeVariants().front();
+        const DgradProblem problem{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+        const NchwOperands all{true, true, true};
+        auto reference = makeReference(variant, problem, 307, all);
+        const auto graph = buildGraph(variant.dtype, problem, 16, all);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+        int64_t workspaceSize = -1;
+        ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
+        ASSERT_GT(workspaceSize, 0);
+        auto buffers = reference.gpu->toDeviceVariantPack();
+        const auto missing = graph->execute(_handle, buffers, nullptr);
+        EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+        void* workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize) + 16), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+        const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+        EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+        EXPECT_NE(misaligned.err_msg.find("requires a workspace aligned to 16 bytes"),
+                  std::string::npos)
+            << misaligned.err_msg;
+        // A workspace over dY: the input transpose would overwrite dY before reading it.
+        const auto overlapping = graph->execute(_handle, buffers, buffers.at(DY_UID));
+        EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over dY";
+        EXPECT_NE(overlapping.err_msg.find("requires a workspace that overlaps no gradient, "
+                                           "filter, or input-gradient tensor"),
+                  std::string::npos)
+            << overlapping.err_msg;
+        // The refusals launched nothing; the aligned workspace still serves the graph.
+        const auto served = graph->execute(_handle, buffers, workspace);
+        EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+    }
+
     /// Every selectable instance of the dtype is pinned on every graph whose capability it
     /// could serve; the engine must accept exactly the counts of the graphs, each accepted
     /// instance must match the reference, and every instance must run at least once.
@@ -1202,9 +1330,10 @@ protected:
             }
             if(kernel.family == HELPER_FAMILY)
             {
-                // The table-upload kernel copies int32 words whatever the dtype; its fp16
-                // tag only fills the KMD field, so it is not one of the dtype's helpers.
-                if(kernel.variant != "table_upload")
+                // The table-upload kernel copies int32 words and the NCHW transposes
+                // 16-bit elements whatever the dtype; their fp16 tag only fills the KMD
+                // field, so they are not among the dtype's helpers.
+                if(kernel.variant != "table_upload" && kernel.variant != "nchw_transpose")
                 {
                     ++helpers;
                 }

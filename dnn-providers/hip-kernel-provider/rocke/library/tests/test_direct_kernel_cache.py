@@ -18,10 +18,15 @@ import pytest
 
 from benchmarks.common import direct_kernel_sweep as dks
 from benchmarks.common.kernel_cache import KernelCache
-from kernels.conv.direct_aot_jobs import _DENSE_MFMA_DGRAD_CHANNELS, _knob_grid
+from kernels.conv.direct_aot_jobs import (
+    _DENSE_MFMA_DGRAD_CHANNELS,
+    PYTHON_ONLY_DIRECT_VARIANTS,
+    _knob_grid,
+)
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.conv.direct_aot_jobs import _knob_grid
 from kernels.conv.direct_variants import (
+    DIRECT_DGRAD_FLEX_MFMA,
     DIRECT_DGRAD_PATCH_WMMA,
     DIRECT_DGRAD_SMALLC_WMMA,
     DIRECT_DGRAD_WMMA,
@@ -29,8 +34,11 @@ from kernels.conv.direct_variants import (
     DIRECT_FWD_FLEX_MFMA,
     DIRECT_FWD_GSTREAM_WMMA,
     DIRECT_FWD_PP_MFMA,
+    DIRECT_FWD_ROWSTREAM_MFMA,
+    DIRECT_FWD_RR_MFMA,
     DIRECT_FWD_SMALLC_WMMA,
     DIRECT_FWD_SMALLK_WMMA,
+    DIRECT_FWD_TAP1D_MFMA,
     DIRECT_FWD_TAPOUTER_WMMA,
     DIRECT_FWD_WMMA,
     DIRECT_WAVE_PARAMETRIC,
@@ -41,6 +49,7 @@ from kernels.conv.direct_variants import (
 )
 from rocke.core.arch import ArchTarget
 from rocke.runtime.packing import compile_packer
+from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
 # Variants the grid builds only for wave32 targets.
@@ -57,6 +66,9 @@ _WAVE32_ONLY = {
     DIRECT_DGRAD_PATCH_WMMA,
     DIRECT_DGRAD_SMALLC_WMMA,
 } | _WAVE32_ONLY_FWD
+
+#: The dgrad kernels only, without the WIP dgrad via forward.
+_NO_VIA_FWD = dks.PlanOptions(dgrad_via_fwd=False)
 
 
 @pytest.fixture(scope="module")
@@ -84,18 +96,25 @@ def _problem(**kw) -> DirectConvProblem:
 # 1x7 with column padding).
 # The flattened-pixel MFMA forward (gfx950) indexes its im2col by output pixel
 # and takes any padding, stride and dilation.
+# The tap-reuse forward (gfx950) takes its 1 x S rows' own column padding and
+# dilation.
 _PADDING_GENERIC_FWD = {
     "direct_depthwise_col",
     "direct_fwd_flex_mfma",
     "direct_fwd_smallc_mfma",
     "direct_fwd_smallk_mfma",
+    # rows padding 0..2 baked (pad 2: the forward over dY of a pad-0 dgrad)
+    DIRECT_FWD_RR_MFMA,
+    DIRECT_FWD_TAP1D_MFMA,
 }
 
 
 def test_forward_entries_only_use_same_padding(jobs):
     """Row-streaming forward kernels are wrong for any other padding, so none
     may be built. The non-grouped kernel bounds its rows by the runtime output
-    extents; its dilated rows take the padding their workloads use."""
+    extents; its dilated rows take the padding their workloads use. The
+    ping-pong MFMA forward also takes valid padding (it bounds its tiles by
+    Ho x Wo)."""
     fwd = [
         j.identity
         for j in jobs
@@ -105,6 +124,7 @@ def test_forward_entries_only_use_same_padding(jobs):
             j.identity.algorithm == "direct_nongrouped"
             and j.identity.dilation_h * j.identity.dilation_w > 1
         )
+        and not (j.identity.algorithm == DIRECT_FWD_PP_MFMA and j.identity.pad_h == 0)
     ]
     assert fwd
     assert all(i.pad_h == (i.filter_h - 1) // 2 for i in fwd)
@@ -113,13 +133,66 @@ def test_forward_entries_only_use_same_padding(jobs):
 
 def test_only_the_nongrouped_kernel_is_dilated(jobs):
     """On gfx950 (``_ARCH``) the non-grouped kernel and the flattened-pixel
-    MFMA forward are the direct variants with dilated rows; the gfx1250 WMMA
-    variants add their own."""
+    MFMA forward are the direct variants with dilated rows in the shipped grid
+    (the 1-D tap-reuse MFMA forward has some too, but is Python-only and
+    out of it); the gfx1250 WMMA variants add their own."""
     dilated = [
         j.identity for j in jobs if j.identity.dilation_h * j.identity.dilation_w > 1
     ]
     assert dilated
-    assert {i.algorithm for i in dilated} == {"direct_nongrouped", DIRECT_FWD_FLEX_MFMA}
+    assert {i.algorithm for i in dilated} == {
+        "direct_nongrouped",
+        DIRECT_FWD_FLEX_MFMA,
+        "direct_fwd_tap1d_mfma",
+    }
+
+
+def test_python_only_families_stay_out_of_the_shipped_grid(jobs, monkeypatch):
+    """The forward family with no C++ mirror (rowstream) and the WIP strided
+    dgrad pass of the flex-MFMA kernel (dgrad_flex_mfma) are not in the grid
+    ``enumerate_direct_jobs`` walks by default (the one the hipDNN packaging
+    enumerates); the benchmark's ``compile_all_direct`` still builds them. The
+    rr forward, its filter format and the tap-reuse forward ship (C++ mirror,
+    parity and golden in place)."""
+    from kernels.conv.direct_aot_jobs import direct_grid_variants
+    from kernels.conv.direct_variants import DIRECT_FWD_RR_WFMT
+
+    assert PYTHON_ONLY_DIRECT_VARIANTS == {
+        DIRECT_FWD_ROWSTREAM_MFMA,
+        DIRECT_DGRAD_FLEX_MFMA,
+    }
+    shipped = {j.identity.algorithm for j in jobs}
+    assert not shipped & PYTHON_ONLY_DIRECT_VARIANTS
+    assert {DIRECT_FWD_RR_MFMA, DIRECT_FWD_RR_WFMT, DIRECT_FWD_TAP1D_MFMA} <= shipped
+    assert set(direct_grid_variants(True)) - set(direct_grid_variants()) == (
+        PYTHON_ONLY_DIRECT_VARIANTS
+    )
+    assert dks.count_direct_jobs(("fwd",), _ARCH, python_only=True) > (
+        dks.count_direct_jobs(("fwd",), _ARCH)
+    )
+    assert dks.count_direct_jobs(("dgrad",), _ARCH, python_only=True) > (
+        dks.count_direct_jobs(("dgrad",), _ARCH)
+    )
+    # Each still has buildable jobs for the benchmark sweep.
+    for variant in PYTHON_ONLY_DIRECT_VARIANTS:
+        direction, caps_list = dks.DIRECT_CAPABILITIES[variant]
+        assert dks._caps_jobs(_ARCH, 64, variant, direction, caps_list[0], "fp16")[1]
+    seen = {}
+
+    def enumerate_direct_jobs(**kw):
+        seen.update(kw)
+        return []
+
+    monkeypatch.setattr(dks, "enumerate_direct_jobs", enumerate_direct_jobs)
+    monkeypatch.setattr(dks, "compile_jobs", lambda **kw: 0)
+    dks.compile_all_direct(
+        cache=None,
+        arch=_ARCH,
+        target=ArchTarget.from_gfx(_ARCH),
+        directions=("dgrad",),
+        log=lambda *_: None,
+    )
+    assert seen["python_only"] is True
 
 
 @pytest.mark.parametrize(
@@ -180,6 +253,9 @@ def test_every_capability_row_is_built(jobs):
         for j in jobs
     }
     for variant, (_, caps_list) in dks.DIRECT_CAPABILITIES.items():
+        if variant in PYTHON_ONLY_DIRECT_VARIANTS:
+            # Built by the benchmark sweep only (the test above).
+            continue
         if variant in _WAVE32_ONLY:
             # No tuning for this arch at all (see the gfx1250 test below).
             assert not any(True for _ in _knob_grid(variant, _ARCH, "fp16"))
@@ -317,8 +393,10 @@ def test_group_count_is_runtime(cache, groups):
     """Any group count is served; only tiles that do not divide it drop out.
 
     The LDS-halo kernels (dense, and grouped through merging) and the dense
-    LDS-DMA forwards have shape rules of their own -- merge degree, chunk and
-    tile fits, groups == 1 -- so they are left out.
+    LDS-DMA forwards and the dense MFMA register forwards (rr, rowstream,
+    tap1d) have
+    shape rules of their own -- merge degree, chunk and tile fits, channel
+    blocks, groups == 1 -- so they are left out.
     """
     plans, rejected = dks.direct_plans(cache, _problem(groups=groups), "fwd", _ARCH)
     assert plans
@@ -326,7 +404,14 @@ def test_group_count_is_runtime(cache, groups):
         "block_groups" in why
         for ident, why in rejected
         if ident.algorithm
-        not in (*dks._HALO_VARIANTS, DIRECT_FWD_PP_MFMA, DIRECT_FWD_FLEX_MFMA)
+        not in (
+            *dks._HALO_VARIANTS,
+            DIRECT_FWD_PP_MFMA,
+            DIRECT_FWD_FLEX_MFMA,
+            DIRECT_FWD_RR_MFMA,
+            DIRECT_FWD_ROWSTREAM_MFMA,
+            DIRECT_FWD_TAP1D_MFMA,
+        )
     )
 
 
@@ -439,23 +524,31 @@ def test_windowed_depthwise_dgrad_serves_stride_1(cache, KH, PAD):
             )
 
 
-def test_windowed_depthwise_dgrad_is_stride_1_only(cache):
+def test_windowed_depthwise_dgrad_stride_2_is_mfma_only(cache):
+    """Stride 2 is served by the MFMA form over the zero-upsampled dY only,
+    from its own stride-2 binaries; the VALU form stays stride 1."""
     problem = _problem(groups=64, cpg=1, kpg=1, KH=5, KW=5, PAD=2, stride=2)
     plans, _ = dks.direct_plans(cache, problem, "dgrad", _ARCH)
-    assert plans and not _win(plans)
+    win = _win(plans)
+    assert win
+    assert all(json.loads(p.identity.knobs).get("mfma") for p in win)
+    assert all(p.identity.stride_h == 2 for p in win)
 
 
 def test_windowed_depthwise_dgrad_cached_scope(jobs):
     """The cache holds the knob image of the tile policy, not a product: dot2
     exactly where it pairs taps, channel pairs only for 3x3, the MFMA form
-    only for "same"-padded 5x5..9x9, and every tile within the unroll budget."""
+    only for "same"-padded 3x3..9x9 and the valid 7x7, and every tile within
+    the unroll budget."""
+    from kernels.conv.direct_aot_jobs import DW_WIN_MFMA_VALID_CAPS
+
     win = [j for j in jobs if j.identity.algorithm == _WIN]
     assert win
     mfma = [j for j in win if j.spec_kwargs.get("mfma")]
     valu = [j for j in win if not j.spec_kwargs.get("mfma")]
     assert {(j.identity.filter_h, j.identity.pad_h) for j in mfma} == {
-        (k, (k - 1) // 2) for k in dks.DW_WIN_MFMA_FILTERS
-    }
+        (k, (k - 1) // 2) for k in (3, *dks.DW_WIN_MFMA_FILTERS)
+    } | set(DW_WIN_MFMA_VALID_CAPS)
     for j in valu:
         kw, knobs = j.identity.filter_w, j.spec_kwargs
         assert knobs["dot2"] == (kw >= 5)
@@ -499,8 +592,8 @@ def test_windowed_depthwise_dgrad_binary_is_found_by_identity():
 
 
 def test_windowed_depthwise_dgrad_wmma_cached_scope(jobs):
-    """gfx1250 caches the Toeplitz form on the wave32 WMMA: 'same'-padded 5x5
-    and 7x7 (9x9 exceeds the wave32 fragment budget), with the taller 28- and
+    """gfx1250 caches the Toeplitz form on the wave32 WMMA: 'same'-padded 3x3,
+    5x5 and 7x7 (9x9 exceeds the wave32 fragment budget), with the taller 28- and
     32-row tiles on top of the MFMA grid's; the gfx950 MFMA grid keeps its
     own row tiles. Every WMMA binary is built at wave size 32."""
     from kernels.conv.direct_aot_jobs import DW_WIN_MFMA_BLOCK_H, DW_WIN_WMMA_BLOCK_H
@@ -514,7 +607,11 @@ def test_windowed_depthwise_dgrad_wmma_cached_scope(jobs):
         )
         if j.identity.algorithm == _WIN and j.spec_kwargs.get("mfma")
     ]
-    assert {(j.identity.filter_h, j.identity.pad_h) for j in wmma} == {(5, 2), (7, 3)}
+    assert {(j.identity.filter_h, j.identity.pad_h) for j in wmma} == {
+        (3, 1),
+        (5, 2),
+        (7, 3),
+    }
     assert {j.spec_kwargs["block_h"] for j in wmma} == set(
         DW_WIN_MFMA_BLOCK_H + DW_WIN_WMMA_BLOCK_H
     )
@@ -529,10 +626,22 @@ def test_windowed_depthwise_dgrad_wmma_cached_scope(jobs):
             job.identity.wave_size,
         )
         assert spec.wave_size == 32, job.identity.label()
+    # gfx950's depthwise stride-1 grid: its own row tiles, besides the WIP tall
+    # tiles of the wave64 MFMA (_dw_win_mfma_tall)
+    from kernels.conv.direct_aot_jobs import _dw_win_mfma_tall
+
     mfma = [
         j for j in jobs if j.identity.algorithm == _WIN and j.spec_kwargs.get("mfma")
     ]
-    assert {j.spec_kwargs["block_h"] for j in mfma} == set(DW_WIN_MFMA_BLOCK_H)
+    depthwise = [
+        j
+        for j in mfma
+        if (caps := dks.DirectCaps(**j.caps)).cpg <= 1
+        and caps.stride == 1
+        and (j.spec_kwargs["block_waves"], j.spec_kwargs["block_h"])
+        not in _dw_win_mfma_tall(caps)
+    ]
+    assert {j.spec_kwargs["block_h"] for j in depthwise} == set(DW_WIN_MFMA_BLOCK_H)
 
 
 def _windowed_cell_jobs(arch: str, KH: int, PAD: int):
@@ -606,11 +715,12 @@ def test_dgrad_cpg4_offers_the_4c_kernel(cache, KH):
     forward-ABI launch over the transposed problem that reads the original
     weights itself (no transform helper, no workspace), with the 4c grid
     (column tiles, group blocks, images). 3x3 also keeps the existing
-    variants; a 1x1 has only the 4c one."""
+    variants; a 1x1 has only the 4c one. (The dgrad kernels only: the WIP
+    dgrad via forward, test_dgrad_via_fwd_runs_forward_kernels, is off.)"""
     problem = _problem(
         N=3, H=13, W=17, groups=64, cpg=4, kpg=4, KH=KH, KW=KH, PAD=KH // 2
     )
-    plans, _ = dks.direct_plans(cache, problem, "dgrad", _ARCH)
+    plans, _ = dks.direct_plans(cache, problem, "dgrad", _ARCH, options=_NO_VIA_FWD)
     expected = {_4C, _FUSED}
     if KH == 3:
         expected |= {
@@ -1040,12 +1150,13 @@ def test_nongrouped_channels_are_runtime(cache, C, K, H, W):
 
 
 def test_every_split_kernel_has_its_reduction(jobs):
-    """A split-C kernel is useless without the reduction of its degree, so the
-    grid builds one per degree it uses -- and only those."""
+    """A split-C kernel (non-grouped, flex MFMA forward and dgrad) is useless
+    without the reduction of its degree, so the grid builds one per degree
+    they use -- and only those."""
     degrees = {
-        json.loads(j.identity.knobs).get("split_c", 1)
+        json.loads(j.identity.knobs or "{}").get("split_c", 1)
         for j in jobs
-        if j.identity.algorithm == "direct_nongrouped"
+        if j.identity.algorithm != "direct_split_reduce"
     } - {1}
     assert degrees
     reduces = [j for j in jobs if j.identity.algorithm == "direct_split_reduce"]
@@ -1320,15 +1431,17 @@ def test_capabilities_outside_the_list_are_not_served(cache):
 
 
 def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache):
-    plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
+    plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH, options=_NO_VIA_FWD)
     # cpg = kpg = 16 has the fixed-channel MFMA entries and also the
-    # runtime-channel ones (one K-atom, one M-tile), and the single-kernel
-    # fused-weight generic dgrad.
+    # runtime-channel ones (one K-atom, one M-tile), the single-kernel
+    # fused-weight generic dgrad, and the grouped windowed MFMA dgrad (WIP,
+    # cpg = kpg a multiple of 8).
     assert _variants(plans) == {
         "direct_grouped_dgrad",
         "direct_grouped_dgrad_mfma",
         "direct_dgrad_mfma_rtc",
         _FUSED,
+        _WIN,
     }
     for plan in plans:
         if plan.identity.algorithm not in (
@@ -1342,6 +1455,18 @@ def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache):
             ("dy", "ws_t", "dx"),
         ]
         assert set(plan.workspaces) == {"ws_t"}
+
+
+def test_dgrad_via_fwd_runs_forward_kernels(cache):
+    """WIP: a stride-1 dgrad is also served by the cached forward kernels of
+    the transposed problem, over dY; each such plan keeps the forward
+    kernel's identity and writes dX."""
+    native, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH, options=_NO_VIA_FWD)
+    plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
+    via = plans[len(native) :]
+    assert via
+    assert all(p.identity.direction == "direct_fwd" for p in via)
+    assert all(p.steps[-1].buffers[2] == "dx" for p in via)
 
 
 @pytest.mark.parametrize("cpg,kpg", _DENSE_MFMA_DGRAD_CHANNELS)
@@ -1454,7 +1579,10 @@ def test_dgrad_rtc_grid_skips_wide_q_heavy_preloads(jobs):
 def test_plans_pack_against_their_signatures(cache, direction, problem):
     plans, _ = dks.direct_plans(cache, problem, direction, _ARCH)
     assert plans
-    names = ("x", "w", "y", "dy", "dx", "dw", "ws_t", "ws_coa", "ws_split")
+    # the tensors (dw16: a 16-bit dW written in place), then each plan's own
+    # workspaces (ws, ws_wf, ...)
+    names = ["x", "w", "y", "dy", "dx", "dw", "dw16", "ws_t", "ws_coa", "ws_split"]
+    names += sorted({w for p in plans for w in p.workspaces} - set(names))
     ptrs = {n: 0x1000 * (i + 1) for i, n in enumerate(names)}
     sizes = {n: 1 << 20 for n in names}
     for plan in plans:
@@ -1505,8 +1633,9 @@ def test_wgrad_serves_valid_and_same_padding_only_at_stride_1(cache):
     for pad in (0, 1):
         plans, _ = dks.direct_plans(cache, _problem(PAD=pad), "wgrad", _ARCH)
         assert _wgrad(plans) and all(p.identity.pad_h == pad for p in plans)
-    # The kernel is stride-1 only; nothing is cached for stride 2.
-    assert dks.direct_plans(cache, _problem(stride=2), "wgrad", _ARCH)[0] == []
+    # The kernel is stride-1 only; nothing is cached for stride 2 (the other
+    # wgrad variants, gather and depthwise, take it).
+    assert _wgrad(dks.direct_plans(cache, _problem(stride=2), "wgrad", _ARCH)[0]) == []
     assert not [j for j in dks.DIRECT_CAPABILITIES["direct_wgrad"][1] if j.stride != 1]
 
 
@@ -1645,19 +1774,30 @@ def test_dgrad_rtc_cached_scope(jobs):
         assert k["k_atoms"] in dks.dgrad_rtc_k_atoms(k["waves_k"], k["fold_k32"])
         assert not dks.dgrad_rtc_spills(k, 3, 3, _ARCH)
         assert not (k["waves_k"] > 1 and k["runtime_k_loop"])
-    # One transpose binary and one reorganize binary per fold_k32 serve them.
+    # One transpose binary (and its WIP tiled twin) and one reorganize binary
+    # per fold_k32 serve them; the dgrad via forward (WIP) adds the
+    # transposes of its other filters.
     helpers = [
         j.identity
         for j in jobs
         if j.identity.algorithm
         in ("direct_dgrad_transpose_rtc", "direct_dgrad_reorganize_rtc")
     ]
-    assert sorted((i.algorithm, i.knobs) for i in helpers) == sorted(
+    plain, tiled = json.dumps({}), json.dumps({"tiled": True})
+    assert sorted(
+        (i.algorithm, i.knobs) for i in helpers if (i.filter_h, i.filter_w) == (3, 3)
+    ) == sorted(
         [
             ("direct_dgrad_reorganize_rtc", json.dumps({"fold_k32": False})),
             ("direct_dgrad_reorganize_rtc", json.dumps({"fold_k32": True})),
-            ("direct_dgrad_transpose_rtc", json.dumps({})),
+            ("direct_dgrad_transpose_rtc", plain),
+            ("direct_dgrad_transpose_rtc", tiled),
         ]
+    )
+    assert all(
+        i.algorithm == "direct_dgrad_transpose_rtc" and i.knobs in (plain, tiled)
+        for i in helpers
+        if (i.filter_h, i.filter_w) != (3, 3)
     )
     assert all((i.cpg, i.kpg) == (0, 0) for i in helpers)
 
@@ -1845,7 +1985,17 @@ def test_run_from_cache_batch_chunks_are_balanced():
             assert s_i[name] == n * per_image < _TENSOR_LIMIT
         assert (p_i["w"], s_i["w"]) == (ptrs["w"], sizes["w"])
         n0 += n
+    # One launch over the whole batch (a plan that rebases its activations
+    # per image / segment): the i32 size kernargs take a clamped value.
+    assert _chunk_buffers(ptrs, sizes, inputs, "y", [31], 0, clamp=True) == (
+        ptrs,
+        {k: min(v, _TENSOR_LIMIT - 1) for k, v in sizes.items()},
+    )
+    # Any other plan keeps its true sizes, so the kernarg packer still refuses
+    # an oversized buffer instead of launching on truncated bounds.
     assert _chunk_buffers(ptrs, sizes, inputs, "y", [31], 0) == (ptrs, sizes)
+    small = {k: min(v, 4096) for k, v in sizes.items()}
+    assert _chunk_buffers(ptrs, small, inputs, "y", [31], 0) == (ptrs, small)
 
 
 def test_run_from_cache_wgrad_chunks_accumulate_into_one_dw():
@@ -1874,10 +2024,15 @@ def test_run_from_cache_wgrad_chunks_accumulate_into_one_dw():
         assert (p_i["dw"], s_i["dw"]) == (ptrs["dw"], sizes["dw"])
         n0 += n
 
+    class Identity(str):
+        """A label standing in for a KernelIdentity (no knobs)."""
+
+        knobs = None
+
     def plan(label, steps=1, workspaces=None, zeroed=()):
         return SimpleNamespace(
             label=label,
-            identity=label,
+            identity=Identity(label),
             steps=(None,) * steps,
             workspaces=workspaces or {},
             zeroed=zeroed,
@@ -1938,7 +2093,12 @@ def test_measure_plans_skips_a_plan_whose_kernargs_do_not_fit(monkeypatch, capsy
             hsaco_path=None, kernel_name=kernel_name, signature=None, grid=(1, 1, 1)
         )
         step.block = (64, 1, 1)
-        return SimpleNamespace(label=label, steps=(step,), zeroed=())
+        return SimpleNamespace(
+            label=label,
+            steps=(step,),
+            zeroed=(),
+            identity=SimpleNamespace(algorithm="direct_nongrouped", knobs=None),
+        )
 
     plans = [plan("big", "too_big"), plan("fits", "fits")]
     results, rc = bdc._measure_plans(
@@ -1965,12 +2125,97 @@ def test_measure_plans_skips_a_plan_whose_kernargs_do_not_fit(monkeypatch, capsy
     assert "[skip] big: kernarg does not fit" in capsys.readouterr().out
 
 
-def test_run_from_cache_plans_each_chunk_size():
+def test_measure_plans_clamps_sizes_for_one_launch_plans_only(monkeypatch, capsys):
+    """Past the i32 byte range, a one-launch plan (rr with --one-launch,
+    tiled wgrad l64: per-image / per-segment rebased) launches with clamped
+    sizes; any other plan keeps its true sizes, so the kernarg packer refuses
+    it and the sweep skips it."""
+    import struct
+    from types import SimpleNamespace
+
+    from benchmarks.common import benchmark_direct_conv as bdc
+
+    seen = {}
+    current = []
+
+    def launch_values(st, ptrs, sizes):
+        seen[st.kernel_name] = dict(sizes)
+        return sizes
+
+    monkeypatch.setattr(dks, "launch_values", launch_values)
+
+    class Launcher:
+        def bind(self, values, config):
+            if any(v > 2**31 - 1 for v in values.values()):
+                raise struct.error("'i' format requires -2147483648 <= number")
+            return lambda: None
+
+    class Modules:
+        def launcher(self, *, hsaco_path, kernel_name, signature):
+            return Launcher()
+
+    class Stop:
+        def measure(self, run, **kw):
+            current.append(run)
+            return None
+
+        def report(self, label):
+            pass
+
+    def plan(label, algorithm, knobs=None):
+        step = SimpleNamespace(
+            hsaco_path=None, kernel_name=label, signature=None, grid=(1, 1, 1)
+        )
+        step.block = (64, 1, 1)
+        return SimpleNamespace(
+            label=label,
+            steps=(step,),
+            zeroed=(),
+            identity=SimpleNamespace(algorithm=algorithm, knobs=knobs),
+        )
+
+    plans = [
+        plan("other", "direct_nongrouped"),
+        plan("rr", "direct_fwd_rr_mfma"),
+        plan("l64", "direct_wgrad_tiled", '{"l64": true}'),
+    ]
+    bdc._measure_plans(
+        args=SimpleNamespace(fast_rank=False, warmup=1, iters=1, one_launch=True),
+        plans=plans,
+        modules=Modules(),
+        rt=None,
+        ptrs={},
+        sizes={"x": 2**31 + 4096},
+        inputs={},
+        out_name="y",
+        out_like=None,
+        out_dtype="fp32",
+        ref_out=None,
+        flop=1.0,
+        bytes_xfer=1.0,
+        stop=Stop(),
+        chunks=[1],
+        per_chunk={pl.label: [pl] for pl in plans},
+        tol=dks.direct_verify_tol("fp16", "gfx942"),
+    )
+    assert seen["other"] == {"x": 2**31 + 4096}
+    assert seen["rr"] == seen["l64"] == {"x": 2**31 - 1}
+    assert len(current) == 2
+    assert "[skip] other: kernarg does not fit" in capsys.readouterr().out
+
+
+def test_run_from_cache_plans_each_chunk_size(monkeypatch):
     """Each distinct chunk size is planned on its own batch; only kernels that
     serve every chunk are offered, each launch with its chunk's plan."""
     from types import SimpleNamespace
 
+    from benchmarks.common import benchmark_direct_conv
     from benchmarks.common.benchmark_direct_conv import _chunk_plans
+
+    # none of these plans runs the whole batch as one launch
+    monkeypatch.setattr(
+        benchmark_direct_conv, "_one_launch", lambda pl, rr=False: False
+    )
 
     seen = []
 
@@ -1986,7 +2231,8 @@ def test_run_from_cache_plans_each_chunk_size():
 
     problem = _problem(N=31)
     plans, rejected, per_chunk = _chunk_plans(plan_fn, problem, [11, 10, 10])
-    assert seen == [11, 10]
+    # the whole batch is planned too, for the one-launch plans
+    assert seen == [11, 10, 31]
     assert [pl.label for pl in plans] == ["both"]
     assert [pl.N for pl in per_chunk["both"]] == [11, 10, 10]
     assert ("big", "does not serve a batch chunk of 10 images") in rejected
@@ -2119,6 +2365,7 @@ _W32_WGRAD = (
     "direct_wgrad",
     "direct_wgrad_small_c",
     "direct_depthwise_wgrad",
+    "direct_depthwise_wgrad_wmma",
 )
 
 
@@ -2256,6 +2503,12 @@ def test_w32_wgrad_grid_skips_the_spilling_16_wave_register_staged_tiles(w32_job
             ),
             "direct_depthwise_wgrad",
         ),
+        (
+            DirectConvProblem(
+                N=2, H=64, W=64, groups=1, cpg=64, kpg=3, KH=3, KW=3, PAD=1, stride=1
+            ),
+            "direct_wgrad_small_k",
+        ),
     ],
 )
 def test_w32_two_stage_wgrad_plans(w32_cache, problem, variant):
@@ -2323,6 +2576,82 @@ def test_w32_small_c_serves_the_3x3_stems(w32_cache, cpg, kpg, PAD, stride):
     )
     plans, _ = dks.direct_plans(w32_cache, problem, "wgrad", _W32)
     assert any(p.identity.algorithm == "direct_wgrad_small_c" for p in plans)
+
+
+def test_w32_small_k_and_narrow_small_c_rows_are_their_tables(w32_jobs):
+    """The small-K output layers and the narrow stride-2 small_c layers cache
+    exactly the (dtype, cpg, kpg) rows of their config tables, and every
+    capability of either has a row in some dtype."""
+    from kernels.conv import direct_aot_jobs as A
+
+    for variant, table in (
+        ("direct_wgrad_small_k", A.WGRAD_SMALL_K_CONFIGS),
+        ("direct_wgrad_small_c", A.WGRAD_SMALL_C_NARROW_CONFIGS),
+    ):
+        caps = [
+            c
+            for c in dks.DIRECT_CAPABILITIES[variant][1]
+            if variant == "direct_wgrad_small_k" or c in A._SMALL_C_NARROW_CAPS
+        ]
+        assert caps, variant
+        for c in caps:
+            per_dtype = {
+                dtype: list(A._knob_grid(variant, _W32, dtype, c))
+                for dtype in ("fp16", "bf16")
+            }
+            assert any(per_dtype.values()), (variant, c)
+            for dtype, knobs in per_dtype.items():
+                want = {
+                    (cfg, rb)
+                    for cfg, rbs in table.get((dtype, c.cpg, c.kpg), ())
+                    for rb in rbs
+                }
+                got = {
+                    (
+                        (
+                            k["waves_k"],
+                            k["waves_c"],
+                            k["wave_tiles_k"],
+                            k["wave_tiles_c"],
+                            k["vec_x"],
+                            k["sub_steps"],
+                            k["ws_replicas"],
+                            k["uniform_wave"],
+                        ),
+                        k["row_blocks"],
+                    )
+                    for k in knobs
+                }
+                assert got == want, (variant, dtype, c)
+    # The fp16 enumeration builds the fp16 rows and only those.
+    built = {
+        (j.identity.algorithm, j.identity.cpg, j.identity.kpg)
+        for j in w32_jobs
+        if j.identity.algorithm == "direct_wgrad_small_k"
+    }
+    assert built == {
+        ("direct_wgrad_small_k", cpg, kpg)
+        for dtype, cpg, kpg in A.WGRAD_SMALL_K_CONFIGS
+        if dtype == "fp16"
+    }
+
+
+def test_w32_small_k_serves_only_its_output_layers(w32_cache):
+    """The fp16 3-channel output layer has a small-K binary; a K the cache
+    has no row for (channels are baked) and stride 2 do not."""
+    out = dict(N=2, H=64, W=64, groups=1, cpg=64, KH=3, KW=3, PAD=1)
+    plans, _ = dks.direct_plans(
+        w32_cache, DirectConvProblem(kpg=3, stride=1, **out), "wgrad", _W32
+    )
+    assert any(p.identity.algorithm == "direct_wgrad_small_k" for p in plans)
+    for kpg, stride in ((5, 1), (3, 2)):
+        plans, _ = dks.direct_plans(
+            w32_cache, DirectConvProblem(kpg=kpg, stride=stride, **out), "wgrad", _W32
+        )
+        assert not any(p.identity.algorithm == "direct_wgrad_small_k" for p in plans), (
+            kpg,
+            stride,
+        )
 
 
 def test_w32_small_c_16_wave_tile_has_no_uniform_wave(w32_jobs):
@@ -2402,7 +2731,8 @@ def test_per_axis_pad_variants_drive_both_gates():
     assert daj.PER_AXIS_PAD_VARIANTS is dv.PER_AXIS_PAD_VARIANTS
     per_axis_rows = {
         variant
-        for variant, (_, rows) in daj.DIRECT_CAPABILITIES.items()
+        for table in (daj.DIRECT_CAPABILITIES, daj.DIRECT_NCHW_CAPABILITIES)
+        for variant, (_, rows) in table.items()
         for c in rows
         if c.kw or c.pad_w >= 0
     }
@@ -2418,3 +2748,1113 @@ def test_per_axis_pad_variants_drive_both_gates():
         assert one_padding == (variant not in dv.PER_AXIS_PAD_VARIANTS), (variant, why)
         checked += 1
     assert checked > len(dv.PER_AXIS_PAD_VARIANTS)
+
+
+_NCHW_VARIANTS = ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_wgrad")
+
+
+def _nchw_rows():
+    from kernels.conv import direct_aot_jobs as daj
+
+    for variant in _NCHW_VARIANTS:
+        direction, rows = daj.DIRECT_NCHW_CAPABILITIES[variant]
+        for c in rows:
+            yield variant, direction, c
+
+
+def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
+    """The searched 3x3 geometries are tuned at "same" padding and spill at pad
+    0 and on the rectangular filters: only the square same-padded 3x3 row gets
+    them; every other row has the 9 (stride 1) / 17 (stride 2) lever grid
+    (fwd) or the 8 of the dgrad."""
+    fwd_rows = {
+        (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
+        for variant, _, c in _nchw_rows()
+        if variant == "direct_nchw_fwd"
+    }
+    # the brief's list
+    assert {
+        (1, 1, 0, 0, 2),
+        (2, 2, 0, 0, 2),
+        (1, 3, 0, 1, 1),
+        (1, 4, 0, 1, 2),
+        (1, 7, 0, 3, 1),
+        (1, 11, 0, 5, 1),
+        (3, 1, 1, 0, 1),
+        (7, 1, 3, 0, 1),
+        (5, 5, 0, 0, 1),
+        (3, 3, 0, 0, 1),
+        (3, 3, 0, 0, 2),
+    } <= fwd_rows
+    from kernels.conv import direct_aot_jobs as daj
+
+    for variant, _, c in _nchw_rows():
+        if variant == "direct_nchw_wgrad" or c.kpg:
+            continue
+        if c in daj._NCHW_SMALL_CH_CAPS[variant]:
+            continue  # small-channel binaries only (see the P2c tests)
+        if (c.dil_h, c.dil_w) != (1, 1):
+            continue  # own knobs only (test_conv_direct_nchw_dilated.py)
+        grid = _knob_grid(variant, _ARCH, "fp16", c)
+        n = sum(
+            1
+            for k in grid
+            if not (
+                k.get("w_tail")
+                or k.get("c_tail")
+                or k.get("c_mask")
+                or k.get("grouped")
+            )
+        )
+        same_3x3 = c.KH == c.KW == 3 and c.PAD == c.PAD_W == 1
+        if variant == "direct_nchw_dgrad":
+            assert n == 8, (c, n)
+        elif same_3x3:
+            assert n >= 40, (c, n)
+        else:
+            assert n == (17 if c.stride == 2 else 9), (c, n)
+
+
+def test_native_nchw_wgrad_rows_drop_dead_knobs():
+    from kernels.conv import direct_aot_jobs as daj
+
+    rows = daj.DIRECT_NCHW_CAPABILITIES["direct_nchw_wgrad"][1]
+    # (The dilated 1 x R rows: test_conv_direct_nchw_dilated.py.)
+    # (The per-axis 1 x R rows: test_conv_direct_nchw_wgrad_per_axis.py.)
+    small = [
+        c
+        for c in rows
+        if c.KH in (1, 2)
+        and (c.dil_h, c.dil_w) == (1, 1)
+        and c not in daj._NCHW_WGRAD_PER_AXIS_CAPS
+    ]
+    assert {(c.KH, c.PAD, c.stride) for c in small} == {(1, 0, 2), (2, 0, 2)}
+    for c in small:
+        grid = list(_knob_grid("direct_nchw_wgrad", _ARCH, "fp16", c))
+        assert not any(k.get("y_groups") == 3 or k.get("waves_t") == 3 for k in grid)
+    big = next(c for c in rows if c.KH == 3)
+    grid = list(_knob_grid("direct_nchw_wgrad", _ARCH, "fp16", big))
+    assert any(k.get("y_groups") == 3 for k in grid)
+    assert any(k.get("waves_t") == 3 for k in grid)
+
+
+def test_native_nchw_probe_width_meets_the_alignment_rules():
+    """probe_problem picks a W each direction accepts, so no caps row of the
+    three families enumerates to nothing (the dgrad pad-0 rows used to, at
+    W = 64)."""
+    from kernels.conv import direct_aot_jobs as daj
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    for variant, direction, c in _nchw_rows():
+        if variant == "direct_nchw_wgrad" and c in daj._NCHW_WGRAD_TAIL_ONLY_CAPS:
+            continue  # no aligned binaries (see the w_tail tests)
+        probe = daj.probe_problem(c, "fp16", variant)
+        if variant != "direct_nchw_dgrad":
+            assert probe.W % 8 == 0
+        if variant != "direct_nchw_fwd":
+            assert probe.Wo % 8 == 0
+        assert probe.PAD_W == c.PAD_W and probe.KW == c.KW
+        if c in daj._NCHW_EXTRA_FILTER_CAPS or variant == "direct_nchw_dgrad":
+            # (The fwd 5x5 stride-2 "same" row has no valid knob and is the
+            # known failure of test_every_capability_row_is_built.)
+            assert daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")[1], (
+                variant,
+                c,
+            )
+
+
+def test_native_nchw_per_axis_rows_round_trip_through_the_identity():
+    from kernels.conv import direct_aot_jobs as daj
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    seen = 0
+    for variant, direction, c in _nchw_rows():
+        if not (c.kw or c.pad_w >= 0) or (c.dil_h, c.dil_w) != (1, 1):
+            continue  # (the dilated 1 x 3: test_conv_direct_nchw_dilated.py)
+        _, built = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        job = built[0][1]
+        daj.direct_job_for_identity(job.identity)
+        knobs = json.loads(job.identity.knobs)
+        # (The 7 x 1 wgrad row has w_tail binaries only: the knobs' probe.)
+        problem = daj.probe_problem(c, "fp16", variant, knobs)
+        spec, why = direct_spec_for_problem(variant, problem, knobs, _ARCH, wave)
+        assert spec is not None, (variant, c, why)
+        seen += 1
+    assert seen == 18  # six filters, fwd, dgrad and wgrad
+
+
+def test_native_nchw_wgrad_per_axis_padding_rows():
+    """The dense NCHW wgrad reads PAD_W (PER_AXIS_PAD_VARIANTS); its caps rows
+    with a column padding of their own are the dilated 1 x R and the
+    undilated 1 x R / R x 1 (_NCHW_WGRAD_PER_AXIS_CAPS)."""
+    from kernels.conv import direct_aot_jobs as daj
+
+    rows = daj.DIRECT_NCHW_CAPABILITIES["direct_nchw_wgrad"][1]
+    per_axis = [c for c in rows if c.PAD_W != c.PAD]
+    dilated = [c for c in per_axis if c.dil_w > 1]
+    assert dilated and all(c.KH == 1 for c in dilated)
+    assert set(per_axis) - set(dilated) == set(daj._NCHW_WGRAD_PER_AXIS_CAPS)
+    c = dilated[0]
+    problem = _problem(
+        groups=1, cpg=64, kpg=64, H=1, W=64, KH=1, KW=c.KW, PAD=0, pad_w=c.pad_w,
+        dil_w=c.dil_w,
+    )  # fmt: skip
+    knobs = next(iter(_knob_grid("direct_nchw_wgrad", _ARCH, "fp16", c)))
+    spec, why = direct_spec_for_problem("direct_nchw_wgrad", problem, knobs, _ARCH, 64)
+    assert spec is not None, why
+
+
+def test_benchmark_parser_takes_per_axis_padding_ungrouped():
+    parse_miopen_cmd_direct = nref.import_parse_miopen_cmd_direct()
+
+    def cmd(forw, **kw):
+        a = dict(n=4, c=64, k=64, H=1, W=64, y=1, x=7, p=0, q=3, u=1, v=1, g=1)
+        a.update(kw)
+        return (
+            f"convfp16 -F {forw} "
+            + " ".join(f"-{k} {v}" for k, v in a.items())
+            + " -l 1 -j 1 -m conv -I NHWC -O NHWC -f NHWC"
+        )
+
+    for forw in (1, 2, 4):
+        problem, _, _ = parse_miopen_cmd_direct(cmd(forw))
+        assert (problem.PAD, problem.PAD_W) == (0, 3)
+    # strided too (1 x 4, stride 2) and with H > 1
+    problem, _, _ = parse_miopen_cmd_direct(cmd(1, H=8, x=4, q=1, u=2, v=2))
+    assert problem.PAD_W == 1
+    # wgrad: the R x 1 with a row padding, the 1-D 1 x 4 (-u 1 -v 2: one
+    # output row, the column stride is the problem's)
+    problem, _, _ = parse_miopen_cmd_direct(cmd(4, H=17, W=17, y=7, x=1, p=3, q=0))
+    assert (problem.PAD, problem.PAD_W, problem.KH, problem.KW) == (3, 0, 7, 1)
+    problem, _, _ = parse_miopen_cmd_direct(cmd(4, W=256, x=4, q=1, v=2))
+    assert (problem.stride, problem.PAD_W, problem.Ho, problem.Wo) == (2, 1, 1, 128)
+    with pytest.raises(ValueError, match="one padding for both axes"):
+        parse_miopen_cmd_direct(cmd(1, g=2))  # grouped
+
+
+@pytest.mark.parametrize("variant", ["direct_nchw_fwd", "direct_nchw_dgrad"])
+def test_native_nchw_batch_split_for_tensors_past_the_masked_offset(variant):
+    """A batch whose tensors reach the masked-access offset runs as balanced
+    launches of the same binary; one that fits (or has one image) does not."""
+    from kernels.common.conv_direct_nchw_fwd import _OOB_BASE
+
+    knobs = (
+        {"lds_pad": 0, "stage_group": 4}
+        if variant == "direct_nchw_dgrad"
+        else {"lds_pad": 0, "waves_per_eu": 0, "pin_prefetch": False}
+    )
+    big = _problem(
+        N=8, H=768, W=768, groups=1, cpg=256, kpg=256, dtype="bf16"
+    )  # 2.4 GB of activations
+    ok, _ = direct_spec_for_problem(variant, big, knobs, _ARCH, 64)
+    assert ok is None
+    chunks = dks.nchw_batch_chunks(variant, big, knobs, _ARCH, 64)
+    assert chunks and sum(chunks) == 8 and max(chunks) - min(chunks) <= 1
+    per_image = 2 * 256 * 768 * 768
+    assert max(chunks) * per_image < _OOB_BASE
+    for n in set(chunks):
+        sub, why = direct_spec_for_problem(variant, replace(big, N=n), knobs, _ARCH, 64)
+        assert sub is not None, why
+    fits = replace(big, N=2)
+    assert dks.nchw_batch_chunks(variant, fits, knobs, _ARCH, 64) is None
+    # a single image that is too big has no split
+    huge = _problem(N=1, H=4096, W=4096, groups=1, cpg=256, kpg=256, dtype="bf16")
+    assert dks.nchw_batch_chunks(variant, huge, knobs, _ARCH, 64) is None
+
+
+def test_native_nchw_wgrad_batch_split_is_atomic_only():
+    """Wgrad N-chunks add into one caller-zeroed dW: only the atomic kernels
+    split; a plain-store one is refused; a row that fits is not split."""
+    from kernels.common.conv_direct_nchw_wgrad import _OOB_BASE
+
+    variant, knobs = "direct_nchw_wgrad", {"lds_pad": 0, "stage_group": 4}
+    big = _problem(
+        N=8, H=768, W=768, KH=3, KW=3, PAD=1, groups=1, cpg=256, kpg=256, dtype="bf16"
+    )  # 2.25 GB of X and of dY
+    assert direct_spec_for_problem(variant, big, knobs, _ARCH, 64)[0] is None
+    chunks = dks.nchw_batch_chunks(variant, big, knobs, _ARCH, 64)
+    assert chunks and sum(chunks) == 8 and max(chunks) - min(chunks) <= 1
+    assert max(chunks) * 2 * 256 * 768 * 768 < _OOB_BASE
+    for n in set(chunks):
+        sub, why = direct_spec_for_problem(variant, replace(big, N=n), knobs, _ARCH, 64)
+        assert sub is not None and sub.atomic, why
+    store = dict(knobs, atomic=False)
+    assert dks.nchw_batch_chunk_refusal(variant, store)
+    assert dks.nchw_batch_chunk_refusal(variant, knobs) is None
+    assert dks.nchw_batch_chunks(variant, big, store, _ARCH, 64) is None
+    assert dks.nchw_batch_chunks(variant, replace(big, N=2), knobs, _ARCH, 64) is None
+    huge = replace(big, N=1, H=4096, W=4096)
+    assert dks.nchw_batch_chunks(variant, huge, knobs, _ARCH, 64) is None
+
+
+def test_native_nchw_wgrad_batch_chunks_have_launch_values():
+    """Each wgrad chunk launches with its own image window of dY and X (the
+    pointers advance by whole images, the sizes cover the chunk's images)
+    and the one dW; a plain-store kernel or a row that fits has no chunks."""
+    variant, knobs = "direct_nchw_wgrad", {"lds_pad": 0, "stage_group": 4}
+    big = _problem(
+        N=8, H=768, W=768, KH=3, KW=3, PAD=1, groups=1, cpg=256, kpg=256, dtype="bf16"
+    )
+    chunks = dks.nchw_batch_chunks(variant, big, knobs, _ARCH, 64)
+    launches = dks.nchw_wgrad_chunk_launches(
+        big, knobs, _ARCH, 64, 0x1000, 0x2000, 0x3000, 1
+    )
+    assert [spec.problem.N for spec, _ in launches] == chunks
+    img = 2 * 256 * 768 * 768  # X and dY images are the same size here
+    n0 = 0
+    for spec, values in launches:
+        n = spec.problem.N
+        assert spec.atomic
+        assert (values["dY"], values["X"], values["dW"]) == (
+            0x1000 + n0 * img,
+            0x2000 + n0 * img,
+            0x3000,
+        )
+        assert (values["dY_bytes"], values["X_bytes"], values["N"]) == (
+            n * img,
+            n * img,
+            n,
+        )
+        n0 += n
+    assert n0 == big.N
+    store = dict(knobs, atomic=False)
+    assert dks.nchw_wgrad_chunk_launches(big, store, _ARCH, 64, 1, 2, 3, 1) is None
+    fits = replace(big, N=2)
+    assert dks.nchw_wgrad_chunk_launches(fits, knobs, _ARCH, 64, 1, 2, 3, 1) is None
+
+
+def _off_runs(problem) -> tuple:
+    """(W, Wo) not whole 8-element runs: what the native-NCHW w_tail serve."""
+    return problem.W % 8 != 0, problem.Wo % 8 != 0
+
+
+def test_native_nchw_w_tail_grid_probe_and_count():
+    """Every w_tail knob is a second build of a small set per caps row, on a
+    probe whose width breaks the aligned rule; the aligned grid is unchanged."""
+    from kernels.conv import direct_aot_jobs as daj
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    counts = {}
+    for variant, direction, c in _nchw_rows():
+        if (c.dil_h, c.dil_w) != (1, 1):
+            continue  # (the dilated rows: test_conv_direct_nchw_dilated.py)
+        if variant == "direct_nchw_wgrad" and c in daj._NCHW_WGRAD_PER_AXIS_CAPS:
+            continue  # (test_conv_direct_nchw_wgrad_per_axis.py)
+        grid = list(_knob_grid(variant, _ARCH, "fp16", c))
+        # (The grouped knobs that also carry w_tail: the P3 test.)
+        tails = [k for k in grid if k.get("w_tail") and not k.get("grouped")]
+        tail_only = variant == "direct_nchw_wgrad"
+        if tail_only and c in daj._NCHW_WGRAD_TAIL_ONLY_CAPS:
+            assert tails and len(tails) == len(grid), c
+        assert len(tails) <= 4, (variant, c)
+        assert not any(k.get("persist") for k in tails)
+        for knobs in tails:
+            probe = daj.probe_problem(c, "fp16", variant, knobs)
+            w_bad, wo_bad = _off_runs(probe)
+            rule = {
+                "direct_nchw_fwd": w_bad,
+                "direct_nchw_dgrad": wo_bad,
+                "direct_nchw_wgrad": w_bad or wo_bad,
+            }[variant]
+            assert rule, (variant, c, probe.W, probe.Wo)
+        _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        built = [j for _, j in jobs if j.identity.algorithm == variant]
+        assert sum(
+            1
+            for j in built
+            if j.spec_kwargs.get("w_tail") and not j.spec_kwargs.get("grouped")
+        ) == len(tails)
+        for _, job in jobs:
+            if job.spec_kwargs.get("w_tail"):
+                rebuilt = daj.direct_job_for_identity(job.identity)
+                assert rebuilt.spec_kwargs == job.spec_kwargs
+        counts[variant] = counts.get(variant, 0) + len(tails)
+    # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 3; + the
+    # small-channel ones: fwd 2, dgrad 1, wgrad 2.) The 5x5 "same" dgrad /
+    # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4.
+    assert counts == {
+        "direct_nchw_fwd": 27,
+        "direct_nchw_dgrad": 21,
+        "direct_nchw_wgrad": 21,
+    }
+
+
+@pytest.mark.parametrize(
+    "variant,knobs",
+    [
+        ("direct_nchw_fwd", {"lds_pad": 8, "waves_per_eu": 0, "pin_prefetch": True}),
+        ("direct_nchw_dgrad", {"lds_pad": 8, "stage_group": 4}),
+        ("direct_nchw_wgrad", {"prefetch": False}),
+    ],
+)
+def test_native_nchw_w_tail_selection(variant, knobs):
+    """Aligned rows keep their binaries, tail rows get only the w_tail ones."""
+    tail_knobs = dict(knobs, w_tail=True)
+    for W, tail in ((64, False), (65, True), (14, True), (7, True), (32, False)):
+        problem = _problem(N=2, H=W, W=W, groups=1, cpg=64, kpg=64)
+        aligned, why_a = direct_spec_for_problem(variant, problem, knobs, _ARCH, 64)
+        tailed, why_t = direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)
+        assert (aligned is None) == tail, (W, why_a)
+        assert (tailed is None) == (not tail), (W, why_t)
+        if tailed is not None:
+            assert tailed.w_tail
+    # wgrad: W aligned but Wo not (stride 2) is a tail row too.
+    if variant == "direct_nchw_wgrad":
+        problem = _problem(N=1, H=24, W=24, groups=1, cpg=64, kpg=64, stride=2)
+        assert direct_spec_for_problem(variant, problem, knobs, _ARCH, 64)[0] is None
+        assert direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)[0]
+
+
+def _channel_tail(variant, problem, spec_tiles) -> bool:
+    """C / K not whole chunks (fwd C % ck, dgrad K % ck) or tiles (wgrad)."""
+    if variant == "direct_nchw_fwd":
+        return problem.cpg % spec_tiles["ck"] != 0
+    if variant == "direct_nchw_dgrad":
+        return problem.kpg % spec_tiles["ck"] != 0
+    return (
+        problem.kpg % spec_tiles["tile_m"] != 0
+        or problem.cpg % spec_tiles["tile_c"] != 0
+    )
+
+
+def test_native_nchw_c_tail_grid_probe_and_count():
+    """Every c_tail knob is a second build of a small set per caps row (no
+    persist / split-C), on a probe whose channel counts break the aligned
+    rule; the rows are the ones the corpus channel tails need."""
+    from kernels.conv import direct_aot_jobs as daj
+    from kernels.conv.direct_variants import make_direct_spec
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    counts, rows = {}, set()
+    for variant, direction, c in _nchw_rows():
+        if variant == "direct_nchw_wgrad" and c in daj._NCHW_WGRAD_PER_AXIS_CAPS:
+            continue  # (test_conv_direct_nchw_wgrad_per_axis.py)
+        grid = list(_knob_grid(variant, _ARCH, "fp16", c))
+        # (The grouped knobs that also carry c_tail: the P3 test.)
+        tails = [k for k in grid if k.get("c_tail") and not k.get("grouped")]
+        assert len(tails) <= 4, (variant, c)
+        assert not any(k.get("persist") or k.get("split_c", 1) > 1 for k in tails)
+        _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        built = [
+            j
+            for _, j in jobs
+            if j.spec_kwargs.get("c_tail") and not j.spec_kwargs.get("grouped")
+        ]
+        assert len(built) == len(tails), (variant, c)
+        for job in built:
+            probe = daj.probe_problem(c, "fp16", variant, job.spec_kwargs)
+            spec = make_direct_spec(variant, probe, job.spec_kwargs, wave)
+            tiles = dict(
+                ck=getattr(spec, "ck", 0),
+                tile_m=getattr(spec, "tile_m", 0),
+                tile_c=getattr(spec, "tile_c", 0),
+            )
+            assert _channel_tail(variant, probe, tiles), (variant, c, probe.cpg)
+            assert probe.cpg % 8 == 0 and probe.kpg % 8 == 0
+            rebuilt = daj.direct_job_for_identity(job.identity)
+            assert rebuilt.spec_kwargs == job.spec_kwargs
+        if tails:
+            rows.add((variant, c.KH, c.KW, c.PAD, c.PAD_W, c.stride))
+        counts[variant] = counts.get(variant, 0) + len(tails)
+    # (dgrad 3x3 stride 2: the small-C stems' 16-channel c_tail tiles, P2c.)
+    assert counts == {
+        "direct_nchw_fwd": 12,
+        "direct_nchw_dgrad": 4,
+        "direct_nchw_wgrad": 10,
+    }
+    assert rows == {
+        ("direct_nchw_fwd", 3, 3, 1, 1, 1),
+        ("direct_nchw_fwd", 3, 3, 1, 1, 2),
+        ("direct_nchw_fwd", 3, 3, 0, 0, 1),
+        ("direct_nchw_fwd", 5, 5, 2, 2, 1),
+        ("direct_nchw_fwd", 1, 7, 0, 3, 1),
+        ("direct_nchw_dgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_dgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_wgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_wgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_wgrad", 3, 3, 0, 0, 1),
+        ("direct_nchw_wgrad", 1, 1, 0, 0, 2),
+    }
+
+
+@pytest.mark.parametrize(
+    "variant,knobs",
+    [
+        ("direct_nchw_fwd", {"lds_pad": 8, "waves_per_eu": 0, "pin_prefetch": True}),
+        ("direct_nchw_dgrad", {"lds_pad": 8, "stage_group": 4}),
+        (
+            "direct_nchw_wgrad",
+            dict(
+                tile_m=32,
+                tile_c=32,
+                waves_m=1,
+                waves_c=1,
+                waves_t=3,
+                tile_h=8,
+                tile_w=16,
+            ),
+        ),
+    ],
+)
+def test_native_nchw_c_tail_selection(variant, knobs):
+    """Aligned channel counts keep their binaries, channel-tail rows get only
+    the c_tail ones, small C / K (< 8, not multiples of 8) neither."""
+    tail_knobs = dict(knobs, c_tail=True)
+    for C, K in (
+        (64, 64),
+        (256, 128),
+        (48, 192),
+        (24, 24),
+        (16, 512),
+        (80, 192),
+        (192, 24),
+    ):
+        # The forward chunks C, the dgrad K (ck 32), the wgrad tiles both (32).
+        tail = {
+            "direct_nchw_fwd": C % 32 != 0,
+            "direct_nchw_dgrad": K % 32 != 0,
+            "direct_nchw_wgrad": C % 32 != 0 or K % 32 != 0,
+        }[variant]
+        problem = _problem(N=2, H=32, W=32, groups=1, cpg=C, kpg=K)
+        aligned, why_a = direct_spec_for_problem(variant, problem, knobs, _ARCH, 64)
+        tailed, why_t = direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)
+        assert (aligned is None) == tail, (C, K, why_a)
+        assert (tailed is None) == (not tail), (C, K, why_t)
+        if tailed is not None:
+            assert tailed.c_tail
+    # Channel counts that are not multiples of 8 (P2c) take no c_tail binary.
+    for C, K in ((3, 64), (64, 4), (4, 4)):
+        problem = _problem(N=1, H=32, W=32, groups=1, cpg=C, kpg=K)
+        assert (
+            direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)[0] is None
+        )
+
+
+def _small_channels(variant, problem) -> bool:
+    """C / K not multiples of 8: what the native-NCHW c_mask binaries serve
+    (fwd C, dgrad K, wgrad either)."""
+    c_bad, k_bad = problem.cpg % 8 != 0, problem.kpg % 8 != 0
+    return {
+        "direct_nchw_fwd": c_bad,
+        "direct_nchw_dgrad": k_bad,
+        "direct_nchw_wgrad": c_bad or k_bad,
+    }[variant]
+
+
+def test_native_nchw_small_channel_grid_probe_and_count():
+    """The small-channel (P2c) knobs: a few per caps row the corpus stems and
+    heads need, c_mask ones on a probe whose channel counts are not multiples
+    of 8; the 7x7 stride-2 stem rows carry nothing else."""
+    from kernels.conv import direct_aot_jobs as daj
+    from kernels.conv.direct_variants import make_direct_spec
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    counts, masked, rows = {}, {}, set()
+    for variant, direction, c in _nchw_rows():
+        if c.cpg or c.kpg:
+            continue  # the smallk rows (K baked)
+        if variant == "direct_nchw_wgrad" and c in daj._NCHW_WGRAD_PER_AXIS_CAPS:
+            continue  # (test_conv_direct_nchw_wgrad_per_axis.py)
+        key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
+        small = list(daj._NCHW_SMALL_KNOBS[variant].get(key, ()))
+        grid = list(_knob_grid(variant, _ARCH, "fp16", c))
+        assert len(small) <= 4, (variant, c)
+        assert all(k in grid for k in small)
+        if c in daj._NCHW_SMALL_CH_CAPS[variant]:
+            assert grid == small, (variant, c)
+        # (The grouped knobs that also carry c_mask: the P3 test.)
+        cm = [k for k in grid if k.get("c_mask") and not k.get("grouped")]
+        assert all(k in small for k in cm)
+        _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        built = [j for _, j in jobs if j.spec_kwargs in small]
+        assert len(built) == len(small), (variant, c)
+        for job in built:
+            probe = daj.probe_problem(c, "fp16", variant, job.spec_kwargs)
+            if job.spec_kwargs.get("c_mask"):
+                assert _small_channels(variant, probe), (variant, c)
+                assert probe.cpg == probe.kpg == 252
+            spec = make_direct_spec(variant, probe, job.spec_kwargs, wave)
+            assert not getattr(spec, "persist", 0)
+            rebuilt = daj.direct_job_for_identity(job.identity)
+            assert rebuilt.spec_kwargs == job.spec_kwargs
+        if small:
+            rows.add((variant,) + key)
+        counts[variant] = counts.get(variant, 0) + len(small)
+        masked[variant] = masked.get(variant, 0) + len(cm)
+    assert counts == {
+        "direct_nchw_fwd": 10,
+        "direct_nchw_dgrad": 10,
+        "direct_nchw_wgrad": 11,
+    }
+    assert masked == {
+        "direct_nchw_fwd": 10,
+        "direct_nchw_dgrad": 4,
+        "direct_nchw_wgrad": 11,
+    }
+    assert rows == {
+        ("direct_nchw_fwd", 7, 7, 3, 3, 2),
+        ("direct_nchw_fwd", 3, 3, 1, 1, 2),
+        ("direct_nchw_fwd", 3, 3, 1, 1, 1),
+        ("direct_nchw_fwd", 3, 3, 0, 0, 2),
+        ("direct_nchw_dgrad", 7, 7, 3, 3, 2),
+        ("direct_nchw_dgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_dgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_dgrad", 1, 7, 0, 3, 1),
+        ("direct_nchw_wgrad", 7, 7, 3, 3, 2),
+        ("direct_nchw_wgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_wgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_wgrad", 3, 3, 0, 0, 2),
+    }
+
+
+@pytest.mark.parametrize(
+    "variant,knobs",
+    [
+        (
+            "direct_nchw_fwd",
+            {"atom": "32x32x8", "ck": 8, "stage_group": 4, "lds_pad": 0},
+        ),
+        ("direct_nchw_dgrad", {"atom": "32x32x8", "ck": 8, "lds_pad": 8}),
+        ("direct_nchw_wgrad", {"tile_c": 16, "waves_c": 1, "epilogue": "direct"}),
+    ],
+)
+def test_native_nchw_small_channel_selection(variant, knobs):
+    """Channel counts that are multiples of 8 never get a c_mask binary; the
+    small ones (C or K < 8 and other non-multiples of 8) get only those."""
+    cm_knobs = dict(knobs, c_mask=True)
+    for C, K in ((64, 64), (24, 24), (16, 512), (3, 64), (4, 320), (128, 3)):
+        problem = _problem(N=2, H=32, W=32, groups=1, cpg=C, kpg=K)
+        small = _small_channels(variant, problem)
+        masked, why = direct_spec_for_problem(variant, problem, cm_knobs, _ARCH, 64)
+        assert (masked is None) == (not small), (C, K, why)
+        if small:
+            assert masked.c_mask
+            for kw in (knobs, dict(knobs, c_tail=True)):
+                assert (
+                    direct_spec_for_problem(variant, problem, kw, _ARCH, 64)[0] is None
+                )
+    # The forward's c_mask binary takes zero-padded weights; the others do not.
+    problem = _problem(N=1, H=32, W=32, groups=1, cpg=3, kpg=64)
+    if variant == "direct_nchw_fwd":
+        spec, _ = direct_spec_for_problem(variant, problem, cm_knobs, _ARCH, 64)
+        assert spec.weight_c_align == 8
+
+
+def test_native_nchw_grouped_grid_probe_and_count():
+    """The grouped (P3) knobs: a few per 3x3 "same" caps row (with the w_tail /
+    c_tail / c_mask twins the corpus' grouped rows need), built on a grouped
+    probe; no persist or split-C."""
+    from kernels.conv import direct_aot_jobs as daj
+    from kernels.conv.direct_variants import make_direct_spec
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    counts, rows = {}, set()
+    for variant, direction, c in _nchw_rows():
+        if c.cpg or c.kpg:
+            continue  # the smallk rows (K baked)
+        key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
+        grouped = list(daj._NCHW_GROUPED_KNOBS[variant].get(key, ()))
+        grid = list(_knob_grid(variant, _ARCH, "fp16", c))
+        assert [k for k in grid if k.get("grouped")] == grouped, (variant, c)
+        _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        built = [j for _, j in jobs if j.spec_kwargs.get("grouped")]
+        assert len(built) == len(grouped), (variant, c)
+        for job in built:
+            probe = daj.probe_problem(c, "fp16", variant, job.spec_kwargs)
+            assert probe.groups > 1 and probe.cpg > 1
+            spec = make_direct_spec(variant, probe, job.spec_kwargs, wave)
+            assert not getattr(spec, "persist", 0)
+            assert getattr(spec, "split_c", 1) == 1
+            rebuilt = daj.direct_job_for_identity(job.identity)
+            assert rebuilt.spec_kwargs == job.spec_kwargs
+        if grouped:
+            rows.add((variant,) + key)
+        counts[variant] = counts.get(variant, 0) + len(grouped)
+    assert counts == {
+        "direct_nchw_fwd": 9,
+        "direct_nchw_dgrad": 9,
+        "direct_nchw_wgrad": 13,
+    }
+    assert rows == {
+        (v, 3, 3, 1, 1, s)
+        for v in ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_wgrad")
+        for s in (1, 2)
+    }
+
+
+@pytest.mark.parametrize("variant", list(_NCHW_VARIANTS))
+@pytest.mark.parametrize("stride", [1, 2])
+def test_native_nchw_grouped_selection(variant, stride):
+    """Dense and depthwise problems get no grouped binary; every grouped
+    channel count of the corpus (cpg = kpg) gets at least one, and only
+    grouped ones (the 4-channel groups at stride 1 and aligned W only)."""
+    from kernels.conv import direct_aot_jobs as daj
+
+    knobs = daj._NCHW_GROUPED_KNOBS[variant][(3, 3, 1, 1, stride)]
+    plain = [
+        k for k in _knob_grid(variant, _ARCH, "fp16", None) if not k.get("grouped")
+    ]
+
+    def served(problem, grid):
+        return [
+            k
+            for k in grid
+            if direct_spec_for_problem(variant, problem, k, _ARCH, 64)[0] is not None
+        ]
+
+    for problem in (
+        _problem(N=2, H=32, W=32, groups=1, cpg=64, kpg=64, stride=stride),
+        _problem(N=2, H=32, W=32, groups=64, cpg=1, kpg=1, stride=stride),
+    ):
+        assert not served(problem, knobs), problem
+    for cpg in (4, 8, 16, 32, 56, 64, 128, 256, 512):
+        for W in (32, 28, 14):
+            problem = _problem(N=2, H=W, W=W, groups=4, cpg=cpg, kpg=cpg, stride=stride)
+            got = served(problem, knobs)
+            # The 4-channel groups: stride 1, no W tail (as in the corpus).
+            want = cpg != 4 or (stride == 1 and W % 8 == 0)
+            assert bool(got) == want, (cpg, W, got)
+            assert not served(problem, plain), (cpg, W)
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx1201"])
+def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
+    # The native-NCHW families are gfx950 kernels; some of their binaries
+    # would validate elsewhere (32x32x8 c_mask rows, the depthwise VALU and
+    # patch kernels), but the cache builds none of them for another arch.
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+    from kernels.conv.direct_variants import variant_layout
+
+    nchw = [v for v in DIRECT_NCHW_CAPABILITIES if variant_layout(v) == "NCHW"]
+    assert len(nchw) >= 9
+    for variant in nchw:
+        _, caps_list = DIRECT_NCHW_CAPABILITIES[variant]
+        for caps in (None, *caps_list):
+            assert not any(True for _ in _knob_grid(variant, arch, "fp16", caps)), (
+                variant,
+                caps,
+            )
+
+
+_SWEEP_HELPER_CONSTRUCTORS = (
+    "_helper_identity",
+    "wgrad_reduce_identity",
+    "_split_reduce_identity",
+    "wgrad_slab_fold_identity",
+    "rr_wfmt_identity",
+)
+
+
+def test_sweep_helper_identities_carry_the_launching_flavor():
+    """Every helper identity the direct sweep builds outside the default-grid
+    enumerators names the LLVM flavor of the pipeline that launches it: a
+    helper is built alongside that pipeline, so one looked up at the default
+    flavor misses the cache of any other.
+
+    Each constructor call must pass ``llvm_flavor`` as ``<name>.llvm_flavor``
+    (read from the launching identity) or as a bare parameter of the
+    enclosing function (a caller's flavor). A literal, a call such as
+    ``current_llvm_flavor()``, a module-level name or any other expression
+    fails here. Blind spot: the guard reads syntax only, so a parameter or an
+    identity that itself carries the wrong flavor passes it;
+    :func:`test_sweep_helpers_are_built_at_the_launching_identitys_flavor`
+    checks the values."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse(Path(dks.__file__).read_text())
+    # ast.walk is breadth-first, so a nested function's parameters overwrite
+    # its enclosing one's: each call is judged in its innermost function.
+    calls = {}
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        params = {
+            a.arg
+            for a in (
+                *func.args.posonlyargs,
+                *func.args.args,
+                *func.args.kwonlyargs,
+            )
+        }
+        for node in ast.walk(func):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) in _SWEEP_HELPER_CONSTRUCTORS
+            ):
+                calls[id(node)] = (node, params)
+    calls = list(calls.values())
+    assert {node.func.id for node, _ in calls} == set(_SWEEP_HELPER_CONSTRUCTORS)
+    bad = []
+    for node, params in calls:
+        flavor = next((k.value for k in node.keywords if k.arg == "llvm_flavor"), None)
+        from_identity = (
+            isinstance(flavor, ast.Attribute)
+            and flavor.attr == "llvm_flavor"
+            and isinstance(flavor.value, ast.Name)
+        )
+        from_caller = isinstance(flavor, ast.Name) and flavor.id in params
+        if not (from_identity or from_caller):
+            bad.append((node.func.id, node.lineno))
+    assert not bad, f"helper identities not at the launching flavor: {bad}"
+
+
+def test_sweep_helpers_are_built_at_the_launching_identitys_flavor(monkeypatch):
+    """Behavioural twin of the AST guard above: plan every gfx950 direct
+    instance, relabelled to a flavor that is not the process default,
+    through the sweep's ``direct_plans``/``plan_for`` against a cache that
+    holds every helper, record each helper identity the four constructors
+    build, and require all of them at the launching identity's flavor. The fp32-partial ``slab`` tiled kernel and
+    the replicated ``direct_wgrad`` kernel (the only callers of the slab fold
+    and the wgrad reduce) are planned from crafted identities, so every
+    constructor is reached."""
+    from types import SimpleNamespace
+
+    from dispatch import grouped_convolution as gc
+
+    from kernels.conv.kernel_identity import current_llvm_flavor
+
+    # Any label but the process default: a helper keyed at the default
+    # flavor shows up as a mismatch.
+    launching = "launching-flavor"
+    assert current_llvm_flavor() != launching
+    built = {name: [] for name in _SWEEP_HELPER_CONSTRUCTORS}
+    for name in _SWEEP_HELPER_CONSTRUCTORS:
+
+        def record(*args, _build=getattr(dks, name), _name=name, **kwargs):
+            identity = _build(*args, **kwargs)
+            built[_name].append(identity.llvm_flavor)
+            return identity
+
+        monkeypatch.setattr(dks, name, record)
+
+    def cache_of(identities):
+        return SimpleNamespace(
+            compatible=lambda problem, direction: (
+                (i, "kernel.hsaco", {"kernel_name": "kernel"})
+                for i in identities
+                if i.direction == direction
+            ),
+            entry_meta=lambda identity: {"kernel_name": "helper"},
+            hsaco_path=lambda identity: "helper.hsaco",
+        )
+
+    shapes = (
+        dict(N=2, C=64, K=64, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=8, C=64, K=64, G=64, Hi=56, Wi=56, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=4, C=256, K=256, Hi=7, Wi=7, Y=3, X=3, pad_h=1, pad_w=1),
+        dict(N=2, C=32, K=32, G=4, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
+    )
+    registered = [
+        replace(e.identity, llvm_flavor=launching)
+        for direction in ("fwd", "dgrad", "wgrad")
+        for e in gc.registered_conv_grouped_instances("gfx950", direction=direction)
+        if e.identity.is_direct
+    ]
+    for direction in ("fwd", "dgrad", "wgrad"):
+        for kw in shapes:
+            req = gc.ConvGroupedRequest(arch="gfx950", direction=direction, **kw)
+            problem, _ = gc._direct_problem(req)
+            dks.direct_plans(cache_of(registered), problem, direction, "gfx950")
+
+    tiled = next(i for i in registered if i.algorithm == "direct_wgrad_tiled")
+    slab = replace(
+        tiled,
+        knobs=json.dumps(
+            {
+                **json.loads(tiled.knobs),
+                "slab": True,
+                "dw16": False,
+                "one_split": False,
+            },
+            sort_keys=True,
+        ),
+    )
+    dense = gc._direct_problem(
+        gc.ConvGroupedRequest(arch="gfx950", direction="wgrad", **shapes[0])
+    )[0]
+    plan, why = dks.plan_for(
+        cache_of([slab]), slab, "k.hsaco", {"kernel_name": "k"}, dense, "gfx950"
+    )
+    assert plan is not None, why
+    replicated = replace(
+        tiled,
+        arch="gfx1250",
+        wave_size=32,
+        algorithm="direct_wgrad",
+        knobs=json.dumps({"image_per_block": True, "ws_replicas": 4, "wave_size": 32}),
+    )
+    meta = {"kernel_name": "k", "spec_wave_size": 32}
+    plan, why = dks.plan_for(
+        cache_of([replicated]), replicated, "k.hsaco", meta, dense, "gfx1250"
+    )
+    assert plan is not None, why
+
+    # The rows-in-registers forward (gfx950; no instance of it is registered) reads
+    # its weights through a cached weight-format helper, looked up at its flavor.
+    forward = next(i for i in registered if i.direction == "direct_fwd")
+    rr = replace(
+        forward, algorithm="direct_fwd_rr_mfma", knobs=json.dumps({"odd_c": True})
+    )
+    wide = gc._direct_problem(
+        gc.ConvGroupedRequest(
+            arch="gfx950",
+            direction="fwd",
+            **dict(shapes[0], C=192, K=128),
+        )
+    )[0]
+    plan, why = dks.plan_for(
+        cache_of([rr]), rr, "k.hsaco", {"kernel_name": "k"}, wide, "gfx950"
+    )
+    assert plan is not None, why
+
+    assert all(built.values()), {k: len(v) for k, v in built.items()}
+    assert {f for flavors in built.values() for f in flavors} == {launching}
+
+
+@pytest.mark.parametrize("cached", ("llvm22", "llvm24"))
+def test_dgrad_via_fwd_looks_up_the_transpose_at_the_forward_flavor(
+    monkeypatch, cached
+):
+    """dgrad_via_fwd_plans looks the filter transpose up at the LLVM flavor of
+    the forward plan it feeds: with the forward kernel at llvm24, a transpose
+    cached only at llvm22 is a rejection with the flavor reason, and one
+    cached at llvm24 is the plan's first step."""
+    from types import SimpleNamespace
+
+    fwd_identity = SimpleNamespace(
+        llvm_flavor="llvm24", algorithm="direct_fwd_stub", label="stub"
+    )
+    fwd_plan = dks.DirectPlan(fwd_identity, (), {}, ())
+
+    def fake_direct_plans(
+        cache, problem, direction, arch, dgrad_filter=False, options=None
+    ):
+        return ([], []) if dgrad_filter else ([fwd_plan], [])
+
+    class _Cache:
+        def entry_meta(self, identity):
+            if identity.llvm_flavor == cached:
+                return {"kernel_name": f"transpose_{cached}"}
+            return None
+
+        def hsaco_path(self, identity):
+            return f"transpose_{identity.llvm_flavor}.hsaco"
+
+    monkeypatch.setattr(dks, "direct_plans", fake_direct_plans)
+    plans, rejected = dks.dgrad_via_fwd_plans(
+        _Cache(), _problem(groups=1, cpg=64, kpg=64), _ARCH
+    )
+    if cached == "llvm24":
+        assert rejected == []
+        (plan,) = plans
+        assert plan.steps[0].kernel_name == "transpose_llvm24"
+        assert plan.steps[0].hsaco_path == "transpose_llvm24.hsaco"
+    else:
+        assert plans == []
+        assert rejected == [
+            (
+                fwd_identity,
+                "dgrad via forward: no cached filter transpose at the forward "
+                "kernel's LLVM flavor (llvm24)",
+            )
+        ]
+
+
+def test_wgrad_wmma_validators_take_a_column_padding_iff_per_axis():
+    """Each WMMA wgrad kernel's own validator, not just the cache's outer
+    gate, accepts a column padding of its own exactly when its variant is in
+    PER_AXIS_PAD_VARIANTS: a variant added to the tuple whose validator still
+    calls one_padding_reason (or the reverse) fails here."""
+    from kernels.conv import direct_aot_jobs as daj
+    from kernels.conv import direct_variants as dv
+
+    shapes = (  # dense, grouped (4 and 8 channels per group), depthwise
+        dict(groups=1, cpg=64, kpg=64),
+        dict(groups=16, cpg=8, kpg=8),
+        dict(groups=16, cpg=4, kpg=4),
+        dict(groups=64, cpg=1, kpg=1),
+    )
+    variants = [
+        v
+        for v, (d, _) in daj.DIRECT_CAPABILITIES.items()
+        if d == "wgrad" and "wmma" in v
+    ]
+    assert len(variants) >= 3, variants
+    for variant in variants:
+        rows = daj.DIRECT_CAPABILITIES[variant][1]
+        knobs = next(iter(_knob_grid(variant, "gfx1250", "fp16", rows[0])))
+        checked = False
+        for shape in shapes:
+            same = _problem(**shape, dtype="fp16")
+            spec = dv.make_direct_spec(variant, same, knobs, 32)
+            if not dv.validate_direct_spec(variant, spec, "gfx1250")[0]:
+                continue  # not this variant's shape
+            own = replace(same, pad_w=0)
+            spec = dv.make_direct_spec(variant, own, knobs, 32)
+            ok, why = dv.validate_direct_spec(variant, spec, "gfx1250")
+            assert ok == (variant in dv.PER_AXIS_PAD_VARIANTS), (variant, why)
+            checked = True
+        assert checked, variant
+
+
+def _rr_plans(plans):
+    return [p for p in plans if p.identity.algorithm == "direct_fwd_rr_mfma"]
+
+
+def test_rr_forward_plan_formats_the_weights_then_convolves(cache):
+    """The shipped rr route: step one writes the MFMA weight format into
+    ``ws_wf``, step two reads it as the conv's weights; the plan's workspace is
+    the spec's own ``workspace_bytes``."""
+    problem = _problem(N=8, H=56, W=56, groups=1, cpg=64, kpg=64)
+    plans, _ = dks.direct_plans(cache, problem, "fwd", _ARCH)
+    rr = _rr_plans(plans)
+    assert rr
+    for plan in rr:
+        fmt, conv = plan.steps
+        assert fmt.buffers == ("w", None, "ws_wf")
+        assert conv.buffers == ("x", "ws_wf", "y")
+        assert list(plan.workspaces) == ["ws_wf"]
+        assert plan.workspaces["ws_wf"] > 0
+        assert plan.identity.algorithm == "direct_fwd_rr_mfma"
+
+
+def test_one_by_s_forward_folds_to_an_unfolded_rr_plan(cache):
+    """A 1x3 pad-0 problem is served by the rr kernel on its Sx1 fold
+    ([N*H, W, 1, C]); PlanOptions(fold_1d=False) turns the route off."""
+    problem = _problem(
+        N=4, H=64, W=128, groups=1, cpg=128, kpg=256, KH=1, KW=3, PAD=0, pad_w=0
+    )
+    fold = dks.folded_1d_problem(problem)
+    assert (fold.N, fold.H, fold.W, fold.KH, fold.KW) == (256, 128, 1, 3, 1)
+    plans, _ = dks.direct_plans(cache, problem, "fwd", _ARCH)
+    folded = _rr_plans(plans)
+    assert folded
+    for plan in folded:
+        geom = plan.steps[-1].conv_args.geom
+        assert (geom.Ho, geom.Wo) == (fold.Ho, 1)
+    plans, _ = dks.direct_plans(
+        cache, problem, "fwd", _ARCH, options=dks.PlanOptions(fold_1d=False)
+    )
+    assert _rr_plans(plans) == []
+
+
+# ---------------------------------------------------------------------------
+# The native-NCHW table: its own capability table, walked only on request.
+# ---------------------------------------------------------------------------
+
+
+def test_native_nchw_rows_stay_out_of_the_nhwc_table():
+    from kernels.conv.direct_aot_jobs import (
+        DIRECT_CAPABILITIES,
+        DIRECT_NCHW_CAPABILITIES,
+        direct_capabilities,
+    )
+    from kernels.conv.direct_variants import (
+        DIRECT_NCHW_VARIANTS,
+        DIRECT_NCHW_WGRAD,
+        variant_layout,
+    )
+
+    assert not set(DIRECT_CAPABILITIES) & set(DIRECT_NCHW_VARIANTS)
+    assert set(DIRECT_NCHW_CAPABILITIES) <= set(DIRECT_NCHW_VARIANTS)
+    # The wgrad binary takes N/H/W/C/K as kernargs, so it has rows too.
+    assert DIRECT_NCHW_WGRAD in DIRECT_NCHW_CAPABILITIES
+    assert direct_capabilities() is DIRECT_CAPABILITIES
+    assert direct_capabilities("NHWC") is DIRECT_CAPABILITIES
+    assert direct_capabilities("NCHW") is DIRECT_NCHW_CAPABILITIES
+    assert {variant_layout(v) for v in DIRECT_CAPABILITIES} == {"NHWC"}
+    assert {variant_layout(v) for v in DIRECT_NCHW_VARIANTS} == {"NCHW"}
+
+
+@pytest.mark.parametrize("bad", ["nchw", "NHCW", "", None, 1])
+def test_a_bad_layout_is_refused_not_counted_as_nothing(bad):
+    from kernels.conv.direct_aot_jobs import count_direct_jobs, direct_capabilities
+    from kernels.conv.direct_variants import check_direct_layout
+
+    with pytest.raises(ValueError, match="layout"):
+        check_direct_layout(bad)
+    with pytest.raises(ValueError, match="layout"):
+        direct_capabilities(bad)
+    with pytest.raises(ValueError, match="layout"):
+        count_direct_jobs(("fwd", "dgrad", "wgrad"), _ARCH, layout=bad)
+    with pytest.raises(ValueError, match="layout"):
+        dks.enumerate_direct_jobs(
+            arch=_ARCH,
+            target=ArchTarget.from_gfx(_ARCH),
+            directions=("fwd",),
+            layout=bad,
+        )
+
+
+def test_the_default_layout_is_the_nhwc_table():
+    from kernels.conv.direct_aot_jobs import count_direct_jobs
+
+    dirs = ("fwd", "dgrad", "wgrad")
+    assert count_direct_jobs(dirs, _ARCH) == count_direct_jobs(
+        dirs, _ARCH, layout="NHWC"
+    )
+    assert count_direct_jobs(dirs, _ARCH, layout="NCHW") > 0
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_every_native_nchw_row_is_built_on_gfx950(dtype):
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+    from kernels.conv.direct_variants import DIRECT_SPLIT_REDUCE, DIRECT_WGRAD_FOLD
+
+    jobs = dks.enumerate_direct_jobs(
+        arch=_ARCH,
+        target=ArchTarget.from_gfx(_ARCH),
+        directions=("fwd", "dgrad", "wgrad"),
+        dtype=dtype,
+        layout="NCHW",
+    )
+    built = {
+        (j.identity.algorithm, j.identity.filter_h, j.identity.stride_h) for j in jobs
+    }
+    # The split-C forward rows also build the shared fold helper they launch,
+    # the partial-slot wgrads (depthwise, patch) the wgrad fold.
+    algorithms = {j.identity.algorithm for j in jobs}
+    helpers = {DIRECT_SPLIT_REDUCE, DIRECT_WGRAD_FOLD}
+    assert algorithms - helpers == set(DIRECT_NCHW_CAPABILITIES)
+    assert DIRECT_SPLIT_REDUCE in algorithms
+    for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
+        for c in caps_list:
+            assert (variant, c.KH, c.stride) in built, (variant, c)
+
+
+def test_the_nhwc_planner_skips_native_nchw_binaries(monkeypatch):
+    """A native-NCHW binary in the cache (an explicit layout="NCHW" sweep put
+    it there) has no NHWC launch geometry: direct_plans must not offer it."""
+    from types import SimpleNamespace
+
+    from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+    identity = SimpleNamespace(algorithm=DIRECT_NCHW_FWD, dtype_a="fp16")
+    cache = SimpleNamespace(compatible=lambda *a, **k: [(identity, "x.hsaco", {})])
+
+    def no_plan(*a, **k):
+        raise AssertionError("a native-NCHW identity reached plan_for")
+
+    monkeypatch.setattr(dks, "plan_for", no_plan)
+    problem = DirectConvProblem(
+        N=1, H=16, W=16, groups=1, cpg=64, kpg=64, KH=3, KW=3, PAD=1, stride=1
+    )
+    assert dks.direct_plans(cache, problem, "fwd", _ARCH) == ([], [])
+
+
+@pytest.mark.parametrize("kpg", (3, 4))
+def test_native_nchw_fwd_small_k_caps_yield_only_small_k_rows(kpg):
+    """A baked-K native-NCHW cap takes only its small-K geometries: routing it
+    through the general grid would build kernels the small-K binary never
+    uses. Both K = 3 and K = 4 produce jobs, and every one is small-K."""
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+    from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+    caps = next(c for c in DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_FWD][1] if c.kpg == kpg)
+    jobs = [
+        job
+        for _, job in dks._caps_jobs(_ARCH, 64, DIRECT_NCHW_FWD, "fwd", caps, "fp16")[1]
+    ]
+    assert jobs
+    assert all(job.spec_kwargs.get("smallk") for job in jobs)

@@ -8,15 +8,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <initializer_list>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -42,14 +38,18 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
+#include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
 /// @file ConvDgradAotNative.cpp
-/// hipkernel:Gfx950ConvDgradAot and hipkernel:Gfx1250ConvDgradAot: shape-generic AOT
+/// hipkernel:Gfx950ConvDgradAot, hipkernel:Gfx942ConvDgradAot and
+/// hipkernel:Gfx1250ConvDgradAot: shape-generic AOT
 /// instances of rocKE's backward-data (dgrad) convolution kernels, one engine per
 /// architecture (Engine; the hooks are templates over it). Each kernel is one rocKE dgrad
 /// KernelIdentity: an implicit-GEMM tile (kernel_family 0), one of rocKE's direct dgrad
-/// pipelines (kernel_family 1), or one of gfx950's MFMA pipelines' weight transforms
+/// pipelines (kernel_family 1), or one of the MFMA pipelines' weight transforms
 /// (kernel_family 2, never matched; an MFMA dispatch loads it beside its instance). Its metadata holds
 /// tuning and capability fields only and the problem reaches the kernel as AOT
 /// arguments, so matching is the launch plan of ConvDgradAotGeometry.hpp, not an
@@ -59,7 +59,9 @@
 ///
 /// Each engine also ships one HIP kernel of its own, ConvDgradTableUpload (kernel_family 2,
 /// direct_variant "table_upload", never matched): an implicit-GEMM dispatch launches it to
-/// write the plan's record tables into the caller's workspace (isTableUpload).
+/// write the plan's record tables into the caller's workspace (isTableUpload), and the
+/// NCHW transposes of ConvNchwTranspose.hpp: an operand the graph holds packed NCHW (W as
+/// KCYX) runs through an NHWC copy in the workspace.
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
@@ -69,6 +71,15 @@ namespace dgrad = conv_dgrad_aot;
 
 namespace
 {
+
+using conv_aot::archiveOf;
+using conv_aot::dtypeName;
+using conv_aot::kernelSignature;
+
+void checkHip(hipError_t status, const char* what)
+{
+    conv_aot::checkHip(status, "dgrad AOT", what);
+}
 
 /// One engine this file serves: its architecture's target, its name (for messages), the
 /// native symbols its descriptors name, its binding tokens and its kpack module cache.
@@ -102,6 +113,17 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "gfx950_conv_dgrad.dx.uid",
                                "_gfx950_conv_dgrad.problem",
                                &gfx950ConvDgradAotKpackModuleCache};
+constexpr Engine GFX942_ENGINE{dgrad::GFX942,
+                               "hipkernel:Gfx942ConvDgradAot",
+                               "hipkernel.gfx942_conv_dgrad_aot.graph_match",
+                               "hipkernel.gfx942_conv_dgrad_aot.kernel_match",
+                               "hipkernel.gfx942_conv_dgrad_aot.score",
+                               "hipkernel.gfx942_conv_dgrad_aot.dispatch",
+                               "gfx942_conv_dgrad.dy.uid",
+                               "gfx942_conv_dgrad.w.uid",
+                               "gfx942_conv_dgrad.dx.uid",
+                               "_gfx942_conv_dgrad.problem",
+                               &gfx942ConvDgradAotKpackModuleCache};
 constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "hipkernel:Gfx1250ConvDgradAot",
                                 "hipkernel.gfx1250_conv_dgrad_aot.graph_match",
@@ -113,7 +135,7 @@ constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "gfx1250_conv_dgrad.dx.uid",
                                 "_gfx1250_conv_dgrad.problem",
                                 &gfx1250ConvDgradAotKpackModuleCache};
-constexpr size_t PROBLEM_TOKEN_SIZE = 18;
+constexpr size_t PROBLEM_TOKEN_SIZE = 21;
 
 struct Binding
 {
@@ -128,66 +150,43 @@ struct MatchedProblem
     dgrad::Problem problem;
     dgrad::Geometry geometry;
     data_objects::DataType dtype;
+    /// How the graph stores dY, W and dX.
+    std::array<conv_aot::Layout, 3> layouts;
 };
 
-const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    const auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
-
-using conv_aot::hasPackedNhwcStrides;
-using conv_aot::hasSpatialRankTwo;
-using conv_aot::isDeviceTensor;
+using conv_aot::packedLayout;
 
 /// The graph contract: one ConvolutionBwdAttributes node on @p engine's architecture (at
 /// its wave size) with FLOAT accumulation, cross-correlation, 2-D symmetric padding, three
-/// distinct device tensors of one 16-bit dtype in packed NHWC, groups = dX.C / W.dims[1]
+/// distinct device tensors of one 16-bit dtype, each packed NHWC or packed NCHW (W as KYXC
+/// or KCYX, through an NHWC copy: conv_nchw), groups = dX.C / W.dims[1]
 /// in [1, 65535] dividing K, and dY's dims equal to the forward output of dX (whose dims
 /// define the problem: several Hi give one Ho under a stride).
 std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchContext& context)
 {
-    if(!context.graph.isValid() || context.graph.getGraph().is_override_shape_enabled()
-       || !hipdnn_plugin_sdk::archMatches(context.deviceProperties.gcnArchName,
-                                          std::string(engine.target.arch),
-                                          hipdnn_plugin_sdk::ArchMatchMode::PREFIX)
-       || context.deviceProperties.warpSize != engine.target.waveSize
-       || context.graph.nodeCount() != 1)
+    const auto* node
+        = conv_aot::matchBackwardConvNode<data_objects::ConvolutionBwdAttributes,
+                                          data_objects::NodeAttributes::ConvolutionBwdAttributes>(
+            context, engine.target.arch, engine.target.waveSize);
+    if(node == nullptr)
     {
         return std::nullopt;
     }
-    const auto& node = context.graph.getNodeWrapper(0);
-    if(node.attributesType() != data_objects::NodeAttributes::ConvolutionBwdAttributes
-       || node.attributes() == nullptr || node.computeDataType() != data_objects::DataType::FLOAT)
-    {
-        return std::nullopt;
-    }
-    const auto& attributes = node.attributesAs<data_objects::ConvolutionBwdAttributes>();
-    if(attributes.conv_mode() != data_objects::ConvMode::CROSS_CORRELATION
-       || !hasSpatialRankTwo(attributes.pre_padding())
-       || !hasSpatialRankTwo(attributes.post_padding()) || !hasSpatialRankTwo(attributes.stride())
-       || !hasSpatialRankTwo(attributes.dilation()))
-    {
-        return std::nullopt;
-    }
-    for(flatbuffers::uoffset_t axis = 0; axis < 2; ++axis)
-    {
-        if(attributes.pre_padding()->Get(axis) != attributes.post_padding()->Get(axis))
-        {
-            return std::nullopt;
-        }
-    }
-
+    const auto& attributes = *node;
     const Binding binding{
         attributes.dy_tensor_uid(), attributes.w_tensor_uid(), attributes.dx_tensor_uid()};
-    const auto* dy = findTensor(context, binding.dy);
-    const auto* w = findTensor(context, binding.w);
-    const auto* dx = findTensor(context, binding.dx);
-    if(binding.dy == binding.w || binding.dy == binding.dx || binding.w == binding.dx
-       || !isDeviceTensor(dy) || !isDeviceTensor(w) || !isDeviceTensor(dx)
-       || !hasPackedNhwcStrides(dy) || !hasPackedNhwcStrides(w) || !hasPackedNhwcStrides(dx)
-       || dy->data_type() != w->data_type() || dy->data_type() != dx->data_type())
+    const auto tensors = conv_aot::deviceTensorTriple(context, {binding.dy, binding.w, binding.dx});
+    if(!tensors)
+    {
+        return std::nullopt;
+    }
+    const auto* dy = (*tensors)[0];
+    const auto* w = (*tensors)[1];
+    const auto* dx = (*tensors)[2];
+    const auto dyLayout = packedLayout(dy);
+    const auto wLayout = packedLayout(w);
+    const auto dxLayout = packedLayout(dx);
+    if(!dyLayout || !wLayout || !dxLayout)
     {
         return std::nullopt;
     }
@@ -223,11 +222,13 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     {
         return std::nullopt;
     }
-    return MatchedProblem{binding, problem, *geometry, dx->data_type()};
+    return MatchedProblem{
+        binding, problem, *geometry, dx->data_type(), {*dyLayout, *wLayout, *dxLayout}};
 }
 
-/// The problem token's value: the binding, the problem in dgrad::Problem's field order, then
-/// the dtype. The geometry is derived from the problem again on reading.
+/// The problem token's value: the binding, the problem in dgrad::Problem's field order, the
+/// dtype, then the layouts of dY, W and dX. The geometry is derived from the problem again
+/// on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
     const auto& p = matched.problem;
@@ -248,7 +249,10 @@ std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
             p.dilationH,
             p.dilationW,
             p.groups,
-            static_cast<int64_t>(matched.dtype)};
+            static_cast<int64_t>(matched.dtype),
+            static_cast<int64_t>(matched.layouts[0]),
+            static_cast<int64_t>(matched.layouts[1]),
+            static_cast<int64_t>(matched.layouts[2])};
 }
 
 /// The problem graphMatches resolved for @p context, read back from @p bound: the SDK
@@ -273,7 +277,11 @@ std::optional<MatchedProblem>
         return std::nullopt;
     }
     return MatchedProblem{
-        Binding{v[0], v[1], v[2]}, problem, *geometry, static_cast<data_objects::DataType>(v[17])};
+        Binding{v[0], v[1], v[2]},
+        problem,
+        *geometry,
+        static_cast<data_objects::DataType>(v[17]),
+        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])}};
 }
 
 template <const Engine& E>
@@ -290,25 +298,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
 }
 
-/// A kernel's metadata as parseAotInstance reads it.
-struct KernelMetadata
-{
-    const KernelDefinition& kernel;
-
-    std::optional<int64_t> intField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        const auto* value
-            = it == kernel.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
-        return value == nullptr ? std::nullopt : std::optional<int64_t>(*value);
-    }
-
-    const std::string* stringField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        return it == kernel.metadata.end() ? nullptr : std::get_if<std::string>(&it->second);
-    }
-};
+using conv_aot::KernelMetadata;
 
 /// The instance @p kernel describes, when it is a kpack kernel whose metadata is a
 /// complete instance of one family of @p target's engine (dgrad::parseAotInstance).
@@ -323,7 +313,7 @@ std::optional<dgrad::AotInstance> aotInstance(const KernelDefinition& kernel,
 }
 
 /// Where a helper is looked up: the same pack, the same archive, the instance's dtype,
-/// and the identity fields gfx950_conv_dgrad_aot_helper_fields names.
+/// and the identity fields conv_dgrad_aot_helper_fields names.
 struct HelperKey
 {
     std::string archive;
@@ -349,20 +339,6 @@ struct HelperKey
     }
 };
 
-/// The archive @p kernel's code object is read from, as buildIngestorKernelCode resolves
-/// it; empty for a definition built outside a descriptor tree.
-std::string archiveOf(const KernelDefinition& kernel)
-{
-    if(kernel.source.library.empty())
-    {
-        return {};
-    }
-    std::error_code ignored;
-    const auto origin = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-    return std::filesystem::weakly_canonical(origin / kernel.source.library, ignored)
-        .generic_string();
-}
-
 /// Where the table-upload kernel is looked up: the same archive and the same engine
 /// (its dispatch). It is no rocKE instance, so it has no pack, dtype or identity of its
 /// own to key on.
@@ -377,54 +353,9 @@ struct TableUploadKey
     }
 };
 
-/// Every helper kernel the engine has loaded, filed by its key (HelperKey,
-/// TableUploadKey). The kernel prepare hook files each one when the engine's shared state
-/// is built, which precedes any match and any dispatch; the MFMA matcher and the dispatch
-/// look their helpers up here, since no native hook sees the catalog. A key holding two
-/// different kernels is ambiguous and serves nothing.
-template <typename Key>
-class HelperRegistry
-{
-public:
-    void add(Key key, const KernelDefinition& kernel)
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        auto& entries = _helpers[std::move(key)];
-        for(auto& entry : entries)
-        {
-            if(entry.kernelId == kernel.kernelId)
-            {
-                entry = stripped(kernel);
-                return;
-            }
-        }
-        entries.push_back(stripped(kernel));
-    }
-
-    std::optional<KernelDefinition> find(const Key& key) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _helpers.find(key);
-        if(it == _helpers.end() || it->second.size() != 1)
-        {
-            return std::nullopt;
-        }
-        return it->second.front();
-    }
-
-private:
-    static KernelDefinition stripped(const KernelDefinition& kernel)
-    {
-        auto copy = kernel;
-        copy.prepared = nullptr;
-        copy.preparedBy = nullptr;
-        return copy;
-    }
-
-    mutable std::mutex _mutex;
-    std::map<Key, std::vector<KernelDefinition>> _helpers;
-};
-
+/// Every helper kernel the engine has loaded, filed by its key (HelperRegistry.hpp): the
+/// MFMA matcher looks its helpers up by HelperKey, the dispatch its table upload by
+/// TableUploadKey.
 HelperRegistry<HelperKey>& helperRegistry()
 {
     static HelperRegistry<HelperKey> s_registry;
@@ -531,8 +462,8 @@ AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& targe
 /// The KernelPrepareFn registered under the kernel matcher's symbol: the SDK runs it once
 /// per kernel when the engine loads, so matching a graph reads AotPrepared instead of
 /// parsing some sixty metadata fields per kernel. It also files each helper kernel for
-/// the MFMA pipelines to find, and the table-upload kernel for implicit GEMM. Must not
-/// throw.
+/// the MFMA pipelines to find, the table-upload kernel for implicit GEMM, and the NCHW
+/// transposes (conv_nchw::fileTranspose). Must not throw.
 template <const Engine& E>
 std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
@@ -543,11 +474,17 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         if(instance && instance->direct && dgrad::isHelperVariant(instance->direct->variant)
            && (prepared->dtype == "fp16" || prepared->dtype == "bf16"))
         {
-            helperRegistry().add(helperKey(kernel, prepared->dtype, *instance->direct), kernel);
+            helperRegistry().add(
+                helperKey(kernel, prepared->dtype, *instance->direct), kernel, prepared);
         }
         else if(!instance && isTableUpload(kernel, E.target))
         {
-            tableUploadRegistry().add(TableUploadKey{archiveOf(kernel), kernel.dispatchId}, kernel);
+            tableUploadRegistry().add(
+                TableUploadKey{archiveOf(kernel), kernel.dispatchId}, kernel, prepared);
+        }
+        else if(!instance)
+        {
+            conv_nchw::fileTranspose(E.name, E.target.waveSize, kernel);
         }
         return prepared;
     }
@@ -570,17 +507,33 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
-const char* dtypeName(data_objects::DataType dtype)
+/// The NHWC copies of @p matched's NCHW operands (dY, W, dX), after @p plan's workspace.
+conv_nchw::Staging stagingOf(const MatchedProblem& matched, const dgrad::Plan& plan)
 {
-    return dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    return conv_nchw::stage(
+        plan.workspaceBytes(),
+        {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, g.tensorBytes[0]},
+         conv_nchw::Operand{
+             matched.layouts[1], true, p.k, p.c / p.groups, p.y * p.x, g.tensorBytes[1]},
+         conv_nchw::Operand{matched.layouts[2], false, p.n, p.c, p.hi * p.wi, g.tensorBytes[2]}});
 }
 
+/// An instance's plan on NHWC operands and the NHWC copies it runs on.
+struct StagedPlan
+{
+    dgrad::Plan plan;
+    conv_nchw::Staging staging;
+};
+
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
-/// contract that computes it: the dtype pinned, then the instance's plan, and every
-/// helper the plan launches present in its pack.
+/// contract that computes it: the dtype pinned, then the instance's plan, every helper
+/// the plan launches present in its pack, and a transpose in its engine for every NCHW
+/// operand.
 template <const Engine& E>
-std::optional<dgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
-                                         const KernelDefinition& kernel)
+std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
+                                        const KernelDefinition& kernel)
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
@@ -601,7 +554,14 @@ std::optional<dgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
             return std::nullopt;
         }
     }
-    return plan;
+    auto staging = stagingOf(matched, *plan);
+    // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
+    // candidate kernel.
+    if(!staging.operands.empty() && !conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
+    {
+        return std::nullopt;
+    }
+    return StagedPlan{std::move(*plan), std::move(staging)};
 }
 
 template <const Engine& E>
@@ -630,7 +590,9 @@ double
         return -1.0;
     }
     AotPrepared scratch;
-    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance, *plan);
+    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance,
+                            plan->plan,
+                            context.deviceProperties.multiProcessorCount);
 }
 
 /// @p message prefixed with @p engine's name.
@@ -651,52 +613,7 @@ void requireBindings(const Engine& engine, const BoundTokens& bound, const Bindi
     }
 }
 
-/// One argument of a kernel signature: its kind, size and recorded name.
-struct ArgumentSpec
-{
-    std::string_view name;
-    bool pointer;
-};
-
-/// The ABI buildIngestorKernelCode verifies the loaded symbol against, laid out as the
-/// kernarg segment is: each argument at the next offset aligned to its own size (so the
-/// implicit-GEMM sub_gemm_buf sits at 184 after a 4-byte pad). NAMES ARE LOAD-BEARING:
-/// every problem argument is a by_value i32, so kind and size alone cannot tell p_Hi from
-/// p_Wi, and requireSignatureMatch compares the names hkp_pack recorded.
-std::vector<KernelArgument> kernelSignature(const std::vector<ArgumentSpec>& arguments)
-{
-    std::vector<KernelArgument> signature;
-    uint32_t offset = 0;
-    for(const auto& argument : arguments)
-    {
-        const uint32_t size = argument.pointer ? sizeof(void*) : sizeof(int32_t);
-        offset = (offset + size - 1) / size * size;
-        signature.push_back({argument.pointer ? "global_buffer" : "by_value",
-                             size,
-                             offset,
-                             std::string(argument.name)});
-        offset += size;
-    }
-    return signature;
-}
-
-/// (A*, B*, D*, A_bytes, B_bytes, D_bytes) under @p leading's names, then @p names as i32.
-template <size_t Count>
-std::vector<ArgumentSpec> directArguments(const std::array<std::string_view, 6>& leading,
-                                          const std::array<std::string_view, Count>& names)
-{
-    std::vector<ArgumentSpec> arguments;
-    arguments.reserve(leading.size() + names.size());
-    for(size_t i = 0; i < leading.size(); ++i)
-    {
-        arguments.push_back({leading[i], i < 3});
-    }
-    for(const auto name : names)
-    {
-        arguments.push_back({name, false});
-    }
-    return arguments;
-}
+using conv_aot::directArguments;
 
 /// The signature of a step's ABI: the 44-argument dgrad implicit-GEMM block (sub_gemm_buf
 /// a device pointer, num_sub_gemms last), the 20-argument direct dgrad block, the forward
@@ -744,24 +661,7 @@ IngestorKernelCode loadKernel(const compilation::KpackKernelLoader& loader,
                               const KernelDefinition& kernel,
                               const dgrad::Step& step)
 {
-    auto code = buildIngestorKernelCode(loader, context, kernel, stepSignature(step.abi));
-    code.setBlockSize(static_cast<unsigned int>(step.block), 1, 1);
-    code.setGridSize(static_cast<unsigned int>(step.grid[0]),
-                     static_cast<unsigned int>(step.grid[1]),
-                     static_cast<unsigned int>(step.grid[2]));
-    // Every kernel of this pack uses statically allocated LDS only.
-    code.setSharedMemBytes(0);
-    return code;
-}
-
-void checkHip(hipError_t status, const char* what)
-{
-    if(status != hipSuccess)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            std::string("dgrad AOT ") + what + " failed: " + hipGetErrorString(status));
-    }
+    return conv_aot::loadStepKernel(loader, context, kernel, step, stepSignature(step.abi));
 }
 
 /// One step of a prepared plan: its loaded kernel and the step it runs.
@@ -852,7 +752,9 @@ public:
                       std::vector<dgrad::Workspace> workspaces,
                       std::optional<IngestorKernelCode> tableUpload,
                       std::vector<TableChunk> tables,
-                      bool zeroDx)
+                      bool zeroDx,
+                      conv_nchw::Staging staging,
+                      std::vector<conv_nchw::PreparedTranspose> transposes)
         : _binding(binding)
         , _bytes(bytes)
         , _steps(std::move(steps))
@@ -860,6 +762,8 @@ public:
         , _tableUpload(std::move(tableUpload))
         , _tables(std::move(tables))
         , _zeroDx(zeroDx)
+        , _staging(std::move(staging))
+        , _transposes(std::move(transposes))
     {
     }
 
@@ -895,6 +799,16 @@ public:
     {
         return _zeroDx;
     }
+    /// The NHWC copies of the graph's NCHW operands, after the plan's regions.
+    const conv_nchw::Staging& staging() const
+    {
+        return _staging;
+    }
+    /// The loaded transpose of each staged operand.
+    const std::vector<conv_nchw::PreparedTranspose>& transposes() const
+    {
+        return _transposes;
+    }
 
 private:
     Binding _binding;
@@ -905,6 +819,8 @@ private:
     std::optional<IngestorKernelCode> _tableUpload;
     std::vector<TableChunk> _tables;
     bool _zeroDx;
+    conv_nchw::Staging _staging;
+    std::vector<conv_nchw::PreparedTranspose> _transposes;
 };
 
 /// Implicit-GEMM kernel launches this plugin has made, over the process: one per batch
@@ -925,15 +841,16 @@ public:
     }
 
     /// The plan's caller workspace: implicit GEMM's record tables (SUB_GEMM), the MFMA
-    /// pipelines' transposed (and reorganized) weights; none for the single-kernel direct
-    /// pipelines. A kernel the graph does not admit needs none: prepare() refuses it.
+    /// pipelines' transposed (and reorganized) weights, then the NHWC copies of the
+    /// graph's NCHW operands; none for the single-kernel direct pipelines on NHWC. A
+    /// kernel the graph does not admit needs none: prepare() refuses it.
     size_t workspaceBytes(const MatchContext& context,
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel) const override
     {
         const auto matched = matchProblem(E, context);
         const auto plan = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
-        return plan ? static_cast<size_t>(plan->workspaceBytes()) : 0;
+        return plan ? static_cast<size_t>(plan->staging.workspaceBytes) : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -941,8 +858,8 @@ public:
                                               const KernelDefinition& kernel) const override
     {
         const auto matched = matchProblem(E, context);
-        auto plan = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
-        if(!plan)
+        auto staged = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
+        if(!staged)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -950,6 +867,7 @@ public:
                     E, "graph or packaged kernel does not satisfy the convolution contract"));
         }
         requireBindings(E, bound, matched->binding);
+        auto* plan = &staged->plan;
         AotPrepared scratch;
         const auto& prepared = preparedOf<E>(kernel, scratch);
         // Read before the loop below moves each step (and its table) away.
@@ -988,13 +906,17 @@ public:
             }
             steps.push_back({loadKernel(_loader, context, *helper, step), std::move(step)});
         }
+        auto transposes = conv_nchw::prepareTransposes(
+            _loader, context, E.name, archiveOf(kernel), staged->staging);
         return std::make_unique<PreparedConvDgrad>(matched->binding,
                                                    matched->geometry.tensorBytes,
                                                    std::move(steps),
                                                    std::move(plan->workspaces),
                                                    std::move(tableUpload),
                                                    std::move(tables),
-                                                   plan->zeroDx);
+                                                   plan->zeroDx,
+                                                   std::move(staged->staging),
+                                                   std::move(transposes));
     }
 
     void launch(const Handle& handle,
@@ -1026,10 +948,10 @@ public:
             }
         }
         const auto& bytes = dgradPrepared.bytes();
-        if(!dgrad::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(dy),
-                                             reinterpret_cast<uintptr_t>(w),
-                                             reinterpret_cast<uintptr_t>(dx)},
-                                            bytes))
+        const std::array<uintptr_t, 3> addresses{reinterpret_cast<uintptr_t>(dy),
+                                                 reinterpret_cast<uintptr_t>(w),
+                                                 reinterpret_cast<uintptr_t>(dx)};
+        if(!dgrad::bufferRangesDoNotOverlap(addresses, bytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -1038,24 +960,40 @@ public:
                               "storage"));
         }
         const auto& workspaces = dgradPrepared.workspaces();
-        if(!workspaces.empty()
+        const auto& staging = dgradPrepared.staging();
+        if((!workspaces.empty() || !staging.operands.empty())
            && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 engineMessage(E, "requires a workspace aligned to 16 bytes"));
         }
-        // Each buffer a step can bind, with its size: the graph tensors and the regions
-        // of the caller's workspace.
+        // The whole workspace (the plan's regions, then the NHWC copies) against the graph's
+        // tensors: the steps below see only the copies, so they cannot tell that an input
+        // transpose would write over an NCHW input not read yet, or that a record table
+        // would land in a tensor.
+        if(!conv_aot::workspaceOverlapsNoTensor(
+               addresses, bytes, reinterpret_cast<uintptr_t>(workspace), staging.workspaceBytes))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage(E,
+                              "requires a workspace that overlaps no gradient, filter, or "
+                              "input-gradient tensor"));
+        }
+        // Each buffer a step can bind, with its size: the graph tensors (or their NHWC
+        // copies) and the regions of the caller's workspace.
+        const std::array<void*, 3> tensors{dy, w, dx};
+        const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
         const auto region = [&](dgrad::Buffer name) -> std::pair<char*, int64_t> {
             switch(name)
             {
             case dgrad::Buffer::DY:
-                return {static_cast<char*>(dy), bytes[0]};
+                return {static_cast<char*>(operands[0]), bytes[0]};
             case dgrad::Buffer::W:
-                return {static_cast<char*>(w), bytes[1]};
+                return {static_cast<char*>(operands[1]), bytes[1]};
             case dgrad::Buffer::DX:
-                return {static_cast<char*>(dx), bytes[2]};
+                return {static_cast<char*>(operands[2]), bytes[2]};
             default:
                 break;
             }
@@ -1072,11 +1010,14 @@ public:
         };
         // Every step below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
+        // The NCHW inputs into their NHWC copies, ahead of every step that reads them.
+        conv_nchw::launchInputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
         if(dgradPrepared.zeroDx())
         {
             // The records leave some dX rows or columns unwritten (a strided problem whose
             // filter misses a residue): _dx_fully_written.
-            checkHip(hipMemsetAsync(dx, 0, static_cast<size_t>(bytes[2]), stream), "dX zero-fill");
+            checkHip(hipMemsetAsync(operands[2], 0, static_cast<size_t>(bytes[2]), stream),
+                     "dX zero-fill");
         }
         // Every launch writes the record tables: the caller may reuse its workspace for
         // anything between launches. Each chunk reaches the device as kernel arguments,
@@ -1153,6 +1094,8 @@ public:
                 implicitLaunchCount().fetch_add(1, std::memory_order_relaxed);
             }
         }
+        // An NCHW dX out of its NHWC copy, after the last step wrote it.
+        conv_nchw::launchOutputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
     }
 
 private:
@@ -1189,6 +1132,12 @@ compilation::KpackModuleCache& gfx950ConvDgradAotKpackModuleCache()
     return s_moduleCache;
 }
 
+compilation::KpackModuleCache& gfx942ConvDgradAotKpackModuleCache()
+{
+    static compilation::KpackModuleCache s_moduleCache;
+    return s_moduleCache;
+}
+
 compilation::KpackModuleCache& gfx1250ConvDgradAotKpackModuleCache()
 {
     static compilation::KpackModuleCache s_moduleCache;
@@ -1200,6 +1149,11 @@ void registerGfx950ConvDgradAotSymbols(SymbolScope<Handle>& scope)
     registerSymbols<GFX950_ENGINE>(scope);
 }
 
+void registerGfx942ConvDgradAotSymbols(SymbolScope<Handle>& scope)
+{
+    registerSymbols<GFX942_ENGINE>(scope);
+}
+
 void registerGfx1250ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 {
     registerSymbols<GFX1250_ENGINE>(scope);
@@ -1208,6 +1162,11 @@ void registerGfx1250ConvDgradAotSymbols(SymbolScope<Handle>& scope)
 void resetGfx950ConvDgradAotModuleCache()
 {
     gfx950ConvDgradAotKpackModuleCache().clear();
+}
+
+void resetGfx942ConvDgradAotModuleCache()
+{
+    gfx942ConvDgradAotKpackModuleCache().clear();
 }
 
 void resetGfx1250ConvDgradAotModuleCache()

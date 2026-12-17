@@ -24,6 +24,7 @@ from rocke.tests.lanes import BUILD_VARIANT, arch_skip_reason, import_or_skip_un
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_fwd_small_wmma import (
+    SMALL_WMMA_MAX_GRID_DIM,
     FwdSmallcWmmaSpec,
     FwdSmallkWmmaSpec,
     build_fwd_smallc_wmma,
@@ -75,6 +76,23 @@ class TestSmallSpecs(unittest.TestCase):
             why = fwd_smallc_reason(FwdSmallcWmmaSpec(problem=problem, **knobs))
             self.assertIsNotNone(why, knobs)
             self.assertIn(needle, why)
+
+    def test_smallc_grid_y_cap(self):
+        """Grid Y = ceil(K / block_k) must fit the hardware cap: exactly
+        65535 is admitted, one block_k more is refused."""
+        knobs = dict(waves_k=1, tiles_k=1)  # block_k 16
+
+        def spec(K):
+            return FwdSmallcWmmaSpec(problem=_problem(N=1, H=4, W=4, K=K), **knobs)
+
+        at_cap = spec(16 * SMALL_WMMA_MAX_GRID_DIM)
+        self.assertEqual(at_cap.grid()[1], SMALL_WMMA_MAX_GRID_DIM)
+        self.assertIsNone(fwd_smallc_reason(at_cap))
+        over_cap = spec(16 * SMALL_WMMA_MAX_GRID_DIM + 8)
+        self.assertEqual(over_cap.grid()[1], SMALL_WMMA_MAX_GRID_DIM + 1)
+        why = fwd_smallc_reason(over_cap)
+        self.assertIsNotNone(why)
+        self.assertIn("grid Y", why)
 
     def test_smallk_rejects(self):
         p = _problem(C=64, K=4)
@@ -577,6 +595,9 @@ _SMALLK_CASES = (
         dict(C=64, K=6, H=20, W=23),
         dict(waves_p=3, tiles_c=4, tiles_p=3, out_h=6, out_w=16, ck=32),
     ),
+    # 3x3 K = 1: the single-output-channel heads the cache serves.
+    (dict(N=2, C=32, K=1, H=21, W=19, dtype="fp16"), dict(tiles_c=1, ck=32)),
+    (dict(C=64, K=1, H=17, W=23), dict(tiles_c=1)),
 )
 
 
