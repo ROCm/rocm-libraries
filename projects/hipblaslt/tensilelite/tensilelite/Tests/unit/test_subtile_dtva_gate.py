@@ -22,7 +22,7 @@ _MI = "UseSubtileImpl=1 DirectToVgprA requires the 16x16x128 matrix instruction"
 _DEPTHU = "UseSubtileImpl=1 DirectToVgprA requires DepthU 256, 512 or 1024"
 _MULTI_DU = "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration"
 _PGR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1, 2 or 3"
-_PLR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1"
+_PLR = "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1, 2 or 3"
 _DUAL_PERIOD = "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
 _PAP = "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
 _WAVES_N = "UseSubtileImpl=1 DirectToVgprA requires MIWaveGroup[1] == 1"
@@ -75,7 +75,7 @@ _REFUSALS = {
     "pgr-0": (dict(PrefetchGlobalRead=0), _PGR),
     "pgr-4": (dict(PrefetchGlobalRead=4), _PGR),
     "plr-0": (dict(PrefetchLocalRead=0), _PLR),
-    "plr-2": (dict(PrefetchLocalRead=2), _PLR),
+    "plr-4": (dict(PrefetchLocalRead=4), _PLR),
     "dual-period": (dict(dualPeriod=True), _DUAL_PERIOD),
     "pap": (dict(PrefetchAcrossPersistent=1), _PAP),
     "pap-derived": (dict(_PrefetchAcrossPersistentEnabled=True), _PAP),
@@ -348,6 +348,26 @@ def test_prefetch_global_read_truth_table(pgr, accepted):
     assert (refusal is None) is accepted
     if not accepted:
         assert refusal.startswith(_PGR)
+
+
+@pytest.mark.parametrize("plr, accepted", [(0, False), (1, True), (2, True), (3, True), (4, False)])
+def test_prefetch_local_read_truth_table(plr, accepted):
+    refusal = _refusal(PrefetchLocalRead=plr)
+    assert (refusal is None) is accepted
+    if not accepted:
+        assert refusal.startswith(_PLR)
+
+
+@pytest.mark.parametrize("scale2D", [False, True], ids=["scale-1001", "scale-1020"])
+@pytest.mark.parametrize("depthU, plr", [(256, 2), (512, 2), (512, 3)])
+def test_deeper_local_read_solution_is_valid(gp_gfx950, gfx950_iim, assembler, capsys, scale2D, depthU, plr):
+    # A has no local reads, so the lookahead only deepens B and the scales.
+    sol, out = _solve(gfx950_iim, assembler, capsys, scale2D, depthU=depthU, PrefetchLocalRead=plr,
+                      PrefetchGlobalRead=2, AssertSummationElementMultiple=128)
+    assert sol["Valid"], out
+    assert sol["PrefetchLocalRead"] == plr
+    assert sol["DirectToVgprA"] is True
+    assert not sol["DirectToLdsA"]
 
 
 @pytest.mark.parametrize("algorithm", ["MultipleBuffer", "SingleBuffer", "AtomicDest"])

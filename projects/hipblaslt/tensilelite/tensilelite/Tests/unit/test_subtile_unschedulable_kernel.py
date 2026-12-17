@@ -201,8 +201,6 @@ _MT16X32 = ([16, 16, 128, 1, 1, 1, 2, 1, 1], [16, 4, 1])
     pytest.param(_MT64X32, 512, 3, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="du512-pgr3-registers"),
     pytest.param(_MT16X32, 512, 3, r"MAINLOOP_C0\[\d+\]: a direct-to-vgpr A wait must leave \d+ loads in flight, "
                  r"above the vmcnt limit of 63", id="vmcnt-limit"),
-    pytest.param(_MT16X32, 512, 1, r"direct-to-vgpr tail: TAILLOOP: an A load into v\d+ issues \d+ MFMAs after "
-                 r"the last one reading it, below 4", id="tail-reuse-gap"),
 ])
 def test_direct_to_vgpr_a_combination_that_does_not_fit_is_dropped_with_its_reason(
         restoreGlobals, capsys, tile, depthU, pgr, reason):
@@ -214,3 +212,9 @@ def test_direct_to_vgpr_a_combination_that_does_not_fit_is_dropped_with_its_reas
 @pytest.mark.parametrize("depthU, pgr", [(512, 1), (512, 2)])
 def test_direct_to_vgpr_a_deeper_depthu_that_fits_is_generated(restoreGlobals, depthU, pgr):
     assert _codegenResult(**_deepDepthUKwargs(*_MT64X32, depthU, pgr)).err == 0
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+def test_direct_to_vgpr_a_small_tile_tail_takes_tiles_of_its_own_instead_of_being_dropped(restoreGlobals, pgr):
+    # MIWT 1x2 has 2 MFMAs per window, so the tail's late windows would reload main tiles read too recently.
+    assert _codegenResult(**_deepDepthUKwargs(*_MT16X32, 512, pgr)).err == 0

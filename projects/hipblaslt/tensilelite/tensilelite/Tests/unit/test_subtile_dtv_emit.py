@@ -274,7 +274,7 @@ def _ops(emitted):
 
 
 def test_config_rejects_unsupported_shapes():
-    with pytest.raises(AssertionError, match="pgr=1, 2 or 3 and plr=1"):
+    with pytest.raises(AssertionError, match="pgr=1, 2 or 3 and plr=1, 2 or 3"):
         _config(pgr=0)
     with pytest.raises(AssertionError, match="one MFMA tile and one K window"):
         _config(grA=_grans(2, 1))
@@ -719,3 +719,185 @@ def test_tail_keeps_the_main_a_tiles_allocated(gfx950_rocisa):
     # No register is both a kept A tile and a reallocated B or scale tile.
     others = _registers_of(scheduler.vgprTilesB + scheduler.vgprTilesSA + scheduler.vgprTilesSB)
     assert not _registers_of(mainA) & others
+
+
+# ---- tail windows whose main-loop set was read too recently get tiles of their own ----
+
+def _owningWindows(numSubIterK, numTilesM, numTilesN, **overrides):
+    scheduler = LogicalScheduler(_config(
+        numSubIterK=numSubIterK, numMFMATilesM=numTilesM, numMFMATilesN=numTilesN, **overrides))
+    return [w for w in range(numSubIterK - 1) if scheduler._tailWindowOwnsTiles(w)]
+
+
+@pytest.mark.parametrize("numSubIterK, numTilesM, numTilesN, owning", [
+    # The last body reads window w, then (numSubIterK - 1 - w) windows of M * N MFMAs: fewer than 4 means own tiles.
+    (4, 1, 1, [0, 1, 2]),
+    (8, 1, 1, [4, 5, 6]),
+    (4, 1, 2, [2]),
+    (4, 2, 1, [2]),
+    (8, 1, 2, [6]),
+    (4, 1, 3, [2]),
+    (4, 3, 1, [2]),
+    (2, 2, 2, []),
+    (4, 2, 2, []),
+    (4, 4, 1, []),
+    (2, 1, 1, [0]),
+    (2, 1, 3, [0]),
+], ids=lambda value: str(value))
+def test_tail_window_owns_tiles_when_fewer_than_the_guard_gap_of_mfmas_follow_its_last_read(
+        numSubIterK, numTilesM, numTilesN, owning):
+    assert _owningWindows(numSubIterK, numTilesM, numTilesN) == owning
+
+
+def test_tail_window_decision_uses_the_guard_constant(monkeypatch):
+    assert _owningWindows(4, 1, 2) == [2]
+    monkeypatch.setattr(scheduler_module, "DTV_MIN_MFMA_GAP", 2)
+    assert _owningWindows(4, 1, 2) == []
+
+
+def test_a_tensor_that_is_not_direct_to_vgpr_never_owns_tail_tiles():
+    assert _owningWindows(4, 1, 1, dtvTensors=()) == []
+
+
+def _smallTailScheduler(pgr=1, numSubIterK=4, numTilesM=1, numTilesN=2, **overrides):
+    scheduler = LogicalScheduler(_config(
+        pgr=pgr, numSubIterK=numSubIterK, numMFMATilesM=numTilesM, numMFMATilesN=numTilesN,
+        grB=_grans(2, numSubIterK), grSA=_grans(1, numSubIterK), grSB=_grans(1, numSubIterK), **overrides))
+    scheduler.build()
+    scheduler.build_preloop()
+    scheduler.build_nll()
+    scheduler._kernel = {"MatrixInstK": 128, "enableTDMA": False, "enableTDMB": False,
+                         "ProblemType": {"DataTypeA": SimpleNamespace(isBFloat16=lambda: False)}}
+    scheduler.build_tailloop_pgr0()
+    return scheduler
+
+
+def _reallocatedTail(scheduler):
+    from rocisa.enum import RegisterType
+    from rocisa.register import RegisterPool
+    writer = SimpleNamespace(vgprPool=RegisterPool(0, RegisterType.Vgpr, False))
+    scheduler.allocVgprTiles(writer, *_tileInfos())
+    mainA = list(scheduler.vgprTilesA)
+    mainB = list(scheduler.vgprTilesB)
+    scheduler._realloc_tail_tiles_flat(writer, scheduler._flat_tail_peaks)
+    return writer, mainA, mainB
+
+
+@pytest.mark.parametrize("pgr", [1, 2, 3])
+def test_own_tail_windows_load_and_run_in_tiles_no_main_body_reads(gfx950_rocisa, pgr):
+    scheduler = _smallTailScheduler(pgr=pgr)
+    mainTiles = scheduler.tile_peaks["A"]
+    perSet = scheduler._dtvTilesPerSet["A"]
+    owning = [w for w in range(3) if scheduler._tailWindowOwnsTiles(w)]
+    assert owning == [2]
+    loads = {gr.tiles.subIterK_start: gr.vgpr_tile_map[0] for gr in _tailGrs(scheduler, "A")}
+    mfmas = {em.source.subIterK: em.source.vgpr_tile_maps["A"][0]
+             for em in _tailOps(scheduler) if em.opType == "mfma"}
+    assert loads == mfmas
+    for window, tileMap in loads.items():
+        main = scheduler._dtv_operand_tiles[("A", 0, window)]
+        if window in owning:
+            assert set(tileMap.values()) == set(range(mainTiles, mainTiles + perSet))
+            continue
+        assert tileMap == main
+
+    _writer, mainA, _mainB = _reallocatedTail(scheduler)
+    assert len(scheduler.vgprTilesA) == mainTiles + len(owning) * perSet
+    assert scheduler.vgprTilesA[:mainTiles] == mainA
+    ownRegisters = _registers_of(scheduler.vgprTilesA[mainTiles:])
+    assert ownRegisters and not ownRegisters & _registers_of(mainA)
+
+
+def test_own_tail_tiles_are_taken_before_the_main_b_and_scale_tiles_are_freed(gfx950_rocisa):
+    # A register the main loop's B or scale tiles free is read by the last MFMAs: reusing it breaks the gap.
+    scheduler = _smallTailScheduler()
+    _writer, mainA, mainB = _reallocatedTail(scheduler)
+    own = _registers_of(scheduler.vgprTilesA[len(mainA):])
+    assert not own & _registers_of(mainB)
+
+
+def test_a_window_with_enough_mfmas_behind_it_keeps_the_main_tiles(gfx950_rocisa):
+    scheduler = _smallTailScheduler(numTilesM=2, numTilesN=2)
+    assert not any(scheduler._tailWindowOwnsTiles(w) for w in range(3))
+    _writer, mainA, _mainB = _reallocatedTail(scheduler)
+    assert scheduler.vgprTilesA == mainA
+
+
+def test_own_tail_tiles_count_in_the_register_budget():
+    scheduler = _smallTailScheduler(numTilesM=1, numTilesN=1)
+    own = scheduler._tailOwnTileCount()
+    assert own == 3 * scheduler._dtvTilesPerSet["A"] == 3
+    main = _registers(scheduler.tile_peaks)
+    # The own tiles are taken while the main loop's tiles are still held.
+    assert scheduler.getNumVgpr(*_tileInfos()) == main + own * 8
+    scheduler.config.hasTailLoop = False
+    assert scheduler.getNumVgpr(*_tileInfos()) == main
+    assert scheduler._tailOwnTileCount() == 0
+
+
+def test_own_tail_tiles_are_freed_with_the_rest(gfx950_rocisa):
+    scheduler = _smallTailScheduler()
+    writer, _mainA, _mainB = _reallocatedTail(scheduler)
+    before = writer.vgprPool.size()
+    scheduler.deallocVgprTiles(writer)
+    assert scheduler.vgprTilesA == []
+    assert writer.vgprPool.size() == before
+    assert writer.vgprPool.available() == writer.vgprPool.size()
+
+
+# ---- PrefetchLocalRead 2 and 3: A has no local reads, so the lookahead only deepens B and the scales ----
+
+def _plrScheduler(plr, pgr=1, numSubIterK=4):
+    scheduler = LogicalScheduler(_config(
+        plr=plr, pgr=pgr, numSubIterK=numSubIterK, grB=_grans(2, numSubIterK),
+        grSA=_grans(1, numSubIterK), grSB=_grans(1, numSubIterK)))
+    scheduler.build()
+    scheduler.build_preloop()
+    scheduler.build_nll()
+    return scheduler
+
+
+@pytest.mark.parametrize("plr", [2, 3])
+def test_a_operand_sets_do_not_depend_on_the_local_read_lookahead(plr):
+    deep, shallow = _plrScheduler(plr), _plrScheduler(1)
+    assert deep.config._num_operand_sets("A") == shallow.config._num_operand_sets("A") == 8
+    assert deep.tile_peaks["A"] == shallow.tile_peaks["A"]
+    assert deep.config.lrLookaheadFor("B") == plr
+    assert deep.tile_peaks["B"] > shallow.tile_peaks["B"]
+
+
+@pytest.mark.parametrize("plr", [2, 3])
+def test_deeper_local_read_has_no_a_local_read_and_counts_only_the_other_operands(plr):
+    scheduler = _plrScheduler(plr)
+    for emitted in (scheduler._emitted, scheduler._nll_emitted):
+        ops = [em for slot in emitted[0] for em in slot]
+        assert not [em for em in ops if em.opType == "lr" and em.source.tensor == "A"]
+        assert {em.source.tensor for em in ops if em.opType == "lr"} == {"B", "SA", "SB"}
+        # The MFMA waits are counted: the reads they cover were issued well before them.
+        assert [em for em in ops if em.opType == "wait_lr" and em.source.counted]
+        assert [em for em in ops if em.opType == "wait_gr" and em.source.dtvA]
+
+
+@pytest.mark.parametrize("pgr, plr, numSubIterK, unroll", [(1, 2, 4, 6), (1, 2, 2, 6), (1, 3, 4, 2), (2, 2, 4, 3), (3, 3, 4, 4)])
+def test_unroll_closes_over_the_a_sets_and_the_deeper_b_sets(pgr, plr, numSubIterK, unroll):
+    # A repeats every pgr + 1 DepthUs, B and the scales every plr + 1 sets over numSubIterK chunks: the unroll is their lcm.
+    assert _plrScheduler(plr, pgr=pgr, numSubIterK=numSubIterK).unroll_factor == unroll
+
+
+@pytest.mark.parametrize("pgr, plr, numSubIterK", [(3, 2, 4), (3, 2, 2), (3, 3, 4)])
+def test_a_b_ring_that_would_need_too_many_copies_is_rounded_up_to_close_with_a(pgr, plr, numSubIterK):
+    # 3 sets over 4 chunks repeat every 3 DepthUs, so beside A's 4 they need 12 copies: a fourth set closes at 4.
+    scheduler = _plrScheduler(plr, pgr=pgr, numSubIterK=numSubIterK)
+    assert scheduler.unroll_factor == pgr + 1
+    assert scheduler.tile_peaks["B"] == 4 * 2
+
+
+def test_the_rounded_ring_is_only_used_when_the_plain_one_exceeds_the_limit():
+    plain = _plrScheduler(2, pgr=1, numSubIterK=4)
+    assert plain.unroll_factor == 6 and plain.tile_peaks["B"] == 3 * 2
+
+
+def test_a_lookahead_that_needs_more_than_the_unroll_limit_is_an_unschedulable_kernel(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "MAX_UNROLL", 3)
+    with pytest.raises(UnschedulableKernelError, match="main loop needs"):
+        _plrScheduler(1, pgr=3, numSubIterK=4)

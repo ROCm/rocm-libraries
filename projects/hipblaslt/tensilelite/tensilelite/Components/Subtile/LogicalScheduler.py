@@ -731,7 +731,8 @@ class SchedulerConfig:
     def _assertDirectToVgprSupported(self, data_multi_du: bool):
         """Reject the schedule shapes direct-to-VGPR A has not been built for."""
         assert self.dtvTensors == ('A',), f"dtvTensors only supports A, got {self.dtvTensors}"
-        assert self.pgr in (1, 2, 3) and self.plr == 1, "direct-to-vgpr A requires pgr=1, 2 or 3 and plr=1"
+        assert self.pgr in (1, 2, 3) and self.plr in (1, 2, 3), \
+            "direct-to-vgpr A requires pgr=1, 2 or 3 and plr=1, 2 or 3"
         assert self.numPartitions == 1, "direct-to-vgpr A requires a single compute partition"
         assert not data_multi_du and not self.dualPeriodScale, \
             "direct-to-vgpr A requires a single DepthU and single-period scales"
@@ -1422,6 +1423,7 @@ class LogicalScheduler:
         # the main loop's A registers and every path that runs into the tail.
         self._dtvMainARegisters = frozenset()
         self._dtvTailEntryPaths = []
+        self._dtvTilesPerSet = {}
         # id of each main-loop LR/GR instruction -> (label, kind, tensor,
         # mtIteration, tiles) of its placement, for checkMainLoopLdsOverwrites.
         self._mainLoopOrigins = {}
@@ -2432,11 +2434,11 @@ class LogicalScheduler:
 
         # Multi-set tensors need loop unrolling until their operand set
         # assignment repeats across iterations.
-        unroll_factor = 1
-        for tensor in self.tensors:
-            sets = num_sets_for[tensor]
-            unroll_factor = math.lcm(unroll_factor,
-                                     sets // math.gcd(num_k_groups[tensor], sets))
+        unroll_factor = self._unroll_for_sets(num_sets_for, num_k_groups)
+        padded_sets = self._dtv_closing_sets(num_sets_for, num_k_groups) if unroll_factor > MAX_UNROLL else {}
+        if padded_sets:
+            num_sets_for.update(padded_sets)
+            unroll_factor = self._unroll_for_sets(num_sets_for, num_k_groups)
 
         if self._span_ngll_merge_enabled():
             # A merging tensor holds sets [0, nkg) for one unroll iteration and
@@ -2464,7 +2466,7 @@ class LogicalScheduler:
         # registers, so a direct-to-VGPR tensor holds one set per K chunk for each of
         # the pgr + 1 iterations in flight.  The unroll factor above already closes
         # that period: (pgr + 1) * nkg sets repeat every pgr + 1 iterations.
-        for t in cfg.dtvTensors:
+        for t in (*cfg.dtvTensors, *padded_sets):
             num_sets[t] = num_sets_for[t]
 
         # When partitions share LOCAL vgpr positions (B2 register-saving path),
@@ -2558,10 +2560,45 @@ class LogicalScheduler:
 
         self.tile_peaks = {t: (1 if pgr0 else num_sets[t]) * max_groups[t]
                            for t in self.tensors}
+        # The tiles of one operand set, the stride of a tile id (_tile_id) and of the tail's own sets.
+        self._dtvTilesPerSet = {t: max_groups[t] for t in cfg.dtvTensors}
         self.compact_b_overlay = False
         self.unroll_factor = unroll_factor
         self.needs_unrolling = unroll_factor > 1
 
+
+    @staticmethod
+    def _unroll_for_sets(num_sets, num_k_groups) -> int:
+        """Loop copies until every tensor's operand set assignment repeats."""
+        unroll_factor = 1
+        for tensor, sets in num_sets.items():
+            unroll_factor = math.lcm(unroll_factor, sets // math.gcd(num_k_groups[tensor], sets))
+        return unroll_factor
+
+    def _dtv_closing_sets(self, num_sets, num_k_groups) -> dict:
+        """Larger operand rings for the tensors beside a direct-to-VGPR one when theirs would need too many loop copies.
+
+        A repeats every pgr + 1 DepthUs, so a ring that divides the chunks of those DepthUs adds no copies of its
+        own, where one that does not (3 sets over 4 chunks) multiplies them.  One more set is the price, paid only
+        when the plain ring would take the kernel past MAX_UNROLL.  Returns {} when that does not bring the loop
+        within it.
+        """
+        cfg = self.config
+        if not cfg.dtvTensors:
+            return {}
+        padded = {}
+        for tensor, sets in num_sets.items():
+            if tensor in cfg.dtvTensors or sets < 3 or tensor in cfg.doubleBufferTensors:
+                continue
+            period = num_k_groups[tensor] * (cfg.pgr + 1)
+            if period % sets == 0:
+                continue
+            if period % (sets + 1) != 0:
+                return {}
+            padded[tensor] = sets + 1
+        if self._unroll_for_sets({**num_sets, **padded}, num_k_groups) > MAX_UNROLL:
+            return {}
+        return padded
 
     # ── Place GRs ─────────────────────────────────────────
 
@@ -5299,7 +5336,7 @@ class LogicalScheduler:
         dtv_grs = []
         # A K tail is a whole number of matrix-instruction K windows below DepthU (the gate requires it), so the
         # last window never holds valid K: with a direct-to-VGPR tensor it is neither loaded nor run.
-        tailWindows = numK - 1 if cfg.dtvTensors else numK
+        tailWindows = self._tailWindows() if cfg.dtvTensors else numK
         for gr in self._make_gr_all_tensors(0, all_tiles):
             if gr.tensor in cfg.dtvTensors:
                 dtv_grs.append(gr)
@@ -9758,9 +9795,13 @@ class LogicalScheduler:
         _, flat_peaks = self._compute_flat_tail_tile_state()
         tail_total = _total_for(flat_peaks)
         if cfg.dtvTensors and cfg.hasTailLoop:
-            # The tail keeps the main loop's A tiles allocated (_realloc_tail_tiles_flat).
-            tail_total += self.tile_peaks.get('A', 0) * _tile_vgpr_count(tileInfoA, cfg.lrA)
+            # The tail keeps the main loop's A tiles allocated and adds the own windows' (_realloc_tail_tiles_flat).
+            tail_total += (self.tile_peaks.get('A', 0) + self._tailOwnTileCount()) \
+                * _tile_vgpr_count(tileInfoA, cfg.lrA)
         totals = [mainloop_total, tail_total]
+        if cfg.dtvTensors and cfg.hasTailLoop:
+            # The own tiles are taken at tail entry, before the main loop's other tiles are freed.
+            totals.append(mainloop_total + self._tailOwnTileCount() * _tile_vgpr_count(tileInfoA, cfg.lrA))
         if cfg.tailOwnTiles:
             # The four-deep tail reallocates at entry like the tail loop does,
             # so it is another body in the max rather than a term added to the
@@ -9913,11 +9954,42 @@ class LogicalScheduler:
         """The tile map of K window `window` of a direct-to-VGPR tensor in the tail.
 
         The tail loads the window into the main loop's tiles of DepthU 0, which are not
-        reallocated: a tail that took its own tiles would cost a register set more.
-        flat_map names the groups of the tensor the partition holds.
+        reallocated, unless the window owns tiles (_tailWindowOwnsTiles): a window of its own
+        costs a register set more.  flat_map names the groups of the tensor the partition holds.
         """
         operand = self._dtv_operand_tiles[(tensor, 0, window)]
-        return {group: operand[group] for group in flat_map}
+        if not self._tailWindowOwnsTiles(window):
+            return {group: operand[group] for group in flat_map}
+        stride = self._dtvTilesPerSet[tensor]
+        first = self.tile_peaks[tensor] + self._tailOwnWindowIndex(window) * stride
+        return {group: first + operand[group] % stride for group in flat_map}
+
+    def _tailWindows(self) -> int:
+        """K windows the tail loads and runs: the last one never holds valid K (a swizzled K is a whole window)."""
+        return self.config.numSubIterK - 1
+
+    def _tailWindowOwnsTiles(self, window: int) -> bool:
+        """Whether the tail's load of a window must go to registers no main-loop body reads.
+
+        The tail runs behind every exit of the main loop, and an exit can end on the body whose
+        DepthU holds the window's main-loop set, which that body reads window by window.  The load
+        then follows the set's last read by the MFMAs of the windows after it, and fewer than
+        DTV_MIN_MFMA_GAP of them breaks the guard (_checkDtvTail).
+        """
+        cfg = self.config
+        mfmasAfterLastRead = (cfg.numSubIterK - 1 - window) * cfg.numMFMATilesM * cfg.numMFMATilesN
+        return bool(cfg.dtvTensors) and mfmasAfterLastRead < DTV_MIN_MFMA_GAP
+
+    def _tailOwnWindowIndex(self, window: int) -> int:
+        """Position of a window among the windows that own tail tiles."""
+        return sum(1 for w in range(window) if self._tailWindowOwnsTiles(w))
+
+    def _tailOwnTileCount(self) -> int:
+        """Direct-to-VGPR tiles the tail allocates beyond the main loop's, one set per own window."""
+        if not self.config.dtvTensors or not self.config.hasTailLoop:
+            return 0
+        owning = sum(1 for w in range(self._tailWindows()) if self._tailWindowOwnsTiles(w))
+        return owning * self._dtvTilesPerSet['A']
 
     def _release_unused_tail_tiles(self, writer):
         """Return tile slots dead for the tail loop to the vgpr pool.
@@ -9967,9 +10039,15 @@ class LogicalScheduler:
             target.extend(new_tiles)
 
         # A direct-to-VGPR tensor keeps its main-loop tiles: the tail loads into them once their
-        # last readers are DTV_MIN_MFMA_GAP MFMAs behind (_checkDtvTail).
+        # last readers are DTV_MIN_MFMA_GAP MFMAs behind (_checkDtvTail), and into tiles of its
+        # own for the windows where they are not (_tailWindowOwnsTiles).
         keepsA = bool(cfg.dtvTensors)
-        if not keepsA:
+        if keepsA:
+            # Taken while the main loop's B and scale tiles are still held: a register one of them frees
+            # is read by the last MFMAs, which is the reuse the own tiles exist to avoid.
+            self.vgprTilesA.extend(
+                _alloc_tiles(self._tailOwnTileCount(), _tile_vgpr_count(info['tileInfoA'], cfg.lrA)))
+        else:
             _dealloc_all(self.vgprTilesA)
         _dealloc_all(self.vgprTilesB)
         _dealloc_all(self.vgprTilesSA)

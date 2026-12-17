@@ -19,17 +19,16 @@
 #   DepthU 512, StreamK 3:      MT64x32, PGR1 and PGR2 (static-grid StreamK with a split K, fixup and K tails)
 #   DepthU 256 (new tiles):     odd MIWaveTile[0] (3), one wave (MT32x32) and MIWaveTile[0] 1, PGR1 to PGR3 where they fit
 # Requested coverage that is ABSENT, and why (the others are refused at kernel generation with their reason; see the DTVA
-# M6 tables). AssertSummationElementMultiple is capped at 256, so every DepthU >= 512 kernel runs a K tail, and the tail reuses
-# the main A tiles with a guard that needs >= 4 MFMAs between a tile's last read and its tail load:
-#   - MT16x16 (MIWT 1x1), MT16x32 (1x2), MT32x16 (2x1 and 1x1 on 2 waves), MT32x32 as MIWT 1x2 on 2 waves and MT64x16 are dropped
-#     at DepthU 512 and 1024 by that guard (2 or 3 MFMAs per window), and at DepthU 256 by the main-loop or tail reuse gap.
+# M6/M7a tables). AssertSummationElementMultiple is capped at 256, so every DepthU >= 512 kernel runs a K tail. The tail loads
+# into the main A tiles when at least 4 MFMAs follow the window's last read and into tiles of its own otherwise, so the
+# one-tile-per-wave tiles build at DepthU 512/1024; they are in subtile_mxfp8_swizzlea_dtva_smalltile.yaml.
 #   - MT32x32 at DepthU 512 is covered only as MIWT 2x2 on one wave.
 #   - DepthU 1024 is covered only for MT32x64 and MT64x64 (MIWT 1x4) with PGR1: MT64x32, MT128x32 and PGR2/PGR3 need more
 #     than the register file (operand registers = (PGR + 1) * 8 windows * MIWaveTile[0] * 8) or more than 63 loads in flight.
 #   - PGR3 at DepthU 512 is covered only for MT64x64 (MIWT 1x4); MIWaveTile[0] 3 and 5 with PGR3 do not fit at DepthU 512.
 # Covered at DepthU 256 here: MT48x32 and MT96x32 (MIWT 3x2, 1 and 2 waves), MT32x32 (2x2, 1 wave) and MT32x64 (1x4, 2 waves),
-# PGR1 to PGR3. MT16x16, MT16x32, MT32x16 and MT64x16 build at no DepthU and PGR (reuse gap below 4 MFMAs), so they are in no
-# DirectToVgprA YAML. MT64x32, MT128x32 and MT128x64 at DepthU 256 are in subtile_mxfp8_swizzlea_dtva*.yaml.
+# PGR1 to PGR3. MT16x16, MT16x32, MT32x16 and MT64x16 drop at DepthU 256 (main-loop A reuse gap of one body, 2 to 4 MFMAs), so they
+# are in no DepthU 256 file. MT64x32, MT128x32 and MT128x64 at DepthU 256 are in subtile_mxfp8_swizzlea_dtva*.yaml.
 # K covers a single K window (a tail only), whole DepthUs up to 9 (DepthU 512) or 5 (1024) so that PGR3 (4 loop copies) reaches every
 # preloop skip and loop exit, K tails of 1 to DepthU/128 - 1 windows, M edges (M a multiple of 16 only), N tails and batch 2 and 3.
 # The A waits are counted on the final instruction stream. BoundsCheck: 1 (NaN poison) and RandomNarrow data (DataInitType 16)

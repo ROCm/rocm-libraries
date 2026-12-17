@@ -99,14 +99,16 @@ def test_stop_on_overflowed_resources(errorTolerant, exc):
         kw.stopOnOverflowedResources({})
 
 
-@pytest.mark.parametrize("subtile, dtva, exits", [
-    (True, True, True),
-    (True, False, False),
-    (False, True, False),
-    (False, False, False),
+@pytest.mark.parametrize("subtile, dtva, plr, exits", [
+    (True, True, 1, True),
+    (True, True, 2, False),  # The deeper local-read schedules drop like any other kernel of that schedule.
+    (True, False, 1, False),
+    (False, True, 1, False),
+    (False, False, 1, False),
 ])
-def test_only_a_subtile_direct_to_vgpr_a_kernel_exits(subtile, dtva, exits):
-    assert dtvaExitsOnRegisterOverflow({"UseSubtileImpl": subtile, "DirectToVgprA": dtva}) is exits
+def test_only_a_subtile_direct_to_vgpr_a_kernel_exits(subtile, dtva, plr, exits):
+    kernel = {"UseSubtileImpl": subtile, "DirectToVgprA": dtva, "PrefetchLocalRead": plr}
+    assert dtvaExitsOnRegisterOverflow(kernel) is exits
 
 
 # A library build runs the failed kernel's result through removeInvalidSolutionsAndKernels.

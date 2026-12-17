@@ -1250,10 +1250,10 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
 
     Only the subset the emitters implement is accepted: pre-shuffled MXFP8 A on gfx950, TN, MI 16x16x128,
     DepthU 256, 512 or 1024 as a single DepthU per K iteration, PrefetchGlobalRead of 1, 2 or 3, PrefetchLocalRead
-    of 1, any MIWaveTile[0] with a power-of-two number of M waves and none along N, a K tail of whole
-    128-K windows, and static-grid StreamK or persistent data-parallel kernels (which resolve GlobalSplitU
-    to 0 themselves), but no LocalSplitU, GlobalSplitU, dynamic or hybrid work assignment. B and the
-    scales never load directly into VGPRs. Everything else is refused with its own reason rather than
+    of 1, 2 or 3 (A has no local reads, so it only deepens B and the scales), any MIWaveTile[0] with a
+    power-of-two number of M waves and none along N, a K tail of whole 128-K windows, and static-grid
+    StreamK or persistent data-parallel kernels (which resolve GlobalSplitU to 0 themselves), but no
+    LocalSplitU, GlobalSplitU, dynamic or hybrid work assignment. B and the scales never load directly into VGPRs. Everything else is refused with its own reason rather than
     accepted and ignored.
 
     The number of partitions is chosen by the kernel writer from the register budget, so it cannot be
@@ -1285,8 +1285,8 @@ def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
         return "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration (no multi-DU)"
     if state["PrefetchGlobalRead"] not in (1, 2, 3):
         return "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1, 2 or 3"
-    if state["PrefetchLocalRead"] != 1:
-        return "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1"
+    if state["PrefetchLocalRead"] not in (1, 2, 3):
+        return "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1, 2 or 3"
     if dualPeriodMXFP8:
         return "UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule"
     if _prefetchAcrossPersistentEnabled(state):
