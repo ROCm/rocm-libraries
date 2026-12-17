@@ -527,6 +527,33 @@ def build_flash_attn_func_module_primary(
         ctx.init_lds_view(SharedStorage)
         ctx.init_thread_mapping()
         ctx.init_block_mapping()
+        # Schedule heavy bottom causal Q-tiles first across all batches so CUs
+        # overlap long causal tiles early and finish with short top tiles in the tail.
+        if const_expr(
+            traits.CAUSAL
+            and traits.HEAD_DIM == 128
+            and traits.DTYPE_STR != "f32"
+            and not traits.PACK_GQA
+            and not traits.SPLIT_KV
+            and not traits.VARLEN
+            and not traits.PAGED
+            and not has_dropout
+            and not bias_kstrided
+        ):
+            _num_q_i32 = fx.Int32(ctx.num_q_tiles)
+            _nhq_i32 = (
+                ctx.num_heads_q_i32
+                if ctx.runtime_heads
+                else fx.Int32(traits.NUM_HEADS_Q)
+            )
+            _batch_i32 = fx.Int32(gpu.grid_dim.x) // (_num_q_i32 * _nhq_i32)
+            _bqt_i32 = fx.Int32(ctx.batch_q_tile_id)
+            _qt_fwd = fx.Index(_bqt_i32 // _batch_i32)
+            ctx.batch_idx = fx.Index(_bqt_i32 % _batch_i32)
+            ctx.q_tile_idx = (ctx.num_q_tiles - fx.Index(1)) - _qt_fwd
+            ctx.q_start = ctx.q_tile_idx * traits.BLOCK_M
+            ctx.pos_first = ctx.q_start
+            ctx.pos_end = ctx.q_start + traits.BLOCK_M
         # Packed sequences (modification 34) on the prefill builds; a split or packed-GQA
         # (decode) build reads no row offsets.
         ctx.init_sequence_lengths(
