@@ -201,6 +201,14 @@ const char* rocsparse_get_status_description(rocsparse_status status);
  *  \p rocsparse_set_stream specifies the stream to be used by the rocSPARSE library
  *  context and all subsequent function calls.
  *
+ *  \note
+ *  This routine does not synchronize the previous stream. Because operations using
+ *  the same \p handle can share device workspace, the caller must ensure that work
+ *  submitted with \p handle on the previous stream finishes before work using it
+ *  on the new stream begins. Use \p hipStreamSynchronize on the previous stream
+ *  or establish a HIP event dependency. Use separate handles for concurrent work
+ *  on different streams.
+ *
  *  @param[inout]
  *  handle  the handle to the rocSPARSE library context.
  *  @param[in]
