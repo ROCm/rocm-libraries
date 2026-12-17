@@ -75,4 +75,102 @@ struct moe_y_fanout
     }
 };
 
+// ---------------------------------------------------------------------------------------------
+// The all-gather of y that also forms the post-expert norm's scale of every route
+
+/// XgpuAllGatherPhase of y (bf16 sentinel codec) for rows of one tile, kN = 8 * kLanes * world:
+/// the workgroup that gathers a route's row holds all of it, lane t the elements
+/// 8 * (t + kLanes * q) of rank q, which are the elements thread t of
+/// MoeCombinePhase<..., kN, ..., kLanes> holds as its chunk q. So the item also forms the route's
+/// scale of the post-expert InputScaledRMSNorm,
+///   scale[route] = rsqrt(mean(bf16(y * (1 + w_norm))^2) + eps),
+/// in MoeCombinePhase's order of the sum (a thread's chunks in order, the wave, the waves in
+/// order), and MoeCombineTilesPhase needs no pass over the whole row.
+template <index_t kN_, index_t kNumWarps_, index_t kMaxWorld_ = 8, index_t kBuffers_ = 2>
+struct MoeGatherYScalePhase
+    : XgpuAllGatherPhase<xgpu_sentinel_codec<bf16_t>, kNumWarps_, kMaxWorld_, kBuffers_>
+{
+    using Gather =
+        XgpuAllGatherPhase<xgpu_sentinel_codec<bf16_t>, kNumWarps_, kMaxWorld_, kBuffers_>;
+    using Gather::kLanes;
+    using Gather::kTileBytes;
+    static constexpr index_t kN = kN_;
+
+    struct Args : Gather::Args
+    {
+        const bf16_t* norm_w; ///< [kN] post_expert_norm weight
+        float* scale;         ///< [rows]
+        float eps;            ///< post_norm_eps (1e-8)
+    };
+
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
+    {
+        return kNumWarps_ * sizeof(float);
+    }
+
+    CK_TILE_HOST static bool IsSupportedArgument(const Args& a)
+    {
+        return Gather::IsSupportedArgument(a) && a.shard_bytes == kTileBytes &&
+               static_cast<long_index_t>(a.x.world) * a.shard_bytes == 2 * kN &&
+               a.out_rank_stride == a.shard_bytes && a.norm_w != nullptr && a.scale != nullptr;
+    }
+
+    template <typename Token>
+    CK_TILE_DEVICE static void
+    Run(const Args& a, index_t work, void* smem, const Token& token, const megakernel_context& ctx)
+    {
+        ignore             = token;
+        const uint32_t seq = a.x.seq(ctx.epoch);
+        const device_mem m{a.x};
+        const index_t row  = work; // one tile per row
+        const index_t lane = get_thread_id();
+        const index_t c    = lane * Gather::kData;
+        float ss           = 0;
+        xgpu_sys::wait_stores();
+        if(lane < kLanes)
+        {
+            Gather::PushPacket(a, m, seq, row, c);
+            char* out = static_cast<char*>(a.out);
+            const bool ok =
+                Gather::GatherPacket(a, m, seq, row, c, [&](index_t q, const xgpu_vec& d) {
+                    *c_style_pointer_cast<int32x4_t*>(out + Gather::OutOffset(a, q, row, c)) =
+                        bit_cast<int32x4_t>(d);
+                    const bf16x8_t wn =
+                        *c_style_pointer_cast<const bf16x8_t*>(a.norm_w + 8 * (lane + q * kLanes));
+                    const bf16x8_t y = bit_cast<bf16x8_t>(d);
+                    static_for<0, 8, 1>{}([&](auto i) {
+                        const float w1 = type_convert<float>(wn[i.value]) + 1.0f;
+                        const float x  = moe_mx::bf16_round(type_convert<float>(y[i.value]) * w1);
+                        ss += x * x;
+                    });
+                });
+            if(!ok)
+                xgpu_sys::timeout();
+        }
+        for(index_t o = 16; o > 0; o /= 2)
+            ss += __shfl_xor(ss, o);
+        float* red = static_cast<float*>(smem);
+        if(lane % 32 == 0 && lane < kLanes)
+            red[lane / 32] = ss;
+        __syncthreads();
+        if(lane == 0)
+        {
+            float t = 0;
+            static_for<0, kNumWarps_, 1>{}([&](auto wv) { t += red[wv.value]; });
+            a.scale[row] = rsqrtf(t / kN + a.eps);
+        }
+        // The next item's smem writes wait at the megakernel's per-item barrier.
+    }
+
+    private:
+    struct device_mem : xgpu_device_mem<kMaxWorld_>
+    {
+        template <typename V>
+        CK_TILE_DEVICE static V load_input(const char* p)
+        {
+            return bit_cast<V>(*c_style_pointer_cast<const int32x4_t*>(p));
+        }
+    };
+};
+
 } // namespace ck_tile

@@ -888,4 +888,117 @@ struct MoeCombinePhase
     }
 };
 
+/// MoeCombinePhase in column tiles, for routes whose norm scale is known before the stage starts:
+/// scale[route] = rsqrt(mean(v^2) + eps), formed where y is gathered (MoeGatherYScalePhase). A
+/// work item owns kN / kTiles columns of one row, so a row is spread over kTiles workgroups and
+/// each reads its columns of y once. Every element's sum runs over the row's slots in order with
+/// MoeCombinePhase's rounding points, so acc is the same.
+///
+/// @tparam OutType_ bf16_t or float
+/// @tparam kN_     row width (4096); kN / kTiles_ % (8 * kBlockSize_) == 0
+template <typename OutType_   = bf16_t,
+          index_t kN_         = 4096,
+          index_t kMaxTopK_   = 8,
+          index_t kBlockSize_ = 256,
+          index_t kTiles_     = 4>
+struct MoeCombineTilesPhase
+{
+    using OutType                     = OutType_;
+    static constexpr index_t kN       = kN_;
+    static constexpr index_t kMaxTopK = kMaxTopK_;
+    static constexpr index_t kThreads = kBlockSize_; // threads on the device (wave32)
+    static constexpr index_t kWaves   = kThreads / 32;
+    /// Megakernel contract: waves * get_warp_size() of the compile pass. Device code uses
+    /// kThreads.
+    static constexpr index_t kBlockSize = kWaves * get_warp_size();
+    static constexpr index_t kTiles     = kTiles_;
+    static constexpr index_t kTileCols  = kN / kTiles;
+    static constexpr index_t kChunks    = kTileCols / (8 * kThreads); // 8 bf16 per chunk
+    static_assert(kN % kTiles == 0 && kTileCols % (8 * kThreads) == 0);
+    static_assert(std::is_same_v<OutType, bf16_t> || std::is_same_v<OutType, float>);
+
+    struct Args
+    {
+        moe_route_table route;
+        const bf16_t* y;      ///< [M * top_k, kN] by route
+        const bf16_t* norm_w; ///< [kN] post_expert_norm weight
+        const float* scale;   ///< [M * top_k] by route: rsqrt(mean(v^2) + eps)
+        OutType* out;         ///< [M, kN]
+    };
+
+    static constexpr index_t kSlotRows = 1;
+    using barrier_pipeline             = void;
+
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize() { return 0; }
+    CK_TILE_HOST_DEVICE static index_t NumWork(const Args& a) { return a.route.M * kTiles; }
+    CK_TILE_HOST_DEVICE static index_t NumSlots(const Args& a) { return a.route.M; }
+    CK_TILE_HOST_DEVICE static index_t ItemsPerSlot(const Args&, index_t) { return kTiles; }
+    CK_TILE_DEVICE static index_t SlotOf(const Args&, index_t work) { return work / kTiles; }
+    CK_TILE_DEVICE static tuple<index_t, index_t> RowRange(const Args&, index_t work)
+    {
+        const index_t r = work / kTiles;
+        return make_tuple(r, r + 1);
+    }
+    CK_TILE_HOST static bool IsSupportedArgument(const Args& a)
+    {
+        return a.route.top_k > 0 && a.route.top_k <= kMaxTopK && a.scale != nullptr;
+    }
+
+    CK_TILE_DEVICE static void Load(const bf16_t* src, index_t c, float (&v)[8])
+    {
+        const bf16x8_t raw = *c_style_pointer_cast<const bf16x8_t*>(src + 8 * c);
+        static_for<0, 8, 1>{}([&](auto i) { v[i.value] = type_convert<float>(raw[i.value]); });
+    }
+
+    template <typename Token>
+    CK_TILE_DEVICE static void Run(const Args& a, index_t work, void* smem, const Token&)
+    {
+        ignore              = smem;
+        const index_t top_k = a.route.top_k;
+        const index_t row   = work / kTiles;
+        const index_t col0  = (work % kTiles) * kTileCols;
+        const index_t tid   = static_cast<index_t>(threadIdx.x);
+
+        float w1[kChunks][8]; // 1 + norm weight
+        static_for<0, kChunks, 1>{}([&](auto c) {
+            Load(a.norm_w + col0, tid + c * kThreads, w1[c]);
+            static_for<0, 8, 1>{}([&](auto i) { w1[c][i] += 1.0f; });
+        });
+
+        float acc[kChunks][8] = {};
+        static_for<0, kMaxTopK, 1>{}([&](auto s) {
+            const long_index_t r = static_cast<long_index_t>(row) * top_k + s;
+            if(s < top_k && a.route.topk_ids[r] >= 0 && a.route.topk_ids[r] < a.route.num_experts)
+            {
+                const float wt    = a.route.topk_weights[r];
+                const float scale = a.scale[r];
+                static_for<0, kChunks, 1>{}([&](auto c) {
+                    float v[8];
+                    Load(a.y + r * kN + col0, tid + c * kThreads, v);
+                    static_for<0, 8, 1>{}([&](auto i) {
+                        const float x = moe_mx::bf16_round(v[i] * w1[c][i]);
+                        acc[c][i] += wt * moe_mx::bf16_round(x * scale);
+                    });
+                });
+            }
+        });
+
+        static_for<0, kChunks, 1>{}([&](auto c) {
+            OutType* dst =
+                a.out + static_cast<long_index_t>(row) * kN + col0 + 8 * (tid + c * kThreads);
+            if constexpr(std::is_same_v<OutType, float>)
+            {
+                static_for<0, 8, 1>{}([&](auto i) { dst[i] = acc[c][i]; });
+            }
+            else
+            {
+                bf16x8_t pk;
+                static_for<0, 8, 1>{}(
+                    [&](auto i) { pk[i.value] = float_to_bf16<moe_mx::kRounding>(acc[c][i]); });
+                *c_style_pointer_cast<bf16x8_t*>(dst) = pk;
+            }
+        });
+    }
+};
+
 } // namespace ck_tile

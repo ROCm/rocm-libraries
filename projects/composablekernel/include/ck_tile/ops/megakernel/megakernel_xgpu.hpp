@@ -902,13 +902,17 @@ struct XgpuAllReducePhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffe
 /// shard_bytes, out_row_stride = world * shard_bytes gives [rows, world * shard] (N-sharded GEMM
 /// outputs); out_rank_stride = rows * shard_bytes gives rank-major blocks.
 /// Codec: xgpu_sentinel_codec<bf16_t | float> for activations (full bandwidth; -0 arrives as +0),
-/// xgpu_ll_codec for raw bytes (fp8 / fp4 data, e8m0 scales; bit exact, half bandwidth).
+/// xgpu_ll_codec for raw bytes (fp8 / fp4 data, e8m0 scales; bit exact, half bandwidth),
+/// xgpu_ll_tag_codec for raw bytes that come with one tag byte per kTagSpan data bytes (MXFP8
+/// data and its e8m0 scales): the push reads the tag of its packet's block from tag_in, the
+/// gather stores it to tag_out, and the tags need no all-gather of their own.
 /// Work item = (row, tile of kTileBytes shard bytes), one packet per lane.
 template <typename Codec_,
           index_t kNumWarps_,
           index_t kMaxWorld_ = 8,
           index_t kBuffers_  = 2,
-          xgpu_part kPart_   = xgpu_part::kFused>
+          xgpu_part kPart_   = xgpu_part::kFused,
+          index_t kTagSpan_  = 32>
 struct XgpuAllGatherPhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffers_>
 {
     using Base    = impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffers_>;
@@ -924,9 +928,12 @@ struct XgpuAllGatherPhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffe
     static constexpr index_t kData      = Codec::kDataBytes; ///< data bytes per packet
     static constexpr index_t kExpand    = 16 / kData;        ///< exchange bytes per data byte
     static constexpr index_t kTileBytes = kLanes * kData;
+    static constexpr index_t kTagSpan   = kTagSpan_;
+    static constexpr bool kHasTag       = std::is_same_v<Codec, xgpu_ll_tag_codec>;
     static constexpr uint32_t kFillWord = Codec::kFillWord;
+    static_assert(kTagSpan % kData == 0, "a tag belongs to whole packets");
 
-    struct Args
+    struct GatherArgs
     {
         Exchange x;
         const void* in;      ///< this rank's shard [rows, in_stride bytes]
@@ -937,6 +944,14 @@ struct XgpuAllGatherPhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffe
         long_index_t out_row_stride;  ///< bytes
         long_index_t out_rank_stride; ///< bytes
     };
+    /// xgpu_ll_tag_codec: the tags of this rank's shard, and where the gathered tags go.
+    struct TagArgs : GatherArgs
+    {
+        const uint8_t* tag_in; ///< [rows, tag_in_stride]: one tag per kTagSpan shard bytes
+        index_t tag_in_stride; ///< bytes
+        uint8_t* tag_out;      ///< the tag of out's byte o goes to tag_out[o / kTagSpan]
+    };
+    using Args = std::conditional_t<kHasTag, TagArgs, GatherArgs>;
 
     CK_TILE_HOST_DEVICE static index_t TilesPerRow(const Args& a)
     {
@@ -966,6 +981,13 @@ struct XgpuAllGatherPhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffe
 
     CK_TILE_HOST static bool IsSupportedArgument(const Args& a)
     {
+        if constexpr(kHasTag)
+        {
+            if(a.tag_in == nullptr || a.tag_out == nullptr || a.shard_bytes % kTagSpan != 0 ||
+               a.tag_in_stride < a.shard_bytes / kTagSpan || a.out_row_stride % kTagSpan != 0 ||
+               a.out_rank_stride % kTagSpan != 0)
+                return false;
+        }
         return a.rows > 0 && a.shard_bytes > 0 && a.shard_bytes % kData == 0 &&
                a.in_stride % kData == 0 && a.in_stride >= a.shard_bytes && a.in != nullptr &&
                a.out != nullptr && reinterpret_cast<uintptr_t>(a.in) % kData == 0 &&
@@ -1000,6 +1022,8 @@ struct XgpuAllGatherPhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffe
             const uint32x2_t h = m.template load_input<uint32x2_t>(src);
             d                  = xgpu_vec{{h[0], h[1], 0u, 0u}};
         }
+        if constexpr(kHasTag) // the tag of the packet's block rides in the packet
+            d.w[2] = a.tag_in[static_cast<long_index_t>(row) * a.tag_in_stride + c / kTagSpan];
         Packets::push(
             m, a.x.world, Base::SlotBase(a.x, seq, a.x.rank) + CellOffset(a, row, c), d, seq);
     }
@@ -1056,6 +1080,12 @@ struct XgpuAllGatherPhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffe
                         *c_style_pointer_cast<int32x4_t*>(dst) = bit_cast<int32x4_t>(d);
                     else
                         *c_style_pointer_cast<uint32x2_t*>(dst) = uint32x2_t{d.w[0], d.w[1]};
+                    if constexpr(kHasTag) // one tag per kTagSpan bytes: the block's first packet
+                    {
+                        if(c % kTagSpan == 0)
+                            a.tag_out[OutOffset(a, q, row, c) / kTagSpan] =
+                                static_cast<uint8_t>(d.w[2]);
+                    }
                 });
                 if(!ok)
                     xgpu_sys::timeout();

@@ -34,14 +34,16 @@ namespace ck_tile {
 /// (Not implemented, by design: fp32 atomics into a zeroed Y. That drops the partial buffer and
 /// the ticket, but the result depends on arrival order and the epilogue cannot run on the sum.)
 ///
-/// Data path: a lane copies its own 16-byte pieces of W and X (straight in WMMA operand order)
-/// into a per-wave LDS ring with global_load_async_to_lds_b128, then reads them back with
-/// ds_load_b128. Only the lane that wrote a piece reads it, so the ring needs no barrier, only
-/// the wave's own ASYNCcnt. The ring keeps kStages windows of W in flight per wave without
-/// holding VGPRs (8 waves x kStages x kNTiles x 2 KB per workgroup). The async loads are inline
-/// asm and every stage issues a fixed number of them (stages past the wave's last window re-load
-/// a valid window into an unread slot), so the waits are exact compile-time s_wait_asynccnt
-/// values; with the builtin + asyncmark the compiler drained the counter to 0 in the loop.
+/// Data path: a wave brings the W window of a stage (kNRows rows x 128 bytes) into its LDS ring
+/// with one TENSOR_LOAD_TO_LDS (the tensor data mover; rows padded by kTdmPad bytes in LDS so
+/// the lanes of a read spread over the banks), and each lane copies its own 16-byte pieces of X
+/// (straight in WMMA operand order) with global_load_async_to_lds_b128. The lanes then read
+/// their WMMA operands back with ds_load_b128. Only the wave that loaded a slot reads it, so the
+/// ring needs no barrier, only the wave's own TENSORcnt and ASYNCcnt. The ring keeps kStages
+/// windows of W in flight per wave without holding VGPRs. Every stage issues a fixed number of
+/// loads (stages past the wave's last window re-load a valid window into an unread slot), so the
+/// waits are exact compile-time s_wait_tensorcnt / s_wait_asynccnt values; the X loads are inline
+/// asm (with the builtin + asyncmark the compiler drained the counter to 0 in the loop).
 ///
 /// Cross-phase prefetch (kPrefetch): W does not depend on activations, so Prefetch() issues the
 /// first kStages windows of W of a work item into the ring and, optionally, L2 prefetches
@@ -214,10 +216,15 @@ struct SmallMGemmPhase
     static constexpr index_t kNRows    = kNTiles * small_m::kTileRows;
     static constexpr index_t kSlotRows = kNRows;
 
-    static constexpr index_t kPiecesW    = kNTiles * small_m::kChunks;
-    static constexpr index_t kPiecesX    = kMTiles * small_m::kChunks;
-    static constexpr index_t kPieces     = kPiecesW + kPiecesX;
-    static constexpr index_t kStageBytes = kPieces * small_m::kPieceBytes;
+    static constexpr index_t kPiecesW = kNTiles * small_m::kChunks;
+    static constexpr index_t kPiecesX = kMTiles * small_m::kChunks;
+    static constexpr index_t kPieces  = kPiecesW + kPiecesX;
+    // Ring slot: the W window as kNRows padded rows (TDM), then the X pieces of every lane.
+    static constexpr index_t kWRowBytes  = small_m::kWindowK * 2; // one window of a bf16 row
+    static constexpr index_t kTdmPad     = 16;
+    static constexpr index_t kWRowPitch  = kWRowBytes + kTdmPad;
+    static constexpr index_t kWTileBytes = kNRows * kWRowPitch;
+    static constexpr index_t kStageBytes = kWTileBytes + kPiecesX * small_m::kPieceBytes;
     static constexpr index_t kRingBytes  = kWaves * kStages * kStageBytes;
     // Wave partials for the in-workgroup reduction, padded against bank conflicts; aliases the
     // ring (a barrier separates the two).
@@ -334,12 +341,11 @@ struct SmallMGemmPhase
         return p.w0 + p.wave + i * kWaves;
     }
 
-    /// LDS address of this lane's 16 bytes of piece 0 of ring slot 0; piece q of slot s is at
-    /// + s * kStageBytes + q * kPieceBytes.
+    /// LDS address of this wave's ring; slot s is at + s * kStageBytes: W rows from 0, this lane's
+    /// 16 bytes of X piece q at kWTileBytes + q * kPieceBytes + 16 * lane.
     CK_TILE_DEVICE static CK_TILE_LDS_ADDR char* LaneRing(void* smem, const ItemPos& p)
     {
-        return reinterpret_cast<CK_TILE_LDS_ADDR char*>(smem) + p.wave * kStages * kStageBytes +
-               get_lane_id() * 16;
+        return reinterpret_cast<CK_TILE_LDS_ADDR char*>(smem) + p.wave * kStages * kStageBytes;
     }
 
     CK_TILE_DEVICE static uint32_t LdsAddr(const CK_TILE_LDS_ADDR char* ptr)
@@ -413,30 +419,40 @@ struct SmallMGemmPhase
         return i < p.nw ? WindowOf(p, i) : p.w0;
     }
 
-    static constexpr index_t kAsyncW = kPiecesW; // loads per W group
-    static constexpr index_t kAsyncX = kPiecesX; // loads per X group
-    static constexpr index_t kAsync  = kPieces;
+    static constexpr index_t kAsyncX = kPiecesX; // async loads per X group (one TDM per W group)
 
-    /// W pieces (kAsyncW loads) of stage @p i into ring slot i % kStages.
+    /// Waits until at most @p N tensor loads of this wave are outstanding; orders LDS accesses.
+    template <index_t N>
+    CK_TILE_DEVICE static void WaitTensor()
+    {
+        s_wait_tensorcnt<N>();
+#if defined(__gfx125__)
+        asm volatile("" ::: "memory");
+#endif
+    }
+
+    /// The W window of stage @p i (one TENSOR_LOAD_TO_LDS: kNRows rows of 128 bytes, row stride
+    /// stride_w) into ring slot i % kStages, rows padded to kWRowPitch.
     CK_TILE_DEVICE static void
     IssueW(const Args& a, const ItemPos& p, CK_TILE_LDS_ADDR char* ring, index_t i)
     {
-        const index_t lane = get_lane_id();
-        const index_t lr   = lane % small_m::kTileRows;
-        const index_t half = lane / small_m::kTileRows;
-        // Uniform base: the item's first weight row; the lane part fits 32 bits (kNRows rows).
-        const bf16_t* base = a.w + static_cast<long_index_t>(p.n0) * a.stride_w;
-        const uint32_t dst = LdsAddr(ring + (i % kStages) * kStageBytes);
-        static_for<0, kNTiles, 1>{}([&](auto t) {
-            const uint32_t voff = static_cast<uint32_t>(
-                2 * ((t * small_m::kTileRows + lr) * a.stride_w +
-                     StageWindow(p, i) * small_m::kWindowK + small_m::piece_k(half, 0)));
-            static_for<0, small_m::kChunks, 1>{}([&](auto c) {
-                AsyncPiece<kCpolW>(dst + (t * small_m::kChunks + c) * small_m::kPieceBytes,
-                                   voff + c * small_m::kChunkElems * 2,
-                                   base);
-            });
-        });
+        const bf16_t* src = a.w + static_cast<long_index_t>(p.n0) * a.stride_w +
+                            StageWindow(p, i) * small_m::kWindowK;
+        const uint32_t dims[2] = {static_cast<uint32_t>(kWRowBytes), static_cast<uint32_t>(kNRows)};
+        const uint64_t strides[2] = {static_cast<uint64_t>(a.stride_w) * 2, 0};
+        const uint16_t box[2] = {static_cast<uint16_t>(kWRowBytes), static_cast<uint16_t>(kNRows)};
+        TDMConfig cfg{};
+        cfg.pad_enable = true;
+        cfg.pad_config = make_tdm_lds_padding_config(kWRowBytes, kTdmPad);
+        const auto desc =
+            createTDMDescriptor<uint8_t, 2>(src,
+                                            reinterpret_cast<void*>(static_cast<uintptr_t>(
+                                                LdsAddr(ring + (i % kStages) * kStageBytes))),
+                                            dims,
+                                            strides,
+                                            box,
+                                            cfg);
+        amd_tdm_load(desc);
     }
 
     /// X pieces (kAsyncX loads) of stage @p i. Token rows past M load row M - 1 (dropped later).
@@ -447,13 +463,12 @@ struct SmallMGemmPhase
         const index_t lr   = lane % small_m::kTileRows;
         const index_t half = lane / small_m::kTileRows;
         const index_t k    = StageWindow(p, i) * small_m::kWindowK + small_m::piece_k(half, 0);
-        const uint32_t dst = LdsAddr(ring + (i % kStages) * kStageBytes);
+        const uint32_t dst = LdsAddr(ring + (i % kStages) * kStageBytes + kWTileBytes + lane * 16);
         static_for<0, kMTiles, 1>{}([&](auto mt) {
             const index_t row   = min(mt * small_m::kTileRows + lr, a.M - 1);
             const uint32_t voff = static_cast<uint32_t>(2 * (row * a.stride_x + k));
             static_for<0, small_m::kChunks, 1>{}([&](auto c) {
-                AsyncPiece<kCpolX>(dst + (kPiecesW + mt * small_m::kChunks + c) *
-                                             small_m::kPieceBytes,
+                AsyncPiece<kCpolX>(dst + (mt * small_m::kChunks + c) * small_m::kPieceBytes,
                                    voff + c * small_m::kChunkElems * 2,
                                    a.x);
             });
@@ -465,12 +480,26 @@ struct SmallMGemmPhase
         int32x4_t q[kPieces];
     };
 
+    /// The lane's pieces of a slot: W piece (t, c) is row 16 t + lane % 16, bytes 2 piece_k(half,
+    /// c) of the window; X pieces as the lane stored them.
     CK_TILE_DEVICE static void LoadFrags(Frags& f, const CK_TILE_LDS_ADDR char* ring, index_t slot)
     {
+        const index_t lane               = get_lane_id();
+        const index_t lr                 = lane % small_m::kTileRows;
+        const index_t half               = lane / small_m::kTileRows;
         const CK_TILE_LDS_ADDR char* src = ring + slot * kStageBytes;
-        static_for<0, kPieces, 1>{}([&](auto q) {
-            f.q[q] = *reinterpret_cast<const CK_TILE_LDS_ADDR int32x4_t*>(src +
-                                                                          q * small_m::kPieceBytes);
+        const CK_TILE_LDS_ADDR char* w   = src + lr * kWRowPitch + 2 * small_m::piece_k(half, 0);
+        static_for<0, kNTiles, 1>{}([&](auto t) {
+            static_for<0, small_m::kChunks, 1>{}([&](auto c) {
+                f.q[t * small_m::kChunks + c] =
+                    *reinterpret_cast<const CK_TILE_LDS_ADDR int32x4_t*>(
+                        w + t * small_m::kTileRows * kWRowPitch + c * small_m::kChunkElems * 2);
+            });
+        });
+        const CK_TILE_LDS_ADDR char* x = src + kWTileBytes + lane * 16;
+        static_for<0, kPiecesX, 1>{}([&](auto q) {
+            f.q[kPiecesW + q] =
+                *reinterpret_cast<const CK_TILE_LDS_ADDR int32x4_t*>(x + q * small_m::kPieceBytes);
         });
     }
 
@@ -590,21 +619,26 @@ struct SmallMGemmPhase
 
         Frags fa, fb;
         CK_TILE_SMALL_M_TS(2);
-        WaitAsync<(kStages - 1) * kAsyncX>();
+        // Loads of stage i are W(i) (one tensor load) and X(i) (kAsyncX async loads), each in
+        // stage order; when stage i is needed the kStages - 1 later stages of each kind may still
+        // be in flight, in the prologue as in the steady state.
+        const auto wait = [] {
+            WaitTensor<kStages - 1>();
+            WaitAsync<(kStages - 1) * kAsyncX>();
+        };
+        wait();
         if(p.nw > 0)
             LoadFrags(fa, ring, 0);
         CK_TILE_SMALL_M_TS(3);
-        // Prologue: the first kStages - 1 steps, whose wait counts differ.
+        // Prologue: the first kStages - 1 steps.
         static_for<0, kStages - 1, 1>{}([&](auto ic) {
             constexpr index_t i = decltype(ic)::value;
-            const auto wait = [] { WaitAsync<(kStages - 2 - i) * kAsyncX + (i + 1) * kAsync>(); };
             if constexpr(i % 2 == 0)
                 step(i, fa, fb, wait);
             else
                 step(i, fb, fa, wait);
         });
         // Steady state from step kStages - 1, two steps an iteration (no register copies).
-        const auto wait          = [] { WaitAsync<(kStages - 1) * kAsync>(); };
         constexpr bool kOddStart = (kStages - 1) % 2 == 1;
         Frags& f0                = kOddStart ? fb : fa;
         Frags& f1                = kOddStart ? fa : fb;
@@ -616,6 +650,7 @@ struct SmallMGemmPhase
         }
         CK_TILE_SMALL_M_TS(4);
         // The trailing groups (re-loads past the last window) must land before the ring is reused.
+        WaitTensor<0>();
         WaitAsync<0>();
         CK_TILE_SMALL_M_TS(5);
 

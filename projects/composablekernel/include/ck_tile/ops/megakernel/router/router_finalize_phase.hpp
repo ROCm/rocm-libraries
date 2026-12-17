@@ -274,4 +274,239 @@ struct RouterFinalizePhase
     }
 };
 
+/// @brief The per-row half of RouterFinalizePhase as a phase of its own: sigmoid, top-k and
+/// weights, kWaves rows per work item (a wave owns a row), so the rows of a batch run on
+/// ceil(M / kWaves) workgroups at once rather than one after the other on one workgroup.
+///
+/// Writes topk_ids and topk_weights of its rows (kLocal_: and Args::local.ids). The rest of the
+/// table is RouterScanPhase's, which waits for every row (after_all). Selection, ties, slot
+/// order and the weight sum are RouterFinalizePhase's: this is the body of its row loop.
+template <index_t kBlockSize_  = 256,
+          index_t kMaxM_       = 64,
+          index_t kNumExperts_ = 256,
+          index_t kTopK_       = 8,
+          bool kLocal_         = false>
+struct RouterTopKRowsPhase
+{
+    using Finalize = RouterFinalizePhase<kBlockSize_, kMaxM_, kNumExperts_, kTopK_, kLocal_>;
+    using Args     = typename Finalize::Args;
+
+    static constexpr bool kLocal        = kLocal_;
+    static constexpr index_t kWaveSize  = Finalize::kWaveSize;
+    static constexpr index_t kWaves     = Finalize::kWaves;
+    static constexpr index_t kBlockSize = Finalize::kBlockSize;
+    static constexpr index_t kTopK      = Finalize::kTopK;
+    static constexpr index_t kPerLane   = Finalize::kPerLane;
+    static constexpr index_t kSlotRows  = kWaves;
+
+    using barrier_pipeline = void;
+
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize() { return 0; }
+
+    CK_TILE_HOST_DEVICE static index_t NumWork(const Args& a)
+    {
+        return integer_divide_ceil(a.table.M, kWaves);
+    }
+    CK_TILE_HOST_DEVICE static index_t NumSlots(const Args& a) { return NumWork(a); }
+    CK_TILE_HOST_DEVICE static index_t ItemsPerSlot(const Args&, index_t) { return 1; }
+    CK_TILE_DEVICE static index_t SlotOf(const Args&, index_t work) { return work; }
+    CK_TILE_DEVICE static tuple<index_t, index_t> RowRange(const Args& a, index_t work)
+    {
+        const index_t r1 = (work + 1) * kWaves;
+        return make_tuple(work * kWaves, r1 < a.table.M ? r1 : a.table.M);
+    }
+
+    CK_TILE_HOST static bool IsSupportedArgument(const Args& a)
+    {
+        return Finalize::IsSupportedArgument(a);
+    }
+
+    CK_TILE_DEVICE static auto InitBarriers() { return 0; }
+
+    template <typename Token>
+    CK_TILE_DEVICE static void Run(const Args& a, index_t work, void* smem, const Token&)
+    {
+        ignore                   = smem;
+        const moe_route_table& t = a.table;
+        const index_t row        = work * kWaves + get_warp_id();
+        const index_t lane       = get_lane_id();
+
+        if(row < t.M)
+        {
+            float s[kPerLane];
+            uint64_t key[kPerLane];
+            static_for<0, kPerLane, 1>{}([&](auto j) {
+                const index_t e = lane + j * kWaveSize;
+                const float x   = a.logits[row * a.ld_logits + e];
+                s[j]            = 1.f / (1.f + expf(-x));
+                key[j]          = impl::router_key(s[j] + a.bias[e], e);
+            });
+
+            float sum      = 0.f;
+            index_t my_id  = 0;
+            float my_s     = 0.f;
+            uint32_t taken = 0;
+            static_for<0, kTopK, 1>{}([&](auto k) {
+                uint64_t best = 0; // below every real key
+                static_for<0, kPerLane, 1>{}([&](auto j) {
+                    const uint64_t kj = (taken >> j) & 1u ? uint64_t{0} : key[j];
+                    best              = kj > best ? kj : best;
+                });
+                static_for<0, 5, 1>{}([&](auto st) {
+                    constexpr index_t mask = 16 >> st;
+                    const uint32_t lo = impl::router_xor_shuffle<mask>(static_cast<uint32_t>(best));
+                    const uint32_t hi =
+                        impl::router_xor_shuffle<mask>(static_cast<uint32_t>(best >> 32));
+                    const uint64_t o = (static_cast<uint64_t>(hi) << 32) | lo;
+                    best             = o > best ? o : best;
+                });
+                const index_t e = static_cast<index_t>(0xffffffffu - static_cast<uint32_t>(best));
+                const index_t owner = e % kWaveSize;
+                const index_t je    = e / kWaveSize;
+                float se            = 0.f;
+                static_for<0, kPerLane, 1>{}([&](auto j) { se = j == je ? s[j] : se; });
+                if(lane == owner)
+                    taken |= 1u << je;
+                se = bit_cast<float>(__builtin_amdgcn_readlane(bit_cast<int>(se), owner));
+                sum += se;
+                if(lane == k)
+                {
+                    my_id = e;
+                    my_s  = se;
+                }
+            });
+
+            if(lane < kTopK)
+            {
+                const index_t route   = row * kTopK + lane;
+                t.topk_ids[route]     = my_id;
+                t.topk_weights[route] = my_s / (sum + a.eps) * a.routed_scaling_factor;
+                if constexpr(kLocal)
+                    a.local.ids[route] =
+                        my_id >= a.local.expert_begin && my_id < a.local.expert_end ? my_id : -1;
+            }
+        }
+    }
+};
+
+/// @brief The table half of RouterFinalizePhase as a phase of its own (one work item), for rows
+/// whose topk_ids RouterTopKRowsPhase wrote: expert_count, expert_routes, active and num_active,
+/// as RouterFinalizePhase writes them. It waits for every row of the row phase (after_all) and
+/// rebuilds the workgroup's slot table from topk_ids.
+template <index_t kBlockSize_  = 256,
+          index_t kMaxM_       = 64,
+          index_t kNumExperts_ = 256,
+          index_t kTopK_       = 8,
+          bool kLocal_         = false>
+struct RouterScanPhase
+{
+    using Finalize = RouterFinalizePhase<kBlockSize_, kMaxM_, kNumExperts_, kTopK_, kLocal_>;
+    using Args     = typename Finalize::Args;
+
+    static constexpr bool kLocal         = kLocal_;
+    static constexpr index_t kThreads    = Finalize::kThreads;
+    static constexpr index_t kWaveSize   = Finalize::kWaveSize;
+    static constexpr index_t kWaves      = Finalize::kWaves;
+    static constexpr index_t kBlockSize  = Finalize::kBlockSize;
+    static constexpr index_t kMaxM       = Finalize::kMaxM;
+    static constexpr index_t kNumExperts = Finalize::kNumExperts;
+    static constexpr index_t kTopK       = Finalize::kTopK;
+    static constexpr index_t kPerThread  = Finalize::kPerThread;
+    static constexpr index_t kSlotRows   = kMaxM;
+    static constexpr uint8_t kNoSlot     = Finalize::kNoSlot;
+
+    using barrier_pipeline = void;
+
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize() { return Finalize::GetSmemSize(); }
+
+    CK_TILE_HOST_DEVICE static index_t NumWork(const Args&) { return 1; }
+    CK_TILE_HOST_DEVICE static index_t NumSlots(const Args&) { return 1; }
+    CK_TILE_HOST_DEVICE static index_t ItemsPerSlot(const Args&, index_t) { return 1; }
+    CK_TILE_DEVICE static index_t SlotOf(const Args&, index_t) { return 0; }
+    CK_TILE_DEVICE static tuple<index_t, index_t> RowRange(const Args& a, index_t)
+    {
+        return make_tuple(index_t{0}, a.table.M);
+    }
+
+    CK_TILE_HOST static bool IsSupportedArgument(const Args& a)
+    {
+        return Finalize::IsSupportedArgument(a);
+    }
+
+    CK_TILE_DEVICE static auto InitBarriers() { return 0; }
+
+    template <typename Token>
+    CK_TILE_DEVICE static void Run(const Args& a, index_t, void* smem, const Token&)
+    {
+        const moe_route_table& t = a.table;
+        uint8_t* slot            = static_cast<uint8_t*>(smem);
+        index_t* wave_sum        = reinterpret_cast<index_t*>(slot + kNumExperts * kMaxM);
+        const index_t M          = t.M;
+        const index_t wave       = get_warp_id();
+        const index_t lane       = get_lane_id();
+
+        for(index_t i = threadIdx.x; i < kNumExperts * kMaxM / 4; i += kThreads)
+            reinterpret_cast<uint32_t*>(slot)[i] = 0xffffffffu;
+        block_sync_lds();
+        // slot[e][row]: the slot of (row, e), from the routes the row phase chose.
+        for(index_t route = threadIdx.x; route < M * kTopK; route += kThreads)
+            slot[t.topk_ids[route] * kMaxM + route / kTopK] = static_cast<uint8_t>(route % kTopK);
+        block_sync_lds();
+
+        // Per expert: routes ascending (= rows ascending), count, then the active list by scan.
+        index_t cnt[kPerThread];
+        index_t local = 0;
+        static_for<0, kPerThread, 1>{}([&](auto j) {
+            const index_t e = threadIdx.x * kPerThread + j;
+            index_t c       = 0;
+            for(index_t row = 0; row < M; ++row)
+            {
+                const uint8_t sl = slot[e * kMaxM + row];
+                if(sl != kNoSlot)
+                {
+                    t.expert_routes[e * t.max_m + c] = row * kTopK + sl;
+                    ++c;
+                }
+            }
+            t.expert_count[e] = c;
+            // kLocal: another rank's expert counts as idle in this rank's active list.
+            if constexpr(kLocal)
+            {
+                if(e < a.local.expert_begin || e >= a.local.expert_end)
+                    c = 0;
+            }
+            cnt[j] = c;
+            local += c > 0 ? 1 : 0;
+        });
+
+        // Exclusive scan of the active flags over threads (expert order).
+        index_t incl = local;
+        static_for<0, 5, 1>{}([&](auto st) {
+            constexpr index_t d = 1 << st;
+            const index_t y     = warp_shuffle(incl, static_cast<uint32_t>(max(lane - d, 0)));
+            if(lane >= d)
+                incl += y;
+        });
+        if(lane == kWaveSize - 1)
+            wave_sum[wave] = incl;
+        block_sync_lds();
+        index_t pos = incl - local, total = 0;
+        static_for<0, kWaves, 1>{}([&](auto w) {
+            const index_t v = wave_sum[w];
+            pos += w < wave ? v : 0;
+            total += v;
+        });
+
+        static_for<0, kPerThread, 1>{}([&](auto j) {
+            const index_t e = threadIdx.x * kPerThread + j;
+            if(cnt[j] > 0)
+                t.active[pos++] = e;
+            else
+                t.active[total + e - pos] = e; // idle experts after the active ones
+        });
+        if(threadIdx.x == 0)
+            *t.num_active = total;
+    }
+};
+
 } // namespace ck_tile

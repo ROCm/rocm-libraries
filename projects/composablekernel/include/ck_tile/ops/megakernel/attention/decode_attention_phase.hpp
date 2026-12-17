@@ -13,6 +13,7 @@
 #include "ck_tile/ops/gemm/warp/warp_gemm_dispatcher.hpp"
 #include "ck_tile/ops/reduce/block/block_reduce.hpp"
 #include "ck_tile/ops/megakernel/attention/attention_output.hpp"
+#include "ck_tile/ops/megakernel/megakernel_sync.hpp"
 
 namespace ck_tile {
 
@@ -28,6 +29,10 @@ namespace ck_tile {
 /// window mask, softmax, O += P V (WMMA), and writes O / l and lse (log2 domain) to the
 /// workspace. It then counts itself on the tile's split counter; the last split to arrive merges
 /// all splits (one thread per Q row), scales by v_scale and calls OutputFunctor with the row.
+/// With Args::spread_merge every split instead waits until all splits of its tile have counted
+/// and merges its own ceil(128 / num_splits) rows (the same per-row code and sum order), so no
+/// workgroup reads more than one tile's worth of partials. That needs every split of a tile
+/// running at once: set it only when NumWork <= the workgroups of the stage.
 ///
 /// Inputs
 /// - Q (bf16): element (token, q_head, d) at q[token * stride_q + q_head * 64 + d]. Request b owns
@@ -134,6 +139,7 @@ struct DecodeAttentionPhase
         float* o_partial;
         float* lse_partial;
         uint32_t* split_counters;
+        bool spread_merge; // merge spread over the splits; needs NumWork <= workgroups
 
         typename OutputFunctor::Args out;
     };
@@ -231,7 +237,7 @@ struct DecodeAttentionPhase
 
     // ---------------------------------------------------------------- host helpers
 
-    static constexpr index_t kMinBlocksPerSplit = 4; // 256 keys: partial O traffic <= 1/2 of KV
+    static constexpr index_t kMinBlocksPerSplit = 2; // 128 keys: partial O traffic <= KV
     static constexpr index_t kMaxSplits         = 64;
 
     /// Keys one q tile attends at most: window + q_len - 1 (sliding) or the context (global).
@@ -450,9 +456,41 @@ struct DecodeAttentionPhase
 
         RunSplit(a, it, kv_len, o_part, lse_part, smem);
 
+        if(a.spread_merge)
+        {
+            SpreadMerge(a, it);
+            return;
+        }
         auto* flag = reinterpret_cast<uint32_t*>(static_cast<char*>(smem) + kFlagOff);
         if(LastArrival(a.split_counters + it.tile, a.num_splits, flag))
-            Combine(a, it);
+            Combine(a, it, 0, kM0);
+    }
+
+    /// Publishes this split's partials, waits for all splits of the tile, merges this split's
+    /// share of the rows, then counts again; the last of the 2 * num_splits counts resets the
+    /// counter for the next launch. Every split is past its wait before the reset.
+    CK_TILE_DEVICE static void SpreadMerge(const Args& a, const Item& it)
+    {
+        const index_t S   = a.num_splits;
+        uint32_t* counter = a.split_counters + it.tile;
+        __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+        __syncthreads();
+        if(threadIdx.x == 0)
+            __scoped_atomic_fetch_add(counter, 1u, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+        megakernel_counter::wait(counter, static_cast<uint32_t>(S));
+
+        const index_t per = integer_divide_ceil(kM0, S);
+        const index_t lo  = min(kM0, it.split * per);
+        Combine(a, it, lo, min(kM0, lo + per));
+
+        __syncthreads();
+        if(threadIdx.x == 0)
+        {
+            const uint32_t prev =
+                __scoped_atomic_fetch_add(counter, 1u, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+            if(prev + 1 == 2u * static_cast<uint32_t>(S))
+                __scoped_atomic_store_n(counter, 0u, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+        }
     }
 
     /// Publishes this workgroup's partials and counts it on @p counter. True in the workgroup
@@ -746,13 +784,15 @@ struct DecodeAttentionPhase
         store_tile(lse_win, lse);
     }
 
-    /// Merges the tile's splits, one thread per Q row, and hands each row to OutputFunctor.
-    CK_TILE_DEVICE static void Combine(const Args& a, const Item& it)
+    /// Merges the tile's splits for Q rows [row_lo, row_hi), one thread per row, and hands each
+    /// row to OutputFunctor.
+    CK_TILE_DEVICE static void
+    Combine(const Args& a, const Item& it, index_t row_lo, index_t row_hi)
     {
         using f4_t      = ext_vector_t<float, 4>;
         const index_t r = threadIdx.x;
         const index_t i = r % kRowsPerHead;
-        if(i >= it.rows)
+        if(r < row_lo || r >= row_hi || i >= it.rows)
             return;
 
         const index_t S       = a.num_splits;

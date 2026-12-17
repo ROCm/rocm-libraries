@@ -92,6 +92,8 @@ struct Rank
         num_active, p, pn, pq, ps, z, zs, y, acc, upart, out;
     // fp32 sums of the tiled all-reduces (L67_TILED_REDUCE) and the chip sums of the two-level ones
     DevBuf osum, usum, opair, upair;
+    // the post-expert norm's scale of every route, formed where y is gathered (kYScale)
+    DevBuf ysc;
     // L67_EP_LAYOUT: this rank's partial of acc (fp32) and its view of the routes' experts
     DevBuf accp, ids_local;
     // scratch
@@ -112,6 +114,7 @@ struct ar_attn_chips;
 struct norm_attn;
 struct router_gemm;
 struct router_topk;
+struct router_scan;
 struct pooler;
 struct ag_p;
 struct pre_exp_quant;
@@ -319,9 +322,15 @@ struct DecoderLayer
         ck_tile::XgpuAllReducePhase<float, kWaves, ck_tile::xgpu_row_phase_epilogue<PostAttn>, kXW>;
     using RouterG = ck_tile::RouterGemmPhase<kThreads, kMaxM, 2, 6>;
     using RouterF = ck_tile::RouterFinalizePhase<kThreads, kMaxM, E, kTopK, kEp>;
+    // The router's rows as a stage of their own (ceil(M / kWaves) items, a row per wave, so the
+    // rows of a batch run at once), then one item for the rest of the route table.
+    using RouterRows = ck_tile::RouterTopKRowsPhase<kThreads, kMaxM, E, kTopK, kEp>;
+    using RouterScan = ck_tile::RouterScanPhase<kThreads, kMaxM, E, kTopK, kEp>;
     using AgBf16  = ck_tile::XgpuAllGatherPhase<ck_tile::xgpu_sentinel_codec<bf16_t>, kWaves, kXW>;
     using AgBytes = ck_tile::XgpuAllGatherPhase<ck_tile::xgpu_ll_codec, kWaves, kXW>;
-    using PreExp  = ck_tile::MkNormQuantPhase<P, kWaves, ck_tile::MkActQuant::kMxFp8>;
+    // z with its scales: every packet of z carries the e8m0 scale of its 32-byte block as its tag
+    using AgZTag = ck_tile::XgpuAllGatherPhase<ck_tile::xgpu_ll_tag_codec, kWaves, kXW>;
+    using PreExp = ck_tile::MkNormQuantPhase<P, kWaves, ck_tile::MkActQuant::kMxFp8>;
     using ZSink = std::conditional_t<kFan, ck_tile::moe_z_fanout<kXW>, ck_tile::moe_mx::local_sink>;
     using YSink = std::conditional_t<kFan, ck_tile::moe_y_fanout<kXW>, ck_tile::moe_mx::local_sink>;
     using GateUp =
@@ -372,6 +381,19 @@ struct DecoderLayer
                                     kWorld >= (L67_SPLIT_ZGATHER == 2 ? 2 : 8) &&
                                     (L67_SPLIT_ZGATHER != 0);
     static constexpr bool kSide = L67_ROUTER_BESIDE_POOLER != 0;
+    // The fused all-gather of z carries z's scales as the tags of z's packets (xgpu_ll_tag_codec,
+    // as the fan-out does), so the scales need no exchange of their own: stage ag_zs is empty and
+    // the down projection waits on one gather.
+    static constexpr bool kZTag = !kLocalMoe && !kFan && !kZSplit;
+    // Where a rank's shard of a y row is one tile of y's all-gather (P = 8 * kThreads * world:
+    // the full model at world 4), the workgroup that gathers a route's row holds the elements in
+    // the combine's thread order. The gather then also forms the route's post-expert norm scale,
+    // with the combine's order of the sum, and the combine runs in column tiles (a row on kWorld
+    // workgroups, y read once) instead of one item per row. Elsewhere: the plain gather and the
+    // row item.
+    static constexpr bool kYScale = !kLocalMoe && !kFan && !kDryRun && P == 8 * kThreads * kWorld;
+    using AgYScale                = ck_tile::MoeGatherYScalePhase<P, kWaves, kXW>;
+    using CombineTiles = ck_tile::MoeCombineTilesPhase<bf16_t, P, kTopK, kThreads, kWorld>;
     // A stage that a configuration turns off (a collective that is a no-op at world 1, ...): the
     // stage numbers, arguments and trace keep one shape for every world.
     using Null = ck_tile::MegakernelNullPhase<kWaves>;
@@ -402,15 +424,26 @@ struct DecoderLayer
     using S7  = PickT<PostAttn, Null>;                 // row norms on the reduced sum
     using S11 = PickM<AgBf16, Null>;
     // z: the fan-out's take (with the scales), the split gather's push, or the fused all-gather
-    using S14 = PickM<PickF<ZTake, PickZ<AgPush, AgBytes>>, Null>;
-    // z scales: nothing (fan-out), the split gather's push, or the fused all-gather
-    using S15 = PickM<PickF<Null, PickZ<AgPush, AgBytes>>, Null>;
-    using S16 = PickZ<AgTake, Null>;               // take z
-    using S17 = PickZ<AgTake, Null>;               // take z scales
-    using S19 = PickM<PickF<YTake, AgBf16>, Null>; // y: the fan-out's take, or the all-gather
+    // (with the scales)
+    using S14 = PickM<PickF<ZTake, PickZ<AgPush, AgZTag>>, Null>;
+    // z scales: the split gather's push; nothing otherwise (they ride with z)
+    using S15 = PickZ<AgPush, Null>;
+    using S16 = PickZ<AgTake, Null>; // take z
+    using S17 = PickZ<AgTake, Null>; // take z scales
+    // y: the fan-out's take, or the all-gather (kYScale: with the routes' norm scales)
+    using S19 = PickM<PickF<YTake, std::conditional_t<kYScale, AgYScale, AgBf16>>, Null>;
+    using S20 = std::conditional_t<kYScale, CombineTiles, Combine>;
     using S22 = Pick<PickT<ArTile, ArFfn>, PostFf>;
     using S23 = PickH<ArTile, Null>;
     using S24 = PickT<PostFf, Null>;
+
+    // L67_EP_LAYOUT keeps the router's single item (RouterF); stage router_scan is then empty.
+    static constexpr bool kRouterRows = !kEp;
+    using S9  = std::conditional_t<kRouterRows, RouterRows, RouterF>; // top-8 of the rows, or all
+    using S9b = std::conditional_t<kRouterRows, RouterScan, Null>;    // the rest of the table
+    // The stage after which the route table is complete.
+    using RouterDone =
+        std::conditional_t<kRouterRows, All<stage::router_scan>, All<stage::router_topk>>;
 
     // clang-format off
     using MK = ck_tile::MegakernelWithPolicy<
@@ -428,26 +461,27 @@ struct DecoderLayer
            PickH<Rows<stage::ar_attn_chips>, Rows<stage::ar_attn>>>,
         St<stage::router_gemm, RouterG,                            //  8 router logits (replicated)
            PickT<All<stage::norm_attn>, All<stage::ar_attn>>>,
-        St<stage::router_topk, RouterF, All<stage::router_gemm>>,  //  9 sigmoid + bias top-8 -> route table
+        St<stage::router_topk, S9, All<stage::router_gemm>>,       //  9 sigmoid + bias top-8 of the rows
+        St<stage::router_scan, S9b, All<stage::router_topk>>,      //  9b the route table of those rows
         St<stage::pooler, GemmBf16,                                // 10 pooler, N-sharded
-           PickS<PickT<All<stage::norm_attn>, All<stage::ar_attn>>, All<stage::router_topk>>>,
+           PickS<PickT<All<stage::norm_attn>, All<stage::ar_attn>>, RouterDone>>,
         St<stage::ag_p, S11, All<stage::pooler>>,                  // 11 all-gather p
         St<stage::pre_exp_quant, PreExp,                           // 12 pre_expert_norm + MXFP8
            PickM<Rows<stage::ag_p>, All<stage::pooler>>>,
         St<stage::moe_gate_up, GateUp, All<stage::pre_exp_quant>,  // 13 gate/up + SwiGLU + requant, N-sharded
-           PickS<All<stage::router_topk>, ck_tile::no_dependency>>,
-        St<stage::ag_z, S14, All<stage::moe_gate_up>>,             // 14 all-gather z (fp8), or its push
-        St<stage::ag_zs, S15,                                      // 15 all-gather z scales (e8m0), or its push
-           PickZ<All<stage::ag_z>, Rows<stage::ag_z>>>,
+           PickS<RouterDone, ck_tile::no_dependency>>,
+        St<stage::ag_z, S14, All<stage::moe_gate_up>>,             // 14 all-gather z (fp8) + scales, or its push
+        St<stage::ag_zs, S15,                                      // 15 split: push z scales (e8m0)
+           PickF<Rows<stage::ag_z>, All<stage::ag_z>>>,
         St<stage::ag_z_take, S16, All<stage::ag_zs>>,              // 16 split: take z
         St<stage::ag_zs_take, S17, Rows<stage::ag_z_take>>,        // 17 split: take z scales
         St<stage::moe_down, Down,                                  // 18 down, N-sharded, full K
-           PickM<PickF<All<stage::ag_z>, PickZ<All<stage::ag_zs_take>, All<stage::ag_zs>>>,
+           PickM<PickZ<All<stage::ag_zs_take>, All<stage::ag_z>>,
                  std::conditional_t<kDownEarly,                    //    L67_MOE_DOWN_EARLY: its expert's z
                                     Rows<stage::moe_gate_up>,
                                     All<stage::moe_gate_up>>>>,
         St<stage::ag_y, S19, All<stage::moe_down>>,                // 19 all-gather y
-        St<stage::moe_combine, Combine,                            // 20 post_expert_norm + sum
+        St<stage::moe_combine, S20,                                // 20 post_expert_norm + sum
            PickM<All<stage::ag_y>, All<stage::moe_down>>>,
         // The tail. Tensor parallel: unpooler (K-sharded, fp32 partial), its all-reduce (fused: +
         // the norm), the chip sums of the two-level form, the post_ff norm + gate.
@@ -464,19 +498,21 @@ struct DecoderLayer
     // clang-format on
 
     static constexpr const char* kStageNamesTp[] = {
-        "in_norm",       "qkvg",          "qkv_rowops",    "attention",    "o_proj",
-        "ar_attn+norms", "ar_attn_chips", "norm_attn",     "router_gemm",  "router_topk",
-        "pooler",        "ag_p",          "pre_exp_quant", "moe_gate_up",  "ag_z",
-        "ag_zs",         "ag_z_take",     "ag_zs_take",    "moe_down",     "ag_y",
-        "moe_combine",   "unpooler",      "ar_ffn+norms",  "ar_ffn_chips", "norm_ffn"};
+        "in_norm",       "qkvg",          "qkv_rowops", "attention",     "o_proj",
+        "ar_attn+norms", "ar_attn_chips", "norm_attn",  "router_gemm",   "router_topk",
+        "router_scan",   "pooler",        "ag_p",       "pre_exp_quant", "moe_gate_up",
+        "ag_z",          "ag_zs",         "ag_z_take",  "ag_zs_take",    "moe_down",
+        "ag_y",          "moe_combine",   "unpooler",   "ar_ffn+norms",  "ar_ffn_chips",
+        "norm_ffn"};
     static constexpr const char* kStageNamesEp[] = {
-        "in_norm",       "qkvg",          "qkv_rowops",    "attention",    "o_proj",
-        "ar_attn+norms", "ar_attn_chips", "norm_attn",     "router_gemm",  "router_topk",
-        "pooler",        "ag_p",          "pre_exp_quant", "moe_gate_up",  "ag_z",
-        "ag_zs",         "ag_z_take",     "ag_zs_take",    "moe_down",     "ag_y",
-        "moe_combine",   "ar_acc",        "unpooler",      "ar_ffn_chips", "norm_ffn"};
-    static constexpr std::array<const char*, 25> kStageNames = []() {
-        std::array<const char*, 25> n{};
+        "in_norm",       "qkvg",          "qkv_rowops", "attention",     "o_proj",
+        "ar_attn+norms", "ar_attn_chips", "norm_attn",  "router_gemm",   "router_topk",
+        "router_scan",   "pooler",        "ag_p",       "pre_exp_quant", "moe_gate_up",
+        "ag_z",          "ag_zs",         "ag_z_take",  "ag_zs_take",    "moe_down",
+        "ag_y",          "moe_combine",   "ar_acc",     "unpooler",      "ar_ffn_chips",
+        "norm_ffn"};
+    static constexpr std::array<const char*, 26> kStageNames = []() {
+        std::array<const char*, 26> n{};
         for(size_t s = 0; s < n.size(); ++s)
             n[s] = kEp ? kStageNamesEp[s] : kStageNamesTp[s];
         if(kSpec)
@@ -584,6 +620,8 @@ struct DecoderLayer
             b.zs.alloc(r, size_t(R) * (I / 32));
             b.y.alloc(r, size_t(R) * P * 2);
             b.acc.alloc(r, size_t(M) * P * 2);
+            if constexpr(kYScale)
+                b.ysc.alloc(r, size_t(R) * 4);
             b.upart.alloc(r, size_t(M) * H * 4);
             b.out.alloc(r, size_t(M) * H * 2);
             if constexpr(kTiled)
@@ -826,11 +864,13 @@ struct DecoderLayer
             a3.k_scale            = m.k_scale;
             a3.v_scale            = m.v_scale;
             a3.num_splits         = attn_splits;
-            a3.out                = {b.o.as<bf16_t>(),
-                                     QHr * kHeadDim,
-                                     b.qkvg.as<bf16_t>() + QkvOps::kGateCol,
-                                     NQkvgR,
-                                     1e-5f};
+            // Every split of a tile runs at once (items <= workgroups), so the merge is spread.
+            a3.spread_merge = attn_tiles * attn_splits <= grid;
+            a3.out          = {b.o.as<bf16_t>(),
+                               QHr * kHeadDim,
+                               b.qkvg.as<bf16_t>() + QkvOps::kGateCol,
+                               NQkvgR,
+                               1e-5f};
             if(b.attn_o.p == nullptr)
             {
                 b.attn_o.alloc(r, size_t(Attn::PartialOFloats(a3)) * 4);
@@ -1056,7 +1096,7 @@ struct DecoderLayer
                                       {}};
             if constexpr(kFan) // z and its scales go to every rank's exchange
                 a11.sink = typename ZSink::Args{ex_z.template view<kXW>(r, opt.spin), I / W};
-            // 13 / 14 all-gather z and its scales (raw bytes, in place)
+            // 14 / 15 all-gather z (raw bytes, in place; fused: with its scales as the tags)
             const auto a12 = [&]() {
                 if constexpr(kLocalMoe)
                     return typename Null::Args{};
@@ -1068,6 +1108,18 @@ struct DecoderLayer
                                                 I / W,
                                                 table.topk_ids,
                                                 table.num_experts};
+                else if constexpr(kZTag) // zs is [R, I / 32] as z is [R, I]: byte o's tag at o / 32
+                    return typename S14::Args{{ex_z.template view<kXW>(r, opt.spin),
+                                               b.z.as<uint8_t>() + r * (I / W),
+                                               I,
+                                               R,
+                                               I / W,
+                                               b.z.p,
+                                               long_index_t(I),
+                                               long_index_t(I / W)},
+                                              b.zs.as<uint8_t>() + r * (I / W / 32),
+                                              I / 32,
+                                              b.zs.as<uint8_t>()};
                 else
                     return typename S14::Args{ex_z.template view<kXW>(r, opt.spin),
                                               b.z.as<uint8_t>() + r * (I / W),
@@ -1079,7 +1131,7 @@ struct DecoderLayer
                                               long_index_t(I / W)};
             }();
             const auto a13 = [&]() {
-                if constexpr(kLocalMoe || kFan)
+                if constexpr(!kZSplit)
                     return typename Null::Args{};
                 else
                     return typename S15::Args{ex_zs.template view<kXW>(r, opt.spin),
@@ -1146,6 +1198,18 @@ struct DecoderLayer
                                                 P / W * 2,
                                                 table.topk_ids,
                                                 table.num_experts};
+                else if constexpr(kYScale) // with every route's post-expert norm scale
+                    return typename AgYScale::Args{{ex_y.template view<kXW>(r, opt.spin),
+                                                    b.y.as<bf16_t>() + r * (P / W),
+                                                    P * 2,
+                                                    R,
+                                                    P / W * 2,
+                                                    b.y.p,
+                                                    long_index_t(P) * 2,
+                                                    long_index_t(P / W) * 2},
+                                                   b.w_postexp.as<bf16_t>(),
+                                                   b.ysc.as<float>(),
+                                                   1e-8f};
                 else
                     return typename AgBf16::Args{ex_y.template view<kXW>(r, opt.spin),
                                                  b.y.as<bf16_t>() + r * (P / W),
@@ -1158,17 +1222,29 @@ struct DecoderLayer
             }();
             // 17 combine (replicated). L67_EP_LAYOUT: this rank's routes only (ids_local is -1
             // for the others), into its fp32 partial.
-            typename Combine::Args a16{
-                table, b.y.as<bf16_t>(), b.w_postexp.as<bf16_t>(), nullptr, 1e-8f};
-            if constexpr(kEp)
-            {
-                a16.route.topk_ids = b.ids_local.as<int32_t>();
-                a16.out            = b.accp.as<float>();
-            }
-            else
-            {
-                a16.out = b.acc.as<bf16_t>();
-            }
+            const auto a16 = [&]() {
+                if constexpr(kYScale) // column tiles; the routes' scales come from y's gather
+                    return typename CombineTiles::Args{table,
+                                                       b.y.as<bf16_t>(),
+                                                       b.w_postexp.as<bf16_t>(),
+                                                       b.ysc.as<float>(),
+                                                       b.acc.as<bf16_t>()};
+                else
+                {
+                    typename Combine::Args a{
+                        table, b.y.as<bf16_t>(), b.w_postexp.as<bf16_t>(), nullptr, 1e-8f};
+                    if constexpr(kEp)
+                    {
+                        a.route.topk_ids = b.ids_local.as<int32_t>();
+                        a.out            = b.accp.as<float>();
+                    }
+                    else
+                    {
+                        a.out = b.acc.as<bf16_t>();
+                    }
+                    return a;
+                }
+            }();
             // (L67_EP_LAYOUT) all-reduce of the ranks' partials -> acc, complete on every rank
             [[maybe_unused]] const auto a16r = [&]() {
                 if constexpr(kEp)
@@ -1269,14 +1345,22 @@ struct DecoderLayer
                     return typename Null::Args{};
             }();
 
+            // 9b the route table of the router's rows: the router's arguments again
+            const auto a7s = [&]() {
+                if constexpr(kRouterRows)
+                    return a7;
+                else
+                    return typename Null::Args{};
+            }();
+
             if constexpr(kEp)
-                return typename MK::ArgsTuple{a0,  a1,  a2n, a3,   a4,  a5,   a5x, a5n,  a6,
-                                              a7,  a8,  a9,  a10,  a11, a12,  a13, a12t, a13t,
-                                              a14, a15, a16, a16r, a17, a18x, a18n};
+                return typename MK::ArgsTuple{a0,   a1,  a2n, a3,  a4,   a5,  a5x,  a5n, a6,
+                                              a7,   a7s, a8,  a9,  a10,  a11, a12,  a13, a12t,
+                                              a13t, a14, a15, a16, a16r, a17, a18x, a18n};
             else
-                return typename MK::ArgsTuple{a0,  a1,  a2n, a3,  a4,  a5,   a5x, a5n,  a6,
-                                              a7,  a8,  a9,  a10, a11, a12,  a13, a12t, a13t,
-                                              a14, a15, a16, a17, a18, a18x, a18n};
+                return typename MK::ArgsTuple{a0,   a1,  a2n, a3,  a4,  a5,  a5x,  a5n, a6,
+                                              a7,   a7s, a8,  a9,  a10, a11, a12,  a13, a12t,
+                                              a13t, a14, a15, a16, a17, a18, a18x, a18n};
         };
 
         std::vector<hipStream_t> streams(W);
@@ -1295,6 +1379,8 @@ struct DecoderLayer
                 auto& k = kargs.back();
                 MK::SetWorkgroups(k, MK::template kStageIndex<stage::router_gemm>, 0, rwg);
                 MK::SetWorkgroups(k, MK::template kStageIndex<stage::router_topk>, 0, rwg);
+                if constexpr(kRouterRows)
+                    MK::SetWorkgroups(k, MK::template kStageIndex<stage::router_scan>, 0, rwg);
                 MK::SetWorkgroups(k, MK::template kStageIndex<stage::pooler>, rwg, pool_grid);
                 MK::SetWorkgroups(k, MK::template kStageIndex<stage::ag_p>, rwg, pool_grid);
                 MK::SetWorkgroups(
@@ -1365,6 +1451,8 @@ struct DecoderLayer
                      &b.active, &b.num_active, &b.p,        &b.pn,     &b.pq,    &b.ps,
                      &b.z,      &b.zs,         &b.y,        &b.acc,    &b.upart, &b.out})
                     p->fill(0xFF);
+                if constexpr(kYScale)
+                    b.ysc.fill(0xFF);
                 if constexpr(kTiled)
                 {
                     b.osum.fill(0xFF);

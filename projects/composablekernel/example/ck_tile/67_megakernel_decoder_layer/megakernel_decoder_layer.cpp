@@ -19,16 +19,22 @@
 //                     post_attention RMSNorm + residual gate -> x1 and pre_feedforward
 //                     CenteredRMSNorm -> h2 (MkResidualNormPhase as the row epilogue)
 //   6  router_gemm    fp32 logits h2 @ W_r^T * 0.1768 (all experts)      after_all 5 replicated
-//   7  router_topk    sigmoid + bias top-8 -> moe_route_table            after_all 6 replicated
+//   7  router_topk    sigmoid + bias top-8 of the rows (4 rows per item), after_all 6 replicated
+//                     then one item (stage router_scan) for the rest of
+//                     moe_route_table
 //   8  pooler         h2 @ W_pool^T -> p[:, rank's P/W columns]          after_all 7 N-sharded
 //   9  ag_p           all-gather p (bf16 sentinel codec, in place)       after_all 8 all-gather
 //   10 pre_exp_quant  pre_expert CenteredRMSNorm + MXFP8 quant           after_rows 9 replicated
 //   11 moe_gate_up    gate/up + SwiGLU + MXFP8 requant, z[:, rank's I/W] after_all 10 N-sharded
-//   12 ag_z           all-gather z (fp8 bytes, LL codec, in place)       after_all 11 all-gather
-//   13 ag_zs          all-gather z scales (e8m0 bytes, LL codec)         after_rows 12 all-gather
-//   14 moe_down       y[:, rank's P/W] = z @ down^T (full K)             after_all 13 N-sharded
-//   15 ag_y           all-gather y (bf16 sentinel, in place)             after_all 14 all-gather
-//   16 moe_combine    post_expert InputScaledRMSNorm + weighted sum      after_all 15 replicated
+//   12 ag_z           all-gather z (fp8 bytes, in place) with its e8m0   after_all 11 all-gather
+//                     scales as the packets' tags (LL tag codec)
+//   13 ag_zs          (empty: z's scales ride with z)
+//   14 moe_down       y[:, rank's P/W] = z @ down^T (full K)             after_all 12 N-sharded
+//   15 ag_y           all-gather y (bf16 sentinel, in place); where a    after_all 14 all-gather
+//                     rank's shard of a row is one tile (P = 1024 * world)
+//                     it also forms every route's post_expert norm scale
+//   16 moe_combine    post_expert InputScaledRMSNorm + weighted sum (in  after_all 15 replicated
+//                     `world` column tiles per row where 15 forms the scales)
 //   17 unpooler       acc[:, rank's P/W] @ W_unpool[:, rank's P/W]^T     after_all 16 K-sharded
 //                     -> fp32 partial
 //   18 ar_ffn         all-reduce fused with post_feedforward              after_all 17 all-reduce
@@ -37,7 +43,9 @@
 // The router (GEMM, top-8) and the pooler branch (pooler, all-gather of p, pre-expert norm) both
 // wait on the post-attention norm only and run side by side on disjoint workgroup ranges
 // (L67_ROUTER_BESIDE_POOLER, -router_wgs); gate/up then waits on both, so the pooled rows and the
-// route table are visible to the MoE stages.
+// route table are visible to the MoE stages. z's scales have no all-gather of their own: every
+// packet of z's all-gather carries the scale of its 32-byte block as its tag, and the down
+// projection waits on that one gather.
 //
 // -DL67_EP_LAYOUT=1 builds the other layout of the MoE and of the two projections around it:
 // expert parallel, as SGLang serves the model on AMD. Rank r holds the experts
