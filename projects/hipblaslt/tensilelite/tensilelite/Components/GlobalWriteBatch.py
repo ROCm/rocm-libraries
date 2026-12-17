@@ -110,6 +110,10 @@ def _isSerialFenceTile(kernel) -> bool:
     return kernel.get("MacroTile0") == 320 and kernel.get("MacroTile1") == 256
 
 
+def _isGfx950(kernel) -> bool:
+    return tuple(kernel.get("ISA", ())) == (9, 5, 0)
+
+
 def serialStoreFenceWaitStates(kernel, weaveGroups) -> int:
     """Wait states between a paired ``buffer_store_dwordx4`` and the next pair's
     convert into the same pack quad. One wherever the store already uses permlane16;
@@ -3321,9 +3325,13 @@ class GlobalWriteBatchWriter:
     here (an M-OOB block wraps to a full mask; an N-OOB block gets the partial-N mask, e.g.
     SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe because the SrdC
     gating above already zeroes its num_records.
+
+    The over-read is only validated by a hardware guard-page test on gfx950, so other
+    architectures keep their previous codegen.
     """
     states = self.parentWriter.states
-    if (self.edge or not self.kernel.get("UseSubtileImpl") or not states.storeAlign8
+    if (self.edge or not _isGfx950(self.kernel) or not self.kernel.get("UseSubtileImpl")
+        or not states.storeAlign8
         or self.kernel["_GlobalAccumulation"] in ("MultipleBufferSingleKernel", "MultipleBuffer")
         or states.subtileM32ValidBlocksSgpr is None or states.subtileN16ValidBlocksSgpr is None
         or self._fusedFullTileNoGuards()):
