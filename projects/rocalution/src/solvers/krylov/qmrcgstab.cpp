@@ -245,19 +245,28 @@ namespace rocalution
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
+    bool QMRCGStab<OperatorType, VectorType, ValueType>::CheckTrueResidual_(const VectorType& rhs,
+                                                                            const VectorType& x)
+    {
+        // Use t so that a rejected estimate leaves r0 and r intact.
+        const double norm = this->ComputeResidual_(rhs, x, &this->t_);
+        return this->iter_ctrl_.CheckResidual(norm, this->index_);
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
     bool QMRCGStab<OperatorType, VectorType, ValueType>::CheckIteration_(const VectorType& rhs,
                                                                          const VectorType& x,
-                                                                         ValueType         tau)
+                                                                         ValueType         tau,
+                                                                         bool& residual_confirmed)
     {
         const int    step     = this->iter_ctrl_.GetIterationCount() + 1;
         const double estimate = sqrt(static_cast<double>(step)) * std::abs(tau);
 
-        // The estimate can err in either direction. Confirm any proposed stop
-        // in t, preserving r0 and r if the true residual calls for another step.
-        if(tau == ValueType(0) || this->iter_ctrl_.WouldStop(estimate, 1))
+        // The estimate can err in either direction. Confirm any proposed stop.
+        residual_confirmed = tau == ValueType(0) || this->iter_ctrl_.WouldStop(estimate, 1);
+        if(residual_confirmed)
         {
-            const double norm = this->ComputeResidual_(rhs, x, &this->t_);
-            return this->iter_ctrl_.CheckResidual(norm, this->index_) || tau == ValueType(0)
+            return this->CheckTrueResidual_(rhs, x) || tau == ValueType(0)
                    || !rocalution_is_finite(estimate);
         }
 
@@ -318,6 +327,7 @@ namespace rocalution
         theta2sq = static_cast<ValueType>(0);
         eta2     = static_cast<ValueType>(0);
 
+        bool residual_confirmed = false;
         while(true)
         {
             // rho_old = rho
@@ -397,6 +407,13 @@ namespace rocalution
             // x = x + eta1 * d
             x->AddScale(*d, eta1);
 
+            // The second half step divides by tau1. Count only the update just made.
+            if(tau1 == ValueType(0))
+            {
+                this->CheckTrueResidual_(rhs, *x);
+                return;
+            }
+
             // Compute t_k, omega and update r_k
 
             // t = Ar
@@ -408,13 +425,11 @@ namespace rocalution
 
             const ValueType scale2 = omega == ValueType(0) ? omega : theta1sq * eta1 / omega;
             if(omega == ValueType(0) || !rocalution_is_finite(omega)
-               || !rocalution_is_finite(scale2) || tau1 == ValueType(0))
+               || !rocalution_is_finite(scale2))
             {
                 LOG_INFO("QMRCGStab omega == 0 or invalid second direction");
 
-                // Count the valid half step and record its actual residual.
-                res_norm = this->ComputeResidual_(rhs, *x, t);
-                this->iter_ctrl_.CheckResidual(res_norm, this->index_);
+                this->CheckTrueResidual_(rhs, *x);
                 return;
             }
 
@@ -442,15 +457,18 @@ namespace rocalution
             // x = x + eta2 * d
             x->AddScale(*d, eta2);
 
-            if(this->CheckIteration_(rhs, *x, tau2))
+            if(this->CheckIteration_(rhs, *x, tau2, residual_confirmed))
             {
                 return;
             }
         }
 
-        // The last iteration is already counted
-        res_norm = this->ComputeResidual_(rhs, *x, t);
-        this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
+        // All breaks precede the next update, so a confirmed residual is still current.
+        if(!residual_confirmed)
+        {
+            res_norm = this->ComputeResidual_(rhs, *x, t);
+            this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
+        }
 
         log_debug(this, "QMRCGStab::SolveNonPrecond_()", " #*# end");
     }
@@ -511,6 +529,7 @@ namespace rocalution
         theta2sq = static_cast<ValueType>(0);
         eta2     = static_cast<ValueType>(0);
 
+        bool residual_confirmed = false;
         while(true)
         {
             // rho_old = rho
@@ -594,6 +613,13 @@ namespace rocalution
             // x = x + eta1 * d
             x->AddScale(*d, eta1);
 
+            // The second half step divides by tau1. Do not advance the preconditioner.
+            if(tau1 == ValueType(0))
+            {
+                this->CheckTrueResidual_(rhs, *x);
+                return;
+            }
+
             // Compute t_k, omega and update r_k
 
             // Mz = r
@@ -608,13 +634,11 @@ namespace rocalution
 
             const ValueType scale2 = omega == ValueType(0) ? omega : theta1sq * eta1 / omega;
             if(omega == ValueType(0) || !rocalution_is_finite(omega)
-               || !rocalution_is_finite(scale2) || tau1 == ValueType(0))
+               || !rocalution_is_finite(scale2))
             {
                 LOG_INFO("QMRCGStab omega == 0 or invalid second direction");
 
-                // Count the valid half step and record its actual residual.
-                res_norm = this->ComputeResidual_(rhs, *x, t);
-                this->iter_ctrl_.CheckResidual(res_norm, this->index_);
+                this->CheckTrueResidual_(rhs, *x);
                 return;
             }
 
@@ -642,15 +666,18 @@ namespace rocalution
             // x = x + eta2 * d
             x->AddScale(*d, eta2);
 
-            if(this->CheckIteration_(rhs, *x, tau2))
+            if(this->CheckIteration_(rhs, *x, tau2, residual_confirmed))
             {
                 return;
             }
         }
 
-        // The last iteration is already counted
-        res_norm = this->ComputeResidual_(rhs, *x, t);
-        this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
+        // All breaks precede the next update, so a confirmed residual is still current.
+        if(!residual_confirmed)
+        {
+            res_norm = this->ComputeResidual_(rhs, *x, t);
+            this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
+        }
 
         log_debug(this, "QMRCGStab::SolvePrecond_()", " #*# end");
     }

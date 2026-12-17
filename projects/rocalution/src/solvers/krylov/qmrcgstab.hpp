@@ -70,7 +70,11 @@ namespace rocalution
         virtual void MoveToAcceleratorLocalData_(void);
 
     private:
-        bool CheckIteration_(const VectorType& rhs, const VectorType& x, ValueType tau);
+        bool CheckTrueResidual_(const VectorType& rhs, const VectorType& x);
+        bool CheckIteration_(const VectorType& rhs,
+                             const VectorType& x,
+                             ValueType         tau,
+                             bool&             residual_confirmed);
 
         VectorType r0_, r_;
         VectorType t_, p_;
