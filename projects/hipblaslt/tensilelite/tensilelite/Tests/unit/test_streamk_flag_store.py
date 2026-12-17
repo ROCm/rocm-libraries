@@ -338,7 +338,7 @@ def test_flag_store_has_one_active_writer_and_restores_exec(tmp_path, arch, isa,
     from gpu_test_helpers import _assembler_target, run_on_gpu
 
     # Build for the device the gate matched: gpu("gfx1250") also admits
-    # gfx1250-strict, which rejects gfx1250 code objects.
+    # gfx1250-strict, and there the case should run the code strict kernels get.
     target = _assembler_target()
     writer = _FlagWriter(isa, wave)
     source = tmp_path / "flag.s"
