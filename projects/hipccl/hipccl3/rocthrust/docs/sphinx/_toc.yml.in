@@ -33,8 +33,6 @@ subtrees:
     title: Run tests on multiple GPUs
   - file: how-to/rocThrust-hipstdpar
     title: Use HIPSTDPAR
-  - file: how-to/rocThrust-libhipcxx-not-found
-    title: Resolve "Could not find libhipcxx!"
 
 - caption: Reference
   entries:
@@ -46,6 +44,8 @@ subtrees:
     title: Bitwise reproducibility
   - file: reference/rocThrust-using-atomic-path
     title: Atomic path
+  - file: reference/rocThrust-troubleshooting
+    title: Troubleshooting
   - file: cpp_api
 
 - caption: About

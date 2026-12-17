@@ -42,7 +42,7 @@ Documentation for rocThrust available at
 
 ### Known issues
 
-* Builds that include rocThrust headers can fail with `Could not find libhipcxx!` when `/opt/rocm/include/hipccl` is not on the compiler's include path. This mainly affects builds that don't use CMake, or that don't link the `roc::rocthrust` CMake target. Add `-I/opt/rocm/include/hipccl` to the compile command, or link `roc::rocthrust`. A compiler change that adds this directory to the default include path is being worked on. For details, see [Resolving "Could not find libhipcxx!"](https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipccl/hipccl3/rocthrust/docs/how-to/rocThrust-libhipcxx-not-found.rst).
+* Builds that include rocThrust headers can fail with `Could not find libhipcxx!` when `/opt/rocm/include/hipccl` is not on the compiler's include path. This mainly affects builds that don't use CMake, or that don't link the `roc::rocthrust` CMake target. Add `-I/opt/rocm/include/hipccl` to the compile command, or link `roc::rocthrust`. A compiler change that adds this directory to the default include path is being worked on. For details, see the [Troubleshooting](https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipccl/hipccl3/rocthrust/docs/reference/rocThrust-troubleshooting.rst) page.
 
 ## rocThrust 5.0.0 for ROCm 10.2.0
 
