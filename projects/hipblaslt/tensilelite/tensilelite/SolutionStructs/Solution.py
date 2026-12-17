@@ -9549,13 +9549,12 @@ class Solution(collections.abc.Mapping):
       contiguousTc = "A" if state.get("_WaveTileContiguousA") else "B"
       contiguousIdx = 0 if contiguousTc == "A" else 1
       pt = state["ProblemType"]
-      if contiguousTc == "B" and pt["Gradient"] and pt["UseBias"] and pt["BiasSrc"] in ("A", "B"):
-        # LoopModel omits the main-loop sum. The legacy sum reads linear VGPRs,
-        # so only the operand being reduced must keep its full register layout.
-        if state["UseLoopModel"] or state["HalfPLR" + pt["BiasSrc"]]:
-          reject(state, printRejectionReason,
-                 "WTCB bias gradient requires UseLoopModel=False and HalfPLR disabled for BiasSrc=%s" % pt["BiasSrc"])
-          return
+      if (pt["Gradient"] and pt["UseBias"] and pt["BiasSrc"] in ("A", "B")
+          and (state["UseLoopModel"] or state["HalfPLR" + pt["BiasSrc"]])):
+        reject(state, printRejectionReason,
+               f"WTC{contiguousTc} bias gradient requires UseLoopModel=False "
+               f"and HalfPLR disabled for BiasSrc={pt['BiasSrc']}")
+        return
       supported = (tuple(state["ISA"]) == (12, 5, 0)
                    and segContiguousMISupported(state)
                    and state["WavefrontSize"] == 32 and state["MIWaveGroup"] == [2, 2]

@@ -106,23 +106,29 @@ def test_b_priority_keeps_unsupported_combinations_on_existing_path(derive, over
         assert sol["LDSSegmentBRotate"] == 1
 
 
+@pytest.mark.parametrize("layout,wta,wtb,vwb", [("A", 4, 8, 4), ("B", 2, 6, 2)])
 @pytest.mark.parametrize("bias_src,half_plr,loop_model,valid", [
+    ("A", 0, False, True), ("B", 0, False, True),
     ("A", 0, True, False), ("B", 0, True, False),
     ("A", 1, False, False), ("B", 2, False, False),
     ("A", 2, False, True), ("B", 1, False, True),
+    ("A", 3, False, False), ("B", 3, False, False),
+    ("D", 0, True, True), ("D", 3, False, True),
 ])
-def test_b_priority_requires_a_supported_bias_reduction(derive, bias_src, half_plr, loop_model, valid):
-    # Three B vector groups cross the old layout's component boundary. WTCB can
-    # represent the reads, but the scheduler must also accumulate the input bias.
-    sol, out = derive(mi=[16, 16, 128, 1, 1, 2, 6, 2, 2], HalfPLR=half_plr,
-                      UseLoopModel=loop_model,
+def test_contiguous_waves_require_a_supported_bias_reduction(
+    derive, layout, wta, wtb, vwb, bias_src, half_plr, loop_model, valid
+):
+    # Only the input being reduced needs the full register layout. D uses neither input sum.
+    sol, out = derive(mi=[16, 16, 128, 1, 1, wta, wtb, 2, 2], VectorWidthB=vwb,
+                      HalfPLR=half_plr, UseLoopModel=loop_model,
                       ProblemType={"DestDataType": "S", "Gradient": True, "UseBias": 1,
                                    "BiasSrc": bias_src, "BiasDataTypeList": ["S"],
                                    "SwizzleTensorA": True, "SwizzleTensorB": True})
-    assert sol["_WaveTileContiguousB"], out
+    assert sol["_WaveTileContiguous" + layout], out
     assert sol["Valid"] == valid, out
     if not valid:
-        assert "WTCB bias gradient" in out
+        assert f"WTC{layout} bias gradient" in out
+        assert f"BiasSrc={bias_src}" in out
 
 
 @pytest.mark.parametrize("wta,vwa,wtb,vwb,expected", [
