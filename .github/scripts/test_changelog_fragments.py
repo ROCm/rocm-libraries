@@ -126,6 +126,39 @@ class ChangelogFragmentsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "example"):
                 fragments.validate_files(paths[:1], None)
 
+    def test_render_pr_body_groups_prs_and_falls_back(self):
+        a = self.entry("17052-one.added.md", "* Added feature A.\n")
+        b = self.entry("17052-two.resolved.md", "* Fixed bug B.\n")
+        c = self.entry("unnumbered.changed.md", "* Changed | behavior.\n")
+        items = [
+            (a, "projects/miopen/changelog.d/17052-one.added.md", "Added", "* Added feature A."),
+            (b, "projects/miopen/changelog.d/17052-two.resolved.md", "Resolved Issues", "* Fixed bug B."),
+            (c, "projects/miopen/changelog.d/unnumbered.changed.md", "Changed", "* Changed | behavior."),
+        ]
+        fake_lookup = {
+            "projects/miopen/changelog.d/17052-one.added.md": (17052, "feat(miopen): grouped conv"),
+            "projects/miopen/changelog.d/17052-two.resolved.md": (17052, "feat(miopen): grouped conv"),
+            "projects/miopen/changelog.d/unnumbered.changed.md": (None, None),
+        }
+        with patch.object(
+            fragments, "lookup_fragment_pr", side_effect=lambda rel, *_: fake_lookup[rel]
+        ):
+            body = fragments.render_pr_body("miopen", items, repo="ROCm/rocm-libraries")
+        self.assertIn("## Included PRs (3 fragments from 2 PRs)", body)
+        self.assertIn("| #17052 | Added, Resolved Issues | feat(miopen): grouped conv |", body)
+        self.assertIn("| — | Changed | Changed \\| behavior. |", body)
+
+    def test_fold_writes_pr_body_file(self):
+        self.entry("12345-fix.resolved.md", "* Fixed a bug.\n")
+        body_path = self.root / "pr-body.md"
+        result = self.run_cli("--fold", "--pr-body", body_path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = body_path.read_text(encoding="utf-8")
+        self.assertIn("| #12345 | Resolved Issues | Fixed a bug. |", body)
+        empty_result = self.run_cli("--fold", "--pr-body", body_path)
+        self.assertEqual(empty_result.returncode, 0, empty_result.stderr)
+        self.assertNotIn("## Included PRs", body_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

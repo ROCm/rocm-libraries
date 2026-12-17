@@ -5,9 +5,13 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +27,7 @@ SECTIONS = {
     "known": "Known Issues",
 }
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\.([a-z]+)\.md")
+PR_SUBJECT = re.compile(r"^(.*?)\s*\(#([0-9]+)\)\s*$")
 
 
 def validate_files(paths, project):
@@ -126,12 +131,94 @@ def assemble(changelog, entries):
     return "".join(lines)
 
 
+def lookup_fragment_pr(rel_path, repo, token, ref="develop"):
+    if not repo:
+        return None, None
+    query = urllib.parse.urlencode({"sha": ref, "path": rel_path, "per_page": 100})
+    url = f"https://api.github.com/repos/{repo}/commits?{query}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "rocm-libraries-changelog-fragments",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            commits = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None, None
+    if not commits:
+        return None, None
+    subject = commits[-1].get("commit", {}).get("message", "").splitlines()[0].strip()
+    match = PR_SUBJECT.fullmatch(subject)
+    if match:
+        return int(match[2]), match[1].strip()
+    return None, subject or None
+
+
+def render_pr_body(project_name, items, repo=None, token=None):
+    header = (
+        f"Moves merged `{project_name}` fragments into the unreleased changelog "
+        "and removes the consumed files."
+    )
+    footer = (
+        "Before merging, check that the target heading is still the newest unreleased heading on `develop`\n"
+        "and that the consumed fragments still exist there unchanged. If either changed, refresh this PR first.\n"
+        "Do not push to this branch; use **Changelog fragments → Run workflow** to refresh it."
+    )
+    if not items:
+        return f"{header}\n\n{footer}\n"
+
+    section_order = {name: index for index, name in enumerate(SECTIONS.values())}
+    grouped = {}
+    for path, rel_path, section, text in items:
+        pr_num, summary = lookup_fragment_pr(rel_path, repo, token)
+        if pr_num is None:
+            number = re.match(r"([0-9]+)(?=[.-])", path.name)
+            if number:
+                pr_num = int(number[1])
+        if not summary:
+            first_line = text.splitlines()[0]
+            summary = first_line[2:].strip() if first_line.startswith("* ") else first_line.strip()
+        key = (0, pr_num, "") if pr_num is not None else (1, 0, path.name)
+        entry = grouped.setdefault(key, {"pr": pr_num, "sections": set(), "summary": summary})
+        entry["sections"].add(section)
+
+    rows = []
+    for _, entry in sorted(grouped.items()):
+        pr_cell = f"#{entry['pr']}" if entry["pr"] is not None else "—"
+        sections_cell = ", ".join(
+            sorted(entry["sections"], key=lambda s: section_order.get(s, 99))
+        )
+        summary_cell = entry["summary"].replace("|", "\\|")
+        rows.append(f"| {pr_cell} | {sections_cell} | {summary_cell} |")
+
+    frag_word = "fragment" if len(items) == 1 else "fragments"
+    pr_word = "PR" if len(rows) == 1 else "PRs"
+    table = "\n".join(
+        [
+            f"## Included PRs ({len(items)} {frag_word} from {len(rows)} {pr_word})",
+            "",
+            "| PR | Section(s) | Summary |",
+            "|---|---|---|",
+            *rows,
+        ]
+    )
+    return f"{header}\n\n{table}\n\n{footer}\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--project",
         type=Path,
         help="project directory (required for --fold and --check-empty)",
+    )
+    parser.add_argument(
+        "--pr-body",
+        type=Path,
+        help="write the fold pull request body Markdown to this path (requires --fold)",
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument(
@@ -159,6 +246,8 @@ def main():
     args = parser.parse_args()
     if not (args.list_projects or args.validate) and args.project is None:
         parser.error("--project is required for --fold and --check-empty")
+    if args.pr_body is not None and not args.fold:
+        parser.error("--pr-body requires --fold")
     try:
         if args.list_projects:
             print(json.dumps(OPTED_IN_PROJECTS))
@@ -178,12 +267,19 @@ def main():
         paths = sorted(directory.iterdir(), key=fragment_order)
         entries = {section: [] for section in SECTIONS.values()}
         consumed = []
+        consumed_items = []
         for path in paths:
             fragment = read_fragment(directory, path)
             if fragment:
                 section, text = fragment
                 entries[section].append(text)
                 consumed.append(path)
+                rel_path = (
+                    path.relative_to(ROOT).as_posix()
+                    if path.is_relative_to(ROOT)
+                    else path.name
+                )
+                consumed_items.append((path, rel_path, section, text))
         if args.check_empty and consumed:
             raise ValueError(
                 "pending changelog fragments: "
@@ -199,6 +295,14 @@ def main():
             changelog.write_text(result, encoding="utf-8")
             for path in consumed:
                 path.unlink()
+        if args.fold and args.pr_body is not None:
+            body = render_pr_body(
+                project.name,
+                consumed_items,
+                repo=os.environ.get("GITHUB_REPOSITORY"),
+                token=os.environ.get("GH_TOKEN"),
+            )
+            args.pr_body.write_text(body, encoding="utf-8")
         if args.fold or args.check_empty:
             print(
                 f"Folded {len(consumed)} changelog fragment(s)."
