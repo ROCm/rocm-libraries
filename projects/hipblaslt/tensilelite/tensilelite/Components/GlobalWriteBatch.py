@@ -3323,11 +3323,13 @@ class GlobalWriteBatchWriter:
     descriptor is unbounded, so a lane of a partial block would read past the end of C. The D
     store masks the same lanes. A fully out-of-range block may get a full or a partial mask
     here (an M-OOB block wraps to a full mask; an N-OOB block gets the partial-N mask, e.g.
-    SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe because the SrdC
-    gating above already zeroes its num_records.
+    SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe for kernels without
+    GroupLoadStore because the SrdC gating above already zeroes its num_records. With
+    GroupLoadStore the gating is emitted into the main module while the loads go into
+    loadInputCode, so each grouped load sees the last element's gating.
 
     The over-read is only validated by a hardware guard-page test on gfx950, so other
-    architectures keep their previous codegen.
+    architectures keep the unmasked load.
     """
     states = self.parentWriter.states
     if (self.edge or not _isGfx950(self.kernel) or not self.kernel.get("UseSubtileImpl")
@@ -4589,8 +4591,9 @@ class GlobalWriteBatchWriter:
     # --- N mask: per-column bit-mask for a partial N block ---
     # partialN = SubtileNGuard % 16: the number of valid columns this wave owns within
     # this 16-col MMA tile. A fully-OOB N block aliases onto "full" here (partialN==0),
-    # which is safe because every caller keeps the per-store OOB skip branches and so
-    # never reaches the store for such a block -- see the M-mask note above.
+    # which is safe because every caller but _maskSubtileCLoad keeps the per-store OOB skip
+    # branches and so never reaches the store for such a block -- see the M-mask note above.
+    # _maskSubtileCLoad relies on the SrdC gating instead of those branches.
     nCmpVal = (blockIdxN + 1) * 16
     nMaskDone = Label(self.parentWriter.labels.getNameInc("align8_n_done"), "")
     module.add(_scmpGtU32(self.parentWriter, sgpr("SubtileNGuard"), nCmpVal,

@@ -550,10 +550,10 @@ Tests:
 
 # The kernels compute D = bf16(alpha * A^T B + beta * C) for any alpha and beta, with C and D in
 # distinct buffers. Only ExactLogic shapes use the skinny kernels; the rest run the generic kernels,
-# and a generic MXFP8 kernel with beta != 0 and N % 16 != 0 used to over-read C (AIHPBLAS-5511).
-# Four shapes run a generic kernel (29584x4x8192, 4x16385x2304, 10240x3x9216 and 16384x2x5120) and
-# cover that fix. The other shapes are ExactLogic shard keys or
-# their mirrors and run skinny kernels: the VALU kernel (solution 2) for 51200x1x5120, and MFMA kernels
+# and a generic MXFP8 kernel with beta != 0 and N % 16 != 0 loads C past column N unless the load
+# is masked (AIHPBLAS-5511). Four shapes run a generic kernel (29584x4x8192, 4x16385x2304,
+# 10240x3x9216 and 16384x2x5120) and exercise that masked C load. The other shapes are ExactLogic
+# shard keys or their mirrors and run skinny kernels: the VALU kernel (solution 2) for 51200x1x5120, and MFMA kernels
 # for the rest, covering beta != 0 for solutions 0 (28672x4x4096), 1 (32768x2x14336) and 4 (3x16384x25600).
 - name: matmul_skinny_mxfp8_tn_alpha_beta
   category: pre_checkin
@@ -593,7 +593,7 @@ Tests:
   gpu_arch: '950'
 
 # Negative alpha and a beta of 2, over the same shape classes. All shapes but 5120x2x8192, a shard
-# key that runs a skinny kernel, run generic kernels and cover the same C over-read fix.
+# key that runs a skinny kernel, run generic kernels and exercise the masked C load.
 - name: matmul_skinny_mxfp8_tn_alpha_beta_negative
   category: pre_checkin
   function:
@@ -5718,15 +5718,11 @@ Tests:
   unit_check: 0
   fast_check: 1
 
-# Not a 4 GiB-carry test. The generic MXFP8 subtile kernels used to load C for the
-# whole 16-column block of the last wave in the beta epilogue, past column N, because
-# the C buffer descriptor is not bounded to N. The over-read is harmless while mapped
-# pages follow C. Placement maps C in a window rounded up to the mapping granularity
-# with nothing mapped after it, so the over-read faulted and aborted the process. The
-# epilogue now masks those lanes. Beta 0 never loads C and is the control. N = 5 is well
-# below the 32-column macro tile of the kernel the heuristic picks (MT256x32x256), so
-# most of the tile's C columns lie past N; the solution is not pinned.
-# Runtime on gfx950: about 5 s per case.
+# Placement [ c ] puts C at the end of its allocation, so a C load past column N faults. The
+# generic MXFP8 subtile kernels load C for the whole 16-column block of the last wave in the beta
+# epilogue and must mask the lanes past N. N = 5 is well below the 32-column macro tile of the
+# kernel the heuristic picks (MT256x32x256), so most of the tile's C columns lie past N; the
+# solution is not pinned. The beta = 0 case is a control that never loads C.
 - name: matmul_fast_check_placement_mxfp8_c_beta
   category: pre_checkin
   function:
@@ -7027,9 +7023,9 @@ Tests:
 
 # Skinny preswizzled MX GEMMs (scaleA/scaleB 1001) with beta != 0 and N that is not a multiple of
 # 16, each buffer placed so that a read or write past its end faults. The subtile epilogue loads C
-# for the whole 16-column block of the last wave, so it must mask the lanes past N: unmasked, it
-# reads up to 15 columns beyond the end of C, which only faults when C ends the mapping. K is large
-# enough for each scale buffer to span the 4 KiB the placement needs.
+# for the whole 16-column block of the last wave, so it must mask the lanes past N: without the
+# mask it would read up to 15 columns beyond the end of C, which only faults when C ends the
+# mapping. K is large enough for each scale buffer to span the 4 KiB the placement needs.
 - name: matmul_fast_check_mx_fp8_preswizzled_placement
   category: pre_checkin
   function:
