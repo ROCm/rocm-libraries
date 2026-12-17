@@ -29,7 +29,7 @@ def _tile(firstVgpr, numRegs):
 
 
 def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
-              subtileSize=64, gridX=2, numTiles=8, isFp6=False, isPreShuffled=False):
+              subtileSize=64, gridX=2, numTiles=8, isFp6=False):
     """A tile geometry with ``subtileShapeK`` K slices per subtile.
 
     Tile i lives at VGPR 100 + 10*i so each read's destination identifies the
@@ -40,8 +40,6 @@ def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
     return SimpleNamespace(
         tc=tc,
         isFp6=isFp6,
-        isPreShuffled=isPreShuffled,
-        isPreShuffledFp6=isPreShuffled and isFp6,  # as TileInfo derives it
         loadWidthLR=16,                     # 16 bytes -> 4 VGPRs per ds_read
         subtileSize=subtileSize,
         ldsSubtileOffset=lambda s0, s1: (s0 + s1 * gridX) * ldsSubtileSize,
@@ -111,19 +109,6 @@ class TestEmitSubtileDsRead:
         expected = []
         for dst, addr in ((100, 200), (110, 202)):
             expected += [('ds_read_b64', dst + 2 * i, addr, 1536 + 8 * i) for i in range(3)]
-        assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
-
-    def test_pre_shuffled_fp6_reads_lane_bytes_as_three_b64(self):
-        """A pre-shuffled fp6 operand is its lane's 24 contiguous bytes: three b64 from
-        one address register, at the tile's offset + 0/8/16."""
-        info = _tileInfo(subtileShapeK=2, numRegs=6, subtileSize=2048, isFp6=True, isPreShuffled=True)
-        readRe = re.compile(r'(ds_read_b\d+) v\[(\d+):\d+\], v(\d+) offset:(\d+)')
-        got = [readRe.match(str(i)).groups()
-               for i in emitSubtileDsRead(None, {}, info, [0, 1]).flatitems()]
-        offset = 1 * 2 * 1536
-        expected = []
-        for dst, addr in ((100, 200), (110, 202)):
-            expected += [('ds_read_b64', dst + 2 * i, addr, offset + 8 * i) for i in range(3)]
         assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
 
 

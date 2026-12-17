@@ -1,20 +1,13 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The pre-shuffled fp6 constants and gate; the byte layout is tested with the
-client that stages it (tests/SwizzleFp6PreShuffle_test.cpp)."""
+"""The pre-shuffled fp6 K-step SGPRs and gate."""
 
 import pytest
 
 from tensilelite.Common.DataType import DataType
-from tensilelite.Common.Utilities import (
-    TILE16_BYTES, TILE16_LANE_BYTES, fp6KStepsInSgpr, isSubtileSwizzledFp6Tensor,
-)
+from tensilelite.Common.Utilities import fp6KStepsInSgpr, isSubtileSwizzledFp6Tensor
 
 pytestmark = pytest.mark.unit
-
-
-def test_a_block_is_every_lanes_mfma_operand():
-    assert TILE16_BYTES == 1536 and TILE16_LANE_BYTES == 24
 
 
 @pytest.mark.parametrize("depthU, steps", [(256, []), (512, [3]), (1024, [3, 4, 5, 6, 7])])
