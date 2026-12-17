@@ -87,7 +87,7 @@ struct dispatch<THRUST_NS_QUALIFIER::detail::false_type>
     bool debug_sync)
   {
     return rocprim::merge_sort(
-      d_temp_storage, temp_storage_bytes, keys, keys, static_cast<unsigned int>(count), compare_op, stream, debug_sync);
+      d_temp_storage, temp_storage_bytes, keys, keys, static_cast<size_t>(count), compare_op, stream, debug_sync);
   }
 };
 
@@ -113,7 +113,7 @@ struct dispatch<THRUST_NS_QUALIFIER::detail::true_type>
       keys,
       items,
       items,
-      static_cast<unsigned int>(count),
+      static_cast<size_t>(count),
       compare_op,
       stream,
       debug_sync);
@@ -181,7 +181,7 @@ struct dispatch<_THRUST_STD::false_type, _THRUST_STD::less<KeyOrVoid>>
       temp_storage_bytes,
       keys,
       keys,
-      static_cast<unsigned int>(count),
+      static_cast<size_t>(count),
       0,
       sizeof(KeysType) * 8,
       stream,
@@ -209,7 +209,7 @@ struct dispatch<_THRUST_STD::false_type, _THRUST_STD::greater<KeyOrVoid>>
       temp_storage_bytes,
       keys,
       keys,
-      static_cast<unsigned int>(count),
+      static_cast<size_t>(count),
       0,
       sizeof(KeysType) * 8,
       stream,
@@ -239,7 +239,7 @@ struct dispatch<_THRUST_STD::true_type, _THRUST_STD::less<KeyOrVoid>>
       keys,
       items,
       items,
-      static_cast<unsigned int>(count),
+      static_cast<size_t>(count),
       0,
       sizeof(KeysType) * 8,
       stream,
@@ -269,7 +269,7 @@ struct dispatch<_THRUST_STD::true_type, _THRUST_STD::greater<KeyOrVoid>>
       keys,
       items,
       items,
-      static_cast<unsigned int>(count),
+      static_cast<size_t>(count),
       0,
       sizeof(KeysType) * 8,
       stream,
