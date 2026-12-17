@@ -105,11 +105,12 @@ during `execute()`), which `global.benchmarking` does not change. `MIOPEN_FIND_M
 >   MIOpen frees a temporary Find buffer on a later call. Run the plan more than once, with a
 >   short pause or a synchronization between runs, before the capture, or use `FAST`.
 >
-> Batchnorm inference plans and 2/3-node fused convolution, bias and activation plans (which compile
-> via `miopenCompileFusionPlan` during `buildPlan()` with `MIOPEN_FIND_MODE_FUSION=FAST` by default)
-> were captured on their first execute. By contrast, 4/5-node conv-residual-bias-ReLU plans
+> Batchnorm inference plans were captured on their first execute. 2/3-node fused convolution, bias
+> and activation plans (`miopenCompileFusionPlan`) can allocate and synchronize during applicability
+> queries and `buildPlan()` when no fusion solver applies, so keep plan builds and applicability
+> queries outside any capture. By contrast, 4/5-node conv-residual-bias-ReLU plans
 > (`MiopenConvFwdBiasResAddActivPlan`) call `miopenConvolutionBiasActivationForward` inside
-> `execute()`, which performs first-execute `FusionPlanDescriptor::Compile` and lazy CK plugin
+> `execute()`, performing first-execute `FusionPlanDescriptor::Compile` and lazy CK plugin
 > `dlopen`; it captures on a cold CK-applicable `FAST` path, but capture fails under
 > `MIOPEN_FIND_MODE_FUSION=NORMAL`/`HYBRID` or on a CK fallback that invokes `Find` with temporary
 > device allocations and event synchronization (run eagerly before capture or keep `FAST`). This is

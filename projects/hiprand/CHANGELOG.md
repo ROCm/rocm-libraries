@@ -8,6 +8,15 @@ Documentation for hipRAND is available at
 ### Added
 
 * gfx1251 support.
+* Added `CODE_COVERAGE` summary if `BUILD_TEST=ON`.
+
+### Changed
+* Renamed the CMake option `CODE_COVERAGE` to `HIPRAND_ENABLE_COVERAGE`.
+
+### Changed
+
+* Documented that `hiprandSetStream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
+* **API behavior change:** On the rocRAND backend, a device generator is now bound to the device of its stream at its first generation. Afterwards, generation returns `HIPRAND_STATUS_OUT_OF_RANGE` if the generator's stream belongs to another device. Previously this faulted with an illegal memory access for most generators. Generators without device state (Philox, Threefry, and Sobol when not generating Poisson numbers) used to work across devices and now return this error; create one generator per device instead.
 
 ## hipRAND 3.4.0 for ROCm 7.14
 

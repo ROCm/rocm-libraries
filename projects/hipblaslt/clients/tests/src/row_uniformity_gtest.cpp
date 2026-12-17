@@ -309,11 +309,12 @@ namespace
 
     // The dynamic StreamK split the GEMM kernel of this launch is passed, read
     // from the kernel arguments solve() packs: SKTiles with the Hybrid slot bits
-    // masked off, and SKSplit.
+    // masked off, SKSplit, and the parallel-reduction bit.
     struct LaunchedSplit
     {
-        uint32_t tiles = 0;
-        uint32_t split = 0;
+        uint32_t tiles    = 0;
+        uint32_t split    = 0;
+        bool     parallel = false;
     };
 
     bool launchedDynamicSplit(TensileLite::ContractionSolution&          solution,
@@ -373,14 +374,16 @@ namespace
             std::memcpy(&value, it->first, sizeof(value));
             return true;
         };
-        uint32_t packed = 0;
-        if(!(word("SKTiles|ModeBit", packed) || word("SKTiles", packed))
-           || !word("SKSplit", out.split))
+        uint32_t   packed = 0;
+        const bool hybrid = word("SKTiles|ModeBit", packed);
+        if(!(hybrid || word("SKTiles", packed)) || !word("SKSplit", out.split))
         {
             reason = "the launch carries no dynamic StreamK split arguments";
             return false;
         }
-        out.tiles = packed & ~TensileLite::StreamK::Slot2Bits::TileReservedMask;
+        using Bits   = TensileLite::StreamK::Slot2Bits;
+        out.tiles    = packed & ~Bits::TileReservedMask;
+        out.parallel = hybrid && (packed & Bits::DynamicParallelReductionBit) != 0;
         return true;
     }
 
@@ -877,6 +880,12 @@ namespace
                 return HIPBLAS_STATUS_EXECUTION_FAILED;
 
             return HIPBLAS_STATUS_SUCCESS;
+        }
+
+        // D of the last run.
+        const std::vector<uint8_t>& lastD() const
+        {
+            return m_hostD;
         }
 
         // Index of the first row of the last run that differs bitwise from row
@@ -1543,14 +1552,45 @@ namespace
                                   << " with uniform summation order enabled";
         }
 
-        // Whether the launch of candidate split its tiles; adds a failure saying
-        // how it did not.
+        // Runs the gfx950 kernel whose name starts with gfx950Kernel three times on
+        // one handle. wvSplitKrc keeps arrival counters in its stream's block of the
+        // Stream-K flag table, and the last K block to arrive clears them. A counter
+        // left set would make the next call sum a row block early or never; run()
+        // zeroes D first, so either shows.
+        void checkNamedAlgoRepeats(const Problem& problem, const char* gfx950Kernel)
+        {
+            if(gpuArchName().rfind("gfx950", 0) != 0)
+                GTEST_SKIP() << gfx950Kernel << " is a gfx950 kernel";
+            RowUniformityHarness harness(problem);
+            prepare(harness, /*requireOrderSensitiveFill=*/false);
+            if(IsSkipped() || HasFailure())
+                return;
+
+            hipblasLtMatmulHeuristicResult_t candidate{};
+            ASSERT_TRUE(harness.namedAlgo(gfx950Kernel, candidate))
+                << "No runnable " << gfx950Kernel << " algorithm for this problem";
+            ASSERT_EQ(harness.run(candidate, /*uniformMode=*/true), HIPBLAS_STATUS_SUCCESS);
+            const std::vector<uint8_t> first = harness.lastD();
+            ASSERT_TRUE(std::any_of(first.begin(), first.end(), [](uint8_t b) { return b != 0; }))
+                << "D is zero after the first call of " << harness.solutionName(candidate);
+            for(int call = 2; call <= 3; ++call)
+            {
+                ASSERT_EQ(harness.run(candidate, /*uniformMode=*/true), HIPBLAS_STATUS_SUCCESS);
+                EXPECT_TRUE(harness.lastD() == first)
+                    << "Call " << call << " of " << harness.solutionName(candidate)
+                    << " on the same handle does not reproduce D";
+            }
+        }
+
+        // Whether the launch of candidate split its tiles and reduced them as
+        // asked; adds a failure saying how it did not.
         bool launchSplit(const hipblasLtMatmulHeuristicResult_t&    candidate,
                          const std::string&                         name,
                          const TensileLite::ContractionProblemGemm& tensile,
                          const TensileLite::Hardware&               hardware,
                          size_t                                     queriedWorkspace,
-                         const Problem&                             problem)
+                         const Problem&                             problem,
+                         bool                                       parallel)
         {
             std::string   reason;
             LaunchedSplit launched;
@@ -1561,10 +1601,12 @@ namespace
                 return false;
             }
             const size_t parts = size_t{launched.tiles} * launched.split;
-            if(launched.tiles == 0 || launched.split < 2)
+            if(launched.tiles == 0 || launched.split < 2 || launched.parallel != parallel)
             {
                 ADD_FAILURE() << name << " launched " << launched.tiles << " tiles in "
-                              << launched.split << " parts, not the split predicted for it";
+                              << launched.split << " parts reduced "
+                              << (launched.parallel ? "in parallel" : "by the arrival fixup")
+                              << ", not the split predicted for it";
                 return false;
             }
             if(queriedWorkspace != solution->partialTileSize(parts))
@@ -1586,14 +1628,16 @@ namespace
 
         // Runs, with the mode on, the enumerated solutions whose dynamic StreamK
         // decomposition (StreamK::Dynamic::computeSplit, as the library resolves
-        // it for this problem) splits tiles, and requires D row-uniform.
-        // Each runs with the whole workspace, so the launch resolves the split
-        // predicted here; a run counts as honored only once its kernel arguments
-        // carry a split, the workspace hipBLASLt asked for holds exactly its
-        // parts, and, under a CU-count hint (smCountTarget), the parts fit the
-        // hint. A clean refusal is allowed, but on a 256-CU gfx950 at least one
-        // split solution must be honored; elsewhere none is a skip.
-        void checkDynamicSplitUniform(const Problem& problem)
+        // it for this problem) splits tiles and reduces them in parallel or by
+        // the arrival fixup, as asked, and requires D row-uniform. Each runs
+        // with the whole workspace, so the launch resolves the split predicted
+        // here; a run counts as honored only once its kernel arguments carry a
+        // split with that reduction, the workspace hipBLASLt asked for holds
+        // exactly its parts, and, under a CU-count hint (smCountTarget), the
+        // parts fit the hint. A clean refusal is allowed, but on a 256-CU
+        // gfx950 at least one split solution must be honored; elsewhere none
+        // is a skip.
+        void checkDynamicSplitUniform(const Problem& problem, bool parallel)
         {
             RowUniformityHarness harness(problem);
             // These cases check that a split launch is honored and its rows stay
@@ -1627,7 +1671,8 @@ namespace
                 if(!dynamicQueue)
                     return false;
                 const size_t tiles = tensile.getNumTiles(sizeMapping, 1);
-                return solution->streamKDynamicDecomposition(tensile, *hardware, tiles).tiles > 0;
+                const auto   split = solution->streamKDynamicDecomposition(tensile, *hardware, tiles);
+                return split.tiles > 0 && split.parallel == parallel;
             };
             const auto candidates
                 = harness.enumeratedAlgos(splitsTiles, kMaxDynamicSplitCandidates);
@@ -1652,7 +1697,8 @@ namespace
                     << ", a split dynamic StreamK launch, with uniform "
                        "summation order enabled";
                 if(bad < 0
-                   && launchSplit(candidate, name, tensile, *hardware, queriedWorkspace, problem))
+                   && launchSplit(
+                       candidate, name, tensile, *hardware, queriedWorkspace, problem, parallel))
                     ++honored;
             }
 
@@ -1663,8 +1709,10 @@ namespace
             {
                 const bool gfx950 = gpuArchName().rfind("gfx950", 0) == 0;
                 if(gfx950 && currentCUCount() == 256)
-                    ADD_FAILURE() << "No split dynamic StreamK solution was honored for "
-                                  << problem.m << "x" << problem.n << "x" << problem.k
+                    ADD_FAILURE() << "No split dynamic StreamK solution reduced "
+                                  << (parallel ? "in parallel" : "by the arrival fixup")
+                                  << " was honored for " << problem.m << "x" << problem.n << "x"
+                                  << problem.k
                                   << " (split_candidates=" << candidates.size()
                                   << "), so this case no longer covers the split";
                 else
@@ -1673,22 +1721,26 @@ namespace
             }
         }
 
-        // For the gfx1201 skinny kernels, whose logic (asm_full/gfx1201/Range/) is
-        // for a gfx1201 that reports 32 CUs, the RX 9070 XT. There the default pick
+        // For the gfx12 skinny kernels, whose logic (asm_full/<arch>/Range/) is for
+        // devices of that architecture that report logicCUCount CUs: 16 on gfx1200,
+        // the RX 9060 XT, and 32 on gfx1201, the RX 9070 XT. There the default pick
         // with the mode on must be the named kernel, and the default picks must
         // keep rows uniform. Other devices and CU counts skip: the shapes reach
         // other kernels there.
-        void checkGfx1201PickUniform(const Problem& problem, const char* kernelPrefix)
+        void checkGfx12PickUniform(const Problem& problem,
+                                   const char*    kernelPrefix,
+                                   const char*    arch,
+                                   int            logicCUCount)
         {
-            if(gpuArchName().rfind("gfx1201", 0) != 0)
-                GTEST_SKIP() << kernelPrefix << " is a gfx1201 kernel";
+            if(gpuArchName().rfind(arch, 0) != 0)
+                GTEST_SKIP() << kernelPrefix << " is a " << arch << " kernel";
             const int computeUnits = currentCUCount();
             ASSERT_NE(computeUnits, 0)
-                << "TensileLite cannot describe this gfx1201, so the test cannot tell whether "
-                   "the skinny-kernel logic applies";
-            if(computeUnits != 32)
-                GTEST_SKIP() << "The gfx1201 skinny-kernel logic is for 32 CUs; this gfx1201 has "
-                             << computeUnits;
+                << "TensileLite cannot describe this " << arch
+                << ", so the test cannot tell whether the skinny-kernel logic applies";
+            if(computeUnits != logicCUCount)
+                GTEST_SKIP() << "The " << arch << " skinny-kernel logic is for " << logicCUCount
+                             << " CUs; this " << arch << " has " << computeUnits;
 
             {
                 RowUniformityHarness harness(problem);
@@ -1700,7 +1752,7 @@ namespace
                 ASSERT_TRUE(harness.defaultPick(/*uniformMode=*/true, pick))
                     << "No heuristic pick for this problem";
                 const std::string name = harness.solutionName(pick);
-                RecordProperty("gfx1201_pick", name);
+                RecordProperty(std::string(arch) + "_pick", name);
                 ASSERT_EQ(name.rfind(kernelPrefix, 0), 0u)
                     << "The default pick is " << name << ", not " << kernelPrefix
                     << ", so this case no longer tests that kernel";
@@ -1727,8 +1779,10 @@ namespace
     // of D's type with alpha 0.7: alpha * dot rounds before the bias is added.
     TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1201Bf16_4096x1x4096)
     {
-        checkGfx1201PickUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
-                                "wvSplitK_vllm_bf16_tn_n1_y1u4_gfx1201");
+        checkGfx12PickUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
+                              "wvSplitK_vllm_bf16_tn_n1_y1u4_gfx1201",
+                              "gfx1201",
+                              32);
     }
 
     // m % 4 != 0: the last YTILE = 4 row tile is partial.
@@ -1737,7 +1791,7 @@ namespace
         Problem problem{4097, 3, 10248, HIP_R_16F, 0, true, HIPBLAS_OP_T, HIP_R_16F};
         problem.biasType = HIP_R_16F;
         problem.alpha    = 0.7f;
-        checkGfx1201PickUniform(problem, "wvSplitK_vllm_f16_tn_n3_y4u2_gfx1201");
+        checkGfx12PickUniform(problem, "wvSplitK_vllm_f16_tn_n3_y4u2_gfx1201", "gfx1201", 32);
     }
 
     // m odd: the last YTILE = 2 row tile is partial.
@@ -1746,7 +1800,7 @@ namespace
         Problem problem{3075, 5, 4096, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
         problem.biasType = HIP_R_16BF;
         problem.alpha    = 0.7f;
-        checkGfx1201PickUniform(problem, "wvSplitK_vllm_bf16_tn_n5_y2u4_gfx1201");
+        checkGfx12PickUniform(problem, "wvSplitK_vllm_bf16_tn_n5_y2u4_gfx1201", "gfx1201", 32);
     }
 
     // n * K past the 32K-element LDS stage: K is staged in chunks; m odd, so
@@ -1756,7 +1810,7 @@ namespace
         Problem problem{2049, 4, 10248, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
         problem.biasType = HIP_R_16BF;
         problem.alpha    = 0.7f;
-        checkGfx1201PickUniform(problem, "wvSplitK_vllm_bf16_tn_n4_y2u2_gfx1201");
+        checkGfx12PickUniform(problem, "wvSplitK_vllm_bf16_tn_n4_y2u2_gfx1201", "gfx1201", 32);
     }
 
     // FP8 A and B with scalar scales: the wvSplitKQ kernels, here with FP16 D.
@@ -1764,7 +1818,7 @@ namespace
     {
         Problem problem{1031, 2, 20480, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16F};
         problem.scaleAB = true;
-        checkGfx1201PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n2_y1u4_gfx1201");
+        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n2_y1u4_gfx1201", "gfx1201", 32);
     }
 
     // m odd: the last YTILE = 2 row tile is partial.
@@ -1772,7 +1826,7 @@ namespace
     {
         Problem problem{1031, 3, 20496, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16F};
         problem.scaleAB = true;
-        checkGfx1201PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n3_y2u4_gfx1201");
+        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n3_y2u4_gfx1201", "gfx1201", 32);
     }
 
     // n * K is past the 64 KB LDS stage, so the last tokens' tails come from
@@ -1783,7 +1837,72 @@ namespace
         problem.biasType = HIP_R_16F;
         problem.alpha    = 0.7f;
         problem.scaleAB  = true;
-        checkGfx1201PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_y1u4_gfx1201");
+        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_y1u4_gfx1201", "gfx1201", 32);
+    }
+
+    // The same kernels built for gfx1200, which its logic files route these shapes
+    // to on devices that report 16 CUs; each case names its kernel.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1200Bf16_4096x1x4096)
+    {
+        checkGfx12PickUniform({4096, 1, 4096, HIP_R_16BF, 0, false, HIPBLAS_OP_T, HIP_R_16BF},
+                              "wvSplitK_vllm_bf16_tn_n1_y1u4_gfx1200",
+                              "gfx1200",
+                              16);
+    }
+
+    // m % 4 != 0: the last YTILE = 4 row tile is partial.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1200F16BiasTail_4097x3x10248)
+    {
+        Problem problem{4097, 3, 10248, HIP_R_16F, 0, true, HIPBLAS_OP_T, HIP_R_16F};
+        problem.biasType = HIP_R_16F;
+        problem.alpha    = 0.7f;
+        checkGfx12PickUniform(problem, "wvSplitK_vllm_f16_tn_n3_y4u2_gfx1200", "gfx1200", 16);
+    }
+
+    // m odd: the last YTILE = 2 row tile is partial.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1200Bf16BiasTail_3071x5x5128)
+    {
+        Problem problem{3071, 5, 5128, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
+        problem.biasType = HIP_R_16BF;
+        problem.alpha    = 0.7f;
+        checkGfx12PickUniform(problem, "wvSplitK_vllm_bf16_tn_n5_y2u4_gfx1200", "gfx1200", 16);
+    }
+
+    // n * K past the 32K-element LDS stage: K is staged in chunks; m odd, so
+    // the last YTILE = 2 row tile is partial too.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1200Bf16BiasLdsChunked_1535x4x10248)
+    {
+        Problem problem{1535, 4, 10248, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
+        problem.biasType = HIP_R_16BF;
+        problem.alpha    = 0.7f;
+        checkGfx12PickUniform(problem, "wvSplitK_vllm_bf16_tn_n4_y2u2_gfx1200", "gfx1200", 16);
+    }
+
+    // FP8 A and B with scalar scales: the wvSplitKQ kernels, here with FP16 D.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1200F8F16_1031x2x20480)
+    {
+        Problem problem{1031, 2, 20480, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16F};
+        problem.scaleAB = true;
+        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n2_y1u4_gfx1200", "gfx1200", 16);
+    }
+
+    // m odd: the last YTILE = 2 row tile is partial.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1200F8F16Tail_1031x3x20496)
+    {
+        Problem problem{1031, 3, 20496, HIP_R_8F_E4M3, 0, false, HIPBLAS_OP_T, HIP_R_16F};
+        problem.scaleAB = true;
+        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n3_y2u4_gfx1200", "gfx1200", 16);
+    }
+
+    // n * K is past the 64 KB LDS stage, so the last tokens' tails come from
+    // global memory; m odd, so the last YTILE = 2 row tile is partial.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnGfx1200F8F16Bias_1031x4x20480)
+    {
+        Problem problem{1031, 4, 20480, HIP_R_8F_E4M3, 0, true, HIPBLAS_OP_T, HIP_R_16F};
+        problem.biasType = HIP_R_16F;
+        problem.alpha    = 0.7f;
+        problem.scaleAB  = true;
+        checkGfx12PickUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_y2u4_gfx1200", "gfx1200", 16);
     }
 
     // Few tiles and a long K with Hybrid's dynamic mode requested: the host
@@ -1792,7 +1911,16 @@ namespace
     TEST_F(RowUniformity_pre_checkin, HybridDynamicSplit_1152x1152x16384)
     {
         checkDynamicSplitUniform(
-            {1152, 1152, 16384, HIP_R_32F, 0, false, HIPBLAS_OP_N, HIP_R_32F, 1});
+            {1152, 1152, 16384, HIP_R_32F, 0, false, HIPBLAS_OP_N, HIP_R_32F, 1}, false);
+    }
+
+    // At most a quarter as many tiles as CUs: the parts are summed in part
+    // order by the parallel (PostGSU) reduction. gfx950: MT128x128 kernels give
+    // 16 tiles in 16 parts.
+    TEST_F(RowUniformity_pre_checkin, HybridDynamicParallel_512x512x32768)
+    {
+        checkDynamicSplitUniform(
+            {512, 512, 32768, HIP_R_32F, 0, false, HIPBLAS_OP_N, HIP_R_32F, 1}, true);
     }
 
     // A 128-CU hint: the split follows static StreamK's grid for 128 CUs, so
@@ -1800,7 +1928,7 @@ namespace
     TEST_F(RowUniformity_pre_checkin, HybridDynamicSplit_896x768x16384_SmCount128)
     {
         checkDynamicSplitUniform(
-            {896, 768, 16384, HIP_R_32F, 128, false, HIPBLAS_OP_N, HIP_R_32F, 1});
+            {896, 768, 16384, HIP_R_32F, 128, false, HIPBLAS_OP_N, HIP_R_32F, 1}, false);
     }
 
     // Shapes the logic files route to the gfx950 skinny TN custom kernels, which
@@ -1872,6 +2000,268 @@ namespace
         problem.alpha    = 0.7f;
         problem.scaleAB  = true;
         checkNamedAlgoUniform(problem, "wvSplitKQ_vllm_f8_f16_tn_n4_");
+    }
+
+    // vLLM's wvSplitKrc: K split over workgroups, the last of a row block to
+    // arrive summing the partials in K-block order. A bias of D's type with alpha
+    // 0.7, and m not a multiple of the 32-row block.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcBf16BiasTail_272x32x7168)
+    {
+        Problem problem{272, 32, 7168, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
+        problem.biasType = HIP_R_16BF;
+        problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKrc_vllm_bf16_tn_n32_k512"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // n below the 128-token tile.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcF16_208x100x7168)
+    {
+        Problem problem{208, 100, 7168, HIP_R_16F, 0, false, HIPBLAS_OP_T, HIP_R_16F};
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKrc_vllm_f16_tn_n128_k512"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // The 16-token tile, whose workgroups take 64 rows: m not a multiple of 64,
+    // n below the tile, and a bias of D's type with alpha 0.7.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcF16BiasTail_1040x12x4096)
+    {
+        Problem problem{1040, 12, 4096, HIP_R_16F, 0, true, HIPBLAS_OP_T, HIP_R_16F};
+        problem.biasType = HIP_R_16F;
+        problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKrc_vllm_f16_tn_n16_k512"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // K blocks of 256 elements, with a bias of D's type and alpha 0.7.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcBf16Bias_256x20x3584)
+    {
+        Problem problem{256, 20, 3584, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
+        problem.biasType = HIP_R_16BF;
+        problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitKrc_vllm_bf16_tn_n32_k256"));
+        checkDefaultPicksUniform(problem);
+    }
+
+    // Each wvSplitKrc kernel is the default pick for the matmul_skinny_krc_* shape
+    // written for it, so a row change that moves one of those shapes to another
+    // kernel fails here rather than leaving the kernel untested.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcPicks)
+    {
+        const struct
+        {
+            int64_t     m, n, k;
+            hipDataType type;
+            const char* kernel;
+        } cases[] = {
+            {1024, 16, 4096, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n16_k512"},
+            {256, 20, 3584, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n32_k256"},
+            {272, 32, 7168, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n32_k512"},
+            {128, 64, 2880, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n64_k256"},
+            {512, 40, 7168, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n64_k512"},
+            {256, 100, 5120, HIP_R_16BF, "wvSplitKrc_vllm_bf16_tn_n128_k512"},
+            {1024, 16, 4096, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n16_k512"},
+            {768, 32, 1024, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n32_k256"},
+            {384, 20, 7168, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n32_k512"},
+            {128, 64, 2880, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n64_k256"},
+            {512, 40, 7168, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n64_k512"},
+            {128, 128, 5120, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n128_k256"},
+            {208, 100, 7168, HIP_R_16F, "wvSplitKrc_vllm_f16_tn_n128_k512"},
+        };
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.kernel);
+            ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(
+                {c.m, c.n, c.k, c.type, 0, false, HIPBLAS_OP_T, c.type}, c.kernel));
+        }
+    }
+
+    // The arrival counters the kernel leaves in its stream's block of the
+    // Stream-K flag table are clear for the next call.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcF16Repeats_256x64x7168)
+    {
+        checkNamedAlgoRepeats({256, 64, 7168, HIP_R_16F, 0, false, HIPBLAS_OP_T, HIP_R_16F},
+                              "wvSplitKrc_vllm_f16_tn_n64_k512");
+    }
+
+    // Two wvSplitKrc GEMMs with different K on two streams of one handle, with a
+    // workspace each: how PyTorch shares a handle across streams. Their arrival
+    // counters must not meet, so every call gives the D the GEMM gives alone, and
+    // so does a call on the handle afterwards.
+    TEST_F(RowUniformity_pre_checkin, SkinnyTnKrcTwoStreamsOneHandle)
+    {
+        if(gpuArchName().rfind("gfx950", 0) != 0)
+            GTEST_SKIP() << "wvSplitKrc is a gfx950 kernel";
+        if(currentCUCount() != 256)
+            GTEST_SKIP() << "The wvSplitKrc rows are for 256-CU gfx950";
+
+        struct Handle
+        {
+            hipblasLtHandle_t h = nullptr;
+            ~Handle()
+            {
+                if(h)
+                    hipblasLtDestroy(h);
+            }
+        } handle;
+        ASSERT_EQ(hipblasLtCreate(&handle.h), HIPBLAS_STATUS_SUCCESS);
+
+        struct Gemm
+        {
+            int64_t                          m, n, k;
+            const char*                      kernel;
+            hipblasLtMatmulDesc_t            desc = nullptr;
+            hipblasLtMatrixLayout_t          layA = nullptr, layB = nullptr, layD = nullptr;
+            hipblasLtMatmulHeuristicResult_t pick{};
+            hipStream_t                      stream = nullptr;
+            void *                           a = nullptr, *b = nullptr, *ws = nullptr;
+            std::vector<void*>               d;
+            std::vector<uint16_t>            alone;
+
+            ~Gemm()
+            {
+                for(void* p : d)
+                    static_cast<void>(hipFree(p));
+                for(void* p : {a, b, ws})
+                    static_cast<void>(hipFree(p));
+                if(stream)
+                    static_cast<void>(hipStreamDestroy(stream));
+                for(auto layout : {layA, layB, layD})
+                    if(layout)
+                        hipblasLtMatrixLayoutDestroy(layout);
+                if(desc)
+                    hipblasLtMatmulDescDestroy(desc);
+            }
+        };
+        // 14 and 8 K blocks; together 254 workgroups, so both fit on the CUs at once.
+        Gemm          gemms[2] = {{272, 32, 7168, "wvSplitKrc_vllm_bf16_tn_n32_k512"},
+                                  {1024, 16, 4096, "wvSplitKrc_vllm_bf16_tn_n16_k512"}};
+        constexpr int kCalls   = 32;
+
+        std::mt19937                       rng(5126);
+        std::uniform_int_distribution<int> value(-1, 1);
+        auto                               bf16Values = [&](size_t count) {
+            std::vector<uint16_t> bits(count);
+            for(auto& x : bits)
+            {
+                const hip_bfloat16 v(static_cast<float>(value(rng)));
+                std::memcpy(&x, &v, sizeof(x));
+            }
+            return bits;
+        };
+
+        const hipblasOperation_t opT = HIPBLAS_OP_T, opN = HIPBLAS_OP_N;
+        for(auto& g : gemms)
+        {
+            ASSERT_EQ(hipblasLtMatmulDescCreate(&g.desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          g.desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opT, sizeof(opT)),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                          g.desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN)),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&g.layA, HIP_R_16BF, g.k, g.m, g.k),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&g.layB, HIP_R_16BF, g.k, g.n, g.k),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&g.layD, HIP_R_16BF, g.m, g.n, g.m),
+                      HIPBLAS_STATUS_SUCCESS);
+
+            hipblasLtMatmulPreference_t pref = nullptr;
+            ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+            const uint64_t budget = kWorkspaceBytes;
+            hipblasLtMatmulPreferenceSetAttribute(
+                pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &budget, sizeof(budget));
+            int        returned = 0;
+            const auto status   = hipblasLtMatmulAlgoGetHeuristic(
+                handle.h, g.desc, g.layA, g.layB, g.layD, g.layD, pref, 1, &g.pick, &returned);
+            hipblasLtMatmulPreferenceDestroy(pref);
+            ASSERT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(returned, 1);
+            hipblasLtMatmulAlgo_t algo = g.pick.algo;
+            const std::string     name = hipblaslt_ext::getSolutionNameFromAlgo(handle.h, algo);
+            ASSERT_EQ(name.rfind(g.kernel, 0), 0u)
+                << "The default pick is " << name << ", not " << g.kernel;
+
+            const auto a = bf16Values(static_cast<size_t>(g.k * g.m));
+            const auto b = bf16Values(static_cast<size_t>(g.k * g.n));
+            ASSERT_EQ(hipMalloc(&g.a, a.size() * sizeof(uint16_t)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&g.b, b.size() * sizeof(uint16_t)), hipSuccess);
+            ASSERT_EQ(hipMemcpy(g.a, a.data(), a.size() * sizeof(uint16_t), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMemcpy(g.b, b.data(), b.size() * sizeof(uint16_t), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMalloc(&g.ws, g.pick.workspaceSize), hipSuccess);
+            for(int call = 0; call <= kCalls; ++call)
+            {
+                void* d = nullptr;
+                ASSERT_EQ(hipMalloc(&d, static_cast<size_t>(g.m * g.n) * sizeof(uint16_t)),
+                          hipSuccess);
+                g.d.push_back(d);
+            }
+            ASSERT_EQ(hipStreamCreate(&g.stream), hipSuccess);
+        }
+
+        const float alpha = 1.0f, beta = 0.0f;
+        auto        launch = [&](Gemm& g, void* d) {
+            hipblasLtMatmulAlgo_t algo = g.pick.algo;
+            return hipblasLtMatmul(handle.h,
+                                   g.desc,
+                                   &alpha,
+                                   g.a,
+                                   g.layA,
+                                   g.b,
+                                   g.layB,
+                                   &beta,
+                                   d,
+                                   g.layD,
+                                   d,
+                                   g.layD,
+                                   &algo,
+                                   g.ws,
+                                   g.pick.workspaceSize,
+                                   g.stream);
+        };
+        auto readD = [](const Gemm& g, void* d) {
+            std::vector<uint16_t> host(static_cast<size_t>(g.m * g.n));
+            EXPECT_EQ(
+                hipMemcpy(host.data(), d, host.size() * sizeof(uint16_t), hipMemcpyDeviceToHost),
+                hipSuccess);
+            return host;
+        };
+
+        for(auto& g : gemms)
+        {
+            ASSERT_EQ(launch(g, g.d[0]), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipStreamSynchronize(g.stream), hipSuccess);
+            g.alone = readD(g, g.d[0]);
+        }
+
+        for(int call = 1; call <= kCalls; ++call)
+            for(auto& g : gemms)
+                ASSERT_EQ(launch(g, g.d[call]), HIPBLAS_STATUS_SUCCESS);
+        for(auto& g : gemms)
+            ASSERT_EQ(hipStreamSynchronize(g.stream), hipSuccess);
+        for(auto& g : gemms)
+        {
+            int wrong = 0;
+            for(int call = 1; call <= kCalls; ++call)
+                wrong += readD(g, g.d[call]) != g.alone;
+            EXPECT_EQ(wrong, 0) << g.kernel << ": " << wrong << " of " << kCalls
+                                << " calls running beside the other GEMM gave another D";
+        }
+
+        // Counters left set would break every later call on the handle.
+        for(auto& g : gemms)
+        {
+            ASSERT_EQ(hipMemset(g.d[0], 0, static_cast<size_t>(g.m * g.n) * sizeof(uint16_t)),
+                      hipSuccess);
+            ASSERT_EQ(launch(g, g.d[0]), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipStreamSynchronize(g.stream), hipSuccess);
+            EXPECT_TRUE(readD(g, g.d[0]) == g.alone)
+                << g.kernel << " gives another D after the calls on two streams";
+        }
     }
 
     // OCP FP6 code of halves / 2. Every |halves| <= 8 is exact in both E2M3 and E3M2.

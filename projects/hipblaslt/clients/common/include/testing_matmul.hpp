@@ -1654,6 +1654,21 @@ void check(const Arguments&              arg,
            hipDataType                   Tc,
            hipblasLtBatchMode_t          batchMode = HIPBLASLT_BATCH_MODE_STRIDED)
 {
+    // Complex fp16/bf16 output is checked as 2*M interleaved real fp16/bf16 components.
+    if(hipblaslt_complex::is_lowp(To))
+    {
+        auto twice = [](std::vector<int64_t> v) {
+            for(auto& x : v)
+                x *= 2;
+            return v;
+        };
+        return check(arg, gemm_count, twice(M), N, twice(ldd), lde, twice(stride_d),
+                     stride_e, num_batches, size_bias, hD_gold, hD_1, hAmaxD_gold, hAmaxD,
+                     hE_gold, hE, hBias_gold, hBias, tol, hipblaslt_error,
+                     hipblaslt_atol, hipblaslt_rtol, hipblaslt_max_ulp, hipblaslt_avg_ulp,
+                     To == HIP_C_16F ? HIP_R_16F : HIP_R_16BF, Tbias, Taux, Tc, batchMode);
+    }
+
     // ULP error accumulators (sum/count are used to derive the average below)
     double ulp_sum_total   = 0.0;
     size_t ulp_count_total = 0;
@@ -2165,11 +2180,16 @@ void testing_matmul(const Arguments& arg)
     // FP16 full-matrix accumulator probe (see hipblaslt_init_device fp16_accumulator_probe).
     if(arg.initialization == hipblaslt_initialization::fp16_accumulator_probe)
     {
-        if(tiA != HIP_R_16F || tiB != HIP_R_16F || to != HIP_R_16F || arg.d_type != HIP_R_16F
+        // Complex fp16/bf16 inputs with matching or complex-f32 output use the complex probe.
+        const bool lowp_probe = hipblaslt_complex::is_lowp(tiA) && tiB == tiA
+                                && (to == tiA || to == HIP_C_32F) && arg.d_type == to;
+        if((!lowp_probe
+            && (tiA != HIP_R_16F || tiB != HIP_R_16F || to != HIP_R_16F || arg.d_type != HIP_R_16F))
            || arg.compute_type != HIPBLAS_COMPUTE_32F)
         {
             hipblaslt_cout
-                << "Skipping fp16_accumulator_probe: requires f16 A/B/C/D and HIPBLAS_COMPUTE_32F"
+                << "Skipping fp16_accumulator_probe: requires f16 A/B/C/D (or complex f16/bf16 A/B "
+                   "with matching or f32_c C/D) and HIPBLAS_COMPUTE_32F"
                 << std::endl;
             return;
         }
@@ -2197,7 +2217,7 @@ void testing_matmul(const Arguments& arg)
                 << std::endl;
             return;
         }
-        if(arg.beta != 0.0f)
+        if(arg.beta != 0.0f || (lowp_probe && arg.betai != 0.0f))
         {
             hipblaslt_cout << "Skipping fp16_accumulator_probe: requires beta == 0" << std::endl;
             return;
@@ -2205,10 +2225,12 @@ void testing_matmul(const Arguments& arg)
         const int32_t gemm_count_pe = std::max(1, arg.grouped_gemm);
         for(int32_t i = 0; i < gemm_count_pe; i++)
         {
-            if((arg.K[i] & 1) != 0)
+            // The complex probe needs an even K >= 1024.
+            if((arg.K[i] & 1) != 0 || (lowp_probe && arg.K[i] < 1024))
             {
-                hipblaslt_cout << "Skipping fp16_accumulator_probe: odd K not supported (K="
-                               << arg.K[i] << ")" << std::endl;
+                hipblaslt_cout << "Skipping fp16_accumulator_probe: "
+                               << (lowp_probe ? "requires even K >= 1024" : "odd K not supported")
+                               << " (K=" << arg.K[i] << ")" << std::endl;
                 return;
             }
         }
@@ -2317,7 +2339,7 @@ void testing_matmul(const Arguments& arg)
         }
     }
     else if(to == HIP_R_32F || to == HIP_R_32I || to == HIP_R_8I || to == HIP_R_64F
-            || to == HIP_C_32F || to == HIP_C_64F)
+            || to == HIP_C_32F || to == HIP_C_64F || to == HIP_C_16F || to == HIP_C_16BF)
     {
         //set Tbias to To
         return testing_matmul_with_bias(
@@ -2996,7 +3018,10 @@ void testing_matmul_with_bias(const Arguments& arg,
     const bool useExtPath = arg.use_ext || partitioned;
 
     // If input type is complex then alpha is set to complex datatype else compute type 
-    hipDataType Talpha = (TiA == HIP_C_32F || TiA == HIP_C_64F) ?  TiA : Tc;
+    // (complex fp16/bf16 use complex-f32 alpha/beta).
+    hipDataType Talpha = hipblaslt_complex::is_lowp(TiA)              ? HIP_C_32F
+                         : (TiA == HIP_C_32F || TiA == HIP_C_64F) ? TiA
+                                                                  : Tc;
 
     bool    do_grouped_gemm = arg.grouped_gemm > 0;
     int32_t gemm_count      = std::max(1, arg.grouped_gemm);
@@ -3086,8 +3111,8 @@ void testing_matmul_with_bias(const Arguments& arg,
         M[i] = arg.M[i];
         N[i] = arg.N[i];
         K[i] = arg.K[i];
-        set_alpha_type(h_alpha[i], arg, Tc, TiA);
-        set_beta_type(h_beta[i], arg, Tc, TiA);
+        set_alpha_type(h_alpha[i], arg, Tc, Talpha);
+        set_beta_type(h_beta[i], arg, Tc, Talpha);
         lda[i] = arg.lda[i];
         ldb[i] = arg.ldb[i];
         ldc[i] = arg.ldc[i];
@@ -3466,7 +3491,8 @@ void testing_matmul_with_bias(const Arguments& arg,
            || init == hipblaslt_initialization::zero || init == hipblaslt_initialization::special
            || init == hipblaslt_initialization::fp16_accumulator_probe
            || init == hipblaslt_initialization::inf || init == hipblaslt_initialization::neg_inf
-           || init == hipblaslt_initialization::nan || init == hipblaslt_initialization::neg_zero)
+           || init == hipblaslt_initialization::inf_neg_inf || init == hipblaslt_initialization::nan
+           || init == hipblaslt_initialization::neg_zero)
             hipblaslt_cerr << "warning: --uniform_check with initialization "
                            << hipblaslt_initialization2string(init)
                            << ": these inputs sum exactly in any order, so a pass shows little; "
@@ -6849,7 +6875,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             }
 
             computeTypeInterface scale{};
-            set_computeInterface(scale, 1, Talpha, TiA);
+            set_computeInterface(scale, 1, Talpha, Talpha);
             void* scaleAVec   = (arg.scaleA == hipblaslt_scaling_format::Scalar
                                || arg.scaleA == hipblaslt_scaling_format::Vector)
                                     ? hScaleA[gemmIdx].buf()

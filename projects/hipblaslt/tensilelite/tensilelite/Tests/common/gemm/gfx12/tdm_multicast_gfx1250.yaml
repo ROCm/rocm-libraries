@@ -22,7 +22,6 @@ GlobalParameters:
   NumWarmups: 0
   EnqueuesPerSync: 1
   PrintWinnersOnly: False
-  Architecture: gfx1250
   KeepBuildTmp: True
   PrintLevel: 2
   ForceGenerateKernel: [True]
@@ -91,6 +90,7 @@ BenchmarkProblems:
         - DirectToVgprB: [False]
         - WavefrontSize: [32]
         - ClusterDim: [[1, 1], [2, 2], [2, 3], [4, 2]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -157,6 +157,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [false]
         - GroupLoadStore: [False]
         - ClusterDim: [[1, 1], [2, 2], [2, 3]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -220,6 +221,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [false]
         - GroupLoadStore: [False]
         - ClusterDim: [[1, 1],[2, 2],[4,4]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -280,6 +282,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [false]
         - GroupLoadStore: [False]
         - ClusterDim: [[1, 1],[2, 2],[4,4]]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

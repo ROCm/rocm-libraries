@@ -29,6 +29,7 @@
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_datatype2string.hpp"
+#include "hipblaslt_init.hpp"
 #include "hipblaslt_scaling_format.hpp"
 #include "hipblaslt_test.hpp"
 #include "scoped_env.hpp"
@@ -56,6 +57,23 @@
 
 namespace
 {
+    TEST(MatmulInitialization, pre_checkin_mixed_infinities_reject_integer_storage)
+    {
+        HipDeviceBuffer input(HIP_R_8I, 1);
+        for(bool is_nan : {false, true})
+            EXPECT_THROW(hipblaslt_init_device(ABC_dims::A,
+                                               hipblaslt_initialization::inf_neg_inf,
+                                               is_nan,
+                                               input.buf(),
+                                               1,
+                                               1,
+                                               1,
+                                               HIP_R_8I,
+                                               1,
+                                               1),
+                         std::invalid_argument)
+                << "is_nan = " << is_nan;
+    }
 
     void expect_preswizzled_layout_error(const Arguments& arg, const char* expected)
     {
@@ -1528,6 +1546,94 @@ namespace
     }
     INSTANTIATE_TEST_CATEGORIES(rocroller_off_test);
 #endif
+
+    // Complex fp16/bf16 (gfx1251): round-to-nearest-even packing, which the YAML integer cases
+    // cannot observe. D = alpha*A*B + beta*C with constant A, B and C.
+    std::vector<std::complex<float>> run_complex_lowp(hipDataType         type,
+                                                      hipDataType         to,
+                                                      int64_t             m,
+                                                      int64_t             n,
+                                                      int64_t             k,
+                                                      std::complex<float> a,
+                                                      std::complex<float> b,
+                                                      std::complex<float> c,
+                                                      std::complex<float> alpha,
+                                                      std::complex<float> beta)
+    {
+        auto upload = [](HipDeviceBuffer& dev, hipDataType t, size_t count, std::complex<float> v) {
+            std::vector<char> host(count * realDataTypeSize(t));
+            for(size_t i = 0; i < count; ++i)
+                hipblaslt_complex::store(host.data() + i * realDataTypeSize(t), t, v);
+            EXPECT_EQ(hipMemcpy(dev.buf(), host.data(), host.size(), hipMemcpyHostToDevice),
+                      hipSuccess);
+        };
+        HipDeviceBuffer da(type, m * k), db(type, k * n), dc(to, m * n), dd(to, m * n);
+        upload(da, type, m * k, a);
+        upload(db, type, k * n, b);
+        upload(dc, to, m * n, c);
+        hipblaslt_local_handle        handle;
+        hipblaslt_local_matrix_layout la(m, k, m, type), lb(k, n, k, type), lc(m, n, m, to),
+            ld(m, n, m, to);
+        hipblaslt_local_matmul_descr desc(
+            HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_C_32F);
+        hipblaslt_local_preference       pref;
+        hipblasLtMatmulHeuristicResult_t heuristic{};
+        int                              count = 0;
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, la, lb, lc, ld, pref, 1, &heuristic, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count != 1)
+        {
+            ADD_FAILURE() << "no complex fp16/bf16 solution found";
+            return {};
+        }
+        EXPECT_EQ(hipblasLtMatmul(handle, desc, &alpha, da.buf(), la, db.buf(), lb, &beta,
+                                  dc.buf(), lc, dd.buf(), ld, &heuristic.algo, nullptr, 0, nullptr),
+                  HIPBLAS_STATUS_SUCCESS);
+        std::vector<char> host(m * n * realDataTypeSize(to));
+        EXPECT_EQ(hipMemcpy(host.data(), dd.buf(), host.size(), hipMemcpyDeviceToHost), hipSuccess);
+        std::vector<std::complex<float>> result(m * n);
+        for(size_t i = 0; i < result.size(); ++i)
+            result[i] = hipblaslt_complex::load(host.data() + i * realDataTypeSize(to), to);
+        return result;
+    }
+
+    // alpha*(1+si*i)*1 + beta*(c+si*c*i) with alpha = sa, beta = sa/2 gives sa*(1+c/2)*(1+si*i):
+    //   c = ulp:         tie 1+ulp/2   -> 1        (even is below; rejects ties away from zero)
+    //   c = 3*ulp:       tie 1+3ulp/2  -> 1+2*ulp  (even is above; rejects ties toward zero)
+    //   c = 2-ulp:       tie 2-ulp/2   -> 2        (rounding carries into the exponent)
+    //   c = ulp*(1+ulp): just above a tie -> 1+ulp (rejects truncation)
+    // Signs (sa, si) cover positive, negative and mixed-sign components.
+    TEST(smoke_matmul_complex_lowp, RoundToNearestEvenOnStore)
+    {
+        if(hipblaslt_get_arch() != 1251)
+            GTEST_SKIP() << "complex fp16/bf16 kernels are gfx1251 only";
+        for(auto type : {HIP_C_16F, HIP_C_16BF})
+        {
+            const float                   ulp     = std::ldexp(1.f, type == HIP_C_16F ? -10 : -7);
+            const std::pair<float, float> cases[] = {{ulp, 1.f},
+                                                     {3.f * ulp, 1.f + 2.f * ulp},
+                                                     {2.f - ulp, 2.f},
+                                                     {ulp * (1.f + ulp), 1.f + ulp}};
+            const std::pair<float, float> signs[] = {{1.f, 1.f}, {-1.f, 1.f}, {1.f, -1.f}};
+            for(auto [c, expected] : cases)
+                for(auto [sa, si] : signs)
+                    for(auto value : run_complex_lowp(type,
+                                                      type,
+                                                      16,
+                                                      16,
+                                                      1,
+                                                      {1, si},
+                                                      {1, 0},
+                                                      {c, si * c},
+                                                      {sa, 0},
+                                                      {0.5f * sa, 0}))
+                    {
+                        EXPECT_FLOAT_EQ(value.real(), sa * expected);
+                        EXPECT_FLOAT_EQ(value.imag(), sa * si * expected);
+                    }
+        }
+    }
 
 } // namespace
 

@@ -8,6 +8,11 @@ Documentation for rocThrust available at
 ### Added
 
 * gfx1251 support.
+* rocThrust is now largely in feature parity with CCCL/thrust v3.2.1.  libhipcxx 3.4 is now required.
+
+### Changed
+
+* `thrust::tuple` and `thrust::pair` are now aliases for `hip::std::tuple` and `hip::std::pair`. `thrust::zip_iterator` now takes a `hip::std::tuple` as its iterator tuple. The old rocThrust 4.4.0 fallbacks have been removed, because libhipcxx 3.4 is now required.
 
 ## rocThrust 5.1.0 for ROCm 10.3.0
 
@@ -17,6 +22,9 @@ Documentation for rocThrust available at
 * Add `thrust::reduce_into`.
 * Add `thrust::shuffle_iterator`.
 * Add `thrust::transform_n` and `thrust::transform_if_n`.
+
+### Fixed
+* Use `thrust::` when calling `make_zip_iterator` in `thrust/system/hip/detail/extrema.h` to prevent `error: call to 'make_zip_iterator' is ambiguous`.
 
 ### Changed
 
