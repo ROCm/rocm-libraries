@@ -2022,6 +2022,133 @@ TEST(TestLazyDescriptorCatalog, ASlotRankerDeclaringAMetricDeclinesTheEngine)
     expectCompletionMatchesEager(catalog, {dir.path()});
 }
 
+/// RFC 0021 § 8, RFC 0028 § 3.3: the per-engine KMD and knob checks run per slot, so one slot
+/// whose `metadata` KMD is missing, or whose knob that KMD does not declare, declines the whole
+/// engine at completion for the catalog's lifetime though its other slot resolves. The
+/// resolver's diagnostic and the one decline line both name the failing slot reference; other
+/// engines are unaffected, and the outcome equals the eager load.
+TEST(TestLazyDescriptorCatalog, ASlotWhoseKmdOrKnobFailsDeclinesTheWholeEngine)
+{
+    const ScopedSymbols symbols;
+    const auto secondSchemaId = testUuid('2', ROLE_SECOND_SCHEMA);
+    for(const bool missingKmd : {true, false})
+    {
+        const std::string name
+            = missingKmd ? "lazytest:slot_missing_kmd" : "lazytest:slot_undeclared_knob";
+        SCOPED_TRACE(name);
+        const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+        const ScopedDirectory dir(uniqueDirectory("slot_decline"));
+        writeDocuments(dir.path(), makeSlottedSetDocuments('1', "lazytest:slot_decline_healthy"));
+        auto documents = makeSlottedSetDocuments('2', name);
+        std::string cause;
+        if(missingKmd)
+        {
+            // The `second` slot's KMD: the `first` slot's still resolves.
+            documents.erase(std::remove_if(documents.begin(),
+                                           documents.end(),
+                                           [&secondSchemaId](const TestDocument& document) {
+                                               return document.suffix == ".kmd.json"
+                                                      && document.body.at("id") == secondSchemaId;
+                                           }),
+                            documents.end());
+            cause = "slot 'second' names metadata schema " + secondSchemaId;
+        }
+        else
+        {
+            documentOfType(documents, ".ued.json")["slots"][1]["knobs"] = {"block_sizes"};
+            cause = "slot 'second' exposes knob 'block_sizes'";
+        }
+        writeDocuments(dir.path(), documents);
+
+        LazyCatalog catalog({dir.path()});
+        ASSERT_EQ(catalog.records().size(), 2u);
+        const auto declining = engineIdOf(name);
+
+        EXPECT_EQ(catalog.complete(declining), nullptr) << recorder.getRecordedLogsAsString();
+        EXPECT_EQ(catalog.complete(declining), nullptr);
+        EXPECT_EQ(catalog.completionState(declining), CompletionState::DECLINED);
+        EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_ERROR, declineText(name)), 1u)
+            << recorder.getRecordedLogsAsString();
+        EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_ERROR, cause), 2u)
+            << "the resolver's diagnostic and the decline line both name the failing slot\n"
+            << recorder.getRecordedLogsAsString();
+        EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_ERROR, "slot 'first'"), 0u)
+            << recorder.getRecordedLogsAsString();
+
+        const auto healthy = engineIdOf("lazytest:slot_decline_healthy");
+        EXPECT_NE(catalog.complete(healthy), nullptr);
+        EXPECT_EQ(catalog.completionState(healthy), CompletionState::COMPLETED);
+        EXPECT_EQ(
+            countLogs(recorder, HIPDNN_SEV_ERROR, declineText("lazytest:slot_decline_healthy")),
+            0u);
+        expectCompletionMatchesEager(catalog, {dir.path()});
+    }
+}
+
+/// RFC 0019 § 3.1, RFC 0021 § 4: a slot's `sort_kernel_catalog` UHD reference that fails
+/// disables only that slot's arch entry, with one ERROR. The engine completes with no decline
+/// line, the failed arch is marked unavailable rather than falling back to the slot's `default`
+/// model, and the other slot keeps its model on the same arch, as the eager load keeps it.
+TEST(TestLazyDescriptorCatalog, ASlotUhdFailureDisablesOnlyThatSlotsArchEntry)
+{
+    const ScopedSymbols symbols;
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const ScopedDirectory dir(uniqueDirectory("slot_uhd_disable"));
+    const std::string name = "lazytest:slot_uhd_disable";
+    const auto modelId = testUuid('1', ROLE_HEURISTIC);
+    const auto missingModelId = testUuid('8', ROLE_HEURISTIC);
+    auto documents = makeSlottedSetDocuments('1', name);
+    auto& slots = documentOfType(documents, ".ued.json")["slots"];
+    slots[0]["sort_kernel_catalog"] = {{"default", modelId}, {"gfx942", modelId}};
+    slots[1]["sort_kernel_catalog"] = {{"default", modelId}, {"gfx942", missingModelId}};
+    writeDocuments(dir.path(), documents);
+
+    LazyCatalog catalog({dir.path()});
+    const auto completed = catalog.complete(engineIdOf(name));
+
+    ASSERT_NE(completed, nullptr) << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(catalog.completionState(engineIdOf(name)), CompletionState::COMPLETED);
+    EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_ERROR, declineText(name)), 0u);
+    EXPECT_EQ(countLogs(recorder,
+                        HIPDNN_SEV_ERROR,
+                        "role=sort_kernel_catalog slot='second' arch='gfx942' model="
+                            + missingModelId + " disabled: missing or invalid UHD descriptor"),
+              1u)
+        << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_ERROR, "missing or invalid UHD descriptor"), 1u)
+        << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(countLogs(recorder, HIPDNN_SEV_ERROR, "slot='first'"), 0u)
+        << recorder.getRecordedLogsAsString();
+
+    const auto& set = completed->set;
+    ASSERT_EQ(set.slots.size(), 2u);
+    const auto& first = set.slots[0];
+    const auto& second = set.slots[1];
+
+    ASSERT_EQ(first.heuristicsByMetric.count(""), 1u);
+    EXPECT_EQ(first.heuristicsByMetric.at("").count("default"), 1u);
+    EXPECT_EQ(first.heuristicsByMetric.at("").count("gfx942"), 1u)
+        << "the other slot keeps its model on the failed arch";
+    EXPECT_TRUE(first.unavailableHeuristicArches.empty());
+    ASSERT_TRUE(first.heuristic.has_value());
+    EXPECT_EQ(first.heuristic->name, "selector");
+
+    ASSERT_EQ(second.heuristicsByMetric.count(""), 1u);
+    EXPECT_EQ(second.heuristicsByMetric.at("").count("default"), 1u)
+        << "the slot's healthy entry stays bound";
+    EXPECT_EQ(second.heuristicsByMetric.at("").count("gfx942"), 0u);
+    ASSERT_TRUE(second.heuristic.has_value());
+    EXPECT_EQ(second.heuristic->name, "selector");
+    ASSERT_EQ(second.unavailableHeuristicArches.count(""), 1u)
+        << "the failed arch is withheld, not left to fall back to `default`";
+    for(const auto& [metric, arches] : second.unavailableHeuristicArches)
+    {
+        EXPECT_EQ(arches, (std::set<std::string>{"gfx942"})) << "metric '" << metric << "'";
+    }
+
+    expectCompletionMatchesEager(catalog, {dir.path()});
+}
+
 // ---------------------------------------------------------------------------
 // A file that vanishes between the index build and completion
 // ---------------------------------------------------------------------------
