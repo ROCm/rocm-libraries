@@ -13,7 +13,8 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 512
+  RotatingBufferSize: 384
+  IcacheRotateCopies: 16
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -139,7 +140,6 @@ BenchmarkProblems:
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           # ldd / ldc 3264 -> 3328, exact us x0.98 on GPU0 (256 B aligned D rows; round ldd3_on, 2026-12-07); the search below was tuned with the old ldd
           - Exact: [3264, 336, 373, 2496, 3328, 3328, 2496, 2496]
-        - ICacheFlush: [False]
     - # Problem 18/40 - Medium batch - m=3264, n=336, batch=373, k=2496 [round5 section 2/3: ClusterDim 2_2]
       # round5: hand-designed MI/CD/DepthU for this problem (see README.md); section 2/3 with ClusterDim 2_2 only
       InitialSolutionParameters:
@@ -223,7 +223,6 @@ BenchmarkProblems:
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           # ldd / ldc 3264 -> 3328, exact us x0.98 on GPU0 (256 B aligned D rows; round ldd3_on, 2026-12-07); the search below was tuned with the old ldd
           - Exact: [3264, 336, 373, 2496, 3328, 3328, 2496, 2496]
-        - ICacheFlush: [False]
     # pruned section: # Problem 18/40 - Medium batch - m=3264, n=336, batch=373, k=2496 [round5 section 3/3: ClusterDim 1_1]
     #   every MI tile measured >= 1.20x slower than the problem best (best 1.21x, ClusterDim 1_1), measured in v9_retune; tiles: [16,16,32,1,1,4,11,4,1] [16,16,32,1,1,8,6,2,2]
 LibraryLogic:

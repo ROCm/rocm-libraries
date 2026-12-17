@@ -1,3 +1,4 @@
+# noflush_merge3 (2026-12-10): the root winner now comes from branch noflush_wiki/knobs (ICacheFlush off): MT256x256x128 with TDMIterateMode 3 (LdsBlockSizePerPad 2048, vector width 8) and StorePriorityOpt 1; TDMIterateMode and StorePriorityOpt are NOT forked below. GPU0 bench, flush off: x1.071 against the previous winner, from TDMIterateMode (StorePriorityOpt alone: x1.00)
 # v9_tiles: P10 (3856 x 5088 x 105 x 3680) re-tuned under the V9 measurement settings with tiles ranked by a cycle model (tile cycles = 10000 + 8 x wave-tile blocks x K / 32; cost per useful element): low padding + large tiles, both store paths (TDMStoreInst / buffer_store with AdaptiveGemm 1), ClusterDim, PrefetchGL2, persistent or not; root winner MT256x256x128_M, MAIDAS tile 176x320x128_1
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported yet
@@ -10,7 +11,8 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 512
+  RotatingBufferSize: 384
+  IcacheRotateCopies: 16
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -114,7 +116,6 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 3968 (M = 3856), lda = ldb = 3712 (K = 3680) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [3856, 5088, 105, 3680, 3968, 3968, 3712, 3712]
-        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250
