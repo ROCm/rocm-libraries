@@ -2836,3 +2836,50 @@ def test_the_elf_reader_lists_what_a_real_plugin_leaves_undefined(tmp_path):
     assert {"miopenPlain", "miopenRenamed_impl"} <= undefined
     assert "defined_here" not in undefined
     assert abi.check_plugins_renamed([str(plugin)]) is False
+
+
+def test_check_wrapper_rejects_exported_private_accessor(tmp_path, monkeypatch, capsys):
+    wrapper = good_wrapper(
+        symbols=(
+            "miopenFoo",
+            "miopenBar",
+            "miopenHidden",
+            "miopen_private_get_handle_device",
+        )
+    )
+    result = run_check_wrapper(tmp_path, monkeypatch, wrapper, good_private())
+    assert result == 1
+    out = capsys.readouterr().out
+    assert "exported wrapper-only miopen_private_* symbols" in out
+    assert "miopen_private_get_handle_device" in out
+
+
+def test_check_plugin_symbols_rejects_private_accessor(capsys):
+    plugin = FakeLibrary(
+        "libmiopen_plugin.so",
+        required=("miopenCreate_impl", "miopen_private_get_handle_device"),
+    )
+    assert abi.check_plugin_symbols(plugin) is False
+    out = capsys.readouterr().out
+    assert "imports wrapper-only miopen_private_* symbols" in out
+    assert "miopen_private_get_handle_device" in out
+
+
+def test_check_plugins_renamed_rejects_private_accessor(monkeypatch, capsys):
+    lib = plugin_lib((IMPL_REFERENCE, "miopen_private_get_handle_device"))
+    assert check_plugins(monkeypatch, lib) is False
+    out = capsys.readouterr().out
+    assert "reference wrapper-only miopen_private_* symbols" in out
+    assert "miopen_private_get_handle_device" in out
+
+
+def test_check_installed_headers_rejects_private_accessor(tmp_path, capsys):
+    inc = tmp_path / "include" / "miopen"
+    inc.mkdir(parents=True)
+    (inc / "miopen.h").write_text(
+        "miopenStatus_t miopen_private_get_handle_device(miopenHandle_t, int*);\n",
+        encoding="utf-8",
+    )
+    assert abi.check_installed_headers(str(tmp_path / "include"), []) is False
+    out = capsys.readouterr().out
+    assert "miopen_private_get_handle_device" in out

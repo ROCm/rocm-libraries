@@ -416,10 +416,14 @@ enum class HandleStream
     Null,
     Legacy,
     PerThread,
+    DirectCtor,
 };
 
-constexpr std::array<HandleStream, 4> kHandleStreams = {
-    HandleStream::NoStream, HandleStream::Null, HandleStream::Legacy, HandleStream::PerThread};
+constexpr std::array<HandleStream, 5> kHandleStreams = {HandleStream::NoStream,
+                                                        HandleStream::Null,
+                                                        HandleStream::Legacy,
+                                                        HandleStream::PerThread,
+                                                        HandleStream::DirectCtor};
 
 const char* Describe(HandleStream stream)
 {
@@ -429,6 +433,7 @@ const char* Describe(HandleStream stream)
     case HandleStream::Null: return "miopenCreateWithStream(nullptr)";
     case HandleStream::Legacy: return "miopenCreateWithStream(hipStreamLegacy)";
     case HandleStream::PerThread: return "miopenCreateWithStream(hipStreamPerThread)";
+    case HandleStream::DirectCtor: return "new miopen::Handle()";
     }
     return "";
 }
@@ -441,6 +446,7 @@ miopenStatus_t CreateHandle(HandleStream stream, miopenHandle_t* handle)
     case HandleStream::Null: return miopenCreateWithStream(handle, nullptr);
     case HandleStream::Legacy: return miopenCreateWithStream(handle, hipStreamLegacy);
     case HandleStream::PerThread: return miopenCreateWithStream(handle, hipStreamPerThread);
+    case HandleStream::DirectCtor: *handle = new miopen::Handle(); return miopenStatusSuccess;
     }
     return miopenStatusBadParm;
 }

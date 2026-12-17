@@ -981,6 +981,9 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
     endfunction()
     miopen_apply_private_rename(${_MIOPEN_IMPL_TARGET})
 
+    target_sources(${_MIOPEN_IMPL_TARGET} PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/private_accessors.cpp)
+
     # Public wrapper library. src/private/wrapper_passthrough.cpp (generated from
     # <miopen/miopen.h> and <miopen/miopen_internal.h> by
     # script/generate_wrapper_sources.py) and src/private/wrapper.cpp (the stubs
