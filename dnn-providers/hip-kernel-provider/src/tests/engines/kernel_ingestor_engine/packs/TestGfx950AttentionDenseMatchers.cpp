@@ -80,6 +80,9 @@ struct KernelSpec
     /// persistent), so a record carries them only where a case sets them.
     std::optional<int64_t> persistent;
     std::optional<std::string> persistDecode;
+    /// The block order of the grid body. Absent is a record written before the field, which the
+    /// KMD default completes to qb_minor.
+    std::optional<std::string> nonpersistDecode;
     int64_t blockM = 256;
     int64_t blockN = 64;
     /// Absent is a record written before the field, which the KMD default completes to 0.
@@ -126,6 +129,10 @@ hipdnn_plugin_sdk::ingestor::KernelDefinition makeKernel(const KernelSpec& spec)
     if(spec.persistDecode.has_value())
     {
         kernel.metadata[std::string("persist_decode")] = *spec.persistDecode;
+    }
+    if(spec.nonpersistDecode.has_value())
+    {
+        kernel.metadata[std::string("nonpersist_decode")] = *spec.nonpersistDecode;
     }
     if(spec.useAdditiveBias.has_value())
     {
@@ -339,11 +346,10 @@ KernelSpec vitSemantic()
 }
 
 /// Runs graph_match over @p graphSpec, then kernel_match over @p candidates, and returns
-/// the survivors' tiles -- ranked through the engine's score symbol and the SDK's
+/// the survivors -- ranked through the engine's score symbol and the SDK's
 /// NativeKernelHeuristic when @p rank, in authoring order otherwise.
-std::vector<Tile> matchCandidates(const GraphSpec& graphSpec,
-                                  const std::vector<KernelSpec>& candidates,
-                                  bool rank)
+std::vector<hipdnn_plugin_sdk::ingestor::KernelDefinition>
+    matchedKernels(const GraphSpec& graphSpec, const std::vector<KernelSpec>& candidates, bool rank)
 {
     const Graph graph(GFX950_ATTENTION_DENSE, graphSpec);
     const auto kernelMatcher = hipdnn_plugin_sdk::ingestor::KernelMatcherRegistry::resolve(
@@ -383,11 +389,24 @@ std::vector<Tile> matchCandidates(const GraphSpec& graphSpec,
         catalog.entries = heuristic.rank(catalog, context);
     }
 
-    std::vector<Tile> tiles;
-    tiles.reserve(catalog.entries.size());
+    std::vector<hipdnn_plugin_sdk::ingestor::KernelDefinition> kernels;
+    kernels.reserve(catalog.entries.size());
     for(const auto* entry : catalog.entries)
     {
-        tiles.emplace_back(entry->getIntMetadata("block_m"), entry->getIntMetadata("block_n"));
+        kernels.push_back(*entry);
+    }
+    return kernels;
+}
+
+/// The survivors' tiles, as matchedKernels orders them.
+std::vector<Tile> matchCandidates(const GraphSpec& graphSpec,
+                                  const std::vector<KernelSpec>& candidates,
+                                  bool rank)
+{
+    std::vector<Tile> tiles;
+    for(const auto& kernel : matchedKernels(graphSpec, candidates, rank))
+    {
+        tiles.emplace_back(kernel.getIntMetadata("block_m"), kernel.getIntMetadata("block_n"));
     }
     return tiles;
 }
@@ -1437,12 +1456,10 @@ TEST(TestGfx950AttentionDenseGraphMatch, ReadsDeprecatedCausalWithBottomRightAli
 // kernel_match
 // ---------------------------------------------------------------------------
 
-// The grid body and the persistent body in a work order that decodes through the shape parameters
-// read the strides; the gqa_pair orders (their workgroup count is a formula of the baked shape)
-// keep packed addressing and ignore them, so a graph whose operands are not packed BSHD is refused
-// through the fields that select them, while a packed graph still matches. The KMD declares neither
-// field today (no shipped kernel is persistent): a record carries them only where the catalog gains
-// such a kernel, and a record without them is the grid body.
+// The grid body reads the strides at every block order, so a graph whose operands are not packed
+// BSHD matches it; a record without the field is the grid body at qb_minor. The persistent body
+// (any value of `persistent` but 0) is a grid this engine does not launch: see
+// DeclinesAKernelWhoseGridTheEngineDoesNotLaunch.
 TEST(TestGfx950AttentionDenseKernelMatch, ServesAStridedGraphFromEveryBodyThatReadsTheStrides)
 {
     GraphSpec headMajor;
@@ -1453,55 +1470,83 @@ TEST(TestGfx950AttentionDenseKernelMatch, ServesAStridedGraphFromEveryBodyThatRe
     KernelSpec notPersistent;
     notPersistent.persistent = 0;
     EXPECT_TRUE(matchesKernel(headMajor, notPersistent));
-
-    // Persistent, in every work order that decodes through the shape parameters, and the one that
-    // names none (`auto` never picks a gqa_pair order).
-    KernelSpec unnamed;
-    unnamed.persistent = 1;
-    EXPECT_TRUE(matchesKernel(headMajor, unnamed));
-    for(const char* decode : {"auto", "qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"})
+    for(const char* order : {"qb_minor", "bt_hkv_minor"})
     {
-        SCOPED_TRACE(decode);
-        KernelSpec persistent;
-        persistent.persistent = 1;
-        persistent.persistDecode = decode;
-        EXPECT_TRUE(matchesKernel(GraphSpec{}, persistent)) << "a packed graph is served";
-        EXPECT_TRUE(matchesKernel(headMajor, persistent)) << "a strided graph is served";
+        SCOPED_TRACE(order);
+        KernelSpec ordered;
+        ordered.nonpersistDecode = order;
+        EXPECT_TRUE(matchesKernel(GraphSpec{}, ordered)) << "a packed graph is served";
+        EXPECT_TRUE(matchesKernel(headMajor, ordered)) << "a strided graph is served";
     }
 }
 
-TEST(TestGfx950AttentionDenseKernelMatch, RefusesAStridedGraphFromAGqaPairPersistentBody)
+// A record whose grid the engine cannot launch is declined whatever the graph, instead of being
+// launched under the grid body's arguments and workgroup count: any persistent kernel (the
+// engine launches none), a nonpersist_decode it cannot name (`auto` resolves from the build
+// shape) and a field of the wrong type. A malformed field is never read as the default.
+TEST(TestGfx950AttentionDenseKernelMatch, DeclinesAKernelWhoseGridTheEngineDoesNotLaunch)
 {
     GraphSpec headMajor;
     headMajor.setEveryLayout(SdpaLayout::BHSD);
-    GraphSpec oneOperand;
-    oneOperand.operand(O_UID).layout = SdpaLayout::BHSD;
 
-    for(const char* decode : {"gqa_pair", "gqa_pair_2phase"})
+    for(const char* decode : {"auto", "qb_major", "hkv_major", "bt_hkv_minor", "gqa_pair"})
     {
         SCOPED_TRACE(decode);
         KernelSpec persistent;
         persistent.persistent = 1;
         persistent.persistDecode = decode;
-        EXPECT_TRUE(matchesKernel(GraphSpec{}, persistent)) << "a packed graph is served";
-        EXPECT_FALSE(matchesKernel(headMajor, persistent)) << "a strided graph is refused";
-        EXPECT_FALSE(matchesKernel(oneOperand, persistent)) << "one operand off packed is enough";
+        EXPECT_FALSE(matchesKernel(GraphSpec{}, persistent));
+        EXPECT_FALSE(matchesKernel(headMajor, persistent));
+    }
+    KernelSpec unnamed;
+    unnamed.persistent = 1;
+    EXPECT_FALSE(matchesKernel(GraphSpec{}, unnamed));
+    KernelSpec persistentAtAnOrder;
+    persistentAtAnOrder.persistent = 1;
+    persistentAtAnOrder.nonpersistDecode = "bt_hkv_minor";
+    EXPECT_FALSE(matchesKernel(GraphSpec{}, persistentAtAnOrder));
+
+    for(const char* order : {"auto", "persistent", "diagonal", "BT_HKV_MINOR", ""})
+    {
+        SCOPED_TRACE(order);
+        KernelSpec unknown;
+        unknown.nonpersistDecode = order;
+        EXPECT_FALSE(matchesKernel(GraphSpec{}, unknown));
     }
 
-    // A malformed field is not assumed to be a body that reads the strides.
-    for(const char* field : {"persistent", "persist_decode"})
+    auto persistentAsString = makeKernel(KernelSpec{});
+    persistentAsString.metadata[std::string("persistent")] = std::string("0");
+    EXPECT_FALSE(matchesKernelDefinition(GraphSpec{}, persistentAsString));
+    auto decodeAsInteger = makeKernel(KernelSpec{});
+    decodeAsInteger.metadata[std::string("nonpersist_decode")] = int64_t{0};
+    EXPECT_FALSE(matchesKernelDefinition(GraphSpec{}, decodeAsInteger));
+}
+
+// hq_minor_swz is a block order the engine can name but ships no kernel at: it drops and repeats
+// work items when Hq is not a multiple of the XCD count, so a graph over such a head count is
+// declined for it while the same record serves a head count that divides.
+TEST(TestGfx950AttentionDenseKernelMatch, ServesHqMinorSwzOnlyWhereHeadsDivideTheXcdCount)
+{
+    KernelSpec swz;
+    swz.nonpersistDecode = "hq_minor_swz";
+    GraphSpec eight;
+    eight.numQueryHeads = 8;
+    eight.numKvHeads = 8;
+    GraphSpec twelve;
+    twelve.numQueryHeads = 12;
+    twelve.numKvHeads = 12;
+    EXPECT_TRUE(matchesKernel(eight, swz));
+    EXPECT_FALSE(matchesKernel(twelve, swz));
+
+    // The orders that never depend on the head count serve both.
+    for(const char* order : {"qb_minor", "bt_hkv_minor"})
     {
-        SCOPED_TRACE(field);
-        auto mistyped = makeKernel(KernelSpec{});
-        mistyped.metadata[std::string("persistent")] = int64_t{1};
-        mistyped.metadata[std::string(field)] = std::string("1");
-        EXPECT_TRUE(matchesKernelDefinition(GraphSpec{}, mistyped));
-        EXPECT_FALSE(matchesKernelDefinition(headMajor, mistyped));
+        SCOPED_TRACE(order);
+        KernelSpec ordered;
+        ordered.nonpersistDecode = order;
+        EXPECT_TRUE(matchesKernel(eight, ordered));
+        EXPECT_TRUE(matchesKernel(twelve, ordered));
     }
-    auto unknownDecode = makeKernel(KernelSpec{});
-    unknownDecode.metadata[std::string("persistent")] = int64_t{1};
-    unknownDecode.metadata[std::string("persist_decode")] = std::string("diagonal");
-    EXPECT_FALSE(matchesKernelDefinition(headMajor, unknownDecode));
 }
 
 // A ragged record is never matched (the engine serves shape-generic candidates only), and a
@@ -2024,6 +2069,77 @@ TEST(TestGfx950AttentionDenseScore, RanksEachShapeInItsExpectedOrderWhateverTheI
             EXPECT_EQ(coldOrder(testCase.graph, cohort), testCase.expected);
         }
     }
+}
+
+/// The decode of a ranked kernel, as the record names it.
+std::string decodeOf(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    const auto found = kernel.metadata.find("nonpersist_decode");
+    return found == kernel.metadata.end() ? std::string("qb_minor")
+                                          : std::get<std::string>(found->second);
+}
+
+/// A cohort of every D128 tile at qb_minor and at bt_hkv_minor, the pair of a tile sharing the
+/// rest of its fields. Ids are @p descendingIds-ordered, so no order here is a tie-break.
+std::vector<KernelSpec> twinCohort(bool descendingIds)
+{
+    std::vector<KernelSpec> cohort;
+    for(const char* decode : {"qb_minor", "bt_hkv_minor"})
+    {
+        for(auto candidate : cohortOf(canonicalAligned(), d128Tiles()))
+        {
+            candidate.nonpersistDecode = decode;
+            cohort.push_back(candidate);
+        }
+    }
+    for(std::size_t i = 0; i < cohort.size(); ++i)
+    {
+        cohort.at(i).idByte
+            = static_cast<unsigned>(descendingIds ? std::size_t{0x70} - i : std::size_t{0x10} + i);
+    }
+    return cohort;
+}
+
+// A causal kernel and its bt_hkv_minor twin share a tile, so the tile rule alone cannot tell them
+// apart and the selector's id tie-break would pick whichever the generator numbered first: the
+// slower qb_minor kernel on half the orderings. The block order outranks every tile, and within
+// each order the tile preference is the one the order had without twins.
+TEST(TestGfx950AttentionDenseScore, RanksAKernelAtBtHkvMinorAboveItsQbMinorTwin)
+{
+    const std::vector<Tile> tileOrder{
+        {128, 64}, {128, 32}, {128, 128}, {256, 64}, {256, 32}, {256, 128}};
+    for(const bool descendingIds : {false, true})
+    {
+        SCOPED_TRACE(descendingIds ? "descending ids" : "ascending ids");
+        const auto ranked = matchedKernels(GraphSpec{}, twinCohort(descendingIds), /*rank=*/true);
+        ASSERT_EQ(ranked.size(), 2 * tileOrder.size());
+        for(std::size_t i = 0; i < ranked.size(); ++i)
+        {
+            const auto& kernel = ranked.at(i);
+            EXPECT_EQ(decodeOf(kernel), i < tileOrder.size() ? "bt_hkv_minor" : "qb_minor") << i;
+            EXPECT_EQ(Tile(kernel.getIntMetadata("block_m"), kernel.getIntMetadata("block_n")),
+                      tileOrder.at(i % tileOrder.size()))
+                << i;
+        }
+    }
+}
+
+// Every candidate, at either order, gets its own positive finite score, exactly representable in
+// binary, so the sum of the order and tile parts is never rounded into a tie.
+TEST(TestGfx950AttentionDenseScore, ScoresEveryTileAtEveryOrderDistinctly)
+{
+    std::set<double> seen;
+    for(const auto& candidate : twinCohort(/*descendingIds=*/false))
+    {
+        SCOPED_TRACE(std::to_string(candidate.blockM) + "/" + std::to_string(candidate.blockN) + " "
+                     + candidate.nonpersistDecode.value_or(""));
+        const double score = scoreOf(candidate);
+        EXPECT_GT(score, 0.0);
+        EXPECT_TRUE(std::isfinite(score));
+        EXPECT_EQ(std::fmod(score * 262144.0, 1.0), 0.0) << "not a multiple of 2^-18";
+        EXPECT_TRUE(seen.insert(score).second) << "two candidates score " << score;
+    }
+    EXPECT_EQ(seen.size(), 12U);
 }
 
 TEST(TestGfx950AttentionDenseScore, NeverRanksATileThatCannotServeTheShape)

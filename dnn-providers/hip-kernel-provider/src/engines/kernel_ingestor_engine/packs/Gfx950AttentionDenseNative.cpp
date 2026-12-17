@@ -34,11 +34,12 @@
  * (AttentionDenseNative.cpp); what is gfx950's own is bound here: the block_m {128, 256}
  * tiles with their LDS budget, no sliding window, and the launch contracts: the strided one
  * (22 arguments, 26 for a kernel built with an additive bias) the catalog dispatches through,
- * and the legacy v1 (8-argument), v2 (10-argument) and v3 (14-argument, with a bias) ones
- * older plans restore through. A kernel built with an additive bias (the use_additive_bias
- * KMD field) adds the bias pointer and its strides before the twelve; its body addresses
- * packed Q/K/V/O and ignores the strides. No head count is compared: the kernel reads both
- * as kernargs taken from the graph.
+ * which also records the block order (nonpersist_decode: qb_minor or bt_hkv_minor, each its own
+ * grid and kernel), and the legacy v1 (8-argument), v2 (10-argument), v3 (14-argument, with a
+ * bias), v4 and v5 (strided, no recorded order: qb_minor) ones older plans restore through. A
+ * kernel built with an additive bias (the use_additive_bias KMD field) adds the bias pointer
+ * and its strides before the twelve; its body addresses packed Q/K/V/O and ignores the strides.
+ * No head count is compared: the kernel reads both as kernargs taken from the graph.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -58,6 +59,9 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx950_attention_dense.d
 // not declare `persistent` or `persist_decode` (no catalog kernel is persistent), so a record that
 // has neither is the grid body.
 constexpr std::string_view PERSISTENT_FIELD = "persistent";
+/// The block order of the grid body (rocKE NONPERSIST_DECODES). The KMD default, and so the order
+/// of every kernel built before the L2-locality orders, is qb_minor.
+constexpr std::string_view NONPERSIST_DECODE_FIELD = "nonpersist_decode";
 constexpr std::string_view PERSIST_DECODE_FIELD = "persist_decode";
 /// The decode a persistent record that names none, or `auto`, resolves to one of rocKE's runtime
 /// decodes (`auto` never picks a gqa_pair order).
@@ -126,6 +130,44 @@ bool candidateReadsStrides(const KernelDefinition& kernel)
            && (*decode == AUTO_PERSIST_DECODE || attention_dense::parsePersistDecode(*decode));
 }
 
+/**
+ * @brief The launch grid a candidate is built for: its nonpersist_decode block order.
+ *
+ * An absent field is qb_minor, the KMD default, so a record that omits it launches as every
+ * kernel did before the orders. A present one must name a one-workgroup-per-block order; `auto`
+ * resolves from the build shape and so is unknown here, as is any other name, and both answer
+ * nullopt. This engine launches no persistent grid, so a `persistent` field that is present
+ * and not exactly 0 answers nullopt too: a launch under the grid body's arguments would run a
+ * persistent kernel over the wrong workgroup count.
+ */
+std::optional<attention_dense::AttentionDenseGrid> candidateGrid(const KernelDefinition& kernel)
+{
+    const auto persistentField = kernel.metadata.find(std::string(PERSISTENT_FIELD));
+    if(persistentField != kernel.metadata.end())
+    {
+        const auto* persistent = std::get_if<int64_t>(&persistentField->second);
+        if(persistent == nullptr || *persistent != 0)
+        {
+            return std::nullopt;
+        }
+    }
+    attention_dense::AttentionDenseGrid grid;
+    const auto orderField = kernel.metadata.find(std::string(NONPERSIST_DECODE_FIELD));
+    if(orderField == kernel.metadata.end())
+    {
+        return grid;
+    }
+    const auto* name = std::get_if<std::string>(&orderField->second);
+    const auto order
+        = name != nullptr ? attention_dense::parseNonpersistDecode(*name) : std::nullopt;
+    if(!order.has_value())
+    {
+        return std::nullopt;
+    }
+    grid.order = *order;
+    return grid;
+}
+
 attention_dense::AttentionDenseGeometry gfx950Geometry(int64_t blockM,
                                                        int64_t seqLenQ,
                                                        int64_t numQueryHeads,
@@ -159,6 +201,7 @@ constexpr attention_dense::AttentionDenseArch gfx950Arch()
     arch.tokens.biasStrideQuery = "gfx950_attention_dense.bias.stride_query";
     arch.isSupportedTile = &isSupportedGfx950AttentionDenseTile;
     arch.geometry = &gfx950Geometry;
+    arch.candidateGrid = &candidateGrid;
     // No catalog variant carries a non-zero sliding_window, so a windowed mask has no
     // spelling here.
     arch.servesWindows = false;
@@ -192,9 +235,10 @@ bool kernelMatches(const MatchContext& context,
     return attention_dense::kernelMatches(context, bound, kernel, GFX950_ARCH);
 }
 
-/// Scores for the ranking. A tile earns one bonus per axis it matches the measured
-/// preference on, plus a lexicographic remainder strictly inside (0, ALTERNATIVE_CEILING)
-/// so two distinct tiles can never score equal.
+/// Scores for the ranking. A candidate at the bt_hkv_minor block order earns DECODE_BONUS over
+/// the same tile at qb_minor; within one order a tile earns one bonus per axis it matches the
+/// measured preference on, plus a lexicographic remainder strictly inside
+/// (0, ALTERNATIVE_CEILING) so two distinct tiles can never score equal.
 constexpr double BLOCK_M_MATCH_BONUS = 2.0;
 constexpr double BLOCK_N_MATCH_BONUS = 1.0;
 constexpr double ALTERNATIVE_CEILING = 1.0;
@@ -206,6 +250,10 @@ constexpr int64_t BLOCK_M_KEY_WEIGHT = 512;
 constexpr double KEY_SPAN = 262144.0; // 2^18
 /// Below every legal candidate: only a tile kernelMatches already declined gets it.
 constexpr double UNSUPPORTED_TILE_SCORE = 0.0;
+/// bt_hkv_minor measured ~30-40% faster than qb_minor on causal graphs, so it
+/// outranks every qb_minor tile. Exceeds the largest tile score (2 + 1 + 1 < 4); a power of two,
+/// so the sum is exact. Only a causal candidate has a twin at this order.
+constexpr double DECODE_BONUS = 4.0;
 
 /// seqlen_q at or above which block_m 256 measured faster than 128, per cohort.
 ///
@@ -288,7 +336,8 @@ double tilePreference(const attention_dense::AttentionDenseTile& tile,
 /**
  * @brief Ranks candidates that survived kernelMatches. Higher wins.
  *
- * Orders by closeness to the tile the gfx950 sweep measured fastest for this shape; see
+ * Orders by block order first (bt_hkv_minor over qb_minor), then by closeness to the tile the
+ * gfx950 sweep measured fastest for this shape; see
  * @ref preferredTile for the rule and @ref tilePreference for how a catalog without that
  * exact tile degrades. Every distinct tile gets a distinct score, so the selector's
  * descriptor-id tie-break never decides between two tiles.
@@ -325,7 +374,11 @@ double scoreKernel(const MatchContext& context,
         }
     }
     const auto causal = attention_dense::integerMetadata(kernel, CAUSAL_FIELD);
-    return tilePreference(*tile, problem, causal.value_or(0) != 0);
+    const auto grid = candidateGrid(kernel);
+    const bool btHkvMinor
+        = grid.has_value() && grid->order == attention_dense::AttentionDenseGridOrder::BT_HKV_MINOR;
+    return tilePreference(*tile, problem, causal.value_or(0) != 0)
+           + (btHkvMinor ? DECODE_BONUS : 0.0);
 }
 
 } // namespace
@@ -376,7 +429,8 @@ void registerGfx950AttentionDenseSymbols(SymbolScope<Handle>& scope)
     // The UDD's unversioned name dispatches the catalog, all of which takes the strides:
     // plain kernels the strided contract and bias kernels the strided bias contract, both
     // served (and saved under) by the current handler. The legacy rows keep plans saved under
-    // v3, v2 and v1 loading and launching their 14-, 10- and 8-argument code objects.
+    // v5 to v1 loading and launching their code objects' 26-, 22-, 14-, 10- and 8-argument
+    // lists; v4 and v5 restore at qb_minor.
     gfx950AttentionDenseDispatchHandlers().registerWith(scope, DISPATCH_SYMBOL);
 }
 

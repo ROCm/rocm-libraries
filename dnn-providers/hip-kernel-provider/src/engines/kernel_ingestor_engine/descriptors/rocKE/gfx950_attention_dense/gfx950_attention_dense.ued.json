@@ -10,13 +10,14 @@
   "sort_kernel_catalog": {
     "default": "b01732db-91fe-43b4-8b49-3646c22eccc0",
     "gfx950": [
-      "a1e85dc0-4c37-495a-b8d3-5b49a1b5f8f8",
+      "48b5f556-663c-4345-bccc-6fe496187395",
       "83088640-725f-4fd2-8e3b-1259b7ebb898"
     ]
   },
   "knobs": [
     "block_m",
-    "block_n"
+    "block_n",
+    "nonpersist_decode"
   ],
   "behavior_notes": [
     "supports_graph_capture"

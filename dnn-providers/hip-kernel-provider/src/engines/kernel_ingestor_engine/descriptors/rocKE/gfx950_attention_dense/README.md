@@ -6,8 +6,13 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
 ## Coverage
 
 - Architecture: gfx950 only.
-- Variants: 60 (all `kernel_source.kind = rocke`, compiled at pack time): 52 without
-  additive bias, 8 with it.
+- Variants: 90 (all `kernel_source.kind = rocke`, compiled at pack time): 60 at the
+  `qb_minor` block order (52 without additive bias, 8 with it) and 30 causal twins at
+  `bt_hkv_minor`, named `..._btmin` (`..._addb_btmin` with a bias): 14 at head size 64,
+  12 at 128 and 4 with a bias. A twin is the same kernel as its qb_minor namesake built
+  for the L2-locality block order, whose grid is `(B, Hq, ceil(Sq/block_m))` rather than
+  `(ceil(Sq/block_m), Hq, B)`; it is the KMD's `nonpersist_decode` that tells the engine
+  which grid to launch. Non-causal graphs have no twin and stay at qb_minor.
 - dtype: bf16, fp16.
 - head_size: 64, 128.
 - causal: both.
@@ -79,10 +84,10 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
 
 | File | In | Notes |
 |---|---|---|
-| `artifacts/gfx950_attention_dense.kdp.json` | DVC | 92 KB, the 60 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
-| `gfx950_attention_dense.kmd.json` | git | variant fields |
+| `artifacts/gfx950_attention_dense.kdp.json` | DVC | 141 KB, the 90 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
+| `gfx950_attention_dense.kmd.json` | git | variant fields, `nonpersist_decode` (block order, default `qb_minor`) included |
 | `gfx950_attention_dense.udd.json` | git | dispatch symbol |
-| `gfx950_attention_dense.ued.json` | git | engine, knobs `block_m`, `block_n` |
+| `gfx950_attention_dense.ued.json` | git | engine, knobs `block_m`, `block_n`, `nonpersist_decode` |
 | `gfx950_attention_dense.uhd.json` | git | native selector |
 | `kernel_dtype_matches_graph.umd.json` | git | dtype matcher |
 
@@ -96,12 +101,17 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   saved launch values, the additive bias included, are shared with the gfx942 engine in
   `packs/AttentionDenseNative.cpp`.
 - Changing the KDP changes its md5. Update the `.dvc` pointer in the same commit.
-- Saved plans store their launch values under `hipkernel.gfx950_attention_dense.dispatch.v4`
-  (the kernel reads the head counts and the strides at runtime), or `.v5` for a plan that
-  serves a bias kernel (v4 plus the bias uid and its batch, query-head and query-row strides).
+- Saved plans store their launch values under `hipkernel.gfx950_attention_dense.dispatch.v6`
+  (the kernel reads the head counts and the strides at runtime), or `.v7` for a plan that
+  serves a bias kernel (v6 plus the bias uid and its batch, query-head and query-row strides).
+  Both record `grid_order`, the block order the plan's kernel was built for, and a restore
+  launches that order's grid: a `_btmin` kernel launched on the qb_minor grid would run the
+  wrong work per block with no error, which is why the order is saved rather than assumed.
+  Plans saved under `.v4` and `.v5` (the same arguments without `grid_order`) are
+  `LEGACY`: they restore at qb_minor, which every kernel they could name was built for.
   Plans saved under `.v1` (head counts baked into the kernel), `.v2` (head counts at
-  runtime) and `.v3` (the bias contract before the strides) still load. All five stay
-  registered so saved plans keep loading. The five are one table,
+  runtime) and `.v3` (the bias contract before the strides) still load. All seven stay
+  registered so saved plans keep loading. The seven are one table,
   `GFX950_ATTENTION_DENSE_CONTRACTS` in `packs/Gfx950AttentionDenseLaunchValues.hpp` (symbol,
   kernel arguments, role); the descriptor, the dispatch handlers and the restore's name lookup
   derive from it. A new version is a new versioned name, one new row, and the row it
@@ -109,7 +119,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   current version needs a new bias version too: two new names, two new rows with the bias
   row after the current one (`isContractTable` refuses a table whose bias row comes first),
   and both superseded rows turned `LEGACY`. A table holds at most 8 legacy rows
-  (`ATTENTION_DENSE_MAX_LEGACY_CONTRACTS`). A change of the kernel arguments also needs the
+  (`ATTENTION_DENSE_MAX_LEGACY_CONTRACTS`), five today. A change of the kernel arguments also needs the
   shared ABI code (`AttentionDenseAbi` and the argument builders in
   `packs/AttentionDenseCommon.hpp` and `packs/AttentionDenseNative.cpp`) and a saved-plan
   golden sample.
@@ -121,22 +131,30 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   build. The native `score` symbol is the fallback, reached when no model loads, which in
   practice means a build whose `model.bin` was never pulled. The two do not always agree,
   and the knob suite's cold cases pin where they differ.
-- **The trained models cover the 60-kernel catalog, bias kernels included, but were not
-  shown a bias graph.** They were retrained on this catalog (52 collapsed kernels plus 8
-  additive-bias kernels), and `engine.trained_catalog_sha256` pins it. The corpus tool
+- **The trained models cover the 60 qb_minor kernels, bias kernels included, but were not
+  shown a bias graph.** They were retrained on that catalog (52 collapsed kernels plus 8
+  additive-bias kernels), before the 30 `_btmin` twins, and `engine.trained_catalog_sha256`
+  pins it. The corpus tool
   cannot yet emit a graph that carries an `attn_mask`, so no training graph has a bias
   candidate. That does not change a choice today: the 8 bias kernels are one
   per head size, dtype and mask, all at 128/64, so a graph with an `attn_mask` has one
-  bias kernel to pick. It starts to matter when a second bias tile is added, which needs
-  that corpus option and another retrain.
+  qb_minor bias kernel to pick, plus its causal twin. It starts to matter when a second
+  bias tile is added, which needs that corpus option and another retrain.
 - **The native symbol reads the problem.** `preferredTile()` picks a tile from head size,
   mask and `seqlen_q`, and candidates are ranked by closeness to it, with the historical
   ascending `(block_m, block_n)` order as the tie-break. It is no longer a fixed
-  256/64-first order. See
-  `rocke/library/builders/gfx950/attention/prefill/TILE_SELECTION_CASE_STUDY.md`.
+  256/64-first order. A causal `_btmin` twin ranks ahead of every qb_minor kernel of the
+  graph, then the tile preference orders within each block order, so a causal graph is
+  served at the twin of the tile it would have picked. See
+  `rocke/library/builders/gfx950/attention/prefill/TILE_SELECTION_CASE_STUDY.md`, whose
+  tile sweep was measured at qb_minor.
 - **Regenerating the KDP now has a UHD consequence.** `engine.trained_catalog_sha256`
   fingerprints the catalog the trained models were measured against, so any kernel added,
   removed or renamed invalidates it and the generator's gate fails until the models are
   retrained and the fingerprint updated. Make the retain/retrain/drop choice explicitly
   (see the `hipdnn-ingestor-engine` RUNBOOK, "Trained heuristics survive regeneration
-  only by intent") rather than regenerating past it.
+  only by intent") rather than regenerating past it. The `_btmin` twins made the pinned
+  fingerprint stale: the choice is open until the twins are measured against their
+  qb_minor namesakes through hipDNN's own selection, and the trained models, which see
+  only `block_m` and `block_n` of a kernel and never its block order, were measured on
+  qb_minor.

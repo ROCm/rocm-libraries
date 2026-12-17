@@ -183,6 +183,52 @@ inline std::optional<AttentionDenseGridOrder> parseNonpersistDecode(std::string_
     return order;
 }
 
+/// The kernel-name token rocKE gives a kernel built at a non-persistent block order
+/// (`NonpersistDecode.tag`); qb_minor, the default, has none, and neither has the persistent
+/// grid, whose symbols carry the persistent decode's own token.
+inline std::string_view nonpersistSymbolTag(AttentionDenseGridOrder order)
+{
+    switch(order)
+    {
+    case AttentionDenseGridOrder::BT_HKV_MINOR:
+        return "npbthkvmin";
+    case AttentionDenseGridOrder::HQ_MINOR_SWZ:
+        return "nphqminswz";
+    default:
+        break;
+    }
+    return "";
+}
+
+/// The non-persistent block order a kernel symbol was built at: the order whose tag is one of
+/// its `_`-separated parts, qb_minor when it carries none. nullopt for a symbol that carries
+/// two, which no build produces.
+inline std::optional<AttentionDenseGridOrder> nonpersistOrderOfSymbol(std::string_view symbol)
+{
+    std::optional<AttentionDenseGridOrder> found;
+    for(const auto order :
+        {AttentionDenseGridOrder::BT_HKV_MINOR, AttentionDenseGridOrder::HQ_MINOR_SWZ})
+    {
+        const auto tag = nonpersistSymbolTag(order);
+        for(std::size_t at = symbol.find(tag); at != std::string_view::npos;
+            at = symbol.find(tag, at + 1))
+        {
+            const bool starts = at == 0 || symbol[at - 1] == '_';
+            const bool ends = at + tag.size() == symbol.size() || symbol[at + tag.size()] == '_';
+            if(starts && ends)
+            {
+                if(found.has_value())
+                {
+                    return std::nullopt;
+                }
+                found = order;
+                break;
+            }
+        }
+    }
+    return found.value_or(AttentionDenseGridOrder::QB_MINOR);
+}
+
 /// A `persist_decode` with fast-division divisors; `auto`, gqa_pair and gqa_pair_2phase
 /// are refused.
 inline std::optional<AttentionDensePersistDecode> parsePersistDecode(std::string_view name)

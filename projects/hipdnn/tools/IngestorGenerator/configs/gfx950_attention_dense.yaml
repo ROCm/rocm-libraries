@@ -76,14 +76,15 @@ engine:
   knobs:
   - block_m
   - block_n
+  - nonpersist_decode
   heuristic: native
   heuristics:
     sort_kernel_catalog:
       gfx950:
-      - a1e85dc0-4c37-495a-b8d3-5b49a1b5f8f8
+      - 48b5f556-663c-4345-bccc-6fe496187395
       - 83088640-725f-4fd2-8e3b-1259b7ebb898
   trained_catalog_sha256:
-    gfx950: 520640f58adf672d3d0c56cb986c07b034b8490f8af09d26668aa74152ffc675
+    gfx950: 8a7656113e8cdb51736f3032bc33f1e29218839db2ed07c4ee101a284ecf1b48
 kmd_fields:
 - name: dtype
   type: string
@@ -123,6 +124,12 @@ kmd_fields:
 - name: use_additive_bias
   type: int
   default_value: 0
+# Block order of the one-workgroup-per-block grid (rocKE NONPERSIST_DECODES). It sets the
+# launch grid, so a kernel built at one order must never launch at another; a record
+# omitting it is a qb_minor kernel (every kernel built before the L2-locality orders).
+- name: nonpersist_decode
+  type: string
+  default_value: qb_minor
 specialization:
   metadata_fields:
   - dtype
@@ -136,6 +143,7 @@ specialization:
   - block_m
   - block_n
   - use_additive_bias
+  - nonpersist_decode
   matcher_only_fields: []
   vocabulary:
     dtype:
@@ -164,6 +172,8 @@ specialization:
       field: block_n
     use_additive_bias:
       field: use_additive_bias
+    nonpersist_decode:
+      field: nonpersist_decode
 kernel_source_kind: rocke
 workspace_policy: none
 # A copy of the manifest's `reduction` block.
@@ -218,7 +228,7 @@ packs:
   # Every entry is a runtime-shape instance built at the canonical B1/Sq512/Skv512;
   # the catalog is aligned-only (ragged 0 throughout).
   - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}.gfx950
-    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias]
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, nonpersist_decode]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
@@ -262,7 +272,7 @@ packs:
     - {dtype: fp16, causal: true, knobs: d64_tiles}
     - {dtype: fp16, causal: false, knobs: d64_tiles}
   - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}.gfx950
-    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias]
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, nonpersist_decode]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
@@ -307,7 +317,7 @@ packs:
   # Additive bias: the 128/64 tile of every head size, dtype and mask
   # (enumerate.feature_fields.use_additive_bias in the manifest selects it).
   - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}_addb.gfx950
-    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias]
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, nonpersist_decode]
     vocabulary:
       dtype: {bf16: BF16, fp16: FP16}
     spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
@@ -341,6 +351,131 @@ packs:
     shape_axes:
       dtype: [bf16, fp16]
       causal: [true, false]
+    shapes:
+    - {head_size: 64, knobs: bias_tile}
+    - {head_size: 128, knobs: bias_tile}
+  # The causal L2-locality twins: the kernels above at the bt_hkv_minor block
+  # order, named apart by `_btmin` so no qb_minor kernel changes name or id. Causal only,
+  # same tiles: D64 7 x 2 dtypes = 14, D128 6 x 2 = 12, bias 128/64 x 2 head sizes x
+  # 2 dtypes = 4; total 30 (catalog 90).
+  - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}_btmin.gfx950
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, nonpersist_decode]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
+    spec_defaults:
+      head_size: 64
+      num_query_heads: 8
+      num_kv_heads: 8
+      batch: 1
+      seqlen_q: 512
+      seqlen_kv: 512
+      sliding_window: 0
+      ragged: false
+      varlen: false
+      paged: false
+      persistent: false
+      waves_per_eu: 2
+      lds_k_group_pad: 8
+      lds_v_row_pad: 32
+      lazy_rescale: true
+      wide_lds_dma: false
+      interleave: false
+      persist_decode: auto
+      nonpersist_decode: bt_hkv_minor
+      num_persistent: 256
+      block_size: 0
+      num_kv_blocks: 0
+      use_sinks: false
+      use_additive_bias: false
+    knob_sets:
+      d64_tiles:
+      - {block_m: 256, block_n: 64, default: true}
+      - {block_m: 128, block_n: 32}
+      - {block_m: 128, block_n: 64}
+      - {block_m: 128, block_n: 128}
+      - {block_m: 256, block_n: 32}
+      - {block_m: 256, block_n: 128}
+      - {block_m: 256, block_n: 256}
+    shapes:
+    - {dtype: bf16, causal: true, knobs: d64_tiles}
+    - {dtype: fp16, causal: true, knobs: d64_tiles}
+  - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}_btmin.gfx950
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, nonpersist_decode]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
+    spec_defaults:
+      head_size: 128
+      num_query_heads: 8
+      num_kv_heads: 8
+      batch: 1
+      seqlen_q: 512
+      seqlen_kv: 512
+      sliding_window: 0
+      ragged: false
+      varlen: false
+      paged: false
+      persistent: false
+      waves_per_eu: 2
+      lds_k_group_pad: 8
+      lds_v_row_pad: 32
+      lazy_rescale: true
+      wide_lds_dma: false
+      interleave: false
+      persist_decode: auto
+      nonpersist_decode: bt_hkv_minor
+      num_persistent: 256
+      block_size: 0
+      num_kv_blocks: 0
+      use_sinks: false
+      use_additive_bias: false
+    knob_sets:
+      d128_tiles:
+      - {block_m: 256, block_n: 64, default: true}
+      - {block_m: 128, block_n: 32}
+      - {block_m: 128, block_n: 64}
+      - {block_m: 128, block_n: 128}
+      - {block_m: 256, block_n: 32}
+      - {block_m: 256, block_n: 128}
+    shapes:
+    - {dtype: bf16, causal: true, knobs: d128_tiles}
+    - {dtype: fp16, causal: true, knobs: d128_tiles}
+  - name: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}_addb_btmin.gfx950
+    metadata: [dtype, head_size, causal, ragged, sliding_window, batch, seqlen_q, seqlen_kv, block_m, block_n, use_additive_bias, nonpersist_decode]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
+    spec_defaults:
+      num_query_heads: 8
+      num_kv_heads: 8
+      batch: 1
+      seqlen_q: 512
+      seqlen_kv: 512
+      sliding_window: 0
+      ragged: false
+      varlen: false
+      paged: false
+      persistent: false
+      waves_per_eu: 2
+      lds_k_group_pad: 8
+      lds_v_row_pad: 32
+      lazy_rescale: true
+      wide_lds_dma: false
+      interleave: false
+      persist_decode: auto
+      nonpersist_decode: bt_hkv_minor
+      num_persistent: 256
+      block_size: 0
+      num_kv_blocks: 0
+      use_sinks: false
+      use_additive_bias: true
+    knob_sets:
+      bias_tile:
+      - {block_m: 128, block_n: 64, default: true}
+    shape_axes:
+      dtype: [bf16, fp16]
+      causal: [true]
     shapes:
     - {head_size: 64, knobs: bias_tile}
     - {head_size: 128, knobs: bias_tile}

@@ -15,6 +15,7 @@
 
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionDenseGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseLaunchValues.hpp"
 
 /**
  * @file TestAttentionDenseGeometry.cpp
@@ -509,6 +510,120 @@ TEST(TestGfx950AttentionDenseTile, StaticLdsMatchesTheBuilderSlabs)
     EXPECT_EQ(gfx950AttentionDenseStaticLdsBytes(128, 64), 75776);
     EXPECT_EQ(gfx950AttentionDenseStaticLdsBytes(128, 128), 151552);
     EXPECT_EQ(gfx950AttentionDenseStaticLdsBytes(128, 256), 303104);
+}
+
+// =============================================================================
+// The launch of a kernel at each block order (attention_dense::launchGeometry): block_m sets the
+// workgroup the same at every order, and the order sets the grid.
+// =============================================================================
+
+namespace
+{
+
+using attention_dense::AttentionDenseGridOrder;
+
+attention_dense::AttentionDenseGeometry launchAt(AttentionDenseGridOrder order,
+                                                 int64_t blockM,
+                                                 int64_t seqLenQ,
+                                                 int64_t numQueryHeads,
+                                                 int64_t batch)
+{
+    AttentionDenseLaunchInputs launch;
+    launch.blockM = blockM;
+    launch.problem.seqLenQ = seqLenQ;
+    launch.problem.seqLenKv = seqLenQ;
+    launch.problem.numQueryHeads = numQueryHeads;
+    launch.problem.numKvHeads = numQueryHeads;
+    launch.problem.batch = batch;
+    launch.binding.causal = 1;
+    launch.grid.order = order;
+    return attention_dense::launchGeometry(gfx950AttentionDenseArch(), launch, KERNEL_NAME);
+}
+
+} // namespace
+
+// bt_hkv_minor is (batch, Hq, nqb) where qb_minor is (nqb, Hq, batch). The extents are mutually
+// distinct, so an exchanged pair cannot read as correct.
+TEST(TestGfx950AttentionDenseLaunch, BtHkvMinorGridIsBatchHeadsThenQueryBlocks)
+{
+    const auto bm128 = launchAt(AttentionDenseGridOrder::BT_HKV_MINOR, BM128, 1024, 16, 3);
+    EXPECT_EQ(bm128.gridX, 3U);
+    EXPECT_EQ(bm128.gridY, 16U);
+    EXPECT_EQ(bm128.gridZ, 8U);
+    EXPECT_EQ(bm128.blockX, PYTHON_BLOCK_X_BM128);
+
+    const auto bm256 = launchAt(AttentionDenseGridOrder::BT_HKV_MINOR, BM256, 1024, 16, 3);
+    EXPECT_EQ(bm256.gridX, 3U);
+    EXPECT_EQ(bm256.gridY, 16U);
+    EXPECT_EQ(bm256.gridZ, 4U);
+    EXPECT_EQ(bm256.blockX, PYTHON_BLOCK_X_BM256);
+}
+
+// The shipped qb_minor kernels launch exactly the geometry the arch's own function gives.
+TEST(TestGfx950AttentionDenseLaunch, QbMinorGridIsUnchanged)
+{
+    for(const int64_t blockM : {BM128, BM256})
+    {
+        SCOPED_TRACE(blockM);
+        const auto geometry = launchAt(AttentionDenseGridOrder::QB_MINOR, blockM, 1024, 16, 3);
+        const Gfx950AttentionDenseGeometry expected = geometryFor(blockM, 1024, 16, 3);
+        EXPECT_EQ(geometry.gridX, expected.gridX);
+        EXPECT_EQ(geometry.gridY, expected.gridY);
+        EXPECT_EQ(geometry.gridZ, expected.gridZ);
+        EXPECT_EQ(geometry.blockX, expected.blockX);
+    }
+    const auto bm128 = launchAt(AttentionDenseGridOrder::QB_MINOR, BM128, 1024, 16, 3);
+    EXPECT_EQ(bm128.gridX, 8U);
+    EXPECT_EQ(bm128.gridY, 16U);
+    EXPECT_EQ(bm128.gridZ, 3U);
+}
+
+// Twins differ in their grid and nothing else: the workgroup is the block_m's at either order, so
+// a plan that launched one order's grid over the other's kernel would not fail on the size of
+// the launch, only on which block computes which rows.
+TEST(TestGfx950AttentionDenseLaunch, TheOrderChangesTheGridAndNotTheWorkgroup)
+{
+    for(const int64_t blockM : {BM128, BM256})
+    {
+        SCOPED_TRACE(blockM);
+        const auto qb = launchAt(AttentionDenseGridOrder::QB_MINOR, blockM, 2048, 8, 2);
+        const auto bt = launchAt(AttentionDenseGridOrder::BT_HKV_MINOR, blockM, 2048, 8, 2);
+        EXPECT_EQ(qb.blockX, bt.blockX);
+        EXPECT_EQ(qb.gridX, bt.gridZ);
+        EXPECT_EQ(qb.gridY, bt.gridY);
+        EXPECT_EQ(qb.gridZ, bt.gridX);
+    }
+}
+
+TEST(TestGfx950AttentionDenseLaunch, RefusesWhatTheArchOrTheOrderCannotLaunch)
+{
+    for(const auto order : {AttentionDenseGridOrder::QB_MINOR,
+                            AttentionDenseGridOrder::BT_HKV_MINOR,
+                            AttentionDenseGridOrder::HQ_MINOR_SWZ})
+    {
+        SCOPED_TRACE(attention_dense::gridOrderName(order));
+        // A block_m gfx950 does not build, and a non-positive extent.
+        EXPECT_THROW(launchAt(order, 64, 1024, 16, 3), HipdnnPluginException);
+        EXPECT_THROW(launchAt(order, BM128, 1024, 16, 0), HipdnnPluginException);
+        EXPECT_THROW(launchAt(order, BM128, 0, 16, 3), HipdnnPluginException);
+    }
+
+    // hq_minor_swz at a head count that is not a multiple of the XCD count drops and repeats work.
+    try
+    {
+        launchAt(AttentionDenseGridOrder::HQ_MINOR_SWZ, BM128, 1024, 12, 3);
+        ADD_FAILURE() << "expected 12 query heads to be refused at hq_minor_swz";
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("cannot launch its hq_minor_swz grid"),
+                  std::string::npos)
+            << e.what();
+    }
+    const auto swz = launchAt(AttentionDenseGridOrder::HQ_MINOR_SWZ, BM128, 1024, 16, 3);
+    EXPECT_EQ(swz.gridX, 64U);
+    EXPECT_EQ(swz.gridY, 2U);
+    EXPECT_EQ(swz.gridZ, 3U);
 }
 
 } // namespace gfx950

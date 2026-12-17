@@ -23,6 +23,7 @@ engine:
   knobs:
   - block_m
   - block_n
+  - nonpersist_decode
   heuristic: native
   # Trained sort_kernel_catalog models (tflops, time) for gfx950, beside the native
   # default, and the catalog they were trained on; retrain when it changes
@@ -30,10 +31,10 @@ engine:
   heuristics:
     sort_kernel_catalog:
       gfx950:
-      - a1e85dc0-4c37-495a-b8d3-5b49a1b5f8f8
+      - 48b5f556-663c-4345-bccc-6fe496187395
       - 83088640-725f-4fd2-8e3b-1259b7ebb898
   trained_catalog_sha256:
-    gfx950: 520640f58adf672d3d0c56cb986c07b034b8490f8af09d26668aa74152ffc675
+    gfx950: 8a7656113e8cdb51736f3032bc33f1e29218839db2ed07c4ee101a284ecf1b48
 kmd_fields:
 - name: dtype
   type: string
@@ -75,6 +76,12 @@ kmd_fields:
 - name: use_additive_bias
   type: int
   default_value: 0
+# Block order of the one-workgroup-per-block grid (rocKE NONPERSIST_DECODES). It sets the
+# launch grid, so a kernel built at one order must never launch at another; a record
+# omitting it is a qb_minor kernel (every kernel built before the L2-locality orders).
+- name: nonpersist_decode
+  type: string
+  default_value: qb_minor
 specialization:
   metadata_fields:
   - dtype
@@ -88,6 +95,7 @@ specialization:
   - block_m
   - block_n
   - use_additive_bias
+  - nonpersist_decode
   matcher_only_fields: []
   vocabulary:
     dtype:
@@ -116,6 +124,8 @@ specialization:
       field: block_n
     use_additive_bias:
       field: use_additive_bias
+    nonpersist_decode:
+      field: nonpersist_decode
 kernel_source_kind: rocke
 workspace_policy: none
 
@@ -173,6 +183,32 @@ enumerate:
   # Frozen build cost: a registry that grows past this fails here, not at pack time.
   # 52 bias-off kernels plus 8 bias kernels.
   max_kernels: 60
+  # The causal L2-locality twins: the same kernels at the bt_hkv_minor block order,
+  # named apart by `_btmin`, so every qb_minor kernel above keeps its id and name and a
+  # saved plan of either order launches its own grid. rocKE's `attention_dense_grid` has
+  # no spec at this order, so the section pins the qb_minor candidate and sets the order.
+  # Causal only: bt_hkv_minor balances causal work longest-first, which a non-causal
+  # graph does not need. 26 bias-off kernels plus 4 bias kernels.
+  also:
+    - pin: {algorithm: attention_dense_grid, spec_id: gfx950_dense_qbminor}
+      fixed: {arch: gfx950, batch: 1, seqlen_q: 512, seqlen_k: 512}
+      cells:
+        - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
+          values:
+            - [64, 64, 8, 8]
+            - [128, 128, 8, 8]
+        - fields: [dtype]
+          values: [bf16, fp16]
+        - fields: [mask_type]
+          values: [TOP_LEFT_CAUSAL]
+        - fields: [use_attn_bias]
+          values: [false, true]
+      space: slice
+      free_fields: [block_m, block_n]
+      spec_overrides: {nonpersist_decode: bt_hkv_minor}
+      kernel_name_template: attention_dense.{dtype}_d{head_size}_c{causal}_bm{block_m}_bn{block_n}_btmin.gfx950
+      spec_fields: [dtype, head_size, num_query_heads, num_kv_heads, causal, batch, seqlen_q, seqlen_kv, sliding_window, ragged, varlen, paged, persistent, block_m, block_n, waves_per_eu, lds_k_group_pad, lds_v_row_pad, lds_k_row_pad, lazy_rescale, wide_lds_dma, interleave, persist_decode, nonpersist_decode, num_persistent, block_size, num_kv_blocks, use_sinks, use_additive_bias]
+      max_kernels: 30
 
 # How the variant space is reduced; copied verbatim into the generated config.
 # Feature fields define a cell; performance knobs are the tuning arms, in priority order.
@@ -228,8 +264,9 @@ launch_surface:
     guard: >
       gfx950AttentionDenseGeometry() throws HipdnnPluginException for
       non-positive dimensions (seqlen_q, num_query_heads or batch <= 0).
-      Grid is (ceil(Sq/block_m), Hq, B) from the candidate's own block_m; Hq is
-      the graph's query head count (no head field in the metadata).
+      Grid is the qb_minor one, (ceil(Sq/block_m), Hq, B) from the candidate's own
+      block_m; Hq is the graph's query head count (no head field in the metadata). A
+      candidate at another block order takes the grid_order surface instead.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDenseGeometry.cpp
 
   - name: block
@@ -262,13 +299,40 @@ launch_surface:
       and seqlen_kv % block_n == 0 per candidate.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionDenseMatchers.cpp
 
+  # The block order of a candidate's grid, read from its KMD. The causal `_btmin` kernels are the
+  # same kernels as their qb_minor namesakes built at bt_hkv_minor, so a launch at the other order
+  # runs the wrong work per block with no error.
+  - name: grid_select
+    python_source: kernels/gfx950/attention_dense.py:attention_dense_grid
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseNative.cpp
+    kmd_fields: [nonpersist_decode]
+    guard: >
+      candidateGrid() reads nonpersist_decode, the KMD default qb_minor when the record omits
+      it, and answers nullopt, which kernelMatches() declines and prepare() refuses with
+      BAD_PARAM, for a name that is not one of rocKE's one-workgroup-per-block orders (`auto`
+      resolves from the build shape) and for a persistent field that is not 0.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx950AttentionDenseMatchers.cpp
+
+  # NONPERSIST_DECODES[order].grid, the shared grid shapes.
+  - name: grid_order
+    python_source: kernels/gfx950/attention_dense.py:attention_dense_grid
+    cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDensePersistent.hpp
+    kmd_fields: [nonpersist_decode, block_m, seqlen_q, batch]
+    guard: >
+      gridDims() gives (nqb, Hq, B) at qb_minor and (B, Hq, nqb) at bt_hkv_minor, nqb =
+      ceil(Sq/block_m), Hq the graph's; makePreparedAttentionDense() throws BAD_PARAM for a
+      dimension outside [1, INT32_MAX]. The plan records the order (grid_order) and restore
+      launches that order's grid; a plan saved before it was recorded restores at qb_minor.
+    test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDensePersistent.cpp
+
   - name: kernargs
     python_source: kernels/gfx950/attention_dense.py:build_attention_dense
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/AttentionDenseNative.cpp
     kmd_fields: [ragged, seqlen_q, batch, use_additive_bias]
     guard: >
       kernelSignature(RUNTIME_STRIDES), the catalog's strided contract
-      (dispatch.v4), returns the 22-arg form
+      (dispatch.v6; the dispatch.v4 plans before the block order was recorded are legacy and restore at
+      qb_minor), returns the 22-arg form
       (q,k,v,o,scale,batch,seqlen_q,seqlen_kv,num_query_heads,num_kv_heads, then
       the twelve i32 stride_{q,k,v,o}_{batch,head,token} last): the runtime-shape
       grid body reads the shape, both head counts and every stride as kernargs,
@@ -276,7 +340,7 @@ launch_surface:
       kernelSignature(RUNTIME_HEAD_COUNTS), the 10-arg form without the strides,
       and kernelSignature(BAKED_HEAD_COUNTS), the 8-arg form, are used only to
       restore plans saved under dispatch.v2 and dispatch.v1. A use_additive_bias=1
-      candidate takes the RUNTIME_STRIDES_WITH_BIAS form of the dispatch.v5 contract:
+      candidate takes the RUNTIME_STRIDES_WITH_BIAS form of the dispatch.v7 contract (dispatch.v5 is its legacy, qb_minor-only form):
       the 10-arg list, then additive_bias_ptr and its batch/head/sq strides, then the
       twelve strides (26 args); its body addresses packed Q/K/V/O and ignores the
       strides. The 14-arg RUNTIME_HEAD_COUNTS_WITH_BIAS form (the v2 list, then the

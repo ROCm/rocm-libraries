@@ -58,8 +58,9 @@ TEST(TestIngestorDispatchAliases, EachVersionedAliasResolvesToTheSameHandler)
 
 // A superseded contract keeps its own handler, so a plan saved under it still restores
 // and launches the arguments its code object takes, not the current contract's: on gfx950
-// v1 (eight arguments), v2 (ten) and v3 (fourteen, with a bias), on gfx942 v1 (no strides)
-// and v2 (with a bias, no strides).
+// v1 (eight arguments), v2 (ten), v3 (fourteen, with a bias), and v4 and v5 (the strided forms
+// that record no grid, so restore at qb_minor), on gfx942 v1 (no strides) and v2 (with a bias,
+// no strides).
 TEST(TestIngestorDispatchAliases, ASupersededContractKeepsItsOwnHandler)
 {
     registerNativeIngestorSymbols();
@@ -71,6 +72,10 @@ TEST(TestIngestorDispatchAliases, ASupersededContractKeepsItsOwnHandler)
                                                        GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V2},
          std::pair<std::string_view, std::string_view>{"hipkernel.gfx950_attention_dense.dispatch",
                                                        GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V3},
+         std::pair<std::string_view, std::string_view>{"hipkernel.gfx950_attention_dense.dispatch",
+                                                       GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V4},
+         std::pair<std::string_view, std::string_view>{"hipkernel.gfx950_attention_dense.dispatch",
+                                                       GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V5},
          std::pair<std::string_view, std::string_view>{"hipkernel.gfx942_attention_dense.dispatch",
                                                        GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V1},
          std::pair<std::string_view, std::string_view>{"hipkernel.gfx942_attention_dense.dispatch",
@@ -93,6 +98,11 @@ TEST(TestIngestorDispatchAliases, ASupersededContractKeepsItsOwnHandler)
               DispatchRegistry<Handle>::tryResolve(
                   std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V3)))
         << "gfx950's v2 and v3 launch different argument lists, so they need their own handlers";
+    EXPECT_NE(DispatchRegistry<Handle>::tryResolve(
+                  std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_V4)),
+              DispatchRegistry<Handle>::tryResolve(
+                  std::string(GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED)))
+        << "gfx950's v4 plans record no grid and v6's do, so v4 needs its own handler";
     EXPECT_NE(DispatchRegistry<Handle>::tryResolve(
                   std::string(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V1)),
               DispatchRegistry<Handle>::tryResolve(
@@ -119,7 +129,7 @@ TEST(TestIngestorDispatchAliases, AttentionDenseHasNoVersionItNeverDefined)
 {
     registerNativeIngestorSymbols();
 
-    EXPECT_EQ(DispatchRegistry<Handle>::tryResolve("hipkernel.gfx950_attention_dense.dispatch.v6"),
+    EXPECT_EQ(DispatchRegistry<Handle>::tryResolve("hipkernel.gfx950_attention_dense.dispatch.v8"),
               nullptr);
     EXPECT_EQ(DispatchRegistry<Handle>::tryResolve("hipkernel.gfx942_attention_dense.dispatch.v5"),
               nullptr);

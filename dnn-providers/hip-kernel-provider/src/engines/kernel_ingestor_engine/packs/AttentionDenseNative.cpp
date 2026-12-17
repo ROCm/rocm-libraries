@@ -1329,6 +1329,45 @@ AttentionDenseGridShape gridShape(const AttentionDenseLaunchInputs& launch)
     return shape;
 }
 
+AttentionDenseGeometry launchGeometry(const AttentionDenseArch& arch,
+                                      const AttentionDenseLaunchInputs& launch,
+                                      const std::string& kernelName)
+{
+    const auto& problem = launch.problem;
+    auto geometry = arch.geometry(
+        launch.blockM, problem.seqLenQ, problem.numQueryHeads, problem.batch, kernelName);
+    if(launch.grid.order == AttentionDenseGridOrder::QB_MINOR)
+    {
+        return geometry;
+    }
+
+    const auto shape = gridShape(launch);
+    const auto illegal = gridIllegality(launch.grid, shape);
+    if(illegal.has_value())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            std::string(arch.label) + " attention_dense: kernel '" + kernelName
+                + "' cannot launch its " + std::string(gridOrderName(launch.grid.order))
+                + " grid over this shape: " + *illegal);
+    }
+    const auto dims = gridDims(launch.grid, shape);
+    for(const int64_t dim : dims)
+    {
+        if(dim <= 0 || dim > std::numeric_limits<int32_t>::max())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                std::string(arch.label) + " attention_dense: kernel '" + kernelName
+                    + "' has a grid dimension of " + std::to_string(dim) + " over this shape");
+        }
+    }
+    geometry.gridX = static_cast<unsigned>(dims[0]);
+    geometry.gridY = static_cast<unsigned>(dims[1]);
+    geometry.gridZ = static_cast<unsigned>(dims[2]);
+    return geometry;
+}
+
 std::optional<AttentionDenseTile> candidateTile(const KernelDefinition& kernel,
                                                 const AttentionDenseArch& arch)
 {
@@ -1590,6 +1629,34 @@ AttentionDenseGrid savedGridSelector(const SavedLaunchInputs& inputs)
     return grid;
 }
 
+/// Refuses a plan whose saved block order is not the one its code object was built at. The
+/// launch takes the order from the plan while the code object decodes its block index for the
+/// order it was built at, so a disagreement runs the kernel over the wrong blocks with no error.
+/// Both orders take the same arguments, so the signature check cannot see it; the kernel symbol
+/// carries the order (nonpersistSymbolTag). Only on an arch that serves grids, and not for the
+/// persistent grid, whose arguments differ and are checked there.
+void requireSymbolMatchesGrid(const AttentionDenseArch& arch,
+                              const std::string& symbol,
+                              const AttentionDenseGrid& grid,
+                              const std::string& kernelName)
+{
+    if(!arch.servesGrids() || grid.persistent())
+    {
+        return;
+    }
+    const auto built = nonpersistOrderOfSymbol(symbol);
+    if(built == grid.order)
+    {
+        return;
+    }
+    serialization::refuseIngestorPlan(
+        serialization::IngestorPlanRefusal::INCOMPATIBLE,
+        "the saved kernel '" + kernelName + "' (symbol '" + symbol + "') was built at "
+            + (built.has_value() ? std::string(gridOrderName(*built))
+                                 : std::string("two block orders"))
+            + ", but the plan launches the " + std::string(gridOrderName(grid.order)) + " grid");
+}
+
 } // namespace
 
 /// The kernel signature a contract's launch passes, for a kernel on @p grid that writes LSE
@@ -1840,9 +1907,7 @@ private:
 //
 // Grid from the SELECTED CANDIDATE'S block_m and launch grid and the GRAPH PROBLEM, not
 // from descriptor shape metadata: that carries canonical build inputs (B=1, Sq=Skv=512),
-// not runtime constraints. block_n does not enter the launch. The arch's geometry validates
-// block_m and sizes the workgroup and the qb_minor grid; another order is sized by
-// AttentionDensePersistent.hpp, the persistent grid being exactly num_persistent workgroups.
+// not runtime constraints. block_n does not enter the launch (see launchGeometry).
 std::unique_ptr<PreparedDispatch>
     makePreparedAttentionDense(IngestorKernelCode code,
                                const AttentionDenseLaunchInputs& launch,
@@ -1855,42 +1920,9 @@ std::unique_ptr<PreparedDispatch>
     // that contract's name); this is the one place that holds a future change to it.
     requireBiasBindingMatchesContract(launch.binding, contract, arch.label, kernelName);
 
-    const auto& problem = launch.problem;
-    const auto geometry = arch.geometry(
-        launch.blockM, problem.seqLenQ, problem.numQueryHeads, problem.batch, kernelName);
-
+    const auto geometry = launchGeometry(arch, launch, kernelName);
     code.setBlockSize(geometry.blockX, 1, 1);
-    if(launch.grid.order == AttentionDenseGridOrder::QB_MINOR)
-    {
-        code.setGridSize(geometry.gridX, geometry.gridY, geometry.gridZ);
-    }
-    else
-    {
-        const auto shape = gridShape(launch);
-        const auto illegal = gridIllegality(launch.grid, shape);
-        if(illegal.has_value())
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                std::string(arch.label) + " attention_dense: kernel '" + kernelName
-                    + "' cannot launch its " + std::string(gridOrderName(launch.grid.order))
-                    + " grid over this shape: " + *illegal);
-        }
-        const auto dims = gridDims(launch.grid, shape);
-        for(const int64_t dim : dims)
-        {
-            if(dim <= 0 || dim > std::numeric_limits<int32_t>::max())
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                    std::string(arch.label) + " attention_dense: kernel '" + kernelName
-                        + "' has a grid dimension of " + std::to_string(dim) + " over this shape");
-            }
-        }
-        code.setGridSize(static_cast<unsigned>(dims[0]),
-                         static_cast<unsigned>(dims[1]),
-                         static_cast<unsigned>(dims[2]));
-    }
+    code.setGridSize(geometry.gridX, geometry.gridY, geometry.gridZ);
 
     return std::make_unique<PreparedAttentionDense>(std::move(code), launch, contract);
 }
@@ -2101,11 +2133,16 @@ public:
             = _servesBias && _arch.contractNamed(inputs.dispatchSymbol) == &_arch.biasContract;
         const AttentionDenseContract contract = savedWithBias ? _arch.biasContract : _contract;
         // The saved code object must take this contract's arguments (checked first, inside
-        // restoreIngestorLaunch), and its values must be saved under this contract's name.
-        const auto readThisContract = [this, contract](const SavedLaunchInputs& saved) {
-            requireLaunchContract(saved, contract.symbol);
-            return readLaunchInputs(saved, _arch);
-        };
+        // restoreIngestorLaunch), its values must be saved under this contract's name, and the
+        // block order they save must be the one its symbol was built at.
+        const std::string symbol = code.symbol;
+        const auto readThisContract
+            = [this, contract, symbol, kernelName](const SavedLaunchInputs& saved) {
+                  requireLaunchContract(saved, contract.symbol);
+                  auto launch = readLaunchInputs(saved, _arch);
+                  requireSymbolMatchesGrid(_arch, symbol, launch.grid, kernelName);
+                  return launch;
+              };
         // Which of the contract's argument lists the saved kernel must take is selected by
         // the saved stats uid and grid, read before restoreIngestorLaunch checks anything. A
         // kernel whose arguments disagree with them -- an LSE kernel saved without a stats
@@ -2114,7 +2151,7 @@ public:
         const bool writesLse
             = _arch.servesStats() && savedStatsUidSelector(inputs) != ATTENTION_DENSE_NO_STATS;
         const AttentionDenseGrid grid
-            = _arch.servesGrids() ? savedGridSelector(inputs) : AttentionDenseGrid{};
+            = _arch.savesGrid(contract) ? savedGridSelector(inputs) : AttentionDenseGrid{};
         auto restored = restoreIngestorLaunch<AttentionDenseLaunchInputs>(
             inputs,
             std::move(code),
@@ -2393,8 +2430,9 @@ void requireServedSavedStrides(const SavedLaunchInputs& inputs,
     }
 }
 
-// Reads the saved grid of an arch that serves grids, and refuses one the kernel match never
-// admits at the saved shape. The shape must already have been validated.
+// Reads the saved grid of a contract that carries one (AttentionDenseArch::savesGrid), and
+// refuses one the kernel match never admits at the saved shape. The shape must already have
+// been validated.
 AttentionDenseGrid readSavedGrid(const SavedLaunchInputs& inputs,
                                  const AttentionDenseLaunchInputs& launch)
 {
@@ -2559,7 +2597,7 @@ MetadataValues launchValues(const AttentionDenseBinding& binding,
     {
         values.emplace(std::string(STATS_UID_VALUE), binding.stats);
     }
-    if(arch.servesGrids())
+    if(arch.savesGrid(contract))
     {
         values.emplace(std::string(GRID_ORDER_VALUE), std::string(gridOrderName(grid.order)));
         values.emplace(std::string(PERSIST_DECODE_VALUE),
@@ -2621,7 +2659,7 @@ AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
     {
         names.push_back(STATS_UID_VALUE);
     }
-    if(arch.servesGrids())
+    if(arch.savesGrid(contract))
     {
         names.push_back(GRID_ORDER_VALUE);
         names.push_back(PERSIST_DECODE_VALUE);
@@ -2783,7 +2821,7 @@ AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
         requireServedSavedStrides(inputs, savedStrides, *packed, launch);
     }
     binding.strides = savesStrides ? savedStrides : *packed;
-    if(arch.servesGrids())
+    if(arch.savesGrid(contract))
     {
         launch.grid = readSavedGrid(inputs, launch);
     }

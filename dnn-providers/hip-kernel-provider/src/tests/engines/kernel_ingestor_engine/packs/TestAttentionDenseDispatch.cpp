@@ -241,7 +241,7 @@ KernelDefinition makeKernel(const AttentionDenseTestArch& arch,
 }
 
 /// @p kernel as a body that does not read the strides: gfx942's V-prefetch pipeline, gfx950's
-/// persistent gqa_pair body (fields its KMD declares only once such a kernel ships).
+/// ragged body.
 void makePackedOnlyBody(const AttentionDenseTestArch& arch, KernelDefinition& kernel)
 {
     if(arch.completesGridOrder)
@@ -250,8 +250,7 @@ void makePackedOnlyBody(const AttentionDenseTestArch& arch, KernelDefinition& ke
     }
     else
     {
-        kernel.metadata[std::string("persistent")] = int64_t{1};
-        kernel.metadata[std::string("persist_decode")] = std::string("gqa_pair");
+        kernel.metadata[std::string("ragged")] = int64_t{1};
     }
 }
 
@@ -810,7 +809,7 @@ TEST_P(TestAttentionDenseDispatch, RefusesToPrepareAStridedGraphForABodyThatIgno
 
 /// What prepare() saves with the plan: the candidate's own block_n and whether its body reads the
 /// strides, through the values the engine's strided contract stores. The grid bodies read them;
-/// gfx942's V-prefetch pipeline and gfx950's persistent gqa_pair body do not.
+/// gfx942's V-prefetch pipeline and gfx950's ragged body do not.
 TEST_P(TestAttentionDenseDispatch, SavesTheKernelsBlockNAndWhetherItReadsTheStrides)
 {
     const Graph graph(arch(), servedGraph());
@@ -835,8 +834,8 @@ TEST_P(TestAttentionDenseDispatch, SavesTheKernelsBlockNAndWhetherItReadsTheStri
         EXPECT_EQ(std::get<int64_t>(values.at("block_m")), 256);
         EXPECT_EQ(std::get<int64_t>(values.at("reads_strides")), 1);
     }
-    // A body that ignores the strides saves 0: gfx942's V-prefetch pipeline, gfx950's persistent
-    // gqa_pair body.
+    // A body that ignores the strides saves 0: gfx942's V-prefetch pipeline, gfx950's ragged
+    // body.
     auto packedOnly = makeKernel(arch());
     makePackedOnlyBody(arch(), packedOnly);
     EXPECT_EQ(std::get<int64_t>(savedValues(packedOnly).at("reads_strides")), 0);
@@ -848,38 +847,109 @@ TEST_P(TestAttentionDenseDispatch, SavesTheKernelsBlockNAndWhetherItReadsTheStri
     }
 }
 
-/// A gfx950 persistent body that decodes through the shape parameters reads the strides: prepare()
-/// admits a strided graph for it, with the strides in the binding and the flag saved as 1.
-TEST(TestAttentionDenseDispatchGfx950, AStridedGraphIsPlannedForAPersistentBodyThatReadsTheShape)
+/// A gfx950 kernel's launch grid is its nonpersist_decode block order, and a record that omits
+/// the field is a qb_minor kernel (the KMD default): the order selects the grid, the plan's
+/// saved `grid_order` and which kernel arguments a restore expects, so it must come from the
+/// record and never from a default applied to a bt_hkv_minor kernel.
+TEST(TestAttentionDenseDispatchGfx950, ResolvesTheLaunchGridFromTheKernelsBlockOrder)
+{
+    using attention_dense::AttentionDenseGridOrder;
+    const Graph graph(GFX950_ATTENTION_DENSE, servedGraph());
+    const auto bound = bindingsFor(graph);
+
+    auto absent = makeKernel(GFX950_ATTENTION_DENSE);
+    EXPECT_EQ(attention_dense_graphs::resolveLaunchOf(graph, bound, absent).grid.order,
+              AttentionDenseGridOrder::QB_MINOR);
+    for(const auto& [name, order] : {std::pair<const char*, AttentionDenseGridOrder>{
+                                         "qb_minor", AttentionDenseGridOrder::QB_MINOR},
+                                     std::pair<const char*, AttentionDenseGridOrder>{
+                                         "bt_hkv_minor", AttentionDenseGridOrder::BT_HKV_MINOR}})
+    {
+        SCOPED_TRACE(name);
+        auto kernel = makeKernel(GFX950_ATTENTION_DENSE);
+        kernel.metadata[std::string("nonpersist_decode")] = std::string(name);
+        const auto launch = attention_dense_graphs::resolveLaunchOf(graph, bound, kernel);
+        EXPECT_EQ(launch.grid.order, order);
+
+        // What a save stores is the kernel's order, which a restore launches the grid of.
+        const auto& engineArch = gfx950AttentionDenseArch();
+        const auto values = attention_dense::launchValues(launch.binding,
+                                                          launch.problem,
+                                                          launch.blockM,
+                                                          engineArch,
+                                                          engineArch.currentContract,
+                                                          launch.grid);
+        EXPECT_EQ(std::get<std::string>(values.at("grid_order")), name);
+    }
+}
+
+/// This engine launches no persistent grid and no block order it cannot name: prepare() refuses a
+/// record whose grid it cannot launch, by name, instead of launching it under the grid body's
+/// arguments. `persistent` 0 is the grid body; anything else, or a mistyped field, is not.
+TEST(TestAttentionDenseDispatchGfx950, RefusesToPrepareAKernelWhoseGridItDoesNotLaunch)
+{
+    const Graph graph(GFX950_ATTENTION_DENSE, servedGraph());
+    const auto bound = bindingsFor(graph);
+
+    auto notPersistent = makeKernel(GFX950_ATTENTION_DENSE);
+    notPersistent.metadata[std::string("persistent")] = int64_t{0};
+    EXPECT_NO_THROW(
+        static_cast<void>(attention_dense_graphs::resolveLaunchOf(graph, bound, notPersistent)));
+
+    using Metadata = std::pair<const char*, hipdnn_plugin_sdk::ingestor::MetadataValue>;
+    const std::vector<std::vector<Metadata>> cases{
+        {{"persistent", int64_t{1}}},
+        {{"persistent", int64_t{1}}, {"persist_decode", std::string("qb_major")}},
+        {{"persistent", int64_t{1}}, {"persist_decode", std::string("gqa_pair")}},
+        {{"persistent", int64_t{2}}},
+        {{"persistent", std::string("0")}},
+        {{"nonpersist_decode", std::string("auto")}},
+        {{"nonpersist_decode", std::string("persistent")}},
+        {{"nonpersist_decode", std::string("diagonal")}},
+        {{"nonpersist_decode", int64_t{0}}},
+        {{"persistent", int64_t{1}}, {"nonpersist_decode", std::string("bt_hkv_minor")}}};
+    for(const auto& fields : cases)
+    {
+        auto kernel = makeKernel(GFX950_ATTENTION_DENSE);
+        std::string trace;
+        for(const auto& [name, value] : fields)
+        {
+            kernel.metadata[std::string(name)] = value;
+            trace += std::string(name) + " ";
+        }
+        SCOPED_TRACE(trace);
+        const std::string failure = prepareFailure(graph, bound, kernel);
+        EXPECT_NE(failure.find("declares no launch grid the engine launches"), std::string::npos)
+            << failure;
+    }
+}
+
+/// A body that reads the strides is planned for a strided graph at every block order the engine
+/// launches, with the strides in the binding and the flag saved as 1; a ragged body keeps packed
+/// addressing and is refused the same graph by name.
+TEST(TestAttentionDenseDispatchGfx950, AStridedGraphIsPlannedAtEveryBlockOrderTheEngineLaunches)
 {
     auto spec = servedGraph();
     spec.setEveryLayout(SdpaLayout::BHSD);
     const Graph graph(GFX950_ATTENTION_DENSE, spec);
     const auto bound = bindingsFor(graph);
-    for(const char* decode : {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz", "auto"})
+    for(const char* order : {"qb_minor", "bt_hkv_minor"})
     {
-        SCOPED_TRACE(decode);
+        SCOPED_TRACE(order);
         auto kernel = makeKernel(GFX950_ATTENTION_DENSE);
-        kernel.metadata[std::string("persistent")] = int64_t{1};
-        kernel.metadata[std::string("persist_decode")] = std::string(decode);
+        kernel.metadata[std::string("nonpersist_decode")] = std::string(order);
         const auto launch = attention_dense_graphs::resolveLaunchOf(graph, bound, kernel);
         EXPECT_TRUE(launch.binding.readsStrides);
         const AttentionDenseStrides expected{
             262144, 65536, 128, 262144, 65536, 128, 262144, 65536, 128, 262144, 65536, 128};
         EXPECT_EQ(launch.binding.strides, expected);
     }
-    // The gqa_pair orders keep packed addressing: the same graph is refused by name.
-    for(const char* decode : {"gqa_pair", "gqa_pair_2phase"})
-    {
-        SCOPED_TRACE(decode);
-        auto kernel = makeKernel(GFX950_ATTENTION_DENSE);
-        kernel.metadata[std::string("persistent")] = int64_t{1};
-        kernel.metadata[std::string("persist_decode")] = std::string(decode);
-        const std::string failure = prepareFailure(graph, bound, kernel);
-        EXPECT_NE(failure.find("reads packed operands only and does not read the stride arguments"),
-                  std::string::npos)
-            << failure;
-    }
+    auto ragged = makeKernel(GFX950_ATTENTION_DENSE);
+    makePackedOnlyBody(GFX950_ATTENTION_DENSE, ragged);
+    const std::string failure = prepareFailure(graph, bound, ragged);
+    EXPECT_NE(failure.find("reads packed operands only and does not read the stride arguments"),
+              std::string::npos)
+        << failure;
 }
 
 /// What a launch passes after the shape arguments is the binding's strides, converted as the
@@ -1783,6 +1853,27 @@ TEST(TestGfx950AttentionDenseDispatch, RefusesToPrepareABiasPlanOnTheLegacyHandl
     ASSERT_FALSE(failure.empty()) << "prepare() cannot succeed without the archive";
     EXPECT_NE(failure.find("has no additive bias form"), std::string::npos) << failure;
     EXPECT_EQ(failure.find("does not exist"), std::string::npos) << failure;
+}
+
+/// The bias twin of a bt_hkv_minor kernel saves its order under the bias contract, so a bias plan
+/// restores at the grid its code object was built for like a plain one does.
+TEST(TestGfx950AttentionDenseDispatch, ASavedBiasPlanRecordsTheKernelsBlockOrder)
+{
+    const auto& arch = GFX950_ATTENTION_DENSE;
+    const Graph graph(arch, servedBiasGraph());
+    auto kernel = makeBiasKernel(arch, /*bias=*/true);
+    kernel.metadata[std::string("nonpersist_decode")] = std::string("bt_hkv_minor");
+    const auto launch = attention_dense_graphs::resolveLaunchOf(graph, bindingsFor(graph), kernel);
+    ASSERT_TRUE(launch.binding.bias.has_value());
+
+    const auto& engineArch = gfx950AttentionDenseArch();
+    const auto values = attention_dense::launchValues(launch.binding,
+                                                      launch.problem,
+                                                      launch.blockM,
+                                                      engineArch,
+                                                      engineArch.biasContract,
+                                                      launch.grid);
+    EXPECT_EQ(std::get<std::string>(values.at("grid_order")), "bt_hkv_minor");
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

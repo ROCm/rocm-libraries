@@ -411,13 +411,26 @@ def test_real_rocke_example_passes_out_of_the_box(rocke_root):
         assert "duplicate matcher tuples: none" in proc.stdout, kdp
 
 
-def _ingestor_geometry(spec):
-    """The C++ ingestor's launch geometry, restated: `gfx950AttentionDenseGeometry()`
-    (src/engines/kernel_ingestor_engine/packs/Gfx950AttentionDenseGeometry.hpp),
-    grid `(ceil(Sq / block_m), Hq, B)` and block `(block_m / 32 * 64, 1, 1)`."""
+#: The block order the catalog gives a kernel, by name: the causal `_btmin` twins launch
+#: bt_hkv_minor, every other kernel qb_minor (the order of the kernels that predate the twins).
+_TWIN_SUFFIXES = ("_btmin.gfx950",)
+
+
+def _catalog_order(name):
+    return "bt_hkv_minor" if name.endswith(_TWIN_SUFFIXES) else "qb_minor"
+
+
+def _ingestor_geometry(spec, order):
+    """The C++ ingestor's launch geometry at one block order, restated: block `(block_m /
+    32 * 64, 1, 1)` from `gfx950AttentionDenseGeometry()` and the grid from
+    `AttentionDensePersistent.hpp` `gridDims()`, with nqb = ceil(Sq / block_m):
+    qb_minor `(nqb, Hq, B)`, bt_hkv_minor `(B, Hq, nqb)`."""
     nqb = (spec.seqlen_q + spec.block_m - 1) // spec.block_m
-    grid = (nqb, spec.num_query_heads, spec.batch)
-    return grid, (spec.block_m // 32 * 64, 1, 1)
+    grids = {
+        "qb_minor": (nqb, spec.num_query_heads, spec.batch),
+        "bt_hkv_minor": (spec.batch, spec.num_query_heads, nqb),
+    }
+    return grids[order], (spec.block_m // 32 * 64, 1, 1)
 
 
 @pytest.mark.quick
@@ -425,33 +438,50 @@ def _ingestor_geometry(spec):
 def test_real_attention_dense_bundles_launch_with_the_ingestor_geometry(
     rocke_root, rocke_importable
 ):
-    """The C++ ingestor relaunches each packed dense attention binary with its own
-    restated geometry, while the binary's block order is whatever the packed spec
-    resolves to in rocKE; an order with another grid runs out of bounds under that
-    launch, with no error. Nothing at pack time compares the two, and the C++
-    geometry tests pin literals, so every shipped `build_attention_dense` spec, built
-    the way the packer builds it, must give the restated grid and block: at its
-    canonical shape and at one with 4 query blocks and batch 3, so an order whose
-    grid coincides with the restated one at the canonical shape cannot pass."""
+    """The C++ ingestor relaunches each packed dense attention binary with the grid of
+    the block order its KMD names (`nonpersist_decode`, qb_minor when absent), while the
+    binary's block order is whatever the packed spec resolves to in rocKE; an order with
+    another grid runs out of bounds under that launch, with no error. Nothing at pack time
+    compares the two, and the C++ geometry tests pin literals, so for every shipped
+    `build_attention_dense` kernel the KMD order must be the catalog's (the causal
+    `_btmin` twins bt_hkv_minor, every other kernel qb_minor), the packed spec must
+    resolve to it, and its grid and block must be the restated ones: at the canonical
+    shape and at one with 4 query blocks and batch 3, where the two orders' grids differ.
+    """
     import importlib
 
     from hkp_pack.rocke_compile import _module_from_source, _resolve_spec_class
 
+    # A DVC-held bundle sits under `<engine>/artifacts/`, which `_require_bundles` does not
+    # glob; a checkout that has not pulled it has nothing to check, and says so.
+    kdps = sorted(rocke_root.glob("*/artifacts/*.kdp.json")) or _require_bundles(
+        rocke_root
+    )
     # A multi-launch kernel carries `sources` and no `kernel_source`.
     kernels = [
         (kdp, k)
-        for kdp in _require_bundles(rocke_root)
+        for kdp in kdps
         for k in _kernels(_read(kdp))
         if k.get("kernel_source", {}).get("builder") == "build_attention_dense"
     ]
     if not kernels:
         pytest.skip(f"{rocke_root.parent} ships no build_attention_dense kernel")
     mismatches = set()
+    orders = set()
     for kdp, kernel in kernels:
         source = kernel["kernel_source"]
         module = importlib.import_module(_module_from_source(source["source"]))
         spec_cls = _resolve_spec_class(module, getattr(module, source["builder"]))
         spec = build_spec(spec_cls, source["spec"])
+        order = _catalog_order(kernel["name"])
+        orders.add(order)
+        kmd_order = kernel["metadata"].get("nonpersist_decode", "qb_minor")
+        if kmd_order != order or spec.resolved_nonpersist_decode != order:
+            mismatches.add(
+                f"{kernel['name']}: the catalog launches {order}, its KMD says "
+                f"{kmd_order} and its packed spec builds {spec.resolved_nonpersist_decode}"
+            )
+            continue
         seqlen = 4 * spec.block_m
         for shape in ({}, {"batch": 3, "seqlen_q": seqlen, "seqlen_kv": seqlen}):
             launched = dataclasses.replace(spec, **shape)
@@ -459,11 +489,11 @@ def test_real_attention_dense_bundles_launch_with_the_ingestor_geometry(
                 module.attention_dense_grid(launched),
                 module.attention_dense_block(launched),
             )
-            if got != _ingestor_geometry(launched):
+            if got != _ingestor_geometry(launched, order):
                 mismatches.add(
-                    f"{kernel['name']} ({launched.resolved_nonpersist_decode}): "
-                    f"B={launched.batch} Sq={launched.seqlen_q} gives {got}, the "
-                    f"ingestor launches {_ingestor_geometry(launched)}"
+                    f"{kernel['name']} ({order}): B={launched.batch} "
+                    f"Sq={launched.seqlen_q} gives {got}, the ingestor launches "
+                    f"{_ingestor_geometry(launched, order)}"
                 )
     assert not mismatches, (
         f"{len(mismatches)} shipped launch(es) disagree with the ingestor geometry; pin "
@@ -472,3 +502,6 @@ def test_real_attention_dense_bundles_launch_with_the_ingestor_geometry(
         "regenerate, or teach the C++ geometry that order:\n  "
         + "\n  ".join(sorted(mismatches)[:10])
     )
+    # Both halves must have been exercised: a bundle that lost its twins (or its
+    # qb_minor kernels) would otherwise pass on whichever half remains.
+    assert orders == {"qb_minor", "bt_hkv_minor"}, orders
