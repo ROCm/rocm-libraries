@@ -189,6 +189,37 @@ def test_a_ued_below_1_2_using_operations_is_refused(tmp_path, main_fixture, ver
 
 
 @pytest.mark.parametrize(
+    "key, value, version",
+    [
+        ("operations", ["pointwise"], "1.3"),
+        ("operations", ["pointwise"], "2.2"),
+        ("operations_match", "only", "2.0"),
+    ],
+)
+def test_a_ued_above_the_newest_minor_using_the_keys_is_refused(
+    tmp_path, key, value, version
+):
+    """The loader's versionIsSupported skips a UED above its newest minor, so a tagged
+    file declaring more is refused rather than packed and silently dropped at load.
+    `operations_match` alone reaches its version check before the `operations`
+    presence check."""
+    doc = {
+        "version": version,
+        "id": "0e0e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+        "name": "ued_fixture:operations_newer_version",
+        "metadata": "0f0e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+        key: value,
+    }
+
+    with pytest.raises(
+        HkpPackError,
+        match=rf"UED fixture.ued.json declares version {re.escape(version)} but uses "
+        rf"'{key}'; this packer supports '{key}' only at version 1.2",
+    ):
+        _validate_ued_alone(tmp_path, doc)
+
+
+@pytest.mark.parametrize(
     "value", ["pointwise", {"pointwise": True}, ["pointwise", 7], [None]]
 )
 def test_operations_must_be_an_array_of_strings(tmp_path, value):

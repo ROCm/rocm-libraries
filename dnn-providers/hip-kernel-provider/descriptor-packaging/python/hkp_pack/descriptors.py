@@ -663,14 +663,26 @@ def _require_slot_version(doc, member, where, newest_minor):
 
 
 def _require_operations_version(doc, key, where):
-    """RFC 0028 § 2.2: `operations` and `operations_match` exist from UED 1.2. Mirrors
-    the loader's requireOperationsVersion: an older label on a document that uses
-    either key is refused."""
-    minor = int(doc["version"].split(".")[1])
-    if minor < 2:
+    """RFC 0028 § 2.2: `operations` and `operations_match` exist from UED 1.2.
+
+    Mirrors the loader's requireOperationsVersion and versionIsSupported: major 1 and a
+    minor from 2 to `_UED_NEWEST_MINOR` is the span a document using either key may
+    declare; the version's shape was already checked by _validate_version.
+    """
+    major, minor = (int(half) for half in doc["version"].split("."))
+    if major == 1 and minor < 2:
         raise HkpPackError(
             f"{where} declares version {doc['version']} but uses '{key}'; "
             f"'{key}' requires version 1.2"
+        )
+    if major != 1 or minor > _UED_NEWEST_MINOR:
+        # The loader's versionIsSupported skips a UED above its newest minor, so a
+        # tagged file declaring more would pack and then silently drop at load.
+        span = " and ".join(f"1.{m}" for m in range(2, _UED_NEWEST_MINOR + 1))
+        versions = "version" if _UED_NEWEST_MINOR == 2 else "versions"
+        raise HkpPackError(
+            f"{where} declares version {doc['version']} but uses '{key}'; "
+            f"this packer supports '{key}' only at {versions} {span}"
         )
 
 
