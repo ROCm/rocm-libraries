@@ -29,6 +29,7 @@
 #include <gtest/gtest.h>
 #include <gtest/gtest_ck_common.hpp>
 #include <miopen/miopen.h>
+#include <miopen/env.hpp>
 
 #include "tensor_util.hpp"
 #include "get_handle.hpp"
@@ -41,6 +42,69 @@ bool TestIsApplicable()
 {
     /// \todo Check against specific ASCIs.
     return ::IsDeviceSupportedForCK();
+}
+template <typename T>
+void RunAndVerifyFusedConvBiasResAddActiv(miopen::Handle& handle,
+                                          tensor<T>& input,
+                                          tensor<T>& weights,
+                                          miopen::ConvolutionDescriptor& conv_desc,
+                                          miopenConvFwdAlgorithm_t algo,
+                                          float alpha1,
+                                          float alpha2,
+                                          tensor<T>& z,
+                                          tensor<T>& bias,
+                                          tensor<T>& output,
+                                          const miopen::Allocator::ManageDataPtr& in_dev,
+                                          const miopen::Allocator::ManageDataPtr& wei_dev,
+                                          const miopen::Allocator::ManageDataPtr& z_dev,
+                                          const miopen::Allocator::ManageDataPtr& bias_dev,
+                                          const miopen::Allocator::ManageDataPtr& out_dev)
+{
+    miopenActivationDescriptor_t activ_desc = nullptr;
+    ASSERT_EQ(miopenCreateActivationDescriptor(&activ_desc), miopenStatusSuccess);
+    ASSERT_EQ(miopenSetActivationDescriptor(activ_desc, miopenActivationRELU, 0.0, 0.0, 0.0),
+              miopenStatusSuccess);
+    const auto status = miopenConvolutionBiasActivationForward(&handle,
+                                                               &alpha1,
+                                                               &input.desc,
+                                                               in_dev.get(),
+                                                               &weights.desc,
+                                                               wei_dev.get(),
+                                                               &conv_desc,
+                                                               algo,
+                                                               nullptr, // workspace
+                                                               0ull,    // workspace size
+                                                               &alpha2,
+                                                               &z.desc,
+                                                               z_dev.get(),
+                                                               &bias.desc,
+                                                               bias_dev.get(),
+                                                               activ_desc,
+                                                               &output.desc,
+                                                               out_dev.get());
+    miopenDestroyActivationDescriptor(activ_desc);
+    ASSERT_EQ(status, miopenStatusSuccess);
+
+    output.data = handle.Read<T>(out_dev, output.data.size());
+
+    auto ref_out = ref_conv_fwd(input, weights, output, conv_desc);
+    ref_out.par_for_each([&](auto n, auto k, auto... spatial) {
+        auto& o = ref_out(n, k, spatial...);
+        o *= alpha1;
+        o += alpha2 * z(n, k, spatial...) + bias.data[k];
+        o = (o > T{0}) ? o : T{0}; // relu
+    });
+
+    EXPECT_FALSE(miopen::range_zero(ref_out)) << "Cpu data is all zeros";
+    EXPECT_FALSE(miopen::range_zero(output)) << "Gpu data is all zeros";
+    EXPECT_TRUE(miopen::range_distance(ref_out) == miopen::range_distance(output));
+    EXPECT_FALSE(miopen::find_idx(ref_out, miopen::not_finite) >= 0)
+        << "Non finite number found in the CPU data";
+
+    const double threshold = std::numeric_limits<T>::epsilon() * 80;
+    const auto error       = miopen::rms_range(ref_out, output);
+    EXPECT_TRUE(error < threshold)
+        << "Error beyond tolerance Error:" << error << ",  Threshold: " << threshold;
 }
 
 std::vector<Conv3DTestCase> ConvTestConfigs()
@@ -102,49 +166,6 @@ protected:
         out_dev      = handle.Write(output.data);
         z_dev        = handle.Write(z.data);
         bias_dev     = handle.Write(bias.data);
-
-        miopenCreateActivationDescriptor(&activ_desc);
-        miopenSetActivationDescriptor(activ_desc, miopenActivationRELU, 1.0f, 1.0f, 1.0f);
-    }
-    void TearDown() override
-    {
-        if(!TestIsApplicable())
-            return;
-
-        miopenDestroyActivationDescriptor(activ_desc);
-
-        auto&& handle = get_handle();
-
-        miopen::TensorDescriptor output_desc =
-            conv_desc.GetForwardOutputTensor(input.desc, weights.desc, miopen_type<T>());
-
-        ref_out = tensor<T>{tensor_layout, output_desc.GetLengths()};
-        ref_out = ref_conv_fwd(input, weights, output, conv_desc);
-
-        // implement equation out = act(conv(in) * alpah1 + z * alpha2 + bias);
-        ref_out.par_for_each([&](auto n, auto k, auto... dhw) {
-            auto& o = ref_out(n, k, dhw...);
-
-            o *= alpha1;
-            o += alpha2 * z(n, k, dhw...) + bias(0, k, 0, 0, 0);
-            o = (o > T{0}) ? o : T{0}; // TODO: hardcoded relu. Todo: use
-                                       // activationHostInfer
-        });
-
-        output.data = handle.Read<T>(out_dev, output.data.size());
-        EXPECT_FALSE(miopen::range_zero(ref_out)) << "Cpu data is all zeros";
-        EXPECT_FALSE(miopen::range_zero(output)) << "Gpu data is all zeros";
-        EXPECT_TRUE(miopen::range_distance(ref_out) == miopen::range_distance(output));
-
-        const double tolerance = 80;
-        double threshold       = std::numeric_limits<T>::epsilon() * tolerance;
-        auto error             = miopen::rms_range(ref_out, output);
-
-        EXPECT_FALSE(miopen::find_idx(ref_out, miopen::not_finite) >= 0)
-            << "Non finite number found in the CPU data";
-
-        EXPECT_TRUE(error < threshold)
-            << "Error beyond tolerance Error:" << error << ",  Threshold: " << threshold;
     }
 
     Conv3DTestCase conv_config;
@@ -156,16 +177,13 @@ protected:
     tensor<T> output;
     tensor<T> z;
     tensor<T> bias;
-    tensor<T> ref_out;
     miopen::Allocator::ManageDataPtr in_dev;
     miopen::Allocator::ManageDataPtr wei_dev;
     miopen::Allocator::ManageDataPtr out_dev;
     miopen::Allocator::ManageDataPtr z_dev;
     miopen::Allocator::ManageDataPtr bias_dev;
-
-    miopenConvFwdAlgorithm_t algo = miopenConvolutionFwdAlgoImplicitGEMM;
-    miopenTensorLayout_t tensor_layout;
-    miopenActivationDescriptor_t activ_desc;
+    miopenConvFwdAlgorithm_t algo      = miopenConvolutionFwdAlgoImplicitGEMM;
+    miopenTensorLayout_t tensor_layout = miopenTensorNDHWC;
 };
 
 struct GPU_ConvFwdBiasResAddActiv_FP16 : ConvFwdBiasResAddFixture<half_float::half>
@@ -179,33 +197,24 @@ using namespace conv_bias_act_res_add_fwd;
 
 TEST_P(GPU_ConvFwdBiasResAddActiv_FP16, ConvFusedAPI)
 {
-    if(TestIsApplicable())
-    {
-        auto status = miopenConvolutionBiasActivationForward(&get_handle(),
-                                                             &alpha1,
-                                                             &input.desc,
-                                                             in_dev.get(),
-                                                             &weights.desc,
-                                                             wei_dev.get(),
-                                                             &conv_desc,
-                                                             algo,
-                                                             nullptr, // workspace
-                                                             0ull,    // workspace size
-                                                             &alpha2,
-                                                             &z.desc,
-                                                             z_dev.get(),
-                                                             &bias.desc,
-                                                             bias_dev.get(),
-                                                             activ_desc,
-                                                             &output.desc,
-                                                             out_dev.get());
-
-        EXPECT_EQ(status, miopenStatusSuccess);
-    }
-    else
-    {
+    if(!TestIsApplicable())
         GTEST_SKIP();
-    }
+
+    RunAndVerifyFusedConvBiasResAddActiv(get_handle(),
+                                         input,
+                                         weights,
+                                         conv_desc,
+                                         algo,
+                                         alpha1,
+                                         alpha2,
+                                         z,
+                                         bias,
+                                         output,
+                                         in_dev,
+                                         wei_dev,
+                                         z_dev,
+                                         bias_dev,
+                                         out_dev);
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard,
@@ -308,53 +317,95 @@ TEST_P(GPU_ConvFwdBiasResAddActiv2D_FP16, ConvFusedAPIMatchesCpuReference)
                   miopenStatusSuccess);
     }
 
-    miopenActivationDescriptor_t activ_desc;
-    ASSERT_EQ(miopenCreateActivationDescriptor(&activ_desc), miopenStatusSuccess);
-    ASSERT_EQ(miopenSetActivationDescriptor(activ_desc, miopenActivationRELU, 0.0, 0.0, 0.0),
-              miopenStatusSuccess);
-    const auto status = miopenConvolutionBiasActivationForward(&handle,
-                                                               &alpha1,
-                                                               &input.desc,
-                                                               in_dev.get(),
-                                                               &weights.desc,
-                                                               wei_dev.get(),
-                                                               &conv_desc,
-                                                               miopenConvolutionFwdAlgoImplicitGEMM,
-                                                               nullptr, // workspace
-                                                               0ull,    // workspace size
-                                                               &alpha2,
-                                                               &z.desc,
-                                                               z_dev.get(),
-                                                               &bias.desc,
-                                                               bias_dev.get(),
-                                                               activ_desc,
-                                                               &output.desc,
-                                                               out_dev.get());
-    miopenDestroyActivationDescriptor(activ_desc);
-    ASSERT_EQ(status, miopenStatusSuccess);
-
-    output.data = handle.Read<T>(out_dev, output.data.size());
-
-    auto ref_out = ref_conv_fwd(input, weights, output, conv_desc);
-    ref_out.par_for_each([&](auto n, auto k, auto... hw) {
-        auto& o = ref_out(n, k, hw...);
-        o *= alpha1;
-        o += alpha2 * z(n, k, hw...) + bias(0, k, 0, 0);
-        o = (o > T{0}) ? o : T{0}; // relu
-    });
-
-    EXPECT_FALSE(miopen::range_zero(ref_out)) << "Cpu data is all zeros";
-    EXPECT_FALSE(miopen::range_zero(output)) << "Gpu data is all zeros";
-    EXPECT_FALSE(miopen::find_idx(ref_out, miopen::not_finite) >= 0)
-        << "Non finite number found in the CPU data";
-    const double threshold = std::numeric_limits<T>::epsilon() * 80; // same as the 3-D fixture
-    const auto error       = miopen::rms_range(ref_out, output);
-    EXPECT_TRUE(error < threshold)
-        << "Error beyond tolerance Error:" << error << ",  Threshold: " << threshold;
+    RunAndVerifyFusedConvBiasResAddActiv(handle,
+                                         input,
+                                         weights,
+                                         conv_desc,
+                                         miopenConvolutionFwdAlgoImplicitGEMM,
+                                         alpha1,
+                                         alpha2,
+                                         z,
+                                         bias,
+                                         output,
+                                         in_dev,
+                                         wei_dev,
+                                         z_dev,
+                                         bias_dev,
+                                         out_dev);
 }
 
-INSTANTIATE_TEST_SUITE_P(Quick,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_ConvFwdBiasResAddActiv2D_FP16,
                          testing::Combine(testing::Bool(),               // plain conv first
                                           testing::Values(1.0f, 2.0f),   // alpha1
                                           testing::Values(0.0f, 1.0f))); // alpha2
+
+struct GPU_ConvFwdBiasResAddActiv2DFastFind_FP16 : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(GPU_ConvFwdBiasResAddActiv2DFastFind_FP16, FastFindModeWithTuningPolicySearchSucceeds)
+{
+    if(!TestIsApplicable())
+        GTEST_SKIP();
+
+    using T = half_float::half;
+    const ScopedEnvironment<std::string> find_mode_env(
+        lib_env::LibEnvVar{"MIOPEN_FIND_MODE_FUSION"}, "FAST");
+
+    auto& handle                         = get_handle();
+    miopenTuningPolicy_t original_policy = miopenTuningPolicyNone;
+    ASSERT_EQ(miopenGetTuningPolicy(&handle, &original_policy), miopenStatusSuccess);
+    struct TuningPolicyGuard
+    {
+        miopen::Handle& h;
+        miopenTuningPolicy_t policy;
+        ~TuningPolicyGuard() { miopenSetTuningPolicy(&h, policy); }
+    } policy_guard{handle, original_policy};
+    ASSERT_EQ(miopenSetTuningPolicy(&handle, miopenTuningPolicySearch), miopenStatusSuccess);
+
+    auto gen_value = [](auto...) {
+        return prng::gen_A_to_B(static_cast<T>(-3.0), static_cast<T>(3.0));
+    };
+    tensor<T> input{miopenTensorNHWC, 1, 16, 7, 7};
+    tensor<T> weights{miopenTensorNHWC, 16, 16, 3, 3};
+    input.generate(gen_value);
+    weights.generate(gen_value);
+    miopen::ConvolutionDescriptor conv_desc(
+        std::vector<int>{1, 1}, std::vector<int>{1, 1}, std::vector<int>{1, 1});
+
+    const auto output_desc =
+        conv_desc.GetForwardOutputTensor(input.desc, weights.desc, miopen_type<T>());
+    tensor<T> output{miopenTensorNHWC, output_desc.GetLengths()};
+    std::fill(output.begin(), output.end(), 0.0);
+    tensor<T> z{miopenTensorNHWC, output_desc.GetLengths()};
+    z.generate(gen_value);
+    const std::vector<std::size_t> bias_lens    = {1, 16, 1, 1};
+    const std::vector<std::size_t> bias_strides = {1, 1, 1, 1};
+    tensor<T> bias{miopenTensorNHWC, bias_lens, bias_strides};
+    bias.generate(gen_value);
+
+    auto in_dev   = handle.Write(input.data);
+    auto wei_dev  = handle.Write(weights.data);
+    auto out_dev  = handle.Write(output.data);
+    auto z_dev    = handle.Write(z.data);
+    auto bias_dev = handle.Write(bias.data);
+
+    RunAndVerifyFusedConvBiasResAddActiv(handle,
+                                         input,
+                                         weights,
+                                         conv_desc,
+                                         miopenConvolutionFwdAlgoImplicitGEMM,
+                                         1.0f,
+                                         1.0f,
+                                         z,
+                                         bias,
+                                         output,
+                                         in_dev,
+                                         wei_dev,
+                                         z_dev,
+                                         bias_dev,
+                                         out_dev);
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard, GPU_ConvFwdBiasResAddActiv2DFastFind_FP16, testing::Values(0));
