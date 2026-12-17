@@ -1780,13 +1780,18 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 auto b1_nxt = rd_b_half(sp, sk, I1{});
                                 wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
                                 wmma_half(I1{}, s, a_cur, b1_cur, sc_cur);
-                                static_for<0, 2 * kHalf * kMI / Policy::kReadAheadInterleaveW, 1>{}(
-                                    [&](auto) {
-                                        __builtin_amdgcn_sched_group_barrier(
-                                            0x008, Policy::kReadAheadInterleaveW, 0);
-                                        __builtin_amdgcn_sched_group_barrier(
-                                            0x100, Policy::kReadAheadInterleave, 0);
-                                    });
+                                // Policy::kReadAheadInterleavePre: in the K atom before a K tile's
+                                // barrier (whose reads are drained there) that many reads per WMMA,
+                                // so they land before the drain
+                                constexpr bool kPre = Policy::kReadAheadInterleavePre > 0 &&
+                                                      kHasNext && s.value + 2 == kAtoms;
+                                constexpr index_t kR  = kPre ? Policy::kReadAheadInterleavePre
+                                                             : Policy::kReadAheadInterleave;
+                                constexpr index_t kWg = kPre ? 1 : Policy::kReadAheadInterleaveW;
+                                static_for<0, 2 * kHalf * kMI / kWg, 1>{}([&](auto) {
+                                    __builtin_amdgcn_sched_group_barrier(0x008, kWg, 0);
+                                    __builtin_amdgcn_sched_group_barrier(0x100, kR, 0);
+                                });
                                 __builtin_amdgcn_sched_barrier(0);
                                 a_cur  = a_nxt;
                                 sc_cur = sc_nxt;

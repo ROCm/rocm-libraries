@@ -199,6 +199,9 @@ struct ReadAheadPersistBlockBIdsPolicy : ReadAheadPersistBlockBPolicy
 struct ReadAheadStagedIlPolicy : ReadAheadStagedPolicy
 {
     [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadInterleave = 1;
+    // two reads per WMMA in the K atom before each K tile's barrier: its reads land before the
+    // barrier's drain
+    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadInterleavePre = 2;
 };
 struct ReadAheadPersistBlockBIlPolicy : ReadAheadPersistBlockBPolicy
 {

@@ -117,8 +117,9 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     static constexpr bool kExpPersistAsmIds = false;
     /// SCRATCH (experiment), kReadAhead: R > 0 interleaves the next K atom's LDS reads with
     /// the K atom's WMMAs (one WMMA, then R reads) instead of the phases above.
-    static constexpr index_t kReadAheadInterleave  = 0;
-    static constexpr index_t kReadAheadInterleaveW = 1; ///< WMMAs per interleave group
+    static constexpr index_t kReadAheadInterleave    = 0;
+    static constexpr index_t kReadAheadInterleaveW   = 1; ///< WMMAs per interleave group
+    static constexpr index_t kReadAheadInterleavePre = 0; ///< reads per WMMA before a barrier
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.
