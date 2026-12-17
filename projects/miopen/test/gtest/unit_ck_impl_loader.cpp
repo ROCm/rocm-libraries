@@ -6,6 +6,7 @@
 #include <miopen/filesystem.hpp>
 #include <miopen/solver/ck_impl_error.hpp>
 #include <miopen/solver/ck_impl_lib_loader.hpp>
+#include <miopen/solver/ck_utility_common.hpp>
 #include <miopen/conv/problem_description.hpp>
 #include <miopen/conv_solution.hpp>
 #include <miopen/convolution.hpp>
@@ -183,6 +184,15 @@ INSTANTIATE_TEST_SUITE_P(Standard, GPU_CkImplLoader_FP16, ::testing::Values(0));
 // -- CPU tests (no GPU required) ----------------------------------------------
 
 using CPU_CkImplLoader_NONE = testing::TestWithParam<int>;
+
+TEST_P(CPU_CkImplLoader_NONE, FusedSolversAcceptGfx1103)
+{
+    // Fused solvers check the architecture before querying the plugin.
+    using miopen::solver::ck_utility::is_ck_whitelist;
+    EXPECT_TRUE(is_ck_whitelist("gfx1103"));
+    EXPECT_TRUE(is_ck_whitelist("gfx1103:xnack-"));
+    EXPECT_FALSE(is_ck_whitelist("gfx1030"));
+}
 
 TEST_P(CPU_CkImplLoader_NONE, LoaderFailsGracefullyForUnknownDevice)
 {
