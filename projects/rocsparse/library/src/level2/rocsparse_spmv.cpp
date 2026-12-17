@@ -606,28 +606,30 @@ namespace rocsparse
                 //
                 // If algorithm 1 or default is selected and analysis step is required
                 //
-                // Run the analysis only if it has not been performed yet,
-                // detected via the cached info object, instead of relying on the
-                // descriptor-wide mat->analysed flag.
+                // Clear any previous analysis before running the new one so the
+                // descriptor holds analysis for only one algorithm at a time.
                 rocsparse_csrmv_info csrmv_info = mat->info->get_csrmv_info();
-                if(csrmv_info == nullptr)
+                if(csrmv_info != nullptr)
                 {
-                    RETURN_IF_ROCSPARSE_ERROR((rocsparse::csrmv_analysis(handle,
-                                                                         trans,
-                                                                         alg_csrmv,
-                                                                         mat->rows,
-                                                                         mat->cols,
-                                                                         mat->nnz,
-                                                                         mat->descr,
-                                                                         mat->data_type,
-                                                                         mat->const_val_data,
-                                                                         mat->row_type,
-                                                                         mat->const_row_data,
-                                                                         mat->col_type,
-                                                                         mat->const_col_data,
-                                                                         &csrmv_info)));
-                    mat->info->set_csrmv_info(csrmv_info);
+                    delete csrmv_info;
+                    mat->info->set_csrmv_info(nullptr);
+                    csrmv_info = nullptr;
                 }
+                RETURN_IF_ROCSPARSE_ERROR((rocsparse::csrmv_analysis(handle,
+                                                                     trans,
+                                                                     alg_csrmv,
+                                                                     mat->rows,
+                                                                     mat->cols,
+                                                                     mat->nnz,
+                                                                     mat->descr,
+                                                                     mat->data_type,
+                                                                     mat->const_val_data,
+                                                                     mat->row_type,
+                                                                     mat->const_row_data,
+                                                                     mat->col_type,
+                                                                     mat->const_col_data,
+                                                                     &csrmv_info)));
+                mat->info->set_csrmv_info(csrmv_info);
 
                 return rocsparse_status_success;
             }
@@ -684,29 +686,31 @@ namespace rocsparse
 
             case rocsparse_spmv_stage_preprocess:
             {
-                // Run the analysis only if it has not been performed yet,
-                // detected via the cached info object (CSC reuses the csrmv_info
-                // slot), instead of relying on the descriptor-wide mat->analysed
-                // flag.
+                // Clear any previous analysis before running the new one so the
+                // descriptor holds analysis for only one algorithm at a time
+                // (CSC reuses the csrmv_info slot).
                 rocsparse_csrmv_info csrmv_info = mat->info->get_csrmv_info();
-                if(csrmv_info == nullptr)
+                if(csrmv_info != nullptr)
                 {
-                    RETURN_IF_ROCSPARSE_ERROR((rocsparse::cscmv_analysis(handle,
-                                                                         trans,
-                                                                         alg_csrmv,
-                                                                         mat->rows,
-                                                                         mat->cols,
-                                                                         mat->nnz,
-                                                                         mat->descr,
-                                                                         mat->data_type,
-                                                                         mat->const_val_data,
-                                                                         mat->col_type,
-                                                                         mat->const_col_data,
-                                                                         mat->row_type,
-                                                                         mat->const_row_data,
-                                                                         &csrmv_info)));
-                    mat->info->set_csrmv_info(csrmv_info);
+                    delete csrmv_info;
+                    mat->info->set_csrmv_info(nullptr);
+                    csrmv_info = nullptr;
                 }
+                RETURN_IF_ROCSPARSE_ERROR((rocsparse::cscmv_analysis(handle,
+                                                                     trans,
+                                                                     alg_csrmv,
+                                                                     mat->rows,
+                                                                     mat->cols,
+                                                                     mat->nnz,
+                                                                     mat->descr,
+                                                                     mat->data_type,
+                                                                     mat->const_val_data,
+                                                                     mat->col_type,
+                                                                     mat->const_col_data,
+                                                                     mat->row_type,
+                                                                     mat->const_row_data,
+                                                                     &csrmv_info)));
+                mat->info->set_csrmv_info(csrmv_info);
                 return rocsparse_status_success;
             }
 

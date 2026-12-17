@@ -204,9 +204,13 @@ rocsparse_status rocsparse::csrmv_analysis_template(rocsparse_handle          ha
     // entry allows a null mat_info only for row-split, so there is nowhere to
     // store one. choose_alg resolves that operation at compute. Adaptive, LRB
     // and nnz-split each create a descriptor.
-    if(default_requested && alg != rocsparse::csrmv_alg_rowsplit)
+    if(p_csrmv_info[0] != nullptr)
     {
-        p_csrmv_info[0]->alg = alg;
+        p_csrmv_info[0]->analysed_alg = alg;
+        if(default_requested && alg != rocsparse::csrmv_alg_rowsplit)
+        {
+            p_csrmv_info[0]->alg = alg;
+        }
     }
 
     return rocsparse_status_success;
@@ -297,6 +301,14 @@ rocsparse_status rocsparse::csrmv_template(rocsparse_handle             handle,
     if(alg == rocsparse::csrmv_alg_default)
     {
         alg = _rocsparse_csrmv_info::choose_alg(csrmv_info, trans);
+    }
+
+    if((alg != rocsparse::csrmv_alg_rowsplit) && (csrmv_info != nullptr)
+       && (csrmv_info->analysed_alg != alg))
+    {
+        RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+            rocsparse_status_invalid_value,
+            "the csrmv analysis stored in the descriptor was computed for a different algorithm");
     }
 
     // Another quick return.

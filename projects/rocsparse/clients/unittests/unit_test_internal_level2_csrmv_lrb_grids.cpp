@@ -957,6 +957,282 @@ TEST_F(CsrmvLrbAnalysis, csc_none_accepts_column_longer_than_2_pow_31)
                          rocsparse_status_success);
 }
 
+namespace
+{
+    // Helper that creates a 3x3 CSR or CSC matrix with A * x = {7, 6, 19}
+    // (for CSR with op_none, or CSC with op_transpose) and runs a sequence of
+    // spmv preprocess / compute calls on the same descriptor.
+    struct SmallSpmvFixture
+    {
+        rocsparse_spmat_descr mat{};
+        rocsparse_dnvec_descr vec_x{};
+        rocsparse_dnvec_descr vec_y{};
+        int32_t*              d_ptr{};
+        int32_t*              d_ind{};
+        double*               d_val{};
+        double*               d_x{};
+        double*               d_y{};
+        void*                 d_buf{};
+        size_t                buf_size{};
+
+        void init(rocsparse_format format)
+        {
+            const std::vector<int32_t> h_ptr = {0, 2, 3, 5};
+            const std::vector<int32_t> h_ind = {0, 2, 1, 0, 2};
+            const std::vector<double>  h_val = {1.0, 2.0, 3.0, 4.0, 5.0};
+            const std::vector<double>  h_x   = {1.0, 2.0, 3.0};
+            const std::vector<double>  h_y   = {-1.0, -1.0, -1.0};
+
+            ASSERT_EQ(hipMalloc(&d_ptr, h_ptr.size() * sizeof(int32_t)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&d_ind, h_ind.size() * sizeof(int32_t)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&d_val, h_val.size() * sizeof(double)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&d_x, h_x.size() * sizeof(double)), hipSuccess);
+            ASSERT_EQ(hipMalloc(&d_y, h_y.size() * sizeof(double)), hipSuccess);
+
+            ASSERT_EQ(
+                hipMemcpy(
+                    d_ptr, h_ptr.data(), h_ptr.size() * sizeof(int32_t), hipMemcpyHostToDevice),
+                hipSuccess);
+            ASSERT_EQ(
+                hipMemcpy(
+                    d_ind, h_ind.data(), h_ind.size() * sizeof(int32_t), hipMemcpyHostToDevice),
+                hipSuccess);
+            ASSERT_EQ(
+                hipMemcpy(
+                    d_val, h_val.data(), h_val.size() * sizeof(double), hipMemcpyHostToDevice),
+                hipSuccess);
+            ASSERT_EQ(
+                hipMemcpy(d_x, h_x.data(), h_x.size() * sizeof(double), hipMemcpyHostToDevice),
+                hipSuccess);
+            ASSERT_EQ(
+                hipMemcpy(d_y, h_y.data(), h_y.size() * sizeof(double), hipMemcpyHostToDevice),
+                hipSuccess);
+
+            if(format == rocsparse_format_csr)
+            {
+                ASSERT_EQ(rocsparse_create_csr_descr(&mat,
+                                                     3,
+                                                     3,
+                                                     5,
+                                                     d_ptr,
+                                                     d_ind,
+                                                     d_val,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_index_base_zero,
+                                                     rocsparse_datatype_f64_r),
+                          rocsparse_status_success);
+            }
+            else
+            {
+                ASSERT_EQ(rocsparse_create_csc_descr(&mat,
+                                                     3,
+                                                     3,
+                                                     5,
+                                                     d_ptr,
+                                                     d_ind,
+                                                     d_val,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_indextype_i32,
+                                                     rocsparse_index_base_zero,
+                                                     rocsparse_datatype_f64_r),
+                          rocsparse_status_success);
+            }
+
+            ASSERT_EQ(rocsparse_create_dnvec_descr(&vec_x, 3, d_x, rocsparse_datatype_f64_r),
+                      rocsparse_status_success);
+            ASSERT_EQ(rocsparse_create_dnvec_descr(&vec_y, 3, d_y, rocsparse_datatype_f64_r),
+                      rocsparse_status_success);
+        }
+
+        rocsparse_status run_stage(rocsparse_handle     handle,
+                                   rocsparse_operation  trans,
+                                   rocsparse_spmv_alg   alg,
+                                   rocsparse_spmv_stage stage)
+        {
+            const double alpha = 1.0;
+            const double beta  = 0.0;
+            return rocsparse_spmv(handle,
+                                  trans,
+                                  &alpha,
+                                  mat,
+                                  vec_x,
+                                  &beta,
+                                  vec_y,
+                                  rocsparse_datatype_f64_r,
+                                  alg,
+                                  stage,
+                                  &buf_size,
+                                  d_buf);
+        }
+
+        void reset_y()
+        {
+            const std::vector<double> h_y = {-1.0, -1.0, -1.0};
+            ASSERT_EQ(
+                hipMemcpy(d_y, h_y.data(), h_y.size() * sizeof(double), hipMemcpyHostToDevice),
+                hipSuccess);
+        }
+
+        void check_y()
+        {
+            std::vector<double> h_y(3, 0.0);
+            ASSERT_EQ(
+                hipMemcpy(h_y.data(), d_y, h_y.size() * sizeof(double), hipMemcpyDeviceToHost),
+                hipSuccess);
+            EXPECT_DOUBLE_EQ(h_y[0], 7.0);
+            EXPECT_DOUBLE_EQ(h_y[1], 6.0);
+            EXPECT_DOUBLE_EQ(h_y[2], 19.0);
+        }
+
+        ~SmallSpmvFixture()
+        {
+            if(vec_y != nullptr)
+                EXPECT_EQ(rocsparse_destroy_dnvec_descr(vec_y), rocsparse_status_success);
+            if(vec_x != nullptr)
+                EXPECT_EQ(rocsparse_destroy_dnvec_descr(vec_x), rocsparse_status_success);
+            if(mat != nullptr)
+                EXPECT_EQ(rocsparse_destroy_spmat_descr(mat), rocsparse_status_success);
+            if(d_buf != nullptr)
+                EXPECT_EQ(hipFree(d_buf), hipSuccess);
+            if(d_y != nullptr)
+                EXPECT_EQ(hipFree(d_y), hipSuccess);
+            if(d_x != nullptr)
+                EXPECT_EQ(hipFree(d_x), hipSuccess);
+            if(d_val != nullptr)
+                EXPECT_EQ(hipFree(d_val), hipSuccess);
+            if(d_ind != nullptr)
+                EXPECT_EQ(hipFree(d_ind), hipSuccess);
+            if(d_ptr != nullptr)
+                EXPECT_EQ(hipFree(d_ptr), hipSuccess);
+        }
+    };
+}
+
+TEST_F(CsrmvLrbAnalysis, switch_alg_reanalyse_and_apply)
+{
+    const std::pair<rocsparse_spmv_alg, rocsparse_spmv_alg> pairs[] = {
+        {rocsparse_spmv_alg_csr_adaptive, rocsparse_spmv_alg_csr_lrb},
+        {rocsparse_spmv_alg_csr_lrb, rocsparse_spmv_alg_csr_nnzsplit},
+        {rocsparse_spmv_alg_csr_nnzsplit, rocsparse_spmv_alg_csr_adaptive},
+    };
+
+    for(const auto& [alg_a, alg_b] : pairs)
+    {
+        SCOPED_TRACE(alg_a);
+        SCOPED_TRACE(alg_b);
+        SmallSpmvFixture f;
+        f.init(rocsparse_format_csr);
+        ASSERT_FALSE(HasFatalFailure());
+
+        // Analysis A, apply A
+        ASSERT_EQ(
+            f.run_stage(handle, rocsparse_operation_none, alg_a, rocsparse_spmv_stage_preprocess),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            f.run_stage(handle, rocsparse_operation_none, alg_a, rocsparse_spmv_stage_compute),
+            rocsparse_status_success);
+        f.check_y();
+
+        // Analysis B, apply B on the same descriptor
+        f.reset_y();
+        ASSERT_EQ(
+            f.run_stage(handle, rocsparse_operation_none, alg_b, rocsparse_spmv_stage_preprocess),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            f.run_stage(handle, rocsparse_operation_none, alg_b, rocsparse_spmv_stage_compute),
+            rocsparse_status_success);
+        f.check_y();
+    }
+
+    // CSC (shares csrmv_info slot) with transpose
+    {
+        SmallSpmvFixture f;
+        f.init(rocsparse_format_csc);
+        ASSERT_FALSE(HasFatalFailure());
+
+        ASSERT_EQ(f.run_stage(handle,
+                              rocsparse_operation_transpose,
+                              rocsparse_spmv_alg_csr_adaptive,
+                              rocsparse_spmv_stage_preprocess),
+                  rocsparse_status_success);
+        ASSERT_EQ(f.run_stage(handle,
+                              rocsparse_operation_transpose,
+                              rocsparse_spmv_alg_csr_adaptive,
+                              rocsparse_spmv_stage_compute),
+                  rocsparse_status_success);
+        f.check_y();
+
+        f.reset_y();
+        ASSERT_EQ(f.run_stage(handle,
+                              rocsparse_operation_transpose,
+                              rocsparse_spmv_alg_csr_lrb,
+                              rocsparse_spmv_stage_preprocess),
+                  rocsparse_status_success);
+        ASSERT_EQ(f.run_stage(handle,
+                              rocsparse_operation_transpose,
+                              rocsparse_spmv_alg_csr_lrb,
+                              rocsparse_spmv_stage_compute),
+                  rocsparse_status_success);
+        f.check_y();
+    }
+}
+
+TEST_F(CsrmvLrbAnalysis, switch_alg_without_reanalysis_fails)
+{
+    const std::pair<rocsparse_spmv_alg, rocsparse_spmv_alg> pairs[] = {
+        {rocsparse_spmv_alg_csr_adaptive, rocsparse_spmv_alg_csr_lrb},
+        {rocsparse_spmv_alg_csr_lrb, rocsparse_spmv_alg_csr_adaptive},
+        {rocsparse_spmv_alg_csr_nnzsplit, rocsparse_spmv_alg_csr_lrb},
+        {rocsparse_spmv_alg_csr_lrb, rocsparse_spmv_alg_csr_nnzsplit},
+        {rocsparse_spmv_alg_csr_adaptive, rocsparse_spmv_alg_csr_nnzsplit},
+        {rocsparse_spmv_alg_csr_nnzsplit, rocsparse_spmv_alg_csr_adaptive},
+    };
+
+    for(const auto& [alg_a, alg_b] : pairs)
+    {
+        SCOPED_TRACE(alg_a);
+        SCOPED_TRACE(alg_b);
+        SmallSpmvFixture f;
+        f.init(rocsparse_format_csr);
+        ASSERT_FALSE(HasFatalFailure());
+
+        // Analysis A, analysis B, apply A -> error
+        ASSERT_EQ(
+            f.run_stage(handle, rocsparse_operation_none, alg_a, rocsparse_spmv_stage_preprocess),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            f.run_stage(handle, rocsparse_operation_none, alg_b, rocsparse_spmv_stage_preprocess),
+            rocsparse_status_success);
+        EXPECT_EQ(
+            f.run_stage(handle, rocsparse_operation_none, alg_a, rocsparse_spmv_stage_compute),
+            rocsparse_status_invalid_value);
+    }
+
+    // CSC (shares csrmv_info slot) with transpose
+    {
+        SmallSpmvFixture f;
+        f.init(rocsparse_format_csc);
+        ASSERT_FALSE(HasFatalFailure());
+
+        ASSERT_EQ(f.run_stage(handle,
+                              rocsparse_operation_transpose,
+                              rocsparse_spmv_alg_csr_adaptive,
+                              rocsparse_spmv_stage_preprocess),
+                  rocsparse_status_success);
+        ASSERT_EQ(f.run_stage(handle,
+                              rocsparse_operation_transpose,
+                              rocsparse_spmv_alg_csr_lrb,
+                              rocsparse_spmv_stage_preprocess),
+                  rocsparse_status_success);
+        EXPECT_EQ(f.run_stage(handle,
+                              rocsparse_operation_transpose,
+                              rocsparse_spmv_alg_csr_adaptive,
+                              rocsparse_spmv_stage_compute),
+                  rocsparse_status_invalid_value);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Adaptive partial_scale_y, grid.x clamped to 1, 2, 3 and 7 blocks.
 // ---------------------------------------------------------------------------

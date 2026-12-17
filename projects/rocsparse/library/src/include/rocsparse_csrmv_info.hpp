@@ -59,6 +59,10 @@ typedef struct _rocsparse_csrmv_info
     // algorithm, so a later default compute does not reuse that choice.
     rocsparse::csrmv_alg alg = rocsparse::csrmv_alg_default;
 
+    // Concrete algorithm for which this analysis info was computed.
+    // Left as csrmv_alg_default when no analysis has been recorded.
+    rocsparse::csrmv_alg analysed_alg = rocsparse::csrmv_alg_default;
+
     // Longest row, when analysis has already walked the host row pointers.
     // -1 until then. nnz-split reads this from the descriptor. The value stays
     // on the mat info so a later routine can reuse it.

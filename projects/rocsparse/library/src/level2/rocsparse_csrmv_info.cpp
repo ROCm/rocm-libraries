@@ -52,6 +52,7 @@ void _rocsparse_csrmv_info::clear()
     this->index_type_I    = deprecated_rocsparse_indextype_u16;
     this->index_type_J    = deprecated_rocsparse_indextype_u16;
     this->alg             = rocsparse::csrmv_alg_default;
+    this->analysed_alg    = rocsparse::csrmv_alg_default;
     this->max_nnz_per_row = -1;
 }
 
@@ -118,6 +119,7 @@ rocsparse_status rocsparse::copy_csrmv_info(rocsparse_csrmv_info       dest,
     previously_created |= (dest->index_type_I != deprecated_rocsparse_indextype_u16);
     previously_created |= (dest->index_type_J != deprecated_rocsparse_indextype_u16);
     previously_created |= (dest->alg != rocsparse::csrmv_alg_default);
+    previously_created |= (dest->analysed_alg != rocsparse::csrmv_alg_default);
     previously_created |= (dest->max_nnz_per_row >= 0);
 
     if(previously_created)
@@ -144,6 +146,7 @@ rocsparse_status rocsparse::copy_csrmv_info(rocsparse_csrmv_info       dest,
         invalid |= (dest->index_type_I != src->index_type_I);
         invalid |= (dest->index_type_J != src->index_type_J);
         invalid |= (dest->alg != src->alg);
+        invalid |= (dest->analysed_alg != src->analysed_alg);
         invalid |= (dest->max_nnz_per_row != src->max_nnz_per_row);
 
         if(invalid)
@@ -294,6 +297,7 @@ rocsparse_status rocsparse::copy_csrmv_info(rocsparse_csrmv_info       dest,
     dest->index_type_I       = src->index_type_I;
     dest->index_type_J       = src->index_type_J;
     dest->alg                = src->alg;
+    dest->analysed_alg       = src->analysed_alg;
     dest->max_nnz_per_row    = src->max_nnz_per_row;
 
     std::copy(std::begin(src->lrb.nRowsBins), std::end(src->lrb.nRowsBins), dest->lrb.nRowsBins);

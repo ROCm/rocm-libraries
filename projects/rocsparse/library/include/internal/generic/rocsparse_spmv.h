@@ -150,10 +150,10 @@ extern "C" {
 *  support execution in a hipGraph context. The \ref rocsparse_spmv_stage_preprocess stage does not support hipGraph.
 *
 *  \note
-*  The \ref rocsparse_spmv_stage_preprocess stage stores its analysis in \p mat, and a later
-*  \ref rocsparse_spmv_stage_preprocess stage on the same \p mat keeps that analysis, even for a different \p alg.
-*  All stages on a matrix descriptor must therefore use the same \p alg. To switch to another algorithm, create a new
-*  matrix descriptor for the matrix and run the \ref rocsparse_spmv_stage_preprocess stage on it with the new \p alg.
+*  The \ref rocsparse_spmv_stage_preprocess stage stores analysis for only one \p alg at a time in \p mat.
+*  Calling \ref rocsparse_spmv_stage_preprocess again on the same \p mat clears any previous analysis before
+*  computing the new one. Calling \ref rocsparse_spmv_stage_compute with an \p alg that does not match the
+*  currently stored analysis returns \ref rocsparse_status_invalid_value.
 *
 *  @param[in]
 *  handle       handle to the rocSPARSE library context queue.
