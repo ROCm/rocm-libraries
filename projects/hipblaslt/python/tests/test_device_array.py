@@ -138,7 +138,7 @@ def test_copy_to_host_needs_a_writable_array():
     # Writing into a read-only array would change memory the caller was told is immutable.
     out = np.zeros(0, np.float32)
     out.setflags(write=False)
-    with pytest.raises(TypeError, match="incompatible function arguments"):
+    with pytest.raises(TypeError, match="out must be a writable NumPy array"):
         _empty().copy_to_host(out)
 
 
@@ -350,7 +350,8 @@ def test_an_array_in_the_other_byte_order_is_refused():
 @pytest.mark.gpu
 def test_a_free_hip_refuses_leaves_the_array_usable():
     # hipFree refuses during a global-mode stream capture; the array keeps its memory, and a
-    # later free() works.
+    # later free() works. The attempt still invalidates the capture, which is why DESIGN.md says
+    # not to free during one.
     import ctypes
 
     hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
@@ -361,9 +362,10 @@ def test_a_free_hip_refuses_leaves_the_array_usable():
         assert hip.hipStreamBeginCapture(stream, 0) == 0  # global
         with pytest.raises(hipblaslt.HipblasLtError, match="hipFree"):
             dev.free()
+        assert hip.hipStreamEndCapture(stream, ctypes.byref(graph)) != 0
+        assert not graph.value
     finally:
         if stream.value:
-            hip.hipStreamEndCapture(stream, ctypes.byref(graph))
             if graph.value:
                 hip.hipGraphDestroy(graph)
             hip.hipStreamDestroy(stream)
@@ -405,3 +407,25 @@ def test_dropping_an_array_doesnt_hold_the_gil_while_hip_free_waits():
     )
     assert r.returncode == 0, r.stderr[-2000:]
     assert "callback ran: True" in r.stdout
+
+
+def test_copy_to_host_says_how_to_fill_a_strided_array():
+    with pytest.raises(TypeError, match=r"out\[\.\.\.\] = tmp"):
+        _empty().copy_to_host(np.zeros((4, 4), np.float32)[:, ::2])
+
+
+@pytest.mark.gpu
+def test_copy_to_host_refuses_an_array_that_exports_a_copy():
+    # A subclass whose __dlpack__ hands out a copy would get the results in the copy, and the
+    # array itself would be unchanged.
+    class Copying(np.ndarray):
+        def __dlpack__(self, *args, **kwargs):
+            return np.array(self).__dlpack__(*args, **kwargs)
+
+    dev = hipblaslt.from_numpy(np.arange(4, dtype=np.int32))
+    out = np.zeros(4, np.int32).view(Copying)
+    with pytest.raises(TypeError, match="exported a copy"):
+        dev.copy_to_host(out)
+    plain = np.zeros(4, np.int32)
+    dev.copy_to_host(plain)
+    np.testing.assert_array_equal(plain, np.arange(4, dtype=np.int32))

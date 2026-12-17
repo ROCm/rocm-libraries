@@ -244,9 +244,12 @@ namespace
                           const char*                       what)
     {
         if(!c_contiguous(arr))
-            throw nb::type_error((std::string(what) + ": the array must be C-contiguous; "
-                                  + "pass np.ascontiguousarray(a) to copy it first")
-                                     .c_str());
+            throw nb::type_error(
+                (std::string(what) + ": the array must be C-contiguous; "
+                 + (std::string(what) == "copy_to_host"
+                        ? "copy into tmp = np.empty(out.shape, out.dtype), then out[...] = tmp"
+                        : "pass np.ascontiguousarray(a) to copy it first"))
+                    .c_str());
         auto it = host_types().find(dtype);
         if(it == host_types().end())
             throw nb::value_error(
@@ -331,7 +334,19 @@ void init_device_array(nb::module_& m)
             nb::arg("host_dtype") = nb::none())
         .def(
             "copy_to_host",
-            [](DeviceArray& self, HostOut out, std::optional<std::string> host_dtype) {
+            [](DeviceArray& self, nb::handle obj, std::optional<std::string> host_dtype) {
+                HostOut out;
+                if(!nb::try_cast(obj, out, false))
+                    throw nb::type_error("copy_to_host: out must be a writable NumPy array on the "
+                                         "CPU");
+                // An array can export a copy of itself (a subclass's __dlpack__, say), and the
+                // results would land in the copy. Only write where NumPy says the array is.
+                nb::object iface = nb::getattr(obj, "__array_interface__", nb::none());
+                if(iface.is_none()
+                   || nb::cast<uintptr_t>(iface["data"][nb::int_(0)])
+                          != reinterpret_cast<uintptr_t>(out.data()))
+                    throw nb::type_error("copy_to_host: out exported a copy of itself rather than "
+                                         "its own memory, so the results wouldn't reach it");
                 check_host_array(out, self.dtype(), host_dtype, "copy_to_host");
                 check_shape(out, self, "copy_to_host");
                 nb::gil_scoped_release release;
