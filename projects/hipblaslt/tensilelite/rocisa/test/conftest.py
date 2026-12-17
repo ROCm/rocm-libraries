@@ -8,6 +8,7 @@ for a test and puts the previous one back afterwards, so tests do not leak their
 into each other. ``assemble`` runs the ROCm assembler on generated text.
 """
 
+from contextlib import contextmanager
 import os
 import shutil
 import subprocess
@@ -34,6 +35,51 @@ def _select_isa(isa, wave=64):
     return ti
 
 
+@contextmanager
+def _preserve_rocisa_kernel_state():
+    """Restore rocisa's active kernel, register tracking, and output options."""
+    ri = rocisa.rocIsa.getInstance()
+    previous_kernel = ri.getKernel()
+    previous_vgpr_idx = dict(ri.getVgprIdx())
+    previous_vgpr_msb = ri.getVgprMsb()
+    previous_force_scaled_wmma = ri.getForceScaledWMMA()
+    previous_no_comment = ri.getOutputOptions().outputNoComment
+    try:
+        yield
+    finally:
+        opts = ri.getOutputOptions()
+        opts.outputNoComment = previous_no_comment
+        ri.setOutputOptions(opts)
+        ri.setForceScaledWMMA(previous_force_scaled_wmma)
+        previous_isa = getattr(previous_kernel, "isa", None)
+        if previous_isa is None:
+            ri.setKernelInfo(previous_kernel)
+        else:
+            ri.setKernel(tuple(previous_isa), previous_kernel.wavefrontSize)
+        ri.getVgprIdx().clear()
+        for name, idx in previous_vgpr_idx.items():
+            ri.setVgprIdx(name, idx)
+        ri.setVgprMsb(previous_vgpr_msb)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isolate_rocisa_state_module():
+    with _preserve_rocisa_kernel_state():
+        yield
+
+
+@pytest.fixture(scope="class", autouse=True)
+def _isolate_rocisa_state_class():
+    with _preserve_rocisa_kernel_state():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_rocisa_state():
+    with _preserve_rocisa_kernel_state():
+        yield
+
+
 @pytest.fixture
 def use_isa():
     """Start the test on gfx942 (wave64) and return ``use_isa(isa, wave=64)`` to switch.
@@ -42,14 +88,9 @@ def use_isa():
     tests never switch can still opt in with
     ``pytestmark = pytest.mark.usefixtures("use_isa")``.
     """
-    kernel = rocisa.rocIsa.getInstance().getKernel()
-    previous = (tuple(kernel.isa[i] for i in range(3)), kernel.wavefrontSize)
-    _select_isa(DEFAULT_ISA)
-    yield _select_isa
-    if previous[0] != (0, 0, 0):
-        _select_isa(*previous)
-    else:
+    with _preserve_rocisa_kernel_state():
         _select_isa(DEFAULT_ISA)
+        yield _select_isa
 
 
 @pytest.fixture

@@ -52,17 +52,24 @@ def test_use_isa_state_can_be_restored():
     ri.setVgprIdx("saved", 7)
     ri.setVgprMsb(23)
     ri.setForceScaledWMMA(True)
+    opts = ri.getOutputOptions()
+    opts.outputNoComment = True
+    ri.setOutputOptions(opts)
     with preserve_rocisa_kernel_state():
         helpers.use_isa("gfx1200", 32)
         ri.setVgprIdx("temporary", 11)
         ri.setVgprMsb(31)
         ri.setForceScaledWMMA(False)
+        inner_opts = ri.getOutputOptions()
+        inner_opts.outputNoComment = False
+        ri.setOutputOptions(inner_opts)
 
     assert tuple(ri.getKernel().isa) == (9, 4, 2)
     assert ri.getKernel().wavefrontSize == 64
     assert dict(ri.getVgprIdx()) == {"saved": 7}
     assert ri.getVgprMsb() == 23
     assert ri.getForceScaledWMMA()
+    assert ri.getOutputOptions().outputNoComment is True
 
 
 def test_use_isa_rejects_unknown_arch_without_changing_kernel():

@@ -621,8 +621,8 @@ def _hoistWriter(**kw):
 
 
 def _isPlainAddrAdd(text, dst):
-    """v_add_u32 dst, [carry-out,] addrDVgpr, rowDelta (the carry operand depends on the ISA)."""
-    return bool(re.fullmatch(r"v_add_u32 v%d,( vcc\w*,)? v%d, v%d" % (dst, ADDR_D, ROW_DELTA), text))
+    """v_add_u32 / v_add_nc_u32 dst, [carry-out,] addrDVgpr, rowDelta (mnemonic and carry depend on the ISA)."""
+    return bool(re.fullmatch(r"v_add_(?:nc_)?u32 v%d,( vcc\w*,)? v%d, v%d" % (dst, ADDR_D, ROW_DELTA), text))
 
 
 def _plainPartners(offsetA=0):
@@ -688,7 +688,7 @@ def test_later_cacheline_aligns_emit_no_address_work():
     w._pendingPhase2b = None
     insts = _insts(w._emitStaggerCachelineAlign(*_plainPartners(offsetA=128)))
     texts = [_text(i) for i in insts]
-    assert not any(t.startswith("v_add_u32") for t in texts)
+    assert not any(t.startswith(("v_add_u32", "v_add_nc_u32")) for t in texts)
     # 4 dwords x (1 save + 2 blends) and nothing for the addresses
     assert sum(t.startswith(("v_mov_b32", "v_cndmask_b32")) for t in texts) == 12
     stores = [i for i in insts if isinstance(i, BufferStoreB128)]

@@ -28,22 +28,11 @@ import os
 import shutil
 
 isa = (9, 0, 10)
-rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
-global_isa = rocisa.rocIsa.getInstance()
-_search_path = os.pathsep.join([
-    os.path.join(rocm_path, "bin"),
-    os.path.join(rocm_path, "lib", "llvm", "bin"),
-])
-_assembler = shutil.which("amdclang++", path=_search_path) or "amdclang++"
-global_isa.init(isa, _assembler, False)
-global_isa.setKernel(isa, 64)
 
 
 @pytest.fixture(autouse=True)
 def _gfx90a_isa(use_isa):
-    # The module-level setup above runs at collection time; tests from other modules
-    # may switch the global ISA before these run, so select gfx90a again per test.
-    # The shared use_isa fixture also puts the previous target back afterwards.
+    # Select gfx90a per test; use_isa restores the previous target afterwards.
     use_isa(isa, 64)
 
 
@@ -189,5 +178,15 @@ def test_containers_copy():
     holder = rocisa.container.HolderContainer("v", 4, 2)
     copy_test("HolderContainer", holder)
 
-test_containers()
-test_containers_copy()
+if __name__ == "__main__":
+    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
+    global_isa = rocisa.rocIsa.getInstance()
+    _search_path = os.pathsep.join([
+        os.path.join(rocm_path, "bin"),
+        os.path.join(rocm_path, "lib", "llvm", "bin"),
+    ])
+    _assembler = shutil.which("amdclang++", path=_search_path) or "amdclang++"
+    global_isa.init(isa, _assembler, False)
+    global_isa.setKernel(isa, 64)
+    test_containers()
+    test_containers_copy()

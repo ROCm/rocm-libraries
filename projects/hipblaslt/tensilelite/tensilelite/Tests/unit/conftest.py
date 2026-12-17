@@ -35,6 +35,18 @@ from toolchain_test_helpers import (
 _PRISTINE_DEFAULT_SOLUTION = deepcopy(dict(defaultSolution))
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _isolate_rocisa_state_module():
+    with preserve_rocisa_kernel_state():
+        yield
+
+
+@pytest.fixture(scope="class", autouse=True)
+def _isolate_rocisa_state_class():
+    with preserve_rocisa_kernel_state():
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_rocisa_state():
     with preserve_rocisa_kernel_state():
