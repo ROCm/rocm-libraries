@@ -36,6 +36,7 @@ from .ir import SGetPositivePCOffset, SLongBranch, SLongBranchPositive, SCLongBr
                         SMulInt64to32, VCvtBF16toFP32, SBfeU32
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorUInt32CeilDivideAndRemainder, \
                         vectorStaticDivideAndRemainder, scalarStaticDivideAndRemainder, scalarStaticCeilDivide, \
+                        scalarStaticCeilDivideUInt32, \
                         scalarStaticRemainder, scalarUInt32DivideAndRemainder, scalarUInt24DivideAndRemainder, \
                         sMagicDiv, vectorStaticMultiply, \
                         vectorStaticMultiplyAdd, scalarStaticMultiply64, BranchIfZero, BranchIfNotZero, DSInit, \
@@ -4996,17 +4997,11 @@ class KernelWriterAssembly(KernelWriter):
         rReg = self.sgprPool.checkOut(1, tag="calculateWG_rReg")
         tmpSgpr = self.sgprPool.checkOutAligned(2, 2, tag="calculateWG_tmpSgpr", preventOverflow=0)
         tmpSgprRes = ContinuousRegister(idx=tmpSgpr, size=2)
-        moduleWg.add(scalarStaticDivideAndRemainder(qReg="NumWorkGroups0", rReg=rReg, dReg="SizesFree+0",
-                                                     divisor=kernel["MacroTile0"], tmpSgprRes=tmpSgprRes, doRemainder=1))
-        # If remainder > 0, increment NumWorkGroups0 (ceiling division)
-        moduleWg.add(SCmpGtU32(src0=sgpr(rReg), src1=0, comment="Check if remainder > 0"))
-        moduleWg.add(SAddCU32(dst=sgpr("NumWorkGroups0"), src0=sgpr("NumWorkGroups0"), src1=0, comment="Increment if remainder > 0"))
-
-        moduleWg.add(scalarStaticDivideAndRemainder(qReg="NumWorkGroups1", rReg=rReg, dReg="SizesFree+1",
-                                                     divisor=kernel["MacroTile1"], tmpSgprRes=tmpSgprRes, doRemainder=1))
-        # If remainder > 0, increment NumWorkGroups1 (ceiling division)
-        moduleWg.add(SCmpGtU32(src0=sgpr(rReg), src1=0, comment="Check if remainder > 0"))
-        moduleWg.add(SAddCU32(dst=sgpr("NumWorkGroups1"), src0=sgpr("NumWorkGroups1"), src1=0, comment="Increment if remainder > 0"))
+        # SizesFree is any u32. appendModule keeps today's nesting on older targets, where
+        # s_delay_alu is placed per module.
+        for i in range(2):
+          moduleWg.appendModule(scalarStaticCeilDivideUInt32(qReg=sgpr("NumWorkGroups%u" % i), nReg=sgpr("SizesFree+%u" % i),
+                                                             divisor=kernel["MacroTile%u" % i], rReg=sgpr(rReg), tmpSgprRes=tmpSgprRes))
         self.sgprPool.checkIn(tmpSgpr)
         self.sgprPool.checkIn(rReg)
 
