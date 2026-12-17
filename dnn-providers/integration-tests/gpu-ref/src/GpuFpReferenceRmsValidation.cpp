@@ -4,6 +4,7 @@
 #include <hipdnn-gpu-ref/GpuFpReferenceRmsValidation.hpp>
 
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/logging/Logger.hpp>

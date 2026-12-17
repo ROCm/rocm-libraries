@@ -13,6 +13,7 @@
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
 #include <hipdnn-gpu-ref/GpuReferenceValidationFactory.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 
@@ -62,6 +63,16 @@ TEST(TestGpuValidatorResult, ClearsPoisonedFlagForMatchingInputs)
                                                        static_cast<int*>(flag.get()),
                                                        gpu_ref_detail::VALIDATOR_BLOCK_SIZE);
     EXPECT_EQ(0, result);
+
+    args.failureFlag = static_cast<int*>(flag.get());
+    const auto ownedResult
+        = gpu_ref_detail::launchKernelWithZeroedResult(kernel.function(),
+                                                       args.totalElements,
+                                                       args,
+                                                       &gpu_ref_detail::ValidatorArgs::failureFlag,
+                                                       gpu_ref_detail::VALIDATOR_BLOCK_SIZE);
+    EXPECT_EQ(0, ownedResult);
+    EXPECT_EQ(flag.get(), args.failureFlag);
 }
 
 // ============================================================================

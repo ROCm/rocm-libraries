@@ -5,7 +5,6 @@
 #include <hipdnn-gpu-ref/detail/GpuRefHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
-#include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 
 #include <cstring>
 #include <limits>

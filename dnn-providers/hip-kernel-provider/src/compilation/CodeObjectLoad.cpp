@@ -13,6 +13,7 @@
 #include <utility>
 
 #if defined(ADDRESS_SANITIZER) && defined(__linux__)
+#include <optional>
 #include <sanitizer/lsan_interface.h>
 #endif
 
@@ -46,20 +47,16 @@ LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
     }
 
     hipModule_t module = nullptr;
+    auto status = [&] {
 #if defined(ADDRESS_SANITIZER) && defined(__linux__)
-    const bool ignoreLoaderAllocations = leakCheck == ModuleLoadLeakCheck::PROCESS_LIFETIME;
-    if(ignoreLoaderAllocations)
-    {
-        __lsan_disable();
-    }
+        std::optional<__lsan::ScopedDisabler> disabler;
+        if(leakCheck == ModuleLoadLeakCheck::PROCESS_LIFETIME)
+        {
+            disabler.emplace();
+        }
 #endif
-    hipError_t status = hipModuleLoadData(&module, bytes.data());
-#if defined(ADDRESS_SANITIZER) && defined(__linux__)
-    if(ignoreLoaderAllocations)
-    {
-        __lsan_enable();
-    }
-#endif
+        return hipModuleLoadData(&module, bytes.data());
+    }();
     if(status != hipSuccess)
     {
         throw CodeObjectLoadFailure(CodeObjectLoadStage::MODULE_LOAD,
