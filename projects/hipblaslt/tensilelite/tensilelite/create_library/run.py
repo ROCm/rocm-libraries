@@ -1061,10 +1061,11 @@ def prepareSolutionsAndKernels(
         for base in _baseArchs(cmdlineArchs):
             ensurePath(libraryDir(outputPath, base))
         # Through buildTmpDir like every other scratch user, so the "one namer of
-        # the scratch directory" rule holds by construction. Tuning never fans
-        # out -- it rejects an ISA it cannot name rather than splitting -- so
-        # this path only ever sees one group, and the name it gets back is the
-        # one this directory always had unless a stepping was asked for.
+        # the scratch directory" rule holds by construction. Tuning never splits
+        # into group builds -- it rejects an ISA it cannot name rather than
+        # splitting -- so this path only ever sees one group, and the name it
+        # gets back is the one this directory always had unless a stepping was
+        # asked for.
         buildTmpPath = ensurePath(buildTmpDir(outputPath, cmdlineArchs))
         assemblyTmpPath = ensurePath(
             buildTmpPath / "assembly"
