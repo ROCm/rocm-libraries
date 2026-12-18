@@ -226,16 +226,21 @@ def test_dynamic_part_range_rejects_a_kernel_without_the_capability(strategy):
         strategy().dynamicPartRange(_writer(), kernel)
 
 
+@pytest.mark.parametrize("capability,field", [
+    ("SupportStreamKArrivalFixup", "arrivalFixup"),
+    ("SupportStreamKDynamicParallel", "dynamicParallel"),
+])
 @pytest.mark.parametrize("support", [False, True])
-def test_internal_args_support_state_emits_arrival_fixup_only_when_set(support):
-    isp = dict(defaultInternalSupportParams, SupportStreamKArrivalFixup=support)
+def test_internal_args_support_state_emits_the_flag_only_when_set(capability, field, support):
+    isp = dict(defaultInternalSupportParams, **{capability: support})
     state = InternalArgsSupport.FromOriginalState({"InternalSupportParams": isp}).state()
-    assert state.get("arrivalFixup") is (True if support else None)
+    assert state.get(field) is (True if support else None)
 
 
 _HYBRID_SPLIT_CONFIG = os.path.join(os.path.dirname(__file__), os.pardir, "common", "streamk",
                                     "gfx950", "sk_hybrid_dynamic_split.yaml")
-_DYNAMIC_CAPABILITIES = ("SupportStreamKArrivalFixup", "SupportStreamKDynamicUnevenParts")
+_DYNAMIC_CAPABILITIES = ("SupportStreamKArrivalFixup", "SupportStreamKDynamicUnevenParts",
+                         "SupportStreamKDynamicParallel")
 
 
 def test_already_derived_solution_derives_the_dynamic_capabilities(gfx950_iim, assembler):

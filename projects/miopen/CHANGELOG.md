@@ -5,6 +5,15 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 
 ## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
 
+### Resolved Issues
+* [BatchNorm] Fixed `miopenStatusUnknownError` from BatchNorm kernels that failed to compile at
+  runtime when the host C++ standard library could not be parsed by the device compiler.
+  Runtime-compiled kernels no longer include the host STL headers.
+* [Conv] The NHWC Winograd solvers (`TransposedConv*Wino*`) now report the same `IsDynamic()` as
+  the solver they wrap. They were skipped in the default `DYNAMIC_HYBRID` Find and in immediate
+  mode when a problem was missing from the find-db (for example deterministic convolutions), which
+  selected a 2-3 times slower GEMM or implicit-GEMM solver.
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
@@ -31,11 +40,11 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   Find for each problem measures again, and the user waits for it. Deterministic immediate mode no
   longer reads the shipped find-db times. Those times can come from split-K > 1 kernels, so they
   do not apply to deterministic mode.
-* [Conv] Find results are now written to the user find-db when a solver is skipped because the
-  provided workspace is too small. The skipped solver is stored as a not-measured entry with the
-  workspace it needs: the record is reused while callers provide the same workspace, and Find runs
-  again once they provide enough for that solver. Previously nothing was written, so Hybrid and
-  Dynamic Hybrid Find (the default) ran Find again for such problems in every process.
+* [Conv] Added a `DET` suffix to the text perf-db key when the deterministic attribute is set, so
+  deterministic tuning no longer overwrites default-mode user perf-db records. Default-mode keys
+  and the SQLite perf-db schema do not change. Untuned deterministic runs no longer load shipped
+  system or default-mode user perf-db configs and fall back to the perf-config picker or solver
+  default until tuned in deterministic mode.
 * [Conv] Fixed the 3D grouped backward-weights CK xdlops convolution solver skipping
   `valid_kernels[0]` during exhaustive tuning: the populate branch fell through instead of emitting
   the seeded first config, so GenericSearch began enumeration at `valid_kernels[1]` and the first
@@ -108,6 +117,10 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   workspace `miopenFindSolutions` allocates when no workspace is preallocated, so it can now
   return GEMM solutions for dilated problems. When free memory cannot be read, no dilated GEMM
   workspace is reported.
+* [BatchNorm] Fixed spatial `miopenBatchNormBackwardActivation` with an activation other than
+  PASTHRU, RELU, CLIPPEDRELU or CLAMP, which ran the per-activation kernel, wrote `dscale` and
+  `dbias` past their per-channel buffers, ignored the activation and returned success. It now
+  returns `miopenStatusNotImplemented`.
 * [Conv] Fixed the default kernel pick on gfx950 for FP16 and BF16 3D forward convolutions with
   input depth of at least 3 and input width of at least 256 (for example Wan VAE layers). A
   hard-coded rule in `ConvHipImplicitGemm3DGroupFwdXdlops` returned one fixed CK instance for

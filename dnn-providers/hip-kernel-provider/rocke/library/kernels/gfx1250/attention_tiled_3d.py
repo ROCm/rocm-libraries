@@ -43,6 +43,7 @@ from rocke.helpers.attention import (
     wave_reduce_max,
     wave_reduce_sum,
 )
+from rocke.helpers.spec import require_annotated_bool_fields
 from ._wmma_attention_common import (
     BLOCK_M as _BLOCK_M,
     HEAD_SIZE as _HEAD_SIZE,
@@ -144,6 +145,8 @@ class UnifiedAttention3DTiledSpec:
     use_dpp_softmax: bool = True
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         ok, why = supports_tiled_3d(
             head_size=self.head_size,
             block_size=self.block_size,
@@ -456,7 +459,7 @@ def _seg_declare_params(b: IRBuilder, kv_dtype: Type):
     softcap = b.param("softcap", F32)
     num_seqs = b.param("num_seqs", I32)
     block_table_stride = b.param("block_table_stride", I32)
-    qq_bias_stride_0 = b.param("qq_bias_stride_0", I32)
+    qq_bias_stride_0 = b.param("qq_bias_stride0", I32)
     return locals()
 
 

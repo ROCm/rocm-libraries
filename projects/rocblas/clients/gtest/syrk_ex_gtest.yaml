@@ -121,6 +121,21 @@ Tests:
   alpha_beta: *alpha_beta_range
   initialization: hpl
 
+# N > 46340 overflows a 32-bit packed workspace index in the gemm-only path
+- name: syrk_ex_size_t
+  category: stress
+  function: syrk_ex
+  precision: *half_precision_real_out_compute_syrk_ex
+  uplo: [ U, L ]
+  transA: [ N ] # A is NxK; the overflow is in the C NxN workspace copy
+  matrix_size:
+    - { N:  50000, lda:  50000, K:  4, ldc:  50000 }
+  alpha_beta:
+    - { alpha:  0.5, alphai:  0.0, beta:  0.5, betai: 0.0 }
+  pointer_mode_host: false
+  gpu_arch: ['90a','942','950']
+  os_flags: LINUX
+
 - name: syrk_ex_graph_test
   category: pre_checkin
   function:

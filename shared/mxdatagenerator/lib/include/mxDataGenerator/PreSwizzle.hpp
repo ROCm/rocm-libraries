@@ -466,14 +466,12 @@ namespace DGen
     /**
      * @brief Compute the output size of preSwizzleScalesGFX1250 after padding
      *
-     * The gfx1250 dimk swizzle pads the "fast" dimension (the one varying with
-     * the K-block index in MX storage) to a multiple of `dimk = 128 / mxBlock`.
-     * The slow dimension is left unchanged.
+     * The gfx1250 dimk swizzle pads the "fast" dimension (the K-block index)
+     * to a multiple of `dimk = 128 / mxBlock`. The slow dimension is left
+     * unchanged.
      *
-     * @param slowDim Number of elements along the slow dimension of the
-     *                natural-layout scale buffer (M for transA=T, K/MX for transA=N).
-     * @param fastDim Number of elements along the fast dimension (K/MX for
-     *                transA=T, M for transA=N).
+     * @param slowDim Number of MN elements (M for scaleA, N for scaleB).
+     * @param fastDim Number of K blocks, ceil(K / mxBlock).
      * @param mxBlock The MX block size (16 or 32).
      * @return The total number of bytes in the swizzled, padded output.
      */
@@ -499,22 +497,21 @@ namespace DGen
      *   `{ceil(fastDim / dimk), slowDim, dimk}`.
      * The fast dimension is padded with zero scales to a multiple of `dimk`.
      *
-     * "Slow" / "fast" refer to the natural column-major scale layout the MX
-     * generator produces. For block-scaled inputs:
-     *   - transA = T scaleA: scale is (K/MX rows x M cols) col-major.
-     *     Fast (stride 1) = K/MX. Slow = M.
-     *   - transA = N scaleA: fast = M, slow = K/MX.
-     *   - transB = N scaleB: fast = K/MX, slow = N.
-     *   - transB = T scaleB: fast = N, slow = K/MX.
-     * In hipBLASLt-bench terms `kAlongFast = (isMatrixA == isTranspose)`.
+     * The input is `[MN][K block]`: slow = MN (M for scaleA, N for scaleB),
+     * fast (stride 1) = K blocks, whatever the operand's transpose. One lane's
+     * scale register holds the dimk K blocks of a 128-element WMMA K step, so
+     * the swizzle groups K blocks. That is the natural layout when K runs
+     * along the stored rows (transposed A, non-transposed B); with K along the
+     * stored columns (non-transposed A, transposed B) the natural scales are
+     * `[K block][MN]` and must be transposed to `[MN][K block]` first.
      *
      * The algorithm is byte-equivalent to the reference implementation in
      * mengzcai's `swizzle_mx_scale` (mengzcai/develop-gfx1250-mx-pick-v2),
      * but is self-contained (no dependency on `TensorDataManipulation.hpp`).
      *
-     * @param input    The natural-layout scale data (size = slowDim * fastDim).
-     * @param slowDim  Slow (stride > 1) dimension of the natural layout.
-     * @param fastDim  Fast (stride 1) dimension of the natural layout.
+     * @param input    The `[MN][K block]` scale data (size = slowDim * fastDim).
+     * @param slowDim  Number of MN elements (stride fastDim).
+     * @param fastDim  Number of K blocks (stride 1).
      * @param mxBlock  MX block size (16 or 32).
      * @return The swizzled scale buffer of size
      *         `slowDim * roundUp(fastDim, dimk)` (i.e.

@@ -104,6 +104,7 @@ BenchmarkProblems:
         - CompactLoopStore: [True]
         - NumElementsPerBatchStore: [8]
         - SourceSwap: [True, False]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -189,6 +190,7 @@ BenchmarkProblems:
         - CompactLoopStore: [True]
         - NumElementsPerBatchStore: [8]
         - SourceSwap: [True, False]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -274,6 +276,7 @@ BenchmarkProblems:
         - CompactLoopStore: [True]
         - NumElementsPerBatchStore: [8]
         - SourceSwap: [True, False]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -359,6 +362,7 @@ BenchmarkProblems:
         - CompactLoopStore: [True]
         - NumElementsPerBatchStore: [8]
         - SourceSwap: [True, False]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

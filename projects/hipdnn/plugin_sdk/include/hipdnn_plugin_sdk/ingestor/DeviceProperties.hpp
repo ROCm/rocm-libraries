@@ -43,6 +43,16 @@ struct DeviceProperties
     int memoryClockRate = 0;
     /// LDS bytes available to one workgroup; 0 if unresolved.
     std::size_t sharedMemPerBlock = 0;
+    /// Peak multiprocessor compute clock in kHz; 0 if unresolved.
+    int clockRate = 0;
+    /// L2 cache capacity in bytes; 0 if unresolved.
+    int l2CacheSize = 0;
+    /// 32-bit registers available per workgroup; 0 if unresolved.
+    int regsPerBlock = 0;
+    /// XCC/XCD count in the active compute partition; 0 if unresolved.
+    int xcdCount = 0;
+    /// Physical compute-unit count reported by HIP; 0 if unresolved.
+    int physicalMultiProcessorCount = 0;
 };
 
 /// Theoretical peak HBM bandwidth in bytes/second, or 0 when either input is
