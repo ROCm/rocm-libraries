@@ -1017,6 +1017,7 @@ namespace DGen
                               + getDataMantissaBits<DTYPE>();
         m_dataDesc.byte_size   = (m_dataDesc.bit_size + 7) / 8;
         m_dataDesc.buffer_size = m_dataDesc.byte_size * m_dataDesc.array_size;
+
         const index_t returnedArraySize = m_dataDesc.array_size;
 
         m_scaleDesc = {0, 0, 0, 0};
