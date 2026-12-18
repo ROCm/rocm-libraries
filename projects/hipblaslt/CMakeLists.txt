@@ -886,6 +886,9 @@ if(HIPBLASLT_ENABLE_CLIENT AND (HIPBLASLT_BUILD_TESTING OR BUILD_TESTING))
             hipblaslt-test-tuning-store
         COMPONENT tests
     )
+    if(TARGET hipblaslt-test-handle-faults)
+        rocm_install(TARGETS hipblaslt-test-handle-faults COMPONENT tests)
+    endif()
     rocm_install(
         FILES "${CMAKE_CURRENT_BINARY_DIR}/clients/hipblaslt_gtest.data"
         DESTINATION "${CMAKE_INSTALL_BINDIR}"
@@ -924,6 +927,7 @@ hipblaslt_add_version_resource(hipblaslt-sequence "AMD hipBLASLt Sequence Benchm
 hipblaslt_add_version_resource(hipblaslt-test "AMD hipBLASLt Test Client")
 hipblaslt_add_version_resource(hipblaslt-test-hostunit "AMD hipBLASLt Host Unit Tests")
 hipblaslt_add_version_resource(hipblaslt-test-tuning-store "AMD hipBLASLt Tuning Store Tests")
+hipblaslt_add_version_resource(hipblaslt-test-handle-faults "AMD hipBLASLt Handle Fault Injection Tests")
 
 # Build the hermetic tensilelite release wheel from refreshed build metadata.
 set(_tensilelite_src "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")

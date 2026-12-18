@@ -27,6 +27,11 @@ Read these before judging; cite what you rely on.
   policy, not in code that only moves or converts data.
 - Existing patterns: the change follows how the surrounding code solves the same problem, or says why it departs.
 - Unsupported paths: an input the change does not handle is rejected explicitly, not left to fail further away.
+- Workaround justification and removal: a product-code workaround (provider size or arch guard, compatibility shim) names its
+  tracking ticket and removal condition, explains why a root fix or narrower existing knob is out of scope, and states the
+  failure envelope it leaves uncovered.
+- PR scope and bundling: unrelated fixes bundled across multiple tickets or components raise review blast radius and block
+  independent merges; flag multi-ticket bundling at `SUGGESTION` when splitting would cleanly isolate risk.
 
 ## Extensibility
 

@@ -263,6 +263,19 @@ if(Python3_FOUND)
         PROPERTIES ENVIRONMENT "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1"
     )
     set(HIPDNN_IT_SDPA_BWD_GENERATOR_TEST hipdnn_sdpa_bwd_bundle_generator_python_tests)
+    # The BatchnormInference bundles are generated from the test plan; this pytest
+    # suite fails when they drift from the generator.
+    add_test(
+        NAME hipdnn_batchnorm_inference_bundle_generator_python_tests
+        COMMAND ${Python3_EXECUTABLE} -m pytest -q -p no:cacheprovider
+                ${CMAKE_CURRENT_SOURCE_DIR}/reference-data-scripts/tests/test_generate_batchnorm_inference_bundles.py
+    )
+    set_tests_properties(
+        hipdnn_batchnorm_inference_bundle_generator_python_tests
+        PROPERTIES ENVIRONMENT "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1"
+    )
+    set(HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST
+        hipdnn_batchnorm_inference_bundle_generator_python_tests)
 endif()
 
 # Install integration test bundles so installed tests can find them at
@@ -356,25 +369,61 @@ clang_tidy_check(${GOLDEN_DATA_TESTS_EXE})
 
 # These checks need no plugin: a command line the binary must refuse before any engine loads.
 # PASS_REGULAR_EXPRESSION replaces the exit-code check, and the refusal message is printed only
-# on that exit. A device-less runner passes, as the binary skips itself before parsing, so
-# the entries are also staged into the installed CTest file below, which the GPU jobs run.
+# on that exit. CLI parsing and validation run before the HIP device check, so invalid flags exit
+# 1 even on a device-less runner; the entries are also staged into the installed CTest file below.
 #   - --benchmark-reference with a mode that never runs a reference
 #   - --reference-compute with a value that is not a compute policy
+#   - --require-verified-on-arch with missing, empty, or conflicting arguments
 set(HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST hipdnn_integration_tests_benchmark_reference_refusal)
 set(HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST hipdnn_integration_tests_reference_compute_refusal)
+set(HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST hipdnn_integration_tests_require_verified_on_arch_refusal)
+set(HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_EMPTY_REFUSAL_TEST hipdnn_integration_tests_require_verified_on_arch_empty_refusal)
+set(HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_SKIP_REFUSAL_TEST hipdnn_integration_tests_require_verified_on_arch_skip_refusal)
+set(HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_NOBUNDLES_REFUSAL_TEST hipdnn_integration_tests_require_verified_on_arch_nobundles_refusal)
+set(HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_CAPTURE_REFUSAL_TEST hipdnn_integration_tests_require_verified_on_arch_capture_refusal)
+set(HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_CLAIMS_REFUSAL_TEST hipdnn_integration_tests_require_verified_on_arch_claims_refusal)
 set(HIPDNN_IT_CLI_REFUSAL_TESTS
     ${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}
     ${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}
+    ${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST}
+    ${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_EMPTY_REFUSAL_TEST}
+    ${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_SKIP_REFUSAL_TEST}
+    ${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_NOBUNDLES_REFUSAL_TEST}
+    ${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_CAPTURE_REFUSAL_TEST}
+    ${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_CLAIMS_REFUSAL_TEST}
 )
-# Per test: <test>_ARGS (the command line) and <test>_PASS (the refusal message, or the device
-# skip message).
+# Per test: <test>_ARGS (the command line) and <test>_PASS (the refusal message).
 set(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}_ARGS --benchmark-reference --skip-graph-validation)
 set(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}_PASS
-    "--benchmark-reference cannot be combined with --skip-graph-validation|No HIP devices available"
+    "--benchmark-reference cannot be combined with --skip-graph-validation"
 )
 set(${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}_ARGS --reference-compute half)
 set(${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}_PASS
-    "--reference-compute must be 'float' or 'graph'|No HIP devices available"
+    "--reference-compute must be 'float' or 'graph'"
+)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST}_ARGS --require-verified-on-arch)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST}_PASS
+    "Too few arguments for '--require-verified-on-arch'"
+)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_EMPTY_REFUSAL_TEST}_ARGS --require-verified-on-arch :sramecc+)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_EMPTY_REFUSAL_TEST}_PASS
+    "--require-verified-on-arch requires a non-empty architecture"
+)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_SKIP_REFUSAL_TEST}_ARGS --require-verified-on-arch gfx942 --skip-graph-validation)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_SKIP_REFUSAL_TEST}_PASS
+    "--require-verified-on-arch cannot be combined with --skip-graph-validation"
+)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_NOBUNDLES_REFUSAL_TEST}_ARGS --require-verified-on-arch gfx942 --no-bundles)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_NOBUNDLES_REFUSAL_TEST}_PASS
+    "--require-verified-on-arch cannot be combined with --no-bundles"
+)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_CAPTURE_REFUSAL_TEST}_ARGS --require-verified-on-arch gfx942 --capture-bundles /tmp)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_CAPTURE_REFUSAL_TEST}_PASS
+    "--require-verified-on-arch cannot be combined with --capture-bundles"
+)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_CLAIMS_REFUSAL_TEST}_ARGS --require-verified-on-arch gfx942 --write-support-claims)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_CLAIMS_REFUSAL_TEST}_PASS
+    "--require-verified-on-arch cannot be combined with --write-support-claims"
 )
 foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
     add_test(
@@ -447,7 +496,12 @@ if(EXISTS "${HIPDNN_IT_GTEST_CATEGORIES_YAML}"
     if(HIPDNN_IT_SDPA_BWD_GENERATOR_TEST)
         _apply_provider_ctest_category_labels(${HIPDNN_IT_SDPA_BWD_GENERATOR_TEST})
     endif()
-    _apply_provider_ctest_category_labels(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST})
+    if(HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST)
+        _apply_provider_ctest_category_labels(${HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST})
+    endif()
+    foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
+        _apply_provider_ctest_category_labels(${_refusal_test})
+    endforeach()
 else()
     message(STATUS "hipdnn-integration-tests: shared/ctest or test_categories.yaml not found, using legacy CTest labels")
 endif()

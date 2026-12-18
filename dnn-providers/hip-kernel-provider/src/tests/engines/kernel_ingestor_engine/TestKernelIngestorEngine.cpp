@@ -740,6 +740,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.standalone_pointwise.dispatch.v1",
         "hipkernel.batchnorm_inference_pointwise.dispatch",
         // The HIP MLOps engines, one pack table row each.
+        "hipkernel.prelu.dispatch",
         "hipkernel.resample_fwd.dispatch",
         "hipkernel.resample_bwd.dispatch",
         "hipkernel.layernorm_fwd.dispatch",
@@ -753,6 +754,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx950_conv_dgrad_aot.dispatch",
         "hipkernel.gfx1250_conv_dgrad_aot.dispatch",
         "hipkernel.gfx942_attention_unified3d.dispatch",
+        "hipkernel.standalone_pointwise.dispatch.v2",
 
 #ifdef HIPDNN_ENGINE_FLYDSL
         // FlyDSL's packs, compiled in whenever the production root has FlyDSL content.
@@ -779,44 +781,49 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx942_attention_dense.dispatch",
         "hipkernel.gfx1151_wmma_attention.dispatch",
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",
+        "hipkernel.attention_general_bwd.main_dispatch",
     };
-    EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size())
+    // Standalone pointwise retains the v1 handler for saved plans.
+    EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size() + 1)
         << "add the dispatch symbol of each new pack to this list";
+    const std::vector<std::string_view> additionalDispatchSymbols{
 #ifdef HIPDNN_ENGINE_FLYDSL
-    // The slot handlers beside the first slot's, which a pack above stands for. The census
-    // above walks only `set.packs`, so a slot's handler is reached here or not at all.
-    const std::vector<std::string_view> slotDispatchSymbols{
         "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dq.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dq_reduce.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch",
-    };
-#else
-    const std::vector<std::string_view> slotDispatchSymbols;
 #endif
+    };
 
     // Each handler once, with the first symbol that resolved to it.
     std::map<const IKernelDispatchHandler<Handle>*, std::string> handlers;
     for(const auto& set : discoverDescriptorSets())
     {
-        for(const auto& pack : set.packs)
+        const auto collect = [&](const auto& packs) {
+            for(const auto& pack : packs)
+            {
+                const auto dispatch = std::find_if(
+                    set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& entry) {
+                        return entry.id == pack.dispatchId;
+                    });
+                ASSERT_NE(dispatch, set.dispatches.end()) << set.engine.name << ": " << pack.name;
+                const auto* handler = DispatchRegistry<Handle>::resolve(dispatch->dispatchSymbol);
+                ASSERT_NE(handler, nullptr) << dispatch->dispatchSymbol;
+                handlers.emplace(handler, dispatch->dispatchSymbol);
+            }
+        };
+        ASSERT_NO_FATAL_FAILURE(collect(set.packs));
+        for(const auto& slot : set.slots)
         {
-            const auto dispatch
-                = std::find_if(set.dispatches.begin(),
-                               set.dispatches.end(),
-                               [&pack](const auto& entry) { return entry.id == pack.dispatchId; });
-            ASSERT_NE(dispatch, set.dispatches.end()) << set.engine.name << ": " << pack.name;
-            const auto* handler = DispatchRegistry<Handle>::resolve(dispatch->dispatchSymbol);
-            ASSERT_NE(handler, nullptr) << dispatch->dispatchSymbol;
-            handlers.emplace(handler, dispatch->dispatchSymbol);
+            ASSERT_NO_FATAL_FAILURE(collect(slot.packs));
         }
     }
     registerNativeIngestorSymbols();
-    for(const auto& symbols : {packDispatchSymbols, slotDispatchSymbols})
+    for(const auto* symbols : {&packDispatchSymbols, &additionalDispatchSymbols})
     {
-        for(const auto symbol : symbols)
+        for(const auto symbol : *symbols)
         {
             const auto* handler = DispatchRegistry<Handle>::tryResolve(std::string(symbol));
             ASSERT_NE(handler, nullptr) << symbol;
