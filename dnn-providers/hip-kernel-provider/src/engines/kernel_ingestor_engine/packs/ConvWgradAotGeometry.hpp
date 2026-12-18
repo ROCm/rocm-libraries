@@ -68,9 +68,9 @@ using conv_aot::wideProduct;
 constexpr int64_t WAVE_SIZE = 64;
 /// kernels.common.conv_implicit_gemm_wgrad._DEFAULT_WS_REPLICAS.
 constexpr int64_t DEFAULT_WS_REPLICAS = 8;
-/// Largest split-K degree a ws-store two-stage instance launches at: the workspace already holds
-/// DEFAULT_WS_REPLICAS slabs per group (slab bytes S x dW x 4; 4 left W6-class rows under-split).
-constexpr int64_t WS_STORE_MAX_SPLIT = 8;
+/// Largest split-K degree a ws-store two-stage instance launches at, itself capped at the replica
+/// slabs its binary was built with (slab bytes S x dW x 4; 4 left W6-class rows under-split).
+constexpr int64_t WS_STORE_MAX_SPLIT = 16;
 /// WS_STORE_MAX_SPLIT, or HKP_WS_STORE_MAX_SPLIT (2..64) when set (experiments).
 inline int64_t wsStoreMaxSplit()
 {
