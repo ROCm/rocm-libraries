@@ -221,7 +221,29 @@ target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENABLE_KERNEL_
 if(HIPKERNELPROVIDER_ENABLE_JITKC)
     # jitkc: kernels shipped prebuilt or compiled at plan build from descriptor + kernel files.
     target_sources(hip_kernel_provider_impl PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/JitkcKernelCode.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/JitkcKernelCode.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/JitkcEnginePacks.cpp)
+    # The jitkc engines' packs (hkp_jitkc_pack in each engine's hkp_engine.cmake, read by
+    # hkp_add_jitkc_aot: HKP_JITKC_PACKS, sorted): their host code builds into this library, and
+    # JitkcEnginePacks.inc, generated here with one HKP_JITKC_ENGINE_PACK(<Pack>) line per pack,
+    # lists them for JitkcEnginePacks.cpp. Nothing is checked in; with no engine the list is
+    # empty.
+    set(_jitkc_packs_inc "")
+    foreach(_pack IN LISTS HKP_JITKC_PACKS)
+        string(APPEND _jitkc_packs_inc "HKP_JITKC_ENGINE_PACK(${_pack})\n")
+        target_sources(hip_kernel_provider_impl PRIVATE ${HKP_JITKC_PACK_SOURCES_${_pack}})
+        if(HKP_JITKC_PACK_INCLUDE_DIRS_${_pack})
+            target_include_directories(hip_kernel_provider_impl PUBLIC
+                ${HKP_JITKC_PACK_INCLUDE_DIRS_${_pack}})
+        endif()
+    endforeach()
+    set(_jitkc_generated "${CMAKE_CURRENT_BINARY_DIR}/jitkc_generated")
+    # Written through a copy so an unchanged list leaves the file (and its users) untouched.
+    file(WRITE "${_jitkc_generated}/JitkcEnginePacks.inc.in" "${_jitkc_packs_inc}")
+    configure_file("${_jitkc_generated}/JitkcEnginePacks.inc.in"
+        "${_jitkc_generated}/JitkcEnginePacks.inc" COPYONLY)
+    # PUBLIC: the unit tests include JitkcEnginePacks.hpp too.
+    target_include_directories(hip_kernel_provider_impl PUBLIC "${_jitkc_generated}")
     target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_JITKC=1)
     target_link_libraries(hip_kernel_provider_impl PUBLIC jitkc_client)
     # JIT compiles always run in jitkc-worker, found beside the plugin; without it a compile fails

@@ -110,7 +110,8 @@ with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (which needs the kernel ingestor) to 
 prebuilt catalogs of the jitkc engines registered with the provider compiled at build time for the selected
 architectures. No jitkc engine ships with it yet: the convolution and normalization engines arrive in separate
 pull requests. See the
-[jitkc README](jitkc/README.md#using-jitkc) and [hipDNN integration](jitkc/docs/hipdnn-integration.md).
+[jitkc README](jitkc/README.md#using-jitkc) and [hipDNN integration](jitkc/docs/hipdnn-integration.md); an engine
+registers itself with one `hkp_engine.cmake` ([jitkc engines](docs/jitkc-engines.md)).
 
 ## Building
 

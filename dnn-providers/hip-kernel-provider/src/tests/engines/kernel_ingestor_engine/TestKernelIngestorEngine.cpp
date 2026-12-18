@@ -46,6 +46,9 @@
 #include "core/Context.hpp"
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#ifdef HIPDNN_ENGINE_JITKC
+#include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
+#endif
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdTestGraphs.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -735,7 +738,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
     using hipdnn_plugin_sdk::ingestor::SavedKernelCode;
     using hipdnn_plugin_sdk::ingestor::SavedLaunchInputs;
 
-    const std::vector<std::string_view> packDispatchSymbols{
+    std::vector<std::string_view> packDispatchSymbols{
         "hipkernel.pointwise.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v1",
         "hipkernel.batchnorm_inference_pointwise.dispatch",
@@ -783,7 +786,18 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.attention_general_bwd.main_dispatch",
     };
     // Standalone pointwise retains the v1 handler for saved plans.
-    EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size() + 1)
+    size_t listedPacks = packDispatchSymbols.size();
+#ifdef HIPDNN_ENGINE_JITKC
+    // The jitkc packs (JitkcEnginePacks.hpp) state their own dispatch symbols, one per engine.
+    for(const auto& jitkc : jitkcEnginePacks())
+    {
+        EXPECT_FALSE(jitkc.dispatchSymbols.empty()) << jitkc.pack.label;
+        packDispatchSymbols.insert(
+            packDispatchSymbols.end(), jitkc.dispatchSymbols.begin(), jitkc.dispatchSymbols.end());
+        ++listedPacks;
+    }
+#endif
+    EXPECT_EQ(listedPacks, ingestorPacks().size() + 1)
         << "add the dispatch symbol of each new pack to this list";
 #ifdef HIPDNN_ENGINE_FLYDSL
     // The slot handlers beside the first slot's, which a pack above stands for. The census

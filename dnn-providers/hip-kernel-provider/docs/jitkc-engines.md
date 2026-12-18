@@ -1,0 +1,96 @@
+# jitkc engines in the hip kernel provider
+
+jitkc ([README](../jitkc/README.md)) is a core library: it compiles kernels and ships none. Every engine whose
+kernels it compiles lives in the provider, in a directory of its own, and registers itself with one file,
+`hkp_engine.cmake`. Adding an engine edits no shared file: no engine list, pack table or order-rule table.
+
+The whole mechanism is gated by `HIPKERNELPROVIDER_ENABLE_JITKC` alone. No option gates a family or an operation.
+With the option off, the provider builds exactly as without jitkc.
+
+## Directory convention
+
+| Path | Holds |
+|---|---|
+| `src/engines/jitkc/<family>/.../<engine>/` | One product engine: `hkp_engine.cmake`, its host code, `DESIGN.md`, and its kernels under `kernels/<kernel>/` (descriptor, kernel file, catalog, goldens). A family may nest deeper (`conv/<family>/<engine>/`) and keep shared host code in a directory without an `hkp_engine.cmake`. |
+| `src/tests/engines/jitkc/<family>/.../<engine>/` | That engine's unit tests: every `Test*.cpp` below `src/tests/engines/jitkc/` is built into the unit binary. |
+| `src/tests/engines/jitkc/test/<engine>/` | A test-only engine: `hkp_engine.cmake`, host code and tests together. Read only with `HIPKERNELPROVIDER_ENABLE_TESTS` and `HIPKERNELPROVIDER_JITKC_TESTS`. |
+
+`cmake/HkpJitkcAot.cmake` includes every `hkp_engine.cmake` below `src/engines/jitkc/` (and, with the test
+options, below `src/tests/engines/jitkc/test/`), in sorted path order, when the provider configures.
+
+## What an engine provides
+
+An `hkp_engine.cmake` calls `hkp_jitkc_engine()` once per engine whose descriptor it ships, and `hkp_jitkc_pack()`
+for the host code it builds into the plugin. An engine family can call `hkp_jitkc_pack()` once for all of its
+engines.
+
+```cmake
+hkp_jitkc_engine(NAME <name> DESCRIPTOR <path> AOT_SELECT <none|defaults|all>
+                 [ARTIFACT_FIELDS <ON|OFF>] ARCHS <ALL|<arch>...>
+                 [BUNDLES <bundle>... CATEGORIES <yaml>]
+                 [LANE_TOML <file>] [LANE_ENVIRONMENT <VAR=value>...])
+
+hkp_jitkc_pack(PACK <Pack> SOURCES <file>... [INCLUDE_DIRECTORIES <dir>...])
+```
+
+`hkp_jitkc_engine()` declares the engine's descriptors and catalog:
+
+| Argument | Meaning |
+|---|---|
+| `NAME` | `[a-z0-9_]+`, unique. The jitkc descriptor's `hipdnn.engine` must be `jitkc:<NAME>` (a test-only engine: `test:<NAME>`), or configure fails. |
+| `DESCRIPTOR` | The engine's jitkc descriptor (`.jitkcd.json`): absolute, or relative to the `hkp_engine.cmake`. |
+| `AOT_SELECT` | `none`: JIT descriptors only, compiled at plan build. `defaults`: an AOT catalog of the vectors whose tuning knobs are at their defaults, the rest as JIT descriptors. `all`: an AOT catalog of every shipped vector. |
+| `ARTIFACT_FIELDS` | AOT catalogs only, default `ON`: the prebuilt descriptors carry `jitkc_artifact` and `jitkc_descriptor`, so the adapter can compile the same vector for a fused plan or another target. |
+| `ARCHS` | The engine's own architectures; `ALL` is every architecture jitkc and the build have. The catalog is compiled for the architectures in this set, in `JITKC_TARGETS` and in the build's `GPU_TARGETS`. |
+| `BUNDLES`, `CATEGORIES` | Product engines only. The integration-test bundles the engine's engine-pinned lane runs (`ConvolutionFwd`, `RMSNorm`, ...), and the test-categories YAML that labels the lane's tiers. Each lane gets a copy of the YAML that keeps only the engine's bundles. Without `BUNDLES` the engine has no lane. |
+| `LANE_TOML` | Optional TOML appended to each of the engine's lane configurations: tolerance tables and test skips, with the evidence for each in a comment. |
+| `LANE_ENVIRONMENT` | Optional `VAR=value` entries added to the lanes' environment, for an engine that serves only when opted in. |
+
+`hkp_jitkc_pack()` builds host code into the plugin. One of `SOURCES` (absolute, or relative to the
+`hkp_engine.cmake`) defines, inside namespace `hip_kernel_provider::kernel_ingestor_engine` and on a line of its own,
+
+```cpp
+JitkcEnginePack jitkcEnginePack<Pack>()
+```
+
+returning a `JitkcEnginePack` (`src/engines/kernel_ingestor_engine/JitkcEnginePacks.hpp`):
+
+| Field | Meaning |
+|---|---|
+| `pack` | The pack's row in the pack table (`IngestorPack`): its label, the function that registers its native symbols (graph match, kernel match, score, dispatch handler, named by each descriptor's `hipdnn.symbols`) and its module-cache reset (`resetJitkcPrebuiltCaches` for a pack that loads through the jitkc adapter). |
+| `dispatchSymbols` | Every dispatch symbol the pack registers, one per engine. The dispatch-handler census test probes each. |
+| `orderRules` | The order rules its engines state (`EngineOrderRule{preferred, other}`). |
+
+Configure fails when no source of the pack defines that function. CMake generates `JitkcEnginePacks.inc`, one line
+per pack in name order, in the build tree; `jitkcEnginePacks()` reads it, and `ingestorPacks()` appends the packs
+after the provider's own rows. Every string a pack names is a literal.
+
+## Order rules
+
+A jitkc engine ranks after every shipped engine it overlaps until measurements justify otherwise. The pack states
+those rules in `orderRules`, and `engineOrderRules()` (`IngestorPacks.hpp`) applies them before the provider's own
+`ENGINE_ORDER_RULES`: a rule moves only its preferred engine, so one that places a jitkc engine after a shipped
+engine can move that shipped engine ahead of another shipped one, and the table's rules settle those afterwards.
+A rule between two jitkc engines (a measured order, or a coverage floor that ranks last) is stated the same way.
+`TestApplicabilityManager`'s order-rule tests run every rule `engineOrderRules()` returns.
+
+## Support claims
+
+An engine's lane runs the bundles it names. A case the engine is expected to serve is claimed in that bundle's
+support sidecar (`integration-tests/integration-test-bundles/<tier>/<bundle>/<variant>/support.json`) under the
+engine's name, `jitkc:<NAME>`, per architecture and platform. A claimed case the engine declines fails its lane;
+an unclaimed case it declines is skipped, and an unclaimed case it accepts runs and is reported as unclaimed
+support. Claims are added with the engine, from cases a GPU run of its lane verified.
+
+## Test-only engines
+
+A test-only engine proves the mechanism and the adapter without shipping anything. Its catalog is packed into the
+`jitkc_fixtures` test root (`hkp_add_jitkc_test_fixtures`, packed by `HkpPackaging.cmake`), which no `Container`
+loads and nothing installs; it takes no `BUNDLES` and gets no lane. Its pack is built into the plugin only in a
+build with `HIPKERNELPROVIDER_JITKC_TESTS`, and no shipped descriptor names it.
+
+`src/tests/engines/jitkc/test/rownorm/` registers `test:rownorm` from jitkc's test kernel `rownorm`
+(`jitkc/tests/kernels/rownorm`): its descriptor path is relative to its `hkp_engine.cmake`, its pack serves no graph,
+and it states one order rule. `TestJitkcEngineRegistration.cpp` checks that the pack reaches the pack table, that
+its rule runs before the provider's rules, that its symbols register, and that the packed descriptors name the
+pack's engine and dispatch symbol. The adapter's device cases (`TestJitkcPrebuilt.cpp`) run its packed AOT objects.

@@ -47,8 +47,11 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake
 
 option(HIPKERNELPROVIDER_ENABLE_TESTS "Build tests" ON)
 option(HIPKERNELPROVIDER_ENABLE_ROCKE "Build rocKE engine and smoke tests" OFF)
-option(HIPKERNELPROVIDER_ENABLE_JITKC "Build the jitkc kernel compiler and its engines, AOT catalogs included (needs the kernel ingestor)" OFF)
-option(HIPKERNELPROVIDER_JITKC_TESTS "Build jitkc's own tests (with HIPKERNELPROVIDER_ENABLE_JITKC); GPU tests run on JITKC_TEST_TARGET" OFF)
+# jitkc ships no engine: HIPKERNELPROVIDER_ENABLE_JITKC builds the compiler, the generic adapter and every
+# engine an hkp_engine.cmake under src/engines/jitkc/ registers (cmake/HkpJitkcAot.cmake,
+# docs/jitkc-engines.md). No other option gates a jitkc engine.
+option(HIPKERNELPROVIDER_ENABLE_JITKC "Build the jitkc kernel compiler, its adapter and the jitkc engines src/engines/jitkc/ registers, AOT catalogs included (needs the kernel ingestor)" OFF)
+option(HIPKERNELPROVIDER_JITKC_TESTS "Build jitkc's own tests and the provider's test-only jitkc engines (with HIPKERNELPROVIDER_ENABLE_JITKC); GPU tests run on JITKC_TEST_TARGET" OFF)
 option(HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS "Fail configure, instead of warning, when a DVC-stored rocKE or FlyDSL descriptor is not pulled" OFF)
 # A TheRock build compiles the committed serialization headers by default.
 if(DEFINED THEROCK_SUBPROJECT_TARGET)

@@ -7,6 +7,10 @@
 
 #include "compilation/KpackModuleCache.hpp"
 
+#ifdef HIPDNN_ENGINE_JITKC
+#include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
+#endif
+
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
@@ -14,7 +18,7 @@ const std::vector<IngestorPack>& ingestorPacks()
 {
     // Function-local static: entries are plain function pointers, so this cannot fail
     // in a way that matters before main().
-    static const std::vector<IngestorPack> s_packs = {
+    static const std::vector<IngestorPack> s_table = {
         {"hipkernel:Pointwise", &registerPointwiseSymbols, &resetPointwiseModuleCache},
         {"hipkernel:StandalonePointwise",
          &registerStandalonePointwiseSymbols,
@@ -106,7 +110,41 @@ const std::vector<IngestorPack>& ingestorPacks()
          &registerGfx1250ConvDgradAotSymbols,
          &resetGfx1250ConvDgradAotModuleCache},
     };
+#ifdef HIPDNN_ENGINE_JITKC
+    // The jitkc engines' packs follow the table, each registered by its own hkp_engine.cmake
+    // (JitkcEnginePacks.hpp); none when no engine is registered.
+    static const std::vector<IngestorPack> s_packs = [] {
+        std::vector<IngestorPack> packs = s_table;
+        for(const auto& jitkc : jitkcEnginePacks())
+        {
+            packs.push_back(jitkc.pack);
+        }
+        return packs;
+    }();
     return s_packs;
+#else
+    return s_table;
+#endif
+}
+
+const std::vector<EngineOrderRule>& engineOrderRules()
+{
+    static const std::vector<EngineOrderRule> s_rules = [] {
+        std::vector<EngineOrderRule> rules;
+#ifdef HIPDNN_ENGINE_JITKC
+        // The jitkc packs' rules first: a rule moves only its preferred engine, so a rule that
+        // places a jitkc engine after a shipped one can move that shipped engine ahead of
+        // another shipped one, and the table's rules between shipped engines must run after it
+        // to settle those.
+        for(const auto& jitkc : jitkcEnginePacks())
+        {
+            rules.insert(rules.end(), jitkc.orderRules.begin(), jitkc.orderRules.end());
+        }
+#endif
+        rules.insert(rules.end(), ENGINE_ORDER_RULES.begin(), ENGINE_ORDER_RULES.end());
+        return rules;
+    }();
+    return s_rules;
 }
 
 void resetIngestorModuleCachesForTesting()

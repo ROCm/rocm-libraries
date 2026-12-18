@@ -141,10 +141,14 @@ its descriptor from jitkc's source tree; device cases run its AOT objects from a
 
 ## Adding an engine
 
-An engine is its kernels, its descriptors and its native adapter, in the provider; the mechanism that registers
-it (its build-time catalog, its pack, its order rules and its integration lanes) is described in the hip kernel
-provider's documentation. Each engine declines graphs outside its kernel's scope (for example, a data type or
-layout it does not serve) and logs the reason.
+An engine is its kernels, its descriptors and its native adapter, in the provider, in a directory of its own
+(`src/engines/jitkc/<family>/.../<engine>/`). One file there, `hkp_engine.cmake`, registers it: `hkp_jitkc_engine()`
+declares its descriptor, its build-time catalog and its integration lane, and `hkp_jitkc_pack()` builds its native
+adapter into the plugin, with the order rules its engines state. Registration is gated only by
+`HIPKERNELPROVIDER_ENABLE_JITKC`, and adding an engine edits no shared file. The signatures, the directory
+convention, order rules, support claims and test-only engines are in the provider's
+[jitkc engines](../../docs/jitkc-engines.md) page. Each engine declines graphs outside its kernel's scope (for
+example, a data type or layout it does not serve) and logs the reason.
 
 ## How applicability works
 

@@ -104,7 +104,7 @@ std::size_t ApplicabilityManager::stagedEngineCount() const noexcept
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 void applyEngineOrderRules(std::vector<int64_t>& engineIds)
 {
-    for(const auto& rule : kernel_ingestor_engine::ENGINE_ORDER_RULES)
+    for(const auto& rule : kernel_ingestor_engine::engineOrderRules())
     {
         const auto preferredId = hipdnn_data_sdk::utilities::engineNameToId(rule.preferred);
         const auto otherId = hipdnn_data_sdk::utilities::engineNameToId(rule.other);
