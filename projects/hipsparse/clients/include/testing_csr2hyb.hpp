@@ -187,7 +187,7 @@ void testing_csr2hyb(Arguments argus)
         {
             throw std::runtime_error(
                 std::string("hipsparseXcsr2hyb: expected HIPSPARSE_STATUS_INVALID_VALUE for an "
-                            "invalid ELL width, received ")
+                                     "invalid ELL width, received ")
                 + hipsparseStatusToString(status));
         }
     };

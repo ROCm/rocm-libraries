@@ -199,8 +199,8 @@ void testing_sddmm_coo(Arguments argus)
     hipsparseLocalHandle_t handle(argus);
 
     // Host structures
-    std::vector<I> hcsr_row_ptr;
-    std::vector<I> hcsr_col_ind;
+    std::vector<I>  hcsr_row_ptr;
+    std::vector<I>  hcsr_col_ind;
     std::vector<TC> hcsr_val;
 
     // Initial Data on CPU
@@ -284,15 +284,15 @@ void testing_sddmm_coo(Arguments argus)
     auto d_alpha_managed = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
     auto d_beta_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
 
-    I* drow  = (I*)drow_managed.get();
-    I* dcol  = (I*)dcol_managed.get();
+    I*  drow  = (I*)drow_managed.get();
+    I*  dcol  = (I*)dcol_managed.get();
     TC* dval1 = (TC*)dval1_managed.get();
     TC* dval2 = (TC*)dval2_managed.get();
 
     TA* dA      = (TA*)dA_managed.get();
     TB* dB      = (TB*)dB_managed.get();
-    T* d_alpha = (T*)d_alpha_managed.get();
-    T* d_beta  = (T*)d_beta_managed.get();
+    T*  d_alpha = (T*)d_alpha_managed.get();
+    T*  d_beta  = (T*)d_beta_managed.get();
 
     // copy data from CPU to device
     CHECK_HIP_ERROR(hipMemcpy(drow, hrow_ind.data(), sizeof(I) * nnz, hipMemcpyHostToDevice));

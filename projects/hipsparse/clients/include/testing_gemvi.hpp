@@ -159,13 +159,13 @@ template <typename T>
 void testing_gemvi(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
-    int                  m        = argus.M;
-    int                  n        = argus.N;
-    int                  nnz      = argus.nnz;
-    T                    alpha    = argus.get_alpha<T>();
-    T                    beta     = argus.get_beta<T>();
-    hipsparseOperation_t trans    = argus.transA;
-    hipsparseIndexBase_t idxBase  = argus.baseA;
+    int                  m       = argus.M;
+    int                  n       = argus.N;
+    int                  nnz     = argus.nnz;
+    T                    alpha   = argus.get_alpha<T>();
+    T                    beta    = argus.get_beta<T>();
+    hipsparseOperation_t trans   = argus.transA;
+    hipsparseIndexBase_t idxBase = argus.baseA;
 
     int lda = m;
 

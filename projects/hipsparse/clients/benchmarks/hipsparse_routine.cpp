@@ -22,8 +22,8 @@
 *
 * ************************************************************************ */
 #include "hipsparse_routine.hpp"
-#include "hipsparse_type_dispatch.hpp"
 #include "display.hpp"
+#include "hipsparse_type_dispatch.hpp"
 #include "utility.hpp"
 
 constexpr const char* hipsparse_routine::s_routine_names[hipsparse_routine::num_routines];

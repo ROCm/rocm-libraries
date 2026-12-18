@@ -212,8 +212,8 @@ void testing_spmm_csc(Arguments argus)
     hipsparseLocalHandle_t handle(argus);
 
     // Host structures
-    std::vector<I> hcsc_col_ptr;
-    std::vector<J> hcsc_row_ind;
+    std::vector<I>  hcsc_col_ptr;
+    std::vector<J>  hcsc_row_ind;
     std::vector<TA> hcsc_val;
 
     // Initial Data on CPU
@@ -288,14 +288,14 @@ void testing_spmm_csc(Arguments argus)
     auto d_alpha_managed = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
     auto d_beta_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
 
-    I* dptr    = (I*)dptr_managed.get();
-    J* drow    = (J*)drow_managed.get();
+    I*  dptr    = (I*)dptr_managed.get();
+    J*  drow    = (J*)drow_managed.get();
     TA* dval    = (TA*)dval_managed.get();
     TB* dB      = (TB*)dB_managed.get();
     TC* dC_1    = (TC*)dC_1_managed.get();
     TC* dC_2    = (TC*)dC_2_managed.get();
-    T* d_alpha = (T*)d_alpha_managed.get();
-    T* d_beta  = (T*)d_beta_managed.get();
+    T*  d_alpha = (T*)d_alpha_managed.get();
+    T*  d_beta  = (T*)d_beta_managed.get();
 
     // copy data from CPU to device
     CHECK_HIP_ERROR(

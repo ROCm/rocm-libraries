@@ -196,8 +196,8 @@ void testing_sddmm_coo_aos(Arguments argus)
     hipsparseLocalHandle_t handle(argus);
 
     // Host structures
-    std::vector<I> hcsr_row_ptr;
-    std::vector<I> hcsr_col_ind;
+    std::vector<I>  hcsr_row_ptr;
+    std::vector<I>  hcsr_col_ind;
     std::vector<TC> hcsr_val;
 
     // Initial Data on CPU
@@ -274,8 +274,8 @@ void testing_sddmm_coo_aos(Arguments argus)
     // allocate memory on device
     auto drowcol_managed
         = hipsparse_unique_ptr{device_malloc(sizeof(I) * hrowcol_ind.size()), device_free};
-    auto dval1_managed   = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz), device_free};
-    auto dval2_managed   = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz), device_free};
+    auto dval1_managed = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz), device_free};
+    auto dval2_managed = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz), device_free};
 
     auto dA_managed = hipsparse_unique_ptr{device_malloc(sizeof(TA) * nnz_A), device_free};
     auto dB_managed = hipsparse_unique_ptr{device_malloc(sizeof(TB) * nnz_B), device_free};
@@ -283,14 +283,14 @@ void testing_sddmm_coo_aos(Arguments argus)
     auto d_alpha_managed = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
     auto d_beta_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
 
-    I* drowcol = (I*)drowcol_managed.get();
+    I*  drowcol = (I*)drowcol_managed.get();
     TC* dval1   = (TC*)dval1_managed.get();
     TC* dval2   = (TC*)dval2_managed.get();
 
     TA* dA      = (TA*)dA_managed.get();
     TB* dB      = (TB*)dB_managed.get();
-    T* d_alpha = (T*)d_alpha_managed.get();
-    T* d_beta  = (T*)d_beta_managed.get();
+    T*  d_alpha = (T*)d_alpha_managed.get();
+    T*  d_beta  = (T*)d_beta_managed.get();
 
     // copy data from CPU to device
     CHECK_HIP_ERROR(hipMemcpy(

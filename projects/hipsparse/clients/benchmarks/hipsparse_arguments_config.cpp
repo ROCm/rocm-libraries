@@ -747,7 +747,8 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     // For a file-backed matrix the driver checks the dimensions after loading.
     const bool generated = b_filename.empty() || b_filename == "*";
     if(generated && M != N && options && (options->count("spsv_alg") || options->count("spsm_alg")))
-        throw std::invalid_argument(function_name + " requires a square matrix (--sizem == --sizen)");
+        throw std::invalid_argument(function_name
+                                    + " requires a square matrix (--sizem == --sizen)");
 
     if(nnz > N && options && options->count("sizennz"))
         invalid_value("sizennz", nnz, "at most --sizen for " + function_name);
@@ -829,8 +830,8 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     if(percentage < 0 || percentage > 100)
         invalid_value("percentage", percentage, "a value from 0 to 100");
 
-    transA = parse_operation("transposeA", b_transA);
-    transB = parse_operation("transposeB", b_transB);
+    transA           = parse_operation("transposeA", b_transA);
+    transB           = parse_operation("transposeB", b_transB);
     const bool sddmm = options && options->count("sddmm_alg");
     if((function_name == "sellmv" || function_name == "bsrmm" || function_name == "gemvi"
         || function_name == "csrgemm")

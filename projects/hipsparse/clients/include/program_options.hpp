@@ -45,7 +45,7 @@ public:
     }
 
     virtual bool parse(const std::string& text) const = 0;
-    virtual ~value_base() = default;
+    virtual ~value_base()                             = default;
 };
 
 // Value parameters
