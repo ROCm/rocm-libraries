@@ -498,13 +498,15 @@ endif()
 #   ffm-full        " ffm-full"        device only      emulation/full
 #   bench           " bench"           device (bench)   bench
 # where "config dir" is the bin/hiptensor/configs/<dir>/ subtree the -y path
-# points at. Host tests are emitted once under quick; the shared parser's tier
-# nesting (quick->standard->comprehensive->full) carries them up, so they run
-# under every tier without duplicate entries. Labels are attached by the shared
+# points at. Host tests are emitted once under quick (those of
+# _HIPTENSOR_COMPREHENSIVE_HOST_TESTS once under comprehensive); the shared
+# parser's tier nesting (quick->standard->comprehensive->full) carries them up,
+# so they run under every higher tier without duplicate entries. Labels are attached by the shared
 # category parser from test_categories.yaml.
 
 set(_HIPTENSOR_HOST_TESTS
   api_attribute_test
+  api_exception_test
   batched_contraction_test
   create_plan_args_test
   compute_descriptor_test
@@ -522,13 +524,22 @@ set(_HIPTENSOR_HOST_TESTS
   logger_test
   plan_cache_api_test
   operator_validation_test
+  plan_cache_file_test
   plan_cache_key_test
   reduction_cpu_impl_test
   tensor_descriptor_test
   reduction_mode_test
+  reduction_plan_check_test
   tensor_size_limit_test
   util_test
   yaml_test
+)
+
+# Host tests too heavy for the PR tiers, emitted once under comprehensive (nesting into full) and
+# run serially: brute_force_selection_test fills the device memory and measures it with
+# hipMemGetInfo, which other tests running at the same time change.
+set(_HIPTENSOR_COMPREHENSIVE_HOST_TESTS
+  brute_force_selection_test
 )
 
 # Device tests encoded as "binary|config-or-NONE". The config path is
@@ -562,6 +573,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
   "plan_cache_test|01_contraction/plan_cache_test_params.yaml"
   "plan_cache_lru_test|NONE"
+  "plan_cache_collision_test|NONE"
   "plan_lifetime_test|NONE"
   "backend_seam_test|NONE"
   "scalar_alignment_test|NONE"
@@ -574,6 +586,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "contraction_layout_test|NONE"
   "elementwise_output_strides_test|NONE"
   "elementwise_trinary_op_order_test|NONE"
+  "reduction_output_copy_test|NONE"
   "rank2_elementwise_permute_test|02_elementwise/permutation/rank2_test_params.yaml"
   "rank3_elementwise_permute_test|02_elementwise/permutation/rank3_test_params.yaml"
   "rank4_elementwise_permute_test|02_elementwise/permutation/rank4_test_params.yaml"
@@ -595,6 +608,8 @@ set(_HIPTENSOR_DEVICE_TESTS
   "rank4_reduction_test|03_reduction/rank4_test_params.yaml"
   "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
   "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
+  "reduction_keep_all_modes_test|NONE"
+  "reduction_zero_scales_test|NONE"
 )
 
 # Bench (performance) tests encoded as "binary|config". Same encoding as
@@ -704,8 +719,9 @@ endfunction()
 # Tiers (quick / standard / comprehensive / full): host + device.
 # Each family is "<test name suffix>|<config dir under configs/>".
 # Tier & ffm entries omit run-count flags (the binary defaults are
-# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick, and
-# nest up into the higher tiers via the parser.
+# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick (the
+# comprehensive host tests under comprehensive), and nest up into the higher
+# tiers via the parser.
 foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard" "comprehensive|validation/comprehensive" "full|validation/full")
     string(REPLACE "|" ";" _hiptensor_ff "${_hiptensor_family}")
     list(GET _hiptensor_ff 0 _hiptensor_suffix)
@@ -730,6 +746,13 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
             _hiptensor_emit_test("abi_exported_symbols ${_hiptensor_suffix}"
                 "python3 abi/check_exported_symbols.py ../../${CMAKE_INSTALL_LIBDIR}/libhiptensor.so")
         endif()
+    endif()
+    if(_hiptensor_suffix STREQUAL "comprehensive")
+        foreach(_hiptensor_host IN LISTS _HIPTENSOR_COMPREHENSIVE_HOST_TESTS)
+            _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
+            file(APPEND "${INSTALL_TEST_FILE}"
+                 "set_tests_properties(\"${_hiptensor_host} ${_hiptensor_suffix}\" PROPERTIES RUN_SERIAL TRUE)\n")
+        endforeach()
     endif()
 
     foreach(_hiptensor_dev IN LISTS _HIPTENSOR_DEVICE_TESTS)

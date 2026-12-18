@@ -154,6 +154,8 @@ struct GpuSdpaFwdParams
     // Padding lengths (INT32, one per batch); applicability guarantees both or neither.
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> seqLenQTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> seqLenKvTensor;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> cuSeqLenQTensor;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> cuSeqLenKvTensor;
     // Paged KV cache: page tables for K and/or V and the logical key extent (0 = not paged).
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> pageTableKTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> pageTableVTensor;
@@ -233,14 +235,15 @@ public:
 
         std::optional<hipdnn_gpu_ref::ShallowGpuTensor<int32_t>> seqLenQTensor;
         std::optional<hipdnn_gpu_ref::ShallowGpuTensor<int32_t>> seqLenKvTensor;
-        if(_params.seqLenQTensor.has_value() && _params.seqLenKvTensor.has_value())
+        const auto& qLenAttr
+            = _params.cuSeqLenQTensor.has_value() ? _params.cuSeqLenQTensor : _params.seqLenQTensor;
+        const auto& kvLenAttr = _params.cuSeqLenKvTensor.has_value() ? _params.cuSeqLenKvTensor
+                                                                     : _params.seqLenKvTensor;
+        if(qLenAttr.has_value() && kvLenAttr.has_value())
         {
-            seqLenQTensor.emplace(variantPack.at(_params.seqLenQTensor->uid),
-                                  _params.seqLenQTensor->dims,
-                                  _params.seqLenQTensor->strides);
-            seqLenKvTensor.emplace(variantPack.at(_params.seqLenKvTensor->uid),
-                                   _params.seqLenKvTensor->dims,
-                                   _params.seqLenKvTensor->strides);
+            seqLenQTensor.emplace(variantPack.at(qLenAttr->uid), qLenAttr->dims, qLenAttr->strides);
+            seqLenKvTensor.emplace(
+                variantPack.at(kvLenAttr->uid), kvLenAttr->dims, kvLenAttr->strides);
         }
 
         std::optional<hipdnn_gpu_ref::ShallowGpuTensor<int32_t>> pageTableK;
@@ -354,7 +357,9 @@ public:
                 .setScale(attnScale)
                 .setBand(_params.leftBound, _params.rightBound, _params.topLeftAlignment)
                 .setSeqLens(seqLenQTensor.has_value() ? &seqLenQTensor.value() : nullptr,
-                            seqLenKvTensor.has_value() ? &seqLenKvTensor.value() : nullptr)
+                            seqLenKvTensor.has_value() ? &seqLenKvTensor.value() : nullptr,
+                            _params.cuSeqLenQTensor.has_value(),
+                            _params.cuSeqLenKvTensor.has_value())
                 .setPaged(pageTableK.has_value() ? &pageTableK.value() : nullptr,
                           pageTableV.has_value() ? &pageTableV.value() : nullptr,
                           _params.pagedMaxSeqKv)
@@ -474,6 +479,16 @@ public:
                 ? tensorMap.at(nodeAttributes->sink_token_tensor_uid().value())
                 : nullptr);
         params.alibi = nodeAttributes->alibi_mask();
+        if(nodeAttributes->cu_seq_len_q_tensor_uid().has_value())
+        {
+            params.cuSeqLenQTensor = hipdnn_test_sdk::detail::unpackTensorAttributes(
+                *tensorMap.at(nodeAttributes->cu_seq_len_q_tensor_uid().value()));
+        }
+        if(nodeAttributes->cu_seq_len_kv_tensor_uid().has_value())
+        {
+            params.cuSeqLenKvTensor = hipdnn_test_sdk::detail::unpackTensorAttributes(
+                *tensorMap.at(nodeAttributes->cu_seq_len_kv_tensor_uid().value()));
+        }
         for(auto [uid, bound] :
             {std::pair{nodeAttributes->descale_q_tensor_uid(), &params.descaleQTensor},
              std::pair{nodeAttributes->descale_k_tensor_uid(), &params.descaleKTensor},

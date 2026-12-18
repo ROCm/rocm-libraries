@@ -6,6 +6,7 @@
 #include "../common/attention_dense_spec_internal.h"
 #include "rocke/arch_target.h"
 #include "rocke/float_format.h"
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/instance_gfx950_attention_dense.h"
 #include "rocke/intexpr.h"
 #include "rocke/sha256.h"
@@ -145,6 +146,9 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         cap,
                         "right_bound must be >= 0 (causal=False is the unbounded side), got %d",
                         s->right_bound);
+    if(!rocke_is_band_bound_below_i32_far(
+           "right_bound", s->right_bound, "causal=False for an unbounded right side", reason, cap))
+        return false;
     if(s->right_bound > 0)
     {
         if(!b.causal)
@@ -154,6 +158,25 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                 reason, cap, "right_bound > 0 is not supported with causal_bottom_right");
         if(b.paged || b.varlen)
             ROCKE_SPEC_FAIL(reason, cap, "right_bound > 0 is not supported with paged / varlen");
+    }
+    if(s->use_additive_bias)
+    {
+        /* The persistent body declares no shape params and runs its own softmax;
+         * only the grid body adds the bias. */
+        if(b.persistent)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "use_additive_bias is implemented on the grid body only "
+                            "(persistent=False)");
+        if(b.paged)
+            ROCKE_SPEC_FAIL(reason, cap, "use_additive_bias is not supported with paged K/V");
+        if(s->kv_segments != 1)
+            ROCKE_SPEC_FAIL(reason, cap, "use_additive_bias is not supported with kv_segments > 1");
+        if(s->kv_storage_dtype != NULL)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with fp8 KV "
+                            "(no numeric test covers the pair)");
     }
     if(s->kv_storage_dtype != NULL)
     {
@@ -367,10 +390,21 @@ rocke_gfx950_attention_dense_spec_t rocke_gfx950_attention_dense_spec_default(vo
 
 rocke_attention_dense_traits_t rocke_gfx950_attention_dense_traits(void)
 {
+    /* Gfx950AttentionDenseSpec.supported_persist_decodes(), sorted: the shared
+     * registry less gfx942's xcd_local. */
+    static const char* const k_persist_decodes[] = {"auto",
+                                                    "bt_hkv_minor",
+                                                    "gqa_pair",
+                                                    "gqa_pair_2phase",
+                                                    "hkv_major",
+                                                    "hq_minor_swz",
+                                                    "qb_major"};
     auto t = rocke_attention_dense_traits_base();
     t.type_name = "Gfx950AttentionDenseSpec";
     t.supports_noncausal_window = true;
     t.supports_noncausal_cross_length_ragged = true;
+    t.persist_decodes = k_persist_decodes;
+    t.num_persist_decodes = sizeof(k_persist_decodes) / sizeof(k_persist_decodes[0]);
     return t;
 }
 
@@ -533,6 +567,8 @@ rocke_status_t rocke_gfx950_attention_dense_name_parts(const rocke_gfx950_attent
     if(s->kv_segments != 1
        && !append_part(out->algorithm, out->num_algorithm, "kvs", s->kv_segments))
         return ROCKE_ERR_VALUE;
+    if(s->use_additive_bias && !append_literal(out->algorithm, out->num_algorithm, "addb"))
+        return ROCKE_ERR_VALUE;
     return ROCKE_OK;
 }
 
@@ -675,7 +711,8 @@ bool rocke_gfx950_supports_attention_dense(const rocke_gfx950_attention_dense_sp
                         b.head_size,
                         b.block_n,
                         capacity);
-    if(!rocke_attention_dense_check_kv_segments(&b, s->kv_segments, s->emit_lse, reason, cap))
+    if(!rocke_attention_dense_check_kv_segments(
+           &b, s->kv_segments, s->emit_lse, s->use_additive_bias, reason, cap))
         return false;
     if(s->kv_storage_dtype != NULL)
     {
@@ -782,6 +819,14 @@ rocke_status_t rocke_gfx950_attention_dense_signature(rocke_arena_t* arena,
     if(s->kv_segments > 1)
         for(const char* name : ROCKE_DENSE_SEGMENT_PARAMS)
             rocke_signature_builder_ptr(&sig, name, "f32", "global");
+    if(s->use_additive_bias)
+    {
+        rocke_signature_builder_ptr(&sig, "additive_bias_ptr", "f32", "global");
+        for(const char* name : ROCKE_DENSE_ADDITIVE_BIAS_STRIDE_PARAMS)
+            rocke_signature_builder_scalar(&sig, name, "i32");
+    }
+    for(const char* name : ROCKE_DENSE_STRIDE_PARAMS)
+        rocke_signature_builder_scalar(&sig, name, "i32");
     return rocke_signature_builder_build(&sig, items, count);
 }
 
@@ -825,6 +870,14 @@ bool rocke_gfx950_attention_dense_runtime_args(const rocke_gfx950_attention_dens
             out->items[out->count++] = {divisors[i]->shift_name, pairs.shift[i]};
         }
     }
+    int32_t strides[ROCKE_DENSE_STRIDE_COUNT];
+    if(!rocke_attention_dense_packed_launch_strides(&s->base, strides, reason, cap))
+    {
+        *out = {};
+        return false;
+    }
+    for(int i = 0; i < ROCKE_DENSE_STRIDE_COUNT; ++i)
+        out->items[out->count++] = {ROCKE_DENSE_STRIDE_PARAMS[i], strides[i]};
     clear_reason(reason, cap);
     return true;
 }
