@@ -19,9 +19,7 @@ so an access names its token as a delta from the swaps on that path, its block's
 anchor transition carries a relative incoming of the swaps in the block it leaves, and is declared
 as an edge.
 
-`Attach` hands the contract to StinkyTofu. The only other contract a kernel written
-without the loop model gets is the one `GirContract.py` builds for a 3-LDS TDM kernel the recorder
-does not record, and a kernel gets one of the two at most.
+`Attach` hands the contract to StinkyTofu; a kernel written without the loop model gets no other.
 """
 
 from dataclasses import dataclass, field
