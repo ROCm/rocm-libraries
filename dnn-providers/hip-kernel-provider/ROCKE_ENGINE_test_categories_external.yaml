@@ -415,7 +415,14 @@ test_categories:
       # Needs the packages of rocke/heuristics/tests/requirements.txt; skips without them.
       - "rocke_heuristics_pytest"
       - "rocke_library_conv_exhaustive_pytest"
+      # The golden configs whose LLVM IR at every flavor is a lower config's
+      # (rocke_differential_golden_ll checks the others in standard).
+      - "rocke_differential_golden_ll_blessed_duplicates"
       - "rocke_library_attention_cache_key_sweep_pytest"
+      # The exhaustive cases of the attention CPU files: the strided gfx950 dense
+      # bodies at the tiles between each body's smallest and largest (those two
+      # run in standard).
+      - "rocke_library_attention_cpu_exhaustive_pytest"
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake).
       - "rocke_library_engine_parity_exhaustive_pytest"
       # gfx950 GPU; the score-modifier mixes (each modifier once runs in standard).

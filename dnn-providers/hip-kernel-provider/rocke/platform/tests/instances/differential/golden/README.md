@@ -48,6 +48,19 @@ CI runs these from the installed test tree as the CTest entries
 `GTEST_TOTAL_SHARDS`, so the shards of one run check every family once. Without those
 variables (or `ROCKE_TEST_SHARD`) the flag checks every family.
 
+`rocke_differential_golden_ll` passes `--blessed-duplicates skip`: it leaves out each
+blessed duplicate, a blessed config whose `ll` hash at every flavor is that of a lower config
+of its family, so a pull request checks one config per distinct IR. The comprehensive-tier
+entry `rocke_differential_golden_ll_blessed_duplicates` passes `--blessed-duplicates only`
+and checks the blessed duplicates alone, so `rocke_differential_golden_ll` and
+`rocke_differential_golden_ll_blessed_duplicates` together check every blessed config. The
+tier table of [`TESTING.md` §5.0.3](../../../../../TESTING.md#503-choosing-a-tier-and-an-entry-for-a-test)
+says which CI jobs run the comprehensive tier; by hand, a run of
+`rocke_differential_golden_ll_blessed_duplicates`, or of `run_diff.py` without
+`--blessed-duplicates`, checks the blessed duplicates. Of each config a run checks, a check
+of every flavor builds the kernel once and lowers it at each flavor
+(`python_batch_worker.py --flavor`).
+
 `GOLDEN OK` answers *"does output match the blessed hashes"* and nothing else. On its own
 it is not the parity verdict. The byte-identity gate (`tools/check_byte_identity.py`, or
 `run_diff.py` without `--python-only`) is what compares the C++ engine with Python, and it
@@ -60,9 +73,12 @@ the installed C++ emitters against the same `ll` hashes at llvm20, llvm22, llvm2
 llvm24. These are library families, so their hashes live in the library's golden
 (`library/tests/parity/golden/llvm_gfx_all.json`), not in this directory. A config the
 golden blesses must give that `.ll`; any other config must be refused; and the C++
-emitter must end at the same config as the Python one.
-With `rocke_differential_golden_ll` passing (Python == golden), that is C++ == Python, so for
-these families the two entries together are the parity verdict in CI. Re-bless with
+emitter must end at the same config as the Python one. `rocke_native_golden_ll`
+(C++ == golden) checks every blessed config. Where it and `rocke_differential_golden_ll`
+(Python == golden) both pass, C++ == Python for every config `rocke_differential_golden_ll`
+checks, so for those configs the two entries together are the parity verdict in CI. For the
+blessed duplicates, only `rocke_differential_golden_ll_blessed_duplicates` compares Python
+with the golden, so pull-request CI does not show C++ == Python for them. Re-bless with
 `run_diff.py` after a Python change, then make the C++ twin match.
 
 `--only <family>` checks just the matching families; the rest are not compared and not

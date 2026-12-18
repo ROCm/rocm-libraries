@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import sys
+import traceback
 from typing import TYPE_CHECKING
 
 from rocke.core.ir_serialize import serialize
@@ -37,6 +38,23 @@ except ImportError:  # pragma: no cover - older reference tree
 MODES = ("ll", "ir", "verify", "hip-case")
 
 
+def _write_llvm_at_flavors(
+    kernel: KernelDef, arch: str, flavors: list[str], llvm_flavor_frame
+) -> None:
+    """Lower ``kernel`` at each of ``flavors`` and write their frames
+    (``llvm_flavor_frame``); a flavor whose lowering raises gets a failure
+    frame and its traceback on stderr, and the next flavor still lowers, as it
+    would in a process of its own."""
+    for flavor in flavors:
+        try:
+            text = _native_lower(kernel, arch=arch, llvm_flavor=flavor)
+        except Exception:  # noqa: BLE001 -- the failure is this flavor's result
+            sys.stderr.write(llvm_flavor_frame(flavor, None))
+            traceback.print_exc(file=sys.stderr)
+            text = None
+        sys.stdout.write(llvm_flavor_frame(flavor, text))
+
+
 def hip_case(kernel: KernelDef, arch: str) -> str:
     """The "hip-case" text for one kernel: its HIP source identity case
     (``rocke.tests.hip_identity_cases``). An emitter that builds several kernels
@@ -57,7 +75,10 @@ def run_emit(spec_fn, build_fn, *, usage=None, arch="gfx950"):
     the `arch` argument (default "gfx950"), while a tuple supplies its own arch.
     build_fn(spec, arch=arch) returns the kernel. The selected mode (argv[2], default
     "ll") chooses the native Python lowerer, serialize, verifier-diagnostic or
-    hip_case output; an unrecognized mode is rejected.
+    hip_case output, or, in the ll-at-flavors mode, the frames of the native
+    lowering at each flavor argv[3] names (rocke.tests.llvm_flavor_frames): the
+    kernel is built once, under the process's own flavor, on the premise that
+    building does not read the flavor; an unrecognized mode is rejected.
 
     The "ll" mode deliberately uses the NATIVE Python lowerer
     (``_lower_kernel_to_llvm_python``) rather than the backend-dispatching
@@ -80,9 +101,24 @@ def run_emit(spec_fn, build_fn, *, usage=None, arch="gfx950"):
         return 2
     idx = int(sys.argv[1])
     mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
+    flavors: list[str] = []
     if mode not in MODES:
-        sys.stderr.write(f"unknown mode {mode}\n")
-        return 2
+        # The ll-at-flavors mode is not in MODES, which bespoke emitters accept
+        # too (see rocke.tests.llvm_flavor_frames). Imported here rather than at
+        # the top, as hip_case_text is, so that the other modes still run against
+        # a reference Python root (run_diff.py --pyroot) that predates it.
+        from rocke.tests import llvm_flavor_frames
+
+        if mode != llvm_flavor_frames.LL_AT_FLAVORS_MODE:
+            sys.stderr.write(f"unknown mode {mode}\n")
+            return 2
+        flavors = llvm_flavor_frames.flavors_of_argument(
+            sys.argv[3] if len(sys.argv) > 3 else ""
+        )
+        if not flavors:
+            sys.stderr.write(f"usage: <config_index> {mode} <flavor,...>\n")
+            return 2
+        sys.stdout.write(llvm_flavor_frames.LL_AT_FLAVORS_ACKNOWLEDGEMENT)
     selected = spec_fn(idx)
     if isinstance(selected, tuple):
         # A config either uses the default arch or pins its own (an arch-specific
@@ -93,7 +129,11 @@ def run_emit(spec_fn, build_fn, *, usage=None, arch="gfx950"):
     else:
         spec = selected
     kernel = build_fn(spec, arch=arch)
-    if mode == "ll":
+    if flavors:
+        _write_llvm_at_flavors(
+            kernel, arch, flavors, llvm_flavor_frames.llvm_flavor_frame
+        )
+    elif mode == "ll":
         text = _native_lower(kernel, arch=arch)
         sys.stdout.write(text)
     elif mode == "ir":

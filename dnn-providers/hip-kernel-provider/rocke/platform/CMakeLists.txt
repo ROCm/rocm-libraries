@@ -177,18 +177,23 @@ endfunction()
 
 # Every installed rocKE pytest entry except the explicit gates starts its
 # command with this text. The rocke.tests.ctest_shard plugin and its flag make
-# the entry run only the CI shard's share of its tests. The gates stop on a
-# partial run, so they keep their own command. A build that installs the
-# shared C++ engine beside the package appends the
+# the entry run only the CI shard's share of its tests; the
+# rocke.tests.collect_named_paths plugin makes each process collect only the
+# test files the entry names, not every file of their directory once per file.
+# The gates stop on a partial run, so they keep their own command. A build that
+# installs the shared C++ engine beside the package appends the
 # rocke.tests.require_cpp_engine plugin (see ROCKE_BUILD_SHARED_ENGINE below).
 set(_ROCKE_INSTALLED_PYTEST
-    "python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env")
+    "python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env -p rocke.tests.collect_named_paths")
 
 # The text a pytest entry puts right after ${_ROCKE_INSTALLED_PYTEST} to run its
 # share of a CI shard in worker processes (rocke.tests.ctest_workers), each on
-# its own block of the CPUs. TESTING.md section 5.0.2 ("Worker processes within
-# a CI shard") says which entries take it.
-set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-workers 4")
+# its own block of the CPUs, followed by the worker count:
+# rocke_installed_pytest_entry's WORKER_COUNT, or
+# _ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT. TESTING.md section 5.0.2
+# ("Worker processes within a CI shard") says which entries take it.
+set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-workers")
+set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT 4)
 
 # The marker filter and per-test limit of every rocke_pytest_<part>. The
 # filter leaves out the tests marked gpu, which launch GPU work;
@@ -1013,10 +1018,19 @@ if(ROCKE_INSTALL_TESTS)
     if(TARGET rocke_gfx950_dense_parity_emit)
       set(_rocke_standard_goldens " --exclude attention_dense_gfx950")
     endif()
+    # A blessed config whose LLVM IR at every flavor is that of a lower config of
+    # its family (run_diff.py --blessed-duplicates) is checked by
+    # rocke_differential_golden_ll_blessed_duplicates, in the comprehensive tier
+    # (TESTING.md section 5.0.3 says which CI jobs run it); the standard entry
+    # checks every other config.
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "add_test(rocke_differential_golden_ll python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
+           "add_test(rocke_differential_golden_ll python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all --blessed-duplicates skip${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "set_tests_properties(rocke_differential_golden_ll PROPERTIES LABELS \"ckc;python;golden;host;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
+    string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+           "add_test(rocke_differential_golden_ll_blessed_duplicates python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all --blessed-duplicates only${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
+    string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+           "set_tests_properties(rocke_differential_golden_ll_blessed_duplicates PROPERTIES LABELS \"ckc;python;golden;host;comprehensive;full\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(rocke_differential_golden_canonical python \"${_ROCKE_RUN_DIFF}\" --mode ir --canonical --python-only --check-golden${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
@@ -1083,7 +1097,10 @@ if(ROCKE_INSTALL_TESTS)
 
     # The C++ side of the same golden: the parity emitters built and installed
     # by tests/cmake/NativeGoldenTests.cmake, checked against the hashes the
-    # Python reference is checked against above. Both passing means C++ == Python.
+    # Python reference is checked against above. Both passing means C++ == Python
+    # for the families whose emitters it builds, at the configs
+    # rocke_differential_golden_ll checks (which ones:
+    # tests/instances/differential/golden/README.md).
     get_property(_ROCKE_NATIVE_GOLDEN_EMITTERS GLOBAL PROPERTY ROCKE_INSTALL_NATIVE_GOLDEN_EMITTERS)
     rocke_registers_installed_entry(_rocke_registered rocke_native_golden_ll)
     if(_ROCKE_NATIVE_GOLDEN_EMITTERS AND _rocke_registered)
