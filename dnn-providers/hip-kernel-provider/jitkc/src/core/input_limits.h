@@ -24,8 +24,15 @@ struct InputLimits
     uint64_t catalog = uint64_t(64) << 20; // a descriptor's hipdnn catalog file (jitkc hipdnn)
 };
 
-// The limits: the defaults, with JITKC_INPUT_LIMITS applied. err: a malformed setting (the defaults are kept).
+// The largest limit JITKC_INPUT_LIMITS may set: 4 GiB for a size, 65,536 for module_count.
+constexpr uint64_t MAX_INPUT_BYTES = uint64_t(4) << 30;
+constexpr uint64_t MAX_INPUT_COUNT = 65536;
+
+// The limits: the defaults, with JITKC_INPUT_LIMITS applied. err: a malformed setting or one above its maximum
+// (the defaults are kept). In secure execution (core/secure_env.h) the variable is not read: the defaults.
 InputLimits inputLimits(std::string& err);
+// The same, with `secure` in place of isSecureExecution() (tests).
+InputLimits inputLimits(std::string& err, bool secure);
 
 // "input limit: <what> is <size> bytes, more than the <limit>-byte limit on <kind> (JITKC_INPUT_LIMITS=<kind>=N
 // changes it)". kind: descriptor, kernel, module, modules, fusion, knobs, catalog.

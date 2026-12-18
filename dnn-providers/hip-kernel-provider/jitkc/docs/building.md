@@ -137,11 +137,13 @@ ninja -C build-tree && ctest --test-dir build-tree
   `libLLVM.so` on Linux; comgr keeps its own separate copy of LLVM inside `amd_comgr<version>.dll`. The content
   key names the LLVM by the loaded `LLVM-C.dll`'s PE time stamp and image size.
 - **DLLs.** `jitkc-worker.exe` and `jitkc.exe` delay-load comgr and `LLVM-C.dll` and load them first thing, by
-  absolute path, from their own directory, `<SDK>\bin` and `<SDK>\lib\llvm\bin` for `JITKC_ROCM_PATH` /
-  `ROCM_PATH` / `HIP_PATH`, executable-relative SDK directories for relocated installs (`..\lib\llvm\bin`, and
-  from the hipDNN plugin directory `..\..` and `..\..\..\lib\llvm\bin`), the SDK root of an already-loaded
-  `amdhip64*.dll` in the host process (split Python wheels, forwarded via `JITKC_HOST_ROCM_PATH`), and finally
-  the build-time SDK DLL directories. They do not search `PATH` or the current directory, so an older comgr, or
+  absolute path, from their own directory, executable-relative SDK directories for relocated installs
+  (`..\lib\llvm\bin`, and from the hipDNN plugin directory `..\..` and `..\..\..\lib\llvm\bin`), the SDK root of
+  an already-loaded `amdhip64*.dll` in the host process (split Python wheels, forwarded via
+  `JITKC_HOST_ROCM_PATH`), `<SDK>\bin` and `<SDK>\lib\llvm\bin` for `JITKC_ROCM_PATH` / `ROCM_PATH` / `HIP_PATH`
+  (absolute paths only; a relative one is ignored), and finally the build-time SDK DLL directories. The
+  installed and host-resolved directories come first, so a variable cannot replace the DLLs an install ships.
+  They do not search `PATH` or the current directory, so an older comgr, or
   another LLVM install's `LLVM-C.dll`, cannot be picked up. If one reports a missing DLL, check that it is in
   one of those directories.
 - **The driver's comgr.** The AMD driver installs an older `amd_comgr.dll` in `System32`, which Windows searches

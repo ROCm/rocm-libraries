@@ -43,9 +43,16 @@ struct Config
     uint64_t memoryCapBytes = 4ull << 30; // address space per worker
     std::shared_ptr<const LocalCompiler> local; // set: compile in this process, never in a worker
 };
-// The environment overrides the options: JITKC_WORKER_PATH, JITKC_WORKER_POOL, JITKC_WORKER_DEADLINE_MS,
-// JITKC_WORKER_MEMORY_MB.
+// The environment overrides the options: JITKC_WORKER_PATH, JITKC_WORKER_POOL (at most MAX_POOL),
+// JITKC_WORKER_DEADLINE_MS (at most MAX_DEADLINE_MS) and JITKC_WORKER_MEMORY_MB (at most MAX_MEMORY_MB); a larger
+// value is the maximum, a malformed one is ignored. In secure execution (core/secure_env.h) none of them is
+// read.
+constexpr unsigned MAX_POOL = 64;
+constexpr uint64_t MAX_DEADLINE_MS = uint64_t(24) * 60 * 60 * 1000; // a day
+constexpr uint64_t MAX_MEMORY_MB = uint64_t(1) << 20; // 1 TiB
 Config withEnvironment(Config c);
+// The same, with `secure` in place of isSecureExecution() (tests).
+Config withEnvironment(Config c, bool secure);
 
 struct Stats
 {

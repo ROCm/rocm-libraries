@@ -3,6 +3,7 @@
 #include "core/input_limits.h"
 
 #include "core/env.h"
+#include "core/secure_env.h"
 
 #include <array>
 #include <cstdlib>
@@ -57,8 +58,13 @@ bool parseSize(const std::string& text, uint64_t& out)
 
 InputLimits inputLimits(std::string& err)
 {
+    return inputLimits(err, isSecureExecution());
+}
+
+InputLimits inputLimits(std::string& err, bool secure)
+{
     InputLimits l;
-    const auto spec = getEnv("JITKC_INPUT_LIMITS");
+    const auto spec = getSecureEnv("JITKC_INPUT_LIMITS", secure);
     if(!spec || spec->empty())
     {
         return l;
@@ -96,6 +102,13 @@ InputLimits inputLimits(std::string& err)
                 {
                     err = "JITKC_INPUT_LIMITS: '" + item
                           + "' is not <kind>=<bytes> (a number, optionally K/KiB, M/MiB or G/GiB)";
+                    return l;
+                }
+                const uint64_t max = dst == &out.moduleCount ? MAX_INPUT_COUNT : MAX_INPUT_BYTES;
+                if(value > max)
+                {
+                    err = "JITKC_INPUT_LIMITS: '" + item + "' is more than the maximum of "
+                          + std::to_string(max) + (dst == &out.moduleCount ? "" : " bytes");
                     return l;
                 }
                 *dst = value;

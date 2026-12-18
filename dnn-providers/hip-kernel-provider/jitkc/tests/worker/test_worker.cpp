@@ -13,6 +13,7 @@
 //                                                (Windows: no inheritable host handle reaches it)
 //   jitkc_test_worker junk        <kernels-dir>   junk on the worker's stdout (startup and mid-compile): every result intact
 //   jitkc_test_worker env         <kernels-dir>   the worker's environment: essentials + JITKC_* (+ JITKC_WORKER_ENV_PASS) only (Linux)
+//   jitkc_test_worker secure_env  <kernels-dir>   environment inputs: ignored in secure execution, limit overrides bounded
 //   jitkc_test_worker cache       <kernels-dir>   the in-process artifact cache: hits, clear, emit bypass
 //   jitkc_test_worker shared      <kernels-dir>   contexts with the same settings share one pool
 //   jitkc_test_worker dll_dirs    <kernels-dir>   Windows DLL directory resolution: priority, relocated installs, no CWD leak
@@ -28,6 +29,7 @@
 #include "codegen/backend.h"
 #include "codegen/toolchain.h"
 #include "core/env.h"
+#include "core/input_limits.h"
 #include "core/local_compiler.h"
 #include "core/secure_env.h"
 #include "jitkc/jitkc.h"
@@ -1513,10 +1515,123 @@ int testOverhead()
     return 0;
 }
 
+// ---- environment inputs: secure execution and bounds ---------------------------------------------
+
+// The environment variables that change how jitkc runs or what it generates: ignored in secure execution
+// (the `secure` test hooks stand in for a set-user-ID process), and the limit overrides bounded.
+void testSecureEnv()
+{
+    std::printf("== secure_env\n");
+    namespace proc = jitkc::worker::proc;
+    namespace w = jitkc::worker;
+    const auto has = [](const std::vector<std::string>& env, const std::string& name) {
+        return std::ranges::any_of(env,
+                                   [&](const std::string& e) { return e.starts_with(name + "="); });
+    };
+
+    // JITKC_WORKER_ENV_PASS forwards the names it lists, and JITKC_LLVM_ARGS passes, outside secure execution
+    // only.
+    const std::vector<std::string> host = {"HOME=/var/empty",
+                                           "LD_PRELOAD=/tmp/evil.so",
+                                           "JITKC_WORKER_ENV_PASS=LD_PRELOAD",
+                                           "JITKC_LLVM_ARGS=-print-after-all",
+                                           "JITKC_PHASE_TIMES=1"};
+    {
+        const auto env = proc::buildWorkerEnvironment(host, false);
+        CHECK(has(env, "LD_PRELOAD"),
+              "JITKC_WORKER_ENV_PASS must forward LD_PRELOAD outside secure execution");
+        CHECK(has(env, "JITKC_LLVM_ARGS"), "JITKC_LLVM_ARGS must pass outside secure execution");
+        CHECK(has(env, "JITKC_PHASE_TIMES"), "JITKC_* must pass");
+    }
+    {
+        const auto env = proc::buildWorkerEnvironment(host, true);
+        CHECK(!has(env, "LD_PRELOAD"), "secure execution must ignore JITKC_WORKER_ENV_PASS");
+        CHECK(!has(env, "JITKC_LLVM_ARGS"),
+              "secure execution must keep JITKC_LLVM_ARGS from the worker");
+        CHECK(has(env, "JITKC_PHASE_TIMES"), "secure execution keeps the other JITKC_* variables");
+        CHECK(has(env, "HOME"), "secure execution keeps the essentials");
+    }
+
+    // JITKC_LLVM_ARGS: words outside secure execution, nothing in it.
+    tp::setEnv("JITKC_LLVM_ARGS", " -a=1  -b ");
+    {
+        const auto words = jitkc::codegen::backend::readLlvmArgs(false);
+        CHECK(words == std::vector<std::string>({"-a=1", "-b"}),
+              "JITKC_LLVM_ARGS words: %zu",
+              words.size());
+        CHECK(jitkc::codegen::backend::readLlvmArgs(true).empty(),
+              "secure execution must ignore JITKC_LLVM_ARGS");
+    }
+    tp::unsetEnv("JITKC_LLVM_ARGS");
+
+    // Worker limits: bounded, malformed ignored, all ignored in secure execution.
+    const w::Config base;
+    tp::setEnv("JITKC_WORKER_MEMORY_MB", "18446744073709551615"); // 2^64 - 1: mb << 20 would wrap
+    tp::setEnv("JITKC_WORKER_DEADLINE_MS", "99999999999"); // past uint32
+    tp::setEnv("JITKC_WORKER_POOL", "100000");
+    {
+        const w::Config c = w::withEnvironment(base, false);
+        CHECK(c.memoryCapBytes == w::MAX_MEMORY_MB << 20,
+              "memory override not bounded: %llu",
+              static_cast<unsigned long long>(c.memoryCapBytes));
+        CHECK(
+            c.deadlineMs == w::MAX_DEADLINE_MS, "deadline override not bounded: %u", c.deadlineMs);
+        CHECK(c.poolSize == w::MAX_POOL, "pool override not bounded: %u", c.poolSize);
+        const w::Config s = w::withEnvironment(base, true);
+        CHECK(s.memoryCapBytes == base.memoryCapBytes && s.deadlineMs == base.deadlineMs
+                  && s.poolSize == base.poolSize,
+              "secure execution must ignore the worker limit overrides");
+    }
+    tp::setEnv("JITKC_WORKER_MEMORY_MB", "-5");
+    tp::setEnv("JITKC_WORKER_DEADLINE_MS", "12x");
+    tp::setEnv("JITKC_WORKER_POOL", "3");
+    {
+        const w::Config c = w::withEnvironment(base, false);
+        CHECK(c.memoryCapBytes == base.memoryCapBytes,
+              "a negative memory override must be ignored");
+        CHECK(c.deadlineMs == base.deadlineMs, "a malformed deadline override must be ignored");
+        CHECK(c.poolSize == 3, "an in-range pool override applies");
+    }
+    for(const char* v : {"JITKC_WORKER_MEMORY_MB", "JITKC_WORKER_DEADLINE_MS", "JITKC_WORKER_POOL"})
+    {
+        tp::unsetEnv(v);
+    }
+
+    // JITKC_INPUT_LIMITS: bounded, and ignored in secure execution.
+    const jitkc::InputLimits defaults;
+    tp::setEnv("JITKC_INPUT_LIMITS", "descriptor=8MiB");
+    {
+        std::string err;
+        CHECK(jitkc::inputLimits(err, false).descriptor == (uint64_t(8) << 20) && err.empty(),
+              "an in-range input limit applies (%s)",
+              err.c_str());
+        err.clear();
+        CHECK(jitkc::inputLimits(err, true).descriptor == defaults.descriptor && err.empty(),
+              "secure execution must ignore JITKC_INPUT_LIMITS");
+    }
+    tp::setEnv("JITKC_INPUT_LIMITS", "kernel=8G");
+    {
+        std::string err;
+        const jitkc::InputLimits l = jitkc::inputLimits(err, false);
+        CHECK(l.kernel == defaults.kernel && err.find("maximum") != std::string::npos,
+              "an input limit above the maximum must be refused (%s)",
+              err.c_str());
+    }
+    tp::setEnv("JITKC_INPUT_LIMITS", "module_count=100000");
+    {
+        std::string err;
+        const jitkc::InputLimits l = jitkc::inputLimits(err, false);
+        CHECK(l.moduleCount == defaults.moduleCount && err.find("maximum") != std::string::npos,
+              "a module_count above the maximum must be refused (%s)",
+              err.c_str());
+    }
+    tp::unsetEnv("JITKC_INPUT_LIMITS");
+}
+
 // ---- DLL directory resolution ------------------------------------------------------------------
 
-// Verifies proc::resolveWorkerDllDirectories: priority order (selfDir > envRoots > relativeDirs >
-// defaultDirs), multi-stage defaultDirs (-DROCM_PATH=), relocated SDK and plugin-dir installs,
+// Verifies proc::resolveWorkerDllDirectories: priority order (selfDir > relativeDirs > fallbackRoots >
+// envRoots > defaultDirs), multi-stage defaultDirs (-DROCM_PATH=), relocated SDK and plugin-dir installs,
 // deduplication, and never leaking CWD when defaultDirs or envRoots contain empty/relative paths.
 int testDllDirs()
 {
@@ -1628,14 +1743,18 @@ int testDllDirs()
               got.size());
     }
 
-    // 5. Env roots override relative and default dirs; duplicates are collapsed.
+    // 5. Env roots come after the installed (relative) dirs and before the defaults; duplicates are
+    //    collapsed; a relative env root is ignored (it would resolve against CWD, which has bin/ here).
     {
         const std::string dupDefaults = stageDefaults + "|" + envBin.string();
-        const auto got = proc::resolveWorkerDllDirectories(
-            relocBin, {envSdk, envSdk}, "../lib/llvm/bin|../lib/llvm/bin", dupDefaults.c_str());
+        const auto got
+            = proc::resolveWorkerDllDirectories(relocBin,
+                                                {envSdk, envSdk, fs::path("."), fs::path("cwd")},
+                                                "../lib/llvm/bin|../lib/llvm/bin",
+                                                dupDefaults.c_str());
         CHECK(
-            eqList(got, {relocBin, envBin, envLlvmBin, relocLlvmBin, comgrStageBin, llvmStageBin}),
-            "env precedence / dedup mismatch (got %zu dirs)",
+            eqList(got, {relocBin, relocLlvmBin, envBin, envLlvmBin, comgrStageBin, llvmStageBin}),
+            "env precedence / dedup / relative-root mismatch (got %zu dirs)",
             got.size());
     }
     // 6. Fallback roots (host-loaded HIP SDK) sit strictly between relativeDirs and defaultDirs,
@@ -1674,6 +1793,21 @@ int testDllDirs()
                       llvmStageBin}),
               "split-wheel fallback order mismatch (got %zu dirs)",
               splitGot.size());
+
+        // Host-resolved roots (JITKC_HOST_ROCM_PATH) rank ahead of the environment's SDK roots.
+        const auto bothGot = proc::resolveWorkerDllDirectories(
+            relocBin, {envSdk}, "../lib/llvm/bin", stageDefaults.c_str(), {hostSdk});
+        CHECK(eqList(bothGot,
+                     {relocBin,
+                      relocLlvmBin,
+                      hostBin,
+                      hostLlvmBin,
+                      envBin,
+                      envLlvmBin,
+                      comgrStageBin,
+                      llvmStageBin}),
+              "host root must rank ahead of env roots (got %zu dirs)",
+              bothGot.size());
     }
 
     // 7. sdkRootFromHipModulePath accepts <sdk>/bin/amdhip64*.dll only when <sdk>/lib/llvm/bin/LLVM-C.dll
@@ -2170,11 +2304,12 @@ int run(int argc, char** argv)
 {
     if(argc < 3)
     {
-        std::fprintf(stderr,
-                     "usage: jitkc_test_worker "
-                     "{faults|gating|equivalence|concurrency|unavailable|hostdeath|fds|junk|env|"
-                     "cache|shared|dll_dirs|overhead|all} "
-                     "<kernels-dir> [args]\n");
+        std::fprintf(
+            stderr,
+            "usage: jitkc_test_worker "
+            "{faults|gating|equivalence|concurrency|unavailable|hostdeath|fds|junk|env|secure_env|"
+            "cache|shared|dll_dirs|overhead|all} "
+            "<kernels-dir> [args]\n");
         return 2;
     }
     const std::string cmd = argv[1];
@@ -2204,12 +2339,13 @@ int run(int argc, char** argv)
     }
     const bool all = cmd == "all";
     // A mode name that matches no test runs nothing; it must not report "0 failure(s)".
-    static const std::array<const char*, 13> MODES = {"faults",
+    static const std::array<const char*, 14> MODES = {"faults",
                                                       "gating",
                                                       "unavailable",
                                                       "fds",
                                                       "junk",
                                                       "env",
+                                                      "secure_env",
                                                       "cache",
                                                       "shared",
                                                       "dll_dirs",
@@ -2250,6 +2386,10 @@ int run(int argc, char** argv)
     if(all || cmd == "env")
     {
         testEnv();
+    }
+    if(all || cmd == "secure_env")
+    {
+        testSecureEnv();
     }
     if(all || cmd == "cache")
     {

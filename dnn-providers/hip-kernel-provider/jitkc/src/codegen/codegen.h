@@ -51,7 +51,8 @@ struct Output
 std::array<int, 3> llvmVersion();
 // "llvm 23.0.0 (build-id <hex>) comgr 3.0 (build-id <hex>) pipeline <shape>": the code generator, the
 // linker and the pipeline shape jitkc runs, part of every content key (A5), since the same
-// inputs compiled by another LLVM, comgr or pipeline can give other bytes.
+// inputs compiled by another LLVM, comgr or pipeline can give other bytes. Ends with
+// " llvm-args <words>" when JITKC_LLVM_ARGS sets code generator options in this process.
 const std::string& toolchainVersion();
 
 // True once a compile in this process applied LLVM options (a kernel's jitkc.llvm_option, or

@@ -186,9 +186,10 @@ When it is on:
 - `jitkc-worker` is built into, and installed into, the same directory as the provider plugin, where the client
   finds it; `JITKC_WORKER_PATH` overrides the location. On Linux the installed worker finds the SDK's `libLLVM`
   and comgr through its `RUNPATH`, relative to the plugin directory and as absolute SDK paths. On Windows the worker
-  delay-loads comgr and `LLVM-C.dll` and loads them by absolute path from its own directory, the SDK's `bin` and
-  `lib\llvm\bin` directories (`JITKC_ROCM_PATH`, `ROCM_PATH` or `HIP_PATH`) or the SDK directories relative to
-  the plugin, never through `PATH` (see [Building](building.md#windows-notes-and-pitfalls));
+  delay-loads comgr and `LLVM-C.dll` and loads them by absolute path from its own directory, the SDK directories
+  relative to the plugin, the host's loaded HIP SDK, or the SDK's `bin` and `lib\llvm\bin` directories
+  (`JITKC_ROCM_PATH`, `ROCM_PATH` or `HIP_PATH`, absolute only), in that order, never through `PATH` (see
+  [Building](building.md#windows-notes-and-pitfalls));
 - jitKC's own tests are built only with `-DHIPKERNELPROVIDER_JITKC_TESTS=ON`; GPU tests run on `JITKC_TEST_TARGET`.
 
 ## Using the generated descriptors

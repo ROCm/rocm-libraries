@@ -17,6 +17,20 @@ Two bounds stop work before memory grows, with diagnostics of their own:
 | Input sizes (C API and CLI) | descriptor, kernel file, module 4 MiB; modules 64 MiB and 1,024; fusion request, knob JSON 1 MiB; hipdnn catalog file 64 MiB | `JITKC_INPUT_LIMITS`, `--input-limits` | `input limit: <input> is N bytes, more than the limit of M on <kind>`; C API failure class `JITKC_FAILURE_INPUT_LIMIT` |
 | JSON nesting (C API and CLI): descriptor, fusion request, artifact metadata, knob and problem JSON, module digest lists, catalogs | 64 levels of objects and arrays | fixed | `<input>: <what> nests deeper than 64 levels`, before the JSON is parsed |
 
+**Overrides are bounded and trusted only outside secure execution.** `JITKC_WORKER_MEMORY_MB` takes at most
+1,048,576 (1 TiB), `JITKC_WORKER_DEADLINE_MS` at most 86,400,000 (a day) and `JITKC_WORKER_POOL` at most 64; a
+larger value is the maximum, a malformed one is ignored. `JITKC_INPUT_LIMITS` takes at most 4 GiB for a size and
+65,536 for `module_count`; a larger value is a diagnostic and the defaults stay. In secure execution (a
+set-user-ID or set-group-ID process, or one that gained capabilities) none of these variables is read: the
+defaults apply.
+
+**Sanitizer builds set no memory cap.** A build with AddressSanitizer, MemorySanitizer or ThreadSanitizer
+(`-fsanitize=...`, or the `ADDRESS_SANITIZER` definition of an ASan build of the kernel provider) applies neither
+the worker's cap nor the CLI's (`src/core/sanitizers.h`): the sanitizer maps terabytes of shadow address space,
+which `RLIMIT_AS` counts, so a cap would stop the worker from starting or make its first compile fail. The
+deadline still applies, and the knob-walk budget and input limits are unchanged. A cap hit cannot be reproduced in
+such a build; use a regular one.
+
 A walk budget hit is the same kind of defect as a cap hit: a constraint that only decides late, a catalog entry
 that leaves knobs unnamed (it spans their whole domains), or a knob that multiplies the space for nothing.
 

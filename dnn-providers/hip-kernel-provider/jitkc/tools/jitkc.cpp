@@ -59,6 +59,7 @@
 #include "core/modules.h"
 #include "core/phase.h"
 #include "core/portable_path.h"
+#include "core/sanitizers.h"
 #include "desc/knob_space.h"
 #include "worker/process.h"
 
@@ -2752,6 +2753,8 @@ std::string capMemory(const std::string& flag,
             return "memory cap: '" + text + "' is not a number of MiB";
         }
     }
+    // None in a sanitizer build (core/sanitizers.h): its shadow mappings count against the cap.
+    mb = jitkc::effectiveMemoryCap(mb);
     escapeInto(gOom.command, cmd);
     escapeInto(gOom.descriptor, desc);
     escapeInto(gOom.target, target);

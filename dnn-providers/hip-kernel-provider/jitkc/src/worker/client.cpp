@@ -4,12 +4,14 @@
 
 #include "core/env.h"
 #include "core/input_limits.h"
+#include "core/sanitizers.h"
 #include "core/secure_env.h"
 #include "worker/process.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -167,29 +169,41 @@ std::string firstLine(const std::string& s)
     return l.size() > 400 ? l.substr(0, 400) + " ..." : l;
 }
 
-uint64_t envU64(const char* name, uint64_t fallback)
+// A decimal setting, at most `max`; `fallback` when unset, malformed or (secure) in secure execution.
+uint64_t envU64(const char* name, uint64_t fallback, uint64_t max, bool secure)
 {
-    const std::optional<std::string> v = jitkc::getEnv(name);
+    const std::optional<std::string> v = jitkc::getSecureEnv(name, secure);
     if(!v || v->empty())
     {
         return fallback;
     }
+    errno = 0;
     char* end = nullptr;
     const unsigned long long n = std::strtoull(v->c_str(), &end, 10);
-    return ((end != nullptr) && *end == 0) ? n : fallback;
+    if(end == nullptr || *end != 0 || (*v)[0] == '-')
+    {
+        return fallback;
+    }
+    return errno == ERANGE ? max : std::min<uint64_t>(n, max);
 }
 
 } // namespace
 
 Config withEnvironment(Config c)
 {
-    if(const auto v = jitkc::getSecureEnv("JITKC_WORKER_PATH"); v && !v->empty())
+    return withEnvironment(std::move(c), isSecureExecution());
+}
+
+Config withEnvironment(Config c, bool secure)
+{
+    if(const auto v = jitkc::getSecureEnv("JITKC_WORKER_PATH", secure); v && !v->empty())
     {
         c.workerPath = *v;
     }
-    c.poolSize = static_cast<unsigned>(envU64("JITKC_WORKER_POOL", c.poolSize));
-    c.deadlineMs = static_cast<uint32_t>(envU64("JITKC_WORKER_DEADLINE_MS", c.deadlineMs));
-    if(const uint64_t mb = envU64("JITKC_WORKER_MEMORY_MB", 0))
+    c.poolSize = static_cast<unsigned>(envU64("JITKC_WORKER_POOL", c.poolSize, MAX_POOL, secure));
+    c.deadlineMs = static_cast<uint32_t>(
+        envU64("JITKC_WORKER_DEADLINE_MS", c.deadlineMs, MAX_DEADLINE_MS, secure));
+    if(const uint64_t mb = envU64("JITKC_WORKER_MEMORY_MB", 0, MAX_MEMORY_MB, secure))
     {
         c.memoryCapBytes = mb << 20;
     }
@@ -197,7 +211,7 @@ Config withEnvironment(Config c)
     {
         c.poolSize = 1;
     }
-    c.poolSize = std::min<unsigned int>(c.poolSize, 64);
+    c.poolSize = std::min<unsigned int>(c.poolSize, MAX_POOL);
     return c;
 }
 
@@ -372,7 +386,8 @@ std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
     const auto t0 = Clock::now();
     proc::SpawnOptions so;
     so.exe = exe;
-    so.memoryCapBytes = _config.memoryCapBytes;
+    // None in a sanitizer build (core/sanitizers.h): its shadow mappings count against the cap.
+    so.memoryCapBytes = effectiveMemoryCap(_config.memoryCapBytes);
     auto child = proc::spawn(so, err);
     if(!child)
     {

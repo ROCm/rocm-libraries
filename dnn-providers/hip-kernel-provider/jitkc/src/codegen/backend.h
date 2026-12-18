@@ -63,7 +63,11 @@ bool optionsEverApplied();
 // reading the same bytes again gives the same order.
 std::vector<uint8_t> writeBitcode(LLVMModuleRef mod);
 
-// JITKC_LLVM_ARGS split into words (empty when unset). Debug aid only.
+// JITKC_LLVM_ARGS split into words: empty when unset, and in secure execution (it sets code generator options
+// outside jitkc.llvm_option's allow-list). `secure` is for tests.
+std::vector<std::string> readLlvmArgs(bool secure);
+// readLlvmArgs for this process, read once. Debug aid only. The words are part of toolchainVersion(), so they
+// are part of every content key this process gives.
 const std::vector<std::string>& debugLlvmArgs();
 
 // The backend half of a compile, run under the caller's guard on a module already in memory (the

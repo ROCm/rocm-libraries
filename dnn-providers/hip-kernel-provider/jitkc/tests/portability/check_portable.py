@@ -57,6 +57,7 @@ PLATFORM_FILES = {
     "tools/jitkc.cpp": "the CLI's memory cap and out-of-memory handling",
     "tests/worker/test_platform.h": "the tests' process and environment helpers",
     "tests/worker/test_worker.cpp": "worker tests that inspect processes and handles",
+    "tests/unit/test_sanitizer_cap.cpp": "RLIMIT_AS under a sanitizer's shadow (fork, setrlimit, mmap)",
     "tests/jkl/mock_front.cpp": "binary stdout on Windows",
 }
 

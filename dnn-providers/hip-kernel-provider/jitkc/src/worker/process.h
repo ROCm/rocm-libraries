@@ -72,8 +72,11 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err);
 // JITKC_WORKER_ENV_PASS (comma-separated, for debugging: LD_DEBUG, sanitizer options). Everything
 // else, LD_LIBRARY_PATH and LD_PRELOAD included, stays in the host: the worker finds its libraries
 // through its RUNPATH (Linux) or its computed DLL directories (Windows). Then adjustWorkerEnvironment()
-// applies the code generator's own settings. Sorted by name.
+// applies the code generator's own settings. Sorted by name. In secure execution (core/secure_env.h)
+// JITKC_WORKER_ENV_PASS is ignored and JITKC_LLVM_ARGS does not pass.
 std::vector<std::string> workerEnvironment();
+// workerEnvironment() from explicit host NAME=value entries; `secure` as isSecureExecution() (tests).
+std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& host, bool secure);
 // The one place for settings the code generator needs in the worker's environment (set or remove
 // variables with setEnvironmentEntry); workerEnvironment() calls it last.
 void adjustWorkerEnvironment(std::vector<std::string>& env);
@@ -122,11 +125,14 @@ bool readChannel(uint8_t* p, size_t n);
 bool writeChannel(const uint8_t* p, size_t n);
 // Computes the absolute DLL search directories in priority order:
 //   1. selfDir (DLLs shipped beside the executable win);
-//   2. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty root in envRoots;
-//   3. each pipe-separated relative path in relativeDirs, resolved against selfDir (relocated installs);
-//   4. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty absolute root in fallbackRoots (host-loaded
+//   2. each pipe-separated relative path in relativeDirs, resolved against selfDir (relocated installs);
+//   3. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty absolute root in fallbackRoots (host-loaded
 //      HIP SDK root for split layouts such as Windows Python wheels);
+//   4. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty absolute root in envRoots (JITKC_ROCM_PATH,
+//      ROCM_PATH, HIP_PATH): after the installed and host-resolved directories, so a variable cannot
+//      replace what an install ships;
 //   5. each pipe-separated absolute path in defaultDirs (build-time SDK DLL directories).
+// A relative root is ignored: it would resolve against the current directory.
 // Every returned path is an existing, normalized, absolute directory (never CWD-relative), deduplicated.
 std::vector<std::filesystem::path>
     resolveWorkerDllDirectories(const std::filesystem::path& selfDir,

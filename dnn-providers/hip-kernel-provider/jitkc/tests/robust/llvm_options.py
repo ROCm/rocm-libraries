@@ -9,7 +9,8 @@ compiled before.
   python3 tests/robust/llvm_options.py <build-dir>
 
 1. Control: kernel B alone, then B with A's options forced on (JITKC_LLVM_ARGS, in a separate
-   process): the bytes must differ, so a leak of A's options into B would be visible.
+   process): the bytes must differ, so a leak of A's options into B would be visible. The content key
+   must differ too (JITKC_LLVM_ARGS is part of the worker's toolchain identity).
 2. In one pool of one worker: A (sets options), B, A, B, B. Every B must be byte-identical to B
    alone, every A to A alone; the pool must report a retired worker after each A and none after B.
 """
@@ -47,7 +48,8 @@ for path, knobs in json.loads(sys.argv[3]):
     assert st == 0, m
     api.lib.jitkcArtifactCacheClear()
     st, a, m = api.compile(ctx, k, kn, sys.argv[4])
-    out.append({"status": st, "diag": m, "sha": hashlib.sha256(api.code_object(a)).hexdigest() if st == 0 else None})
+    out.append({"status": st, "diag": m, "sha": hashlib.sha256(api.code_object(a)).hexdigest() if st == 0 else None,
+                "key": api.key(a) if st == 0 else None})
     stats = json.loads(api.lib.jitkcContextWorkerStatsJson(ctx).decode())
     out[-1]["retired"] = stats.get("retired")
     out[-1]["pids"] = stats.get("pids")
@@ -84,8 +86,11 @@ def main():
     build = os.path.abspath(sys.argv[1])
     bad = 0
     alone = {}
+    alone_key = {}
     for job in [A] + BS:
-        alone[job] = run(build, [job])[0]["sha"]
+        o = run(build, [job])[0]
+        alone[job] = o["sha"]
+        alone_key[job] = o["key"]
     forced = run(build, BS, {"JITKC_LLVM_ARGS": A_ARGS})
     for job, o in zip(BS, forced):
         changed = o["sha"] != alone[job]
@@ -94,6 +99,14 @@ def main():
             % (job[0], "bytes differ (a leak would show)" if changed else "SAME BYTES")
         )
         bad += not changed
+        # The variable changes the bytes, so it must change the content key too (it is part of the
+        # worker's toolchain identity): a key that claims default bytes would be served for them.
+        key_changed = o["key"] != alone_key[job]
+        print(
+            "key      %-40s with JITKC_LLVM_ARGS: %s"
+            % (job[0], "key differs" if key_changed else "SAME KEY  <-- FAIL")
+        )
+        bad += not key_changed
 
     seq = [A, BS[0], A, BS[1], BS[0], BS[1]]
     out = run(build, seq)

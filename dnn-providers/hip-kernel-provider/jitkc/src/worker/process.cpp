@@ -15,6 +15,8 @@
 #include "worker/process.h"
 
 #include "core/env.h"
+#include "core/sanitizers.h"
+#include "core/secure_env.h"
 
 #include <algorithm>
 #include <array>
@@ -164,13 +166,15 @@ bool keepForWorker(const std::string& name, const std::vector<std::string>& extr
     return false;
 }
 
-// Builds the worker environment from the host's NAME=value entries.
-std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& host)
+} // namespace
+
+std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& host, bool secure)
 {
     std::vector<std::string> extra;
     for(const std::string& e : host)
     {
-        if(sameEnvName(envName(e), "JITKC_WORKER_ENV_PASS"))
+        // In secure execution the invoker's list is ignored: it could name LD_PRELOAD.
+        if(!secure && sameEnvName(envName(e), "JITKC_WORKER_ENV_PASS"))
         {
             const std::string list = e.substr(e.find('=') + 1);
             size_t start = 0;
@@ -197,6 +201,12 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
         { // Windows' "=C:=C:\..." per-drive entries go too
             continue;
         }
+        // In secure execution JITKC_LLVM_ARGS stays in the host too: it sets code generator options
+        // outside jitkc.llvm_option's allow-list (the worker, not itself in secure execution, would apply it).
+        if(secure && sameEnvName(e.substr(0, eq), "JITKC_LLVM_ARGS"))
+        {
+            continue;
+        }
         if(keepForWorker(e.substr(0, eq), extra))
         {
             setEnvironmentEntry(env, e.substr(0, eq), e.c_str() + eq + 1);
@@ -209,7 +219,6 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
     });
     return env;
 }
-} // namespace
 
 std::filesystem::path pathFromUtf8(const std::string& s)
 {
@@ -329,24 +338,11 @@ std::vector<std::filesystem::path>
         }
         dirs.push_back(norm);
     };
-    const auto addSdkRoot = [&](const std::filesystem::path& r, bool allowRelative) {
-        if(r.empty())
+    // A relative root would resolve against the current directory, where anyone may plant a DLL: refused.
+    const auto addSdkRoot = [&](const std::filesystem::path& root) {
+        if(root.empty() || !root.is_absolute())
         {
             return;
-        }
-        std::filesystem::path root = r;
-        if(!root.is_absolute())
-        {
-            if(!allowRelative)
-            {
-                return;
-            }
-            std::error_code ec;
-            root = std::filesystem::absolute(root, ec);
-            if(ec || root.empty())
-            {
-                return;
-            }
         }
         add(root / "bin");
         add(root / "lib" / "llvm" / "bin");
@@ -374,12 +370,7 @@ std::vector<std::filesystem::path>
     };
     // 1. Executable's own directory first: DLLs shipped beside it (and beside a host plugin) win.
     add(selfDir);
-    // 2. Explicit SDK roots from the environment (JITKC_ROCM_PATH, ROCM_PATH, HIP_PATH).
-    for(const auto& r : envRoots)
-    {
-        addSdkRoot(r, /*allowRelative=*/true);
-    }
-    // 3. Executable-relative SDK directories for relocated installs (Windows equivalent of $ORIGIN).
+    // 2. Executable-relative SDK directories for relocated installs (Windows equivalent of $ORIGIN).
     if(!selfDir.empty() && selfDir.is_absolute())
     {
         forEachPipe(relativeDirs, [&](const std::string& entry) {
@@ -390,11 +381,17 @@ std::vector<std::filesystem::path>
             }
         });
     }
-    // 4. Host-loaded HIP SDK roots for split installs (e.g. Windows Python wheels where the worker
+    // 3. Host-loaded HIP SDK roots for split installs (e.g. Windows Python wheels where the worker
     //    ships in _rocm_sdk_libraries while comgr and LLVM-C.dll ship in sibling _rocm_sdk_core).
     for(const auto& r : fallbackRoots)
     {
-        addSdkRoot(r, /*allowRelative=*/false);
+        addSdkRoot(r);
+    }
+    // 4. SDK roots from the environment (JITKC_ROCM_PATH, ROCM_PATH, HIP_PATH), absolute ones only: after the
+    //    installed and host-resolved directories, so a variable cannot replace the libraries an install ships.
+    for(const auto& r : envRoots)
+    {
+        addSdkRoot(r);
     }
     // 5. Build-time SDK DLL directories (may live in separate stage trees, e.g. TheRock -DROCM_PATH=).
     forEachPipe(defaultDirs, [&](const std::string& entry) {
@@ -637,7 +634,7 @@ std::vector<std::string> workerEnvironment()
     {
         host.emplace_back(*e);
     }
-    return buildWorkerEnvironment(host);
+    return buildWorkerEnvironment(host, isSecureExecution());
 }
 
 std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
@@ -905,9 +902,10 @@ void workerSetup(const WorkerArgs& args)
         }
 #endif
     }
-    if(args.memoryCapBytes != 0u)
+    // None in a sanitizer build of the worker (core/sanitizers.h), whatever the host asked for.
+    if(const uint64_t cap = effectiveMemoryCap(args.memoryCapBytes); cap != 0u)
     {
-        const rlimit lim{.rlim_cur = args.memoryCapBytes, .rlim_max = args.memoryCapBytes};
+        const rlimit lim{.rlim_cur = cap, .rlim_max = cap};
         ::setrlimit(RLIMIT_AS, &lim);
     }
     // No core files from a crashing worker (a JIT host must not fill the disk; dumping also takes
@@ -1386,7 +1384,7 @@ std::vector<std::string> workerEnvironment()
         }
         FreeEnvironmentStringsW(block);
     }
-    std::vector<std::string> env = buildWorkerEnvironment(host);
+    std::vector<std::string> env = buildWorkerEnvironment(host, isSecureExecution());
     if(const std::filesystem::path sdk = hostHipSdkRoot(); !sdk.empty())
     {
         setEnvironmentEntry(env, "JITKC_HOST_ROCM_PATH", pathToUtf8(sdk).c_str());

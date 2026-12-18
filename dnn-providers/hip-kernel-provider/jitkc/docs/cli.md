@@ -197,19 +197,20 @@ Run the command twice: the second run is answered from `out/cache`, keyed by the
 address-space cap, and at most 262,144 BIR operations per kernel. It uses the worker that `JITKC_WORKER_PATH`
 names; otherwise the one beside its own executable (the resolved file, also when `jitkc` runs from `PATH` or
 through a symlink), then the one in the installed library directory (`<prefix>/lib/jitkc-worker`), then the one in
-its build tree. `JITKC_WORKER_DEADLINE_MS` and `JITKC_WORKER_MEMORY_MB` change the limits, as for a C API host.
+its build tree. `JITKC_WORKER_DEADLINE_MS` and `JITKC_WORKER_MEMORY_MB` change the limits, as for a C API host
+(bounded, and not read in secure execution; [kb/policy/memory.md](../kb/policy/memory.md)).
 
 Every input `jitkc` and a C API host read has a size limit: descriptor 4 MiB, kernel file 4 MiB, each module 4 MiB,
 the modules of one kernel 64 MiB together and 1,024 in number, fusion request 1 MiB, knob JSON 1 MiB, hipdnn catalog
 file 64 MiB. `--input-limits` or `JITKC_INPUT_LIMITS` changes them (`descriptor=8MiB,module_count=2048`; kinds
 `descriptor`, `kernel`, `module`, `modules`, `module_count`, `fusion`, `knobs`, `catalog`; sizes in bytes or with
-`K`/`KiB`, `M`/`MiB`, `G`/`GiB`). An input over its limit fails with a diagnostic `input limit: <input> is N bytes,
+`K`/`KiB`, `M`/`MiB`, `G`/`GiB`; at most 4 GiB for a size and 65,536 for `module_count`). An input over its limit fails with a diagnostic `input limit: <input> is N bytes,
 more than the limit of M on <kind> (...)`. A JSON input nested deeper than 64 levels (objects and arrays) fails with
 a diagnostic `... nests deeper than 64 levels`.
 
 `jitkc` caps its own memory too, for the work it does itself (descriptors, `enumerate`, `hipdnn` catalogs, and
 the front end for `bir`): 16 GiB by default (address space on Linux, private commit on Windows), `--memory-cap-mb N` or `JITKC_MEMORY_CAP_MB=N` to
-change it, 0 for none. A run that reaches the cap prints one JSON result with `"stage": "memory"` and a `memory`
+change it, 0 for none (a sanitizer build sets none; [kb/policy/memory.md](../kb/policy/memory.md)). A run that reaches the cap prints one JSON result with `"stage": "memory"` and a `memory`
 object (phase, cap, peak RSS, the size the cap measures, command, descriptor, target, knobs) and exits with code 86;
 a cap the OS refuses is a warning, and the run continues uncapped. A cap hit
 is a defect to root-cause ([memory policy](../kb/policy/memory.md)).

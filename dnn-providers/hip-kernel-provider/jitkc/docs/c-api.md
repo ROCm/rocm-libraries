@@ -55,9 +55,9 @@ jitkcContextCreate(&opts, &ctx);
 |---|---|---|---|
 | `stdDir` | the std compiled into the library | — | A directory that replaces the built-in std for `std.*` modules |
 | `modulePaths`, `modulePathCount` | none | — | Extra roots for other `jitkc.import` names, searched after the descriptor's own `module_paths` |
-| `workerPoolSize` | 2 | `JITKC_WORKER_POOL` | Worker processes that may run at once |
-| `workerDeadlineMs` | 120000 | `JITKC_WORKER_DEADLINE_MS` | Time limit per compile; past it the worker is killed |
-| `workerMemoryCapBytes` | 4 GiB | `JITKC_WORKER_MEMORY_MB` | Address-space limit per worker |
+| `workerPoolSize` | 2 | `JITKC_WORKER_POOL` (at most 64) | Worker processes that may run at once |
+| `workerDeadlineMs` | 120000 | `JITKC_WORKER_DEADLINE_MS` (at most 86400000) | Time limit per compile; past it the worker is killed |
+| `workerMemoryCapBytes` | 4 GiB | `JITKC_WORKER_MEMORY_MB` (at most 1048576) | Address-space limit per worker; none in a sanitizer build ([kb/policy/memory.md](../kb/policy/memory.md)) |
 | `workerPath` | searched (below) | `JITKC_WORKER_PATH` | The worker executable |
 
 - Workers start on the first compile that needs one and stay alive for later compiles.
@@ -93,7 +93,7 @@ The library uses the first of these that exists (**finding the worker**):
 | | Linux | Windows |
 |---|---|---|
 | Worker | `jitkc-worker`, in `<prefix>/lib` beside `libjitkc.so` | `jitkc-worker.exe`, in `<prefix>\bin` beside `jitkc.dll` and `jitkc.exe` |
-| Code generator libraries | `libLLVM` and comgr from the ROCm SDK, found through the worker's `RUNPATH`: the SDK directories the build linked against, and `$ORIGIN`-relative directories for an install into the SDK's own prefix | `LLVM-C.dll` and comgr (`amd_comgr<version>.dll`), delay-loaded and loaded by absolute path at start: from the executable's own directory, `<sdk>\bin` and `<sdk>\lib\llvm\bin` for `JITKC_ROCM_PATH` / `ROCM_PATH` / `HIP_PATH`, executable-relative SDK directories for relocated installs, the SDK root of an already-loaded `amdhip64*.dll` in the host process (split Python wheel installs, via `JITKC_HOST_ROCM_PATH`), then the build-time SDK DLL directories |
+| Code generator libraries | `libLLVM` and comgr from the ROCm SDK, found through the worker's `RUNPATH`: the SDK directories the build linked against, and `$ORIGIN`-relative directories for an install into the SDK's own prefix | `LLVM-C.dll` and comgr (`amd_comgr<version>.dll`), delay-loaded and loaded by absolute path at start: from the executable's own directory, executable-relative SDK directories for relocated installs, the SDK root of an already-loaded `amdhip64*.dll` in the host process (split Python wheel installs, via `JITKC_HOST_ROCM_PATH`), `<sdk>\bin` and `<sdk>\lib\llvm\bin` for an absolute `JITKC_ROCM_PATH` / `ROCM_PATH` / `HIP_PATH` (a relative one is ignored), then the build-time SDK DLL directories |
 
 The worker never searches `PATH` or `LD_LIBRARY_PATH` for these libraries, so an older copy elsewhere on the
 system (for example an `amd_comgr.dll` in `System32`) is never loaded in their place. On Windows, if a DLL is
@@ -113,6 +113,11 @@ missing from every directory, the worker exits at once and writes the directorie
   cache. Everything else, including `PATH` on Linux, `LD_LIBRARY_PATH`, `LD_PRELOAD` and every
   `AMD_COMGR_*` variable you set, stays in your process. To pass more variables to the worker (for example
   `LD_DEBUG` while debugging), list their names in `JITKC_WORKER_ENV_PASS`, separated by commas.
+- In secure execution (a set-user-ID or set-group-ID process, or one that gained capabilities) the library reads
+  none of `JITKC_WORKER_PATH`, `JITKC_WORKER_POOL`, `JITKC_WORKER_DEADLINE_MS`, `JITKC_WORKER_MEMORY_MB` and
+  `JITKC_INPUT_LIMITS`, ignores `JITKC_WORKER_ENV_PASS`, and keeps `JITKC_LLVM_ARGS` from the worker.
+- `JITKC_LLVM_ARGS` (a debugging aid: LLVM command-line options for every compile) is part of the worker's
+  toolchain identity, so it changes every content key while it is set.
 
 ## 2. Loading a kernel
 
@@ -373,7 +378,7 @@ For compile failures in or around the worker, `jitkcDiagFailure(d)` gives the fa
 |---|---|
 | `JITKC_FAILURE_CRASH`, `JITKC_FAILURE_ABORT` | The worker died from a signal or exited unexpectedly, or aborted |
 | `JITKC_FAILURE_TIMEOUT` | The compile passed the deadline; the worker was killed |
-| `JITKC_FAILURE_INPUT_LIMIT` | An input is over its size limit: a descriptor or kernel file or text, a module, the modules one kernel imports (their total size or number), a fusion request or a knob JSON. Status `JITKC_STATUS_INVALID_ARGUMENT` (`JITKC_STATUS_PARSE_ERROR` from a compile when a module is too large); the diagnostic starts `input limit:` and names the input, its size and the limit. `JITKC_INPUT_LIMITS` changes the limits (`descriptor=8MiB,module=16MiB`; kinds `descriptor`, `kernel`, `module`, `modules`, `module_count`, `fusion`, `knobs`; defaults 4 MiB, 4 MiB, 4 MiB, 64 MiB, 1,024, 1 MiB, 1 MiB) |
+| `JITKC_FAILURE_INPUT_LIMIT` | An input is over its size limit: a descriptor or kernel file or text, a module, the modules one kernel imports (their total size or number), a fusion request or a knob JSON. Status `JITKC_STATUS_INVALID_ARGUMENT` (`JITKC_STATUS_PARSE_ERROR` from a compile when a module is too large); the diagnostic starts `input limit:` and names the input, its size and the limit. `JITKC_INPUT_LIMITS` changes the limits (`descriptor=8MiB,module=16MiB`; kinds `descriptor`, `kernel`, `module`, `modules`, `module_count`, `fusion`, `knobs`; defaults 4 MiB, 4 MiB, 4 MiB, 64 MiB, 1,024, 1 MiB, 1 MiB; at most 4 GiB for a size and 65,536 for `module_count`; not read in secure execution) |
 | `JITKC_FAILURE_MEMORY` | The worker passed its memory limit. The diagnostic names the phase that was growing, the worker's peak RSS and address space, and the kernel, target and knob vector; a hit is a defect to root-cause ([memory policy](../kb/policy/memory.md)) |
 | `JITKC_FAILURE_LLD`, `JITKC_FAILURE_LLVM_FATAL` | A linker error, or an LLVM fatal error caught in the worker (status `JITKC_STATUS_COMPILE_ERROR`) |
 | `JITKC_FAILURE_PROTOCOL` | A malformed or inconsistent reply from the worker |

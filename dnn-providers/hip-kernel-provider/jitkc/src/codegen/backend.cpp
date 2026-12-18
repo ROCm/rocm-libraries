@@ -8,6 +8,7 @@
 #include "codegen/toolchain.h"
 #include "core/env.h"
 #include "core/phase.h"
+#include "core/secure_env.h"
 #include "desc/descriptor.h"
 
 #include <llvm-c/BitReader.h>
@@ -205,36 +206,39 @@ std::vector<uint8_t> writeBitcode(LLVMModuleRef mod)
     return bytes;
 }
 
-const std::vector<std::string>& debugLlvmArgs()
+std::vector<std::string> readLlvmArgs(bool secure)
 {
-    static const std::vector<std::string> s_words = [] {
-        std::vector<std::string> w;
-        if(const std::optional<std::string> value = getEnv("JITKC_LLVM_ARGS"))
+    std::vector<std::string> w;
+    if(const std::optional<std::string> value = getSecureEnv("JITKC_LLVM_ARGS", secure))
+    {
+        const char* env = value->c_str();
+        std::string cur;
+        for(const char* c = env;; ++c)
         {
-            const char* env = value->c_str();
-            std::string cur;
-            for(const char* c = env;; ++c)
+            if(*c == ' ' || *c == 0)
             {
-                if(*c == ' ' || *c == 0)
+                if(!cur.empty())
                 {
-                    if(!cur.empty())
-                    {
-                        w.push_back(cur);
-                    }
-                    cur.clear();
-                    if(*c == 0)
-                    {
-                        break;
-                    }
+                    w.push_back(cur);
                 }
-                else
+                cur.clear();
+                if(*c == 0)
                 {
-                    cur += *c;
+                    break;
                 }
             }
+            else
+            {
+                cur += *c;
+            }
         }
-        return w;
-    }();
+    }
+    return w;
+}
+
+const std::vector<std::string>& debugLlvmArgs()
+{
+    static const std::vector<std::string> s_words = readLlvmArgs(isSecureExecution());
     return s_words;
 }
 
@@ -543,6 +547,18 @@ const std::string& toolchainVersion()
         for(const char* o : toolchain::LINK_OPTIONS)
         {
             v += std::string(" ") + o;
+        }
+        // JITKC_LLVM_ARGS changes the code every compile in this process generates, so it is part of the
+        // identity (and of every content key): " llvm-args <words>", absent when unset so default keys do not
+        // move.
+        const std::vector<std::string>& args = backend::debugLlvmArgs();
+        if(!args.empty())
+        {
+            v += " llvm-args";
+            for(const std::string& a : args)
+            {
+                v += " " + a;
+            }
         }
         return v;
     }();
