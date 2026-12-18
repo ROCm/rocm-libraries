@@ -1,0 +1,234 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""``python -m benchmarks.common.conv_health``: collect, diff, changed, bless.
+
+Run from ``rocke/library`` with ``PYTHONPATH=../platform/python:.``::
+
+    collect [--arch A] [--direction D] [--filter S] [--ids FILE] [--ir-only] -o report.json
+    diff BASE.json HEAD.json [--format md|json] [--fail-on regression]
+    diff --base REF [--head REF] [--changed-only] [--format md|json] [--keep DIR]
+    changed --base REF [--head REF] [-o ids.txt]
+    bless [--report R.json | selection] [--reason TEXT]
+
+``diff`` exits 1 when a finding named by ``--fail-on`` exists (default: the
+regressions: build failed, compiler cannot build, new spill, spills grew,
+scratch grew, occupancy down). ``bless`` prints every budget it adds, raises,
+lowers or drops, and writes nothing that adds or raises one without
+``--reason``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+
+from . import changed as changed_mod
+from . import collect as collect_mod
+from . import diff as diff_mod
+from . import rules
+
+
+def _collect_from_args(args, *, ir_only: bool) -> dict:
+    return collect_mod.collect(
+        arch=args.arch,
+        direction=args.direction,
+        substring=args.substring,
+        ids=collect_mod.read_ids(args.ids) if args.ids else None,
+        ir_only=ir_only,
+        workers=args.jobs,
+        timings=getattr(args, "timings", False),
+        progress=collect_mod._progress,
+    )
+
+
+def _cmd_collect(args) -> int:
+    report = _collect_from_args(args, ir_only=args.ir_only)
+    collect_mod.write_report(report, args.output)
+    c = report["counts"]
+    print(
+        f"conv_health: {c['instances']} instances: {c['ok']} ok, {c['failed']} failed, "
+        f"{c['compiler_cannot_build']} the compiler cannot build",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _print_findings(base, head, findings, args, title: str = "") -> int:
+    if args.format == "json":
+        text = diff_mod.to_json(base, head, findings)
+    else:
+        text = diff_mod.to_markdown(base, head, findings, title=title)
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    bad = diff_mod.failing(findings, diff_mod.fail_set(args.fail_on))
+    if bad:
+        print(
+            f"conv_health diff: {len(bad)} finding(s) named by --fail-on {args.fail_on}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def _cmd_diff(args) -> int:
+    diff_mod.fail_set(args.fail_on)  # refuse a bad --fail-on before any work
+    if args.base_ref is None:
+        if len(args.reports) != 2:
+            print("diff: give BASE.json HEAD.json, or --base REF", file=sys.stderr)
+            return 2
+        base = collect_mod.read_report(args.reports[0])
+        head = collect_mod.read_report(args.reports[1])
+        return _print_findings(base, head, diff_mod.compare(base, head), args)
+    with tempfile.TemporaryDirectory(prefix="conv_health_") as tmp:
+        work = Path(args.keep) if args.keep else Path(tmp)
+        work.mkdir(parents=True, exist_ok=True)
+        base_ids = head_ids = None
+        if args.changed_only:
+            b_ir, h_ir = changed_mod.ir_reports(
+                args.base_ref, args.head_ref, work=work, jobs=args.jobs
+            )
+            moved = changed_mod.compare_ir(b_ir, h_ir)
+            print(
+                f"conv_health: IR changed in {len(moved.changed)}, added {len(moved.added)}, "
+                f"removed {len(moved.removed)}, unchanged {moved.unchanged}",
+                file=sys.stderr,
+            )
+            base_ids = list(moved.changed + moved.removed)
+            head_ids = list(moved.changed + moved.added)
+        base, head = changed_mod.full_reports(
+            args.base_ref,
+            args.head_ref,
+            work=work,
+            base_ids=base_ids,
+            head_ids=head_ids,
+            jobs=args.jobs,
+        )
+        title = f"{args.base_ref} -> {args.head_ref or 'working tree'}"
+        return _print_findings(base, head, diff_mod.compare(base, head), args, title)
+
+
+def _cmd_changed(args) -> int:
+    with tempfile.TemporaryDirectory(prefix="conv_health_") as tmp:
+        work = Path(args.keep) if args.keep else Path(tmp)
+        work.mkdir(parents=True, exist_ok=True)
+        b_ir, h_ir = changed_mod.ir_reports(
+            args.base_ref, args.head_ref, work=work, jobs=args.jobs
+        )
+    moved = changed_mod.compare_ir(b_ir, h_ir)
+    text = "".join(f"{i}\n" for i in moved.touched)
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    print(
+        f"conv_health changed: {len(moved.changed)} changed, {len(moved.added)} added, "
+        f"{len(moved.removed)} removed, {moved.unchanged} unchanged",
+        file=sys.stderr,
+    )
+    for i in moved.removed:
+        print(f"removed: {i}", file=sys.stderr)
+    return 0
+
+
+def _cmd_bless(args) -> int:
+    if args.report:
+        report = collect_mod.read_report(args.report)
+    else:
+        report = _collect_from_args(args, ir_only=False)
+    path = Path(args.budgets)
+    doc = rules.load_budgets(path)
+    key, changes, refused = rules.bless_changes(report, doc, any_build=args.any_build)
+    for inst_id in refused:
+        print(
+            f"refused       {inst_id}: it does not build ({report['instances'][inst_id].get('error')})"
+        )
+    if not changes:
+        print(f"bless: the budgets of {key} already match the report")
+        return 1 if refused else 0
+    print(f"bless: {len(changes)} change(s) to the budgets of {key} in {path.name}:")
+    for ch in changes:
+        print("  " + ch.describe())
+    needs = [ch for ch in changes if ch.needs_reason]
+    if needs and not args.reason:
+        print(
+            f"bless: refusing to add or raise {len(needs)} allowance(s) without a reason; "
+            "nothing written. Re-run with --reason '<why>'."
+        )
+        return 2
+    if args.dry_run:
+        print("bless: --dry-run, nothing written")
+        return 0
+    rules.write_budgets(
+        rules.apply_bless(report, doc, changes, args.reason, any_build=args.any_build),
+        path,
+    )
+    print(f"bless: wrote {path}" + (f" (reason: {args.reason})" if needs else ""))
+    return 1 if refused else 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="conv_health", description=__doc__.split("\n\n")[0]
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+
+    c = sub.add_parser("collect", help="the health report of the selected instances")
+    collect_mod.add_selection_arguments(c)
+    c.add_argument("--ir-only", action="store_true", help="hash the IR, do not compile")
+    c.add_argument(
+        "--timings", action="store_true", help="record the tool's stage seconds"
+    )
+    c.add_argument("-o", "--output", type=Path)
+    c.set_defaults(func=_cmd_collect)
+
+    d = sub.add_parser("diff", help="named findings between two reports or revisions")
+    d.add_argument("reports", nargs="*", type=Path)
+    d.add_argument("--base", dest="base_ref")
+    d.add_argument("--head", dest="head_ref", help="default: the working tree")
+    d.add_argument(
+        "--changed-only",
+        action="store_true",
+        help="compile only instances whose IR changed",
+    )
+    d.add_argument("--format", choices=("md", "json"), default="md")
+    d.add_argument("--fail-on", default=diff_mod.REGRESSION)
+    d.add_argument("--keep", type=Path, help="keep the reports in this folder")
+    d.add_argument("-j", "--jobs", type=int)
+    d.add_argument("-o", "--output", type=Path)
+    d.set_defaults(func=_cmd_diff)
+
+    g = sub.add_parser(
+        "changed", help="ids of the instances whose IR differs between revisions"
+    )
+    g.add_argument("--base", dest="base_ref", required=True)
+    g.add_argument("--head", dest="head_ref", help="default: the working tree")
+    g.add_argument("--keep", type=Path, help="keep the reports in this folder")
+    g.add_argument("-j", "--jobs", type=int)
+    g.add_argument("-o", "--output", type=Path)
+    g.set_defaults(func=_cmd_changed)
+
+    b = sub.add_parser("bless", help="record the loaded compiler's measured budgets")
+    collect_mod.add_selection_arguments(b)
+    b.add_argument(
+        "--report", type=Path, help="a full report to bless instead of collecting"
+    )
+    b.add_argument("--reason", help="why the added allowances are accepted")
+    b.add_argument("--budgets", default=str(rules.BUDGETS_PATH), help=argparse.SUPPRESS)
+    b.add_argument(
+        "--any-build",
+        action="store_true",
+        help="file the budgets for every build of the compiler's LLVM major",
+    )
+    b.add_argument("--dry-run", action="store_true")
+    b.set_defaults(func=_cmd_bless)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
