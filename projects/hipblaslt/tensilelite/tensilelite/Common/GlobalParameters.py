@@ -495,6 +495,14 @@ globalParameters["StinkyTofuCostOutputDir"] = ""
 # Changes no code, so it is global rather than part of the kernel name.
 globalParameters["StinkyTofuRegisterAllocationDump"] = False
 
+# GIR frame mode (Components/GirFrame/Mode.py). Empty: GIR owns LDS ordering for UseLoopModel kernels
+# and for the legacy 3-LDS TDM kernels GirContract.py orders, and is off for the rest. "off" or
+# "observe" forces that mode on every kernel, and a legacy kernel keeps two LDS buffers; Observe imports,
+# dumps and checks the contract without letting it change the code. A forced mode leaves a
+# UseLoopModel kernel without the LDS barriers its writer leaves to GIR, so it races on hardware:
+# compare its code, do not run it (Mode.warnForcedLoopModel).
+globalParameters["StinkyTofuGirFrameMode"] = ""
+
 globalParameters["DisableSTWaitCnt"] = True
 
 # Internal plumbing for the --cpu-only CLI switch (see run.py addCommonArguments).
