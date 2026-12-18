@@ -498,9 +498,14 @@ class InstructionEmitter:
             grGran = self.config.grA if tensor == 'A' else self.config.grB
             uid_k_base = placement.unrollId * grGran.k
             subtileShapeK = int(ti.subtileShape[1])
+            if ti.isCachelineImages:
+                # A cacheline-image placement loads the image its K range starts at.
+                subtileKs = [[ks for ks, _ in grGran.imageKRanges].index(placement.tiles.subIterK_start)]
+            else:
+                subtileKs = [(k - uid_k_base) // subtileShapeK for k in range(
+                    placement.tiles.subIterK_start, placement.tiles.subIterK_end, grGran.k)]
             for tileId in range(placement.tiles.tileId_start, placement.tiles.tileId_end, grGran.mn):
-                for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, grGran.k):
-                    subtileK = (k - uid_k_base) // subtileShapeK
+                for subtileK in subtileKs:
                     request = emitSingleBufferLoad(
                         ti, self.kernel, tileId, subtileK,
                         writer=self.writer, mt=self._commentMt(placement))

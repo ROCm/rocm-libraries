@@ -105,8 +105,10 @@ def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   ``TileInfo.__init__``), so this is the whole region when LSU is 1.
   """
   numStrips = int(tileInfo.globalSubtileGrid[0] * tileInfo.globalSubtileGrid[1])
-  if tileInfo.fp6Paired:
-    image = int(tileInfo.globalSubtileGrid[1]) * tileInfo.fp6PairedSlotBytes
+  if tileInfo.isCachelineImages:
+    image = tileInfo.numCachelines * tileInfo.cachelineImageBytes
+  elif tileInfo.fp6Paired:
+    image = (tileInfo.kRingSlots or int(tileInfo.globalSubtileGrid[1])) * tileInfo.fp6PairedSlotBytes
   else:
     image = numStrips * tileInfo.ldsSubtileSize
   payload = (int(image)
@@ -177,6 +179,7 @@ class SubtileLdsLayout:
   # Equal to the region size when LocalSplitU is 1.
   groupStrides: Dict[str, int] = field(default_factory=dict)
   totalSize: int = 0
+  singleSize: int = 0
 
 
 # Writer attribute each region publishes.  Spelled out rather than built from a
@@ -198,7 +201,12 @@ _LDS_GROUP_STRIDE_ATTR = {
 
 
 def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
-  """Lay out A, B and (when present) the MX scale regions in LDS."""
+  """Lay out A, B and (when present) the MX scale regions in LDS.
+
+  The regions LDS holds once per buffer come first, one buffer's worth being
+  totalSize; single-buffered regions (TileInfo.singleLdsBuffer) follow all
+  NumLdsBlk buffers, singleSize bytes.
+  """
   archCaps = writer.states.archCaps
   ldsRowBankSize = archCaps["LDSBankCount"] * archCaps["LDSBankWidth"]
   macroTiles = {'A': kernel["MacroTile0"], 'B': kernel["MacroTile1"]}
@@ -215,12 +223,22 @@ def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
                _mxScaleGroupStride(tileInfoOf(writer, tc), kernel))
               for tc in _MX_SCALE_OPERANDS]
 
-  # Each region starts at the next free byte, in order.
   layout = SubtileLdsLayout()
+  single = {tc for tc in _AB_OPERANDS if tileInfoOf(writer, tc).singleLdsBuffer}
+  numLdsBlk = int(kernel["NumLdsBlk"])
+  # Each region starts at the next free byte, in order.
   for tc, size, groupStride in sizes:
+    if tc in single:
+      continue
     layout.offsets[tc] = layout.totalSize
     layout.groupStrides[tc] = groupStride
     layout.totalSize += size
+  for tc, size, groupStride in sizes:
+    if tc not in single:
+      continue
+    layout.offsets[tc] = layout.totalSize * numLdsBlk + layout.singleSize
+    layout.groupStrides[tc] = groupStride
+    layout.singleSize += size
   return layout
 
 
@@ -249,7 +267,7 @@ def _ldsNumBytes(layout: SubtileLdsLayout, kernel: dict) -> int:
   # whole allocation once the loop is done with it.  So it enters as a floor on
   # the total rather than as another region, which is how Solution.py folds it
   # into the LdsNumBytes the subtile layout overwrites.
-  return max(1, int(layout.totalSize * kernel["NumLdsBlk"]),
+  return max(1, int(layout.totalSize * kernel["NumLdsBlk"] + layout.singleSize),
              lsuReductionBytes(kernel))
 
 
