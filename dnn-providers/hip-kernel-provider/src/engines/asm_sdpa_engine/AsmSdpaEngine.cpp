@@ -43,7 +43,13 @@ namespace
 // Without a digest, report a revision no shipped model can match.
 #define HKP_ASM_SDPA_REVISION "undetermined"
 #endif
-constexpr const char* SELECTOR_REVISION = "hip-kernel-provider/asm-sdpa/" HKP_ASM_SDPA_REVISION;
+// Bake-off branch only, never for develop: report the revision the pipeline registry's
+// copies of develop's shipped ASM L1s record (uhd_gfx950-..._mlp_b3144b71,
+// uhd_gfx942-..._mlp_75176571, byte-identical to the shipped models), so a bake-off's opaque
+// install of those copies loads. Develop's in-tree records restamp the same bytes to its own
+// revision (05c88886747feebf); the pipeline installs the registry record instead and has no
+// restamp of its own. The digest this build computes is HKP_ASM_SDPA_REVISION.
+constexpr const char* SELECTOR_REVISION = "hip-kernel-provider/asm-sdpa/845f42f6d0b4cbf2";
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 /// Resolves AsmSdpaEngine::L1_MODEL_IDS through the provider's descriptor catalog. Never
