@@ -13,6 +13,11 @@ the scale, mask band and softcap, and the float64 reference
 baselines by import path (``--baseline package.module:attr``); ``attr`` is a
 baseline, a list of them, or a zero-argument callable returning either.
 
+A baseline may also have ``setup()``: the harness calls it in the row's
+child before the rocKE lane launches anything, so a library with its own HIP
+runtime (torch) initializes first; it does not see the device when rocKE's
+runtime is up before it. A ``setup`` failure is reported in the lane.
+
 The harness runs a row's baselines in the same isolated child as its rocKE
 run, after it, whether or not the rocKE run succeeded, and reports each as a
 lane of the row (``us``, ``tflops``, ``spread_pct``, ``max_abs``,

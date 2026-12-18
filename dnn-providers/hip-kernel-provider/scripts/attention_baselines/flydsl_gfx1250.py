@@ -21,7 +21,7 @@ __all__ = ["FLYDSL", "FlyDslGfx1250"]
 HEAD_DIM_QK, HEAD_DIM_V = 192, 128
 
 
-class FlyDslGfx1250:
+class FlyDslGfx1250(I.TorchBaseline):
     def __init__(self, name: str) -> None:
         self.name = name
 

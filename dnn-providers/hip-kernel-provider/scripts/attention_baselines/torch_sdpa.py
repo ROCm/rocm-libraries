@@ -23,7 +23,7 @@ from . import _inputs as I
 __all__ = ["FLASH", "TorchSdpa"]
 
 
-class TorchSdpa:
+class TorchSdpa(I.TorchBaseline):
     def __init__(self, name: str) -> None:
         self.name = name
 

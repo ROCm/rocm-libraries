@@ -80,7 +80,7 @@ class _Modules:
         return wrapped
 
 
-class FlyDsl:
+class FlyDsl(I.TorchBaseline):
     def __init__(self, name: str) -> None:
         self.name = name
 

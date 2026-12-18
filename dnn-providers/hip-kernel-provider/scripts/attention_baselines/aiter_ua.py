@@ -22,7 +22,7 @@ from . import _inputs as I
 __all__ = ["UA", "UA_2D", "AiterUnifiedAttention"]
 
 
-class AiterUnifiedAttention:
+class AiterUnifiedAttention(I.TorchBaseline):
     def __init__(self, name: str, *, force_2d: bool = False) -> None:
         self.name = name
         self.force_2d = force_2d

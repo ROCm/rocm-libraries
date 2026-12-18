@@ -145,6 +145,19 @@ _TORCH_DTYPES = {
 }
 
 
+class TorchBaseline:
+    """A baseline on torch: ``setup`` initializes torch's HIP runtime before
+    rocKE's (the harness calls it first; in the other order torch finds no
+    device)."""
+
+    def setup(self) -> None:
+        import torch
+
+        torch.cuda.init()
+        if not torch.cuda.is_available():
+            raise RuntimeError("torch sees no GPU")
+
+
 def torch_dtype(name: str):
     import torch
 

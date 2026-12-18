@@ -653,10 +653,32 @@ def _lane(row_us, result, flops: float) -> dict[str, Any]:
     return lane
 
 
-def _baseline_lanes(job, row, opts, flops, seed: int) -> dict[str, Any]:
+def _setup_baselines(opts: Options) -> list[tuple[Any, str | None]]:
+    """``(baseline, setup error)`` for each baseline of ``opts``, after calling
+    its optional ``setup()``. Runs before the rocKE lane launches anything: a
+    library with its own HIP runtime (torch's) must initialize first to see the
+    device."""
+    from benchmarks.common.attention_baselines import load_baselines
+
+    out = []
+    for baseline in load_baselines(opts.baselines):
+        error = None
+        setup = getattr(baseline, "setup", None)
+        if callable(setup):
+            try:
+                setup()
+            except Exception as exc:  # the lane reports it
+                error = f"setup: {type(exc).__name__}: {exc}"
+        out.append((baseline, error))
+    return out
+
+
+def _baseline_lanes(
+    job, row, opts, flops, seed: int, baselines: list[tuple[Any, str | None]]
+) -> dict[str, Any]:
     """One lane per baseline, each run on the inputs the rocKE lane ran on
     (:func:`dispatch.attention_spec.run.baseline_inputs`, built once)."""
-    from benchmarks.common.attention_baselines import BaselineResult, load_baselines
+    from benchmarks.common.attention_baselines import BaselineResult
     from dispatch.attention_spec.run import baseline_inputs
 
     lanes = {}
@@ -670,10 +692,12 @@ def _baseline_lanes(job, row, opts, flops, seed: int) -> dict[str, Any]:
             )
         return shared["value"]
 
-    for baseline in load_baselines(opts.baselines):
+    for baseline, setup_error in baselines:
         try:
             ok, why = baseline.supports(spec, job.direction, arch)
-            if not ok:
+            if ok and setup_error is not None:
+                result = BaselineResult(status="error", reason=setup_error)
+            elif not ok:
                 result = BaselineResult(status="na", reason=why)
             else:
                 result = baseline.run(
@@ -696,9 +720,10 @@ def bench_one(job: Job, opts: Options) -> dict[str, Any]:
     row = _row_skeleton(job, opts)
     flops = spec_attention_flops(job.spec, job.direction)
     seed = _effective_seed(job.spec, opts)
+    baselines = _setup_baselines(opts) if opts.baselines and job.run_baselines else None
     _rocke_lane(job, opts, row, flops, seed)
-    if opts.baselines and job.run_baselines:
-        row["baselines"] = _baseline_lanes(job, row, opts, flops, seed)
+    if baselines is not None:
+        row["baselines"] = _baseline_lanes(job, row, opts, flops, seed, baselines)
     return row
 
 

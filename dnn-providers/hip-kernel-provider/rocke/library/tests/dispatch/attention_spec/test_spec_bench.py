@@ -9,6 +9,7 @@ child is exercised on a spec the dispatcher declines, which needs no device.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import subprocess
@@ -282,6 +283,46 @@ def test_baselines_get_the_rocke_lanes_inputs(monkeypatch, fake_baselines):
     for name in got.arrays:
         np.testing.assert_array_equal(got.arrays[name], want.arrays[name])
     assert got.band == want.band and got.scale == want.scale
+
+
+class _SetupFake(_Fake):
+    def __init__(self, name, events, fail=False):
+        super().__init__(name)
+        self._events, self._setup_fails = events, fail
+
+    def setup(self):
+        self._events.append(f"setup {self.name}")
+        if self._setup_fails:
+            raise RuntimeError("no device")
+
+
+def test_baseline_setup_runs_before_the_rocke_lane(monkeypatch):
+    import dispatch.attention_spec.run as R
+
+    events: list[str] = []
+    module = types.ModuleType("setup_fake_baselines")
+    module.ALL = [_SetupFake("first", events), _SetupFake("broken", events, fail=True)]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    fake = _fake_run(us=10.0)
+
+    def run(spec, **kw):
+        events.append("rocke")
+        return fake(spec, **kw)
+
+    monkeypatch.setattr(R, "run", run)
+    opts = B.Options(**{**_OPTS.__dict__, "baselines": (f"{module.__name__}:ALL",)})
+    row = B.bench_one(_job(), opts)
+    assert events == ["setup first", "setup broken", "rocke"]
+    assert row["baselines"]["first"]["status"] == "ok"
+    broken = row["baselines"]["broken"]
+    assert (
+        broken["status"] == "error"
+        and broken["reason"] == "setup: RuntimeError: no device"
+    )
+    # A row that runs no baselines (a sweep's later configurations) sets none up.
+    events.clear()
+    B.bench_one(dataclasses.replace(_job(), run_baselines=False), opts)
+    assert events == ["rocke"]
 
 
 def test_baselines_run_when_the_rocke_lane_fails(monkeypatch, fake_baselines):
