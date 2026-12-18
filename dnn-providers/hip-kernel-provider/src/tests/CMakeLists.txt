@@ -430,8 +430,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # directory as CTestTestfile.cmake and lists it with ctest -N, as ctest reads it in an
     # installed tree. With YAML categorization that file is install_CTestTestfile.cmake,
     # otherwise the CTestTestfile.cmake.install install_provider_ctest_files() writes; both
-    # sit in ../CMakeLists.txt's binary directory. It passes only when the listing names the
-    # installed hip-kernel-provider-lazy-decline entry. Host-only and quick: it needs no
+    # sit in ../CMakeLists.txt's binary directory. It passes only when the listing names every
+    # installed hip-kernel-provider entry this build stages: hip-kernel-provider-lazy-decline
+    # above and hip-kernel-provider-lazy-reload (../integration_tests/CMakeLists.txt), which is
+    # staged under the same HIPDNN_ENABLE_KERNEL_INGESTOR block as this entry, behind the
+    # HKP_LAZY_DECLINE_BUILD_DIR this block always sets. The script exits non-zero naming each
+    # missing entry, so an empty listing fails too. Host-only and quick: it needs no
     # device and no installed tree. HKP_PACK_test_categories_external.yaml does not name it,
     # so its tier labels are written here: the ones that file's quick and ffm-quick
     # categories give the other host entries of this directory.
@@ -461,17 +465,35 @@ message("${_output}")
 if(NOT _result EQUAL 0)
     message(FATAL_ERROR "ctest -N exited with ${_result}")
 endif()
+# REQUIRED_TESTS is a comma-separated list of entry names the listing has to show.
+if(NOT REQUIRED_TESTS)
+    message(FATAL_ERROR "REQUIRED_TESTS names no entry to look for")
+endif()
+string(REPLACE "," ";" _required "${REQUIRED_TESTS}")
+set(_missing "")
+foreach(_name IN LISTS _required)
+    if(NOT _output MATCHES "Test +#[0-9]+: ${_name}(\r?\n|$)")
+        list(APPEND _missing "${_name}")
+    endif()
+endforeach()
+if(_missing)
+    string(REPLACE ";" ", " _missing "${_missing}")
+    message(FATAL_ERROR "The installed CTest file does not list: ${_missing}")
+endif()
 ]=])
+    string(JOIN "," _hkp_installed_required_tests
+        hip-kernel-provider-lazy-decline
+        hip-kernel-provider-lazy-reload)
     add_test(NAME hip-kernel-provider-installed-ctest-file-parses
              COMMAND ${CMAKE_COMMAND}
                      "-DINSTALLED_CTEST_FILE=${_hkp_installed_ctest_file}"
                      "-DSCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}/installed_ctest_file_listing"
                      "-DCTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
+                     "-DREQUIRED_TESTS=${_hkp_installed_required_tests}"
                      -P "${_hkp_list_installed_ctest_script}")
     set(_hkp_installed_ctest_parse_tiers "quick;standard;comprehensive;full;ffm-quick;ffm-full")
     set_tests_properties(hip-kernel-provider-installed-ctest-file-parses PROPERTIES
         LABELS "${_hkp_installed_ctest_parse_tiers};${_hkp_lazy_decline_labels}"
-        PASS_REGULAR_EXPRESSION "Test +#[0-9]+: hip-kernel-provider-lazy-decline"
         FAIL_REGULAR_EXPRESSION "Parse error;CMake Error"
         TIMEOUT 60)
 
