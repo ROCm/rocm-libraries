@@ -15,13 +15,16 @@
 #include <vector>
 
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/Gfx1250ConvWgradAotTestVectors.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx950ConvWgradAotTestVectors.hpp"
 
 /// @file ConvWgradTestCatalog.hpp
-/// The generated catalog of Gfx950ConvWgradAotTestVectors.hpp, decoded for the wgrad AOT
-/// engine tests: each instance's KMD metadata as name -> int or string (KMD defaults
-/// applied), read through conv_wgrad_aot::parseAotInstance as the native pack reads a
-/// descriptor. gfx950 only -- no multi-arch Target concept, unlike dgrad's.
+/// The generated catalogs of Gfx950ConvWgradAotTestVectors.hpp and
+/// Gfx1250ConvWgradAotTestVectors.hpp, decoded for the wgrad AOT engine tests: each
+/// instance's KMD metadata as name -> int or string (KMD defaults applied), read through
+/// conv_wgrad_aot::parseAotInstance as the native pack of its engine (Target) reads a
+/// descriptor. The free functions in wgrad_test_catalog are gfx950's; the gfx1250 ones are
+/// in wgrad_test_catalog::gfx1250.
 namespace hip_kernel_provider::kernel_ingestor_engine::wgrad_test_catalog
 {
 
@@ -98,34 +101,60 @@ struct Entry
     }
 };
 
-inline std::map<std::string, std::vector<Entry>> decodeCatalog()
+/// One engine's generated vectors: its catalog, KMD string fields and defaults, and the
+/// Target its native pack parses the catalog with.
+struct Gfx950Vectors
+{
+    static const auto& catalogInstances()
+    {
+        return gfx950_wgrad_test_vectors::catalogInstances();
+    }
+    static constexpr const auto& STRING_FIELDS = gfx950_wgrad_test_vectors::STRING_FIELDS;
+    static constexpr const char* DEFAULT_FIELDS = gfx950_wgrad_test_vectors::DEFAULT_FIELDS;
+    static constexpr const wgrad::Target& TARGET = wgrad::GFX950;
+};
+
+struct Gfx1250Vectors
+{
+    static const auto& catalogInstances()
+    {
+        return gfx1250_wgrad_test_vectors::catalogInstances();
+    }
+    static constexpr const auto& STRING_FIELDS = gfx1250_wgrad_test_vectors::STRING_FIELDS;
+    static constexpr const char* DEFAULT_FIELDS = gfx1250_wgrad_test_vectors::DEFAULT_FIELDS;
+    static constexpr const wgrad::Target& TARGET = wgrad::GFX1250;
+};
+
+template <typename Vectors>
+std::map<std::string, std::vector<Entry>> decodeCatalogOf()
 {
     std::map<std::string, std::vector<Entry>> byDtype;
-    for(const auto& instance : vectors::catalogInstances())
+    for(const auto& instance : Vectors::catalogInstances())
     {
-        auto fields = parseFields(vectors::DEFAULT_FIELDS, vectors::STRING_FIELDS);
-        for(auto& [name, value] : parseFields(instance.fields, vectors::STRING_FIELDS))
+        auto fields = parseFields(Vectors::DEFAULT_FIELDS, Vectors::STRING_FIELDS);
+        for(auto& [name, value] : parseFields(instance.fields, Vectors::STRING_FIELDS))
         {
             fields[name] = std::move(value);
         }
         Entry entry{instance.dtype, std::move(fields), std::nullopt};
-        entry.instance = wgrad::parseAotInstance(FieldsMetadata{entry.fields});
+        entry.instance = wgrad::parseAotInstance(FieldsMetadata{entry.fields}, Vectors::TARGET);
         byDtype[instance.dtype].push_back(std::move(entry));
     }
     return byDtype;
 }
 
 /// The catalog instances of @p dtype, in the generated (and served-matrix) order.
-inline const std::vector<Entry>& catalog(const std::string& dtype)
+template <typename Vectors>
+const std::vector<Entry>& catalogOf(const std::string& dtype)
 {
-    static const auto s_catalog = decodeCatalog();
+    static const auto s_catalog = decodeCatalogOf<Vectors>();
     return s_catalog.at(dtype);
 }
 
-inline const Entry& firstEntry(const std::string& dtype,
-                               const std::function<bool(const Entry&)>& pick)
+template <typename Vectors>
+const Entry& firstEntryOf(const std::string& dtype, const std::function<bool(const Entry&)>& pick)
 {
-    const auto& entries = catalog(dtype);
+    const auto& entries = catalogOf<Vectors>(dtype);
     const auto it = std::find_if(entries.begin(), entries.end(), pick);
     if(it == entries.end())
     {
@@ -133,6 +162,38 @@ inline const Entry& firstEntry(const std::string& dtype,
     }
     return *it;
 }
+
+inline std::map<std::string, std::vector<Entry>> decodeCatalog()
+{
+    return decodeCatalogOf<Gfx950Vectors>();
+}
+
+/// gfx950's catalog instances of @p dtype, in the generated (and served-matrix) order.
+inline const std::vector<Entry>& catalog(const std::string& dtype)
+{
+    return catalogOf<Gfx950Vectors>(dtype);
+}
+
+inline const Entry& firstEntry(const std::string& dtype,
+                               const std::function<bool(const Entry&)>& pick)
+{
+    return firstEntryOf<Gfx950Vectors>(dtype, pick);
+}
+
+/// gfx1250's catalog (Gfx1250ConvWgradAotTestVectors.hpp).
+namespace gfx1250
+{
+inline const std::vector<Entry>& catalog(const std::string& dtype)
+{
+    return catalogOf<Gfx1250Vectors>(dtype);
+}
+
+inline const Entry& firstEntry(const std::string& dtype,
+                               const std::function<bool(const Entry&)>& pick)
+{
+    return firstEntryOf<Gfx1250Vectors>(dtype, pick);
+}
+} // namespace gfx1250
 
 inline wgrad::Problem toProblem(const vectors::ProblemValues& v)
 {

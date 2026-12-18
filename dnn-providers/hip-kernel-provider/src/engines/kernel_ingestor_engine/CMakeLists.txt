@@ -24,10 +24,11 @@ target_sources(hip_kernel_provider_impl PRIVATE
     # lane points the production source root. Gfx950AttentionDense, Gfx950AttentionUnified2D,
     # Gfx950AttentionUnified3D, Gfx942AttentionUnified2D, Gfx942AttentionDense,
     # Gfx950ConvFwdAot, Gfx942ConvFwdAot, Gfx1250ConvFwdAot, Gfx950ConvDgradAot,
-    # Gfx942ConvDgradAot, Gfx1250ConvDgradAot, Gfx950ConvWgradAot, Gfx942ConvWgradAot and
-    # AttentionGeneralBwd ship from descriptors/; the two dense attention engines share
-    # AttentionDenseNative.cpp, the three fwd engines ConvFwdAotNative.cpp and the three dgrad
-    # engines ConvDgradAotNative.cpp.
+    # Gfx942ConvDgradAot, Gfx1250ConvDgradAot, Gfx950ConvWgradAot, Gfx942ConvWgradAot,
+    # Gfx1250ConvWgradAot and AttentionGeneralBwd ship from descriptors/; the two dense attention
+    # engines share AttentionDenseNative.cpp, the three fwd engines ConvFwdAotNative.cpp, the
+    # three dgrad engines ConvDgradAotNative.cpp and the gfx950 and gfx1250 wgrad engines
+    # ConvWgradAotNative.cpp.
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/PointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/BatchnormInferencePointwiseNative.cpp

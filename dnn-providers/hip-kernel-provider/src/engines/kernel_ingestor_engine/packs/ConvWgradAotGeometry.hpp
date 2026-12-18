@@ -19,10 +19,10 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 
 /// @file ConvWgradAotGeometry.hpp
-/// The launch contract of the shape-generic backward-weight (wgrad) AOT-instance engine,
-/// hipkernel:Gfx950ConvWgradAot: the instances a catalog describes, the problem the engine
-/// matches, and the launch plan of one instance on one problem. Ports
-/// gfx950_conv_wgrad_aot_plan of the rocKE adapter
+/// The launch contract of the shape-generic backward-weight (wgrad) AOT-instance engines,
+/// hipkernel:Gfx950ConvWgradAot and hipkernel:Gfx1250ConvWgradAot (one per Target): the
+/// instances a catalog describes, the problem the engine matches, and the launch plan of one
+/// instance on one problem. Ports conv_wgrad_aot_plan of the rocKE adapter
 /// rocke/library/builders/common/convolution_backward_filter.py, which is rocKE's own offer
 /// (identity_supports_problem, direct_spec_for_problem) plus the launch bounds; a golden-
 /// vector oracle compares the two plan for plan by digest (serializePlan / planDigest) over
@@ -46,6 +46,14 @@
 /// (implicitGemmKernargs, including its magic-division field grouping) is checked on a
 /// gfx950 device by IntegrationGpuGfx950ConvWgrad's dense, grouped, two-stage and
 /// atomic-epilogue cases against the CPU reference.
+///
+/// gfx1250 (wave32): TestGfx1250ConvWgradGeometry compares the same way against
+/// Gfx1250ConvWgradAotTestVectors.hpp. Its implicit-GEMM split-K degree comes from the fitted
+/// policy (resolveWgradSplitKPolicy), not the gfx950 cost model, and its direct families are
+/// the WMMA dense/grouped/depthwise pipelines, the depthwise FMA one, small-C/small-K, the
+/// image-per-block direct_wgrad and the depthwise-stem direct_wgrad_dw_cols, each with the problem-dependent half of its rocKE validator
+/// (the knob-only half ran when the catalog was built) and its launch geometry ported
+/// (gfx1250 sections below).
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_aot
 {
 
@@ -55,6 +63,8 @@ using conv_aot::bufferRangesDoNotOverlap;
 using conv_aot::ceilDiv;
 using conv_aot::ceilDivSigned;
 using conv_aot::fitsI32;
+using conv_aot::GFX1250;
+using conv_aot::GFX950;
 using conv_aot::gridFits;
 using conv_aot::I32_MAX;
 using conv_aot::I32_MIN;
@@ -63,8 +73,11 @@ using conv_aot::MagicDivision;
 using conv_aot::magicDivision;
 using conv_aot::MAX_BLOCK_THREADS;
 using conv_aot::MAX_GRID_DIM;
+using conv_aot::Target;
 using conv_aot::wideProduct;
 
+/// gfx950's wave size (the historical single-engine constant); a gfx1250 instance runs at
+/// GFX1250.waveSize.
 constexpr int64_t WAVE_SIZE = 64;
 /// kernels.common.conv_implicit_gemm_wgrad._DEFAULT_WS_REPLICAS.
 constexpr int64_t DEFAULT_WS_REPLICAS = 8;
@@ -195,6 +208,13 @@ enum class DirectVariant : int64_t
     DIRECT_WGRAD_GROUPED_MFMA,
     HELPER_FOLD, ///< direct_wgrad_fold
     HELPER_REDUCE, ///< direct_wgrad_reduce (kernels.conv.direct_variants.DIRECT_WGRAD_REDUCE)
+    // gfx1250's (wave32) direct pipelines.
+    DIRECT_WGRAD_WMMA, ///< DirectWgradWmmaSpec: dense, stride 1, adds fp32 into dW.
+    DIRECT_WGRAD_GROUPED_WMMA, ///< GroupedWgradWmmaSpec: cpg == kpg in (4, 8), folded.
+    DIRECT_WGRAD_SMALL_C, ///< DirectConvWgradSpec(small_c): fp32 replicas.
+    DIRECT_WGRAD_SMALL_K, ///< DirectConvWgradSpec(small_c, small_k): fp32 replicas.
+    DIRECT_DEPTHWISE_WGRAD, ///< DirectDepthwiseWgradSpec: fp32 replicas.
+    DIRECT_DEPTHWISE_WGRAD_WMMA, ///< DwWgradWmmaSpec: fp32 replicas, per-axis padding.
 };
 
 /// Whether @p variant stores one partial slot per partition into a scratch instead of
@@ -208,6 +228,7 @@ inline bool isFoldedVariant(DirectVariant variant)
     case DirectVariant::DIRECT_WGRAD_DW_MFMA:
     case DirectVariant::DIRECT_WGRAD_GATHER:
     case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
+    case DirectVariant::DIRECT_WGRAD_GROUPED_WMMA:
         return true;
     default:
         return false;
@@ -219,7 +240,33 @@ inline bool isFoldedVariant(DirectVariant variant)
 inline bool isPerChannelFold(DirectVariant variant)
 {
     return variant == DirectVariant::DIRECT_WGRAD_GATHER
-           || variant == DirectVariant::DIRECT_WGRAD_GROUPED_MFMA;
+           || variant == DirectVariant::DIRECT_WGRAD_GROUPED_MFMA
+           || variant == DirectVariant::DIRECT_WGRAD_GROUPED_WMMA;
+}
+
+/// Whether @p variant adds into ws_replicas fp32 copies of dW that the reduce helper folds
+/// (kernels.conv.direct_variants.DIRECT_WGRAD_TWO_STAGE; gfx1250's packaged members).
+inline bool isTwoStageDirectVariant(DirectVariant variant)
+{
+    switch(variant)
+    {
+    case DirectVariant::DIRECT_WGRAD:
+    case DirectVariant::DIRECT_WGRAD_SMALL_C:
+    case DirectVariant::DIRECT_WGRAD_SMALL_K:
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD:
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Whether @p variant's KRSC-shaped fp32 scratch is the depthwise one, C rows of KH*KW taps in
+/// one group, rather than groups slabs of kpg x KH*KW*cpg (direct_wgrad_reduce_dims).
+inline bool isDepthwiseScratchVariant(DirectVariant variant)
+{
+    return variant == DirectVariant::DIRECT_DEPTHWISE_WGRAD
+           || variant == DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA;
 }
 
 /// The implicit-GEMM tuning an instance of WgradConvSpec bakes (Gfx950ConvWgradAotSpec's
@@ -252,6 +299,10 @@ struct ImplicitInstance
     /// that was a bug, not a settled design -- see resolveWgradSplitK's docstring.)
     int64_t splitK = -1;
     bool twoStage = false;
+    /// The cshuffle epilogue (else "default"). On a wave32 target its packed 16-bit atomic
+    /// pairs from LDS at the problem's widest store vector, so the split-K resolver offers
+    /// the atomic only where that width is even (wgrad_atomic_epilogue_available).
+    bool cshuffle = false;
     /// identity_supports_problem's vector-alignment gate: dY/X/dW's contiguous per-group
     /// extent (kpg/cpg/cpg for wgrad) must stay divisible by these. 0 means unconstrained.
     int64_t vectorSizeA = 0;
@@ -260,6 +311,13 @@ struct ImplicitInstance
     /// Whether the binary takes groups at run time; an ungrouped binary refuses a grouped
     /// problem (identity_supports_problem's "kernel is ungrouped, problem is grouped").
     bool grouped = false;
+    /// gfx1250's async global -> LDS K loop (async_dma): its A (dY) and B (X) loaders copy
+    /// asyncChunkA / asyncChunkB elements per chunk, which must divide the problem's
+    /// contiguous runs (kpg and cpg) -- identity_supports_problem's async check. Its A/B
+    /// vector widths are unset (0).
+    bool asyncDma = false;
+    int64_t asyncChunkA = 0;
+    int64_t asyncChunkB = 0;
 };
 
 /// A direct or helper instance's capability + knobs (Gfx950ConvWgradAotSpec's trailing
@@ -336,10 +394,54 @@ struct DirectInstance
     int64_t hoPerBlock = 0;
     int64_t mfmaK = 0;
 
-    /// HELPER_FOLD's only knob: KH*KW (depthwise) or KH*KW*cpg (per-channel) taps.
+    /// HELPER_FOLD's taps knob: KH*KW (depthwise) or KH*KW*cpg (per-channel) taps.
     int64_t taps = 0;
+    /// HELPER_FOLD's block shape (gfx1250 only; DwWgradFoldSpec cols/slices/unroll): 0 is the
+    /// default shape (FOLD_COLS x FOLD_SLICES), stated by direct_wgrad_grouped_wmma's fold.
+    int64_t foldCols = 0;
+    int64_t foldSlices = 0;
+    int64_t foldUnroll = 0;
     /// HELPER_REDUCE's only knob: the Stage 1 binary's replica count.
     int64_t reduceWsReplicas = 0;
+
+    // ---- gfx1250 ----
+    /// A two-stage direct family's ws_replicas knob (direct_ws_replicas): the fp32 copies of
+    /// dW its kernel adds into.
+    int64_t directWsReplicas = 0;
+    // direct_wgrad (image-per-block DirectConvWgradSpec) and small_c / small_k: waves_c,
+    // waves_k and mfma_k above.
+    bool imagePerBlock = false;
+    bool ldsEpilogue = false;
+    int64_t rowBlocks = 0;
+    int64_t rowsPerSync = 0;
+    int64_t tdmStages = 0;
+    int64_t waveTilesC = 0;
+    int64_t waveTilesK = 0;
+    int64_t subSteps = 0;
+    bool uniformWave = false;
+    int64_t vecX = 0;
+    // direct_wgrad_wmma (DirectWgradWmmaSpec): waves_c, waves_k, prefetch, target_blocks
+    // above; q_steps is not a catalog knob there (its spec default, 1).
+    int64_t ldsRowPad = 0;
+    int64_t rows = 0;
+    bool sched = false;
+    int64_t stages = 0;
+    bool tdm = false;
+    int64_t tilesC = 0;
+    int64_t tilesK = 0;
+    int64_t xcd = 0;
+    // direct_wgrad_grouped_wmma (GroupedWgradWmmaSpec): waves_c, rows_per_chunk, stages,
+    // target_blocks above.
+    int64_t qSteps = 0;
+    // direct_depthwise_wgrad (DirectDepthwiseWgradSpec): prefetch above.
+    bool carry = false;
+    int64_t chanPerLane = 0;
+    int64_t rSplit = 0;
+    int64_t rowsPerWave = 0;
+    int64_t waves = 0;
+    int64_t woChunk = 0;
+    // direct_depthwise_wgrad_wmma (DwWgradWmmaSpec): prefetch, rows, target_blocks, waves above.
+    int64_t tileQ = 0;
 };
 
 /// One catalog instance: exactly one of implicit or direct is set (kernel_family).
@@ -347,6 +449,8 @@ struct AotInstance
 {
     KernelFamily family = KernelFamily::IMPLICIT_GEMM;
     std::string dtype; ///< "fp16" or "bf16".
+    /// The engine the instance belongs to (its descriptor's architecture).
+    Target target = GFX950;
     int64_t waveSize = WAVE_SIZE;
     std::optional<ImplicitInstance> implicit;
     std::optional<DirectInstance> direct;
@@ -361,11 +465,63 @@ struct AotInstance
     }
 };
 
-/// Whether @p instance is a direct_wgrad_tiled kernel writing fp32 dW (any mode but dw16),
-/// which directPlan runs into a workspace cast by HELPER_REDUCE (_casts_fp32_dw).
-inline bool castsFp32Dw(const DirectInstance& instance)
+/// The fp32 copies of dW a direct instance adds into, which directPlan runs into a zeroed
+/// workspace that HELPER_REDUCE at that replica count folds and casts into dW; 0 for an
+/// instance writing no fp32 dW (a folded family, a dw16 tiled one). The adapter's
+/// fp32_dw_replicas: on gfx950 a direct_wgrad_tiled kernel in any mode but dw16 (one copy);
+/// on gfx1250 direct_wgrad_wmma (one copy) and the two-stage families (their ws_replicas).
+inline int64_t fp32DwReplicas(const DirectInstance& instance, const Target& target)
 {
-    return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16;
+    if(target.arch == GFX950.arch)
+    {
+        return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16
+                   ? TILED_CAST_WS_REPLICAS
+                   : 0;
+    }
+    if(instance.variant == DirectVariant::DIRECT_WGRAD_WMMA)
+    {
+        return TILED_CAST_WS_REPLICAS;
+    }
+    if(isTwoStageDirectVariant(instance.variant))
+    {
+        return std::max<int64_t>(1, instance.directWsReplicas);
+    }
+    return 0;
+}
+
+/// Whether @p instance writes fp32 dW (fp32DwReplicas > 0): _casts_fp32_dw.
+inline bool castsFp32Dw(const DirectInstance& instance, const Target& target)
+{
+    return fp32DwReplicas(instance, target) > 0;
+}
+
+/// DwWgradFoldSpec's default block shape (_FOLD_COLS, _FOLD_SLICES, _FOLD_UNROLL).
+constexpr int64_t FOLD_COLS = 64;
+constexpr int64_t FOLD_SLICES = 16;
+constexpr int64_t FOLD_UNROLL = 4;
+
+/// The fold block shape direct_wgrad_fold_knobs gives @p variant's fold: narrower, deeper
+/// blocks for direct_wgrad_grouped_wmma (few outputs over hundreds of partitions), the
+/// default shape (all 0: not stated) for every other folded family.
+struct FoldShape
+{
+    int64_t cols = 0;
+    int64_t slices = 0;
+    int64_t unroll = 0;
+
+    bool operator==(const FoldShape& other) const
+    {
+        return cols == other.cols && slices == other.slices && unroll == other.unroll;
+    }
+};
+
+inline FoldShape foldShape(DirectVariant variant)
+{
+    if(variant == DirectVariant::DIRECT_WGRAD_GROUPED_WMMA)
+    {
+        return FoldShape{32, 32, 8};
+    }
+    return FoldShape{};
 }
 
 /// direct_wgrad_fold_knobs' taps: KH*KW per output, times cpg for the per-channel families
@@ -392,34 +548,42 @@ inline std::optional<int64_t>
     return bytes;
 }
 
-/// taps/reduceWsReplicas the plan's helper steps need on @p problem (0 when the instance is
-/// not folded / not two-stage / not an fp32-dW tiled one -- those steps never occur then). The per-channel families'
-/// (gather, grouped MFMA) fold sums KH*KW*cpg taps, so their tap count needs the live
+/// What the plan's helper steps are looked up by on @p problem: the fold's taps and block
+/// shape, and the reduce helper's replica count (0 when the instance is not folded / not
+/// two-stage / writes no fp32 dW -- those steps never occur then). The per-channel families'
+/// (gather, grouped MFMA/WMMA) fold sums KH*KW*cpg taps, so their tap count needs the live
 /// problem's cpg -- the same filterH/filterW/cpg directPlan sizes the workspace from. The
 /// matcher and prepare must both read it: a fold helper of the wrong tap count (the pack
 /// also carries the depthwise KH*KW one) launches and sums the partitions misaligned.
-inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const AotInstance& instance)
+struct HelperExtras
 {
     int64_t taps = 0;
+    FoldShape fold;
+    int64_t reduceWsReplicas = 0;
+};
+
+inline HelperExtras helperExtras(const Problem& problem, const AotInstance& instance)
+{
+    HelperExtras extras{};
     if(instance.direct && instance.isFolded())
     {
         const auto geometry = deriveGeometry(problem);
-        taps = geometry ? foldTaps(*geometry, *instance.direct) : 0;
+        extras.taps = geometry ? foldTaps(*geometry, *instance.direct) : 0;
+        extras.fold = foldShape(instance.direct->variant);
     }
-    int64_t reduceWsReplicas = 0;
     if(instance.implicit)
     {
-        reduceWsReplicas = effectiveWsReplicas(instance.implicit->wsReplicas);
+        extras.reduceWsReplicas = effectiveWsReplicas(instance.implicit->wsReplicas);
     }
-    else if(instance.direct && castsFp32Dw(*instance.direct))
+    else if(instance.direct)
     {
-        reduceWsReplicas = TILED_CAST_WS_REPLICAS;
+        extras.reduceWsReplicas = fp32DwReplicas(*instance.direct, instance.target);
     }
-    return {taps, reduceWsReplicas};
+    return extras;
 }
 
 // ---------------------------------------------------------------------------------------
-// The launch plan (Gfx950ConvWgradPlan / Gfx950ConvWgradStep)
+// The launch plan (ConvWgradAotPlan / ConvWgradAotStep)
 // ---------------------------------------------------------------------------------------
 
 /// The kernel a step launches (PLAN_KERNEL_CODES): the instance itself, or a helper.
@@ -447,7 +611,7 @@ enum class Abi : int64_t
     WGRAD_REDUCE = 4,
 };
 
-/// The buffers a step binds (PLAN_BUFFER_CODES). Gfx950ConvWgradStep.buffers is (A, B, D,
+/// The buffers a step binds (PLAN_BUFFER_CODES). ConvWgradAotStep.buffers is (A, B, D,
 /// ws): the fold's B is None, the reduce helper's B and 4th slot are both None (it binds ws
 /// through the A position, dw through D), and only IMPLICIT_TWO_STAGE sets the 4th slot.
 enum class Buffer : int64_t
@@ -478,7 +642,7 @@ struct Workspace
 };
 
 /// Everything the engine does to run one instance on one problem, in order: zero dW when
-/// zeroDw and/or the workspace when zeroWs, then launch steps in order (Gfx950ConvWgradPlan).
+/// zeroDw and/or the workspace when zeroWs, then launch steps in order (ConvWgradAotPlan).
 struct Plan
 {
     Problem launched;
@@ -505,7 +669,7 @@ struct Plan
     }
 };
 
-/// Gfx950ConvWgradPlan.serialize: the plan as one integer sequence, matching the Python
+/// ConvWgradAotPlan.serialize: the plan as one integer sequence, matching the Python
 /// adapter's field order exactly (zero_dw, zero_ws, split_k, workspace_bytes, then the
 /// workspaces and steps).
 inline std::vector<int64_t> serializePlan(const Plan& plan)
@@ -539,7 +703,7 @@ inline std::vector<int64_t> serializePlan(const Plan& plan)
     return out;
 }
 
-/// Gfx950ConvWgradPlan.digest: FNV-1a 64 over serializePlan, each value as 8 little-endian
+/// ConvWgradAotPlan.digest: FNV-1a 64 over serializePlan, each value as 8 little-endian
 /// bytes -- bit-for-bit the Python adapter's scheme.
 inline uint64_t planDigest(const Plan& plan)
 {
@@ -695,8 +859,9 @@ constexpr int64_t NUM_XCDS = 8;
 
 /// kernels.common.conv_split_k.WGRAD_ATOMIC_16BIT_MAX_SPLIT_K: gfx950 wgrad's own packed 16-bit
 /// atomic accuracy cap (every partial rounds into the output, so the error grows with the
-/// degree), which Python's wgrad_atomic_16bit_max_split_k applies on gfx950 only; this pack is
-/// gfx950-only, so it always applies here. Evidence (the Python constant's comment): a
+/// degree), which Python's wgrad_atomic_16bit_max_split_k applies on gfx950 only; so does this
+/// pack (the gfx950 engine's cost-model path; gfx1250 resolves through resolveWgradSplitKPolicy
+/// and its own caps). Evidence (the Python constant's comment): a
 /// forced-degree verify sweep against a float64 reference passes fp16 and bf16 at 32, 64 and
 /// 128 on the cited and nearby shapes, bf16 using most of the bound at 128 and failing from
 /// 256 on, so 64 is a precautionary margin, not a measured boundary (an earlier failure at 128
@@ -946,6 +1111,138 @@ inline std::optional<int64_t> selectSplitKDegree(int64_t m,
     return bestDegree;
 }
 
+// ---- gfx1250 split-K policy (kernels.common.conv_split_k, no cost model) ---------------
+//
+// gfx1250 has no fitted split-K cost model (split_k_planner._COST_MODELS), so
+// resolve_wgrad_identity_split_k resolves its degree through _resolve_wgrad's legacy path:
+// select_split_k_wgrad's fitted WgradSplitPolicy, then _rule. Held equal to the Python
+// constants by test_the_native_gfx1250_split_k_policy_mirrors_the_python_constants.
+namespace gfx1250_split_k_policy
+{
+/// One WgradSplitPolicy (_WGRAD_SPLIT_POLICY / _WGRAD_SPLIT_POLICY_BY_DTYPE).
+struct Policy
+{
+    int64_t targetCtas;
+    int64_t groupedTargetCtas;
+    int64_t minSliceK;
+    int64_t groupedMinSliceK;
+    /// degree_cap(dtype_d): the packed 16-bit atomic's rounding cap of its own dtype
+    /// (atomic_rounding_degree_cap), max_degree otherwise.
+    int64_t maxDegree;
+};
+/// _WGRAD_SPLIT_POLICY["gfx1250"], at a dW dtype that is not its bf16 override (fp32: the
+/// two-stage workspace).
+constexpr Policy GENERIC{2048, 4096, 256, 2048, 128};
+/// The same policy at bf16 (max_degree_by_dtype bf16 = atomic_rounding_degree_cap(7)).
+constexpr Policy BF16{2048, 4096, 256, 2048, 12};
+/// _WGRAD_SPLIT_POLICY_BY_DTYPE[("gfx1250", "fp16")] (cap WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K:
+/// above 16 the packed fp16 atomic fails hipdnn_bench's per-element cross-check on large reductions).
+constexpr Policy FP16{1024, 2048, 64, 512, 16};
+/// ATOMIC_16BIT_MAX_SPLIT_K: gfx1250 is not one of WGRAD_ATOMIC_16BIT_CAPPED_ARCHS.
+constexpr int64_t ATOMIC_16BIT_MAX_SPLIT_K = 128;
+/// MAX_WGRAD_WS_BYTES: ws_bytes is an i32 kernarg.
+constexpr int64_t MAX_WGRAD_WS_BYTES = (int64_t{1} << 31) - 4;
+} // namespace gfx1250_split_k_policy
+
+/// select_split_k_wgrad's policy branch: min(target / CTAs-unsplit, wg_K / min_slice, cap,
+/// 65535 / groups), at least 1.
+inline int64_t gfx1250PolicyDegree(int64_t m,
+                                   int64_t n,
+                                   int64_t k,
+                                   int64_t groups,
+                                   int64_t tileM,
+                                   int64_t tileN,
+                                   const gfx1250_split_k_policy::Policy& policy)
+{
+    const auto baseGrid = ceilDiv(m, tileM) * ceilDiv(n, tileN);
+    if(baseGrid <= 0)
+    {
+        return 1; // "empty grid"
+    }
+    const auto target = groups > 1 ? policy.groupedTargetCtas : policy.targetCtas;
+    const auto gridNoSplit = baseGrid * groups;
+    const auto minSlice = groups > 1 ? policy.groupedMinSliceK : policy.minSliceK;
+    const auto cap = std::min({k / minSlice, policy.maxDegree, MAX_GRID_DIM / groups});
+    return std::max<int64_t>(1, std::min(target / gridNoSplit, cap));
+}
+
+/// The widest store vector the cshuffle epilogue picks on @p p
+/// (wgrad_atomic_store_vec -> WgradConvSpec.default_vector_sizes at split_k=1): the widest
+/// of 8, 4, 2, 1 dividing the per-group channels (all channels when ungrouped).
+inline int64_t gfx1250CshuffleStoreVec(const Problem& p, const Geometry& g)
+{
+    const auto channels = p.groups > 1 ? g.cpg : p.c;
+    for(const int64_t v : {8, 4, 2})
+    {
+        if(channels % v == 0)
+        {
+            return v;
+        }
+    }
+    return 1;
+}
+
+/// resolve_wgrad_identity_split_k on gfx1250 (_resolve_wgrad's legacy policy path and its
+/// _rule): a two-stage instance resolves through the fp32 workspace (at the generic policy),
+/// a single-stage split-capable one through the packed 16-bit atomic (at its dtype's policy);
+/// nullopt where Python raises (a two-stage instance left unsplit, or its workspace past the
+/// i32 ws_bytes kernarg).
+inline std::optional<int64_t> resolveWgradSplitKPolicy(const Problem& p,
+                                                       const Geometry& g,
+                                                       const ImplicitInstance& instance,
+                                                       std::string_view dtype)
+{
+    namespace policy = gfx1250_split_k_policy;
+    if(!instance.twoStage && instance.splitK == 1)
+    {
+        return 1;
+    }
+    if(!instance.twoStage && instance.splitK < 1)
+    {
+        return std::nullopt;
+    }
+    const auto gemm = wgradGemm(p, g);
+    if(!gemm)
+    {
+        return std::nullopt;
+    }
+    const auto gm = std::max<int64_t>(1, instance.groupMerge);
+    const auto gridGroups = std::max<int64_t>(1, p.groups / gm);
+    const auto zCap = MAX_GRID_DIM / gridGroups;
+    const auto m = gemm->m * gm;
+    const auto n = gemm->n * gm;
+    if(instance.twoStage)
+    {
+        const auto wsBytes = wideProduct(
+            {p.groups, effectiveWsReplicas(instance.wsReplicas), gemm->m, gemm->n, 4});
+        if(!wsBytes || *wsBytes > policy::MAX_WGRAD_WS_BYTES)
+        {
+            return std::nullopt; // "the workspace exceeds the i32 ws_bytes limit"
+        }
+        const auto requested = gfx1250PolicyDegree(
+            m, n, gemm->k, gridGroups, instance.tileM, instance.tileN, policy::GENERIC);
+        const auto degree = std::max<int64_t>(1, std::min(requested, zCap));
+        if(degree < 2)
+        {
+            return std::nullopt; // "two-stage wgrad instance resolved to no workspace split"
+        }
+        return degree;
+    }
+    // The packed atomic: a merged tile has none, and the cshuffle epilogue pairs at the
+    // problem's store width (the default one forms each pair itself).
+    const bool atomicOk = gm == 1 && gemm->n % 2 == 0
+                          && (!instance.cshuffle || gfx1250CshuffleStoreVec(p, g) % 2 == 0);
+    if(!atomicOk)
+    {
+        return 1; // "no split: ..." (allow_unsplit)
+    }
+    const auto& dtypePolicy = dtype == "fp16" ? policy::FP16 : policy::BF16;
+    const auto requested = gfx1250PolicyDegree(
+        m, n, gemm->k, gridGroups, instance.tileM, instance.tileN, dtypePolicy);
+    const auto degree = std::max<int64_t>(1, std::min(requested, zCap));
+    return std::min(degree, policy::ATOMIC_16BIT_MAX_SPLIT_K);
+}
+
 // ---- implicit GEMM plan (gfx950_conv_wgrad_aot_split_k, _implicit_plan, Stage 1/2) ------
 
 /// gfx950_conv_wgrad_aot_split_k / kernels.common.conv_split_k.resolve_wgrad_identity_split_k:
@@ -1047,9 +1344,14 @@ inline bool usesPacked16BitAtomic(const ImplicitInstance& instance)
 /// catalog leaves vector_size_c unstated. Two implicit-GEMM instances per dtype do (the
 /// third vector_size_c==0 row of each KDP is the reduce helper), and both are two-stage, so
 /// the packed-atomic gate never meets one today; a single-stage split-K instance with
-/// vector_size_c==0 is refused (fails closed; NOT YET IMPLEMENTED, and
+/// vector_size_c==0 is refused on gfx950 (fails closed; NOT YET IMPLEMENTED, and
 /// supports_gfx950_conv_wgrad_aot refuses such an instance too) until the fallback is ported.
-inline bool implicitAdmits(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
+/// On a wave32 target the WMMA default epilogue forms each pair itself, so only the even row
+/// is checked; an async_dma instance's chunk widths must divide kpg and cpg.
+inline bool implicitAdmits(const Problem& p,
+                           const Geometry& g,
+                           const ImplicitInstance& instance,
+                           const Target& target = GFX950)
 {
     const auto gm = std::max<int64_t>(1, instance.groupMerge);
     int64_t extentA = g.kpg;
@@ -1087,6 +1389,12 @@ inline bool implicitAdmits(const Problem& p, const Geometry& g, const ImplicitIn
     {
         return false; // "kernel is ungrouped, problem is grouped"
     }
+    if(instance.asyncDma
+       && (instance.asyncChunkA <= 0 || instance.asyncChunkB <= 0
+           || g.kpg % instance.asyncChunkA != 0 || g.cpg % instance.asyncChunkB != 0))
+    {
+        return false; // "async A/B chunk does not divide the problem's contiguous run"
+    }
     // kernel_identity._grid_fits (wgrad): gy = ceil(kpg*Gm / tile_m), gx = ceil(Y*X*cpg*Gm /
     // tile_n), gz = groups/Gm (before the split-K degree), each within the 65535 hardware cap.
     if(ceilDiv(g.kpg * gm, instance.tileM) > MAX_GRID_DIM
@@ -1100,8 +1408,14 @@ inline bool implicitAdmits(const Problem& p, const Geometry& g, const ImplicitIn
         // The packed <2 x dtype> atomic (CDNA4 ISA §12.15, GLOBAL_ATOMIC_PK_ADD_F16/BF16: one
         // pair in a 32-bit dword) needs an even dW row whatever the store width.
         // vectorSizeC == 0 fails closed: Python re-derives the store width from
-        // WgradConvSpec.default_vector_sizes, which is not ported (see above).
+        // WgradConvSpec.default_vector_sizes, which is not ported (see above). On a wave32
+        // target identity_supports_problem asks as for the WMMA default epilogue, which forms
+        // each pair itself (store width 2): only the even row is checked there.
         const auto wgN = p.y * p.x * g.cpg;
+        if(target.waveSize == 32)
+        {
+            return wgN % 2 == 0;
+        }
         if(wgN % 2 != 0 || instance.vectorSizeC == 0 || instance.vectorSizeC % 2 != 0)
         {
             return false; // packed <2 x dtype> atomic needs an even row and store width
@@ -1156,14 +1470,14 @@ inline std::optional<Plan> implicitSingleStagePlan(const Problem& p,
     return plan;
 }
 
-/// The HELPER_REDUCE step folding a workspace of @p wsBytes (groups slabs of wgM x wgN per
+/// The HELPER_REDUCE step folding a workspace of @p wsBytes (@p groups slabs of wgM x wgN per
 /// replica) into dW (WgradReduceSpec): grid (ceil(wg_N / tile_n), ceil(wg_M / tile_m),
 /// groups), block tile_m * tile_n.
-inline std::optional<Step>
-    reduceStep(const Problem& p, const Geometry& g, int64_t wgM, int64_t wgN, int64_t wsBytes)
+inline std::optional<Step> reduceStep(
+    const Problem& p, const Geometry& g, int64_t wgM, int64_t wgN, int64_t groups, int64_t wsBytes)
 {
     const std::array<int64_t, 3> reduceGrid{
-        ceilDiv(wgN, REDUCE_TILE_N), ceilDiv(wgM, REDUCE_TILE_M), p.groups};
+        ceilDiv(wgN, REDUCE_TILE_N), ceilDiv(wgM, REDUCE_TILE_M), groups};
     const auto reduceBlock = REDUCE_TILE_M * REDUCE_TILE_N;
     if(!gridFits(reduceGrid, reduceBlock, I32_MAX))
     {
@@ -1171,7 +1485,7 @@ inline std::optional<Step>
     }
     const auto dwBytesOpt = wideProduct({p.k, p.y, p.x, g.cpg, 2});
     if(!dwBytesOpt || !fitsI32(wgM) || !fitsI32(wgN) || !fitsI32(*dwBytesOpt) || !fitsI32(wsBytes)
-       || !fitsI32(p.groups))
+       || !fitsI32(groups))
     {
         return std::nullopt;
     }
@@ -1185,7 +1499,7 @@ inline std::optional<Step>
                    static_cast<int32_t>(wgN),
                    static_cast<int32_t>(wsBytes),
                    static_cast<int32_t>(*dwBytesOpt),
-                   static_cast<int32_t>(p.groups)};
+                   static_cast<int32_t>(groups)};
     return step;
 }
 
@@ -1242,7 +1556,7 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
     s1.buffers = {Buffer::DY, Buffer::X, Buffer::DW, Buffer::WS};
     s1.values = std::move(*kernargs);
 
-    const auto s2 = reduceStep(p, g, gemm->m, gemm->n, wsBytes);
+    const auto s2 = reduceStep(p, g, gemm->m, gemm->n, p.groups, wsBytes);
     if(!s2)
     {
         return std::nullopt;
@@ -1263,10 +1577,13 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
 /// over the unmerged problem, gz = groups/group_merge * splitK; group_merge is depthwise-
 /// only, and its plans are among the golden-vector digests), then dispatch to the single- or two-
 /// stage leg.
-inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance& instance)
+inline std::optional<Plan> implicitPlan(const Problem& p,
+                                        const ImplicitInstance& instance,
+                                        const Target& target = GFX950,
+                                        std::string_view dtype = "fp16")
 {
     const auto g = deriveGeometry(p);
-    if(!g || !implicitAdmits(p, *g, instance))
+    if(!g || !implicitAdmits(p, *g, instance, target))
     {
         return std::nullopt;
     }
@@ -1276,7 +1593,9 @@ inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance
         return std::nullopt;
     }
     const auto threads = instance.warpM * instance.warpN * instance.waveSize;
-    const auto splitKOpt = resolveWgradSplitK(p, *g, instance);
+    const auto splitKOpt = target.arch == GFX950.arch
+                               ? resolveWgradSplitK(p, *g, instance)
+                               : resolveWgradSplitKPolicy(p, *g, instance, dtype);
     if(!splitKOpt)
     {
         return std::nullopt;
@@ -1488,15 +1807,180 @@ inline std::optional<DirectGeometry>
     return DirectGeometry{{nChannelTiles, nQ, nZ}, threads, nQ * nZ, p.k}; // total_k == K
 }
 
-/// _direct_geometry's per-family dispatch. direct_wgrad (plain, non-tiled) is NOT YET
-/// IMPLEMENTED here: the shipped catalog has no instance of it, so there is nothing to
-/// validate a port against, and it is refused rather than guessed. This is a temporary gap,
-/// not a hardware limit; porting it is follow-up work.
+// ---- gfx1250 direct families (wave32) -----------------------------------------------
+
+/// gfx1250's wave size (the WMMA and FMA wgrad kernels are wave32).
+constexpr int64_t GFX1250_WAVE_SIZE = 32;
+/// The WMMA tile edge and K step of the wgrad WMMA kernels (_TILE, _KSTEP).
+constexpr int64_t WMMA_TILE = 16;
+constexpr int64_t WMMA_KSTEP = 32;
+
+/// DirectConvWgradSpec(image_per_block, runtime_channels) on gfx1250 (direct_launch_geometry):
+/// bx = (group * n_k_tiles + k_tile) * n_c_tiles + c_tile, by = the row block, bz = the image.
+inline std::optional<DirectGeometry>
+    gfx1250DirectWgradGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    const auto blockK = i.wavesK * WMMA_TILE * i.waveTilesK;
+    const auto blockC = i.wavesC * WMMA_TILE * i.waveTilesC;
+    if(blockK <= 0 || blockC <= 0 || i.rowBlocks <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto x = boundedProduct({p.groups, ceilDiv(g.kpg, blockK), ceilDiv(g.cpg, blockC)});
+    if(!x)
+    {
+        return std::nullopt;
+    }
+    return DirectGeometry{{*x, i.rowBlocks, p.n}, i.wavesK * i.wavesC * GFX1250_WAVE_SIZE};
+}
+
+/// DirectConvWgradSpec(small_c[, small_k]) (direct_launch_geometry): bx = k_tile * n_n_tiles +
+/// n_tile over the GEMM of M = sc_kpg and N = KH runs of KW * sc_cpg channels (each padded to
+/// vec_x), by = the pixel block. small_k swaps the channel roles (sc_kpg = cpg, sc_cpg = kpg).
+inline std::optional<DirectGeometry>
+    gfx1250SmallCGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    const bool smallK = i.variant == DirectVariant::DIRECT_WGRAD_SMALL_K;
+    const auto scKpg = smallK ? g.cpg : g.kpg;
+    const auto scCpg = smallK ? g.kpg : g.cpg;
+    const auto blockK = i.wavesK * WMMA_TILE * i.waveTilesK;
+    const auto blockC = i.wavesC * WMMA_TILE * i.waveTilesC;
+    if(blockK <= 0 || blockC <= 0 || i.rowBlocks <= 0)
+    {
+        return std::nullopt;
+    }
+    auto run = p.x * scCpg;
+    if(i.vecX != 0)
+    {
+        run = ceilDiv(run, i.vecX) * i.vecX;
+    }
+    const auto nTiles = ceilDiv(p.y * run, blockC);
+    return DirectGeometry{{ceilDiv(scKpg, blockK) * nTiles, i.rowBlocks, 1},
+                          i.wavesK * i.wavesC * GFX1250_WAVE_SIZE};
+}
+
+/// DirectDepthwiseWgradSpec.grid: (ceil(C / (wave * chan_per_lane)), ceil(N * Ho / (row_waves
+/// * rows_per_wave)), 1), row_waves = waves / r_split.
+inline std::optional<DirectGeometry>
+    gfx1250DepthwiseGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    if(i.chanPerLane <= 0 || i.rSplit <= 0 || i.waves <= 0 || i.rowsPerWave <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto rowWaves = i.waves / i.rSplit;
+    const auto rowsPerBlock = rowWaves * i.rowsPerWave;
+    const auto rowsTotal = wideProduct({p.n, g.ho});
+    if(rowsPerBlock <= 0 || !rowsTotal)
+    {
+        return std::nullopt;
+    }
+    return DirectGeometry{{ceilDiv(p.groups, GFX1250_WAVE_SIZE * i.chanPerLane),
+                           ceilDiv(*rowsTotal, rowsPerBlock),
+                           1},
+                          i.waves * GFX1250_WAVE_SIZE};
+}
+
+/// DwWgradWmmaSpec.grid: x = channel blocks of 8 * waves times Wo tiles of tile_q, y =
+/// n_split = max(1, min(ceil(target_blocks / x), N * ceil(Ho / rows))).
+inline std::optional<DirectGeometry>
+    gfx1250DepthwiseWmmaGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    constexpr int64_t CHANNELS_PER_WAVE = 8; // DW_WGRAD_WMMA_CH
+    if(i.waves <= 0 || i.tileQ <= 0 || i.rows <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto gridX = ceilDiv(p.groups, CHANNELS_PER_WAVE * i.waves) * ceilDiv(g.wo, i.tileQ);
+    const auto items = wideProduct({p.n, ceilDiv(g.ho, i.rows)});
+    if(gridX <= 0 || !items)
+    {
+        return std::nullopt;
+    }
+    const auto nSplit = std::max<int64_t>(1, std::min(ceilDiv(i.targetBlocks, gridX), *items));
+    return DirectGeometry{{gridX, nSplit, 1}, i.waves * GFX1250_WAVE_SIZE};
+}
+
+/// DirectWgradWmmaSpec.launch_geometry (q_steps 1, its spec default): planes of block_k x
+/// block_c dW tiles, cut into n_split runs of the N * Wo-tile * (H + KH - 1) row steps, the
+/// runs nearest target_blocks; xcd lays them out on x, else on z.
+inline std::optional<DirectGeometry>
+    gfx1250WmmaGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    constexpr int64_t Q_STEPS = 1;
+    const auto blockK = WMMA_TILE * i.tilesK * i.wavesK;
+    const auto blockC = WMMA_TILE * i.tilesC * i.wavesC;
+    if(blockK <= 0 || blockC <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto planes = ceilDiv(p.k, blockK) * ceilDiv(p.c, blockC);
+    const auto totalSteps = wideProduct({ceilDiv(g.wo, WMMA_KSTEP * Q_STEPS), p.n, p.hi + p.y - 1});
+    if(planes <= 0 || !totalSteps)
+    {
+        return std::nullopt;
+    }
+    const auto runs = (i.targetBlocks + planes / 2) / planes;
+    const auto nSplit = std::max<int64_t>(1, std::min(*totalSteps, runs));
+    const auto threads = i.wavesK * i.wavesC * GFX1250_WAVE_SIZE;
+    if(i.xcd != 0)
+    {
+        const auto x = wideProduct({planes, nSplit});
+        if(!x)
+        {
+            return std::nullopt;
+        }
+        return DirectGeometry{{*x, 1, 1}, threads};
+    }
+    return DirectGeometry{{planes, 1, nSplit}, threads};
+}
+
+/// GroupedWgradWmmaSpec.launch_geometry: (C tiles of 16 * waves_c, Wo tiles of 32 * q_steps,
+/// n_z); folded, per-channel taps (KH*KW*cpg); fold_channels() = total_k = K.
+inline std::optional<DirectGeometry>
+    gfx1250GroupedWmmaGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
+{
+    const auto blockC = WMMA_TILE * i.wavesC;
+    const auto blockQ = WMMA_KSTEP * i.qSteps;
+    if(blockC <= 0 || blockQ <= 0 || i.rowsPerChunk <= 0)
+    {
+        return std::nullopt;
+    }
+    const auto nChannelTiles = ceilDiv(p.c, blockC);
+    const auto nQ = ceilDiv(g.wo, blockQ);
+    const auto nUnits = wideProduct({p.n, ceilDiv(p.hi, i.rowsPerChunk)});
+    if(nChannelTiles <= 0 || nQ <= 0 || !nUnits)
+    {
+        return std::nullopt;
+    }
+    const auto nZ
+        = std::min(*nUnits, std::max<int64_t>(1, ceilDiv(i.targetBlocks, nChannelTiles * nQ)));
+    return DirectGeometry{{nChannelTiles, nQ, nZ}, i.wavesC * GFX1250_WAVE_SIZE, nQ * nZ, p.k};
+}
+
+/// _direct_geometry's per-family dispatch. gfx950's plain direct_wgrad is NOT YET
+/// IMPLEMENTED here (parseAotInstance refuses it on gfx950; the shipped catalog has no
+/// instance of it); on gfx1250 direct_wgrad is the image-per-block wave32 kernel.
 inline std::optional<DirectGeometry>
     directGeometry(const Problem& p, const Geometry& g, const DirectInstance& i)
 {
     switch(i.variant)
     {
+    case DirectVariant::DIRECT_WGRAD:
+        // Only a gfx1250 instance reaches here (gfx950's is refused at parse time), and only
+        // an image-per-block one (parseAotInstance).
+        return gfx1250DirectWgradGeometry(p, g, i);
+    case DirectVariant::DIRECT_WGRAD_SMALL_C:
+    case DirectVariant::DIRECT_WGRAD_SMALL_K:
+        return gfx1250SmallCGeometry(p, g, i);
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD:
+        return gfx1250DepthwiseGeometry(p, g, i);
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA:
+        return gfx1250DepthwiseWmmaGeometry(p, g, i);
+    case DirectVariant::DIRECT_WGRAD_WMMA:
+        return gfx1250WmmaGeometry(p, g, i);
+    case DirectVariant::DIRECT_WGRAD_GROUPED_WMMA:
+        return gfx1250GroupedWmmaGeometry(p, g, i);
     case DirectVariant::DIRECT_WGRAD_TILED:
         return tiledGeometry(p, g, i);
     case DirectVariant::DIRECT_WGRAD_DW:
@@ -1510,8 +1994,6 @@ inline std::optional<DirectGeometry>
     case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
         return groupedMfmaGeometry(p, g, i);
     default:
-        // DIRECT_WGRAD (plain): NOT YET IMPLEMENTED -- no packaged instance exists to
-        // validate a port against.
         return std::nullopt;
     }
 }
@@ -1555,13 +2037,14 @@ inline std::optional<std::vector<int32_t>> directWgradKernargs(const Problem& p,
     return out;
 }
 
-/// DwWgradFoldSpec.launch_geometry(channels) (conv_direct_dw_wgrad.py): _FOLD_COLS = 64,
-/// _FOLD_SLICES = 16.
-inline DirectGeometry foldGeometry(int64_t channels, int64_t taps)
+/// DwWgradFoldSpec.launch_geometry(channels) (conv_direct_dw_wgrad.py): ceil(channels * taps
+/// / cols) blocks of slices * cols threads, at @p shape's cols/slices (0: the defaults,
+/// _FOLD_COLS = 64 and _FOLD_SLICES = 16).
+inline DirectGeometry foldGeometry(int64_t channels, int64_t taps, const FoldShape& shape = {})
 {
-    constexpr int64_t FOLD_COLS = 64;
-    constexpr int64_t FOLD_SLICES = 16;
-    return DirectGeometry{{ceilDiv(channels * taps, FOLD_COLS), 1, 1}, FOLD_SLICES * WAVE_SIZE};
+    const auto cols = shape.cols != 0 ? shape.cols : FOLD_COLS;
+    const auto slices = shape.slices != 0 ? shape.slices : FOLD_SLICES;
+    return DirectGeometry{{ceilDiv(channels * taps, cols), 1, 1}, slices * cols};
 }
 
 /// identity_supports_problem's "baked filter geometry (direct conv)" block: a direct
@@ -1694,24 +2177,83 @@ inline bool directAdmits(const Problem& p, const Geometry& g, const DirectInstan
             return false; // "cpg = kpg in (4, 8)" / "C must be a multiple of 8"
         }
         break;
+    // gfx1250: the problem-dependent half of each family's validator (its knob-only rules
+    // ran when the catalog was built, on the instance's own capability probe).
+    case DirectVariant::DIRECT_WGRAD:
+        // is_valid_wgrad_spec (image-per-block, runtime channels): a 16-channel wave tile
+        // per operand; direct_spec_for_problem: no more C waves than channel tiles.
+        if(g.kpg < WMMA_TILE || g.cpg < WMMA_TILE || i.wavesC > ceilDiv(g.cpg, WMMA_TILE))
+        {
+            return false;
+        }
+        break;
+    case DirectVariant::DIRECT_WGRAD_SMALL_C:
+    case DirectVariant::DIRECT_WGRAD_SMALL_K:
+        if(p.groups != 1)
+        {
+            return false; // "small_c needs groups=1"
+        }
+        break;
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD:
+        if(g.cpg != 1 || g.kpg != 1 || i.chanPerLane <= 0 || p.groups % i.chanPerLane != 0)
+        {
+            return false; // "channels must be a multiple of chan_per_lane"
+        }
+        break;
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA:
+    {
+        if(g.cpg != 1 || g.kpg != 1 || p.groups % 8 != 0)
+        {
+            return false; // "channels must be a multiple of 8 (16-byte NHWC reads)"
+        }
+        // The fp32 replicated scratch behind a 32-bit buffer descriptor.
+        const auto scratch
+            = wideProduct({4, std::max<int64_t>(1, i.directWsReplicas), p.groups, p.y, p.x});
+        if(!scratch || *scratch > I32_MAX)
+        {
+            return false;
+        }
+        break;
+    }
+    case DirectVariant::DIRECT_WGRAD_WMMA:
+        if(p.groups != 1 || p.c % 8 != 0 || p.k % 8 != 0)
+        {
+            return false; // "groups == 1 only" / "C and K must be multiples of 8"
+        }
+        break;
+    case DirectVariant::DIRECT_WGRAD_GROUPED_WMMA:
+        if(g.cpg != g.kpg || (g.cpg != 4 && g.cpg != 8) || p.c % WMMA_TILE != 0)
+        {
+            return false; // "cpg = kpg in (4, 8)" / "C must be a multiple of 16"
+        }
+        break;
     default:
         break;
     }
     return true;
 }
 
-/// _tiled_cast_plan: an fp32-dW direct_wgrad_tiled instance adds (or, with oneSplit, stores)
-/// fp32 into a zeroed workspace of dW's element count, laid out as dW (KYXC: groups slabs of
-/// kpg x Y*X*cpg), and HELPER_REDUCE at TILED_CAST_WS_REPLICAS casts it into dW whole.
-inline std::optional<Plan>
-    tiledCastPlan(const Problem& p, const Geometry& g, const DirectGeometry& geometry)
+/// _fp32_dw_plan: a direct instance writing fp32 dW adds (or, with oneSplit, stores) fp32
+/// into a zeroed workspace of @p replicas copies of dW, laid out as rocKE's two-stage scratch
+/// (direct_wgrad_reduce_dims: groups slabs of kpg x Y*X*cpg per replica, or C x Y*X in one
+/// group for the depthwise kernels), and HELPER_REDUCE at that replica count folds them into
+/// dW whole. One replica is gfx950's fp32-dW tiled cast and gfx1250's dense WMMA cast.
+inline std::optional<Plan> fp32DwPlan(const Problem& p,
+                                      const Geometry& g,
+                                      const DirectGeometry& geometry,
+                                      DirectVariant variant,
+                                      int64_t replicas)
 {
-    const auto wgN = boundedProduct({p.y, p.x, g.cpg});
-    if(!wgN)
+    const bool depthwise = isDepthwiseScratchVariant(variant);
+    const auto wgM = depthwise ? p.groups : g.kpg;
+    const auto wgNOpt = depthwise ? boundedProduct({p.y, p.x}) : boundedProduct({p.y, p.x, g.cpg});
+    const auto groups = depthwise ? int64_t{1} : p.groups;
+    if(!wgNOpt)
     {
         return std::nullopt;
     }
-    const auto wsBytesOpt = wgradWorkspaceBytes(p.groups, TILED_CAST_WS_REPLICAS, g.kpg, *wgN);
+    const auto wgN = *wgNOpt;
+    const auto wsBytesOpt = wgradWorkspaceBytes(groups, replicas, wgM, wgN);
     if(!wsBytesOpt)
     {
         return std::nullopt; // "the fp32 dW workspace exceeds the 2^31-byte operand addressing"
@@ -1729,7 +2271,7 @@ inline std::optional<Plan>
     // D_bytes is the WS buffer's size at launch, as for the folded families.
     conv.buffers = {Buffer::DY, Buffer::X, Buffer::WS, Buffer::NONE};
     conv.values = std::move(*kernargs);
-    const auto cast = reduceStep(p, g, g.kpg, *wgN, *wsBytesOpt);
+    const auto cast = reduceStep(p, g, wgM, wgN, groups, *wsBytesOpt);
     if(!cast)
     {
         return std::nullopt;
@@ -1744,17 +2286,27 @@ inline std::optional<Plan>
     return plan;
 }
 
-/// _direct_plan: the direct kernels compile one stride (every family) and, except
-/// DIRECT_WGRAD_TILED (rocKE's own PER_AXIS_PAD_VARIANTS member on this branch), one
-/// padding. Dispatches on isFoldedVariant for the fold helper's two-step construction
-/// (direct_wgrad_fold_knobs: taps = KH*KW, or KH*KW*cpg for the per-channel families).
-inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& instance)
+/// Whether @p variant takes a column padding of its own (rocKE's PER_AXIS_PAD_VARIANTS among
+/// the target's families: direct_wgrad_tiled on gfx950, direct_depthwise_wgrad_wmma on
+/// gfx1250).
+inline bool isPerAxisPadVariant(DirectVariant variant)
+{
+    return variant == DirectVariant::DIRECT_WGRAD_TILED
+           || variant == DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA;
+}
+
+/// _direct_plan: the direct kernels compile one stride (every family) and, except the
+/// PER_AXIS_PAD_VARIANTS members, one padding. Dispatches on isFoldedVariant for the fold
+/// helper's two-step construction (direct_wgrad_fold_knobs: taps = KH*KW, or KH*KW*cpg for
+/// the per-channel families) and on fp32DwReplicas for the workspace + reduce one.
+inline std::optional<Plan>
+    directPlan(const Problem& p, const DirectInstance& instance, const Target& target = GFX950)
 {
     if(p.strideH != p.strideW)
     {
         return std::nullopt; // "the direct kernels compile one stride only"
     }
-    if(p.padH != p.padW && instance.variant != DirectVariant::DIRECT_WGRAD_TILED)
+    if(p.padH != p.padW && !isPerAxisPadVariant(instance.variant))
     {
         return std::nullopt; // "the direct kernels compile one padding only"
     }
@@ -1776,9 +2328,9 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
     {
         return std::nullopt;
     }
-    if(castsFp32Dw(instance))
+    if(const auto replicas = fp32DwReplicas(instance, target); replicas > 0)
     {
-        return tiledCastPlan(p, *g, *geometry);
+        return fp32DwPlan(p, *g, *geometry, instance.variant, replicas);
     }
     if(!isFoldedVariant(instance.variant))
     {
@@ -1798,7 +2350,7 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
         plan.launched = p;
         plan.geometry = *g;
         plan.steps = {step};
-        // The one unfolded variant served here is dw16 direct_wgrad_tiled, which
+        // The one unfolded variant served here is gfx950's dw16 direct_wgrad_tiled, which
         // stores dW whole (a plain store, not an atomic add -- DirectWgradTiledSpec.dw16/
         // one_split), so it needs no pre-zeroing, exactly like the folded families' own fold
         // step below.
@@ -1819,7 +2371,7 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
         return std::nullopt;
     }
     const auto workspaceBytes = *workspaceBytesOpt;
-    const auto foldGeom = foldGeometry(geometry->foldChannels, taps);
+    const auto foldGeom = foldGeometry(geometry->foldChannels, taps, foldShape(instance.variant));
     if(!gridFits(foldGeom.grid, foldGeom.block, I32_MAX) || !fitsI32(geometry->nPartitions)
        || !fitsI32(geometry->foldChannels))
     {
@@ -1848,7 +2400,7 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
     fold.grid = foldGeom.grid;
     fold.block = foldGeom.block;
     fold.buffers = {Buffer::WS, Buffer::NONE, Buffer::DW, Buffer::NONE};
-    // Gfx950ConvWgradStep.values: tuple(zip(DW_WGRAD_FOLD_ARGS, (n_partitions, channels))) --
+    // ConvWgradAotStep.values: tuple(zip(DW_WGRAD_FOLD_ARGS, (n_partitions, channels))) --
     // DW_WGRAD_FOLD_ARGS = ("parts", "channels"), the only two trailing i32 kernargs this
     // step's wire format carries (no implicit A_bytes/D_bytes; that convention belongs to the
     // dispatcher's ConvLaunchPlan.values(), not this adapter's serialize()/digest()).
@@ -1871,11 +2423,11 @@ inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& ins
 {
     if(instance.implicit)
     {
-        return implicitPlan(p, *instance.implicit);
+        return implicitPlan(p, *instance.implicit, instance.target, instance.dtype);
     }
     if(instance.direct)
     {
-        return directPlan(p, *instance.direct);
+        return directPlan(p, *instance.direct, instance.target);
     }
     return std::nullopt;
 }
@@ -2143,7 +2695,67 @@ inline std::optional<DirectVariant> parseDirectVariant(std::string_view name)
     {
         return DirectVariant::HELPER_REDUCE;
     }
+    if(name == "direct_wgrad_wmma")
+    {
+        return DirectVariant::DIRECT_WGRAD_WMMA;
+    }
+    if(name == "direct_wgrad_grouped_wmma")
+    {
+        return DirectVariant::DIRECT_WGRAD_GROUPED_WMMA;
+    }
+    if(name == "direct_wgrad_small_c")
+    {
+        return DirectVariant::DIRECT_WGRAD_SMALL_C;
+    }
+    if(name == "direct_wgrad_small_k")
+    {
+        return DirectVariant::DIRECT_WGRAD_SMALL_K;
+    }
+    if(name == "direct_depthwise_wgrad")
+    {
+        return DirectVariant::DIRECT_DEPTHWISE_WGRAD;
+    }
+    if(name == "direct_depthwise_wgrad_wmma")
+    {
+        return DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA;
+    }
     return std::nullopt;
+}
+
+/// Whether @p target's engine packages the direct family @p variant (the adapter's
+/// TARGETS[arch].direct_variants; gfx950's plain direct_wgrad is listed there but refused).
+inline bool targetHasDirectVariant(const Target& target, DirectVariant variant)
+{
+    if(target.arch == GFX950.arch)
+    {
+        switch(variant)
+        {
+        case DirectVariant::DIRECT_WGRAD:
+        case DirectVariant::DIRECT_WGRAD_TILED:
+        case DirectVariant::DIRECT_WGRAD_DW:
+        case DirectVariant::DIRECT_WGRAD_DW_COLS:
+        case DirectVariant::DIRECT_WGRAD_DW_MFMA:
+        case DirectVariant::DIRECT_WGRAD_GATHER:
+        case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
+            return true;
+        default:
+            return false;
+        }
+    }
+    switch(variant)
+    {
+    case DirectVariant::DIRECT_WGRAD:
+    case DirectVariant::DIRECT_WGRAD_DW_COLS:
+    case DirectVariant::DIRECT_WGRAD_WMMA:
+    case DirectVariant::DIRECT_WGRAD_GROUPED_WMMA:
+    case DirectVariant::DIRECT_WGRAD_SMALL_C:
+    case DirectVariant::DIRECT_WGRAD_SMALL_K:
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD:
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA:
+        return true;
+    default:
+        return false;
+    }
 }
 
 inline bool isHelperVariant(DirectVariant variant)
@@ -2183,7 +2795,7 @@ inline constexpr std::array<std::string_view, 10> DIRECT_CAPABILITY_FIELDS{"filt
                                                                            "kpg"};
 
 /// _KNOB_DEFAULTS: every direct and helper knob field, each defaulting to 0. An implicit-GEMM
-/// instance leaves all of them at 0 (_FAMILY_DEFAULTS), a direct or helper one every knob its
+/// instance leaves all of them at 0 (_family_defaults), a direct or helper one every knob its
 /// variant does not read (directVariantReadsKnob).
 inline constexpr std::array<std::string_view, 33> DIRECT_KNOB_FIELDS{
     "ho_per_block", "mfma_k",     "waves_c",           "waves_k",       "waves_q",
@@ -2194,12 +2806,113 @@ inline constexpr std::array<std::string_view, 33> DIRECT_KNOB_FIELDS{
     "threads",      "q_tiles",    "rows_per_chunk",    "swz",           "gather_grouped",
     "wave_q4",      "taps",       "reduce_ws_replicas"};
 
-/// Whether @p variant reads the knob @p field (AOT_WGRAD_DIRECT_KNOBS[variant]).
-inline bool directVariantReadsKnob(DirectVariant variant, std::string_view field)
+/// The knob fields gfx1250's KMD holds after DIRECT_KNOB_FIELDS (the adapter's
+/// _GFX1250_KNOB_DEFAULTS past gfx950's), each defaulting to 0.
+inline constexpr std::array<std::string_view, 30> GFX1250_DIRECT_KNOB_FIELDS{"image_per_block",
+                                                                             "lds_epilogue",
+                                                                             "row_blocks",
+                                                                             "rows_per_sync",
+                                                                             "tdm_stages",
+                                                                             "wave_tiles_c",
+                                                                             "wave_tiles_k",
+                                                                             "direct_ws_replicas",
+                                                                             "lds_row_pad",
+                                                                             "rows",
+                                                                             "sched",
+                                                                             "stages",
+                                                                             "tdm",
+                                                                             "tiles_c",
+                                                                             "tiles_k",
+                                                                             "xcd",
+                                                                             "q_steps",
+                                                                             "sub_steps",
+                                                                             "uniform_wave",
+                                                                             "vec_x",
+                                                                             "carry",
+                                                                             "chan_per_lane",
+                                                                             "r_split",
+                                                                             "rows_per_wave",
+                                                                             "waves",
+                                                                             "wo_chunk",
+                                                                             "tile_q",
+                                                                             "fold_cols",
+                                                                             "fold_slices",
+                                                                             "fold_unroll"};
+
+/// Whether @p variant of @p target's engine reads the knob @p field (the spec class's
+/// DIRECT_KNOBS[variant]: AOT_WGRAD_DIRECT_KNOBS on gfx950, GFX1250_WGRAD_DIRECT_KNOBS on
+/// gfx1250).
+inline bool directVariantReadsKnob(DirectVariant variant,
+                                   std::string_view field,
+                                   const Target& target = GFX950)
 {
     const auto in = [field](std::initializer_list<std::string_view> names) {
         return std::find(names.begin(), names.end(), field) != names.end();
     };
+    if(target.arch == GFX1250.arch)
+    {
+        switch(variant)
+        {
+        case DirectVariant::DIRECT_WGRAD:
+            return in({"image_per_block",
+                       "lds_epilogue",
+                       "mfma_k",
+                       "row_blocks",
+                       "rows_per_sync",
+                       "tdm_stages",
+                       "wave_tiles_c",
+                       "wave_tiles_k",
+                       "waves_c",
+                       "waves_k",
+                       "direct_ws_replicas"});
+        case DirectVariant::DIRECT_WGRAD_DW_COLS:
+            return in({"channels", "strip", "target_blocks", "threads"});
+        case DirectVariant::DIRECT_WGRAD_WMMA:
+            return in({"lds_row_pad",
+                       "prefetch",
+                       "rows",
+                       "sched",
+                       "stages",
+                       "target_blocks",
+                       "tdm",
+                       "tiles_c",
+                       "tiles_k",
+                       "waves_c",
+                       "waves_k",
+                       "xcd"});
+        case DirectVariant::DIRECT_WGRAD_GROUPED_WMMA:
+            return in({"q_steps", "rows_per_chunk", "stages", "target_blocks", "waves_c"});
+        case DirectVariant::DIRECT_WGRAD_SMALL_C:
+        case DirectVariant::DIRECT_WGRAD_SMALL_K:
+            return in({"row_blocks",
+                       "sub_steps",
+                       "uniform_wave",
+                       "vec_x",
+                       "wave_tiles_c",
+                       "wave_tiles_k",
+                       "waves_c",
+                       "waves_k",
+                       "direct_ws_replicas"});
+        case DirectVariant::DIRECT_DEPTHWISE_WGRAD:
+            return in({"carry",
+                       "chan_per_lane",
+                       "prefetch",
+                       "r_split",
+                       "rows_per_wave",
+                       "waves",
+                       "wo_chunk",
+                       "direct_ws_replicas"});
+        case DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA:
+            return in(
+                {"prefetch", "rows", "target_blocks", "tile_q", "waves", "direct_ws_replicas"});
+        case DirectVariant::HELPER_FOLD:
+            return in({"taps", "fold_cols", "fold_slices", "fold_unroll"});
+        case DirectVariant::HELPER_REDUCE:
+            return in({"reduce_ws_replicas"});
+        default:
+            return false;
+        }
+    }
     switch(variant)
     {
     case DirectVariant::DIRECT_WGRAD:
@@ -2253,20 +2966,31 @@ inline bool directVariantReadsKnob(DirectVariant variant, std::string_view field
     }
 }
 
-/// Whether every knob field @p variant does not read is at its default, 0 (_direct_error /
-/// _FAMILY_DEFAULTS): a KDP that states a stray knob describes a kernel the adapter refuses.
+/// Whether every knob field of @p target's KMD that @p variant does not read is at its
+/// default, 0 (_direct_error / _family_defaults): a KDP that states a stray knob describes a
+/// kernel the adapter refuses. gfx950's KMD has no gfx1250 knob field (an absent field reads
+/// as nullopt, not 0, so it is checked only on gfx1250).
 template <typename Metadata>
-bool unusedKnobsAtDefault(const Metadata& metadata, DirectVariant variant)
+bool unusedKnobsAtDefault(const Metadata& metadata,
+                          DirectVariant variant,
+                          const Target& target = GFX950)
 {
-    return std::all_of(DIRECT_KNOB_FIELDS.begin(), DIRECT_KNOB_FIELDS.end(), [&](auto field) {
-        return directVariantReadsKnob(variant, field)
+    const auto atDefault = [&](auto field) {
+        return directVariantReadsKnob(variant, field, target)
                || metadata.intField(field) == std::optional<int64_t>(0);
-    });
+    };
+    if(!std::all_of(DIRECT_KNOB_FIELDS.begin(), DIRECT_KNOB_FIELDS.end(), atDefault))
+    {
+        return false;
+    }
+    return target.arch != GFX1250.arch
+           || std::all_of(
+               GFX1250_DIRECT_KNOB_FIELDS.begin(), GFX1250_DIRECT_KNOB_FIELDS.end(), atDefault);
 }
 
 /// The instance a kernel's metadata describes, when it is a complete instance of one
 /// family with a reviewed launch contract (mirrors
-/// builders.common.convolution_backward_filter.supports_gfx950_conv_wgrad_aot's field-level
+/// builders.common.convolution_backward_filter.supports_conv_wgrad_aot's field-level
 /// checks, not its rocKE-side spec validators -- those ran once, at catalog-build time).
 /// @p metadata answers intField(name) -> std::optional<int64_t> and stringField(name) ->
 /// const std::string*. A missing or malformed field refuses the kernel: every integer the
@@ -2274,13 +2998,14 @@ bool unusedKnobsAtDefault(const Metadata& metadata, DirectVariant variant)
 /// instance must leave each implicit-GEMM field at its placeholder, and a helper must record
 /// every capability field as 0, as the adapter requires; every knob field a variant does not
 /// read (all of them on an implicit-GEMM instance, with its capability fields) must sit at its
-/// default, 0 (_FAMILY_DEFAULTS, _direct_error). A single-stage split-K instance must name the
-/// cshuffle epilogue. async_dma must be 0 on an implicit-GEMM instance too: NOT YET
-/// IMPLEMENTED -- this engine's plan does not model the asynchronous global -> LDS path (the
-/// shipped catalog has none), so it fails closed rather than serve one, and the adapter
-/// refuses it as well.
+/// default, 0 (_family_defaults, _direct_error). On gfx950 a single-stage split-K instance
+/// must name the cshuffle epilogue and async_dma must be 0: NOT YET IMPLEMENTED -- the gfx950
+/// plan does not model the asynchronous global -> LDS path, so it fails closed rather than
+/// serve one, and the adapter refuses it as well. On gfx1250 async_dma may be 1, with the
+/// chunk widths its identity records. @p target is the engine whose pack the kernel came from: its wave
+/// size, its direct families and its knob fields (supports_conv_wgrad_aot of its spec class).
 template <typename Metadata>
-std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
+std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Target& target = GFX950)
 {
     const auto* dtype = metadata.stringField("dtype");
     if(dtype == nullptr || (*dtype != "fp16" && *dtype != "bf16"))
@@ -2288,7 +3013,7 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         return std::nullopt;
     }
     if(!metadata.stringField("layout") || *metadata.stringField("layout") != "NHWC"
-       || metadata.intField("wave_size") != std::optional<int64_t>(WAVE_SIZE))
+       || metadata.intField("wave_size") != std::optional<int64_t>(target.waveSize))
     {
         return std::nullopt;
     }
@@ -2304,7 +3029,9 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
     AotInstance out{};
     out.family = *family;
     out.dtype = *dtype;
-    out.waveSize = WAVE_SIZE;
+    out.target = target;
+    out.waveSize = target.waveSize;
+    const bool gfx950 = target.arch == GFX950.arch;
 
     if(*family == KernelFamily::IMPLICIT_GEMM)
     {
@@ -2371,11 +3098,28 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
                 return std::nullopt;
             }
         }
-        if(metadata.intField("async_dma") != std::optional<int64_t>(0))
+        // async_dma: gfx1250 only (target.arch), with the chunk widths its identity records;
+        // NOT YET IMPLEMENTED on gfx950, whose plan does not model the async loader.
+        const auto asyncDma = metadata.intField("async_dma");
+        if(!asyncDma || (*asyncDma != 0 && *asyncDma != 1) || (gfx950 && *asyncDma != 0))
         {
             return std::nullopt;
         }
-        // _FAMILY_DEFAULTS: an implicit-GEMM instance records no direct capability and no
+        if(!gfx950)
+        {
+            const auto chunkA = metadata.intField("async_chunk_a");
+            const auto chunkB = metadata.intField("async_chunk_b");
+            if(!chunkA || !chunkB || *chunkA < 0 || *chunkA > I32_MAX || *chunkB < 0
+               || *chunkB > I32_MAX || (*chunkA > 0) != (*asyncDma == 1)
+               || (*chunkB > 0) != (*asyncDma == 1))
+            {
+                return std::nullopt; // a chunk width exactly when async_dma is set
+            }
+            instance.asyncDma = *asyncDma == 1;
+            instance.asyncChunkA = *chunkA;
+            instance.asyncChunkB = *chunkB;
+        }
+        // _family_defaults: an implicit-GEMM instance records no direct capability and no
         // direct or helper knob (NONE reads none, so every knob must be 0).
         for(const auto field : DIRECT_CAPABILITY_FIELDS)
         {
@@ -2384,7 +3128,7 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
                 return std::nullopt;
             }
         }
-        if(!unusedKnobsAtDefault(metadata, DirectVariant::NONE))
+        if(!unusedKnobsAtDefault(metadata, DirectVariant::NONE, target))
         {
             return std::nullopt;
         }
@@ -2407,7 +3151,8 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         instance.tileK = *tileK;
         instance.warpM = *warpM;
         instance.warpN = *warpN;
-        instance.waveSize = WAVE_SIZE;
+        instance.waveSize = target.waveSize;
+        instance.cshuffle = *epilogue == "cshuffle";
         instance.groupMerge = *groupMerge;
         instance.wsReplicas = *wsReplicas;
         instance.splitK = *splitK;
@@ -2418,7 +3163,7 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         instance.grouped = *grouped == 1;
         // A block holds at most MAX_BLOCK_THREADS threads (is_valid_wgrad_spec): refused here
         // so the plan's int64 products below never see two knobs near INT32_MAX.
-        if(const auto threads = wideProduct({instance.warpM, instance.warpN, WAVE_SIZE});
+        if(const auto threads = wideProduct({instance.warpM, instance.warpN, target.waveSize});
            !threads || *threads > MAX_BLOCK_THREADS)
         {
             return std::nullopt;
@@ -2429,11 +3174,12 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         {
             return std::nullopt; // "two_stage=1 requires split_k != 1"
         }
-        if(!instance.twoStage && instance.splitK > 1 && instance.vectorSizeC == 0)
+        if(gfx950 && !instance.twoStage && instance.splitK > 1 && instance.vectorSizeC == 0)
         {
             // supports_gfx950_conv_wgrad_aot: a single-stage split-K instance must state
             // vector_size_c (rocKE would re-derive it; implicitAdmits has no such fallback,
-            // so the instance would be a dead candidate for every problem).
+            // so the instance would be a dead candidate for every problem). The wave32 WMMA
+            // epilogues never read it here (implicitAdmits checks the even row only).
             return std::nullopt;
         }
         if(!instance.twoStage && instance.splitK == -1)
@@ -2453,10 +3199,11 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         {
             return std::nullopt;
         }
-        if(usesPacked16BitAtomic(instance) && *epilogue != "cshuffle")
+        if(gfx950 && usesPacked16BitAtomic(instance) && *epilogue != "cshuffle")
         {
             // supports_gfx950_conv_wgrad_aot: the packed 16-bit atomic is emitted by the
-            // cshuffle epilogue only (rocKE resolves such an instance to degree 1).
+            // MFMA cshuffle epilogue only (rocKE resolves such an instance to degree 1); the
+            // WMMA default epilogue forms its pairs itself.
             return std::nullopt;
         }
         // atomic_16bit_split_k is matcher-only (the opt-out's knob): a KDP that misstates it
@@ -2486,6 +3233,13 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         {
             return std::nullopt;
         }
+    }
+    // gfx1250's implicit-only async chunk widths sit at 0 on a direct or helper kernel.
+    if(!gfx950
+       && (metadata.intField("async_chunk_a") != std::optional<int64_t>(0)
+           || metadata.intField("async_chunk_b") != std::optional<int64_t>(0)))
+    {
+        return std::nullopt;
     }
     DirectInstance instance{};
     instance.variant = *variant;
@@ -2538,13 +3292,21 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
                 return std::nullopt;
             }
         }
-        if(!unusedKnobsAtDefault(metadata, *variant))
+        if(!unusedKnobsAtDefault(metadata, *variant, target))
         {
             return std::nullopt;
         }
         if(*variant == DirectVariant::HELPER_FOLD)
         {
             if(!readInt("taps", instance.taps) || instance.taps <= 0)
+            {
+                return std::nullopt;
+            }
+            // gfx1250's fold states its block shape where it leaves the default (0).
+            if(!gfx950
+               && (!readInt("fold_cols", instance.foldCols)
+                   || !readInt("fold_slices", instance.foldSlices)
+                   || !readInt("fold_unroll", instance.foldUnroll)))
             {
                 return std::nullopt;
             }
@@ -2560,7 +3322,8 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         out.direct = instance;
         return out;
     }
-    if(!unusedKnobsAtDefault(metadata, *variant))
+    if(!targetHasDirectVariant(target, *variant)
+       || !unusedKnobsAtDefault(metadata, *variant, target))
     {
         return std::nullopt;
     }
@@ -2579,20 +3342,24 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
     {
         return std::nullopt;
     }
-    // _direct_error's capability rules. Plain direct_wgrad is NOT YET IMPLEMENTED (no
-    // cast-through-workspace plan; see directGeometry) and is refused here as in Python.
-    // Only direct_wgrad_tiled (rocKE's PER_AXIS_PAD_VARIANTS member) takes a non-square
-    // filter or per-axis padding; every family compiles one stride.
-    const bool perAxis = *variant == DirectVariant::DIRECT_WGRAD_TILED;
-    if(*variant == DirectVariant::DIRECT_WGRAD || (instance.filterH != instance.filterW && !perAxis)
-       || instance.strideH != instance.strideW || (instance.padH != instance.padW && !perAxis))
+    // _direct_error's capability rules. gfx950's plain direct_wgrad is NOT YET IMPLEMENTED
+    // (no cast-through-workspace plan there) and is refused here as in Python. Only rocKE's
+    // PER_AXIS_PAD_VARIANTS members (direct_wgrad_tiled on gfx950,
+    // direct_depthwise_wgrad_wmma on gfx1250) take a non-square filter or per-axis padding;
+    // every family compiles one stride.
+    const bool perAxis = isPerAxisPadVariant(*variant);
+    if((gfx950 && *variant == DirectVariant::DIRECT_WGRAD)
+       || (instance.filterH != instance.filterW && !perAxis) || instance.strideH != instance.strideW
+       || (instance.padH != instance.padW && !perAxis))
     {
         return std::nullopt;
     }
-    // cpg/kpg 0 is rocKE's "runtime channel count": tiled takes both as kernargs, gather bakes
-    // cpg and takes kpg at runtime, every other family bakes both.
+    // cpg/kpg 0 is rocKE's "runtime channel count": the runtime-channel families (tiled on
+    // gfx950; direct_wgrad and direct_wgrad_wmma on gfx1250) take both as kernargs, gather
+    // bakes cpg and takes kpg at runtime, every other family bakes both.
     bool channelsOk = instance.cpg != 0 && instance.kpg != 0;
-    if(perAxis)
+    if(*variant == DirectVariant::DIRECT_WGRAD_TILED || *variant == DirectVariant::DIRECT_WGRAD
+       || *variant == DirectVariant::DIRECT_WGRAD_WMMA)
     {
         channelsOk = instance.cpg == 0 && instance.kpg == 0;
     }
@@ -2658,9 +3425,59 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
              && readInt("wave_q4", instance.waveQ4) && readInt("waves_q", instance.wavesQ);
         break;
     case DirectVariant::DIRECT_WGRAD:
-        ok = readInt("ho_per_block", instance.hoPerBlock) && readInt("mfma_k", instance.mfmaK)
+        // gfx1250's image-per-block kernel (gfx950's plain one is refused above). Only the
+        // image-per-block form is ported (its grid is the row blocks x images; the
+        // row-streaming form's depends on the problem height), and every catalog row is one.
+        ok = readBool("image_per_block", instance.imagePerBlock) && instance.imagePerBlock
+             && readBool("lds_epilogue", instance.ldsEpilogue) && readInt("mfma_k", instance.mfmaK)
+             && readInt("row_blocks", instance.rowBlocks)
+             && readInt("rows_per_sync", instance.rowsPerSync)
+             && readInt("tdm_stages", instance.tdmStages)
+             && readInt("wave_tiles_c", instance.waveTilesC)
+             && readInt("wave_tiles_k", instance.waveTilesK) && readInt("waves_c", instance.wavesC)
+             && readInt("waves_k", instance.wavesK)
+             && readInt("direct_ws_replicas", instance.directWsReplicas)
+             && instance.directWsReplicas >= 1;
+        break;
+    case DirectVariant::DIRECT_WGRAD_SMALL_C:
+    case DirectVariant::DIRECT_WGRAD_SMALL_K:
+        ok = readInt("row_blocks", instance.rowBlocks) && readInt("sub_steps", instance.subSteps)
+             && readBool("uniform_wave", instance.uniformWave) && readInt("vec_x", instance.vecX)
+             && readInt("wave_tiles_c", instance.waveTilesC)
+             && readInt("wave_tiles_k", instance.waveTilesK) && readInt("waves_c", instance.wavesC)
+             && readInt("waves_k", instance.wavesK)
+             && readInt("direct_ws_replicas", instance.directWsReplicas)
+             && instance.directWsReplicas >= 1;
+        break;
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD:
+        ok = readBool("carry", instance.carry) && readInt("chan_per_lane", instance.chanPerLane)
+             && readInt("prefetch", instance.prefetch) && readInt("r_split", instance.rSplit)
+             && readInt("rows_per_wave", instance.rowsPerWave) && readInt("waves", instance.waves)
+             && readInt("wo_chunk", instance.woChunk)
+             && readInt("direct_ws_replicas", instance.directWsReplicas)
+             && instance.directWsReplicas >= 1;
+        break;
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA:
+        ok = readInt("prefetch", instance.prefetch) && readInt("rows", instance.rows)
+             && readInt("target_blocks", instance.targetBlocks) && readInt("tile_q", instance.tileQ)
+             && readInt("waves", instance.waves)
+             && readInt("direct_ws_replicas", instance.directWsReplicas)
+             && instance.directWsReplicas >= 1;
+        break;
+    case DirectVariant::DIRECT_WGRAD_WMMA:
+        ok = readInt("lds_row_pad", instance.ldsRowPad) && readInt("prefetch", instance.prefetch)
+             && readInt("rows", instance.rows) && readBool("sched", instance.sched)
+             && readInt("stages", instance.stages)
+             && readInt("target_blocks", instance.targetBlocks) && readBool("tdm", instance.tdm)
+             && readInt("tiles_c", instance.tilesC) && readInt("tiles_k", instance.tilesK)
              && readInt("waves_c", instance.wavesC) && readInt("waves_k", instance.wavesK)
-             && readInt("waves_q", instance.wavesQ);
+             && readInt("xcd", instance.xcd);
+        break;
+    case DirectVariant::DIRECT_WGRAD_GROUPED_WMMA:
+        ok = readInt("q_steps", instance.qSteps) && readInt("rows_per_chunk", instance.rowsPerChunk)
+             && readInt("stages", instance.stages)
+             && readInt("target_blocks", instance.targetBlocks)
+             && readInt("waves_c", instance.wavesC);
         break;
     default:
         ok = false;
@@ -2677,12 +3494,41 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         const auto threads = wideProduct(factors);
         return threads && *threads <= MAX_BLOCK_THREADS;
     };
+    const auto wave = target.waveSize;
     if((*variant == DirectVariant::DIRECT_WGRAD_TILED
-        && !threadsOf({instance.wavesK, instance.wavesC, instance.qGroups, WAVE_SIZE}))
+        && !threadsOf({instance.wavesK, instance.wavesC, instance.qGroups, wave}))
        || (*variant == DirectVariant::DIRECT_WGRAD_DW
            && !threadsOf({instance.lanesC, instance.lanesW})))
     {
         return std::nullopt;
+    }
+    // gfx1250's blocks: the same refusal of knob products past a block's thread cap.
+    switch(*variant)
+    {
+    case DirectVariant::DIRECT_WGRAD:
+    case DirectVariant::DIRECT_WGRAD_SMALL_C:
+    case DirectVariant::DIRECT_WGRAD_SMALL_K:
+    case DirectVariant::DIRECT_WGRAD_WMMA:
+        if(!threadsOf({instance.wavesK, instance.wavesC, wave}))
+        {
+            return std::nullopt;
+        }
+        break;
+    case DirectVariant::DIRECT_WGRAD_GROUPED_WMMA:
+        if(!threadsOf({instance.wavesC, wave}))
+        {
+            return std::nullopt;
+        }
+        break;
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD:
+    case DirectVariant::DIRECT_DEPTHWISE_WGRAD_WMMA:
+        if(!threadsOf({instance.waves, wave}))
+        {
+            return std::nullopt;
+        }
+        break;
+    default:
+        break;
     }
     out.direct = instance;
     return out;

@@ -23,13 +23,14 @@ under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
 | `rocKE/gfx1250_conv_dgrad_aot/` | `hipkernel:Gfx1250ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
 | `rocKE/gfx942_conv_dgrad_aot/` | `hipkernel:Gfx942ConvDgradAot` | `packs/ConvDgradAotNative.cpp` (shared with gfx950) |
 | `rocKE/gfx942_conv_wgrad_aot/` | `hipkernel:Gfx942ConvWgradAot` | `packs/Gfx942ConvWgradNative.cpp` |
-| `rocKE/gfx950_conv_wgrad_aot/` | `hipkernel:Gfx950ConvWgradAot` | `packs/ConvWgradAotNative.cpp` |
+| `rocKE/gfx950_conv_wgrad_aot/` | `hipkernel:Gfx950ConvWgradAot` | `packs/ConvWgradAotNative.cpp` (shared with gfx1250) |
+| `rocKE/gfx1250_conv_wgrad_aot/` | `hipkernel:Gfx1250ConvWgradAot` | `packs/ConvWgradAotNative.cpp` (shared with gfx950) |
 | `rocKE/attention_general_bwd/` | `hipkernel:AttentionGeneralBwd` | `packs/AttentionGeneralBwdNative.cpp` |
 
 The `gfx950_attention_dense`, `gfx950_attention_unified_2d`, `gfx950_attention_unified_3d`,
 `gfx942_attention_unified_2d`, `gfx942_attention_unified_3d`, `gfx942_attention_dense`,
 `gfx950_conv_fwd_aot`, `gfx942_conv_fwd_aot`, `gfx1250_conv_fwd_aot`, `gfx950_conv_dgrad_aot`,
-`gfx1250_conv_dgrad_aot`, `gfx942_conv_dgrad_aot` and `gfx942_conv_wgrad_aot` KDPs are stored in
+`gfx1250_conv_dgrad_aot`, `gfx942_conv_dgrad_aot`, `gfx942_conv_wgrad_aot` and `gfx1250_conv_wgrad_aot` KDPs are stored in
 DVC (see [Large rocKE files live in DVC](#large-rocke-files-live-in-dvc) below) and declare
 gfx950, gfx942 or gfx1250 only; `gfx1151_wmma_attention` and `gfx1151_wmma_attention_decode`
 KDPs are in git and declare the gfx11 and gfx12 RDNA targets. Every conv dgrad bundle also
@@ -70,6 +71,12 @@ drops the single-stage split-K instances (the packed 16-bit atomic into dW) and 
 two-stage ones. `direct_wgrad_dw_cols` is held back from the KDPs until a ranker trained on a shape it
 serves codes it (rocKE's `PROVIDER_HELD_DIRECT_VARIANTS`; rocKE's own dispatcher still
 serves it).
+
+`rocKE/gfx1250_conv_wgrad_aot/` packs rocKE's gfx1250 wgrad catalog
+(`rocke/library/dispatch/grouped_convolution_instances/gfx1250_wgrad.json`) with the same tools
+(`--arch gfx1250`), one KDP per dtype in DVC (`artifacts.dvc`), and ships a trained
+`sort_kernel_catalog` ranker in `heuristics/` (`heuristics.dvc`); see
+`docs/gfx1250_conv_wgrad/aot_instances.md`.
 
 The two gfx1151 engines declare engine knobs in their UEDs (set in the IngestorGenerator
 configs, not by hand): the prefill bundle `rocKE/gfx1151_wmma_attention/` declares
@@ -183,7 +190,7 @@ One pointer per bundle keeps the pointer count and the pull small, and the whole
 updates atomically. Files are stored uncompressed, one blob each. `gfx950_attention_dense`,
 `gfx942_attention_unified_3d` and the conv AOT bundles `gfx950_conv_fwd_aot`,
 `gfx942_conv_fwd_aot`, `gfx950_conv_dgrad_aot`, `gfx942_conv_dgrad_aot`,
-`gfx1250_conv_dgrad_aot` and `gfx942_conv_wgrad_aot` (each with `heuristics.dvc`, its trained
+`gfx1250_conv_dgrad_aot`, `gfx942_conv_wgrad_aot` and `gfx1250_conv_wgrad_aot` (each with `heuristics.dvc`, its trained
 `sort_kernel_catalog` ranker) use this layout. A single large file with its own
 `<name>.kdp.json.dvc` pointer is also
 accepted.

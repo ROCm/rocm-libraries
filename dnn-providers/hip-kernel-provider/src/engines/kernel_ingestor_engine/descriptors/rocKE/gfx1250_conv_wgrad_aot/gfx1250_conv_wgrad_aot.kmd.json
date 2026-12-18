@@ -1,0 +1,513 @@
+{
+  "version": "1.0",
+  "id": "eee0e1ad-b101-404a-b4bf-05c8270db49d",
+  "name": "Gfx1250ConvWgradAot variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "tile_m",
+      "type": "int"
+    },
+    {
+      "name": "tile_n",
+      "type": "int"
+    },
+    {
+      "name": "tile_k",
+      "type": "int"
+    },
+    {
+      "name": "warp_m",
+      "type": "int"
+    },
+    {
+      "name": "warp_n",
+      "type": "int"
+    },
+    {
+      "name": "warp_tile_m",
+      "type": "int"
+    },
+    {
+      "name": "warp_tile_n",
+      "type": "int"
+    },
+    {
+      "name": "warp_tile_k",
+      "type": "int"
+    },
+    {
+      "name": "wave_size",
+      "type": "int"
+    },
+    {
+      "name": "pipeline",
+      "type": "string"
+    },
+    {
+      "name": "epilogue",
+      "type": "string"
+    },
+    {
+      "name": "vector_size_a",
+      "type": "int"
+    },
+    {
+      "name": "vector_size_b",
+      "type": "int"
+    },
+    {
+      "name": "vector_size_c",
+      "type": "int"
+    },
+    {
+      "name": "lds_k_outer",
+      "type": "int"
+    },
+    {
+      "name": "grouped",
+      "type": "int"
+    },
+    {
+      "name": "instance_id",
+      "type": "string"
+    },
+    {
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "name": "async_dma",
+      "type": "int"
+    },
+    {
+      "name": "unroll_k",
+      "type": "int"
+    },
+    {
+      "name": "lds_k_pad",
+      "type": "int"
+    },
+    {
+      "name": "lds_layout",
+      "type": "string"
+    },
+    {
+      "name": "group_merge",
+      "type": "int"
+    },
+    {
+      "name": "ws_replicas",
+      "type": "int"
+    },
+    {
+      "name": "prefetch_addr",
+      "type": "int"
+    },
+    {
+      "name": "prefetch_global_regs",
+      "type": "int"
+    },
+    {
+      "name": "split_k",
+      "type": "int"
+    },
+    {
+      "name": "two_stage",
+      "type": "int"
+    },
+    {
+      "name": "kernel_family",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "direct_variant",
+      "type": "string",
+      "default_value": "none"
+    },
+    {
+      "name": "filter_h",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "filter_w",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "stride_h",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "stride_w",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "pad_h",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "pad_w",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dilation_h",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dilation_w",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "cpg",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "kpg",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "ho_per_block",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "mfma_k",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "waves_c",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "waves_k",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "waves_q",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "prefetch",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "row_unroll",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "rows_per_seg",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "target_blocks",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "unfold_n",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "wave_c16",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "wave_k16",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "pingpong",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "pp_tight",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "q_groups",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "row_tail",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "gpack",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "one_split",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dw16",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "lanes_c",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "lanes_w",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "lane_ch",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "xcd_pair",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "channels",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "strip",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "threads",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "q_tiles",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "rows_per_chunk",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "swz",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "gather_grouped",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "wave_q4",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "taps",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "reduce_ws_replicas",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "image_per_block",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "lds_epilogue",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "row_blocks",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "rows_per_sync",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "tdm_stages",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "wave_tiles_c",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "wave_tiles_k",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "direct_ws_replicas",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "lds_row_pad",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "rows",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "sched",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "stages",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "tdm",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "tiles_c",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "tiles_k",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "xcd",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "q_steps",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "sub_steps",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "uniform_wave",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "vec_x",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "carry",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "chan_per_lane",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "r_split",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "rows_per_wave",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "waves",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "wo_chunk",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "tile_q",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "fold_cols",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "fold_slices",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "fold_unroll",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "async_chunk_a",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "async_chunk_b",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "atomic_16bit_split_k",
+      "type": "int",
+      "default_value": 0
+    }
+  ]
+}

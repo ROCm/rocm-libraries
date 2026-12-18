@@ -394,7 +394,7 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
                                       {"prefetch_global_regs", int64_t{-1}},
                                       {"unroll_k", int64_t{2}},
                                       {"async_dma", int64_t{1}},
-                                      // _FAMILY_DEFAULTS: no direct capability or knob.
+                                      // _family_defaults: no direct capability or knob.
                                       {"filter_h", int64_t{3}},
                                       {"cpg", int64_t{8}},
                                       {"dw16", int64_t{1}},
@@ -620,7 +620,7 @@ TEST(TestGfx950ConvWgradGeometry, PerChannelFoldHelpersSumFilterTapsTimesChannel
         instance.direct->variant = variant;
         instance.direct->filterH = problem.y;
         instance.direct->filterW = problem.x;
-        return wgrad::helperExtras(problem, instance).first;
+        return wgrad::helperExtras(problem, instance).taps;
     };
     EXPECT_EQ(taps(wgrad::DirectVariant::DIRECT_WGRAD_GATHER), 3 * 5 * 8);
     EXPECT_EQ(taps(wgrad::DirectVariant::DIRECT_WGRAD_GROUPED_MFMA), 3 * 5 * 8);
@@ -637,7 +637,7 @@ TEST(TestGfx950ConvWgradGeometry, PerChannelFoldHelpersSumFilterTapsTimesChannel
     gather.direct->variant = wgrad::DirectVariant::DIRECT_WGRAD_GATHER;
     gather.direct->filterH = 3;
     gather.direct->filterW = 5;
-    EXPECT_EQ(wgrad::helperExtras(depthwise, gather).first, 3 * 5);
+    EXPECT_EQ(wgrad::helperExtras(depthwise, gather).taps, 3 * 5);
 }
 
 // The engine allocates dW at its native 16-bit width, so only the dw16 (whole-store) mode
@@ -668,7 +668,7 @@ TEST(TestGfx950ConvWgradGeometry, WideDwTiledInstancesCastAWorkspaceIntoDw)
             continue;
         }
         ++served;
-        EXPECT_EQ(wgrad::helperExtras(problem, *tiled.instance).second,
+        EXPECT_EQ(wgrad::helperExtras(problem, *tiled.instance).reduceWsReplicas,
                   wgrad::TILED_CAST_WS_REPLICAS);
         ASSERT_EQ(plan->steps.size(), 2U) << describe(problem);
         EXPECT_EQ(plan->steps[0].buffers[2], wgrad::Buffer::WS) << describe(problem);
@@ -693,7 +693,7 @@ TEST(TestGfx950ConvWgradGeometry, WideDwTiledInstancesCastAWorkspaceIntoDw)
         if(const auto plan = wgrad::instancePlan(problem, *dw16.instance))
         {
             EXPECT_EQ(plan->steps.size(), 1U) << describe(problem);
-            EXPECT_EQ(wgrad::helperExtras(problem, *dw16.instance).second, 0);
+            EXPECT_EQ(wgrad::helperExtras(problem, *dw16.instance).reduceWsReplicas, 0);
         }
     }
 }
@@ -909,9 +909,9 @@ TEST(TestGfx950ConvWgradGeometry, ReduceStepGridPastTheHardwareCapIsRefused)
     const auto geometry = wgrad::deriveGeometry(problem);
     ASSERT_TRUE(geometry);
     const auto fits = wgrad::MAX_GRID_DIM * wgrad::REDUCE_TILE_M;
-    EXPECT_TRUE(wgrad::reduceStep(problem, *geometry, fits, 64, 1024));
-    EXPECT_FALSE(wgrad::reduceStep(problem, *geometry, fits + 1, 64, 1024));
-    EXPECT_FALSE(wgrad::reduceStep(problem, *geometry, 4, 64, int64_t{1} << 31));
+    EXPECT_TRUE(wgrad::reduceStep(problem, *geometry, fits, 64, problem.groups, 1024));
+    EXPECT_FALSE(wgrad::reduceStep(problem, *geometry, fits + 1, 64, problem.groups, 1024));
+    EXPECT_FALSE(wgrad::reduceStep(problem, *geometry, 4, 64, problem.groups, int64_t{1} << 31));
 }
 
 // deriveGeometry holds dY, X and dW (at fp32, the widest a family bakes) each to the i32
@@ -1125,7 +1125,7 @@ TEST(TestGfx950ConvWgradGeometry, FoldTapsIsTheOneFormulaBothPlanAndHelperRead)
         instance.direct->variant = variant;
         instance.direct->filterH = problem.y;
         instance.direct->filterW = problem.x;
-        EXPECT_EQ(wgrad::helperExtras(problem, instance).first,
+        EXPECT_EQ(wgrad::helperExtras(problem, instance).taps,
                   wgrad::foldTaps(*geometry, *instance.direct));
     }
 }
