@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -159,6 +160,8 @@ std::string test_name(const testing::TestInfo& test) {
 }
 
 class ProgressListener : public testing::EmptyTestEventListener {
+    std::atomic<bool> failure_reported{true};
+
     void OnTestIterationStart(const testing::UnitTest& tests, int) override {
         if (child_retries) {
             for (int i = 0; i < tests.total_test_suite_count(); ++i) {
@@ -174,9 +177,16 @@ class ProgressListener : public testing::EmptyTestEventListener {
 
     void OnTestStart(const testing::TestInfo& test) override {
         send("S" + test_name(test));
+        failure_reported = false;
+    }
+
+    void OnTestPartResult(const testing::TestPartResult& result) override {
+        // Assertions can arrive on worker threads. The two-byte event is atomic on the pipe.
+        if (child_retries && result.failed() && !failure_reported.exchange(true)) send("A");
     }
 
     void OnTestEnd(const testing::TestInfo& test) override {
+        failure_reported = true;
         const auto& result = *test.result();
         const char outcome = result.Failed() ? 'F' : (result.Skipped() ? 'S' : 'P');
         send("E" + std::string(1, outcome) + test_name(test));
@@ -198,6 +208,7 @@ struct Progress {
     bool reported_settings = false;
     bool reported_selection = false;
     bool failed = false;
+    bool active_failed = false;
     std::string active;
     std::string last;
     int count = 0;
@@ -225,6 +236,10 @@ struct Progress {
                 break;
             case 'S':
                 active = line.substr(1);
+                active_failed = false;
+                break;
+            case 'A':
+                active_failed = true;
                 break;
             case 'E':
                 failed |= line[1] == 'F';
@@ -344,6 +359,7 @@ struct ChildResult {
     Stop stop = Stop::Exited;
     int status = 0;
     bool reaped = false;
+    bool timed_out = false;
 };
 
 ChildResult run_child(const std::vector<char*>& args, unsigned seconds, int interrupt,
@@ -402,6 +418,7 @@ ChildResult run_child(const std::vector<char*>& args, unsigned seconds, int inte
                     return result;
                 }
                 result.stop = Stop::Timeout;
+                result.timed_out = true;
                 kill(-pid, SIGKILL);
                 deadline = Clock::now() + 60s;
             }
@@ -441,7 +458,7 @@ std::string exit_reason(int status) {
 
 void report_stop(const ChildResult& child, unsigned seconds) {
     const auto phase = child.progress.phase();
-    if (child.stop == Stop::Timeout)
+    if (child.timed_out)
         std::fprintf(stderr, "[ TIMEOUT  ] %s did not finish within %u s\n", phase.c_str(),
                      seconds);
     if (child.stop == Stop::Interrupted)
@@ -607,17 +624,21 @@ int recover(int argc, char** argv, unsigned seconds, unsigned retries) {
             ++killed;
             report_stop(child, seconds);
         }
-        if (kind == ChildExit::Hang || kind == ChildExit::Crash) {
-            if (kind == ChildExit::Hang) {
-                record_result(results, progress.active, TestResult::Hung);
-                hung.insert(progress.active);
+        if (child.timed_out && !progress.active.empty()) {
+            if (progress.active_failed) {
+                record_result(results, progress.active, TestResult::Failed);
             } else {
-                std::fprintf(stderr, "[ CRASHED  ] %s (%s)\n", progress.active.c_str(),
-                             exit_reason(child.status).c_str());
-                record_result(results, progress.active, TestResult::Crashed);
+                record_result(results, progress.active, TestResult::Hung);
+                if (kind == ChildExit::Hang) hung.insert(progress.active);
             }
             remaining.erase(progress.active);
-        } else if (kind == ChildExit::ProcessFailure || kind == ChildExit::StartupFailure) {
+        } else if (kind == ChildExit::Crash) {
+            std::fprintf(stderr, "[ CRASHED  ] %s (%s)\n", progress.active.c_str(),
+                         exit_reason(child.status).c_str());
+            record_result(results, progress.active, TestResult::Crashed);
+            remaining.erase(progress.active);
+        }
+        if (kind == ChildExit::ProcessFailure || kind == ChildExit::StartupFailure) {
             process_failure = true;
             if (child.stop == Stop::Exited)
                 std::fprintf(stderr, "[ PROCESS  ] %s (%s)\n", progress.phase().c_str(),

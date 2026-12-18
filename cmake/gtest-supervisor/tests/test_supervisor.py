@@ -11,7 +11,6 @@ import time
 import unittest
 from pathlib import Path
 
-
 FIXTURE = sys.argv.pop(1)
 
 
@@ -64,7 +63,9 @@ class SupervisorTests(unittest.TestCase):
                         if not line.startswith(b"GATE "):
                             continue
                         pid = int(line.split()[1])
-                        if env.get("FIXTURE_TEST_TIMEOUT") != "0":
+                        if env.get("FIXTURE_TEST_TIMEOUT") == "0":
+                            self.assertEqual(pid, parent.pid, self.log(lines))
+                        else:
                             self.assertNotEqual(pid, parent.pid, self.log(lines))
                             self.assertEqual(os.getpgid(pid), pid)
                         action = next(actions, None)
@@ -126,7 +127,7 @@ class SupervisorTests(unittest.TestCase):
             flagfile = Path(temp, "selection")
             flagfile.write_text(
                 "--gtest_filter=Work.*-Work.Fail:Work.Skip:Work.Crash:"
-                "Work.ExitZero:Work.Relaunch\n",
+                "Work.ExitZero:Work.Relaunch:Work.RestartedDeath\n",
                 encoding="utf-8",
             )
             output = self.run_fixture(
@@ -157,6 +158,109 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn("restarted child selected a different set of tests", output)
         self.assertIn("[ NOT RUN  ] 1 tests", output)
         self.assertNotIn("[  RETRY   ]", output)
+
+    def test_failure_then_timeout_is_not_retried(self):
+        output = self.run_fixture(
+            "Work.Gate:Work.After",
+            "--hang_retries=1",
+            gates=("stop",),
+            status=1,
+            FAIL_BEFORE_GATE="1",
+            RETRY_OUTCOME="pass",
+        )
+        self.assertIn("first assertion before timeout", output)
+        self.assertIn("[ TIMEOUT  ] Work.Gate", output)
+        self.assertIn("[ RUN      ] Work.After", output)
+        self.assertIn("1 failed, 0 crashed, 0 hung", output)
+        self.assertNotIn("[  RETRY   ]", output)
+
+    def test_interrupt_during_timeout_reap(self):
+        output = self.run_fixture(
+            "Work.Gate:Work.After",
+            "--hang_retries=1",
+            gates=("stop",),
+            status=1,
+            INTERRUPT_ON_KILL="1",
+        )
+        self.assertIn("[ TIMEOUT  ] Work.Gate", output)
+        self.assertIn("[ STOPPED  ] interrupted during Work.Gate", output)
+        self.assertIn("[ HUNG     ] Work.Gate", output)
+        self.assertIn("[ NOT RUN  ] 1 tests", output)
+        self.assertNotIn("[  RESUME  ]", output)
+        self.assertNotIn("[  RETRY   ]", output)
+
+    def test_restart_exits_before_reporting_selection(self):
+        output = self.run_fixture(
+            "Work.Gate:Work.After",
+            "--hang_retries=1",
+            gates=("stop",),
+            status=1,
+            EXIT_BEFORE_RESTART_SELECTION="1",
+        )
+        self.assertIn("[ PROCESS  ] startup (exit code 0)", output)
+        self.assertIn("[ NOT RUN  ] 1 tests", output)
+        self.assertEqual(output.count("[  RESUME  ]"), 1)
+
+    def test_exit_between_tests_resumes(self):
+        output = self.run_fixture(
+            "Work.Before:Work.After",
+            "--hang_retries=1",
+            status=1,
+            GATE_PHASE="exit-between",
+        )
+        self.assertIn("[ PROCESS  ] after Work.Before (exit code 23)", output)
+        self.assertIn("[  RESUME  ] 1 remaining tests", output)
+        self.assertIn("2 passed", output)
+        self.assertNotIn("[  RETRY   ]", output)
+
+    def test_failed_retry_outcomes(self):
+        for outcome, summary in (
+            ("crash", "0 failed, 1 crashed, 0 hung"),
+            ("fail", "1 failed, 0 crashed, 0 hung"),
+            ("skip", "0 failed, 0 crashed, 1 hung"),
+        ):
+            with self.subTest(outcome=outcome):
+                output = self.run_fixture(
+                    "Work.Gate",
+                    "--hang_retries=2",
+                    gates=("stop",),
+                    status=1,
+                    RETRY_OUTCOME=outcome,
+                )
+                self.assertIn(summary, output)
+                self.assertEqual(output.count("[  RETRY   ]"), 1)
+                self.assertNotIn("[  FLAKY   ]", output)
+
+    def test_timeout_limit_parsing(self):
+        for override, multiplier, seconds in (
+            ("", "2", 2),
+            ("", "", 1),
+            ("invalid", "2", 2),
+            ("invalid", "02", 1),
+            ("", "1x", 1),
+            ("1", "2", 1),
+        ):
+            with self.subTest(override=override, multiplier=multiplier):
+                output = self.run_fixture(
+                    "Work.Gate",
+                    gates=("stop",),
+                    status=1,
+                    FIXTURE_TEST_TIMEOUT=override,
+                    ROCM_TEST_TIMEOUT_MULTIPLIER=multiplier,
+                )
+                self.assertIn(f"Work.Gate did not finish within {seconds} s", output)
+
+    def test_threadsafe_death_test_after_restart(self):
+        output = self.run_fixture(
+            "Work.Gate:Work.RestartedDeath",
+            "--hang_retries=1",
+            "--gtest_death_test_style=threadsafe",
+            gates=("stop",),
+            RETRY_OUTCOME="pass",
+        )
+        self.assertIn("[  RESUME  ] 1 remaining tests", output)
+        self.assertIn("[       OK ] Work.RestartedDeath", output)
+        self.assertIn("[  FLAKY   ] Work.Gate", output)
 
     def test_persistent_timeout(self):
         output = self.run_fixture(
@@ -195,33 +299,36 @@ class SupervisorTests(unittest.TestCase):
         self.run_fixture("Work.Relaunch", "--hang_retries=1")
 
     def test_parent_sigterm(self):
-        output = self.run_fixture(
-            "Work.Gate:Work.After",
-            "--hang_retries=1",
-            gates=("terminate",),
-            status=1,
-        )
-        self.assertIn("[ STOPPED  ] interrupted during Work.Gate", output)
-        self.assertIn("[ NOT RUN  ] 2 tests", output)
+        for args in ((), ("--hang_retries=1",)):
+            with self.subTest(args=args):
+                output = self.run_fixture(
+                    "Work.Gate:Work.After", *args, gates=("terminate",), status=1
+                )
+                self.assertIn("[ STOPPED  ] interrupted during Work.Gate", output)
+                self.assertIn(f"[ NOT RUN  ] {2 if args else 1} tests", output)
 
     def test_startup_between_tests_and_exit_deadlines(self):
-        for phase, expected in (
-            ("startup", "startup"),
-            ("between", "after Work.Before"),
-            ("exit", "exit"),
-        ):
-            with self.subTest(phase=phase):
-                output = self.run_fixture(
-                    "Work.Before:Work.After",
-                    "--hang_retries=1",
-                    gates=("stop",),
-                    status=1,
-                    GATE_PHASE=phase,
-                )
-                self.assertIn(f"[ TIMEOUT  ] {expected}", output)
-                self.assertEqual("[  RESUME  ]" in output, phase == "between", output)
+        for args in ((), ("--hang_retries=1",)):
+            for phase, expected in (
+                ("startup", "startup"),
+                ("between", "after Work.Before"),
+                ("exit", "exit"),
+            ):
+                with self.subTest(args=args, phase=phase):
+                    output = self.run_fixture(
+                        "Work.Before:Work.After",
+                        *args,
+                        gates=("stop",),
+                        status=1,
+                        GATE_PHASE=phase,
+                    )
+                    self.assertIn(f"[ TIMEOUT  ] {expected}", output)
+                    self.assertEqual(
+                        "[  RESUME  ]" in output, bool(args) and phase == "between"
+                    )
 
     def test_exits_after_final_test(self):
+        self.run_fixture("Work.Before", status=23, FAIL_EXIT="1")
         output = self.run_fixture(
             "Work.Before", "--hang_retries=1", status=1, FAIL_EXIT="1"
         )
