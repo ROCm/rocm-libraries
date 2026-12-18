@@ -65,10 +65,19 @@ inline void compute_output_dims(Rpp32f* inRateTensor, Rpp32f* outRateTensor,
 
 // -------------------- Set 2 - resample kernels --------------------
 
+// Device-side input_range computation (replaces window->input_range method call)
+__device__ __forceinline__ void resample_input_range(float x, int lobes, int* loc0, int* loc1) {
+    int xc = static_cast<int>(ceilf(x));
+    *loc0 = xc - lobes;
+    *loc1 = xc + lobes;
+}
+
 __global__ void resample_single_channel_hip_tensor(float* srcPtr, float* dstPtr, uint2 strides,
                                                    int2* srcDimsTensor, int2* dstDimsTensor,
                                                    float* inRateTensor, float* outRateTensor,
-                                                   RpptResamplingWindow* window) {
+                                                   float* lookupPinned, float windowScale,
+                                                   float windowCenter, int windowLobes,
+                                                   int lookupSize) {
     int id_x = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
@@ -82,16 +91,12 @@ __global__ void resample_single_channel_hip_tensor(float* srcPtr, float* dstPtr,
         extern __shared__ float lookup_smem[];
 
         // copy all values from window lookup table to shared memory lookup table
-        for (int k = hipThreadIdx_x; k < window->lookupSize; k += hipBlockDim_x)
-            lookup_smem[k] = window->lookupPinned[k];
+        for (int k = hipThreadIdx_x; k < lookupSize; k += hipBlockDim_x)
+            lookup_smem[k] = lookupPinned[k];
         __syncthreads();
 
         if (outBlock >= dstLength) return;
 
-        // extract the window scale, center and lookup size values from window
-        float windowScale = window->scale;
-        float windowCenter = window->center;
-        int lookupSize = window->lookupSize;
         float4 windowScale_f4 = MAKE_FLOAT4(windowScale);
         float4 windowCenter_f4 = MAKE_FLOAT4(windowCenter);
         float4 increment_f4 = MAKE_FLOAT4(8.0f);
@@ -110,7 +115,7 @@ __global__ void resample_single_channel_hip_tensor(float* srcPtr, float* dstPtr,
         // process block size (256) elements in single thread
         for (int outPos = outBlock; outPos < blockEnd; outPos++, inPos += fscale, dstIdx++) {
             int loc0, loc1;
-            window->input_range(inPos, &loc0, &loc1);
+            resample_input_range(inPos, windowLobes, &loc0, &loc1);
 
             // check if computed loc0, loc1 values are beyond the input dimensions and update
             // accordingly
@@ -169,7 +174,9 @@ __global__ void resample_single_channel_hip_tensor(float* srcPtr, float* dstPtr,
 __global__ void resample_multi_channel_hip_tensor(float* srcPtr, float* dstPtr, uint2 strides,
                                                   int2* srcDimsTensor, int2* dstDimsTensor,
                                                   float* inRateTensor, float* outRateTensor,
-                                                  RpptResamplingWindow* window) {
+                                                  float* lookupPinned, float windowScale,
+                                                  float windowCenter, int windowLobes,
+                                                  int lookupSize) {
     int id_x = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
@@ -184,16 +191,11 @@ __global__ void resample_multi_channel_hip_tensor(float* srcPtr, float* dstPtr, 
         extern __shared__ float lookup_smem[];
 
         // copy all values from window lookup table to shared memory lookup table
-        for (int k = hipThreadIdx_x; k < window->lookupSize; k += hipBlockDim_x)
-            lookup_smem[k] = window->lookupPinned[k];
+        for (int k = hipThreadIdx_x; k < lookupSize; k += hipBlockDim_x)
+            lookup_smem[k] = lookupPinned[k];
         __syncthreads();
 
         if (outBlock >= dstLength) return;
-
-        // extract the window scale, center and lookup size values from window
-        float windowScale = window->scale;
-        float windowCenter = window->center;
-        int lookupSize = window->lookupSize;
 
         // compute block wise values required for processing
         double inBlockRaw = outBlock * scale;
@@ -207,7 +209,7 @@ __global__ void resample_multi_channel_hip_tensor(float* srcPtr, float* dstPtr, 
         for (int outPos = outBlock; outPos < blockEnd;
              outPos++, inPos += fscale, dstIdx += numChannels) {
             int loc0, loc1;
-            window->input_range(inPos, &loc0, &loc1);
+            resample_input_range(inPos, windowLobes, &loc0, &loc1);
 
             // check if computed loc0, loc1 values are beyond the input dimensions and update
             // accordingly
@@ -270,7 +272,8 @@ RppStatus hip_exec_resample_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32
                            make_uint2(srcDescPtr->strides.nStride, dstDescPtr->strides.nStride),
                            reinterpret_cast<int2*>(srcDimsTensor),
                            reinterpret_cast<int2*>(dstDimsTensor), inRateTensor, outRateTensor,
-                           &window);
+                           window.lookupPinned, window.scale, window.center, window.lobes,
+                           window.lookupSize);
         HIP_CHECK_LAUNCH_RETURN();
     }
     // For 2D audio tensors (channels > 1)
@@ -284,7 +287,8 @@ RppStatus hip_exec_resample_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32
                            make_uint2(srcDescPtr->strides.nStride, dstDescPtr->strides.nStride),
                            reinterpret_cast<int2*>(srcDimsTensor),
                            reinterpret_cast<int2*>(dstDimsTensor), inRateTensor, outRateTensor,
-                           &window);
+                           window.lookupPinned, window.scale, window.center, window.lobes,
+                           window.lookupSize);
         HIP_CHECK_LAUNCH_RETURN();
     }
 
