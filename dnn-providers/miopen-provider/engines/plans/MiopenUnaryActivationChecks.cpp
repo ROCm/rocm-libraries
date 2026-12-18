@@ -1,12 +1,11 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-#include <algorithm>
-#include <array>
-#include <cstddef>
 #include <limits>
 #include <set>
+#include <vector>
 
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
@@ -93,60 +92,16 @@ void checkReluParamsSupported(const PointwiseAttributes& attrs)
 
 constexpr flatbuffers::uoffset_t MAX_RANK = 5;
 
-enum class LayoutKind
-{
-    INVALID,
-    NON_DENSE,
-    DENSE
-};
-
-// Verifies that positive dims/strides map every logical index to a distinct offset without
-// int64_t overflow, and classifies whether the tensor densely fills [0, elementCount).
-LayoutKind classifyLayout(const flatbuffers::Vector<int64_t>& dims,
-                          const flatbuffers::Vector<int64_t>& strides,
-                          int32_t elementCount)
-{
-    const auto rank = dims.size();
-    std::array<flatbuffers::uoffset_t, MAX_RANK> axes{};
-    std::ptrdiff_t axisCount = 0;
-    for(flatbuffers::uoffset_t i = 0; i < rank; ++i)
-    {
-        if(dims[i] > 1)
-        {
-            axes.at(static_cast<size_t>(axisCount++)) = i;
-        }
-    }
-    std::sort(axes.begin(),
-              axes.begin() + axisCount,
-              [&strides](flatbuffers::uoffset_t a, flatbuffers::uoffset_t b) {
-                  return strides[a] < strides[b];
-              });
-
-    int64_t maxOffset = 0;
-    for(std::ptrdiff_t k = 0; k < axisCount; ++k)
-    {
-        const auto axis = axes.at(static_cast<size_t>(k));
-        const int64_t stride = strides[axis];
-        const int64_t extentMinusOne = dims[axis] - 1;
-        if(stride <= maxOffset
-           || stride > (std::numeric_limits<int64_t>::max() - maxOffset) / extentMinusOne)
-        {
-            return LayoutKind::INVALID;
-        }
-        maxOffset += extentMinusOne * stride;
-    }
-
-    return maxOffset + 1 == static_cast<int64_t>(elementCount) ? LayoutKind::DENSE
-                                                               : LayoutKind::NON_DENSE;
-}
-
-// Permanent IO-tensor validation for all supported standalone unary activation modes:
-// distinct non-virtual FLOAT/HALF tensors with matching dtypes, rank in [1, 5], identical positive
-// dims with checked element count <= INT32_MAX, positive disjoint strides, identical non-unit
-// strides when both are dense, packed rank-1 tensors, and no column-strided pair that MIOpen's
-// two-dimensional activation shortcut would read as unit-column.
-// Non-packed pairs that pass these permanent guards are then declined by
-// REJECT_IF_WORKAROUND_ISSUE_16024 in isSupported.
+// IO-tensor validation shared by all supported standalone unary activation modes: distinct
+// non-virtual FLOAT/HALF tensors with matching dtypes, rank in [1, 5], identical dims with an
+// element count within INT32_MAX, one shared layout when both tensors are packed, packed rank-1
+// tensors, and no column-strided pair that MIOpen's two-dimensional activation shortcut would
+// read as unit-column. Strides of unit dimensions never enter an offset, so any stride is
+// accepted there.
+// A pair that is not both packed is declined by REJECT_IF_WORKAROUND_ISSUE_16024 in isSupported.
+// This check rejects only what would pair wrong elements on MIOpen's strided path too.
+// WORKAROUND_ISSUE_16023: with both tensors packed, the plan's {1, 1, 1, N} view pairs the same
+// elements on both sides, which is what makes it exact.
 void checkTensorsSupported(const PointwiseAttributes& attrs,
                            const std::unordered_map<int64_t, const TensorAttributes*>& tensorMap,
                            const std::string& opName)
@@ -190,27 +145,21 @@ void checkTensorsSupported(const PointwiseAttributes& attrs,
             HIPDNN_PLUGIN_STATUS_BAD_PARAM, prefix + "input and output dims must be equal");
     }
 
-    for(flatbuffers::uoffset_t i = 0; i < rank; ++i)
-    {
-        if(inStrides[i] <= 0 || outStrides[i] <= 0)
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                                                           prefix + "strides must be positive");
-        }
-    }
+    // N is the single length of the plan's {1, 1, 1, N} view, which MIOpen's packed activation
+    // kernel receives as an int. Bounding it here also keeps every extent product in range.
+    checkedFlatElementCount(inputTensor);
 
-    const int32_t elementCount = checkedFlatElementCount(inputTensor);
-    const LayoutKind inLayout = classifyLayout(inDims, inStrides, elementCount);
-    const LayoutKind outLayout = classifyLayout(outDims, outStrides, elementCount);
-    if(inLayout == LayoutKind::INVALID || outLayout == LayoutKind::INVALID)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            prefix + "tensor strides must be disjoint and within int64 span");
-    }
-
-    const bool bothDense = inLayout == LayoutKind::DENSE && outLayout == LayoutKind::DENSE;
-    if(bothDense)
+    // MIOpen walks two packed tensors flat, so the logical index of an element must sit at the
+    // same memory offset in the input and the output, i.e. both tensors must share one layout.
+    // Strides of unit dims never contribute to an offset.
+    const std::vector<int64_t> inDimsVec(inDims.begin(), inDims.end());
+    const std::vector<int64_t> outDimsVec(outDims.begin(), outDims.end());
+    const std::vector<int64_t> inStridesVec(inStrides.begin(), inStrides.end());
+    const std::vector<int64_t> outStridesVec(outStrides.begin(), outStrides.end());
+    const bool bothPacked
+        = hipdnn_data_sdk::utilities::isTensorPacked(inDimsVec, inStridesVec)
+          && hipdnn_data_sdk::utilities::isTensorPacked(outDimsVec, outStridesVec);
+    if(bothPacked)
     {
         for(flatbuffers::uoffset_t i = 0; i < rank; ++i)
         {
@@ -228,7 +177,7 @@ void checkTensorsSupported(const PointwiseAttributes& attrs,
     // differs from its width. It then reads both tensors as rows of unit-stride columns, so a
     // non-unit innermost stride on either side would pair the wrong elements. Width 1 has a
     // single column and is unaffected. The condition mirrors ActivFwdSolver0::IsApplicable.
-    if(!bothDense && rank >= 2)
+    if(!bothPacked && rank >= 2)
     {
         const auto rowStrideIdx = rank - 2;
         const auto lastIdx = rank - 1;
@@ -254,7 +203,7 @@ void checkTensorsSupported(const PointwiseAttributes& attrs,
 
     // MIOpen indexes strides[rank - 2] of tensors it cannot treat as packed, which does not
     // exist at rank 1.
-    if(!bothDense && rank == 1)
+    if(!bothPacked && rank == 1)
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                                                        prefix + "rank-1 tensors must be packed");

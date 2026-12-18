@@ -47,9 +47,9 @@
 // REJECT_IF_WORKAROUND_ISSUE_16024(inputTensor, outputTensor) takes the two
 // flatbuffer TensorAttributes of the activation and must only be invoked from
 // a function whose return type is `bool` since it contains a `return`. It runs
-// after checkTensorsSupported, which already guarantees equal positive dims,
-// positive disjoint strides, and equal non-unit strides when both are dense;
-// so "both packed" is exactly "dense with one shared layout".
+// after checkTensorsSupported, which already guarantees equal dims and, for a
+// packed pair, equal non-unit strides; so "both packed" is exactly "dense with
+// one shared layout". Strides of unit dims are ignored there, as they are here.
 //
 // To remove after the 16024 fix: delete the REJECT_IF_WORKAROUND_ISSUE_16024
 // call site and this block (if WORKAROUND_ISSUE_16023_FLAT_VIEW is still
@@ -66,16 +66,18 @@
 // running as one {1, 1, 1, N} view with strides {N, N, N, 1}, whose key is
 // unique per element count (4D avoids an OOB GetLengths()[2..3] read in
 // MIOpen's LogCmdActivation when MIOPEN_ENABLE_LOGGING_CMD=1). The view is
-// exact because checkTensorsSupported + REJECT_IF_WORKAROUND_ISSUE_16024
-// guarantee a dense positive-stride pair sharing one layout and N <= INT32_MAX.
+// exact because the pair reaching it is packed, and checkTensorsSupported
+// guarantees one shared layout with N <= INT32_MAX.
 // Applies on all arches (no gating).
 //
-// To remove after the 16023 fix: delete WORKAROUND_ISSUE_16023_FLAT_VIEW and
-// this block, delete the `#ifdef WORKAROUND_ISSUE_16023_FLAT_VIEW ... #else` and
-// `#endif` lines in MiopenUnaryActivationPlan.cpp (leaving
-// `miopen_utils::createTensor`), and remove the flat-descriptor assertions in
-// TestMiopenUnaryActivationPlan.cpp. `git grep WORKAROUND_ISSUE_16023` finds
-// every site.
+// To remove after the 16023 fix: delete the WORKAROUND_ISSUE_16023_FLAT_VIEW
+// constexpr below and this block, delete the `if constexpr` and its else in
+// MiopenUnaryActivationPlan.cpp (leaving `miopen_utils::createTensor`), remove
+// the input()/output() accessors from MiopenUnaryActivationPlan and the
+// flat-descriptor assertions of TestMiopenUnaryActivationPlan.cpp with that
+// file, and drop the Full/IntegrationGpuUnaryActivationCollision suite, which
+// exists only to guard this workaround.
+// `git grep WORKAROUND_ISSUE_16023` finds every site.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16803 — MIOpen caches the invoker of a fused batchnorm
 // (forward training, inference and backward) under a network config that holds
@@ -174,7 +176,9 @@
         }                                                                                   \
     } while(0)
 
-#define WORKAROUND_ISSUE_16023_FLAT_VIEW
+// The plan builds its tensors as one {1, 1, 1, N} view. A constexpr rather than a macro so that
+// deleting it is a compile error at the use, and both branches below are type-checked.
+constexpr bool WORKAROUND_ISSUE_16023_FLAT_VIEW = true;
 
 // ALMIOPEN-3572: MIOpen's standalone ELU forward is incorrect for negative inputs.
 #define REJECT_IF_WORKAROUND_ALMIOPEN_3572()                                                   \
