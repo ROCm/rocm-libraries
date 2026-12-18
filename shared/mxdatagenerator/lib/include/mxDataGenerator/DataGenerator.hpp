@@ -780,10 +780,12 @@ namespace DGen
     // dimension, and generate() sizes the data buffer as the largest stride times its size.
     // Throws std::invalid_argument when
     // - that buffer size, or the last element's offset (sum of (size - 1) * stride), overflows;
-    // - the buffer does not reach the last element (strides that are not nested, e.g. sizes
+    // - the strides are not nested: a dimension larger than one has a stride no larger than the
+    //   last offset of the dimensions below it, so two elements would share an offset (sizes
+    //   {32, 4, 2}, strides {1, 16, 128}) or the buffer would miss the last element (sizes
     //   {6, 3, 2}, strides {1, 12, 18}: offset 47 in a 36-element buffer);
     // - the buffer is not a whole number of runs (sizes {6, 5}, strides {1, 7}: the tail would
-    //   stay unwritten);
+    //   stay unwritten, and getReferenceFloat would read a scale past the end for it);
     // - a row would start partway through a scale block (sizes {6, 6}, strides {1, 7}, block 2:
     //   offsets 7 and 8, one logical block, would get different scales). When the contiguous
     //   dimension is a multiple of the block size, the blocks lie at multiples of the block size
@@ -801,6 +803,8 @@ namespace DGen
         index_t last = 0;
         for(size_t d = 0; d < size.size(); d++)
         {
+            if(size[d] > 1 && d > 0 && stride[d] <= last)
+                fail("the strides are not nested: a stride does not clear the dimensions below it");
             index_t step = 0;
             if(__builtin_mul_overflow(size[d] - 1, stride[d], &step)
                || __builtin_add_overflow(last, step, &last))
@@ -809,9 +813,6 @@ namespace DGen
         index_t buffer = 0;
         if(__builtin_mul_overflow(stride.back(), size.back(), &buffer))
             fail("the buffer size overflows");
-        if(last >= buffer)
-            fail("the strides are not nested: the buffer (largest stride times its size) does not "
-                 "reach the last element");
         const index_t run = size[0];
         if(buffer % run != 0)
             fail("the buffer size must be a multiple of the contiguous dimension");

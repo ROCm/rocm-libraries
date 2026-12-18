@@ -274,6 +274,14 @@ namespace
         EXPECT_THROW(
             DataGenerator<ocp_e4m3_mxfp8>().generate({6, 3, 2}, {1, 12, 18}, maf2_1Options(2)),
             std::invalid_argument);
+        // Block-aligned strides whose dimensions overlap: (16, 0, 0) and (0, 1, 0) share offset
+        // 16, and in the second layout (0, 2, 0, 0) and (0, 0, 1, 0) share offset 4.
+        EXPECT_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({32, 4, 2}, {1, 16, 128}, maf2_1Options(16)),
+            std::invalid_argument);
+        EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate(
+                         {2, 3, 2, 2}, {1, 2, 4, 100}, maf2_1Options(2)),
+                     std::invalid_argument);
     }
 
     // Sizes whose buffer or last offset overflows index_t are rejected before anything is
