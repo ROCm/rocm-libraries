@@ -247,6 +247,7 @@ void testing_csrilu02(Arguments argus)
 
     void* dbuffer = (void*)dbuffer_managed.get();
 
+    bool verified = false;
     if(argus.unit_check)
     {
         CHECK_HIP_ERROR(hipMemcpy(dboost_tol, &boost_tol, sizeof(double), hipMemcpyHostToDevice));
@@ -298,19 +299,18 @@ void testing_csrilu02(Arguments argus)
         CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_1));
         CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_2));
 
-        if(hposition_1 != -1 || hposition_2 != -1)
+        if(hposition_1 == -1 && hposition_2 == -1)
         {
-            return;
-        }
-
 #if defined(__HIP_PLATFORM_AMD__)
-        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsr_val.data(), result1.data()));
-        CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsr_val.data(), result2.data()));
+            CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsr_val.data(), result1.data()));
+            CHECK_UNIT_ERROR(unit_check_general(1, nnz, 1, hcsr_val.data(), result2.data()));
 #elif defined(__HIP_PLATFORM_NVIDIA__)
-        // do weaker check for cusparse
-        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result1.data()));
-        CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result2.data()));
+            // do weaker check for cusparse
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result2.data()));
 #endif
+            verified = true;
+        }
     }
 
     if(argus.timing)
@@ -356,15 +356,16 @@ void testing_csrilu02(Arguments argus)
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
         namespace p = hipsparse_parameters;
-        display_timing_info_with_parameters(argus,
-                                            p::csrilu02,
-                                            {{p::M, m}, {p::boostval, boost_val}},
-                                            display_key_t::nnz,
-                                            nnz,
-                                            display_key_t::bandwidth,
-                                            gpu_gbyte,
-                                            display_key_t::time_ms,
-                                            get_gpu_time_msec(gpu_time_used));
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::csrilu02,
+                                              {{p::M, m}, {p::boostval, boost_val}},
+                                              display_key_t::nnz,
+                                              nnz,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

@@ -516,7 +516,7 @@ struct hipsparse_routine::select_dispatch<I, J, T> : select_dispatch<I, J, T, T,
 {
 };
 
-hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg, dispatch_mode mode) const
+hipsparseStatus_t hipsparse_routine::check_backend(const Arguments& arg) const
 {
     if(!is_routine_supported(value))
     {
@@ -526,6 +526,16 @@ hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg, dispatch_mod
     }
 
 #if defined(CUDART_VERSION)
+    if(value == gtsv_interleaved_batch && arg.gtsv_alg > 2)
+    {
+        std::cerr << "--gtsv_alg " << arg.gtsv_alg << " is not supported on CUDA" << std::endl;
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+    if(value == gpsv_interleaved_batch && arg.gpsv_alg != 0)
+    {
+        std::cerr << "--gpsv_alg " << arg.gpsv_alg << " is not supported on CUDA" << std::endl;
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
     if(arg.graph_test)
     {
         std::cerr << "--graph_test 1 is not supported on this backend for " << to_string()
@@ -546,7 +556,11 @@ hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg, dispatch_mod
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 #endif
+    return HIPSPARSE_STATUS_SUCCESS;
+}
 
+hipsparseStatus_t hipsparse_routine::dispatch(const Arguments& arg, dispatch_mode mode) const
+{
     select_dispatch<void>::call_type call           = nullptr;
     bool                             matrix_product = false;
     switch(value)

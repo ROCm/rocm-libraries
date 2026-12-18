@@ -557,16 +557,16 @@ void testing_gebsr2gebsc(Arguments argus)
                                base);
 
         CHECK_UNIT_ERROR(
-            unit_check_general(1, nb + 1, 1, hbsc_from_device_col_ptr.data(), hbsc_col_ptr.data()));
+            unit_check_general(1, nb + 1, 1, hbsc_col_ptr.data(), hbsc_from_device_col_ptr.data()));
         CHECK_UNIT_ERROR(
-            unit_check_general(1, nnzb, 1, hbsc_from_device_row_ind.data(), hbsc_row_ind.data()));
+            unit_check_general(1, nnzb, 1, hbsc_row_ind.data(), hbsc_from_device_row_ind.data()));
         if(action == HIPSPARSE_ACTION_NUMERIC)
         {
             CHECK_UNIT_ERROR(unit_check_general(1,
                                                 nnzb * row_block_dim * col_block_dim,
                                                 1,
-                                                hbsc_from_device_val.data(),
-                                                hbsc_val.data()));
+                                                hbsc_val.data(),
+                                                hbsc_from_device_val.data()));
         }
     }
 

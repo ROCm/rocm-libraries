@@ -602,6 +602,8 @@ namespace
     {
         parse({"-f",
                "sddmm_csr",
+               "-r",
+               "c",
                "--alphai",
                "-0.5",
                "--betai",
@@ -625,6 +627,8 @@ namespace
 
         parse({"-f",
                "csrilu02",
+               "-r",
+               "z",
                "--numericboost",
                "1",
                "--boosttol",
@@ -640,6 +644,71 @@ namespace
 
         parse({"-f", "sellmv", "--slice_size", "8"});
         EXPECT_EQ(config.slice_size, 8);
+    }
+
+    TEST_P(bench_arguments, imaginary_scalars_require_complex_compute)
+    {
+        const routine_option scalars[]
+            = {{"csrmv", "--alphai"}, {"csrmv", "--betai"}, {"csrilu02", "--boostvali"}};
+        for(const auto& [function, option] : scalars)
+        {
+            SCOPED_TRACE(option);
+            expect_invalid_value(function, option, "1");
+            EXPECT_THROW(parse({"-f", function, option, "-2", "-r", "d"}), std::invalid_argument);
+            parse({"-f", function, "-r", "d", option, "0"});
+            parse({"-f", function, option, "3", "--compute_type", "f32_c"});
+        }
+    }
+
+    TEST_P(bench_arguments, transpose_restrictions)
+    {
+        for(const char* function : {"bsrmm", "gemvi", "csrgemm"})
+        {
+            expect_invalid_value(function, "--transposeA", "T");
+            expect_invalid_value(function, "--transposeA", "C");
+        }
+        expect_invalid_value("csrgemm", "--transposeB", "T");
+        expect_invalid_value("csrgemm", "--transposeB", "C");
+        expect_invalid_value("bsrsv2", "--transposeA", "C");
+        expect_invalid_value("bsrmm", "--transposeB", "C");
+        parse({"-f", "bsrsv2", "--transposeA", "T"});
+        parse({"-f", "bsrmm", "--transposeB", "T"});
+
+        for(const char* function : {"sddmm_csr", "sddmm_csc", "sddmm_coo", "sddmm_coo_aos"})
+        {
+            expect_invalid_value(function, "--transposeA", "C");
+            expect_invalid_value(function, "--transposeB", "C");
+            parse({"-f", function, "--transposeA", "T", "--transposeB", "T"});
+        }
+    }
+
+    TEST_P(bench_arguments, bsrilu02_requires_nonzero_boost_when_enabled)
+    {
+        try
+        {
+            parse({"-f", "bsrilu02", "--numericboost", "1"});
+            FAIL() << "Enabled boosting accepted the default zero boost";
+        }
+        catch(const std::invalid_argument& error)
+        {
+            EXPECT_EQ(std::string(error.what()).find("Invalid value for --boostval:"), 0u);
+        }
+        EXPECT_THROW(parse({"-f", "bsrilu02", "--numericboost=1", "--boostval=0", "-r", "c"}),
+                     std::invalid_argument);
+        parse({"-f", "bsrilu02", "--numericboost=1", "--boostval=-2"});
+        parse({"-f", "bsrilu02", "--numericboost=1", "-r", "c", "--boostvali=1"});
+        parse({"-f", "bsrilu02", "--numericboost=0", "--boostval=0"});
+        parse({"-f", "csrilu02", "--numericboost=1", "--boostval=0"});
+    }
+
+    TEST_P(bench_arguments, interleaved_solver_algorithm_ranges)
+    {
+        parse({"-f", "gtsv_interleaved_batch", "--gtsv_alg", "3"});
+        EXPECT_EQ(config.gtsv_alg, 3);
+        expect_invalid_value("gtsv_interleaved_batch", "--gtsv_alg", "4");
+        parse({"-f", "gpsv_interleaved_batch", "--gpsv_alg", "1"});
+        EXPECT_EQ(config.gpsv_alg, 1);
+        expect_invalid_value("gpsv_interleaved_batch", "--gpsv_alg", "2");
     }
 
     TEST_P(bench_arguments, spmv_rejects_unsupported_graph_capture)
@@ -959,17 +1028,20 @@ namespace
                "-k",
                "0",
                "--transposeB",
-               "C",
+               "T",
                "--orderA",
                "0",
                "--orderB",
                "1",
                "--indexbaseC=1"});
         EXPECT_EQ(config.K, 0);
-        EXPECT_EQ(config.transB, HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE);
+        EXPECT_EQ(config.transB, HIPSPARSE_OPERATION_TRANSPOSE);
         EXPECT_EQ(config.orderA, HIPSPARSE_ORDER_ROW);
         EXPECT_EQ(config.orderB, HIPSPARSE_ORDER_COL);
         EXPECT_EQ(config.baseC, HIPSPARSE_INDEX_BASE_ONE);
+
+        parse({"-f", "csrmm", "--transposeB", "C"});
+        EXPECT_EQ(config.transB, HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE);
 
         parse({"-f", "bsrsv2", "--dirA", "1", "--diag", "U", "--uplo", "U", "--solve_policy", "L"});
         EXPECT_EQ(config.dirA, HIPSPARSE_DIRECTION_COLUMN);

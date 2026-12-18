@@ -578,6 +578,7 @@ void testing_bsrsv2(Arguments argus)
                                                     policy,
                                                     dbuffer));
 
+    bool verified = false;
     if(argus.unit_check)
     {
         CHECK_HIP_ERROR(
@@ -673,13 +674,12 @@ void testing_bsrsv2(Arguments argus)
         CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_1));
         CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &position_gold, &hposition_2));
 
-        if(hposition_1 != -1 || hposition_2 != -1)
+        if(hposition_1 == -1 && hposition_2 == -1)
         {
-            return;
+            CHECK_UNIT_ERROR(unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_2.data()));
+            verified = true;
         }
-
-        CHECK_UNIT_ERROR(unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_1.data()));
-        CHECK_UNIT_ERROR(unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)
@@ -743,17 +743,18 @@ void testing_bsrsv2(Arguments argus)
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
         namespace p = hipsparse_parameters;
-        display_timing_info_with_parameters(argus,
-                                            p::bsrsv2,
-                                            {{p::M, m}, {p::alpha, h_alpha}},
-                                            display_key_t::nnz,
-                                            nnzb * block_dim * block_dim,
-                                            display_key_t::gflops,
-                                            gpu_gflops,
-                                            display_key_t::bandwidth,
-                                            gpu_gbyte,
-                                            display_key_t::time_ms,
-                                            get_gpu_time_msec(gpu_time_used));
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::bsrsv2,
+                                              {{p::M, m}, {p::alpha, h_alpha}},
+                                              display_key_t::nnz,
+                                              nnzb * block_dim * block_dim,
+                                              display_key_t::gflops,
+                                              gpu_gflops,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

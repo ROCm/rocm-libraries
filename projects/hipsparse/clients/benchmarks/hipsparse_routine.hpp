@@ -121,6 +121,7 @@ public:
     hipsparse_routine();
     hipsparse_routine& operator()(const char* function);
     explicit hipsparse_routine(const char* function);
+    hipsparseStatus_t     check_backend(const Arguments& arg) const;
     hipsparseStatus_t     dispatch(const Arguments& arg, dispatch_mode mode) const;
     constexpr const char* to_string() const;
 

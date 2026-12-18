@@ -65,57 +65,40 @@ std::string hipsparse_get_version()
     return os.str();
 }
 
-void hipsparse_bench::parse(int& argc, char**& argv, hipsparse_arguments_config& config)
-{
-    config.set_description(this->desc);
-
-    if(config.parse(argc, argv, this->desc) == -2)
-        exit(0);
-}
-
-hipsparse_bench::hipsparse_bench()
-    : desc("hipsparse client command line options")
-{
-}
-
-hipsparse_bench::hipsparse_bench(int& argc, char**& argv)
-    : desc("hipsparse client command line options")
-{
-    this->parse(argc, argv, this->config);
-    routine(this->config.function_name.c_str());
-
-    // Device query
-    int devs;
-    if(hipGetDeviceCount(&devs) != hipSuccess)
-    {
-        std::cerr << "hipsparse_bench error: cannot get device count" << std::endl;
-        exit(-1);
-    }
-    auto device_id = this->config.device_id;
-
-    // Set device
-    if(hipSetDevice(device_id) != hipSuccess || device_id >= devs)
-    {
-        std::cerr << "hipsparse_bench error: cannot set device ID " << device_id << std::endl;
-        exit(-1);
-    }
-}
-
 hipsparseStatus_t hipsparse_bench::preflight(int& argc, char**& argv)
 {
-    this->parse(argc, argv, this->config);
-    routine(this->config.function_name.c_str());
-    return this->routine.dispatch(this->config, hipsparse_routine::dispatch_mode::preflight);
+    hipsparse_arguments_config args;
+    options_description        desc("hipsparse client command line options");
+    args.set_description(desc);
+    if(args.parse(argc, argv, desc) == -2)
+        exit(0);
+
+    routine(args.function_name.c_str());
+    config    = args;
+    device_id = args.device_id;
+    return routine.dispatch(config, hipsparse_routine::dispatch_mode::preflight);
 }
 
-hipsparseStatus_t hipsparse_bench::run()
+hipsparseStatus_t hipsparse_bench::check_backend() const
 {
-    return this->routine.dispatch(this->config, hipsparse_routine::dispatch_mode::run);
+    return routine.check_backend(config);
+}
+
+void hipsparse_bench::select_device() const
+{
+    if(hipSetDevice(device_id) != hipSuccess)
+        throw std::runtime_error("hipsparse_bench error: cannot set device ID "
+                                 + std::to_string(device_id));
+}
+
+hipsparseStatus_t hipsparse_bench::run() const
+{
+    return routine.dispatch(config, hipsparse_routine::dispatch_mode::run);
 }
 
 int hipsparse_bench::get_device_id() const
 {
-    return this->config.device_id;
+    return device_id;
 }
 
 // This is used for backward compatibility.

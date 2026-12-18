@@ -207,11 +207,11 @@ if(HIPSPARSE_CTEST_INSTALL_FILE)
     endforeach()
 
     # Benchmarks are a separate package; the tests package can be installed alone.
-    get_property(preflight_tests GLOBAL PROPERTY HIPSPARSE_INSTALLED_PREFLIGHT_TESTS)
-    if(preflight_tests)
+    get_property(bench_tests GLOBAL PROPERTY HIPSPARSE_INSTALLED_BENCH_TESTS)
+    if(bench_tests)
         file(APPEND "${HIPSPARSE_CTEST_INSTALL_FILE}"
             "if(EXISTS \"../hipsparse-bench${CMAKE_EXECUTABLE_SUFFIX}\")\n"
-            "${preflight_tests}endif()\n")
+            "${bench_tests}endif()\n")
     endif()
     rocm_install(
       FILES "${HIPSPARSE_CTEST_INSTALL_FILE}"

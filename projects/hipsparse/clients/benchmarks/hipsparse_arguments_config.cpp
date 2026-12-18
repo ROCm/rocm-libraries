@@ -812,6 +812,15 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     check_scalar("alphai", alphai);
     check_scalar("beta", beta);
     check_scalar("betai", betai);
+    if(compute_type != HIP_C_32F && compute_type != HIP_C_64F)
+    {
+        if(alphai != 0)
+            invalid_value("alphai", alphai, "zero for a real compute type");
+        if(betai != 0)
+            invalid_value("betai", betai, "zero for a real compute type");
+        if(boostvali != 0)
+            invalid_value("boostvali", boostvali, "zero for a real compute type");
+    }
     check_scalar("threshold", threshold);
     check_scalar("percentage", percentage);
     check_scalar("c", c);
@@ -822,8 +831,17 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
 
     transA = parse_operation("transposeA", b_transA);
     transB = parse_operation("transposeB", b_transB);
-    if(function_name == "sellmv" && transA != HIPSPARSE_OPERATION_NON_TRANSPOSE)
-        invalid_value("transposeA", b_transA, "N for sellmv");
+    const bool sddmm = options && options->count("sddmm_alg");
+    if((function_name == "sellmv" || function_name == "bsrmm" || function_name == "gemvi"
+        || function_name == "csrgemm")
+       && transA != HIPSPARSE_OPERATION_NON_TRANSPOSE)
+        invalid_value("transposeA", b_transA, "N for " + function_name);
+    if(function_name == "csrgemm" && transB != HIPSPARSE_OPERATION_NON_TRANSPOSE)
+        invalid_value("transposeB", b_transB, "N for csrgemm");
+    if((sddmm || function_name == "bsrsv2") && transA == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE)
+        invalid_value("transposeA", b_transA, "N or T for " + function_name);
+    if((sddmm || function_name == "bsrmm") && transB == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE)
+        invalid_value("transposeB", b_transB, "N or T for " + function_name);
 
     baseA
         = parse_flag("indexbaseA", b_baseA) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
@@ -881,22 +899,18 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     check_nonnegative("boosttol", boosttol);
     check_scalar("boostval", boostval);
     check_scalar("boostvali", boostvali);
+    // BSR ILU divides by the boosted diagonal without a second pivot check.
+    if(function_name == "bsrilu02" && numericboost && boostval == 0 && boostvali == 0)
+        invalid_value("boostval", boostval, "a nonzero boost for bsrilu02 with --numericboost 1");
     check_positive("slice_size", slice_size);
     if(generated && function_name == "sellmv" && slice_size > M)
         invalid_value("slice_size", slice_size, "at most --sizem for sellmv");
     if(function_name != "csr2hyb" || ell_width != -33)
         check_nonnegative("ell_width", ell_width);
     parse_flag("permute", permute);
-#if !defined(CUDART_VERSION)
     if(gtsv_alg < 0 || gtsv_alg > 3)
         invalid_value("gtsv_alg", gtsv_alg, "0, 1, 2, 3");
     parse_flag("gpsv_alg", gpsv_alg);
-#else
-    if(gtsv_alg < 0 || gtsv_alg > 2)
-        invalid_value("gtsv_alg", gtsv_alg, "0, 1, 2");
-    if(gpsv_alg != 0)
-        invalid_value("gpsv_alg", gpsv_alg, "0");
-#endif
 
     parse_flag("verify", unit_check);
     check_positive("iters", iters);

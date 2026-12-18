@@ -40,23 +40,27 @@ set_target_properties(hipsparse-bench PROPERTIES
 )
 
 if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
-    # Exercise the actual sweep expansion and benchmark dispatch, neither of
-    # which is linked into hipsparse-test. Invalid sweeps must not start timing.
-    function(hipsparse_test_preflight name diagnostic)
-        add_test(NAME hipsparse-bench-preflight-${name} COMMAND hipsparse-bench ${ARGN})
-        set_tests_properties(hipsparse-bench-preflight-${name} PROPERTIES
+    function(hipsparse_test_bench name pass_regex fail_regex)
+        add_test(NAME hipsparse-bench-${name} COMMAND hipsparse-bench ${ARGN})
+        set_tests_properties(hipsparse-bench-${name} PROPERTIES
             LABELS "standard;pr"
-            PASS_REGULAR_EXPRESSION "${diagnostic}"
-            FAIL_REGULAR_EXPRESSION "start benchmarking;hipsparse_bench error:"
+            PASS_REGULAR_EXPRESSION "${pass_regex}"
+            FAIL_REGULAR_EXPRESSION "${fail_regex}"
         )
         # The installed CTest file uses positional add_test and relocatable paths.
         string(JOIN " " args ${ARGN})
         string(CONCAT installed_test
-            "add_test(hipsparse-bench-preflight-${name} ../hipsparse-bench ${args})\n"
-            "set_tests_properties(hipsparse-bench-preflight-${name} PROPERTIES LABELS \"standard;pr\" "
-            "PASS_REGULAR_EXPRESSION [[${diagnostic}]] "
-            "FAIL_REGULAR_EXPRESSION [[start benchmarking;hipsparse_bench error:]])\n")
-        set_property(GLOBAL APPEND_STRING PROPERTY HIPSPARSE_INSTALLED_PREFLIGHT_TESTS "${installed_test}")
+            "add_test(hipsparse-bench-${name} ../hipsparse-bench${CMAKE_EXECUTABLE_SUFFIX} ${args})\n"
+            "set_tests_properties(hipsparse-bench-${name} PROPERTIES LABELS \"standard;pr\" "
+            "PASS_REGULAR_EXPRESSION [[${pass_regex}]] "
+            "FAIL_REGULAR_EXPRESSION [[${fail_regex}]])\n")
+        set_property(GLOBAL APPEND_STRING PROPERTY HIPSPARSE_INSTALLED_BENCH_TESTS "${installed_test}")
+    endfunction()
+
+    # Exercise sweep expansion and dispatch. Invalid sweeps must not start timing.
+    function(hipsparse_test_preflight name diagnostic)
+        hipsparse_test_bench(preflight-${name} "${diagnostic}"
+            "start benchmarking;hipsparse_bench error:" ${ARGN})
     endfunction()
 
     hipsparse_test_preflight(mixed-types "Unsupported type combination for csrmm: .*a_type=f16_r"
@@ -82,6 +86,23 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         --bench-x -m 10 20 --bench-o a.json --bench-o b.json)
     hipsparse_test_preflight(duplicate-axis "Duplicate option --bench-x"
         --bench-x -m 10 20 --bench-x -n 10 20)
+    hipsparse_test_preflight(real-only "Unsupported type combination for roti: .*compute_type=f32_c"
+        -f roti --bench-x --precision s c)
+    foreach(operand IN ITEMS A B)
+        hipsparse_test_preflight(sddmm-transpose${operand}
+            "Invalid value for --transpose${operand}.*N or T for sddmm_csr"
+            -f sddmm_csr --bench-x --transpose${operand} N C)
+    endforeach()
+    hipsparse_test_preflight(bsrmm-transposeA "Invalid value for --transposeA.*N for bsrmm"
+        -f bsrmm --bench-x --transposeA N T)
+    hipsparse_test_preflight(bsrmm-transposeB "Invalid value for --transposeB.*N or T for bsrmm"
+        -f bsrmm --bench-x --transposeB N C)
+    hipsparse_test_preflight(bsrilu02-zero-boost "nonzero boost for bsrilu02"
+        -f bsrilu02 -m 2 --blockdim 2 --boosttol 1 -v 1 --bench-x --numericboost 0 1)
+    # Even when the routine is unavailable, the second sample must fail argument validation.
+    hipsparse_test_preflight(csrgemm-transposeB "Invalid value for --transposeB.*N for csrgemm"
+        -f csrgemm --bench-x --transposeB N T)
+
     if(HIPSPARSE_ENABLE_CUDA)
         foreach(routine IN ITEMS doti csr2csc csr2hyb hyb2csr sddmm_coo sddmm_csc)
             hipsparse_test_preflight(backend-${routine} "Unsupported routine for this backend: ${routine}"
@@ -95,23 +116,20 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
             hipsparse_test_preflight(cuda-${routine}-order "${routine} requires column-major"
                 -f ${routine} --bench-x --orderB 1 0)
         endforeach()
-    else()
-        hipsparse_test_preflight(real-only "Unsupported type combination for roti: .*compute_type=f32_c"
-            -f roti --bench-x --precision s c)
+        hipsparse_test_preflight(cuda-gtsv-alg "--gtsv_alg 3 is not supported on CUDA"
+            -f gtsv_interleaved_batch --bench-x --gtsv_alg 0 3)
+        hipsparse_test_preflight(cuda-gpsv-alg "--gpsv_alg 1 is not supported on CUDA"
+            -f gpsv_interleaved_batch --bench-x --gpsv_alg 0 1)
     endif()
 
-    add_test(NAME hipsparse-bench-sddmm-csr-help COMMAND hipsparse-bench -h --function=sddmm_csr)
-    set_tests_properties(hipsparse-bench-sddmm-csr-help PROPERTIES
-        LABELS "standard;pr"
-        PASS_REGULAR_EXPRESSION "--indexbaseC.*--orderA.*--orderB.*--sddmm_alg"
-        FAIL_REGULAR_EXPRESSION "--orderC;--x_type;--y_type;--sizennz;--spmm_alg;Query device"
-    )
-    add_test(NAME hipsparse-bench-csrmv-help COMMAND hipsparse-bench -f csrmv --help)
-    set_tests_properties(hipsparse-bench-csrmv-help PROPERTIES
-        LABELS "standard;pr"
-        PASS_REGULAR_EXPRESSION "--x_type.*--y_type.*--indexbaseA.*--spmv_alg.*--call_preprocess"
-        FAIL_REGULAR_EXPRESSION "--b_type;--orderB;--slice_size;--graph_test;--sizennz;Query device"
-    )
+    hipsparse_test_bench(sddmm-csr-help
+        "--indexbaseC.*--orderA.*--orderB.*--sddmm_alg"
+        "--orderC;--x_type;--y_type;--sizennz;--spmm_alg;Query device"
+        -h --function=sddmm_csr)
+    hipsparse_test_bench(csrmv-help
+        "--x_type.*--y_type.*--indexbaseA.*--spmv_alg.*--call_preprocess"
+        "--b_type;--orderB;--slice_size;--graph_test;--sizennz;Query device"
+        -f csrmv --help)
 endif()
 
 rocm_install(TARGETS hipsparse-bench COMPONENT benchmarks)

@@ -39,30 +39,30 @@ hipsparse_bench_app_base::hipsparse_bench_app_base(int argc, char** argv)
 
           {};
 
-hipsparseStatus_t hipsparse_bench_app_base::run_case(int isample, int irun, int argc, char** argv)
-{
-    hipsparse_bench bench(argc, argv);
-    return bench.run();
-}
-
 hipsparseStatus_t hipsparse_bench_app_base::run_cases()
 {
     const int nruns    = this->m_bench_cmdlines.get_nruns();
     const int nsamples = this->m_bench_cmdlines.get_nsamples();
 
-    // Validate every expanded command before any sample selects a device or runs.
-    int                sample_argc;
-    std::vector<char*> args(m_initial_argc);
-    std::vector<int>   device_ids(nsamples);
+    // Validate the whole sweep before checking whether this build can run it.
+    int                          sample_argc;
+    std::vector<char*>           args(m_initial_argc);
+    std::vector<hipsparse_bench> samples(nsamples);
     for(int isample = 0; isample < nsamples; ++isample)
     {
         char** sample_argv = args.data();
         this->m_bench_cmdlines.get(isample, sample_argc, sample_argv);
-        hipsparse_bench check;
-        const auto      status = check.preflight(sample_argc, sample_argv);
+        const auto status = samples[isample].preflight(sample_argc, sample_argv);
         if(status != HIPSPARSE_STATUS_SUCCESS)
             return status;
-        device_ids[isample] = check.get_device_id();
+    }
+
+    // Check dispatch support as a batch so a missing API cannot leave partial timings.
+    for(const auto& sample : samples)
+    {
+        const auto status = sample.check_backend();
+        if(status != HIPSPARSE_STATUS_SUCCESS)
+            return status;
     }
 
     // Defer HIP initialization until all host-only checks have passed.
@@ -74,8 +74,9 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
                   << std::endl;
         return HIPSPARSE_STATUS_INTERNAL_ERROR;
     }
-    for(int device_id : device_ids)
+    for(const auto& sample : samples)
     {
+        const int device_id = sample.get_device_id();
         if(device_id < 0 || device_id >= device_count)
         {
             std::cerr << "Invalid device ID " << device_id << " (" << device_count
@@ -92,6 +93,7 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
     for(int isample = 0; isample < nsamples; ++isample)
     {
         this->m_isample = isample;
+        samples[isample].select_device();
         //
         // Add an item to collect data through hipsparse_record_timing
         //
@@ -99,21 +101,9 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
         {
             this->m_irun = irun;
 
-            //
-            // Get command line arguments, copy each time since it is mutable afterwards.
-            //
-            this->m_bench_cmdlines.get(this->m_isample, sample_argc, args.data());
-
-            //
-            // Run the case.
-            //
-            hipsparseStatus_t status
-                = this->run_case(this->m_isample, this->m_irun, sample_argc, args.data());
+            const auto status = samples[isample].run();
             if(status != HIPSPARSE_STATUS_SUCCESS)
-            {
-                std::cerr << "run_cases::run_case failed at line " << __LINE__ << std::endl;
                 return status;
-            }
             if(is_stdout_disabled())
             {
                 if((isample * nruns + irun) % 10 == 0)

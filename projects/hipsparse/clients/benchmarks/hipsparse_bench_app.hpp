@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -155,11 +155,6 @@ protected:
     // @brief Constructor.
     //
     hipsparse_bench_app_base(int argc, char** argv);
-
-    //
-    // @brief Run case.
-    //
-    hipsparseStatus_t run_case(int isample, int irun, int argc, char** argv);
 
     //
     // For internal use, to get the current isample and irun.

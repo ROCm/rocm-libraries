@@ -92,17 +92,15 @@ struct gpu_config
 class hipsparse_bench
 {
 private:
-    void parse(int& argc, char**& argv, hipsparse_arguments_config& config);
-
-    options_description        desc;
-    hipsparse_arguments_config config{};
-    hipsparse_routine          routine{};
+    Arguments         config{};
+    hipsparse_routine routine{};
+    int               device_id{};
 
 public:
-    hipsparse_bench();
-    hipsparse_bench(int& argc, char**& argv);
     hipsparseStatus_t preflight(int& argc, char**& argv);
-    hipsparseStatus_t run();
+    hipsparseStatus_t check_backend() const;
+    void              select_device() const;
+    hipsparseStatus_t run() const;
     int               get_device_id() const;
     void              info_devices(std::ostream& out_) const;
 };
