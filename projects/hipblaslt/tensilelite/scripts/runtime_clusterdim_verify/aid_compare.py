@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Compare ClusterAIDRemap results dumped on the GPU (instrument_aid.py records).
+
+  aid_compare.py WORKDIR
+
+For every MT config directory and cluster shape, develop static_cd{X}x{Y} and
+branch runtime records are checked:
+
+  count    every problem has ceil(M/MT0) * ceil(N/MT1) * GSU * waves records,
+           one per (WorkGroup before remap, wave)
+  hw       ttmp6 reports the launched cluster shape
+  waves    all waves of a workgroup end with the same WorkGroup0/1
+  ref      WorkGroup0/1 after the remap equal the reference model below (GSU 1)
+  perm     per problem the remapped workgroups are a permutation of the grid
+  s==r     static and runtime agree on every (problem, WGM, workgroup, wave)
+           whose cluster ran on the same XCC in both launches
+
+The reference model follows ClusterAIDRemap instruction by instruction. The
+remap is applied only when ClusterAIDMapping is on, Cs and Ck are powers of 2,
+GSU == 1, the tile grid is whole clusters and Nc % 8 == 0; otherwise the
+workgroup keeps its hardware coordinates.
+"""
+import csv
+import json
+import os
+import sys
+from collections import defaultdict
+
+
+def load(path):
+    rows = []
+    with open(path) as f:
+        for r in csv.DictReader(f):
+            rows.append({k: int(v, 0) for k, v in r.items()})
+    return rows
+
+
+def ceil_div(a, b):
+    return -(-a // b)
+
+
+def hw_coords(r):
+    t6, t7, t9 = r["ttmp6"], r["ttmp7"], r["ttmp9"]
+    cs, ck = ((t6 >> 12) & 0xF) + 1, ((t6 >> 16) & 0xF) + 1
+    return (t9 * cs + (t6 & 0xF), (t7 & 0xFFFF) * ck + ((t6 >> 4) & 0xF)), (cs, ck)
+
+
+def ref_remap(r, mt0, mt1, cs, ck):
+    """WorkGroup0/1 after ClusterAIDRemap, or None when not modeled (GSU != 1)."""
+    (wg0, wg1), _ = hw_coords(r)
+    if r["GSU"] != 1:
+        return None
+    pow2 = lambda v: v & (v - 1) == 0
+    nwg0, nwg1 = ceil_div(r["M"], mt0), ceil_div(r["N"], mt1)
+    if not (pow2(cs) and pow2(ck)) or nwg0 % cs or nwg1 % ck:
+        return wg0, wg1
+    Cx, Cy = nwg0 // cs, nwg1 // ck
+    Nc = Cx * Cy
+    if Nc % 8:
+        return wg0, wg1
+    half = Nc // 2
+    cx, cy = wg0 // cs, wg1 // ck
+    px, py = wg0 % cs, wg1 % ck
+    c = cx + Cx * cy
+    xcc = (r["aidmsg"] >> 16) & 7
+    aid = xcc >> 2
+    l = aid * half + (c // 8) * 4 + (xcc & 3)
+
+    if Cy & 1:
+        splitM = True
+    elif Cx & 1:
+        splitM = False
+    else:
+        splitM = nwg0 * mt0 > nwg1 * mt1
+    wgm = r["WGM"]
+    H = abs(wgm)
+    if H <= 1:
+        if splitM:
+            ncx, ncy = l // Cy, l % Cy
+        else:
+            ncy, ncx = l // Cx, l % Cx
+    else:
+        if splitM:
+            F, S, sS = Cy, Cx // 2, 1
+        else:
+            F, S, sS = Cx, Cy // 2, 0
+        if l >= half:
+            j, off = l - half, S
+        else:
+            j, off = l, 0
+        t = (0 if wgm > 0 else 1) ^ sS
+        Lp, Lq = (S, F) if t == 0 else (F, S)
+        R = H * Lq
+        b, rr = j // R, j % R
+        bH = b * H
+        h = min(H, Lp - bH)
+        q, p = rr // h, rr % h + bH
+        splitc, other = (p, q) if t == 0 else (q, p)
+        splitc += off
+        if sS == 0:
+            ncy, ncx = splitc, other
+        else:
+            ncx, ncy = splitc, other
+    return ncx * cs + px, ncy * ck + py
+
+
+def key(r):
+    (wg0, wg1), _ = hw_coords(r)
+    return (r["M"], r["N"], r["GSU"], r["WGM"], wg0, wg1, r["wave"])
+
+
+def check(rows, mt0, mt1, cs, ck, waves, problems):
+    errs = []
+    byProb = defaultdict(list)
+    for r in rows:
+        byProb[(r["M"], r["N"], r["GSU"], r["WGM"])].append(r)
+    missing = problems - set(byProb)
+    if missing:
+        errs.append("count: %d problems without records, e.g. %s" % (len(missing), sorted(missing)[0]))
+    refBad = permBad = remapped = 0
+    firstRef = None
+    for p, rs in byProb.items():
+        M, N, gsu, _ = p
+        tx, ty = ceil_div(M, mt0), ceil_div(N, mt1)
+        want = tx * ty * gsu * waves
+        if len(rs) != want or len({key(r) for r in rs}) != want:
+            errs.append("count: problem %s has %d records (%d unique), expected %d"
+                        % (p, len(rs), len({key(r) for r in rs}), want))
+        perWG = {}
+        for r in rs:
+            orig, shape = hw_coords(r)
+            if shape != (cs, ck):
+                errs.append("hw: ttmp6 shape %s, launched %dx%d" % (shape, cs, ck))
+                break
+            out = (r["wg0"], r["wg1"])
+            if perWG.setdefault(orig, out) != out:
+                errs.append("waves: workgroup %s ends at %s and %s" % (orig, perWG[orig], out))
+            want = ref_remap(r, mt0, mt1, cs, ck)
+            if want is not None and want != out:
+                refBad += 1
+                firstRef = firstRef or (p, orig, r["wave"], hex(r["aidmsg"]), out, want)
+        if gsu == 1:
+            remapped += sum(1 for o, n in perWG.items() if o != n)
+            if sorted(perWG.values()) != sorted(perWG):
+                permBad += 1
+    if refBad:
+        errs.append("ref: %d records differ, first %s" % (refBad, firstRef))
+    return errs, refBad, permBad, remapped
+
+
+def main():
+    work = sys.argv[1]
+    lines = ["| MT config | ClusterDim | remap code (static) | problems | records | count/hw/waves | ref | perm | static==runtime (same XCC) | remapped WGs |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
+    fails = 0
+    for name in sorted(os.listdir(work)):
+        d = os.path.join(work, name)
+        if not os.path.isfile(os.path.join(d, "problems.txt")):
+            continue
+        s = json.load(open(os.path.join(d, "meta.json")))["summary"]
+        mt0, mt1, waves = s["MT0"], s["MT1"], s["threads"] // s["wavefront"]
+        remapFlags = {}
+        for ln in open(os.path.join(d, "co", "static.list")):
+            cd, _k, _a, _o, remap = ln.split()
+            remapFlags[cd] = remap
+        for cd in sorted(remapFlags, key=lambda c: tuple(map(int, c[2:].split("x")))):
+            cs, ck = map(int, cd[2:].split("x"))
+            problems = set()
+            for ln in open(os.path.join(d, "problems_%s.txt" % cd)):
+                M, N, _K, gsu, wgm = map(int, ln.split(","))
+                problems.add((M, N, gsu, wgm))
+            sp, rp = (os.path.join(d, "csv", "%s_%s.csv" % (k, cd)) for k in ("static", "runtime"))
+            if not (os.path.isfile(sp) and os.path.isfile(rp)):
+                lines.append("| %s | %s | %s | | | MISSING | | | | |" % (name, cd, remapFlags[cd]))
+                fails += 1
+                continue
+            st, rt = load(sp), load(rp)
+            errs, refs, perms, rem = [], [], [], []
+            for tag, rows in (("static", st), ("runtime", rt)):
+                e, refBad, permBad, remapped = check(rows, mt0, mt1, cs, ck, waves, problems)
+                errs += ["%s %s" % (tag, x) for x in e]
+                refs.append(refBad)
+                perms.append(permBad)
+                rem.append(remapped)
+            sm = {key(r): ((r["aidmsg"] >> 16) & 7, r["wg0"], r["wg1"]) for r in st}
+            rm = {key(r): ((r["aidmsg"] >> 16) & 7, r["wg0"], r["wg1"]) for r in rt}
+            same = [k for k in sm.keys() & rm.keys() if sm[k][0] == rm[k][0]]
+            diff = [k for k in same if sm[k] != rm[k]]
+            if sm.keys() != rm.keys():
+                errs.append("static and runtime have different record keys")
+            if diff:
+                errs.append("static!=runtime on %d keys, first %s: %s vs %s"
+                            % (len(diff), sorted(diff)[0], sm[sorted(diff)[0]], rm[sorted(diff)[0]]))
+            ok = lambda bad: "ok" if not bad else "FAIL"
+            cntBad = any(x.split(" ", 1)[1].startswith(("count", "hw", "waves")) for x in errs if " " in x)
+            lines.append("| %s | %s | %s | %d | %d | %s | %s | %s | %s (%d/%d) | %d / %d |" % (
+                name, cd, remapFlags[cd], len(problems), len(st), ok(cntBad), ok(sum(refs)),
+                "ok" if not sum(perms) else "%d/%d not perm" % tuple(perms), ok(diff),
+                len(same), len(sm), rem[0], rem[1]))
+            if errs:
+                fails += 1
+                for x in errs[:6]:
+                    print("FAIL %s %s: %s" % (name, cd, x))
+    print("\n".join(lines))
+    print("\nRESULT: %s (%d failing MT/ClusterDim pairs)" % ("PASS" if not fails else "FAIL", fails))
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()

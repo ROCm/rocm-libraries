@@ -1,0 +1,3 @@
+# name | base yaml (perf_yamls/gfx1250) | extra gen_kernels.py options
+mt256x256_f8    | maf/f8_tn_maf.yaml       | --set ClusterAIDMapping=-2
+mt16x256_mxf4   | mab/mxf4_tn_mab.yaml     | --set ClusterAIDMapping=-2

@@ -1,0 +1,8 @@
+# name | yaml (relative to perf_yamls/gfx1250) | extra gen_kernels.py --set options
+# Every fork parameter is pinned to its first value; ClusterAIDMapping=-1,
+# PrefetchGL2=0 and TileProcessingStrategy=None are forced for all kernels.
+mt16x256_mxf4   | mab/mxf4_tn_mab.yaml     |
+mt64x256_bbs    | mab/bbs_tn_m64_mab.yaml  |
+mt128x128_f8    | medium/f8_tn_medium.yaml |
+mt256x128_f8    | medium/f8_tn_medium.yaml | --set MatrixInstruction=[16,16,128,1,1,8,4,2,2] --set DepthU=256 --set TDMIterateMode=-1
+mt256x256_f8    | maf/f8_tn_maf.yaml       |

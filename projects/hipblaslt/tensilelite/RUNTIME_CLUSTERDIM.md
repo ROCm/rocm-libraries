@@ -100,7 +100,27 @@ AID remap 的結果和 WG 跑在哪個 XCC 有關，所以比對時只比 XCC �
 | AID remap 四方交叉驗證 | mt256x256_f8 × 2x8、4x4、3x5，每種 shape 9 個 problem（含不同 WGM 與各種跳過 remap 的情況） | PASS |
 | AID remap 全量 | mt256x256_f8、mt16x256_mxf4（`ClusterAIDMapping=-2`）× 47 種 shape × 60 個 problem | 94 組 PASS；每個 MT 有 12 種 2 的冪的 shape 實際做了 remap，其餘正確跳過 |
 
-驗證腳本放在 branch 之外：`/home/briannwu/rcd_mcast_verify/`，主要是 `run_verify.sh`、`run_xval.sh`、`run_aid_verify.sh`、`run_aid_xval.sh`、`run_aid.sh`。
+驗證腳本在 `scripts/runtime_clusterdim_verify/`：
+
+| 腳本 | 用途 |
+|---|---|
+| `run_verify.sh GPU` | multicast mask：在一個 gpu-guard 獨占的 run 裡先跑 `run_xval.sh`（四方交叉驗證），通過才跑 `run_all.sh`（全量） |
+| `run_aid_verify.sh GPU` | AID remap：先 `run_aid.sh --cpu-only` 產生 kernel，再在 gpu-guard 裡跑 `run_aid_xval.sh`，通過才跑 `run_aid.sh` |
+| `configs.txt`、`aid_configs.txt` | 要驗證的 MT 與 yaml |
+
+各腳本都支援 `--cpu-only`（只產生 kernel 和 code object，不上 GPU）。環境變數：
+
+- `DEVELOP_TL`：未修改的 develop worktree 的 tensilelite 目錄（必填，用來產生 static ClusterDim 的參考 kernel）
+- `RCD_WORKDIR`：輸出目錄，預設 `/tmp/rcd_verify_$USER`，全量驗證需要數 GB
+- `BRANCH_TL`、`PY`：預設為本 checkout 的 tensilelite 與其 `.venv`
+
+```bash
+cd projects/hipblaslt/tensilelite/scripts/runtime_clusterdim_verify
+DEVELOP_TL=/path/to/develop/projects/hipblaslt/tensilelite ./run_verify.sh 2
+DEVELOP_TL=/path/to/develop/projects/hipblaslt/tensilelite ./run_aid_verify.sh 2
+```
+
+需要 gfx1250、`gpu-guard`、`/opt/rocm` 的 hipcc、clang、ld.lld 與 rocgdb。GPU 0 被排除。
 
 這套驗證的限制：證明的是 runtime 版本和 develop 的行為完全一樣；若 develop 原本就有 bug，比對不會抓到。也還沒有跑完整 GEMM 的數值檢查和效能量測（見 F4）。
 
