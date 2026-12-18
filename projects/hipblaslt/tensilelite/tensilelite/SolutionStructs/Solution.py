@@ -5859,11 +5859,23 @@ class Solution(collections.abc.Mapping):
     rotateA, rotateB = inputs["LDSSegmentARotate"], inputs["LDSSegmentBRotate"]
     if rotateA != -1 and rotateB != -1:
       return None
-    candidates = [(a, b)
-                  for a in ((1, 0) if rotateA == -1 else (rotateA,))
-                  for b in ((1, 0) if rotateB == -1 else (rotateB,))
-                  if not (a == 1 and b == 0 and rotateA == -1)]
-    return sorted(candidates, key=lambda ab: -(ab[0] + ab[1]))
+    order = [(1, 1), (1, 0), (0, 1), (0, 0)]
+    if list(inputs["MIWaveGroup"]) == [1, 2] and inputs.get("LocalSplitU", 1) == 2:
+      order = [(1, 0), (1, 1), (0, 1), (0, 0)]
+    return [(a, b) for a, b in order if rotateA in (-1, a) and rotateB in (-1, b)]
+
+  @staticmethod
+  def _capRotateVectorWidth(candidate, rotateA, rotateB):
+    for tc, idx, rotate in (("A", 0, rotateA), ("B", 1, rotateB)):
+      if rotate != 1 or not candidate.get("_inputVW%s_was_auto" % tc):
+        continue
+      wt = candidate["MIWaveTile"][idx]
+      vw = candidate["VectorWidth" + tc]
+      while vw > 1 and (wt % vw or wt // vw < 2):
+        vw //= 2
+      candidate["VectorWidth" + tc] = vw
+      if candidate["ProblemType"].get("MXBlock" + tc) and not candidate.get("DirectToVgpr" + tc):
+        candidate["VectorWidthMXS" + tc] = vw
 
   @staticmethod
   def _selectLdsLayoutForDepthU(
@@ -5901,6 +5913,7 @@ class Solution(collections.abc.Mapping):
         candidate["DepthU"] = depthU
         candidate["LDSSegmentARotate"] = rotateA
         candidate["LDSSegmentBRotate"] = rotateB
+        Solution._capRotateVectorWidth(candidate, rotateA, rotateB)
         _, candidateOutput = derive(candidate)
         if candidate["Valid"]:
           break

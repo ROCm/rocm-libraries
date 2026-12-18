@@ -83,7 +83,7 @@ def _resolved(sol):
     (1, -1, 1, (1, 1)),
     (1, 1, -1, (1, 1)),
     (1, 0, 1, (0, 1)),
-    (2, -1, 0, (0, 0)),
+    (2, -1, 0, (1, 0)),
     (2, 0, 0, (0, 0)),
 ])
 def test_auto_resolution_on_1x4(build, vwb, rotate_a, rotate_b, expected):
@@ -93,7 +93,7 @@ def test_auto_resolution_on_1x4(build, vwb, rotate_a, rotate_b, expected):
 
 
 def test_auto_falls_back_when_gate_fails(build):
-    sol = build(MI_1X4, 4, 2, -1, -1)
+    sol = build(MI_1X4, 8, 2, -1, -1)
     assert sol["Valid"]
     assert _resolved(sol) == (0, 0)
     sol = build(MI_1X4, 8, 1, -1, -1)
@@ -115,9 +115,38 @@ def test_forced_a_with_auto_b_falls_back_to_a_only(build):
     assert _resolved(sol) == (1, 1)
 
 
-def test_auto_a_does_not_pick_a_only(build):
+def test_auto_picks_a_only_when_b_is_coarse(build):
     sol = build(MI_1X4, 4, 2, -1, -1)
-    assert _resolved(sol) == (0, 0)
+    assert sol["Valid"]
+    assert _resolved(sol) == (1, 0)
+
+
+def test_auto_caps_auto_vector_widths_on_1x4(build):
+    sol = build(MI_1X4, -1, -1, -1, -1)
+    assert sol["Valid"]
+    assert _resolved(sol) == (1, 1)
+    assert (sol["VectorWidthA"], sol["VectorWidthB"]) == (4, 1)
+
+
+def test_auto_keeps_explicit_vector_widths(build):
+    sol = build(MI_1X4, 8, -1, -1, -1)
+    assert sol["Valid"]
+    assert _resolved(sol) == (0, 1)
+    assert sol["VectorWidthA"] == 8
+
+
+def test_auto_prefers_a_only_on_1x2_lsu2(build):
+    sol = build([16, 16, 128, 1, 1, 8, 4, 1, 2], -1, -1, -1, -1, WorkGroup=[16, 16, 2], LocalSplitU=2)
+    assert sol["Valid"]
+    assert _resolved(sol) == (1, 0)
+    assert (sol["VectorWidthA"], sol["VectorWidthB"]) == (4, 4)
+
+
+def test_auto_on_2x2_caps_vwb_for_b_only(build):
+    sol = build(MI_2X2, -1, -1, -1, -1)
+    assert sol["Valid"]
+    assert _resolved(sol) == (0, 1)
+    assert sol["VectorWidthB"] == 2
 
 
 def test_auto_on_2x2_uses_b_only(build):
