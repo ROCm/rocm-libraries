@@ -79,6 +79,8 @@ endif()
 # registers exactly the tests it did before that work.
 if(NOT MIOPEN_ENABLE_HIPDNN_WRAPPER)
     list(APPEND SKIP_TESTS
+        hipdnn_capture.cpp
+        hipdnn_conv_workspace.cpp
         hipdnn_erase_outside_lock.cpp
         hipdnn_lru_cache.cpp
         hipdnn_output_hash.cpp
@@ -88,6 +90,7 @@ if(NOT MIOPEN_ENABLE_HIPDNN_WRAPPER)
         hipdnn_shim_conv_gaps.cpp
         hipdnn_shim_conv_settings.cpp
         hipdnn_shim_conv_translation.cpp
+        hipdnn_teardown.cpp
         version_api.cpp
     )
 endif()

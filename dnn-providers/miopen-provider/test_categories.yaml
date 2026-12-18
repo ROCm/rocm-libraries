@@ -50,6 +50,9 @@ _quick_excludes: &quick_excludes
   - "IntegrationGpuPluginEagerUnload*"
   - "TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers"
   - "TestGpuMiopenConvPlanBuilder.*AboveSizeLimit"
+  - "TestMiopenConvPlanBuilder.GetMaxWorkspaceSizeHonorsExplicitZero*"
+  - "TestMiopenConvPlanBuilder.GetMaxWorkspaceSizeRejectsUnsupportedGraphWithExplicitZeroLimit"
+  - "TestGpuConv*Plan.WorkspaceSizeUnchangedAfterExecute"
 
 test_categories:
   quick:
