@@ -175,6 +175,7 @@ class _SetupNewTilePapTdmWriter:
         self.states = SimpleNamespace(
             actualSummationLoops=1,
             dcpTokenGate=False,
+            deferLdsAddrs=False,
             doShadowInit=2,
             IncLdsBufSwitch=False,
             ldsTensorTokenIdx=0,
