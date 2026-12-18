@@ -4789,9 +4789,13 @@ TYPED_TEST(local_matrix_ilu0_DeathTest, reports_the_local_row_on_a_nonzero_rank)
                        "\\[rank:1\\] *ILU\\(0\\) breakdown: zero pivot in row 1");
 }
 
-TEST(local_matrix_DeathTest, ilu0_reports_a_missing_diagonal_in_the_csr_fallback)
+TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_missing_diagonal_in_the_coo_to_csr_fallback)
 {
-    auto A = make_local_matrix(Backend::Host, from_dense<double>(2, 2, {1, 1, 1, 0}), {COO, 1});
+    using T = typename TypeParam::value_type;
+
+    auto A = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 1, 1, 0}), {COO, 1});
+    ASSERT_EQ(backend_of(*A), backend_name(TypeParam::backend));
+    ASSERT_EQ(A->GetFormat(), COO);
     EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
 }
 

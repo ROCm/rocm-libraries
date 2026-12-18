@@ -33,6 +33,8 @@
 #include <complex>
 #include <cstdlib>
 #include <limits>
+#include <memory>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -693,26 +695,34 @@ namespace rocalution
     template <typename ValueType, typename IndexType, typename PointerType>
     static void sort_csr_row(MatrixCSR<ValueType, IndexType, PointerType>* dst, IndexType row)
     {
-        const PointerType begin = dst->row_offset[row];
-        const PointerType end   = dst->row_offset[row + 1];
-        if(end - begin < 2 || std::is_sorted(dst->col + begin, dst->col + end))
+        const PointerType begin  = dst->row_offset[row];
+        const PointerType end    = dst->row_offset[row + 1];
+        const PointerType length = end - begin;
+        if(length < 2 || std::is_sorted(dst->col + begin, dst->col + end))
         {
             return;
         }
 
-        std::vector<std::pair<IndexType, ValueType>> entries;
-        entries.reserve(end - begin);
-        for(PointerType j = begin; j < end; ++j)
+        // Allocation failures must not throw out of an OpenMP loop.
+        using Entry = std::pair<IndexType, ValueType>;
+        std::unique_ptr<Entry[]> entries(new(std::nothrow) Entry[length]);
+        if(!entries)
         {
-            entries.emplace_back(dst->col[j], dst->val[j]);
+            LOG_INFO_ALL_RANKS("Cannot allocate memory to sort CSR row " << row);
+            FATAL_ERROR(__FILE__, __LINE__);
         }
-        std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+
+        for(PointerType j = 0; j < length; ++j)
+        {
+            entries[j] = {dst->col[begin + j], dst->val[begin + j]};
+        }
+        std::sort(entries.get(), entries.get() + length, [](const Entry& a, const Entry& b) {
             return a.first < b.first;
         });
-        for(PointerType j = begin; j < end; ++j)
+        for(PointerType j = 0; j < length; ++j)
         {
-            dst->col[j] = entries[j - begin].first;
-            dst->val[j] = entries[j - begin].second;
+            dst->col[begin + j] = entries[j].first;
+            dst->val[begin + j] = entries[j].second;
         }
     }
 
