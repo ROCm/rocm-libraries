@@ -130,9 +130,17 @@ read_excludes = _common.read_excludes
 
 def sweep_hashes(dtype: str, jobs: int) -> set:
     """``stable_hash`` of every valid forward identity of rocKE's implicit-GEMM AOT
-    grid and of its direct grid, for ``dtype``."""
+    grid and of its direct grid, for ``dtype``, plus the runtime-pad form of each
+    non-grouped direct identity the direct grid builds.
+
+    The grid enumerates one binary per baked padding; the runtime-pad form of each
+    of them is the single binary that serves all of those paddings, so it is
+    listed once. It counts as a sweep identity when ``direct_job_for_identity``
+    builds it.
+    """
     from benchmarks.common import kernel_sweep
     from benchmarks.common.direct_kernel_sweep import enumerate_direct_jobs
+    from kernels.conv.direct_aot_jobs import direct_job_for_identity
     from rocke.core.arch import ArchTarget
 
     target = ArchTarget.from_gfx(ARCH)
@@ -142,7 +150,17 @@ def sweep_hashes(dtype: str, jobs: int) -> set:
     direct = enumerate_direct_jobs(
         arch=ARCH, target=target, directions=("fwd",), dtype=dtype, jobs=jobs
     )
-    return {job.identity.stable_hash() for job in [*implicit, *direct]}
+    hashes = {job.identity.stable_hash() for job in [*implicit, *direct]}
+    for job in direct:
+        if job.identity.algorithm != "direct_nongrouped":
+            continue
+        form = _common.runtime_pad_form(job.identity)
+        try:
+            direct_job_for_identity(form)
+        except LookupError:
+            continue
+        hashes.add(form.stable_hash())
+    return hashes
 
 
 stable_hash = _common.stable_hash
