@@ -31,6 +31,8 @@
 #include <hip/hip_runtime.h>
 #include <rocwmma/rocwmma.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "hip_device.hpp"
@@ -128,7 +130,10 @@ namespace
             hipMemcpy(hostD.data(), devD, hostD.size() * sizeof(float32_t), hipMemcpyDeviceToHost),
             hipSuccess);
 
-        // Small integer inputs: the products and sums are exact in fp32.
+        // Small integer inputs: the products and sums are exact in fp32. gfx11 WMMA
+        // can still be a few f32 ulps off when products have mixed signs, e.g.,
+        // 13.999999 instead of 14. A wrong layout pairs the wrong elements, an error
+        // of the size of the result, so this tolerance still catches it.
         uint32_t errors = 0u;
         for(uint32_t m = 0; m < FragM; ++m)
             for(uint32_t n = 0; n < FragN; ++n)
@@ -136,7 +141,9 @@ namespace
                 float32_t expected = 0.0f;
                 for(uint32_t k = 0; k < FragK; ++k)
                     expected += valueA(m, k) * valueB(k, n);
-                if(hostD[m * FragN + n] != expected && errors++ < 8u)
+                double const tolerance = 1e-5 * std::max(1.0, std::abs(double(expected)));
+                if(std::abs(double(hostD[m * FragN + n]) - double(expected)) > tolerance
+                   && errors++ < 8u)
                     ADD_FAILURE() << "row=" << m << ", col=" << n << ": " << hostD[m * FragN + n]
                                   << " != " << expected;
             }
