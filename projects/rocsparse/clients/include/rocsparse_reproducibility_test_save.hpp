@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -47,6 +47,15 @@ namespace rocsparse_reproducibility
                                  const std::string&                        name,
                                  const device_dense_matrix<T>&             first)
     {
+        // The storage is only copied directly when it is packed. A padded matrix goes through the
+        // view overload, which saves the logical entries only.
+        const int64_t packed_ld = (first.order == rocsparse_order_column) ? first.m : first.n;
+        if(first.ld != packed_ld)
+        {
+            save_binary_item(data, name, static_cast<const device_dense_matrix_view<T>&>(first));
+            return;
+        }
+
         const size_t numbytes = sizeof(T) * first.m * first.n;
         void*        p        = data->add(name, numbytes);
         CHECK_HIP_ERROR(hipMemcpy(p, first.data(), numbytes, hipMemcpyDeviceToHost));

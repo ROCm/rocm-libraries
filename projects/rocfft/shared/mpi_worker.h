@@ -548,12 +548,12 @@ void exec_testcases(MPI_Comm                          mpi_comm,
         p.setup();
 
         p.from_token(token);
+        // fields are validated differently for multi-process transforms
+        p.mp_lib  = fft_params::fft_mp_lib_mpi;
+        p.mp_comm = &mpi_comm;
         p.validate();
         p.ifields.front().stable_sort_by_rank();
         p.ofields.front().stable_sort_by_rank();
-
-        p.mp_lib  = fft_params::fft_mp_lib_mpi;
-        p.mp_comm = &mpi_comm;
     }
 
     // allocate library test order in advance so we can communicate
@@ -614,7 +614,7 @@ void exec_testcases(MPI_Comm                          mpi_comm,
     // allocate and initialize input buffers
     alloc_local_bricks(params, fft_io::fft_io_in, local_inputs, local_input_ptrs);
 
-    init_local_input<decltype(params), gpubuf>(
+    init_local_input<gpubuf>(
         mpi_rank, params, params.ifields.back().bricks, in_elem_size, local_input_ptrs);
 
     // gather input for FFTW before we transform, in case we're doing an in-place FFT
@@ -690,7 +690,7 @@ void exec_testcases(MPI_Comm                          mpi_comm,
         {
             if(i > 0)
             {
-                init_local_input<decltype(params), gpubuf>(
+                init_local_input<gpubuf>(
                     mpi_rank, params, params.ifields.back().bricks, in_elem_size, local_input_ptrs);
             }
 

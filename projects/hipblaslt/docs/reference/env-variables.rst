@@ -250,6 +250,35 @@ notices go depends on logging:
         | Caps library-owned tuning scratch per device.
       - | Bytes (default: 1 GiB)
 
+Benchmarking
+============
+
+These variables change how kernels are launched to make benchmark timings more representative
+of a workload.
+They do not change which kernel is selected or the result it computes. Each is read once, when the
+library first sets up a device, so set it before the first GEMM in the process. A process in a
+secure execution context ignores them.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 70,30
+
+    * - **Environment variable**
+      - **Value**
+
+    * - | ``HIPBLASLT_ICACHE_ROTATE_COPIES``
+        | Loads every code object the specified number of additional times at different device
+          addresses, and runs each kernel launch from the next copy in turn. This prevents kernel
+          launches from finding their code in the instruction cache, as when a workload runs other
+          kernels between its GEMMs. ``hipblaslt-bench --icache_rotate`` sets it.
+        | Each additional copy consumes device memory for every code object loaded. If a copy
+          cannot be loaded, the library warns and launches from the original code objects.
+        | A GEMM that runs on the rocRoller backend fails with this variable set,
+          since rocRoller loads its kernels itself.
+      - | 0 or unset: Disabled (default)
+        | 1 to 1024: Number of extra copies
+        | Other values are ignored with an error message.
+
 Origami with Stream-K configuration
 ===================================
 
@@ -341,9 +370,9 @@ For more information, see :doc:`Use High-Density Mesh (HDM) solution selection <
       - **Value**
 
     * - | ``TENSILE_USE_MESHBASED``
-        | Enables the mesh-based solution selection library, a dense precomputed lookup table that maps problem sizes to the best-performing kernel found by exhaustive benchmarking.
-      - | 0 or unset: Disabled (default)
-        | 1: Enable mesh-based selection
+        | Controls the mesh-based solution selection library, a dense precomputed lookup table that maps problem sizes to the best-performing kernel found by exhaustive benchmarking.
+      - | 1 or unset: Enabled (default)
+        | 0: Disable mesh-based selection
 
 .. _env-fp-emulation:
 
@@ -416,6 +445,34 @@ For requirements and behavior, see :ref:`Adapting to the available compute units
         | Ignored with a warning without ``HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE``.
       - | 0: Off (default)
         | 1: On
+
+Grouped GEMM
+============
+
+These variables apply to ``hipblasLtMatmul`` calls with grouped layouts
+(``HIPBLASLT_BATCH_MODE_GROUPED``). A process in a secure execution context ignores them.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 70,30
+
+    * - **Environment variable**
+      - **Value**
+
+    * - | ``HIPBLASLT_GROUPED_NATIVE_ARGS``
+        | Controls whether the GEMM kernel reads the per-group size, pointer, and scalar arrays
+          itself, in a single launch. Otherwise a kernel first packs one argument record per
+          group into the workspace. Only some gfx942 and gfx950 kernels can read the arrays, and
+          arrays that are not 4-byte aligned, or a uniform size or leading dimension above
+          ``INT32_MAX``, are always packed.
+        | A matrix multiplication descriptor reads the variable when it sets up the launch for a
+          grouped call: on its first call, and when a later call needs a different setup. The
+          launch keeps whether the kernel may read the arrays, not the path of each call: every
+          call that reuses the launch still checks its own arguments, and packs records if they
+          include arrays or sizes that are always packed. Changing the variable later does not
+          change a launch the descriptor has set up, so set it before the first grouped call.
+      - | Unset, or any value other than 0: The kernel reads the arrays when it can (default)
+        | 0: Records are packed for every call
 
 .. _env-type_overrides:
 
