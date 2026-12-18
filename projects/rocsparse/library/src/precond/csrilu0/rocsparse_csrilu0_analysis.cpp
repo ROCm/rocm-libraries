@@ -92,6 +92,9 @@ rocsparse_status rocsparse::csrilu0_analysis(rocsparse_handle          handle,
         }
     }
 
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::csrsv_analysis_check_size(handle, rocsparse_operation_none, A));
+
     if(csrilu0_info == nullptr)
     {
         csrilu0_info      = new _rocsparse_csrilu0_info();

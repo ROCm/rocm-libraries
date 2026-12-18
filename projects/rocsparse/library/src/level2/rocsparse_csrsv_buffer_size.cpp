@@ -94,6 +94,28 @@ rocsparse_status rocsparse::csrsv_analysis_required_buffer_size(rocsparse_handle
     return rocsparse_status_success;
 }
 
+rocsparse_status rocsparse::csrsv_analysis_check_size(rocsparse_handle            handle,
+                                                      rocsparse_operation         trans,
+                                                      rocsparse_const_spmat_descr A)
+{
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_analysis_check_size(
+        handle, trans, A->rows, A->nnz, A->row_type, A->col_type));
+    return rocsparse_status_success;
+}
+
+rocsparse_status rocsparse::csrsv_analysis_check_size(rocsparse_handle    handle,
+                                                      rocsparse_operation trans,
+                                                      int64_t             m,
+                                                      int64_t             nnz,
+                                                      rocsparse_indextype row_type,
+                                                      rocsparse_indextype col_type)
+{
+    size_t buffer_size{};
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_analysis_required_buffer_size(
+        handle, trans, m, nnz, row_type, col_type, buffer_size));
+    return rocsparse_status_success;
+}
+
 rocsparse_status rocsparse::csrsv_analysis_buffer_size(rocsparse_handle            handle,
                                                        rocsparse_operation         trans,
                                                        rocsparse_const_spmat_descr A,

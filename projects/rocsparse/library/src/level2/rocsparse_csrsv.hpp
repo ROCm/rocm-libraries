@@ -69,6 +69,23 @@ namespace rocsparse
     // from the dimensions they already know, so a size that is not representable is rejected
     // before the first write. They also form the sizes of the individual regions of the buffer
     // with the same helpers: keep those in step with the total.
+    //
+    // csrsv_analysis_check_size rejects a matrix whose analysis buffer size is not
+    // representable. Every analysis built on gtrm_analysis (csrsv, csrsm, csric0, csrilu0,
+    // csrildlt0, bsrsv, bsrsm, bsric0 and bsrilu0) calls it with the dimensions and index types
+    // it passes to gtrm_analysis, before it allocates a new trm_info_t or replaces a stored
+    // analysis. So an analysis rejected for its size leaves the stored one usable.
+    rocsparse_status csrsv_analysis_check_size(rocsparse_handle            handle,
+                                               rocsparse_operation         trans,
+                                               rocsparse_const_spmat_descr A);
+
+    rocsparse_status csrsv_analysis_check_size(rocsparse_handle    handle,
+                                               rocsparse_operation trans,
+                                               int64_t             m,
+                                               int64_t             nnz,
+                                               rocsparse_indextype row_type,
+                                               rocsparse_indextype col_type);
+
     rocsparse_status csrsv_analysis_required_buffer_size(rocsparse_handle    handle,
                                                          rocsparse_operation trans,
                                                          int64_t             m,
