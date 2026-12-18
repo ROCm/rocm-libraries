@@ -160,6 +160,14 @@ uint32_t StinkyAsmModule::ModuleOptions::numWaves() const {
     return static_cast<uint32_t>(WaveGroup0 * WaveGroup1 * std::max(1, LocalSplitU));
 }
 
+stinkytofu::GirFrameMode StinkyAsmModule::ModuleOptions::girFrameMode() const {
+    if (GirFrameMode < static_cast<int>(stinkytofu::GirFrameMode::Off) ||
+        GirFrameMode > static_cast<int>(stinkytofu::GirFrameMode::Own))
+        report_fatal_error("GirFrameMode must be 0 (Off), 1 (Observe) or 2 (Own), got " +
+                           std::to_string(GirFrameMode));
+    return static_cast<stinkytofu::GirFrameMode>(GirFrameMode);
+}
+
 std::array<int, 3> StinkyAsmModule::getArch() const {
     return pImpl->arch;
 }

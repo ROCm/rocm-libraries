@@ -21,6 +21,7 @@ import rocisa
 from rocisa.code import Label
 from rocisa.instruction import BranchInstruction, GirActionKind, Instruction, TensorLoadToLds
 
+from .Components.GirFrame import Mode as GirFrameMode
 from .Components.TDMFuse import liveGroups, tdmStashedMembers, tdmWaveSeparated
 
 _LDS_OPERAND = {"A": 0, "B": 1, "MXSA": 2, "MXSB": 3}
@@ -43,10 +44,12 @@ def girFrameSupports(state, decoupled) -> bool:
   split halves, decoupled sides, the PAP bank bit and sparse metadata are out; MX scales
   rotate with their data tiles and are declared like them. Split-K waves (LocalSplitU,
   WaveSplitK) reduce through LDS, which the contract does not model. The ring advances
-  once per trip only with one emitted loop body.
+  once per trip only with one emitted loop body. A forced StinkyTofuGirFrameMode hands no
+  legacy kernel to this contract (Components/GirFrame/Mode.py).
   """
   problemType = state["ProblemType"]
-  return tuple(state["ISA"]) == (12, 5, 0) \
+  return not GirFrameMode.forced() \
+    and tuple(state["ISA"]) == (12, 5, 0) \
     and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
     and state["PrefetchGlobalRead"] == 2 \
     and state["enableTDMA"] and state["enableTDMB"] \
