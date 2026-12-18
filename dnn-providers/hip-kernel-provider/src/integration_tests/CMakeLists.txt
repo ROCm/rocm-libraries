@@ -254,6 +254,19 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             kernel_ingestor_engine/IntegrationGpuFlydslSdpaFrontendFeatures.cpp
             kernel_ingestor_engine/IntegrationGpuFlydslSdpaInvariance.cpp
         )
+        # Expand generic RDNA targets from flydsl/generators/arch_families.json so the
+        # invariance suites stay in sync when a family member is added.
+        _flydsl_target_members(gfx11-generic HIPKERNELPROVIDER_FLYDSL_GFX11_GENERIC_ARCHS
+                               _hkp_invariance_gfx11_archs)
+        _flydsl_target_members(gfx12-generic HIPKERNELPROVIDER_FLYDSL_GFX12_GENERIC_ARCHS
+                               _hkp_invariance_gfx12_archs)
+        string(REPLACE ";" "," _hkp_invariance_gfx11_archs "${_hkp_invariance_gfx11_archs}")
+        string(REPLACE ";" "," _hkp_invariance_gfx12_archs "${_hkp_invariance_gfx12_archs}")
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE
+                HIPKERNELPROVIDER_FLYDSL_GFX11_GENERIC_ARCHS="${_hkp_invariance_gfx11_archs}"
+                HIPKERNELPROVIDER_FLYDSL_GFX12_GENERIC_ARCHS="${_hkp_invariance_gfx12_archs}"
+        )
         # Gate the bitwise-invariance case tables on pulled FlyDSL content (target-neutral
         # across multi-arch build shards, matching determinism/CMakeLists.txt).
         if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)

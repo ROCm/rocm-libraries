@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <random>
@@ -32,10 +33,14 @@
 #include <hipdnn_frontend/attributes/SdpaAttributes.hpp>
 #include <hipdnn_frontend/attributes/SdpaBackwardAttributes.hpp>
 #include <hipdnn_frontend/attributes/TensorAttributes.hpp>
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_test_sdk/utilities/DeviceQuery.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedTestCacheDir.hpp>
 #include <hipdnn_test_sdk/utilities/SdkFrontendTypeConversions.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/GraphTensorBundle.hpp>
+
+#include "engines/kernel_ingestor_engine/packs/SdpaLayoutTestSupport.hpp"
 
 /**
  * @file IntegrationGpuFlydslSdpaInvariance.cpp
@@ -60,10 +65,20 @@ namespace
 
 namespace fe = hipdnn_frontend;
 using fe::DataType;
+using hip_kernel_provider::kernel_ingestor_engine::testing::SdpaLayout;
+using hip_kernel_provider::kernel_ingestor_engine::testing::sdpaStrides;
 using hipdnn_data_sdk::types::bfloat16;
 using hipdnn_data_sdk::types::half;
 
 constexpr uint8_t POISON_BYTE = 0xFF;
+
+#ifndef HIPKERNELPROVIDER_FLYDSL_GFX11_GENERIC_ARCHS
+#define HIPKERNELPROVIDER_FLYDSL_GFX11_GENERIC_ARCHS ""
+#endif
+
+#ifndef HIPKERNELPROVIDER_FLYDSL_GFX12_GENERIC_ARCHS
+#define HIPKERNELPROVIDER_FLYDSL_GFX12_GENERIC_ARCHS ""
+#endif
 
 namespace uid
 {
@@ -79,23 +94,6 @@ inline constexpr int64_t O = 4;
 [[maybe_unused]] inline constexpr int64_t BIAS = 10;
 [[maybe_unused]] inline constexpr int64_t DBIAS = 11;
 } // namespace uid
-
-std::string queryDeviceArch()
-{
-    int deviceId = 0;
-    if(hipInit(0) != hipSuccess || hipGetDevice(&deviceId) != hipSuccess)
-    {
-        return {};
-    }
-    hipDeviceProp_t props{};
-    if(hipGetDeviceProperties(&props, deviceId) != hipSuccess)
-    {
-        return {};
-    }
-    const std::string fullName(props.gcnArchName);
-    const auto colon = fullName.find(':');
-    return colon == std::string::npos ? fullName : fullName.substr(0, colon);
-}
 
 struct ScopedHipdnnSession
 {
@@ -139,11 +137,6 @@ struct ScopedHipdnnSession
 bool archInList(const std::string& arch, const std::vector<std::string>& allowed)
 {
     return std::find(allowed.begin(), allowed.end(), arch) != allowed.end();
-}
-
-std::vector<int64_t> bshdStrides(int64_t heads, int64_t seq, int64_t headSize)
-{
-    return {seq * heads * headSize, headSize, heads * headSize, 1};
 }
 
 std::shared_ptr<fe::graph::TensorAttributes> makeTensorAttr(int64_t tensorUid,
@@ -210,7 +203,7 @@ void fillNormal(hipdnn_data_sdk::utilities::ITensor& tensor,
 {
     std::mt19937 rng(seed);
     std::normal_distribution<float> dist(0.0F, 1.0F);
-    const auto strides = bshdStrides(heads, seq, headSize);
+    const auto strides = sdpaStrides(SdpaLayout::BSHD, heads, seq, headSize);
     void* raw = tensor.rawHostData();
     for(int64_t b = 0; b < batch; ++b)
     {
@@ -287,31 +280,59 @@ void pinAndBuildPlan(fe::graph::Graph& graph,
     ASSERT_EQ(servedId, pinnedId) << "expected engine " << engineName << ", served " << servedId;
 }
 
+struct ExecutionResources
+{
+    hipdnn_test_sdk::utilities::GraphTensorBundle bundle;
+    hipdnn_data_sdk::utilities::Workspace<> workspace{0};
+    size_t workspaceBytes = 0;
+};
+
+void prepareExecutionResources(
+    fe::graph::Graph& graph,
+    std::initializer_list<std::shared_ptr<fe::graph::TensorAttributes>> attrs,
+    std::initializer_list<int64_t> outputIds,
+    ExecutionResources& resources)
+{
+    int64_t workspaceSize = 0;
+    const auto wsRes = graph.get_workspace_size(workspaceSize);
+    ASSERT_EQ(wsRes.code, fe::ErrorCode::OK) << wsRes.err_msg;
+    ASSERT_GE(workspaceSize, 0);
+    resources.workspaceBytes = static_cast<size_t>(workspaceSize);
+    resources.workspace = hipdnn_data_sdk::utilities::Workspace(resources.workspaceBytes);
+
+    for(const auto& attr : attrs)
+    {
+        resources.bundle.addTensor(*attr,
+                                   hipdnn_test_sdk::utilities::createTensorFromAttribute(*attr));
+    }
+    resources.bundle.outputTensorIds = outputIds;
+}
+
 void executePoisoned(fe::graph::Graph& graph,
                      hipdnnHandle_t handle,
                      hipStream_t stream,
-                     hipdnn_test_sdk::utilities::GraphTensorBundle& bundle,
-                     hipdnn_data_sdk::utilities::Workspace<>& workspace,
-                     size_t workspaceBytes)
+                     ExecutionResources& resources)
 {
-    for(const auto outUid : bundle.outputTensorIds)
+    for(const auto outUid : resources.bundle.outputTensorIds)
     {
-        auto& tensor = bundle.getTensor(outUid);
+        auto& tensor = resources.bundle.getTensor(outUid);
         std::memset(
             tensor.rawHostData(), POISON_BYTE, tensor.elementSpace() * tensor.elementSize());
         tensor.markHostModified();
     }
-    if(workspaceBytes > 0)
+    if(resources.workspaceBytes > 0)
     {
-        ASSERT_EQ(hipMemsetAsync(workspace.get(), POISON_BYTE, workspaceBytes, stream), hipSuccess);
+        ASSERT_EQ(hipMemsetAsync(
+                      resources.workspace.get(), POISON_BYTE, resources.workspaceBytes, stream),
+                  hipSuccess);
     }
-    auto variantPack = bundle.toDeviceVariantPack();
-    const auto res = graph.execute(handle, variantPack, workspace.get());
+    auto variantPack = resources.bundle.toDeviceVariantPack();
+    const auto res = graph.execute(handle, variantPack, resources.workspace.get());
     ASSERT_EQ(res.code, fe::ErrorCode::OK) << res.err_msg;
     ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
-    for(const auto outUid : bundle.outputTensorIds)
+    for(const auto outUid : resources.bundle.outputTensorIds)
     {
-        bundle.getTensor(outUid).markDeviceModified();
+        resources.bundle.getTensor(outUid).markDeviceModified();
     }
 }
 
@@ -322,7 +343,7 @@ void executePoisoned(fe::graph::Graph& graph,
                                               int64_t headSize)
 {
     const auto* bits = static_cast<const uint16_t*>(tensor.rawHostData());
-    const auto strides = bshdStrides(heads, seq, headSize);
+    const auto strides = sdpaStrides(SdpaLayout::BSHD, heads, seq, headSize);
     const int64_t numSlices = headSize / 32;
     size_t raggedRows = 0;
     for(int64_t b = 0; b < batch; ++b)
@@ -368,16 +389,40 @@ void executePoisoned(fe::graph::Graph& graph,
     return false;
 }
 
+[[maybe_unused]] std::vector<std::string> parseArchList(const char* raw)
+{
+    // Through a pointer: if a macro expands to "", initializing a string directly from ""
+    // triggers clang-tidy's redundant-string-init check.
+    const std::string list = raw;
+    std::vector<std::string> archs;
+    size_t begin = 0;
+    while(begin < list.size())
+    {
+        auto end = list.find(',', begin);
+        if(end == std::string::npos)
+        {
+            end = list.size();
+        }
+        if(end > begin)
+        {
+            archs.push_back(list.substr(begin, end - begin));
+        }
+        begin = end + 1;
+    }
+    return archs;
+}
+
 [[maybe_unused]] const std::vector<std::string>& gfx11Archs()
 {
     static const std::vector<std::string> s_archs
-        = {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"};
+        = parseArchList(HIPKERNELPROVIDER_FLYDSL_GFX11_GENERIC_ARCHS);
     return s_archs;
 }
 
 [[maybe_unused]] const std::vector<std::string>& gfx12Archs()
 {
-    static const std::vector<std::string> s_archs = {"gfx1200", "gfx1201"};
+    static const std::vector<std::string> s_archs
+        = parseArchList(HIPKERNELPROVIDER_FLYDSL_GFX12_GENERIC_ARCHS);
     return s_archs;
 }
 
@@ -388,6 +433,38 @@ void executePoisoned(fe::graph::Graph& graph,
     archs.insert(archs.end(), g12.begin(), g12.end());
     return archs;
 }
+
+template <typename CaseT>
+class FlydslSdpaInvarianceFixture : public ::testing::TestWithParam<CaseT>
+{
+protected:
+    explicit FlydslSdpaInvarianceFixture(const char* cacheTag)
+        : _cacheDir(cacheTag, hipdnn_test_sdk::utilities::ScopedTestCacheDir::Scope::TEST)
+    {
+    }
+
+    hipdnn_test_sdk::utilities::ScopedTestCacheDir _cacheDir;
+    ScopedHipdnnSession _session;
+
+    void SetUp() override
+    {
+        SKIP_IF_NO_DEVICES();
+        const auto& param = this->GetParam();
+        const std::string arch(
+            hipdnn_plugin_sdk::stripArchFeatures(hipdnn_test_sdk::utilities::currentDeviceArch()));
+        if(!arch.empty() && !archInList(arch, param.archs))
+        {
+            GTEST_SKIP() << param.name << " targets another architecture (device is " << arch
+                         << ")";
+        }
+        ASSERT_NO_FATAL_FAILURE(_session.open());
+        if(!archInList(_session.arch, param.archs))
+        {
+            GTEST_SKIP() << param.name << " targets another architecture (device is "
+                         << _session.arch << ")";
+        }
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Suite 1: Causal forward wave-row bitwise independence
@@ -405,30 +482,12 @@ struct CausalIndependenceCase
 };
 
 class IntegrationGpuFlydslSdpaCausalRowIndependence
-    : public ::testing::TestWithParam<CausalIndependenceCase>
+    : public FlydslSdpaInvarianceFixture<CausalIndependenceCase>
 {
 protected:
-    hipdnn_test_sdk::utilities::ScopedTestCacheDir _cacheDir{
-        "flydsl_sdpa_causal_invariance",
-        hipdnn_test_sdk::utilities::ScopedTestCacheDir::Scope::TEST};
-    ScopedHipdnnSession _session;
-
-    void SetUp() override
+    IntegrationGpuFlydslSdpaCausalRowIndependence()
+        : FlydslSdpaInvarianceFixture("flydsl_sdpa_causal_invariance")
     {
-        SKIP_IF_NO_DEVICES();
-        const auto& param = GetParam();
-        const std::string arch = queryDeviceArch();
-        if(!arch.empty() && !archInList(arch, param.archs))
-        {
-            GTEST_SKIP() << param.name << " targets another architecture (device is " << arch
-                         << ")";
-        }
-        ASSERT_NO_FATAL_FAILURE(_session.open());
-        if(!archInList(_session.arch, param.archs))
-        {
-            GTEST_SKIP() << param.name << " targets another architecture (device is "
-                         << _session.arch << ")";
-        }
     }
 };
 
@@ -441,7 +500,7 @@ TEST_P(IntegrationGpuFlydslSdpaCausalRowIndependence, PrefixRowsBitwiseUnchanged
     const int64_t d = param.headSize;
 
     const std::vector<int64_t> dims = {BATCH, HEADS, SEQ, d};
-    const auto strides = bshdStrides(HEADS, SEQ, d);
+    const auto strides = sdpaStrides(SdpaLayout::BSHD, HEADS, SEQ, d);
     const std::vector<int64_t> statsDims = {BATCH, HEADS, SEQ, 1};
     const std::vector<int64_t> statsStrides = {HEADS * SEQ, SEQ, 1, 1};
 
@@ -480,19 +539,10 @@ TEST_P(IntegrationGpuFlydslSdpaCausalRowIndependence, PrefixRowsBitwiseUnchanged
 
     ASSERT_NO_FATAL_FAILURE(pinAndBuildPlan(*graph, _session.handle, param.engine, _session.arch));
 
-    int64_t workspaceSize = 0;
-    const auto wsRes = graph->get_workspace_size(workspaceSize);
-    ASSERT_EQ(wsRes.code, fe::ErrorCode::OK) << wsRes.err_msg;
-    ASSERT_GE(workspaceSize, 0);
-    const auto workspaceBytes = static_cast<size_t>(workspaceSize);
-    hipdnn_data_sdk::utilities::Workspace workspace(workspaceBytes);
-
-    hipdnn_test_sdk::utilities::GraphTensorBundle bundle;
-    for(const auto& attr : {qAttr, kAttr, vAttr, oAttr, statsAttr})
-    {
-        bundle.addTensor(*attr, hipdnn_test_sdk::utilities::createTensorFromAttribute(*attr));
-    }
-    bundle.outputTensorIds = {uid::O, uid::STATS};
+    ExecutionResources resources;
+    ASSERT_NO_FATAL_FAILURE(prepareExecutionResources(
+        *graph, {qAttr, kAttr, vAttr, oAttr, statsAttr}, {uid::O, uid::STATS}, resources));
+    auto& bundle = resources.bundle;
 
     const auto seedBase = static_cast<uint32_t>(484 + d);
     fillNormal(bundle.getTensor(uid::Q), param.dataType, seedBase);
@@ -505,8 +555,7 @@ TEST_P(IntegrationGpuFlydslSdpaCausalRowIndependence, PrefixRowsBitwiseUnchanged
     std::vector<uint8_t> kBaseline(kBytes);
     std::memcpy(kBaseline.data(), kBaseTensor.rawHostData(), kBytes);
 
-    ASSERT_NO_FATAL_FAILURE(executePoisoned(
-        *graph, _session.handle, _session.stream, bundle, workspace, workspaceBytes));
+    ASSERT_NO_FATAL_FAILURE(executePoisoned(*graph, _session.handle, _session.stream, resources));
     ASSERT_NO_FATAL_FAILURE(assertAllFinite16(bundle.getTensor(uid::O), param.dataType, "O0"));
     ASSERT_NO_FATAL_FAILURE(assertAllFiniteF32(bundle.getTensor(uid::STATS), "Stats0"));
 
@@ -544,8 +593,8 @@ TEST_P(IntegrationGpuFlydslSdpaCausalRowIndependence, PrefixRowsBitwiseUnchanged
         }
         kTensor.markHostModified();
 
-        ASSERT_NO_FATAL_FAILURE(executePoisoned(
-            *graph, _session.handle, _session.stream, bundle, workspace, workspaceBytes));
+        ASSERT_NO_FATAL_FAILURE(
+            executePoisoned(*graph, _session.handle, _session.stream, resources));
         ASSERT_NO_FATAL_FAILURE(assertAllFinite16(bundle.getTensor(uid::O), param.dataType, "O2"));
         ASSERT_NO_FATAL_FAILURE(assertAllFiniteF32(bundle.getTensor(uid::STATS), "Stats2"));
 
@@ -656,30 +705,12 @@ struct HeadDimSliceCase
 };
 
 class IntegrationGpuFlydslSdpaHeadDimSliceInvariance
-    : public ::testing::TestWithParam<HeadDimSliceCase>
+    : public FlydslSdpaInvarianceFixture<HeadDimSliceCase>
 {
 protected:
-    hipdnn_test_sdk::utilities::ScopedTestCacheDir _cacheDir{
-        "flydsl_sdpa_slice_invariance",
-        hipdnn_test_sdk::utilities::ScopedTestCacheDir::Scope::TEST};
-    ScopedHipdnnSession _session;
-
-    void SetUp() override
+    IntegrationGpuFlydslSdpaHeadDimSliceInvariance()
+        : FlydslSdpaInvarianceFixture("flydsl_sdpa_slice_invariance")
     {
-        SKIP_IF_NO_DEVICES();
-        const auto& param = GetParam();
-        const std::string arch = queryDeviceArch();
-        if(!arch.empty() && !archInList(arch, param.archs))
-        {
-            GTEST_SKIP() << param.name << " targets another architecture (device is " << arch
-                         << ")";
-        }
-        ASSERT_NO_FATAL_FAILURE(_session.open());
-        if(!archInList(_session.arch, param.archs))
-        {
-            GTEST_SKIP() << param.name << " targets another architecture (device is "
-                         << _session.arch << ")";
-        }
     }
 };
 
@@ -696,8 +727,8 @@ void fillHostLogsumexpEqualColK(hipdnn_data_sdk::utilities::ITensor& qTensor,
                                 int64_t seqKv,
                                 int64_t headSize)
 {
-    const auto qStrides = bshdStrides(heads, seqQ, headSize);
-    const auto kStrides = bshdStrides(heads, seqKv, headSize);
+    const auto qStrides = sdpaStrides(SdpaLayout::BSHD, heads, seqQ, headSize);
+    const auto kStrides = sdpaStrides(SdpaLayout::BSHD, heads, seqKv, headSize);
     const void* qRaw = qTensor.rawHostData();
     const void* kRaw = kTensor.rawHostData();
     const void* biasRaw = biasTensor.rawHostData();
@@ -764,8 +795,8 @@ TEST_P(IntegrationGpuFlydslSdpaHeadDimSliceInvariance, Slices32BitwiseEqual)
 
     const std::vector<int64_t> qDims = {BATCH, HEADS, SEQ_Q, d};
     const std::vector<int64_t> kDims = {BATCH, HEADS, SEQ_KV, d};
-    const auto qStrides = bshdStrides(HEADS, SEQ_Q, d);
-    const auto kStrides = bshdStrides(HEADS, SEQ_KV, d);
+    const auto qStrides = sdpaStrides(SdpaLayout::BSHD, HEADS, SEQ_Q, d);
+    const auto kStrides = sdpaStrides(SdpaLayout::BSHD, HEADS, SEQ_KV, d);
     const std::vector<int64_t> biasDims = {BATCH, HEADS, SEQ_Q, SEQ_KV};
     const std::vector<int64_t> biasStrides = {HEADS * SEQ_Q * SEQ_KV, SEQ_Q * SEQ_KV, SEQ_KV, 1};
     const std::vector<int64_t> statsDims = {BATCH, HEADS, SEQ_Q, 1};
@@ -779,7 +810,8 @@ TEST_P(IntegrationGpuFlydslSdpaHeadDimSliceInvariance, Slices32BitwiseEqual)
         .set_intermediate_data_type(DataType::FLOAT);
 
     const auto seedBase = static_cast<uint32_t>(1484 + d);
-    hipdnn_test_sdk::utilities::GraphTensorBundle bundle;
+    ExecutionResources resources;
+    auto& bundle = resources.bundle;
 
     if(!param.isBackward)
     {
@@ -806,19 +838,8 @@ TEST_P(IntegrationGpuFlydslSdpaHeadDimSliceInvariance, Slices32BitwiseEqual)
 
         ASSERT_NO_FATAL_FAILURE(
             pinAndBuildPlan(*graph, _session.handle, param.engine, _session.arch));
-
-        int64_t workspaceSize = 0;
-        const auto wsRes = graph->get_workspace_size(workspaceSize);
-        ASSERT_EQ(wsRes.code, fe::ErrorCode::OK) << wsRes.err_msg;
-        ASSERT_GE(workspaceSize, 0);
-        const auto workspaceBytes = static_cast<size_t>(workspaceSize);
-        hipdnn_data_sdk::utilities::Workspace workspace(workspaceBytes);
-
-        for(const auto& attr : {qAttr, kAttr, vAttr, biasAttr, oAttr})
-        {
-            bundle.addTensor(*attr, hipdnn_test_sdk::utilities::createTensorFromAttribute(*attr));
-        }
-        bundle.outputTensorIds = {uid::O};
+        ASSERT_NO_FATAL_FAILURE(prepareExecutionResources(
+            *graph, {qAttr, kAttr, vAttr, biasAttr, oAttr}, {uid::O}, resources));
 
         fillNormal(bundle.getTensor(uid::Q), param.dataType, seedBase);
         fillNormal(bundle.getTensor(uid::K), param.dataType, seedBase + 1U);
@@ -826,8 +847,8 @@ TEST_P(IntegrationGpuFlydslSdpaHeadDimSliceInvariance, Slices32BitwiseEqual)
             bundle.getTensor(uid::V), param.dataType, BATCH, HEADS, SEQ_KV, d, seedBase + 2U);
         fillNormal(bundle.getTensor(uid::BIAS), param.dataType, seedBase + 3U);
 
-        ASSERT_NO_FATAL_FAILURE(executePoisoned(
-            *graph, _session.handle, _session.stream, bundle, workspace, workspaceBytes));
+        ASSERT_NO_FATAL_FAILURE(
+            executePoisoned(*graph, _session.handle, _session.stream, resources));
         auto& oTensor = bundle.getTensor(uid::O);
         ASSERT_NO_FATAL_FAILURE(assertAllFinite16(oTensor, param.dataType, "O"));
         ASSERT_TRUE(hasAnyNonZero16(oTensor)) << "O is identically zero (" << param.name << ")";
@@ -877,29 +898,20 @@ TEST_P(IntegrationGpuFlydslSdpaHeadDimSliceInvariance, Slices32BitwiseEqual)
         .set_stride(kStrides);
 
     ASSERT_NO_FATAL_FAILURE(pinAndBuildPlan(*graph, _session.handle, param.engine, _session.arch));
-
-    int64_t workspaceSize = 0;
-    const auto wsRes = graph->get_workspace_size(workspaceSize);
-    ASSERT_EQ(wsRes.code, fe::ErrorCode::OK) << wsRes.err_msg;
-    ASSERT_GE(workspaceSize, 0);
-    const auto workspaceBytes = static_cast<size_t>(workspaceSize);
-    hipdnn_data_sdk::utilities::Workspace workspace(workspaceBytes);
-
-    for(const auto& attr : {qAttr,
-                            kAttr,
-                            vAttr,
-                            oAttr,
-                            doAttr,
-                            statsAttr,
-                            biasAttr,
-                            dBiasAttr,
-                            dqAttr,
-                            dkAttr,
-                            dvAttr})
-    {
-        bundle.addTensor(*attr, hipdnn_test_sdk::utilities::createTensorFromAttribute(*attr));
-    }
-    bundle.outputTensorIds = {uid::DQ, uid::DK, uid::DV, uid::DBIAS};
+    ASSERT_NO_FATAL_FAILURE(prepareExecutionResources(*graph,
+                                                      {qAttr,
+                                                       kAttr,
+                                                       vAttr,
+                                                       oAttr,
+                                                       doAttr,
+                                                       statsAttr,
+                                                       biasAttr,
+                                                       dBiasAttr,
+                                                       dqAttr,
+                                                       dkAttr,
+                                                       dvAttr},
+                                                      {uid::DQ, uid::DK, uid::DV, uid::DBIAS},
+                                                      resources));
 
     fillNormal(bundle.getTensor(uid::Q), param.dataType, seedBase);
     fillEqualColumnsBshd(
@@ -920,8 +932,7 @@ TEST_P(IntegrationGpuFlydslSdpaHeadDimSliceInvariance, Slices32BitwiseEqual)
                                SEQ_KV,
                                d);
 
-    ASSERT_NO_FATAL_FAILURE(executePoisoned(
-        *graph, _session.handle, _session.stream, bundle, workspace, workspaceBytes));
+    ASSERT_NO_FATAL_FAILURE(executePoisoned(*graph, _session.handle, _session.stream, resources));
     ASSERT_NO_FATAL_FAILURE(assertAllFinite16(bundle.getTensor(uid::DQ), param.dataType, "dQ"));
     ASSERT_NO_FATAL_FAILURE(assertAllFinite16(bundle.getTensor(uid::DK), param.dataType, "dK"));
     ASSERT_NO_FATAL_FAILURE(assertAllFinite16(bundle.getTensor(uid::DV), param.dataType, "dV"));
@@ -945,8 +956,7 @@ TEST_P(IntegrationGpuFlydslSdpaHeadDimSliceInvariance, Slices32BitwiseEqual)
     const auto dv0 = copyBytes(bundle.getTensor(uid::DV));
     const auto db0 = copyBytes(bundle.getTensor(uid::DBIAS));
 
-    ASSERT_NO_FATAL_FAILURE(executePoisoned(
-        *graph, _session.handle, _session.stream, bundle, workspace, workspaceBytes));
+    ASSERT_NO_FATAL_FAILURE(executePoisoned(*graph, _session.handle, _session.stream, resources));
     EXPECT_EQ(dq0, copyBytes(bundle.getTensor(uid::DQ)))
         << "dQ is not bitwise repeatable (" << param.name << ")";
     EXPECT_EQ(dk0, copyBytes(bundle.getTensor(uid::DK)))
