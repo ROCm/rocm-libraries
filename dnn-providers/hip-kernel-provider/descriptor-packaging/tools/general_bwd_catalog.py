@@ -150,16 +150,21 @@ MAIN_FIELDS = (
     ("main_block_n", "int", None),
     ("main_worklist", "bool", None),
     ("main_static_scale", "string", None),
-    # Which family's main kernel this is, and the shape a dense one was
+    # Which family's main kernel this is, and the shape and band a dense one was
     # compiled for. All matcher-only: a general kernel states the wildcard
-    # (0 / "") because its shape is run-time, which no binding to a spec
-    # field could express, and the dense spec's own names differ anyway.
+    # (0 / "") because its shape and band are run-time, which no binding to a
+    # spec field could express, and the dense spec's own names differ anyway.
+    # The band fields are the adapter's encoding, not raw bounds
+    # (:data:`~.hipdnn.DENSE_BAND_FIELDS`), so they bind to no spec field either.
     ("family", "string", None),
     ("seqlen_q", "int", None),
     ("seqlen_kv", "int", None),
     ("num_query_heads", "int", None),
     ("num_kv_heads", "int", None),
     ("layout", "string", None),
+    ("dense_band_left", "int", None),
+    ("dense_band_right", "int", None),
+    ("dense_band_br", "int", None),
 )
 if {f for f, _k, _b in MAIN_FIELDS} != set(H.MAIN_TOKENS):
     raise RuntimeError("MAIN_FIELDS and the adapter's MAIN_TOKENS disagree")

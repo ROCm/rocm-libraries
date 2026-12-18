@@ -745,7 +745,21 @@ struct RowKey
     int64_t numQueryHeads = 0;
     int64_t numKvHeads = 0;
     generated::Layout layout = generated::Layout::NONE;
+    // The band the dense code object baked in, encoded as denseBandFields() states it. Zero
+    // is the general wildcard: the general family takes its band as kernargs.
+    int64_t denseBandLeft = 0;
+    int64_t denseBandRight = 0;
+    int64_t denseBandBr = 0;
 };
+
+/// The band fields of a dense kernel compiled for the band @p left / @p right / @p
+/// bottomRight, as rocKE's hipDNN adapter encodes them (`hipdnn.DENSE_BAND_FIELDS`): a
+/// bound is 1 for the unbounded -1 and `n + 2` for the bound `n`, and the diagonal is 1
+/// top-left and 2 bottom-right, so 0 is free to mean "any band" for a general kernel.
+inline std::array<int64_t, 3> denseBandFields(int64_t left, int64_t right, bool bottomRight)
+{
+    return {left + 2, right + 2, bottomRight ? int64_t{2} : int64_t{1}};
+}
 
 inline const generated::CatalogRow* catalogRowFor(const RowKey& key, const ArchTraits& traits)
 {
@@ -759,7 +773,8 @@ inline const generated::CatalogRow* catalogRowFor(const RowKey& key, const ArchT
            && row.mainStaticScale == key.mainStaticScale && row.prepNarrowVec == key.narrowVec
            && row.family == key.family && row.seqlenQ == key.seqlenQ && row.seqlenKv == key.seqlenKv
            && row.numQueryHeads == key.numQueryHeads && row.numKvHeads == key.numKvHeads
-           && row.layout == key.layout)
+           && row.layout == key.layout && row.denseBandLeft == key.denseBandLeft
+           && row.denseBandRight == key.denseBandRight && row.denseBandBr == key.denseBandBr)
         {
             return &row;
         }
@@ -1482,6 +1497,9 @@ inline std::variant<Plan, Decline>
     rowKey.numQueryHeads = selection.numQueryHeads;
     rowKey.numKvHeads = selection.numKvHeads;
     rowKey.layout = selection.layout;
+    rowKey.denseBandLeft = selection.denseBandLeft;
+    rowKey.denseBandRight = selection.denseBandRight;
+    rowKey.denseBandBr = selection.denseBandBr;
     p.row = catalogRowFor(rowKey, traits);
     if(p.row == nullptr)
     {
@@ -1717,6 +1735,9 @@ inline constexpr std::array<MainTokenSource, generated::MAIN_TOKENS.size()> MAIN
     {"num_query_heads", [](const generated::CatalogRow& r) { return r.numQueryHeads; }},
     {"num_kv_heads", [](const generated::CatalogRow& r) { return r.numKvHeads; }},
     {"layout", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.layout); }},
+    {"dense_band_left", [](const generated::CatalogRow& r) { return r.denseBandLeft; }},
+    {"dense_band_right", [](const generated::CatalogRow& r) { return r.denseBandRight; }},
+    {"dense_band_br", [](const generated::CatalogRow& r) { return r.denseBandBr; }},
 }};
 
 constexpr bool mainTokenSourcesFollowTokens()
@@ -1809,6 +1830,19 @@ inline std::variant<Plan, Decline> resolveCandidate(const PlanInput& in,
            || selection.numQueryHeads != in.hQ || selection.numKvHeads != in.hK))
     {
         return unavailable("the dense candidate was compiled for another shape");
+    }
+    // The band is compile-time too: it folds into the edge and interior loop bounds, so a
+    // kernel built for one band computes the wrong result for another. mask_class is pinned
+    // but only says "band", which causal_tl, causal_br and every window share, and the shape
+    // fields are not pinned, so this is the check that separates them.
+    if(selection.family == generated::Family::DENSE)
+    {
+        const auto band = denseBandFields(in.left, in.right, in.bottomRight);
+        if(selection.denseBandLeft != band[0] || selection.denseBandRight != band[1]
+           || selection.denseBandBr != band[2])
+        {
+            return unavailable("the dense candidate was compiled for another band");
+        }
     }
     auto result = resolvePlan(in, traits, selection);
     if(auto* decline = std::get_if<Decline>(&result))
