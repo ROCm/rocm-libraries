@@ -1630,8 +1630,8 @@ def _run_createlibrary(monkeypatch, tmp_path, arch, logicFiles=()):
     (arch name, schedule name) into the logic dir; the real glob and filter run,
     so the selection observed is the production wiring's.
 
-    A request covering two architectures that share an ISA takes the fan-out
-    instead, which ``run()`` returns straight after: the groups are recorded and
+    A request covering two architectures that share an ISA takes the group-build
+    path instead, which ``run()`` returns straight after: the groups are recorded and
     the spawning stubbed out, since the real one would hand a child pytest's own
     argv. Stubbed unconditionally so no test can spawn a build by accident.
     """
@@ -1829,7 +1829,7 @@ def test_gfx1250_build_selects_only_the_architectures_logic(
     assert captured["logicFiles"] == [_logicFileName(*_ARCH_LOGIC)]
 
 
-def test_all_build_fans_out_to_cover_the_stepping(
+def test_all_build_splits_groups_to_cover_the_stepping(
     monkeypatch, tmp_path, restore_global_parameters
 ):
     """``all`` is the default distribution build -- ``install.sh`` passes it --
@@ -2335,7 +2335,7 @@ def test_a_solo_run_reclaims_the_whole_scratch_tree(tmp_path):
     assert not buildTmpRoot(tmp_path / "Tensile").exists()
 
 
-def test_a_fanned_out_child_leaves_its_siblings_scratch_alone(monkeypatch, tmp_path):
+def test_a_group_build_child_leaves_its_siblings_scratch_alone(monkeypatch, tmp_path):
     """A group child's cleanup preserves scratch belonging to other groups."""
     from tensilelite.create_library import run as Run
 
@@ -2351,7 +2351,7 @@ def test_a_fanned_out_child_leaves_its_siblings_scratch_alone(monkeypatch, tmp_p
 
 def test_the_last_child_out_takes_the_shared_parent(monkeypatch, tmp_path):
     """Left behind by every child that is not last, the parent would otherwise
-    survive every fan-out as an empty directory in the output tree."""
+    survive every group build as an empty directory in the output tree."""
     from tensilelite.create_library import run as Run
 
     mine, sibling = _scratch_tree(tmp_path, [GFX1250_STRICT])
@@ -2891,7 +2891,7 @@ def test_children_can_import_tensile(monkeypatch):
 
 
 def test_children_are_told_they_share_a_scratch_parent(monkeypatch):
-    """A group child may clean up only its own scratch subdirectory."""
+    """Group children are marked so they keep sibling scratch and MatchTable files intact."""
     from tensilelite.create_library import run as Run
 
     spawned = _spawnedCommands(monkeypatch, [[GFX1250], [GFX1250_STRICT]])
@@ -3307,7 +3307,7 @@ def test_a_build_asked_to_keep_its_scratch_keeps_it(
     assert (captured["scratch"] / "kernel.s").is_file()
 
 
-def test_a_fanned_out_build_clears_only_its_own_scratch(
+def test_a_group_build_clears_only_its_own_scratch(
     monkeypatch, tmp_path, restore_global_parameters
 ):
     """The full build path preserves another group's scratch directory."""
