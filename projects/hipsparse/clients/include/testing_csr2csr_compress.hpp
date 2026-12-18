@@ -383,11 +383,6 @@ void testing_csr2csr_compress(Arguments argus)
 
         CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hnnz_C_copied_from_device, &hnnz_C));
 
-        if(hnnz_C == 0)
-        {
-            return;
-        }
-
         // Allocate device memory for compressed CSR columns indices and values
         auto dcsr_col_ind_C_managed
             = hipsparse_unique_ptr{device_malloc(sizeof(int) * hnnz_C), device_free};
@@ -423,7 +418,7 @@ void testing_csr2csr_compress(Arguments argus)
         CHECK_HIP_ERROR(
             hipMemcpy(hcsr_val_C.data(), dcsr_val_C, sizeof(T) * hnnz_C, hipMemcpyDeviceToHost));
 
-        // Host csr2csc conversion
+        // Host CSR compression
         std::vector<int> hcsr_row_ptr_C_gold;
         std::vector<int> hcsr_col_ind_C_gold;
         std::vector<T>   hcsr_val_gold;
@@ -440,9 +435,12 @@ void testing_csr2csr_compress(Arguments argus)
                                     idx_base,
                                     tol);
 
-        // Unit check
-        CHECK_UNIT_ERROR(
-            unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data()));
+        // Zero dimensions are a quick return, but an empty result still has valid row offsets.
+        if(m > 0 && n > 0)
+        {
+            CHECK_UNIT_ERROR(
+                unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data()));
+        }
         CHECK_UNIT_ERROR(
             unit_check_general(1, hnnz_C, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data()));
         CHECK_UNIT_ERROR(unit_check_general(1, hnnz_C, 1, hcsr_val_gold.data(), hcsr_val_C.data()));

@@ -89,13 +89,10 @@ void testing_coo2csr(Arguments argus)
     std::vector<int> hcoo_col_ind;
     std::vector<T>   hcoo_val;
 
-    // Read or construct CSR matrix
+    // Read or construct COO matrix
     int nnz = 0;
-    if(!generate_coo_matrix(filename, m, n, nnz, hcoo_row_ind, hcoo_col_ind, hcoo_val, idx_base))
-    {
-        fprintf(stderr, "Cannot open [read] %s\ncol", filename.c_str());
-        return;
-    }
+    CHECK_GENERATE_MATRIX_ERROR(
+        generate_coo_matrix(filename, m, n, nnz, hcoo_row_ind, hcoo_col_ind, hcoo_val, idx_base));
 
     std::vector<int> hcsr_row_ptr(m + 1);
     std::vector<int> hcsr_row_ptr_gold(m + 1, 0);

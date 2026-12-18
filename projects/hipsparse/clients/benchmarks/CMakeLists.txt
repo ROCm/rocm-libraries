@@ -109,6 +109,23 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
     hipsparse_test_preflight(csrgemm-transposeB "Invalid value for --transposeB.*N for csrgemm"
         -f csrgemm --bench-x --transposeB N T)
 
+    if(HIPSPARSE_ENABLE_HIP)
+        # Dispatch checks that the timing counter advances even when verification is skipped.
+        # At 2% density a generated 2x2 matrix has no entries, hence a missing diagonal.
+        hipsparse_test_bench(csrilu02-zero-pivot
+            "skipped +csrilu02" "returned without recording a timing result"
+            -f csrilu02 -m 2 -v 1 -i 1)
+        hipsparse_test_bench(csr2csr-compress-empty
+            "yes +csr2csr_compress" "returned without recording a timing result"
+            -f csr2csr_compress --alpha 1e9 -v 1 -i 1)
+        hipsparse_test_bench(csr2hyb-zero-rows
+            "yes +csr2hyb" "returned without recording a timing result"
+            -f csr2hyb -m 0 -v 1 -i 1)
+        hipsparse_test_bench(csr2hyb-zero-columns
+            "yes +csr2hyb" "returned without recording a timing result"
+            -f csr2hyb -n 0 --hybpart 1 --ell_width 3 -v 1 -i 1)
+    endif()
+
     if(HIPSPARSE_ENABLE_CUDA)
         foreach(routine IN ITEMS doti csr2csc csr2hyb hyb2csr sddmm_coo sddmm_csc)
             hipsparse_test_preflight(backend-${routine} "Unsupported routine for this backend: ${routine}"

@@ -52,6 +52,11 @@ extern "C" {
 *  \f]
 *
 *  \note
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
+*
+*  \note
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
@@ -121,6 +126,11 @@ hipsparseStatus_t hipsparseShybmv(hipsparseHandle_t         handle,
 *    \end{array}
 *    \right.
 *  \f]
+*
+*  \note
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
 *
 *  \note
 *  This function is non-blocking and executed asynchronously with respect to the host.
@@ -193,6 +203,11 @@ hipsparseStatus_t hipsparseDhybmv(hipsparseHandle_t         handle,
 *  \f]
 *
 *  \note
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
+*
+*  \note
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
@@ -261,6 +276,11 @@ hipsparseStatus_t hipsparseChybmv(hipsparseHandle_t         handle,
 *    \end{array}
 *    \right.
 *  \f]
+*
+*  \note
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
 *
 *  \note
 *  This function is non-blocking and executed asynchronously with respect to the host.

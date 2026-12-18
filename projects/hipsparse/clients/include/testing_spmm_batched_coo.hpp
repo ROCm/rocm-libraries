@@ -371,14 +371,14 @@ void testing_spmm_batched_coo(Arguments argus)
         // HIPSPARSE pointer mode host
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11021)
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_HOST));
-        CHECK_HIPSPARSE_ERROR(::hipsparseSpMM_preprocess(
+        CHECK_HIPSPARSE_ERROR(testing::hipsparseSpMM_preprocess(
             handle, transA, transB, &h_alpha, A, B, &h_beta, C1, typeT, alg, buffer));
 #endif
 
         // HIPSPARSE pointer mode device
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11021)
         CHECK_HIPSPARSE_ERROR(hipsparseSetPointerMode(handle, HIPSPARSE_POINTER_MODE_DEVICE));
-        CHECK_HIPSPARSE_ERROR(::hipsparseSpMM_preprocess(
+        CHECK_HIPSPARSE_ERROR(testing::hipsparseSpMM_preprocess(
             handle, transA, transB, d_alpha, A, B, d_beta, C2, typeT, alg, buffer));
 #endif
     }

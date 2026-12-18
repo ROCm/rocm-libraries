@@ -147,6 +147,9 @@ namespace testing
     TESTING_TEMPLATE(SpMM_bufferSize)
     TESTING_TEMPLATE(SpMM)
 #endif
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11021)
+    TESTING_TEMPLATE(SpMM_preprocess)
+#endif
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
     TESTING_TEMPLATE(SDDMM)
     TESTING_TEMPLATE(SDDMM_bufferSize)
