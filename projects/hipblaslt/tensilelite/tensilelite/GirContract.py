@@ -21,6 +21,7 @@ import rocisa
 from rocisa.code import Label
 from rocisa.instruction import BranchInstruction, GirActionKind, Instruction, TensorLoadToLds
 
+from .Components.GirFrame.Recorder import dropTokens
 from .Components.TDMFuse import liveGroups, tdmStashedMembers, tdmWaveSeparated
 
 _LDS_OPERAND = {"A": 0, "B": 1, "MXSA": 2, "MXSB": 3}
@@ -181,7 +182,7 @@ def finalizeGirContract(module, ring, edges):
     item.setGirActionData(nextId, nextId, kind, accesses)
     if accesses:
       # The frame graph orders this access now; a static token would add its own edges and waits.
-      item.setMemToken(None)
+      dropTokens([item])
     if kind == GirActionKind.Ds and not accesses[0]["is_write"]:
       readTokens.append((position, accesses[0]["gdelta"]))
     if anchors:

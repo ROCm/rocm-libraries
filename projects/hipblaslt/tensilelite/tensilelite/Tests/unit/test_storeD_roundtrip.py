@@ -2066,8 +2066,8 @@ def _configure_kwa_epilogue_vectors(kw, kernel):
     if kernel["ProblemType"]["UseBias"]:
         kw.states.FactorDim = max(kw.states.FactorDim, kernel["ProblemType"]["UseBias"])
 
-    kw.states.memTokenLdsBuffer0 = 0
-    kw.states.memTokenLdsBuffer1 = 1
+    kw.states.ldsTokens.buffer0 = 0
+    kw.states.ldsTokens.buffer1 = 1
 
 
 def _build_sgprs_for_sav_bias_test(writer):

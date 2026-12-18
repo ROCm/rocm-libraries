@@ -107,11 +107,17 @@ class _Writer:
             self.scheduleIterAlg = 0
             self.kernelName = "unit_test_kernel"
             self.overflowedResources = 0
-            # No fixture builds the three-buffer TDM path; the real method returns {}.
+            # No fixture builds the three-buffer TDM path, so LdsCursor.backEdgeMap is {}.
             self.kernel = {}
             # Nor the GIR frame contract, so the pass plans every tagged access itself.
             self.useGirFrame = False
             self.unrollLoopCopies = 1
+            # The two-buffer tables LdsStorageMap.install writes; the storage check looks each
+            # barrier token up in them.
+            from tensilelite.Components.GirFrame.Recorder import LdsTokenState
+            self.ldsTokens = LdsTokenState(
+                buffer0=0, buffer1=1, bufferMeta=4, split=[[0, 2], [1, 6]], epilogue=0, dcpTokenGate=False)
+            self.numLDSBlk = 2
 
     class _DebugConfig:
         printSolutionRejectionReason = False
@@ -119,10 +125,6 @@ class _Writer:
     def __init__(self):
         self.states = _Writer._States()
         self.debugConfig = _Writer._DebugConfig()
-
-    def _ldsTokenBackEdgeMap(self):
-        """Delegate to KernelWriter._ldsTokenBackEdgeMap."""
-        return KernelWriter._ldsTokenBackEdgeMap(self)
 
     def setOverflowedResources(self, kernel, code):
         """Record the code only; test_overflowed_resources_fail_fast tests stopping on it."""

@@ -41,6 +41,18 @@ _PRISTINE_DEFAULT_SOLUTION = deepcopy(dict(defaultSolution))
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _gir_frame_storage_check():
+    """Run the unit tests, and the subprocesses they start, with the GIR frame recorder's storage
+    check on (Components/GirFrame/Recorder.py) unless TENSILELITE_GIR_FRAME_CHECK is already set.
+    A fixture rather than an import-time setting so that, like ``_single_threaded_parallel_map``
+    below, it reaches only the tests under ``unit/``."""
+    with pytest.MonkeyPatch.context() as patch:
+        if "TENSILELITE_GIR_FRAME_CHECK" not in os.environ:
+            patch.setenv("TENSILELITE_GIR_FRAME_CHECK", "1")
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _single_threaded_parallel_map():
     """Run the unit tests' ``ParallelMap``/``ParallelMap2`` calls in-process.
 
