@@ -13,6 +13,7 @@ Own for it once that contract exists, and a forced mode turns the contract off (
 
 from ...Common.GlobalParameters import globalParameters
 from ...Common.Utilities import printWarning
+from . import Families
 
 OFF, OBSERVE, OWN = 0, 1, 2
 
@@ -31,6 +32,23 @@ def forcedMode():
     return _FORCED[value]
 
 
+#: The legacy families whose kernels can hand their LDS ordering to GIR;
+#: `StinkyTofuGirFrameOwnFamilies` may list only these.
+OWNABLE_FAMILIES = frozenset({Families.TDM3})
+
+
+def ownedFamilies():
+    """The legacy families `StinkyTofuGirFrameOwnFamilies` hands to GIR."""
+    value = globalParameters.get("StinkyTofuGirFrameOwnFamilies") or []
+    names = value.split(",") if isinstance(value, str) else value
+    families = {str(name).strip().lower() for name in names} - {""}
+    unknown = sorted(families - OWNABLE_FAMILIES)
+    if unknown:
+        raise ValueError("StinkyTofuGirFrameOwnFamilies may list only %s, not %s"
+                         % (", ".join(sorted(OWNABLE_FAMILIES)), ", ".join(unknown)))
+    return frozenset(families)
+
+
 def keepsLegacyTripleBuffer(state):
     """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
     LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
@@ -40,12 +58,15 @@ def keepsLegacyTripleBuffer(state):
 
 
 def girFrameMode(kernel):
-    """The mode of `kernel`. `StinkyTofuGirFrameMode` forces "off" or "observe"; left empty, a
-    UseLoopModel kernel is owned by GIR and every other kernel is off."""
+    """The mode of `kernel`. `StinkyTofuGirFrameMode` forces "off" or "observe"; left empty, GIR owns
+    a UseLoopModel kernel and a legacy kernel of a family in `StinkyTofuGirFrameOwnFamilies`, and
+    every other kernel is off."""
     forced = forcedMode()
     if forced is not None:
         return forced
-    return OWN if kernel.get("UseLoopModel") else OFF
+    if kernel.get("UseLoopModel"):
+        return OWN
+    return OWN if Families.classify(kernel) in ownedFamilies() else OFF
 
 
 _warnedForcedLoopModel = False
