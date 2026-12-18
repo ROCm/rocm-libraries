@@ -250,11 +250,7 @@ int runTest(int argc, char** argv)
                 run.launch();
                 HIP_OK(hipDeviceSynchronize());
                 y.down();
-                // Relative to the reduction's scale: sqrt(R S C) terms of magnitude ~1.
-                const int channelsPerGroup = s.c / s.g;
-                const double scaleN = std::sqrt(double(s.t) * s.r * s.s * channelsPerGroup);
-                const double err
-                    = convMaxErr(y, convRef(s, x, w, scale, bias, fz)) / std::max(1.0, scaleN / 4);
+                const double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz));
                 const bool ok = convOk(err, dt, root + "/grouped/conv_fwd_group_wmma.jitkcd.json");
                 failures += static_cast<int>(!ok);
                 std::printf("%-4s %-40s %dx%d w%dx%d epi%d  %-28s compile %6.1f ms  err %.2e  %s\n",
