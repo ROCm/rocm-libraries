@@ -90,6 +90,16 @@ const vector<vector<int>> large_size_range = {{120, 100}, {300, 120}, {100, 120}
 const vector<vector<int>> large_opt_range
     = {{0, 0, 0, 0, 0}, {1, 0, 0, 1, 1}, {0, 1, 0, 2, 0}, {0, 0, 1, 0, 2}};
 
+// for weekly_lapack tests
+const vector<vector<int>> large_batch_size_range = {
+    {9, 4},
+    {4, 9},
+    {9, 9},
+};
+
+const vector<vector<int>> large_batch_opt_range
+    = {{0, 0, 0, 0, 0}, {1, 0, 0, 1, 1}, {0, 1, 0, 2, 0}, {0, 0, 1, 0, 2}};
+
 Arguments gesdd_setup_arguments(gesdd_tuple tup, bool notransv)
 {
     vector<int> size = std::get<0>(tup);
@@ -133,7 +143,8 @@ Arguments gesdd_setup_arguments(gesdd_tuple tup, bool notransv)
     return arg;
 }
 
-class GESDD : public ::TestWithParam<gesdd_tuple>
+template <int BATCH_COUNT = 3>
+class GESDD_BASE : public ::TestWithParam<gesdd_tuple>
 {
 protected:
     void TearDown() override
@@ -150,7 +161,7 @@ protected:
            && arg.peek<char>("left_svect") == 'N' && arg.peek<char>("right_svect") == 'N')
             testing_gesdd_bad_arg<BATCHED, STRIDED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         testing_gesdd<BATCHED, STRIDED, T>(arg);
     }
 };
@@ -176,6 +187,15 @@ protected:
 /*         testing_gesdd_notransv<BATCHED, STRIDED, T>(arg); */
 /*     } */
 /* }; */
+
+int constexpr BCOUNT = (64 * 1024 + 1);
+class GESDD_LARGE_BATCH : public GESDD_BASE<BCOUNT>
+{
+};
+
+class GESDD : public GESDD_BASE<>
+{
+};
 
 // non-batch tests
 
@@ -241,6 +261,28 @@ TEST_P(GESDD, batched__double_complex)
     run_tests<true, true, rocblas_double_complex>();
 }
 
+// large batch
+
+TEST_P(GESDD_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GESDD_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GESDD_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GESDD_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
 // strided_batched tests
 
 TEST_P(GESDD, strided_batched__float)
@@ -259,6 +301,28 @@ TEST_P(GESDD, strided_batched__float_complex)
 }
 
 TEST_P(GESDD, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+// large strided batch
+
+TEST_P(GESDD_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GESDD_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GESDD_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GESDD_LARGE_BATCH, strided_batched__double_complex)
 {
     run_tests<false, true, rocblas_double_complex>();
 }
@@ -288,6 +352,10 @@ INSTANTIATE_TEST_SUITE_P(daily_lapack,
                          Combine(ValuesIn(large_size_range), ValuesIn(large_opt_range)));
 
 INSTANTIATE_TEST_SUITE_P(checkin_lapack, GESDD, Combine(ValuesIn(size_range), ValuesIn(opt_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GESDD_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_size_range), ValuesIn(large_batch_opt_range)));
 
 /* INSTANTIATE_TEST_SUITE_P(daily_lapack, */
 /*                          GESDD_NOTRANSV, */
