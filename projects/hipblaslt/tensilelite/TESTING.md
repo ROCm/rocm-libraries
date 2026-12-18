@@ -52,6 +52,50 @@ question that this section returns to below. It matters more than the headline c
 | How to run | `cd tensilelite && tox -e unit` (skips the client build), or `tox -e rocisa` for the extension only |
 | Coverage | `tox -e coverage-unit` measures; `tox -e coverage-gate` enforces the floors against what it wrote |
 
+**Arch gating.** Unit tests: `@pytest.mark.gpu` (any GPU) or `@pytest.mark.gpu("gfx950")`; the
+[conftest](tensilelite/Tests/unit/conftest.py) skips what HIP's device can't run. `gfx1250` covers
+`gfx1250-strict`, not the reverse. `TENSILE_GPU_TARGET` overrides the device, written as `gfx942` or
+`gfx942:sramecc+:xnack-`; a value that is not an arch fails every `gpu` test. This covers
+`Tests/unit` only: elsewhere (e.g. `rocisa/test`) `gpu` just selects, and its arch arguments do
+nothing. Before collection, [`Tests/conftest.py`](tensilelite/Tests/conftest.py)'s
+`pytest_sessionstart` pins each pytest-xdist worker to one GPU, round-robin over the GPUs allowed
+(workers share one when there are more workers than GPUs), or gives it its own emulator memfile.
+A `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` that is set but lists no GPU, such as `""`,
+hides every GPU, so no worker gets one. The device is read in a short-lived child process, so a
+hung or crashing driver fails the probe, not the run. When HIP reports no device
+(`hipErrorNoDevice`), the `gpu` tests skip; any other error while reading the device fails each of
+them with the error. One `gpu` mark per test, counting its param, function, class and module, with
+positional arch strings only, like `gfx950` or `gfx1250-strict` (no `:sramecc+` features); anything
+else fails that test with its node id.
+
+`--require-gpu` fails the run up front when hip-python or a GPU is missing, instead of skipping
+every `gpu` test. With `TENSILE_GPU_TARGET` set it does not ask HIP, so it passes without a GPU. TheRock's `standard`, `comprehensive` and `full` tiers set it, and any run under
+`Tests` accepts it. It is also the only check that catches a GPU that cannot be opened (a broken
+`/dev/kfd`, for example), because HIP reports that as `hipErrorNoDevice` too. It checks that a GPU
+is there, not that any `gpu` test ran: a tier whose GPU matches none of the selected tests' arches
+still ends green.
+
+[`test_gpu_marker_guard.py`](tensilelite/Tests/unit/test_gpu_marker_guard.py) runs on the CPU lanes
+too and checks the unit tree statically. No test may decide from which GPU or HIP is present
+whether it runs: a `skipif`, an `xfail(run=False)`, an `if` that skips or returns early, or a `try`
+that imports `hip` and skips in its `except` is an error when it reads `hip`, `gpu_is`,
+`detect_gpu_target`, `GFX_TARGET`, `/dev/kfd` or a similar value, and so is `importorskip("hip")`.
+Names are followed through the file's functions and the assignments a test can see: module and
+class level, inside `try`, and the test's own locals, which its parameters shadow. Each test has at
+most one well-formed `gpu` mark. A module that fails to import, or skips itself while importing (a
+module-level `importorskip`), fails the guard because its marks would go unchecked; skip inside a
+test instead. A test without a `gpu` mark may not call `run_on_gpu` or the HIP runtime, or branch
+on those values: on a pull request the CPU lanes run it without a GPU and TheRock's `standard` tier
+does not select it, so its GPU branch would run only in Math CI's `preliminary` and the nightly
+tiers. A launch inside a helper is not followed, but an unmarked test that launches through one fails
+on the CPU lane, where HIP has no device. The guard also does not follow names imported from other
+modules, a skip inside a function of a module outside `Tests/unit`, a return or branch inside a
+function defined in a test, or `getattr` and `eval`. A test that skips itself
+in one of those ways still runs wherever the whole unit tree runs on GPUs: Math CI's `preliminary`
+(gfx12, gfx90a, gfx942 and gfx950) and TheRock's nightly tiers. Code that needs the arch, for
+example a marked test picking its expected value, calls `gpu_is(...)`. `Tests/common` configs use
+`skip-gfxNNNN`.
+
 **Worker pools are not exercised here.** The unit suite pins `CpuThreads` to 1 (a session fixture in
 [`Tests/unit/conftest.py`](tensilelite/Tests/unit/conftest.py)), so its `ParallelMap` and `ParallelMap2`
 calls run in the test process and nothing is pickled or sent to a worker. The real pool path is
