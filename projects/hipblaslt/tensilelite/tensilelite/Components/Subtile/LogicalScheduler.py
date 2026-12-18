@@ -1350,6 +1350,8 @@ class GRPlacement(Emittable):
     subIterK_slot: int         # which subIterK this GR is placed in
     partition: int = 0         # which partition this GR belongs to
     unrollId: int = 0          # which inner-DU iteration (0 for single-DU configs)
+    # Set by _markIssueEarly.
+    issueEarly: bool = False
     deps: List['Dep'] = field(default_factory=list)      # populated by annotate_deps()
     preOps: List['BaseOp'] = field(default_factory=list)     # populated by remove_cross_deps()
     postOps: List['BaseOp'] = field(default_factory=list)    # populated by insert_gr_lr_inc()
@@ -1379,6 +1381,11 @@ class SubIterKSlot:
         for uid in sorted(self.grs_by_unroll.keys()):
             result.extend(self.grs_by_unroll[uid])
         return result
+
+    @property
+    def split(self) -> bool:
+        """Whether group_lr_gr splits the slot's GRs (LogicalScheduler._markIssueEarly)."""
+        return any(gr.issueEarly for gr in self.grs)
 
 
 # ── Dependency types ────────────────────────────────────────
@@ -3386,6 +3393,34 @@ class LogicalScheduler:
         for pi, slots in enumerate(self._partitions):
             self._annotate_deps_partition(pi, slots, cfg, lr_by_data,
                                           gr_by_tensor, lr_by_tensor)
+        self._markIssueEarly()
+
+    def _markIssueEarly(self):
+        """Let ring and cacheline-image slots issue some GRs before their LRs.
+
+        A slot's GRs normally all follow its LRs once any of them waits on
+        one.  If a slot with ring or cacheline-image GRs also has LRs and more
+        than one GR, the tensors none of whose GRs wait on an LR of this slot are
+        marked issueEarly: group_lr_gr splits the slot, issuing them after its
+        LRs but ahead of the barrier that gates the rest, and the instruction
+        scheduler interleaves them with the LRs (_interleaveReadsAndLoads).  _gr_sort_key orders them first so the
+        vmcnt counts, computed before grouping, see that order.  A tensor is
+        marked as a whole so its GRs and gr_inc keep their order.  When no GR
+        waits on the slot's LRs, all are early and need no gate.
+        """
+        for slots in self._partitions:
+            for slot in slots:
+                if not any(self._kGranularGR(gr.tensor) for gr in slot.grs):
+                    continue
+                gated = {gr.tensor for gr in slot.grs
+                         if any(isinstance(d.ref, LRPlacement)
+                                and d.inSlot(gr.partition, gr.subIterK_slot)
+                                for d in gr.deps)}
+                if (gated == {gr.tensor for gr in slot.grs} or not slot.lrs
+                        or len(slot.grs) < 2):
+                    continue
+                for gr in slot.grs:
+                    gr.issueEarly = gr.tensor not in gated
 
 
     def _annotate_deps_partition(self, pi: int, slots: List[SubIterKSlot],
@@ -4406,13 +4441,15 @@ class LogicalScheduler:
         """Sort key for deterministic GR ordering within a subIterK slot.
 
         Priority (most significant first):
+          0. Issued early      - see _markIssueEarly
           1. MT iteration      — earlier MT loads first (n+1 before n+2)
           2. subIterK start    — lower min K first
           3. Tensor            — A, B, SA, SB (hardcoded order)
           4. Unroll id         — lower uid first
           5. Tile id start     — lower tile range first
         """
-        return (gr.mtIteration,
+        return (not gr.issueEarly,
+                gr.mtIteration,
                 gr.tiles.subIterK_start,
                 LogicalScheduler._TENSOR_ORDER[gr.tensor],
                 gr.unrollId,
@@ -4548,7 +4585,35 @@ class LogicalScheduler:
                     slot.grs,
                     key=self._gr_sort_key)
 
-                if len(ordered_grs) > 1:
+                if slot.split:
+                    # Split slot (_markIssueEarly): one path of the LRs, the
+                    # early GRs, then the rest.  The LRs' waits gain an
+                    # LDS-read wait under their barrier, which also clears the
+                    # early GRs to overwrite what earlier slots read; the rest
+                    # wait for this slot's LRs behind their own barrier.
+                    assert len(ordered_grs) > 1 and last_lr is not None
+                    early = [gr for gr in ordered_grs if gr.issueEarly]
+                    gated = [gr for gr in ordered_grs if not gr.issueEarly]
+                    firstLr = ordered_lrs[0]
+                    if any(getattr(op, 'has_sync', False) for op in firstLr.preOps):
+                        firstLr.preOps = [WaitLROp(has_sync=False)] + firstLr.preOps
+                    else:
+                        firstLr.preOps = firstLr.preOps + [WaitLROp(has_sync=True)]
+                    chain = early + gated
+                    for gr in chain:
+                        gr.preOps = [op for op in gr.preOps
+                                     if not (isinstance(op, WaitLROp) and op.has_sync)]
+                    if gated:
+                        gated[0].preOps.insert(0, WaitLROp(has_sync=True))
+                    chain[0].deps = [Dep(ref=last_lr, mt_offset=0)]
+                    for i in range(1, len(chain)):
+                        chain[i].deps = [Dep(ref=chain[i - 1], mt_offset=0)]
+                    # Phase 3 below merges an LR reading one of this slot's
+                    # GRs; a split slot has none.
+                    slot_gr_set = set(id(gr) for gr in ordered_grs)
+                    assert not any(id(d.ref) in slot_gr_set
+                                   for lr in ordered_lrs for d in lr.deps)
+                elif len(ordered_grs) > 1:
                     # Check if any GR has same-subIterK deps
                     any_deps = any(gr.deps for gr in ordered_grs)
 
@@ -4583,7 +4648,7 @@ class LogicalScheduler:
                 # ── Phase 3: Cross-group merge ──
                 # If any LR depends on a GR in this slot, merge into one
                 # chain: GR_group → LR_group to avoid shared parents.
-                if ordered_grs and ordered_lrs:
+                if ordered_grs and ordered_lrs and not slot.split:
                     slot_gr_set = set(id(gr) for gr in ordered_grs)
                     lr_has_gr_dep = any(
                         any(id(d.ref) in slot_gr_set for d in lr.deps)
@@ -4633,9 +4698,10 @@ class LogicalScheduler:
         slot issues.
         """
 
+        # Split slots keep the syncs group_lr_gr gave them.
         for pi, slots in enumerate(self._partitions):
             for si, slot in enumerate(slots):
-                if not slot.grs:
+                if not slot.grs or slot.split:
                     continue
                 first_gr = slot.grs[0]
                 has_wait_lr_sync = any(
@@ -4664,6 +4730,8 @@ class LogicalScheduler:
         # The MFMA in the same subIterK already ensures wait_lr.
         for pi, slots in enumerate(self._partitions):
             for slot in slots:
+                if slot.split:
+                    continue
                 for gr in slot.grs:
                     if not any(isinstance(op, WaitLROp) and op.has_sync for op in gr.preOps):
                         continue
