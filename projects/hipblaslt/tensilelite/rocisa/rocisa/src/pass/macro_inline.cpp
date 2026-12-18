@@ -319,6 +319,12 @@ namespace rocisa
                 if(branch.back())
                     output.push_back(cloneAndSubstitute(instruction, params));
             }
+            else if(std::dynamic_pointer_cast<TextBlock>(item))
+            {
+                // Macro comments (Macro::addComment0) carry no semantics and may name the
+                // macro or its parameters, so they are dropped rather than inlined.
+                // Release builds already dropped them silently via the assert below.
+            }
             else
             {
                 assert(false && "macroToInstruction: unexpected item type in macro body");
