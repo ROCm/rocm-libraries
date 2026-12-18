@@ -299,18 +299,23 @@ def test_a_batched_collection_measures_what_one_process_per_graph_does(
     assert len(_rows(tmp_path / "batched")) == 8
 
 
-def test_a_batch_that_crashes_is_finished_one_graph_per_process(tmp_path, monkeypatch):
-    """The graphs before the crash keep their batch answers; the crashing graph and the rest
-    are measured alone, where only the graph that fails on its own is recorded as failed.
-    """
+def test_a_batch_that_crashes_isolates_the_crash_and_rebatches_the_rest(
+    tmp_path, monkeypatch
+):
+    """The graphs before the crash keep their batch answers; the crashing graph is measured
+    alone, and the untouched tail is re-batched so only graphs that fail on their own are
+    measured alone and recorded as failed."""
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
     world = _world(tmp_path, ["g0", "crash1", "bad2", "g3"])
 
     assert _collect(world, tmp_path / "out", 4, "--max-graph-failures", "0.5") == 0
 
-    assert (
-        world["calls"].read_text(encoding="utf-8").split() == ["list"] + ["single"] * 3
-    )
+    assert world["calls"].read_text(encoding="utf-8").split() == [
+        "list",
+        "single",
+        "list",
+        "single",
+    ]
     assert set(_rows(tmp_path / "out")) == {"g0", "crash1", "g3"}
     manifest = json.loads(
         (tmp_path / "out" / "collection_manifest.json").read_text(encoding="utf-8")
@@ -355,8 +360,8 @@ def test_a_batch_that_stalls_is_killed_with_what_it_started_at_the_timeout(
     tmp_path, monkeypatch
 ):
     """A graph that stalls gets the batch killed after --bench-timeout together with the
-    child it started, which holds the output pipes; the graphs the batch left are measured
-    alone."""
+    child it started, which holds the output pipes; the stalling graph is measured alone
+    and the untouched tail is re-batched."""
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
     world = _world(tmp_path, ["g0", "stall1", "g2", "g3"])
     pids_file = world["calls"].with_name("stall.pids")
@@ -372,10 +377,11 @@ def test_a_batch_that_stalls_is_killed_with_what_it_started_at_the_timeout(
         assert _gone(
             _pids(pids_file)
         ), "the stalled bench or its child outlived the run"
-        assert (
-            world["calls"].read_text(encoding="utf-8").split()
-            == ["list"] + ["single"] * 3
-        )
+        assert world["calls"].read_text(encoding="utf-8").split() == [
+            "list",
+            "single",
+            "list",
+        ]
         assert len(_rows(tmp_path / "out")) == 4
     finally:
         if pids_file.exists():
@@ -411,9 +417,11 @@ def test_a_graph_that_stalls_past_its_own_timeout_ends_the_batch(tmp_path, monke
 
     assert _collect(world, tmp_path / "out", 4, "--bench-timeout", "2") == 0
 
-    assert (
-        world["calls"].read_text(encoding="utf-8").split() == ["list"] + ["single"] * 3
-    )
+    assert world["calls"].read_text(encoding="utf-8").split() == [
+        "list",
+        "single",
+        "list",
+    ]
     assert len(_rows(tmp_path / "out")) == 4
 
 
@@ -610,13 +618,52 @@ def test_a_sweep_a_broken_batch_failed_is_swept_again_alone(tmp_path):
     assert "no plan for this graph" in str(outcomes[3])
 
 
-def test_a_sweep_batch_that_crashes_is_finished_one_graph_per_process(tmp_path):
-    """The sweeps before the crash keep their batch answers; the crashing graph and the rest
-    are swept alone."""
-    world = _world(tmp_path, ["g0", "crash1", "g2"])
+def test_a_sweep_batch_that_crashes_isolates_the_crash_and_rebatches_the_rest(tmp_path):
+    """The sweeps before the crash keep their batch answers; the crashing graph is swept
+    alone and the untouched tail is re-batched."""
+    world = _world(tmp_path, ["g0", "crash1", "g2", "g3"])
     outcomes = _sweep_batch(world, tmp_path)
 
+    assert world["calls"].read_text(encoding="utf-8").split() == [
+        "list",
+        "single",
+        "list",
+    ]
+    assert [len(_swept(outcome)) for outcome in outcomes] == [2, 2, 2, 2]
+
+
+def test_uhd_id_refusal_stays_single_graph_when_first_graph_fails(
+    tmp_path, monkeypatch
+):
+    """A training L1 run measures graphs alone until one produces rows, so a failing first
+    graph does not cause a UHD-id refusal to waste a full batch."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import main
+
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["bad0", "g1", "g2", "g3", "g4"])
+
     assert (
-        world["calls"].read_text(encoding="utf-8").split() == ["list"] + ["single"] * 2
+        main(
+            [
+                "generate",
+                "--graphs",
+                str(world["graphs"]),
+                "--descriptor-tree",
+                str(world["tree"]),
+                "--engine-id",
+                "7",
+                "--role",
+                "predict_engine",
+                "--bench",
+                world["bench"],
+                "--bench-batch",
+                "4",
+                "--output-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 1
     )
-    assert [len(_swept(outcome)) for outcome in outcomes] == [2, 2, 2]
+    assert world["calls"].read_text(encoding="utf-8").split() == ["single", "single"]

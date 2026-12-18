@@ -1302,10 +1302,13 @@ graph on gfx1151. So collection hands the bench `--bench-batch` graphs at a time
 turn, each graph with its own graph, plan and buffers, and write one JSON line per graph
 naming it as `graph_path`. This holds for both roles: an engine-level (L1) measurement, and
 a catalog (L2) sweep, which times every candidate of each graph. A batch is killed once it
-goes `--bench-timeout` seconds without finishing a graph. Graphs a batch leaves unanswered
-(it crashed or stalled on one of them), answers with a failure, or sweeps without timing a
-single candidate (an earlier graph may have left the device or handle broken) are measured
-again one per process, so a graph is recorded as failed only when it fails on its own.
+goes `--bench-timeout` seconds without finishing a graph. The graph a batch crashed or
+stalled on is measured again alone, and the graphs after it go to a fresh `--graph-list`
+run. A graph answered with a failure, or swept without timing a single candidate (an
+earlier graph may have left the device or handle broken), is measured again alone too, so a
+graph is recorded as failed only when it fails on its own. A training L1 run measures graphs
+alone until one produces rows, since that graph's UHD id is checked before the rest are
+batched.
 `--bench-batch 1` runs one process per graph. `--plugin-dir` may name the engine's plugin
 library rather than a directory, so the bench loads only that plugin and no other
 provider's setup.

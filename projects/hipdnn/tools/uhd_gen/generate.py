@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1238,6 +1239,60 @@ def _immediate_rows(
     return [row], set(json.loads(row["features"]))
 
 
+def _collect_batch(
+    command: list[str],
+    graphs: list[Path],
+    mode: list[str],
+    environment: dict,
+    log_dir: Path,
+    commands: list,
+    *,
+    timeout: float | None,
+    needs_solo: Callable[[dict], bool],
+    measure_one: Callable[[Path], tuple[list[dict], set[str]]],
+    parse: Callable[[dict], tuple[list[dict], set[str]]],
+) -> list[tuple[list[dict], set[str]] | ValueError]:
+    """Run `graphs` through `--graph-list` in `mode`, isolating failures and re-batching
+    the untouched tail after a crash or stall."""
+    results: list[tuple[list[dict], set[str]] | ValueError] = []
+    pending = list(graphs)
+    while pending:
+        if len(pending) == 1:
+            try:
+                results.append(measure_one(pending[0]))
+            except ValueError as error:
+                results.append(error)
+            break
+        answered = _run_graph_list(
+            command,
+            pending,
+            mode,
+            environment,
+            log_dir,
+            commands,
+            timeout=timeout,
+        )
+        tail: list[Path] = []
+        for index, graph in enumerate(pending):
+            response = answered.get(str(graph))
+            if response is None:
+                try:
+                    results.append(measure_one(graph))
+                except ValueError as error:
+                    results.append(error)
+                tail = pending[index + 1 :]
+                break
+            try:
+                if needs_solo(response):
+                    results.append(measure_one(graph))
+                else:
+                    results.append(parse(response))
+            except ValueError as error:
+                results.append(error)
+        pending = tail
+    return results
+
+
 def collect_immediate_batch(
     command: list[str],
     graphs: list[Path],
@@ -1252,15 +1307,17 @@ def collect_immediate_batch(
 
     `command` is the bench and its options without `--graph`. The process gets the graphs
     as a `--graph-list` and `timeout` seconds per graph: it is killed once it goes that long
-    without answering one. A graph it leaves unanswered (it crashed or stalled on that graph
-    or an earlier one) or answers with a failure (an earlier graph may have left the device
-    or the handle broken) is measured again alone, so a graph is recorded as failed only
-    when it fails in a process of its own. Returns, in order, each graph's rows and published
-    names, or the error that failed it.
+    without answering one. If it crashes or stalls on a graph, that graph is measured alone
+    and the untouched tail is re-batched into a fresh `--graph-list` run; a graph it answers
+    with a failure (an earlier graph may have left the device or the handle broken) is also
+    measured again alone, so a graph is recorded as failed only when it fails in a process
+    of its own. Returns, in order, each graph's rows and published names, or the error that
+    failed it.
     """
     if "--knob" in command or "enumerate" in command or "--graph" in command:
         raise ValueError("L1 collection cannot pin knobs or enumerate candidates")
-    answered = _run_graph_list(
+    engine_id = command[command.index("--engine-id") + 1]
+    return _collect_batch(
         command,
         graphs,
         ["--collect-immediate", "--ranking-metric", metric, "--json"],
@@ -1268,28 +1325,17 @@ def collect_immediate_batch(
         log_dir,
         commands,
         timeout=timeout,
+        needs_solo=lambda response: response.get("skip_reason") is not None,
+        measure_one=lambda graph: collect_immediate_graph(
+            [*command, "--graph", str(graph)],
+            environment,
+            log_dir,
+            commands,
+            metric=metric,
+            timeout=timeout,
+        ),
+        parse=lambda response: _immediate_rows(response, metric, engine_id),
     )
-    engine_id = command[command.index("--engine-id") + 1]
-    results: list[tuple[list[dict], set[str]] | ValueError] = []
-    for graph in graphs:
-        response = answered.get(str(graph))
-        try:
-            if response is None or response.get("skip_reason") is not None:
-                results.append(
-                    collect_immediate_graph(
-                        [*command, "--graph", str(graph)],
-                        environment,
-                        log_dir,
-                        commands,
-                        metric=metric,
-                        timeout=timeout,
-                    )
-                )
-            else:
-                results.append(_immediate_rows(response, metric, engine_id))
-        except ValueError as error:
-            results.append(error)
-    return results
 
 
 def collect_catalog_batch(
@@ -1306,14 +1352,15 @@ def collect_catalog_batch(
     """`collect_graph` for each of `graphs`, through one hipdnn_bench process sweeping each
     graph's catalog in turn.
 
-    As `collect_immediate_batch`: a graph the process leaves unanswered or answers with a
-    failure is swept again alone. So is one whose every candidate failed, since an earlier
-    graph may have left the device broken, and a sweep stores failed candidates as rows.
-    Returns, in order, each graph's rows and published names, or the error that failed it.
+    As `collect_immediate_batch`: a graph that crashes or stalls the process is swept alone
+    and the untouched tail is re-batched; a graph answered with a failure or whose every
+    candidate failed is swept again alone, since an earlier graph may have left the device
+    broken and a sweep stores failed candidates as rows. Returns, in order, each graph's
+    rows and published names, or the error that failed it.
     """
     if "enumerate" in command or "--graph" in command:
         raise ValueError("a catalog sweep cannot enumerate a page or name one graph")
-    answered = _run_graph_list(
+    return _collect_batch(
         command,
         graphs,
         ["--sweep", "--json"],
@@ -1321,39 +1368,26 @@ def collect_catalog_batch(
         log_dir,
         commands,
         timeout=timeout,
+        needs_solo=lambda response: (
+            response.get("skip_reason") is not None
+            or not _any_candidate_succeeded(response)
+        ),
+        measure_one=lambda graph: collect_graph(
+            [*command, "--graph", str(graph)],
+            environment,
+            log_dir,
+            commands,
+            engine_descriptor_id=engine_descriptor_id,
+            addressing_table=addressing_table,
+            timeout=timeout,
+        ),
+        parse=lambda response: _sweep_rows(
+            response,
+            command,
+            engine_descriptor_id=engine_descriptor_id,
+            addressing_table=addressing_table,
+        ),
     )
-    results: list[tuple[list[dict], set[str]] | ValueError] = []
-    for graph in graphs:
-        response = answered.get(str(graph))
-        try:
-            if (
-                response is None
-                or response.get("skip_reason") is not None
-                or not _any_candidate_succeeded(response)
-            ):
-                results.append(
-                    collect_graph(
-                        [*command, "--graph", str(graph)],
-                        environment,
-                        log_dir,
-                        commands,
-                        engine_descriptor_id=engine_descriptor_id,
-                        addressing_table=addressing_table,
-                        timeout=timeout,
-                    )
-                )
-            else:
-                results.append(
-                    _sweep_rows(
-                        response,
-                        command,
-                        engine_descriptor_id=engine_descriptor_id,
-                        addressing_table=addressing_table,
-                    )
-                )
-        except ValueError as error:
-            results.append(error)
-    return results
 
 
 def _any_candidate_succeeded(response: dict) -> bool:
@@ -1620,11 +1654,17 @@ def _measure(
 
     batch = args.bench_batch
     # A training L1 run checks the UHD id the engine reads on its first measured graph
-    # (below), so that graph is measured alone: a refusal costs one graph, not a batch.
-    first = 1 if immediate and not args.collect_only else 0
-    starts = [0] * bool(first and prepared) + list(range(first, len(prepared), batch))
-    for start in starts:
-        chunk = prepared[start : start + (first if start < first else batch)]
+    # (below), so graphs are measured alone until one produces rows: a refusal costs one
+    # graph, not a batch.
+    pos = 0
+    while pos < len(prepared):
+        size = (
+            1
+            if immediate and not args.collect_only and not any(rows.values())
+            else batch
+        )
+        chunk = prepared[pos : pos + size]
+        pos += len(chunk)
         graph_rows = [{source: [] for source in sources} for _ in chunk]
         graph_names = [set() for _ in chunk]
         errors: dict[int, ValueError] = {}
