@@ -112,6 +112,7 @@ _GRID_RULE = {
     "dkdv": "kvblocks_by_kheads_by_seqs",
     "dq": "qheads_by_qblocks_by_seqs",
     "dbias_reduce": "blocks_by_planes",
+    "merged": "merged",
 }
 _DKDV_GRID_HEAD_FASTEST = "kheads_by_kvblocks_by_seqs"
 
@@ -245,6 +246,10 @@ def _family(spec: Spec, kernel: str):
         from kernels.attention_bwd_rdna import fmha_bwd_dq_gfx11 as mod
 
         return mod, mod.build_fmha_bwd_dq_gfx11_module_primary
+    if kernel == "merged":
+        from kernels.attention_bwd_rdna import fmha_bwd_merged_mfma16 as mod
+
+        return mod, mod.build_fmha_bwd_merged_mfma16_module_primary
     from kernels.attention_bwd_rdna import fmha_bwd_dbias_reduce_gfx11 as mod
 
     return mod, mod.build_fmha_bwd_dbias_reduce_gfx11_module_primary
@@ -295,7 +300,6 @@ _RMIR_LLVM_OPTION_OVERRIDES: dict[str, dict[str, object]] = {
     "a0ab47d7ba33": {"amdgpu-use-amdgpu-trackers": False},
     "40ac0cf4408c": {"amdgpu-use-amdgpu-trackers": False, "disable-machine-sink": True},
     "94965d27d1a7": {"amdgpu-use-amdgpu-trackers": False},
-    "0e75280cf56f": {"amdgpu-use-amdgpu-trackers": False},
     "f017e7f0070d": {"amdgpu-use-amdgpu-trackers": False},
     # gfx11-generic (4 d32/d48 bias hashes)
     "3cc936ae2ce2": {"amdgpu-use-amdgpu-trackers": False},
@@ -320,6 +324,7 @@ def build(spec: Spec) -> cdna.Built:
             spec.dtype,
             spec.tile,
             bool(spec.padded),
+            **({"sink": True} if spec.sink else {}),
             **({"vec_tail": True} if spec.vec_tail else {}),
         )
         return cdna.Built(
@@ -334,6 +339,19 @@ def build(spec: Spec) -> cdna.Built:
             None,
             None,
             dict(mod._COMPILE_HINTS),
+        )
+    if spec.kernel == "merged":
+        launch = builder(
+            spec.dtype,
+            spec.tile,
+            cls=spec.cls,
+            padded=bool(spec.padded),
+            num_waves=spec.num_waves or 2,
+            rne=bool(spec.rne) if spec.dtype == "bf16" else False,
+            arch=spec.arch,
+        )
+        return cdna.Built(
+            spec, cdna._single_jit(launch), mod, None, None, cdna._hints_of(mod, spec)
         )
     meta = Meta(
         spec.dtype,
@@ -366,6 +384,25 @@ def build(spec: Spec) -> cdna.Built:
     if sched:
         # A dQ policy row's scheduler (``fmha_tuning_bwd_dq_gfx11``): the LLVM option reaches the backend where the function attribute does not.
         hints.setdefault("llvm_options", {})["amdgpu-sched-strategy"] = sched
+    if (
+        spec.arch == "gfx942"
+        and spec.kernel in ("dkdv", "dq")
+        and (
+            spec.tile == 256
+            or (spec.tile == 64 and spec.cls == "plain" and spec.dtype == "bf16")
+        )
+    ) or (
+        spec.arch == "gfx90a"
+        and spec.kernel == "dq"
+        and spec.tile == 256
+        and spec.num_waves == 4
+        and spec.block_n == 32
+    ):
+        hints = dict(hints)
+        hints["llvm_options"] = {
+            **dict(hints.get("llvm_options") or {}),
+            "amdgpu-use-amdgpu-trackers": False,
+        }
     override = _RMIR_LLVM_OPTION_OVERRIDES.get(spec.hash())
     if override:
         hints = dict(hints)
@@ -384,6 +421,16 @@ def geometry_of(built: cdna.Built) -> dict:
     without: gfx11 never stages the bias). The prep and reduce kernels fix their block; the engine derives it.
     """
     spec, knobs = built.spec, built.knobs
+    if spec.kernel == "merged":
+        nw = spec.num_waves or 2
+        block = 16 * nw
+        return {
+            "num_waves": nw,
+            "block_threads": nw * WAVE_SIZE[spec.arch],
+            "block_kv": block,
+            "block_m": block,
+            "block_q": -1,
+        }
     if spec.kernel not in ("dkdv", "dq"):
         return {}
     waves_per_eu = knobs.waves_per_eu or -1
@@ -505,7 +552,11 @@ def verify(blob: bytes, spec: Spec, where: str) -> dict:
             f"{where}: kernarg segment is {described['kernarg_segment_size']} bytes, expected {size}"
         )
     threads = cdna._max_flat_workgroup_size(blob, where, described["symbol"])
-    wanted = cdna._FIXED_BLOCK.get(spec.kernel)
+    wanted = cdna._FIXED_BLOCK.get(spec.kernel) or (
+        spec.num_waves * WAVE_SIZE[spec.arch]
+        if spec.kernel == "merged" and spec.num_waves
+        else None
+    )
     if wanted is not None and threads != wanted:
         raise GeneratorError(
             f"{where}: built for {threads} threads per workgroup, declared {wanted}"
@@ -859,7 +910,10 @@ def generate(
     tail-zero companions (``(arch, op_dir) -> manifest entries``); they have no pin and no reference row. @p stored_dir is accepted so that
     one ``--stored-dir`` serves every op's command line; a generic arch has no combined row and reads nothing from it.
     """
-    if op not in OPS or arch not in GENERIC_ARCHES:
+    if not (
+        (op in OPS and arch in GENERIC_ARCHES)
+        or (op == "sdpa_bwd_merged" and arch in ("gfx942", "gfx90a"))
+    ):
         raise GeneratorError(
             f"{op} cannot be built for {arch!r} by this module alone; allowed: {', '.join(OPS)} on {', '.join(GENERIC_ARCHES)} "
             "(gfx942 and gfx90a have rows of both families: _sdpa_bwd_split_build)"
@@ -897,6 +951,18 @@ def generate(
         reference_dir,
         nondeterministic_csv,
     )
+    if arch in GATED_ARCHES:
+        ok_records = [r for r in records if r["build_status"] == "ok"]
+        reasons += cdna._stop_reasons(
+            ok_records,
+            [
+                cdna.Pin(
+                    reference[r["spec_hash"]]["sha256"],
+                    rmir_scan=reference[r["spec_hash"]].get("rmir_scan") or "",
+                )
+                for r in ok_records
+            ],
+        )
     # The tail-zero objects are no row of this op: they have no pin and no reference row (the generator is their provenance).
     tailzero = []
     if not reasons and build_tailzero is not None:

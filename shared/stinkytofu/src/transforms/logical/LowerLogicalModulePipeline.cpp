@@ -92,6 +92,7 @@ AsmCapsConfig capsFromOptions(std::array<int, 3> arch, const StinkyAsmModule::Mo
     }
     caps.requiresXCntForVolatileVMEM = opts.RequiresXCntForVolatileVMEM;
     caps.enableXnackReplay = opts.EnableXnackReplay;
+    caps.requiresVNopAfterTensorOp = opts.RequiresVNopAfterTensorOp;
     return caps;
 }
 

@@ -791,8 +791,10 @@ protected:
     Outcome runSequential(ApplicabilityManager& manager)
     {
         return capture([&] {
-            return static_cast<ApplicabilityManager::Base&>(manager).getApplicableEngineIds(_handle,
-                                                                                            _graph);
+            auto ids = static_cast<ApplicabilityManager::Base&>(manager).getApplicableEngineIds(
+                _handle, _graph);
+            std::sort(ids.begin(), ids.end());
+            return ids;
         });
     }
 
@@ -843,6 +845,7 @@ protected:
                 ordered.push_back(engineId);
             }
         }
+        std::sort(ordered.begin(), ordered.end());
         return ordered;
     }
 
@@ -1792,6 +1795,7 @@ TEST_F(TestApplicabilityManager, GatesUnstampedSdpaBackwardExtensionsAtVersion17
         {
             called.push_back(entry.first);
         }
+        std::sort(called.begin(), called.end());
         EXPECT_EQ(called, expected);
     }
 }

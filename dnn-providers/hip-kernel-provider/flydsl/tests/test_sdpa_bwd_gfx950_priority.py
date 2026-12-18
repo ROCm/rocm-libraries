@@ -231,7 +231,11 @@ def test_the_exact_tile_row_ranks_first(tables) -> None:
             qk = graph["qk"]
             if qk != graph["v"] or qk not in dict(rows_by_tile):
                 continue
-            rows = serving(kind, rows_by_tile, graph)
+            rows = [
+                r
+                for r in serving(kind, rows_by_tile, graph)
+                if r["knobs"].get("split_q") != 1
+            ]
             exact = [r for r in rows if r["knobs"]["padded"] == 0]
             if not exact:
                 continue

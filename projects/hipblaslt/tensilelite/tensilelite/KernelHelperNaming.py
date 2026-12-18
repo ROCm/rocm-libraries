@@ -48,6 +48,9 @@ def conversionKernelNames(solution):
   # need to check that the fields mutated in the the init function aren't used in the naming function
   # e.g. usebias got set to zero if gradient which changes behavior of name function.
   conversionKernelNames = []
+  if solution["ProblemType"]["DataType"].isLowPrecisionComplex():
+    # CH/CBF support only GSU=1 and never launch an output reduction helper.
+    return conversionKernelNames
   loadVectorWidth = [1, 2] if solution["ProblemType"]["DataType"].isDouble() else [1, 2, 4]
   gsuList = [internalParameters["GlobalSplitUPGR"]]
   if solution["GlobalSplitUAlgorithm"] == "AtomicDest":
@@ -225,6 +228,8 @@ def initBetaOnlyKernelObjects(solution):
 
 def initConversionKernelObjects(solution, isaInfoMap):
   conversionKernelObjects = []
+  if solution["ProblemType"]["DataType"].isLowPrecisionComplex():
+    return conversionKernelObjects
   loadVectorWidth = [1] if solution["ProblemType"]["DataType"].numBytes() > 8 else \
     [1, 2] if solution["ProblemType"]["DataType"].numBytes() > 4 else [1, 2, 4]
   genPGRPostKernels = True
