@@ -39,8 +39,10 @@
 
 * General CCCL 2.x compatibility. CCCL support in hipCUB and rocThrust has moved from
   CCCL 2.x to CCCL 3.x, and compatibility with CCCL 2.x has been dropped. Code
-  that uses APIs removed in CCCL 3.0 might need changes to build with this
-  release. For the removed and changed APIs and their replacements, see the
+  that uses APIs removed in CCCL 3.0, such as `thrust::identity`,
+  `thrust::optional`, or `hipcub::TransformInputIterator`, needs changes to
+  build with this release. For the removed and changed APIs and their
+  replacements, see the
   [CCCL 2.x to 3.0 migration guide](https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipccl/docs/how-to/cccl-3.0-migration-guide.rst).
   Some deprecated hipCUB and rocPRIM APIs from before CCCL 3.0 remain available
   when `HIPCCL_USE_LEGACY_API` is `ON`, which is the default. The guide lists
