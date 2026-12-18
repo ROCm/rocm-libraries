@@ -37,6 +37,7 @@ from .TileProcessingStrategy import TileProcessingStrategy, TileWork
 from .WorkAssignment import QueuePartition, StaticPartition, \
     _emitMailboxAddressAndWave0Skip, _emitWorkItemMailbox, _mailboxLds0Token
 from .ClusterTileMapping import ClusterTileMapping
+from .WorkGroupMappingAlgos import streamKClusterAIDRemap
 from ..AsmStoreState import StoreState, VectorDataTypes
 from ..AsmAddressCalculation import AddrCalculation
 import abc
@@ -3833,7 +3834,11 @@ class StreamKTwoTileDPFirst(StreamK):
         gPad = skKGranularity(kernel)
         sIptPadTmp = writer.sgprPool.checkOut(1, "skPaddedIters") if gPad > 1 else None
         sIptPad = skPaddedItersPerTile(module, kernel, sIptPadTmp, sIpt)
-        module.add(SMulI32(dst=sgpr("PersistentIteration"), src0=sgpr(sIdx), src1=sgpr(sIptPad), comment="DP starting iteration (case: DP work to do)"))
+        if streamKClusterAIDRemap(kernel):
+            # StreamKClusterAIDWorker left this worker's first whole block in the cursor.
+            module.add(SMulI32(dst=sgpr("PersistentIteration"), src0=sgpr("PersistentIteration"), src1=sgpr(sIptPad), comment="DP starting iteration (case: DP work to do)"))
+        else:
+            module.add(SMulI32(dst=sgpr("PersistentIteration"), src0=sgpr(sIdx), src1=sgpr(sIptPad), comment="DP starting iteration (case: DP work to do)"))
         writer.releasePersistentConstSgpr(sIdx)
         with writer.allocTmpSgpr(1, tag="TotalIters") as sTmpRes:
             sTmp = sTmpRes.idx
@@ -3909,15 +3914,28 @@ class StreamKTwoTileDPFirst(StreamK):
         module.add(SSubU32(dst=sgpr(sTmp+3), src0=sgpr(sTmp+3), src1=sgpr(sSkt), comment="dpTiles = totalTiles - skTiles"))
         writer.releasePersistentConstSgpr(sSkt)
 
+        # ClusterAIDMapping: each AID walks its own part of the DP section, with a
+        # stride of its own worker count (StreamKClusterAIDWorker).
+        aidSplit = streamKClusterAIDRemap(kernel)
+        stepName = "ClusterAIDStep" if aidSplit else "skGrid"
         sIpt = writer.acquirePersistentConstSgpr(kernel, "ItersPerTile")
-        sGrid = writer.acquirePersistentConstSgpr(kernel, "skGrid")
+        sGrid = writer.acquirePersistentConstSgpr(kernel, stepName)
         if skConstsInVgprs:
             module.add(VReadfirstlaneB32(dst=sgpr(sIpt), src=vgpr(writer.states.persistentConstVgprs["ItersPerTile"])))
-            module.add(VReadfirstlaneB32(dst=sgpr(sGrid), src=vgpr(writer.states.persistentConstVgprs["skGrid"])))
+            module.add(VReadfirstlaneB32(dst=sgpr(sGrid), src=vgpr(writer.states.persistentConstVgprs[stepName])))
+        sDpEnd = sTmp+3
+        if aidSplit:
+            sDpEnd = writer.sgprPool.checkOut(1, "SKClusterAIDDpEnd", preventOverflow=False)
+            if writer.isPersistentConstantsToVgprEnabled(kernel, "ClusterAIDEnd"):
+                module.add(writer.readbackPersistentConst(kernel, sDpEnd, "ClusterAIDEnd"))
+            else:
+                module.add(SMovB32(dst=sgpr(sDpEnd), src=sgpr("ClusterAIDEnd")))
         # The DP section and the shift across it are both flat-space lengths,
         # so both are in padded tiles.
         with skPaddedItersPerTileTmp(writer, kernel, module, sIpt) as sIptPad:
             module.add(SMulI32(dst=sgpr(sTmp+3), src0=sgpr(sTmp+3), src1=sgpr(sIptPad), comment="dpSectionSize = dpTiles * ItersPerTile"))
+            if aidSplit:
+                module.add(SMulI32(dst=sgpr(sDpEnd), src0=sgpr(sDpEnd), src1=sgpr(sIptPad), comment="end of this worker's part of the DP section"))
 
             # If in DP, add dpShift
             module.add(SMulI32(dst=sgpr(sTmp+1), src0=sgpr(sGrid), src1=sgpr(sIptPad), comment="DP iterations shift"))
@@ -3925,7 +3943,9 @@ class StreamKTwoTileDPFirst(StreamK):
         writer.releasePersistentConstSgpr(sIpt)
         module.add(SAddU32(dst=sgpr(sTmp+1), src0=sgpr(sTmp+1), src1=sgpr("PersistentIteration"), comment="Add DP shift"))
         # if sTmp+1 < sTmp+3, continue DP (add dpShift)
-        module.add(SCmpLtU32(src0=sgpr(sTmp+1), src1=sgpr(sTmp+3), comment="Check if still in DP section"))
+        module.add(SCmpLtU32(src0=sgpr(sTmp+1), src1=sgpr(sDpEnd), comment="Check if still in DP section"))
+        if aidSplit:
+            writer.sgprPool.checkIn(sDpEnd)
         module.add(SCBranchSCC1(labelName=skUpdateDone.getLabelName(), comment="Done update"))
         # if PersistentIteration >= sTmp+3, continue SK (add skShift?)
         module.add(SMovB32(dst=sgpr(sTmp+1), src=sgpr(sTmp+2), comment="SK iterations shift"))
@@ -5165,8 +5185,19 @@ class StreamKKernelState:
     if hasStaticAssignment(kernel):
       names += ["skGrid", "skTiles"]
     # PersistentWorkGroupIndex is a var rather than a kernel arg; it gets a slot
-    # but no save, so it trails the kernarg run.
-    names.append("PersistentWorkGroupIndex")
+    # but no save, so it trails the kernarg run, as do the vars after it.
+    names += self.persistentVarNames(kernel)
+    return names
+
+  def persistentVarNames(self, kernel):
+    """Persistent values the kernel sets itself, rather than kernel args.
+
+    ClusterAIDStep and ClusterAIDEnd hold this worker's stride through, and end of, the
+    whole blocks ahead of the StreamK section (StreamKClusterAIDWorker).
+    """
+    names = ["PersistentWorkGroupIndex"]
+    if streamKClusterAIDRemap(kernel):
+      names += ["ClusterAIDStep", "ClusterAIDEnd"]
     return names
 
   def readbackPersistentConst(self, kernel, dst, name):
@@ -5200,8 +5231,9 @@ class StreamKKernelState:
     module = Module("Move StreamK constants to VGPRs")
     self.states.persistentConstVgprs = {}
 
+    persistentVars = self.persistentVarNames(kernel)
     consts = [n for n in self.persistentConstVgprNames(kernel)
-              if n != "PersistentWorkGroupIndex"]
+              if n not in persistentVars]
 
     baseVgpr = self.states.startVgprPersistentConsts
     for i, name in enumerate(consts):
@@ -5217,8 +5249,9 @@ class StreamKKernelState:
     for name in consts:
       module.add(self.undefineSgpr(name))
 
-    # PersistentWorkGroupIndex is a var (not kernel arg) — value set later in preLoop
-    v = baseVgpr + len(consts)
-    self.states.persistentConstVgprs["PersistentWorkGroupIndex"] = v
+    # PersistentWorkGroupIndex and the vars after it are not kernel args; their values are
+    # set later in preLoop.
+    for i, name in enumerate(persistentVars):
+      self.states.persistentConstVgprs[name] = baseVgpr + len(consts) + i
 
     return module
