@@ -289,7 +289,9 @@ inline float fp8_e5m2_bits_to_float(uint8_t bits) noexcept
  *
  * Binary layout: 1 sign bit, 5 exponent bits, 2 mantissa bits
  * Range: +/- 57344 (max normal value)
- * Has infinity and NaN representations
+ * Has infinity and NaN representations. Arithmetic and float-routed math operations
+ * compute in float, round to nearest-even, and saturate finite overflow to +/- 57344,
+ * while bit-level operations (negation, abs, fabs, copysign) preserve E5M2 infinity.
  */
 // NOLINTNEXTLINE(readability-identifier-naming) - lowercase for consistency
 struct fp8_e5m2
@@ -357,10 +359,12 @@ struct fp8_e5m2
         return static_cast<double>(detail::fp8_e5m2_bits_to_float(data));
     }
 
-    // EXPLICIT conversion to int
-    explicit operator int() const noexcept
+    // EXPLICIT conversion to integral types
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
+    explicit operator T() const noexcept
     {
-        return static_cast<int>(detail::fp8_e5m2_bits_to_float(data));
+        return static_cast<T>(detail::fp8_e5m2_bits_to_float(data));
     }
 
     // Unary negation - XOR sign bit
@@ -375,46 +379,55 @@ struct fp8_e5m2
         return *this;
     }
 
-    // Arithmetic operators (compute in float, return fp8_e5m2 with same rounding mode)
+    // Arithmetic operators (compute in float, round to nearest-even,
+    // saturate finite overflow to +/- 57344; bit-level operations preserve infinity)
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend fp8_e5m2 operator+(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return fp8_e5m2(static_cast<float>(a) + static_cast<float>(b));
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend fp8_e5m2 operator-(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return fp8_e5m2(static_cast<float>(a) - static_cast<float>(b));
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend fp8_e5m2 operator*(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return fp8_e5m2(static_cast<float>(a) * static_cast<float>(b));
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend fp8_e5m2 operator/(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return fp8_e5m2(static_cast<float>(a) / static_cast<float>(b));
     }
 
     // Compound assignment operators
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     fp8_e5m2& operator+=(fp8_e5m2 other) noexcept
     {
         *this = *this + other;
         return *this;
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     fp8_e5m2& operator-=(fp8_e5m2 other) noexcept
     {
         *this = *this - other;
         return *this;
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     fp8_e5m2& operator*=(fp8_e5m2 other) noexcept
     {
         *this = *this * other;
         return *this;
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     fp8_e5m2& operator/=(fp8_e5m2 other) noexcept
     {
         *this = *this / other;
@@ -422,31 +435,37 @@ struct fp8_e5m2
     }
 
     // Comparison operators (compare via float conversion)
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend bool operator==(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return static_cast<float>(a) == static_cast<float>(b);
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend bool operator!=(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return static_cast<float>(a) != static_cast<float>(b);
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend bool operator<(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return static_cast<float>(a) < static_cast<float>(b);
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend bool operator>(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return static_cast<float>(a) > static_cast<float>(b);
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend bool operator<=(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return static_cast<float>(a) <= static_cast<float>(b);
     }
 
+    /// Introduced in hipdnn_data_sdk 0.3.0.
     friend bool operator>=(fp8_e5m2 a, fp8_e5m2 b) noexcept
     {
         return static_cast<float>(a) >= static_cast<float>(b);
@@ -482,11 +501,13 @@ inline fp8_e5m2 operator""_e5m2(long double val)
 // ============================================================================
 
 // Basic math functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 abs(fp8_e5m2 x)
 {
     return fp8_e5m2::from_bits(x.data & detail::FP8_E5M2_ABS_MASK);
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 fabs(fp8_e5m2 x)
 {
     return fp8_e5m2::from_bits(x.data & detail::FP8_E5M2_ABS_MASK);
@@ -515,6 +536,7 @@ inline bool isfinite(fp8_e5m2 x)
     return !isnan(x) && !isinf(x);
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 copysign(fp8_e5m2 x, fp8_e5m2 y)
 {
     const uint8_t xBits = x.data & detail::FP8_E5M2_ABS_MASK;
@@ -524,6 +546,7 @@ inline fp8_e5m2 copysign(fp8_e5m2 x, fp8_e5m2 y)
 
 // Equivalent to std::fmax/std::fmin
 // If one input is NaN and the other is not, returns the non-NaN value.
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 fmax(fp8_e5m2 a, fp8_e5m2 b)
 {
     if(isnan(a))
@@ -537,6 +560,7 @@ inline fp8_e5m2 fmax(fp8_e5m2 a, fp8_e5m2 b)
     return a > b ? a : b;
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 fmin(fp8_e5m2 a, fp8_e5m2 b)
 {
     if(isnan(a))
@@ -552,139 +576,165 @@ inline fp8_e5m2 fmin(fp8_e5m2 a, fp8_e5m2 b)
 
 // Equivalent to std::max/std::min
 // No NaN handling
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 max(fp8_e5m2 a, fp8_e5m2 b)
 {
     return a < b ? b : a;
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 min(fp8_e5m2 a, fp8_e5m2 b)
 {
     return b < a ? b : a;
 }
 
 // Rounding functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 floor(fp8_e5m2 x)
 {
     return fp8_e5m2(std::floor(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 ceil(fp8_e5m2 x)
 {
     return fp8_e5m2(std::ceil(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 round(fp8_e5m2 x)
 {
     return fp8_e5m2(std::round(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 trunc(fp8_e5m2 x)
 {
     return fp8_e5m2(std::trunc(static_cast<float>(x)));
 }
 
 // Exponential and logarithmic functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 exp(fp8_e5m2 x)
 {
     return fp8_e5m2(std::exp(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 exp2(fp8_e5m2 x)
 {
     return fp8_e5m2(std::exp2(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 log(fp8_e5m2 x)
 {
     return fp8_e5m2(std::log(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 log2(fp8_e5m2 x)
 {
     return fp8_e5m2(std::log2(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 log10(fp8_e5m2 x)
 {
     return fp8_e5m2(std::log10(static_cast<float>(x)));
 }
 
 // Power functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 sqrt(fp8_e5m2 x)
 {
     return fp8_e5m2(std::sqrt(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 rsqrt(fp8_e5m2 x)
 {
     return fp8_e5m2(1.0f / std::sqrt(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 pow(fp8_e5m2 x, fp8_e5m2 y)
 {
     return fp8_e5m2(std::pow(static_cast<float>(x), static_cast<float>(y)));
 }
 
 // Trigonometric functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 sin(fp8_e5m2 x)
 {
     return fp8_e5m2(std::sin(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 cos(fp8_e5m2 x)
 {
     return fp8_e5m2(std::cos(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 tan(fp8_e5m2 x)
 {
     return fp8_e5m2(std::tan(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 asin(fp8_e5m2 x)
 {
     return fp8_e5m2(std::asin(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 acos(fp8_e5m2 x)
 {
     return fp8_e5m2(std::acos(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 atan(fp8_e5m2 x)
 {
     return fp8_e5m2(std::atan(static_cast<float>(x)));
 }
 
 // Hyperbolic functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 sinh(fp8_e5m2 x)
 {
     return fp8_e5m2(std::sinh(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 cosh(fp8_e5m2 x)
 {
     return fp8_e5m2(std::cosh(static_cast<float>(x)));
 }
 
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 tanh(fp8_e5m2 x)
 {
     return fp8_e5m2(std::tanh(static_cast<float>(x)));
 }
 
 // Error function
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 erf(fp8_e5m2 x)
 {
     return fp8_e5m2(std::erf(static_cast<float>(x)));
 }
 
 // Floating-point manipulation
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 fmod(fp8_e5m2 x, fp8_e5m2 y)
 {
     return fp8_e5m2(std::fmod(static_cast<float>(x), static_cast<float>(y)));
 }
 
 // Fused multiply-add
+/// Introduced in hipdnn_data_sdk 0.3.0.
 inline fp8_e5m2 fma(fp8_e5m2 x, fp8_e5m2 y, fp8_e5m2 z)
 {
     return fp8_e5m2(std::fma(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)));

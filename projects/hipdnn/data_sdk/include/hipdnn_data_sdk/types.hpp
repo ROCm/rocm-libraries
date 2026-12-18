@@ -25,7 +25,7 @@
  *
  * **Forwarding Functions:**
  * Also includes forwarding functions for built-in types (float, double,
- * int8_t, uint8_t, int32_t) that enable uniform unqualified calls for
+ * int8_t, uint8_t, int32_t, int64_t) that enable uniform unqualified calls for
  * math functions across all types via ADL (Argument Dependent Lookup).
  *
  * **Design Principles:**

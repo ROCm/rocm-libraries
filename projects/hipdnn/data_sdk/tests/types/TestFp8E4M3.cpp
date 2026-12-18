@@ -23,6 +23,9 @@ using namespace hipdnn_data_sdk::types;
 class TestFp8E4M3 : public ::testing::Test
 {
 protected:
+    // Both sides of nearEqual are quantized to fp8_e4m3 (3 mantissa bits; normal ULP
+    // is 0.0625 at 0.5 and 0.125 at 1.0). Tolerance 0.01f is well below 1 ULP in the
+    // tested [0.25, 8.0] range, enforcing exact fp8_e4m3 encoding agreement.
     static constexpr float K_TOLERANCE = 0.01f;
 
     static bool nearEqual(float a, float b, float tol = K_TOLERANCE)
@@ -623,10 +626,15 @@ TEST_F(TestFp8E4M3, ComparisonsAreNumericForSignedZeroAndNan)
     EXPECT_FALSE(nan >= one);
 }
 
-TEST_F(TestFp8E4M3, ExplicitConversionToInt)
+TEST_F(TestFp8E4M3, ExplicitIntegralConversion)
 {
     EXPECT_EQ(static_cast<int>(fp8_e4m3(2.5f)), 2);
     EXPECT_EQ(static_cast<int>(fp8_e4m3(-2.5f)), -2);
+    EXPECT_EQ(static_cast<int64_t>(fp8_e4m3(448.0f)), int64_t{448});
+    EXPECT_EQ(static_cast<int64_t>(fp8_e4m3(-448.0f)), int64_t{-448});
+    EXPECT_EQ(static_cast<uint8_t>(fp8_e4m3(3.75f)), uint8_t{3});
+    EXPECT_TRUE(static_cast<bool>(fp8_e4m3(0.5f)));
+    EXPECT_FALSE(static_cast<bool>(fp8_e4m3(0.0f)));
 }
 
 TEST_F(TestFp8E4M3, Abs)
@@ -715,6 +723,7 @@ TEST_F(TestFp8E4M3, Max)
     const fp8_e4m3 a(2.0f);
     const fp8_e4m3 b(-2.0f);
     EXPECT_TRUE(nearEqual(max(a, b), fp8_e4m3(2.0f)));
+    EXPECT_TRUE(nearEqual(max(b, a), fp8_e4m3(2.0f)));
 }
 
 TEST_F(TestFp8E4M3, Min)
@@ -722,22 +731,37 @@ TEST_F(TestFp8E4M3, Min)
     const fp8_e4m3 a(2.0f);
     const fp8_e4m3 b(-2.0f);
     EXPECT_TRUE(nearEqual(min(a, b), fp8_e4m3(-2.0f)));
+    EXPECT_TRUE(nearEqual(min(b, a), fp8_e4m3(-2.0f)));
 }
 
 TEST_F(TestFp8E4M3, Floor)
 {
     const fp8_e4m3 a(2.0f);
     const fp8_e4m3 b(3.5f);
+    const fp8_e4m3 c(-3.5f);
     EXPECT_TRUE(nearEqual(floor(a), fp8_e4m3(2.0f)));
     EXPECT_TRUE(nearEqual(floor(b), fp8_e4m3(3.0f)));
+    EXPECT_TRUE(nearEqual(floor(c), fp8_e4m3(-4.0f)));
 }
 
 TEST_F(TestFp8E4M3, Ceil)
 {
     const fp8_e4m3 a(2.0f);
     const fp8_e4m3 b(3.5f);
+    const fp8_e4m3 c(-3.5f);
     EXPECT_TRUE(nearEqual(ceil(a), fp8_e4m3(2.0f)));
     EXPECT_TRUE(nearEqual(ceil(b), fp8_e4m3(4.0f)));
+    EXPECT_TRUE(nearEqual(ceil(c), fp8_e4m3(-3.0f)));
+}
+
+TEST_F(TestFp8E4M3, Trunc)
+{
+    const fp8_e4m3 a(2.0f);
+    const fp8_e4m3 b(3.5f);
+    const fp8_e4m3 c(-3.5f);
+    EXPECT_TRUE(nearEqual(trunc(a), fp8_e4m3(2.0f)));
+    EXPECT_TRUE(nearEqual(trunc(b), fp8_e4m3(3.0f)));
+    EXPECT_TRUE(nearEqual(trunc(c), fp8_e4m3(-3.0f)));
 }
 
 TEST_F(TestFp8E4M3, Round)
@@ -822,7 +846,11 @@ TEST_F(TestFp8E4M3, Tan)
 TEST_F(TestFp8E4M3, Asin)
 {
     const fp8_e4m3 a(0.5f);
+    const fp8_e4m3 b(0.75f);
+    const fp8_e4m3 c(1.0f);
     EXPECT_TRUE(nearEqual(asin(a), fp8_e4m3(0.5235987755982988f)));
+    EXPECT_TRUE(nearEqual(asin(b), fp8_e4m3(0.8480620789814810f)));
+    EXPECT_TRUE(nearEqual(asin(c), fp8_e4m3(1.5707963267948966f)));
 }
 
 TEST_F(TestFp8E4M3, Acos)

@@ -65,9 +65,9 @@ std::vector<ConvWrwToleranceTestCase>
     return {{-1.0, 1.0, -1.0, 1.0, {}, 0.0, true},
             {-1.0, 1.0, -1.0, 1.0, {1}, 0.0, true},
             // N=1. Accum = 1. Tol = 2 * 1^2 * 2^-23 = 2 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)},
+            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * hipdnn_data_sdk::types::pow(2.0, -23)},
             // N=2. Accum = 2. Tol = 2 * 2^2 * 2^-23 = 8 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {2, 1, 1, 1}, 8.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)},
+            {-1.0, 1.0, -1.0, 1.0, {2, 1, 1, 1}, 8.0 * hipdnn_data_sdk::types::pow(2.0, -23)},
             // N=10. Accum = 10. Tol = 2 * 10^2 * 2^-23 = 200 * 2^-23
             // Exact gamma: (20 * 2^-23) / (1 - 20 * 2^-23) * 10
             {-1.0,
@@ -75,8 +75,8 @@ std::vector<ConvWrwToleranceTestCase>
              -1.0,
              1.0,
              {10, 1, 1, 1},
-             (20.0 * hipdnn_data_sdk::types::pow(2.0, -23.0))
-                 / (1.0 - 20.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)) * 10.0},
+             (20.0 * hipdnn_data_sdk::types::pow(2.0, -23))
+                 / (1.0 - 20.0 * hipdnn_data_sdk::types::pow(2.0, -23)) * 10.0},
             // Large values: range -1000, 1000. maxProduct = 10^6.
             // N=10. Accum = 10. Tol = gamma * 10^7
             {-1000.0,
@@ -84,8 +84,8 @@ std::vector<ConvWrwToleranceTestCase>
              -1000.0,
              1000.0,
              {10, 1, 1, 1},
-             (20.0 * hipdnn_data_sdk::types::pow(2.0, -23.0))
-                 / (1.0 - 20.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)) * 1.0e7}};
+             (20.0 * hipdnn_data_sdk::types::pow(2.0, -23))
+                 / (1.0 - 20.0 * hipdnn_data_sdk::types::pow(2.0, -23)) * 1.0e7}};
 }
 
 // Float / Double / Float (Input casting error)
@@ -98,9 +98,9 @@ std::vector<ConvWrwToleranceTestCase>
     getConvWrwToleranceTestCases<TypeTriple<float, double, float>>()
 {
     return {// N=1. Accum = 1. Tol = (2 + 2) * 2^-23 = 4 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 4.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)},
+            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 4.0 * hipdnn_data_sdk::types::pow(2.0, -23)},
             // N=10. Accum = 10. Tol = (200 + 20) * 2^-23 = 220 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {10, 1, 1, 1}, 220.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)}};
+            {-1.0, 1.0, -1.0, 1.0, {10, 1, 1, 1}, 220.0 * hipdnn_data_sdk::types::pow(2.0, -23)}};
 }
 
 // HipBfloat16 / Float / Float (High Precision Compute: Linear)
@@ -119,23 +119,22 @@ std::vector<ConvWrwToleranceTestCase>
          -1.0,
          1.0,
          {1, 1, 1, 1},
-         2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0) + hipdnn_data_sdk::types::pow(2.0, -7.0)},
+         2.0 * hipdnn_data_sdk::types::pow(2.0, -23) + hipdnn_data_sdk::types::pow(2.0, -7)},
         // N=2. Accum = 2. Tol = 8 * 2^-23 + 2 * 2^-7
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {2, 1, 1, 1},
-         8.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)
-             + 2.0 * hipdnn_data_sdk::types::pow(2.0, -7.0)},
+         8.0 * hipdnn_data_sdk::types::pow(2.0, -23) + 2.0 * hipdnn_data_sdk::types::pow(2.0, -7)},
         // N=10. Accum = 10. Tol = 200 * 2^-23 + 10 * 2^-7
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {10, 1, 1, 1},
-         200.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)
-             + 10.0 * hipdnn_data_sdk::types::pow(2.0, -7.0)}};
+         200.0 * hipdnn_data_sdk::types::pow(2.0, -23)
+             + 10.0 * hipdnn_data_sdk::types::pow(2.0, -7)}};
 }
 
 // HipBfloat16 / HipBfloat16 / HipBfloat16 (Lower Precision: Statistical)
@@ -154,16 +153,16 @@ std::vector<ConvWrwToleranceTestCase>
          -1.0,
          1.0,
          {1, 1, 1, 1},
-         6.0 * hipdnn_data_sdk::types::sqrt(2.0) * hipdnn_data_sdk::types::pow(2.0, -7.0)},
+         6.0 * hipdnn_data_sdk::types::sqrt(2.0) * hipdnn_data_sdk::types::pow(2.0, -7)},
         // N=2. Accum = 2. Tol = 6 * 2 * hipdnn_data_sdk::types::sqrt(4) * 2^-7 = 24 * 2^-7 = 0.1875
-        {-1.0, 1.0, -1.0, 1.0, {2, 1, 1, 1}, 24.0 * hipdnn_data_sdk::types::pow(2.0, -7.0)},
+        {-1.0, 1.0, -1.0, 1.0, {2, 1, 1, 1}, 24.0 * hipdnn_data_sdk::types::pow(2.0, -7)},
         // N=10. Accum = 10. Tol = 6 * 10 * hipdnn_data_sdk::types::sqrt(20) * 2^-7
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {10, 1, 1, 1},
-         60.0 * hipdnn_data_sdk::types::sqrt(20.0) * hipdnn_data_sdk::types::pow(2.0, -7.0)}};
+         60.0 * hipdnn_data_sdk::types::sqrt(20.0) * hipdnn_data_sdk::types::pow(2.0, -7)}};
 }
 
 // Half / Float / Float (High Precision Compute: Linear)
@@ -181,23 +180,22 @@ std::vector<ConvWrwToleranceTestCase> getConvWrwToleranceTestCases<TypeTriple<ha
          -1.0,
          1.0,
          {1, 1, 1, 1},
-         2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0) + hipdnn_data_sdk::types::pow(2.0, -10.0)},
+         2.0 * hipdnn_data_sdk::types::pow(2.0, -23) + hipdnn_data_sdk::types::pow(2.0, -10)},
         // N=2. Accum = 2. Tol = 8 * 2^-23 + 2 * 2^-10
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {2, 1, 1, 1},
-         8.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)
-             + 2.0 * hipdnn_data_sdk::types::pow(2.0, -10.0)},
+         8.0 * hipdnn_data_sdk::types::pow(2.0, -23) + 2.0 * hipdnn_data_sdk::types::pow(2.0, -10)},
         // N=10. Accum = 10. Tol = 200 * 2^-23 + 10 * 2^-10
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {10, 1, 1, 1},
-         200.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)
-             + 10.0 * hipdnn_data_sdk::types::pow(2.0, -10.0)}};
+         200.0 * hipdnn_data_sdk::types::pow(2.0, -23)
+             + 10.0 * hipdnn_data_sdk::types::pow(2.0, -10)}};
 }
 
 // Half / Half / Half
@@ -424,11 +422,11 @@ std::vector<ConvDgradToleranceTestCase>
         {-1.0, 1.0, -1.0, 1.0, {1}, 0.0, true},
         {-1.0, 1.0, -1.0, 1.0, {1, 1}, 0.0, true},
         // wDims=[K=1, C=1, R=1] (1D). Accum = K * R = 1. Tol = 2 * 1^2 * 2^-23 = 2 * 2^-23
-        {-1.0, 1.0, -1.0, 1.0, {1, 1, 1}, 2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)},
+        {-1.0, 1.0, -1.0, 1.0, {1, 1, 1}, 2.0 * hipdnn_data_sdk::types::pow(2.0, -23)},
         // wDims=[K=1, C=1, R=1, S=1]. Accum = 1 * 1 * 1 = 1. Tol = 2 * 1^2 * 2^-23 = 2 * 2^-23
-        {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)},
+        {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * hipdnn_data_sdk::types::pow(2.0, -23)},
         // wDims=[K=2, C=1, R=1, S=1]. Accum = 2. Tol = 2 * 2^2 * 2^-23 = 8 * 2^-23
-        {-1.0, 1.0, -1.0, 1.0, {2, 1, 1, 1}, 8.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)},
+        {-1.0, 1.0, -1.0, 1.0, {2, 1, 1, 1}, 8.0 * hipdnn_data_sdk::types::pow(2.0, -23)},
         // wDims=[K=1, C=1, R=3, S=3]. Accum = 1 * 3 * 3 = 9. Tol = 2 * 9^2 * 2^-23 = 162 * 2^-23
         // Exact gamma: (18 * 2^-23) / (1 - 18 * 2^-23) * 9
         {-1.0,
@@ -436,24 +434,24 @@ std::vector<ConvDgradToleranceTestCase>
          -1.0,
          1.0,
          {1, 1, 3, 3},
-         (18.0 * hipdnn_data_sdk::types::pow(2.0, -23.0))
-             / (1.0 - 18.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)) * 9.0},
+         (18.0 * hipdnn_data_sdk::types::pow(2.0, -23))
+             / (1.0 - 18.0 * hipdnn_data_sdk::types::pow(2.0, -23)) * 9.0},
         // wDims=[K=16, C=16, R=3, S=3]. Accum = 16 * 3 * 3 = 144.
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {16, 16, 3, 3},
-         (288.0 * hipdnn_data_sdk::types::pow(2.0, -23.0))
-             / (1.0 - 288.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)) * 144.0},
+         (288.0 * hipdnn_data_sdk::types::pow(2.0, -23))
+             / (1.0 - 288.0 * hipdnn_data_sdk::types::pow(2.0, -23)) * 144.0},
         // 3D Convolution: wDims=[K=8, C=8, D=3, R=3, S=3]. Accum = 8 * 3 * 3 * 3 = 216.
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {8, 8, 3, 3, 3},
-         (432.0 * hipdnn_data_sdk::types::pow(2.0, -23.0))
-             / (1.0 - 432.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)) * 216.0},
+         (432.0 * hipdnn_data_sdk::types::pow(2.0, -23))
+             / (1.0 - 432.0 * hipdnn_data_sdk::types::pow(2.0, -23)) * 216.0},
         // Large values: range -1000, 1000. maxProduct = 10^6.
         // wDims=[K=16, C=16, R=3, S=3]. Accum = 144.
         {-1000.0,
@@ -461,8 +459,8 @@ std::vector<ConvDgradToleranceTestCase>
          -1000.0,
          1000.0,
          {16, 16, 3, 3},
-         (288.0 * hipdnn_data_sdk::types::pow(2.0, -23.0))
-             / (1.0 - 288.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)) * 144.0 * 1.0e6}};
+         (288.0 * hipdnn_data_sdk::types::pow(2.0, -23))
+             / (1.0 - 288.0 * hipdnn_data_sdk::types::pow(2.0, -23)) * 144.0 * 1.0e6}};
 }
 
 // Float / Double / Float (Input casting error)
@@ -475,9 +473,9 @@ std::vector<ConvDgradToleranceTestCase>
     getConvDgradToleranceTestCases<TypeTriple<float, double, float>>()
 {
     return {// wDims=[1, 1, 1, 1]. Accum = 1. Tol = (2 + 2) * 2^-23 = 4 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 4.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)},
+            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 4.0 * hipdnn_data_sdk::types::pow(2.0, -23)},
             // wDims=[1, 1, 3, 3]. Accum = 9. Tol = (162 + 18) * 2^-23 = 180 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 3, 3}, 180.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)}};
+            {-1.0, 1.0, -1.0, 1.0, {1, 1, 3, 3}, 180.0 * hipdnn_data_sdk::types::pow(2.0, -23)}};
 }
 
 // HipBfloat16 / Float / Float (High Precision Compute: Linear)
@@ -497,30 +495,29 @@ std::vector<ConvDgradToleranceTestCase>
          -1.0,
          1.0,
          {1, 1, 1},
-         2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0) + hipdnn_data_sdk::types::pow(2.0, -7.0)},
+         2.0 * hipdnn_data_sdk::types::pow(2.0, -23) + hipdnn_data_sdk::types::pow(2.0, -7)},
         // wDims=[1, 1, 1, 1]. Accum = 1. Tol = 2 * 2^-23 + 1 * 2^-7
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {1, 1, 1, 1},
-         2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0) + hipdnn_data_sdk::types::pow(2.0, -7.0)},
+         2.0 * hipdnn_data_sdk::types::pow(2.0, -23) + hipdnn_data_sdk::types::pow(2.0, -7)},
         // wDims=[2, 1, 1, 1]. Accum = 2. Tol = 8 * 2^-23 + 2 * 2^-7
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {2, 1, 1, 1},
-         8.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)
-             + 2.0 * hipdnn_data_sdk::types::pow(2.0, -7.0)},
+         8.0 * hipdnn_data_sdk::types::pow(2.0, -23) + 2.0 * hipdnn_data_sdk::types::pow(2.0, -7)},
         // wDims=[1, 1, 3, 3]. Accum = 9. Tol = 162 * 2^-23 + 9 * 2^-7
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {1, 1, 3, 3},
-         162.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)
-             + 9.0 * hipdnn_data_sdk::types::pow(2.0, -7.0)}};
+         162.0 * hipdnn_data_sdk::types::pow(2.0, -23)
+             + 9.0 * hipdnn_data_sdk::types::pow(2.0, -7)}};
 }
 
 // HipBfloat16 / HipBfloat16 / HipBfloat16 (Lower Precision: Statistical)
@@ -538,23 +535,23 @@ std::vector<ConvDgradToleranceTestCase>
              -1.0,
              1.0,
              {1, 1, 1},
-             6.0 * hipdnn_data_sdk::types::sqrt(2.0) * hipdnn_data_sdk::types::pow(2.0, -7.0)},
+             6.0 * hipdnn_data_sdk::types::sqrt(2.0) * hipdnn_data_sdk::types::pow(2.0, -7)},
             // wDims=[1, 1, 1, 1]. Accum = 1. Tol = 6 * 1 * sqrt(2) * 2^-7
             {-1.0,
              1.0,
              -1.0,
              1.0,
              {1, 1, 1, 1},
-             6.0 * hipdnn_data_sdk::types::sqrt(2.0) * hipdnn_data_sdk::types::pow(2.0, -7.0)},
+             6.0 * hipdnn_data_sdk::types::sqrt(2.0) * hipdnn_data_sdk::types::pow(2.0, -7)},
             // wDims=[2, 1, 1, 1]. Accum = 2. Tol = 6 * 2 * sqrt(4) * 2^-7 = 24 * 2^-7
-            {-1.0, 1.0, -1.0, 1.0, {2, 1, 1, 1}, 24.0 * hipdnn_data_sdk::types::pow(2.0, -7.0)},
+            {-1.0, 1.0, -1.0, 1.0, {2, 1, 1, 1}, 24.0 * hipdnn_data_sdk::types::pow(2.0, -7)},
             // wDims=[1, 1, 3, 3]. Accum = 9. Tol = 6 * 9 * sqrt(18) * 2^-7
             {-1.0,
              1.0,
              -1.0,
              1.0,
              {1, 1, 3, 3},
-             54.0 * hipdnn_data_sdk::types::sqrt(18.0) * hipdnn_data_sdk::types::pow(2.0, -7.0)}};
+             54.0 * hipdnn_data_sdk::types::sqrt(18.0) * hipdnn_data_sdk::types::pow(2.0, -7)}};
 }
 
 // Half / Float / Float (High Precision Compute: Linear)
@@ -574,30 +571,29 @@ std::vector<ConvDgradToleranceTestCase>
          -1.0,
          1.0,
          {1, 1, 1},
-         2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0) + hipdnn_data_sdk::types::pow(2.0, -10.0)},
+         2.0 * hipdnn_data_sdk::types::pow(2.0, -23) + hipdnn_data_sdk::types::pow(2.0, -10)},
         // wDims=[1, 1, 1, 1]. Accum = 1. Tol = 2 * 2^-23 + 1 * 2^-10
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {1, 1, 1, 1},
-         2.0 * hipdnn_data_sdk::types::pow(2.0, -23.0) + hipdnn_data_sdk::types::pow(2.0, -10.0)},
+         2.0 * hipdnn_data_sdk::types::pow(2.0, -23) + hipdnn_data_sdk::types::pow(2.0, -10)},
         // wDims=[2, 1, 1, 1]. Accum = 2. Tol = 8 * 2^-23 + 2 * 2^-10
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {2, 1, 1, 1},
-         8.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)
-             + 2.0 * hipdnn_data_sdk::types::pow(2.0, -10.0)},
+         8.0 * hipdnn_data_sdk::types::pow(2.0, -23) + 2.0 * hipdnn_data_sdk::types::pow(2.0, -10)},
         // wDims=[1, 1, 3, 3]. Accum = 9. Tol = 162 * 2^-23 + 9 * 2^-10
         {-1.0,
          1.0,
          -1.0,
          1.0,
          {1, 1, 3, 3},
-         162.0 * hipdnn_data_sdk::types::pow(2.0, -23.0)
-             + 9.0 * hipdnn_data_sdk::types::pow(2.0, -10.0)}};
+         162.0 * hipdnn_data_sdk::types::pow(2.0, -23)
+             + 9.0 * hipdnn_data_sdk::types::pow(2.0, -10)}};
 }
 
 // Half / Half / Half
@@ -821,23 +817,23 @@ std::vector<ConvFpropToleranceTestCase>
     return {{-1.0, 1.0, -1.0, 1.0, {}, 0.0, true},
             {-1.0, 1.0, -1.0, 1.0, {1}, 0.0, true},
             // C=1, R=1, S=1. Accum = 1. Tol = 2 * 1^2 * 2^-23 = 2 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * std::pow(2.0, -23.0)},
+            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * std::pow(2.0, -23)},
             // C=2, R=1, S=1. Accum = 2. Tol = 2 * 2^2 * 2^-23 = 8 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 2, 1, 1}, 8.0 * std::pow(2.0, -23.0)},
+            {-1.0, 1.0, -1.0, 1.0, {1, 2, 1, 1}, 8.0 * std::pow(2.0, -23)},
             // C=10, R=1, S=1. Accum = 10. Tol = (20 * 2^-23) / (1 - 20 * 2^-23) * 10
             {-1.0,
              1.0,
              -1.0,
              1.0,
              {1, 10, 1, 1},
-             (20.0 * std::pow(2.0, -23.0)) / (1.0 - 20.0 * std::pow(2.0, -23.0)) * 10.0},
+             (20.0 * std::pow(2.0, -23)) / (1.0 - 20.0 * std::pow(2.0, -23)) * 10.0},
             // C=3, R=3, S=3. Accum = 27. Tol = (54 * 2^-23) / (1 - 54 * 2^-23) * 27
             {-1.0,
              1.0,
              -1.0,
              1.0,
              {1, 3, 3, 3},
-             (54.0 * std::pow(2.0, -23.0)) / (1.0 - 54.0 * std::pow(2.0, -23.0)) * 27.0},
+             (54.0 * std::pow(2.0, -23)) / (1.0 - 54.0 * std::pow(2.0, -23)) * 27.0},
             // Large values: range -1000, 1000. maxProduct = 10^6.
             // C=10, R=1, S=1. Accum = 10. Tol = gamma * 10^7
             {-1000.0,
@@ -845,23 +841,23 @@ std::vector<ConvFpropToleranceTestCase>
              -1000.0,
              1000.0,
              {1, 10, 1, 1},
-             (20.0 * std::pow(2.0, -23.0)) / (1.0 - 20.0 * std::pow(2.0, -23.0)) * 1.0e7},
+             (20.0 * std::pow(2.0, -23)) / (1.0 - 20.0 * std::pow(2.0, -23)) * 1.0e7},
             // 3D Convolution (5D tensors): C=1, D=1, R=1, S=1. Accum = 1. Tol = 2 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1, 1}, 2.0 * std::pow(2.0, -23.0)},
+            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1, 1}, 2.0 * std::pow(2.0, -23)},
             // 3D Convolution: C=2, D=2, R=2, S=2. Accum = 16. Tol = 2 * 16^2 * 2^-23 = 512 * 2^-23
             {-1.0,
              1.0,
              -1.0,
              1.0,
              {1, 2, 2, 2, 2},
-             (32.0 * std::pow(2.0, -23.0)) / (1.0 - 32.0 * std::pow(2.0, -23.0)) * 16.0},
+             (32.0 * std::pow(2.0, -23)) / (1.0 - 32.0 * std::pow(2.0, -23)) * 16.0},
             // 3D Convolution: C=3, D=3, R=3, S=3. Accum = 81. Tol = gamma * 81
             {-1.0,
              1.0,
              -1.0,
              1.0,
              {1, 3, 3, 3, 3},
-             (162.0 * std::pow(2.0, -23.0)) / (1.0 - 162.0 * std::pow(2.0, -23.0)) * 81.0}};
+             (162.0 * std::pow(2.0, -23)) / (1.0 - 162.0 * std::pow(2.0, -23)) * 81.0}};
 }
 
 // Float / Double / Float (Input casting error)
@@ -870,9 +866,9 @@ std::vector<ConvFpropToleranceTestCase>
     getConvFpropToleranceTestCases<TypeTriple<float, double, float>>()
 {
     return {// C=1, R=1, S=1. Accum = 1. Tol = (2 + 2) * 2^-23 = 4 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 4.0 * std::pow(2.0, -23.0)},
+            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 4.0 * std::pow(2.0, -23)},
             // C=10, R=1, S=1. Accum = 10. Tol = (200 + 20) * 2^-23 = 220 * 2^-23
-            {-1.0, 1.0, -1.0, 1.0, {1, 10, 1, 1}, 220.0 * std::pow(2.0, -23.0)}};
+            {-1.0, 1.0, -1.0, 1.0, {1, 10, 1, 1}, 220.0 * std::pow(2.0, -23)}};
 }
 
 // HipBfloat16 / Float / Float (High Precision Compute: Linear)
@@ -880,31 +876,27 @@ template <>
 std::vector<ConvFpropToleranceTestCase>
     getConvFpropToleranceTestCases<TypeTriple<bfloat16, float, float>>()
 {
-    return {{-1.0, 1.0, -1.0, 1.0, {}, 0.0, true},
-            {-1.0, 1.0, -1.0, 1.0, {1}, 0.0, true},
-            // C=1, R=1, S=1. Accum = 1. Tol = 2 * 2^-23 + 1 * 2^-7
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * std::pow(2.0, -23.0) + std::pow(2.0, -7.0)},
-            // C=2, R=1, S=1. Accum = 2. Tol = 8 * 2^-23 + 2 * 2^-7
-            {-1.0,
-             1.0,
-             -1.0,
-             1.0,
-             {1, 2, 1, 1},
-             8.0 * std::pow(2.0, -23.0) + 2.0 * std::pow(2.0, -7.0)},
-            // C=10, R=1, S=1. Accum = 10. Tol = 200 * 2^-23 + 10 * 2^-7
-            {-1.0,
-             1.0,
-             -1.0,
-             1.0,
-             {1, 10, 1, 1},
-             200.0 * std::pow(2.0, -23.0) + 10.0 * std::pow(2.0, -7.0)},
-            // 3D Convolution: C=2, D=2, R=2, S=2. Accum = 16. Tol = 512 * 2^-23 + 16 * 2^-7
-            {-1.0,
-             1.0,
-             -1.0,
-             1.0,
-             {1, 2, 2, 2, 2},
-             512.0 * std::pow(2.0, -23.0) + 16.0 * std::pow(2.0, -7.0)}};
+    return {
+        {-1.0, 1.0, -1.0, 1.0, {}, 0.0, true},
+        {-1.0, 1.0, -1.0, 1.0, {1}, 0.0, true},
+        // C=1, R=1, S=1. Accum = 1. Tol = 2 * 2^-23 + 1 * 2^-7
+        {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * std::pow(2.0, -23) + std::pow(2.0, -7)},
+        // C=2, R=1, S=1. Accum = 2. Tol = 8 * 2^-23 + 2 * 2^-7
+        {-1.0, 1.0, -1.0, 1.0, {1, 2, 1, 1}, 8.0 * std::pow(2.0, -23) + 2.0 * std::pow(2.0, -7)},
+        // C=10, R=1, S=1. Accum = 10. Tol = 200 * 2^-23 + 10 * 2^-7
+        {-1.0,
+         1.0,
+         -1.0,
+         1.0,
+         {1, 10, 1, 1},
+         200.0 * std::pow(2.0, -23) + 10.0 * std::pow(2.0, -7)},
+        // 3D Convolution: C=2, D=2, R=2, S=2. Accum = 16. Tol = 512 * 2^-23 + 16 * 2^-7
+        {-1.0,
+         1.0,
+         -1.0,
+         1.0,
+         {1, 2, 2, 2, 2},
+         512.0 * std::pow(2.0, -23) + 16.0 * std::pow(2.0, -7)}};
 }
 
 // HipBfloat16 / HipBfloat16 / HipBfloat16 (Lower Precision: Statistical)
@@ -916,18 +908,13 @@ std::vector<ConvFpropToleranceTestCase>
         {-1.0, 1.0, -1.0, 1.0, {}, 0.0, true},
         {-1.0, 1.0, -1.0, 1.0, {1}, 0.0, true},
         // C=1, R=1, S=1. Accum = 1. Tol = 6 * 1 * sqrt(2) * 2^-7
-        {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 6.0 * 1.0 * std::sqrt(2.0) * std::pow(2.0, -7.0)},
+        {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 6.0 * 1.0 * std::sqrt(2.0) * std::pow(2.0, -7)},
         // C=2, R=1, S=1. Accum = 2. Tol = 6 * 2 * sqrt(4) * 2^-7 = 24 * 2^-7
-        {-1.0, 1.0, -1.0, 1.0, {1, 2, 1, 1}, 6.0 * 2.0 * std::sqrt(4.0) * std::pow(2.0, -7.0)},
+        {-1.0, 1.0, -1.0, 1.0, {1, 2, 1, 1}, 6.0 * 2.0 * std::sqrt(4.0) * std::pow(2.0, -7)},
         // C=10, R=1, S=1. Accum = 10. Tol = 6 * 10 * sqrt(20) * 2^-7
-        {-1.0, 1.0, -1.0, 1.0, {1, 10, 1, 1}, 6.0 * 10.0 * std::sqrt(20.0) * std::pow(2.0, -7.0)},
+        {-1.0, 1.0, -1.0, 1.0, {1, 10, 1, 1}, 6.0 * 10.0 * std::sqrt(20.0) * std::pow(2.0, -7)},
         // 3D Convolution: C=2, D=2, R=2, S=2. Accum = 16. Tol = 6 * 16 * sqrt(32) * 2^-7
-        {-1.0,
-         1.0,
-         -1.0,
-         1.0,
-         {1, 2, 2, 2, 2},
-         6.0 * 16.0 * std::sqrt(32.0) * std::pow(2.0, -7.0)}};
+        {-1.0, 1.0, -1.0, 1.0, {1, 2, 2, 2, 2}, 6.0 * 16.0 * std::sqrt(32.0) * std::pow(2.0, -7)}};
 }
 
 // Half / Float / Float (High Precision Compute: Linear)
@@ -935,31 +922,27 @@ template <>
 std::vector<ConvFpropToleranceTestCase>
     getConvFpropToleranceTestCases<TypeTriple<half, float, float>>()
 {
-    return {{-1.0, 1.0, -1.0, 1.0, {}, 0.0, true},
-            {-1.0, 1.0, -1.0, 1.0, {1}, 0.0, true},
-            // C=1, R=1, S=1. Accum = 1. Tol = 2 * 2^-23 + 1 * 2^-10
-            {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * std::pow(2.0, -23.0) + std::pow(2.0, -10.0)},
-            // C=2, R=1, S=1. Accum = 2. Tol = 8 * 2^-23 + 2 * 2^-10
-            {-1.0,
-             1.0,
-             -1.0,
-             1.0,
-             {1, 2, 1, 1},
-             8.0 * std::pow(2.0, -23.0) + 2.0 * std::pow(2.0, -10.0)},
-            // C=10, R=1, S=1. Accum = 10. Tol = 200 * 2^-23 + 10 * 2^-10
-            {-1.0,
-             1.0,
-             -1.0,
-             1.0,
-             {1, 10, 1, 1},
-             200.0 * std::pow(2.0, -23.0) + 10.0 * std::pow(2.0, -10.0)},
-            // 3D Convolution: C=2, D=2, R=2, S=2. Accum = 16. Tol = 512 * 2^-23 + 16 * 2^-10
-            {-1.0,
-             1.0,
-             -1.0,
-             1.0,
-             {1, 2, 2, 2, 2},
-             512.0 * std::pow(2.0, -23.0) + 16.0 * std::pow(2.0, -10.0)}};
+    return {
+        {-1.0, 1.0, -1.0, 1.0, {}, 0.0, true},
+        {-1.0, 1.0, -1.0, 1.0, {1}, 0.0, true},
+        // C=1, R=1, S=1. Accum = 1. Tol = 2 * 2^-23 + 1 * 2^-10
+        {-1.0, 1.0, -1.0, 1.0, {1, 1, 1, 1}, 2.0 * std::pow(2.0, -23) + std::pow(2.0, -10)},
+        // C=2, R=1, S=1. Accum = 2. Tol = 8 * 2^-23 + 2 * 2^-10
+        {-1.0, 1.0, -1.0, 1.0, {1, 2, 1, 1}, 8.0 * std::pow(2.0, -23) + 2.0 * std::pow(2.0, -10)},
+        // C=10, R=1, S=1. Accum = 10. Tol = 200 * 2^-23 + 10 * 2^-10
+        {-1.0,
+         1.0,
+         -1.0,
+         1.0,
+         {1, 10, 1, 1},
+         200.0 * std::pow(2.0, -23) + 10.0 * std::pow(2.0, -10)},
+        // 3D Convolution: C=2, D=2, R=2, S=2. Accum = 16. Tol = 512 * 2^-23 + 16 * 2^-10
+        {-1.0,
+         1.0,
+         -1.0,
+         1.0,
+         {1, 2, 2, 2, 2},
+         512.0 * std::pow(2.0, -23) + 16.0 * std::pow(2.0, -10)}};
 }
 
 // Half / Half / Half
