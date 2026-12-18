@@ -250,7 +250,7 @@ rejection probe.
 | A6, A7, AW7 | `causal_mask`, `causal_mask_bottom_right` | each alone; `causal_mask` with W, with R 5, with BR (composition per SEM-002); both together is U (IVP6) | ready | Q |
 | A8 | `alibi_mask` | TL causal only; any other band is U (IVP10) | ready | PR |
 | A9, AW6 | `padding_mask` | true with both seq_len tensors; false with both is padding (SEM-008 extension, cuDNN rejects); true without seq_len is illegal (R10) | HG4 | gated → PR |
-| A10 | `dropout_probability` | unset; 0 (probe; no dropout, SEM-015); 0 < p < 1 with seed and offset (Philox); p without RNG state, p ≥ 1, p < 0, NaN, or p with a mask is U (IVP7) | 0: ready (both references model it as no dropout, SEM-015); Philox: the references draw the mask (no in-tree backward bundle has a seed) | Q (gated) |
+| A10 | `dropout_probability` | unset; 0 (probe; no dropout, SEM-015); 0 < p < 1 with seed and offset (Philox); p without RNG state, p ≥ 1, p < 0, NaN, or p with a mask is U (IVP7) | 0: ready (both references model it as no dropout, SEM-015); Philox: `philox4x32_10_no_dump` cases of the model runner; the references draw the mask (no in-tree backward bundle has a seed) | Q (gated) |
 | A11 | Node `compute_data_type` | FLOAT; HALF, BFLOAT16, DOUBLE (listed: each needs its own tolerance class); unset on node and graph is illegal | ready (FLOAT) | Q (FLOAT) |
 | A12, A13 | Node name; `score_mod` setters (recorded unsupported) | no semantic effect, not swept; rejected by R0 | — | unit tests |
 

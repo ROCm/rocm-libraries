@@ -117,6 +117,12 @@ public:
     /// was available when FillInputs.cpp was compiled.
     static bool isSupported();
 
+    /// Whether tryFill() takes an input with this recipe, data type and number of allocated
+    /// elements, in a build with rocRAND (see isSupported()).
+    static bool fillsOnDevice(const FillRecipe& recipe,
+                              hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
+                              std::size_t elementSpace);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> _impl;
@@ -157,5 +163,12 @@ FillResult fillInputs(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
 /// Whether fillInputs() replaces some inputs of `graph` after the fill with values
 /// derived from other inputs. Such a fill reads every input as its own tensor.
 bool fillDerivesInputs(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph);
+
+/// Adds to `recipes` the defaults fillInputs() applies to the owned inputs `ownedUids` of
+/// `graph` (data type defaults, then per-op defaults), so `recipes.fill(uid)` is the recipe
+/// the fill uses. Returns an empty string, or the reason an op has no registered defaults.
+std::string resolveFillRecipes(const hipdnn_flatbuffers_sdk::data_objects::Graph& graph,
+                               const std::vector<int64_t>& ownedUids,
+                               InputFillRecipes& recipes);
 
 } // namespace hipdnn_integration_tests

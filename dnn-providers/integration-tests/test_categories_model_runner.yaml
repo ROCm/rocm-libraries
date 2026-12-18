@@ -1,0 +1,45 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# hipdnn_model_runner_tests CTest categories.
+#
+# hipdnn_add_model_runner_test() (cmake/ModelRunnerTests.cmake) labels each runner CTest from
+# this file. It applies the file to the build-tree test and copies the result to the
+# install-tree entry. A runner test name ends in its tier. Each test runs its whole tier and
+# carries only its own tier's label, so `ctest -L comprehensive` runs only the comprehensive
+# tests. The category names are not tier names, so the shared parser does not add the labels of
+# the tiers above; each category lists its one label.
+# The gaps targets (hipdnn_model_runner_<op>[_<engine>]_gaps_standard) and the schema checks
+# (hipdnn_model_runner_<op>_schema_check) have no tier of their own: they carry the labels of the
+# standard tier and above.
+test_categories:
+  model_runner_quick:
+    description: "Model runner quick tier"
+    labels: ["quick"]
+    test_patterns:
+      - "hipdnn_model_runner_.+_quick$"
+  model_runner_standard:
+    description: "Model runner standard tier"
+    labels: ["standard"]
+    test_patterns:
+      - "hipdnn_model_runner_.+_standard$"
+  model_runner_comprehensive:
+    description: "Model runner comprehensive tier"
+    labels: ["comprehensive"]
+    test_patterns:
+      - "hipdnn_model_runner_.+_comprehensive$"
+  model_runner_full:
+    description: "Model runner full tier"
+    labels: ["full"]
+    test_patterns:
+      - "hipdnn_model_runner_.+_full$"
+  model_runner_gaps:
+    description: "Model runner model-reference-gaps targets, standard tier and above"
+    labels: ["standard", "comprehensive", "full"]
+    test_patterns:
+      - "hipdnn_model_runner_.+_gaps_standard$"
+  model_runner_schema_check:
+    description: "Model runner schema-coverage checks, standard tier and above"
+    labels: ["standard", "comprehensive", "full"]
+    test_patterns:
+      - "hipdnn_model_runner_.+_schema_check$"

@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <hipdnn_frontend/Error.hpp>
 #include <hipdnn_frontend/autotune/AutotuneTypes.hpp>
 
 #include "harness/Benchmark.hpp"
@@ -39,15 +40,19 @@ struct EngineOpResult
     /// to compile is denied the depth it actually reached.
     bool plansBuilt = false;
     std::string message;
+    /// The frontend error code of the failed call; OK when the failure did not come
+    /// from a frontend call.
+    hipdnn_frontend::ErrorCode code = hipdnn_frontend::ErrorCode::OK;
 
     static EngineOpResult succeeded()
     {
         return {true, false, true, {}};
     }
 
-    static EngineOpResult failed(std::string message)
+    static EngineOpResult failed(std::string message,
+                                 hipdnn_frontend::ErrorCode code = hipdnn_frontend::ErrorCode::OK)
     {
-        return {false, false, false, std::move(message)};
+        return {false, false, false, std::move(message), code};
     }
 
     static EngineOpResult declinedBy(std::string message)
@@ -84,18 +89,24 @@ public:
                                    const std::optional<LoadedEngine>& engineUnderTest)
         = 0;
 
-    /// create_execution_plans + check_support + build_plans, pinned to
-    /// `engineUnderTest` when one was named.
+    /// Creates, checks and builds the plans. With `engineUnderTest` named, only that
+    /// engine's plan is created, so its failure is never hidden by another engine's
+    /// plan.
     virtual EngineOpResult buildPlans(GraphSession& session,
                                       const std::optional<LoadedEngine>& engineUnderTest)
         = 0;
 
-    /// buildPlans(), then allocate the workspace and execute into `variantPack`.
+    /// buildPlans(), then executeBuilt().
     /// Non-const because hipdnn_frontend::graph::Graph::execute() takes it that way.
     virtual EngineOpResult execute(GraphSession& session,
                                    const std::optional<LoadedEngine>& engineUnderTest,
                                    VariantPack& variantPack)
         = 0;
+
+    /// Allocates the workspace and executes the plan a successful buildPlans() built
+    /// into `variantPack`, without building again, so every failure it reports
+    /// happened at execute.
+    virtual EngineOpResult executeBuilt(GraphSession& session, VariantPack& variantPack) = 0;
 
     /// Times the engine of the plan execute() built, on `variantPack`, with
     /// Graph::autotune(). Called only after the outputs of execute() were verified.

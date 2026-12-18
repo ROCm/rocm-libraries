@@ -1,0 +1,194 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The sdpa_bwd cases that hipkernel:flydsl_sdpa_bwd_split claims to accept. A case is inside when it
+# breaks no rule that applies on the GPU. Rule IDs are those of
+# dnn-providers/hip-kernel-provider/flydsl/COVERAGE.md (9.1 table). The matcher is
+# dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/FlydslSdpaBwdCommon.hpp
+# with the split options (SPLIT_MATCH_OPTIONS) and FlydslSdpaBwdSplitNative.cpp. The claim is
+# written for gfx942 and gfx950 only.
+engine: hipkernel:flydsl_sdpa_bwd_split
+gpus: [gfx942, gfx950]
+rules:
+  - id: ENV-FLYS-HEAD-DIM-MAX
+    reason: >-
+      DT-4 (COVERAGE.md 9.1 Heads; FlydslSdpaBwdCommon.hpp checkHeads, MAX_HEAD_DIM): a head dim
+      above 512 declines [head_size]
+    forbid:
+      - {head_dim_qk: d576}
+      - {head_dim_v: d576}
+  - id: ENV-FLYS-HEAD-DIM-MULTIPLE
+    reason: >-
+      DT-8 and LY-3 (COVERAGE.md 9.1 Heads and Layout; FlydslSdpaBwdCommon.hpp checkTensorLayout): a
+      head dim that is not a multiple of 8 (4 for fp32) needs a pitch rounded up to 8 (4); the model's
+      padded pitch adds the constant 8, so every such case is declined
+    forbid:
+      - {dtype_io: [fp16, bf16], head_dim_qk: [d5, d10, d12, d18, d20, d59, d85, d100, d111, d213, d513]}
+      - {dtype_io: [fp16, bf16], head_dim_v: [d5, d10, d12, d18, d20, d59, d85, d100, d111, d213, d513]}
+      - {dtype_io: fp32, head_dim_qk: [d5, d10, d18, d59, d85, d111, d213, d513]}
+      - {dtype_io: fp32, head_dim_v: [d5, d10, d18, d59, d85, d111, d213, d513]}
+  - id: ENV-FLYS-VALUE-HEADS-FEATURES
+    reason: >-
+      SH-1 (COVERAGE.md 9.1 Heads; FlydslSdpaBwdCommon.hpp MatchOptions::acceptValueHeads, checkHeads,
+      checkBias): V heads that differ from K heads decline [shape] beside a bias or fp32 data
+    forbid:
+      - {k_heads_vs_v_heads: differ, bias: present}
+      - {k_heads_vs_v_heads: differ, dtype_io: fp32}
+  - id: ENV-FLYS-VALUE-HEADS-BAND-GFX950-QK
+    reason: >-
+      SH-1 (COVERAGE.md 9.1 Heads, 9.2): on gfx950 the shipped rows for V heads that differ from K heads
+      cover head dims 64 and 128 only (FlydslSdpaBwdSplitNative.cpp parityBandsOf, logParityCoverage;
+      FlydslSdpaBwdCommon.hpp GFX950_PARITY_BANDS)
+    gpus: [gfx950]
+    requires: {when: {k_heads_vs_v_heads: differ}, then: {head_dim_qk: [d64, d128]}}
+  - id: ENV-FLYS-VALUE-HEADS-BAND-GFX950-V
+    reason: >-
+      SH-1 (COVERAGE.md 9.1 Heads, 9.2): on gfx950 the shipped rows for V heads that differ from K heads
+      cover head dims 64 and 128 only (FlydslSdpaBwdSplitNative.cpp parityBandsOf, logParityCoverage;
+      FlydslSdpaBwdCommon.hpp GFX950_PARITY_BANDS)
+    gpus: [gfx950]
+    requires: {when: {k_heads_vs_v_heads: differ}, then: {head_dim_v: [d64, d128]}}
+  - id: ENV-FLYS-VALUE-HEADS-BAND-GFX950-MIXED
+    reason: >-
+      SH-1 (COVERAGE.md 9.1 Heads, 9.2): on gfx950 a band holds one head dim for both Q/K and V
+      (FlydslSdpaBwdSplitNative.cpp logParityCoverage: low above floor and high at most tile)
+    gpus: [gfx950]
+    forbid:
+      - {k_heads_vs_v_heads: differ, head_dim_qk: d64, head_dim_v: d128}
+      - {k_heads_vs_v_heads: differ, head_dim_qk: d128, head_dim_v: d64}
+  - id: ENV-FLYS-VALUE-HEADS-BAND-GFX942
+    reason: >-
+      SH-1: on gfx942 the shipped rows for V heads that differ from K heads cover head dims up to 128
+      (FlydslSdpaBwdSplitNative.cpp parityBandsOf puts gfx942 with the gfx11 bands, GFX11_PARITY_BANDS in
+      FlydslSdpaBwdCommon.hpp); COVERAGE.md has no gfx942 line, so this comes from the code only
+    gpus: [gfx942]
+    forbid:
+      - {k_heads_vs_v_heads: differ, head_dim_qk: [d160, d192, d213, d224, d256, d320, d512, d513, d576]}
+      - {k_heads_vs_v_heads: differ, head_dim_v: [d160, d192, d213, d224, d256, d320, d512, d513, d576]}
+  - id: ENV-FLYS-ALIBI
+    reason: >-
+      MW-12 (COVERAGE.md 9.1 Mask; FlydslSdpaBwdCommon.hpp checkMask): ALiBi declines [alibi_mask]
+    forbid: {alibi: present}
+  - id: ENV-FLYS-BIAS-MASK
+    reason: >-
+      MW-10 and PV-10 (COVERAGE.md 9.1 Bias; FlydslSdpaBwdCommon.hpp checkBias): a bias beside a
+      causal mask, a window or padding declines [mask] or [varlen]
+    forbid:
+      - {bias: present, causal_mask: present}
+      - {bias: present, sliding_window: present}
+      - {bias: present, sequence_lengths: variable}
+  - id: ENV-FLYS-DROPOUT-MASK
+    reason: >-
+      DR-7 (COVERAGE.md 9.1 Dropout; FlydslSdpaBwdCommon.hpp checkDropout): a mask, scale or inverse
+      scale tensor from the caller declines [dropout]
+    forbid: {dropout: caller_mask}
+  - id: ENV-FLYS-BIAS-DTYPE
+    reason: >-
+      BI-2 (COVERAGE.md 9.1 Bias; FlydslSdpaBwdCommon.hpp checkBias): the bias has the dtype of Q;
+      the split engine also takes an fp32 bias beside fp16 or bf16 Q (acceptF32Bias)
+    forbid:
+      - {bias: present, dtype_io: bf16, bias_dtype: fp16}
+      - {bias: present, dtype_io: fp16, bias_dtype: bf16}
+      - {bias: present, dtype_io: fp32, bias_dtype: [fp16, bf16]}
+  - id: ENV-FLYS-DBIAS-STRIDE
+    reason: >-
+      BI-9 (COVERAGE.md 9.1 Bias and 9.2; FlydslSdpaBwdCommon.hpp checkBias): every non-unit stride of
+      dBias other than the last is a multiple of 16 bytes, 8 elements of a 16-bit dBias and 4 of an
+      fp32 one, else [layout]. The dBias strides are S_kv, S_q * S_kv and bias_h * S_q * S_kv, so the
+      decline holds when S_kv is not a multiple of that count, except when S_q, bias_h and bias_b are
+      all 1; the rule forbids that corner too, a narrower claim. S_kv is 1, 17, or S_many or S_short
+      of the size class
+    forbid:
+      - {bias: present, dbias_output: requested, seq_kv: one}
+      - {bias: present, dbias_output: requested, seq_kv: many, seq_q_vs_seq_kv: kv_short}
+      - {bias: present, dbias_output: requested, bias_dtype: [fp16, bf16], seq_kv: many, seq_q_vs_seq_kv: [shorter, equal, q_short], size_class: [medium, s63, s65, s127, s129, s255, s257, s511, s513, s1023, s1025, s2047, s2049, s4095, s4097, s8191, s8193, s32769, s77, s197, s500, s577, s1026, s1500, s12100]}
+      - {bias: present, dbias_output: requested, bias_dtype: [fp16, bf16], seq_kv: many, seq_q_vs_seq_kv: longer, size_class: [medium, s65, s129, s257, s513, s1025, s2049, s4097, s8193, s32769, s77, s197, s500, s577, s1000, s1026, s1500, s12100, s32760]}
+      - {bias: present, dbias_output: requested, bias_dtype: fp32, seq_kv: many, seq_q_vs_seq_kv: [shorter, equal, q_short], size_class: [medium, s63, s65, s127, s129, s255, s257, s511, s513, s1023, s1025, s2047, s2049, s4095, s4097, s8191, s8193, s32769, s77, s197, s577, s1026]}
+      - {bias: present, dbias_output: requested, bias_dtype: fp32, seq_kv: many, seq_q_vs_seq_kv: longer, size_class: [medium, s65, s129, s257, s513, s1025, s2049, s4097, s8193, s32769, s77, s197, s500, s577, s1026, s1500, s12100]}
+  - id: ENV-FLYS-BIAS-F32-BAND-GFX950-QK
+    reason: >-
+      BI-2 (COVERAGE.md 9.1 Bias, 9.2): on gfx950 the shipped rows for an fp32 bias beside fp16 or
+      bf16 Q cover head dims 64 and 128 only (FlydslSdpaBwdSplitNative.cpp parityBandsOf,
+      logParityCoverage)
+    gpus: [gfx950]
+    requires:
+      when: {bias: present, bias_dtype: fp32, dtype_io: [fp16, bf16]}
+      then: {head_dim_qk: [d64, d128]}
+  - id: ENV-FLYS-BIAS-F32-BAND-GFX950-V
+    reason: >-
+      BI-2 (COVERAGE.md 9.1 Bias, 9.2): on gfx950 the shipped rows for an fp32 bias beside fp16 or
+      bf16 Q cover head dims 64 and 128 only (FlydslSdpaBwdSplitNative.cpp parityBandsOf,
+      logParityCoverage)
+    gpus: [gfx950]
+    requires:
+      when: {bias: present, bias_dtype: fp32, dtype_io: [fp16, bf16]}
+      then: {head_dim_v: [d64, d128]}
+  - id: ENV-FLYS-BIAS-F32-BAND-GFX950-MIXED
+    reason: >-
+      BI-2 (COVERAGE.md 9.1 Bias, 9.2): on gfx950 a band holds one head dim for both Q/K and V
+      (FlydslSdpaBwdSplitNative.cpp logParityCoverage: low above floor and high at most tile)
+    gpus: [gfx950]
+    forbid:
+      - {bias: present, bias_dtype: fp32, dtype_io: [fp16, bf16], head_dim_qk: d64, head_dim_v: d128}
+      - {bias: present, bias_dtype: fp32, dtype_io: [fp16, bf16], head_dim_qk: d128, head_dim_v: d64}
+  - id: ENV-FLYS-BIAS-F32-BAND-GFX942
+    reason: >-
+      BI-2: on gfx942 the shipped rows for an fp32 bias beside fp16 or bf16 Q cover head dims up to 128
+      (FlydslSdpaBwdSplitNative.cpp parityBandsOf puts gfx942 with the gfx11 bands, GFX11_PARITY_BANDS in
+      FlydslSdpaBwdCommon.hpp); COVERAGE.md has no gfx942 line, so this comes from the code only
+    gpus: [gfx942]
+    forbid:
+      - {bias: present, bias_dtype: fp32, dtype_io: [fp16, bf16], head_dim_qk: [d160, d192, d213, d224, d256, d320, d512, d513, d576]}
+      - {bias: present, bias_dtype: fp32, dtype_io: [fp16, bf16], head_dim_v: [d160, d192, d213, d224, d256, d320, d512, d513, d576]}
+  - id: ENV-FLYS-LAYOUT-LAST-STRIDE
+    reason: >-
+      LY-2 (FlydslSdpaBwdCommon.hpp checkTensorLayout doc comment and the DIM_AXIS stride check; no
+      COVERAGE.md line names it, the Layout row of 9.1 covers LY-1 to LY-6): the head-dim stride of every
+      operand is 1; bsdh stores the heads innermost, so the head-dim stride is the head count of that tensor
+      (plus 8 with a padded pitch), which is 1 only for one head and a packed pitch. dQ, dK and dV
+      follow Q, K and V or are bhsd
+    forbid:
+      - {dim_order_q: bsdh, q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_o: bsdh, q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_do: bsdh, q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_k: bsdh, k_head_sharing: [mha, gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r7, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64],
+         q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_v: bsdh, v_head_sharing: mha,
+         q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_v: bsdh, v_head_sharing: gqa, k_head_sharing: [mha, gqa, gqa_r2, gqa_r3, gqa_r5, gqa_r6, gqa_r7, gqa_r8, gqa_r9, gqa_r10, gqa_r12, gqa_r16, gqa_r24, gqa_r32, gqa_r48, gqa_r64],
+         q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_v: bsdh, v_head_sharing: gqa, k_head_sharing: mqa, k_heads_vs_v_heads: differ,
+         q_heads: [many, h2, h3, h4, h5, h6, h7, h9, h10, h12, h14, h15, h16, h18, h20, h24, h25, h28, h30, h32, h36, h38, h40, h48, h52, h55, h56, h64, h71, h80, h96, h112, h128]}
+      - {dim_order_q: bsdh, strides_q: padded}
+      - {dim_order_k: bsdh, strides_k: padded}
+      - {dim_order_v: bsdh, strides_v: padded}
+      - {dim_order_o: bsdh, strides_o: padded}
+      - {dim_order_do: bsdh, strides_do: padded}
+  - id: ENV-FLYS-DSINK-GFX942
+    reason: >-
+      SK-0 (COVERAGE.md 9.1 Sink rows: dSink with its sink is served by the gfx950 sink twin);
+      FlydslSdpaBwdCommon.hpp checkSinkAndExtras has no GPU check, so this comes from COVERAGE.md only
+    gpus: [gfx942]
+    forbid: {attention_sinks: present_with_gradient}
+  - id: ENV-FLYS-DSINK-DTYPE
+    reason: >-
+      SK-1 (FlydslSdpaBwdCommon.hpp checkSinkAndExtras): with a dSink the sink has Q's 16-bit dtype;
+      any sink on an fp32 graph, and a float sink beside 16-bit Q, decline [sink]
+    forbid:
+      - {attention_sinks: present_with_gradient, dtype_io: fp32}
+      - {attention_sinks: present_with_gradient, sink_dtype: fp32}
+  - id: ENV-FLYS-DSINK-HEAD-DIM-V
+    reason: >-
+      SK-5 (FlydslSdpaBwdCommon.hpp checkSinkAndExtras, NO_TWIN_DV_FLOOR and NO_TWIN_DV_CEILING): a dSink
+      with a V head dim above 192 and at most 224 declines [sink]
+    forbid: {attention_sinks: present_with_gradient, head_dim_v: [d213, d224]}
+  - id: ENV-FLYS-RAGGED-VALUE-HEADS
+    reason: >-
+      SH-1 (COVERAGE.md 9.1 Heads; FlydslSdpaBwdCommon.hpp checkRagged): V heads that differ from K
+      heads decline [shape] when any tensor is ragged
+    forbid: {batch_packing: ragged, k_heads_vs_v_heads: differ}
+  - id: ENV-FLYS-RAGGED-BIAS
+    reason: >-
+      PV-10 (COVERAGE.md 9.1 Bias; FlydslSdpaBwdCommon.hpp checkBias): a bias beside padding_mask
+      declines [varlen], and a ragged graph carries padding_mask (PV-3, checkVarlen)
+    forbid: {batch_packing: ragged, bias: present}

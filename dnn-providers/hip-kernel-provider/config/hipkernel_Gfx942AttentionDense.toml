@@ -15,3 +15,8 @@ version = 1
 # "skip everywhere except gfx942" -- the schema has no negation, and an empty
 # `archs` list means EVERY arch (TestSettings.hpp: `entry.archs.empty() || ...`),
 # so a skip written that way would silence gfx942 too.
+
+# hipdnn_model_runner_tests builds the SDPA forward cases of this engine around the packed BSHD
+# layout. The engine declines other layouts, so a run around the plain base (BHSD) accepts few cases.
+[model_runner.sdpa_fwd]
+base = "bshd"

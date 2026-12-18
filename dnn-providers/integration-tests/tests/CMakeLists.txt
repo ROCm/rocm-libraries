@@ -100,6 +100,8 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestConvBwdDynamicTolerance.cpp
     TestConvFwdDynamicTolerance.cpp
     TestConvFwdToleranceGrading.cpp
+    TestSdpaBwdDynamicTolerance.cpp
+    TestSdpaBwdToleranceGrading.cpp
     TestVerificationModePaths.cpp
     TestVerifierTally.cpp
     TestExpectedRejection.cpp
@@ -120,7 +122,9 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGoldenOutputProbe.cpp
     TestProductionPolicy.cpp
     TestGraphSession.cpp
+    TestEnginePlanSteps.cpp
     TestOutputComparison.cpp
+    TestOutputDump.cpp
     TestRngDumpHandoff.cpp
     TestArchVerificationGate.cpp
 )
@@ -145,6 +149,29 @@ target_link_libraries(hipdnn_integration_tests_unit_tests
 
 target_compile_options(hipdnn_integration_tests_unit_tests
     PRIVATE ${INTEGRATION_TESTS_WARNING_COMPILE_OPTIONS})
+
+if(TARGET hipdnn_model_runner_core)
+    target_sources(hipdnn_integration_tests_unit_tests PRIVATE
+        TestModelRunnerCapacity.cpp
+        TestModelRunnerCaseKey.cpp
+        TestModelRunnerConvToleranceFor.cpp
+        TestModelRunnerDumpManifest.cpp
+        TestModelRunnerEngineConfig.cpp
+        TestModelRunnerEngineStages.cpp
+        TestModelRunnerEnvelope.cpp
+        TestModelRunnerFuzz.cpp
+        TestModelRunnerGraph.cpp
+        TestModelRunnerLedger.cpp
+        TestModelRunnerModel.cpp
+        TestModelRunnerPocListing.cpp
+        TestModelRunnerPositions.cpp
+        TestModelRunnerVerdict.cpp
+    )
+    set_source_files_properties(TestModelRunnerEngineConfig.cpp PROPERTIES COMPILE_DEFINITIONS
+        "MODEL_RUNNER_DNN_PROVIDERS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../..\"")
+    target_link_libraries(hipdnn_integration_tests_unit_tests PRIVATE hipdnn_model_runner_core)
+    add_dependencies(hipdnn_integration_tests_unit_tests hipdnn_model_runner_models)
+endif()
 
 clang_tidy_check(hipdnn_integration_tests_unit_tests)
 
@@ -178,6 +205,7 @@ add_executable(hipdnn_gpu_ref_tests
     gpu-ref/TestGpuFpReferenceRMSNormFwd.cpp
     gpu-ref/TestGpuFpReferenceRMSNormBwd.cpp
     gpu-ref/TestGpuFpReferenceRmsValidation.cpp
+    gpu-ref/TestGpuFpReferenceMaxAbs.cpp
     gpu-ref/TestGpuFpReferenceValidation.cpp
     gpu-ref/TestGpuRefHipError.cpp
     gpu-ref/TestGpuRefKernelCompiler.cpp

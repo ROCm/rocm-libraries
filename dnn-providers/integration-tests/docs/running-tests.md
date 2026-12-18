@@ -703,11 +703,16 @@ host validator only in a C++ graph test. A comparison that resolves to the
 device therefore fails that tensor
 ([details](file-formats.md#engine-test-config--configengine_nametoml)). In a
 bundle test, the `allclose` comparison of a floating-point output treats two
-infinities of the same sign as equal on the host; on the device this applies
-only to `FLOAT`, `HALF`, `BFLOAT16` and `DOUBLE` (an FP8 output is graded
-host-only, same as a C++ graph test), and a `DOUBLE` output that fails the
-device check only on double-precision drift is re-graded by the host's float
-arithmetic, as it already is at the host site. The
+infinities of the same sign as equal on the host. On the device this applies
+to `FLOAT`, `HALF`, `BFLOAT16` and `DOUBLE`. A device comparison of any type
+with a device validator (those four and `INT8`, `UINT8`, `INT32`) that fails is
+graded again on the host, which compares integers exactly, and the host result is
+final. A default `allclose` output of a type
+with no device validator (`BOOLEAN`, FP8) is graded on the host only. A failure
+report that the host decided starts with a line that says so. The `rms` override
+is not graded again on the host. A `DOUBLE` output that fails the device check
+only on double-precision drift is re-graded by the host's float arithmetic, as it
+already is at the host site. The C++ graph tests do not fall back to the host. The
 comparison of a ragged output, or of an output with `live_rows`, runs on the
 host under `auto` and `cpu`. The
 `hipdnn_golden_data_tests` binary replaces the retired `golden-check` mode.
@@ -756,7 +761,7 @@ lane checks its own engine.
 | Outcome | When | Output |
 |---|---|---|
 | Pass, stage `ranked_list` | The ranked-engine query resolved (`OK` or `GRAPH_NOT_SUPPORTED`) and the engine is not in the ranked list. | `[ VERIFIER ] rejected(ranked_list): <bundle path>` |
-| Pass, stage `plan_build_declined` | The engine is ranked, but plan build (`create_execution_plans`, `check_support`, `build_plans`) declines. | `[ VERIFIER ] rejected(plan_build_declined): <bundle path>` |
+| Pass, stage `plan_build_declined` | The engine is ranked, but plan build (`create_execution_plan_ext` for that engine only, `check_support`, `build_plans`) declines. | `[ VERIFIER ] rejected(plan_build_declined): <bundle path>` |
 | Pass, stage `plan_build_failed` | The engine is ranked, but plan build fails. | `[ VERIFIER ] rejected(plan_build_failed): <bundle path>` |
 | **Fail** | The plans build. | `Engine X accepted expected-rejection bundle <path>: it is ranked and its plans build` |
 | **Fail** | The ranked query did not resolve. Acceptance is unknown, so the bundle cannot pass. | The test fails. |

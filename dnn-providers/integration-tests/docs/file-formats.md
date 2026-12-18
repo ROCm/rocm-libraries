@@ -721,7 +721,7 @@ golden data. The outcome depends on the run:
 
 | Run | Outcome |
 |---|---|
-| Lane pinned with `--test-engine X` (every CI lane pins one) | **Pass** when the ranked-engine query resolved (`OK` or `GRAPH_NOT_SUPPORTED`) and X is not in the ranked list, or when X is ranked but plan build (`create_execution_plans`, `check_support`, `build_plans`) declines or fails. **Fail** with `Engine X accepted expected-rejection bundle <path>: it is ranked and its plans build` when the plans build. **Fail** when the ranked query did not resolve (acceptance is unknown, so the bundle cannot pass). **Fail** when graph deserialization (`from_binary`) failed: `expected-rejection bundle never reached an engine`. |
+| Lane pinned with `--test-engine X` (every CI lane pins one) | **Pass** when the ranked-engine query resolved (`OK` or `GRAPH_NOT_SUPPORTED`) and X is not in the ranked list, or when X is ranked but plan build (`create_execution_plan_ext` for X only, `check_support`, `build_plans`) declines or fails. **Fail** with `Engine X accepted expected-rejection bundle <path>: it is ranked and its plans build` when the plans build. **Fail** when the ranked query did not resolve (acceptance is unknown, so the bundle cannot pass). **Fail** when graph deserialization (`from_binary`) failed: `expected-rejection bundle never reached an engine`. |
 | No `--test-engine` | **Skip** as unverifiable: `expected_rejection requires --test-engine`. |
 
 Every lane pins its own engine, so the per-lane runs together cover every
@@ -980,10 +980,25 @@ lambda = 60.0                     # replaces the half table above on those devic
 | Table | Rules |
 |---|---|
 | `[meta]` | `version = 1` is required. A missing or unsupported version is a load error. The harness never ignores it silently. |
-| `[[tolerance_overrides]]` | `filters`, `atol` and `rtol` are all required. **Later entries win** when several match. |
+| `[[tolerance_overrides]]` | `atol` and `rtol` are required, and so is `filters` unless `when` is present. **Later entries win** when several match. The keys are `filters`, `atol`, `rtol`, `ticket`, `reason`, `op`, `archs`, `platforms`, `when` and `tensors`; any other key is a load error that names the key and the entry. Model runner keys: see below the table. |
 | `[[validator_overrides]]` | Applies when a `filters` glob matches the test **and** a `tensors` glob matches the output tensor's label (its name, or `uid=N` when unnamed). `validator` is `allclose`, `allclose_matching_infinities` or `rms`. `rms_threshold` is required and positive for `rms`, and forbidden for the other two. **Later entries win.** Allclose is the default everywhere. Only this table changes it. Use it for outputs where per-element comparison is the wrong question, not to get more tolerance. See the validators below. |
 | `[[test_skips]]` | `filters` and `reason` are required. **The first matching entry wins** — this is the opposite order from the two tables above. `archs` is a substring match against the raw `gcnArchName` (so `gfx11` covers `gfx1100` and `gfx1151`). `platforms` is `linux` / `windows`. The skip message is `[arch <current gcnArchName>] <reason>`. |
-| `[conv_fwd_tolerance.<type>]`, `[conv_dgrad_tolerance.<type>]`, `[conv_wrw_tolerance.<type>]` | The coefficients of the dynamic tolerance of a convolution output of that direction (forward, backward data, backward weights), one sub-table per output type: `float`, `half`, `bfloat16`. The SDK's own values are for kernels that sum the K products in float and round once; an engine whose kernels need more sets its own here. Every key is optional and an unset one keeps the SDK's value for that direction and type. `summation_order`: a finite positive number that replaces the SDK summation-order coefficient (`4` for float, `1` for half and bfloat16; scales `atol` for half/bfloat16 while `rtol` stays `2 * eps`, and scales both for float). `lambda`: a finite number, not negative, that **replaces** the SDK's allowance for intermediates and partial results, in units of the machine epsilon of the output type times sigma, the typical output magnitude for zero-mean inputs (the unit of the SDK's allowance). `lambda_per_quartic_root_k`: a finite number, not negative, that is added to `lambda` per K^(1/4) for kernels that split a longer reduction into more parts; only with `lambda`. `lambda_max`: a finite number, not negative and not below `lambda`, that is a ceiling on `lambda` + `lambda_per_quartic_root_k` * K^(1/4), since the need of a split-K kernel follows its split count, which is bounded, while K^(1/4) is not; only with `lambda`. A table named by an architecture under an output type's table (`[conv_wrw_tolerance.half.gfx90a]`) holds the same keys for the devices whose raw `gcnArchName` contains that name, the match of `archs` in `[[test_skips]]`. It **replaces** the output type's coefficients whole on those devices: a key it leaves unset is the SDK's value, not the output type table's. A device that no arch table matches takes the output type's table. Two arch tables of one output type whose names are one inside the other (`gfx9` and `gfx90a`) are a load error naming both, since every device that matches the longer name matches the shorter. Names that are not one inside the other (`gfx90a` and `sramecc+`) load, and a device that both match is an error naming both, raised when the tolerance is looked up, since the device is not known at load. Another output type, another key, a value of the wrong type, `lambda_per_quartic_root_k` or `lambda_max` without `lambda`, a `lambda_max` below `lambda`, an arch table with an empty name and a table nested under an arch table are load errors. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by bundle tests only. See [Tolerances](tolerances.md#sdk-defaults-and-an-engines-allowance). |
+| `[conv_fwd_tolerance.<type>]`, `[conv_dgrad_tolerance.<type>]`, `[conv_wrw_tolerance.<type>]` | The coefficients of the dynamic tolerance of a convolution output of that direction (forward, backward data, backward weights), one sub-table per output type: `float`, `half`, `bfloat16`. The SDK's own values are for kernels that sum the K products in float and round once; an engine whose kernels need more sets its own here. Every key is optional and an unset one keeps the SDK's value for that direction and type. `summation_order`: a finite positive number that replaces the SDK summation-order coefficient (`4` for float, `1` for half and bfloat16; scales `atol` for half/bfloat16 while `rtol` stays `2 * eps`, and scales both for float). `lambda`: a finite number, not negative, that **replaces** the SDK's allowance for intermediates and partial results, in units of the machine epsilon of the output type times sigma, the typical output magnitude for zero-mean inputs (the unit of the SDK's allowance). `lambda_per_quartic_root_k`: a finite number, not negative, that is added to `lambda` per K^(1/4) for kernels that split a longer reduction into more parts; only with `lambda`. `lambda_max`: a finite number, not negative and not below `lambda`, that is a ceiling on `lambda` + `lambda_per_quartic_root_k` * K^(1/4), since the need of a split-K kernel follows its split count, which is bounded, while K^(1/4) is not; only with `lambda`. A table named by an architecture under an output type's table (`[conv_wrw_tolerance.half.gfx90a]`) holds the same keys for the devices whose `gcnArchName` contains that name, the match of `archs` in `[[test_skips]]`: the bundle harness matches the raw `gcnArchName`, the model runner the name up to the first `:`, so a name that needs the part after it (`sramecc+`) matches only in the bundle harness. It **replaces** the output type's coefficients whole on those devices: a key it leaves unset is the SDK's value, not the output type table's. A device that no arch table matches takes the output type's table. Two arch tables of one output type whose names are one inside the other (`gfx9` and `gfx90a`) are a load error naming both, since every device that matches the longer name matches the shorter. Names that are not one inside the other (`gfx90a` and `sramecc+`) load, and a device that both match is an error naming both, raised when the tolerance is looked up, since the device is not known at load. Another output type, another key, a value of the wrong type, `lambda_per_quartic_root_k` or `lambda_max` without `lambda`, a `lambda_max` below `lambda`, an arch table with an empty name and a table nested under an arch table are load errors. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by the bundle tests and the model runner. See [Tolerances](tolerances.md#sdk-defaults-and-an-engines-allowance). |
+| `[sdpa_bwd_tolerance.<type>]` | Constants of the dynamic tolerance of the SDPA backward outputs of one type. `<type>` is `bf16`, `fp16` or `fp32`; another type is a load error. The keys are `lambda_dq`, `lambda_dk`, `lambda_dv`, `lambda_dbias` (each a finite number that is not negative) and `floor` (a finite number above zero). A key that is not set keeps the library number; another key is a load error. `[sdpa_bwd_tolerance.<type>.<arch>]` sets the same keys for the devices whose architecture name contains `<arch>`; for each key the longest matching name wins. Unlike the `[conv_*_tolerance]` tables, an architecture table here overlays only the keys it gives, nested names are allowed, and the output types are named `bf16`, `fp16` and `fp32` (the conv tables use `half`, `bfloat16` and `float`). A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by the bundle tests and the model runner. See [Tolerances](tolerances.md#the-sdpa-backward-constants-of-an-engine). |
+
+A `[[tolerance_overrides]]` entry can also carry `when` (setting ids, as for `[[defect_skips]]`),
+`archs`, `platforms`, `op` and `tensors`. The model runner applies it only to the cases that
+hold all of them, together with `filters` when both are present. `ticket` is optional, and an
+entry with `when` needs a non-empty `reason`. `tensors` is a list of globs, none of them empty,
+that match the label of an output tensor (its name, or `uid=N` when unnamed, as for
+`[[validator_overrides]]`). Without `tensors` the entry applies to every output tensor of a
+matching case. With a non-empty `tensors`, the entry applies only to the output tensors whose
+label matches one glob, and the runner picks the entry for each output tensor on its own: the
+last entry that holds for that tensor wins, and a tensor that no entry holds for keeps its
+default or dynamic tolerance. An empty `tensors` list limits nothing, as an empty `archs` list
+does. The bundle and C++ graph harnesses have no case settings: they ignore every entry that has
+one of these five keys, even with an empty value. A selector that is present must be an array
+(`when`: a table). See [Model Runner](model-runner.md#engine-toml).
 
 `filters` are globs that match the full GTest name. This is the same string that
 `--gtest_filter` matches, but the syntax is not `--gtest_filter` syntax: `:` does
@@ -1005,10 +1020,17 @@ The two non-default validators:
   outputs whose correct value is infinite on both sides, such as the log-sum-exp
   of a fully masked SDPA row. In a bundle test, the `allclose` comparison of a
   floating-point output also matches same-signed infinities on the host. On the
-  device, a float, half, bfloat16 or double output follows the same rule: a
-  tensor that fails the device check is graded again on the host -- including a
+  device, every type that has a device validator (float, half, bfloat16,
+  double, int8, uint8 and int32) is handled alike: a tensor that fails the
+  device check is graded again on the host -- including a
   double output that fails the device check only on double-precision drift,
-  which the host's float arithmetic then re-grades. In a C++
+  which the host's float arithmetic then re-grades. This applies to the default
+  `allclose` comparison and to this override on a floating-point output. The host
+  compares integers exactly. A default
+  `allclose` output of a type with no device validator (`BOOLEAN` and the FP8
+  types) is graded on the host only. The `rms` override is not graded again, and this override on a
+  non-floating-point output is refused on the device. The host result is final,
+  and a failure report that the host decided starts with a line that says so. In a C++
   graph test, this validator is **host-only**. A tensor that it selects fails
   with `Validator override NOT APPLICABLE ON DEVICE` whenever its comparison
   runs on the device. Under `auto`, this is every run where the GPU reference produced
@@ -1020,9 +1042,10 @@ output, that tensor fails with a message that names the glob. Narrow the glob to
 float outputs.
 
 The TOML applies to bundle and C++ graph tests alike, except `[conv_fwd_tolerance]`,
-`[conv_dgrad_tolerance]` and `[conv_wrw_tolerance]`, which only bundle tests read: the C++ graph
-harness does not grade with the dynamic tolerance. A top-level key other than the tables above
-is a load error, so a misspelt section name does not go unnoticed. The TOML never applies to
+`[conv_dgrad_tolerance]`, `[conv_wrw_tolerance]` and `[sdpa_bwd_tolerance]`, which the bundle
+tests and the model runner read: the C++ graph harness does not grade with the dynamic
+tolerance. A top-level key other than the tables above is a load error, so a misspelt section
+name does not go unnoticed. The TOML never applies to
 `hipdnn_golden_data_tests`. The config of an engine describes how far that engine
 is allowed to drift. It cannot skip or loosen a check on our own golden data. The
 full schema is in `src/harness/TestSettings.hpp`.

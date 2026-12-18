@@ -443,68 +443,67 @@ foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
     endif()
 endforeach()
 
-# YAML test categorization has to be decided before the first add_*_test_target() call below:
+# YAML test categorization has to be set up before the first add_*_test_target() call below:
 # _add_test_target_internal() (dnn-providers/cmake/Tests.cmake) skips the raw, unlabeled
 # add_test() for a target only while DNN_PROVIDER_TEST_CATEGORY_YAMLS is already set. Set
 # after hipdnn_golden_data_tests was registered, the binary ran twice: once as the tiered
 # *_suite entries and once as an unlabeled raw test.
 set(HIPDNN_IT_GTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories.yaml")
 set(HIPDNN_IT_CTEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_external.yaml")
-set(HIPDNN_IT_YAML_CATEGORIZATION_ENABLED FALSE)
-if(EXISTS "${HIPDNN_IT_GTEST_CATEGORIES_YAML}"
-   AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
-    include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
-    set(DNN_PROVIDER_TEST_CATEGORY_YAMLS "${HIPDNN_IT_GTEST_CATEGORIES_YAML}")
-    set(DNN_PROVIDER_CTEST_CATEGORIES_YAML "${HIPDNN_IT_CTEST_CATEGORIES_YAML}")
-    set(HIPDNN_IT_YAML_CATEGORIZATION_ENABLED TRUE)
-    message(STATUS "hipdnn-integration-tests: YAML-based CTest categorization enabled")
-    # Label the pre-registered bundle-verifier ctest test via the shared YAML path
-    # (it is registered directly above, not by _create_test_name_validation_target_internal).
-    if(HIPDNN_IT_BUNDLE_VERIFIER_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_BUNDLE_VERIFIER_TEST})
+foreach(_it_required_file "${HIPDNN_IT_GTEST_CATEGORIES_YAML}" "${HIPDNN_IT_CTEST_CATEGORIES_YAML}"
+                          "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
+    if(NOT EXISTS "${_it_required_file}")
+        message(FATAL_ERROR "hipdnn-integration-tests: required test category file not found: "
+                            "${_it_required_file}")
     endif()
-    if(HIPDNN_IT_SUPPORT_CLAIM_VERIFIER_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_CLAIM_VERIFIER_TEST})
-    endif()
-    if(HIPDNN_IT_SUPPORT_CLAIM_HARVEST_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_CLAIM_HARVEST_TEST})
-    endif()
-    if(HIPDNN_IT_SUPPORT_SIDECAR_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_SIDECAR_TEST})
-    endif()
-    if(HIPDNN_IT_MIGRATION_SCRIPTS_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_MIGRATION_SCRIPTS_TEST})
-    endif()
-    if(HIPDNN_IT_BUNDLE_DISCOVERY_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_BUNDLE_DISCOVERY_TEST})
-    endif()
-    if(HIPDNN_IT_SUPPORT_MATRIX_RENDERER_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_MATRIX_RENDERER_TEST})
-    endif()
-    if(HIPDNN_IT_SUPPORT_FEATURES_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_FEATURES_TEST})
-    endif()
-    if(HIPDNN_IT_GOLDEN_SDPA_FWD_GENERATOR_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_GOLDEN_SDPA_FWD_GENERATOR_TEST})
-    endif()
-    if(HIPDNN_IT_GOLDEN_SDPA_BWD_GENERATOR_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_GOLDEN_SDPA_BWD_GENERATOR_TEST})
-    endif()
-    if(HIPDNN_IT_GOLDEN_SDPA_FWD_PAGED_GENERATOR_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_GOLDEN_SDPA_FWD_PAGED_GENERATOR_TEST})
-    endif()
-    if(HIPDNN_IT_SDPA_BWD_GENERATOR_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_SDPA_BWD_GENERATOR_TEST})
-    endif()
-    if(HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST)
-        _apply_provider_ctest_category_labels(${HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST})
-    endif()
-    foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
-        _apply_provider_ctest_category_labels(${_refusal_test})
-    endforeach()
-else()
-    message(STATUS "hipdnn-integration-tests: shared/ctest or test_categories.yaml not found, using legacy CTest labels")
+endforeach()
+include("${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
+set(DNN_PROVIDER_TEST_CATEGORY_YAMLS "${HIPDNN_IT_GTEST_CATEGORIES_YAML}")
+set(DNN_PROVIDER_CTEST_CATEGORIES_YAML "${HIPDNN_IT_CTEST_CATEGORIES_YAML}")
+# Label the pre-registered bundle-verifier ctest test via the shared YAML path
+# (it is registered directly above, not by _create_test_name_validation_target_internal).
+if(HIPDNN_IT_BUNDLE_VERIFIER_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_BUNDLE_VERIFIER_TEST})
 endif()
+if(HIPDNN_IT_SUPPORT_CLAIM_VERIFIER_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_CLAIM_VERIFIER_TEST})
+endif()
+if(HIPDNN_IT_SUPPORT_CLAIM_HARVEST_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_CLAIM_HARVEST_TEST})
+endif()
+if(HIPDNN_IT_SUPPORT_SIDECAR_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_SIDECAR_TEST})
+endif()
+if(HIPDNN_IT_MIGRATION_SCRIPTS_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_MIGRATION_SCRIPTS_TEST})
+endif()
+if(HIPDNN_IT_BUNDLE_DISCOVERY_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_BUNDLE_DISCOVERY_TEST})
+endif()
+if(HIPDNN_IT_SUPPORT_MATRIX_RENDERER_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_MATRIX_RENDERER_TEST})
+endif()
+if(HIPDNN_IT_SUPPORT_FEATURES_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_SUPPORT_FEATURES_TEST})
+endif()
+if(HIPDNN_IT_GOLDEN_SDPA_FWD_GENERATOR_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_GOLDEN_SDPA_FWD_GENERATOR_TEST})
+endif()
+if(HIPDNN_IT_GOLDEN_SDPA_BWD_GENERATOR_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_GOLDEN_SDPA_BWD_GENERATOR_TEST})
+endif()
+if(HIPDNN_IT_GOLDEN_SDPA_FWD_PAGED_GENERATOR_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_GOLDEN_SDPA_FWD_PAGED_GENERATOR_TEST})
+endif()
+if(HIPDNN_IT_SDPA_BWD_GENERATOR_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_SDPA_BWD_GENERATOR_TEST})
+endif()
+if(HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST)
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST})
+endif()
+foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
+    _apply_provider_ctest_category_labels(${_refusal_test})
+endforeach()
 
 # SKIP_NAME_VALIDATION: every test this binary registers is named after a bundle's
 # directory path (deriveTestName() in BundleDiscovery.hpp), so the names are
@@ -518,6 +517,59 @@ add_integration_test_target(${GOLDEN_DATA_TESTS_EXE} ${CMAKE_CURRENT_BINARY_DIR}
     SKIP_NAME_VALIDATION)
 
 add_subdirectory(src/integration-tests)
+
+option(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER
+       "Build hipdnn_model_runner_tests (generates test cases from an operation model at run time)" ON)
+if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
+    include(ModelRunnerTests)
+    add_subdirectory(src/model-runner)
+    hipdnn_model_runner_stage_models("${CMAKE_CURRENT_SOURCE_DIR}/models")
+    add_dependencies(hipdnn_model_runner_tests hipdnn_model_runner_models)
+    foreach(_mr_tier quick standard comprehensive full)
+        hipdnn_add_model_runner_test(OP _selftest TIER ${_mr_tier})
+    endforeach()
+    # The settings_stepwise_near_base generator gives fewer cases than the full tier asks for.
+    # The generated run reports the shortfall and exits 0; the pins run lists the pin.
+    foreach(_mr_check exit_code reported)
+        set(_mr_name hipdnn_model_runner_selftest_shortfall_${_mr_check}_full)
+        add_test(NAME ${_mr_name}
+            COMMAND hipdnn_model_runner_tests --op _selftest --tier full --cases generated
+                    --generator settings_stepwise_near_base --list)
+        _hipdnn_model_runner_label_test(${_mr_name} "model_runner;_selftest" _mr_labels)
+    endforeach()
+    add_test(NAME hipdnn_model_runner_selftest_shortfall_pin_listed_full
+        COMMAND hipdnn_model_runner_tests --op _selftest --tier full --cases pins --list)
+    _hipdnn_model_runner_label_test(
+        hipdnn_model_runner_selftest_shortfall_pin_listed_full "model_runner;_selftest" _mr_labels)
+    set_tests_properties(hipdnn_model_runner_selftest_shortfall_reported_full PROPERTIES
+        PASS_REGULAR_EXPRESSION "shortfall: generator settings_stepwise_near_base gives 49 cases")
+    set_tests_properties(hipdnn_model_runner_selftest_shortfall_pin_listed_full PROPERTIES
+        PASS_REGULAR_EXPRESSION " pin=selftest-after-shortfall")
+    # Self-check: the GPU reference as the engine under test, against the CPU reference.
+    foreach(_mr_op sdpa_fwd pointwise conv_fwd sdpa_bwd)
+        foreach(_mr_tier quick standard)
+            hipdnn_add_model_runner_test(OP ${_mr_op} TIER ${_mr_tier} ENGINE GPU_REF
+                TEST_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/config/GPU_REF.toml"
+                CONFIG_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/integration-test-bundles/model-runner-config"
+                EXTRA_ARGS --oracle cpu)
+        endforeach()
+    endforeach()
+    # One schema-coverage check per operation, in the build tree only.
+    foreach(_mr_op sdpa_fwd pointwise conv_fwd sdpa_bwd)
+        hipdnn_add_model_runner_schema_check(OP ${_mr_op})
+    endforeach()
+    # GPU_REF has a narrow_only pointwise envelope: --narrow narrows the run, and the verdict
+    # uses no envelope.
+    add_test(NAME hipdnn_model_runner_pointwise_GPU_REF_narrow_only
+        COMMAND hipdnn_model_runner_tests --op pointwise --tier quick --cases generated --count 2
+                --engine GPU_REF
+                --test-config "${CMAKE_CURRENT_SOURCE_DIR}/config/GPU_REF.toml" --oracle cpu
+                --narrow)
+    set_tests_properties(hipdnn_model_runner_pointwise_GPU_REF_narrow_only PROPERTIES
+        LABELS "model_runner;pointwise;GPU_REF"
+        SKIP_RETURN_CODE 77
+        PASS_REGULAR_EXPRESSION " envelope=none narrow")
+endif()
 
 target_include_directories(${INTEGRATION_TESTS_EXE} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(${INTEGRATION_TESTS_EXE} SYSTEM PRIVATE
@@ -555,113 +607,114 @@ add_subdirectory(tests)
 # using add_*_test_target()
 finalize_test_targets("${PROJECT_NAME}")
 
-if(HIPDNN_IT_YAML_CATEGORIZATION_ENABLED)
-    enable_testing()
-    set(HIPDNN_IT_CTEST_INSTALL_FILE "${CMAKE_CURRENT_BINARY_DIR}/install_CTestTestfile.cmake")
-    file(WRITE "${HIPDNN_IT_CTEST_INSTALL_FILE}"
-         "# Autogenerated CTestTestfile for installed hipdnn-integration-tests categories.\n"
-         "# Tests use relative paths to work in the installed tree.\n")
+enable_testing()
+set(HIPDNN_IT_CTEST_INSTALL_FILE "${CMAKE_CURRENT_BINARY_DIR}/install_CTestTestfile.cmake")
+file(WRITE "${HIPDNN_IT_CTEST_INSTALL_FILE}"
+     "# Autogenerated CTestTestfile for installed hipdnn-integration-tests categories.\n"
+     "# Tests use relative paths to work in the installed tree.\n")
 
-    # The GTest binaries land in CMAKE_BINARY_DIR/bin only once built (RUNTIME_OUTPUT_DIRECTORY,
-    # Tests.cmake:_add_test_target_internal), but apply_test_category_labels() validates the
-    # working directory at configure time -- create it up front so a from-scratch configure
-    # doesn't fail validation before anything has been built.
-    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}")
+# The GTest binaries land in CMAKE_BINARY_DIR/bin only once built (RUNTIME_OUTPUT_DIRECTORY,
+# Tests.cmake:_add_test_target_internal), but apply_test_category_labels() validates the
+# working directory at configure time -- create it up front so a from-scratch configure
+# doesn't fail validation before anything has been built.
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}")
 
-    # No FIXTURES_REQUIRED/hipdnn_clear_miopen_test_cache here: none of these
-    # targets link against or invoke MIOpen (they exercise the hipDNN backend, the
-    # from-scratch GPU reference implementation, and our own golden data directly),
-    # so the ASAN-only MIOpen-cache-clear fixture miopen-provider/hipblaslt-provider
-    # wire up does not apply here.
-    # hipdnn_gpu_ref_tests has its own tier file: its quick tier is an opt-in list of one
-    # fp32 case per kernel family (see test_categories_gpu_ref.yaml).
-    set(HIPDNN_IT_GPU_REF_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_gpu_ref.yaml")
-    foreach(_it_target hipdnn_integration_tests_unit_tests hipdnn_gpu_ref_tests
-                       hipdnn_golden_data_tests)
-        set(_it_yaml "${HIPDNN_IT_GTEST_CATEGORIES_YAML}")
-        if(_it_target STREQUAL "hipdnn_gpu_ref_tests")
-            set(_it_yaml "${HIPDNN_IT_GPU_REF_CATEGORIES_YAML}")
-        endif()
-        apply_test_category_labels(
-            ${_it_target}
-            "${_it_yaml}"
-            "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
-            "${HIPDNN_IT_CTEST_INSTALL_FILE}"
-            ENVIRONMENT ${TEST_ENVIRONMENT}
-            ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
-        )
-    endforeach()
-
-    # Every test of these binaries must run in exactly one tier, and every quick-tier
-    # pattern must select a test: a test no tier selects never runs, and the YAML filters
-    # do not report one. The unit-test quick tier must also select no device test. Unlabeled,
-    # so the superbuild lane (which runs the suites that carry no tier label) runs it, and not
-    # the per-tier TheRock lanes.
-    if(Python3_FOUND)
-        foreach(_tp_target hipdnn_integration_tests_unit_tests hipdnn_gpu_ref_tests)
-            set(_tp_yaml "${HIPDNN_IT_GTEST_CATEGORIES_YAML}")
-            # The unit-test quick tier must run on a host without a GPU, so it may select no
-            # test that skips for lack of a device. The gpu-ref quick tier runs on the GPU.
-            set(_tp_no_device_skips --no-device-skips quick)
-            if(_tp_target STREQUAL "hipdnn_gpu_ref_tests")
-                set(_tp_yaml "${HIPDNN_IT_GPU_REF_CATEGORIES_YAML}")
-                set(_tp_no_device_skips)
-            endif()
-            add_test(
-                NAME ${_tp_target}_tier_partition
-                COMMAND ${Python3_EXECUTABLE}
-                        ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_tier_partition.py
-                        --yaml ${_tp_yaml}
-                        --exe $<TARGET_FILE:${_tp_target}>
-                        --require-match quick
-                        ${_tp_no_device_skips}
-            )
-            if(TEST_ENVIRONMENT)
-                set_tests_properties(${_tp_target}_tier_partition
-                    PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT}")
-            endif()
-            if(TEST_ENVIRONMENT_MODIFICATION)
-                set_tests_properties(${_tp_target}_tier_partition
-                    PROPERTIES ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
-            endif()
-        endforeach()
+# No FIXTURES_REQUIRED/hipdnn_clear_miopen_test_cache here: none of these
+# targets link against or invoke MIOpen (they exercise the hipDNN backend, the
+# from-scratch GPU reference implementation, and our own golden data directly),
+# so the ASAN-only MIOpen-cache-clear fixture miopen-provider/hipblaslt-provider
+# wire up does not apply here.
+# hipdnn_gpu_ref_tests has its own tier file: its quick tier is an opt-in list of one
+# fp32 case per kernel family (see test_categories_gpu_ref.yaml).
+set(HIPDNN_IT_GPU_REF_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_gpu_ref.yaml")
+foreach(_it_target hipdnn_integration_tests_unit_tests hipdnn_gpu_ref_tests
+                   hipdnn_golden_data_tests)
+    set(_it_yaml "${HIPDNN_IT_GTEST_CATEGORIES_YAML}")
+    if(_it_target STREQUAL "hipdnn_gpu_ref_tests")
+        set(_it_yaml "${HIPDNN_IT_GPU_REF_CATEGORIES_YAML}")
     endif()
+    apply_test_category_labels(
+        ${_it_target}
+        "${_it_yaml}"
+        "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+        "${HIPDNN_IT_CTEST_INSTALL_FILE}"
+        ENVIRONMENT ${TEST_ENVIRONMENT}
+        ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
+    )
+endforeach()
 
-    # The refusal checks, next to the GTest suites. They are the only pre-registered checks
-    # staged here: the others run python scripts from the source tree. Labelled from
-    # test_categories_external.yaml, which matches them by exact name only.
-    foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
-        set(_refusal_install_cmd
-            "add_test(\"${_refusal_test}\" \"../hipdnn_integration_tests${CMAKE_EXECUTABLE_SUFFIX}\""
+# Every test of these binaries must run in exactly one tier, and every quick-tier
+# pattern must select a test: a test no tier selects never runs, and the YAML filters
+# do not report one. The unit-test quick tier must also select no device test. Unlabeled,
+# so the superbuild lane (which runs the suites that carry no tier label) runs it, and not
+# the per-tier TheRock lanes.
+if(Python3_FOUND)
+    foreach(_tp_target hipdnn_integration_tests_unit_tests hipdnn_gpu_ref_tests)
+        set(_tp_yaml "${HIPDNN_IT_GTEST_CATEGORIES_YAML}")
+        # The unit-test quick tier must run on a host without a GPU, so it may select no
+        # test that skips for lack of a device. The gpu-ref quick tier runs on the GPU.
+        set(_tp_no_device_skips --no-device-skips quick)
+        if(_tp_target STREQUAL "hipdnn_gpu_ref_tests")
+            set(_tp_yaml "${HIPDNN_IT_GPU_REF_CATEGORIES_YAML}")
+            set(_tp_no_device_skips)
+        endif()
+        add_test(
+            NAME ${_tp_target}_tier_partition
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_tier_partition.py
+                    --yaml ${_tp_yaml}
+                    --exe $<TARGET_FILE:${_tp_target}>
+                    --require-match quick
+                    ${_tp_no_device_skips}
         )
-        foreach(_refusal_arg IN LISTS ${_refusal_test}_ARGS)
-            string(APPEND _refusal_install_cmd " \"${_refusal_arg}\"")
-        endforeach()
-        string(APPEND _refusal_install_cmd ")\n")
-        set(_refusal_install_properties
-            "PASS_REGULAR_EXPRESSION \"${${_refusal_test}_PASS}\"")
-        # Unescaped, as the GTest suites above write theirs: ctest splits the quoted list.
         if(TEST_ENVIRONMENT)
-            string(APPEND _refusal_install_properties " ENVIRONMENT \"${TEST_ENVIRONMENT}\"")
+            set_tests_properties(${_tp_target}_tier_partition
+                PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT}")
         endif()
         if(TEST_ENVIRONMENT_MODIFICATION)
-            string(APPEND _refusal_install_properties
-                   " ENVIRONMENT_MODIFICATION \"${TEST_ENVIRONMENT_MODIFICATION}\"")
+            set_tests_properties(${_tp_target}_tier_partition
+                PROPERTIES ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
         endif()
-        file(APPEND "${HIPDNN_IT_CTEST_INSTALL_FILE}"
-             "\n${_refusal_install_cmd}"
-             "set_tests_properties(\"${_refusal_test}\" PROPERTIES ${_refusal_install_properties})\n")
     endforeach()
-    apply_ctest_category_labels("${HIPDNN_IT_CTEST_CATEGORIES_YAML}" "${HIPDNN_IT_CTEST_INSTALL_FILE}")
-
-    # Install the generated (category-labeled) CTestTestfile so
-    # `ctest -L quick|standard|...` works from the installed tree.
-    install(FILES "${HIPDNN_IT_CTEST_INSTALL_FILE}"
-            DESTINATION "${CMAKE_INSTALL_BINDIR}/hipdnn_integration_tests_ctest"
-            RENAME "CTestTestfile.cmake")
-else()
-    install_provider_ctest_files("hipdnn_integration_tests_ctest")
 endif()
+
+# The refusal checks, next to the GTest suites. They are the only pre-registered checks
+# staged here: the others run python scripts from the source tree. Labelled from
+# test_categories_external.yaml, which matches them by exact name only.
+foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
+    set(_refusal_install_cmd
+        "add_test(\"${_refusal_test}\" \"../hipdnn_integration_tests${CMAKE_EXECUTABLE_SUFFIX}\""
+    )
+    foreach(_refusal_arg IN LISTS ${_refusal_test}_ARGS)
+        string(APPEND _refusal_install_cmd " \"${_refusal_arg}\"")
+    endforeach()
+    string(APPEND _refusal_install_cmd ")\n")
+    set(_refusal_install_properties
+        "PASS_REGULAR_EXPRESSION \"${${_refusal_test}_PASS}\"")
+    # Unescaped, as the GTest suites above write theirs: ctest splits the quoted list.
+    if(TEST_ENVIRONMENT)
+        string(APPEND _refusal_install_properties " ENVIRONMENT \"${TEST_ENVIRONMENT}\"")
+    endif()
+    if(TEST_ENVIRONMENT_MODIFICATION)
+        string(APPEND _refusal_install_properties
+               " ENVIRONMENT_MODIFICATION \"${TEST_ENVIRONMENT_MODIFICATION}\"")
+    endif()
+    file(APPEND "${HIPDNN_IT_CTEST_INSTALL_FILE}"
+         "\n${_refusal_install_cmd}"
+         "set_tests_properties(\"${_refusal_test}\" PROPERTIES ${_refusal_install_properties})\n")
+endforeach()
+get_property(_it_staged_install_tests GLOBAL
+    PROPERTY "EXTERNAL_TEST_INSTALL_STAGING_hipdnn_integration_tests_ctest")
+if(_it_staged_install_tests)
+    file(APPEND "${HIPDNN_IT_CTEST_INSTALL_FILE}" "\n${_it_staged_install_tests}")
+endif()
+apply_ctest_category_labels("${HIPDNN_IT_CTEST_CATEGORIES_YAML}" "${HIPDNN_IT_CTEST_INSTALL_FILE}")
+
+# Install the generated (category-labeled) CTestTestfile so
+# `ctest -L quick|standard|...` works from the installed tree.
+install(FILES "${HIPDNN_IT_CTEST_INSTALL_FILE}"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/hipdnn_integration_tests_ctest"
+        RENAME "CTestTestfile.cmake")
 
 include(CMakePackageConfigHelpers)
 
@@ -699,7 +752,11 @@ write_basic_package_version_file(
 )
 
 # Build-tree export so superbuild consumers can find the package without installing
-export(TARGETS ${INTEGRATION_TESTS_EXE}
+set(_it_exported_targets ${INTEGRATION_TESTS_EXE})
+if(TARGET hipdnn_model_runner_tests)
+    list(APPEND _it_exported_targets hipdnn_model_runner_tests)
+endif()
+export(TARGETS ${_it_exported_targets}
     FILE "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}/cmake/${INTEGRATION_TESTS_EXE}/${INTEGRATION_TESTS_EXE}Targets.cmake"
 )
 
@@ -715,6 +772,11 @@ install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipdnnIntegrationTestHelpers.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${INTEGRATION_TESTS_EXE}
 )
+if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ModelRunnerTests.cmake"
+                  "${CMAKE_CURRENT_SOURCE_DIR}/test_categories_model_runner.yaml"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${INTEGRATION_TESTS_EXE})
+endif()
 
 add_clang_tidy_custom_target()
 hipdnn_apply_long_path_manifest()

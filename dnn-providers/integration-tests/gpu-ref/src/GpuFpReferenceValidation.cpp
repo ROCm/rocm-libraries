@@ -4,6 +4,7 @@
 #include <hipdnn-gpu-ref/GpuFpReferenceValidation.hpp>
 
 #include <cstdint>
+#include <cstring>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
@@ -88,6 +89,50 @@ bool GpuFpReferenceValidation<T>::gpuAllClose(
 
     return hostFlag == 0;
 }
+
+namespace detail
+{
+
+template <class T>
+double gpuMaxAbs(hipdnn_data_sdk::utilities::ITensor& tensor)
+{
+    throwIfRagged(tensor);
+
+    const auto totalElements = static_cast<int64_t>(tensor.elementCount());
+    if(totalElements == 0)
+    {
+        return 0.0;
+    }
+
+    hipdnn_data_sdk::utilities::MigratableMemory<unsigned long long> maxAbsBits(1);
+    maxAbsBits.hostData()[0] = 0;
+
+    MaxAbsArgs args{};
+    args.reference = tensor.rawDeviceData();
+    args.maxAbsBits = static_cast<unsigned long long*>(maxAbsBits.deviceData());
+    args.totalElements = totalElements;
+    setStridedLayout(args, tensor);
+
+    const auto defines = buildValidatorDefines(HipRtcTypeName<T>::VALUE, "double");
+    auto& kernel = GpuRefKernelCompiler::instance().getOrCompile(
+        "GpuRefValidator.cpp", defines, "validateMaxAbs");
+
+    launchValidatorKernel(kernel.function(), totalElements, args);
+
+    maxAbsBits.markDeviceModified();
+    const unsigned long long bits = maxAbsBits.hostData()[0];
+
+    double result = 0.0;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
+template double gpuMaxAbs<float>(hipdnn_data_sdk::utilities::ITensor&);
+template double gpuMaxAbs<hipdnn_data_sdk::types::half>(hipdnn_data_sdk::utilities::ITensor&);
+template double gpuMaxAbs<hipdnn_data_sdk::types::bfloat16>(hipdnn_data_sdk::utilities::ITensor&);
+template double gpuMaxAbs<double>(hipdnn_data_sdk::utilities::ITensor&);
+
+} // namespace detail
 
 // --- Explicit template instantiations ---
 

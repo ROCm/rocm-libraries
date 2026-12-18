@@ -1,0 +1,33 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The pointwise cases that MIOPEN_ENGINE claims to accept. The engine source is
+# dnn-providers/miopen-provider/engines/plans/MiopenBinaryPointwiseChecks.cpp (binary modes) and
+# MiopenUnaryActivationChecks.cpp (unary modes).
+engine: MIOPEN_ENGINE
+gpus: [gfx942, gfx950]
+rules:
+  - id: ENV-MIO-PW-MODES
+    reason: "the binary tensor operations and unary activations that the plan builders serve"
+    only: {mode: [add, sub, mul, max_op, min_op, relu_fwd, sigmoid_fwd, tanh_fwd]}
+  - id: ENV-MIO-PW-DTYPES
+    reason: "float and half tensors, float compute"
+    only: {dtype_in0: [fp32, fp16], dtype_in1: [fp32, fp16], dtype_out: [fp32, fp16], compute_dtype: [float]}
+  - id: ENV-MIO-PW-SAME-DTYPE
+    reason: "every tensor has the same data type"
+    forbid:
+      - {dtype_in0: fp16, dtype_out: fp32}
+      - {dtype_in0: fp32, dtype_out: fp16}
+      - {dtype_in1: fp16, dtype_out: fp32}
+      - {dtype_in1: fp32, dtype_out: fp16}
+  - id: ENV-MIO-PW-LAYOUT
+    reason: "dense tensors only; the first input of a binary mode is never broadcast"
+    only: {layout: [packed, channels_last], broadcast_operand: [in_1]}
+  - id: ENV-MIO-PW-BINARY
+    reason: "binary modes need packed channels-first tensors of rank 3 to 5"
+    forbid:
+      - {mode: [add, sub, mul, max_op, min_op], rank: [r1, r2]}
+      - {mode: [add, sub, mul, max_op, min_op], layout: channels_last}
+  - id: ENV-MIO-PW-UNARY
+    reason: "unary activations need rank 1 to 4"
+    forbid: {mode: [relu_fwd, sigmoid_fwd, tanh_fwd], rank: r5}

@@ -33,5 +33,11 @@ void launchValidatorKernel(hipFunction_t function, int64_t totalElements, RmsVal
         function, totalElements, &args, sizeof(RmsValidatorArgs), VALIDATOR_BLOCK_SIZE);
 }
 
+void launchValidatorKernel(hipFunction_t function, int64_t totalElements, MaxAbsArgs& args)
+{
+    launchKernelForElements(
+        function, totalElements, &args, sizeof(MaxAbsArgs), VALIDATOR_BLOCK_SIZE);
+}
+
 } // namespace detail
 } // namespace hipdnn_gpu_ref

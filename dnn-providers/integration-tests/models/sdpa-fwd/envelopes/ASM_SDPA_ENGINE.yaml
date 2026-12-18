@@ -1,0 +1,121 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The sdpa_fwd cases that ASM_SDPA_ENGINE claims to accept. A case is inside when it breaks no
+# rule that applies on the GPU. The engine source is
+# dnn-providers/hip-kernel-provider/src/engines/asm_sdpa_engine/plans/SdpaFwdPlanBuilder.cpp and
+# its kernel tables asm/asm_kernels/<gfx>/fmha_v3_fwd/fmha_fwd.csv.
+engine: ASM_SDPA_ENGINE
+gpus: [gfx942, gfx950]
+rules:
+  - id: ENV-ASM-DTYPE
+    reason: "fmha_fwd.csv has bf16 and fp8bf16 rows only"
+    forbid: {dtype_q: [fp32, fp16, fp8_e4m3, fp8_e5m2, fp8_e5m2_fnuz]}
+  - id: ENV-ASM-DTYPE-OUT
+    reason: "every fmha_fwd.csv row writes a bf16 output"
+    only: {dtype_o: [bf16]}
+  - id: ENV-ASM-FP8
+    reason: >-
+      checkFp8Descales needs one-element device descales; fmha_fwd.csv has no fp8 group-mode or
+      fp8 d192 rows; kernelServesQTiles holds the fp8 causal kernel, also for a window that ends
+      at the diagonal, to S_q of 256 or less
+    forbid:
+      - {descale_q: [present, per_head]}
+      - {descale_k: [present, per_head]}
+      - {descale_v: [present, per_head]}
+      - {dtype_q: fp8_e4m3_fnuz, batch_packing: [ragged, ragged_shared_offsets]}
+      - {dtype_q: fp8_e4m3_fnuz, head_dim_qk: d192}
+      - {dtype_q: fp8_e4m3_fnuz, causal_alignment: bottom_right, seq_q: many, size_class: large}
+      - {dtype_q: fp8_e4m3_fnuz, causal_alignment: bottom_right, seq_q_vs_seq_kv: longer, size_class: [medium, L]}
+      - {dtype_q: fp8_e4m3_fnuz, causal_mask: present, seq_kv: many, seq_q_vs_seq_kv: [equal, longer], size_class: [medium, L, large]}
+      - {dtype_q: fp8_e4m3_fnuz, window_right: zero, seq_q: many, size_class: large}
+      - {dtype_q: fp8_e4m3_fnuz, window_right: zero, seq_q: many, size_class: [medium, L], seq_q_vs_seq_kv: [equal, longer]}
+  - id: ENV-ASM-FP8-GFX950
+    reason: "the gfx950 fmha_fwd.csv has no fp8 rows"
+    gpus: [gfx950]
+    forbid: {dtype_q: fp8_e4m3_fnuz}
+  - id: ENV-ASM-HEAD-DIMS
+    reason: "fmha_fwd.csv rows are d128 x d128, d192 x d128 and, on gfx950 only, d256 x d256"
+    forbid:
+      - {head_dim_qk: [d1, d64, d96, d512, d576]}
+      - {head_dim_v: [d1, d64, d96, d192, d512, d576]}
+  - id: ENV-ASM-D256-GFX942
+    reason: "the gfx942 fmha_fwd.csv has no d256 rows"
+    gpus: [gfx942]
+    forbid:
+      - {head_dim_qk: d256}
+      - {head_dim_v: d256}
+  - id: ENV-ASM-D256-GFX950
+    reason: >-
+      the gfx950 d256 rows are d256 x d256 in group mode, and kernelServesHeadCounts needs equal
+      Q and K head counts
+    gpus: [gfx950]
+    forbid:
+      - {head_dim_qk: [d128, d192], head_dim_v: d256}
+      - {head_dim_qk: d256, head_dim_v: d128}
+      - {head_dim_qk: d256, batch_packing: padded}
+      - {head_dim_qk: d256, k_head_sharing: [gqa, mqa]}
+  - id: ENV-ASM-KV-HEADS
+    reason: "checkFwdApplicability needs equal K and V head counts"
+    forbid: {k_heads_vs_v_heads: differ}
+  - id: ENV-ASM-FEATURES
+    reason: >-
+      checkFwdApplicability declines these graph features; checkCommonUnsupportedFeatures declines
+      a non-zero dropout_probability, while seed and offset are inert at probability 0
+    forbid:
+      - {bias: present}
+      - {alibi: present}
+      - {attention_sinks: present}
+      - {dropout: [philox4x32_10_with_dump, caller_mask]}
+      - {dropout: philox4x32_10_no_dump, dropout_probability: between}
+      - {max_sumexp_output: requested}
+      - {paged_kv: present}
+      - {sequence_lengths: variable}
+  - id: ENV-ASM-RAGGED
+    reason: >-
+      checkAiterRaggedAddressing needs Q with O and K with V on shared int32 offset tables;
+      group-mode stats and top-left causal bands have no kernel (checkStatsTensor,
+      fwdKernelMaskType)
+    forbid:
+      - {batch_packing: [ragged, ragged_q_side]}
+      - {ragged_offset_dtype: int64}
+      - {batch_packing: ragged_shared_offsets, stats_output: requested}
+      - {batch_packing: ragged_shared_offsets, causal_alignment: top_left, seq_kv: many}
+      - {batch_packing: ragged_shared_offsets, window_alignment: top_left, window_right: [zero, partial], seq_kv: many}
+  - id: ENV-ASM-HEAD-DIM-STRIDE
+    reason: >-
+      checkFwdIoLayouts needs a head-dim stride of 1; bsdh has it only for one head and
+      without padding
+    forbid:
+      - {dim_order_q: bsdh, q_heads: many}
+      - {dim_order_k: bsdh, q_heads: many, k_head_sharing: [mha, gqa]}
+      - {dim_order_v: bsdh, q_heads: many, v_head_sharing: [mha, gqa]}
+      - {dim_order_o: bsdh, q_heads: many}
+      - {dim_order_q: bsdh, strides_q: padded}
+      - {dim_order_k: bsdh, strides_k: padded}
+      - {dim_order_v: bsdh, strides_v: padded}
+      - {dim_order_o: bsdh, strides_o: padded}
+  - id: ENV-ASM-MASKS
+    reason: >-
+      tryClassifyMask gives a sliding window, or a top-left causal band at unequal lengths, and
+      fmha_fwd.csv has neither. A bound that covers the span is dropped first, so the lines
+      depend on the sequence lengths of each size class
+    forbid:
+      - {window_left: partial, seq_q_vs_seq_kv: [equal, longer]}
+      - {window_left: partial, seq_q: many, size_class: [medium, H]}
+      - {window_left: zero, seq_q: many, seq_q_vs_seq_kv: [equal, shorter]}
+      - {window_left: [zero, partial], window_alignment: bottom_right, seq_kv: many}
+      - {window_right: partial, seq_q_vs_seq_kv: [equal, longer]}
+      - {window_right: partial, seq_q: many, size_class: H}
+      - {window_right: [partial, whole_span], seq_q_vs_seq_kv: longer}
+      - {window_alignment: top_left, window_right: [zero, partial], seq_q_vs_seq_kv: [shorter, longer]}
+      - {causal_alignment: top_left, seq_kv: many, seq_q_vs_seq_kv: [shorter, longer]}
+  - id: ENV-ASM-CAUSAL-PADDED-GFX950
+    reason: >-
+      the gfx950 fmha_fwd.csv has causal (mask 2) rows in group mode only, so no top-left causal
+      band has a row
+    gpus: [gfx950]
+    forbid:
+      - {causal_alignment: top_left, seq_kv: many}
+      - {batch_packing: padded, causal_alignment: bottom_right, seq_q: many}
+      - {batch_packing: padded, window_right: zero, seq_q: many}

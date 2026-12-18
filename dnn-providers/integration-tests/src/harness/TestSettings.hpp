@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -60,6 +61,17 @@ struct ToleranceOverride
     float rtol;
 };
 
+// The constants that [sdpa_bwd_tolerance] sets for one output type on one device. A field that
+// no table sets is empty.
+struct SdpaBwdToleranceOverride
+{
+    std::optional<double> lambdaDq;
+    std::optional<double> lambdaDk;
+    std::optional<double> lambdaDv;
+    std::optional<double> lambdaDbias;
+    std::optional<double> floorAtol;
+};
+
 // Which comparison an output tensor is graded by. Mirrors
 // bundle::ValidatorKind, kept separate so TestSettings stays free of the
 // comparison headers.
@@ -75,6 +87,49 @@ struct ValidatorOverride
     ValidatorOverrideKind kind;
     // Relative-RMS threshold. Meaningful only when kind == RMS.
     float rmsThreshold;
+};
+
+// One term of a [[defect_skips]] 'when' table. The term holds when the case holds `key` with
+// one of `values`, or, with `negated`, with a value that is not in `values`.
+struct DefectSkipCondition
+{
+    std::string key;
+    bool negated = false;
+    std::vector<std::string> values;
+};
+
+// A [[defect_skips]] entry. Only hipdnn_model_runner_tests reads these entries.
+struct DefectSkip
+{
+    std::string ticket;
+    // The operation the entry applies to, for example sdpa_fwd. Empty: every operation.
+    std::string op;
+    // "engine" or "reference".
+    std::string cause;
+    std::string reason;
+    std::vector<std::string> archs;
+    std::vector<std::string> platforms;
+    std::vector<DefectSkipCondition> when;
+};
+
+// A [[tolerance_overrides]] entry with the keys the model runner matches on besides 'filters'.
+struct ToleranceRule
+{
+    std::vector<std::string> filters;
+    float atol = 0.0F;
+    float rtol = 0.0F;
+    std::string ticket;
+    // The operation the entry applies to. Empty: every operation.
+    std::string op;
+    // True when the entry has an 'op', 'when', 'archs', 'platforms' or 'tensors' key, even an
+    // empty one: only the model runner applies it.
+    bool runnerOnly = false;
+    std::string reason;
+    std::vector<std::string> archs;
+    std::vector<std::string> platforms;
+    std::vector<DefectSkipCondition> when;
+    // Globs of the output tensor labels the entry applies to. Empty: every output tensor.
+    std::vector<std::string> tensors;
 };
 
 // Loads a per-engine TOML settings file for integration tests.
@@ -129,6 +184,30 @@ struct ValidatorOverride
 //   [conv_fwd_tolerance.float]
 //   summation_order = 9.0
 //
+//   # Model runner settings for one operation
+//   [model_runner.sdpa_fwd]
+//   base = "causal"
+//
+//   # Model runner skip of the cases that match every 'when' term
+//   [[defect_skips]]
+//   ticket    = "ALMIOPEN-1234"
+//   op        = "sdpa_fwd"                        # optional
+//   cause     = "engine"                          # or "reference"
+//   reason    = "wrong output for head size 192"
+//   archs     = ["gfx942"]                        # optional
+//   platforms = ["linux"]                         # optional
+//   when      = { head_dim_qk = "!= d128", dtype_q = ["bf16", "fp16"] }
+//
+// [model_runner.<op>] holds settings of hipdnn_model_runner_tests for the operation <op>.
+// 'base' names a base of the operation model. The runner builds the cases of the engine around
+// that base. Without it the runner uses the plain base. Other keys are load errors.
+// [[defect_skips]] entries need 'ticket', 'cause' and 'reason'. 'cause' is "engine" or
+// "reference". 'op' limits the entry to one operation of the runner; without it the entry
+// applies to every operation. 'archs' and 'platforms' match as they do for test_skips. 'when' is optional.
+// Without 'when' the entry matches every case. A 'when' value is a model value id, "= <id>",
+// "!= <id>", or an array of ids (any of them). Other keys are load errors.
+// The bundle harness reads neither section.
+//
 // The tolerance model has an allowance for kernels that sum the K products in float and round
 // once (the SDK's default, see ConvDynamicTolerance.hpp). An engine whose kernels need more says
 // so here, for the direction and output type it applies to; every key is optional and an unset
@@ -148,7 +227,7 @@ struct ValidatorOverride
 //     K^(1/4) is not. A finite number, not negative, not below 'lambda', and only together
 //     with 'lambda'.
 // A table named by an architecture, nested under an output type's table, holds the same keys
-// for the devices whose raw gcnArchName contains that name (the match of 'archs' in
+// for the devices whose gcnArchName contains that name (the match of 'archs' in
 // [[test_skips]]: "gfx90a" matches "gfx90a:sramecc+:xnack-"). It replaces the coefficients of
 // the output type's table whole: a key it leaves unset is the SDK's value, not the output
 // type's. A device that no arch table matches takes the output type's table. Two arch tables of
@@ -163,16 +242,43 @@ struct ValidatorOverride
 // An output type other than float, half or bfloat16, a key other than these four that is not an
 // arch table, a key of the wrong type or value, 'lambda_per_quartic_root_k' or 'lambda_max'
 // without 'lambda', and a 'lambda_max' below 'lambda' are load errors. A matching
-// [[tolerance_overrides]] entry still replaces the dynamic
-// tolerance as a whole. Only the bundle harness reads these tables.
+// [[tolerance_overrides]] entry still replaces the dynamic tolerance as a whole. The bundle
+// harness and the model runner read these tables. The bundle harness matches the raw gcnArchName
+// of the device; the model runner matches the name up to the first ':', so a name that needs the
+// part after it (sramecc+) matches only in the bundle harness.
+//
+// [sdpa_bwd_tolerance.<type>] replaces constants of the dynamic tolerance of an SDPA backward
+// output of that type (see SdpaBwdDynamicTolerance.hpp). <type> is bf16, fp16 or fp32. The
+// keys are lambda_dq, lambda_dk, lambda_dv, lambda_dbias and floor. Each key is optional; an
+// omitted key keeps the library number. A lambda is a finite number that is not negative, and
+// floor is a finite number above zero. [sdpa_bwd_tolerance.<type>.<arch>] sets the same keys
+// for a device whose architecture name contains <arch>. Of the sub-tables that match, the one
+// with the longest name wins for each key; of equal length, the later name in name order wins.
+// A sub-table name without ':' (for example gfx942) matches in both graders. The bundle harness
+// matches the full name of the device (gfx942:sramecc+:xnack-), and the model runner matches
+// the name up to the first ':' (gfx942). A matching [[tolerance_overrides]] entry still
+// replaces the dynamic tolerance as a whole.
+// Unlike the [conv_*_tolerance] tables, an architecture table here overlays only the keys
+// it gives, nested names are allowed, and the output types are named bf16, fp16 and fp32.
 //
 // A top-level key other than meta, tolerance_overrides, validator_overrides, test_skips,
-// conv_fwd_tolerance, conv_dgrad_tolerance and conv_wrw_tolerance is a load error, so a misspelt
-// section name cannot go unnoticed.
+// conv_fwd_tolerance, conv_dgrad_tolerance, conv_wrw_tolerance, sdpa_bwd_tolerance,
+// model_runner and defect_skips is a load error, so a misspelt section name cannot go
+// unnoticed.
 //
 // Filters use GTest-style globs (globMatch with * wildcards).
 // For tolerance_overrides, later entries take precedence over earlier
-// ones when multiple filters match.
+// ones when multiple entries match. An entry matches the case name through
+// 'filters' (any glob). The model runner also reads 'when', 'op', 'archs', 'platforms' and
+// 'tensors' of an entry. 'when', 'op', 'archs' and 'platforms' limit it to the cases that hold
+// every 'when' term (same syntax as [[defect_skips]]) on an operation, architecture and
+// platform. 'tensors' (globs of non-empty strings, matched like the 'tensors' of
+// validator_overrides) limits it to the output tensors whose label matches one glob; an empty
+// array limits nothing. The runner picks the entry for each output tensor separately. An entry
+// with 'when' needs a non-empty 'reason' and may omit 'filters'; 'ticket' is optional. The
+// bundle and C++ graph harnesses have no case settings and ignore an entry with 'op', 'when',
+// 'archs', 'platforms' or 'tensors'. A key other than filters, atol, rtol, ticket, reason, op,
+// archs, platforms, when and tensors is a load error.
 // For validator_overrides, an entry applies when a 'filters' glob matches the
 // gtest-formatted test name AND a 'tensors' glob matches the output tensor's
 // label (its name, or "uid=N" when the graph did not name it). Later entries
@@ -210,9 +316,10 @@ public:
 
         if(auto* arr = table["tolerance_overrides"].as_array())
         {
+            std::size_t position = 0;
             for(const auto& node : *arr)
             {
-                _overrides.push_back(parseToleranceOverride(node));
+                _overrides.push_back(parseToleranceOverride(node, ++position));
             }
         }
 
@@ -242,6 +349,30 @@ public:
                 parseConvTolerance(*convTolerance.node(), direction);
             }
         }
+
+        if(const auto sdpaBwdTolerance = table["sdpa_bwd_tolerance"])
+        {
+            parseSdpaBwdTolerance(*sdpaBwdTolerance.node());
+        }
+
+        if(const auto modelRunner = table["model_runner"])
+        {
+            parseModelRunner(*modelRunner.node());
+        }
+
+        if(const auto defectSkips = table["defect_skips"])
+        {
+            const auto* arr = defectSkips.as_array();
+            if(arr == nullptr)
+            {
+                throw std::runtime_error(
+                    "TestSettings: [[defect_skips]] is not an array of tables");
+            }
+            for(const auto& node : *arr)
+            {
+                _defectSkips.push_back(parseDefectSkip(node));
+            }
+        }
     }
 
     // Find a tolerance override matching the given test name.
@@ -254,6 +385,10 @@ public:
 
         for(const auto& entry : _overrides)
         {
+            if(entry.runnerOnly)
+            {
+                continue;
+            }
             for(const auto& filter : entry.filters)
             {
                 if(globMatch(filter, testNameStr))
@@ -342,8 +477,9 @@ public:
     }
 
     // The coefficients of the dynamic tolerance of a convolution of `direction` whose output is
-    // of `outputType` ("float", "half" or "bfloat16") on a device whose raw gcnArchName is `arch`
-    // (e.g. "gfx942:sramecc+:xnack-") that this engine's file sets; every one unset, which keeps
+    // of `outputType` ("float", "half" or "bfloat16") that this engine's file sets, on a device
+    // whose gcnArchName is `arch` (the raw name, e.g. "gfx942:sramecc+:xnack-", from the bundle
+    // harness; the name up to the first ':' from the model runner); every one unset, which keeps
     // the default of the harness, for another type or when it sets none. The table of an
     // architecture that `arch` contains replaces the output type's own table whole. Throws when
     // two arch tables of the output type both match `arch`: names that are not one inside the
@@ -394,19 +530,81 @@ public:
         return matched != nullptr ? matched->second : table.coefficients;
     }
 
+    // The constants of the SDPA backward dynamic tolerance that this engine's file sets for an
+    // output of `outputType` ("bf16", "fp16" or "fp32") on a device named `deviceArchRaw`. The
+    // keys of [sdpa_bwd_tolerance.<type>] apply first. Then the keys of each matching
+    // architecture table apply, the table with the longest name last. A key that no table sets
+    // is empty, which keeps the library number.
+    SdpaBwdToleranceOverride sdpaBwdToleranceOverride(std::string_view outputType,
+                                                      std::string_view deviceArchRaw) const
+    {
+        const auto section = _sdpaBwdTolerance.find(std::string(outputType));
+        if(section == _sdpaBwdTolerance.end())
+        {
+            return {};
+        }
+        std::vector<const std::pair<const std::string, SdpaBwdToleranceOverride>*> matching;
+        for(const auto& entry : section->second.archs)
+        {
+            if(hipdnn_test_sdk::utilities::archMatches(
+                   deviceArchRaw,
+                   entry.first,
+                   hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING))
+            {
+                matching.push_back(&entry);
+            }
+        }
+        std::stable_sort(matching.begin(), matching.end(), [](const auto* a, const auto* b) {
+            return a->first.size() < b->first.size();
+        });
+
+        auto result = section->second.common;
+        const auto overlay = [](std::optional<double>& base, const std::optional<double>& top) {
+            if(top.has_value())
+            {
+                base = top;
+            }
+        };
+        for(const auto* entry : matching)
+        {
+            overlay(result.lambdaDq, entry->second.lambdaDq);
+            overlay(result.lambdaDk, entry->second.lambdaDk);
+            overlay(result.lambdaDv, entry->second.lambdaDv);
+            overlay(result.lambdaDbias, entry->second.lambdaDbias);
+            overlay(result.floorAtol, entry->second.floorAtol);
+        }
+        return result;
+    }
+
     size_t skipEntryCount() const
     {
         return _skips.size();
     }
 
-private:
-    struct OverrideEntry
+    // The base that [model_runner.<op>] names; nullopt when the file names none.
+    std::optional<std::string> modelRunnerBase(std::string_view op) const
     {
-        std::vector<std::string> filters;
-        float atol;
-        float rtol;
-    };
+        const auto it = _modelRunnerBases.find(std::string(op));
+        if(it == _modelRunnerBases.end())
+        {
+            return std::nullopt;
+        }
+        return it->second;
+    }
 
+    // The [[defect_skips]] entries in file order.
+    const std::vector<DefectSkip>& defectSkips() const
+    {
+        return _defectSkips;
+    }
+
+    // The [[tolerance_overrides]] entries in file order, for the model runner.
+    const std::vector<ToleranceRule>& toleranceRules() const
+    {
+        return _overrides;
+    }
+
+private:
     struct ValidatorEntry
     {
         std::vector<std::string> filters;
@@ -490,13 +688,16 @@ private:
     static void rejectUnknownTopLevelKeys(const toml::table& table,
                                           const std::filesystem::path& configPath)
     {
-        static constexpr std::array<std::string_view, 7> K_KNOWN = {"meta",
-                                                                    "tolerance_overrides",
-                                                                    "validator_overrides",
-                                                                    "test_skips",
-                                                                    "conv_fwd_tolerance",
-                                                                    "conv_dgrad_tolerance",
-                                                                    "conv_wrw_tolerance"};
+        static constexpr std::array<std::string_view, 10> K_KNOWN = {"meta",
+                                                                     "tolerance_overrides",
+                                                                     "validator_overrides",
+                                                                     "test_skips",
+                                                                     "conv_fwd_tolerance",
+                                                                     "conv_dgrad_tolerance",
+                                                                     "conv_wrw_tolerance",
+                                                                     "sdpa_bwd_tolerance",
+                                                                     "model_runner",
+                                                                     "defect_skips"};
         for(const auto& entry : table)
         {
             const std::string_view key = entry.first.str();
@@ -506,7 +707,8 @@ private:
                                          + "' in " + configPath.string()
                                          + " (expected meta, tolerance_overrides, "
                                            "validator_overrides, test_skips, conv_fwd_tolerance, "
-                                           "conv_dgrad_tolerance or conv_wrw_tolerance)");
+                                           "conv_dgrad_tolerance, conv_wrw_tolerance, "
+                                           "sdpa_bwd_tolerance, model_runner or defect_skips)");
             }
         }
     }
@@ -537,22 +739,115 @@ private:
         return result;
     }
 
-    static OverrideEntry parseToleranceOverride(const toml::node& node)
+    // Like parseStringArray, but a key that is present and not an array is a load error, so a
+    // selector cannot be dropped silently.
+    static std::vector<std::string>
+        parseSelectorArray(const toml::table& entry, std::string_view key, const char* sectionName)
+    {
+        if(entry.contains(key) && !entry[key].is_array())
+        {
+            throw std::runtime_error(std::string(sectionName) + " entry '" + std::string(key)
+                                     + "' must be an array of strings");
+        }
+        return parseStringArray(entry, key, sectionName);
+    }
+
+    // The terms of the 'when' table of `entry`; empty when it has none.
+    static std::vector<DefectSkipCondition> parseWhenTable(const toml::table& entry,
+                                                           const char* section)
+    {
+        std::vector<DefectSkipCondition> terms;
+        if(!entry.contains("when"))
+        {
+            return terms;
+        }
+        const auto* whenTable = entry["when"].as_table();
+        if(whenTable == nullptr)
+        {
+            throw std::runtime_error(std::string(section) + " entry 'when' is not a table");
+        }
+        for(const auto& [key, value] : *whenTable)
+        {
+            terms.push_back(parseDefectSkipCondition(key.str(), value, section));
+        }
+        return terms;
+    }
+
+    static ToleranceRule parseToleranceOverride(const toml::node& node, std::size_t position)
     {
         static constexpr const char* K_SECTION = "TestSettings: [[tolerance_overrides]]";
+        static constexpr std::array<std::string_view, 10> K_KEYS = {"filters",
+                                                                    "atol",
+                                                                    "rtol",
+                                                                    "ticket",
+                                                                    "reason",
+                                                                    "op",
+                                                                    "archs",
+                                                                    "platforms",
+                                                                    "when",
+                                                                    "tensors"};
 
         const auto* table = node.as_table();
         if(table == nullptr)
         {
             throw std::runtime_error(std::string(K_SECTION) + " entry is not a table");
         }
-
-        OverrideEntry parsed;
-        parsed.filters = parseStringArray(*table, "filters", K_SECTION);
-        if(parsed.filters.empty())
+        for(const auto& member : *table)
         {
-            throw std::runtime_error(std::string(K_SECTION) + " entry missing 'filters' array");
+            const std::string_view key = member.first.str();
+            if(std::find(K_KEYS.begin(), K_KEYS.end(), key) == K_KEYS.end())
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " entry "
+                                         + std::to_string(position) + " has unknown key '"
+                                         + std::string(key)
+                                         + "' (expected filters, atol, rtol, ticket, reason, op, "
+                                           "archs, platforms, when or tensors)");
+            }
         }
+
+        ToleranceRule parsed;
+        const bool hasWhen = table->contains("when");
+        parsed.runnerOnly = hasWhen || table->contains("op") || table->contains("archs")
+                            || table->contains("platforms") || table->contains("tensors");
+        parsed.tensors = parseSelectorArray(*table, "tensors", K_SECTION);
+        if(std::any_of(parsed.tensors.begin(), parsed.tensors.end(), [](const std::string& glob) {
+               return glob.empty();
+           }))
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " entry " + std::to_string(position)
+                                     + " has an empty string in 'tensors'");
+        }
+        parsed.filters = parseSelectorArray(*table, "filters", K_SECTION);
+        if(parsed.filters.empty() && !hasWhen)
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " entry needs 'filters' or 'when'");
+        }
+
+        const auto optionalString = [&](std::string_view key) {
+            std::string result;
+            if(table->contains(key))
+            {
+                const auto value = (*table)[key].value<std::string>();
+                if(!(*table)[key].is_string() || !value.has_value())
+                {
+                    throw std::runtime_error(std::string(K_SECTION) + " entry '" + std::string(key)
+                                             + "' must be a string");
+                }
+                result = *value;
+            }
+            return result;
+        };
+        parsed.ticket = optionalString("ticket");
+        parsed.op = optionalString("op");
+        parsed.reason = optionalString("reason");
+        if(hasWhen && parsed.reason.empty())
+        {
+            throw std::runtime_error(std::string(K_SECTION)
+                                     + " entry with 'when' missing 'reason'");
+        }
+        parsed.archs = parseSelectorArray(*table, "archs", K_SECTION);
+        parsed.platforms = parseSelectorArray(*table, "platforms", K_SECTION);
+        parsed.when = parseWhenTable(*table, K_SECTION);
 
         auto atol = (*table)["atol"].value<double>();
         if(!atol.has_value())
@@ -820,6 +1115,105 @@ private:
         }
     }
 
+    // [sdpa_bwd_tolerance.<type>] sets constants of the SDPA backward dynamic tolerance for one
+    // output type, and [sdpa_bwd_tolerance.<type>.<arch>] sets them for the devices whose
+    // architecture name contains <arch>. Another type, another key and a value that is no
+    // number in range are load errors, so that a constant the harness does not read cannot sit
+    // in a file unnoticed.
+    void parseSdpaBwdTolerance(const toml::node& node)
+    {
+        static constexpr const char* K_SECTION = "TestSettings: [sdpa_bwd_tolerance]";
+
+        const auto* table = node.as_table();
+        if(table == nullptr)
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " is not a table");
+        }
+        for(const auto& [typeName, typeNode] : *table)
+        {
+            const std::string type(typeName.str());
+            if(type != "bf16" && type != "fp16" && type != "fp32")
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " has unknown output type '"
+                                         + type + R"~(' (expected "bf16", "fp16" or "fp32"))~");
+            }
+            const std::string where = std::string(K_SECTION) + "." + type;
+            const auto* typeTable = typeNode.as_table();
+            if(typeTable == nullptr)
+            {
+                throw std::runtime_error(where + " is not a table");
+            }
+            SdpaBwdTypeSection section;
+            section.common = parseSdpaBwdKeys(*typeTable, where, &section.archs);
+            _sdpaBwdTolerance[type] = std::move(section);
+        }
+    }
+
+    // The keys of one [sdpa_bwd_tolerance.<type>] table or of one of its architecture tables.
+    // `archs` receives the architecture tables; it is null inside an architecture table, which
+    // holds keys only.
+    static SdpaBwdToleranceOverride
+        parseSdpaBwdKeys(const toml::table& table,
+                         const std::string& where,
+                         std::map<std::string, SdpaBwdToleranceOverride>* archs)
+    {
+        SdpaBwdToleranceOverride parsed;
+        for(const auto& [key, value] : table)
+        {
+            const std::string name(key.str());
+            std::optional<double>* field = nullptr;
+            if(name == "lambda_dq")
+            {
+                field = &parsed.lambdaDq;
+            }
+            else if(name == "lambda_dk")
+            {
+                field = &parsed.lambdaDk;
+            }
+            else if(name == "lambda_dv")
+            {
+                field = &parsed.lambdaDv;
+            }
+            else if(name == "lambda_dbias")
+            {
+                field = &parsed.lambdaDbias;
+            }
+            else if(name == "floor")
+            {
+                field = &parsed.floorAtol;
+            }
+
+            if(field == nullptr)
+            {
+                if(archs != nullptr && value.is_table())
+                {
+                    (*archs)[name]
+                        = parseSdpaBwdKeys(*value.as_table(), where + "." + name, nullptr);
+                    continue;
+                }
+                throw std::runtime_error(where + " has unknown key '" + name
+                                         + "' (expected 'lambda_dq', 'lambda_dk', 'lambda_dv', "
+                                           "'lambda_dbias' or 'floor')");
+            }
+
+            const auto number = value.value<double>();
+            if(!number.has_value())
+            {
+                throw std::runtime_error(where + " '" + name + "' must be a number");
+            }
+            const bool isFloor = name == "floor";
+            const bool inRange
+                = std::isfinite(*number) && (isFloor ? *number > 0.0 : *number >= 0.0);
+            if(!inRange)
+            {
+                throw std::runtime_error(where + " '" + name + "' must be finite and "
+                                         + (isFloor ? "positive" : "not negative"));
+            }
+            *field = number;
+        }
+        return parsed;
+    }
+
     static SkipEntry parseTestSkip(const toml::node& node)
     {
         static constexpr const char* K_SECTION = "TestSettings: [[test_skips]]";
@@ -850,7 +1244,158 @@ private:
         return parsed;
     }
 
-    std::vector<OverrideEntry> _overrides;
+    void parseModelRunner(const toml::node& node)
+    {
+        static constexpr const char* K_SECTION = "TestSettings: [model_runner]";
+
+        const auto* table = node.as_table();
+        if(table == nullptr)
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " is not a table");
+        }
+        for(const auto& [op, opNode] : *table)
+        {
+            const std::string section = std::string(K_SECTION) + "." + std::string(op.str());
+            const auto* opTable = opNode.as_table();
+            if(opTable == nullptr)
+            {
+                throw std::runtime_error(section + " is not a table");
+            }
+            for(const auto& [key, value] : *opTable)
+            {
+                if(key.str() != "base")
+                {
+                    throw std::runtime_error(section + " has unknown key '" + std::string(key.str())
+                                             + "' (expected base)");
+                }
+                const auto base = value.value<std::string>();
+                if(!value.is_string() || !base.has_value() || base->empty())
+                {
+                    throw std::runtime_error(section + ".base must be a non-empty string");
+                }
+                _modelRunnerBases[std::string(op.str())] = *base;
+            }
+        }
+    }
+
+    static std::string trimmed(std::string_view text)
+    {
+        const auto first = text.find_first_not_of(" \t");
+        if(first == std::string_view::npos)
+        {
+            return "";
+        }
+        const auto last = text.find_last_not_of(" \t");
+        return std::string(text.substr(first, last - first + 1));
+    }
+
+    static DefectSkipCondition
+        parseDefectSkipCondition(std::string_view key, const toml::node& value, const char* section)
+    {
+        DefectSkipCondition condition;
+        condition.key = std::string(key);
+        const std::string where = std::string(section) + " 'when' key '" + condition.key + "'";
+        if(const auto* arr = value.as_array())
+        {
+            for(const auto& item : *arr)
+            {
+                const auto text = item.value<std::string>();
+                if(!item.is_string() || !text.has_value() || trimmed(*text).empty())
+                {
+                    throw std::runtime_error(where
+                                             + ": every array value must be a non-empty string");
+                }
+                condition.values.push_back(trimmed(*text));
+            }
+            if(condition.values.empty())
+            {
+                throw std::runtime_error(where + ": the array is empty");
+            }
+            return condition;
+        }
+        const auto text = value.value<std::string>();
+        if(!value.is_string() || !text.has_value())
+        {
+            throw std::runtime_error(where + ": the value must be a string or an array of strings");
+        }
+        const std::string head = trimmed(*text);
+        if(head.rfind("!=", 0) == 0)
+        {
+            condition.negated = true;
+            condition.values.push_back(trimmed(std::string_view(head).substr(2)));
+        }
+        else if(head.rfind('=', 0) == 0)
+        {
+            condition.values.push_back(trimmed(std::string_view(head).substr(1)));
+        }
+        else
+        {
+            condition.values.push_back(head);
+        }
+        if(condition.values.front().empty())
+        {
+            throw std::runtime_error(where + ": the value is empty");
+        }
+        return condition;
+    }
+
+    static DefectSkip parseDefectSkip(const toml::node& node)
+    {
+        static constexpr const char* K_SECTION = "TestSettings: [[defect_skips]]";
+        static constexpr std::array<std::string_view, 7> K_KEYS
+            = {"ticket", "op", "cause", "reason", "archs", "platforms", "when"};
+
+        const auto* table = node.as_table();
+        if(table == nullptr)
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " entry is not a table");
+        }
+        for(const auto& entry : *table)
+        {
+            if(std::find(K_KEYS.begin(), K_KEYS.end(), entry.first.str()) == K_KEYS.end())
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " entry has unknown key '"
+                                         + std::string(entry.first.str())
+                                         + "' (expected ticket, op, cause, reason, "
+                                           "archs, platforms or when)");
+            }
+        }
+
+        DefectSkip parsed;
+        const auto requiredString = [&](std::string_view key) {
+            const auto value = (*table)[key].value<std::string>();
+            if(!(*table)[key].is_string() || !value.has_value() || value->empty())
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " entry missing '"
+                                         + std::string(key) + "'");
+            }
+            return *value;
+        };
+        parsed.ticket = requiredString("ticket");
+        parsed.cause = requiredString("cause");
+        if(parsed.cause != "engine" && parsed.cause != "reference")
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " entry has cause '" + parsed.cause
+                                     + "' (expected engine or reference)");
+        }
+        parsed.reason = requiredString("reason");
+        if((*table).contains("op"))
+        {
+            parsed.op = requiredString("op");
+        }
+        parsed.archs = parseStringArray(*table, "archs", K_SECTION);
+        parsed.platforms = parseStringArray(*table, "platforms", K_SECTION);
+        parsed.when = parseWhenTable(*table, K_SECTION);
+        return parsed;
+    }
+
+    struct SdpaBwdTypeSection
+    {
+        SdpaBwdToleranceOverride common;
+        std::map<std::string, SdpaBwdToleranceOverride> archs;
+    };
+
+    std::vector<ToleranceRule> _overrides;
     std::vector<ValidatorEntry> _validatorOverrides;
     std::vector<SkipEntry> _skips;
     // One [conv_<direction>_tolerance.<output type>] table: its own coefficients, and the
@@ -866,6 +1411,9 @@ private:
     std::array<std::array<ConvToleranceTable, K_CONV_TOLERANCE_TYPES.size()>,
                K_CONV_TOLERANCE_TABLES.size()>
         _convTolerance{};
+    std::map<std::string, SdpaBwdTypeSection> _sdpaBwdTolerance;
+    std::map<std::string, std::string> _modelRunnerBases;
+    std::vector<DefectSkip> _defectSkips;
 };
 
 } // namespace hipdnn_integration_tests

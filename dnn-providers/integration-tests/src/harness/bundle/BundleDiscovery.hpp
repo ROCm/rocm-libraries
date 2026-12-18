@@ -256,7 +256,9 @@ inline const std::set<std::string>& companionKinds()
 
 inline bool isSweepTemplateFile(const std::filesystem::path& jsonPath)
 {
-    return jsonPath.filename() == "graph.template.json";
+    // model.graph-template.json is the model runner's graph template, staged under models/.
+    return jsonPath.filename() == "graph.template.json"
+           || jsonPath.filename() == "model.graph-template.json";
 }
 
 inline bool isSweepManifestFile(const std::filesystem::path& jsonPath)

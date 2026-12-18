@@ -1,0 +1,18 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# The conv_fwd cases that MIOPEN_ENGINE claims to accept. The engine source is
+# dnn-providers/miopen-provider/engines/plans/MiopenConvApplicabilityChecks.cpp and
+# dnn-providers/miopen-provider/MiopenConvDescriptor.cpp.
+engine: MIOPEN_ENGINE
+gpus: [gfx942, gfx950]
+rules:
+  - id: ENV-MIO-CONV-PADDING
+    reason: "MiopenConvDescriptor needs equal pre and post padding"
+    only: {padding: [none, same]}
+  - id: ENV-MIO-CONV-DTYPES
+    reason: "checkDataType needs one data type for x, w and y"
+    forbid: {dtype_in: [fp16, bf16], dtype_out: fp32}
+  - id: ENV-MIO-CONV-GROUPED-PADDED
+    reason: "checkForwardPacking needs packed tensors for a grouped convolution"
+    forbid: {groups: [g2, depthwise], layout: padded}

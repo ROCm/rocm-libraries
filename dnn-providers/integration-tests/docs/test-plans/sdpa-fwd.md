@@ -428,8 +428,8 @@ low-change rows, the size-sweep crossings and the coverage rows. Packed rows
 take any order.
 
 **Rows a bundle can hold.** Some rows need a harness capability before a
-bundle can hold them, for example an output written over an input, or random
-dropout without the dumped mask. Every tier builds bundle rows first: its
+bundle can hold them, for example an output written over an input, or inputs that
+share memory on a ragged row. Every tier builds bundle rows first: its
 low-change steps take only the pairs that a row with no such need can hold,
 and build only such rows. So each of those pairs is in a row that a bundle can
 hold. Then packed pairwise covers the tier's other pairs, for example a ragged
@@ -629,7 +629,7 @@ excluded rows.
 |---|---|---|
 | `tensor_overlap` | An output written over an input, inputs that share memory on a row with paged K and V, and inputs that share memory on a ragged row need control of the pointers that a bundle does not have. Inputs that share memory on a padded, non-paged row are bundle contents (metadata `aliases`). The case generator holds no view larger than its owner (rule `D-REL-VIEW-FITS-OWNER`) and no inputs that share memory on a ragged row (rule `CH-RAGGED-SHARED-MEMORY-LATER`). | 57 |
 | `ragged_query_without_tokens` | A ragged Q gives no query token to compare: every sequence length is 0, or the lengths come from the Q offsets and a zero sequence stride makes every offset 0. Its outputs have no element to compare, and a comparison that compares no element passes without a check. | 56 |
-| `dropout_without_rng_dump` | Random dropout without an `rng_dump` output has no oracle: the references check random dropout only through the dumped mask. | 4 (4 otherwise expressible) |
+| `dropout_without_rng_dump` | Random dropout without an `rng_dump` output: the corpus keeps no such row, although the CPU and GPU references draw the mask from the seed, the offset and the probability when the graph has no dump. | 4 (4 otherwise expressible) |
 
 27,132 of the 27,249 rows became bundles and 117 rows are excluded. Of the
 excluded rows, 113 have at least one of the first two reasons. The other 4

@@ -31,6 +31,7 @@ std::vector<std::string> buildValidatorDefines(const char* dataType, const char*
 
 void launchValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args);
 void launchValidatorKernel(hipFunction_t function, int64_t totalElements, RmsValidatorArgs& args);
+void launchValidatorKernel(hipFunction_t function, int64_t totalElements, MaxAbsArgs& args);
 
 // The kernels index every logical position of the padded dims, which for a ragged
 // tensor aliases other batches' rows or runs past the end of its buffer.
@@ -39,6 +40,14 @@ inline void throwIfRagged(const hipdnn_data_sdk::utilities::ITensor& reference,
 {
     if(reference.raggedIterationInfo().has_value()
        || implementation.raggedIterationInfo().has_value())
+    {
+        throw std::invalid_argument("ragged tensors are not supported by the device validator");
+    }
+}
+
+inline void throwIfRagged(const hipdnn_data_sdk::utilities::ITensor& tensor)
+{
+    if(tensor.raggedIterationInfo().has_value())
     {
         throw std::invalid_argument("ragged tensors are not supported by the device validator");
     }
@@ -74,6 +83,34 @@ void setStridedLayout(Args& args,
     {
         args.refStrides[d] = static_cast<long long>(refStrides[d]);
         args.implStrides[d] = static_cast<long long>(implStrides[d]);
+        args.dims[d] = static_cast<long long>(dims[d]);
+    }
+}
+
+// Fills the strided-layout fields of a one-tensor kernel's args. Leaves ndim at 0 when
+// the tensor is packed: every element is then visited once in any stride order.
+template <class Args>
+void setStridedLayout(Args& args, const hipdnn_data_sdk::utilities::ITensor& tensor)
+{
+    throwIfRagged(tensor);
+
+    if(tensor.isPacked())
+    {
+        return;
+    }
+
+    const auto& dims = tensor.dims();
+    const auto& strides = tensor.strides();
+    const auto ndim = dims.size();
+    if(ndim > 8)
+    {
+        throw std::runtime_error("GPU validator supports up to 8 dimensions, got "
+                                 + std::to_string(ndim));
+    }
+    args.ndim = static_cast<int>(ndim);
+    for(size_t d = 0; d < ndim; ++d)
+    {
+        args.refStrides[d] = static_cast<long long>(strides[d]);
         args.dims[d] = static_cast<long long>(dims[d]);
     }
 }

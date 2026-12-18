@@ -2001,4 +2001,493 @@ reason = "windows only"
     EXPECT_EQ(platformOnly.findUnconditionalSkip("gfx1100", "linux"), std::nullopt);
 }
 
+namespace
+{
+
+// The load error text of a settings file with `body` after the meta table; empty when it loads.
+std::string toleranceLoadError(const std::string& body)
+{
+    const TempTomlFile file("[meta]\nversion = 1\n" + body);
+    try
+    {
+        const TestSettings settings(file.path());
+    }
+    catch(const std::runtime_error& e)
+    {
+        return e.what();
+    }
+    return "";
+}
+
+} // namespace
+
+TEST(TestSettingsToleranceRules, ToleranceOverrideWithWhenNeedsNoFilters)
+{
+    const TempTomlFile withoutTicket(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+reason = "wider bound"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)");
+    const TestSettings loaded(withoutTicket.path());
+    ASSERT_EQ(loaded.toleranceRules().size(), 1U);
+    const auto& rule = loaded.toleranceRules()[0];
+    EXPECT_TRUE(rule.filters.empty());
+    EXPECT_TRUE(rule.ticket.empty());
+    EXPECT_EQ(rule.reason, "wider bound");
+    ASSERT_EQ(rule.when.size(), 1U);
+    EXPECT_EQ(rule.when[0].key, "dtype");
+    EXPECT_FLOAT_EQ(rule.atol, 0.5F);
+    EXPECT_FLOAT_EQ(rule.rtol, 0.25F);
+
+    const TempTomlFile withTicket(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+ticket = "T-1"
+reason = "wider bound"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)");
+    const TestSettings ticketed(withTicket.path());
+    ASSERT_EQ(ticketed.toleranceRules().size(), 1U);
+    EXPECT_EQ(ticketed.toleranceRules()[0].ticket, "T-1");
+
+    const std::string neither = toleranceLoadError(R"(
+[[tolerance_overrides]]
+reason = "r"
+atol = 0.5
+rtol = 0.25
+)");
+    EXPECT_NE(neither.find("filters"), std::string::npos) << neither;
+    EXPECT_NE(neither.find("when"), std::string::npos) << neither;
+
+    const TempTomlFile plain(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+atol = 0.5
+rtol = 0.25
+)");
+    const TestSettings plainSettings(plain.path());
+    ASSERT_EQ(plainSettings.toleranceRules().size(), 1U);
+    EXPECT_TRUE(plainSettings.toleranceRules()[0].when.empty());
+    EXPECT_TRUE(plainSettings.toleranceRules()[0].reason.empty());
+}
+
+TEST(TestSettingsToleranceRules, ToleranceOverrideWithWhenNeedsAReason)
+{
+    const std::string missing = toleranceLoadError(R"(
+[[tolerance_overrides]]
+ticket = "T-1"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)");
+    EXPECT_NE(missing.find("[[tolerance_overrides]] entry with 'when' missing 'reason'"),
+              std::string::npos)
+        << missing;
+
+    const std::string empty = toleranceLoadError(R"(
+[[tolerance_overrides]]
+ticket = "T-1"
+reason = ""
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)");
+    EXPECT_NE(empty.find("[[tolerance_overrides]] entry with 'when' missing 'reason'"),
+              std::string::npos)
+        << empty;
+}
+
+TEST(TestSettingsToleranceRules, NameLookupIgnoresRunnerEntries)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+atol = 1.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 2.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+archs = ["gfx942"]
+atol = 3.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+op = "sdpa_fwd"
+atol = 4.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+platforms = ["linux"]
+atol = 5.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*"]
+reason = "r"
+when = {}
+atol = 6.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*"]
+archs = []
+atol = 7.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*"]
+platforms = []
+atol = 8.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+tensors = ["*::dQ"]
+atol = 9.0
+rtol = 0.5
+
+[[tolerance_overrides]]
+filters = ["*Name*"]
+tensors = []
+atol = 10.0
+rtol = 0.5
+)");
+    const TestSettings settings(file.path());
+    EXPECT_EQ(settings.toleranceRules().size(), 10U);
+    const auto found = settings.findToleranceOverride("MyNameTest");
+    ASSERT_TRUE(found.has_value());
+    EXPECT_FLOAT_EQ(found->atol, 1.0F);
+}
+
+TEST(TestSettingsToleranceRules, SelectorThatIsNotAnArrayIsALoadError)
+{
+    const char* const keys[] = {"filters = \"*Alpha*\"",
+                                "archs = \"gfx942\"",
+                                "platforms = \"linux\"",
+                                "tensors = \"*::dQ\""};
+    for(const char* key : keys)
+    {
+        const std::string error = toleranceLoadError(std::string(R"(
+[[tolerance_overrides]]
+reason = "r"
+when = { dtype = "bf16" }
+atol = 0.5
+rtol = 0.25
+)") + key + "\n");
+        const std::string name = std::string(key).substr(0, std::string(key).find(' '));
+        EXPECT_NE(error.find("'" + name + "'"), std::string::npos) << key << ": " << error;
+        EXPECT_NE(error.find("array"), std::string::npos) << key << ": " << error;
+    }
+}
+
+TEST(TestSettingsToleranceRules, UnknownKeyIsALoadErrorThatNamesTheKeyAndTheEntry)
+{
+    const std::string error = toleranceLoadError(R"(
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.5
+rtol = 0.25
+
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.5
+rtol = 0.25
+tensor = ["*::dQ"]
+)");
+    EXPECT_NE(error.find("'tensor'"), std::string::npos) << error;
+    EXPECT_NE(error.find("entry 2"), std::string::npos) << error;
+}
+
+TEST(TestSettingsToleranceRules, EveryAllowedKeyLoads)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.5
+rtol = 0.25
+ticket = "T-1"
+reason = "r"
+op = "sdpa_bwd"
+archs = ["gfx942"]
+platforms = ["linux"]
+when = { dtype = "bf16" }
+tensors = ["*::dQ", "uid=4"]
+)");
+    const TestSettings settings(file.path());
+    ASSERT_EQ(settings.toleranceRules().size(), 1U);
+    const auto& rule = settings.toleranceRules()[0];
+    EXPECT_EQ(rule.ticket, "T-1");
+    EXPECT_EQ(rule.reason, "r");
+    EXPECT_EQ(rule.op, "sdpa_bwd");
+    EXPECT_EQ(rule.archs.size(), 1U);
+    EXPECT_EQ(rule.platforms.size(), 1U);
+    EXPECT_EQ(rule.when.size(), 1U);
+    ASSERT_EQ(rule.tensors.size(), 2U);
+    EXPECT_EQ(rule.tensors[1], "uid=4");
+    EXPECT_TRUE(rule.runnerOnly);
+}
+
+TEST(TestSettingsToleranceRules, EmptyStringInTensorsIsALoadError)
+{
+    const std::string error = toleranceLoadError(R"(
+[[tolerance_overrides]]
+filters = ["*Alpha*"]
+atol = 0.5
+rtol = 0.25
+tensors = ["*::dQ", ""]
+)");
+    EXPECT_NE(error.find("'tensors'"), std::string::npos) << error;
+}
+
+// ---------------------------------------------------------------------------
+// [sdpa_bwd_tolerance]
+// ---------------------------------------------------------------------------
+
+TEST(TestSettingsSdpaBwdTolerance, LoadsTheKeysOfASectionAndOfItsArchitectureTable)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.fp16]
+lambda_dq = 0.9
+lambda_dk = 0.6
+lambda_dv = 0.5
+lambda_dbias = 0.3
+floor = 3e-5
+
+[sdpa_bwd_tolerance.fp16.gfx942]
+lambda_dv = 4.0
+
+[sdpa_bwd_tolerance.bf16]
+lambda_dk = 2
+)");
+    const TestSettings settings(file.path());
+
+    const auto plain = settings.sdpaBwdToleranceOverride("fp16", "gfx1100");
+    EXPECT_EQ(plain.lambdaDq, 0.9);
+    EXPECT_EQ(plain.lambdaDk, 0.6);
+    EXPECT_EQ(plain.lambdaDv, 0.5);
+    EXPECT_EQ(plain.lambdaDbias, 0.3);
+    EXPECT_EQ(plain.floorAtol, 3e-5);
+
+    const auto onGfx942 = settings.sdpaBwdToleranceOverride("fp16", "gfx942");
+    EXPECT_EQ(onGfx942.lambdaDv, 4.0);
+    EXPECT_EQ(onGfx942.lambdaDq, 0.9);
+
+    // Every key is optional: the keys of a section that omits them stay empty.
+    const auto bf16 = settings.sdpaBwdToleranceOverride("bf16", "gfx942");
+    EXPECT_EQ(bf16.lambdaDk, 2.0);
+    EXPECT_FALSE(bf16.lambdaDq.has_value());
+    EXPECT_FALSE(bf16.lambdaDv.has_value());
+    EXPECT_FALSE(bf16.lambdaDbias.has_value());
+    EXPECT_FALSE(bf16.floorAtol.has_value());
+
+    const auto fp32 = settings.sdpaBwdToleranceOverride("fp32", "gfx942");
+    EXPECT_FALSE(fp32.lambdaDq.has_value());
+    EXPECT_FALSE(fp32.floorAtol.has_value());
+}
+
+TEST(TestSettingsSdpaBwdTolerance, AFileWithoutTheSectionSetsNothing)
+{
+    const TempTomlFile file("[meta]\nversion = 1\n");
+    const TestSettings settings(file.path());
+    const auto none = settings.sdpaBwdToleranceOverride("fp16", "gfx942");
+    EXPECT_FALSE(none.lambdaDq.has_value());
+    EXPECT_FALSE(none.lambdaDk.has_value());
+    EXPECT_FALSE(none.lambdaDv.has_value());
+    EXPECT_FALSE(none.lambdaDbias.has_value());
+    EXPECT_FALSE(none.floorAtol.has_value());
+}
+
+TEST(TestSettingsSdpaBwdTolerance, RejectsInputThatTheLoaderDoesNotRead)
+{
+    const std::vector<std::pair<std::string, std::string>> bad = {
+        // an output type other than bf16, fp16 and fp32
+        {"[sdpa_bwd_tolerance.float]\nlambda_dq = 1.0\n", "float"},
+        {"[sdpa_bwd_tolerance.half]\nlambda_dq = 1.0\n", "half"},
+        // a key other than the five
+        {"[sdpa_bwd_tolerance.fp16]\nlambda_dx = 1.0\n", "lambda_dx"},
+        {"[sdpa_bwd_tolerance.fp16]\ntau = 1.0\n", "tau"},
+        {"[sdpa_bwd_tolerance.fp16.gfx942]\ntau = 1.0\n", "tau"},
+        // a nested table below an architecture table
+        {"[sdpa_bwd_tolerance.fp16.gfx942.inner]\nlambda_dq = 1.0\n", "inner"},
+        // a value where a table is due
+        {"[sdpa_bwd_tolerance]\nfp16 = 1.0\n", "fp16"},
+        {"[sdpa_bwd_tolerance.fp16]\ngfx942 = 1.0\n", "gfx942"},
+        // a lambda that is negative, not a number, infinite or of the wrong type
+        {"[sdpa_bwd_tolerance.fp16]\nlambda_dk = -0.5\n", "lambda_dk"},
+        {"[sdpa_bwd_tolerance.fp16]\nlambda_dq = nan\n", "lambda_dq"},
+        {"[sdpa_bwd_tolerance.fp16]\nlambda_dv = inf\n", "lambda_dv"},
+        {"[sdpa_bwd_tolerance.fp16]\nlambda_dbias = -inf\n", "lambda_dbias"},
+        {"[sdpa_bwd_tolerance.fp16]\nlambda_dq = \"1.0\"\n", "lambda_dq"},
+        {"[sdpa_bwd_tolerance.fp16.gfx942]\nlambda_dv = -1.0\n", "gfx942"},
+        // a floor that is zero, negative, not a number or infinite
+        {"[sdpa_bwd_tolerance.fp16]\nfloor = 0\n", "floor"},
+        {"[sdpa_bwd_tolerance.fp16]\nfloor = 0.0\n", "floor"},
+        {"[sdpa_bwd_tolerance.fp16]\nfloor = -1e-5\n", "floor"},
+        {"[sdpa_bwd_tolerance.fp16]\nfloor = nan\n", "floor"},
+        {"[sdpa_bwd_tolerance.fp16]\nfloor = inf\n", "floor"},
+        // a misspelt section
+        {"[sdpa_bwd_tolerence.fp16]\nlambda_dq = 1.0\n", "sdpa_bwd_tolerence"},
+    };
+    for(const auto& [text, expected] : bad)
+    {
+        const std::string error = toleranceLoadError("\n" + text);
+        EXPECT_NE(error.find(expected), std::string::npos) << text << " -> " << error;
+    }
+
+    const TempTomlFile notATable("sdpa_bwd_tolerance = 1.0\n\n[meta]\nversion = 1\n");
+    EXPECT_THROW(const TestSettings settings(notATable.path()), std::runtime_error);
+}
+
+TEST(TestSettingsSdpaBwdTolerance, ALambdaOfZeroLoadsAndIsReturned)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.fp32]
+lambda_dq = 0
+lambda_dk = 0.0
+lambda_dv = 0.0
+lambda_dbias = 0.0
+)");
+    const TestSettings settings(file.path());
+    const auto zero = settings.sdpaBwdToleranceOverride("fp32", "gfx942");
+    ASSERT_TRUE(zero.lambdaDq.has_value());
+    ASSERT_TRUE(zero.lambdaDk.has_value());
+    ASSERT_TRUE(zero.lambdaDv.has_value());
+    ASSERT_TRUE(zero.lambdaDbias.has_value());
+    EXPECT_EQ(*zero.lambdaDq, 0.0);
+    EXPECT_EQ(*zero.lambdaDk, 0.0);
+    EXPECT_EQ(*zero.lambdaDv, 0.0);
+    EXPECT_EQ(*zero.lambdaDbias, 0.0);
+}
+
+// The architecture table applies to the device name that contains its name. The runner passes the
+// name up to the first ':'; the bundle harness passes the full name.
+TEST(TestSettingsSdpaBwdTolerance, TheArchitectureTableAppliesOnlyToItsDevice)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.fp16]
+lambda_dv = 1.0
+
+[sdpa_bwd_tolerance.fp16.gfx942]
+lambda_dv = 4.0
+)");
+    const TestSettings settings(file.path());
+    EXPECT_EQ(settings.sdpaBwdToleranceOverride("fp16", "gfx942").lambdaDv, 4.0);
+    EXPECT_EQ(settings.sdpaBwdToleranceOverride("fp16", "gfx942:sramecc+:xnack-").lambdaDv, 4.0);
+    EXPECT_EQ(settings.sdpaBwdToleranceOverride("fp16", "gfx950").lambdaDv, 1.0);
+
+    const TempTomlFile withColon(R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.fp16."gfx942:sramecc+"]
+lambda_dv = 4.0
+)");
+    const TestSettings colonSettings(withColon.path());
+    EXPECT_EQ(colonSettings.sdpaBwdToleranceOverride("fp16", "gfx942:sramecc+:xnack-").lambdaDv,
+              4.0);
+    EXPECT_FALSE(colonSettings.sdpaBwdToleranceOverride("fp16", "gfx942").lambdaDv.has_value());
+}
+
+// The architecture table with the longest matching name wins for each key that both set. A key
+// that only a shorter table sets still applies, a table that does not match is ignored, and
+// without a match only the section applies.
+TEST(TestSettingsSdpaBwdTolerance, TheLongestMatchingArchitectureNameWinsPerKey)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.fp16]
+lambda_dq = 0.5
+lambda_dk = 1.0
+lambda_dv = 1.0
+floor = 1e-5
+
+[sdpa_bwd_tolerance.fp16.gfx9]
+lambda_dk = 2.0
+lambda_dv = 2.0
+
+[sdpa_bwd_tolerance.fp16.gfx942]
+lambda_dv = 3.0
+
+[sdpa_bwd_tolerance.fp16.gfx950]
+lambda_dv = 9.0
+lambda_dq = 9.0
+)");
+    const TestSettings settings(file.path());
+
+    const auto raw = settings.sdpaBwdToleranceOverride("fp16", "gfx942:sramecc+:xnack-");
+    EXPECT_EQ(raw.lambdaDv, 3.0);
+    EXPECT_EQ(raw.lambdaDk, 2.0);
+    EXPECT_EQ(raw.lambdaDq, 0.5);
+    EXPECT_EQ(raw.floorAtol, 1e-5);
+
+    const auto other = settings.sdpaBwdToleranceOverride("fp16", "gfx1100");
+    EXPECT_EQ(other.lambdaDv, 1.0);
+    EXPECT_EQ(other.lambdaDk, 1.0);
+}
+
+// The order that decides is the length of the name, not the alphabet. "2:sramecc" sorts before
+// "gfx" and is longer, so it wins. Two names of the same length apply in name order and the later
+// name wins.
+TEST(TestSettingsSdpaBwdTolerance, LengthDecidesBeforeNameOrder)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.fp16."gfx"]
+lambda_dq = 8.0
+lambda_dbias = 0.5
+
+[sdpa_bwd_tolerance.fp16."2:sramecc"]
+lambda_dq = 7.0
+
+[sdpa_bwd_tolerance.fp16."942"]
+lambda_dbias = 0.25
+lambda_dk = 0.75
+)");
+    const TestSettings settings(file.path());
+    const auto raw = settings.sdpaBwdToleranceOverride("fp16", "gfx942:sramecc+:xnack-");
+    EXPECT_EQ(raw.lambdaDq, 7.0);
+    EXPECT_EQ(raw.lambdaDbias, 0.5);
+    EXPECT_EQ(raw.lambdaDk, 0.75);
+}
+
 // NOLINTEND(readability-identifier-naming)
