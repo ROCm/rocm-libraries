@@ -14,7 +14,7 @@ import pytest
 import rocisa
 from rocisa import instruction as I
 from rocisa.asmpass import rocIsaPass, rocIsaPassOption
-from rocisa.code import KernelBody, Label, Module
+from rocisa.code import KernelBody, Label, Macro, Module, ValueEndif, ValueIf
 from rocisa.container import VCC, DSModifiers, MUBUFModifiers, sgpr, vgpr
 from rocisa.enum import InstType
 
@@ -128,6 +128,7 @@ def _kernel(lra_insts, loop_insts, extra=(), nest=False, loop_name="loopBody",
 
 def _cycles(kb, num_waves=4):
     opt = rocIsaPassOption()
+    opt.getCycles = True
     opt.numWaves = num_waves
     return rocIsaPass(kb, opt).cycles
 
@@ -178,10 +179,33 @@ def test_cycles_local_read_width_from_local_read_do_modules(a_inst, b_inst, expe
     assert _cycles(_kernel(_lra_insts(), _loop_insts(), extra=extra)) == expected
 
 
-def test_cycles_missing_local_read_addresses_raises(use_isa):
-    use_isa((9, 4, 2))
-    with pytest.raises(RuntimeError, match="Local Read Addresses"):
+@pytest.mark.parametrize("isa,expected", [((9, 4, 2), 472), ((9, 5, 0), 496)])
+@pytest.mark.parametrize("use_macro", [False, True], ids=["instruction", "macro"])
+def test_cycles_with_nested_no_load_loop_reads(isa, expected, use_macro, use_isa):
+    use_isa(isa)
+    no_load_loop = Module("NoLoadLoop")
+    inst_a = I.DSLoadB64(dst=vgpr(1, 2), src=vgpr(2))
+    if use_macro:
+        macro = no_load_loop.add(Macro("READ_A", ["enabled=1"]))
+        macro.add(ValueIf(r"\enabled == 1"))
+        macro.add(inst_a)
+        macro.add(ValueEndif())
+        inst_a = I.MacroInstruction(name="READ_A", args=[])
+    read_a = no_load_loop.add(_lr_do("LocalReadDoA_I0", inst_a))
+    no_load_loop.add(_lr_do("LocalReadDoB_I0", I.DSLoadB32(dst=vgpr(1), src=vgpr(2))))
+
+    assert _cycles(_kernel(_lra_insts(), _loop_insts(), extra=[no_load_loop], nest=True)) == expected
+    (read_inst,) = read_a.items()
+    assert isinstance(read_inst, I.DSLoadB64)
+    assert read_inst.parent is read_a
+
+
+@pytest.mark.parametrize("isa", [(9, 4, 2), (9, 5, 0)])
+def test_cycles_missing_local_read_addresses_raises(isa, use_isa):
+    use_isa(isa)
+    with pytest.raises(RuntimeError) as exc:
         _cycles(_kernel(_lra_insts(), _loop_insts(), lra_name="somethingElse"))
+    assert str(exc.value) == 'Error: "Local Read Addresses" module not found in kernel'
 
 
 @pytest.mark.parametrize("bad_inst,msg", [

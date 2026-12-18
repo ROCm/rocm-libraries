@@ -54,7 +54,7 @@ namespace rocisa
         auto entity = std::make_tuple(macro, args);
         macros[macro->macro->name] = entity;
         // parse argument and default values
-        std::regex argPattern("([^=]+)=?(\\w+)?");
+        static const std::regex argPattern("([^=]+)=?(\\w+)?");
         std::smatch match;
         for(auto& arg : macro->macro->args)
         {
@@ -63,27 +63,33 @@ namespace rocisa
         }
     }
 
-    void _getMacros(std::shared_ptr<Module> module, MacroTable& macros)
+    static void _getMacrosRef(const Module& module, MacroTable& macros)
     {
-        for(auto& item : module->items())
+        for(const auto& item : module.items())
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            if(auto subModule = dynamic_cast<const Module*>(item.get()))
             {
-                _getMacros(subModule, macros);
+                _getMacrosRef(*subModule, macros);
             }
-            else if(auto macro = std::dynamic_pointer_cast<Macro>(item))
+            else if(auto macro = dynamic_cast<const Macro*>(item.get()))
             {
                 if(macros.find(macro->macro->name) == macros.end())
                 {
-                    _extractMacro(macros, macro);
+                    // Keep the adjusted pointer from the checked cast and the item's owner.
+                    _extractMacro(macros, std::shared_ptr<Macro>(item, const_cast<Macro*>(macro)));
                 }
             }
         }
     }
 
+    void _getMacros(std::shared_ptr<Module> module, MacroTable& macros)
+    {
+        _getMacrosRef(*module, macros);
+    }
+
     bool _evalMacroCondition(std::string value, std::shared_ptr<MacroArguments> args)
     {
-        std::regex tokenPattern("\\\\([^=\\s]+)|\\w+|==|!=|&&");
+        static const std::regex tokenPattern("\\\\([^=\\s]+)|\\w+|==|!=|&&");
         std::sregex_iterator it(value.begin(), value.end(), tokenPattern);
         std::sregex_iterator end;
         std::string lhs, rhs, op, val;
@@ -205,23 +211,21 @@ namespace rocisa
         _expandMacroAndPopInst(moduleInst, macroItems, args, branch);
     }
 
-    void _popInst(std::shared_ptr<Module> mod, std::vector<std::shared_ptr<Item>>& moduleInst, MacroTable& macros)
+    void _popInst(const Module& module, std::vector<std::shared_ptr<Item>>& moduleInst, MacroTable& macros)
     {
-        for(auto& item : mod->items())
+        for(const auto& item : module.items())
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            if(auto subModule = dynamic_cast<const Module*>(item.get()))
             {
-                _popInst(subModule, moduleInst, macros);
+                _popInst(*subModule, moduleInst, macros);
             }
-            else if(auto macro = std::dynamic_pointer_cast<Macro>(item))
+            else if(auto macro = dynamic_cast<Macro*>(item.get()))
             {
-                _extractMacro(macros, macro);
+                _extractMacro(macros, std::shared_ptr<Macro>(item, macro));
             }
-            else if(auto macroInst = std::dynamic_pointer_cast<MacroInstruction>(item))
+            else if(auto macroInst = dynamic_cast<const MacroInstruction*>(item.get()))
             {
-                auto entity = macros[macroInst->name];
-                auto macro = std::get<0>(entity);
-                auto defaultArgs = std::get<1>(entity);
+                const auto& [macro, defaultArgs] = macros[macroInst->name];
                 auto args = std::make_shared<MacroArguments>();
                 for(auto& arg : *defaultArgs)
                 {
@@ -233,29 +237,26 @@ namespace rocisa
                 }
                 _expandMacroAndPopInst(moduleInst, macro->itemList, args);
             }
-            else if(auto label = std::dynamic_pointer_cast<Label>(item))
+            else if(dynamic_cast<const Label*>(item.get())
+                    || dynamic_cast<const Instruction*>(item.get()))
             {
-                moduleInst.push_back(label);
-            }
-            else if(auto instruction = std::dynamic_pointer_cast<Instruction>(item))
-            {
-                moduleInst.push_back(instruction);
+                moduleInst.push_back(item);
             }
         }
     }
 
     // Helper function to populate instructions from a module
-    void _popInst(std::shared_ptr<Module> mod, std::vector<std::shared_ptr<Item>>& moduleInst)
+    void _popInst(const Module& module, std::vector<std::shared_ptr<Item>>& moduleInst)
     {
-        for(auto& item : mod->items())
+        for(const auto& item : module.items())
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            if(auto subModule = dynamic_cast<const Module*>(item.get()))
             {
-                _popInst(subModule, moduleInst);
+                _popInst(*subModule, moduleInst);
             }
-            else if(auto instruction = std::dynamic_pointer_cast<Instruction>(item))
+            else if(dynamic_cast<const Instruction*>(item.get()))
             {
-                moduleInst.push_back(instruction);
+                moduleInst.push_back(item);
             }
         }
     }
@@ -680,7 +681,7 @@ namespace rocisa
     }
 
     // Helper function to analyze bank conflicts in local read address calculation
-    origami::Formocast::BankConflictResult _countLocalReadBankConflicts(origami::Formocast& formocast, std::shared_ptr<Module> module, int numWaves, MacroTable& macros, int LocalReadBytesA, int LocalReadBytesB)
+    origami::Formocast::BankConflictResult _countLocalReadBankConflicts(origami::Formocast& formocast, const Module& module, int numWaves, MacroTable& macros, int LocalReadBytesA, int LocalReadBytesB)
     {
         std::vector<std::shared_ptr<Item>> moduleInst;
         _popInst(module, moduleInst, macros);
@@ -772,10 +773,10 @@ namespace rocisa
     }
 
     // Helper function to count cycles
-    int _countCycles(origami::Formocast& formocast, std::shared_ptr<Module> item, int numWaves, MacroTable& macros, std::pair<double, double> bankConflicts)
+    int _countCycles(origami::Formocast& formocast, const Module& module, int numWaves, MacroTable& macros, std::pair<double, double> bankConflicts)
     {
         std::vector<std::shared_ptr<Item>> moduleInst;
-        _popInst(item, moduleInst, macros);
+        _popInst(module, moduleInst, macros);
 
         int cycles = 0;
         int hwMFMA = -99;
@@ -1012,28 +1013,24 @@ namespace rocisa
     int _countCycles(origami::Formocast& formocast, std::shared_ptr<Module> item, int numWaves, std::pair<double, double> bankConflicts)
     {
         MacroTable macros;
-        return _countCycles(formocast, item, numWaves, macros, bankConflicts);
+        return _countCycles(formocast, *item, numWaves, macros, bankConflicts);
     }
 
     // Helper function to recursively find and analyze Local Read Addresses module
-    std::pair<double, double> _findAndAnalyzeLocalReadAddresses(origami::Formocast& formocast, std::shared_ptr<Module> module, int numWaves, MacroTable& macros, int LocalReadBytesA, int LocalReadBytesB, int depth = 0)
+    static std::pair<double, double> _findAndAnalyzeLocalReadAddresses(origami::Formocast& formocast, const Module& module, int numWaves, MacroTable& macros, int LocalReadBytesA, int LocalReadBytesB)
     {
-        std::string indent(depth * 2, ' ');
-        
-        for(auto& item : module->items())
+        for(const auto& item : module.items())
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            if(auto subModule = dynamic_cast<const Module*>(item.get()))
             {
-                // std::cout << indent << "Found subModule: " << subModule->name << std::endl;
-                
                 if(subModule->name == "Local Read Addresses")
                 {
-                    auto result = _countLocalReadBankConflicts(formocast, subModule, numWaves, macros, LocalReadBytesA, LocalReadBytesB);
+                    auto result = _countLocalReadBankConflicts(formocast, *subModule, numWaves, macros, LocalReadBytesA, LocalReadBytesB);
                     return std::make_pair(result.ratioA, result.ratioB);
                 }
                 
                 // Recursively search in nested submodules
-                auto result = _findAndAnalyzeLocalReadAddresses(formocast, subModule, numWaves, macros, LocalReadBytesA, LocalReadBytesB, depth + 1);
+                auto result = _findAndAnalyzeLocalReadAddresses(formocast, *subModule, numWaves, macros, LocalReadBytesA, LocalReadBytesB);
                 if(result.first > 0.0 || result.second > 0.0)
                 {
                     return result;
@@ -1045,11 +1042,8 @@ namespace rocisa
     }
 
     // Function to find and analyze Local Read Addresses module for bank conflicts
-    std::pair<double, double> analyzeBankConflicts(origami::Formocast& formocast, std::shared_ptr<Module> module, int numWaves, int LocalReadBytesA, int LocalReadBytesB)
+    static std::pair<double, double> analyzeBankConflicts(origami::Formocast& formocast, const Module& module, int numWaves, MacroTable& macros, int LocalReadBytesA, int LocalReadBytesB)
     {
-        MacroTable macros;
-        _getMacros(module, macros);
-
         auto result = _findAndAnalyzeLocalReadAddresses(formocast, module, numWaves, macros, LocalReadBytesA, LocalReadBytesB);
         
         // Check if "Local Read Addresses" module was found
@@ -1061,28 +1055,34 @@ namespace rocisa
         return result;
     }
 
-    // Function to calculate math clocks in an unrolled loop
-    int _calculateMathClocksInUnrolledLoop(origami::Formocast& formocast, std::shared_ptr<Module> module, int numWaves, std::pair<double, double> bankConflicts)
+    std::pair<double, double> analyzeBankConflicts(origami::Formocast& formocast, std::shared_ptr<Module> module, int numWaves, int LocalReadBytesA, int LocalReadBytesB)
     {
-        // Kernel: openLoop->loopBody->noLoadLoop
-        int  cycles     = -1;
-        bool isOpenLoop = false;
         MacroTable macros;
         _getMacros(module, macros);
+        return analyzeBankConflicts(formocast, *module, numWaves, macros, LocalReadBytesA, LocalReadBytesB);
+    }
 
-        for(auto& item : module->items())
+    // Function to calculate math clocks in an unrolled loop
+    static int _calculateMathClocksInUnrolledLoop(origami::Formocast& formocast, const Module& module, int numWaves, MacroTable& macros, std::pair<double, double> bankConflicts)
+    {
+        for(const auto& item : module.items())
         {
-            // Find loopBody
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            if(auto subModule = dynamic_cast<const Module*>(item.get()))
             {
                 if(subModule->name == "loopBody")
                 {
-                    cycles = _countCycles(formocast, subModule, numWaves, macros, bankConflicts);
-                    return cycles;
+                    return _countCycles(formocast, *subModule, numWaves, macros, bankConflicts);
                 }
             }
         }
         return -1;
+    }
+
+    int _calculateMathClocksInUnrolledLoop(origami::Formocast& formocast, std::shared_ptr<Module> module, int numWaves, std::pair<double, double> bankConflicts)
+    {
+        MacroTable macros;
+        _getMacros(module, macros);
+        return _calculateMathClocksInUnrolledLoop(formocast, *module, numWaves, macros, bankConflicts);
     }
 
     // Helper function to recursively scan and print all modules and submodules
@@ -1099,19 +1099,18 @@ namespace rocisa
     }
 
     // Helper function to find a module by name recursively
-    std::shared_ptr<Module> _findModuleByName(std::shared_ptr<Module> module, const std::string& targetName)
+    static std::shared_ptr<Module> _findModuleByName(const Module& module, const std::string& targetName)
     {
-        if(module->name == targetName)
+        for(const auto& item : module.items())
         {
-            return module;
-        }
-        
-        // Recursively search in submodules
-        for(auto& item : module->items())
-        {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            if(auto subModule = dynamic_cast<Module*>(item.get()))
             {
-                auto found = _findModuleByName(subModule, targetName);
+                if(subModule->name == targetName)
+                {
+                    return std::shared_ptr<Module>(item, subModule);
+                }
+
+                auto found = _findModuleByName(*subModule, targetName);
                 if(found)
                 {
                     return found;
@@ -1120,6 +1119,15 @@ namespace rocisa
         }
         
         return nullptr;
+    }
+
+    static std::shared_ptr<Module> _findModuleByName(const std::shared_ptr<Module>& module, const std::string& targetName)
+    {
+        if(module->name == targetName)
+        {
+            return module;
+        }
+        return _findModuleByName(*module, targetName);
     }
 
     // Helper function to extract byte size from instruction string
@@ -1221,12 +1229,15 @@ namespace rocisa
         int LocalReadBytesA = localReadBytes.first;
         int LocalReadBytesB = localReadBytes.second;
 
-        // Analyze bank conflicts first
-        auto bankConflicts = analyzeBankConflicts(formocast, module, numWaves, LocalReadBytesA, LocalReadBytesB);
-        
-        // Calculate cycles
-        auto cycles = _calculateMathClocksInUnrolledLoop(formocast, module, numWaves, bankConflicts);
-        
-        return cycles;
+        MacroTable baseMacros;
+        _getMacrosRef(*module, baseMacros);
+
+        // Flattening either subtree can redefine macros. Start each analysis
+        // with the definitions collected from the full kernel.
+        MacroTable bankMacros = baseMacros;
+        auto bankConflicts = analyzeBankConflicts(formocast, *module, numWaves, bankMacros, LocalReadBytesA, LocalReadBytesB);
+
+        MacroTable loopMacros = baseMacros;
+        return _calculateMathClocksInUnrolledLoop(formocast, *module, numWaves, loopMacros, bankConflicts);
     }
 } // namespace rocisa
