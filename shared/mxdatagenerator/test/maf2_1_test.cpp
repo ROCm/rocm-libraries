@@ -275,6 +275,18 @@ namespace
         EXPECT_EQ(one.getDataBytes().size(), 10u);
         EXPECT_EQ(one.getScaleBytes().size(), 3u);
         EXPECT_EQ(one.numScaleBlocks(), 3u);
+        // Scale 2 covers offsets 6..9 of the 10 returned; scale 1 is the partial block 4..5.
+        EXPECT_EQ(one.scaleBlockElementCount(1), 2u);
+        EXPECT_EQ(one.scaleBlockElementCount(2), 4u);
+        // A block that runs into the padding is cut at the returned data: sizes {32, 1}, strides
+        // {1, 40}, block 16 return 40 elements, and scale 2 (offsets 32..47) keeps 8 of them.
+        DataGenerator<ocp_e4m3_mxfp8> cut;
+        ASSERT_NO_THROW(cut.generate({32, 1}, {1, 40}, maf2_1Options(16)));
+        ASSERT_EQ(cut.numScaleBlocks(), 3u);
+        EXPECT_EQ(cut.scaleBlockElementCount(2), 8u);
+        for(index_t s = 0; s < cut.numScaleBlocks(); s++)
+            for(index_t b = 0; b < cut.scaleBlockElementCount(s); b++)
+                EXPECT_LT(cut.dataIndex(s, b), cut.getDataBytes().size());
     }
 
     // The buffer of sizes {6, 6}, strides {1, 7} is 42 = 7 runs of 6, but row 1 starts at offset

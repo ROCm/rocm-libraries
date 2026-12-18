@@ -498,9 +498,15 @@ namespace DGen
             return layout().dataIndex(scale_i, block_i);
         }
 
+        // Elements of scale block scale_i within the returned data (a Maf2_1 block that runs into
+        // the internal padding is cut at the end of getDataBytes()).
         index_t scaleBlockElementCount(index_t scale_i) const
         {
-            return layout().scaleBlockElementCount(scale_i);
+            const index_t count = layout().scaleBlockElementCount(scale_i);
+            const index_t first = layout().dataIndex(scale_i, 0);
+            if(first >= m_returnedArraySize)
+                return 0;
+            return std::min(count, m_returnedArraySize - first);
         }
 
         // The scales getScaleBytes() returns (Maf2_1 padding excluded).
