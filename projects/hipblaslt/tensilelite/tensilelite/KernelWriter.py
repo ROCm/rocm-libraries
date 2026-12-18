@@ -75,6 +75,7 @@ from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, LdsStorageMap, LdsTokenState,
                                             recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
+from .Components.GirFrame import Mode as GirFrameMode
 from .Components.LoopModel.Emit import (
     loopModelDrainIter, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
 from .Components.LoopModel.Program import (
@@ -8788,6 +8789,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                 or dcpThickGateFromTokenPasses(kernel)
                                 or bool(kernel.get("UseLoopModel", False))
                                 or not globalParameters.get("DisableSTWaitCnt", True))
+      # A legacy 3-LDS TDM kernel GirContract.py orders is owned once its contract exists.
+      girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk,
+                                        self.girEdges) \
+        if self.girContractActive() else None
+      girFrameMode = GirFrameMode.OWN if girContract is not None \
+        else GirFrameMode.girFrameMode(kernel)
+      GirFrameMode.warnForcedLoopModel(kernel)
       # Set StinkyTofu module options
       stinky_module_options = {"OptLevel": stinky_opt_level,
                                # rocisa native tree -> logical IR -> ToStinkyAsmPass.
@@ -8806,14 +8814,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                "PrintAfterPass": str(globalParameters.get("StinkyTofuPrintAfterPass") or ""),
                                "DebugPass": str(globalParameters.get("StinkyTofuDebugPass") or ""),
                                "PassOrderSnapshotJson": str(globalParameters.get("StinkyTofuPassOrderSnapshotJson") or ""),
-                               # The legacy ST tensor arm stays disabled under ULM so exactly one
-                               # implementation owns tagged tensorcnt.
+                               # The legacy ST tensor arm stays disabled while GIR owns the kernel
+                               # so exactly one implementation owns tagged tensorcnt. A kernel
+                               # GirContract.py orders keeps it: that contract covers the main loop
+                               # only, and the rest of the kernel keeps its memory tokens.
                                "EnableWaitCntInsertion": enableWaitCntInsertion,
-                               "DisableTensorcntInsertion": bool(kernel.get("UseLoopModel", False)),
+                               "DisableTensorcntInsertion": girFrameMode == GirFrameMode.OWN
+                                                            and girContract is None,
                                # Fences, memory tokens and numeric waits are all StinkyTofu's under
-                               # ULM, derived after scheduling from the frame contract GIR exports.
-                               "EnableGirFramePipeline": bool(kernel.get("UseLoopModel", False)),
-                               "EnableGirFrameWaitCntInsertion": bool(kernel.get("UseLoopModel", False)),
+                               # Own, derived after scheduling from the frame contract GIR exports.
+                               "GirFrameMode": girFrameMode,
+                               "EnableGirFrameWaitCntInsertion": girFrameMode == GirFrameMode.OWN,
                                "RegisterAllocation": self.stinkyTofuRegisterAllocationMode(kernel),
                                # The rest of StinkyTofuRegisterAllocation, in its shortest
                                # spelling; the mode above is the one that holds.
@@ -8915,12 +8926,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if kernel["_HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
-      girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk,
-                                        self.girEdges) \
-        if self.girContractActive() else None
-      if girContract is not None:
-        stinky_module_options["EnableGirFramePipeline"] = True
-        stinky_module_options["EnableGirFrameWaitCntInsertion"] = True
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
       applyStinkyTofuOverrides(stinky_module_options,
                                globalParameters.get("StinkyTofuModuleOptions") or {},
@@ -8945,7 +8950,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                            options=stinky_module_options)
       if girContract is not None:
         stModule.setGirFrameContract(girContract)
-      elif stinky_module_options["EnableGirFramePipeline"]:
+      elif stinky_module_options["GirFrameMode"] != GirFrameMode.OFF and kernel.get("UseLoopModel"):
         attachFrameContract(self, stModule, kernel)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
