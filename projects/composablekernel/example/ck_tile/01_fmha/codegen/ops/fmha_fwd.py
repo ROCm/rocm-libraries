@@ -2264,6 +2264,13 @@ GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT = (
     )
 )
 
+# D128 BF16 scheduled occ=1 M128xN256 hc4 hybrid inline-ASM + TDM multicast: uses 4 wave32 waves
+# (1 wave/SIMD, 1,024 VGPRs across 4 co-located banks, 282 KiB LDS ring + bridge) with strict
+# Exact Online Softmax once per N=256, hc4 K/V multicast (workgroup_mask = 0xF), and Cluster-Aware
+# StreamOrder. Replaces BF16 M256xN128 hc4 over the same validated long-sequence crossover domain
+# (+12.6%..+13.1% vs M256 hc4/develop on 96-CU 128K Causal GQA under matched random inputs).
+GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT
+
 # D192 scheduled M128xN96: 129 KiB LDS fits at occupancy 2 on multi-wave group-mode dense or
 # unrestricted causal launches with >= 4096 average K prefix beyond Q (from 128 query rows).
 # Crossovers measured on gfx1250 256-CU and 96-CU BF16 group prefill (clang 24, 2026-11-29/30).
@@ -2376,6 +2383,14 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             ),
         ),
         (128, 128): (
+            FmhaFwdTileSize(
+                128, 256, 32, 128, 32, 128,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT,
+                F_head_cluster=4,
+            ),
             FmhaFwdTileSize(128, 128, 32, 128, 32, 128, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 1),
             FmhaFwdTileSize(
                 64, 256, 32, 128, 32, 128,
@@ -2770,6 +2785,23 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # M256xN128 serves unmasked Dense and top-left/bottom-right Causal/wide-SWA
                 # (qr_tdm_sched is only emitted with F_sink == "f"); generic-window (mg) traits
                 # cannot match mask_top_left/bottom_right.
+                if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
+                    return False
+                # On BF16, occ=1 M128xN256 hc4 supersedes M256xN128 hc4 across the identical
+                # long-sequence GQA crossover domain; FP16 retains M256xN128 hc4, and both
+                # dtypes retain M256xN128 hc1 for MHA / R%4!=0 / non-cluster devices.
+                if kernel_ctx.tile.F_head_cluster == 4 and problem_ctx.dtype == "bf16":
+                    return False
+
+            if (
+                problem_ctx.hdim == 128
+                and kernel_ctx.tile.F_bm0 == 128
+                and kernel_ctx.tile.F_bn0 == 256
+            ):
+                # Slice 1 M128xN256 occ=1 hc4 hybrid inline-ASM is BF16-only and serves Dense
+                # and top-left/bottom-right Causal/wide-SWA (no unreachable generic-window mg).
+                if problem_ctx.dtype != "bf16":
+                    return False
                 if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
                     return False
 

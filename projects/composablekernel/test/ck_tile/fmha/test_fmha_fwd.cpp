@@ -6106,6 +6106,7 @@ struct M256Hc4TestCase
     int window_size_right;
     bool has_lse;
     bool expect_hc4;
+    bool is_batch_bshd = false;
 };
 
 template <typename TypeConfig>
@@ -6164,6 +6165,14 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
                    static_cast<std::size_t>(d);
         }
         const std::size_t sq = static_cast<std::size_t>(c.seqlen_q[0]);
+        if(c.is_batch_bshd)
+        {
+            return (((static_cast<std::size_t>(b) * sq + static_cast<std::size_t>(s)) *
+                     static_cast<std::size_t>(c.nhead_q)) +
+                    static_cast<std::size_t>(h)) *
+                       kDim +
+                   static_cast<std::size_t>(d);
+        }
         return ((static_cast<std::size_t>(b) * static_cast<std::size_t>(c.nhead_q) +
                  static_cast<std::size_t>(h)) *
                     sq +
@@ -6181,6 +6190,14 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
                    static_cast<std::size_t>(d);
         }
         const std::size_t sk = static_cast<std::size_t>(c.seqlen_k[0]);
+        if(c.is_batch_bshd)
+        {
+            return (((static_cast<std::size_t>(b) * sk + static_cast<std::size_t>(s)) *
+                     static_cast<std::size_t>(c.nhead_k)) +
+                    static_cast<std::size_t>(hk)) *
+                       kDim +
+                   static_cast<std::size_t>(d);
+        }
         return ((static_cast<std::size_t>(b) * static_cast<std::size_t>(c.nhead_k) +
                  static_cast<std::size_t>(hk)) *
                     sk +
@@ -6284,16 +6301,30 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
     }
     else
     {
-        const int sq          = c.seqlen_q[0];
-        const int sk          = c.seqlen_k[0];
-        args.stride_q         = kDim;
-        args.stride_k         = kDim;
-        args.stride_v         = kDim;
-        args.stride_o         = kDim;
-        args.nhead_stride_q   = sq * kDim;
-        args.nhead_stride_k   = sk * kDim;
-        args.nhead_stride_v   = sk * kDim;
-        args.nhead_stride_o   = sq * kDim;
+        const int sq = c.seqlen_q[0];
+        const int sk = c.seqlen_k[0];
+        if(c.is_batch_bshd)
+        {
+            args.stride_q       = c.nhead_q * kDim;
+            args.stride_k       = c.nhead_k * kDim;
+            args.stride_v       = c.nhead_k * kDim;
+            args.stride_o       = c.nhead_q * kDim;
+            args.nhead_stride_q = kDim;
+            args.nhead_stride_k = kDim;
+            args.nhead_stride_v = kDim;
+            args.nhead_stride_o = kDim;
+        }
+        else
+        {
+            args.stride_q       = kDim;
+            args.stride_k       = kDim;
+            args.stride_v       = kDim;
+            args.stride_o       = kDim;
+            args.nhead_stride_q = sq * kDim;
+            args.nhead_stride_k = sk * kDim;
+            args.nhead_stride_v = sk * kDim;
+            args.nhead_stride_o = sq * kDim;
+        }
         args.nhead_stride_lse = sq;
         args.batch_stride_q   = c.nhead_q * sq * kDim;
         args.batch_stride_k   = c.nhead_k * sk * kDim;
@@ -6318,11 +6349,12 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
     ASSERT_EQ(hipGetLastError(), hipSuccess) << c.label;
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess) << c.label;
 
-    EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos)
-        << c.label << ": " << selected_kernel;
     EXPECT_NE(selected_kernel.find("_qr_tdm_sched_"), std::string::npos)
         << c.label << ": " << selected_kernel;
     const bool expect_hc4_effective = c.expect_hc4 && (ck_tile::get_max_cluster_size() >= 4);
+    const bool expect_m128n256 = expect_hc4_effective && std::is_same_v<TypeConfig, FmhaFwdBf16>;
+    EXPECT_NE(selected_kernel.find(expect_m128n256 ? "b128x256" : "b256x128"), std::string::npos)
+        << c.label << ": " << selected_kernel;
     if(expect_hc4_effective)
     {
         EXPECT_NE(selected_kernel.find("_hc4_qr_tdm_sched_"), std::string::npos)
@@ -6353,24 +6385,10 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
         if(sq <= 0)
             continue;
         std::vector<int> rows;
-        const std::array<int, 18> candidates{0,
-                                             63,
-                                             127,
-                                             128,
-                                             255,
-                                             256,
-                                             511,
-                                             sq / 2 - 1,
-                                             sq / 2,
-                                             sq / 2 + 1,
-                                             16383,
-                                             16384,
-                                             16511,
-                                             16512,
-                                             16639,
-                                             16640,
-                                             sq - 256,
-                                             sq - 1};
+        const std::array<int, 21> candidates{0,          63,       127,   128,   255,        256,
+                                             384,        399,      400,   511,   sq / 2 - 1, sq / 2,
+                                             sq / 2 + 1, 16383,    16384, 16511, 16512,      16639,
+                                             16640,      sq - 256, sq - 1};
         for(int r : candidates)
             if(0 <= r && r < sq && std::find(rows.begin(), rows.end(), r) == rows.end())
                 rows.push_back(r);
@@ -6591,6 +6609,35 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
              16384,
              0,
              false,
+             true},
+            // Batch-mode BSHD unaligned Sq (32834 % 128 == 66) Causal Top-Left with LSE ->
+            // exercises tensor_store_from_lds partial-row OOB clipping and BSHD stride on
+            // M128xN256.
+            {"BatchCausalBshdUnalignedQR8Lse",
+             false,
+             8,
+             1,
+             {32834},
+             {32834},
+             mask_enum::mask_top_left,
+             -1,
+             0,
+             true,
+             true,
+             true},
+            // Group-mode ragged bottom-right causal where seq 1 has Sq=500 > Sk=100: exercises
+            // empty-KV cluster-barrier early exit (rows 0..383) and mixed empty+valid rows inside
+            // one M128xN256 tile (rows 384..399 empty, 400..499 valid) with LSE.
+            {"GroupCausalRaggedEmptyKvR4Lse",
+             true,
+             4,
+             1,
+             {65536, 500},
+             {65536, 100},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
              true},
             // MHA (R=1) and GQA (R=2) must fall back to _hc1 M256 and stay exact.
             {"FallbackMhaR1Swa",

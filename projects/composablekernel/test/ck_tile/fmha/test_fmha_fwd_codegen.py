@@ -1767,6 +1767,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 hdim=128,
                 pipeline="qr_tdm_sched",
                 bm0=128,
+                bn0=128,
                 mask="s_no",
                 lse="f",
                 sink="f",
@@ -2379,9 +2380,17 @@ class TestGfx125V128Codegen(unittest.TestCase):
         )
         self.assertEqual({k.F_hdim for k in kernels}, selected_dims)
         m64 = _check_sched_m64_twins(self, kernels)
+        m128n256 = [
+            k for k in kernels if k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 256
+        ]
         m256 = [k for k in kernels if k.F_tile.F_bm0 == 256]
+        if dtype == "bf16" and 128 in selected_dims:
+            self.assertEqual(len(m128n256), 8 if receipt in (0, 600) else 4)
+            self.assertTrue(all(k.F_tile.F_head_cluster == 4 for k in m128n256))
+        else:
+            self.assertFalse(m128n256)
         self.assertEqual(
-            len(kernels) - len(m64) - len(m256),
+            len(kernels) - len(m64) - len(m128n256) - len(m256),
             sum(
                 (
                     2 * {0: 12, 100: 8, 200: 4, 600: 12}[receipt]
@@ -3089,18 +3098,31 @@ class TestGfx125V128Codegen(unittest.TestCase):
         )
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
         m64 = _check_sched_m64_twins(self, family)
+        m128n256 = [
+            k for k in family if k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 256
+        ]
         m256 = [k for k in family if k.F_tile.F_bm0 == 256]
-        self.assertEqual(len(m256), 16 if receipt in (0, 600) else 8)
+        if dtype == "bf16":
+            self.assertEqual(len(m128n256), 8 if receipt in (0, 600) else 4)
+            self.assertTrue(all(k.F_tile.F_head_cluster == 4 for k in m128n256))
+            self.assertEqual(len(m256), 8 if receipt in (0, 600) else 4)
+            self.assertTrue(all(k.F_tile.F_head_cluster == 1 for k in m256))
+        else:
+            self.assertFalse(m128n256)
+            self.assertEqual(len(m256), 16 if receipt in (0, 600) else 8)
+            self.assertEqual(
+                sum(k.F_tile.F_head_cluster == 4 for k in m256), len(m256) // 2
+            )
         self.assertEqual(
-            sum(k.F_tile.F_head_cluster == 4 for k in m256), len(m256) // 2
+            len(family) - len(m64) - len(m128n256) - len(m256), count
         )
-        self.assertEqual(len(family) - len(m64) - len(m256), count)
         self.assertEqual(len(family), len(kernels))
         self.assertEqual(len({k.filename for k in kernels}), len(kernels))
         for kernel in family:
             self.assertEqual(kernel.F_hdim, 128)
             self.assertIn(
-                kernel.F_tile.F_bn0, (128, 256) if kernel.F_tile.F_bm0 == 64 else (128,)
+                kernel.F_tile.F_bn0,
+                (128, 256) if kernel.F_tile.F_bm0 in (64, 128) else (128,),
             )
             self.assertEqual(kernel.F_tile.F_bn1, 128)
             self.assertEqual(kernel.F_tile.F_bk0max, 128)
@@ -3120,10 +3142,14 @@ class TestGfx125V128Codegen(unittest.TestCase):
             kernels.extend(selected)
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
         m64 = _check_sched_m64_twins(self, family)
+        m128n256 = [
+            k for k in family if k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 256
+        ]
         m256 = [k for k in family if k.F_tile.F_bm0 == 256]
         self.assertTrue(m64)
-        self.assertEqual(len(m256), 32)
-        self.assertEqual(len(family) - len(m64) - len(m256), 56)
+        self.assertEqual(len(m128n256), 8)
+        self.assertEqual(len(m256), 24)
+        self.assertEqual(len(family) - len(m64) - len(m128n256) - len(m256), 56)
         rule = KernelComponentFactoryGfx125.get_rules()[-1]
         for kernel in family:
             with self.subTest(shape=kernel.F_hdim, name=kernel.filename):
@@ -3188,7 +3214,20 @@ class TestGfx125V128Codegen(unittest.TestCase):
 
     def test_family_tile_and_pipeline_compatibility_is_symmetric(self):
         _, kernels = get_fwd_blobs(["gfx1250"], "*d128_bf16*", 100, [128], "simplified")
-        candidate = next(k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched")
+        candidate = next(
+            k
+            for k in kernels
+            if k.F_pipeline.tag == "qr_tdm_sched"
+            and k.F_tile.F_bm0 == 128
+            and k.F_tile.F_bn0 == 128
+        )
+        asm_hc4 = next(
+            k
+            for k in kernels
+            if k.F_pipeline.tag == "qr_tdm_sched"
+            and k.F_tile.F_bm0 == 128
+            and k.F_tile.F_bn0 == 256
+        )
         legacy = next(k for k in kernels if k.F_pipeline.tag == "qr_tdm")
         rule = KernelComponentFactoryGfx125.get_rules()[-1]
         problem = ProblemContext(dtype="bf16", mode="batch", hdim=128, hdim_v=128)
@@ -3197,6 +3236,11 @@ class TestGfx125V128Codegen(unittest.TestCase):
         )
         self.assertTrue(rule(problem, context))
         self.assertTrue(rule(replace(problem, dtype="fp16"), context))
+        asm_ctx = KernelContext(
+            tile=asm_hc4.F_tile, pipeline=asm_hc4.F_pipeline, mask_impl="simplified"
+        )
+        self.assertTrue(rule(problem, asm_ctx))
+        self.assertFalse(rule(replace(problem, dtype="fp16"), asm_ctx))
         self.assertFalse(rule(problem, replace(context, tile=legacy.F_tile)))
         self.assertFalse(rule(problem, replace(context, pipeline=legacy.F_pipeline)))
         for changes in (dict(dtype="fp32"), dict(hdim=192), dict(hdim_v=192)):
@@ -3212,8 +3256,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     for tile in inventory[(hdim, 128)]
                     if factory.is_tile_supported_by_qr_tdm_sched(tile, hdim)
                 ]
-                # D128: M64xN256, M64xN128, M128xN128, M256xN128_hc4, M256xN128; D192: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
-                self.assertEqual(len(tiles), 5)
+                # D128: M64xN256, M64xN128, M128xN256_hc4, M128xN128, M256xN128_hc4, M256xN128;
+                # D192: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
+                self.assertEqual(len(tiles), 6 if hdim == 128 else 5)
                 for tile in tiles:
                     # Runtime selection does not change tile compatibility.
                     self.assertTrue(
@@ -3738,7 +3783,7 @@ int main() {
                 sink="f",
             )
             candidate = dispatch.expected_id(
-                pipeline="qr_tdm_sched", bm0=128, **features
+                pipeline="qr_tdm_sched", bm0=128, bn0=128, **features
             )
             args = dict(hdim_q=128, group=0, mask=mask, lse=lse)
             self.assertEqual(dispatch.run(**args), [candidate])
@@ -5176,7 +5221,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=40960, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5184,7 +5229,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=4 * 16384, max_seqlen_q=16384, seqlen_k=4 * 65536, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         for mask_val in (1, 2):
             self.assertEqual(
@@ -5281,7 +5326,8 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ("qr_tdm_sched", 128, 128),
         )
 
-        # Under -m generic, M256xN128 emits no/mc only (no unreachable mg traits).
+        # Under -m generic, BF16 emits M128xN256 _hc4 (8 kernels: no/mc) and M256xN128 _hc1
+        # (8 kernels: no/mc; no shadowed BF16 M256 _hc4), while FP16 retains M256xN128 _hc4+_hc1.
         gen_pool, gen_kernels = get_fwd_blobs(
             targets=["gfx1250"],
             kernel_filter="fmha_fwd_d128_bf16_*_b256x128*_*",
@@ -5293,15 +5339,55 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             sorted({k.F_pipeline.F_mask for k in gen_kernels}),
             ["causal", "no"],
         )
-        self.assertEqual(len(gen_kernels), 16)
+        self.assertEqual(len(gen_kernels), 8)
         self.assertEqual(
             sorted(k.F_tile.F_head_cluster for k in gen_kernels),
-            [1] * 8 + [4] * 8,
+            [1] * 8,
         )
         self.assertTrue(gen_pool.pool)
 
-        # GQA hc4 TDM multicast dispatch: R % 4 == 0 with max_cluster >= 4 selects _hc4 ahead of
-        # _hc1; MHA (R=1), R=2, or max_cluster < 4 falls back cleanly to _hc1.
+        gen_m128n256_pool, gen_m128n256_kernels = get_fwd_blobs(
+            targets=["gfx1250"],
+            kernel_filter="fmha_fwd_d128_bf16_*_b128x256*_*",
+            receipt=0,
+            optdim_list=[128],
+            mask_impl="generic",
+        )
+        self.assertEqual(
+            sorted({k.F_pipeline.F_mask for k in gen_m128n256_kernels}),
+            ["causal", "no"],
+        )
+        self.assertEqual(len(gen_m128n256_kernels), 8)
+        self.assertEqual(
+            sorted(k.F_tile.F_head_cluster for k in gen_m128n256_kernels),
+            [4] * 8,
+        )
+        self.assertTrue(gen_m128n256_pool.pool)
+
+        _, gen_fp16_m128n256 = get_fwd_blobs(
+            targets=["gfx1250"],
+            kernel_filter="fmha_fwd_d128_fp16_*_b128x256*_*",
+            receipt=0,
+            optdim_list=[128],
+            mask_impl="generic",
+        )
+        self.assertEqual(len(gen_fp16_m128n256), 0)
+
+        _, gen_fp16_m256 = get_fwd_blobs(
+            targets=["gfx1250"],
+            kernel_filter="fmha_fwd_d128_fp16_*_b256x128*_*",
+            receipt=0,
+            optdim_list=[128],
+            mask_impl="generic",
+        )
+        self.assertEqual(
+            sorted(k.F_tile.F_head_cluster for k in gen_fp16_m256),
+            [1] * 8 + [4] * 8,
+        )
+
+        # GQA hc4 TDM multicast dispatch: on BF16, R % 4 == 0 with max_cluster >= 4 selects
+        # M128xN256 _hc4 ahead of M256xN128 _hc1; MHA (R=1), R=2, or max_cluster < 4 falls back
+        # cleanly to M256xN128 _hc1.
         def selected_m256(max_cluster=16, **kwargs):
             selected_id = dispatch.run(
                 device="gfx1250",
@@ -5333,7 +5419,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128, 4),
+            ("qr_tdm_sched", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5347,7 +5433,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_k=32768,
                 mask=0,
             ),
-            ("qr_tdm_sched", 256, 128, 4),
+            ("qr_tdm_sched", 128, 256, 4),
         )
         # MHA (R=1), GQA R=2, and non-cluster devices (max_cluster=1) stay on hc1.
         self.assertEqual(
@@ -5399,9 +5485,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 256, 128, 1),
         )
-        # Rendered _hc4 C++ source must emit make_cluster_kernel with dim3(4, 1, 1),
+        # Rendered M128xN256 _hc4 C++ source must emit make_cluster_kernel with dim3(4, 1, 1),
         # FmhaTdmSchedPolicyFor<..., 4>, and explicit kHeadCluster_ = 4 trait argument.
-        hc4_kernels = [k for k in gen_kernels if k.F_tile.F_head_cluster == 4]
+        hc4_kernels = [k for k in gen_m128n256_kernels if k.F_tile.F_head_cluster == 4]
         hc1_kernels = [k for k in gen_kernels if k.F_tile.F_head_cluster == 1]
         self.assertEqual(len(hc4_kernels), 8)
         hc4_src = hc4_kernels[0].render()
@@ -5414,6 +5500,22 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         hc1_src = hc1_kernels[0].render()
         self.assertNotIn("make_cluster_kernel", hc1_src)
         self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false", hc1_src)
+
+        # Verify the checked-in M128xN256 inline-ASM header matches its Python generator.
+        asm_gen = (
+            _FMHA_EXAMPLE_DIR.parents[2]
+            / "include"
+            / "ck_tile"
+            / "ops"
+            / "fmha"
+            / "detail"
+            / "gen_qr_tdm_m128n256_asm.py"
+        )
+        subprocess.run(
+            [sys.executable, str(asm_gen), "--check", "--quiet"],
+            check=True,
+            timeout=30,
+        )
 
         # Multi-GPU peer-stream dispatch: when the calling thread sits on GPU 0 (256 CUs or gfx942)
         # and s.stream_id_ targets GPU 1 (96 CUs on gfx1250), both GetFmhaFwdCuXccTopology and
@@ -5518,54 +5620,61 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
 
         # End-to-end compile+run verification of generated kernel launcher forwarding `(a, s)` into
         # `{F_kargs_creator}<k_>(a, s)` across both 01_fmha codegen and dispatcher/codegen/fmha.
-        sample_src = next(k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched").render()
+        sample_k = next(k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched")
+        sample_src = sample_k.render()
+        sample_hc = sample_k.F_tile.F_head_cluster
         self.assertIn("fmha_fwd_create_kargs_and_grids<k_>(a, s);", sample_src)
         dispatcher_codegen = (
             _CK_ROOT / "dispatcher" / "codegen" / "fmha" / "codegen.py"
         ).read_text(encoding="utf-8")
         self.assertIn('"fmha_fwd_create_kargs_and_grids"}<k_>(a, s);', dispatcher_codegen)
         launcher_start = sample_src.index("template<>\nfloat fmha_fwd_<")
-        launcher_end = sample_src.index("#endif", launcher_start)
+        launcher_end = sample_src.rindex("#endif")
         rendered_launcher = sample_src[launcher_start:launcher_end]
         if _HOST_CXX:
             with tempfile.TemporaryDirectory() as tmpdir:
                 probe_cpp = Path(tmpdir) / "launcher_stream_probe.cpp"
                 probe_bin = Path(tmpdir) / "launcher_stream_probe"
                 probe_cpp.write_text(
-                    """#include <cassert>
+                    f"""#include <cassert>
 #include <cstdint>
 #include <iostream>
 #include <utility>
+#define CK_TILE_ENABLE_CLUSTER_LAUNCH 1
 using hipStream_t = void*;
-struct dim3 { int x = 1, y = 1, z = 1; };
-namespace ck_tile {
+struct dim3 {{ int x = 1, y = 1, z = 1; dim3() = default; dim3(int x_, int y_, int z_) : x(x_), y(y_), z(z_) {{}} }};
+namespace ck_tile {{
 using index_t = int;
-struct gfx125_t {};
-struct stream_config { hipStream_t stream_id_ = nullptr; int log_level_ = 0; };
-inline void CK_TILE_ERROR(const char*) {}
+struct gfx125_t {{}};
+struct stream_config {{ hipStream_t stream_id_ = nullptr; int log_level_ = 0; }};
+inline void CK_TILE_ERROR(const char*) {{}}
 template <int, typename, typename K, typename G, typename B, typename Kargs>
-auto make_kernel(K, G, B, int, Kargs kargs) { return kargs; }
+auto make_kernel(K, G, B, int, Kargs kargs) {{ return kargs; }}
+template <int, typename, typename K, typename C, typename G, typename B, typename Kargs>
+auto make_cluster_kernel(K, C, G, B, int, Kargs kargs) {{ return kargs; }}
 template <typename Kargs>
-float launch_kernel(const stream_config&, Kargs kargs) { return kargs.saw_peer ? 42.0f : 7.0f; }
-}
-struct fmha_fwd_args { const char** selected_kernel_name = nullptr; };
-struct fmha_pipeline_problem { static constexpr int kBlockPerCu = 1; };
-struct fmha_kernel {
-    struct Kargs { bool saw_peer = false; };
+float launch_kernel(const stream_config&, Kargs kargs) {{ return kargs.saw_peer ? 42.0f : 7.0f; }}
+}}
+struct fmha_fwd_args {{ const char** selected_kernel_name = nullptr; }};
+struct fmha_pipeline_problem {{ static constexpr int kBlockPerCu = 1; }};
+struct fmha_pipeline {{ static constexpr int kHeadCluster = {sample_hc}; }};
+struct fmha_kernel {{
+    struct Kargs {{ bool saw_peer = false; }};
     static constexpr int kBlockPerCu = 1;
-    static dim3 BlockSize() { return {}; }
-    static bool IsSupportedArgument(Kargs, dim3) { return true; }
-    static Kargs MakeKargsImpl(hipStream_t stream = nullptr) {
-        return Kargs{stream == reinterpret_cast<hipStream_t>(std::uintptr_t{0x200})};
-    }
-};
-struct trait {};
+    static constexpr int kHeadCluster = {sample_hc};
+    static dim3 BlockSize() {{ return {{}}; }}
+    static bool IsSupportedArgument(Kargs, dim3) {{ return true; }}
+    static Kargs MakeKargsImpl(hipStream_t stream = nullptr) {{
+        return Kargs{{stream == reinterpret_cast<hipStream_t>(std::uintptr_t{{0x200}})}};
+    }}
+}};
+struct trait {{}};
 template <typename, typename>
 float fmha_fwd_(const ck_tile::stream_config&, fmha_fwd_args);
 template <typename K>
-auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args, const ck_tile::stream_config& s = {}) {
-    return std::pair<typename K::Kargs, dim3>{K::MakeKargsImpl(s.stream_id_), dim3{}};
-}
+auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args, const ck_tile::stream_config& s = {{}}) {{
+    return std::pair<typename K::Kargs, dim3>{{K::MakeKargsImpl(s.stream_id_), dim3{{}}}};
+}}
 """
                     + rendered_launcher
                     + """

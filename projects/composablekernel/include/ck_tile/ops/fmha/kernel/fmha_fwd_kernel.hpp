@@ -148,6 +148,17 @@ static inline constexpr index_t num_kv_lds_slots_v = []() -> index_t {
         return 2;
 }();
 
+template <typename T>
+using has_asm_m128n256_mainloop = decltype(T::kUseAsmM128N256Mainloop);
+
+template <typename T>
+static inline constexpr bool uses_asm_m128n256_mainloop_v = []() {
+    if constexpr(is_detected<has_asm_m128n256_mainloop, T>::value)
+        return static_cast<bool>(T::kUseAsmM128N256Mainloop);
+    else
+        return false;
+}();
+
 // Kernel-path marker fallback: qr_tdm used these paths before opt-in markers
 // were introduced.
 template <typename T>
@@ -304,7 +315,9 @@ struct FmhaFwdKernel
         (FmhaPipeline::GetSmemSize() <= FmhaFwdGroupWgpL2Config::kMaxSmemTwoWgsPerCu) &&
         !(FmhaPipeline::kQKHeaddim == 64 && FmhaPipeline::kN0 == 64);
     static constexpr bool kSupportsM256StreamOrder =
-        kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 256 &&
+        kPipelineName == "qr_tdm_sched" &&
+        ((FmhaPipeline::kM0 == 256 && FmhaPipeline::kN0 == 128) ||
+         (FmhaPipeline::kM0 == 128 && FmhaPipeline::kN0 == 256)) &&
         FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN1 == 128 && !kHasDropout &&
         !kMergeNumHeadGroupsSeqLenQ;
     // Kernels that read Kargs::enable_256cu_wgp_l2 (recording 256-CU / 8-XCC gfx125 launch
@@ -1831,6 +1844,17 @@ struct FmhaFwdKernel
                 if(tile_span_bytes > kAsyncOTileSpanLimitBytes)
                     return false;
             }
+            if constexpr(detail::uses_asm_m128n256_mainloop_v<FmhaPipeline>)
+            {
+                if(kargs.stride_q < 0 || kargs.stride_k < 0 || kargs.stride_v < 0)
+                    return false;
+                if constexpr(kHasMask)
+                {
+                    if(kargs.mask_type == GenericAttentionMaskEnum::MASK_GENERIC ||
+                       kargs.sink_size != 0)
+                        return false;
+                }
+            }
         }
 
         [[maybe_unused]] const auto reject = [](const char* reason) {
@@ -2284,8 +2308,155 @@ struct FmhaFwdKernel
     {
         if constexpr(kIsAvailable)
         {
-            run_(std::move(kargs));
+            if constexpr(detail::uses_asm_m128n256_mainloop_v<FmhaPipeline>)
+            {
+                run_asm_m128n256_(std::move(kargs));
+            }
+            else
+            {
+                run_(std::move(kargs));
+            }
         }
+    }
+
+    CK_TILE_DEVICE void run_asm_m128n256_(Kargs kargs) const
+    {
+        static_assert(!kAllowPersistentDoubleQ && !kMergeNumHeadGroupsSeqLenQ && !kHasDropout &&
+                      !kHasLogitsSoftCap && !kStoreMaxLogits &&
+                      BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+                      QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE);
+        const auto [i_tile_m, i_tile_n, i_nhead, i_batch] = GetTileIndex(kargs);
+        (void)i_tile_n;
+        const index_t i_m0 = i_tile_m * FmhaPipeline::kM0;
+
+        long_index_t batch_offset_q   = 0;
+        long_index_t batch_offset_k   = 0;
+        long_index_t batch_offset_v   = 0;
+        long_index_t batch_offset_lse = 0;
+        long_index_t batch_offset_o   = 0;
+
+        if constexpr(kIsGroupMode)
+        {
+            const long_index_t query_start = kargs.seqstart_q_ptr[i_batch];
+            const long_index_t key_start   = kargs.seqstart_k_ptr[i_batch];
+
+            batch_offset_q   = query_start * kargs.stride_q;
+            batch_offset_k   = key_start * kargs.stride_k;
+            batch_offset_v   = key_start * kargs.stride_v;
+            batch_offset_lse = query_start;
+            batch_offset_o   = query_start * kargs.stride_o;
+
+            if(kargs.seqlen_q_ptr != nullptr)
+            {
+                kargs.seqlen_q = kargs.seqlen_q_ptr[i_batch];
+            }
+            else if(kargs.cu_seqlen_q_ptr != nullptr)
+            {
+                kargs.seqlen_q =
+                    kargs.cu_seqlen_q_ptr[i_batch + 1] - kargs.cu_seqlen_q_ptr[i_batch];
+            }
+            else
+            {
+                kargs.seqlen_q = kargs.seqstart_q_ptr[i_batch + 1] - kargs.seqstart_q_ptr[i_batch];
+            }
+
+            if constexpr(kSkipMinSeqlenQ)
+            {
+                if(kargs.seqlen_q <= kargs.min_seqlen_q)
+                    return;
+            }
+            if(kargs.seqlen_q <= i_m0)
+            {
+                return;
+            }
+
+            if(kargs.seqlen_k_ptr != nullptr)
+            {
+                kargs.seqlen_k = kargs.seqlen_k_ptr[i_batch];
+            }
+            else if(kargs.cu_seqlen_k_ptr != nullptr)
+            {
+                kargs.seqlen_k =
+                    kargs.cu_seqlen_k_ptr[i_batch + 1] - kargs.cu_seqlen_k_ptr[i_batch];
+            }
+            else
+            {
+                kargs.seqlen_k = kargs.seqstart_k_ptr[i_batch + 1] - kargs.seqstart_k_ptr[i_batch];
+            }
+        }
+        else
+        {
+            batch_offset_q = static_cast<long_index_t>(i_batch) * kargs.batch_stride_q;
+            batch_offset_k = static_cast<long_index_t>(i_batch) * kargs.batch_stride_k;
+            batch_offset_v = static_cast<long_index_t>(i_batch) * kargs.batch_stride_v;
+            if constexpr(kStoreLSE)
+            {
+                batch_offset_lse = static_cast<long_index_t>(i_batch) * kargs.batch_stride_lse;
+            }
+            batch_offset_o = static_cast<long_index_t>(i_batch) * kargs.batch_stride_o;
+
+            if(kargs.cu_seqlen_q_ptr != nullptr)
+            {
+                kargs.seqlen_q =
+                    kargs.cu_seqlen_q_ptr[i_batch + 1] - kargs.cu_seqlen_q_ptr[i_batch];
+                if(kargs.seqlen_q <= i_m0)
+                {
+                    return;
+                }
+            }
+            if(kargs.cu_seqlen_k_ptr != nullptr)
+            {
+                kargs.seqlen_k =
+                    kargs.cu_seqlen_k_ptr[i_batch + 1] - kargs.cu_seqlen_k_ptr[i_batch];
+            }
+        }
+
+        const index_t i_nhead_k = i_nhead / kargs.nhead_ratio_qk;
+        const QDataType* q_ptr  = reinterpret_cast<const QDataType*>(kargs.q_ptr) +
+                                 static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_q +
+                                 batch_offset_q;
+        const KDataType* k_ptr = reinterpret_cast<const KDataType*>(kargs.k_ptr) +
+                                 static_cast<long_index_t>(i_nhead_k) * kargs.nhead_stride_k +
+                                 batch_offset_k;
+        const VDataType* v_ptr = reinterpret_cast<const VDataType*>(kargs.v_ptr) +
+                                 static_cast<long_index_t>(i_nhead_k) * kargs.nhead_stride_v +
+                                 batch_offset_v;
+        ODataType* o_ptr = reinterpret_cast<ODataType*>(kargs.o_ptr) +
+                           static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_o +
+                           batch_offset_o;
+        LSEDataType* lse_ptr = nullptr;
+        if constexpr(kStoreLSE)
+        {
+            lse_ptr = reinterpret_cast<LSEDataType*>(kargs.lse_ptr) +
+                      static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_lse +
+                      batch_offset_lse;
+        }
+
+        index_t window_size_left  = -1;
+        index_t window_size_right = -1;
+        auto mask_type            = GenericAttentionMaskEnum::NO_MASK;
+        if constexpr(kHasMask)
+        {
+            window_size_left  = kargs.window_size_left;
+            window_size_right = kargs.window_size_right;
+            mask_type         = kargs.mask_type;
+        }
+        FmhaPipeline::RunAsmM128N256(q_ptr,
+                                     k_ptr,
+                                     v_ptr,
+                                     o_ptr,
+                                     lse_ptr,
+                                     kargs.seqlen_q,
+                                     kargs.seqlen_k,
+                                     i_m0,
+                                     kargs.stride_q,
+                                     kargs.stride_k,
+                                     kargs.stride_v,
+                                     kargs.stride_o,
+                                     kargs.scale_s,
+                                     window_size_left,
+                                     window_size_right,
+                                     mask_type);
     }
 
     CK_TILE_DEVICE void run_(Kargs kargs) const

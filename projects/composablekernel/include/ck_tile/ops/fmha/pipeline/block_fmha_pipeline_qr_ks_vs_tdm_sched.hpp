@@ -13,6 +13,7 @@
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_executor.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_softmax.hpp"
+#include "ck_tile/ops/fmha/detail/block_fmha_pipeline_qr_ks_vs_tdm_sched_m128n256_asm.hpp"
 #include "ck_tile/ops/reduce/block/block_reduce.hpp"
 #include "ck_tile/ops/fmha/block/tdm_page_tracker.hpp"
 
@@ -91,7 +92,8 @@ struct FmhaTdmSchedProblemView<Problem, true>
 // the last page; TdmPageTracker saturates there.
 template <typename Problem_,
           typename Policy_        = FmhaTdmSchedPolicyFor<Problem_>,
-          bool EnableVirtualSink_ = (remove_cvref_t<Policy_>::kNumKvLdsSlots != 3)>
+          bool EnableVirtualSink_ = (remove_cvref_t<Policy_>::kNumKvLdsSlots != 3 &&
+                                     !remove_cvref_t<Policy_>::kUseAsmM128N256Mainloop)>
 struct BlockFmhaPipelineQRKSVSTdmSched
 {
     static constexpr auto I0 = number<0>{};
@@ -137,22 +139,23 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     static constexpr index_t kSubQKHeaddim = BlockFmhaShape::kSubQKHeaddim;
     static constexpr index_t kNWarp        = BlockFmhaShape::Gemm0BlockWarps::at(I1);
 
-    static constexpr bool kIsGroupMode       = Problem::kIsGroupMode;
-    static constexpr bool kPadSeqLenQ        = Problem::kPadSeqLenQ;
-    static constexpr bool kPadSeqLenK        = Problem::kPadSeqLenK;
-    static constexpr bool kPadHeadDimQ       = Problem::kPadHeadDimQ;
-    static constexpr bool kPadHeadDimV       = Problem::kPadHeadDimV;
-    static constexpr bool kHasLogitsSoftCap  = Problem::kHasLogitsSoftCap;
-    static constexpr bool kHasDropout        = ProblemView::kHasDropout;
-    static constexpr auto BiasEnum           = Problem::BiasEnum;
-    static constexpr bool kStoreLSE          = Problem::kStoreLSE;
-    static constexpr bool kHasUnevenSplits   = true;
-    static constexpr bool kHasSink           = Problem::kHasSink;
-    static constexpr bool kEnableVirtualSink = EnableVirtualSink_;
-    static constexpr float kLog2e            = detail::kFmhaTdmLog2e;
-    static constexpr float kInvLog2e         = detail::kFmhaTdmInvLog2e;
-    static constexpr bool kIsPagedKV         = ProblemView::kIsPagedKV;
-    static constexpr index_t kHeadCluster    = Policy::kHeadCluster;
+    static constexpr bool kIsGroupMode            = Problem::kIsGroupMode;
+    static constexpr bool kPadSeqLenQ             = Problem::kPadSeqLenQ;
+    static constexpr bool kPadSeqLenK             = Problem::kPadSeqLenK;
+    static constexpr bool kPadHeadDimQ            = Problem::kPadHeadDimQ;
+    static constexpr bool kPadHeadDimV            = Problem::kPadHeadDimV;
+    static constexpr bool kHasLogitsSoftCap       = Problem::kHasLogitsSoftCap;
+    static constexpr bool kHasDropout             = ProblemView::kHasDropout;
+    static constexpr auto BiasEnum                = Problem::BiasEnum;
+    static constexpr bool kStoreLSE               = Problem::kStoreLSE;
+    static constexpr bool kHasUnevenSplits        = true;
+    static constexpr bool kHasSink                = Problem::kHasSink;
+    static constexpr bool kEnableVirtualSink      = EnableVirtualSink_;
+    static constexpr float kLog2e                 = detail::kFmhaTdmLog2e;
+    static constexpr float kInvLog2e              = detail::kFmhaTdmInvLog2e;
+    static constexpr bool kIsPagedKV              = ProblemView::kIsPagedKV;
+    static constexpr index_t kHeadCluster         = Policy::kHeadCluster;
+    static constexpr bool kUseAsmM128N256Mainloop = Policy::kUseAsmM128N256Mainloop;
 
     static_assert(CK_TILE_FMHA_FWD_FAST_EXP2,
                   "qr_tdm_sched: every softmax site calls exp2, so log2(e) must be folded into "
@@ -2055,6 +2058,308 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             cluster_barrier();
         }
         return output;
+    }
+
+    // Self-contained gfx125 occ=1 M128xN256 hybrid C++ / inline-ASM execution path:
+    // populates the 2 KiB LDS bridge with 2D BF16 TDM descriptors (workgroup_mask = 0xF on K/V
+    // for hc4 multicast, 0 on Q/O), runs the 4-bank 1,024-VGPR exact-softmax inline-ASM mainloop,
+    // stores O directly from LDS via tensor_store_from_lds, writes optional FP32 LSE, synchronizes
+    // the cluster at entry and exit, and reserves 1,024 VGPRs via the unreachable cold block.
+    CK_TILE_DEVICE static void RunAsmM128N256(const QDataType* q_ptr,
+                                              const KDataType* k_ptr,
+                                              const VDataType* v_ptr,
+                                              ODataType* o_ptr,
+                                              LSEDataType* lse_ptr,
+                                              index_t seqlen_q,
+                                              index_t seqlen_k,
+                                              index_t i_m0,
+                                              index_t stride_q,
+                                              index_t stride_k,
+                                              index_t stride_v,
+                                              index_t stride_o,
+                                              float scale_s,
+                                              index_t window_size_left,
+                                              index_t window_size_right,
+                                              GenericAttentionMaskEnum mask_type)
+    {
+        namespace asm_ns = detail::qr_tdm_m128n256_asm;
+        static_assert(kUseAsmM128N256Mainloop,
+                      "RunAsmM128N256 requires BF16 D128 M128xN256 4-wave policy");
+        static_assert(!kIsPagedKV && !kEnableVirtualSink && std::is_same_v<QDataType, bf16_t> &&
+                          std::is_same_v<ODataType, bf16_t>,
+                      "RunAsmM128N256 supports contiguous BF16 attention without virtual sink");
+        static_assert(Policy::GetLdsArenaSize() == asm_ns::kLdsTotalBytes,
+                      "Policy LDS arena must match M128xN256 ASM layout");
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+        alignas(256) __shared__ std::uint8_t smem[asm_ns::kLdsTotalBytes];
+        const std::uint32_t tid    = static_cast<std::uint32_t>(get_thread_id());
+        const std::int32_t q_orig  = static_cast<std::int32_t>(i_m0);
+        const std::int32_t sq      = static_cast<std::int32_t>(seqlen_q);
+        const std::int32_t sk      = static_cast<std::int32_t>(seqlen_k);
+        const std::int32_t q_end   = min(q_orig + 128, sq);
+        const std::int32_t valid_q = max(std::int32_t{0}, q_end - q_orig);
+
+        std::int32_t left_mask_off  = -0x3FFFFFFF;
+        std::int32_t right_mask_off = 0x3FFFFFFF;
+        if constexpr(FmhaMask::IsMasking)
+        {
+            const std::int64_t diag_off =
+                (mask_type == GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT)
+                    ? std::int64_t{0}
+                    : (static_cast<std::int64_t>(sk) - static_cast<std::int64_t>(sq));
+            if(window_size_left >= 0)
+            {
+                const std::int64_t lo = diag_off - static_cast<std::int64_t>(window_size_left);
+                left_mask_off         = static_cast<std::int32_t>(
+                    max(std::int64_t{-0x3FFFFFFF}, min(std::int64_t{0x3FFFFFFF}, lo)));
+            }
+            if(window_size_right >= 0)
+            {
+                const std::int64_t hi = diag_off + static_cast<std::int64_t>(window_size_right);
+                right_mask_off        = static_cast<std::int32_t>(
+                    max(std::int64_t{-0x3FFFFFFF}, min(std::int64_t{0x3FFFFFFF}, hi)));
+            }
+        }
+        else
+        {
+            (void)window_size_left;
+            (void)window_size_right;
+            (void)mask_type;
+        }
+
+        const std::int64_t min_k64 =
+            static_cast<std::int64_t>(q_orig) + static_cast<std::int64_t>(left_mask_off);
+        const std::int64_t max_k64 =
+            static_cast<std::int64_t>(q_end - 1) + static_cast<std::int64_t>(right_mask_off);
+        const std::int32_t min_k = static_cast<std::int32_t>(max(std::int64_t{0}, min_k64));
+        const std::int32_t max_k =
+            static_cast<std::int32_t>(min(static_cast<std::int64_t>(sk) - 1, max_k64));
+
+        const std::uint64_t q_row_stride = static_cast<std::uint64_t>(stride_q);
+        const std::uint64_t k_row_stride = static_cast<std::uint64_t>(stride_k);
+        const std::uint64_t v_row_stride = static_cast<std::uint64_t>(stride_v);
+        const std::uint64_t o_row_stride = static_cast<std::uint64_t>(stride_o);
+
+        const QDataType* q_tile_ptr =
+            q_ptr + static_cast<long_index_t>(q_orig) * static_cast<long_index_t>(stride_q);
+        ODataType* o_tile_ptr =
+            o_ptr + static_cast<long_index_t>(q_orig) * static_cast<long_index_t>(stride_o);
+
+        if(valid_q <= 0 || sk <= 0 || min_k > max_k)
+        {
+            const ODataType zero_val = type_convert<ODataType>(0.0f);
+#pragma nounroll
+            for(std::int32_t r = 0; r < valid_q; ++r)
+            {
+                o_tile_ptr[static_cast<long_index_t>(r) * static_cast<long_index_t>(stride_o) +
+                           static_cast<long_index_t>(tid)] = zero_val;
+            }
+            if constexpr(kStoreLSE)
+            {
+                if(static_cast<std::int32_t>(tid) < valid_q)
+                {
+                    lse_ptr[static_cast<long_index_t>(q_orig) + static_cast<long_index_t>(tid)] =
+                        -numeric<float>::infinity();
+                }
+            }
+            else
+            {
+                (void)lse_ptr;
+            }
+            if constexpr(kHeadCluster > 1)
+            {
+                cluster_barrier();
+            }
+            return;
+        }
+
+        const std::int32_t first_tile = min_k / 256;
+        const std::int32_t last_tile  = max_k / 256;
+        const std::int32_t k_start    = first_tile * 256;
+        const std::int32_t num_tiles  = last_tile - first_tile + 1;
+
+        // Tile t ([k_t, k_t+255]) is fully unmasked for all rows in [q_orig, q_end-1] iff
+        // k_t >= (q_end - 1) + left_mask_off AND k_t + 255 <= min(q_orig + right_mask_off, sk - 1).
+        const std::int64_t req_left_k =
+            static_cast<std::int64_t>(q_end - 1) + static_cast<std::int64_t>(left_mask_off);
+        const std::int64_t req_right_k =
+            min(static_cast<std::int64_t>(q_orig) + static_cast<std::int64_t>(right_mask_off),
+                static_cast<std::int64_t>(sk) - 1);
+        std::int32_t steady_first = first_tile;
+        if(req_left_k > static_cast<std::int64_t>(k_start))
+        {
+            steady_first = static_cast<std::int32_t>((req_left_k + 255) / 256);
+        }
+        std::int32_t steady_last_excl = first_tile;
+        if(req_right_k >= 255)
+        {
+            steady_last_excl = static_cast<std::int32_t>((req_right_k - 255) / 256) + 1;
+        }
+        steady_first     = max(first_tile, min(last_tile + 1, steady_first));
+        steady_last_excl = max(steady_first, min(last_tile + 1, steady_last_excl));
+
+        const std::int32_t num_left_masked = steady_first - first_tile;
+        const std::int32_t num_steady      = steady_last_excl - steady_first;
+
+        const KDataType* k_start_ptr =
+            k_ptr + static_cast<long_index_t>(k_start) * static_cast<long_index_t>(stride_k);
+        const VDataType* v_start_ptr =
+            v_ptr + static_cast<long_index_t>(k_start) * static_cast<long_index_t>(stride_v);
+
+        const std::uint32_t smem_base =
+            static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(smem));
+        const std::uint32_t bridge_addr = smem_base + asm_ns::kLdsBridge;
+        constexpr std::uint16_t kWgMask =
+            (kHeadCluster > 1)
+                ? static_cast<std::uint16_t>((1u << static_cast<std::uint32_t>(kHeadCluster)) - 1u)
+                : std::uint16_t{0u};
+        constexpr std::uint32_t kCsyncMask =
+            (kHeadCluster > 1) ? (FmhaMask::IsMasking ? 0x7u : 0x0u) : 0xFFFFFFFFu;
+#if CK_TILE_FMHA_FWD_FAST_EXP2
+        const float scale_s_log2 = scale_s;
+        const float scale_s_nat  = scale_s * kInvLog2e;
+#else
+        const float scale_s_log2 = scale_s * kLog2e;
+        const float scale_s_nat  = scale_s;
+#endif
+
+        if(tid == 0u)
+        {
+            auto* br = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge);
+            // K base TDM descriptor (pad_interval=5, pad_amount=3 -> stride 136 BF16)
+            asm_ns::write_tdm_2d_bf16(br + 0,
+                                      smem_base + asm_ns::kLdsK0,
+                                      reinterpret_cast<std::uintptr_t>(k_start_ptr),
+                                      128u,
+                                      static_cast<std::uint32_t>(sk - k_start),
+                                      128u,
+                                      128u,
+                                      k_row_stride,
+                                      kWgMask,
+                                      5u,
+                                      3u);
+            // V base TDM descriptor (pad_interval=5, pad_amount=7 -> stride 144 BF16)
+            asm_ns::write_tdm_2d_bf16(br + 16,
+                                      smem_base + asm_ns::kLdsV0,
+                                      reinterpret_cast<std::uintptr_t>(v_start_ptr),
+                                      128u,
+                                      static_cast<std::uint32_t>(sk - k_start),
+                                      128u,
+                                      128u,
+                                      v_row_stride,
+                                      kWgMask,
+                                      5u,
+                                      7u);
+            const std::uint64_t k_step_bytes = 128ull * k_row_stride * sizeof(KDataType);
+            const std::uint64_t v_step_bytes = 128ull * v_row_stride * sizeof(VDataType);
+            br[32]                           = static_cast<std::uint32_t>(k_step_bytes);
+            br[33]                           = static_cast<std::uint32_t>(k_step_bytes >> 32);
+            br[34]                           = static_cast<std::uint32_t>(v_step_bytes);
+            br[35]                           = static_cast<std::uint32_t>(v_step_bytes >> 32);
+            br[36]                           = static_cast<std::uint32_t>(k_start);
+            br[37]                           = static_cast<std::uint32_t>(num_tiles);
+            br[38]                           = static_cast<std::uint32_t>(num_left_masked);
+            br[39]                           = static_cast<std::uint32_t>(num_steady);
+            br[40]                           = static_cast<std::uint32_t>(sk);
+            br[41]                           = static_cast<std::uint32_t>(q_orig);
+            br[42]                           = static_cast<std::uint32_t>(left_mask_off);
+            br[43]                           = static_cast<std::uint32_t>(right_mask_off);
+            br[44]                           = bit_cast<std::uint32_t>(scale_s_log2);
+            br[45]                           = smem_base;
+            br[46]                           = kCsyncMask;
+            br[47]                           = static_cast<std::uint32_t>(sq);
+            // Q TDM descriptor staged in K2 (non-multicast, pad_interval=5, pad_amount=3).
+            asm_ns::write_tdm_2d_bf16(br + 48,
+                                      smem_base + asm_ns::kLdsK2,
+                                      reinterpret_cast<std::uintptr_t>(q_tile_ptr),
+                                      128u,
+                                      static_cast<std::uint32_t>(valid_q),
+                                      128u,
+                                      128u,
+                                      q_row_stride,
+                                      0u,
+                                      5u,
+                                      3u);
+        }
+        __syncthreads();
+
+        if constexpr(kHeadCluster > 1)
+        {
+            cluster_barrier();
+        }
+
+        asm_ns::run_m128n256_asm_mainloop(bridge_addr, tid);
+
+        // Epilogue: single 2D TDM tensor_store_from_lds of [valid_q x 128] BF16 from
+        // smem[0..32767].
+        if(tid == 0u)
+        {
+            auto* br = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge);
+            asm_ns::write_tdm_2d_bf16(br + 48,
+                                      smem_base,
+                                      reinterpret_cast<std::uintptr_t>(o_tile_ptr),
+                                      128u,
+                                      static_cast<std::uint32_t>(valid_q),
+                                      128u,
+                                      128u,
+                                      o_row_stride,
+                                      0u,
+                                      0u,
+                                      0u);
+            using u32x4    = std::uint32_t __attribute__((ext_vector_type(4)));
+            using u32x8    = std::uint32_t __attribute__((ext_vector_type(8)));
+            const u32x4 g0 = {br[48], br[49], br[50], br[51]};
+            const u32x8 g1 = {br[52], br[53], br[54], br[55], br[56], br[57], br[58], br[59]};
+            const u32x4 z4 = {0u, 0u, 0u, 0u};
+            const u32x8 z8 = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+            __builtin_amdgcn_tensor_store_from_lds(g0, g1, z4, z4, z8, 0);
+            s_wait_tensorcnt<0>();
+        }
+        if constexpr(kStoreLSE)
+        {
+            if(static_cast<std::int32_t>(tid) < valid_q)
+            {
+                const float* m_arr = reinterpret_cast<const float*>(smem + asm_ns::kLdsBridge +
+                                                                    asm_ns::kBridgeMlOut);
+                const float* l_arr = m_arr + 128;
+                const float m_val  = m_arr[tid];
+                const float l_val  = l_arr[tid];
+                // Exact match to FinalizeRealTokens: m * (scale_s * kInvLog2e) + log(l).
+                const float lse = (l_val > 0.0f) ? (m_val * scale_s_nat + log(l_val))
+                                                 : -numeric<float>::infinity();
+                lse_ptr[static_cast<long_index_t>(q_orig) + static_cast<long_index_t>(tid)] = lse;
+            }
+        }
+        else
+        {
+            (void)lse_ptr;
+        }
+        if constexpr(kHeadCluster > 1)
+        {
+            __builtin_amdgcn_sched_barrier(0);
+            cluster_barrier();
+        }
+
+        asm_ns::reserve_1024_vgprs_cold(
+            reinterpret_cast<float*>(o_ptr), tid, static_cast<std::uint32_t>(blockIdx.x));
+#else
+        (void)q_ptr;
+        (void)k_ptr;
+        (void)v_ptr;
+        (void)o_ptr;
+        (void)lse_ptr;
+        (void)seqlen_q;
+        (void)seqlen_k;
+        (void)i_m0;
+        (void)stride_q;
+        (void)stride_k;
+        (void)stride_v;
+        (void)stride_o;
+        (void)scale_s;
+        (void)window_size_left;
+        (void)window_size_right;
+        (void)mask_type;
+#endif
     }
 
     // Contiguous K/V.
