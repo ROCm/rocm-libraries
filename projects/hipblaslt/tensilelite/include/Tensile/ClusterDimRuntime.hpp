@@ -5,10 +5,11 @@
 
 // Runtime ClusterDim: one compiled kernel launched with any cluster shape of a supported set.
 //
-// A solution with ClusterDimRuntime != 0 (SizeMapping::clusterDimRuntime) reads its cluster shape
-// from the launch (ttmp6) instead of from its compile-time ClusterDim. The shapes it supports are
-// the set below; SizeMapping::clusterDim keeps the representative of the set, which is also the
-// default launch shape.
+// Authoring uses ClusterDim = [-1, -1], which derivation rewrites to the representative of mode 2
+// (ModeAll) and sets SizeMapping::clusterDimRuntime. A solution with clusterDimRuntime != 0 reads
+// its cluster shape from the launch (ttmp6) instead of from its compile-time ClusterDim. The shapes
+// it supports are the set below; SizeMapping::clusterDim keeps the representative, which is also
+// the default launch shape.
 //
 // The sets mirror CLUSTER_DIM_RUNTIME_SETS in tensilelite/Common/Utilities.py: keep them in sync.
 // Every shape is [Cs, Ck] with both axes powers of two, Cs * Ck <= 16, and 1x1 is never in a set.

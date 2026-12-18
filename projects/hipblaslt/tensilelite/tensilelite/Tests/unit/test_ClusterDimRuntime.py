@@ -1,12 +1,12 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Unit tests for runtime ClusterDim (ClusterDimRuntime): the shape sets, derivation and validation
-of the parameter, and the per-shape GL2 prefetch geometry the generator sizes its slot budget from.
+"""Unit tests for runtime ClusterDim: ClusterDim=[-1, -1] authoring, shape sets, derivation,
+validation, and the per-shape GL2 prefetch geometry the generator sizes its slot budget from.
 No GPU required.
 
-The shape sets are also written out in include/Tensile/ClusterDimRuntime.hpp (tests/ClusterDimRuntime_test.cpp
-pins them there); keep the three in sync.
+The shape sets are also written out in include/Tensile/ClusterDimRuntime.hpp
+(tests/ClusterDimRuntime_test.cpp pins them there); keep the three in sync.
 """
 
 import os
@@ -19,8 +19,10 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 TENSILE_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", ".."))
 sys.path.insert(0, TENSILE_ROOT)
 
-from tensilelite.Common import (CLUSTER_DIM_RUNTIME_SETS, clusterRuntime, clusterRuntimeRepresentative,
-                                clusterRuntimeShapes)
+from tensilelite.Common import (CLUSTER_DIM_RUNTIME_SETS, CLUSTER_DIM_RUNTIME_CANONICAL_MODE,
+                                RUNTIME_CLUSTER_DIM, clusterEnabled, clusterRuntime,
+                                clusterRuntimeRepresentative, clusterRuntimeShapes,
+                                isRuntimeClusterDim)
 from tensilelite.Components.GL2Prefetch import GL2PrefetchLoad
 from tensilelite.SolutionStructs.Solution import _validateClusterDimRuntime, deriveClusterDimRuntime
 
@@ -31,6 +33,7 @@ def test_shape_sets():
     assert set(CLUSTER_DIM_RUNTIME_SETS[1]) == THIN
     assert set(CLUSTER_DIM_RUNTIME_SETS[2]) == THIN | {(2, 2), (2, 4), (4, 2), (4, 4)}
     assert set(CLUSTER_DIM_RUNTIME_SETS[3]) == {(1, 2), (2, 1)}
+    assert CLUSTER_DIM_RUNTIME_CANONICAL_MODE == 2
     for shapes in CLUSTER_DIM_RUNTIME_SETS.values():
         for cs, ck in shapes:
             assert (cs, ck) != (1, 1)
@@ -44,12 +47,33 @@ def test_representative_is_largest_ck_then_cs():
     assert clusterRuntimeRepresentative(3) == [1, 2]
 
 
+def test_clusterEnabled_treats_sentinel_as_cluster():
+    # Product of [-1, -1] is 1; without the sentinel check it would look like [1, 1].
+    assert not clusterEnabled([1, 1])
+    assert clusterEnabled([2, 2])
+    assert clusterEnabled(RUNTIME_CLUSTER_DIM)
+    assert isRuntimeClusterDim(RUNTIME_CLUSTER_DIM)
+    assert not isRuntimeClusterDim([1, 1])
+
+
 def test_clusterRuntime_accessors():
     assert not clusterRuntime({})
     assert not clusterRuntime({"ClusterDimRuntime": 0})
     assert clusterRuntime({"ClusterDimRuntime": 2})
+    # Pre-derivation: the sentinel alone marks runtime CD.
+    assert clusterRuntime({"ClusterDim": RUNTIME_CLUSTER_DIM})
     assert clusterRuntimeShapes({}) == ()
     assert clusterRuntimeShapes({"ClusterDimRuntime": 3}) == ((1, 2), (2, 1))
+
+
+def test_derive_from_sentinel_selects_canonical_mode():
+    out = deriveClusterDimRuntime({"ClusterDim": RUNTIME_CLUSTER_DIM})
+    assert out["ClusterDimRuntime"] == CLUSTER_DIM_RUNTIME_CANONICAL_MODE
+    assert out["ClusterDim"] == clusterRuntimeRepresentative(CLUSTER_DIM_RUNTIME_CANONICAL_MODE)
+    # Input is not mutated.
+    cfg = {"ClusterDim": list(RUNTIME_CLUSTER_DIM)}
+    deriveClusterDimRuntime(cfg)
+    assert cfg["ClusterDim"] == RUNTIME_CLUSTER_DIM
 
 
 def test_derive_sets_the_representative():

@@ -613,6 +613,7 @@ defaultBenchmarkCommonParameters = [
     {"PrefetchGlobalRead": [1]},
     {"PrefetchLocalRead": [1]},
     {"PrefetchGL2": [0]},
+    # Derived: forced to 1 with runtime ClusterDim + PrefetchGL2, else 0. Not an authoring knob.
     {"PrefetchGL2PadGuard": [0]},
     {"PrefetchGL2Inc64Bit": [False]},
     {"PrefetchGL2SAddr": [False]},
@@ -788,11 +789,13 @@ defaultBenchmarkCommonParameters = [
     # 0 leaves the colouring Tensile emitted.
     {"StinkyTofuRegisterAllocation": [0]},
     # ClusterDim — workgroup cluster dimensions [x, y] for clustered kernel launch.
-    # [1, 1] disables clustering. Non-[1, 1] enables Multicast so workgroups within
-    # a cluster can share data loaded via TDM-multicast, reducing redundant global reads.
+    # [1, 1] disables clustering. A positive [Cs, Ck] is a compile-time cluster shape.
+    # [-1, -1] enables runtime ClusterDim (mode-2 shape set; ClusterDimRuntime derived).
+    # Non-[1, 1] enables Multicast so workgroups within a cluster can share data loaded
+    # via TDM-multicast, reducing redundant global reads.
     {"ClusterDim": [[1, 1]]},
-    # ClusterDimRuntime — 0: ClusterDim is compile-time. 1, 2, 3: ClusterDim is chosen per launch
-    # from a supported set (ValidParameters.py). ClusterDim is then derived and must be left at [1, 1].
+    # Derived from ClusterDim=[-1, -1] (canonical mode 2). Prefer authoring the sentinel.
+    # 0: compile-time ClusterDim. 1/2/3: per-launch shape from a supported set.
     {"ClusterDimRuntime": [0]},
     # ClusterAIDMapping — permute cluster ids so each AID (and its GL2) gets a contiguous
     # half of the cluster grid. -1 disables;

@@ -4,10 +4,11 @@
 """The workgroup-cluster shape [Cs, Ck] as code-generation operands.
 
 A kernel normally bakes its ClusterDim into immediates (shift amounts, masks, constants). A
-runtime-ClusterDim kernel (ClusterDimRuntime != 0, see Common/Utilities.py) is one binary launched with
-any shape of a supported set, so those operands come from the launch instead: the hardware reports the
-cluster's extent in ttmp6, nwg_x - 1 in bits [15:12] (= Cs - 1) and nwg_y - 1 in bits [19:16] (= Ck - 1).
-Every supported shape is a power of two, so each log2 is one ``s_ff1``.
+runtime-ClusterDim kernel (ClusterDim authored as [-1, -1], ClusterDimRuntime != 0 after derivation;
+see Common/Utilities.py) is one binary launched with any shape of a supported set, so those operands
+come from the launch instead: the hardware reports the cluster's extent in ttmp6, nwg_x - 1 in bits
+[15:12] (= Cs - 1) and nwg_y - 1 in bits [19:16] (= Ck - 1). Every supported shape is a power of two,
+so each log2 is one ``s_ff1``.
 
 ``ClusterShape.operands`` hands a generator the same set of operands either way:
  - compile-time: the immediates the generator always used (python ints; ``h`` formats one as hex)

@@ -133,7 +133,8 @@ for i in validMacroTileSides:
 
 maxWGsInCluster = 16
 # 2D [x, y] only — z is always 1 (hardcoded in HipSolutionAdapter); C++ uses dim3 for HIP API compat.
-validClusterDimensions = []
+# [-1, -1] enables runtime ClusterDim (one binary, shape chosen per launch); see Utilities.py.
+validClusterDimensions = [[-1, -1]]
 for i in range(1, maxWGsInCluster + 1):
   for j in range(1, maxWGsInCluster + 1):
     if i * j <= maxWGsInCluster:
@@ -342,11 +343,12 @@ validParameters = { # we need to make sure this matches develop
     # chunks and the clamp stops it PGR + depth iterations before the end, so a deeper setting
     # leaves more of a short K unprefetched.
     "PrefetchGL2": [0, 1, 2, 3, 4],
-    # Runtime ClusterDim only (ClusterDimRuntime != 0): how the prefetch slots a launch's shape does not
-    # need are handled. The kernel emits the most slots any shape of the set needs (the budget).
+    # Runtime ClusterDim only: how prefetch slots a launch's shape does not need are handled.
+    # The kernel emits the most slots any shape of the set needs (the budget).
     # 0: the extra slots prefetch the last chunk again (redundant, never wrong)
     # 1: the extra slots are masked off through EXEC from a per-tensor slot count in an SGPR
-    # Forced to 0 without ClusterDimRuntime or PrefetchGL2.
+    # Forced to 0 without runtime ClusterDim or PrefetchGL2; forced to 1 with both (authoring
+    # does not select this — ClusterDim=[-1, -1] + PrefetchGL2 embeds PadGuard=1).
     "PrefetchGL2PadGuard": [0, 1],
     # Width of the PrefetchGL2 address increment sgpr (GL2PrefetchInc{A,B,...}).
     # False: 32-bit (1 sgpr). True: 64-bit (2 sgprs), for when the per-iteration
@@ -1496,15 +1498,18 @@ validParameters = { # we need to make sure this matches develop
     # cluster runs on a separate WGP.
     # DataParallel and StreamK/StaticGrid derive spatial clustering on either axis.
     # StreamK supports linear/tree fixup and requires PrefetchAcrossPersistent=0.
+    # ClusterDim [Cs, Ck]. [1, 1] disables clustering. [-1, -1] enables runtime ClusterDim
+    # (one binary; launch shape from ttmp6 / host request; see ClusterDimRuntime).
     "ClusterDim": validClusterDimensions,
-    # Runtime ClusterDim: one compiled kernel launched with a cluster shape chosen per launch.
-    # 0: ClusterDim is a compile-time constant. Otherwise ClusterDim is derived (the set's
-    # representative, see clusterRuntimeRepresentative) and the kernel reads the real shape from
-    # the hardware (ttmp6). The supported set S (Common/Utilities.py CLUSTER_DIM_RUNTIME_SETS):
+    # Internal / derived: set from ClusterDim=[-1, -1] (canonical mode 2). Prefer authoring
+    # ClusterDim=[-1, -1] rather than setting this directly.
+    # 0: ClusterDim is a compile-time constant. Otherwise ClusterDim is the set's representative
+    # and the kernel reads the real shape from the hardware (ttmp6). Sets S
+    # (Common/Utilities.py CLUSTER_DIM_RUNTIME_SETS):
     # 1: thin shapes 1x2, 1x4, 1x8, 2x1, 4x1, 8x1
-    # 2: thin shapes plus 2x2, 2x4, 4x2, 4x4
+    # 2: thin shapes plus 2x2, 2x4, 4x2, 4x4  ← ClusterDim=[-1, -1]
     # 3: 1x2 and 2x1
-    # PrefetchGL2 slots are sized for the worst shape in S (section 8 of bench/cluster_dim/CLUSTER_DIM_PGL_STUDY.md).
+    # PrefetchGL2 slots are sized for the worst shape in S.
     "ClusterDimRuntime": [0, 1, 2, 3],
     # Remap clusters onto the two AIDs (4 XCCs and one GL2 each) so that each GL2 reads
     # one operand once and only the other operand is duplicated across GL2s.

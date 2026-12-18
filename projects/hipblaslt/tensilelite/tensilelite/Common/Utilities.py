@@ -649,14 +649,34 @@ def isRhel8() -> bool:
 # Math
 ########################################
 
+# Runtime ClusterDim sentinel: author configs set ClusterDim to this to enable one binary
+# that is launched with any shape of CLUSTER_DIM_RUNTIME_SETS[CLUSTER_DIM_RUNTIME_CANONICAL_MODE].
+# deriveClusterDimRuntime rewrites it to the set's representative and sets ClusterDimRuntime.
+RUNTIME_CLUSTER_DIM = [-1, -1]
+# Shape set selected by ClusterDim=[-1, -1] (mode 2: thin + 2D). Modes 1 and 3 remain for
+# internal / legacy ClusterDimRuntime values; authoring uses the sentinel only.
+CLUSTER_DIM_RUNTIME_CANONICAL_MODE = 2
+
+def isRuntimeClusterDim(clusterDim):
+    """True when ``clusterDim`` is the authoring sentinel [-1, -1]."""
+    return list(clusterDim) == RUNTIME_CLUSTER_DIM
+
 def clusterEnabled(clusterDim):
-    """True when a workgroup cluster is requested (ClusterDim [x, y] is not [1, 1])."""
+    """True when a workgroup cluster is requested.
+
+    [1, 1] disables clustering. [-1, -1] enables runtime ClusterDim (product is 1, so the
+    x*y != 1 test alone would mis-classify it like [1, 1]).
+    """
+    if isRuntimeClusterDim(clusterDim):
+        return True
     return (clusterDim[0] * clusterDim[1]) != 1
 
 # Runtime ClusterDim (one compiled kernel, cluster shape chosen per launch).
 # ClusterDimRuntime selects the set S of [Cs, Ck] shapes the kernel supports; 0 means
 # ClusterDim is a compile-time constant. Every shape is a power of two with Cs*Ck <= 16
 # and 1x1 is never in S (a runtime-CD kernel is always launched as a cluster).
+# Authoring: set ClusterDim to RUNTIME_CLUSTER_DIM ([-1, -1]); derivation fills
+# ClusterDimRuntime = CLUSTER_DIM_RUNTIME_CANONICAL_MODE and ClusterDim = the representative.
 CLUSTER_DIM_RUNTIME_SETS = {
     1: ((1, 2), (1, 4), (1, 8), (2, 1), (4, 1), (8, 1)),                                   # thin shapes
     2: ((1, 2), (1, 4), (1, 8), (2, 1), (4, 1), (8, 1), (2, 2), (2, 4), (4, 2), (4, 4)),   # thin + 2D
@@ -666,9 +686,12 @@ CLUSTER_DIM_RUNTIME_SETS = {
 def clusterRuntime(d):
     """True when ClusterDim is a per-launch runtime parameter (ClusterDimRuntime != 0).
 
-    ``d`` may be a kernel or a solution ``state`` dict.
+    ``d`` may be a kernel or a solution ``state`` dict. Before derivation, also true when
+    ClusterDim is still the [-1, -1] sentinel.
     """
-    return bool(d.get("ClusterDimRuntime", 0))
+    if bool(d.get("ClusterDimRuntime", 0)):
+        return True
+    return isRuntimeClusterDim(d.get("ClusterDim", [1, 1]))
 
 def clusterRuntimeShapes(d):
     """The supported [Cs, Ck] shapes S as a tuple, or () when ClusterDim is compile-time."""
