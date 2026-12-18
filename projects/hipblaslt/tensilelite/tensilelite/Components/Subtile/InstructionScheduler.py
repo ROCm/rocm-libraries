@@ -2037,24 +2037,15 @@ def _scheduleHalfDisjointHalf(
     return scheduled
 
 
-def _interleaveReadsAndLoads(pathInsts):
-    """Interleave a split slot's ds_reads with its early buffer_loads
-    (LogicalScheduler._markIssueEarly).
-
-    The section runs from the first ds_read to the next waitcnt.  Each load
-    with the setup before it forms a unit; the units are spread evenly over
-    the reads and both keep their own order, so wait counts hold.  What
-    follows the last load stays at the end.  Returns None if the section has
-    fewer than two units or a ds_read inside one, whose order against the
-    other reads the spreading would not keep.
-    """
-    insts = [inst for _, inst in pathInsts]
-    start = next((i for i, x in enumerate(insts) if _isDsRead(x)), None)
-    if start is None:
-        return None
-    end = next((i for i in range(start, len(insts)) if _isWaitCnt(insts[i])), len(insts))
+def _spreadUnitsOverReads(items):
+    """Spread a section's buffer_loads, each with the setup before it, evenly
+    over its ds_reads.  Reads and loads each keep their own order, so wait
+    counts hold; what follows the last load stays at the end.  Returns None
+    if the section has fewer than two loads, no reads, or a ds_read inside a
+    load's setup, whose order against the other reads the spreading would
+    not keep."""
     reads, units, unit = [], [], []
-    for item in pathInsts[start:end]:
+    for item in items:
         if _isDsRead(item[1]) and not unit:
             reads.append(item)
             continue
@@ -2064,14 +2055,50 @@ def _interleaveReadsAndLoads(pathInsts):
                 return None
             units.append(unit)
             unit = []
-    if len(units) < 2:
+    if len(units) < 2 or not reads:
         return None
     # Unit u goes after read floor(u * len(reads) / len(units)).
     after = [[] for _ in reads]
     for u, unitItems in enumerate(units):
         after[u * len(reads) // len(units)].extend(unitItems)
-    section = [item for r, tail in zip(reads, after) for item in [r] + tail]
-    return pathInsts[:start] + section + unit + pathInsts[end:]
+    return [item for r, tail in zip(reads, after) for item in [r] + tail] + unit
+
+
+def _interleaveReadsAndLoads(pathInsts):
+    """Interleave a split or staged slot's ds_reads with its buffer_loads.
+
+    From the slot's first LR to the next waitcnt (the gate in front of its
+    remaining GRs, if any) sit only the slot's LRs and the GRs issued ahead
+    of them (LogicalScheduler._markIssueEarly), which touch disjoint LDS.
+    A staged slot (LogicalScheduler._chainStaged) also opens a later section
+    with a barrier, its ring GRs, then the LRs behind them.  Each such
+    section's loads are spread over its reads (_spreadUnitsOverReads).
+    Returns None if the path has no such section.
+    """
+    insts = [inst for _, inst in pathInsts]
+    start = next((i for i, x in enumerate(insts) if _isDsRead(x)), None)
+    if start is None:
+        return None
+    bounds = [i for i in range(start, len(insts)) if _isWaitCnt(insts[i])] + [len(insts)]
+    result, changed = list(pathInsts[:start]), False
+    sectionStart = start
+    for end in bounds:
+        items = pathInsts[sectionStart:end]
+        body = 0
+        if sectionStart != start:
+            # A later section: its opening wait and barrier stay in front.
+            while body < len(items) and (_isWaitCnt(items[body][1]) or _isBarrier(items[body][1])):
+                body += 1
+            if not any(_isBarrier(inst) for _, inst in items[:body]):
+                body = len(items)
+        spread = _spreadUnitsOverReads(items[body:])
+        if spread is None:
+            result.extend(items)
+        else:
+            result.extend(items[:body] + spread)
+            changed = True
+        sectionStart = end
+    return result if changed else None
 
 
 def extractPathsFromBeforeDeps(emittedModules) -> Tuple[int, List[List[int]], List[List[int]]]:
@@ -2369,8 +2396,9 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
         grs = [emittedModules[mid].source for mid in order if emittedModules[mid].opType == "gr"]
         if not hasWaitGR:
             rules.setupBufLoadSpreading(placer, pathInsts, order)
-        elif reverse and any(gr.issueEarly for gr in grs):
-            # Split ring and cacheline-image slots (LogicalScheduler._markIssueEarly).
+        elif reverse and any(gr.issueEarly or gr.staged for gr in grs):
+            # Split and staged ring and cacheline-image slots
+            # (LogicalScheduler._markIssueEarly, _chainStaged).
             mixed = _interleaveReadsAndLoads(pathInsts[::-1])
             if mixed is not None:
                 pathInsts = mixed[::-1]
