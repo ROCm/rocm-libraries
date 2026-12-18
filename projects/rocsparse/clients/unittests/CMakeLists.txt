@@ -520,10 +520,15 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_coomm_analysis_impl.cpp
   # Added for unit_test_device_lcov_other.cpp: hidden internal routines and
+  unit_test_device_lcov_pass2_level2.cpp
+  unit_test_device_lcov_pass2_level3.cpp
+  unit_test_device_lcov_pass2_conv.cpp
+  unit_test_device_lcov_pass2_other.cpp
   # enum_utils::to_string specializations.
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/auxiliary/dnvec_copy_data/rocsparse_dnvec_copy_data.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/gtsv/rocsparse_gtsv_interleaved_batch.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_preprocess.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_async_inplace.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_async_split.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_sync_split.cpp
