@@ -9,7 +9,6 @@
 #include <signal.h>
 #include <spawn.h>
 #include <sys/prctl.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -18,7 +17,6 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
-#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -199,7 +197,6 @@ using TestNames = std::set<std::string>;
 using TestResults = std::map<std::string, TestResult>;
 
 struct Progress {
-    bool recovery = false;
     const TestNames* expected = nullptr;
     TestNames selected;
     TestResults finished;
@@ -216,8 +213,6 @@ struct Progress {
 
     void event(const std::string& line) {
         switch (line[0]) {
-            case 'X':
-                throw std::runtime_error(line.substr(1));
             case 'F':
                 fail_fast = line[1] == '1';
                 filter = line.substr(2);
@@ -241,18 +236,17 @@ struct Progress {
             case 'A':
                 active_failed = true;
                 break;
-            case 'E':
-                failed |= line[1] == 'F';
-                if (recovery) {
-                    const auto outcome = line[1] == 'F' ? TestResult::Failed
-                                                        : (line[1] == 'S' ? TestResult::Skipped
-                                                                          : TestResult::Passed);
-                    finished.emplace(line.substr(2), outcome);
-                }
+            case 'E': {
+                const auto outcome =
+                    line[1] == 'F' ? TestResult::Failed
+                                   : (line[1] == 'S' ? TestResult::Skipped : TestResult::Passed);
+                failed |= outcome == TestResult::Failed;
+                finished.emplace(line.substr(2), outcome);
                 last = std::move(active);
                 active.clear();
                 ++completed;
                 break;
+            }
         }
     }
 
@@ -264,7 +258,7 @@ struct Progress {
     }
 };
 
-// Keep the read end nonblocking, including after pidfd signals exit. A forked
+// Keep the read end nonblocking, including after the child exits. A forked
 // helper may still hold the write end, so EOF does not indicate child exit.
 bool read_progress(int fd, std::string& pending, Progress* progress, bool& advanced) {
     char buffer[8192];
@@ -277,9 +271,12 @@ bool read_progress(int fd, std::string& pending, Progress* progress, bool& advan
 
     if (!progress) return true;
 
+    // The retained prefix has no newline. Search only the newly read bytes.
+    const size_t previous_size = pending.size();
     pending.append(buffer, size);
     size_t start = 0;
-    for (auto end = pending.find('\n'); end != std::string::npos; end = pending.find('\n', start)) {
+    for (auto end = pending.find('\n', previous_size); end != std::string::npos;
+         end = pending.find('\n', start)) {
         if (start != end) {
             advanced |= pending[start] == 'S' || pending[start] == 'E';
             progress->event(pending.substr(start, end - start));
@@ -333,16 +330,9 @@ pid_t spawn_child(const std::vector<char*>& args, const Pipe& pipe) {
 }
 
 int poll_timeout(Clock::time_point deadline) {
+    // Check child exit at least every 100 ms when neither pipe is readable.
     return static_cast<int>(std::clamp<long long>(
-        std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count(), 0, INT_MAX));
-}
-
-int open_pidfd([[maybe_unused]] pid_t pid) {
-#ifdef SYS_pidfd_open
-    return static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
-#else
-    return -1;
-#endif
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count(), 0, 100));
 }
 
 bool child_exited(pid_t pid) {
@@ -363,28 +353,23 @@ struct ChildResult {
 };
 
 ChildResult run_child(const std::vector<char*>& args, unsigned seconds, int interrupt,
-                      bool recovery = false, const TestNames* expected = nullptr) {
+                      const TestNames* expected = nullptr) {
     Pipe pipe(0);
     if (fcntl(pipe.reader(), F_SETFL, O_NONBLOCK) < 0)
         check(errno, "set progress reader nonblocking");
 
     ChildResult result;
-    result.progress.recovery = recovery;
     result.progress.expected = expected;
     std::string pending;
     const auto limit = std::chrono::seconds(seconds);
     auto deadline = Clock::now() + limit;
     const pid_t pid = spawn_child(args, pipe);
     pipe.close_writer();
-    const int pidfd = open_pidfd(pid);
 
     try {
-        pollfd fds[] = {{pipe.reader(), POLLIN, 0}, {interrupt, POLLIN, 0}, {pidfd, POLLIN, 0}};
+        pollfd fds[] = {{pipe.reader(), POLLIN, 0}, {interrupt, POLLIN, 0}};
         for (;;) {
-            const int timeout = poll_timeout(deadline);
-            // Older headers, kernels and seccomp profiles can lack pidfds.
-            // Observe exit without reaping, so the group ID stays reserved.
-            const int ready = poll(fds, 3, pidfd < 0 ? std::min(timeout, 100) : timeout);
+            const int ready = poll(fds, 2, poll_timeout(deadline));
             if (ready < 0) {
                 if (errno == EINTR) continue;
                 check(errno, "poll test process");
@@ -392,7 +377,8 @@ ChildResult run_child(const std::vector<char*>& args, unsigned seconds, int inte
 
             bool advanced = false;
             auto* progress = result.stop == Stop::Exited ? &result.progress : nullptr;
-            if (fds[2].revents || (pidfd < 0 && child_exited(pid))) {
+            // Keep the process group ID reserved until any surviving helpers are killed.
+            if (child_exited(pid)) {
                 while (read_progress(pipe.reader(), pending, progress, advanced)) {
                 }
                 if (fds[1].revents) result.stop = Stop::Interrupted;
@@ -413,10 +399,7 @@ ChildResult run_child(const std::vector<char*>& args, unsigned seconds, int inte
                 fds[1].fd = -1;
             }
             if (Clock::now() >= deadline) {
-                if (result.stop != Stop::Exited) {
-                    if (pidfd >= 0) close(pidfd);
-                    return result;
-                }
+                if (result.stop != Stop::Exited) return result;
                 result.stop = Stop::Timeout;
                 result.timed_out = true;
                 kill(-pid, SIGKILL);
@@ -433,7 +416,6 @@ ChildResult run_child(const std::vector<char*>& args, unsigned seconds, int inte
         result.progress.completed < result.progress.count)
         kill(-pid, SIGKILL);
     const auto reap_deadline = Clock::now() + 60s;
-    if (pidfd >= 0) close(pidfd);
     for (;;) {
         const pid_t reaped = waitpid(pid, &result.status, WNOHANG);
         if (reaped == pid) {
@@ -600,7 +582,7 @@ int recover(int argc, char** argv, unsigned seconds, unsigned retries) {
     std::string retry_arg = std::string(retries_option) + std::to_string(retries);
     std::vector<char*> args(argv, argv + argc);
     args.push_back(retry_arg.data());
-    auto child = run_child(args, seconds, interrupts.reader(), true);
+    auto child = run_child(args, seconds, interrupts.reader());
 
     const TestNames selected = std::move(child.progress.selected);
     const std::string filter = std::move(child.progress.filter);
@@ -665,7 +647,7 @@ int recover(int argc, char** argv, unsigned seconds, unsigned retries) {
             auto flag_arg = file.argument();
             auto restart_args = args;
             restart_args.push_back(flag_arg.data());
-            child = run_child(restart_args, seconds, interrupts.reader(), true, &remaining);
+            child = run_child(restart_args, seconds, interrupts.reader(), &remaining);
         } catch (const std::exception& error) {
             std::fprintf(stderr, "GTest supervisor: %s\n", error.what());
             process_failure = true;
@@ -740,7 +722,8 @@ void add_listener() {
             unsupported = "a Google Test filter containing a line break";
 
         if (unsupported) {
-            send(std::string("X--hang_retries cannot be used with ") + unsupported);
+            std::fprintf(stderr, "GTest supervisor: --hang_retries cannot be used with %s\n",
+                         unsupported);
             finish(1);
         }
         send(std::string(GTEST_FLAG_GET(fail_fast) ? "F1" : "F0") + filter);
