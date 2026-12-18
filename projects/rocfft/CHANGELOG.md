@@ -46,11 +46,6 @@ Documentation for rocFFT is available at
   one device; otherwise the existing MPI paths remain. Set the
   `ROCFFT_RCCL_DISABLE` environment variable to `1` to force the MPI fallback.
 
-### Removed
-
-* Removed the explicit gfx90c compilation target. gfx90c now uses the generic ``amdgcnspirv``
-  target.
-
 ### Changed
 
 * Multi-device plans are now built as independent per-brick transforms, without any data movement
