@@ -340,6 +340,26 @@ TEST(TestMlpDataAdapter, HiddenLayersAreFollowedBySilu)
         const double z = std::copysign(std::log1p(std::fabs(x)), x);
         EXPECT_NEAR(adapter->score({x}), z * std::tanh(z / 2.0), TOLERANCE) << "x " << x;
     }
+
+    // A large negative finite hidden activation (< -88) saturates silu to 0 instead of leaking
+    // v / exp(88), matching Python's exp(-z) overflow to +inf.
+    const auto veryNegative = loadTiny([](fb::MlpModelT& model) {
+        model.inputs[0]->scale = 1e-30;
+        auto& network = *model.networks[0];
+        auto& first = *network.layers[0];
+        first.weights = {-1e8F};
+        first.biases = {0.0F};
+        auto second = std::make_unique<fb::MlpLayerT>();
+        second->inputs = 1;
+        second->outputs = 1;
+        second->weights = {1.0F};
+        second->biases = {0.0F};
+        network.layers.push_back(std::move(second));
+        model.target_mean = 0.0;
+        model.target_scale = 1.0;
+    });
+    ASSERT_NE(veryNegative, nullptr);
+    EXPECT_EQ(veryNegative->score({1.0}), 0.0);
 }
 
 TEST(TestMlpDataAdapter, LayersWiderThanOneBlockScoreAsAReferenceDoes)
@@ -411,8 +431,9 @@ TEST(TestMlpDataAdapter, AnOverflowingNetworkOutputIsDeclined)
     ASSERT_NE(single, nullptr);
     EXPECT_TRUE(std::isnan(single->score({1.0})));
 
-    // Multi-layer overflow through silu: layer 0 produces +/-inf, layer 1 combines them to NaN
-    // before silu so the NaN-safe clamp is exercised.
+    // Multi-layer overflow through silu: layer 0 produces {+inf, +inf} (silu(+inf) == +inf), and
+    // layer 1 subtracts them to NaN before silu so the NaN-safe clamp is exercised (for UBSan
+    // float-cast-overflow) without depending on silu(-inf).
     const auto multi = loadTiny([](fb::MlpModelT& model) {
         model.inputs[0]->scale = 1e-30;
         model.networks[0]->layers.clear();
@@ -420,13 +441,13 @@ TEST(TestMlpDataAdapter, AnOverflowingNetworkOutputIsDeclined)
         auto layer0 = std::make_unique<fb::MlpLayerT>();
         layer0->inputs = 1;
         layer0->outputs = 2;
-        layer0->weights = {1e30F, -1e30F};
+        layer0->weights = {1e30F, 1e30F};
         layer0->biases = {0.0F, 0.0F};
 
         auto layer1 = std::make_unique<fb::MlpLayerT>();
         layer1->inputs = 2;
         layer1->outputs = 1;
-        layer1->weights = {1.0F, 1.0F};
+        layer1->weights = {1.0F, -1.0F};
         layer1->biases = {0.0F};
 
         auto layer2 = std::make_unique<fb::MlpLayerT>();

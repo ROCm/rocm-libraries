@@ -84,7 +84,7 @@ class MlpEnsemble:
             )
         x = matrix[:, self.input_slots]
         float_max = float(np.finfo(np.float32).max)
-        with np.errstate(invalid="ignore"):
+        with np.errstate(over="ignore", invalid="ignore"):
             t = np.where(np.isnan(x), 0.0, np.copysign(np.log1p(np.abs(x)), x))
             z = (t - self.input_mean) / self.input_scale
             finite = (np.abs(z) <= float_max).all(axis=1)

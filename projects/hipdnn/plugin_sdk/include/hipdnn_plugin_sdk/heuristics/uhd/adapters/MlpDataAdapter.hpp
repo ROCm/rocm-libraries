@@ -571,7 +571,10 @@ inline void MlpDataAdapter::silu(float* x, size_t n)
             p = p * r + 0.5F;
             p = p * r + 1.0F;
             p = p * r + 1.0F;
-            v[j] = v[j] / (1.0F + p * scale[j]);
+            const float out = v[j] / (1.0F + p * scale[j]);
+            // For finite v < -88, exp(-v) overflows float32 so true silu(v) is 0 (matching
+            // Python); keep -inf non-finite so hidden-layer overflow is not swallowed.
+            v[j] = (v[j] < -88.0F && v[j] >= -std::numeric_limits<float>::max()) ? 0.0F : out;
         }
     }
 }
