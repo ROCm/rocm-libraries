@@ -129,7 +129,6 @@ std::optional<DbRecord> PlainTextDb::FindRecordUnsafe(const std::string& key, Re
     if(!VerifySecureFile(filename))
         return {};
 
-
     std::ifstream file(filename, std::ios::binary);
 
     if(!file)
@@ -226,7 +225,7 @@ bool PlainTextDb::FlushUnsafe(const DbRecord& record, const RecordPositions* pos
         std::ostringstream oss(std::ios::binary);
         record.WriteContents(oss);
         const std::string data = oss.str();
-        const int fd = OpenSecureFile(filename, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        const int fd           = OpenSecureFile(filename, O_WRONLY | O_CREAT | O_APPEND, 0600);
         if(fd == -1)
         {
             MIOPEN_LOG_E("File is unwritable: " << filename);
@@ -271,9 +270,8 @@ bool PlainTextDb::FlushUnsafe(const DbRecord& record, const RecordPositions* pos
             return false;
         }
 
-        const auto temp_name =
-            filename.parent_path() /
-            (filename.filename().string() + ".temp." + miopen::unique_path().string());
+        const auto temp_name = filename.parent_path() / (filename.filename().string() + ".temp." +
+                                                         miopen::unique_path().string());
 
         const auto from_size = from.tellg();
         from.seekg(std::ios::beg);
@@ -287,7 +285,7 @@ bool PlainTextDb::FlushUnsafe(const DbRecord& record, const RecordPositions* pos
         from.close();
 
         const std::string data = oss.str();
-        const int fd = OpenSecureFile(temp_name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        const int fd           = OpenSecureFile(temp_name, O_WRONLY | O_CREAT | O_EXCL, 0600);
         if(fd == -1)
         {
             MIOPEN_LOG_E("Temp file is unwritable: " << temp_name);

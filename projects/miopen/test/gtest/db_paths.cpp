@@ -259,8 +259,8 @@ TEST_P(CPU_DbPathWarnings_NONE, NetworkDiagnosticsAndPathSelection)
 #if !MIOPEN_BUILD_DEV
     if(param.network && !param.override_path)
     {
-        const auto fallback_root =
-            miopen::GetUserScopedTempDir("miopen") / (param.cache ? ".cache" : ".config") / "miopen";
+        const auto fallback_root = miopen::GetUserScopedTempDir("miopen") /
+                                   (param.cache ? ".cache" : ".config") / "miopen";
         const auto expected = param.cache ? fallback_root / normal_path.filename() : fallback_root;
         EXPECT_EQ(selected_path, expected);
         if(param.warnings_enabled)

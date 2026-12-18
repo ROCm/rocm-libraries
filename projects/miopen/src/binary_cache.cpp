@@ -81,8 +81,7 @@ static fs::path ComputeUserCachePath()
 #if !MIOPEN_BUILD_DEV
         if(custom.empty())
         {
-            const auto fallback =
-                GetUserScopedTempDir("miopen") / ".cache" / "miopen" / version;
+            const auto fallback = GetUserScopedTempDir("miopen") / ".cache" / "miopen" / version;
             MIOPEN_LOG_NQ_(miopen::LoggingLevel::Warning,
                            "Kernel cache path '"
                                << p.string() << "' is on a network filesystem. "
@@ -103,7 +102,7 @@ static fs::path ComputeUserCachePath()
     }
 
     if(!MIOPEN_DISABLE_USERDB && !EnsureSecureDirectory(p))
-        return {};
+        p.clear();
     return p;
 #else
     return {};
@@ -307,6 +306,6 @@ fs::path SaveBinary(const fs::path& binary_path,
         }
         fs::rename(binary_path, p);
         return p;
-}
+    }
 #endif
 } // namespace miopen

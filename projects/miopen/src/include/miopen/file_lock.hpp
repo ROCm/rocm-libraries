@@ -86,13 +86,13 @@ public:
 #else
     explicit file_lock(const std::string& filename)
     {
-        fd = ::open(filename.c_str(),
-                    O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
-                    S_IRUSR | S_IWUSR);
+        fd = ::open(filename.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if(fd == -1)
             throw std::runtime_error("file_lock: cannot open file: " + filename);
 
-        struct stat st{};
+        struct stat st
+        {
+        };
         if(::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid())
         {
             ::close(fd);

@@ -138,15 +138,15 @@ LgbmForest::LgbmForest(BinReader& reader)
                 return leaf_idx >= 0 &&
                        static_cast<std::size_t>(leaf_idx) < tree.leaf_values.size();
             };
-            node.left              = left[i];
-            node.right             = right[i];
+            node.left  = left[i];
+            node.right = right[i];
             if(!valid_child(node.left) || !valid_child(node.right))
             {
                 valid = false;
                 break;
             }
-            node.default_left      = (flags[i] & kFlagDefaultLeft) != 0;
-            node.missing_type      = (flags[i] >> kFlagMissingTypeShift) & kFlagMissingTypeMask;
+            node.default_left = (flags[i] & kFlagDefaultLeft) != 0;
+            node.missing_type = (flags[i] >> kFlagMissingTypeShift) & kFlagMissingTypeMask;
             if(categorical)
             {
                 if(static_cast<std::size_t>(split_index[i]) + 1 >= tree.cat_offsets.size())

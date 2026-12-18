@@ -27,7 +27,6 @@ struct DummyDbValue
     void Serialize(std::ostream& s) const { s << val; }
 };
 
-
 class CPU_SecureFsDb_NONE : public ::testing::TestWithParam<int>
 {
 protected:
@@ -60,7 +59,9 @@ TEST_P(CPU_SecureFsDb_NONE, UserScopedTempDirAndDirectoryPermissions)
 #ifndef _WIN32
     const auto sub = temp_dir_ / "nested" / "dir";
     ASSERT_TRUE(miopen::EnsureSecureDirectory(sub, true));
-    struct stat st{};
+    struct stat st
+    {
+    };
     ASSERT_EQ(::lstat(sub.c_str(), &st), 0);
     EXPECT_TRUE(S_ISDIR(st.st_mode));
     EXPECT_EQ(st.st_uid, ::geteuid());

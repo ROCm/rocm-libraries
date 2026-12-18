@@ -144,8 +144,7 @@ public:
         if(uncompressed_size < 0 ||
            uncompressed_size > static_cast<int64_t>(kMaxBz2DecompressedSize))
         {
-            MIOPEN_THROW(miopenStatusInternalError,
-                         "Invalid uncompressed_size in kernel database");
+            MIOPEN_THROW(miopenStatusInternalError, "Invalid uncompressed_size in kernel database");
         }
         if(uncompressed_size != 0)
         {

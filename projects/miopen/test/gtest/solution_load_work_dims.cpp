@@ -70,7 +70,8 @@ TEST_P(CPU_SolutionLoadWorkDims_NONE, RejectsOutOfRangeProgramIndex)
         const nlohmann::json j = {
             {"header",
              nlohmann::json{
-                 {"validation", miopen::Solution::SerializationMetadata::Current().validation_number},
+                 {"validation",
+                  miopen::Solution::SerializationMetadata::Current().validation_number},
                  {"version", miopen::Solution::SerializationMetadata::Current().version},
              }},
             {"time", 0.0f},
@@ -99,9 +100,9 @@ TEST_P(CPU_SolutionLoadWorkDims_NONE, RejectsOutOfRangeProgramIndex)
         };
         const auto msgpack   = nlohmann::json::to_msgpack(j);
         miopenSolution_t sol = nullptr;
-        EXPECT_EQ(miopenLoadSolution(
-                      &sol, reinterpret_cast<const char*>(msgpack.data()), msgpack.size()),
-                  miopenStatusInvalidValue);
+        EXPECT_EQ(
+            miopenLoadSolution(&sol, reinterpret_cast<const char*>(msgpack.data()), msgpack.size()),
+            miopenStatusInvalidValue);
         EXPECT_EQ(sol, nullptr);
     }
 }

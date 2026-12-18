@@ -2,11 +2,12 @@
 // SPDX-License-Identifier:  MIT
 
 #include <miopen/secure_fs.hpp>
+#include <miopen/env.hpp>
 #include <miopen/logger.hpp>
 
-#include <cstdlib>
-#include <cstring>
+#include <algorithm>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #ifndef _WIN32
@@ -14,6 +15,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+MIOPEN_DECLARE_ENV_VAR_STR(XDG_RUNTIME_DIR)
 #endif
 
 namespace miopen {
@@ -21,11 +24,13 @@ namespace miopen {
 fs::path GetUserScopedTempDir(std::string_view subdir)
 {
 #ifndef _WIN32
-    const char* xdg = std::getenv("XDG_RUNTIME_DIR");
-    if(xdg != nullptr && xdg[0] != '\0')
+    const auto xdg = env::value(XDG_RUNTIME_DIR);
+    if(!xdg.empty())
     {
-        struct stat st{};
-        if(::lstat(xdg, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() &&
+        struct stat st
+        {
+        };
+        if(::lstat(xdg.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() &&
            (st.st_mode & 0077) == 0)
         {
             return fs::path(xdg) / subdir;
@@ -59,8 +64,7 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
             return true;
         if(base_str == "/")
             return dir_str.size() > 1 && dir_str[0] == '/';
-        return dir_str.size() > base_str.size() &&
-               dir_str.compare(0, base_str.size(), base_str) == 0 &&
+        return dir_str.size() > base_str.size() && dir_str.starts_with(base_str) &&
                dir_str[base_str.size()] == '/';
     };
 
@@ -75,8 +79,8 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
     }
     else
     {
-        const char* xdg = std::getenv("XDG_RUNTIME_DIR");
-        if(xdg != nullptr && xdg[0] != '\0')
+        const auto xdg = env::value(XDG_RUNTIME_DIR);
+        if(!xdg.empty())
         {
             const fs::path xdg_base(xdg);
             if(is_under(xdg_base))
@@ -92,23 +96,30 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
     fs::path cur = clean_dir;
     while(!cur.empty() && cur != cur.root_path())
     {
-        struct stat st{};
+        struct stat st
+        {
+        };
         if(::lstat(cur.c_str(), &st) == 0)
             break;
         if(errno != ENOENT)
         {
-            MIOPEN_LOG_W("Failed to stat directory '" << cur << "': " << std::strerror(errno));
+            const int err = errno;
+            MIOPEN_LOG_W("Failed to stat directory '" << cur << "': "
+                                                      << std::system_category().message(err));
             return false;
         }
         to_create.push_back(cur);
         cur = cur.parent_path();
     }
 
-    for(auto it = to_create.rbegin(); it != to_create.rend(); ++it)
+    std::reverse(to_create.begin(), to_create.end());
+    for(const auto& path : to_create)
     {
-        if(::mkdir(it->c_str(), 0700) != 0 && errno != EEXIST)
+        if(::mkdir(path.c_str(), 0700) != 0 && errno != EEXIST)
         {
-            MIOPEN_LOG_E("Failed to create directory '" << *it << "': " << std::strerror(errno));
+            const int err = errno;
+            MIOPEN_LOG_E("Failed to create directory '" << path << "': "
+                                                        << std::system_category().message(err));
             return false;
         }
     }
@@ -117,13 +128,19 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
         const int fd = ::open(comp.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if(fd < 0)
         {
-            MIOPEN_LOG_E("Failed to open directory '" << comp << "': " << std::strerror(errno));
+            const int err = errno;
+            MIOPEN_LOG_E("Failed to open directory '" << comp << "': "
+                                                      << std::system_category().message(err));
             return false;
         }
-        struct stat st{};
+        struct stat st
+        {
+        };
         if(::fstat(fd, &st) != 0)
         {
-            MIOPEN_LOG_E("Failed to fstat directory '" << comp << "': " << std::strerror(errno));
+            const int err = errno;
+            MIOPEN_LOG_E("Failed to fstat directory '" << comp << "': "
+                                                       << std::system_category().message(err));
             ::close(fd);
             return false;
         }
@@ -143,8 +160,9 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
         {
             if(::fchmod(fd, 0700) != 0)
             {
-                MIOPEN_LOG_E("Failed to fchmod directory '" << comp
-                                                            << "': " << std::strerror(errno));
+                const int err = errno;
+                MIOPEN_LOG_E("Failed to fchmod directory '" << comp << "': "
+                                                            << std::system_category().message(err));
                 ::close(fd);
                 return false;
             }
@@ -161,9 +179,10 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
         {
             to_validate.push_back(p);
         }
-        for(auto it = to_validate.rbegin(); it != to_validate.rend(); ++it)
+        std::reverse(to_validate.begin(), to_validate.end());
+        for(const auto& comp : to_validate)
         {
-            if(!validate_component(*it, true))
+            if(!validate_component(comp, true))
                 return false;
         }
         if(to_validate.empty() && !validate_component(clean_dir, true))
@@ -191,12 +210,16 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
 bool VerifySecureFile(const fs::path& file)
 {
 #ifndef _WIN32
-    struct stat st{};
+    struct stat st
+    {
+    };
     if(::lstat(file.c_str(), &st) != 0)
     {
         if(errno == ENOENT)
             return true;
-        MIOPEN_LOG_W("Failed to lstat file '" << file << "': " << std::strerror(errno));
+        const int err = errno;
+        MIOPEN_LOG_W("Failed to lstat file '" << file << "': "
+                                              << std::system_category().message(err));
         return false;
     }
     if(!S_ISREG(st.st_mode))
