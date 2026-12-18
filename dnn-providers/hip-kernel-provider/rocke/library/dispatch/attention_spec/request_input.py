@@ -1133,7 +1133,7 @@ def load_request(source: str | Path | Mapping[str, Any]) -> RequestDoc:
         if inputs.bias_key_lengths is not None:
             raise SpecError(
                 "inputs.bias_key_lengths",
-                "Form B inputs supports data-generation hints (seed) only",
+                "Form B inputs supports data-generation hints (seed, std) only",
             )
     return RequestDoc(
         schema_version=version,

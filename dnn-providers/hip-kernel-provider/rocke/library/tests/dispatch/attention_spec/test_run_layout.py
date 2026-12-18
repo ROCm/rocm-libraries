@@ -1223,3 +1223,48 @@ class TestBaselineInputs:
     def test_a_missing_block_is_refused(self):
         with pytest.raises(SpecError):
             R.baseline_inputs(self._spec(), "bwd", arch="gfx950")
+
+
+class TestInputStd:
+    """``inputs.std`` sets the standard deviation of named random inputs; it is
+    a data hint, not part of the problem's identity."""
+
+    _BODY = {"schema_version": 1, "dtype": "fp16", "batch": 1, "heads": {"q": 2},
+             "seq_len": {"q": 64, "kv": 64}, "head_dim": 32, "fwd": {}}  # fmt: skip
+
+    def test_named_inputs_take_the_given_std(self):
+        from dispatch.attention_spec.spec import spec_identity
+
+        plain = load_spec(self._BODY)
+        small = load_spec({**self._BODY, "inputs": {"std": {"q": 0.2, "k": 0.2}}})
+        assert spec_identity(plain, "fwd") == spec_identity(small, "fwd")
+        a = R.baseline_inputs(plain, "fwd", arch="gfx950", num_cus=256, seed=1)
+        b = R.baseline_inputs(small, "fwd", arch="gfx950", num_cus=256, seed=1)
+        assert np.std(b.arrays["q"]) == pytest.approx(0.2, rel=0.05)
+        assert np.std(b.arrays["k"]) == pytest.approx(0.2, rel=0.05)
+        # Unnamed inputs keep their default draw.
+        np.testing.assert_array_equal(a.arrays["v"], b.arrays["v"])
+
+    @pytest.mark.parametrize(
+        "std", [{}, {"x": 1.0}, {"q": 0}, {"q": -1.0}, {"q": True}, {"q": "big"}]
+    )
+    def test_bad_std_is_refused(self, std):
+        with pytest.raises(SpecError, match="std"):
+            load_spec({**self._BODY, "inputs": {"std": std}})
+
+    def test_std_round_trips_through_json(self):
+        spec = load_spec({**self._BODY, "inputs": {"std": {"v": 0.3, "q": 2}}})
+        assert spec.to_json()["inputs"] == {"std": {"q": 2.0, "v": 0.3}}
+        assert load_spec(spec.to_json()) == spec
+
+    def test_a_request_document_takes_std(self):
+        import json
+        from pathlib import Path
+
+        from dispatch.attention_spec.inputs import load_input
+
+        path = Path(R.__file__).parent / "examples" / "request_decode_paged.json"
+        doc = json.loads(path.read_text())
+        doc["inputs"] = {"seed": 3, "std": {"q": 0.2}}
+        loaded = load_input(doc)
+        assert dict(loaded.inputs.std) == {"q": 0.2}

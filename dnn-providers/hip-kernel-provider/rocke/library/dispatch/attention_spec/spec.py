@@ -677,20 +677,43 @@ class Expert:
         }
 
 
+# The random inputs whose standard deviation ``inputs.std`` can set.
+INPUT_STD_NAMES = ("q", "k", "v", "do", "sinks")
+
+
 @dataclass(frozen=True)
 class Inputs:
     """Data-generation hints for benchmarks. Never part of the spec's identity.
 
     ``seed`` seeds the random inputs; ``bias_key_lengths`` gives, per batch entry,
-    how many keys a padding bias leaves unmasked.
+    how many keys a padding bias leaves unmasked; ``std`` sets the standard
+    deviation of named random inputs (:data:`INPUT_STD_NAMES`), the rest keeping
+    their defaults. Data-dependent kernels (a lazy softmax rescale skips work
+    while the running maximum barely moves) time differently on other
+    distributions.
     """
 
     seed: int | None = None
     bias_key_lengths: tuple[int, ...] | None = None
+    std: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
         if self.seed is not None:
             _int(self.seed, "seed", 0)
+        if self.std is not None:
+            if not isinstance(self.std, Mapping) or not self.std:
+                raise SpecError("std", f"must be a non-empty object, got {self.std!r}")
+            std = {}
+            for name, value in self.std.items():
+                if name not in INPUT_STD_NAMES:
+                    raise SpecError(
+                        f"std.{name}",
+                        f"not a random input ({', '.join(INPUT_STD_NAMES)})",
+                    )
+                if _number(value, f"std.{name}") <= 0:
+                    raise SpecError(f"std.{name}", f"must be > 0, got {value!r}")
+                std[name] = float(value)
+            _set(self, "std", dict(sorted(std.items())))
         if self.bias_key_lengths is not None:
             _set(
                 self,
@@ -708,6 +731,8 @@ class Inputs:
             out["seed"] = self.seed
         if self.bias_key_lengths is not None:
             out["bias_key_lengths"] = list(self.bias_key_lengths)
+        if self.std is not None:
+            out["std"] = dict(self.std)
         return out
 
 

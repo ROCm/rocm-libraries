@@ -81,7 +81,7 @@ The attention benchmark harness (`rocke-attention-bench`) runs spec lists throug
 | `expert` | `{"algorithm", "spec_id", "tuning_id", "knobs"}`: kernel pins, for benchmarks only | none |
 | `id`, `label` | Free text | none |
 | `labels` | Free-form object (`model`, `variant`, `suite`, `priority`, `requires_arch`, ...) | none |
-| `inputs` | Benchmark data hints: `seed`, `bias_key_lengths` (one per batch entry) | none |
+| `inputs` | Benchmark data hints: `seed`, `bias_key_lengths` (one per batch entry), `std` (per random input `q` / `k` / `v` / `do` / `sinks`: its standard deviation; defaults 1, 0.5, 0.5, 1, 1) | none |
 
 Bias shapes: `full` = `[B, H, Sq, Skv]`, `per_batch` = `[B, 1, Sq, Skv]` (a padding
 bias), `per_head` = `[1, H, Sq, Skv]`, `shared` = `[1, 1, Sq, Skv]`.

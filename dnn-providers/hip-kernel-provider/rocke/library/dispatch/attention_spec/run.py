@@ -677,15 +677,24 @@ def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
         )
 
 
+def _input_std(spec: AttentionSpec | RequestDoc) -> dict[str, float]:
+    """The standard deviation of each random input: :data:`_INPUT_STD`, with the
+    spec's ``inputs.std`` over it."""
+    given = spec.inputs.std if spec.inputs is not None else None
+    return {**_INPUT_STD, **dict(given or {})}
+
+
 def _inputs(
     shapes: LogicalShapes,
     given: Mapping[str, Any],
     dtypes: Mapping[str, str],
     *,
     seed: int,
+    std: Mapping[str, float] = _INPUT_STD,
 ) -> dict[str, np.ndarray]:
     """Logical inputs (``dtypes`` maps name -> storage type), rounded to their
-    storage type: the caller's, else random from ``seed``."""
+    storage type: the caller's, else random from ``seed`` with standard
+    deviation ``std[name]``."""
     rng = np.random.default_rng(seed)
     out = {}
     for name, dtype in dtypes.items():
@@ -697,7 +706,7 @@ def _inputs(
                     f"tensors[{name!r}]: shape {values.shape}, want {shape}"
                 )
         else:
-            values = rng.standard_normal(shape, dtype=np.float32) * _INPUT_STD[name]
+            values = rng.standard_normal(shape, dtype=np.float32) * std[name]
         out[name] = round_to(values, dtype)
     return out
 
@@ -1247,7 +1256,7 @@ def _run_fwd(
     names = {"q": q_type, "k": kv_type, "v": kv_type}
     if _doc_sinks(spec):
         names["sinks"] = q_type
-    logical = _inputs(shapes, given, names, seed=seed)
+    logical = _inputs(shapes, given, names, seed=seed, std=_input_std(spec))
     if _doc_alibi(spec):
         logical["alibi_slopes"] = _slopes(shapes, given)
     bufs = fwd_buffers(abi, spec, shapes, request, logical)
@@ -1397,7 +1406,7 @@ def _run_bwd(
     dtype = _doc_dtype(spec)
     logical = _inputs(
         shapes, have, {"q": dtype, "k": dtype, "v": dtype, "do": dtype},
-        seed=seed + 1,
+        seed=seed + 1, std=_input_std(spec),
     )  # fmt: skip
     if have.get("out") is None or have.get("lse") is None:
         band = (
@@ -1821,13 +1830,13 @@ def baseline_inputs(
         dtypes = {"q": dtype, "k": kv_type, "v": kv_type}
         if _doc_sinks(spec):
             dtypes["sinks"] = dtype
-        arrays = _inputs(shapes, {}, dtypes, seed=seed)
+        arrays = _inputs(shapes, {}, dtypes, seed=seed, std=_input_std(spec))
         if _doc_alibi(spec):
             arrays["alibi_slopes"] = _slopes(shapes, {})
             dtypes["alibi_slopes"] = "fp32"
     else:  # run()'s backward draw: seed + 1, every input in the spec's dtype
         dtypes = {"q": dtype, "k": dtype, "v": dtype, "do": dtype}
-        arrays = _inputs(shapes, {}, dtypes, seed=seed + 1)
+        arrays = _inputs(shapes, {}, dtypes, seed=seed + 1, std=_input_std(spec))
     band = (
         request_reference_band(tailored)
         if isinstance(spec, RequestDoc)

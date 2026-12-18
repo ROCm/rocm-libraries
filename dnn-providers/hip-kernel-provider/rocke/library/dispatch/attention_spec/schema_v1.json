@@ -518,6 +518,34 @@
             "type": "integer",
             "minimum": 0
           }
+        },
+        "std": {
+          "description": "Standard deviation of named random inputs (others keep their defaults).",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "q": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "k": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "v": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "do": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "sinks": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
         }
       }
     },
