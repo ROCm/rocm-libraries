@@ -852,7 +852,8 @@ def require_fp8_kv_scale(name: str, value, label: str) -> float:
 
 # Default-off dense codegen flags omitted from cache keys and tuning defaults
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
-DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key")
+# qk_lookahead is a gfx942 spec field; the others are gfx950's.
+DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key", "qk_lookahead")
 # Opt-in features that leave the cache identity while off, so specs without them keep
 # the identity (cache_key, tuning_id, spec_hash) they had before the feature existed.
 DEFAULT_OFF_DENSE_FEATURES = ("dropout", "dropout_mask")

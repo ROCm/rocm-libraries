@@ -42,8 +42,9 @@ constexpr const char* FWD_OPERATION = "Convolution forward";
 constexpr const char* BWD_DATA_OPERATION = "Convolution backward data";
 constexpr const char* WRW_OPERATION = "Convolution backward weights";
 
-// Backward data declines a dy or dx with more elements than this (the largest 32-bit signed count).
-constexpr int64_t MAX_BWD_DATA_ELEMENTS = std::numeric_limits<int32_t>::max();
+// Forward and backward data decline an input/output tensor with more elements than this
+// (the largest 32-bit signed count).
+constexpr int64_t MAX_CONV_ELEMENTS = std::numeric_limits<int32_t>::max();
 
 struct TensorInfo
 {
@@ -179,6 +180,8 @@ std::vector<int64_t> packedStridesInLayoutOrder(const std::vector<int64_t>& inpu
     return strides;
 }
 
+int64_t saturatingExtent(const char* operation, const char* name, const TensorAttributes& attr);
+
 void checkOutputMatchesFusedDescriptor(const TensorAttributes& input,
                                        const TensorAttributes& convOutput,
                                        const TensorAttributes& output)
@@ -203,7 +206,15 @@ void checkOutputMatchesFusedDescriptor(const TensorAttributes& input,
         decline("Fused convolution input and output must have the same rank");
     }
 
+    // Guard against zero-extent dims whose non-zero product overflows int64_t inside
+    // packedStridesInLayoutOrder (saturatingElementCount treats a zero dim as 0 elements).
+    if(saturatingExtent(FWD_OPERATION, "y", output) == std::numeric_limits<int64_t>::max())
+    {
+        decline("Fused convolution output has dims whose element count reaches the 64-bit limit");
+    }
+
     const auto expected = packedStridesInLayoutOrder(inputDims, inputStrides, outputDims);
+
     for(size_t i = 0; i < outputDims.size(); ++i)
     {
         if(outputStrides[i] != expected[i])
@@ -725,12 +736,12 @@ void checkBackwardTensors(const char* operation,
     });
 }
 
-void checkBwdDataElementCount(const char* name, const TensorAttributes& attr)
+void checkConvElementCount(const char* operation, const char* name, const TensorAttributes& attr)
 {
-    if(saturatingElementCount(BWD_DATA_OPERATION, name, attr) > MAX_BWD_DATA_ELEMENTS)
+    if(saturatingElementCount(operation, name, attr) > MAX_CONV_ELEMENTS)
     {
-        decline(std::string(BWD_DATA_OPERATION) + ": tensor " + name + " has more than "
-                + std::to_string(MAX_BWD_DATA_ELEMENTS) + " elements");
+        decline(std::string(operation) + ": tensor " + name + " has more than "
+                + std::to_string(MAX_CONV_ELEMENTS) + " elements");
     }
 }
 
@@ -916,17 +927,27 @@ void validateConvWrwIoTensors(const TensorAttributes& x,
     checkBackwardTensors(WRW_OPERATION, xInfo, dyInfo, dwInfo, xInfo.dims[1] != dwInfo.dims[1]);
 }
 
+void validateConvFwdSize(const TensorAttributes& x, const TensorAttributes& y)
+{
+    // Size. For tensors of more than 2^31 - 1 elements MIOpen's ConvDirectNaiveConvFwd overflows
+    // signed int32 spatial indexing (thread_length = ho * wo / do * ho * wo) during Find, causing
+    // GPU memory faults that poison the process on CDNA and launch errors on RDNA. Workaround
+    // tracked by ALMIOPEN-3814; remove it when the MIOpen defect ALMIOPEN-3242 is fixed. Only the
+    // dims are read, so this is safe to call before anything that computes strides.
+    checkConvElementCount(FWD_OPERATION, "x", x);
+    checkConvElementCount(FWD_OPERATION, "y", y);
+}
+
 void validateConvBwdDataSize(const TensorAttributes& dy, const TensorAttributes& dx)
 {
     // Size. For tensors of more than 2^31 elements MIOpen offers
     // ConvHipImplicitGemmGroupBwdXdlops, which fails during Find: a launch error and
     // miopenStatusUnknownError on one architecture, an illegal memory access that poisons the
-    // process on another. Backward data only; backward weights and forward are not covered by the
-    // ticket. Workaround tracked by ALMIOPEN-3306; remove it when the MIOpen defect ALMIOPEN-3305
-    // is fixed. Only the dims are read, so this is safe to call before anything that computes
-    // strides.
-    checkBwdDataElementCount("dy", dy);
-    checkBwdDataElementCount("dx", dx);
+    // process on another. Workaround tracked by ALMIOPEN-3306; remove it when the MIOpen defect
+    // ALMIOPEN-3305 is fixed. Only the dims are read, so this is safe to call before anything that
+    // computes strides.
+    checkConvElementCount(BWD_DATA_OPERATION, "dy", dy);
+    checkConvElementCount(BWD_DATA_OPERATION, "dx", dx);
 }
 
 } // namespace miopen_plugin::conv_applicability

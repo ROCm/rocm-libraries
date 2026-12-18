@@ -996,7 +996,8 @@ TEST(TestPackLaunchValues, Gfx942AttentionDenseGridRoundTripsThroughItsValues)
     for(const auto decode : {AttentionDensePersistDecode::QB_MAJOR,
                              AttentionDensePersistDecode::HKV_MAJOR,
                              AttentionDensePersistDecode::BT_HKV_MINOR,
-                             AttentionDensePersistDecode::HQ_MINOR_SWZ})
+                             AttentionDensePersistDecode::HQ_MINOR_SWZ,
+                             AttentionDensePersistDecode::XCD_LOCAL})
     {
         AttentionDenseGrid grid;
         grid.order = AttentionDenseGridOrder::PERSISTENT;
@@ -1034,7 +1035,8 @@ TEST(TestPackLaunchValues, Gfx942AttentionDenseGridRoundTripsThroughItsValues)
 
 // A saved grid the kernel match never admits is refused: an unknown order, a persistent
 // decode without runtime kernargs, a persistent grid without workgroups, persistent values off
-// the persistent grid, hq_minor_swz at Hq % 8 != 0, and a decode past its 2^30 bound.
+// the persistent grid, hq_minor_swz at Hq % 8 != 0, xcd_local at Hq or num_persistent % 8 != 0,
+// and a decode past its 2^30 bound.
 TEST(TestPackLaunchValues, Gfx942AttentionDenseRefusesAGridTheKernelMatchNeverAdmits)
 {
     const auto valid = savedGfx942AttentionDense();
@@ -1073,6 +1075,18 @@ TEST(TestPackLaunchValues, Gfx942AttentionDenseRefusesAGridTheKernelMatchNeverAd
         &readGfx942AttentionDenseLaunchInputs,
         with({{"grid_order", std::string("hq_minor_swz")}, {"num_query_heads", int64_t{12}}}),
         "needs num_query_heads (12) divisible by chiplet_num_xcds");
+    for(const auto& [heads, ctas] :
+        {std::pair{int64_t{12}, int64_t{304}}, std::pair{int64_t{8}, int64_t{300}}})
+    {
+        expectReadRefusal(&readGfx942AttentionDenseLaunchInputs,
+                          with({{"grid_order", persistent},
+                                {"persist_decode", std::string("xcd_local")},
+                                {"num_persistent", ctas},
+                                {"num_query_heads", heads}}),
+                          "xcd_local needs num_query_heads and num_persistent divisible by "
+                          "chiplet_num_xcds 8, got num_query_heads "
+                              + std::to_string(heads) + ", num_persistent " + std::to_string(ctas));
+    }
     expectReadRefusal(&readGfx942AttentionDenseLaunchInputs,
                       with({{"grid_order", persistent},
                             {"persist_decode", std::string("bt_hkv_minor")},

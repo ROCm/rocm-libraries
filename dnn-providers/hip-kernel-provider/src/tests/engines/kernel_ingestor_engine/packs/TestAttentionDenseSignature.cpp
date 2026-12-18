@@ -523,7 +523,8 @@ TEST(TestGfx942AttentionDenseSignature, RefusesAnotherDecodesPairs)
     {
         for(const auto& other : persistentDecodes())
         {
-            if(other != decode)
+            // hq_minor_swz and xcd_local pass the same pairs, so each accepts the other's.
+            if(persistentAbi(other) != persistentAbi(decode))
             {
                 expectRefused(GFX942_ATTENTION_DENSE,
                               persistentAbi(other),

@@ -222,10 +222,12 @@ inline constexpr int64_t OFFSETS_STATS_UID = 17;
 
 /// The FlyDSL SDPA forward engines (their descriptors' names); whichever the backend ranks first
 /// serves a lane case.
-inline constexpr std::array<const char*, 5> FLYDSL_SDPA_ENGINES
+inline constexpr std::array<const char*, 7> FLYDSL_SDPA_ENGINES
     = {"hipkernel:flydsl_sdpa_rdna",
        "hipkernel:flydsl_sdpa_rdna_decode",
        "hipkernel:flydsl_sdpa_aiw",
+       "hipkernel:flydsl_sdpa_gfx1250",
+       "hipkernel:flydsl_sdpa_gfx1250_prefill",
        "hipkernel:flydsl_sdpa_cdna",
        "hipkernel:flydsl_sdpa_cdna_decode"};
 
@@ -237,8 +239,7 @@ inline constexpr std::array<const char*, 5> FLYDSL_SDPA_ENGINES
 
 /// The architectures the FlyDSL SDPA forward engines have objects for, from the descriptors'
 /// content list as CMake expands it (gfx11-generic and gfx12-generic into their member
-/// architectures). Exact names, not prefixes: an architecture FlyDSL ships nothing for, such as
-/// gfx1250, is not on it.
+/// architectures). Exact names, not prefixes.
 inline std::vector<std::string> flydslSdpaArches()
 {
     // Through a pointer: with no FlyDSL content the macro is "", and initializing a string
