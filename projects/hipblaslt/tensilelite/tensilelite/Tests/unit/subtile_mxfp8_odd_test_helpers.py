@@ -2,14 +2,23 @@
 # SPDX-License-Identifier: MIT
 """Solution template and kernel emission shared by the odd MIWaveTile mxfp8 subtile tests (gfx950)."""
 
+import re
 import shutil
 
 import pytest
 
 from tensilelite.SolutionStructs.Solution import Solution
 
+# The two paths of an mxfp8 subtile kernel.  DepthU and PrefetchGlobalRead
+# have no default in this template: every test names the path it pins, so a
+# test cannot move to the other one unnoticed.
+DUAL_PERIOD = dict(depth_u=128, PrefetchGlobalRead=2, PrefetchLocalRead=0)
+SINGLE_PERIOD = dict(depth_u=256, PrefetchGlobalRead=1, PrefetchLocalRead=1)
+# for a test whose assertions hold on both: @BOTH_PATHS and a `path` argument
+BOTH_PATHS = pytest.mark.parametrize("path", [DUAL_PERIOD, SINGLE_PERIOD], ids=["DepthU128", "DepthU256"])
 
-def make_params(gfx950_iim, mi, depth_u, **over):
+
+def make_params(gfx950_iim, mi, depth_u, PrefetchGlobalRead, **over):
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
         matrixInstructionToMIParameters,
@@ -25,7 +34,7 @@ def make_params(gfx950_iim, mi, depth_u, **over):
     params = {
         "ProblemType": problem_type, "ISA": isa, "MatrixInstruction": mi,
         "WorkGroup": [16, 16, 1], "WavefrontSize": 64, "DepthU": depth_u,
-        "KernelLanguage": "Assembly", "PrefetchGlobalRead": 2, "PrefetchLocalRead": 0,
+        "KernelLanguage": "Assembly", "PrefetchGlobalRead": PrefetchGlobalRead, "PrefetchLocalRead": 0,
         "ScheduleIterAlg": 3, "StaggerU": 0, "GlobalSplitU": 1, "InnerUnroll": 1,
         "LdsPadA": -1, "LdsPadB": -1, "LdsBlockSizePerPadA": -1, "LdsBlockSizePerPadB": -1,
         "1LDSBuffer": 0, "VectorWidthA": -1, "VectorWidthB": -1, "StoreVectorWidth": -1,
@@ -42,22 +51,12 @@ def make_params(gfx950_iim, mi, depth_u, **over):
     return params
 
 
-# The path a test takes when it names no DepthU: the single-period one.
-_DEFAULT_PATH = dict(depth_u=256, PrefetchGlobalRead=1, PrefetchLocalRead=1)
-
-
-def solve(gfx950_iim, assembler, mi, depth_u=None, **over):
-    if depth_u is None:
-        over = dict(_DEFAULT_PATH, **over)
-        depth_u = over.pop("depth_u")
-    params = make_params(gfx950_iim, mi, depth_u, **over)
+def solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
+    params = make_params(gfx950_iim, mi, depth_u, PrefetchGlobalRead, **over)
     return Solution(params, False, True, False, assembler, gfx950_iim)
 
 
-def emit(gfx950_iim, assembler, mi, depth_u=None, **over):
-    if depth_u is None:
-        over = dict(_DEFAULT_PATH, **over)
-        depth_u = over.pop("depth_u")
+def emit(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
     from tensilelite.Toolchain.Validators import validateToolchain
     cxx = validateToolchain("amdclang++")
     if not cxx or not shutil.which(cxx):
@@ -69,8 +68,8 @@ def emit(gfx950_iim, assembler, mi, depth_u=None, **over):
     from tensilelite.Common.Types import DebugConfig
     import rocisa
 
-    sol = solve(gfx950_iim, assembler, mi, depth_u=depth_u, **over)
-    assert sol.get("Valid"), f"solution rejected: mi={mi} depth_u={depth_u}"
+    sol = solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over)
+    assert sol.get("Valid"), f"solution rejected: mi={mi} depth_u={depth_u} PrefetchGlobalRead={PrefetchGlobalRead}"
     assert bool(sol.get("_DualPeriodMXFP8")) == (depth_u == 128)
     for kernel in generateKernelObjectsFromSolutions([sol]):
         ri = rocisa.rocIsa.getInstance()
@@ -86,3 +85,35 @@ def emit(gfx950_iim, assembler, mi, depth_u=None, **over):
         assert res.err == 0, f"odd mxfp8 codegen failed (err={res.err}) mi={mi}"
         return res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
     pytest.fail("no kernel object generated")
+
+
+_REGION_RE = re.compile(r"/\* (\w+) start \*/\n(.*?)/\* \1 end \*/", re.S)
+
+
+def loop_regions(src):
+    """{label: text} of the loop regions of an emitted kernel.
+
+    LogicalScheduler._emitLoop brackets every region it emits with the
+    comments "<label> start" and "<label> end"; the assembly text carries no
+    other handle on a region, so this is the one place that knows the form.
+    """
+    return {m.group(1): m.group(2) for m in _REGION_RE.finditer(src)}
+
+
+def loop_region(src, label):
+    """Text of one loop region; fails naming the regions the kernel does have."""
+    regions = loop_regions(src)
+    assert label in regions, (
+        f"no loop region {label} in the emitted kernel: no '/* {label} start */ ... /* {label} end */' "
+        f"comment pair (regions found: {sorted(regions) or 'none'})")
+    return regions[label]
+
+
+def code_lines(text):
+    """Instructions of assembly text, whitespace-normalized: no comments, labels or blank lines."""
+    out = []
+    for line in text.splitlines():
+        line = " ".join(line.split("//")[0].split())
+        if line and not line.startswith("/*") and not line.endswith(":"):
+            out.append(line)
+    return out

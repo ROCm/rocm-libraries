@@ -510,7 +510,13 @@ class StoreState:
                 remain_d0    = remain_d0 // matrixInstBM
                 wtIdex       = remain_d0 % kernel["MIWaveTile"][0]
 
-                coordOffset0  = eIdx0 * (self.kernel["WavefrontSize"] // matrixInstM) * MFMAContinuousOutputs
+                # v_wmma_f64_16x16x4_f64 (MI430): C/D[m,n] = 32*(m%8)+16*(m/8)+n.
+                # Consecutive VGPRs hold consecutive m-rows (stride 1), so the per-eIdx0
+                # step in the M direction is 1, not WavefrontSize//matrixInstM (=2).
+                isWmmaF64 = kw.states.asmCaps.get("HasWMMA_V3_f64", False) and \
+                            kernel["ProblemType"]["DataType"].isDouble()
+                eIdx0Step = 1 if isWmmaF64 else (self.kernel["WavefrontSize"] // matrixInstM) * MFMAContinuousOutputs
+                coordOffset0  = eIdx0 * eIdx0Step
                 coordOffset0 += bIdx0 * matrixInstM
                 # Contiguous wave tiles own a block of rows, so successive
                 # wave tiles step by MIBShape0 (not MIBShape0 * MIWaveGroup[0]).
