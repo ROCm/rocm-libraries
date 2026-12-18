@@ -1,5 +1,5 @@
 {
-  "description": "The id and name of every shipped UED under src/engines/kernel_ingestor_engine/descriptors, keyed by its path below that root, captured before the UEDs gained `operations` (at develop 832f980ffa99; PReLU at develop 534812a81f54). test_shipped_ued_operations.py checks that tagging moved no id or name.",
+  "description": "The id and name of every shipped UED under src/engines/kernel_ingestor_engine/descriptors, keyed by its path below that root, captured before the UEDs gained `operations` (at develop 832f980ffa99; PReLU at develop 534812a81f54; the gfx1250 SDPA engines and the FlyDSL backward decode, direct and selective engines at develop ec3e3ee3041a). test_shipped_ued_operations.py checks that tagging moved no id or name.",
   "engines": {
     "FlyDSL/rmsnorm/flydsl_rmsnorm.ued.json": {
       "id": "1b43b24d-3bfb-506c-b915-8607ec08d614",
@@ -13,9 +13,21 @@
       "id": "348dbc9e-ce31-5d7f-994f-2fd2e49ddb06",
       "name": "hipkernel:flydsl_sdpa_aiw"
     },
+    "FlyDSL/sdpa_bwd_decode/flydsl_sdpa_bwd_decode.ued.json": {
+      "id": "35681313-09f4-50ad-85cf-0aeb0a98f523",
+      "name": "hipkernel:flydsl_sdpa_bwd_decode"
+    },
+    "FlyDSL/sdpa_bwd_direct/flydsl_sdpa_bwd_direct.ued.json": {
+      "id": "56a4bddf-652d-5192-80bd-5958edcc4109",
+      "name": "hipkernel:flydsl_sdpa_bwd_direct"
+    },
     "FlyDSL/sdpa_bwd_merged/flydsl_sdpa_bwd_merged.ued.json": {
       "id": "f7ea7021-d005-538d-8db5-22a9ea6d9cd3",
       "name": "hipkernel:flydsl_sdpa_bwd_merged"
+    },
+    "FlyDSL/sdpa_bwd_selective/flydsl_sdpa_bwd_selective.ued.json": {
+      "id": "988abc5b-7caf-5521-8378-76cf9cc5ed91",
+      "name": "hipkernel:flydsl_sdpa_bwd_selective"
     },
     "FlyDSL/sdpa_bwd_split/flydsl_sdpa_bwd_split.ued.json": {
       "id": "437b907a-6fb7-5ecd-8949-a4aab90c12ea",
@@ -37,6 +49,14 @@
       "id": "8bc0c20d-b060-573c-9875-9a4bf85f3a0b",
       "name": "hipkernel:flydsl_sdpa_dropout_mask"
     },
+    "FlyDSL/sdpa_gfx1250/flydsl_sdpa_gfx1250.ued.json": {
+      "id": "9a774861-27c9-50b1-8a96-773d831ce4aa",
+      "name": "hipkernel:flydsl_sdpa_gfx1250"
+    },
+    "FlyDSL/sdpa_gfx1250_prefill/flydsl_sdpa_gfx1250_prefill.ued.json": {
+      "id": "082c705c-40cb-5522-9c07-87a8e063ae82",
+      "name": "hipkernel:flydsl_sdpa_gfx1250_prefill"
+    },
     "FlyDSL/sdpa_head_pad/flydsl_sdpa_head_pad.ued.json": {
       "id": "f88f5fc8-235c-5cda-b3f4-1dfae8b24d4a",
       "name": "hipkernel:flydsl_sdpa_head_pad"
@@ -48,6 +68,18 @@
     "FlyDSL/sdpa_rdna_decode/flydsl_sdpa_rdna_decode.ued.json": {
       "id": "87d4a0b4-40c8-50a0-af07-cc6e88ecd20d",
       "name": "hipkernel:flydsl_sdpa_rdna_decode"
+    },
+    "HipGfx1250Sdpa/bwd_pitch_copy/gfx1250_bwd_pitch_copy.ued.json": {
+      "id": "45287a85-e1c7-5527-abdd-de421e715522",
+      "name": "hipkernel:gfx1250_bwd_pitch_copy"
+    },
+    "HipGfx1250Sdpa/gfx1250_sdpa_grouped_bwd.ued.json": {
+      "id": "283f0865-6948-510e-a906-bd4a9363a504",
+      "name": "hipkernel:gfx1250_sdpa_grouped_bwd"
+    },
+    "HipGfx1250Sdpa/gfx1250_sdpa_split_kv.ued.json": {
+      "id": "1d187437-511c-58cb-b542-dc97fc000542",
+      "name": "hipkernel:gfx1250_sdpa_split_kv"
     },
     "HipMlops/batchnorm_backward/batchnorm_backward.ued.json": {
       "id": "4ea145fe-0c4f-41ef-bfa3-63503fb030b5",

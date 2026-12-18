@@ -66,19 +66,25 @@ RFC_VOCABULARY = (
 
 #: The tag of each shipped engine, checked against the node type its `graph_match`
 #: anchors on (the families of a fused epilogue are not tagged, RFC 0028 § 2.1).
-#: `BatchnormInference` serves both batchnorm-inference arms. The two FlyDSL helper
-#: engines serve no graph; they are tagged `sdpa` so that only an SDPA graph completes
-#: them (decision D-HELPER).
+#: `BatchnormInference` serves both batchnorm-inference arms. The helper engines serve
+#: no graph; each is tagged with the family it serves, so that only such a graph
+#: completes it: the two FlyDSL helpers `sdpa`, the gfx1250 backward pitch-copy helper
+#: `sdpa_bwd` (decision D-HELPER).
 ENGINE_OPERATIONS = {
     "hipkernel:flydsl_rmsnorm": ["rmsnorm"],
     "hipkernel:flydsl_rmsnorm_bwd": ["rmsnorm_bwd"],
     "hipkernel:flydsl_sdpa_aiw": ["sdpa"],
+    "hipkernel:flydsl_sdpa_bwd_decode": ["sdpa_bwd"],
+    "hipkernel:flydsl_sdpa_bwd_direct": ["sdpa_bwd"],
     "hipkernel:flydsl_sdpa_bwd_merged": ["sdpa_bwd"],
+    "hipkernel:flydsl_sdpa_bwd_selective": ["sdpa_bwd"],
     "hipkernel:flydsl_sdpa_bwd_split": ["sdpa_bwd"],
     "hipkernel:flydsl_sdpa_cdna": ["sdpa"],
     "hipkernel:flydsl_sdpa_cdna_decode": ["sdpa"],
     "hipkernel:flydsl_sdpa_cdna_dualwave": ["sdpa"],
     "hipkernel:flydsl_sdpa_dropout_mask": ["sdpa"],
+    "hipkernel:flydsl_sdpa_gfx1250": ["sdpa"],
+    "hipkernel:flydsl_sdpa_gfx1250_prefill": ["sdpa"],
     "hipkernel:flydsl_sdpa_head_pad": ["sdpa"],
     "hipkernel:flydsl_sdpa_rdna": ["sdpa"],
     "hipkernel:flydsl_sdpa_rdna_decode": ["sdpa"],
@@ -100,6 +106,9 @@ ENGINE_OPERATIONS = {
     "hipkernel:Gfx1151WmmaAttention": ["sdpa"],
     "hipkernel:Gfx1151WmmaAttentionDecode": ["sdpa"],
     "hipkernel:Gfx1250ConvDgradAot": ["convolution_bwd_data"],
+    "hipkernel:gfx1250_bwd_pitch_copy": ["sdpa_bwd"],
+    "hipkernel:gfx1250_sdpa_grouped_bwd": ["sdpa_bwd"],
+    "hipkernel:gfx1250_sdpa_split_kv": ["sdpa"],
     "hipkernel:Gfx942AttentionDense": ["sdpa"],
     "hipkernel:Gfx942AttentionUnified2D": ["sdpa"],
     "hipkernel:Gfx942AttentionUnified3d": ["sdpa"],

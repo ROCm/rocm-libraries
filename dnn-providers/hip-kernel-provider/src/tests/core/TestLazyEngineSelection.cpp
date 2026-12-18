@@ -128,15 +128,28 @@ using namespace hip_kernel_provider::testing;
 
 using Engine = hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>;
 
-/// The helper engines of RFC 0028 § 6: their `graph_match` admits no graph, and the SDPA
-/// engines load their kernels directly. Named, never derived from behavior, so a new engine
-/// that no graph admits still fails the mis-tag guard.
-constexpr std::array<std::string_view, 2> HELPER_ENGINES{"hipkernel:flydsl_sdpa_dropout_mask",
-                                                         "hipkernel:flydsl_sdpa_head_pad"};
-
-bool isHelperEngine(const std::string& name)
+/// A helper engine of RFC 0028 § 6 and the family of the engines that launch its kernels.
+struct HelperEngine
 {
-    return std::find(HELPER_ENGINES.begin(), HELPER_ENGINES.end(), name) != HELPER_ENGINES.end();
+    std::string_view name;
+    std::string_view family;
+};
+
+/// The helper engines of RFC 0028 § 6: their `graph_match` admits no graph, and the engines
+/// they serve load their kernels directly. Named, never derived from behavior, so a new engine
+/// that no graph admits still fails the mis-tag guard.
+constexpr std::array<HelperEngine, 3> HELPER_ENGINES{
+    HelperEngine{"hipkernel:flydsl_sdpa_dropout_mask", "sdpa"},
+    HelperEngine{"hipkernel:flydsl_sdpa_head_pad", "sdpa"},
+    HelperEngine{"hipkernel:gfx1250_bwd_pitch_copy", "sdpa_bwd"}};
+
+/// The helper engine named @p name, or nullptr when @p name is no helper engine.
+const HelperEngine* findHelperEngine(const std::string& name)
+{
+    const auto it = std::find_if(HELPER_ENGINES.begin(),
+                                 HELPER_ENGINES.end(),
+                                 [&](const HelperEngine& helper) { return helper.name == name; });
+    return it == HELPER_ENGINES.end() ? nullptr : &*it;
 }
 
 /// The comma-separated items of @p list.
@@ -1002,9 +1015,9 @@ TEST_F(TestLazyShippedEngineSelection, TheOperationGateAdmitsWhatEveryShippedEng
     for(const auto& record : setup.records)
     {
         const auto admitted = admissions[record.engineId];
-        if(isHelperEngine(record.name))
+        if(const auto* helper = findHelperEngine(record.name))
         {
-            EXPECT_EQ(record.operations, std::vector<std::string>{"sdpa"})
+            EXPECT_EQ(record.operations, std::vector<std::string>{std::string(helper->family)})
                 << "the helper engine '" << record.name << "' is tagged for another family";
             EXPECT_EQ(admitted, 0u)
                 << "the helper engine '" << record.name

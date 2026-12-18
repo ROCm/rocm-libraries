@@ -1,0 +1,19 @@
+{
+  "version": "1.2",
+  "id": "283f0865-6948-510e-a906-bd4a9363a504",
+  "name": "hipkernel:gfx1250_sdpa_grouped_bwd",
+  "sdk_version": "1.4.0",
+  "graph_match": {
+    "native": "hipkernel.gfx1250_sdpa_grouped_bwd.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "956343f4-c1ce-5f72-888d-78ee799fd1ae"
+  },
+  "metadata": "3a725b95-c5c0-5534-ac12-9908f6e65705",
+  "behavior_notes": [
+    "supports_graph_capture"
+  ],
+  "operations": [
+    "sdpa_bwd"
+  ]
+}

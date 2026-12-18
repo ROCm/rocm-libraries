@@ -68,6 +68,7 @@ _quick_excludes: &quick_excludes
   - "IntegrationGpuFlydsl*"
   - "*/IntegrationGpuFlydsl*"
   - "TestFlydslSdpaBwdPhiloxForward*"
+  - "*TestFlydslSdpaObjectGraphs*"
   - "IntegrationGpuKnobQueryConcurrency*"
   - "TestLazyShipped*"
   - "TestAsmSdpaShippedL1Catalog*"

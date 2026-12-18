@@ -1,0 +1,19 @@
+{
+  "version": "1.2",
+  "id": "1d187437-511c-58cb-b542-dc97fc000542",
+  "name": "hipkernel:gfx1250_sdpa_split_kv",
+  "sdk_version": "1.4.0",
+  "graph_match": {
+    "native": "hipkernel.gfx1250_sdpa_split_kv.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "6ed62b53-ed35-52e4-a02b-c902c39a7d4c"
+  },
+  "metadata": "6bd7e76d-9883-529c-bd29-08d6aab38e32",
+  "behavior_notes": [
+    "supports_graph_capture"
+  ],
+  "operations": [
+    "sdpa"
+  ]
+}

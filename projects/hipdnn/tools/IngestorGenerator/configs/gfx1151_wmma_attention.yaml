@@ -24,9 +24,12 @@
 # offsets, both taking each sequence's live rows from seq_len_q (seqused_q; a
 # dense Q's rows past it are padding, written as O = 0, and a ragged Q owns
 # only its live rows). The causal class again
-# serves every mask; no bias. Each paged object also ships with attention sinks
+# serves every mask. The no-sinks paged objects also ship per additive-bias kind
+# (FP32 or the Q dtype, as the dense ones do). Each paged object also ships with attention sinks
 # (sinks 1: one per-query-head sink logit, sink_ptr, read as f32 or in the Q
-# dtype as the launch's sink_is_f32 says). Paged
+# dtype as the launch's sink_is_f32 says); no paged object with both sinks and a
+# bias ships yet (the kernels compose them; see "RDNA hipDNN catalog gaps" in
+# rocke/library/dispatch/attention/README.md). Paged
 # graphs are this engine's whatever their query length: the decode engine's
 # objects are dense.
 #
@@ -358,3 +361,89 @@ packs:
       - {seqused_q: true, tag: raggedq_sinks}
     shapes:
     - {head_dim: 96, head_dim_v: 96, knobs: query, resolved: {kind: prefill, head_size: 96, head_size_v: 96, mask_mode: causal, bias: none, block_size: 128, block_m: 64, dv_split: 1, dense_q: 0, sinks: 1}}
+  # Paged prefill with an additive bias (hipDNN's attn_mask, [B|1, Hq|1, Sq|1,
+  # Sk] read per sequence and query head through the launch's bias strides),
+  # FP32 or in the Q dtype: the no-sinks paged objects above again, per bias
+  # kind. Appended after them so the existing objects keep their ids. No paged
+  # object with both sinks and a bias ships yet; the matcher declines that graph.
+  - name: wmma_prefill_paged.{dtype}_d{head_dim}v{head_dim_v}_p{page_block_size}_m{md_block_m}_{tag}
+    metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split, layout, page_block_size, dense_q, seqused_q, sinks]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [dtype, head_dim, head_dim_v, mask, bias, layout, page_block_size, dense_q, seqused_q]
+    spec_defaults:
+      mask: causal
+      layout: paged
+    shape_axes:
+      dtype: [fp16, bf16]
+      page_block_size: [16, 32, 64]
+    knob_sets:
+      query_bias:
+      - {dense_q: true, seqused_q: true, bias: f32, tag: denseq_used_bias_f32}
+      - {dense_q: true, seqused_q: true, bias: q, tag: denseq_used_bias_q}
+      - {seqused_q: true, bias: f32, tag: raggedq_bias_f32}
+      - {seqused_q: true, bias: q, tag: raggedq_bias_q}
+    shapes:
+    - {head_dim: 64, head_dim_v: 64, knobs: query_bias, resolved: {kind: prefill, head_size: 64, head_size_v: 64, mask_mode: causal, block_size: 256, block_m: 128, dv_split: 1, dense_q: 0, sinks: 0}}
+    - {head_dim: 128, head_dim_v: 128, knobs: query_bias, resolved: {kind: prefill, head_size: 128, head_size_v: 128, mask_mode: causal, block_size: 256, block_m: 128, dv_split: 1, dense_q: 0, sinks: 0}}
+    - {head_dim: 256, head_dim_v: 256, knobs: query_bias, resolved: {kind: prefill, head_size: 256, head_size_v: 256, mask_mode: causal, block_size: 256, block_m: 64, dv_split: 1, dense_q: 0, sinks: 0}}
+  - name: wmma_prefill_paged.{dtype}_d{head_dim}v{head_dim_v}_p{page_block_size}_m{md_block_m}_{tag}
+    metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split, layout, page_block_size, dense_q, seqused_q, sinks]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [dtype, head_dim, head_dim_v, mask, bias, layout, page_block_size, dense_q, seqused_q]
+    spec_defaults:
+      mask: causal
+      layout: paged
+    shape_axes:
+      dtype: [fp16, bf16]
+      page_block_size: [16]
+    knob_sets:
+      query_bias:
+      - {dense_q: true, seqused_q: true, bias: f32, tag: denseq_used_bias_f32}
+      - {dense_q: true, seqused_q: true, bias: q, tag: denseq_used_bias_q}
+      - {seqused_q: true, bias: f32, tag: raggedq_bias_f32}
+      - {seqused_q: true, bias: q, tag: raggedq_bias_q}
+    shapes:
+    - {head_dim: 96, head_dim_v: 96, knobs: query_bias, resolved: {kind: prefill, head_size: 96, head_size_v: 96, mask_mode: causal, block_size: 256, block_m: 128, dv_split: 1, dense_q: 0, sinks: 0}}
+  - name: wmma_prefill_paged.{dtype}_d{head_dim}v{head_dim_v}_p{page_block_size}_m{md_block_m}_{tag}
+    arch: [gfx1200, gfx1201]
+    metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split, layout, page_block_size, dense_q, seqused_q, sinks]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [dtype, head_dim, head_dim_v, mask, bias, layout, page_block_size, dense_q, seqused_q]
+    spec_defaults:
+      mask: causal
+      layout: paged
+    shape_axes:
+      dtype: [fp16, bf16]
+      page_block_size: [32, 64]
+    knob_sets:
+      query_bias:
+      - {dense_q: true, seqused_q: true, bias: f32, tag: denseq_used_bias_f32}
+      - {dense_q: true, seqused_q: true, bias: q, tag: denseq_used_bias_q}
+      - {seqused_q: true, bias: f32, tag: raggedq_bias_f32}
+      - {seqused_q: true, bias: q, tag: raggedq_bias_q}
+    shapes:
+    - {head_dim: 96, head_dim_v: 96, knobs: query_bias, resolved: {kind: prefill, head_size: 96, head_size_v: 96, mask_mode: causal, block_size: 256, block_m: 128, dv_split: 1, dense_q: 0, sinks: 0}}
+  - name: wmma_prefill_paged.{dtype}_d{head_dim}v{head_dim_v}_p{page_block_size}_m{md_block_m}_{tag}
+    arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153]
+    metadata: [dtype, kind, head_size, head_size_v, mask_mode, bias, block_size, block_m, dv_split, layout, page_block_size, dense_q, seqused_q, sinks]
+    vocabulary:
+      dtype: {bf16: BF16, fp16: FP16}
+    spec_order: [dtype, head_dim, head_dim_v, mask, bias, layout, page_block_size, dense_q, seqused_q, block_m]
+    spec_defaults:
+      mask: causal
+      layout: paged
+      block_m: 64
+    shape_axes:
+      dtype: [fp16, bf16]
+      page_block_size: [32, 64]
+    knob_sets:
+      query_bias:
+      - {dense_q: true, seqused_q: true, bias: f32, tag: denseq_used_bias_f32}
+      - {dense_q: true, seqused_q: true, bias: q, tag: denseq_used_bias_q}
+      - {seqused_q: true, bias: f32, tag: raggedq_bias_f32}
+      - {seqused_q: true, bias: q, tag: raggedq_bias_q}
+    shapes:
+    - {head_dim: 96, head_dim_v: 96, knobs: query_bias, resolved: {kind: prefill, head_size: 96, head_size_v: 96, mask_mode: causal, block_size: 128, block_m: 64, dv_split: 1, dense_q: 0, sinks: 0}}

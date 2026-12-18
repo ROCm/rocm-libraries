@@ -2,8 +2,8 @@
 
 This root holds the descriptors the provider **ships**. Its sibling `test_descriptors/`
 stages into the build tree for the unit and integration binaries and is installed only
-under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
-`FlyDSL/<op>/` bundles.
+under `HIPKERNELPROVIDER_ENABLE_TESTS`. The production root is organized by the
+producer that builds the kernels, not by operation or GPU architecture.
 
 | Bundle | Engine | Native pack |
 |---|---|---|
@@ -114,11 +114,14 @@ The engines shipped here are tagged as follows:
 - **Two families.** `HipMlops/batchnorm_inference` serves two arms and lists
   `batchnorm_inference` and `batchnorm_inference_variance_ext`.
 - **Helper engines.** `FlyDSL/sdpa_dropout_mask` and `FlyDSL/sdpa_head_pad` are tagged
-  `["sdpa"]` and complete with the SDPA engines. Neither serves a graph on its own (the SDPA
-  engines load their kernels), so neither declares graph-capture support.
+  `["sdpa"]` and complete with the SDPA engines. `HipGfx1250Sdpa/bwd_pitch_copy` is tagged
+  `["sdpa_bwd"]` and completes with the SDPA backward engines; the FlyDSL backward pack
+  launches its kernels. No helper serves a graph on its own (the engines they serve load
+  their kernels), so none declares graph-capture support.
 - **FlyDSL generator.** `dnn-providers/hip-kernel-provider/flydsl/gen_descriptors.py` stamps
-  `operations`, the version, and `operations_match` for the ops listed in
-  `OPERATIONS_MATCH_BY_OP` (`rmsnorm`, `rmsnorm_bwd`).
+  `operations` and the version for the ops listed in `OPERATIONS_BY_OP`, and
+  `operations_match` for the ops listed in `OPERATIONS_MATCH_BY_OP` (`rmsnorm`,
+  `rmsnorm_bwd`).
 
 **What a listing proves.** Every UED that passes the UED stage is advertised:
 `hipdnn_list_engines` lists it with its stable id. The UED stage checks the UED alone: the

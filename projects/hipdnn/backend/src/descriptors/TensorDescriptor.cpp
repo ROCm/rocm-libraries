@@ -30,6 +30,15 @@ void TensorDescriptor::finalize()
                   HIPDNN_STATUS_BAD_PARAM,
                   "TensorDescriptor::finalize() failed: data type not set");
 
+    THROW_IF_TRUE(_data.ragged_offset_multiplier < 1,
+                  HIPDNN_STATUS_BAD_PARAM,
+                  "TensorDescriptor::finalize() failed: ragged offset multiplier must be >= 1");
+    // Deserialization finalizes tensors before linking their ragged offset descriptors.
+    THROW_IF_TRUE(
+        _data.ragged_offset_multiplier != 1 && !_data.ragged_offset_tensor_uid.has_value(),
+        HIPDNN_STATUS_BAD_PARAM,
+        "TensorDescriptor::finalize() failed: ragged offset multiplier requires a ragged offset");
+
     // Pass-by-value tensors are currently required to supply a value at descriptor
     // creation time. In the future, pass-by-value tensors may also support setting
     // values through variant packs.
