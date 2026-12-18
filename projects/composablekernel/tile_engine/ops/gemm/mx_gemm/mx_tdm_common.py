@@ -72,6 +72,19 @@ def spans(M: int, N: int, K: int, tile_m: int, tile_n: int, bits: int) -> Spans:
     )
 
 
+#: The wide traits: 64-bit offsets of A, B and E (MxTdmProblemSpans' wide_a, wide_b, wide_e).
+WIDE_KEYS: Tuple[str, ...] = ("wide_a", "wide_b", "wide_e")
+
+
+def wide_suffix(wide_a: bool, wide_b: bool, wide_e: bool) -> str:
+    """The kernel-name suffix of the wide traits: "" when none is on, "_wide" when all are,
+    else "_wide" and the letters of those that are ("_widea", "_wideae")."""
+    letters = "".join(k[-1] for k, on in zip(WIDE_KEYS, (wide_a, wide_b, wide_e)) if on)
+    if not letters:
+        return ""
+    return "_wide" if len(letters) == len(WIDE_KEYS) else f"_wide{letters}"
+
+
 def cluster_divides_grid(
     M: int, N: int, tile_m: int, tile_n: int, cluster_dim: Sequence[int]
 ) -> bool:

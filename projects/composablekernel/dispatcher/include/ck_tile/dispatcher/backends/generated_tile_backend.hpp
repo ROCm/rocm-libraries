@@ -11,6 +11,8 @@
 #include "ck_tile/ops/epilogue/tdm_epilogue.hpp"
 #include "ck_tile/ops/gemm/kernel/gemm_kernel.hpp"
 #include <hip/hip_runtime.h>
+#include <algorithm>
+#include <cstdint>
 #include <sstream>
 #include <vector>
 #include <cmath>
@@ -44,12 +46,47 @@ struct kernel_declares_epilogue<Kernel, std::void_t<typename Kernel::GemmEpilogu
 {
 };
 
+/// Whether a packed operand of outer x inner elements reaches 2^31 elements or bytes,
+/// the limit of a 32-bit view (UniversalGemmKernel::IsLargeTensor).
+template <typename DataType>
+bool generated_gemm_is_large(std::int64_t outer, std::int64_t inner)
+{
+    constexpr std::int64_t packed = ck_tile::numeric_traits<DataType>::PackedSize;
+    const std::int64_t elems      = outer * inner;
+    const std::int64_t bytes      = elems * static_cast<std::int64_t>(sizeof(DataType)) / packed;
+    return std::max(elems, bytes) >= (std::int64_t{1} << 31);
+}
+
+/// UniversalGemmKernel's 2^31 checks for the packed A, B and E the dispatcher launches:
+/// an operand past the limit needs its wide trait, and a wide A or B is checked per tile.
+/// A wide kernel takes only problems that need exactly its wide traits, so problems of
+/// normal size keep the kernels without them.
+template <typename SelectedKernel>
+bool generated_gemm_sizes_supported(const KernelKey& key, const Problem& problem)
+{
+    using ADataType   = typename SelectedKernel::ADataType;
+    using BDataType   = typename SelectedKernel::BDataType;
+    using CDataType   = typename SelectedKernel::CDataType;
+    const auto& alg   = key.algorithm;
+    const bool need_a = generated_gemm_is_large<ADataType>(problem.M, problem.K);
+    const bool need_b = generated_gemm_is_large<BDataType>(problem.N, problem.K);
+    const bool need_e = generated_gemm_is_large<CDataType>(problem.M, problem.N);
+    if(alg.wide_a != need_a || alg.wide_b != need_b || alg.wide_e != need_e)
+        return false;
+    const auto tile_m = std::min<std::int64_t>(problem.M, SelectedKernel::TileM);
+    const auto tile_n = std::min<std::int64_t>(problem.N, SelectedKernel::TileN);
+    return !(alg.wide_a && generated_gemm_is_large<ADataType>(tile_m, problem.K)) &&
+           !(alg.wide_b && generated_gemm_is_large<BDataType>(tile_n, problem.K));
+}
+
 /// Shared GEMM support check for both GeneratedTileKernelInstance (ctypes single-kernel
 /// bridge) and GeneratedKernelInstance (C++ multi-kernel register_all_kernels.hpp).
 template <typename SelectedKernel>
 bool generated_gemm_supports(const KernelKey& key, const Problem& problem)
 {
     if(!problem.is_valid())
+        return false;
+    if(!generated_gemm_sizes_supported<SelectedKernel>(key, problem))
         return false;
 
     // Tile-divisibility gate, mirroring ck_tile::GemmKernel::IsSupportedArgument
