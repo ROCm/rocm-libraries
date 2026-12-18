@@ -50,8 +50,8 @@ _DEFAULT_WAVES_PER_EU = 2
 # the 256-row one, and its smaller CTA lets two persistent CTAs share a CU. It
 # also doubles the K/V reads of the grid, so once the 256-row grid already holds
 # this many CTAs per CU the grid keeps the shared tile. The persistent bodies keep
-# the window tile at any CTA count: measured faster at 2048 and 4096 CTAs at
-# head_size 64 and 128.
+# the window tile at any CTA count for causal windows: measured faster at 2048
+# and 4096 CTAs at head_size 64 and 128.
 _WINDOW_TILE = "bm128"
 _WINDOW_NUM_PERSISTENT = 2 * _DEFAULT_NUM_PERSISTENT
 _WINDOW_TILE_MAX_CTAS_PER_CU = 8
@@ -271,9 +271,11 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
     num_cus = int(req.num_cus) or _DEFAULT_NUM_PERSISTENT
     window_geometry = DENSE_TILE_GEOMETRIES[_WINDOW_TILE]
     # A paged request whose pages do not fit the window tile keeps the shared one.
-    # The persistent bodies' exemption from the CTA cap was measured without fp8,
-    # bias or LSE output.
-    persistent_window = variant.persistent and _plain_operands(req)
+    # The persistent bodies' exemption from the CTA cap was measured on causal
+    # windows without fp8, bias or LSE output.
+    persistent_window = (
+        variant.persistent and _plain_operands(req) and _dense_band(req)[0]
+    )
     window_tile = (
         bool(window)
         and (persistent_window or shared_ctas < _WINDOW_TILE_MAX_CTAS_PER_CU * num_cus)

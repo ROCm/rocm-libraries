@@ -250,8 +250,10 @@ def test_gfx950_short_sinks_cohort_excludes_unmeasured_operands():
     [
         # Past the grid's CTA cap the persistent bodies keep the window tile...
         ({}, "attention_gfx950_dense_persist_widedma", 128),
-        # ...but not with LSE output, which was not measured there.
+        # ...but not with LSE output or without the causal band, which were not
+        # measured there.
         ({"emit_lse": True}, "attention_gfx950_dense_persist", 256),
+        ({"mask_type": 0}, "attention_gfx950_dense_persist", 256),
     ],
 )
 def test_gfx950_persistent_window_tile_past_the_cta_cap(overrides, candidate, block_m):

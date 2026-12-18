@@ -138,8 +138,10 @@ def _d64_sinks_cohort(req: AttentionRequest) -> bool:
     512 to 4096, batch 1 and 4, 64 query heads): the 128-row tile was ahead of
     the 256-row one on every shape but two, which were level within noise. Scoped
     to what was measured: equal lengths in that range, head_size 64 for Q and V,
-    no fp8, bias or LSE output, no masking window (narrow windows have their own
-    geometry), not a bottom-right (chunked) band, and K/V that fit the tile.
+    no fp8 or LSE output, no masking window (narrow windows have their own
+    geometry), not a bottom-right (chunked) band, and K/V that fit the tile. A
+    bias request outside the bias geometry takes its bias-off twin's
+    configuration (:func:`tuned_base_spec`), so the bias does not exclude it.
     """
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     return (
@@ -147,7 +149,7 @@ def _d64_sinks_cohort(req: AttentionRequest) -> bool:
         and bool(req.use_sinks)
         and sq == sk
         and _D64_SINKS_MIN_SEQLEN <= sq <= _D64_SINKS_MAX_SEQLEN
-        and not (req.use_fp8 or req.use_attn_bias or req.emit_lse)
+        and not (req.use_fp8 or req.emit_lse)
         and not _masking_window(req)
         and "causal_bottom_right" not in req.features()
         and dense_paged_tile_fits(req, 128, _DENSE_BLOCK_N)

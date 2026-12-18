@@ -1117,8 +1117,8 @@ class TestGfx942D64SinksDefault(unittest.TestCase):
             self.assertEqual(chunked.block_m, 256)
 
     def test_unmeasured_requests_keep_the_previous_picks(self):
-        """Outside the measured cohort (equal lengths of 512 to 4096, no bias or
-        LSE): the shared tile above the under-fill count, and the kernel's
+        """Outside the measured cohort (equal lengths of 512 to 4096, no LSE): the
+        shared tile above the under-fill count, and the kernel's
         ``waves_per_eu`` below it."""
         from kernels.gfx942.attention_dense import _tuned_waves_per_eu
 
@@ -1127,7 +1127,6 @@ class TestGfx942D64SinksDefault(unittest.TestCase):
         small = dict(seqlen_q=512, seqlen_k=512)
         with _Gfx942Arch():
             above = {
-                "bias": self._d64(use_attn_bias=True, **big),
                 "LSE": self._d64(emit_lse=True, **big),
                 "cross-length": self._d64(batch=4, seqlen_q=4096, seqlen_k=8192),
                 "past 4096": self._d64(batch=4, seqlen_q=16384, seqlen_k=16384),
@@ -1137,7 +1136,6 @@ class TestGfx942D64SinksDefault(unittest.TestCase):
                     self.assertEqual(spec.block_m, 256)
                     self.assertEqual(spec.waves_per_eu, policy)
             below = {
-                "bias": self._d64(use_attn_bias=True, **small),
                 "LSE": self._d64(emit_lse=True, **small),
                 "cross-length": self._d64(seqlen_q=1024, seqlen_k=8192),
                 "under 512": self._d64(seqlen_q=256, seqlen_k=256),
@@ -1145,6 +1143,21 @@ class TestGfx942D64SinksDefault(unittest.TestCase):
             for name, spec in below.items():
                 with self.subTest(name):
                     self.assertEqual(spec.waves_per_eu, policy)
+
+    def test_a_bias_request_follows_its_bias_off_twin(self):
+        # Outside the bias geometry a bias request takes its twin's configuration.
+        big = dict(batch=4, seqlen_q=4096, seqlen_k=4096)
+        small = dict(seqlen_q=512, seqlen_k=512)
+        with _Gfx942Arch():
+            for name, kw in (("above", big), ("below", small)):
+                with self.subTest(name):
+                    spec = self._d64(use_attn_bias=True, **kw)
+                    twin = self._d64(**kw)
+                    self.assertTrue(spec.use_additive_bias)
+                    self.assertEqual(spec.block_m, twin.block_m)
+                    self.assertEqual(spec.block_m, 128)
+                    self.assertEqual(spec.waves_per_eu, twin.waves_per_eu)
+            self.assertEqual(self._d64(use_attn_bias=True, **small).waves_per_eu, 2)
 
     def test_cohort_needs_head_size_64_for_v_and_no_fp8(self):
         # The dense candidate refuses these, so check the predicate itself.
