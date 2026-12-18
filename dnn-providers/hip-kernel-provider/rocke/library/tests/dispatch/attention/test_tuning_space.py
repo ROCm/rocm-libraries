@@ -1121,7 +1121,11 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
                 _gfx942_request(sliding_window=512),
             )
         )
-        missing = _dense_swept_fields("gfx942") - changed
+        # qk_lookahead needs KDB, VPF, the diagonal split, lds_row_pad 0,
+        # block_m 256 and the xcd_local decode together, more than the one
+        # prerequisite a production point pairs; the full sweep and an
+        # explicit knob pin reach it.
+        missing = _dense_swept_fields("gfx942") - changed - {"qk_lookahead"}
         self.assertFalse(missing, sorted(missing))
 
     def test_bf16_cfvst_kdb_vpf_sweep_and_explicit_selection(self):
@@ -1235,6 +1239,56 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
                 self.assertIn("defaults they are relative to", why)
                 self.assertIn(stored.tuning_id, why)
                 self.assertIn(fresh.tuning_id, why)
+
+    def test_default_off_qk_lookahead_keeps_pre_field_ids(self):
+        """qk_lookahead=False stays out of _dense_defaults and
+        attention_dense_cache_key (DEFAULT_OFF_DENSE_OPTIONS), so each gfx942 dense
+        tuning_id and spec_hash is the value it had before the field existed;
+        qk_lookahead=True enters the cache key."""
+        from dispatch.attention import gfx942_dense
+        from dispatch.attention.dense_rules import _dense_defaults
+        from kernels.common.attention_dense_spec import attention_dense_cache_key
+
+        req = _gfx942_request(dtype="bf16", seqlen_q=4096, seqlen_k=4096)
+        current = gfx942_dense._make_gfx942_attention_dense_candidate()
+        # Recorded on the tree before qk_lookahead existed.
+        pre_field = (
+            ("gfx942_dense", "dense_wpe2@97efb6b0becd94ce", "e9547e8c2e02d3dd"),
+            (
+                "gfx942_dense_qbminor",
+                "qbminor_wpe2@0e7770ce2f507d66",
+                "d3ee1355cc3f9d45",
+            ),
+            (
+                "gfx942_dense_persist_aot",
+                "persist_aot_wpe2@8ce457f8c40aa5ab",
+                "266ad3821685fdcc",
+            ),
+        )
+        for spec_id, want_tid, want_hash in pre_field:
+            with self.subTest(spec_id=spec_id):
+                tuning = attention_tuning_spec(req, spec_id)
+                self.assertFalse(tuning.kernel_spec.qk_lookahead)
+                dispatched = dispatch_attention(
+                    replace(req, algorithm=current.algorithm, spec_id=spec_id)
+                )
+                self.assertEqual(tuning.tuning_id, want_tid)
+                self.assertEqual(dispatched.kernel_id.spec_hash, want_hash)
+                defaults = dict(_dense_defaults(tuning.kernel_spec, frozenset()))
+                self.assertNotIn("qk_lookahead", defaults)
+                key_names = {
+                    name
+                    for name, _ in attention_dense_cache_key(
+                        tuning.kernel_spec, arch="gfx942"
+                    )[2]
+                }
+                self.assertNotIn("qk_lookahead", key_names)
+        base = attention_tuning_spec(req, "gfx942_dense").kernel_spec
+        on = replace(base, qk_lookahead=True)
+        self.assertIn(
+            "qk_lookahead",
+            {name for name, _ in attention_dense_cache_key(on, arch="gfx942")[2]},
+        )
 
     def test_diag_split_keeps_bf16_cfvst_axes_reachable(self):
         """A diagonal-split base keeps the CFVST axes the kernel accepts."""
@@ -1367,6 +1421,64 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
         self.assertEqual(replay.kernel_spec, spec)
         self.assertEqual(replay.tuning_id, selected.tuning_id)
         self.assertEqual(replay.kernel_name(), name)
+
+    def test_qk_lookahead_explicit_pin_replays(self):
+        """qk_lookahead is reachable as a knob pin on gfx942_dense: the flag, its
+        prerequisites and the xcd_local decode it runs on. The pin replays, the
+        shipped default leaves it off. The kernel accepts it on every persistent
+        decode, but dispatch refuses a pin on any decode but xcd_local (the measured
+        pairing), and a pin missing its prerequisites."""
+        req = _gfx942_request(
+            dtype="bf16",
+            hdim_q=128,
+            hdim_v=128,
+            seqlen_q=4096,
+            seqlen_k=4096,
+            batch=1,
+            nhead_q=32,
+            nhead_k=8,
+        )
+        knobs = {
+            "qk_lookahead": True,
+            "block_m": 256,
+            "lds_num_buffers": 2,
+            "v_reg_prefetch": True,
+            "causal_diag_split": True,
+            "lds_row_pad": 0,
+            "persist_decode": "xcd_local",
+        }
+        selected = tuning_spec_with_knobs(req, "gfx942_dense", knobs)
+        spec = selected.kernel_spec
+        self.assertTrue(spec.qk_lookahead)
+        self.assertTrue(spec.persistent)
+        self.assertEqual(spec.resolved_persist_decode, "xcd_local")
+        ok, why = supports_gfx942(spec, arch="gfx942")
+        self.assertTrue(ok, why)
+        name = selected.kernel_name()
+        for marker in ("_qkla", "xcdlb"):
+            self.assertIn(marker, name)
+        replay = tuning_spec_with_knobs(req, "gfx942_dense", dict(selected.knobs))
+        self.assertEqual(replay.kernel_spec, spec)
+        self.assertEqual(replay.tuning_id, selected.tuning_id)
+        self.assertEqual(replay.kernel_name(), name)
+        # The shipped default is unchanged.
+        self.assertFalse(
+            tuning_spec_with_knobs(req, "gfx942_dense", {}).kernel_spec.qk_lookahead
+        )
+        # On any other decode (auto included) dispatch refuses the pairing; without
+        # its prerequisites the kernel refuses it.
+        no_decode = {k: v for k, v in knobs.items() if k != "persist_decode"}
+        for bad, why in (
+            (no_decode, "offers qk_lookahead only with persist_decode='xcd_local'"),
+            (
+                {**knobs, "persist_decode": "qb_major"},
+                "offers qk_lookahead only with persist_decode='xcd_local'",
+            ),
+            ({"qk_lookahead": True}, "qk_lookahead is built on the KDB/VPF pipeline"),
+        ):
+            with self.subTest(knobs=sorted(bad.items())):
+                with self.assertRaisesRegex(ValueError, why):
+                    tuning_spec_with_knobs(req, "gfx942_dense", bad)
 
     def test_pipeline_axis_values_remain_declared(self):
         """Both independent pipeline levers and their prerequisite remain tunable."""
@@ -1596,8 +1708,11 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
         from kernels.common.attention_dense_spec import attention_dense_cache_key
 
         self.assertEqual(
-            DEFAULT_OFF_DENSE_OPTIONS, ("scalar_dma_offset", "scalar_mask_key")
+            DEFAULT_OFF_DENSE_OPTIONS,
+            ("scalar_dma_offset", "scalar_mask_key", "qk_lookahead"),
         )
+        # The gfx950 spec fields among them (qk_lookahead is gfx942's).
+        gfx950_options = ("scalar_dma_offset", "scalar_mask_key")
         pre_pr_pins = (
             (
                 "gfx950_dense_grid",
@@ -1728,7 +1843,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
         base = dispatch_attention(
             replace(req, algorithm=DENSE_GRID_ALGORITHM, spec_id="gfx950_dense_grid")
         )
-        for opt in DEFAULT_OFF_DENSE_OPTIONS:
+        for opt in gfx950_options:
             with self.subTest(enabled=opt):
                 on_tuning = tuning_spec_with_knobs(
                     req, "gfx950_dense_grid", {opt: True}

@@ -63,6 +63,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     add_kernels_for_embedding(
         TARGET hip_kernel_provider_tests
         FILES "${_hip_mlops_dir}/resample_fwd/kernels/ResampleFwd.cpp"
+              "${_hip_mlops_dir}/prelu/kernels/Prelu.cpp"
               "${_hip_mlops_dir}/resample_bwd/kernels/ResampleBwd.cpp"
               "${_hip_mlops_dir}/layernorm_fwd/kernels/LayernormFwd.cpp"
               "${_hip_mlops_dir}/layernorm_bwd/kernels/LayernormBwd.cpp"
@@ -82,6 +83,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
               "${_hip_mlops_dir}/include/common/HipKernelActivation.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelMath.hpp"
         KEYS kernels/ResampleFwd.cpp
+             kernels/Prelu.cpp
              kernels/ResampleBwd.cpp
              kernels/LayernormFwd.cpp
              kernels/LayernormBwd.cpp
@@ -100,6 +102,22 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
              TypeTraits.hpp
              HipKernelActivation.hpp
              HipKernelMath.hpp
+    )
+
+    # The unified-attention metadata fill kernel the plugin embeds and compiles with hipRTC
+    # when a plan is built. This binary links the engine statically but embeds its own
+    # source table (the plugin's is not pulled from the archive), so the same files and
+    # keys register here too, or the cases that compile it find no source.
+    # The directory is normalized, so each file keeps the one spelling the engine's own
+    # CMakeLists gives it.
+    get_filename_component(_metadata_fill_dir
+        "${CMAKE_CURRENT_SOURCE_DIR}/../engines/kernel_ingestor_engine/helpers" ABSOLUTE)
+    add_kernels_for_embedding(
+        TARGET hip_kernel_provider_tests
+        FILES "${_metadata_fill_dir}/UnifiedAttentionMetadataFill.cpp"
+              "${_metadata_fill_dir}/UnifiedAttentionMetadataFillContract.hpp"
+        KEYS kernel_ingestor_engine/helpers/UnifiedAttentionMetadataFill.cpp
+             UnifiedAttentionMetadataFillContract.hpp
     )
 endif()
 embed_kernel_sources(
@@ -235,9 +253,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         HIPKERNELPROVIDER_MULTI_LAUNCH_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${HIPKERNELPROVIDER_TEST_SET_MULTI_LAUNCH}")
 
     # The production descriptor tree, as the same binary-relative offset the integration
-    # binary uses. Only TestGfx950ConvDgradMatchers reads it, to run the shipped dgrad
-    # catalog's metadata through the real state manager; it skips when this configuration
-    # packs no production tree, so no dependency on hkp_packaging_product is added here.
+    # binary uses. Tests of shipped kernels read it separately from the unit discovery root.
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
         HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}")
 
@@ -442,6 +458,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
 
     hkp_product_offers_engine(_standalone_pointwise_available "hipkernel:StandalonePointwise")
     if(_standalone_pointwise_available)
+        if(TARGET hkp_packaging_product)
+            add_dependencies(hip_kernel_provider_tests hkp_packaging_product)
+        endif()
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
@@ -504,6 +523,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 ShipsTheF32Objects
                 RanksTheNarrowerBucketFirst
+                RanksDefaultTilesAboveShortQueryCompanionsAtLongSeq
                 ShipsTheWideAndPairBuckets
                 StagesTheHeadDim256KeysInChunksOn64KiBParts
                 EveryKernelDeclaresItsFamilysSignature
@@ -576,6 +596,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEverySpecializedAndGenericVariantOnce
                 RanksTheNarrowestServingObjectFirst
+                RanksNarrowerTiersAboveWiderPreferredTiles
                 EveryKernelDeclaresTheFiftyFiveSlotSignature
         )
         # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
@@ -597,6 +618,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             EXPECTED_CASES
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
+                RanksNarrowerTiersAboveWiderPreferredTiles
                 EveryKernelDeclaresTheFiftyEightSlotSignature
         )
         hkp_register_census_tests(
@@ -604,6 +626,49 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PACK_NAME product
             ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw}
             SUITES TestFlydslSdpaAiwKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
+    endif()
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250}
+            SUITES TestFlydslSdpaGfx1250Packs
+            EXPECTED_CASES
+                CumulativeLengthsReachTheMatcher
+                InstalledCatalogCoversIndependentPairsAndArbitraryGqa
+                InstalledCatalogPreservesScaleDropoutBiasPaddingAndHeadPadCoverage
+                InstalledCatalogServesExpandedBiasInBothBiasPrecisions
+                InstalledFloatCatalogBoundsEachWidthIndependently
+                InstalledMlaCatalogCoversRuntimeWidthsAndRejectsOutOfTierPairs
+        )
+        # Comprehensive tier by the KnobTuples suffix, as the other forward SDPA sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250}
+            SUITES TestFlydslSdpaGfx1250KnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
+    endif()
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill}
+            SUITES TestFlydslSdpaGfx1250PrefillPacks
+            EXPECTED_CASES
+                InstalledPerformanceCohortsHonorExactPairsRatiosAndMasks
+        )
+        # Comprehensive tier by the KnobTuples suffix, as the other forward SDPA sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill}
+            SUITES TestFlydslSdpaGfx1250PrefillKnobTuples
             EXPECTED_CASES
                 EveryGraphsCandidatesHaveDistinctKnobTuples
         )
@@ -625,10 +690,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         )
     endif()
     # The split engine's slots are ops of their own (prep, dkdv, dq); its descriptor-only
-    # engine folder has none. The census reads a shard only for an arch where all three slots
-    # ship, and the suite keys its inventory on the arch the entry names: its own content for
-    # gfx950, gfx942 and gfx90a, gfx11-generic content for every gfx11 member, gfx12-generic content for every gfx12 member. The merged engine's census above
-    # is registered only where merged content ships (gfx950).
+    # engine folder has none. Register only where all three slots ship. The census uses
+    # concrete inventories on gfx950, gfx942, gfx90a and gfx1250 and generic inventories
+    # on the other RDNA members. The merged engine above ships only on gfx950.
     set(_hkp_split_arches)
     foreach(_arch IN LISTS HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_dq)
         if(_arch IN_LIST HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_prep
@@ -650,6 +714,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryServedRowsSlotCatalogsHaveUniqueEnrolledKnobTuples
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
+                SerializationRequiresPacksForEverySlot
                 ReportsThePlanSerializationNote
                 TheChunkContractKeepsAnAlignedBiasOffDirectRowsWithAStagedAlternative
                 PrepVecTailIsOneOnTheCdna9RowsAndTheKmdDefaultElsewhere
@@ -658,6 +723,16 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 DeclaresItsNumericalNotes
                 ServesFloatUnequalHeadDimsOnPaddedRows
         )
+        if("gfx1250" IN_LIST _hkp_split_arches)
+            hkp_register_census_tests(
+                TARGET hip_kernel_provider_census_tests
+                PACK_NAME product
+                ARCHES gfx1250
+                SUITES TestFlydslSdpaBwdGfx1250FixedSchedules
+                EXPECTED_CASES
+                    ServesExplicitAlignmentAtItsSchemaFloor
+            )
+        endif()
     endif()
     # The host half of the split engine's parity cases checks the gfx11, gfx12, gfx90a and gfx942
     # shards against the matcher contract. The suite is compiled into the census binary whatever GPU_TARGETS
@@ -740,11 +815,11 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsServedOrDeclinedAsTheMatcherContractStates/AppliesTheDefaultScaleWhenTheGraphGivesNone
         )
     endif()
-    # The head dims past 256 are a suite of their own (TestFlydslSdpaBwdParityGraphsGfx12Wide), which
-    # skips off gfx12, so only the gfx12 members get an entry.
+    # The generic RDNA4 wide ladder is not the concrete gfx1250 catalog. The
+    # latter's width boundaries are pinned by its split-pack probes.
     set(_hkp_parity_gfx12_arches)
     foreach(_arch IN LISTS _hkp_parity_split_arches)
-        if(_arch MATCHES "^gfx12")
+        if(_arch MATCHES "^gfx12" AND NOT _arch STREQUAL "gfx1250")
             list(APPEND _hkp_parity_gfx12_arches ${_arch})
         endif()
     endforeach()
@@ -802,7 +877,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         set(_hkp_flydsl_model_arches "")
         foreach(_hkp_op rmsnorm rmsnorm_bwd sdpa_aiw sdpa_cdna sdpa_cdna_decode sdpa_cdna_dualwave
-                        sdpa_rdna sdpa_rdna_decode sdpa_bwd_merged sdpa_bwd_split)
+                        sdpa_rdna sdpa_rdna_decode sdpa_gfx1250 sdpa_gfx1250_prefill
+                        sdpa_bwd_merged sdpa_bwd_split)
             list(APPEND _hkp_flydsl_model_arches ${HIPKERNELPROVIDER_FLYDSL_ARCHS_${_hkp_op}})
         endforeach()
         list(REMOVE_DUPLICATES _hkp_flydsl_model_arches)
@@ -1175,6 +1251,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                     EXPECTED_CASES
                         ShipsPagedObjectsForExactlyTheMatchersPageSizes
                         ShipsForNoArchitectureOutsideTheStatedList
+                        EveryObjectWithoutSinksShipsEachBiasKind
                 )
             endif()
         else()

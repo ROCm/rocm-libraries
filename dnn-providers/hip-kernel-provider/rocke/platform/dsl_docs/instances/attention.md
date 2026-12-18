@@ -38,7 +38,9 @@ RDNA / gfx1250 WMMA forward:
 - `library/kernels/gfx1151/wmma_fmha_fwd_v2.py` -- gfx11 / gfx12 multi-wave WMMA prefill
   (one query row per lane, transposed S/PV, shared padded LDS K/V; runtime shapes,
   head counts incl. a separate V head count, head widths, masks and bias strides;
-  baked features: softcap, attention sinks, ALiBi, QQ-bias, OCP E4M3FN K/V, ragged and
+  baked features: additive bias (fp32 or the Q dtype, see
+  [RDNA additive bias](#rdna-additive-bias)), softcap, attention sinks, ALiBi, QQ-bias,
+  OCP E4M3FN K/V, ragged and
   paged (power-of-two page; separate K and V block tables, which may be one table) layouts,
   a batch-strided Q against a paged cache (`dense_q`)
   and per-sequence live query counts (`seqused_q`); body in
@@ -129,9 +131,12 @@ Current coverage (verified via `library/builders/gfx950/attention/prefill/parity
 Additive attention bias (`UnifiedAttentionProblem.use_additive_bias`): an fp32
 `[B, H, Sq, Sk]` bias added to the scores after softcap, like ALiBi/QQ bias
 (`softcap(scale * Q K^T) + bias`), broadcastable over B and/or H via a
-zero stride, indexed by the query head under GQA. Forward only, **gfx950 only**
-(tiled 2D and 3D split-KV, in both engines); other arches report it unsupported
-through `supports_native_unified_attention_tiled` / `_3d_tiled`. A gfx950
+zero stride, indexed by the query head under GQA. Forward only, and on the unified
+path **gfx950 only** (tiled 2D and 3D split-KV, in both engines); other arches report
+it unsupported through `supports_native_unified_attention_tiled` / `_3d_tiled`. That
+limit is the unified path's: the gfx942 / gfx950 dense kernels serve the bias too
+([Dense additive bias](#dense-additive-bias)), and RDNA serves it through its WMMA
+kernels ([RDNA additive bias](#rdna-additive-bias)). A gfx950
 `AttentionRequest(use_attn_bias=True)` with an f32 bias reaches it through the
 unified routes and the gfx950 tuning candidates. Verified by the
 on-GPU numeric lane
@@ -218,6 +223,36 @@ body, and the name tags only an explicit value that differs from it. Tests: the 
 [test_attention_dense_bias_gfx942_gpu.py](../../../library/tests/test_attention_dense_bias_gfx942_gpu.py),
 which the CI GPU lane runs; bias-on cases pin its IR in the representative golden
 (see the [prefill builder README](../../../library/builders/gfx942/attention/prefill/README.md)).
+
+### RDNA additive bias
+
+On gfx11 / gfx12 the WMMA prefill and decode kernels
+(`library/kernels/gfx1151/wmma_fmha_fwd_v2.py`, `wmma_fmha_decode.py`, spec field
+`bias`) serve the same additive bias, reached from `AttentionRequest(use_attn_bias=True,
+attn_bias_dtype="f32" | "q")` (only the RDNA routes accept `attn_bias_dtype="q"`; the
+CDNA routes take an f32 bias); `UnifiedAttentionProblem.use_additive_bias` does not apply
+here.
+The bias is `[B|1, Hq|1, Sq|1, Sk]` with a unit key stride and one runtime element stride
+per leading axis (0 broadcasts), read in fp32 or in the Q dtype through a bounded buffer
+resource (per (batch, head) in the prefill, per batch in the decode), so a read past the
+slice returns 0. It is indexed by the query head (GQA / MQA), and the query row is
+sequence-local on the ragged and paged layouts.
+Scores take softcap, then ALiBi, QQ-bias and the bias, then the masks: the bias comes
+before the masks as in the gfx942 / gfx950 dense kernels and the gfx950 unified 3D
+split-KV kernel (which loads the bias under the mask predicate, then applies the mask
+select); the gfx950 unified 2D kernel masks first, then adds it. It composes with every
+mask, LSE, sinks, ALiBi, QQ-bias, softcap and fp8 K/V in the kernels, on the dense,
+ragged and paged layouts. The hipDNN engines
+`hipkernel:Gfx1151WmmaAttention` and `hipkernel:Gfx1151WmmaAttentionDecode` ship
+fp32 and Q-dtype bias objects of every dense bucket and decode bucket, and of every
+paged prefill object without attention sinks, so hipDNN's `attn_mask` is served on
+dense and paged graphs. The kernels compose sinks with a bias, but the catalog does not
+ship paged objects with both yet, so such a graph is declined with its cause logged
+([RDNA hipDNN catalog gaps](../../../library/dispatch/attention/README.md#rdna-hipdnn-catalog-gaps)).
+Numerics: the bias cases of
+[test_wmma_fmha_fwd_v2_features.py](../../../library/tests/test_wmma_fmha_fwd_v2_features.py),
+[test_wmma_fmha_fwd_v2_numeric.py](../../../library/tests/test_wmma_fmha_fwd_v2_numeric.py)
+and [test_wmma_fmha_decode_numeric.py](../../../library/tests/test_wmma_fmha_decode_numeric.py).
 
 ### CK Tile family parity
 

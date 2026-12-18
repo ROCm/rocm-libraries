@@ -4,8 +4,9 @@
 
 The kernel reads its worker's XCC once, before the persistent loop, and stores the
 starting XCC s of the launch. Every tile (and the PrefetchAcrossPersistent next-tile
-setup) remaps its cluster block with xcc = (s + block) % 8, then flags and clamps
-padded peers at the remapped position instead of exiting.
+setup) remaps its cluster block with xcc = (s + block) % X, X being the partition's
+XCC count from internalArgs1, then flags and clamps padded peers at the remapped
+position instead of exiting.
 """
 from pathlib import Path
 import re
@@ -17,9 +18,11 @@ from config_harness import assert_assembles, emit_kernels_from_config
 from tensilelite.Components.WorkGroupMappingAlgos import persistentClusterAIDRemap
 
 pytestmark = pytest.mark.unit
-_CONFIG = Path(__file__).resolve().parents[1] / "common/streamk/gfx1250/data_parallel_cluster_multicast_boundaries.yaml"
+_CONFIG = Path(__file__).resolve().parents[1] / "common/streamk/gfx1250/data_parallel_cluster_aid_mapping.yaml"
 _XCC_MSG = re.compile(r"^s_sendmsg_rtn_b32 s\[sgprClusterAIDStart\], (135|sendmsg\(MSG_RTN_GET_SE_AID_ID\))$")
 _TILE_XCC = re.compile(r"^s_add_u32 s\d+, s\[sgprClusterAIDStart\], s\d+$")
+_NUM_XCC = re.compile(r"^s_lshr_b32 s\d+, s\[sgprWGM\], 0x10$")
+_NUM_AID = re.compile(r"^s_lshr_b32 s\d+, s\[sgprWGM\], 0x16$")
 _PHANTOM = "s_cselect_b32 s[sgprPersistentPhantomTile], 1, 0"
 
 
@@ -73,20 +76,22 @@ def test_start_xcc_is_read_once_and_every_tile_remaps(kernels, cluster, pap):
     assert _XCC_MSG.match(instructions[messages[0]]), instructions[messages[0]]
     assert messages[0] < loop_start, "the XCC must be read once, outside the persistent loop"
     start = instructions[messages[0]:loop_start]
-    assert any(re.fullmatch(r"s_sub_u32 s\[sgprClusterAIDStart\], s\[sgprClusterAIDStart\], "
-                            r"s\[sgprWorkGroup0\]", line) for line in start), "s = xcc - worker cluster"
+    assert any(_NUM_XCC.match(line) for line in start), "s is taken modulo the runtime XCC count"
+    assert any(re.fullmatch(r"s_sub_u32 s\[sgprClusterAIDStart\], s\[sgprClusterAIDStart\], s\d+", line)
+               for line in start), "s = (xcc - worker cluster) % X"
 
     # The loop remaps the current tile, plus the next tile when PrefetchAcrossPersistent
-    # materializes it ahead of time. Each remap derives the tile's xcc from s and its
-    # block, and only then flags and clamps padded peers.
+    # materializes it ahead of time. Each remap checks the runtime AID count, derives the
+    # tile's xcc from s and its block, and only then flags and clamps padded peers.
     loop = instructions[loop_start:]
-    remaps = [i for i, line in enumerate(loop) if _TILE_XCC.match(line)]
+    remaps = [i for i, line in enumerate(loop) if _NUM_AID.match(line)]
     assert len(remaps) == (2 if pap else 1), name
     ends = [i for i, line in enumerate(loop) if re.fullmatch(r"label_ClusterAIDRemapEnd(_\d+)?:", line)]
     phantoms = [i for i, line in enumerate(loop) if line == _PHANTOM]
     assert len(ends) == len(phantoms) == len(remaps), name
     for remap, end, phantom in zip(remaps, ends, phantoms):
         assert remap < end < phantom, name
+        assert any(_TILE_XCC.match(line) for line in loop[remap:end]), name
     # Padded peers stay in the loop: the only exit after the loop start is the kernel end.
     assert loop.count("s_endpgm") == 1, name
 
