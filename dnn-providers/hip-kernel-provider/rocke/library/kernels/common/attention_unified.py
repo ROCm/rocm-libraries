@@ -3235,15 +3235,15 @@ def _enable_gfx942_2d_exp2_fast(problem: UnifiedAttentionProblem) -> bool:
 #     64 (block sizes 16 and 32, group size 8), fp16 at head size 128 (block size 16,
 #     group sizes 1 and 4), each with its single-sequence and ragged-batch causal
 #     prefill;
-#   * the head size 256 fp16 sliding-window 16x16 body (block size 16, group sizes
-#     1 and 8), at the window widths named below.
+#   * the head size 256 fp16 sliding-window 16x16 body (block size 16, group size 1),
+#     at the window widths named below.
 _GFX942_2D_BOUNDARY_TILE_MASK_BODIES = {
     ("bf16", 64, 16, 4, 64, 32, False, False, False, "ring"): (8,),
     ("bf16", 64, 32, 4, 64, 32, False, False, False, "ring"): (8,),
     ("fp16", 64, 16, 4, 64, 32, False, False, False, "ring"): (8,),
     ("fp16", 64, 32, 4, 64, 32, False, False, False, "ring"): (8,),
     ("fp16", 128, 16, 4, 64, 32, False, False, False, "ring"): (1, 4),
-    ("fp16", 256, 16, 1, 32, 16, False, False, True, ""): (1, 8),
+    ("fp16", 256, 16, 1, 32, 16, False, False, True, ""): (1,),
 }
 
 # The K-ring bodies above were measured with ``use_exp2_fast`` on in both arms, and the

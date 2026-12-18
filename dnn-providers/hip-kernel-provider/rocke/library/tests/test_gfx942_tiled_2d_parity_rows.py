@@ -74,7 +74,6 @@ def _problem(hq, hkv, d, bs, dtype, window=0, n=1):
 # rows build, so a row that drifted from the production spec would prove nothing.
 _PRODUCTION_ROWS = {
     88: _problem(32, 8, 128, 16, "fp16", n=4),
-    90: _problem(16, 2, 256, 16, "fp16", window=128),
     96: _problem(32, 4, 64, 16, "bf16"),
     97: _problem(64, 8, 64, 32, "fp16"),
 }

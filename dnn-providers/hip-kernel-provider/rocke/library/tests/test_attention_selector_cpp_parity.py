@@ -751,7 +751,7 @@ def test_boundary_tile_mask_wpe_pin_matches_python(engine, pin):
         ("bf16", 64, 16, (32, 4), 1024, 0),
         ("fp16", 64, 32, (64, 8), 1024, 0),
         ("fp16", 128, 16, (32, 8), 1024, 0),
-        ("fp16", 256, 16, (16, 2), 4096, 1024),
+        ("fp16", 256, 16, (16, 16), 4096, 1024),
     ):
         p = _problem(
             dtype=dtype,

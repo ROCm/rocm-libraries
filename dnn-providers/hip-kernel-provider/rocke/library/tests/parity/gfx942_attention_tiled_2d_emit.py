@@ -1300,7 +1300,7 @@ _BTM_BASES = (
     28,  # bf16 K ring, mask limit
     _BTM_FP16_D128_RING_BS16_G4,  # production: fp16 D128 K ring, block size 16, 4 groups
     32,  # narrow, softcap, sinks, causal mask phase split (off in the row)
-    _BTM_D256_FP16_SW_NARROW,  # production: fp16 D256 sliding window, 16x16, 8 groups
+    _BTM_D256_FP16_SW_NARROW,  # fp16 D256 sliding window, 16x16, 8 groups (off by default)
     67,  # bf16 K ring, mask limit, exp2_fast
     73,  # mask limit, causal mask phase split (off in the row), exp2_fast
 )

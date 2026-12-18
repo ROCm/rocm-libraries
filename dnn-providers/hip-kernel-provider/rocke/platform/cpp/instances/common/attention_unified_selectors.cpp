@@ -1297,7 +1297,7 @@ static const gfx942_2d_fast_body_t k_gfx942_2d_boundary_tile_mask_bodies[] = {
     {{"fp16", 64, 16, 4, 64, 32, false, false, false, "ring"}, {8, 0, 0}},
     {{"fp16", 64, 32, 4, 64, 32, false, false, false, "ring"}, {8, 0, 0}},
     {{"fp16", 128, 16, 4, 64, 32, false, false, false, "ring"}, {1, 4, 0}},
-    {{"fp16", 256, 16, 1, 32, 16, false, false, true, ""}, {1, 8, 0}},
+    {{"fp16", 256, 16, 1, 32, 16, false, false, true, ""}, {1, 0, 0}},
 };
 
 /* Python: _GFX942_2D_BOUNDARY_TILE_MASK_NARROW_WINDOW_MAX / _WIDE_WINDOW_MIN. The

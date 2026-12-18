@@ -1287,7 +1287,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_causal_mask_phase_split = false;
         s->use_boundary_tile_mask = true;
         break;
-    case 90: /* production: fp16 D256 sliding window, 16x16, 8 groups */
+    case 90: /* fp16 D256 sliding window, 16x16, 8 groups (off by default) */
         s->head_size = 256;
         s->block_size = 16;
         s->num_query_heads = 16;

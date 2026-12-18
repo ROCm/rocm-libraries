@@ -663,10 +663,10 @@ def test_production_cases_resolve_the_default_on_table(monkeypatch):
                 bool(problem.sliding_window),
             )
         )
-    # Per dtype: d64 at block size 16 and 32 (4), d128 at group size 4 and 1 (2),
-    # d256 window at group size 8 and 1 (2); the ragged and narrow-window cases
+    # d64 at block size 16 and 32 in both dtypes (4), fp16 d128 at group size 4 and 1
+    # (2), fp16 d256 window at group size 1 (1); the ragged and narrow-window cases
     # repeat a cell.
-    assert len(keys) == 8, sorted(keys)
+    assert len(keys) == 7, sorted(keys)
 
 
 def test_numeric_cases_reach_admitted_bodies(arch):

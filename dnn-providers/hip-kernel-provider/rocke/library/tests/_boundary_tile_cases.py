@@ -173,8 +173,6 @@ def production_cases() -> list[BoundaryCase]:
         cell("d64-ring-bs32-ragged", "fp16", 64, 8, 64, 32, [(1024, 1024)] * 3),
         cell("d128-ring-bs16-g4", "fp16", 32, 8, 128, 16, [(1024, 1024)] * 3),
         cell("d128-ring-bs16-g1", "fp16", 40, 40, 128, 16),
-        cell("d256-window-g8-wide", "fp16", 16, 2, 256, 16, win, sliding_window=1024),
-        cell("d256-window-g8-narrow", "fp16", 16, 2, 256, 16, win, sliding_window=128),
         cell("d256-window-g1-wide", "fp16", 16, 16, 256, 16, win, sliding_window=512),
         cell("d256-window-g1-narrow", "fp16", 16, 16, 256, 16, win, sliding_window=256),
     ]

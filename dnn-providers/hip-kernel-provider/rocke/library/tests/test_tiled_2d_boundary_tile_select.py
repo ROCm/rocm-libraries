@@ -61,9 +61,7 @@ _ON = {
     "fp16-d64-b32-ring-ragged": _p(64, 8, 64, 32, "fp16", 1024, n=4),
     "fp16-d128-b16-ring-g4": _p(32, 8, 128, 16, "fp16", 1024, n=4),
     "fp16-d128-b16-ring-g1": _p(40, 40, 128, 16, "fp16", 1024),
-    "fp16-d256-b16-window-wide-g8": _p(16, 2, 256, 16, "fp16", 4096, window=1024),
     "fp16-d256-b16-window-wide-g1": _p(16, 16, 256, 16, "fp16", 4096, window=512),
-    "fp16-d256-b16-window-narrow-g8": _p(16, 2, 256, 16, "fp16", 4096, window=128),
     "fp16-d256-b16-window-narrow-g1": _p(16, 16, 256, 16, "fp16", 4096, window=256),
 }
 
@@ -74,10 +72,13 @@ _OFF = {
     "fp16-d64-b32-ring-g4": _p(32, 8, 64, 32, "fp16", 1024),
     "fp16-d128-b16-ring-g8": _p(64, 8, 128, 16, "fp16", 1024, n=4),
     "fp16-d256-b16-window-g4": _p(16, 4, 256, 16, "fp16", 4096, window=1024),
+    # Measured and not ahead of the always-masked softmax on the pinned compiler.
+    "fp16-d256-b16-window-wide-g8": _p(16, 2, 256, 16, "fp16", 4096, window=1024),
+    "fp16-d256-b16-window-narrow-g8": _p(16, 2, 256, 16, "fp16", 4096, window=128),
     # An adopted body at a window width in between the two measured cohorts.
-    "fp16-d256-b16-window-257": _p(16, 2, 256, 16, "fp16", 4096, window=257),
-    "fp16-d256-b16-window-384": _p(16, 2, 256, 16, "fp16", 4096, window=384),
-    "fp16-d256-b16-window-511": _p(16, 2, 256, 16, "fp16", 4096, window=511),
+    "fp16-d256-b16-window-257": _p(16, 16, 256, 16, "fp16", 4096, window=257),
+    "fp16-d256-b16-window-384": _p(16, 16, 256, 16, "fp16", 4096, window=384),
+    "fp16-d256-b16-window-511": _p(16, 16, 256, 16, "fp16", 4096, window=511),
     # The same kernel at a block size it was measured at on one shape only.
     "fp16-d128-b64-ring": _p(40, 8, 128, 64, "fp16", 1024),
     # Bodies that were measured and did not qualify, or were not measured.
@@ -108,7 +109,7 @@ _FEATURES = {
 _GUARDED = (
     "fp16-d64-b16-ring",
     "fp16-d128-b16-ring-g4",
-    "fp16-d256-b16-window-wide-g8",
+    "fp16-d256-b16-window-wide-g1",
 )
 
 
@@ -237,7 +238,7 @@ def test_other_arches_never_resolve_the_knob(arch):
 def test_window_width_decides_only_between_the_measured_cohorts():
     """A narrow window (at most 256 keys) and a wide one (at least 512) were measured;
     a width in between was not."""
-    base = _ON["fp16-d256-b16-window-wide-g8"]
+    base = _ON["fp16-d256-b16-window-wide-g1"]
     for window in (1, 64, 128, 256, 512, 513, 1024, 4096):
         problem = dataclasses.replace(base, sliding_window=window)
         assert _knob(problem) is True, window
