@@ -26,6 +26,7 @@ labels, and packaged entries added more than once.
 
 import argparse
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -49,6 +50,33 @@ PARITY_ONLY_LABEL = "forwarding_parity"
 # select the wrapper surface with `-L '^<tier>$' -L '^wrapper$'`.
 WRAPPER_LABEL = "wrapper"
 
+EXPECTED_WRAPPER_BINARY = "miopen_wrapper_gtest"
+EXPECTED_PARITY_SCRIPT = "run_forwarding_parity.py"
+
+EXPECTED_TIER_POSITIVE_FILTERS = {
+    "quick": ["Quick*/*HipdnnShim*"],
+    "standard": [
+        "Quick*/*HipdnnShim*",
+        "Standard*/*HipdnnShim*",
+        "GPU_HipdnnShim*",
+    ],
+    "comprehensive": [
+        "Quick*/*HipdnnShim*",
+        "Standard*/*HipdnnShim*",
+        "Comprehensive*/*HipdnnShim*",
+        "GPU_HipdnnShim*",
+    ],
+    "full": ["*HipdnnShim*"],
+}
+EXPECTED_TIER_REQUIRED_EXCLUDES = {
+    "comprehensive": {"*DISABLED*"},
+    "full": {"*DISABLED*"},
+}
+EXPECTED_CHECK_FILTERS = {
+    "wrapper_unit_tests": "Quick/CPU_*:-*WrapperRoutingReentryMacro*",
+    "wrapper_reentry_macro": "Quick/CPU_WrapperRoutingReentryMacro_NONE.*",
+}
+
 
 def entries_from_ctest_json(text):
     """Return {entry name: set of labels} from `ctest --show-only=json-v1` output."""
@@ -62,11 +90,202 @@ def entries_from_ctest_json(text):
     return entries
 
 
-# The packaged list writes each entry's properties on one line.
+def commands_from_ctest_json(text):
+    """Return {entry name: argv list} from `ctest --show-only=json-v1` output."""
+    return {
+        test["name"]: list(test.get("command", []))
+        for test in json.loads(text).get("tests", [])
+    }
+
+
+# The packaged list writes each entry's add_test and properties on single lines.
 ADD_TEST = re.compile(r"^add_test\((\S+) ", re.MULTILINE)
+ADD_TEST_LINE = re.compile(r"^add_test\((.*)\)\s*$", re.MULTILINE)
+SUBDIRS_LINE = re.compile(r"^subdirs\((.*)\)\s*$", re.MULTILINE)
 PROPERTIES = re.compile(
     r'^set_tests_properties\((\S+) PROPERTIES .*?\bLABELS "([^"]*)"', re.MULTILINE
 )
+_BRACKET_OPEN = re.compile(r"\[(=*)\[")
+
+
+def _tokenize_cmake_args(text):
+    """Tokenize one-line CMake add_test() arguments (bracket, quoted, or unquoted)."""
+    tokens = []
+    i = 0
+    n = len(text)
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        bracket = _BRACKET_OPEN.match(text, i)
+        if bracket:
+            end_marker = f"]{bracket.group(1)}]"
+            start = bracket.end()
+            end = text.find(end_marker, start)
+            if end == -1:
+                tokens.append(text[start:])
+                break
+            tokens.append(text[start:end])
+            i = end + len(end_marker)
+        elif text[i] == '"':
+            i += 1
+            buf = []
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    i += 1
+                buf.append(text[i])
+                i += 1
+            if i < n and text[i] == '"':
+                i += 1
+            tokens.append("".join(buf))
+        else:
+            start = i
+            while i < n and not text[i].isspace():
+                i += 1
+            tokens.append(text[start:i])
+    return tokens
+
+
+def commands_from_packaged(text):
+    """Return {entry name: argv list} for add_test() lines in a CTestTestfile."""
+    commands = {}
+    for inner in ADD_TEST_LINE.findall(text):
+        tokens = _tokenize_cmake_args(inner)
+        if len(tokens) >= 2:
+            commands[tokens[0]] = tokens[1:]
+    return commands
+
+
+def commands_from_ctest_tree(ctest_dir):
+    """Read {entry name: argv list} from CTestTestfile.cmake files under `ctest_dir`.
+
+    `ctest --show-only=json-v1` omits the `command` field for entries whose
+    executable has not been built yet (configure-only CI trees), whereas CMake
+    always writes the full command into the build tree's CTestTestfile.cmake.
+    """
+    commands = {}
+    pending = [Path(ctest_dir)]
+    visited = set()
+    while pending:
+        directory = pending.pop()
+        resolved = directory.resolve()
+        if resolved in visited:
+            continue
+        visited.add(resolved)
+        testfile = directory / "CTestTestfile.cmake"
+        if not testfile.is_file():
+            continue
+        text = testfile.read_text(encoding="utf-8")
+        commands.update(commands_from_packaged(text))
+        for inner in SUBDIRS_LINE.findall(text):
+            for subdir in _tokenize_cmake_args(inner):
+                pending.append(directory / subdir)
+    return commands
+
+
+def commands_from_ctest_dir(ctest_dir, json_text):
+    """Return {entry name: argv list} for a build tree, falling back to
+    CTestTestfile.cmake when `ctest --show-only=json-v1` omits unbuilt commands."""
+    commands = commands_from_ctest_json(json_text)
+    if any(not argv for argv in commands.values()):
+        tree_commands = commands_from_ctest_tree(ctest_dir)
+        for name, argv in commands.items():
+            if not argv and name in tree_commands:
+                commands[name] = tree_commands[name]
+    return commands
+
+
+def _binary_stem(path_str):
+    """Return the basename of `path_str` with a trailing .exe removed (case-insensitive)."""
+    base = re.split(r"[\\/]", path_str)[-1]
+    if base.lower().endswith(".exe"):
+        base = base[:-4]
+    return base
+
+
+def _extract_flag_value(argv, *flags):
+    """Return the value for the first matching `--flag VALUE` or `--flag=VALUE` in `argv`."""
+    for i, token in enumerate(argv):
+        for flag in flags:
+            if token == flag:
+                return argv[i + 1] if i + 1 < len(argv) else ""
+            if token.startswith(f"{flag}="):
+                return token[len(flag) + 1 :]
+    return None
+
+
+def _parse_gtest_filter(filter_str):
+    """Split a GoogleTest filter into (positive_patterns, negative_patterns)."""
+    pos_str, _, neg_str = filter_str.partition("-")
+    pos = [p for p in pos_str.split(":") if p]
+    neg = [n for n in neg_str.split(":") if n]
+    return pos, neg
+
+
+def _parity_command_problems(name, argv, where, tier=None):
+    """Verify a forwarding parity entry invokes run_forwarding_parity.py on
+    miopen_wrapper_gtest with the expected gtest filter."""
+    if not argv:
+        return [f"{where}: {name} has no command recorded"]
+    found = []
+    if not any(_binary_stem(tok) == EXPECTED_PARITY_SCRIPT for tok in argv):
+        found.append(
+            f"{where}: {name} does not invoke {EXPECTED_PARITY_SCRIPT} (got {argv!r})"
+        )
+    gtest_arg = _extract_flag_value(argv, "--gtest")
+    if not gtest_arg:
+        found.append(f"{where}: {name} is missing --gtest argument")
+    elif _binary_stem(gtest_arg) != EXPECTED_WRAPPER_BINARY:
+        found.append(
+            f"{where}: {name} targets binary {gtest_arg!r}, "
+            f"expected {EXPECTED_WRAPPER_BINARY!r}"
+        )
+    filter_val = _extract_flag_value(argv, "--gtest_filter", "--filter")
+    if not filter_val:
+        found.append(f"{where}: {name} is missing --gtest_filter/--filter argument")
+    elif tier is not None:
+        pos, neg = _parse_gtest_filter(filter_val)
+        expected_pos = EXPECTED_TIER_POSITIVE_FILTERS[tier]
+        if pos != expected_pos:
+            found.append(
+                f"{where}: {name} has positive filter {pos!r}, expected {expected_pos!r}"
+            )
+        required_neg = EXPECTED_TIER_REQUIRED_EXCLUDES.get(tier, set())
+        missing_neg = sorted(required_neg - set(neg))
+        if missing_neg:
+            found.append(
+                f"{where}: {name} filter {filter_val!r} is missing required "
+                f"exclusions {missing_neg!r}"
+            )
+    elif "HipdnnShim" not in filter_val:
+        found.append(
+            f"{where}: {name} has unexpected filter {filter_val!r} "
+            "(expected a HipdnnShim filter)"
+        )
+    return found
+
+
+def _check_command_problems(check, name, argv, where):
+    """Verify binary-running fast checks invoke miopen_wrapper_gtest with the right filter."""
+    if check not in EXPECTED_CHECK_FILTERS:
+        return []
+    if not argv:
+        return [f"{where}: {name} has no command recorded"]
+    found = []
+    if _binary_stem(argv[0]) != EXPECTED_WRAPPER_BINARY:
+        found.append(
+            f"{where}: {name} runs executable {argv[0]!r}, "
+            f"expected {EXPECTED_WRAPPER_BINARY!r}"
+        )
+    actual_filter = _extract_flag_value(argv[1:], "--gtest_filter")
+    expected_filter = EXPECTED_CHECK_FILTERS[check]
+    if actual_filter != expected_filter:
+        found.append(
+            f"{where}: {name} has --gtest_filter {actual_filter!r}, "
+            f"expected {expected_filter!r}"
+        )
+    return found
 
 
 def entries_from_packaged(text):
@@ -95,7 +314,7 @@ def repeated_entries(text):
     return sorted(name for name, count in counts.items() if count > 1)
 
 
-def _check_entries_problems(entries, gpu_labels, tiers, where):
+def _check_entries_problems(entries, gpu_labels, tiers, where, commands=None):
     """Check that every fast wrapper check is registered bare and per label in `gpu_labels`."""
     found = []
     for check in CHECKS:
@@ -104,11 +323,14 @@ def _check_entries_problems(entries, gpu_labels, tiers, where):
             expected = tiers | {gpu_label} if gpu_label else tiers
             if name not in entries:
                 found.append(f"{where}: {name} is not registered")
-            elif entries[name] != expected:
+                continue
+            if entries[name] != expected:
                 found.append(
                     f"{where}: {name} has labels {sorted(entries[name])}, "
                     f"expected {sorted(expected)}"
                 )
+            if commands is not None:
+                found += _check_command_problems(check, name, commands.get(name), where)
     expected_names = {
         f"{check}_{gpu_label}" if gpu_label else check
         for check in CHECKS
@@ -130,6 +352,7 @@ def wrapper_problems(
     where,
     require_check_entry=False,
     added_names=None,
+    commands=None,
 ):
     """Return what is wrong with the dedicated wrapper registration (build tree or bin/MIOpenWrapper/)."""
     found = []
@@ -150,6 +373,12 @@ def wrapper_problems(
                 found.append(
                     f"{where}: {WRAPPER_PARITY_PREFIX} must not carry tier, wrapper, or "
                     f"forwarding_parity labels (has {sorted(disallowed)})"
+                )
+            if commands is not None:
+                found += _parity_command_problems(
+                    WRAPPER_PARITY_PREFIX,
+                    commands.get(WRAPPER_PARITY_PREFIX),
+                    where,
                 )
     elif WRAPPER_PARITY_PREFIX in present_names:
         found.append(
@@ -194,6 +423,10 @@ def wrapper_problems(
                 f"{where}: {suite_name} must not carry an ex_gpu_* label "
                 f"(has {sorted(labels)})"
             )
+        if commands is not None:
+            found += _parity_command_problems(
+                suite_name, commands.get(suite_name), where, tier=tier
+            )
 
     for gpu_label in wrapper_gpu_labels:
         arch = gpu_label.removeprefix("ex_gpu_")
@@ -226,6 +459,10 @@ def wrapper_problems(
                     f"{where}: {suite_name} must not carry {PARITY_ONLY_LABEL!r} "
                     "(only the bare full parity suite carries it)"
                 )
+            if commands is not None:
+                found += _parity_command_problems(
+                    suite_name, commands.get(suite_name), where, tier=tier
+                )
 
     for name in sorted(present_names):
         if (
@@ -237,12 +474,16 @@ def wrapper_problems(
             )
 
     found += _check_entries_problems(
-        entries, wrapper_gpu_labels, set(TIERS) | {WRAPPER_LABEL}, where
+        entries,
+        wrapper_gpu_labels,
+        set(TIERS) | {WRAPPER_LABEL},
+        where,
+        commands=commands,
     )
     return found
 
 
-def problems(entries, gpu_labels, where):
+def problems(entries, gpu_labels, where, commands=None):
     """Return what is wrong with the temporary legacy bridge in bin/MIOpen/CTestTestfile.cmake."""
     if not gpu_labels:
         return [
@@ -267,6 +508,8 @@ def problems(entries, gpu_labels, where):
             f"{where}: {PARITY} must not carry an ex_gpu_* label "
             f"(has {sorted(entries[PARITY])})"
         )
+    if commands is not None:
+        found += _parity_command_problems(PARITY, commands.get(PARITY), where)
     tiers = entries[PARITY] - {PARITY_ONLY_LABEL}
     expected_arch_parity = set()
     for label in gpu_labels:
@@ -275,17 +518,22 @@ def problems(entries, gpu_labels, where):
         expected_labels = {*tiers, label}
         if name not in entries:
             found.append(f"{where}: {name} is not registered")
-        elif entries[name] != expected_labels:
-            found.append(
-                f"{where}: {name} has labels {sorted(entries[name])}, "
-                f"expected {sorted(expected_labels)}"
-            )
+        else:
+            if entries[name] != expected_labels:
+                found.append(
+                    f"{where}: {name} has labels {sorted(entries[name])}, "
+                    f"expected {sorted(expected_labels)}"
+                )
+            if commands is not None:
+                found += _parity_command_problems(name, commands.get(name), where)
     for name in sorted(entries):
         if name.startswith(f"{PARITY}_") and name not in expected_arch_parity:
             found.append(
                 f"{where}: {name} is registered but no given label asks for it"
             )
-    found += _check_entries_problems(entries, gpu_labels, tiers, where)
+    found += _check_entries_problems(
+        entries, gpu_labels, tiers, where, commands=commands
+    )
     return found
 
 
@@ -333,6 +581,7 @@ def main(argv=None):
             wrapper_gpu_labels,
             "build tree",
             require_check_entry=True,
+            commands=commands_from_ctest_dir(args.ctest_dir, listing.stdout),
         )
     if args.wrapper_packaged:
         with open(args.wrapper_packaged, encoding="utf-8") as packaged:
@@ -342,6 +591,7 @@ def main(argv=None):
             wrapper_gpu_labels,
             "wrapper packaged list",
             added_names=set(ADD_TEST.findall(text)),
+            commands=commands_from_packaged(text),
         )
         found += [
             f"wrapper packaged list: {name} is added more than once"
@@ -350,7 +600,12 @@ def main(argv=None):
     if args.packaged:
         with open(args.packaged, encoding="utf-8") as packaged:
             text = packaged.read()
-        found += problems(entries_from_packaged(text), gpu_labels, "packaged list")
+        found += problems(
+            entries_from_packaged(text),
+            gpu_labels,
+            "packaged list",
+            commands=commands_from_packaged(text),
+        )
         found += [
             f"packaged list: {name} is added more than once"
             for name in repeated_entries(text)

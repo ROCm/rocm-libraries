@@ -222,17 +222,76 @@ class ParityRunnerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_reports_land_where_output_dir_names(self):
-        """The build tree passes one explicitly and keeps its reports."""
+        """The build tree passes one explicitly and keeps per-invocation reports."""
         out = self.tree / "test_results"
         result = self.run_harness(self.tree, "--output-dir", str(out))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        run_dirs = [p for p in out.iterdir() if p.is_dir()]
+        self.assertEqual(len(run_dirs), 1)
+        self.assertIn(f"replay reports: {run_dirs[0]}", result.stdout)
         self.assertEqual(
-            sorted(p.name for p in out.iterdir()),
+            sorted(p.name for p in run_dirs[0].iterdir()),
             [
                 "fake_gtest.py_forwarding_disabled.xml",
                 "fake_gtest.py_forwarding_enabled.xml",
             ],
         )
+
+    def test_concurrent_invocations_sharing_output_dir_isolate_reports_and_dbs(self):
+        """Two concurrent parity runs targeting the same --output-dir must not
+        overwrite each other's reports or find DBs while sharing kernel_cache."""
+        out = self.tree / "shared_results"
+        release = self.tree / "release"
+        fallback = threading.Timer(30, release.touch)
+        fallback.start()
+        self.addCleanup(fallback.cancel)
+
+        base_env = {
+            k: v for k, v in os.environ.items() if k != "MIOPEN_CUSTOM_CACHE_DIR"
+        }
+        base_env["TMPDIR"] = str(self.tmp)
+
+        first = subprocess.Popen(
+            [
+                sys.executable,
+                str(HARNESS),
+                "--gtest",
+                str(self.tree / "hangs_after_the_banner.py"),
+                "--filter",
+                "*",
+                "--lib-dir",
+                str(self.tree / "lib"),
+                "--compare",
+                str(self.tree / "fake_compare.py"),
+                "--output-dir",
+                str(out),
+            ],
+            cwd=str(self.tree),
+            env=base_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        with first:
+            for line in first.stderr:
+                if "MIOPEN_HIPDNN_FORWARDING=enabled:" in line:
+                    break
+            # Run a second invocation to completion while the first is still active.
+            second = self.run_harness(
+                self.tree,
+                "--output-dir",
+                str(out),
+                env={"MIOPEN_CUSTOM_CACHE_DIR": ""},
+            )
+            release.touch()
+            first_stdout, first_stderr = first.communicate(timeout=30)
+        self.assertEqual(first.returncode, 0, first_stdout + first_stderr)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        run_dirs = sorted(p for p in out.iterdir() if p.is_dir())
+        self.assertEqual(len(run_dirs), 2)
+        for run_dir in run_dirs:
+            xmls = sorted(p.name for p in run_dir.glob("*.xml"))
+            self.assertEqual(len(xmls), 2)
 
     def test_the_report_directory_is_reported(self):
         """A failing replay is only diagnosable if its reports can be found."""
@@ -620,6 +679,36 @@ class ShardingCacheAndFilterTest(unittest.TestCase):
         self.assertEqual(cache_0, str(self.output_dir / "kernel_cache"))
         self.assertNotEqual(cache_0, replays[0][1]["MIOPEN_USER_DB_PATH"])
         self.assertNotEqual(cache_0, replays[1][1]["MIOPEN_USER_DB_PATH"])
+
+    def test_multiple_invocations_isolate_reports_and_dbs_but_share_kernel_cache(self):
+        code_a, out_a, replays_a, _ = self._run_with_fakes()
+        code_b, out_b, replays_b, _ = self._run_with_fakes()
+        self.assertEqual(code_a, 0, out_a)
+        self.assertEqual(code_b, 0, out_b)
+
+        def xml_paths(replays):
+            return [
+                Path(
+                    [a for a in argv if a.startswith("--gtest_output=xml:")][0].split(
+                        "xml:", 1
+                    )[1]
+                )
+                for argv, _ in replays
+            ]
+
+        paths_a = xml_paths(replays_a)
+        paths_b = xml_paths(replays_b)
+        self.assertEqual(paths_a[0].parent, paths_a[1].parent)
+        self.assertEqual(paths_b[0].parent, paths_b[1].parent)
+        self.assertNotEqual(paths_a[0].parent, paths_b[0].parent)
+        self.assertEqual(paths_a[0].parent.parent, self.output_dir)
+        self.assertEqual(paths_b[0].parent.parent, self.output_dir)
+
+        dbs = [env["MIOPEN_USER_DB_PATH"] for _, env in replays_a + replays_b]
+        self.assertEqual(len(set(dbs)), 4)
+
+        caches = {env["MIOPEN_CUSTOM_CACHE_DIR"] for _, env in replays_a + replays_b}
+        self.assertEqual(caches, {str(self.output_dir / "kernel_cache")})
 
     def test_suppressed_only_disabled_xml_triggers_lazy_probe_and_unsets_gtest_output(
         self,

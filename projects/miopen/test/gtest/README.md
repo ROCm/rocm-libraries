@@ -91,11 +91,11 @@ token `HipdnnShim`. Every shim test carries it in its suite name, e.g.
 `check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`.
 
 In combined builds (`MIOPEN_TEST_DISCRETE=OFF`) with `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`, all
-wrapper tests (`hipdnn_shim_*.cpp`, `wrapper_routing.cpp`, `hipdnn_erase_outside_lock.cpp`,
-`hipdnn_lru_cache.cpp`, `hipdnn_output_hash.cpp`, `hipdnn_reentry.cpp`, `version_api.cpp`) are
-compiled into their own lightweight binary, `miopen_wrapper_gtest`, instead of `miopen_gtest`.
-Keeping them out of `miopen_gtest` avoids monolithic startup overhead on parity replays and keeps
-`miopen_gtest` and `test_categories.yaml` free of `*HipdnnShim*` exclusions.
+wrapper tests (every `hipdnn_*.cpp`, auto-collected into `MIOPEN_WRAPPER_TESTS`, plus
+`version_api.cpp` and `wrapper_routing.cpp`) are compiled into their own lightweight binary,
+`miopen_wrapper_gtest`, instead of `miopen_gtest`. Keeping them out of `miopen_gtest` avoids
+monolithic startup overhead on parity replays and keeps `miopen_gtest` and `test_categories.yaml`
+free of `*HipdnnShim*` exclusions.
 
 The token is deliberately specific: it is a filter, so a generic word like `Forwarding`
 would sooner or later pull in an unrelated test and silently double its runtime.
@@ -105,6 +105,8 @@ would sooner or later pull in an unrelated test and silently double its runtime.
 `standard` adds `Standard*/*HipdnnShim*` and plain `GPU_HipdnnShim*` suites, `comprehensive`
 adds `Comprehensive*/*HipdnnShim*`, and `full` runs `*HipdnnShim*` (and carries the
 `forwarding_parity` label so `ctest -L forwarding_parity` replays the full surface once).
+New parameterized `GPU_HipdnnShim*` suites intended for PR presubmit must use the `Quick` or
+`Standard` prefix rather than `Full`.
 Per-GPU (or per-GPU, per-OS) shim exclusions belong under `exclude_gpu` in
 `wrapper_test_categories.yaml`, and OS-wide exclusions belong in each tier's
 `exclude_windows`/`exclude_linux` list — not `add_gtest_negative_filter` or

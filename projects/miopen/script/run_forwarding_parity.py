@@ -213,15 +213,24 @@ def main(argv=None, windows=ON_WINDOWS):
         p for p in (str(private_lib.parent), os.environ.get(path_variable)) if p
     )
 
+    shard_tag = f"_shard{shard_index}" if total_shards > 1 else ""
+
     # Not the working directory: ctest runs the installed entry inside the install
-    # tree, which may be read-only. Kept after a failure for inspection.
+    # tree, which may be read-only. When --output-dir is given (e.g. a build tree's
+    # test_results), each invocation gets its own subdirectory for XML reports and
+    # per-mode find DBs so concurrent runs cannot overwrite each other, while still
+    # sharing the fallback kernel_cache under output_dir. Kept after a failure.
     temporary = not args.output_dir
     if temporary:
         output_dir = Path(tempfile.mkdtemp(prefix="miopen_forwarding_parity_"))
+        run_dir = output_dir
     else:
         output_dir = Path(args.output_dir).resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
-    print(f"replay reports: {output_dir}", flush=True)
+        run_dir = Path(
+            tempfile.mkdtemp(prefix=f"{gtest.name}{shard_tag}_", dir=output_dir)
+        )
+    print(f"replay reports: {run_dir}", flush=True)
 
     if total_shards > 1:
         print(
@@ -231,25 +240,24 @@ def main(argv=None, windows=ON_WINDOWS):
         )
 
     # Preserve an inherited MIOPEN_CUSTOM_CACHE_DIR so a host/CI warmed kernel cache
-    # stays warm across parity runs; otherwise share a cache between disabled and
-    # enabled within this run. Always isolate MIOPEN_USER_DB_PATH per mode so the
-    # enabled replay cannot reuse what the disabled one found.
+    # stays warm across parity runs; otherwise share a cache under output_dir across
+    # both modes and invocations. Always isolate MIOPEN_USER_DB_PATH per invocation
+    # and mode so concurrent runs and the enabled replay stay isolated.
     existing_cache = os.environ.get("MIOPEN_CUSTOM_CACHE_DIR", "").strip()
     kernel_cache_dir = (
         existing_cache if existing_cache else str(output_dir / "kernel_cache")
     )
 
-    shard_tag = f"_shard{shard_index}" if total_shards > 1 else ""
     reports = []
     for mode in ("disabled", "enabled"):
-        report = output_dir / f"{gtest.name}{shard_tag}_forwarding_{mode}.xml"
+        report = run_dir / f"{gtest.name}{shard_tag}_forwarding_{mode}.xml"
         # A replay that dies before writing must not leave an old report behind.
         report.unlink(missing_ok=True)
         reports.append(report)
         env = dict(
             os.environ,
             MIOPEN_HIPDNN_FORWARDING=mode,
-            MIOPEN_USER_DB_PATH=str(output_dir / f"{mode}{shard_tag}_db"),
+            MIOPEN_USER_DB_PATH=str(run_dir / f"{mode}{shard_tag}_db"),
             MIOPEN_CUSTOM_CACHE_DIR=kernel_cache_dir,
             GTEST_TOTAL_SHARDS=str(total_shards),
             GTEST_SHARD_INDEX=str(shard_index),

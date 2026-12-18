@@ -75,21 +75,18 @@ if(THEROCK_SANITIZER STREQUAL "ASAN")
     )
 endif()
 
-# Tests for the hipDNN forwarding wrapper. Built into their own lightweight binary
+# Tests for the hipDNN forwarding wrapper. Auto-collect hipdnn_*.cpp so concurrent PRs
+# adding wrapper/shim tests do not merge-conflict or silently land in miopen_gtest; keep
+# non-hipdnn_ wrapper tests explicit. Built into their own lightweight binary
 # (miopen_wrapper_gtest) in combined builds (MIOPEN_TEST_DISCRETE=OFF) and as discrete
-# binaries in discrete builds, only when MIOPEN_ENABLE_HIPDNN_WRAPPER=ON. Kept out of
-# miopen_gtest so wrapper-OFF and wrapper-ON miopen_gtest binaries stay identical and
-# forwarding parity runs do not pay monolithic miopen_gtest startup overhead.
+# binaries in discrete builds, only when MIOPEN_ENABLE_HIPDNN_WRAPPER=ON.
+file(GLOB MIOPEN_WRAPPER_HIPDNN_TESTS
+    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "hipdnn_*.cpp"
+)
+list(SORT MIOPEN_WRAPPER_HIPDNN_TESTS)
 set(MIOPEN_WRAPPER_TESTS
-    hipdnn_erase_outside_lock.cpp
-    hipdnn_lru_cache.cpp
-    hipdnn_output_hash.cpp
-    hipdnn_reentry.cpp
-    hipdnn_shim_batchnorm.cpp
-    hipdnn_shim_conv.cpp
-    hipdnn_shim_conv_gaps.cpp
-    hipdnn_shim_conv_settings.cpp
-    hipdnn_shim_conv_translation.cpp
+    ${MIOPEN_WRAPPER_HIPDNN_TESTS}
     version_api.cpp
     wrapper_routing.cpp
 )
@@ -362,6 +359,16 @@ endforeach()
 foreach(SOURCE ${SKIP_TESTS})
     list(REMOVE_ITEM TESTS ${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE})
 endforeach()
+
+if(NOT MIOPEN_ENABLE_HIPDNN_WRAPPER OR NOT MIOPEN_TEST_DISCRETE)
+    foreach(TEST_PATH ${TESTS})
+        get_filename_component(TEST_FILE "${TEST_PATH}" NAME)
+        if(TEST_FILE MATCHES "^hipdnn_.*\\.cpp$")
+            message(FATAL_ERROR
+                "Wrapper test ${TEST_FILE} remained in TESTS instead of MIOPEN_WRAPPER_TESTS")
+        endif()
+    endforeach()
+endif()
 
 # Common static library speeds up test assembly.
 # Otherwise, all files in ${SOURCES} are rebuilt for each test.
@@ -853,37 +860,16 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
   # unaffected tiers so TheRock's `-L ^<tier>$ -L ^ex_gpu_<arch>$` always runs parity
   # alongside the five fast checks.
   if(MIOPEN_WRAPPER_GPU_LABELS)
-    set(_wrapper_fallback_args
-      --emit-fallbacks
-      --prefix miopen_wrapper_gtest_forwarding_parity
-      --labels "${MIOPEN_WRAPPER_GPU_LABELS}"
-      --install-file "${INSTALL_WRAPPER_TEST_FILE}"
-    )
+    set(MIOPEN_WRAPPER_PARITY_PREFIX "miopen_wrapper_gtest_forwarding_parity")
+    set(MIOPEN_WRAPPER_FALLBACK_BUILD_IN "${CMAKE_CURRENT_BINARY_DIR}/test_categories.cmake")
+    set(MIOPEN_WRAPPER_FALLBACK_BUILD_OUT "${CMAKE_CURRENT_BINARY_DIR}/wrapper_parity_fallbacks.cmake")
+    include(${CMAKE_CURRENT_SOURCE_DIR}/WrapperParityFallbacks.cmake)
     if(NOT MIOPEN_NO_GPU)
-      set(_wrapper_fallback_cmake "${CMAKE_CURRENT_BINARY_DIR}/wrapper_parity_fallbacks.cmake")
-      list(APPEND _wrapper_fallback_args
-        --build-in "${CMAKE_CURRENT_BINARY_DIR}/test_categories.cmake"
-        --build-out "${_wrapper_fallback_cmake}"
-      )
+      include("${MIOPEN_WRAPPER_FALLBACK_BUILD_OUT}")
     endif()
-    execute_process(
-      COMMAND ${Python3_EXECUTABLE}
-        "${CMAKE_CURRENT_SOURCE_DIR}/forwarding_parity_gpu_labels.py"
-        ${_wrapper_fallback_args}
-      ERROR_VARIABLE _wrapper_fallback_error
-      RESULT_VARIABLE _wrapper_fallback_result
-    )
-    if(NOT _wrapper_fallback_result EQUAL 0)
-      message(FATAL_ERROR
-        "Failed to emit wrapper parity fallbacks: ${_wrapper_fallback_error}")
-    endif()
-    if(NOT MIOPEN_NO_GPU)
-      include("${_wrapper_fallback_cmake}")
-    endif()
-    unset(_wrapper_fallback_args)
-    unset(_wrapper_fallback_cmake)
-    unset(_wrapper_fallback_error)
-    unset(_wrapper_fallback_result)
+    unset(MIOPEN_WRAPPER_PARITY_PREFIX)
+    unset(MIOPEN_WRAPPER_FALLBACK_BUILD_IN)
+    unset(MIOPEN_WRAPPER_FALLBACK_BUILD_OUT)
   endif()
 
   # Mark every generated parity suite RUN_SERIAL (exclusive GPU access) and SKIP_RETURN_CODE 77

@@ -91,12 +91,48 @@ def registered(drop=(), relabel=None, tiers=TIERS):
     return entries
 
 
-def as_ctest_json(entries):
+def default_command(name):
+    """Return a valid command argv for `name` matching CMakeLists.txt / parse_test_categories.py."""
+    prefix = registration.WRAPPER_PARITY_PREFIX
+    if name.startswith(f"{prefix}_") and name.endswith("_suite"):
+        tier = name[len(f"{prefix}_") :].split("_", 1)[0]
+        pos = ":".join(registration.EXPECTED_TIER_POSITIVE_FILTERS[tier])
+        neg = sorted(registration.EXPECTED_TIER_REQUIRED_EXCLUDES.get(tier, ()))
+        gtest_filter = f"{pos}-{':'.join(neg)}" if neg else pos
+        return [
+            "python3",
+            "../miopen_wrapper_tests/run_forwarding_parity.py",
+            "--gtest",
+            "../miopen_wrapper_gtest",
+            f"--gtest_filter={gtest_filter}",
+        ]
+    if (
+        name == prefix
+        or name == registration.PARITY
+        or name.startswith(f"{registration.PARITY}_")
+    ):
+        return [
+            "python3",
+            "../miopen_wrapper_tests/run_forwarding_parity.py",
+            "--gtest",
+            "../miopen_wrapper_gtest",
+            "--filter",
+            "*HipdnnShim*",
+        ]
+    for check, gtest_filter in registration.EXPECTED_CHECK_FILTERS.items():
+        if name == check or name.startswith(f"{check}_"):
+            return ["../miopen_wrapper_gtest", f"--gtest_filter={gtest_filter}"]
+    return ["python3", "../miopen_wrapper_tests/x.py"]
+
+
+def as_ctest_json(entries, commands=None):
+    overrides = commands or {}
     return json.dumps(
         {
             "tests": [
                 {
                     "name": name,
+                    "command": list(overrides.get(name, default_command(name))),
                     "properties": [{"name": "LABELS", "value": sorted(labels)}],
                 }
                 for name, labels in entries.items()
@@ -105,12 +141,25 @@ def as_ctest_json(entries):
     )
 
 
-def as_packaged_list(entries, unlabelled=(), not_added=()):
+def _format_packaged_add_test(name, argv):
+    """Format an add_test() line using bracket quoting for *_suite and double quotes otherwise."""
+    if name.endswith("_suite"):
+        formatted = [
+            arg if arg.startswith("--gtest_filter=") else f"[[{arg}]]" for arg in argv
+        ]
+    else:
+        formatted = [f'"{arg}"' for arg in argv]
+    return f"add_test({name} {' '.join(formatted)})"
+
+
+def as_packaged_list(entries, unlabelled=(), not_added=(), commands=None):
     """The text miopen_append_installed_wrapper_check and the parity entry write."""
+    overrides = commands or {}
     lines = []
     for name, labels in entries.items():
         if name not in not_added:
-            lines.append(f"add_test({name} python3 ../miopen_wrapper_tests/x.py)")
+            argv = list(overrides.get(name, default_command(name)))
+            lines.append(_format_packaged_add_test(name, argv))
         if name not in unlabelled:
             lines.append(
                 f'set_tests_properties({name} PROPERTIES TIMEOUT 300 LABELS "{";".join(sorted(labels))}")'
@@ -506,13 +555,147 @@ class WrapperProblemsTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("added more than once", output.getvalue())
 
+    def test_packaged_wrapper_suite_pointing_at_miopen_gtest_is_rejected(self):
+        suite = f"{registration.WRAPPER_PARITY_PREFIX}_standard_suite"
+        wrong_cmd = [
+            "python3",
+            "../miopen_wrapper_tests/run_forwarding_parity.py",
+            "--gtest",
+            "../miopen_gtest",
+            "--gtest_filter=Quick*/*HipdnnShim*:Standard*/*HipdnnShim*:GPU_HipdnnShim*",
+        ]
+        with tempfile.TemporaryDirectory() as holder:
+            packaged = Path(holder) / "install_wrapper_CTestTestfile.cmake"
+            packaged.write_text(
+                as_packaged_list(wrapper_registered(), commands={suite: wrong_cmd})
+            )
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = registration.main(["--wrapper-packaged", str(packaged)])
+        self.assertEqual(code, 1)
+        self.assertIn("targets binary '../miopen_gtest'", output.getvalue())
+        self.assertIn("expected 'miopen_wrapper_gtest'", output.getvalue())
+
+    def test_packaged_wrapper_suite_with_wrong_filter_is_rejected(self):
+        suite = f"{registration.WRAPPER_PARITY_PREFIX}_quick_suite"
+        wrong_filter = [
+            "python3",
+            "../miopen_wrapper_tests/run_forwarding_parity.py",
+            "--gtest",
+            "../miopen_wrapper_gtest",
+            "--gtest_filter=*HipdnnShim*",
+        ]
+        full_suite = f"{registration.WRAPPER_PARITY_PREFIX}_full_suite"
+        missing_disabled_exclude = [
+            "python3",
+            "../miopen_wrapper_tests/run_forwarding_parity.py",
+            "--gtest",
+            "../miopen_wrapper_gtest",
+            "--gtest_filter=*HipdnnShim*",
+        ]
+        with tempfile.TemporaryDirectory() as holder:
+            packaged = Path(holder) / "install_wrapper_CTestTestfile.cmake"
+            packaged.write_text(
+                as_packaged_list(
+                    wrapper_registered(),
+                    commands={
+                        suite: wrong_filter,
+                        full_suite: missing_disabled_exclude,
+                    },
+                )
+            )
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = registration.main(["--wrapper-packaged", str(packaged)])
+        self.assertEqual(code, 1)
+        self.assertIn(f"{suite} has positive filter", output.getvalue())
+        self.assertIn(f"{full_suite} filter", output.getvalue())
+        self.assertIn("*DISABLED*", output.getvalue())
+
+    def test_packaged_check_pointing_at_wrong_binary_or_filter_is_rejected(self):
+        with tempfile.TemporaryDirectory() as holder:
+            packaged = Path(holder) / "install_wrapper_CTestTestfile.cmake"
+            packaged.write_text(
+                as_packaged_list(
+                    wrapper_registered(),
+                    commands={
+                        "wrapper_unit_tests": [
+                            "../miopen_gtest",
+                            "--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*",
+                        ],
+                        "wrapper_reentry_macro": [
+                            "../miopen_wrapper_gtest",
+                            "--gtest_filter=Quick/CPU_*",
+                        ],
+                    },
+                )
+            )
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = registration.main(["--wrapper-packaged", str(packaged)])
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "wrapper_unit_tests runs executable '../miopen_gtest'", output.getvalue()
+        )
+        self.assertIn("wrapper_reentry_macro has --gtest_filter", output.getvalue())
+
+    def test_legacy_bridge_wrong_binary_and_filter_are_rejected(self):
+        arch_parity = f"{registration.PARITY}_ex_gpu_gfx950"
+        with tempfile.TemporaryDirectory() as holder:
+            packaged = Path(holder) / "install_CTestTestfile.cmake"
+            packaged.write_text(
+                as_packaged_list(
+                    registered(),
+                    commands={
+                        registration.PARITY: [
+                            "python3",
+                            "../miopen_wrapper_tests/run_forwarding_parity.py",
+                            "--gtest",
+                            "../miopen_gtest",
+                            "--filter",
+                            "*HipdnnShim*",
+                        ],
+                        arch_parity: [
+                            "python3",
+                            "../miopen_wrapper_tests/run_forwarding_parity.py",
+                            "--gtest",
+                            "../miopen_wrapper_gtest.exe",
+                            "--filter",
+                            "*",
+                        ],
+                        "wrapper_reentry_macro_ex_gpu_gfx110X": [
+                            "../miopen_gtest.exe",
+                            "--gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*",
+                        ],
+                    },
+                )
+            )
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = registration.main(
+                    ["--labels", ";".join(GPU_LABELS), "--packaged", str(packaged)]
+                )
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"{registration.PARITY} targets binary '../miopen_gtest'", output.getvalue()
+        )
+        self.assertIn(f"{arch_parity} has unexpected filter '*'", output.getvalue())
+        self.assertIn(
+            "wrapper_reentry_macro_ex_gpu_gfx110X runs executable '../miopen_gtest.exe'",
+            output.getvalue(),
+        )
+
 
 class BuildTreeMainTest(unittest.TestCase):
     """The --ctest-dir half of main, with `ctest` replaced by its recorded output."""
 
-    def run_main(self, entries, wrapper_labels=(), returncode=0, stderr=""):
+    def run_main(
+        self, entries, wrapper_labels=(), returncode=0, stderr="", commands=None
+    ):
         completed = mock.Mock(
-            returncode=returncode, stdout=as_ctest_json(entries), stderr=stderr
+            returncode=returncode,
+            stdout=as_ctest_json(entries, commands=commands),
+            stderr=stderr,
         )
         output, errors = io.StringIO(), io.StringIO()
         argv = ["--ctest-dir", "some/build"]
@@ -567,6 +750,61 @@ class BuildTreeMainTest(unittest.TestCase):
         self.assertIn(
             "build tree: forwarding_failure_modes is not registered",
             output,
+        )
+
+    def test_build_tree_wrong_binary_on_suite_is_rejected(self):
+        suite = f"{registration.WRAPPER_PARITY_PREFIX}_full_suite"
+        code, output, _, _ = self.run_main(
+            wrapper_registered(include_check_entry=True),
+            commands={
+                suite: [
+                    "/usr/bin/python3",
+                    "/src/projects/miopen/script/run_forwarding_parity.py",
+                    "--gtest",
+                    "/build/bin/miopen_gtest",
+                    "--gtest_filter=*HipdnnShim*-*DISABLED*",
+                ],
+                registration.WRAPPER_PARITY_PREFIX: [
+                    "/usr/bin/python3",
+                    "/src/projects/miopen/script/run_forwarding_parity.py",
+                    "--gtest",
+                    r"D:\build\bin\miopen_wrapper_gtest.exe",
+                    "--filter",
+                    "*HipdnnShim*",
+                ],
+            },
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(f"{suite} targets binary '/build/bin/miopen_gtest'", output)
+        self.assertNotIn(f"{registration.WRAPPER_PARITY_PREFIX} targets", output)
+
+    def test_build_tree_unbuilt_target_falls_back_to_ctest_testfile(self):
+        """Configure-only trees omit `command` in ctest JSON for unbuilt targets;
+        the check still validates the executable from CTestTestfile.cmake."""
+        entries = wrapper_registered(include_check_entry=True)
+        raw_json = json.loads(as_ctest_json(entries))
+        for test in raw_json["tests"]:
+            if test["name"] == "wrapper_unit_tests":
+                test.pop("command", None)
+        with tempfile.TemporaryDirectory() as holder:
+            bld = Path(holder)
+            sub = bld / "test" / "gtest"
+            sub.mkdir(parents=True)
+            (bld / "CTestTestfile.cmake").write_text('subdirs("test/gtest")\n')
+            (sub / "CTestTestfile.cmake").write_text(
+                'add_test([=[wrapper_unit_tests]=] "/build/bin/miopen_gtest" '
+                '"--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*")\n'
+            )
+            completed = mock.Mock(returncode=0, stdout=json.dumps(raw_json), stderr="")
+            output = io.StringIO()
+            with mock.patch.object(
+                registration.subprocess, "run", return_value=completed
+            ), contextlib.redirect_stdout(output):
+                code = registration.main(["--ctest-dir", str(bld)])
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "wrapper_unit_tests runs executable '/build/bin/miopen_gtest'",
+            output.getvalue(),
         )
 
     def test_a_ctest_failure_is_passed_on_with_its_message(self):
