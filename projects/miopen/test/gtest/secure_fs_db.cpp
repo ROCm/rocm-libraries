@@ -25,6 +25,11 @@ struct DummyDbKey
 {
     std::string key;
     void Serialize(std::ostream& s) const { s << key; }
+    template <class Self, class F>
+    static void VisitAll(Self&& self, F f)
+    {
+        f(self.key, "key");
+    }
 };
 
 struct DummyDbValue
