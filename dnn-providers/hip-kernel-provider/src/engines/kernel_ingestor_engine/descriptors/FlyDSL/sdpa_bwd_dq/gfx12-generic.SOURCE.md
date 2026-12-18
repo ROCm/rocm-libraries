@@ -25,9 +25,9 @@ instance list is untouched.
 | flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
-| rocm_version | `10.3.0` |
+| rocm_version | `10.4.0` |
 | generic_target_shim | `chipset=gfx1200 flydsl_gpu_arch=gfx1200` |
-| inputs_sha256 | `16bedbeb64f7ee142d19c1fcb75f00a4d11cf7492d2158a939018bd045146317` |
+| inputs_sha256 | `34f1894a195059ec56b2350de587111f4454612f7ff9cd3652ae512ece3008a1` |
 
 ## Instances
 
@@ -72,33 +72,33 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dq_bf16_d192_causal1_dropout1_pad1_flg1_dfbk_wpe1` | 117 | 256 | 38912 | `71939989b0e52981` |
 | `sdpa_bwd_dq_bf16_d192_causal0_pad1_flg1_dfbk_wpe1` | 117 | 256 | 38912 | `bcec82359026c2cf` |
 | `sdpa_bwd_dq_bf16_d192_causal0_dropout1_pad1_flg1_dfbk_wpe1` | 117 | 256 | 38912 | `c3784cbeb7612797` |
-| `sdpa_bwd_dq_bf16_d224_causal0_bias1_pad1_flg1_dfbk_sdb1` | 109 | 199 | 47360 | `c7d6fd26f8e31bbc` |
-| `sdpa_bwd_dq_bf16_d224_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 109 | 204 | 47360 | `e8459c0050631572` |
-| `sdpa_bwd_dq_bf16_d224_causal1_pad1_flg1_dfbk` | 109 | 202 | 47360 | `4847764cc303499d` |
-| `sdpa_bwd_dq_bf16_d224_causal1_dropout1_pad1_flg1_dfbk` | 109 | 199 | 47360 | `de87b3af91a21a1b` |
-| `sdpa_bwd_dq_bf16_d224_causal0_pad1_flg1_dfbk` | 109 | 180 | 47360 | `93ef49610e2b98af` |
-| `sdpa_bwd_dq_bf16_d224_causal0_dropout1_pad1_flg1_dfbk` | 109 | 197 | 47360 | `e3fc1b24708cd100` |
-| `sdpa_bwd_dq_bf16_d256_causal0_bias1_pad0_fltail_dfbk_sdb1` | 103 | 226 | 33024 | `22a217a05ab62942` |
-| `sdpa_bwd_dq_bf16_d256_causal0_bias1_pad1_flg1_dfbk_sdb1` | 101 | 218 | 33024 | `6f9639c5d760d031` |
-| `sdpa_bwd_dq_bf16_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 101 | 222 | 33024 | `4bb8ab9d99a2e475` |
-| `sdpa_bwd_dq_bf16_d256_causal1_pad0_fltail_dfbk` | 103 | 240 | 33024 | `1ec4b2cd4035857d` |
-| `sdpa_bwd_dq_bf16_d256_causal1_pad1_flg1_dfbk` | 101 | 216 | 33024 | `d35cb76a860375c3` |
-| `sdpa_bwd_dq_bf16_d256_causal1_dropout1_pad1_flg1_dfbk` | 101 | 224 | 33024 | `d7c2825d894e113e` |
-| `sdpa_bwd_dq_bf16_d256_causal0_pad0_fltail_dfbk` | 103 | 243 | 33024 | `cdcf1461de0eb0b1` |
-| `sdpa_bwd_dq_bf16_d256_causal0_pad1_flg1_dfbk` | 101 | 199 | 33024 | `a35fa352bc850e7a` |
-| `sdpa_bwd_dq_bf16_d256_causal0_dropout1_pad1_flg1_dfbk` | 101 | 205 | 33024 | `47576cc71324ebcd` |
+| `sdpa_bwd_dq_bf16_d224_causal0_bias1_pad1_flg1_dfbk_sdb1` | 109 | 201 | 47360 | `798a686d4b62c321` |
+| `sdpa_bwd_dq_bf16_d224_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 109 | 207 | 47360 | `bb7c8a0436001aa4` |
+| `sdpa_bwd_dq_bf16_d224_causal1_pad1_flg1_dfbk` | 109 | 193 | 47360 | `00ab83755ba99043` |
+| `sdpa_bwd_dq_bf16_d224_causal1_dropout1_pad1_flg1_dfbk` | 109 | 199 | 47360 | `078d5277b64f89ab` |
+| `sdpa_bwd_dq_bf16_d224_causal0_pad1_flg1_dfbk` | 109 | 180 | 47360 | `1b22b8b3dfda21fb` |
+| `sdpa_bwd_dq_bf16_d224_causal0_dropout1_pad1_flg1_dfbk` | 109 | 197 | 47360 | `848ce2aa23751725` |
+| `sdpa_bwd_dq_bf16_d256_causal0_bias1_pad0_fltail_dfbk_sdb1` | 103 | 223 | 33024 | `04db1b90168c9583` |
+| `sdpa_bwd_dq_bf16_d256_causal0_bias1_pad1_flg1_dfbk_sdb1` | 101 | 216 | 33024 | `ca9b495ff8d8bbce` |
+| `sdpa_bwd_dq_bf16_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 101 | 221 | 33024 | `b83df58ab0d69724` |
+| `sdpa_bwd_dq_bf16_d256_causal1_pad0_fltail_dfbk` | 103 | 239 | 33024 | `13279ac5f9686853` |
+| `sdpa_bwd_dq_bf16_d256_causal1_pad1_flg1_dfbk` | 101 | 213 | 33024 | `3e040c4b3c400191` |
+| `sdpa_bwd_dq_bf16_d256_causal1_dropout1_pad1_flg1_dfbk` | 101 | 221 | 33024 | `25c5424c99026abc` |
+| `sdpa_bwd_dq_bf16_d256_causal0_pad0_fltail_dfbk` | 103 | 242 | 33024 | `6c6c912ccd8075c3` |
+| `sdpa_bwd_dq_bf16_d256_causal0_pad1_flg1_dfbk` | 101 | 195 | 33024 | `8f57acc366f92321` |
+| `sdpa_bwd_dq_bf16_d256_causal0_dropout1_pad1_flg1_dfbk` | 101 | 201 | 33024 | `32cb84f3bb3c55d6` |
 | `sdpa_bwd_dq_bf16_d32_causal0_bias1_pad1_flg1_dfbk_sdb1` | 157 | 121 | 6912 | `b0883840f71c8d70` |
 | `sdpa_bwd_dq_bf16_d32_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 157 | 115 | 6912 | `ea76a1574f4ce94d` |
 | `sdpa_bwd_dq_bf16_d32_causal1_pad1_flg1_dfbk` | 157 | 120 | 6912 | `b379e17ead15df2d` |
 | `sdpa_bwd_dq_bf16_d32_causal1_dropout1_pad1_flg1_dfbk` | 157 | 127 | 6912 | `b7b118163c08ae5c` |
 | `sdpa_bwd_dq_bf16_d32_causal0_pad1_flg1_dfbk` | 157 | 102 | 6912 | `6f72cfac4d027663` |
 | `sdpa_bwd_dq_bf16_d32_causal0_dropout1_pad1_flg1_dfbk` | 157 | 105 | 6912 | `f9251fe156c61f63` |
-| `sdpa_bwd_dq_bf16_d384_causal0_bias1_pad1_flg1_dfbk_sdb1` | 69 | 224 | 41216 | `5551c92d1b7a90b5` |
-| `sdpa_bwd_dq_bf16_d384_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 69 | 222 | 41216 | `070800ef38db312d` |
-| `sdpa_bwd_dq_bf16_d384_causal1_pad1_flg1_dfbk` | 69 | 210 | 41216 | `a57c128dcdc47896` |
-| `sdpa_bwd_dq_bf16_d384_causal1_dropout1_pad1_flg1_dfbk` | 69 | 218 | 41216 | `c0e999fb24e13aae` |
-| `sdpa_bwd_dq_bf16_d384_causal0_pad1_flg1_dfbk` | 69 | 204 | 41216 | `89a2bbed8bd691f0` |
-| `sdpa_bwd_dq_bf16_d384_causal0_dropout1_pad1_flg1_dfbk` | 69 | 213 | 41216 | `f20efcc4aad50d91` |
+| `sdpa_bwd_dq_bf16_d384_causal0_bias1_pad1_flg1_dfbk_sdb1` | 69 | 222 | 41216 | `e932069eee265e2e` |
+| `sdpa_bwd_dq_bf16_d384_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 69 | 214 | 41216 | `1d707ce97e02f4d3` |
+| `sdpa_bwd_dq_bf16_d384_causal1_pad1_flg1_dfbk` | 69 | 203 | 41216 | `7e5e965e4cc6ea6f` |
+| `sdpa_bwd_dq_bf16_d384_causal1_dropout1_pad1_flg1_dfbk` | 69 | 211 | 41216 | `d047c80a904fa5de` |
+| `sdpa_bwd_dq_bf16_d384_causal0_pad1_flg1_dfbk` | 69 | 196 | 41216 | `9f0aaacb67d5252b` |
+| `sdpa_bwd_dq_bf16_d384_causal0_dropout1_pad1_flg1_dfbk` | 69 | 206 | 41216 | `b01f452d2ea4b6be` |
 | `sdpa_bwd_dq_bf16_d48_causal0_bias1_pad0_fltail_dfbk_sdb1` | 155 | 123 | 6656 | `fba52ad5331e2024` |
 | `sdpa_bwd_dq_bf16_d48_causal0_bias1_pad1_flg1_dfbk_sdb1` | 153 | 174 | 6656 | `3cb8f3116f5dcd97` |
 | `sdpa_bwd_dq_bf16_d48_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 153 | 160 | 6656 | `29013cd4575a955a` |
@@ -108,12 +108,12 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dq_bf16_d48_causal0_pad0_fltail_dfbk` | 155 | 122 | 6656 | `2c8e58f18e924a15` |
 | `sdpa_bwd_dq_bf16_d48_causal0_pad1_flg1_dfbk` | 153 | 155 | 6656 | `01497c6370800c4a` |
 | `sdpa_bwd_dq_bf16_d48_causal0_dropout1_pad1_flg1_dfbk` | 153 | 158 | 6656 | `9f5122753fd99346` |
-| `sdpa_bwd_dq_bf16_d512_causal0_bias1_pad1_flg1_dfbk_wpe1_sdb1` | 37 | 255 | 33024 | `5fbdafbfb24bde22` |
-| `sdpa_bwd_dq_bf16_d512_causal0_bias1_dropout1_pad1_flg1_dfbk_wpe1_sdb1` | 37 | 256 | 33024 | `34a588d31a0f1efb` |
-| `sdpa_bwd_dq_bf16_d512_causal1_pad1_flg1_dfbk_wpe1` | 37 | 231 | 33024 | `ceff4bf52a41dd85` |
-| `sdpa_bwd_dq_bf16_d512_causal1_dropout1_pad1_flg1_dfbk_wpe1` | 37 | 243 | 33024 | `95b4805581459219` |
-| `sdpa_bwd_dq_bf16_d512_causal0_pad1_flg1_dfbk_wpe1` | 37 | 211 | 33024 | `ce42dc8317bfa05e` |
-| `sdpa_bwd_dq_bf16_d512_causal0_dropout1_pad1_flg1_dfbk_wpe1` | 37 | 220 | 33024 | `e8bbb987227fd7a9` |
+| `sdpa_bwd_dq_bf16_d512_causal0_bias1_pad1_flg1_dfbk_wpe1_sdb1` | 37 | 256 | 33024 | `91e9b5549ae9cbc1` |
+| `sdpa_bwd_dq_bf16_d512_causal0_bias1_dropout1_pad1_flg1_dfbk_wpe1_sdb1` | 37 | 256 | 33024 | `4630a960dd112ded` |
+| `sdpa_bwd_dq_bf16_d512_causal1_pad1_flg1_dfbk_wpe1` | 37 | 230 | 33024 | `be13ddb40dae163a` |
+| `sdpa_bwd_dq_bf16_d512_causal1_dropout1_pad1_flg1_dfbk_wpe1` | 37 | 238 | 33024 | `de812fa083519571` |
+| `sdpa_bwd_dq_bf16_d512_causal0_pad1_flg1_dfbk_wpe1` | 37 | 205 | 33024 | `6a724a5ac123c233` |
+| `sdpa_bwd_dq_bf16_d512_causal0_dropout1_pad1_flg1_dfbk_wpe1` | 37 | 210 | 33024 | `2e5d3292eb9ae68f` |
 | `sdpa_bwd_dq_bf16_d64_causal0_bias1_pad0_fltail_dfbk_sdb1` | 151 | 152 | 8704 | `04d2e31c4b65c777` |
 | `sdpa_bwd_dq_bf16_d64_causal0_bias1_pad1_flg1_dfbk_sdb1` | 149 | 172 | 8704 | `b51045d4cf2e6f3d` |
 | `sdpa_bwd_dq_bf16_d64_causal0_bias1_pad1_flg1_dfbk_sdb1_f32bias1` | 149 | 197 | 8704 | `a9c57ce853517802` |
@@ -185,33 +185,33 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dq_f16_d192_causal1_dropout1_pad1_flg1_dfbk_wpe1` | 117 | 256 | 38912 | `46bf3f10c7e205da` |
 | `sdpa_bwd_dq_f16_d192_causal0_pad1_flg1_dfbk_wpe1` | 117 | 255 | 38912 | `e674f737cedf30ab` |
 | `sdpa_bwd_dq_f16_d192_causal0_dropout1_pad1_flg1_dfbk_wpe1` | 117 | 256 | 38912 | `444d63b6147b4c8e` |
-| `sdpa_bwd_dq_f16_d224_causal0_bias1_pad1_flg1_dfbk_sdb1` | 109 | 193 | 47360 | `3f3646193852235e` |
-| `sdpa_bwd_dq_f16_d224_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 109 | 203 | 47360 | `67e64381d2ba7942` |
-| `sdpa_bwd_dq_f16_d224_causal1_pad1_flg1_dfbk` | 109 | 201 | 47360 | `5028316ab7bc24ef` |
-| `sdpa_bwd_dq_f16_d224_causal1_dropout1_pad1_flg1_dfbk` | 109 | 201 | 47360 | `044def6476a9e64f` |
-| `sdpa_bwd_dq_f16_d224_causal0_pad1_flg1_dfbk` | 109 | 180 | 47360 | `6848f30a21dafc85` |
-| `sdpa_bwd_dq_f16_d224_causal0_dropout1_pad1_flg1_dfbk` | 109 | 197 | 47360 | `5ef02afa3e753cc4` |
-| `sdpa_bwd_dq_f16_d256_causal0_bias1_pad0_fltail_dfbk_sdb1` | 103 | 226 | 33024 | `9f9b16d6a8ed0589` |
-| `sdpa_bwd_dq_f16_d256_causal0_bias1_pad1_flg1_dfbk_sdb1` | 101 | 221 | 33024 | `c9f4a6557da6d7b7` |
-| `sdpa_bwd_dq_f16_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 101 | 228 | 33024 | `59b2976ed838ba94` |
-| `sdpa_bwd_dq_f16_d256_causal1_pad0_fltail_dfbk` | 103 | 240 | 33024 | `a5b4ee0d0e935fec` |
-| `sdpa_bwd_dq_f16_d256_causal1_pad1_flg1_dfbk` | 101 | 217 | 33024 | `0fbc6c58ee6edf69` |
-| `sdpa_bwd_dq_f16_d256_causal1_dropout1_pad1_flg1_dfbk` | 101 | 226 | 33024 | `bd6f6b7e2b060d96` |
-| `sdpa_bwd_dq_f16_d256_causal0_pad0_fltail_dfbk` | 103 | 240 | 33024 | `da6e3a43241f9727` |
-| `sdpa_bwd_dq_f16_d256_causal0_pad1_flg1_dfbk` | 101 | 201 | 33024 | `5a2c7b9b93f41321` |
-| `sdpa_bwd_dq_f16_d256_causal0_dropout1_pad1_flg1_dfbk` | 101 | 207 | 33024 | `96e9b106bc2f2c96` |
+| `sdpa_bwd_dq_f16_d224_causal0_bias1_pad1_flg1_dfbk_sdb1` | 109 | 201 | 47360 | `f5ef41944c0ac672` |
+| `sdpa_bwd_dq_f16_d224_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 109 | 200 | 47360 | `96bc3769591d4f71` |
+| `sdpa_bwd_dq_f16_d224_causal1_pad1_flg1_dfbk` | 109 | 193 | 47360 | `2ed30007c6f2c2b9` |
+| `sdpa_bwd_dq_f16_d224_causal1_dropout1_pad1_flg1_dfbk` | 109 | 201 | 47360 | `4dcab1eddcf708a3` |
+| `sdpa_bwd_dq_f16_d224_causal0_pad1_flg1_dfbk` | 109 | 180 | 47360 | `40e93a1308fdf6c3` |
+| `sdpa_bwd_dq_f16_d224_causal0_dropout1_pad1_flg1_dfbk` | 109 | 197 | 47360 | `83a2d6ffb70f46c3` |
+| `sdpa_bwd_dq_f16_d256_causal0_bias1_pad0_fltail_dfbk_sdb1` | 103 | 223 | 33024 | `b5a9f28e2c73e38c` |
+| `sdpa_bwd_dq_f16_d256_causal0_bias1_pad1_flg1_dfbk_sdb1` | 101 | 219 | 33024 | `f16710d68f999cf7` |
+| `sdpa_bwd_dq_f16_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 101 | 221 | 33024 | `7277fa49a2083f10` |
+| `sdpa_bwd_dq_f16_d256_causal1_pad0_fltail_dfbk` | 103 | 239 | 33024 | `aa5075395c613946` |
+| `sdpa_bwd_dq_f16_d256_causal1_pad1_flg1_dfbk` | 101 | 215 | 33024 | `389c6bc9c29b34dd` |
+| `sdpa_bwd_dq_f16_d256_causal1_dropout1_pad1_flg1_dfbk` | 101 | 223 | 33024 | `51635f35e25483d0` |
+| `sdpa_bwd_dq_f16_d256_causal0_pad0_fltail_dfbk` | 103 | 237 | 33024 | `e0f2d8c2087093c1` |
+| `sdpa_bwd_dq_f16_d256_causal0_pad1_flg1_dfbk` | 101 | 197 | 33024 | `1f43d70dd6931faf` |
+| `sdpa_bwd_dq_f16_d256_causal0_dropout1_pad1_flg1_dfbk` | 101 | 203 | 33024 | `d5e8272a48f9159f` |
 | `sdpa_bwd_dq_f16_d32_causal0_bias1_pad1_flg1_dfbk_sdb1` | 157 | 121 | 6912 | `e36c48b2b852d600` |
 | `sdpa_bwd_dq_f16_d32_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 157 | 127 | 6912 | `d8bd7e57098d1430` |
 | `sdpa_bwd_dq_f16_d32_causal1_pad1_flg1_dfbk` | 157 | 116 | 6912 | `16060a8edf822b96` |
 | `sdpa_bwd_dq_f16_d32_causal1_dropout1_pad1_flg1_dfbk` | 157 | 118 | 6912 | `1a84c17160a0dbbe` |
 | `sdpa_bwd_dq_f16_d32_causal0_pad1_flg1_dfbk` | 157 | 102 | 6912 | `b4196bb399a74547` |
 | `sdpa_bwd_dq_f16_d32_causal0_dropout1_pad1_flg1_dfbk` | 157 | 107 | 6912 | `d109f64bec9f4b2b` |
-| `sdpa_bwd_dq_f16_d384_causal0_bias1_pad1_flg1_dfbk_sdb1` | 69 | 224 | 41216 | `a2140ed13fd8e2e4` |
-| `sdpa_bwd_dq_f16_d384_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 69 | 223 | 41216 | `5565631221c29f3a` |
-| `sdpa_bwd_dq_f16_d384_causal1_pad1_flg1_dfbk` | 69 | 216 | 41216 | `c01d927632fd5971` |
-| `sdpa_bwd_dq_f16_d384_causal1_dropout1_pad1_flg1_dfbk` | 69 | 220 | 41216 | `2583daa19dad0c60` |
-| `sdpa_bwd_dq_f16_d384_causal0_pad1_flg1_dfbk` | 69 | 210 | 41216 | `e4b67010c3b4e48a` |
-| `sdpa_bwd_dq_f16_d384_causal0_dropout1_pad1_flg1_dfbk` | 69 | 215 | 41216 | `4cbc212f2c59e591` |
+| `sdpa_bwd_dq_f16_d384_causal0_bias1_pad1_flg1_dfbk_sdb1` | 69 | 226 | 41216 | `a45b0b0f80f3748e` |
+| `sdpa_bwd_dq_f16_d384_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 69 | 205 | 41216 | `b7e2d83e66526dc1` |
+| `sdpa_bwd_dq_f16_d384_causal1_pad1_flg1_dfbk` | 69 | 215 | 41216 | `11d0711e5e47b8ce` |
+| `sdpa_bwd_dq_f16_d384_causal1_dropout1_pad1_flg1_dfbk` | 69 | 211 | 41216 | `60eaec07f7ff8313` |
+| `sdpa_bwd_dq_f16_d384_causal0_pad1_flg1_dfbk` | 69 | 208 | 41216 | `07c9cb818c298eb5` |
+| `sdpa_bwd_dq_f16_d384_causal0_dropout1_pad1_flg1_dfbk` | 69 | 206 | 41216 | `e8f9babd171f79a0` |
 | `sdpa_bwd_dq_f16_d48_causal0_bias1_pad0_fltail_dfbk_sdb1` | 155 | 123 | 6656 | `962892ce363dbf21` |
 | `sdpa_bwd_dq_f16_d48_causal0_bias1_pad1_flg1_dfbk_sdb1` | 153 | 174 | 6656 | `52d2166946a5fd39` |
 | `sdpa_bwd_dq_f16_d48_causal0_bias1_dropout1_pad1_flg1_dfbk_sdb1` | 153 | 165 | 6656 | `4a1f7d4da4e629e5` |
@@ -221,12 +221,12 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dq_f16_d48_causal0_pad0_fltail_dfbk` | 155 | 129 | 6656 | `08514737472cede3` |
 | `sdpa_bwd_dq_f16_d48_causal0_pad1_flg1_dfbk` | 153 | 154 | 6656 | `0a27c8ee85e5eef9` |
 | `sdpa_bwd_dq_f16_d48_causal0_dropout1_pad1_flg1_dfbk` | 153 | 153 | 6656 | `8ddf36bb26e4e7f7` |
-| `sdpa_bwd_dq_f16_d512_causal0_bias1_pad1_flg1_dfbk_wpe1_sdb1` | 37 | 255 | 33024 | `72d8851bad8382a7` |
-| `sdpa_bwd_dq_f16_d512_causal0_bias1_dropout1_pad1_flg1_dfbk_wpe1_sdb1` | 37 | 244 | 33024 | `f22a55dd4a07fcca` |
-| `sdpa_bwd_dq_f16_d512_causal1_pad1_flg1_dfbk_wpe1` | 37 | 230 | 33024 | `3d40dd47d120c9ac` |
-| `sdpa_bwd_dq_f16_d512_causal1_dropout1_pad1_flg1_dfbk_wpe1` | 37 | 238 | 33024 | `aa95c182996d32ec` |
-| `sdpa_bwd_dq_f16_d512_causal0_pad1_flg1_dfbk_wpe1` | 37 | 207 | 33024 | `03736244f6e6e0ac` |
-| `sdpa_bwd_dq_f16_d512_causal0_dropout1_pad1_flg1_dfbk_wpe1` | 37 | 219 | 33024 | `99c6a72810f3729d` |
+| `sdpa_bwd_dq_f16_d512_causal0_bias1_pad1_flg1_dfbk_wpe1_sdb1` | 37 | 256 | 33024 | `54fdc457ad9d0f5c` |
+| `sdpa_bwd_dq_f16_d512_causal0_bias1_dropout1_pad1_flg1_dfbk_wpe1_sdb1` | 37 | 244 | 33024 | `8258303468113905` |
+| `sdpa_bwd_dq_f16_d512_causal1_pad1_flg1_dfbk_wpe1` | 37 | 232 | 33024 | `4febf6804f2a24d0` |
+| `sdpa_bwd_dq_f16_d512_causal1_dropout1_pad1_flg1_dfbk_wpe1` | 37 | 240 | 33024 | `32d47c396d59a600` |
+| `sdpa_bwd_dq_f16_d512_causal0_pad1_flg1_dfbk_wpe1` | 37 | 205 | 33024 | `79f8c1fa7abc0bfd` |
+| `sdpa_bwd_dq_f16_d512_causal0_dropout1_pad1_flg1_dfbk_wpe1` | 37 | 210 | 33024 | `4efbeefea22bfcba` |
 | `sdpa_bwd_dq_f16_d64_causal0_bias1_pad0_fltail_dfbk_sdb1` | 151 | 152 | 8704 | `5899403b77c27b2d` |
 | `sdpa_bwd_dq_f16_d64_causal0_bias1_pad1_flg1_dfbk_sdb1` | 149 | 193 | 8704 | `19f1a6bfb9072d79` |
 | `sdpa_bwd_dq_f16_d64_causal0_bias1_pad1_flg1_dfbk_sdb1_f32bias1` | 149 | 197 | 8704 | `32f1aecfb9c9319c` |

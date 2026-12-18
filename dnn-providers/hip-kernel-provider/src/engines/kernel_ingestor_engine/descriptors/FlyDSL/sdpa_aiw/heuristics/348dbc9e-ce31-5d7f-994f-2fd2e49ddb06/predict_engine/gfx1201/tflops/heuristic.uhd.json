@@ -677,7 +677,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/56138e727363f4954c715f30857396587ac35628eac2c01354ad440435e75676",
+    "selector_revision": "generic-untuned-v1/b3cb951f80cb3fa8c0e3e26264980eeef63933effea121a44eff78c90464954c",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
@@ -695,6 +695,13 @@
           "graph.logical_bytes",
           "graph.nodes[0].flops"
         ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/56138e727363f4954c715f30857396587ac35628eac2c01354ad440435e75676",
+        "to": "generic-untuned-v1/b3cb951f80cb3fa8c0e3e26264980eeef63933effea121a44eff78c90464954c",
+        "proof": "forced",
+        "reason": "ALMIOPEN-3836/ALMIOPEN-3837 correctness-only FlyDSL SDPA kernel fixes (per-lane causal lazy rescale + canonical 0..num_shards-1 cross-shard reduction); applicability, catalog, matchers, and rankers unchanged."
       }
     ]
   },

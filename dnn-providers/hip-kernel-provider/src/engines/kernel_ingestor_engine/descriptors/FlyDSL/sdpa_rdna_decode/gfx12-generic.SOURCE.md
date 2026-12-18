@@ -26,9 +26,9 @@ instance list is untouched.
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
-| rocm_version | `10.3.0` |
+| rocm_version | `10.4.0` |
 | generic_target_shim | `chipset=gfx1200 flydsl_gpu_arch=gfx1200` |
-| inputs_sha256 | `334b375c33dce23ae232f62832a747489c9953f6f91b8f1a5dc8cac9c14b7953` |
+| inputs_sha256 | `233f538d873050b5325ef70a17a921318229e6f0005062b86d9e148b03c81e1a` |
 
 ## Instances
 

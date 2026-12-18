@@ -707,11 +707,16 @@ struct SweepAxes
 {
     /// (query length, key length) pairs.
     std::vector<std::pair<int64_t, int64_t>> lengths;
-    /// The K/V head counts, against 8 query heads.
+    /// The K/V head counts, against queryHeads.
     std::vector<int64_t> kvHeads;
     std::vector<SdpaMask> masks;
     /// setCensusBias kinds.
     std::vector<int> biasKinds;
+    SdpaScale scaleKind = SdpaScale::ABSENT;
+    int64_t queryHeads = 8;
+    int64_t maxHeadDim = 640;
+    SdpaStats stats = SdpaStats::NONE;
+    std::vector<int64_t> extraHeadDims;
 };
 
 /// Per census arch, every pair of candidates (the kernels @p matchers' graph and kernel matchers
@@ -741,7 +746,8 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
     {
         for(const auto& kernel : pack.kernels)
         {
-            const auto& definition = definitions.emplace_back(definitionOf(pack, kernel));
+            auto& definition = definitions.emplace_back(definitionOf(pack, kernel));
+            fillStagedMetadataDefaults(definition, set.schema);
             for(const char* field : {"head_dim", "head_dim_v", "head_dim_max"})
             {
                 if(const auto* shipped = tryGetMetadataField<int64_t>(definition.metadata, field))
@@ -760,8 +766,9 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
     {
         kernels.push_back(&definition);
     }
+    headDims.insert(axes.extraHeadDims.begin(), axes.extraHeadDims.end());
     headDims.erase(headDims.begin(), headDims.upper_bound(0));
-    headDims.erase(headDims.upper_bound(640), headDims.end());
+    headDims.erase(headDims.upper_bound(axes.maxHeadDim), headDims.end());
 
     auto properties = testDeviceProperties();
     properties.gcnArchName = arch;
@@ -799,14 +806,15 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
                                     {
                                         SdpaGraphSpec spec;
                                         spec.batch = 1;
-                                        spec.heads = 8;
+                                        spec.heads = axes.queryHeads;
                                         spec.kvHeads = kvHeads;
                                         spec.seqLenQ = seqLenQ;
                                         spec.seqLenKv = seqLenKv;
                                         spec.headDim = headDim;
                                         spec.dataType = dtype;
                                         spec.mask = mask;
-                                        spec.scaleKind = SdpaScale::ABSENT;
+                                        spec.scaleKind = axes.scaleKind;
+                                        spec.stats = axes.stats;
                                         spec.withSink = sink;
                                         if(valueHeadDim != headDim)
                                         {
@@ -914,9 +922,59 @@ void expectDistinctKnobTuplesForEveryGraph(const PackSymbols& matchers, const Sw
 const std::vector<std::pair<int64_t, int64_t>> DECODE_LENGTHS = {{1, 256}, {4, 256}, {16, 256}};
 const std::vector<SdpaMask> CAUSAL_OR_NOT = {SdpaMask::NONE, SdpaMask::TOP_LEFT_CAUSAL};
 
-const SweepAxes RDNA_AXES{{{256, 256}}, {2}, CAUSAL_OR_NOT, {0, 1, 2}};
-const SweepAxes AIW_AXES{{{256, 256}, {256, 252}}, {2}, CAUSAL_OR_NOT, {0, 1, 2, 3, 4}};
-const SweepAxes DECODE_AXES{DECODE_LENGTHS, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2}};
+const SweepAxes RDNA_AXES{
+    {{256, 256}}, {2}, CAUSAL_OR_NOT, {0, 1, 2}, SdpaScale::ABSENT, 8, 512, SdpaStats::NONE, {}};
+const SweepAxes AIW_AXES{{{256, 256}, {256, 252}},
+                         {2},
+                         CAUSAL_OR_NOT,
+                         {0, 1, 2, 3, 4},
+                         SdpaScale::ABSENT,
+                         8,
+                         512,
+                         SdpaStats::NONE,
+                         {}};
+const SweepAxes DECODE_AXES{DECODE_LENGTHS,
+                            {2, 8},
+                            CAUSAL_OR_NOT,
+                            {0, 1, 2},
+                            SdpaScale::ABSENT,
+                            8,
+                            640,
+                            SdpaStats::NONE,
+                            {}};
+// The concrete objects require baked scale, 1 <= Sq <= 16, and Skv >= 64.
+const SweepAxes GFX1250_DECODE_AXES{{{1, 64}, {1, 101}, {1, 512}, {1, 32768}, {16, 256}},
+                                    {2, 8},
+                                    CAUSAL_OR_NOT,
+                                    {0, 1, 2},
+                                    SdpaScale::VALUE,
+                                    8,
+                                    512,
+                                    SdpaStats::NONE,
+                                    {}};
+// Concrete gfx1250 broad catalog: spans generic dmax 64..512, MLA 576..1024 (maxHeadDim 1024),
+// wide_transport (Sq >= 512), fp32_wmma, and direct_odd (odd widths with LSE stats).
+const SweepAxes GFX1250_AXES{{{256, 256}, {512, 512}},
+                             {2},
+                             CAUSAL_OR_NOT,
+                             {0, 1, 2},
+                             SdpaScale::ABSENT,
+                             8,
+                             1024,
+                             SdpaStats::LSE,
+                             {59, 111, 203}};
+// Concrete gfx1250 prefill catalog: GQA ratios {1, 4, 8, 16} against 16 query heads,
+// single_kv_tile (Sq <= 64), aligned_causal (Sq == Skv multiple of 32), streaming bn64
+// (Sq > 128), and carry_zero (Sq >= 16384 for ratios 1/4/8, any causal Sq for ratio 16).
+const SweepAxes GFX1250_PREFILL_AXES{{{64, 64}, {256, 256}, {16384, 16384}},
+                                     {16, 4, 2, 1},
+                                     CAUSAL_OR_NOT,
+                                     {0},
+                                     SdpaScale::ABSENT,
+                                     16,
+                                     256,
+                                     SdpaStats::LSE,
+                                     {}};
 
 /// The knob census of the three engines of the RDNA kernel family, which share one graph builder:
 /// per arch, the candidates of every graph of the set have distinct knob tuples, as the plan
@@ -930,12 +988,24 @@ TEST(TestFlydslSdpaRdnaKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 
 TEST(TestFlydslSdpaRdnaDecodeKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
-    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA_DECODE, DECODE_AXES);
+    const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_RDNA_DECODE,
+                                          arch == "gfx1250" ? GFX1250_DECODE_AXES : DECODE_AXES);
 }
 
 TEST(TestFlydslSdpaAiwKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
     expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_AIW, AIW_AXES);
+}
+
+TEST(TestFlydslSdpaGfx1250KnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
+{
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_GFX1250, GFX1250_AXES);
+}
+
+TEST(TestFlydslSdpaGfx1250PrefillKnobTuples, EveryGraphsCandidatesHaveDistinctKnobTuples)
+{
+    expectDistinctKnobTuplesForEveryGraph(FLYDSL_SDPA_GFX1250_PREFILL, GFX1250_PREFILL_AXES);
 }
 
 } // namespace

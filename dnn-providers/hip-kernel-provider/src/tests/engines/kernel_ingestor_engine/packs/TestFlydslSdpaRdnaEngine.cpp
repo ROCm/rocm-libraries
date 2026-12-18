@@ -2286,6 +2286,8 @@ enum class RdnaFamily
     PREFILL,
     DECODE,
     AIW,
+    GFX1250,
+    GFX1250_PREFILL,
 };
 
 /// Runs the staged kernel for @p spec through prepare() and launch(), and checks every
@@ -2302,7 +2304,8 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                                 double absoluteTolerance,
                                 RdnaFamily family,
                                 const KernelDefinition* forced = nullptr,
-                                int launches = 1);
+                                int launches = 1,
+                                bool captureReplay = false);
 
 template <typename T>
 void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
@@ -2553,14 +2556,420 @@ void unpackRdnaPacked(const SdpaGraphSpec& spec,
     EXPECT_EQ(strayWrites, 0) << "packed O or LSE written at a token no sequence owns";
 }
 
+bool isGfx1250DecodeAdmitted(const SdpaGraphSpec& spec)
+{
+    const auto device = packedArchDeviceProperties();
+    if(device.gcnArchName != "gfx1250")
+    {
+        return true;
+    }
+    const auto& engine = engineFor(true);
+    const auto candidates = stagedKernels(engine.engineName);
+    if(candidates.empty())
+    {
+        reportUnstaged(shippedOpFor(engine), "no concrete gfx1250 decode objects staged");
+        return false;
+    }
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec), device);
+    const auto bound = matchesGraph(engine, fixture.context());
+    for(const auto& kernel : candidates)
+    {
+        if(bound && matchesKernel(engine, fixture.context(), kernel, *bound))
+        {
+            return true;
+        }
+    }
+    // Generic RDNA feature witnesses (causal, bias, sink, f16, narrow heads, etc.)
+    // remain outside the concrete gfx1250 decode contract.
+    return false;
+}
+
+const auto& rdnaEngineFor(RdnaFamily family, bool decode)
+{
+    switch(family)
+    {
+    case RdnaFamily::GFX1250:
+        return FLYDSL_SDPA_GFX1250;
+    case RdnaFamily::GFX1250_PREFILL:
+        return FLYDSL_SDPA_GFX1250_PREFILL;
+    case RdnaFamily::AIW:
+        return FLYDSL_SDPA_AIW;
+    default:
+        return engineFor(decode);
+    }
+}
+
+std::optional<KernelDefinition> resolveStagedRdnaKernel(const SdpaGraphSpec& spec,
+                                                        RdnaFamily family,
+                                                        bool decode,
+                                                        bool f32,
+                                                        bool zeroBias,
+                                                        const std::string& dtype,
+                                                        int64_t left,
+                                                        int64_t right,
+                                                        const KernelDefinition* forced)
+{
+    if(forced != nullptr)
+    {
+        return *forced;
+    }
+    const bool causal = right >= 0;
+    // A bias whose keys are strided (broadcast along them, or a key stride other than 1) runs on
+    // the aiw objects that read it one key at a time.
+    const bool biasKeyStrided
+        = spec.withBias
+          && ((!spec.biasDims.empty() && spec.biasDims.back() == 1 && spec.seqLenKv > 1)
+              || (!spec.biasStrides.empty() && spec.biasStrides.back() != 1));
+    // A graph with a head dim off 8 runs on the objects for its padded widths, over padded
+    // copies (FlydslSdpaHeadPad.hpp); every other searches its own.
+    const bool headPadded = spec.headDim % 8 != 0 || spec.valueHeadDim.value_or(8) % 8 != 0;
+    const int64_t searchedDim = headPadded ? flydsl_sdpa::headPadWidth(spec.headDim) : spec.headDim;
+    const std::optional<int64_t> searchedDimV
+        = spec.valueHeadDim.has_value() && headPadded
+              ? std::optional<int64_t>(flydsl_sdpa::headPadWidth(*spec.valueHeadDim))
+              : spec.valueHeadDim;
+    if(family == RdnaFamily::AIW)
+    {
+        return findStagedAiwKernel(dtype,
+                                   searchedDim,
+                                   right >= 0 || left >= 0 ? 1 : 0,
+                                   spec.withBias ? 1 : 0,
+                                   spec.withBias && spec.biasDataType == DataType::FLOAT ? 1 : 0,
+                                   searchedDimV,
+                                   spec.withSink ? 1 : 0,
+                                   spec.dropoutProbability.value_or(0.0F) > 0.0F ? 1 : 0,
+                                   biasKeyStrided ? 1 : 0);
+    }
+    return findStagedKernel(
+        dtype,
+        searchedDim,
+        causal ? 1 : 0,
+        spec.withBias || zeroBias ? 1 : 0,
+        decode ? 1 : 0,
+        // An f32 graph's bias, the zero one included, is f32.
+        !f32 && (zeroBias || (spec.withBias && spec.biasDataType != DataType::FLOAT)) ? 1 : 0,
+        searchedDimV,
+        spec.withSink ? 1 : 0,
+        spec.dropoutProbability.value_or(0.0F) > 0.0F ? 1 : 0);
+}
+
+void updateWorstLseRow(bool withSink,
+                       bool hasKeys,
+                       double lseShift,
+                       double sum,
+                       double sinkLogit,
+                       double actualLse,
+                       int64_t b,
+                       int64_t h,
+                       int64_t s,
+                       double& worstLse,
+                       std::string& whereLse)
+{
+    double expectedLse = -std::numeric_limits<double>::infinity();
+    if(hasKeys)
+    {
+        expectedLse = lseShift + std::log(sum);
+    }
+    else if(withSink)
+    {
+        expectedLse = sinkLogit;
+    }
+    // A keyless row without a sink must be exactly -inf; any other value is a full miss.
+    const bool negativeInfinity = std::isinf(actualLse) && actualLse < 0.0;
+    double lseError = std::numeric_limits<double>::max();
+    if(std::isinf(expectedLse) && expectedLse < 0.0)
+    {
+        // A keyless row without a sink, or with a sink of -inf.
+        lseError = negativeInfinity ? 0.0 : lseError;
+    }
+    else if(std::isnan(expectedLse))
+    {
+        // A NaN row: NaN, not the keyless -inf or a finite value.
+        lseError = std::isnan(actualLse) ? 0.0 : lseError;
+    }
+    else if(std::isfinite(actualLse))
+    {
+        lseError = std::abs(actualLse - expectedLse);
+    }
+    // A keyless row's LSE is the sink itself, exactly (a FLOAT sink's bits, so
+    // one read as 16-bit is a full miss; a 16-bit sink widened).
+    if(withSink && !hasKeys && std::isfinite(expectedLse)
+       && static_cast<float>(actualLse) != static_cast<float>(expectedLse))
+    {
+        lseError = std::numeric_limits<double>::max();
+    }
+    if(lseError > worstLse)
+    {
+        worstLse = lseError;
+        whereLse = "b=" + std::to_string(b) + " h=" + std::to_string(h) + " s=" + std::to_string(s)
+                   + ": got " + std::to_string(actualLse) + ", expected "
+                   + std::to_string(expectedLse);
+    }
+}
+
+template <typename SlotQ,
+          typename SlotKv,
+          typename LengthQ,
+          typename LengthKv,
+          typename QAt,
+          typename KAt,
+          typename VAt,
+          typename BiasAt,
+          typename SinkAt,
+          typename OTensor,
+          typename StatsTensor>
+void maybeCrossCheckWithCpuReference(const SdpaGraphSpec& spec,
+                                     bool packed,
+                                     bool padded,
+                                     bool alignBottomRight,
+                                     bool drops,
+                                     bool expectsNan,
+                                     bool wantStats,
+                                     int64_t valueHeads,
+                                     int64_t d,
+                                     int64_t dv,
+                                     double scale,
+                                     int64_t left,
+                                     int64_t right,
+                                     double absoluteTolerance,
+                                     const SlotQ& slotQ,
+                                     const SlotKv& slotKv,
+                                     const LengthQ& lengthQ,
+                                     const LengthKv& lengthKv,
+                                     const QAt& qAt,
+                                     const KAt& kAt,
+                                     const VAt& vAt,
+                                     const BiasAt& biasAt,
+                                     const SinkAt& sinkAt,
+                                     const OTensor& o,
+                                     const StatsTensor& stats)
+{
+    const auto withinSlots = [&](const std::vector<int32_t>& lengths, const auto& slot) {
+        for(int64_t b = 0; b < spec.batch; ++b)
+        {
+            const auto length = static_cast<int64_t>(lengths[static_cast<size_t>(b)]);
+            if(length < 0 || length > slot(b))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    const bool densifiable = packed && padded && withinSlots(spec.seqLensQ, slotQ)
+                             && withinSlots(spec.seqLensKv, slotKv);
+    const bool shouldCrossCheck = (spec.withSink || sdpaSpecNeedsScaledScores(spec) || densifiable
+                                   || spec.crossCheckWithCpuReference)
+                                  && (!packed || densifiable) && !drops && !expectsNan;
+    if(!shouldCrossCheck)
+    {
+        return;
+    }
+    SdpaCpuReferenceProblem reference;
+    reference.batch = spec.batch;
+    reference.heads = spec.heads;
+    reference.kvHeads = spec.kvHeads;
+    reference.valueHeads = valueHeads;
+    reference.seqLenQ = spec.seqLenQ;
+    reference.seqLenKv = spec.seqLenKv;
+    reference.headDim = d;
+    reference.headDimV = dv;
+    reference.scale = static_cast<float>(scale);
+    reference.leftBound = left;
+    reference.rightBound = right;
+    reference.topLeft = !alignBottomRight;
+    if(padded)
+    {
+        for(int64_t b = 0; b < spec.batch; ++b)
+        {
+            reference.seqLensQ.push_back(static_cast<int32_t>(lengthQ(b)));
+            reference.seqLensKv.push_back(static_cast<int32_t>(lengthKv(b)));
+        }
+    }
+    for(int64_t h = 0; spec.withSink && h < spec.heads; ++h)
+    {
+        reference.sink.push_back(static_cast<float>(sinkAt(h)));
+    }
+    reference.withBias = spec.withBias;
+    reference.withLse = wantStats;
+    expectSdpaIsTheCpuReference(
+        reference,
+        qAt,
+        kAt,
+        vAt,
+        biasAt,
+        // A packed graph's rows past a slot are no outputs (the dense rewrite packs back
+        // only slot rows): they read as the reference's padded rows.
+        [&](int64_t b, int64_t h, int64_t s, int64_t e) {
+            return s >= slotQ(b) ? 0.0 : o.at(b, h, s, e);
+        },
+        [&](int64_t b, int64_t h, int64_t s) {
+            return s >= slotQ(b) ? -std::numeric_limits<double>::infinity() : stats.at(b, h, s, 0);
+        },
+        absoluteTolerance,
+        1e-3);
+}
+
+template <typename MeanBias>
+void updateWorstOutputElement(bool exposeDropoutMask,
+                              bool hasKeys,
+                              double actual,
+                              double expected,
+                              int64_t b,
+                              int64_t h,
+                              int64_t s,
+                              int64_t e,
+                              MeanBias& meanBias,
+                              double& worst,
+                              std::string& where)
+{
+    // NaN or inf (an unwritten element reads as NaN) is a full miss.
+    double error
+        = std::isfinite(actual) ? std::abs(actual - expected) : std::numeric_limits<double>::max();
+    if(std::isnan(expected))
+    {
+        // A NaN row must read NaN (the fill is 7 when NaN is expected).
+        error = std::isnan(actual) ? 0.0 : std::numeric_limits<double>::max();
+    }
+    else if(exposeDropoutMask && (actual != 0.0) != (expected != 0.0))
+    {
+        // The mask read off O: a key kept or dropped against the oracle's bit
+        // is a full miss, however small the probability.
+        error = std::numeric_limits<double>::max();
+    }
+    else if(hasKeys && std::isfinite(actual))
+    {
+        meanBias.add(actual, expected);
+    }
+    if(error > worst)
+    {
+        worst = error;
+        where = "b=" + std::to_string(b) + " h=" + std::to_string(h) + " s=" + std::to_string(s)
+                + " d=" + std::to_string(e) + ": got " + std::to_string(actual) + ", expected "
+                + std::to_string(expected);
+    }
+}
+
+struct RowSoftmaxResult
+{
+    double sum = 0.0;
+    double lseShift = 0.0;
+    double sinkLogit = 0.0;
+    bool hasKeys = false;
+};
+
+template <typename OTensor, typename StatsTensor>
+void checkPaddedRow(int64_t b,
+                    int64_t h,
+                    int64_t s,
+                    int64_t dv,
+                    bool wantStats,
+                    const OTensor& o,
+                    const StatsTensor& stats,
+                    double& worst,
+                    std::string& where,
+                    double& worstLse,
+                    std::string& whereLse)
+{
+    for(int64_t e = 0; e < dv; ++e)
+    {
+        const double actual = o.at(b, h, s, e);
+        if(actual != 0.0)
+        {
+            worst = std::numeric_limits<double>::max();
+            where = "padded row b=" + std::to_string(b) + " h=" + std::to_string(h)
+                    + " s=" + std::to_string(s) + " is not 0: " + std::to_string(actual);
+        }
+    }
+    const double actualLse = stats.at(b, h, s, 0);
+    const bool negativeInfinity = std::isinf(actualLse) && actualLse < 0.0;
+    if(wantStats && !negativeInfinity)
+    {
+        worstLse = std::numeric_limits<double>::max();
+        whereLse = "padded row b=" + std::to_string(b) + " h=" + std::to_string(h)
+                   + " s=" + std::to_string(s) + " LSE is not -inf: " + std::to_string(actualLse);
+    }
+}
+
+template <typename IsMasked, typename QAt, typename KAt, typename BiasAt, typename SinkAt>
+RowSoftmaxResult computeRowSoftmax(const SdpaGraphSpec& spec,
+                                   int64_t b,
+                                   int64_t h,
+                                   int64_t kvHead,
+                                   int64_t s,
+                                   int64_t d,
+                                   double scale,
+                                   const IsMasked& isMasked,
+                                   const QAt& qAt,
+                                   const KAt& kAt,
+                                   const BiasAt& biasAt,
+                                   const SinkAt& sinkAt,
+                                   std::vector<double>& scores)
+{
+    double maxScore = -std::numeric_limits<double>::infinity();
+    for(int64_t j = 0; j < spec.seqLenKv; ++j)
+    {
+        if(isMasked(b, s, j))
+        {
+            continue;
+        }
+        double dot = 0.0;
+        for(int64_t e = 0; e < d; ++e)
+        {
+            dot += qAt(b, h, s, e) * kAt(b, kvHead, j, e);
+        }
+        scores[static_cast<size_t>(j)] = dot * scale + (spec.withBias ? biasAt(b, h, s, j) : 0.0);
+        maxScore = std::max(maxScore, scores[static_cast<size_t>(j)]);
+    }
+    // A row whose every reachable key a bias masks with -inf has a max of -inf; its
+    // scores are then exp(-inf) = 0, not exp(-inf - -inf), so it is keyless.
+    const double shift = std::isinf(maxScore) && maxScore < 0.0 ? 0.0 : maxScore;
+    double sum = 0.0;
+    for(int64_t j = 0; j < spec.seqLenKv; ++j)
+    {
+        scores[static_cast<size_t>(j)]
+            = isMasked(b, s, j) ? 0.0 : std::exp(scores[static_cast<size_t>(j)] - shift);
+        sum += scores[static_cast<size_t>(j)];
+    }
+    // A row no key reaches: O = 0 and LSE = -inf, as the reference defines it.
+    // Only a sum of exactly 0: a NaN sum (NaN in Q, or in a key the row sees)
+    // keeps O and the LSE NaN, as PyTorch's softmax and logsumexp do.
+    const bool hasKeys = !(sum == 0.0);
+    // The sink's logit joins the denominator of a row that reaches keys, as a key
+    // with no value; a row that reaches none has O = 0 and LSE = the sink.
+    const double sinkLogit = spec.withSink ? sinkAt(h) : 0.0;
+    // The terms are taken against the row's max, or against a sink above it, so a
+    // sink far above a row at the mask's lowest finite value does not overflow.
+    double lseShift = maxScore;
+    if(spec.withSink && hasKeys)
+    {
+        if(sinkLogit > maxScore)
+        {
+            const double rescale = std::exp(maxScore - sinkLogit);
+            for(auto& term : scores)
+            {
+                term *= rescale;
+            }
+            sum *= rescale;
+            lseShift = sinkLogit;
+        }
+        sum += std::exp(sinkLogit - lseShift);
+    }
+    return {sum, lseShift, sinkLogit, hasKeys};
+}
+
 template <typename T>
 void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                                 double absoluteTolerance,
                                 RdnaFamily family,
                                 const KernelDefinition* forced,
-                                int launches)
+                                int launches,
+                                bool captureReplay)
 {
     const bool decode = family == RdnaFamily::DECODE;
+    if(decode && forced == nullptr && !isGfx1250DecodeAdmitted(spec))
+    {
+        return;
+    }
     // The bounds the graph builder writes for this spec, in CpuFpReferenceSdpa's terms: a
     // left bound L keeps the L keys ending at the diagonal, as cuDNN's does.
     int64_t left = -1;
@@ -2629,47 +3038,11 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     const bool causal = right >= 0;
     // A scale that needs scaled scores runs, without a bias of its own, on the RDNA engines'
     // query-dtype bias objects with a zero bias; the aiw objects scale first, and take it plain.
-    const bool zeroBias = family != RdnaFamily::AIW && sdpaSpecRunsOnAZeroBias(spec);
-    // A bias whose keys are strided (broadcast along them, or a key stride other than 1) runs on
-    // the aiw objects that read it one key at a time.
-    const bool biasKeyStrided
-        = spec.withBias
-          && ((!spec.biasDims.empty() && spec.biasDims.back() == 1 && spec.seqLenKv > 1)
-              || (!spec.biasStrides.empty() && spec.biasStrides.back() != 1));
-    // A graph with a head dim off 8 runs on the objects for its padded widths, over padded
-    // copies (FlydslSdpaHeadPad.hpp); every other searches its own.
-    const bool headPadded = spec.headDim % 8 != 0 || spec.valueHeadDim.value_or(8) % 8 != 0;
-    const int64_t searchedDim = headPadded ? flydsl_sdpa::headPadWidth(spec.headDim) : spec.headDim;
-    const std::optional<int64_t> searchedDimV
-        = spec.valueHeadDim.has_value() && headPadded
-              ? std::optional<int64_t>(flydsl_sdpa::headPadWidth(*spec.valueHeadDim))
-              : spec.valueHeadDim;
-    const auto searched
-        = family == RdnaFamily::AIW
-              ? findStagedAiwKernel(dtype,
-                                    searchedDim,
-                                    right >= 0 || left >= 0 ? 1 : 0,
-                                    spec.withBias ? 1 : 0,
-                                    spec.withBias && spec.biasDataType == DataType::FLOAT ? 1 : 0,
-                                    searchedDimV,
-                                    spec.withSink ? 1 : 0,
-                                    spec.dropoutProbability.value_or(0.0F) > 0.0F ? 1 : 0,
-                                    biasKeyStrided ? 1 : 0)
-              : findStagedKernel(
-                    dtype,
-                    searchedDim,
-                    causal ? 1 : 0,
-                    spec.withBias || zeroBias ? 1 : 0,
-                    decode ? 1 : 0,
-                    // An f32 graph's bias, the zero one included, is f32.
-                    !f32 && (zeroBias || (spec.withBias && spec.biasDataType != DataType::FLOAT))
-                        ? 1
-                        : 0,
-                    searchedDimV,
-                    spec.withSink ? 1 : 0,
-                    spec.dropoutProbability.value_or(0.0F) > 0.0F ? 1 : 0);
-    const auto kernel = forced != nullptr ? std::optional<KernelDefinition>(*forced) : searched;
-    const auto& engine = family == RdnaFamily::AIW ? FLYDSL_SDPA_AIW : engineFor(decode);
+    const bool zeroBias = family != RdnaFamily::AIW && family != RdnaFamily::GFX1250
+                          && family != RdnaFamily::GFX1250_PREFILL && sdpaSpecRunsOnAZeroBias(spec);
+    const auto kernel
+        = resolveStagedRdnaKernel(spec, family, decode, f32, zeroBias, dtype, left, right, forced);
+    const auto& engine = rdnaEngineFor(family, decode);
     if(!kernel.has_value())
     {
         reportUnstaged(
@@ -2814,6 +3187,24 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     fillNanGaps(spec, qTensor, kTensor, vTensor);
     // SEM-027: a value (NaN or infinity) at every V key no row sees, which no output may see.
     fillUnseenValues(spec, vTensor, valueHeads, dv);
+    if(spec.valueNanPosition.has_value())
+    {
+        ASSERT_TRUE(vTensor.has_value());
+        ASSERT_GE(*spec.valueNanPosition, 0);
+        ASSERT_LT(*spec.valueNanPosition, spec.seqLenKv);
+        const T nan(std::numeric_limits<float>::quiet_NaN());
+        for(int64_t b = 0; b < spec.batch; ++b)
+        {
+            for(int64_t h = 0; h < valueHeads; ++h)
+            {
+                for(int64_t e = 0; e < dv; ++e)
+                {
+                    vTensor->set(b, h, *spec.valueNanPosition, e, nan);
+                }
+            }
+        }
+        vTensor->upload();
+    }
     // Packed with lengths (PyTorch's seqused_k): NaN in every slot's keys past its length,
     // which the packed K and V below then hold; no output may see them.
     if(spec.slotTailNan)
@@ -2861,6 +3252,7 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     // NaN until written: an output row the kernel skips fails rather than reading as a zero.
     // A case that expects NaN fills with 7 instead, a value no O or LSE here takes.
     const bool expectsNan = spec.queryNanPosition.has_value() || spec.keyNanPosition.has_value()
+                            || spec.valueNanPosition.has_value()
                             || (spec.withBias && spec.biasNanRows);
     const float unwritten = expectsNan ? 7.0F : std::numeric_limits<float>::quiet_NaN();
     o.fillWith(T(unwritten));
@@ -3131,7 +3523,33 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
         workspace.fill(repeatLaunchFill(0));
     }
     workspace.poisonForTheZeroBias(readsZeroBias);
-    const Handle handle;
+    struct CapturedLaunch
+    {
+        hipStream_t stream = nullptr;
+        hipGraph_t graph = nullptr;
+        hipGraphExec_t executable = nullptr;
+        ~CapturedLaunch()
+        {
+            if(executable != nullptr)
+            {
+                (void)hipGraphExecDestroy(executable);
+            }
+            if(graph != nullptr)
+            {
+                (void)hipGraphDestroy(graph);
+            }
+            if(stream != nullptr)
+            {
+                (void)hipStreamDestroy(stream);
+            }
+        }
+    } captured;
+    Handle handle;
+    if(captureReplay)
+    {
+        ASSERT_EQ(hipSuccess, hipStreamCreate(&captured.stream));
+        handle.setStream(captured.stream);
+    }
     // The workspace starts as NaN in every dtype (0xFF bytes), written on the launch's own
     // stream, so what a rebase or split reads before writing shows in the answer.
     if(spec.nanWorkspace && !readsZeroBias && workspace.get() != nullptr)
@@ -3143,6 +3561,19 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     handler.launch(
         handle, *prepared, buffers.data(), static_cast<uint32_t>(buffers.size()), workspace.get());
     ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+    if(captureReplay)
+    {
+        ASSERT_EQ(hipSuccess, hipStreamBeginCapture(captured.stream, hipStreamCaptureModeGlobal));
+        handler.launch(handle,
+                       *prepared,
+                       buffers.data(),
+                       static_cast<uint32_t>(buffers.size()),
+                       workspace.get());
+        ASSERT_EQ(hipSuccess, hipStreamEndCapture(captured.stream, &captured.graph));
+        ASSERT_EQ(hipSuccess,
+                  hipGraphInstantiate(&captured.executable, captured.graph, nullptr, nullptr, 0));
+        launches = std::max(launches, 3);
+    }
     EXPECT_EQ(workspace.overwrittenGuardBytes(), 0U)
         << "the launch wrote past the " << workspaceBytes << "-byte workspace it reported";
     workspace.expectTheZeroBiasAtTheEnd(readsZeroBias, flydsl_sdpa::zeroBiasBytes(spec.seqLenKv));
@@ -3204,12 +3635,25 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
         {
             workspace.fill(fill);
         }
-        handler.launch(handle,
-                       *prepared,
-                       buffers.data(),
-                       static_cast<uint32_t>(buffers.size()),
-                       workspace.get());
+        if(captureReplay && rngDump.has_value())
+        {
+            rngDump->fillWith(std::numeric_limits<float>::quiet_NaN());
+        }
+        if(captureReplay)
+        {
+            ASSERT_EQ(hipSuccess, hipGraphLaunch(captured.executable, captured.stream));
+        }
+        else
+        {
+            handler.launch(handle,
+                           *prepared,
+                           buffers.data(),
+                           static_cast<uint32_t>(buffers.size()),
+                           workspace.get());
+        }
         ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+        EXPECT_EQ(workspace.overwrittenGuardBytes(), 0U)
+            << "replay wrote past the reported workspace";
         readOutputs(false);
         std::vector<double> againO;
         std::vector<double> againStats;
@@ -3328,123 +3772,25 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                     {
                         continue;
                     }
-                    for(int64_t e = 0; e < dv; ++e)
-                    {
-                        const double actual = o.at(b, h, s, e);
-                        if(actual != 0.0)
-                        {
-                            worst = std::numeric_limits<double>::max();
-                            where = "padded row b=" + std::to_string(b) + " h=" + std::to_string(h)
-                                    + " s=" + std::to_string(s)
-                                    + " is not 0: " + std::to_string(actual);
-                        }
-                    }
-                    const double actualLse = stats.at(b, h, s, 0);
-                    const bool negativeInfinity = std::isinf(actualLse) && actualLse < 0.0;
-                    if(wantStats && !negativeInfinity)
-                    {
-                        worstLse = std::numeric_limits<double>::max();
-                        whereLse = "padded row b=" + std::to_string(b) + " h=" + std::to_string(h)
-                                   + " s=" + std::to_string(s)
-                                   + " LSE is not -inf: " + std::to_string(actualLse);
-                    }
+                    checkPaddedRow(
+                        b, h, s, dv, wantStats, o, stats, worst, where, worstLse, whereLse);
                     continue;
                 }
-                double maxScore = -std::numeric_limits<double>::infinity();
-                for(int64_t j = 0; j < spec.seqLenKv; ++j)
-                {
-                    if(isMasked(b, s, j))
-                    {
-                        continue;
-                    }
-                    double dot = 0.0;
-                    for(int64_t e = 0; e < d; ++e)
-                    {
-                        dot += qAt(b, h, s, e) * kAt(b, kvHead, j, e);
-                    }
-                    scores[static_cast<size_t>(j)]
-                        = dot * scale + (spec.withBias ? biasAt(b, h, s, j) : 0.0);
-                    maxScore = std::max(maxScore, scores[static_cast<size_t>(j)]);
-                }
-                // A row whose every reachable key a bias masks with -inf has a max of -inf; its
-                // scores are then exp(-inf) = 0, not exp(-inf - -inf), so it is keyless.
-                const double shift = std::isinf(maxScore) && maxScore < 0.0 ? 0.0 : maxScore;
-                double sum = 0.0;
-                for(int64_t j = 0; j < spec.seqLenKv; ++j)
-                {
-                    scores[static_cast<size_t>(j)]
-                        = isMasked(b, s, j) ? 0.0
-                                            : std::exp(scores[static_cast<size_t>(j)] - shift);
-                    sum += scores[static_cast<size_t>(j)];
-                }
-                // A row no key reaches: O = 0 and LSE = -inf, as the reference defines it.
-                // Only a sum of exactly 0: a NaN sum (NaN in Q, or in a key the row sees)
-                // keeps O and the LSE NaN, as PyTorch's softmax and logsumexp do.
-                const bool hasKeys = !(sum == 0.0);
-                // The sink's logit joins the denominator of a row that reaches keys, as a key
-                // with no value; a row that reaches none has O = 0 and LSE = the sink.
-                const double sinkLogit = spec.withSink ? sinkAt(h) : 0.0;
-                // The terms are taken against the row's max, or against a sink above it, so a
-                // sink far above a row at the mask's lowest finite value does not overflow.
-                double lseShift = maxScore;
-                if(spec.withSink && hasKeys)
-                {
-                    if(sinkLogit > maxScore)
-                    {
-                        const double rescale = std::exp(maxScore - sinkLogit);
-                        for(auto& term : scores)
-                        {
-                            term *= rescale;
-                        }
-                        sum *= rescale;
-                        lseShift = sinkLogit;
-                    }
-                    sum += std::exp(sinkLogit - lseShift);
-                }
+                const auto [sum, lseShift, sinkLogit, hasKeys] = computeRowSoftmax(
+                    spec, b, h, kvHead, s, d, scale, isMasked, qAt, kAt, biasAt, sinkAt, scores);
                 if(wantStats)
                 {
-                    double expectedLse = -std::numeric_limits<double>::infinity();
-                    if(hasKeys)
-                    {
-                        expectedLse = lseShift + std::log(sum);
-                    }
-                    else if(spec.withSink)
-                    {
-                        expectedLse = sinkLogit;
-                    }
-                    const double actualLse = stats.at(b, h, s, 0);
-                    // A keyless row without a sink must be exactly -inf; any other value is a
-                    // full miss.
-                    const bool negativeInfinity = std::isinf(actualLse) && actualLse < 0.0;
-                    double lseError = std::numeric_limits<double>::max();
-                    if(std::isinf(expectedLse) && expectedLse < 0.0)
-                    {
-                        // A keyless row without a sink, or with a sink of -inf.
-                        lseError = negativeInfinity ? 0.0 : lseError;
-                    }
-                    else if(std::isnan(expectedLse))
-                    {
-                        // A NaN row: NaN, not the keyless -inf or a finite value.
-                        lseError = std::isnan(actualLse) ? 0.0 : lseError;
-                    }
-                    else if(std::isfinite(actualLse))
-                    {
-                        lseError = std::abs(actualLse - expectedLse);
-                    }
-                    // A keyless row's LSE is the sink itself, exactly (a FLOAT sink's bits, so
-                    // one read as 16-bit is a full miss; a 16-bit sink widened).
-                    if(spec.withSink && !hasKeys && std::isfinite(expectedLse)
-                       && static_cast<float>(actualLse) != static_cast<float>(expectedLse))
-                    {
-                        lseError = std::numeric_limits<double>::max();
-                    }
-                    if(lseError > worstLse)
-                    {
-                        worstLse = lseError;
-                        whereLse = "b=" + std::to_string(b) + " h=" + std::to_string(h) + " s="
-                                   + std::to_string(s) + ": got " + std::to_string(actualLse)
-                                   + ", expected " + std::to_string(expectedLse);
-                    }
+                    updateWorstLseRow(spec.withSink,
+                                      hasKeys,
+                                      lseShift,
+                                      sum,
+                                      sinkLogit,
+                                      stats.at(b, h, s, 0),
+                                      b,
+                                      h,
+                                      s,
+                                      worstLse,
+                                      whereLse);
                 }
                 for(int64_t e = 0; e < dv; ++e)
                 {
@@ -3460,33 +3806,17 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                         }
                     }
                     expected = hasKeys ? expected * dropScale / sum : 0.0;
-                    // NaN or inf (an unwritten element reads as NaN) is a full miss.
-                    const double actual = o.at(b, h, s, e);
-                    double error = std::isfinite(actual) ? std::abs(actual - expected)
-                                                         : std::numeric_limits<double>::max();
-                    if(std::isnan(expected))
-                    {
-                        // A NaN row must read NaN (the fill is 7 when NaN is expected).
-                        error = std::isnan(actual) ? 0.0 : std::numeric_limits<double>::max();
-                    }
-                    else if(spec.exposeDropoutMask && (actual != 0.0) != (expected != 0.0))
-                    {
-                        // The mask read off O: a key kept or dropped against the oracle's bit
-                        // is a full miss, however small the probability.
-                        error = std::numeric_limits<double>::max();
-                    }
-                    else if(hasKeys && std::isfinite(actual))
-                    {
-                        meanBias.add(actual, expected);
-                    }
-                    if(error > worst)
-                    {
-                        worst = error;
-                        where = "b=" + std::to_string(b) + " h=" + std::to_string(h)
-                                + " s=" + std::to_string(s) + " d=" + std::to_string(e) + ": got "
-                                + std::to_string(o.at(b, h, s, e)) + ", expected "
-                                + std::to_string(expected);
-                    }
+                    updateWorstOutputElement(spec.exposeDropoutMask,
+                                             hasKeys,
+                                             o.at(b, h, s, e),
+                                             expected,
+                                             b,
+                                             h,
+                                             s,
+                                             e,
+                                             meanBias,
+                                             worst,
+                                             where);
                 }
             }
         }
@@ -3503,68 +3833,31 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     // lengths the graph's own, a length past its slot an error): the reference then sees the
     // dense tensors this harness packed from, slot tails included. Not other packed graphs,
     // dropped or NaN: their forms are checked above.
-    const auto withinSlots = [&](const std::vector<int32_t>& lengths, const auto& slot) {
-        for(int64_t b = 0; b < spec.batch; ++b)
-        {
-            const auto length = static_cast<int64_t>(lengths[static_cast<size_t>(b)]);
-            if(length < 0 || length > slot(b))
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-    const bool densifiable = packed && padded && withinSlots(spec.seqLensQ, slotQ)
-                             && withinSlots(spec.seqLensKv, slotKv);
-    if((spec.withSink || sdpaSpecNeedsScaledScores(spec) || densifiable
-        || spec.crossCheckWithCpuReference)
-       && (!packed || densifiable) && !drops && !expectsNan)
-    {
-        SdpaCpuReferenceProblem reference;
-        reference.batch = spec.batch;
-        reference.heads = spec.heads;
-        reference.kvHeads = spec.kvHeads;
-        reference.valueHeads = valueHeads;
-        reference.seqLenQ = spec.seqLenQ;
-        reference.seqLenKv = spec.seqLenKv;
-        reference.headDim = d;
-        reference.headDimV = dv;
-        reference.scale = static_cast<float>(scale);
-        reference.leftBound = left;
-        reference.rightBound = right;
-        reference.topLeft = !alignBottomRight;
-        if(padded)
-        {
-            for(int64_t b = 0; b < spec.batch; ++b)
-            {
-                reference.seqLensQ.push_back(static_cast<int32_t>(lengthQ(b)));
-                reference.seqLensKv.push_back(static_cast<int32_t>(lengthKv(b)));
-            }
-        }
-        for(int64_t h = 0; spec.withSink && h < spec.heads; ++h)
-        {
-            reference.sink.push_back(static_cast<float>(sinkAt(h)));
-        }
-        reference.withBias = spec.withBias;
-        reference.withLse = wantStats;
-        expectSdpaIsTheCpuReference(
-            reference,
-            qAt,
-            kAt,
-            vAt,
-            biasAt,
-            // A packed graph's rows past a slot are no outputs (the dense rewrite packs back
-            // only slot rows): they read as the reference's padded rows.
-            [&](int64_t b, int64_t h, int64_t s, int64_t e) {
-                return s >= slotQ(b) ? 0.0 : o.at(b, h, s, e);
-            },
-            [&](int64_t b, int64_t h, int64_t s) {
-                return s >= slotQ(b) ? -std::numeric_limits<double>::infinity()
-                                     : stats.at(b, h, s, 0);
-            },
-            absoluteTolerance,
-            1e-3);
-    }
+    maybeCrossCheckWithCpuReference(spec,
+                                    packed,
+                                    padded,
+                                    alignBottomRight,
+                                    drops,
+                                    expectsNan,
+                                    wantStats,
+                                    valueHeads,
+                                    d,
+                                    dv,
+                                    scale,
+                                    left,
+                                    right,
+                                    absoluteTolerance,
+                                    slotQ,
+                                    slotKv,
+                                    lengthQ,
+                                    lengthKv,
+                                    qAt,
+                                    kAt,
+                                    vAt,
+                                    biasAt,
+                                    sinkAt,
+                                    o,
+                                    stats);
 }
 
 // P is rounded to the input dtype before the second product, so bf16's 8-bit mantissa
@@ -9598,7 +9891,8 @@ TEST(TestGpuFlydslSdpaAiwDispatch, ComputesTheUndroppedResultAtProbabilityZero)
 
 void testing::expectRdnaObjectMatchesReference(const SdpaGraphSpec& spec,
                                                RdnaObjectEngine engine,
-                                               const KernelDefinition& kernel)
+                                               const KernelDefinition& kernel,
+                                               bool captureReplay)
 {
     auto family = RdnaFamily::PREFILL;
     if(engine == RdnaObjectEngine::AIW)
@@ -9609,19 +9903,27 @@ void testing::expectRdnaObjectMatchesReference(const SdpaGraphSpec& spec,
     {
         family = RdnaFamily::DECODE;
     }
+    else if(engine == RdnaObjectEngine::GFX1250)
+    {
+        family = RdnaFamily::GFX1250;
+    }
+    else if(engine == RdnaObjectEngine::GFX1250_PREFILL)
+    {
+        family = RdnaFamily::GFX1250_PREFILL;
+    }
     if(spec.dataType == DataType::HALF)
     {
         expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(
-            spec, F16_TOLERANCE, family, &kernel);
+            spec, F16_TOLERANCE, family, &kernel, 1, captureReplay);
     }
     else if(spec.dataType == DataType::FLOAT)
     {
-        expectSdpaMatchesReference<float>(spec, F32_TOLERANCE, family, &kernel);
+        expectSdpaMatchesReference<float>(spec, F32_TOLERANCE, family, &kernel, 1, captureReplay);
     }
     else
     {
         expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
-            spec, BF16_TOLERANCE, family, &kernel);
+            spec, BF16_TOLERANCE, family, &kernel, 1, captureReplay);
     }
 }
 
@@ -10707,8 +11009,412 @@ TEST(TestFlydslSdpaRdnaBiasDeclineLog, SizesAKeyStridedSliceThroughItsKeyStride)
 
 TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
 {
-    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(nullptr, 42, 1, 8, 128, 128, DataType::HALF),
+    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(nullptr,
+                                                    42,
+                                                    1,
+                                                    8,
+                                                    128,
+                                                    128,
+                                                    DataType::HALF,
+                                                    flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD),
               "bias tensor (uid 42) is not in the graph");
+}
+
+flatbuffers::FlatBufferBuilder buildCuSeqLenGraph(bool withCuSeqLenQ, bool withCuSeqLenKv)
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    constexpr int64_t CU_SEQ_LEN_Q_UID = 9001;
+    constexpr int64_t CU_SEQ_LEN_KV_UID = 9002;
+    constexpr int64_t BATCH = 2;
+    constexpr int64_t HEADS = 4;
+    constexpr int64_t SEQ_LEN = 64;
+    constexpr int64_t HEAD_DIM = 64;
+
+    const std::vector<int64_t> dims = {BATCH, HEADS, SEQ_LEN, HEAD_DIM};
+    const std::vector<int64_t> strides
+        = {HEADS * SEQ_LEN * HEAD_DIM, SEQ_LEN * HEAD_DIM, HEAD_DIM, 1};
+    const std::vector<int64_t> cuDims = {BATCH + 1, 1, 1, 1};
+    const std::vector<int64_t> cuStrides = {1, 1, 1, 1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
+    const auto addTensor = [&](int64_t uid,
+                               const char* name,
+                               DataType dataType,
+                               const std::vector<int64_t>& tensorStrides,
+                               const std::vector<int64_t>& tensorDims) {
+        tensors.push_back(
+            data_objects::CreateTensorAttributesDirect(builder,
+                                                       uid,
+                                                       name,
+                                                       dataType,
+                                                       &tensorStrides,
+                                                       &tensorDims,
+                                                       false,
+                                                       data_objects::TensorValue::NONE,
+                                                       0,
+                                                       false,
+                                                       flatbuffers::nullopt,
+                                                       16));
+    };
+    addTensor(FLYDSL_SDPA_RDNA_Q_UID, "q", DataType::HALF, strides, dims);
+    addTensor(FLYDSL_SDPA_RDNA_K_UID, "k", DataType::HALF, strides, dims);
+    addTensor(FLYDSL_SDPA_RDNA_V_UID, "v", DataType::HALF, strides, dims);
+    addTensor(FLYDSL_SDPA_RDNA_O_UID, "o", DataType::HALF, strides, dims);
+    if(withCuSeqLenQ)
+    {
+        addTensor(CU_SEQ_LEN_Q_UID, "cu_seq_len_q", DataType::INT32, cuStrides, cuDims);
+    }
+    if(withCuSeqLenKv)
+    {
+        addTensor(CU_SEQ_LEN_KV_UID, "cu_seq_len_kv", DataType::INT32, cuStrides, cuDims);
+    }
+
+    data_objects::SdpaAttributesBuilder attributesBuilder(builder);
+    attributesBuilder.add_q_tensor_uid(FLYDSL_SDPA_RDNA_Q_UID);
+    attributesBuilder.add_k_tensor_uid(FLYDSL_SDPA_RDNA_K_UID);
+    attributesBuilder.add_v_tensor_uid(FLYDSL_SDPA_RDNA_V_UID);
+    attributesBuilder.add_o_tensor_uid(FLYDSL_SDPA_RDNA_O_UID);
+    attributesBuilder.add_padding_mask(true);
+    if(withCuSeqLenQ)
+    {
+        attributesBuilder.add_cu_seq_len_q_tensor_uid(CU_SEQ_LEN_Q_UID);
+    }
+    if(withCuSeqLenKv)
+    {
+        attributesBuilder.add_cu_seq_len_kv_tensor_uid(CU_SEQ_LEN_KV_UID);
+    }
+    const auto attributes = attributesBuilder.Finish();
+
+    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
+    nodes.push_back(data_objects::CreateNodeDirect(builder,
+                                                   "sdpa",
+                                                   DataType::FLOAT,
+                                                   data_objects::NodeAttributes::SdpaAttributes,
+                                                   attributes.Union()));
+    const auto name = builder.CreateString("flydsl_sdpa_rdna_cu_seq_len");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
+
+    data_objects::GraphBuilder graphBuilder(builder);
+    graphBuilder.add_name(name);
+    graphBuilder.add_tensors(tensorsVector);
+    graphBuilder.add_nodes(nodesVector);
+    builder.Finish(graphBuilder.Finish());
+    return builder;
+}
+
+TEST(TestFlydslSdpaRdnaCuSeqLenMatch, AcceptsPairedCuSeqLenQAndKv)
+{
+    const GraphFixture fixture(buildCuSeqLenGraph(/*withCuSeqLenQ=*/true, /*withCuSeqLenKv=*/true));
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                    fixture.context(),
+                    /*servesF32=*/false,
+                    flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD,
+                    /*allowCuSeqLen=*/true)
+                    .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaCuSeqLenMatch, DeclinesOneSidedCuSeqLenQWithoutKvLength)
+{
+    const GraphFixture fixture(
+        buildCuSeqLenGraph(/*withCuSeqLenQ=*/true, /*withCuSeqLenKv=*/false));
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD,
+                     /*allowCuSeqLen=*/true)
+                     .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaCuSeqLenMatch, DeclinesDenseOneSidedCuSeqLenKvWithoutQLength)
+{
+    const GraphFixture fixture(
+        buildCuSeqLenGraph(/*withCuSeqLenQ=*/false, /*withCuSeqLenKv=*/true));
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD,
+                     /*allowCuSeqLen=*/true)
+                     .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaCuSeqLenMatch, DeclinesCuSeqLenWhenAllowCuSeqLenIsFalse)
+{
+    const GraphFixture fixture(buildCuSeqLenGraph(/*withCuSeqLenQ=*/true, /*withCuSeqLenKv=*/true));
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD,
+                     /*allowCuSeqLen=*/false)
+                     .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaBiasAccess, ComputesBiasAccessElementLimitByDtypeAndMode)
+{
+    using flydsl_sdpa_rdna::BiasAccess;
+    using flydsl_sdpa_rdna::biasAccessElementLimit;
+    using flydsl_sdpa_rdna::biasSliceElementLimit;
+
+    EXPECT_EQ(biasAccessElementLimit(DataType::FLOAT, BiasAccess::LEGACY_TILE_LOAD),
+              biasSliceElementLimit(DataType::FLOAT));
+    EXPECT_EQ(biasAccessElementLimit(DataType::BFLOAT16, BiasAccess::LEGACY_TILE_LOAD),
+              biasSliceElementLimit(DataType::BFLOAT16));
+    EXPECT_EQ(biasAccessElementLimit(DataType::HALF, BiasAccess::LEGACY_TILE_LOAD),
+              biasSliceElementLimit(DataType::HALF));
+
+    const int64_t expectedFloatScalar = flydsl_sdpa::INT32_LIMIT / 4 - 1;
+    const int64_t expectedHalfScalar = flydsl_sdpa::INT32_LIMIT / 2 - 1;
+    EXPECT_EQ(biasAccessElementLimit(DataType::FLOAT, BiasAccess::PREDICATED_SCALAR),
+              expectedFloatScalar);
+    EXPECT_EQ(biasAccessElementLimit(DataType::FLOAT, BiasAccess::QUERY_TILE_SCALAR),
+              expectedFloatScalar);
+    EXPECT_EQ(biasAccessElementLimit(DataType::BFLOAT16, BiasAccess::PREDICATED_SCALAR),
+              expectedHalfScalar);
+    EXPECT_EQ(biasAccessElementLimit(DataType::HALF, BiasAccess::QUERY_TILE_SCALAR),
+              expectedHalfScalar);
+}
+
+TEST(TestFlydslSdpaRdnaBiasAccess, ComputesBiasSliceReachForScalarAndQueryTileModes)
+{
+    using flydsl_sdpa_rdna::BiasAccess;
+    using flydsl_sdpa_rdna::biasSliceReach;
+    using flydsl_sdpa_rdna::BiasStrides;
+
+    const BiasStrides strides{0, 0, 1000, 1};
+    const auto legacy
+        = biasSliceReach(strides, /*seqLenQ=*/128, /*seqLenKv=*/64, BiasAccess::LEGACY_TILE_LOAD);
+    const auto scalar
+        = biasSliceReach(strides, /*seqLenQ=*/128, /*seqLenKv=*/64, BiasAccess::PREDICATED_SCALAR);
+    const auto tile = biasSliceReach(strides,
+                                     /*seqLenQ=*/128,
+                                     /*seqLenKv=*/64,
+                                     BiasAccess::QUERY_TILE_SCALAR,
+                                     /*queryTileRows=*/16);
+
+    ASSERT_TRUE(legacy.has_value());
+    ASSERT_TRUE(scalar.has_value());
+    ASSERT_TRUE(tile.has_value());
+    EXPECT_EQ(*legacy, int64_t{127} * 1000 + (63 + flydsl_sdpa_rdna::KV_TILE_OVERREAD));
+    EXPECT_EQ(*scalar, 127 * 1000 + 63);
+    EXPECT_EQ(*tile, 15 * 1000 + 63);
+}
+
+TEST(TestFlydslSdpaRdnaBiasAccess, AcceptsExpandedBroadcastBiasOnlyForScalarModes)
+{
+    SdpaGraphSpec spec;
+    spec.withBias = true;
+    spec.biasDims = {spec.batch, spec.heads, spec.seqLenQ, spec.seqLenKv};
+    // Expanded broadcast on the query axis: dim > 1 with stride 0.
+    spec.biasStrides = {spec.heads * spec.seqLenKv, spec.seqLenKv, 0, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD)
+                     .has_value());
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                    fixture.context(),
+                    /*servesF32=*/false,
+                    flydsl_sdpa_rdna::BiasAccess::PREDICATED_SCALAR)
+                    .has_value());
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                    fixture.context(),
+                    /*servesF32=*/false,
+                    flydsl_sdpa_rdna::BiasAccess::QUERY_TILE_SCALAR)
+                    .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaBiasAccess, QueryTileScalarAcceptsLargeQuerySpanThatPredicatedScalarDeclines)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 1;
+    spec.heads = 1;
+    spec.kvHeads = 1;
+    spec.seqLenQ = 64;
+    spec.seqLenKv = 64;
+    spec.withBias = true;
+    spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv};
+    // One query row fits well inside the 32-bit element limit, while 64 query rows exceed it.
+    const int64_t largeQueryStride = 16000000;
+    spec.biasStrides
+        = {largeQueryStride * spec.seqLenQ, largeQueryStride * spec.seqLenQ, largeQueryStride, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::PREDICATED_SCALAR)
+                     .has_value());
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                    fixture.context(),
+                    /*servesF32=*/false,
+                    flydsl_sdpa_rdna::BiasAccess::QUERY_TILE_SCALAR)
+                    .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaPairTier, PairServesEqualWidthsControlsEqualHeadDimMatch)
+{
+    SdpaGraphSpec spec;
+    spec.headDim = 64;
+    spec.valueHeadDim = 64;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto bound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+
+    const auto pairKernel = makeFlydslSdpaRdnaKernel("bf16",
+                                                     /*headDim=*/0,
+                                                     /*causal=*/0,
+                                                     /*blockM=*/128,
+                                                     /*blockN=*/32,
+                                                     /*dvSplit=*/1,
+                                                     /*hasBias=*/0,
+                                                     /*headDimMax=*/128,
+                                                     /*decode=*/0,
+                                                     /*hdPair=*/0,
+                                                     /*biasQ=*/0,
+                                                     /*headDimV=*/0,
+                                                     /*hasSink=*/0,
+                                                     /*vMask=*/1);
+
+    flydsl_sdpa_rdna::SdpaProblem problem;
+    EXPECT_FALSE(flydsl_sdpa_rdna::familyMatches(
+        fixture.context(), *bound, pairKernel, problem, /*pairServesEqualWidths=*/false));
+    EXPECT_TRUE(flydsl_sdpa_rdna::familyMatches(
+        fixture.context(), *bound, pairKernel, problem, /*pairServesEqualWidths=*/true));
+}
+
+TEST(TestFlydslSdpaHeadPadUseOriginal, BypassesHeadPadWorkspaceAndPrepareWhenUseOriginalReturnsTrue)
+{
+    constexpr size_t SENTINEL_WORKSPACE_BYTES = 128;
+    class RecordingDispatchHandler final : public IKernelDispatchHandler<Handle>
+    {
+    public:
+        size_t workspaceBytes(const MatchContext& context,
+                              const BoundTokens& /*bound*/,
+                              const KernelDefinition& /*kernel*/) const override
+        {
+            lastWorkspaceHeadDim = readQHeadDim(context);
+            return SENTINEL_WORKSPACE_BYTES;
+        }
+
+        std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
+                                                  const BoundTokens& /*bound*/,
+                                                  const KernelDefinition& /*kernel*/) const override
+        {
+            lastPrepareHeadDim = readQHeadDim(context);
+            ++prepareCalls;
+            return nullptr;
+        }
+
+        void launch(const Handle& /*handle*/,
+                    const PreparedDispatch& /*prepared*/,
+                    const hipdnnPluginDeviceBuffer_t* /*deviceBuffers*/,
+                    uint32_t /*numDeviceBuffers*/,
+                    void* /*workspace*/) const override
+        {
+        }
+
+        mutable int64_t lastWorkspaceHeadDim = -1;
+        mutable int64_t lastPrepareHeadDim = -1;
+        mutable int prepareCalls = 0;
+
+    private:
+        static int64_t readQHeadDim(const MatchContext& context)
+        {
+            const auto* attrs = flydsl_sdpa::sdpaNode(context);
+            const auto* q = flydsl_sdpa::findTensor(context, attrs->q_tensor_uid());
+            return q->dims()->Get(flydsl_sdpa::HEAD_DIM_AXIS);
+        }
+    };
+
+    SdpaGraphSpec spec;
+    spec.headDim = 60;
+    spec.valueHeadDim = 60;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    ASSERT_TRUE(flydsl_sdpa::needsHeadPad(fixture.context()));
+
+    const BoundTokens bound;
+    KernelDefinition bypassKernel;
+    bypassKernel.name = "use_original_kernel";
+    KernelDefinition paddedKernel;
+    paddedKernel.name = "pad_me_kernel";
+
+    const auto useOriginal
+        = [](const KernelDefinition& kernel) { return kernel.name == "use_original_kernel"; };
+
+    const RecordingDispatchHandler inner;
+    compilation::KpackModuleCache moduleCache;
+    const compilation::KpackKernelLoader kpackLoader(moduleCache);
+    const auto graphMatch
+        = [](const MatchContext&) -> std::optional<BoundTokens> { return BoundTokens{}; };
+    const flydsl_sdpa::HeadPadDispatchHandler handler(inner, kpackLoader, useOriginal, graphMatch);
+
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), bound, bypassKernel),
+              SENTINEL_WORKSPACE_BYTES);
+    EXPECT_EQ(inner.lastWorkspaceHeadDim, 60);
+
+    EXPECT_EQ(handler.prepare(fixture.context(), bound, bypassKernel), nullptr);
+    EXPECT_EQ(inner.prepareCalls, 1);
+    EXPECT_EQ(inner.lastPrepareHeadDim, 60);
+
+    const size_t paddedBytes = handler.workspaceBytes(fixture.context(), bound, paddedKernel);
+    EXPECT_GT(paddedBytes, SENTINEL_WORKSPACE_BYTES);
+    EXPECT_EQ(inner.lastWorkspaceHeadDim, 64);
+}
+
+TEST(TestFlydslSdpaHelperPackPath, HonorsMetadataOverridesAndFallsBackToDefaults)
+{
+    KernelDefinition attention;
+    attention.originDirectory = "/staged/FlyDSL/sdpa_rdna/gfx1201";
+
+    EXPECT_EQ(flydsl_sdpa::helperPackPath(
+                  attention, flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE),
+              std::filesystem::path(
+                  "/staged/FlyDSL/sdpa_head_pad/gfx1201/flydsl_sdpa_head_pad.kdp.json"));
+    EXPECT_EQ(flydsl_sdpa::helperPackPath(
+                  attention, flydsl_sdpa::DROPOUT_MASK_OP, flydsl_sdpa::DROPOUT_MASK_PACK_FILE),
+              std::filesystem::path(
+                  "/staged/FlyDSL/sdpa_dropout_mask/gfx1201/flydsl_sdpa_dropout_mask.kdp.json"));
+
+    attention.metadata["head_pad_op"] = std::string("sdpa_head_pad_alt");
+    EXPECT_EQ(flydsl_sdpa::helperPackPath(
+                  attention, flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE),
+              std::filesystem::path(
+                  "/staged/FlyDSL/sdpa_head_pad_alt/gfx1201/flydsl_sdpa_head_pad_alt.kdp.json"));
+    EXPECT_EQ(flydsl_sdpa::helperPackPath(
+                  attention, flydsl_sdpa::DROPOUT_MASK_OP, flydsl_sdpa::DROPOUT_MASK_PACK_FILE),
+              std::filesystem::path(
+                  "/staged/FlyDSL/sdpa_dropout_mask/gfx1201/flydsl_sdpa_dropout_mask.kdp.json"));
+
+    attention.metadata["dropout_mask_op"] = std::string("sdpa_dropout_mask_alt");
+    EXPECT_EQ(
+        flydsl_sdpa::helperPackPath(
+            attention, flydsl_sdpa::DROPOUT_MASK_OP, flydsl_sdpa::DROPOUT_MASK_PACK_FILE),
+        std::filesystem::path(
+            "/staged/FlyDSL/sdpa_dropout_mask_alt/gfx1201/flydsl_sdpa_dropout_mask_alt.kdp.json"));
+}
+
+TEST(TestFlydslSdpaHelperPackPath, RejectsInvalidMetadataOverrides)
+{
+    KernelDefinition attention;
+    attention.originDirectory = "/staged/FlyDSL/sdpa_rdna/gfx1201";
+
+    attention.metadata["head_pad_op"] = std::string("../escape");
+    EXPECT_TRUE(flydsl_sdpa::helperPackPath(
+                    attention, flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE)
+                    .empty());
+
+    attention.metadata["head_pad_op"] = std::string("");
+    EXPECT_TRUE(flydsl_sdpa::helperPackPath(
+                    attention, flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE)
+                    .empty());
+
+    attention.metadata["dropout_mask_op"] = int64_t{42};
+    EXPECT_TRUE(flydsl_sdpa::helperPackPath(
+                    attention, flydsl_sdpa::DROPOUT_MASK_OP, flydsl_sdpa::DROPOUT_MASK_PACK_FILE)
+                    .empty());
 }
 
 } // namespace

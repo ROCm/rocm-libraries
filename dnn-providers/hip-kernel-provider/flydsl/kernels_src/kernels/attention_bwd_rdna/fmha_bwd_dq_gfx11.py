@@ -98,6 +98,7 @@ from kernels.attention_bwd_rdna.fmha_common_gfx11 import (
     _write_v8,
 )  # noqa: F401  (the guarded helpers kernels_common lacks)
 from kernels.attention_bwd_rdna import fmha_common_gfx11 as cmn
+from kernels.attention_rdna4 import fmha_reduce_canonical as fmha_red
 from kernels.attention_bwd_rdna.fmha_tuning_bwd_dq_gfx11 import (  # noqa: F401
     BwdDqKnobsGfx11,
     LDS_PAD,
@@ -605,9 +606,9 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
             db_row_off = db_toff(q_row_in_tile, fx.Index(0))
             db_on = _q_in & (fx.Int64(a.stride_db_seq_q) != fx.Int64(0))
             if const_expr(QK_SHARDS > 1):
-                # Every shard wave of a Q tile holds the whole reduced dS tile, and the shards' copies need not be bit-identical (each wave sums the
-                # partials in its own order, and fused multiply-adds after the sum see different operands), so two waves storing one dB element
-                # race with different values. One writer per element: the shard `L.DB_WRITER_SHARD`.
+                # Every shard wave of a Q tile holds the whole reduced dS tile; restrict
+                # global dB stores to one writer per element (`L.DB_WRITER_SHARD`) to avoid
+                # redundant writes across shards.
                 db_on = db_on & (shard_id == fx.Index(L.DB_WRITER_SHARD))
 
         q_packs = []
@@ -945,20 +946,19 @@ def build_fmha_bwd_dq_gfx11_module_primary(meta, knobs, runtime_axes=()):
                     cmn.lds_barrier(
                         IS_GFX12
                     )  # the partials land on the V tile: every wave must be past its GEMM2 reads
-                _red = cmn.reduce_s_across_shards(
+                _red = fmha_red.reduce_s_across_shards(
                     s_accs + dp_accs,
-                    ACC,
                     lds_byte_base=_lds_byte_base,
                     byte0=RED_BYTE0,
                     wave_id=wave_id,
                     lane=lane,
-                    shard_id=shard_id,
                     q_tile_in_block=q_tile_in_block,
                     num_shards=QK_SHARDS,
                     f32_per_wave=RED_F32_PER_WAVE,
                     warp_size=WARP_SIZE,
-                    fastmath=fastmath,
-                    is_gfx12=IS_GFX12,
+                    acc=ACC,
+                    barrier_fn=lambda: cmn.lds_barrier(IS_GFX12),
+                    use_sched_barrier=False,
                 )
                 s_accs = _red[:NUM_S_ACCS]
                 dp_accs = _red[NUM_S_ACCS:]

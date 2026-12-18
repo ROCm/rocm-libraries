@@ -23,8 +23,8 @@ instance list is untouched.
 | flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
-| rocm_version | `10.3.0` |
-| inputs_sha256 | `9aed6826c2ec7f3d2db544e90eb643f7fd47b011fc22093f724b376e9a8e2f1e` |
+| rocm_version | `10.4.0` |
+| inputs_sha256 | `7ca1719f6241c7055c81aecfd9eab117e9898074d65f3c4ea14d0c85c9851b24` |
 
 ## Instances
 

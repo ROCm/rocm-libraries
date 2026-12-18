@@ -25,9 +25,9 @@ instance list is untouched.
 | flydsl_version | `0.6.0` |
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
-| rocm_version | `10.3.0` |
+| rocm_version | `10.4.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `3355b0ac0f592f67dfc03d20a138b5bf5226230524c4df0939f6398fdca5da94` |
+| inputs_sha256 | `800a4f56089b7443202088574f21ddaa3b806a083d8966986166cfcdb888b2fa` |
 
 ## Instances
 

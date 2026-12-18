@@ -150,7 +150,6 @@ from ._sdpa_bwd_spec import (  # noqa: F401  (LADDER is part of this module's su
     LADDER,
     LDS_LIMIT_BYTES,
     Spec,
-    U2_SPLIT_Q_SYMBOLS,
     U2_SYMBOLS,
     dbias_reduce_spec,
     family,
@@ -539,7 +538,6 @@ _PARAMS["dkdv_split_q"] = _PARAMS["dkdv"] + (
     ("stride_dk_split", "i64"),
     ("stride_dv_split", "i64"),
 )
-_PARAMS["dkdv_u2_split_q"] = _with_num_head_v(_PARAMS["dkdv_split_q"])
 _PARAMS["dq_split_kv"] = _PARAMS["dq"] + (
     ("num_splits", "i32"),
     ("stride_dq_split", "i64"),
@@ -559,16 +557,11 @@ _PARAMS["dkdv_split_reduce"] = (
     ("stride_out_batch", "i64"),
     ("stride_out_head", "i64"),
     ("stride_out_seq", "i64"),
-    ("seqinfo_0", "ptr"),
-    ("seqinfo_1", "ptr"),
-    ("varlen_bits", "i32"),
-    ("off_out", "ptr"),
-    ("mul_out", "i64"),
 )
 
 # Threads per workgroup. The prep and reduce kernels fix it; the dK/dV, dQ and merged
 # kernels run `num_waves * 64`, which the policy resolves unless the Spec sets it.
-_FIXED_BLOCK = {"prep": 256, "dbias_reduce": 256, "dsink_reduce": 256}
+_FIXED_BLOCK = {"prep": 256, "dbias_reduce": 256, "dsink_reduce": 64}
 
 # Launch grid, as the launchers' `.launch(grid=...)` compute it (`seqs` is `num_seqlens`
 # when non-zero, else the batch size):
@@ -645,11 +638,7 @@ def geometry_of(built: Built) -> dict:
     if spec.dtype == FP32:
         family = built.knobs.family()
         if spec.kernel == "dkdv":
-            return {
-                "block_threads": family.block,
-                "block_kv": built.knobs.block_kv,
-                "block_q": family.bq,
-            }
+            return {"block_threads": family.block, "block_kv": built.knobs.block_kv}
         return {
             "block_threads": family.block,
             "block_m": family.bq,
@@ -725,7 +714,7 @@ def _hints_of(mod, spec: Spec) -> dict:
         and spec.tile == 512
         and not spec.padded
     ):
-        if spec.kernel == "dq" and not reduce_symbol_of(spec) and spec.cls != "causal":
+        if spec.kernel == "dq" and not reduce_symbol_of(spec):
             out.setdefault("llvm_options", {})[
                 "amdgpu-sched-strategy"
             ] = "iterative-ilp"
@@ -1499,8 +1488,6 @@ def _params_key(spec: Spec) -> str:
     """The ``_PARAMS`` entry of @p spec's kernel: the sink twin of prep, the value-head split objects of dkdv and dq."""
     if spec.kernel == "prep" and spec.sink:
         return "prep_sink"
-    if spec.kernel == "dkdv" and spec.u2 and spec.split_q:
-        return "dkdv_u2_split_q"
     if spec.kernel in ("dkdv", "dq") and spec.u2:
         return f"{spec.kernel}_u2"
     if spec.kernel == "dkdv" and spec.split_q:
@@ -1511,18 +1498,12 @@ def _params_key(spec: Spec) -> str:
 
 
 def verify_u2_symbol(spec: Spec, symbol: str, where: str) -> None:
-    """A value-head split object (``u2``) carries its own kernel symbol (``U2_SYMBOLS`` or ``U2_SPLIT_Q_SYMBOLS``), never the plain kernel's."""
-    if spec.u2:
-        want = (
-            U2_SPLIT_Q_SYMBOLS[spec.arch]
-            if spec.kernel == "dkdv" and spec.split_q
-            else U2_SYMBOLS[spec.arch, spec.kernel]
+    """A value-head split object (``u2``) carries its own kernel symbol (``U2_SYMBOLS``), never the plain kernel's."""
+    if spec.u2 and symbol != U2_SYMBOLS[spec.arch, spec.kernel]:
+        raise GeneratorError(
+            f"{where}: a u2={spec.u2} {spec.kernel} object on {spec.arch} must define "
+            f"{U2_SYMBOLS[spec.arch, spec.kernel]!r}, found {symbol!r}"
         )
-        if symbol != want:
-            raise GeneratorError(
-                f"{where}: a u2={spec.u2} {spec.kernel} object on {spec.arch} must define "
-                f"{want!r}, found {symbol!r}"
-            )
 
 
 def _verify_kernel(

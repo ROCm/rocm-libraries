@@ -541,7 +541,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/d6195897a8722f86bf494307b948b076904b5731613a4c29582aa4b4a0d0b510",
+    "selector_revision": "generic-untuned-v1/ece7d76aab9b8da0d6badb7b4d2a8883adda77b5b8053fd16043ac2b8607c4f7",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
@@ -560,6 +560,12 @@
           "graph.logical_bytes",
           "graph.nodes[0].flops"
         ]
+      },
+      {
+        "from": "generic-untuned-v1/463dde5fb5b15ff47784dff23c7e356ae5cefa073397778cd7978b112678771a",
+        "to": "generic-untuned-v1/1e17556215890cb4a260bf6a9124666fa1a62843809759df4b2ff63f405a2dd8",
+        "proof": "forced",
+        "reason": "Added default-0 bwd_policy KMD/UED knob for gfx1250 backward schedules; non-gfx1250 code objects, matchers, and rankers are unchanged."
       }
     ]
   },

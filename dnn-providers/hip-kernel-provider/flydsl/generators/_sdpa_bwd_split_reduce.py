@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import _flydsl_env as env
 from . import _sdpa_bwd_cdna_build as cdna
+from . import _sdpa_bwd_split_ext as _split_ext  # noqa: F401
 from ._codeobject import GeneratorError, describe, verify_arch, verify_generic
 from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import SDPA_BWD_TARGET
