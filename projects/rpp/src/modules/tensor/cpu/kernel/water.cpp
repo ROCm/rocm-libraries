@@ -22,6 +22,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include <cstring>
+
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_interpolation.hpp"
 #include "rpp_cpu_simd_math.hpp"
@@ -40,6 +42,20 @@ inline void compute_water_src_loc(Rpp32f dstY, Rpp32f dstX, Rpp32f& srcY, Rpp32f
                                   RpptROI* roiLTRB) {
     srcY = dstY + amplY * cosFactor;
     srcX = dstX + amplX * sinFactor;
+}
+
+// The packed-output stores write 32 bytes (28 from planar input) for the 24 a step produces. A
+// group that ends the row is staged so only its 24 valid bytes reach dst; otherwise the scalar tail
+// overwrites the spill.
+template <typename T, typename StoreFn>
+inline void store_pkd_group(StoreFn store, T* dst, bool endsRow) {
+    if (!endsRow) {
+        store(dst);
+        return;
+    }
+    T tmp[32];
+    store(tmp);
+    std::memcpy(dst, tmp, 24);
 }
 
 RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
@@ -80,9 +96,7 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
         Rpp32s vectorIncrementPerChannel = 8;
         Rpp32s vectorIncrementPkd = 24;
         Rpp32u alignedLength =
-            bufferLength & ~7;  // Align dst width to process 8 dst pixels per iteration
-        // Packed U8/I8 stores write 32 bytes for 24, so leave the last 8 pixels to the scalar loop
-        Rpp32u alignedLengthPkd = (alignedLength >= 8) ? (alignedLength - 8) : 0;
+            bufferLength & ~7;        // Align dst width to process 8 dst pixels per iteration
         Rpp32s srcLocArray[8] = {0};  // Since 8 dst pixels are processed per iteration
         Rpp32s invalidLoad[8] = {0};  // Since 8 dst pixels are processed per iteration
 
@@ -180,7 +194,7 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
                 pDstY = _mm256_set1_ps(dstY);
                 pSinFactor = _mm256_set1_ps(sinFactor);
                 int vectorLoopCount = 0;
-                for (; vectorLoopCount < alignedLengthPkd;
+                for (; vectorLoopCount < alignedLength;
                      vectorLoopCount += vectorIncrementPerChannel) {
                     __m256 pCosFactor, pDummy, pSrcX, pSrcY;
                     __m256i pRow[4];
@@ -197,7 +211,11 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
                                   invalidLoad, pRow[1]);
                     rpp_simd_load(rpp_generic_nn_load_u8pln1_avx, srcPtrChannelB, srcLocArray,
                                   invalidLoad, pRow[2]);
-                    rpp_simd_store(rpp_store24_u8pln3_to_u8pkd3_avx, dstPtrTemp, pRow);
+                    store_pkd_group(
+                        [&](Rpp8u* d) {
+                            rpp_simd_store(rpp_store24_u8pln3_to_u8pkd3_avx, d, pRow);
+                        },
+                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel >= bufferLength);
                     dstPtrTemp += vectorIncrementPkd;
                 }
                 for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
@@ -233,7 +251,7 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
                 pSinFactor = _mm256_set1_ps(sinFactor);
 
                 int vectorLoopCount = 0;
-                for (; vectorLoopCount < alignedLengthPkd;
+                for (; vectorLoopCount < alignedLength;
                      vectorLoopCount += vectorIncrementPerChannel) {
                     __m256 pCosFactor, pDummy, pSrcX, pSrcY;
                     __m256i pRow;
@@ -246,7 +264,9 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
                                                                 srcLocArray, invalidLoad, true);
                     rpp_simd_load(rpp_generic_nn_load_u8pkd3_avx, srcPtrChannel, srcLocArray,
                                   invalidLoad, pRow);
-                    rpp_simd_store(rpp_store24_u8_to_u8_avx, dstPtrTemp, pRow);
+                    store_pkd_group(
+                        [&](Rpp8u* d) { rpp_simd_store(rpp_store24_u8_to_u8_avx, d, pRow); },
+                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel >= bufferLength);
                     dstPtrTemp += vectorIncrementPkd;
                 }
                 for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
@@ -792,9 +812,7 @@ RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* 
         Rpp32s vectorIncrementPerChannel = 8;
         Rpp32s vectorIncrementPkd = 24;
         Rpp32u alignedLength =
-            bufferLength & ~7;  // Align dst width to process 4 dst pixels per iteration
-        // Packed U8/I8 stores write 32 bytes for 24, so leave the last 8 pixels to the scalar loop
-        Rpp32u alignedLengthPkd = (alignedLength >= 8) ? (alignedLength - 8) : 0;
+            bufferLength & ~7;        // Align dst width to process 4 dst pixels per iteration
         Rpp32s srcLocArray[8] = {0};  // Since 8 dst pixels are processed per iteration
         Rpp32s invalidLoad[8] = {0};  // Since 8 dst pixels are processed per iteration
 
@@ -892,7 +910,7 @@ RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* 
                 pDstY = _mm256_set1_ps(dstY);
                 pSinFactor = _mm256_set1_ps(sinFactor);
                 int vectorLoopCount = 0;
-                for (; vectorLoopCount < alignedLengthPkd;
+                for (; vectorLoopCount < alignedLength;
                      vectorLoopCount += vectorIncrementPerChannel) {
                     __m256 pCosFactor, pDummy, pSrcX, pSrcY;
                     __m256i pRow[4];
@@ -909,7 +927,11 @@ RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* 
                                   invalidLoad, pRow[1]);
                     rpp_simd_load(rpp_generic_nn_load_i8pln1_avx, srcPtrChannelB, srcLocArray,
                                   invalidLoad, pRow[2]);
-                    rpp_simd_store(rpp_store24_i8pln3_to_i8pkd3_avx, dstPtrTemp, pRow);
+                    store_pkd_group(
+                        [&](Rpp8s* d) {
+                            rpp_simd_store(rpp_store24_i8pln3_to_i8pkd3_avx, d, pRow);
+                        },
+                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel >= bufferLength);
                     dstPtrTemp += vectorIncrementPkd;
                 }
                 for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
@@ -945,7 +967,7 @@ RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* 
                 pSinFactor = _mm256_set1_ps(sinFactor);
 
                 int vectorLoopCount = 0;
-                for (; vectorLoopCount < alignedLengthPkd;
+                for (; vectorLoopCount < alignedLength;
                      vectorLoopCount += vectorIncrementPerChannel) {
                     __m256 pCosFactor, pDummy, pSrcX, pSrcY;
                     __m256i pRow;
@@ -958,7 +980,9 @@ RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* 
                                                                 srcLocArray, invalidLoad, true);
                     rpp_simd_load(rpp_generic_nn_load_i8pkd3_avx, srcPtrChannel, srcLocArray,
                                   invalidLoad, pRow);
-                    rpp_simd_store(rpp_store24_i8_to_i8_avx, dstPtrTemp, pRow);
+                    store_pkd_group(
+                        [&](Rpp8s* d) { rpp_simd_store(rpp_store24_i8_to_i8_avx, d, pRow); },
+                        dstPtrTemp, vectorLoopCount + vectorIncrementPerChannel >= bufferLength);
                     dstPtrTemp += vectorIncrementPkd;
                 }
                 for (; vectorLoopCount < bufferLength; vectorLoopCount++) {
