@@ -755,10 +755,6 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx942_attention_unified3d.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v2",
 
-#ifdef HIPDNN_ENGINE_JITKC
-        // jitkc's packs, compiled in whenever the build enables the jitkc engine.
-        "jitkc.rmsnorm.dispatch",
-#endif
 #ifdef HIPDNN_ENGINE_FLYDSL
         // FlyDSL's packs, compiled in whenever the production root has FlyDSL content.
         "hipkernel.flydsl_rmsnorm.dispatch",

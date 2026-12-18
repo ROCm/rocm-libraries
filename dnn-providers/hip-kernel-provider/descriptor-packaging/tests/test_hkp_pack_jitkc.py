@@ -3,7 +3,7 @@
 """jitkc content: the AOT catalog tree `jitkc hipdnn --aot` writes, mounted as an
 extra root.
 
-The fixture under `fixtures/jitkc/rmsnorm/` is that tree written by hand: one AOT
+The fixture under `fixtures/jitkc/rownorm/` is that tree written by hand: one AOT
 KDP per arch holding `hsaco` UKDs that carry the `jitkc_artifact` and
 `jitkc_descriptor` metadata, one JIT KDP holding `jitkc` UKDs, and the descriptor
 bundle (the jitkc descriptor, its kernel file and `jitkc_modules/`). Its code
@@ -34,7 +34,7 @@ pytestmark = pytest.mark.quick
 
 AOT_ARCH = "gfx942"
 JIT_ONLY_ARCH = "gfx950"
-NAME = "rmsnorm"
+NAME = "rownorm"
 FOLDER = f"jitkc/{NAME}"
 CO_NAME = f"{NAME}-0123456789abcdef0123456789abcdef.co"
 AOT_KDP = f"{NAME}.{AOT_ARCH}.kdp.json"
@@ -427,8 +427,8 @@ def test_a_non_string_auxiliaries_field_is_refused(source_root, catalog):
 @pytest.mark.parametrize(
     "missing, message",
     [
-        (DESCRIPTOR, "jitkc descriptor 'rmsnorm.jitkcd.json' not found"),
-        (f"{NAME}.jitkc", "jitkc kernel file 'rmsnorm.jitkc' not found"),
+        (DESCRIPTOR, "jitkc descriptor 'rownorm.jitkcd.json' not found"),
+        (f"{NAME}.jitkc", "jitkc kernel file 'rownorm.jitkc' not found"),
         ("jitkc_modules/digests.json", "has no digests.json"),
         ("jitkc_modules/std/math.lua", "module 'std.math' listed in digests.json"),
     ],
@@ -600,9 +600,9 @@ def test_a_missing_bundle_fails_even_for_an_arch_that_does_not_ship_it(
 @pytest.mark.parametrize(
     "descriptor, message",
     [
-        ("../rmsnorm.jitkcd.json", r"must not contain a '\.\.' segment"),
-        ("/abs/rmsnorm.jitkcd.json", "must be relative"),
-        ("rmsnorm.json", r"must name a '\*\.jitkcd\.json' file"),
+        ("../rownorm.jitkcd.json", r"must not contain a '\.\.' segment"),
+        ("/abs/rownorm.jitkcd.json", "must be relative"),
+        ("rownorm.json", r"must name a '\*\.jitkcd\.json' file"),
         ("", "must be a non-empty string"),
     ],
     ids=["dotdot", "absolute", "suffix", "empty"],
@@ -878,9 +878,9 @@ def test_the_cli_mounts_an_extra_root(tmp_path, source_root, catalog, rocm_kpack
 @pytest.mark.parametrize(
     "text, message",
     [
-        ("jitkc/rmsnorm", "is not '<folder>=<dir>'"),
+        ("jitkc/rownorm", "is not '<folder>=<dir>'"),
         ("=dir", "is not '<folder>=<dir>'"),
-        ("jitkc/rmsnorm=", "is not '<folder>=<dir>'"),
+        ("jitkc/rownorm=", "is not '<folder>=<dir>'"),
     ],
 )
 def test_a_malformed_extra_root_is_refused(text, message):

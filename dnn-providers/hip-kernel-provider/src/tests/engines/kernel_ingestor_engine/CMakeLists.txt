@@ -78,19 +78,20 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwiseV2.cpp
 )
 
-# The jitkc adapter: its host cases read the rmsnorm descriptor from the jitkc source tree
-# (and skip when that tree is not beside the binary); its device cases read the AOT rmsnorm
-# objects the production pack staged for the local arch.
+# The jitkc adapter, tested with jitkc's own test kernel rownorm (no engine ships it): its
+# host cases read the rownorm descriptor from the jitkc source tree (and skip when that tree
+# is not beside the binary); its device cases read the AOT rownorm objects packed into the
+# jitkc test fixture root (hkp_add_jitkc_test_fixtures, with HIPKERNELPROVIDER_JITKC_TESTS).
 if(HIPKERNELPROVIDER_ENABLE_JITKC)
     target_sources(hip_kernel_provider_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/TestJitkcPrebuilt.cpp
     )
-    # The arches the rmsnorm AOT catalog is built for (HkpJitkcAot.cmake): the device cases fail,
-    # not skip, when one of them has no packed rmsnorm objects.
-    string(REPLACE ";" "," _hkp_rmsnorm_aot_archs "${HKP_JITKC_AOT_ARCHS_rmsnorm}")
+    # The arches the rownorm test catalog is built for: the device cases fail, not skip, when
+    # one of them has no packed rownorm objects.
+    string(REPLACE ";" "," _hkp_rownorm_aot_archs "${HKP_JITKC_FIXTURE_ARCHS_rownorm}")
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
-        HKP_JITKC_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/kernels"
-        HKP_JITKC_RMSNORM_AOT_ARCHS="${_hkp_rmsnorm_aot_archs}")
+        HKP_JITKC_TEST_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/tests/kernels"
+        HKP_JITKC_ROWNORM_AOT_ARCHS="${_hkp_rownorm_aot_archs}")
 endif()
 
 # The HIP MLOps code the HipMlops pack shares (packs/hip_mlops/): each family's applicability

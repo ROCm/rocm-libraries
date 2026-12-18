@@ -197,12 +197,12 @@ def test_jitkc_is_a_disabled_kind_exactly_when_the_build_turns_it_off(
     assert (("--disable-kind", "jitkc") in pairs) == (enable_jitkc != "ON")
 
 
-_EXTRA_ROOT_PRELUDE = """file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/gen/rmsnorm")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gen/rmsnorm.manifest.json" "{}")
+_EXTRA_ROOT_PRELUDE = """file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/gen/rownorm")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gen/rownorm.manifest.json" "{}")
 """
 _EXTRA_ROOT_KEYWORDS = (
-    'EXTRA_ROOTS "jitkc/rmsnorm=${CMAKE_CURRENT_BINARY_DIR}/gen/rmsnorm" '
-    'DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gen/rmsnorm.manifest.json" '
+    'EXTRA_ROOTS "jitkc/rownorm=${CMAKE_CURRENT_BINARY_DIR}/gen/rownorm" '
+    'DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gen/rownorm.manifest.json" '
 )
 
 
@@ -217,13 +217,13 @@ def test_an_extra_root_reaches_the_packer_and_its_dependency_repacks(consumer):
     consumer.build()
 
     argv = consumer.invocation()["argv"]
-    mount = f"jitkc/rmsnorm={(consumer.build_dir / 'gen' / 'rmsnorm').as_posix()}"
+    mount = f"jitkc/rownorm={(consumer.build_dir / 'gen' / 'rownorm').as_posix()}"
     assert ("--extra-root", mount) in list(zip(argv, argv[1:]))
 
     record = consumer.build_dir / "off" / "invocation.json"
     first = record.stat().st_mtime_ns
     consumer.advance_file_clock()
-    (consumer.build_dir / "gen" / "rmsnorm.manifest.json").write_text(
+    (consumer.build_dir / "gen" / "rownorm.manifest.json").write_text(
         '{"objects": {}}', encoding="utf-8"
     )
     consumer.build()
@@ -231,7 +231,7 @@ def test_an_extra_root_reaches_the_packer_and_its_dependency_repacks(consumer):
 
 
 def test_an_extra_root_from_a_relative_path_fails_configure(consumer):
-    consumer.wire('ENABLE_ROCKE OFF EXTRA_ROOTS "jitkc/rmsnorm=gen/rmsnorm"')
+    consumer.wire('ENABLE_ROCKE OFF EXTRA_ROOTS "jitkc/rownorm=gen/rownorm"')
 
     output = consumer.configure(success=False)
 
@@ -259,7 +259,7 @@ def test_the_input_manifest_records_the_extra_root_set(consumer):
         "ENABLE_ROCKE OFF " + _EXTRA_ROOT_KEYWORDS, prelude=_EXTRA_ROOT_PRELUDE
     )
     consumer.configure()
-    mount = f"jitkc/rmsnorm={(consumer.build_dir / 'gen' / 'rmsnorm').as_posix()}"
+    mount = f"jitkc/rownorm={(consumer.build_dir / 'gen' / 'rownorm').as_posix()}"
     assert f"# extra root: {mount}" in manifest.read_text(encoding="utf-8")
 
 
@@ -331,7 +331,7 @@ def test_a_root_with_extra_roots_is_wired_when_its_source_root_packs_nothing(
 
     argv = consumer.invocation()["argv"]
     pairs = list(zip(argv, argv[1:]))
-    mount = f"jitkc/rmsnorm={(consumer.build_dir / 'gen' / 'rmsnorm').as_posix()}"
+    mount = f"jitkc/rownorm={(consumer.build_dir / 'gen' / 'rownorm').as_posix()}"
     assert ("--extra-root", mount) in pairs
     assert (consumer.build_dir / "off" / "m.bin").read_bytes() == b"model"
     source = Path(argv[argv.index("--source-root") + 1])

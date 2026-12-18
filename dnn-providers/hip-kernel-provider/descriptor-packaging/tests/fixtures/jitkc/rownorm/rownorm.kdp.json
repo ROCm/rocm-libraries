@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "id": "bd149f1d-cf56-589b-8f9a-fea9160055aa",
-  "name": "jitkc:rmsnorm",
+  "name": "jitkc:rownorm",
   "matchers": ["73a056bf-4845-5ef6-b577-035c88f2c1ce"],
   "engine": "77697742-009e-59a2-9b43-45b5b48dab94",
   "dispatch": "e330ea14-bb7b-54cb-bdee-ba321a274bad",
@@ -10,8 +10,8 @@
     {
       "version": "1.0",
       "id": "d5fae028-f72c-55ea-8226-78cf90a53371",
-      "name": "rmsnorm.dtype=f32_block=128",
-      "kernel_source": {"kind": "jitkc", "descriptor": "rmsnorm.jitkcd.json"},
+      "name": "rownorm.dtype=f32_block=128",
+      "kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json"},
       "metadata": {"dtype": "f32", "block": 128},
       "priority": 0
     }

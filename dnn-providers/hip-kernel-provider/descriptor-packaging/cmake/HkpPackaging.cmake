@@ -2478,6 +2478,27 @@ function(hkp_add_packaging)
         PACK_JOBS 1
         ${_root_args})
 
+    # The jitkc test fixtures (HKP_TEST_JITKC_EXTRA_ROOTS, set by hkp_add_jitkc_test_fixtures
+    # in cmake/HkpJitkcAot.cmake): trees `jitkc hipdnn` generates at build time, packed alone
+    # over an empty source root. Not under the unit or the integration root, so no Container
+    # loads them; the unit binary reads the packed tree. The extra roots precede
+    # ${_root_args}, whose first item ends DEPENDS.
+    if(HKP_TEST_JITKC_EXTRA_ROOTS)
+        _hkp_wire_root(
+            NAME jitkc_fixtures
+            SOURCE_ROOT ""
+            ARCHES "${_arches}"
+            HIP_COMPILER "${HKP_HIP_COMPILER}"
+            HIP_PATH "${HKP_HIP_PATH}"
+            DEVICE_LIB_PATH "${HKP_DEVICE_LIB_PATH}"
+            ROCM_KPACK_DIR "${_rocm_kpack_dir}"
+            OUT_ROOT "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/jitkc_fixtures"
+            PACK_JOBS 1
+            EXTRA_ROOTS ${HKP_TEST_JITKC_EXTRA_ROOTS}
+            DEPENDS ${HKP_TEST_JITKC_EXTRA_DEPENDS}
+            ${_root_args})
+    endif()
+
     # Shared by the three slotted roots; _root_args stays last (EXCLUDE_FOLDERS).
     set(_slotted_args
         HIP_COMPILER "${HKP_HIP_COMPILER}"

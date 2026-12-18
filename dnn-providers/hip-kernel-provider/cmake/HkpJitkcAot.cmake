@@ -25,13 +25,76 @@
 #     HKP_PRODUCT_EXTRA_DEPENDS  each catalog's manifest and target
 #     HKP_JITKC_AOT_ARCHS_<name> the arches each engine compiled for (empty when none);
 #                                the integration lanes read it
+#
+# hkp_add_jitkc_test_fixtures()
+#   Compiles the jitkc test fixtures (below) into a test root of their own; nothing ships
+#   them. See its own header.
 # ============================================================================
 
 # The jitkc engines this provider ships, one entry per engine:
 #   <name>|<descriptor, relative to jitkc/>|<AOT_SELECT>|<ARTIFACT_FIELDS>|<arch set variable or ALL>
-set(HKP_JITKC_AOT_ENGINES
-    "rmsnorm|kernels/norm/rmsnorm/rmsnorm.jitkcd.json|all|ON|ALL"
+set(HKP_JITKC_AOT_ENGINES "")
+
+# The jitkc test fixtures, one entry per fixture:
+#   <name>|<descriptor, relative to jitkc/>|<AOT_SELECT>
+# rownorm is jitkc's own test kernel: the adapter's device cases (TestJitkcPrebuilt.cpp) run
+# its packed AOT objects and JIT-compile its descriptor.
+set(HKP_JITKC_TEST_FIXTURES
+    "rownorm|tests/kernels/rownorm/rownorm.jitkcd.json|defaults"
 )
+
+# hkp_add_jitkc_test_fixtures()
+#   With HIPKERNELPROVIDER_ENABLE_TESTS and HIPKERNELPROVIDER_JITKC_TESTS, adds one catalog per
+#   entry of HKP_JITKC_TEST_FIXTURES for the arches this build and jitkc both have. They are
+#   packed into a test root of their own (HkpPackaging.cmake, `jitkc_fixtures`) that no
+#   Container loads; the unit binary reads the packed tree. Nothing ships them. Sets in the
+#   caller's scope (all empty without those options):
+#     HKP_TEST_JITKC_EXTRA_ROOTS     `jitkc/<name>=<dir>` per fixture
+#     HKP_TEST_JITKC_EXTRA_DEPENDS   each fixture's manifest and target
+#     HKP_JITKC_FIXTURE_ARCHS_<name> the arches each fixture compiled for
+function(hkp_add_jitkc_test_fixtures)
+    set(_roots "")
+    set(_depends "")
+    set(_archs "")
+    if(HIPKERNELPROVIDER_ENABLE_TESTS AND HIPKERNELPROVIDER_JITKC_TESTS)
+        hkp_selected_arches(_selected _selected_source)
+        foreach(_arch IN LISTS _selected)
+            if(_arch IN_LIST JITKC_TARGETS)
+                list(APPEND _archs "${_arch}")
+            endif()
+        endforeach()
+    endif()
+    foreach(_entry IN LISTS HKP_JITKC_TEST_FIXTURES)
+        string(REPLACE "|" ";" _fields "${_entry}")
+        list(GET _fields 0 _name)
+        list(GET _fields 1 _descriptor)
+        list(GET _fields 2 _select)
+        set(HKP_JITKC_FIXTURE_ARCHS_${_name} "${_archs}" PARENT_SCOPE)
+        if(NOT _archs)
+            continue()
+        endif()
+        set(_target "jitkc_fixture_${_name}")
+        set(_out "${PROJECT_BINARY_DIR}/jitkc_fixtures/${_name}")
+        set(_manifest "${PROJECT_BINARY_DIR}/jitkc_aot_stamps/fixture_${_name}.manifest.json")
+        set(_aot_args "")
+        if(NOT _select STREQUAL "none")
+            set(_aot_args TEST_NAME "jitkc_aot_verify_fixture_${_name}" ARTIFACT_FIELDS ON VERIFY)
+        endif()
+        jitkc_add_aot_catalog(
+            NAME ${_target}
+            DESCRIPTOR "${CMAKE_CURRENT_SOURCE_DIR}/jitkc/${_descriptor}"
+            ARCHS ${_archs}
+            OUTPUT_DIR "${_out}"
+            MANIFEST "${_manifest}"
+            AOT_SELECT ${_select}
+            ${_aot_args})
+        message(STATUS "hkp: jitkc test fixture ${_name} for ${_archs}")
+        list(APPEND _roots "jitkc/${_name}=${_out}")
+        list(APPEND _depends "${_manifest}" ${_target})
+    endforeach()
+    set(HKP_TEST_JITKC_EXTRA_ROOTS "${_roots}" PARENT_SCOPE)
+    set(HKP_TEST_JITKC_EXTRA_DEPENDS "${_depends}" PARENT_SCOPE)
+endfunction()
 
 # hkp_add_jitkc_aot()
 #   Adds one jitkc AOT catalog per engine in HKP_JITKC_AOT_ENGINES for the arches this

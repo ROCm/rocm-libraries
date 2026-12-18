@@ -348,6 +348,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         add_dependencies(hip_kernel_provider_tests hkp_packaging_multi_launch)
     endif()
 
+    # The packed jitkc test fixtures (hkp_add_jitkc_test_fixtures): read by this binary alone,
+    # binary-relative like the sets above. Without them the device cases that read them are
+    # not compiled.
+    if(TARGET hkp_packaging_jitkc_fixtures)
+        target_compile_definitions(hip_kernel_provider_tests PRIVATE
+            HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/jitkc_fixtures")
+        add_dependencies(hip_kernel_provider_tests hkp_packaging_jitkc_fixtures)
+    endif()
+
     # FlyDSL's kernels, and the HipMlops bundles (HKP_HIP_MLOPS_SHIPPED above), ship in the
     # production shard, which the unit root main() resolves does not reach,
     # so their device cases would find no descriptor for their engine. The binary
