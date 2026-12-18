@@ -13,6 +13,7 @@ With the option off, the provider builds exactly as without jitKC.
 |---|---|
 | `src/engines/jitkc/<family>/.../<engine>/` | One product engine: `hkp_engine.cmake`, its host code, `DESIGN.md`, and its kernels under `kernels/<kernel>/` (descriptor, kernel file, catalog, goldens). A family may nest deeper (`conv/<family>/<engine>/`) and keep shared host code in a directory without an `hkp_engine.cmake`. |
 | `src/tests/engines/jitkc/<family>/.../<engine>/` | That engine's unit tests: every `Test*.cpp` below `src/tests/engines/jitkc/` is built into the unit binary. |
+| `src/tests/engines/jitkc/<family>/kernel_trees/` | The family's kernel-tree tests: a `CMakeLists.txt` that tests the family's `kernels/` like any external kernel tree, through the jitKC package interface only (`jitkc/tests/kernel_tree` is the pattern). Added with `HIPKERNELPROVIDER_JITKC_TESTS`. |
 | `src/tests/engines/jitkc/test/<engine>/` | A test-only engine: `hkp_engine.cmake`, host code and tests together. Read only with `HIPKERNELPROVIDER_ENABLE_TESTS` and `HIPKERNELPROVIDER_JITKC_TESTS`. |
 
 `cmake/HkpJitkcAot.cmake` includes every `hkp_engine.cmake` below `src/engines/jitkc/` (and, with the test
@@ -79,6 +80,14 @@ compile definitions, so no engine's tests hand-write them. `<NAME>` is the engin
 | `HKP_JITKC_AOT_ARCHS_<NAME>` | The architectures the engine's catalog compiled for, comma-separated; empty when none. |
 
 A test-only engine's definitions exist only in a build that reads it, so its tests check them with `#ifdef`.
+
+A family's kernel-tree tests live in `src/tests/engines/jitkc/<family>/kernel_trees/CMakeLists.txt`.
+`hkp_add_jitkc_kernel_trees()` adds every such file (sorted) with `add_subdirectory`, when
+`HIPKERNELPROVIDER_ENABLE_JITKC` and `HIPKERNELPROVIDER_JITKC_TESTS` are on (the option that builds jitKC's own
+tests), into `<build>/jitkc_kernel_trees/<family>`. The tree sees what `find_package(jitkc)` provides: the
+`jitkc::` targets and functions, `JITKC_TOOLS_DIR`, `JITKC_ROOT` and `JITKC_ROCM_PATH`, plus `HKP_JITKC_ENGINES_DIR`.
+Start it with `if(NOT TARGET jitkc::jitkc) find_package(jitkc REQUIRED) endif()` so it also configures on its own
+against an installed jitKC. `src/tests/engines/jitkc/test/kernel_trees/` checks jitKC's test kernels this way.
 
 ## Order rules
 

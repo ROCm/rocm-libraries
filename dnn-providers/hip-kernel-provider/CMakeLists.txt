@@ -918,6 +918,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         include(HkpJitkcAot)
         hkp_add_jitkc_aot()
         hkp_add_jitkc_test_fixtures()
+        # Every family's kernel-tree tests (src/tests/engines/jitkc/<family>/kernel_trees/),
+        # with jitkc's own (HIPKERNELPROVIDER_JITKC_TESTS).
+        hkp_add_jitkc_kernel_trees()
     endif()
 
     add_subdirectory(descriptor-packaging)

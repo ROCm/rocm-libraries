@@ -61,6 +61,10 @@
 # hkp_jitkc_engine_test_definitions(<target>)
 #   Gives a test binary that compiles jitkc engine tests each engine's directory and arches
 #   as compile definitions. See its own header.
+#
+# hkp_add_jitkc_kernel_trees()
+#   Adds every family's kernel-tree tests (src/tests/engines/jitkc/<family>/kernel_trees/)
+#   with HIPKERNELPROVIDER_JITKC_TESTS. See its own header.
 # ============================================================================
 
 # hkp_jitkc_engine(NAME <name> DESCRIPTOR <path> AOT_SELECT <none|defaults|all>
@@ -456,4 +460,39 @@ function(hkp_jitkc_engine_test_definitions target)
             "HKP_JITKC_AOT_ARCHS_${_upper}=\"${_archs}\"")
     endforeach()
     target_compile_definitions(${target} PRIVATE ${_definitions})
+endfunction()
+
+# hkp_add_jitkc_kernel_trees()
+#   Call it from the provider's top-level CMakeLists.txt, after add_subdirectory(jitkc). With
+#   HIPKERNELPROVIDER_JITKC_TESTS (the option that builds jitkc's own tests), adds every
+#   src/tests/engines/jitkc/<family>/kernel_trees/CMakeLists.txt (paths sorted) with
+#   add_subdirectory, so a family's kernel-tree tests (its kernels/ tested like any external
+#   kernel tree, through the jitkc package interface) need no shared file edited. Each tree
+#   builds in <build>/jitkc_kernel_trees/<family> and sees the variables find_package(jitkc)
+#   would set (JITKC_TOOLS_DIR, JITKC_ROOT, JITKC_ROCM_PATH; the functions and targets are
+#   global already) plus HKP_JITKC_ENGINES_DIR, the product engine tree root.
+function(hkp_add_jitkc_kernel_trees)
+    if(NOT HIPKERNELPROVIDER_JITKC_TESTS)
+        return()
+    endif()
+    if(NOT TARGET jitkc_cli)
+        message(FATAL_ERROR "hkp_add_jitkc_kernel_trees: call it after add_subdirectory(jitkc)")
+    endif()
+    file(GLOB _trees CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/engines/jitkc/*/kernel_trees/CMakeLists.txt")
+    list(SORT _trees)
+    if(NOT _trees)
+        return()
+    endif()
+    set(JITKC_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/jitkc/tools")
+    get_target_property(JITKC_ROOT jitkc_cli BINARY_DIR)
+    set(JITKC_ROCM_PATH "${ROCM_PATH}")
+    set(HKP_JITKC_ENGINES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/engines/jitkc")
+    foreach(_tree IN LISTS _trees)
+        get_filename_component(_dir "${_tree}" DIRECTORY)
+        get_filename_component(_family_dir "${_dir}" DIRECTORY)
+        get_filename_component(_family "${_family_dir}" NAME)
+        add_subdirectory("${_dir}" "${PROJECT_BINARY_DIR}/jitkc_kernel_trees/${_family}")
+        message(STATUS "hkp: jitkc kernel-tree tests of ${_family}")
+    endforeach()
 endfunction()
