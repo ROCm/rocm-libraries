@@ -40,6 +40,7 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, \
     vectorUInt32CeilDivideAndRemainder
 
 from ..Common import roundUp, log2, ceilDivide, clusterEnabled, persistentSpatialCluster
+from .FusedA2ALayout import fusedA2AKernArgLayout
 
 def clusterRemapEnabled(kernel):
     """True when ClusterAIDRemap is emitted. Whenever it runs it exits the padded
@@ -1578,7 +1579,6 @@ def FusedA2AWgRemap(writer, kernel):
         return module
     aidMap = cluster and kernel["ClusterAIDMapping"] != -1
 
-    from .Signature import fusedA2AKernArgLayout
     layout = fusedA2AKernArgLayout()
     fusedBase = writer.states.fusedA2AKernArgBase
     log2mt0 = int(log2(kernel["MacroTile0"]))

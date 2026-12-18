@@ -8,6 +8,7 @@
 // The suffix on each suite name is the ctest category token.
 
 #include "a2a_bench.hpp"
+#include "fused_a2a_deferred_child.hpp"
 #include "testing_multi_gpu.hpp"
 
 #include <gtest/gtest.h>
@@ -154,6 +155,15 @@ namespace hipblaslt_bench
             return kRankChildFailed;
         }
 
+        const char*            scenarioName = std::getenv("A2A_DEFERRED_SCENARIO");
+        const DeferredScenario scenario     = parse_deferred_scenario(scenarioName);
+        if(scenario == DeferredScenario::Unknown
+           || (scenario != DeferredScenario::None && collective != Collective::GemmA2A))
+        {
+            hipblaslt_cerr << "error: unusable A2A_DEFERRED_SCENARIO " << scenarioName << "\n";
+            return kRankChildFailed;
+        }
+
         const Arguments arg = rank_child_arguments(env, collective);
 
         TcpRendezvous rendezvous(env, kRendezvousTimeoutSec);
@@ -167,6 +177,10 @@ namespace hipblaslt_bench
         res.rendezvous = &rendezvous;
         res.collective = collective;
         res.stagingKeep = std::getenv("A2A_STAGING_KEEP") != nullptr;
+        if(scenario != DeferredScenario::None)
+            res.completion = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED;
+        res.separateChannelQueues = scenario == DeferredScenario::Interleaved
+                                    || scenario == DeferredScenario::InterleavedReverse;
         if(!setup_rank(env, arg, res))
             return kRankChildFailed;
 
@@ -183,6 +197,28 @@ namespace hipblaslt_bench
 
         if(!agreement.agree(algoCount > 0, std::logical_and<>{}))
         {
+            bool inKernelFound = false;
+            if(scenario != DeferredScenario::None)
+            {
+                const hipblasLtExperimentalA2ACompletionMode_t mode
+                    = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+                hipblasLtMatmulHeuristicResult_t inKernelHeur{};
+                int                              inKernelCount = 0;
+                inKernelFound
+                    = hipblasLtExperimentalFusionSetAttribute(
+                          res.fused,
+                          HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE,
+                          &mode,
+                          sizeof(mode))
+                          == HIPBLAS_STATUS_SUCCESS
+                      && select_algo(res, inKernelHeur, inKernelCount) == HIPBLAS_STATUS_SUCCESS
+                      && inKernelCount > 0;
+            }
+            if(agreement.agree(inKernelFound, std::logical_or<>{}))
+            {
+                hipblaslt_cerr << "error: IN_KERNEL_FULL finds a solution and DEFERRED does not\n";
+                return kRankChildFailed;
+            }
             hipblaslt_cout << "skipped: no fused GEMM+A2A solution in the loaded library\n";
             return kRankChildSkipped;
         }
@@ -192,6 +228,9 @@ namespace hipblaslt_bench
         std::vector<hipblasLtBfloat16> gold, landed;
         auto           launch   = make_launch(res, heur, launchCount, lastStatus, float(arg.beta));
         const uint32_t launches = rank_child_launches();
+
+        if(scenario != DeferredScenario::None)
+            return run_deferred_rank(env, arg, res, heur, agreement, scenario, launches);
 
         if(collective == Collective::A2AGemm)
         {
@@ -408,7 +447,9 @@ class FusedA2AStagingKeep_multi_gpu
 
 // Four launches over two channels walk 0, 1, 0, 1, so each channel is reused
 // once while every rank is a peer of the other.
-void expect_ranks_pass(uint32_t world, std::vector<std::pair<std::string, std::string>> extraEnv)
+void expect_ranks_pass(uint32_t                                          world,
+                       std::vector<std::pair<std::string, std::string>> extraEnv,
+                       uint32_t                                         launches = kLaunches)
 {
     int deviceCount = 0;
     if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount < int(world))
@@ -417,7 +458,7 @@ void expect_ranks_pass(uint32_t world, std::vector<std::pair<std::string, std::s
     uint16_t port = 0;
     ASSERT_TRUE(hipblaslt_bench::free_port(port)) << "could not reserve a loopback port";
 
-    extraEnv.emplace_back("A2A_LAUNCHES", std::to_string(kLaunches));
+    extraEnv.emplace_back("A2A_LAUNCHES", std::to_string(launches));
 
     std::vector<pid_t> pids(world, -1);
     for(uint32_t rank = 0; rank < world; ++rank)
@@ -462,6 +503,76 @@ TEST_P(FusedA2AStagingKeep_multi_gpu, StagingBufferHoldsTheGatheredB)
                        {"A2A_TOKENS", std::to_string(shape.tokens)},
                        {"A2A_BLOCK_BOUND", std::to_string(shape.blockBound)}});
 }
+
+constexpr uint32_t kDeferredLaunches = 6;
+
+struct DeferredCase
+{
+    const char* scenario;
+    uint32_t    world;
+};
+
+class FusedA2ADeferred_multi_gpu : public ::testing::TestWithParam<DeferredCase>
+{
+};
+
+class FusedA2ADeferredRecords_multi_gpu : public ::testing::TestWithParam<uint32_t>
+{
+};
+
+class FusedA2ADeferredCapture_multi_gpu : public ::testing::TestWithParam<uint32_t>
+{
+};
+
+TEST_P(FusedA2ADeferred_multi_gpu, MatchesInKernelAndLeavesFlagsZero)
+{
+    expect_ranks_pass(GetParam().world,
+                      {{"A2A_DEFERRED_SCENARIO", GetParam().scenario}},
+                      kDeferredLaunches);
+}
+
+TEST_P(FusedA2ADeferredRecords_multi_gpu, RejectsCallsWhileALaunchIsPending)
+{
+    expect_ranks_pass(GetParam(), {{"A2A_DEFERRED_SCENARIO", "records"}}, kDeferredLaunches);
+}
+
+TEST_P(FusedA2ADeferredCapture_multi_gpu, ReplaysTheCapturedLaunchAndWait)
+{
+    expect_ranks_pass(GetParam(), {{"A2A_DEFERRED_SCENARIO", "captured"}}, kDeferredLaunches);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    World,
+    FusedA2ADeferred_multi_gpu,
+    ::testing::ValuesIn([] {
+        std::vector<DeferredCase> params;
+        for(uint32_t world : kFusedWorlds)
+            for(const char* scenario :
+                {"immediate", "interleaved", "interleaved-reverse", "interleaved-shared-queues"})
+                params.push_back({scenario, world});
+        return params;
+    }()),
+    [](const ::testing::TestParamInfo<DeferredCase>& info) {
+        std::string name = info.param.scenario;
+        for(char& c : name)
+            if(c == '-')
+                c = '_';
+        return name + "_" + std::to_string(info.param.world) + "gpu";
+    });
+
+const auto kDeferredWorldName = [](const ::testing::TestParamInfo<uint32_t>& info) {
+    return std::to_string(info.param) + "gpu";
+};
+
+INSTANTIATE_TEST_SUITE_P(World,
+                         FusedA2ADeferredRecords_multi_gpu,
+                         ::testing::ValuesIn(kFusedWorlds),
+                         kDeferredWorldName);
+
+INSTANTIATE_TEST_SUITE_P(World,
+                         FusedA2ADeferredCapture_multi_gpu,
+                         ::testing::ValuesIn(kFusedWorlds),
+                         kDeferredWorldName);
 
 INSTANTIATE_TEST_SUITE_P(
     World,
