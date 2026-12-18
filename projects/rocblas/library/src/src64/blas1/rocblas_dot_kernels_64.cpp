@@ -78,8 +78,7 @@ rocblas_status rocblas_internal_dot_launcher_64(rocblas_handle __restrict__ hand
                            && (reinterpret_cast<uintptr_t>(x) % 16 == 0)
                            && (reinterpret_cast<uintptr_t>(y) % 16 == 0);
     if((handle->getArch() == 1250 || handle->getArch() == 1251) && is_vectorizable
-       && n_64 > sddot_gfx1250_lower_threshold
-       && (x != y || offsetx != offsety || stridex != stridey))
+       && n_64 > sddot_gfx1250_lower_threshold)
     {
         for(int64_t b_base = 0; b_base < batch_count_64; b_base += c_i64_grid_YZ_chunk)
         {
