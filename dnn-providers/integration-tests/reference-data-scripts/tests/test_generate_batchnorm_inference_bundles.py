@@ -157,8 +157,7 @@ def test_every_fill_is_sound(result):
 
 def test_grid_stride_cases_stay_on_the_gpu_reference(files):
     """No case opts out of the GPU reference, and X3 and X6 are the cases whose grid Y
-    is above the cap, so they cover its grid-stride loop on devices whose grid-Y limit
-    is 65,535 (section 6)."""
+    is above the cap, so they cover its grid-stride loop (section 6)."""
     by_id = {item.id: item.case for _, items in G.build()[0].items() for item in items}
     over_cap = set()
     for rel, cases in _sweeps(files):
