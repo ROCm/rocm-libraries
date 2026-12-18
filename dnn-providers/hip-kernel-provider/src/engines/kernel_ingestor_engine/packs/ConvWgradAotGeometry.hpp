@@ -2019,6 +2019,13 @@ inline std::optional<Plan>
 {
     if(instance.implicit)
     {
+        // The bf16 ws-store twins are the stride-2 dense wgrad cells: on a unit-stride problem
+        // they only add candidates the tuner can mis-pick (the shipped cells serve those rows).
+        if(instance.implicit->wsStore && instance.dtype == "bf16" && p.strideH == 1
+           && p.strideW == 1)
+        {
+            return std::nullopt;
+        }
         return implicitPlan(p, *instance.implicit, allowAtomic16BitSplitK);
     }
     if(instance.direct)
