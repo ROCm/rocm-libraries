@@ -509,6 +509,16 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_9_12.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_13_16.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_17_inf.cpp
+  # Level-3 internal SDDMM format specializations, SDDMM enum_utils::to_string,
+  # and coomm_analysis_template for unit_test_device_lcov_level3.cpp.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_coo2dense.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_coo.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_coo_aos.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_csc.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_ell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_coomm_analysis_impl.cpp
 )
 
 # Keep f32 subnormals in convert_array, as library/CMakeLists.txt does for the library.
