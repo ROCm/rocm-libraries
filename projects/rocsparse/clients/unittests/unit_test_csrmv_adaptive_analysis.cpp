@@ -89,6 +89,47 @@ TEST(csrmv_adaptive_analysis, numThreadsForReduction_boundaries)
     EXPECT_EQ(rocsparse::numThreadsForReduction(1000), 0u);
 }
 
+// A row block can span more than 2^32 rows (64-bit indices, long runs of empty
+// rows). The row count must not be truncated to 32 bits: for every row count above
+// the workgroup size, including those above 2^32, the result stays zero. With a
+// 32-bit count-leading-zeros and wg_size 256, 2^32 + 3 gave 64 and 2^32 + 1 gave an
+// undefined result.
+TEST(csrmv_adaptive_analysis, numThreadsForReduction_num_rows_above_wg_size)
+{
+    const uint64_t two32 = uint64_t(1) << 32;
+    for(const uint64_t wg_size :
+        {uint64_t(64), uint64_t(128), uint64_t(256), uint64_t(512), uint64_t(1024)})
+    {
+        for(const uint64_t num_rows : {wg_size + 1,
+                                       two32 - 1,
+                                       two32,
+                                       two32 + 1,
+                                       two32 + 2,
+                                       two32 + 3,
+                                       two32 + wg_size + 1,
+                                       two32 * 2 + 2,
+                                       two32 * 2 + 5,
+                                       uint64_t(1) << 62,
+                                       uint64_t(1) << 63,
+                                       (uint64_t(1) << 63) + 1,
+                                       UINT64_MAX})
+        {
+            EXPECT_EQ(rocsparse::numThreadsForReduction(num_rows, wg_size), 0u)
+                << "num_rows=" << num_rows << " wg_size=" << wg_size;
+        }
+    }
+}
+
+// num_rows <= 1 has no rows to team up on: the result is zero and no
+// count-leading-zeros of zero is evaluated.
+TEST(csrmv_adaptive_analysis, numThreadsForReduction_degenerate_num_rows)
+{
+    EXPECT_EQ(rocsparse::numThreadsForReduction(0), 0u);
+    EXPECT_EQ(rocsparse::numThreadsForReduction(1), 0u);
+    EXPECT_EQ(rocsparse::numThreadsForReduction(0, 512), 0u);
+    EXPECT_EQ(rocsparse::numThreadsForReduction(1, 512), 0u);
+}
+
 // Result is monotonically non-increasing as num_rows grows (more rows batched
 // together => fewer threads can team up per row).
 TEST(csrmv_adaptive_analysis, numThreadsForReduction_monotonic_non_increasing)
