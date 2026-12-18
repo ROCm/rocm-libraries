@@ -29,7 +29,7 @@ Each entry supplies:
 from __future__ import annotations
 
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import kernels.common.attention_unified as au
 import kernels.common.attention_unified as _kau
@@ -506,13 +506,22 @@ class TestPerEngineSpecFns(unittest.TestCase):
                     self.assertEqual(asdict(c.spec_fn(p)), asdict(c.reference(p)))
 
     def test_pipeline_delegates_to_spec_fn(self):
-        # The full builder returns exactly the spec_fn's spec for the cohort.
+        # The full builder returns the spec_fn's spec for the cohort, plus the
+        # resolved q-block order (the one field the pipeline adds on top of the
+        # per-engine geometry).
         for c in _COHORTS:
             with self.subTest(cohort=c.name), _PinnedArch(c.arch):
                 for mk in c.problems:
                     p = mk()
+                    expected = c.spec_fn(p)
+                    if _kau._enable_qblock_reverse(p, c.arch):
+                        expected = replace(expected, use_qblock_reverse=True)
                     self.assertEqual(
                         asdict(bld._tiled_spec_from_problem(p, c.arch)),
+                        asdict(expected),
+                    )
+                    self.assertEqual(
+                        asdict(bld._tiled_spec_geometry(p, c.arch)),
                         asdict(c.spec_fn(p)),
                     )
 
