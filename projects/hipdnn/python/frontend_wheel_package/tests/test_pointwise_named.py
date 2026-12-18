@@ -233,8 +233,9 @@ class TestNamedPointwiseParity:
             "swish_backward": "SWISH_BWD",
             "gen_index": "GEN_INDEX",
         }[method]
+        baseline = (("set_axis", 0),) if method == "gen_index" else ()
         assert _named_graph(method, tensors, options) != _attributes_graph(
-            mode, len(tensors), ()
+            mode, len(tensors), baseline
         )
 
     @pytest.mark.parametrize("method, mode, tensors, options, setters", _CASES)

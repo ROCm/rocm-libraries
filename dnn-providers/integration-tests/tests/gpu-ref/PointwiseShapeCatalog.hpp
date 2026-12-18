@@ -26,6 +26,7 @@ inline const std::vector<PointwiseMode>& getCoreUnaryOps()
         PointwiseMode::GELU_FWD,
         PointwiseMode::GELU_APPROX_TANH_FWD,
         PointwiseMode::SWISH_FWD,
+        PointwiseMode::LOGICAL_NOT,
     };
     return s_unaryOps;
 }
@@ -70,6 +71,13 @@ inline const std::vector<PointwiseMode>& getCoreBinaryOps()
         PointwiseMode::SIGMOID_BWD,
         PointwiseMode::TANH_BWD,
         PointwiseMode::RELU_BWD,
+        PointwiseMode::DIV,
+        PointwiseMode::ADD_SQUARE,
+        PointwiseMode::LOGICAL_AND,
+        PointwiseMode::LOGICAL_OR,
+        PointwiseMode::GELU_BWD,
+        PointwiseMode::GELU_APPROX_TANH_BWD,
+        PointwiseMode::SWISH_BWD,
     };
     return s_binaryOps;
 }
@@ -79,6 +87,14 @@ inline const std::vector<PointwiseMode>& getExtendedBinaryOps()
     static const std::vector<PointwiseMode> s_binaryOps = {
         PointwiseMode::MAX_OP,
         PointwiseMode::MIN_OP,
+        PointwiseMode::CMP_GT,
+        PointwiseMode::CMP_EQ,
+        PointwiseMode::CMP_GE,
+        PointwiseMode::CMP_LE,
+        PointwiseMode::CMP_LT,
+        PointwiseMode::CMP_NEQ,
+        PointwiseMode::ELU_BWD,
+        PointwiseMode::SOFTPLUS_BWD,
     };
     return s_binaryOps;
 }
@@ -97,6 +113,11 @@ inline const std::vector<PointwiseMode>& getCompareOps()
 {
     static const std::vector<PointwiseMode> s_compareOps = {
         PointwiseMode::CMP_GT,
+        PointwiseMode::CMP_GE,
+        PointwiseMode::CMP_LT,
+        PointwiseMode::CMP_LE,
+        PointwiseMode::CMP_EQ,
+        PointwiseMode::CMP_NEQ,
     };
     return s_compareOps;
 }
@@ -107,6 +128,14 @@ inline const std::vector<PointwiseMode>& getTernaryOps()
         PointwiseMode::BINARY_SELECT,
     };
     return s_ternaryOps;
+}
+
+inline const std::vector<PointwiseMode>& getGenIndexOps()
+{
+    static const std::vector<PointwiseMode> s_genIndexOps = {
+        PointwiseMode::GEN_INDEX,
+    };
+    return s_genIndexOps;
 }
 
 // ============================================================================
@@ -209,6 +238,25 @@ inline std::vector<PointwiseTestCase> getSmall4dTernaryPointwiseCases()
     return cases;
 }
 
+inline std::vector<PointwiseTestCase> getSmall4dGenIndexPointwiseCases()
+{
+    const std::vector<PointwiseMode>& genIndexOps = getGenIndexOps();
+    const std::vector<std::vector<int64_t>>& shapes = get4dSmallShapes();
+
+    std::vector<PointwiseTestCase> cases;
+    cases.reserve(genIndexOps.size() * shapes.size());
+
+    // Use std::views::cartesian_product once compiler supports C++23
+    for(const auto& op : genIndexOps)
+    {
+        for(const auto& shape : shapes)
+        {
+            cases.push_back({op, shape});
+        }
+    }
+    return cases;
+}
+
 inline std::vector<PointwiseTestCase> getSmall5dUnaryPointwiseCases()
 {
     const std::vector<PointwiseMode>& unaryOps = getUnaryOps();
@@ -276,6 +324,25 @@ inline std::vector<PointwiseTestCase> getSmall5dTernaryPointwiseCases()
 
     // Use std::views::cartesian_product once compiler supports C++23
     for(const auto& op : ternaryOps)
+    {
+        for(const auto& shape : shapes)
+        {
+            cases.push_back({op, shape});
+        }
+    }
+    return cases;
+}
+
+inline std::vector<PointwiseTestCase> getSmall5dGenIndexPointwiseCases()
+{
+    const std::vector<PointwiseMode>& genIndexOps = getGenIndexOps();
+    const std::vector<std::vector<int64_t>>& shapes = get5dSmallShapes();
+
+    std::vector<PointwiseTestCase> cases;
+    cases.reserve(genIndexOps.size() * shapes.size());
+
+    // Use std::views::cartesian_product once compiler supports C++23
+    for(const auto& op : genIndexOps)
     {
         for(const auto& shape : shapes)
         {
@@ -451,6 +518,25 @@ inline std::vector<PointwiseTestCase> getMedium4dTernaryPointwiseCases()
     return cases;
 }
 
+inline std::vector<PointwiseTestCase> getMedium4dGenIndexPointwiseCases()
+{
+    const std::vector<PointwiseMode>& genIndexOps = getGenIndexOps();
+    const std::vector<std::vector<int64_t>>& shapes = get4dMediumShapes();
+
+    std::vector<PointwiseTestCase> cases;
+    cases.reserve(genIndexOps.size() * shapes.size());
+
+    // Use std::views::cartesian_product once compiler supports C++23
+    for(const auto& op : genIndexOps)
+    {
+        for(const auto& shape : shapes)
+        {
+            cases.push_back({op, shape});
+        }
+    }
+    return cases;
+}
+
 inline std::vector<PointwiseTestCase> getMedium5dUnaryPointwiseCases()
 {
     const std::vector<PointwiseMode>& unaryOps = getUnaryOps();
@@ -518,6 +604,25 @@ inline std::vector<PointwiseTestCase> getMedium5dTernaryPointwiseCases()
 
     // Use std::views::cartesian_product once compiler supports C++23
     for(const auto& op : ternaryOps)
+    {
+        for(const auto& shape : shapes)
+        {
+            cases.push_back({op, shape});
+        }
+    }
+    return cases;
+}
+
+inline std::vector<PointwiseTestCase> getMedium5dGenIndexPointwiseCases()
+{
+    const std::vector<PointwiseMode>& genIndexOps = getGenIndexOps();
+    const std::vector<std::vector<int64_t>>& shapes = get5dMediumShapes();
+
+    std::vector<PointwiseTestCase> cases;
+    cases.reserve(genIndexOps.size() * shapes.size());
+
+    // Use std::views::cartesian_product once compiler supports C++23
+    for(const auto& op : genIndexOps)
     {
         for(const auto& shape : shapes)
         {
@@ -623,6 +728,25 @@ inline std::vector<PointwiseTestCase> getLarge4dTernaryPointwiseCases()
     return cases;
 }
 
+inline std::vector<PointwiseTestCase> getLarge4dGenIndexPointwiseCases()
+{
+    const std::vector<PointwiseMode>& genIndexOps = getGenIndexOps();
+    const std::vector<std::vector<int64_t>>& shapes = get4dLargeShapes();
+
+    std::vector<PointwiseTestCase> cases;
+    cases.reserve(genIndexOps.size() * shapes.size());
+
+    // Use std::views::cartesian_product once compiler supports C++23
+    for(const auto& op : genIndexOps)
+    {
+        for(const auto& shape : shapes)
+        {
+            cases.push_back({op, shape});
+        }
+    }
+    return cases;
+}
+
 inline std::vector<PointwiseTestCase> getLarge5dUnaryPointwiseCases()
 {
     const std::vector<PointwiseMode>& unaryOps = getUnaryOps();
@@ -690,6 +814,25 @@ inline std::vector<PointwiseTestCase> getLarge5dTernaryPointwiseCases()
 
     // Use std::views::cartesian_product once compiler supports C++23
     for(const auto& op : ternaryOps)
+    {
+        for(const auto& shape : shapes)
+        {
+            cases.push_back({op, shape});
+        }
+    }
+    return cases;
+}
+
+inline std::vector<PointwiseTestCase> getLarge5dGenIndexPointwiseCases()
+{
+    const std::vector<PointwiseMode>& genIndexOps = getGenIndexOps();
+    const std::vector<std::vector<int64_t>>& shapes = get5dLargeShapes();
+
+    std::vector<PointwiseTestCase> cases;
+    cases.reserve(genIndexOps.size() * shapes.size());
+
+    // Use std::views::cartesian_product once compiler supports C++23
+    for(const auto& op : genIndexOps)
     {
         for(const auto& shape : shapes)
         {

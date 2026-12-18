@@ -9,7 +9,6 @@
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/pointwise/PointwiseOperationFunctors.hpp>
 #include <stdexcept>
-#include <tuple>
 
 namespace hipdnn_test_sdk::utilities
 {

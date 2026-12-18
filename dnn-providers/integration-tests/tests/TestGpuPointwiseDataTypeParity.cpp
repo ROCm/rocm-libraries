@@ -3,9 +3,9 @@
 
 // Pointwise data types are decided in one place, the shared rule (reference_rules/
 // PointwiseRules.hpp). Both executors accept a pointwise graph exactly when the rule accepts its
-// data types. Which modes a reference implements is the one other thing that decides: the CPU
-// reference runs every mode, the GPU reference has no kernel for sixteen of them
-// (isGpuPointwiseMode), so a GPU-side limit narrows the rule there and nowhere else.
+// data types. Which modes a reference implements is the one other thing that decides: both
+// references run every mode, but a mode one of them lacked would narrow the rule for that
+// reference alone (isGpuPointwiseMode lists the GPU's).
 //
 //   TestGpuPointwiseDataTypeParity         no device: the executors follow the rule and the limit
 //   TestGpuPointwiseDataTypeParityDevice   device: type combinations run on both executors and the
@@ -21,9 +21,13 @@
 #include <vector>
 
 #include <flatbuffers/flatbuffers.h>
+#include <hip/hip_runtime.h>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
+#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/reference_rules/PointwiseRules.hpp>
 
 #include "ReferenceDataTypeTestUtils.hpp"
@@ -204,7 +208,7 @@ std::optional<PointwiseDataTypes> firstAcceptedTypes(PointwiseMode mode)
 } // namespace
 
 // The probe reaches accepted combinations, not only declines, for one mode of every class: the
-// representatives span the unary, binary and ternary modes and each rule branch.
+// representatives span the unary, binary, ternary and gen index modes and each rule branch.
 TEST(TestGpuPointwiseDataTypeParity, ExecutorsFollowTheRuleForEveryModeClass)
 {
     for(const auto mode : {PointwiseMode::ABS,
@@ -342,6 +346,8 @@ TEST(TestPointwiseReferenceParity, FiveDimensionCapDeclinesDeeperGraphsWhileTheC
         {PointwiseMode::ABS, {f, NONE, NONE, f, f}},
         {PointwiseMode::ADD, {f, f, NONE, f, f}},
         {PointwiseMode::BINARY_SELECT, {f, f, DataType::BOOLEAN, f, f}},
+        {PointwiseMode::GEN_INDEX, {f, NONE, NONE, DataType::INT32, f}},
+
     };
     const std::vector<int64_t> dimsAtCap = {2, 3, 2, 2, 2};
     const std::vector<int64_t> broadcastAtCap = {1, 3, 1, 1, 1};
@@ -387,6 +393,7 @@ constexpr DataType BF = DataType::BFLOAT16;
 constexpr DataType D = DataType::DOUBLE;
 constexpr DataType I = DataType::INT32;
 constexpr DataType E4 = DataType::FP8_E4M3;
+constexpr DataType E4F = DataType::FP8_E4M3_FNUZ;
 constexpr DataType B = DataType::BOOLEAN;
 
 // Each distinct type combination is one HipRTC compile, so the cases sample the families rather
@@ -405,6 +412,7 @@ const std::vector<AgreementCase>& standardAgreementCases()
         {"ReluFwdBfloatHalfCompute", PointwiseMode::RELU_FWD, {BF, NONE, NONE, BF, H}, 2e-2},
         {"AddHalfBfloatCompute", PointwiseMode::ADD, {H, BF, NONE, H, BF}, 5e-2},
         {"CmpGtHalfBfloatCompute", PointwiseMode::CMP_GT, {H, BF, NONE, B, H}, 0.0},
+        {"AddFloatHalfCompute", PointwiseMode::ADD, {F, F, NONE, F, H}, 0.0},
     };
     return s_cases;
 }
@@ -422,6 +430,13 @@ const std::vector<AgreementCase>& comprehensiveAgreementCases()
         {"EluFwdHalfBfloatCompute", PointwiseMode::ELU_FWD, {H, NONE, NONE, H, BF}, 5e-2},
         {"SoftplusFwdHalfBfloatCompute", PointwiseMode::SOFTPLUS_FWD, {H, NONE, NONE, H, BF}, 5e-2},
         {"MulBfloatHalfCompute", PointwiseMode::MUL, {BF, H, NONE, BF, H}, 5e-2},
+        {"DivFp8HalfCompute", PointwiseMode::DIV, {E4, H, NONE, H, H}, 1e-2},
+        {"AddHalfToFp8E4m3FnuzHalfCompute", PointwiseMode::ADD, {H, H, NONE, E4F, H}, 0.25},
+        {"AddSquareHalfBfloatCompute", PointwiseMode::ADD_SQUARE, {H, BF, NONE, BF, BF}, 5e-2},
+        {"CmpEqFp8HalfCompute", PointwiseMode::CMP_EQ, {E4, H, NONE, B, H}, 0.0},
+        {"GeluBwdHalfBfloatCompute", PointwiseMode::GELU_BWD, {H, BF, NONE, BF, BF}, 1e-1},
+        {"LogicalAndBoolean", PointwiseMode::LOGICAL_AND, {B, B, NONE, B, F}, 0.0},
+        {"GenIndexInt32", PointwiseMode::GEN_INDEX, {F, NONE, NONE, I, F}, 0.0},
     };
     return s_cases;
 }
@@ -460,3 +475,57 @@ INSTANTIATE_TEST_SUITE_P(Comprehensive,
                          TestGpuPointwiseDataTypeParityDevice,
                          ::testing::ValuesIn(comprehensiveAgreementCases()),
                          agreementCaseName);
+
+// 2048.0f + 1.0f rounds to 2048.0f in IEEE-754 HALF compute (ULP = 2 at 2048), whereas widening
+// compute to FLOAT yields 2049.0f.
+TEST(TestGpuPointwiseNarrowComputeParityDevice, PrecisionAgreesWithCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    using hipdnn_test_sdk::utilities::ReferenceComputePolicy;
+    const std::vector<int64_t> dims = {2, 3, 4, 4};
+    const size_t count = size_t{2} * size_t{3} * size_t{4} * size_t{4};
+    const auto graph = pointwiseGraph(PointwiseMode::ADD, {F, F, NONE, F, H}, dims, dims);
+    auto* buffer = graph.GetBufferPointer();
+    const size_t size = graph.GetSize();
+
+    CpuReferenceGraphExecutorAdapter cpuExecutor(ReferenceComputePolicy::GRAPH);
+    GpuReferenceGraphExecutor gpuExecutor(ReferenceComputePolicy::GRAPH);
+    ASSERT_TRUE(cpuExecutor.isApplicable(buffer, size));
+    ASSERT_TRUE(gpuExecutor.isApplicable(buffer, size));
+
+    std::vector<float> in0Host(count, 2048.0f);
+    std::vector<float> in1Host(count, 1.0f);
+    std::vector<float> cpuOutHost(count, 0.0f);
+    std::vector<float> gpuOutHost(count, 0.0f);
+
+    const size_t bytes = count * sizeof(float);
+    const hipdnn_data_sdk::utilities::Workspace<> in0Dev(bytes);
+    const hipdnn_data_sdk::utilities::Workspace<> in1Dev(bytes);
+    const hipdnn_data_sdk::utilities::Workspace<> outDev(bytes);
+
+    ASSERT_EQ(hipMemcpy(in0Dev.get(), in0Host.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
+    ASSERT_EQ(hipMemcpy(in1Dev.get(), in1Host.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
+    ASSERT_EQ(hipMemset(outDev.get(), 0, bytes), hipSuccess);
+
+    const std::unordered_map<int64_t, void*> cpuPack{
+        {IN0_UID, in0Host.data()},
+        {IN1_UID, in1Host.data()},
+        {OUT_UID, cpuOutHost.data()},
+    };
+    const std::unordered_map<int64_t, void*> gpuPack{
+        {IN0_UID, in0Dev.get()},
+        {IN1_UID, in1Dev.get()},
+        {OUT_UID, outDev.get()},
+    };
+
+    cpuExecutor.execute(buffer, size, cpuPack);
+    gpuExecutor.execute(buffer, size, gpuPack);
+    ASSERT_EQ(hipMemcpy(gpuOutHost.data(), outDev.get(), bytes, hipMemcpyDeviceToHost), hipSuccess);
+
+    for(size_t i = 0; i < count; ++i)
+    {
+        EXPECT_EQ(cpuOutHost[i], 2048.0f) << "CPU mismatch at index " << i;
+        EXPECT_EQ(gpuOutHost[i], 2048.0f) << "GPU mismatch at index " << i;
+    }
+}

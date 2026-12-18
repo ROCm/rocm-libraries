@@ -75,8 +75,7 @@ public:
                                        params.reluLowerClipSlope,
                                        params.swishBeta,
                                        params.eluAlpha,
-                                       params.softplusBeta,
-                                       params.axis);
+                                       params.softplusBeta);
 
         const auto result = graph->validate();
         ASSERT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
@@ -137,6 +136,32 @@ public:
 
         const auto& outTensor = tensorBundle.tensors.at(attributes.out_0_tensor_uid());
         EXPECT_TRUE((verifyOutput<Input0Type, Input1Type, OutputType>(*outTensor, params)));
+    }
+
+    template <typename OutputType>
+    static void runGenIndexTest(const PointwiseTestParams& params)
+    {
+        auto [graph, tensorBundle, variantPack]
+            = buildPointwiseGenIndexGraph(params.outputDims,
+                                          nativeTypeToDataType<OutputType>(),
+                                          nativeTypeToDataType<OutputType>(),
+                                          params.mode,
+                                          TensorLayout::NCHW,
+                                          params.axis);
+
+        const auto result = graph->validate();
+        ASSERT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
+
+        auto [serializedGraph, serErr] = graph->to_binary();
+        ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
+        const auto graphWrap = GraphWrapper(serializedGraph.data(), serializedGraph.size());
+        const auto& attributes = graphWrap.getNodeWrapper(0).attributesAs<PointwiseAttributes>();
+
+        CpuReferenceGraphExecutor().execute(
+            serializedGraph.data(), serializedGraph.size(), variantPack);
+
+        const auto& outTensor = tensorBundle.tensors.at(attributes.out_0_tensor_uid());
+        EXPECT_TRUE((verifyOutput<OutputType, OutputType, OutputType>(*outTensor, params)));
     }
 
 private:
@@ -211,6 +236,11 @@ private:
                     params.swishBeta.value_or(1.0f),
                     params.eluAlpha.value_or(1.0f),
                     params.softplusBeta.value_or(1.0f));
+            }
+            else if(mode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
+            {
+                CpuReferencePointwiseImpl<OutputType, double>::pointwiseCompute(
+                    mode, output, params.axis.value_or(-1));
             }
             else
             {
@@ -958,28 +988,24 @@ TEST(TestPointwiseOperationsCpuGraphExecutor, LogicalNotTrue)
 // GEN_INDEX (INT32 output)
 // =============================================================================
 
-TYPED_TEST(PointwiseOperationsCpuGraphExecutor, GenIndexChannelAxis)
+TEST(TestPointwiseOperationsCpuGraphExecutor, GenIndexChannelAxis)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::GEN_INDEX;
-    params.in0TensorValue = 0.0f;
     params.axis = 1;
-    params.in0Dims = {2, 3, 2, 2};
     params.outputDims = {2, 3, 2, 2};
 
-    PointwiseTestHelper::runUnaryTest<TypeParam, int32_t>(params);
+    PointwiseTestHelper::runGenIndexTest<int>(params);
 }
 
-TYPED_TEST(PointwiseOperationsCpuGraphExecutor, GenIndexLastAxis)
+TEST(TestPointwiseOperationsCpuGraphExecutor, GenIndexLastAxis)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::GEN_INDEX;
-    params.in0TensorValue = 0.0f;
     params.axis = 3;
-    params.in0Dims = {2, 3, 2, 4};
     params.outputDims = {2, 3, 2, 4};
 
-    PointwiseTestHelper::runUnaryTest<TypeParam, int32_t>(params);
+    PointwiseTestHelper::runGenIndexTest<int>(params);
 }
 
 TEST(TestPointwiseOperationsCpuGraphExecutor, ExpReciprocalDivideComposedGraph)

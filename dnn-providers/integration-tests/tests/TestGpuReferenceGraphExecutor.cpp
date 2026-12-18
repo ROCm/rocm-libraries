@@ -2237,6 +2237,42 @@ TEST(TestGpuReferenceGraphExecutorDeviceFp32, RMSNormBwdExecutes)
     }
 }
 
+TEST(TestGpuReferenceGraphExecutorDevice, PointwiseGenIndexExecutes)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t OUT_UID = 2;
+    constexpr int64_t AXIS = 1;
+    const std::vector<int64_t> dims = {2, 3, 4, 4};
+    auto strides = generateStrides(dims);
+
+    auto spec = hipdnn_test_sdk::utilities::PointwiseGraphSpec::genIndex(
+        PointwiseMode::GEN_INDEX, dims, strides, AXIS);
+    spec.computeDataType = hipdnn_flatbuffers_sdk::data_objects::DataType::INT32;
+    const auto builder = hipdnn_test_sdk::utilities::createPointwiseGraph(spec);
+
+    GpuReferenceGraphExecutor gpuExecutor;
+    ASSERT_TRUE(gpuExecutor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+
+    hipdnn_data_sdk::utilities::Tensor<int32_t> outputTensor(dims, strides);
+    outputTensor.fillWithValue(0);
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    gpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), variantPack);
+    outputTensor.markDeviceModified();
+
+    const auto channelCount = static_cast<size_t>(dims[1]);
+    const auto spatialSize = static_cast<size_t>(dims[2] * dims[3]);
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const size_t channel = (i / spatialSize) % channelCount;
+        EXPECT_EQ(channel, static_cast<int32_t*>(outputTensor.rawHostData())[i])
+            << "Mismatch at index " << i;
+    }
+}
+
 TEST(TestGpuReferenceGraphExecutorDevice, ReductionIsApplicable)
 {
     SKIP_IF_NO_DEVICES();

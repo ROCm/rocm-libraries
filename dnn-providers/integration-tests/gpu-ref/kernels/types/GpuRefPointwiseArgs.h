@@ -43,6 +43,22 @@ enum PointwiseOps
     POINTWISE_UNARY_OP_FLOOR = 28,
     POINTWISE_UNARY_OP_ELU_FWD = 29,
     POINTWISE_UNARY_OP_SOFTPLUS_FWD = 30,
+    POINTWISE_BINARY_OP_DIV = 31,
+    POINTWISE_BINARY_OP_ADD_SQUARE = 32,
+    POINTWISE_BINARY_OP_CMP_EQ = 33,
+    POINTWISE_BINARY_OP_CMP_GE = 34,
+    POINTWISE_BINARY_OP_CMP_LE = 35,
+    POINTWISE_BINARY_OP_CMP_LT = 36,
+    POINTWISE_BINARY_OP_CMP_NEQ = 37,
+    POINTWISE_BINARY_OP_LOGICAL_AND = 38,
+    POINTWISE_BINARY_OP_LOGICAL_OR = 39,
+    POINTWISE_UNARY_OP_LOGICAL_NOT = 40,
+    POINTWISE_BINARY_OP_GELU_BWD = 41,
+    POINTWISE_BINARY_OP_GELU_APPROX_TANH_BWD = 42,
+    POINTWISE_BINARY_OP_SWISH_BWD = 43,
+    POINTWISE_BINARY_OP_ELU_BWD = 44,
+    POINTWISE_BINARY_OP_SOFTPLUS_BWD = 45,
+    POINTWISE_GEN_INDEX_OP = 46,
 };
 
 // Maximum number of dimensions the kernels support
@@ -97,6 +113,9 @@ struct PointwiseBinaryArgs
     float lowerClip;
     float upperClip;
     float lowerSlope;
+    float swishBeta;
+    float eluAlpha;
+    float softplusBeta;
 };
 
 // Only BINARY_SELECT is ternary: output = mask ? input0 : input1
@@ -120,4 +139,23 @@ struct PointwiseTernaryArgs
     long long maskStrides[5];
     long long outputStrides[5];
     // NOLINTEND(modernize-avoid-c-arrays)
+};
+
+struct PointwiseGenIndexArgs
+{
+    // IO tensors
+    void* output;
+
+    // Number of elements in output buffer
+    long long size;
+
+    // Broadcasting metadata, max 5 dimensions supported
+    int nDim;
+    // NOLINTBEGIN(modernize-avoid-c-arrays)
+    long long outputDims[5];
+    long long outputStrides[5];
+    // NOLINTEND(modernize-avoid-c-arrays)
+
+    // Gen index parameters
+    long long axis;
 };

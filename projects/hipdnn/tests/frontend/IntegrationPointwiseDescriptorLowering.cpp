@@ -4,7 +4,6 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <memory>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -293,8 +292,9 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AutoAssignedUidsPreservedInRoundT
         << "Pointwise node tensor UIDs are not distinct"; // NOLINT(readability-implicit-bool-conversion)
 }
 
-// Additional activation scalars (swish_beta, elu_alpha, softplus_beta) round-trip
-TEST_F(IntegrationPointwiseDescriptorLowering, AdditionalScalarAttributesPreservedInRoundTrip)
+// Only the scalar of the node's mode (swish_beta on SWISH_FWD) is sent; elu_alpha and softplus_beta
+// are dropped, as in cudnn-frontend
+TEST_F(IntegrationPointwiseDescriptorLowering, AdditionalScalarAttributesNotPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
     graph->set_name("TestAdditionalScalarAttrsGraph")
@@ -331,11 +331,9 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AdditionalScalarAttributesPreserv
     ASSERT_TRUE(pwNode->swish_beta.has_value());
     EXPECT_FLOAT_EQ(pwNode->swish_beta.value(), K_SWISH_BETA);
 
-    ASSERT_TRUE(pwNode->elu_alpha.has_value());
-    EXPECT_FLOAT_EQ(pwNode->elu_alpha.value(), K_ELU_ALPHA);
+    ASSERT_FALSE(pwNode->elu_alpha.has_value());
 
-    ASSERT_TRUE(pwNode->softplus_beta.has_value());
-    EXPECT_FLOAT_EQ(pwNode->softplus_beta.value(), K_SOFTPLUS_BETA);
+    ASSERT_FALSE(pwNode->softplus_beta.has_value());
 }
 
 // GEN_INDEX mode with axis attribute round-trip

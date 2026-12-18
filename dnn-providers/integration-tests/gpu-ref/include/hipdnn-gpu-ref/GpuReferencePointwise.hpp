@@ -25,12 +25,12 @@ namespace detail
 // Shared argument structs — single definition used by both host and device (HipRTC).
 #include <GpuRefPointwiseArgs.h> // NOLINT(misc-include-cleaner)
 
-// The kernel defines from graph data types, for a unary, a binary and a ternary kernel.
+// The kernel defines from graph data types, for a unary, a binary, a ternary and a gen index kernel.
 inline std::vector<std::string>
-    buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
-                 hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
-                 hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
-                 unsigned int localSize)
+    buildUnaryDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                      hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      unsigned int localSize)
 {
     std::vector<std::string> defines;
     defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
@@ -41,11 +41,11 @@ inline std::vector<std::string>
 }
 
 inline std::vector<std::string>
-    buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
-                 hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
-                 hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
-                 hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
-                 unsigned int localSize)
+    buildBinaryDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType input0Type,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType input1Type,
+                       hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                       unsigned int localSize)
 {
     std::vector<std::string> defines;
     defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
@@ -74,16 +74,28 @@ inline std::vector<std::string>
     return defines;
 }
 
+inline std::vector<std::string>
+    buildGenIndexDefines(hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                         unsigned int localSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    // Required by GpuRefTypes.h; selection does not compute.
+    defines.emplace_back("-DCOMPUTE_TYPE=float");
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
 template <typename OutputDataType,
           typename InputDataType,
           typename ComputeDataType,
           unsigned int localSize>
-inline std::vector<std::string> buildDefines()
+inline std::vector<std::string> buildUnaryDefines()
 {
-    return buildDefines(nativeTypeToDataType<OutputDataType>(),
-                        nativeTypeToDataType<InputDataType>(),
-                        nativeTypeToDataType<ComputeDataType>(),
-                        localSize);
+    return buildUnaryDefines(nativeTypeToDataType<OutputDataType>(),
+                             nativeTypeToDataType<InputDataType>(),
+                             nativeTypeToDataType<ComputeDataType>(),
+                             localSize);
 }
 
 template <typename OutputDataType,
@@ -91,13 +103,13 @@ template <typename OutputDataType,
           typename Input1DataType,
           typename ComputeDataType,
           unsigned int localSize>
-inline std::vector<std::string> buildDefines()
+inline std::vector<std::string> buildBinaryDefines()
 {
-    return buildDefines(nativeTypeToDataType<OutputDataType>(),
-                        nativeTypeToDataType<Input0DataType>(),
-                        nativeTypeToDataType<Input1DataType>(),
-                        nativeTypeToDataType<ComputeDataType>(),
-                        localSize);
+    return buildBinaryDefines(nativeTypeToDataType<OutputDataType>(),
+                              nativeTypeToDataType<Input0DataType>(),
+                              nativeTypeToDataType<Input1DataType>(),
+                              nativeTypeToDataType<ComputeDataType>(),
+                              localSize);
 }
 
 template <typename OutputDataType,
@@ -112,6 +124,12 @@ inline std::vector<std::string> buildTernaryDefines()
                                nativeTypeToDataType<Input1DataType>(),
                                nativeTypeToDataType<MaskDataType>(),
                                localSize);
+}
+
+template <typename OutputDataType, unsigned int localSize>
+inline std::vector<std::string> buildGenIndexDefines()
+{
+    return buildGenIndexDefines(nativeTypeToDataType<OutputDataType>(), localSize);
 }
 
 } // namespace detail
@@ -175,10 +193,21 @@ public:
                                  hipdnn_data_sdk::utilities::TensorBase<Input1Type>& input1,
                                  const float lowerClip,
                                  const float upperClip,
-                                 const float lowerSlope)
+                                 const float lowerSlope,
+                                 const float swishBeta = float{1},
+                                 const float eluAlpha = float{1},
+                                 const float softplusBeta = float{1})
     {
-        executeBinaryParamOperation<OutputType, Input0Type, Input1Type, ComputeType>(
-            operation, output, input0, input1, lowerClip, upperClip, lowerSlope);
+        executeBinaryParamOperation<OutputType, Input0Type, Input1Type, ComputeType>(operation,
+                                                                                     output,
+                                                                                     input0,
+                                                                                     input1,
+                                                                                     lowerClip,
+                                                                                     upperClip,
+                                                                                     lowerSlope,
+                                                                                     swishBeta,
+                                                                                     eluAlpha,
+                                                                                     softplusBeta);
     }
 
     // Ternary: only BINARY_SELECT, output = mask ? input0 : input1.
@@ -191,6 +220,15 @@ public:
     {
         executeTernaryOperation<OutputType, Input0Type, Input1Type, MaskType>(
             operation, output, input0, input1, mask);
+    }
+
+    // Gen index: only GEN_INDEX
+    template <typename OutputType>
+    static void pointwiseCompute(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                                 hipdnn_data_sdk::utilities::TensorBase<OutputType>& output,
+                                 const int64_t axis)
+    {
+        executeGenIndexOperation<OutputType>(operation, output, axis);
     }
 
     // Raw device pointers with run-time data types: the graph executor's path. The kernel for a
@@ -234,7 +272,10 @@ public:
                               const std::vector<int64_t>& outputStrides,
                               float lowerClip = 0.f,
                               float upperClip = std::numeric_limits<float>::max(),
-                              float lowerSlope = 0.f);
+                              float lowerSlope = 0.f,
+                              float swishBeta = 1.f,
+                              float eluAlpha = 1.f,
+                              float softplusBeta = 1.f);
 
     // Ternary: only BINARY_SELECT, output = mask ? input0 : input1. Selection does not compute,
     // so the kernel gets a placeholder compute type.
@@ -255,6 +296,14 @@ public:
                                void* outputPtr,
                                const std::vector<int64_t>& outputDims,
                                const std::vector<int64_t>& outputStrides);
+
+    // Gen index: only GEN_INDEX. It does not compute, so the kernel gets a placeholder compute type.
+    static void computeGenIndex(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                                hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                                void* outputPtr,
+                                const std::vector<int64_t>& outputDims,
+                                const std::vector<int64_t>& outputStrides,
+                                int64_t axis);
 
 private:
     template <typename OutputType, typename Input0Type, typename Input1Type, typename MaskType>
@@ -295,7 +344,7 @@ private:
     {
         validateTensors<OutputType, InputType, ComputeType>(output, input);
 
-        auto defines = detail::buildDefines<OutputType, InputType, ComputeType, BLOCK_SIZE>();
+        auto defines = detail::buildUnaryDefines<OutputType, InputType, ComputeType, BLOCK_SIZE>();
 
         launchUnary(operation,
                     input.memory().deviceData(),
@@ -323,7 +372,7 @@ private:
     {
         validateTensors<OutputType, InputType, ComputeType>(output, input);
 
-        auto defines = detail::buildDefines<OutputType, InputType, ComputeType, BLOCK_SIZE>();
+        auto defines = detail::buildUnaryDefines<OutputType, InputType, ComputeType, BLOCK_SIZE>();
 
         launchUnary(operation,
                     input.memory().deviceData(),
@@ -355,8 +404,8 @@ private:
     {
         validateTensors<OutputType, Input0Type, Input1Type, ComputeType>(output, input0, input1);
 
-        auto defines
-            = detail::buildDefines<OutputType, Input0Type, Input1Type, ComputeType, BLOCK_SIZE>();
+        auto defines = detail::
+            buildBinaryDefines<OutputType, Input0Type, Input1Type, ComputeType, BLOCK_SIZE>();
 
         launchBinary(operation,
                      input0.memory().deviceData(),
@@ -383,12 +432,15 @@ private:
                                     hipdnn_data_sdk::utilities::TensorBase<Input1Type>& input1,
                                     const float lowerClip,
                                     const float upperClip,
-                                    const float lowerSlope)
+                                    const float lowerSlope,
+                                    const float swishBeta = float{1},
+                                    const float eluAlpha = float{1},
+                                    const float softplusBeta = float{1})
     {
         validateTensors<OutputType, Input0Type, Input1Type, ComputeType>(output, input0, input1);
 
-        auto defines
-            = detail::buildDefines<OutputType, Input0Type, Input1Type, ComputeType, BLOCK_SIZE>();
+        auto defines = detail::
+            buildBinaryDefines<OutputType, Input0Type, Input1Type, ComputeType, BLOCK_SIZE>();
 
         launchBinary(operation,
                      input0.memory().deviceData(),
@@ -403,7 +455,29 @@ private:
                      defines,
                      lowerClip,
                      upperClip,
-                     lowerSlope);
+                     lowerSlope,
+                     swishBeta,
+                     eluAlpha,
+                     softplusBeta);
+        output.memory().markDeviceModified();
+    }
+
+    template <typename OutputType, typename ComputeType = double>
+    static void
+        executeGenIndexOperation(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                                 hipdnn_data_sdk::utilities::TensorBase<OutputType>& output,
+                                 const int64_t axis)
+    {
+        validateTensors<OutputType, ComputeType>(output, axis);
+
+        auto defines = detail::buildGenIndexDefines<OutputType, BLOCK_SIZE>();
+
+        launchGenIndex(operation,
+                       output.memory().deviceData(),
+                       output.dims(),
+                       output.strides(),
+                       defines,
+                       axis);
         output.memory().markDeviceModified();
     }
 
@@ -412,7 +486,9 @@ private:
     template <class T>
     static constexpr bool IS_FP_DATA_TYPE = std::is_same_v<T, double> || std::is_same_v<T, float>
                                             || std::is_same_v<T, hipdnn_data_sdk::types::half>
-                                            || std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>;
+                                            || std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>
+                                            || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
+                                            || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>;
 
     // Binary operands and outputs may also be int32 or bool (CMP_GT takes int32 operands and
     // produces bool, as on the CPU). This only checks the types: which modes and type
@@ -444,14 +520,17 @@ private:
         checkBroadcast(input1.dims(), "input1");
         checkBroadcast(mask.dims(), "mask");
 
-        static_assert(IS_SUPPORTED_DATA_TYPE<Input0Type> && !std::is_same_v<Input0Type, bool>,
-                      "Ternary pointwise supports only double, float, half, bfloat16 and int32 "
+        static_assert(IS_SUPPORTED_DATA_TYPE<Input0Type>,
+                      "Ternary pointwise supports only double, float, half, bfloat16, fp8e4m3, "
+                      "fp8e5m2, int32 and bool "
                       "input0 data types.");
-        static_assert(IS_SUPPORTED_DATA_TYPE<Input1Type> && !std::is_same_v<Input1Type, bool>,
-                      "Ternary pointwise supports only double, float, half, bfloat16 and int32 "
+        static_assert(IS_SUPPORTED_DATA_TYPE<Input1Type>,
+                      "Ternary pointwise supports only double, float, half, bfloat16, fp8e4m3, "
+                      "fp8e5m2, int32 and bool "
                       "input1 data types.");
-        static_assert(IS_SUPPORTED_DATA_TYPE<OutputType> && !std::is_same_v<OutputType, bool>,
-                      "Ternary pointwise supports only double, float, half, bfloat16 and int32 "
+        static_assert(IS_SUPPORTED_DATA_TYPE<OutputType>,
+                      "Ternary pointwise supports only double, float, half, bfloat16, fp8e4m3, "
+                      "fp8e5m2, int32 and bool "
                       "output data types.");
         static_assert(std::is_same_v<MaskType, bool>, "Ternary pointwise requires a bool mask.");
     }
@@ -473,15 +552,15 @@ private:
                                         "to be broadcastable to dimensions of output tensor.");
         }
 
-        static_assert(
-            IS_FP_DATA_TYPE<InputType>,
-            "Pointwise supports only double, float, half, and bfloat16 input data types.");
-        static_assert(
-            IS_FP_DATA_TYPE<OutputType>,
-            "Pointwise supports only double, float, half, and bfloat16 output data types.");
-        static_assert(
-            IS_FP_DATA_TYPE<ComputeType>,
-            "Pointwise supports only double, float, half, and bfloat16 compute data types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<InputType>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2, "
+                      "int32 and bool input data types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<OutputType>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2, "
+                      "int32 and bool output data types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<ComputeType>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2, "
+                      "int32 and bool compute data types.");
     }
 
     template <typename OutputType, typename Input0Type, typename Input1Type, typename ComputeType>
@@ -508,21 +587,45 @@ private:
             throw std::invalid_argument("Pointwise operations require input1 tensor dimensions "
                                         "to be broadcastable to dimensions of output tensor.");
         }
-        static_assert(
-            IS_SUPPORTED_DATA_TYPE<Input0Type>,
-            "Pointwise supports only double, float, half, bfloat16, int32 and bool input0 data "
-            "types.");
-        static_assert(
-            IS_SUPPORTED_DATA_TYPE<Input1Type>,
-            "Pointwise supports only double, float, half, bfloat16, int32 and bool input1 data "
-            "types.");
-        static_assert(
-            IS_SUPPORTED_DATA_TYPE<OutputType>,
-            "Pointwise supports only double, float, half, bfloat16, int32 and bool output data "
-            "types.");
-        static_assert(
-            IS_FP_DATA_TYPE<ComputeType>,
-            "Pointwise supports only double, float, half, and bfloat16 compute data types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<Input0Type>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2, "
+                      "int32 and bool input0 data "
+                      "types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<Input1Type>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2, "
+                      "int32 and bool input1 data "
+                      "types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<OutputType>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2, "
+                      "int32 and bool output data "
+                      "types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<ComputeType>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2, "
+                      "int32 and bool "
+                      "compute data types.");
+    }
+
+    template <typename OutputType, typename ComputeType>
+    static void validateTensors(hipdnn_data_sdk::utilities::TensorBase<OutputType>& output,
+                                const int64_t axis)
+    {
+        if(output.dims().size() > 5)
+        {
+            throw std::invalid_argument("Pointwise operations have a max dimension of 5");
+        }
+
+        if(axis < 0 || static_cast<size_t>(axis) >= output.dims().size())
+        {
+            throw std::runtime_error(
+                "Pointwise GEN_INDEX axis is out of range for the output tensor");
+        }
+
+        static_assert(IS_SUPPORTED_DATA_TYPE<OutputType> && !std::is_same_v<OutputType, bool>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2 and "
+                      "int32 output data types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<ComputeType> && !std::is_same_v<ComputeType, bool>,
+                      "Pointwise supports only double, float, half, bfloat16, fp8e4m3, fp8e5m2 and "
+                      "int32 compute data types.");
     }
 
     // --- Kernel launchers (defined in GpuReferencePointwise.cpp) ---
@@ -570,7 +673,17 @@ private:
                              std::vector<std::string>& defines,
                              float lowerClip = 0.f,
                              float upperClip = std::numeric_limits<float>::max(),
-                             float lowerSlope = 0.f);
+                             float lowerSlope = 0.f,
+                             float swishBeta = 1.f,
+                             float eluAlpha = 1.f,
+                             float softplusBeta = 1.f);
+
+    static void launchGenIndex(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                               void* outputPtr,
+                               const std::vector<int64_t>& outputDims,
+                               const std::vector<int64_t>& outputStrides,
+                               std::vector<std::string>& defines,
+                               int64_t axis);
 };
 
 } // namespace hipdnn_gpu_ref

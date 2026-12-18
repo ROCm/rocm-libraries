@@ -271,6 +271,29 @@ TEST(TestPointwiseAttributes, CreatePointwiseAttributesWithThreeInputs)
     EXPECT_EQ(pointwiseAttributes.get_mode(), PointwiseMode::RELU_FWD);
 }
 
+TEST(TestPointwiseAttributes, CreateGenIndexAttributesWithInputAndAxis)
+{
+    PointwiseAttributes pointwiseAttributes;
+
+    pointwiseAttributes.set_input_0(std::make_shared<TensorAttributes>());
+    pointwiseAttributes.set_output_0(std::make_shared<TensorAttributes>());
+    pointwiseAttributes.set_mode(PointwiseMode::GEN_INDEX);
+    pointwiseAttributes.set_axis(1);
+
+    const auto inputTensor = pointwiseAttributes.get_input_0();
+    inputTensor->set_uid(1).set_name("InputTensor");
+
+    const auto outputTensor = pointwiseAttributes.get_output_0();
+    outputTensor->set_uid(2).set_name("OutputTensor");
+
+    EXPECT_EQ(inputTensor->get_uid(), 1);
+    EXPECT_EQ(inputTensor->get_name(), "InputTensor");
+    EXPECT_EQ(outputTensor->get_uid(), 2);
+    EXPECT_EQ(outputTensor->get_name(), "OutputTensor");
+    EXPECT_EQ(pointwiseAttributes.get_mode(), PointwiseMode::GEN_INDEX);
+    EXPECT_EQ(pointwiseAttributes.get_axis(), 1);
+}
+
 TEST(TestPointwiseAttributes, OptionalParameterDefaults)
 {
     const PointwiseAttributes pointwiseAttributes;

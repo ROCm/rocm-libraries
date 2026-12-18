@@ -241,9 +241,9 @@ inline std::array<std::optional<int64_t>, 3>
 /// ELU_FWD, SWISH_FWD, GELU_FWD, GELU_APPROX_TANH_FWD), RELU_BWD, SIGMOID_BWD and TANH_BWD behind a
 /// dgrad (which multiply the gradient by the activation's derivative at the forward input: at most
 /// 1) and MUL, whose scale the walk reads. The other backward activations (SOFTPLUS_BWD, ELU_BWD,
-/// SWISH_BWD, GELU_BWD, GELU_APPROX_TANH_BWD) are not modeled: no output of them was calibrated
-/// (the GPU reference lacks them; the CPU reference has them), so a graph with one keeps the
-/// per-op default, whatever the convolution's direction. Every other mode (DIV, RECIPROCAL,
+/// SWISH_BWD, GELU_BWD, GELU_APPROX_TANH_BWD) are not modeled: no output of them was calibrated,
+/// so a graph with one keeps the per-op default, whatever the convolution's direction. Every other
+/// mode (DIV, RECIPROCAL,
 /// SQRT, ...) has no slope this model knows, and so has a parameter that steepens one of the
 /// above: a leaky relu with a slope above 1 and a forward elu with an alpha above 1.
 inline bool

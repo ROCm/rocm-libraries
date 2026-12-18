@@ -38,10 +38,30 @@ const std::vector<DataType>& floatStorage()
     return s_types;
 }
 
+const std::vector<DataType>& genIndexStorage()
+{
+    static const std::vector<DataType> s_types = []() {
+        auto types = floatStorage();
+        types.push_back(DataType::INT32);
+        return types;
+    }();
+    return s_types;
+}
+
 const std::vector<DataType>& allComputeTypes()
 {
     static const std::vector<DataType> s_types
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16};
+    return s_types;
+}
+
+const std::vector<DataType>& genIndexComputeTypes()
+{
+    static const std::vector<DataType> s_types = []() {
+        auto types = allComputeTypes();
+        types.push_back(DataType::INT32);
+        return types;
+    }();
     return s_types;
 }
 
@@ -294,9 +314,9 @@ TEST(TestPointwiseRules, LogicalModesAreBooleanThroughout)
 TEST(TestPointwiseRules, GenIndexWritesIntegerIndicesShapedLikeAFloatInput)
 {
     std::set<Tuple> expected;
-    for(const auto in0 : floatStorage())
+    for(const auto in0 : genIndexStorage())
     {
-        for(const auto compute : allComputeTypes())
+        for(const auto compute : genIndexComputeTypes())
         {
             expected.emplace(in0, NONE, NONE, DataType::INT32, compute);
         }
@@ -357,6 +377,7 @@ TEST(TestPointwiseRules, EveryModeHasAClass)
     EXPECT_EQ(pointwiseModeClass(PointwiseMode::BINARY_SELECT), PointwiseModeClass::SELECT);
     EXPECT_EQ(pointwiseModeClass(PointwiseMode::ADD), PointwiseModeClass::ARITHMETIC);
     EXPECT_EQ(pointwiseModeClass(PointwiseMode::RELU_FWD), PointwiseModeClass::ARITHMETIC);
+    EXPECT_EQ(pointwiseArity(PointwiseMode::GEN_INDEX), 1);
     EXPECT_EQ(pointwiseArity(PointwiseMode::ABS), 1);
     EXPECT_EQ(pointwiseArity(PointwiseMode::ADD), 2);
     EXPECT_EQ(pointwiseArity(PointwiseMode::BINARY_SELECT), 3);

@@ -777,7 +777,8 @@ typedef enum
      * @{
      */
 
-    /** @brief Primary input tensor for pointwise operation */
+    /** @brief Primary input tensor for pointwise operation. Required for every mode, but a GEN_INDEX
+     *  operation does not read it. */
     HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT = 2200,
 
     /** @brief Output tensor for pointwise operation */
@@ -795,6 +796,10 @@ typedef enum
      * @name Shared Pointwise Descriptor Attributes (2300-2399)
      * Attributes shared across pointwise operation descriptors.
      * These are set directly on the operation descriptor.
+     * Each parameter belongs to the modes it names (ReLU, Swish, ELU, Softplus) or, for the axis,
+     * to GEN_INDEX. The frontend sets only the parameters of the node's mode, as cudnn-frontend
+     * does; stray attributes set directly through the C API are not rejected at descriptor
+     * finalize, and the reference implementations ignore them.
      * @{
      */
 
@@ -822,7 +827,14 @@ typedef enum
     /** @brief Compute data type for pointwise operation */
     HIPDNN_ATTR_POINTWISE_MATH_PREC = 2307,
 
-    /** @brief Axis index for pointwise operation */
+    /**
+     * @brief Axis for pointwise GEN_INDEX (one HIPDNN_TYPE_INT64)
+     *
+     * The dimension of the output tensor along which the indices are generated. Required for
+     * GEN_INDEX, and it must lie in [0, rank - 1] of OUT_0: finalizing the operation fails with
+     * HIPDNN_STATUS_BAD_PARAM otherwise, -1 (the default of CUDNN_ATTR_POINTWISE_AXIS) included.
+     * Not used by any other mode.
+     */
     HIPDNN_ATTR_POINTWISE_AXIS = 2308,
 
     /** @} */

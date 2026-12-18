@@ -120,25 +120,29 @@ static void
     }
 
     // For bfloat16 and half, we use float as the source type as we generate random
-    // floats and then convert them to the target type
+    // floats and then convert them to the target type. For ints, we generate completely random data and bring it into the value range using modulos. For bool, we generate floats in [0, 1] and turn them into bools by comparing to 0.5.
     using SrcType = std::conditional_t<std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>
-                                           || std::is_same_v<T, hipdnn_data_sdk::types::half>,
+                                           || std::is_same_v<T, hipdnn_data_sdk::types::half>
+                                           || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
+                                           || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>
+                                           || std::is_same_v<T, bool>,
                                        float,
                                        T>;
+    using ComputeType = std::conditional_t<std::is_same_v<T, int>, int, double>;
 
     const std::vector<std::string> defines{
         std::string("-DTARGET_TYPE=") + HipRtcTypeName<T>::VALUE,
         std::string("-DSOURCE_TYPE=") + HipRtcTypeName<SrcType>::VALUE,
-        std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<double>::VALUE};
+        std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeType>::VALUE};
 
     auto& compiler = GpuRefKernelCompiler::instance();
     const auto& kernel = compiler.getOrCompile("GpuRefScaleUniform.cpp", defines, "ScaleUniform");
 
-    ScaleUniformArgs args{srcPtr,
-                          dstPtr,
-                          static_cast<long long>(count),
-                          static_cast<double>(minValue),
-                          static_cast<double>(maxValue)};
+    ScaleUniformArgs<ComputeType> args{srcPtr,
+                                       dstPtr,
+                                       static_cast<long long>(count),
+                                       static_cast<ComputeType>(minValue),
+                                       static_cast<ComputeType>(maxValue)};
     size_t argsSize = sizeof(args);
 
     // NOLINTNEXTLINE(modernize-avoid-c-arrays)
@@ -212,7 +216,9 @@ static void gpuFillWithRandomValues(hipdnn_data_sdk::utilities::TensorBase<T>& t
 
     // Launch the appropriate rocrand_generate_uniform function based on the data type
     if constexpr(std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>
-                 || std::is_same_v<T, hipdnn_data_sdk::types::half>)
+                 || std::is_same_v<T, hipdnn_data_sdk::types::half>
+                 || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
+                 || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>)
     {
         // Drawn as full-precision floats and converted by the scaling kernel.
         // rocrand_generate_uniform_half would give a 16-bit uniform in (0, 1], which
@@ -240,6 +246,30 @@ static void gpuFillWithRandomValues(hipdnn_data_sdk::utilities::TensorBase<T>& t
         {
             launchScaleUniform<T>(dstPtr, dstPtr, count, minValue, maxValue);
         }
+    }
+    else if constexpr(std::is_same_v<T, bool>)
+    {
+        // Drawn as full-precision floats and converted by the scaling kernel.
+        // rocrand_generate_uniform generates uniformly in [0, 1] and is converted to booleans by comparing whether the values are greater than 0.5
+        const detail::HipDeviceBuffer<float> scratch(count);
+
+        detail::throwOnRocRandError(
+            rocrand_generate_uniform(generator.generator, scratch.data, count),
+            "rocrand_generate_uniform");
+
+        launchScaleUniform<T>(scratch.data, dstPtr, count, minValue, maxValue);
+
+        // Not deferred: the scaling kernel is still reading `scratch`, which is freed
+        // when this block ends.
+        throwOnHipError(hipDeviceSynchronize(), "hipDeviceSynchronize failed");
+    }
+    else if constexpr(std::is_same_v<T, int>)
+    {
+        detail::throwOnRocRandError(
+            rocrand_generate(generator.generator, static_cast<unsigned int*>(dstPtr), count),
+            "rocrand_generate");
+
+        launchScaleUniform<T>(dstPtr, dstPtr, count, minValue, maxValue);
     }
     else // float or other unsupported types
     {

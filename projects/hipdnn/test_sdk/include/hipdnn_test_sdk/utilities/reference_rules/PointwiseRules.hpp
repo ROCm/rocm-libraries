@@ -77,7 +77,7 @@ enum class PointwiseModeClass
     COMPARISON,
     /// LOGICAL_AND, LOGICAL_OR, LOGICAL_NOT: BOOLEAN throughout, no compute step.
     LOGICAL,
-    /// GEN_INDEX: an INT32 index tensor shaped like the input.
+    /// GEN_INDEX: an INT32 tensor of each element's index along an axis of the output.
     GEN_INDEX,
     /// BINARY_SELECT: output = mask ? in0 : in1, no compute step.
     SELECT,
@@ -131,11 +131,10 @@ inline bool isInt32ArithmeticMode(hipdnn_flatbuffers_sdk::data_objects::Pointwis
            || mode == PointwiseMode::MAX_OP || mode == PointwiseMode::MIN_OP;
 }
 
-/// Whether an ARITHMETIC mode may compute in HALF or BFLOAT16. Every binary mode may. The GPU
-/// kernels only have _Float16 / __bf16 overloads of fabs, exp and tanh (GpuRefTypes.h): any other
-/// unary mode (erf, log, sqrt, rsqrt, sin, tan, ceil, floor, gelu, ...) does not compile for a
-/// 16-bit compute type there, so those unary modes compute in FLOAT or DOUBLE only. The CPU
-/// computes them in any compute type.
+/// Whether an ARITHMETIC mode may compute in HALF or BFLOAT16. Every binary mode may. The unary
+/// modes gelu, log, sqrt, rsqrt, sin, tan, erf, ceil and floor may not: they compute in FLOAT or
+/// DOUBLE only, in both references. Under the default compute policy a node that names a narrower
+/// compute type for one still runs, in FLOAT.
 inline bool acceptsNarrowCompute(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
 {
     using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
@@ -170,13 +169,14 @@ inline bool acceptsNarrowCompute(hipdnn_flatbuffers_sdk::data_objects::Pointwise
 ///    compute stands in); the output is BOOLEAN.
 ///  - LOGICAL: BOOLEAN in, BOOLEAN out. The values are not converted, but the node still needs
 ///    one of the four reference compute types.
-///  - GEN_INDEX: a floating-point input (only its shape is read) and an INT32 output, with one of
-///    the four reference compute types (not used by the computation).
+///  - GEN_INDEX: an INT32 output and an input that is floating-point or INT32 (only its shape is
+///    read), with a reference compute type or INT32 (not used by the computation). Accepting INT32
+///    input and compute types introduced in hipdnn_test_sdk 0.6.0.
 ///  - SELECT: in0, in1 and out one type (floating-point storage, INT32 or BOOLEAN), a BOOLEAN
 ///    mask, with one of the four reference compute types (not used by the computation).
 ///
 /// Which modes a reference implements is not a data-type question and stays in each executor's
-/// builder (the GPU has no kernel for 16 of them).
+/// builder.
 inline bool acceptsPointwise(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode,
                              const PointwiseDataTypes& types)
 {
@@ -215,8 +215,10 @@ inline bool acceptsPointwise(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode
                && (mode == PointwiseMode::LOGICAL_NOT || types.in1 == DataType::BOOLEAN)
                && types.out == DataType::BOOLEAN && isReferenceComputeType(types.compute);
     case PointwiseModeClass::GEN_INDEX:
-        return isPointwiseFloatStorageType(types.in0) && types.out == DataType::INT32
-               && isReferenceComputeType(types.compute);
+        return (isPointwiseFloatStorageType(types.in0) || types.in0 == DataType::INT32)
+               && types.out == DataType::INT32
+               && (isReferenceComputeType(types.compute) || types.compute == DataType::INT32);
+
     case PointwiseModeClass::SELECT:
         return (isPointwiseFloatStorageType(types.out) || types.out == DataType::INT32
                 || types.out == DataType::BOOLEAN)

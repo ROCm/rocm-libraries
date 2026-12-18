@@ -44,13 +44,14 @@ const std::set<NodeAttributes>& cpuSupportedOps()
 // reference dispatches through a signature-keyed plan registry, so coverage is
 // per-op-shape and grows only as plan builders are written.
 //
-// PointwiseAttributes is absent while the GPU reference lacks pointwise graphs the CPU one takes.
-// TestPointwiseReferenceParity requires adding it, which also stops Convolution Forward + Pointwise
-// bundles reporting OUTSIDE_OP_SET, once the last gap closes.
+// PointwiseAttributes is in the set because the GPU reference implements every pointwise mode
+// the CPU one does, so it covers pointwise graphs once golden outputs exist.
+// TestPointwiseReferenceParity requires the entry while that holds.
 const std::set<NodeAttributes>& gpuSupportedOps()
 {
     static const std::set<NodeAttributes> s_ops = {
         NodeAttributes::ConvolutionFwdAttributes,
+        NodeAttributes::PointwiseAttributes,
         NodeAttributes::SdpaAttributes,
         NodeAttributes::SdpaBackwardAttributes,
     };

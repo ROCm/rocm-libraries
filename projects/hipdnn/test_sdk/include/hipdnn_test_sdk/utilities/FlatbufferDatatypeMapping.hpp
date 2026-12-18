@@ -27,6 +27,8 @@ using hipdnn_data_sdk::types::half;
 namespace hipdnn_test_sdk::utilities
 {
 
+/// Maps a FlatBuffers DataType enum value to a default-initialized native C++ value.
+/// `DataType::INT64` support introduced in hipdnn_test_sdk 0.6.0.
 template <hipdnn_flatbuffers_sdk::data_objects::DataType DT>
 constexpr auto datatypeToNative()
 {
@@ -47,6 +49,10 @@ constexpr auto datatypeToNative()
     else if constexpr(DT == DataType::INT32)
     {
         return int32_t{};
+    }
+    else if constexpr(DT == DataType::INT64)
+    {
+        return int64_t{};
     }
     else if constexpr(DT == DataType::BOOLEAN)
     {
@@ -95,10 +101,13 @@ constexpr auto datatypeToNative()
     }
 }
 
+/// Variant of all supported native C++ data types.
+/// `int64_t` alternative introduced in hipdnn_test_sdk 0.6.0.
 using NativeDataTypeVariant = std::variant<float,
                                            half,
                                            double,
                                            int32_t,
+                                           int64_t,
                                            bool,
                                            bfloat16,
                                            fp8_e4m3,
@@ -110,6 +119,8 @@ using NativeDataTypeVariant = std::variant<float,
                                            fp8_e4m3_fnuz,
                                            fp8_e5m2_fnuz>;
 
+/// Converts a FlatBuffers DataType enum value to a NativeDataTypeVariant.
+/// `DataType::INT64` support introduced in hipdnn_test_sdk 0.6.0.
 inline NativeDataTypeVariant
     datatypeToNativeVariant(hipdnn_flatbuffers_sdk::data_objects::DataType type)
 {
@@ -119,51 +130,41 @@ inline NativeDataTypeVariant
     {
     case DataType::FLOAT:
         return float{};
-        break;
     case DataType::HALF:
         return half{};
-        break;
     case DataType::DOUBLE:
         return double{};
-        break;
     case DataType::INT32:
         return int32_t{};
-        break;
+    case DataType::INT64:
+        return int64_t{};
     case DataType::BOOLEAN:
         return bool{};
-        break;
     case DataType::BFLOAT16:
         return bfloat16{};
-        break;
     case DataType::FP8_E4M3:
         return fp8_e4m3{};
-        break;
     case DataType::FP8_E5M2:
         return fp8_e5m2{};
-        break;
     case DataType::FP8_E8M0:
         return fp8_e8m0{};
-        break;
     case DataType::FP4_E2M1:
         return fp4_e2m1{};
-        break;
     case DataType::FP6_E2M3:
         return fp6_e2m3{};
-        break;
     case DataType::FP6_E3M2:
         return fp6_e3m2{};
-        break;
     case DataType::FP8_E4M3_FNUZ:
         return fp8_e4m3_fnuz{};
-        break;
     case DataType::FP8_E5M2_FNUZ:
         return fp8_e5m2_fnuz{};
-        break;
     default:
         throw std::runtime_error("Error: Invalid type");
     }
 }
 
+/// Maps a native C++ type to its FlatBuffers DataType enum value.
+/// `int64_t` support introduced in hipdnn_test_sdk 0.6.0.
 template <typename T>
 constexpr hipdnn_flatbuffers_sdk::data_objects::DataType nativeTypeToDataType()
 {
@@ -182,6 +183,10 @@ constexpr hipdnn_flatbuffers_sdk::data_objects::DataType nativeTypeToDataType()
     else if constexpr(std::is_same_v<T, int32_t>)
     {
         return hipdnn_flatbuffers_sdk::data_objects::DataType::INT32;
+    }
+    else if constexpr(std::is_same_v<T, int64_t>)
+    {
+        return hipdnn_flatbuffers_sdk::data_objects::DataType::INT64;
     }
     else if constexpr(std::is_same_v<T, bool>)
     {

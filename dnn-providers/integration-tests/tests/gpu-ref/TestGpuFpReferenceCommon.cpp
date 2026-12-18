@@ -12,6 +12,8 @@ using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_gpu_ref::common;
 using HalfType = hipdnn_data_sdk::types::half;
 using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
+using Fp8E4M3Type = hipdnn_data_sdk::types::fp8_e4m3;
+using Fp8E5M2Type = hipdnn_data_sdk::types::fp8_e5m2;
 
 #if defined(USE_ROCRAND)
 #define SKIP_IF_NO_ROCRAND() (void)0
@@ -115,6 +117,120 @@ TEST(TestFillTensorWithRandomValues, BFloat16ValuesAreWithinRange)
         EXPECT_GE(value, -1.0f);
         EXPECT_LE(value, 10.0f);
     }
+}
+
+template <typename T>
+class TestFillTensorWithRandomValuesFp8 : public ::testing::Test
+{
+};
+
+using Fp8FillTypes = ::testing::Types<Fp8E4M3Type, Fp8E5M2Type>;
+TYPED_TEST_SUITE(TestFillTensorWithRandomValuesFp8, Fp8FillTypes, );
+
+TYPED_TEST(TestFillTensorWithRandomValuesFp8, ValuesAreWithinRangeAndNonConstant)
+{
+    SKIP_IF_NO_ROCRAND();
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<TypeParam> tensor({10, 10, 100, 100});
+    gpu_fp_reference_tensor::fillWithRandomValues<TypeParam>(
+        tensor, static_cast<TypeParam>(-1.0f), static_cast<TypeParam>(10.0f), 42);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    tensor.memory().hostData();
+
+    const auto* data = static_cast<const TypeParam*>(tensor.rawHostData());
+    const auto count = tensor.elementSpace();
+    const auto firstValue = static_cast<float>(data[0]);
+    bool sawDifferent = false;
+    for(size_t i = 0; i < count; ++i)
+    {
+        const auto value = static_cast<float>(data[i]);
+        EXPECT_FALSE(std::isnan(value));
+        EXPECT_FALSE(std::isinf(value));
+        EXPECT_GE(value, -1.0f);
+        EXPECT_LE(value, 10.0f);
+        sawDifferent = sawDifferent || (value != firstValue);
+    }
+    EXPECT_TRUE(sawDifferent);
+}
+
+TEST(TestFillTensorWithRandomValues, IntValuesAreWithinRange)
+{
+    SKIP_IF_NO_ROCRAND();
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<int> tensor({10, 10, 100, 100});
+    gpu_fp_reference_tensor::fillWithRandomValues<int>(tensor, -10, 20, 42);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    tensor.memory().hostData();
+
+    const auto* data = static_cast<const int*>(tensor.rawHostData());
+    const auto count = tensor.elementSpace();
+    const int firstValue = data[0];
+    bool sawMin = false;
+    bool sawMax = false;
+    bool sawDifferent = false;
+    for(size_t i = 0; i < count; ++i)
+    {
+        const auto value = data[i];
+        EXPECT_GE(value, -10);
+        EXPECT_LE(value, 20);
+        sawMin = sawMin || (value == -10);
+        sawMax = sawMax || (value == 20);
+        sawDifferent = sawDifferent || (value != firstValue);
+    }
+    EXPECT_TRUE(sawDifferent);
+    EXPECT_TRUE(sawMin);
+    EXPECT_TRUE(sawMax);
+
+    Tensor<int> degenerateTensor({4, 4, 4, 4});
+    gpu_fp_reference_tensor::fillWithRandomValues<int>(degenerateTensor, 7, 7, 42);
+    degenerateTensor.memory().hostData();
+    const auto* degData = static_cast<const int*>(degenerateTensor.rawHostData());
+    for(size_t i = 0; i < degenerateTensor.elementSpace(); ++i)
+    {
+        EXPECT_EQ(degData[i], 7);
+    }
+}
+
+TEST(TestFillTensorWithRandomValuesBool, RespectsBounds)
+{
+    SKIP_IF_NO_ROCRAND();
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<bool> falseTensor({4, 4, 4, 4});
+    gpu_fp_reference_tensor::fillWithRandomValues<bool>(falseTensor, false, false, 42);
+    falseTensor.memory().hostData();
+    const auto* falseData = static_cast<const bool*>(falseTensor.rawHostData());
+    for(size_t i = 0; i < falseTensor.elementSpace(); ++i)
+    {
+        EXPECT_FALSE(falseData[i]);
+    }
+
+    Tensor<bool> trueTensor({4, 4, 4, 4});
+    gpu_fp_reference_tensor::fillWithRandomValues<bool>(trueTensor, true, true, 42);
+    trueTensor.memory().hostData();
+    const auto* trueData = static_cast<const bool*>(trueTensor.rawHostData());
+    for(size_t i = 0; i < trueTensor.elementSpace(); ++i)
+    {
+        EXPECT_TRUE(trueData[i]);
+    }
+
+    Tensor<bool> mixedTensor({10, 10, 10, 10});
+    gpu_fp_reference_tensor::fillWithRandomValues<bool>(mixedTensor, false, true, 42);
+    mixedTensor.memory().hostData();
+    const auto* mixedData = static_cast<const bool*>(mixedTensor.rawHostData());
+    bool sawFalse = false;
+    bool sawTrue = false;
+    for(size_t i = 0; i < mixedTensor.elementSpace(); ++i)
+    {
+        sawFalse = sawFalse || !mixedData[i];
+        sawTrue = sawTrue || mixedData[i];
+    }
+    EXPECT_TRUE(sawFalse);
+    EXPECT_TRUE(sawTrue);
 }
 
 // ---------------------------------------------------------------------

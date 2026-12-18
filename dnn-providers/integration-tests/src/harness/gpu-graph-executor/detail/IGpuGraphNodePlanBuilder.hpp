@@ -40,6 +40,27 @@ inline bool anyOperandIsRuntimePassByValue(
     return false;
 }
 
+// Like anyOperandIsRuntimePassByValue, but also true for a baked scalar or a runtime one with a
+// default. For builders whose plans read every operand from a device buffer, which no
+// pass-by-value scalar has.
+inline bool anyOperandIsPassByValue(
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        tensorMap,
+    const std::vector<int64_t>& operandUids)
+{
+    for(const int64_t uid : operandUids)
+    {
+        const auto it = tensorMap.find(uid);
+        if(it != tensorMap.end()
+           && hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(it->second))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 class IGpuGraphNodePlanBuilder
 {
 public:

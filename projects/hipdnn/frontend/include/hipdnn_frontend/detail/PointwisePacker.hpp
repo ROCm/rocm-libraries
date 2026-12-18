@@ -50,19 +50,10 @@ inline Error createPointwiseOperation(
                                                  tensorDescs,
                                                  "pointwise IN_2"));
     }
-    if(attributes.get_axis().has_value())
-    {
-        HIPDNN_CHECK_ERROR(setDescriptorAttrScalar(opDesc.get(),
-                                                   HIPDNN_ATTR_POINTWISE_AXIS,
-                                                   HIPDNN_TYPE_INT64,
-                                                   *attributes.get_axis(),
-                                                   "pointwise AXIS"));
-    }
-
-    // Set pointwise parameters
 
     // Set pointwise mode
-    auto operation = hipdnn_frontend::toBackendPointwiseMode(attributes.get_mode());
+    const auto mode = attributes.get_mode();
+    auto operation = hipdnn_frontend::toBackendPointwiseMode(mode);
     if(!operation.has_value())
     {
         return {ErrorCode::INVALID_VALUE,
@@ -74,36 +65,60 @@ inline Error createPointwiseOperation(
                                                HIPDNN_TYPE_POINTWISE_MODE,
                                                *operation,
                                                "pointwise mode"));
-    HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
-                                                       HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP,
-                                                       HIPDNN_TYPE_FLOAT,
-                                                       attributes.get_relu_lower_clip(),
-                                                       "pointwise relu_lower_clip"));
-    HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
-                                                       HIPDNN_ATTR_POINTWISE_RELU_UPPER_CLIP,
-                                                       HIPDNN_TYPE_FLOAT,
-                                                       attributes.get_relu_upper_clip(),
-                                                       "pointwise relu_upper_clip"));
-    HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
-                                                       HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE,
-                                                       HIPDNN_TYPE_FLOAT,
-                                                       attributes.get_relu_lower_clip_slope(),
-                                                       "pointwise relu_lower_clip_slope"));
-    HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
-                                                       HIPDNN_ATTR_POINTWISE_SWISH_BETA,
-                                                       HIPDNN_TYPE_FLOAT,
-                                                       attributes.get_swish_beta(),
-                                                       "pointwise swish_beta"));
-    HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
-                                                       HIPDNN_ATTR_POINTWISE_ELU_ALPHA,
-                                                       HIPDNN_TYPE_FLOAT,
-                                                       attributes.get_elu_alpha(),
-                                                       "pointwise elu_alpha"));
-    HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
-                                                       HIPDNN_ATTR_POINTWISE_SOFTPLUS_BETA,
-                                                       HIPDNN_TYPE_FLOAT,
-                                                       attributes.get_softplus_beta(),
-                                                       "pointwise softplus_beta"));
+
+    // Set the pointwise parameters. Only those of the node's mode are sent, as cudnn-frontend does,
+    // so a parameter set on another mode is dropped here.
+    if(mode == PointwiseMode::RELU_FWD || mode == PointwiseMode::RELU_BWD)
+    {
+        HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
+                                                           HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP,
+                                                           HIPDNN_TYPE_FLOAT,
+                                                           attributes.get_relu_lower_clip(),
+                                                           "pointwise relu_lower_clip"));
+        HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
+                                                           HIPDNN_ATTR_POINTWISE_RELU_UPPER_CLIP,
+                                                           HIPDNN_TYPE_FLOAT,
+                                                           attributes.get_relu_upper_clip(),
+                                                           "pointwise relu_upper_clip"));
+        HIPDNN_CHECK_ERROR(
+            setDescriptorAttrOptionalScalar(opDesc.get(),
+                                            HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE,
+                                            HIPDNN_TYPE_FLOAT,
+                                            attributes.get_relu_lower_clip_slope(),
+                                            "pointwise relu_lower_clip_slope"));
+    }
+    else if(mode == PointwiseMode::SWISH_FWD || mode == PointwiseMode::SWISH_BWD)
+    {
+        HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
+                                                           HIPDNN_ATTR_POINTWISE_SWISH_BETA,
+                                                           HIPDNN_TYPE_FLOAT,
+                                                           attributes.get_swish_beta(),
+                                                           "pointwise swish_beta"));
+    }
+    else if(mode == PointwiseMode::ELU_FWD || mode == PointwiseMode::ELU_BWD)
+    {
+        HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
+                                                           HIPDNN_ATTR_POINTWISE_ELU_ALPHA,
+                                                           HIPDNN_TYPE_FLOAT,
+                                                           attributes.get_elu_alpha(),
+                                                           "pointwise elu_alpha"));
+    }
+    else if(mode == PointwiseMode::SOFTPLUS_FWD || mode == PointwiseMode::SOFTPLUS_BWD)
+    {
+        HIPDNN_CHECK_ERROR(setDescriptorAttrOptionalScalar(opDesc.get(),
+                                                           HIPDNN_ATTR_POINTWISE_SOFTPLUS_BETA,
+                                                           HIPDNN_TYPE_FLOAT,
+                                                           attributes.get_softplus_beta(),
+                                                           "pointwise softplus_beta"));
+    }
+    else if(mode == PointwiseMode::GEN_INDEX)
+    {
+        // As in cudnn-frontend, an unset axis is sent as -1, the default of
+        // CUDNN_ATTR_POINTWISE_AXIS (valid: 0 to rank - 1), and the backend rejects it at finalize
+        const int64_t axis = attributes.get_axis().value_or(-1);
+        HIPDNN_CHECK_ERROR(setDescriptorAttrScalar(
+            opDesc.get(), HIPDNN_ATTR_POINTWISE_AXIS, HIPDNN_TYPE_INT64, axis, "pointwise AXIS"));
+    }
 
     HIPDNN_CHECK_ERROR(setDescriptorAttrDataType(opDesc.get(),
                                                  HIPDNN_ATTR_POINTWISE_MATH_PREC,

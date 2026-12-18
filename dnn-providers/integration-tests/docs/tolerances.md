@@ -597,8 +597,7 @@ slope of at most 1), `IDENTITY`, `SIGMOID_FWD`, `TANH_FWD`, `SOFTPLUS_FWD`,
 the leaky slope), which multiply the gradient by the activation's derivative at
 the forward input. Any other mode (`DIV`, `RECIPROCAL`, `SQRT`, ..., and the
 five other backward activations, `SOFTPLUS_BWD`, `ELU_BWD`, `SWISH_BWD`,
-`GELU_BWD` and `GELU_APPROX_TANH_BWD`, which the GPU reference lacks and no output of
-which was calibrated) and
+`GELU_BWD` and `GELU_APPROX_TANH_BWD`, no output of which was calibrated) and
 a parameter that steepens an activation (a leaky slope or an elu alpha above
 1) leave the model: the graph uses the per-op default. The conv-fwd test-plan
 bundles the calibration used have `ADD` and `MUL`, and the activations above:
@@ -1176,8 +1175,8 @@ largest need at that headroom.
 
 A backward activation fused behind a dgrad multiplies the gradient, the dgrad
 result, by the activation's derivative at the forward input: at most 1 for relu,
-sigmoid and tanh. Only `RELU_BWD`, `SIGMOID_BWD` and `TANH_BWD` are priced; the GPU
-reference lacks the other five and no output of them was calibrated. The other five (`SOFTPLUS_BWD`,
+sigmoid and tanh. Only `RELU_BWD`, `SIGMOID_BWD` and `TANH_BWD` are priced; no output of the
+other five was calibrated. The other five (`SOFTPLUS_BWD`,
 `ELU_BWD`, `SWISH_BWD`, `GELU_BWD`, `GELU_APPROX_TANH_BWD`) leave the model and
 the graph uses the per-op default. A priced one is modeled with slope 1, like
 the forward activations, only when it reads the dgrad result as its gradient

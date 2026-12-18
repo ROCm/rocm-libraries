@@ -8,7 +8,6 @@
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
 
 #include <cstdint>
-#include <functional>
 #include <hip/hip_runtime.h>
 #include <numeric>
 #include <stdexcept>
@@ -159,6 +158,9 @@ void GpuReferencePointwise::launchUnary(
     case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::SOFTPLUS_FWD:
         opCode = detail::POINTWISE_UNARY_OP_SOFTPLUS_FWD;
         break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::LOGICAL_NOT:
+        opCode = detail::POINTWISE_UNARY_OP_LOGICAL_NOT;
+        break;
     default:
         throw std::invalid_argument("Unsupported unary pointwise operation: "
                                     + std::to_string(static_cast<int>(operation)));
@@ -210,7 +212,10 @@ void GpuReferencePointwise::launchBinary(
     std::vector<std::string>& defines,
     const float lowerClip,
     const float upperClip,
-    const float lowerSlope)
+    const float lowerSlope,
+    const float swishBeta,
+    const float eluAlpha,
+    const float softplusBeta)
 {
     int opCode;
     switch(operation)
@@ -241,6 +246,48 @@ void GpuReferencePointwise::launchBinary(
         break;
     case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::CMP_GT:
         opCode = detail::POINTWISE_BINARY_OP_CMP_GT;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::DIV:
+        opCode = detail::POINTWISE_BINARY_OP_DIV;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD_SQUARE:
+        opCode = detail::POINTWISE_BINARY_OP_ADD_SQUARE;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::CMP_EQ:
+        opCode = detail::POINTWISE_BINARY_OP_CMP_EQ;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::CMP_GE:
+        opCode = detail::POINTWISE_BINARY_OP_CMP_GE;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::CMP_LE:
+        opCode = detail::POINTWISE_BINARY_OP_CMP_LE;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::CMP_LT:
+        opCode = detail::POINTWISE_BINARY_OP_CMP_LT;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::CMP_NEQ:
+        opCode = detail::POINTWISE_BINARY_OP_CMP_NEQ;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::LOGICAL_AND:
+        opCode = detail::POINTWISE_BINARY_OP_LOGICAL_AND;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::LOGICAL_OR:
+        opCode = detail::POINTWISE_BINARY_OP_LOGICAL_OR;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GELU_BWD:
+        opCode = detail::POINTWISE_BINARY_OP_GELU_BWD;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GELU_APPROX_TANH_BWD:
+        opCode = detail::POINTWISE_BINARY_OP_GELU_APPROX_TANH_BWD;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::SWISH_BWD:
+        opCode = detail::POINTWISE_BINARY_OP_SWISH_BWD;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ELU_BWD:
+        opCode = detail::POINTWISE_BINARY_OP_ELU_BWD;
+        break;
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::SOFTPLUS_BWD:
+        opCode = detail::POINTWISE_BINARY_OP_SOFTPLUS_BWD;
         break;
     default:
         throw std::invalid_argument("Unsupported binary pointwise operation: "
@@ -275,6 +322,9 @@ void GpuReferencePointwise::launchBinary(
     args.lowerClip = lowerClip;
     args.lowerSlope = lowerSlope;
     args.upperClip = upperClip;
+    args.swishBeta = swishBeta;
+    args.eluAlpha = eluAlpha;
+    args.softplusBeta = softplusBeta;
 
     detail::launchKernel1d(kernel.function(), numBlocks, BLOCK_SIZE, &args, sizeof(args));
 }
@@ -340,6 +390,44 @@ void GpuReferencePointwise::launchTernary(
     detail::launchKernel1d(kernel.function(), numBlocks, BLOCK_SIZE, &args, sizeof(args));
 }
 
+void GpuReferencePointwise::launchGenIndex(
+    hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+    void* outputPtr,
+    const std::vector<int64_t>& outputDims,
+    const std::vector<int64_t>& outputStrides,
+    std::vector<std::string>& defines,
+    const int64_t axis)
+{
+    int opCode;
+    switch(operation)
+    {
+    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX:
+        opCode = detail::POINTWISE_GEN_INDEX_OP;
+        break;
+    default:
+        throw std::invalid_argument("Unsupported gen index pointwise operation: "
+                                    + std::to_string(static_cast<int>(operation)));
+    }
+    defines.emplace_back(std::string("-DOP=") + std::to_string(opCode));
+    auto& compiler = detail::GpuRefKernelCompiler::instance();
+    const auto& kernel
+        = compiler.getOrCompile("GpuRefPointwiseGenIndex.cpp", defines, "PointwiseGenIndexRef");
+
+    const int64_t numElements = detail::elementCount(outputDims);
+    int64_t numBlocks = numElements / GpuReferencePointwise::BLOCK_SIZE;
+    numBlocks += (numElements % GpuReferencePointwise::BLOCK_SIZE == 0) ? 0 : 1;
+
+    detail::PointwiseGenIndexArgs args{};
+    args.output = outputPtr;
+    args.size = numElements;
+    args.nDim = static_cast<int>(outputDims.size());
+    std::memcpy(args.outputDims, outputDims.data(), outputDims.size() * sizeof(int64_t));
+    std::memcpy(args.outputStrides, outputStrides.data(), outputStrides.size() * sizeof(int64_t));
+    args.axis = axis;
+
+    detail::launchKernel1d(kernel.function(), numBlocks, BLOCK_SIZE, &args, sizeof(args));
+}
+
 // --- Run-time typed entry points ---
 
 void GpuReferencePointwise::computeUnary(
@@ -363,7 +451,7 @@ void GpuReferencePointwise::computeUnary(
     checkLaunch(outputDims, {&inputDims});
     checkComputeType(computeType);
 
-    auto defines = detail::buildDefines(outputType, inputType, computeType, BLOCK_SIZE);
+    auto defines = detail::buildUnaryDefines(outputType, inputType, computeType, BLOCK_SIZE);
 
     launchUnary(operation,
                 inputPtr,
@@ -398,13 +486,16 @@ void GpuReferencePointwise::computeBinary(
     const std::vector<int64_t>& outputStrides,
     const float lowerClip,
     const float upperClip,
-    const float lowerSlope)
+    const float lowerSlope,
+    const float swishBeta,
+    const float eluAlpha,
+    const float softplusBeta)
 {
     checkLaunch(outputDims, {&input0Dims, &input1Dims});
     checkComputeType(computeType);
 
     auto defines
-        = detail::buildDefines(outputType, input0Type, input1Type, computeType, BLOCK_SIZE);
+        = detail::buildBinaryDefines(outputType, input0Type, input1Type, computeType, BLOCK_SIZE);
 
     launchBinary(operation,
                  input0Ptr,
@@ -419,7 +510,10 @@ void GpuReferencePointwise::computeBinary(
                  defines,
                  lowerClip,
                  upperClip,
-                 lowerSlope);
+                 lowerSlope,
+                 swishBeta,
+                 eluAlpha,
+                 softplusBeta);
 }
 
 void GpuReferencePointwise::computeTernary(
@@ -460,6 +554,25 @@ void GpuReferencePointwise::computeTernary(
                   outputDims,
                   outputStrides,
                   defines);
+}
+
+void GpuReferencePointwise::computeGenIndex(
+    hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+    hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+    void* outputPtr,
+    const std::vector<int64_t>& outputDims,
+    const std::vector<int64_t>& outputStrides,
+    const int64_t axis)
+{
+    checkLaunch(outputDims, {});
+    if(axis < 0 || static_cast<size_t>(axis) >= outputDims.size())
+    {
+        throw std::runtime_error("Pointwise GEN_INDEX axis is out of range for the output tensor");
+    }
+
+    auto defines = detail::buildGenIndexDefines(outputType, BLOCK_SIZE);
+
+    launchGenIndex(operation, outputPtr, outputDims, outputStrides, defines, axis);
 }
 
 } // namespace hipdnn_gpu_ref

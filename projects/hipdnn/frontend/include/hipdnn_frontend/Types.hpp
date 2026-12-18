@@ -116,7 +116,7 @@ enum class PointwiseMode
     IDENTITY = 21, ///< Identity: y = x
     GELU_APPROX_TANH_BWD = 22, ///< GELU (tanh approximation) backward
     GELU_APPROX_TANH_FWD = 23, ///< GELU (tanh approximation) forward
-    GEN_INDEX = 24, ///< Generate index tensor
+    GEN_INDEX = 24, ///< Generate index tensor along an axis (IN_0 is not read; INT32 output)
     BINARY_SELECT = 25, ///< Ternary select based on condition
     EXP = 26, ///< Exponential: e^x
     LOG = 27, ///< Natural logarithm

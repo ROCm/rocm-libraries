@@ -9,7 +9,41 @@
 
 using namespace gpu_ref;
 
-extern "C" __global__ void ScaleUniform(ScaleUniformArgs args)
+template <typename T>
+__forceinline__ __device__ T impl(COMPUTE_TYPE val, COMPUTE_TYPE minValue, COMPUTE_TYPE maxValue)
+{
+    return safeConvert<T>(minValue + val * (maxValue - minValue));
+}
+
+template <>
+__forceinline__ __device__ int
+    impl<int>(COMPUTE_TYPE val, COMPUTE_TYPE minValue, COMPUTE_TYPE maxValue)
+{
+    if(minValue == maxValue)
+    {
+        return static_cast<int>(minValue);
+    }
+
+    const long long lo = static_cast<long long>(minValue <= maxValue ? minValue : maxValue);
+    const long long hi = static_cast<long long>(minValue <= maxValue ? maxValue : minValue);
+    const unsigned long long range = static_cast<unsigned long long>(hi - lo) + 1ULL;
+    const unsigned long long uval
+        = static_cast<unsigned long long>(static_cast<unsigned int>(static_cast<int>(val)));
+    return static_cast<int>(lo + static_cast<long long>(uval % range));
+}
+
+template <>
+__forceinline__ __device__ bool
+    impl<bool>(COMPUTE_TYPE val, COMPUTE_TYPE minValue, COMPUTE_TYPE maxValue)
+{
+    if(minValue == maxValue)
+    {
+        return static_cast<bool>(minValue);
+    }
+    return val >= 0.5;
+}
+
+extern "C" __global__ void ScaleUniform(ScaleUniformArgs<COMPUTE_TYPE> args)
 {
     auto* src = static_cast<const SOURCE_TYPE*>(args.src);
     auto* dst = static_cast<TARGET_TYPE*>(args.dst);
@@ -22,6 +56,6 @@ extern "C" __global__ void ScaleUniform(ScaleUniformArgs args)
         return;
     }
 
-    const auto val = static_cast<double>(src[idx]);
-    dst[idx] = safeConvert<TARGET_TYPE>(args.minValue + val * (args.maxValue - args.minValue));
+    const auto val = static_cast<COMPUTE_TYPE>(src[idx]);
+    dst[idx] = impl<TARGET_TYPE>(val, args.minValue, args.maxValue);
 }

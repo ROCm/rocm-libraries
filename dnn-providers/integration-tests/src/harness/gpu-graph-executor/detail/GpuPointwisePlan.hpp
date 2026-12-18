@@ -20,10 +20,8 @@
 namespace hipdnn_integration_tests::gpu_graph_executor::detail
 {
 
-// The modes the GPU kernels implement (GpuRefPointwiseUnary/Binary/Ternary.cpp). Sixteen modes
-// the CPU reference runs have no GPU kernel yet (ALMIOPEN-3085): LOGICAL_NOT, LOGICAL_AND,
-// LOGICAL_OR, GEN_INDEX, DIV, ADD_SQUARE, CMP_EQ, CMP_NEQ, CMP_GE, CMP_LT, CMP_LE, GELU_BWD,
-// GELU_APPROX_TANH_BWD, SWISH_BWD, ELU_BWD and SOFTPLUS_BWD. This is a capability limit of the
+// The modes the GPU kernels implement (GpuRefPointwiseUnary/Binary/Ternary/GenIndex.cpp): every
+// mode the CPU reference runs. A mode a reference lacked would be a capability limit of that
 // executor, not a data-type rule: the data types are the shared pointwise rule's.
 inline bool isGpuPointwiseMode(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
 {
@@ -52,6 +50,7 @@ inline bool isGpuPointwiseMode(hipdnn_flatbuffers_sdk::data_objects::PointwiseMo
     case PointwiseMode::FLOOR:
     case PointwiseMode::ELU_FWD:
     case PointwiseMode::SOFTPLUS_FWD:
+    case PointwiseMode::LOGICAL_NOT:
     // Binary
     case PointwiseMode::ADD:
     case PointwiseMode::SUB:
@@ -61,9 +60,25 @@ inline bool isGpuPointwiseMode(hipdnn_flatbuffers_sdk::data_objects::PointwiseMo
     case PointwiseMode::SIGMOID_BWD:
     case PointwiseMode::TANH_BWD:
     case PointwiseMode::RELU_BWD:
+    case PointwiseMode::DIV:
+    case PointwiseMode::ADD_SQUARE:
+    case PointwiseMode::GELU_BWD:
+    case PointwiseMode::GELU_APPROX_TANH_BWD:
+    case PointwiseMode::SWISH_BWD:
+    case PointwiseMode::ELU_BWD:
+    case PointwiseMode::SOFTPLUS_BWD:
     case PointwiseMode::CMP_GT:
+    case PointwiseMode::CMP_GE:
+    case PointwiseMode::CMP_LT:
+    case PointwiseMode::CMP_LE:
+    case PointwiseMode::CMP_EQ:
+    case PointwiseMode::CMP_NEQ:
+    case PointwiseMode::LOGICAL_AND:
+    case PointwiseMode::LOGICAL_OR:
     // Ternary
     case PointwiseMode::BINARY_SELECT:
+    // Gen index
+    case PointwiseMode::GEN_INDEX:
         return true;
     default:
         return false;
@@ -93,7 +108,8 @@ struct GpuPointwiseParams
         const std::optional<float> reluLowerSlope,
         const std::optional<float> swishBeta,
         const std::optional<float> eluAlpha,
-        const std::optional<float> softplusBeta)
+        const std::optional<float> softplusBeta,
+        const std::optional<int64_t> axis)
         : pointwiseMode(pointwiseMode)
         , computeType(computeDataType)
         , input0Tensor(hipdnn_test_sdk::detail::unpackTensorAttributes(input0Attributes))
@@ -104,6 +120,7 @@ struct GpuPointwiseParams
         , swishBeta(swishBeta)
         , eluAlpha(eluAlpha)
         , softplusBeta(softplusBeta)
+        , axis(axis)
     {
         if(optionalInput1Attributes != nullptr)
         {
@@ -130,11 +147,13 @@ struct GpuPointwiseParams
     std::optional<float> swishBeta;
     std::optional<float> eluAlpha;
     std::optional<float> softplusBeta;
+    std::optional<int64_t> axis;
 };
 
 // The tensor data types are read at run time and passed to HipRTC as kernel defines; the kernel
 // for a type combination is compiled the first time it is launched. A unary mode takes input 0,
-// a binary one inputs 0 and 1, and BINARY_SELECT inputs 0 and 1 and the mask.
+// a binary one inputs 0 and 1, BINARY_SELECT inputs 0 and 1 and the mask, and GEN_INDEX does not
+// read input 0: it writes each element's index along the axis.
 class GpuPointwisePlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -147,6 +166,17 @@ public:
     {
         const auto& input0 = _params.input0Tensor;
         const auto& output = _params.outputTensor;
+
+        if(_params.pointwiseMode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
+        {
+            hipdnn_gpu_ref::GpuReferencePointwise::computeGenIndex(_params.pointwiseMode,
+                                                                   output.data_type,
+                                                                   variantPack.at(output.uid),
+                                                                   output.dims,
+                                                                   output.strides,
+                                                                   _params.axis.value_or(-1));
+            return;
+        }
 
         switch(hipdnn_test_sdk::utilities::reference_rules::pointwiseArity(_params.pointwiseMode))
         {
@@ -189,7 +219,10 @@ public:
                 output.strides,
                 _params.reluLowerClip.value_or(0.0f),
                 _params.reluUpperClip.value_or(std::numeric_limits<float>::max()),
-                _params.reluLowerSlope.value_or(0.0f));
+                _params.reluLowerSlope.value_or(0.0f),
+                _params.swishBeta.value_or(1.0f),
+                _params.eluAlpha.value_or(1.0f),
+                _params.softplusBeta.value_or(1.0f));
             return;
         }
         case 3:
@@ -255,7 +288,7 @@ public:
             return false;
         }
 
-        // The kernels implement a subset of the modes
+        // Only a mode the kernels implement
         const auto mode = nodeAttributes->operation();
         if(!isGpuPointwiseMode(mode))
         {
@@ -301,8 +334,24 @@ public:
             return false;
         }
 
-        // Reject if any operand is runtime pass-by-value; the plan cannot resolve a PBV host scalar.
-        return !anyOperandIsRuntimePassByValue(tensorMap, operandUids);
+        // GEN_INDEX needs its axis, and one inside the output's rank, as in the CPU reference.
+        // axis_tensor_uid is misnamed and not a tensor UID, it is the axis itself.
+        if(mode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
+        {
+            const auto axis = nodeAttributes->axis_tensor_uid();
+
+            const auto* outDims = tensorMap.at(nodeAttributes->out_0_tensor_uid())->dims();
+            if(!axis.has_value() || outDims == nullptr || *axis < 0
+               || static_cast<size_t>(*axis) >= outDims->size())
+            {
+                return false;
+            }
+        }
+
+        // Reject if any operand is pass-by-value (baked or runtime). Declining baked pass-by-value
+        // scalars alongside runtime ones is temporary pending PR #17692's scalar-staging support,
+        // after which this check narrows back to anyOperandIsRuntimePassByValue.
+        return !anyOperandIsPassByValue(tensorMap, operandUids);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>
@@ -322,18 +371,21 @@ public:
         const auto* in2Tensor = nodeAttributes->in_2_tensor_uid().has_value()
                                     ? tensorMap.at(nodeAttributes->in_2_tensor_uid().value())
                                     : nullptr;
-        GpuPointwiseParams params(nodeAttributes->operation(),
-                                  node.compute_data_type(),
-                                  *tensorMap.at(nodeAttributes->in_0_tensor_uid()),
-                                  in1Tensor,
-                                  in2Tensor,
-                                  *tensorMap.at(nodeAttributes->out_0_tensor_uid()),
-                                  nodeAttributes->relu_lower_clip(),
-                                  nodeAttributes->relu_upper_clip(),
-                                  nodeAttributes->relu_lower_clip_slope(),
-                                  nodeAttributes->swish_beta(),
-                                  nodeAttributes->elu_alpha(),
-                                  nodeAttributes->softplus_beta());
+        GpuPointwiseParams params(
+            nodeAttributes->operation(),
+            node.compute_data_type(),
+            *tensorMap.at(nodeAttributes->in_0_tensor_uid()),
+            in1Tensor,
+            in2Tensor,
+            *tensorMap.at(nodeAttributes->out_0_tensor_uid()),
+            nodeAttributes->relu_lower_clip(),
+            nodeAttributes->relu_upper_clip(),
+            nodeAttributes->relu_lower_clip_slope(),
+            nodeAttributes->swish_beta(),
+            nodeAttributes->elu_alpha(),
+            nodeAttributes->softplus_beta(),
+            nodeAttributes
+                ->axis_tensor_uid()); // axis_tensor_uid is misnamed and not a tensor UID, it is the axis itself
         return std::make_unique<GpuPointwisePlan>(std::move(params));
     }
 };

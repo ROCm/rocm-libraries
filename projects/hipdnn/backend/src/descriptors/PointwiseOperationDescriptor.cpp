@@ -27,6 +27,24 @@ void PointwiseOperationDescriptor::finalize()
                   HIPDNN_STATUS_BAD_PARAM,
                   "PointwiseOperationDescriptor::finalize() failed: operation not set");
 
+    // hipDNN rejects a missing or out-of-range GEN_INDEX axis ([0, out0_rank - 1], including
+    // unset / -1 sent by the frontend) at finalize() / fromNode() with HIPDNN_STATUS_BAD_PARAM.
+    // This is a documented divergence from cuDNN's CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR,
+    // which specifies [0, input_dim_size - 1]; see KNOWN_DIVERGENCES.md.
+
+    if(_data.operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
+    {
+        THROW_IF_FALSE(_data.axis_tensor_uid.has_value(),
+                       HIPDNN_STATUS_BAD_PARAM,
+                       "PointwiseOperationDescriptor::finalize() failed: axis not set");
+        THROW_IF_TRUE(_data.axis_tensor_uid.value() < 0
+                          || _data.axis_tensor_uid.value()
+                                 >= static_cast<int64_t>(_out0Desc->getData().dims.size()),
+                      HIPDNN_STATUS_BAD_PARAM,
+                      "PointwiseOperationDescriptor::finalize() failed: axis is invalid (must be "
+                      "at least 0 and at most rank - 1)");
+    }
+
     HipdnnBackendDescriptorImpl<PointwiseOperationDescriptor>::finalize();
 }
 

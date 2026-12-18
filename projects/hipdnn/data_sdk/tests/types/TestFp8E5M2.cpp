@@ -20,11 +20,30 @@
 
 using namespace hipdnn_data_sdk::types;
 
+class TestFp8E5M2 : public ::testing::Test
+{
+protected:
+    // Both sides of nearEqual are quantized to fp8_e5m2 (2 mantissa bits; normal ULP
+    // is 0.125 at 0.5 and 0.25 at 1.0). Tolerance 0.01f is well below 1 ULP in the
+    // tested [0.25, 8.0] range, enforcing exact fp8_e5m2 encoding agreement.
+    static constexpr float K_TOLERANCE = 0.01f;
+
+    static bool nearEqual(float a, float b, float tol = K_TOLERANCE)
+    {
+        return hipdnn_data_sdk::types::fabs(a - b) <= tol;
+    }
+
+    static bool nearEqual(fp8_e5m2 a, fp8_e5m2 b, float tol = K_TOLERANCE)
+    {
+        return nearEqual(static_cast<float>(a), static_cast<float>(b), tol);
+    }
+};
+
 // ============================================================================
 // fp8_e5m2 Type-Specific Tests
 // ============================================================================
 
-TEST(TestFp8E5M2, RoundTripExactValues)
+TEST_F(TestFp8E5M2, RoundTripExactValues)
 {
     // These values are exactly representable in fp8_e5m2 (OCP E5M2 format)
     const std::vector<float> exactValues = {
@@ -171,7 +190,7 @@ INSTANTIATE_TEST_SUITE_P(
 // Saturation Tests
 // ============================================================================
 
-TEST(TestFp8E5M2, SaturationPositive)
+TEST_F(TestFp8E5M2, SaturationPositive)
 {
     const fp8_e5m2 val1(1e10f);
     EXPECT_EQ(static_cast<float>(val1), 57344.0f);
@@ -190,7 +209,7 @@ TEST(TestFp8E5M2, SaturationPositive)
     EXPECT_EQ(static_cast<float>(val5), 57344.0f);
 }
 
-TEST(TestFp8E5M2, SaturationNegative)
+TEST_F(TestFp8E5M2, SaturationNegative)
 {
     const fp8_e5m2 val1(-1e10f);
     EXPECT_EQ(static_cast<float>(val1), -57344.0f);
@@ -206,7 +225,7 @@ TEST(TestFp8E5M2, SaturationNegative)
     EXPECT_EQ(static_cast<float>(val4), -57344.0f);
 }
 
-TEST(TestFp8E5M2, SaturationInfinity)
+TEST_F(TestFp8E5M2, SaturationInfinity)
 {
     const fp8_e5m2 posInf(std::numeric_limits<float>::infinity());
     EXPECT_EQ(static_cast<float>(posInf), 57344.0f);
@@ -219,7 +238,7 @@ TEST(TestFp8E5M2, SaturationInfinity)
 // Underflow Tests
 // ============================================================================
 
-TEST(TestFp8E5M2, Underflow)
+TEST_F(TestFp8E5M2, Underflow)
 {
     const fp8_e5m2 val1(1e-10f);
     EXPECT_EQ(static_cast<float>(val1), 0.0f);
@@ -255,7 +274,7 @@ TEST(TestFp8E5M2, Underflow)
 // E5M2-OCP-Specific: Infinity, NaN, Signed Zero, Bit-Pattern Round-Trip
 // ============================================================================
 
-TEST(TestFp8E5M2, RoundTripAllPatterns)
+TEST_F(TestFp8E5M2, RoundTripAllPatterns)
 {
     // For every bit pattern: decode to float via the lookup table, re-encode back,
     // and verify that the resulting bit pattern is identical.
@@ -299,7 +318,7 @@ TEST(TestFp8E5M2, RoundTripAllPatterns)
     }
 }
 
-TEST(TestFp8E5M2, SignedZeroSupported)
+TEST_F(TestFp8E5M2, SignedZeroSupported)
 {
     // OCP E5M2 supports both +0 (0x00) and -0 (0x80); both compare equal to 0.0f.
     EXPECT_EQ(fp8_e5m2(0.0f).data, static_cast<uint8_t>(0x00));
@@ -307,7 +326,7 @@ TEST(TestFp8E5M2, SignedZeroSupported)
     EXPECT_EQ(static_cast<float>(fp8_e5m2::from_bits(0x80)), -0.0f);
 }
 
-TEST(TestFp8E5M2, NegateZeroProducesNegativeZero)
+TEST_F(TestFp8E5M2, NegateZeroProducesNegativeZero)
 {
     // OCP E5M2 supports -0; negating +0 flips the sign bit -> 0x80 (-0).
     const auto val = -fp8_e5m2(0.0f);
@@ -316,7 +335,7 @@ TEST(TestFp8E5M2, NegateZeroProducesNegativeZero)
     EXPECT_FALSE(isnan(val));
 }
 
-TEST(TestFp8E5M2, NegateNanProducesNan)
+TEST_F(TestFp8E5M2, NegateNanProducesNan)
 {
     // OCP E5M2: negating any NaN encoding flips the sign bit; the result is still NaN.
     const auto posNan = fp8_e5m2::from_bits(0x7F);
@@ -331,7 +350,7 @@ TEST(TestFp8E5M2, NegateNanProducesNan)
     EXPECT_TRUE(isnan(altNegNan));
 }
 
-TEST(TestFp8E5M2, NegateInfinityProducesInfinity)
+TEST_F(TestFp8E5M2, NegateInfinityProducesInfinity)
 {
     // OCP E5M2: negating +Inf (0x7C) gives -Inf (0xFC), and vice versa.
     const auto posInf = fp8_e5m2::from_bits(0x7C);
@@ -347,7 +366,7 @@ TEST(TestFp8E5M2, NegateInfinityProducesInfinity)
     EXPECT_FALSE(signbit(backToPos));
 }
 
-TEST(TestFp8E5M2, InfinityTruthTable)
+TEST_F(TestFp8E5M2, InfinityTruthTable)
 {
     // OCP E5M2 has infinity at 0x7C (+Inf) and 0xFC (-Inf).
     // All other bit patterns must NOT be infinity.
@@ -359,7 +378,7 @@ TEST(TestFp8E5M2, InfinityTruthTable)
     }
 }
 
-TEST(TestFp8E5M2, NanTruthTable)
+TEST_F(TestFp8E5M2, NanTruthTable)
 {
     // OCP E5M2: isnan is true when exp field = 11111 (=31) AND mant != 0.
     // Bit pattern structure: [S|EEEEE|MM]; NaN: (bits & 0x7C) == 0x7C && (bits & 0x03) != 0.
@@ -372,7 +391,7 @@ TEST(TestFp8E5M2, NanTruthTable)
     }
 }
 
-TEST(TestFp8E5M2, MathFunctions)
+TEST_F(TestFp8E5M2, MathFunctions)
 {
     // isfinite: finite for all non-Inf, non-NaN
     EXPECT_TRUE(isfinite(fp8_e5m2(1.0f)));
@@ -406,7 +425,7 @@ TEST(TestFp8E5M2, MathFunctions)
 // Specific numeric_limits Value Tests
 // ============================================================================
 
-TEST(TestFp8E5M2, NumericLimitsSpecificValues)
+TEST_F(TestFp8E5M2, NumericLimitsSpecificValues)
 {
     using L = std::numeric_limits<fp8_e5m2>;
 
@@ -462,7 +481,7 @@ TEST(TestFp8E5M2, NumericLimitsSpecificValues)
 // Named Constants Tests (via std::numeric_limits)
 // ============================================================================
 
-TEST(TestFp8E5M2, NamedConstants)
+TEST_F(TestFp8E5M2, NamedConstants)
 {
     using L = std::numeric_limits<fp8_e5m2>;
 
@@ -480,4 +499,447 @@ TEST(TestFp8E5M2, NamedConstants)
 
     // OCP E5M2 supports -0; denorm_min is the smallest positive subnormal.
     EXPECT_EQ(L::has_denorm, std::denorm_present);
+}
+
+// ============================================================================
+// Additional Math Function Tests
+// ============================================================================
+
+TEST_F(TestFp8E5M2, UnaryNegation)
+{
+    const fp8_e5m2 lhs(2.0f);
+    EXPECT_TRUE(nearEqual(-lhs, fp8_e5m2(-2.0f)));
+}
+
+TEST_F(TestFp8E5M2, UnaryPlus)
+{
+    const fp8_e5m2 lhs(2.0f);
+    EXPECT_TRUE(nearEqual(+lhs, fp8_e5m2(2.0f)));
+}
+
+TEST_F(TestFp8E5M2, Add)
+{
+    const fp8_e5m2 lhs(2.0f);
+    const fp8_e5m2 rhs(3.0f);
+    EXPECT_TRUE(nearEqual(lhs + rhs, fp8_e5m2(5.0f)));
+}
+
+TEST_F(TestFp8E5M2, Subtract)
+{
+    const fp8_e5m2 lhs(2.0f);
+    const fp8_e5m2 rhs(3.0f);
+    EXPECT_TRUE(nearEqual(lhs - rhs, fp8_e5m2(-1.0f)));
+}
+
+TEST_F(TestFp8E5M2, Multiply)
+{
+    const fp8_e5m2 lhs(2.0f);
+    const fp8_e5m2 rhs(3.0f);
+    EXPECT_TRUE(nearEqual(lhs * rhs, fp8_e5m2(6.0f)));
+}
+
+TEST_F(TestFp8E5M2, Divide)
+{
+    const fp8_e5m2 lhs(2.0f);
+    const fp8_e5m2 rhs(3.0f);
+    EXPECT_TRUE(nearEqual(lhs / rhs, fp8_e5m2(0.666666667f)));
+}
+
+TEST_F(TestFp8E5M2, CompoundAdd)
+{
+    fp8_e5m2 lhs(2.0f);
+    const fp8_e5m2 rhs(3.0f);
+    lhs += rhs;
+    EXPECT_TRUE(nearEqual(lhs, fp8_e5m2(5.0f)));
+}
+
+TEST_F(TestFp8E5M2, CompoundSubtract)
+{
+    fp8_e5m2 lhs(2.0f);
+    const fp8_e5m2 rhs(3.0f);
+    lhs -= rhs;
+    EXPECT_TRUE(nearEqual(lhs, fp8_e5m2(-1.0f)));
+}
+
+TEST_F(TestFp8E5M2, CompoundMultiply)
+{
+    fp8_e5m2 lhs(2.0f);
+    const fp8_e5m2 rhs(3.0f);
+    lhs *= rhs;
+    EXPECT_TRUE(nearEqual(lhs, fp8_e5m2(6.0f)));
+}
+
+TEST_F(TestFp8E5M2, CompoundDivide)
+{
+    fp8_e5m2 lhs(2.0f);
+    const fp8_e5m2 rhs(3.0f);
+    lhs /= rhs;
+    EXPECT_TRUE(nearEqual(lhs, fp8_e5m2(0.666666667f)));
+}
+
+TEST_F(TestFp8E5M2, Equal)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(2.0f);
+    const fp8_e5m2 c(3.0f);
+    EXPECT_TRUE(a == b);
+    EXPECT_FALSE(a == c);
+}
+
+TEST_F(TestFp8E5M2, NotEqual)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(2.0f);
+    const fp8_e5m2 c(3.0f);
+    EXPECT_FALSE(a != b);
+    EXPECT_TRUE(a != c);
+}
+
+TEST_F(TestFp8E5M2, Less)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(2.0f);
+    const fp8_e5m2 c(3.0f);
+    EXPECT_FALSE(a < b);
+    EXPECT_TRUE(a < c);
+    EXPECT_FALSE(c < a);
+}
+
+TEST_F(TestFp8E5M2, Greater)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(2.0f);
+    const fp8_e5m2 c(3.0f);
+    EXPECT_FALSE(a > b);
+    EXPECT_FALSE(a > c);
+    EXPECT_TRUE(c > a);
+}
+
+TEST_F(TestFp8E5M2, LessOrEqual)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(2.0f);
+    const fp8_e5m2 c(3.0f);
+    EXPECT_TRUE(a <= b);
+    EXPECT_TRUE(a <= c);
+    EXPECT_FALSE(c <= a);
+}
+
+TEST_F(TestFp8E5M2, GreaterOrEqual)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(2.0f);
+    const fp8_e5m2 c(3.0f);
+    EXPECT_TRUE(a >= b);
+    EXPECT_FALSE(a >= c);
+    EXPECT_TRUE(c >= a);
+}
+
+TEST_F(TestFp8E5M2, ComparisonsAreNumericForSignedZeroAndNan)
+{
+    const fp8_e5m2 zero(0.0f);
+    const fp8_e5m2 negativeZero = -zero;
+    const fp8_e5m2 nan = std::numeric_limits<fp8_e5m2>::quiet_NaN();
+    const fp8_e5m2 one(1.0f);
+
+    EXPECT_TRUE(negativeZero == zero);
+    EXPECT_FALSE(negativeZero != zero);
+    EXPECT_FALSE(negativeZero < zero);
+    EXPECT_TRUE(negativeZero <= zero);
+    EXPECT_TRUE(negativeZero >= zero);
+
+    // A NaN is unordered, with itself included
+    EXPECT_FALSE(nan == nan);
+    EXPECT_TRUE(nan != nan);
+    EXPECT_FALSE(nan < one);
+    EXPECT_FALSE(nan > one);
+    EXPECT_FALSE(nan <= one);
+    EXPECT_FALSE(nan >= one);
+}
+
+TEST_F(TestFp8E5M2, ExplicitIntegralConversion)
+{
+    EXPECT_EQ(static_cast<int>(fp8_e5m2(2.5f)), 2);
+    EXPECT_EQ(static_cast<int>(fp8_e5m2(-2.5f)), -2);
+    EXPECT_EQ(static_cast<int64_t>(fp8_e5m2(57344.0f)), int64_t{57344});
+    EXPECT_EQ(static_cast<int64_t>(fp8_e5m2(-57344.0f)), int64_t{-57344});
+    EXPECT_EQ(static_cast<uint8_t>(fp8_e5m2(3.5f)), uint8_t{3});
+    EXPECT_TRUE(static_cast<bool>(fp8_e5m2(0.5f)));
+    EXPECT_FALSE(static_cast<bool>(fp8_e5m2(0.0f)));
+}
+
+TEST_F(TestFp8E5M2, Abs)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(-2.0f);
+    EXPECT_TRUE(nearEqual(abs(a), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(abs(b), fp8_e5m2(2.0f)));
+}
+
+TEST_F(TestFp8E5M2, Fabs)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(-2.0f);
+    EXPECT_TRUE(nearEqual(fabs(a), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(fabs(b), fp8_e5m2(2.0f)));
+}
+
+TEST_F(TestFp8E5M2, IsNan)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b = std::numeric_limits<fp8_e5m2>::quiet_NaN();
+    EXPECT_FALSE(isnan(a));
+    EXPECT_TRUE(isnan(b));
+}
+
+TEST_F(TestFp8E5M2, IsInf)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b = std::numeric_limits<fp8_e5m2>::infinity();
+    const fp8_e5m2 c = -std::numeric_limits<fp8_e5m2>::infinity();
+    EXPECT_FALSE(isinf(a));
+    EXPECT_TRUE(isinf(b));
+    EXPECT_TRUE(isinf(c));
+}
+
+TEST_F(TestFp8E5M2, SignBit)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(-2.0f);
+    EXPECT_FALSE(signbit(a));
+    EXPECT_TRUE(signbit(b));
+}
+
+TEST_F(TestFp8E5M2, IsFinite)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b = std::numeric_limits<fp8_e5m2>::quiet_NaN();
+    const fp8_e5m2 c = std::numeric_limits<fp8_e5m2>::infinity();
+    EXPECT_TRUE(isfinite(a));
+    EXPECT_FALSE(isfinite(b));
+    EXPECT_FALSE(isfinite(c));
+}
+
+TEST_F(TestFp8E5M2, CopySign)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(-2.0f);
+    EXPECT_TRUE(nearEqual(copysign(a, b), fp8_e5m2(-2.0f)));
+    EXPECT_TRUE(nearEqual(copysign(b, a), fp8_e5m2(2.0f)));
+}
+
+TEST_F(TestFp8E5M2, Fmax)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(-2.0f);
+    const fp8_e5m2 c = std::numeric_limits<fp8_e5m2>::quiet_NaN();
+    const fp8_e5m2 d = -std::numeric_limits<fp8_e5m2>::infinity();
+    EXPECT_TRUE(nearEqual(fmax(a, b), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(fmax(a, c), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(fmax(b, c), fp8_e5m2(-2.0f)));
+    EXPECT_TRUE(nearEqual(fmax(b, d), fp8_e5m2(-2.0f)));
+    EXPECT_TRUE(isnan(fmax(c, c)));
+    EXPECT_TRUE(isinf(fmax(c, d)));
+}
+
+TEST_F(TestFp8E5M2, Fmin)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(-2.0f);
+    const fp8_e5m2 c = std::numeric_limits<fp8_e5m2>::quiet_NaN();
+    const fp8_e5m2 d = std::numeric_limits<fp8_e5m2>::infinity();
+    EXPECT_TRUE(nearEqual(fmin(a, b), fp8_e5m2(-2.0f)));
+    EXPECT_TRUE(nearEqual(fmin(b, c), fp8_e5m2(-2.0f)));
+    EXPECT_TRUE(nearEqual(fmin(a, c), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(fmin(a, d), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(isnan(fmin(c, c)));
+    EXPECT_TRUE(isinf(fmin(c, d)));
+}
+
+TEST_F(TestFp8E5M2, Max)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(-2.0f);
+    EXPECT_TRUE(nearEqual(max(a, b), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(max(b, a), fp8_e5m2(2.0f)));
+}
+
+TEST_F(TestFp8E5M2, Min)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(-2.0f);
+    EXPECT_TRUE(nearEqual(min(a, b), fp8_e5m2(-2.0f)));
+    EXPECT_TRUE(nearEqual(min(b, a), fp8_e5m2(-2.0f)));
+}
+
+TEST_F(TestFp8E5M2, Floor)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(3.5f);
+    const fp8_e5m2 c(-3.5f);
+    EXPECT_TRUE(nearEqual(floor(a), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(floor(b), fp8_e5m2(3.0f)));
+    EXPECT_TRUE(nearEqual(floor(c), fp8_e5m2(-4.0f)));
+}
+
+TEST_F(TestFp8E5M2, Ceil)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(3.5f);
+    const fp8_e5m2 c(-3.5f);
+    EXPECT_TRUE(nearEqual(ceil(a), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(ceil(b), fp8_e5m2(4.0f)));
+    EXPECT_TRUE(nearEqual(ceil(c), fp8_e5m2(-3.0f)));
+}
+
+TEST_F(TestFp8E5M2, Trunc)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(3.5f);
+    const fp8_e5m2 c(-3.5f);
+    EXPECT_TRUE(nearEqual(trunc(a), fp8_e5m2(2.0f)));
+    EXPECT_TRUE(nearEqual(trunc(b), fp8_e5m2(3.0f)));
+    EXPECT_TRUE(nearEqual(trunc(c), fp8_e5m2(-3.0f)));
+}
+
+TEST_F(TestFp8E5M2, Round)
+{
+    const fp8_e5m2 a(0.3f);
+    const fp8_e5m2 b(0.5f);
+    const fp8_e5m2 c(0.7f);
+    EXPECT_TRUE(nearEqual(round(a), fp8_e5m2(0.0f)));
+    EXPECT_TRUE(nearEqual(round(b), fp8_e5m2(1.0f)));
+    EXPECT_TRUE(nearEqual(round(c), fp8_e5m2(1.0f)));
+}
+
+TEST_F(TestFp8E5M2, Exp)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(exp(a), fp8_e5m2(7.38905609893065f)));
+}
+
+TEST_F(TestFp8E5M2, Exp2)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(exp2(a), fp8_e5m2(4.0f)));
+}
+
+TEST_F(TestFp8E5M2, Log)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(log(a), fp8_e5m2(0.6931471805599453f)));
+}
+
+TEST_F(TestFp8E5M2, Log2)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(log2(a), fp8_e5m2(1.0f)));
+}
+
+TEST_F(TestFp8E5M2, Log10)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(log10(a), fp8_e5m2(0.3010299956639812f)));
+}
+
+TEST_F(TestFp8E5M2, Sqrt)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(sqrt(a), fp8_e5m2(1.4142135623730951f)));
+}
+
+TEST_F(TestFp8E5M2, Rsqrt)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(rsqrt(a), fp8_e5m2(0.7071067811865475f)));
+}
+
+TEST_F(TestFp8E5M2, Pow)
+{
+    const fp8_e5m2 a(2.0f);
+    const fp8_e5m2 b(3.0f);
+    EXPECT_TRUE(nearEqual(pow(a, b), fp8_e5m2(8.0f)));
+}
+
+TEST_F(TestFp8E5M2, Sin)
+{
+    const fp8_e5m2 a(1.0f);
+    EXPECT_TRUE(nearEqual(sin(a), fp8_e5m2(0.8414709848078965f)));
+}
+
+TEST_F(TestFp8E5M2, Cos)
+{
+    const fp8_e5m2 a(1.0f);
+    EXPECT_TRUE(nearEqual(cos(a), fp8_e5m2(0.5403023058681398f)));
+}
+
+TEST_F(TestFp8E5M2, Tan)
+{
+    const fp8_e5m2 a(1.0f);
+    EXPECT_TRUE(nearEqual(tan(a), fp8_e5m2(1.5574077246549023f)));
+}
+
+TEST_F(TestFp8E5M2, Asin)
+{
+    const fp8_e5m2 a(0.5f);
+    const fp8_e5m2 b(0.75f);
+    const fp8_e5m2 c(1.0f);
+    EXPECT_TRUE(nearEqual(asin(a), fp8_e5m2(0.5235987755982988f)));
+    EXPECT_TRUE(nearEqual(asin(b), fp8_e5m2(0.8480620789814810f)));
+    EXPECT_TRUE(nearEqual(asin(c), fp8_e5m2(1.5707963267948966f)));
+}
+
+TEST_F(TestFp8E5M2, Acos)
+{
+    const fp8_e5m2 a(0.5403023058681398f);
+    EXPECT_TRUE(nearEqual(acos(a), fp8_e5m2(1.0f)));
+}
+
+TEST_F(TestFp8E5M2, Atan)
+{
+    const fp8_e5m2 a(1.5574077246549023f);
+    EXPECT_TRUE(nearEqual(atan(a), fp8_e5m2(1.0f)));
+}
+
+TEST_F(TestFp8E5M2, Sinh)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(sinh(a), fp8_e5m2(3.6268604078470186f)));
+}
+
+TEST_F(TestFp8E5M2, Cosh)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(cosh(a), fp8_e5m2(3.7621956910836314f)));
+}
+
+TEST_F(TestFp8E5M2, Tanh)
+{
+    const fp8_e5m2 a(2.0f);
+    EXPECT_TRUE(nearEqual(tanh(a), fp8_e5m2(0.9640275800758169f)));
+}
+
+TEST_F(TestFp8E5M2, Erf)
+{
+    const fp8_e5m2 a(0.5f);
+    EXPECT_TRUE(nearEqual(erf(a), fp8_e5m2(0.5204998778130465f)));
+}
+
+TEST_F(TestFp8E5M2, Fmod)
+{
+    const fp8_e5m2 a(2.5f);
+    const fp8_e5m2 b(1.5f);
+    const fp8_e5m2 c(-2.0f);
+    EXPECT_TRUE(nearEqual(fmod(a, b), fp8_e5m2(1.0f)));
+    EXPECT_TRUE(nearEqual(fmod(a, c), fp8_e5m2(0.5f)));
+    EXPECT_TRUE(nearEqual(fmod(c, b), fp8_e5m2(-0.5f)));
+    EXPECT_TRUE(nearEqual(fmod(-a, c), fp8_e5m2(-0.5f)));
+}
+
+TEST_F(TestFp8E5M2, Fma)
+{
+    const fp8_e5m2 a(3.0f);
+    const fp8_e5m2 b(2.0f);
+    const fp8_e5m2 c(1.0f);
+    EXPECT_TRUE(nearEqual(fma(a, b, c), fp8_e5m2(7.0f)));
 }

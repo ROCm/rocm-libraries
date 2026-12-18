@@ -1460,7 +1460,9 @@ struct PointwiseGraphSpec
         return spec;
     }
 
-    // Binary pointwise graph: a second input is always present (in_1 uid 3), no third operand.
+    /// Binary pointwise graph: a second input is always present (in_1 uid 3), no third operand.
+    /// Optional scalar parameter arguments (reluLowerClip .. softplusBeta) introduced in
+    /// hipdnn_test_sdk 0.6.0.
     static PointwiseGraphSpec binary(
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
         = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD,
@@ -1479,7 +1481,13 @@ struct PointwiseGraphSpec
         bool virtualInput = false,
         bool virtualOutput = false,
         bool virtualSecondInput = false,
-        bool overrideShapeEnabled = false)
+        bool overrideShapeEnabled = false,
+        std::optional<float> reluLowerClip = std::nullopt,
+        std::optional<float> reluUpperClip = std::nullopt,
+        std::optional<float> reluLowerClipSlope = std::nullopt,
+        std::optional<float> swishBeta = std::nullopt,
+        std::optional<float> eluAlpha = std::nullopt,
+        std::optional<float> softplusBeta = std::nullopt)
     {
         PointwiseGraphSpec spec;
         spec.mode = mode;
@@ -1491,10 +1499,92 @@ struct PointwiseGraphSpec
         spec.secondInputStrides = std::move(secondInputStrides);
         spec.ioDataType = ioDataType;
         spec.computeDataType = computeDataType;
+        spec.reluLowerClip = reluLowerClip;
+        spec.reluUpperClip = reluUpperClip;
+        spec.reluLowerClipSlope = reluLowerClipSlope;
+        spec.swishBeta = swishBeta;
+        spec.eluAlpha = eluAlpha;
+        spec.softplusBeta = softplusBeta;
         spec.secondInputDataType = secondInputDataType;
         spec.virtualInput = virtualInput;
         spec.virtualOutput = virtualOutput;
         spec.virtualSecondInput = virtualSecondInput;
+        spec.overrideShapeEnabled = overrideShapeEnabled;
+        return spec;
+    }
+
+    /// Ternary pointwise graph: a second and third input is always present (in_1 uid 3, in_2 uid 4).
+    /// Introduced in hipdnn_test_sdk 0.6.0.
+    static PointwiseGraphSpec ternary(
+        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
+        = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::BINARY_SELECT,
+        const std::vector<int64_t>& inputDims = {1, 3, 4, 4},
+        std::optional<std::vector<int64_t>> inputStrides = std::vector<int64_t>{48, 16, 4, 1},
+        const std::vector<int64_t>& outputDims = {1, 3, 4, 4},
+        std::optional<std::vector<int64_t>> outputStrides = std::vector<int64_t>{48, 16, 4, 1},
+        const std::vector<int64_t>& secondInputDims = {1, 3, 1, 1},
+        std::optional<std::vector<int64_t>> secondInputStrides = std::vector<int64_t>{3, 1, 1, 1},
+        const std::vector<int64_t>& thirdInputDims = {1, 3, 1, 1},
+        std::optional<std::vector<int64_t>> thirdInputStrides = std::vector<int64_t>{3, 1, 1, 1},
+        hipdnn_flatbuffers_sdk::data_objects::DataType ioDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+        std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> secondInputDataType
+        = std::nullopt,
+        std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType> thirdInputDataType
+        = std::nullopt,
+        bool virtualInput = false,
+        bool virtualOutput = false,
+        bool virtualSecondInput = false,
+        bool virtualThirdInput = false,
+        bool overrideShapeEnabled = false)
+    {
+        PointwiseGraphSpec spec;
+        spec.mode = mode;
+        spec.inputDims = inputDims;
+        spec.inputStrides = std::move(inputStrides);
+        spec.outputDims = outputDims;
+        spec.outputStrides = std::move(outputStrides);
+        spec.secondInputDims = secondInputDims;
+        spec.secondInputStrides = std::move(secondInputStrides);
+        spec.thirdInputDims = thirdInputDims;
+        spec.thirdInputStrides = std::move(thirdInputStrides);
+        spec.ioDataType = ioDataType;
+        spec.computeDataType = computeDataType;
+        spec.secondInputDataType = secondInputDataType;
+        spec.thirdInputDataType = thirdInputDataType;
+        spec.virtualInput = virtualInput;
+        spec.virtualOutput = virtualOutput;
+        spec.virtualSecondInput = virtualSecondInput;
+        spec.virtualThirdInput = virtualThirdInput;
+        spec.overrideShapeEnabled = overrideShapeEnabled;
+        return spec;
+    }
+
+    /// GEN_INDEX pointwise graph: single input (shape only, not read) and INT32 output, with axis.
+    /// Introduced in hipdnn_test_sdk 0.6.0.
+    static PointwiseGraphSpec
+        genIndex(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
+                 = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX,
+                 const std::vector<int64_t>& outputDims = {1, 3, 4, 4},
+                 std::optional<std::vector<int64_t>> outputStrides
+                 = std::vector<int64_t>{48, 16, 4, 1},
+                 const int64_t axis = 0,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType ioDataType
+                 = hipdnn_flatbuffers_sdk::data_objects::DataType::INT32,
+                 bool virtualOutput = false,
+                 bool overrideShapeEnabled = false)
+    {
+        PointwiseGraphSpec spec;
+        spec.mode = mode;
+        spec.inputDims = outputDims;
+        spec.inputStrides = outputStrides;
+        spec.outputDims = outputDims;
+        spec.outputStrides = std::move(outputStrides);
+        spec.axisTensorUid = axis;
+        spec.ioDataType = ioDataType;
+        spec.virtualOutput = virtualOutput;
         spec.overrideShapeEnabled = overrideShapeEnabled;
         return spec;
     }
@@ -1625,6 +1715,7 @@ inline flatbuffers::FlatBufferBuilder createPointwiseGraph(const PointwiseGraphS
                                                                 spec.reluLowerClipSlope,
                                                                 spec.axisTensorUid,
                                                                 1,
+
                                                                 in1Uid,
                                                                 in2Uid,
                                                                 2,

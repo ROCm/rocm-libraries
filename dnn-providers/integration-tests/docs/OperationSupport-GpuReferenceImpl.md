@@ -71,16 +71,15 @@ The following table lists the operations currently executable through the GPU gr
 | SDPA Forward (dense) | Q = K = V one float storage type; O any | Op-defined | GPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaFwd`); see [SDPA Restrictions](#sdpa-restrictions) |
 | SDPA Forward (ragged) | Native: all BFP16, or FP8 E4M3 Q/K/V with BFP16 O; other types through the dense rewrite | Op-defined | GPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaRaggedFwd`); selected when a Q/K/V/O tensor carries a `ragged_offset` |
 | SDPA Backward | FP32, FP16, BFP16, each tensor independent | Op-defined | GPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaBwd`); dQ/dK/dV and dBias; LSE (rank 3 or 4); bias, band, padding, GQA, Dqk != Dv, explicit-mask dropout, Philox dropout with an `rng_dump` output, sink with or without `dsink` (each absent, FLOAT, or Q's data type; fp32 accumulation), ALiBi; `is_deterministic_algorithm` accepted (fixed-order kernels), `max_total_seq_len_q/kv` not read; ragged through the dense rewrite |
-| Pointwise Unary | Float storage and FP64; INT32 for a few modes | All | GPU Reference | Rule: `PointwiseRules.hpp`; the modes in [Pointwise Modes](#pointwise-modes) only |
-| Pointwise Binary | Float storage and FP64; INT32 for a few modes | All | GPU Reference | Rule: `PointwiseRules.hpp`; the modes in [Pointwise Modes](#pointwise-modes) only; `CMP_GT` outputs BOOLEAN |
-| Pointwise Ternary | Float storage, FP64 or INT32 data; BOOLEAN mask | All | GPU Reference | Rule: `PointwiseRules.hpp`; `BINARY_SELECT` only |
+| Pointwise Unary | Float storage and FP64; INT32 for a few modes; BOOLEAN for `LOGICAL_NOT` | All | GPU Reference | Rule: `PointwiseRules.hpp`; every mode the CPU reference has, up to 5 dimensions; `GEN_INDEX` outputs INT32 and needs its axis; see [Pointwise Modes](#pointwise-modes) |
+| Pointwise Binary | Float storage and FP64; INT32 for a few modes; BOOLEAN for logical modes | All | GPU Reference | Rule: `PointwiseRules.hpp`; every mode the CPU reference has, up to 5 dimensions, no pass-by-value operands; `CMP_*` outputs BOOLEAN; see [Pointwise Modes](#pointwise-modes) |
+| Pointwise Ternary | Float storage, FP64, INT32 or BOOLEAN data; BOOLEAN mask | All | GPU Reference | Rule: `PointwiseRules.hpp`; `BINARY_SELECT` only; up to 5 dimensions |
 
 ### Not Yet Supported by the GPU Graph Executor
 
 | Operation | Executor behavior | `gpu-ref` library |
 |-----------|-------------------|-------------------|
 | MoE Grouped Matmul (forward and backward) | "Unsupported node type" error | None |
-| Pointwise modes the GPU lacks (see [Pointwise Modes](#pointwise-modes)) | Not applicable (plan builders reject the mode) | Not implemented |
 | Custom operations | `ReferenceCapabilityError` | None |
 
 Operations with a `gpu-ref` library entry but no executor plan can be called directly from C++ code
@@ -246,63 +245,68 @@ forward indices are optional, while backward MAXPOOL requires indices. AVGPOOL u
 
 | Operation Type | Plan Builder | Rule header | Supported Operations |
 |----------------|-------------|-------------|---------------------|
-| Unary Operations | `GpuPointwisePlanBuilder` | `PointwiseRules.hpp` (`acceptsPointwise`) | IDENTITY, ABS, NEG, RELU_FWD, SIGMOID_FWD, TANH_FWD, GELU_FWD, GELU_APPROX_TANH_FWD, SWISH_FWD, EXP, LOG, SQRT, RSQRT, RECIPROCAL, SIN, TAN, ERF, CEIL, FLOOR, ELU_FWD, SOFTPLUS_FWD |
-| Binary Operations | `GpuPointwisePlanBuilder` | `PointwiseRules.hpp` (`acceptsPointwise`) | ADD, SUB, MUL, MAX_OP, MIN_OP, RELU_BWD, SIGMOID_BWD, TANH_BWD, CMP_GT (BOOLEAN output) |
+| Unary Operations | `GpuPointwisePlanBuilder` | `PointwiseRules.hpp` (`acceptsPointwise`) | RELU_FWD, SIGMOID_FWD, TANH_FWD, ABS, NEG, GELU_FWD, GELU_APPROX_TANH_FWD, SWISH_FWD, IDENTITY, EXP, LOG, SQRT, RSQRT, RECIPROCAL, SIN, TAN, ERF, CEIL, FLOOR, ELU_FWD, SOFTPLUS_FWD, LOGICAL_NOT (BOOLEAN only), GEN_INDEX (INT32 output only) |
+| Binary Operations | `GpuPointwisePlanBuilder` | `PointwiseRules.hpp` (`acceptsPointwise`) | ADD, SUB, MUL, DIV, ADD_SQUARE, MAX_OP, MIN_OP, CMP_EQ, CMP_NEQ, CMP_GT, CMP_GE, CMP_LT, CMP_LE (BOOLEAN output), LOGICAL_AND (BOOLEAN only), LOGICAL_OR (BOOLEAN only), RELU_BWD, SIGMOID_BWD, TANH_BWD, GELU_BWD, GELU_APPROX_TANH_BWD, SWISH_BWD, ELU_BWD, SOFTPLUS_BWD |
 | Ternary Operations | `GpuPointwisePlanBuilder` | `PointwiseRules.hpp` (`acceptsPointwise`) | BINARY_SELECT (BOOLEAN mask) |
 
-One builder serves all three arities; it dispatches on the mode's arity.
+One builder serves all arities; it dispatches on the mode's arity (`GEN_INDEX` has none: it reads no input). The
+unary, binary, ternary and gen index modes each have their own kernel (`GpuRefPointwiseUnary.cpp`,
+`GpuRefPointwiseBinary.cpp`, `GpuRefPointwiseTernary.cpp`, `GpuRefPointwiseGenIndex.cpp`), reached through
+`GpuReferencePointwise::computeUnary`, `computeBinary`, `computeTernary` and `computeGenIndex`.
 
 ## Operation Restrictions
 
 ### Pointwise Modes
 
-The GPU executor accepts a subset of the pointwise modes the CPU reference implements.
-
-| Group | GPU modes | Modes the CPU reference has that GPU lacks |
-|-------|-----------|---------------------------------------------|
-| Unary | IDENTITY, ABS, NEG, RELU_FWD, SIGMOID_FWD, TANH_FWD, GELU_FWD, GELU_APPROX_TANH_FWD, SWISH_FWD, EXP, LOG, SQRT, RSQRT, RECIPROCAL, SIN, TAN, ERF, CEIL, FLOOR, ELU_FWD, SOFTPLUS_FWD | LOGICAL_NOT, GEN_INDEX |
-| Binary | ADD, SUB, MUL, MAX_OP, MIN_OP, CMP_GT, RELU_BWD, SIGMOID_BWD, TANH_BWD | DIV, ADD_SQUARE, CMP_EQ, CMP_NEQ, CMP_GE, CMP_LT, CMP_LE, LOGICAL_AND, LOGICAL_OR, GELU_BWD, GELU_APPROX_TANH_BWD, SWISH_BWD, ELU_BWD, SOFTPLUS_BWD |
-| Ternary | BINARY_SELECT | - |
-
-The names are the `PointwiseMode` values of the serialized graph. The frontend spells `MAX_OP` and `MIN_OP` as
-`PointwiseMode::MAX` and `PointwiseMode::MIN`.
+The GPU executor implements every pointwise mode the CPU reference does, the unary, binary, ternary and gen index
+modes listed under [Pointwise Operations](#pointwise-operations). The names are the `PointwiseMode` values of the
+serialized graph. The frontend spells `MAX_OP` and `MIN_OP` as `PointwiseMode::MAX` and `PointwiseMode::MIN`.
 
 **Data types.** The GPU builder calls `acceptsPointwise(mode, types)` from `PointwiseRules.hpp`, the same rule the
 CPU reference uses, after it has checked that the mode is one the kernels implement
-(`isGpuPointwiseMode` in `GpuPointwisePlan.hpp`). There is no per-tuple list: `in0`, `in1`, `in2`, the output
-and the compute type are each checked against a family chosen by the mode's class (`pointwiseModeClass`).
-Pointwise operands may be FP64 (the only operation that takes FP64 tensors), so the pointwise float storage
-types are FP32, FP16, BFP16, FP64 and the four FP8 formats. "Wide" compute is FP32 or FP64.
+(`isGpuPointwiseMode` in `GpuPointwisePlan.hpp`, which lists every mode the CPU reference runs). There is no
+per-tuple list: `in0`, `in1`, `in2`, the output and the compute type are each checked against a family chosen by
+the mode's class (`pointwiseModeClass`). Pointwise operands may be FP64 (the only operation that takes FP64
+tensors), so the pointwise float storage types are FP32, FP16, BFP16, FP64 and the four FP8 formats. "Wide"
+compute is FP32 or FP64.
 
-| Mode class | GPU modes | Operand and output types | Compute type |
-|------------|-----------|--------------------------|--------------|
-| Arithmetic | The unary modes in the table above, and the binary `ADD`, `SUB`, `MUL`, `MAX_OP`, `MIN_OP`, `RELU_BWD`, `SIGMOID_BWD`, `TANH_BWD` | `in0`, `in1` (binary) and the output each any pointwise float storage type, in any combination. Or, for `RELU_FWD`, `ADD`, `SUB`, `MUL`, `MAX_OP` and `MIN_OP` only, all INT32 | Wide. FP16 or BFP16 only for every binary mode and for the unary modes `IDENTITY`, `ABS`, `NEG`, `RELU_FWD`, `SIGMOID_FWD`, `TANH_FWD`, `SWISH_FWD`, `EXP`, `RECIPROCAL`, `GELU_APPROX_TANH_FWD`, `ELU_FWD` and `SOFTPLUS_FWD`. INT32 data: wide only |
-| Comparison | `CMP_GT` | Two inputs of any pointwise float storage type, in any combination, or two INT32 inputs, which compare exactly as integers. The output is BOOLEAN. An INT32 input beside a float one is declined | FP32, FP64, FP16 or BFP16 for float inputs; wide for INT32 inputs |
+| Mode class | Modes | Operand and output types | Compute type |
+|------------|-------|--------------------------|--------------|
+| Arithmetic | Every unary mode except `LOGICAL_NOT` and `GEN_INDEX`; every binary mode except `CMP_*` and `LOGICAL_*` (the backward modes are binary) | `in0`, `in1` (binary) and the output each any pointwise float storage type, in any combination. Or, for `RELU_FWD`, `ADD`, `SUB`, `MUL`, `MAX_OP` and `MIN_OP` only, all INT32 | Wide. FP16 or BFP16 only for every binary mode and for the unary modes `IDENTITY`, `ABS`, `NEG`, `RELU_FWD`, `SIGMOID_FWD`, `TANH_FWD`, `SWISH_FWD`, `EXP`, `RECIPROCAL`, `GELU_APPROX_TANH_FWD`, `ELU_FWD` and `SOFTPLUS_FWD`. INT32 data: wide only |
+| Comparison | `CMP_EQ`, `CMP_NEQ`, `CMP_GT`, `CMP_GE`, `CMP_LT`, `CMP_LE` | Two inputs of any pointwise float storage type, in any combination, or two INT32 inputs, which compare exactly as integers. The output is BOOLEAN. An INT32 input beside a float one is declined | FP32, FP64, FP16 or BFP16 for float inputs; wide for INT32 inputs |
+| Logical | `LOGICAL_AND`, `LOGICAL_OR`, `LOGICAL_NOT` | BOOLEAN in and out | Not used, but the rule still requires one of FP32, FP64, FP16, BFP16 |
+| Index | `GEN_INDEX` | An INT32 output. The input is never read; it may be a pointwise float storage type or INT32 | Not used, but one of FP32, FP64, FP16, BFP16 or INT32 |
 | Select | `BINARY_SELECT` | `in0`, `in1` and the output one type (a pointwise float storage type, INT32 or BOOLEAN); BOOLEAN mask in `in2` | Not used, but the rule still requires one of FP32, FP64, FP16, BFP16 |
-
-The rule also has the logical class (`LOGICAL_*`) and the index class (`GEN_INDEX`); the GPU has no kernel for either,
-so `isGpuPointwiseMode` declines those modes before the rule is asked.
 
 Notes:
 
 - With INT32 data the arithmetic runs in FP32 or FP64; `ABS` and `NEG` are declined for INT32 because their
   result overflows `int32` for `INT32_MIN`.
 - The unary modes `GELU_FWD`, `LOG`, `SQRT`, `RSQRT`, `SIN`, `TAN`, `ERF`, `CEIL` and `FLOOR` compute in FP32
-  or FP64 only. The GPU kernels only have FP16 and BFP16 overloads of `fabs`, `exp` and `tanh` (`GpuRefTypes.h`),
-  so those modes do not compile for a 16-bit compute type; the shared rule applies the limit to both references.
+  or FP64 only (`acceptsNarrowCompute` in `PointwiseRules.hpp`). The shared rule applies the limit to both
+  references: a node that names FP16 or BFP16 compute for one is declined under the `GRAPH` policy and runs in
+  FP32 under the default one.
+- The comparison modes compare two INT32 inputs as 64-bit integers, not through the compute type; ordered
+  and equality comparisons with a NaN are false while `CMP_NEQ` with a NaN is true (IEEE-754), as on the CPU.
+- `GEN_INDEX` writes each element's index along `axis_tensor_uid` as INT32. The kernel does not check the axis, so
+  the plan builder declines a node whose axis is missing or outside `0..rank-1` of the output, as the CPU reference
+  does, and `GpuReferencePointwise::computeGenIndex` throws for such an axis and for a rank above 5.
 - `BINARY_SELECT` computes `mask ? input0 : input1`, and each of the three inputs broadcasts independently.
 - `MAX_OP` and `MIN_OP` follow the CPU reference's `std::max` and `std::min`: a NaN first operand propagates and a
   NaN second operand is dropped.
 
-**Where the references differ.** Data types are not a difference: both executors call the same rule. The
-differences are builder-level mode and feature limits. The GPU lacks the sixteen modes in the table above, addresses
-at most 5 dimensions, and declines ragged tensors and runtime pass-by-value operands. The CPU reference
-implements every mode and has no rank limit. See the
+**Where the references differ.** Neither the modes nor the data types are a difference: both executors implement
+every mode and call the same rule. The differences are builder-level feature limits. The GPU reference addresses at
+most 5 dimensions and declines a node with a pass-by-value operand; the CPU reference has no rank limit and runs
+scalar operands. Both decline ragged tensors. See the
 [CPU document](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#pointwise-restrictions).
 
 **Parameters.** `relu_lower_clip`, `relu_upper_clip` and `relu_lower_clip_slope` apply to `RELU_FWD` and
-`RELU_BWD`, `swish_beta` to `SWISH_FWD`, `elu_alpha` to `ELU_FWD` and `softplus_beta` to `SOFTPLUS_FWD`. A
-parameter a mode does not use is ignored, as in the CPU reference.
+`RELU_BWD`, `swish_beta` to `SWISH_FWD` and `SWISH_BWD`, `elu_alpha` to `ELU_FWD` and `ELU_BWD`, and
+`softplus_beta` to `SOFTPLUS_FWD` and `SOFTPLUS_BWD`; an unset one takes the default in the
+[CPU document](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#pointwise-restrictions). A
+parameter a mode does not use is ignored, as in the CPU reference. The frontend sends only the parameters of the
+node's mode, so only a serialized graph or a caller of the backend API carries a stray one.
 
 **Shapes and layouts.** Every tensor is addressed through its own strides, and every input broadcasts to the
 output. The kernels address at most 5 dimensions (`GpuReferencePointwise::MAX_DIMS`). A node whose output is
@@ -310,16 +314,25 @@ deeper is declined in `isApplicable`, which is a capability miss: the default `a
 on to the CPU reference, and `--verification-mode gpu` fails the bundle, as it does for any op the GPU cannot
 run. The node never reaches the kernel launch, which would throw.
 
-A pointwise node with a runtime pass-by-value operand is rejected, as are Convolution Forward, Backward Data and
-Backward Weights nodes with such an operand.
+**Scalar operands.** A pointwise node with a pass-by-value operand is declined in `isApplicable`, whether the scalar
+is baked, a runtime scalar with a default or a pure runtime scalar (`anyOperandIsPassByValue`): the plan reads every
+operand from a device buffer, which no scalar has. The CPU reference runs such a node and treats the scalar as a
+one-element tensor. This is a capability miss like the rank limit. Convolution Forward, Backward Data and Backward
+Weights nodes with a runtime pass-by-value operand are rejected as well.
 
-`TestPointwiseReferenceParity` and `TestGpuPointwiseDataTypeParity` (`tests/TestGpuPointwiseDataTypeParity.cpp`)
-check that both executors accept a pointwise graph exactly when the rule accepts its data types, with the GPU
-additionally limited to the modes of `isGpuPointwiseMode`, and that the GPU declines a graph deeper than 5
-dimensions while the CPU accepts it. Update this document when `isGpuPointwiseMode` changes.
-`TestGpuPointwiseDataTypeParityDevice` in the same file runs a sample of data-type combinations on the device on
-both executors and compares the outputs: one combination per data type in the standard tier, the rest in the
-comprehensive tier.
+**Tests.** `TestPointwiseReferenceParity` and `TestGpuPointwiseDataTypeParity` (`tests/TestGpuPointwiseDataTypeParity.cpp`)
+check that both executors accept a pointwise graph exactly when the rule accepts its data types, that the GPU runs
+every mode the CPU reference does (which the `PointwiseAttributes` entry of `gpuSupportedOps()` depends on), and that
+it declines a graph deeper than 5 dimensions while the CPU accepts it. Update this document when
+`isGpuPointwiseMode` changes. `TestGpuPointwisePlanBuilder` (`tests/TestGpuPointwisePlan.cpp`) covers the builder's
+own checks: missing and ragged tensors, pass-by-value operands, the `GEN_INDEX` axis, and BOOLEAN outputs and masks.
+`TestGpuPointwiseDataTypeParityDevice` in the first file runs a sample of data-type combinations on the device on
+both executors under the `GRAPH` policy and compares the outputs: one combination per data type in the standard
+tier, the rest in the comprehensive tier. The sample includes `DIV`, `ADD_SQUARE`, `CMP_EQ`, `LOGICAL_AND`,
+`GELU_BWD` and `GEN_INDEX`, FP8 and mixed 16-bit operands with 16-bit compute, and an FNUZ output. The library
+suites in `tests/gpu-ref/TestGpuFpReferencePointwise.cpp` compare every mode with the CPU reference over a shape
+catalog (`PointwiseShapeCatalog.hpp`) in FP32, FP64, FP16, BFP16, FP8 E4M3 and FP8 E5M2, and add mixed-type,
+INT32 and BOOLEAN cases.
 
 ### Reduction Modes
 
@@ -402,23 +415,26 @@ host validator.
 | SDPA Forward | Yes (FP8 E4M3, E5M2 and their FNUZ forms; variable seq. len.; ragged BFP16 and FP8 E4M3 native, other dtypes through the dense rewrite) | Yes (dense incl. FP8 E4M3, E5M2 and their FNUZ forms and variable seq. len.; ragged incl. FP8 E4M3) |
 | SDPA Backward | Yes | Yes (dense; ragged through the dense rewrite) |
 | BlockScale Quantize / Dequantize | Yes | Yes |
-| Pointwise Unary | Yes (incl. IDENTITY, the math, ELU, softplus, logical and GEN_INDEX modes) | Yes (incl. IDENTITY, the math, ELU and softplus modes; not logical or GEN_INDEX) |
-| Pointwise Binary | Yes (arithmetic, comparison, logical and backward modes, incl. MAX_OP, MIN_OP, CMP_GT) | Yes (ADD, SUB, MUL, MAX_OP, MIN_OP, CMP_GT and the three backward modes) |
-| Pointwise Ternary | Yes (BINARY_SELECT) | Yes (BINARY_SELECT) |
+| Pointwise Unary | Yes (incl. IDENTITY, the math, ELU, softplus, logical and GEN_INDEX modes) | Yes (the same modes; up to 5 dimensions) |
+| Pointwise Binary | Yes (arithmetic, comparison, logical and backward modes, incl. MAX_OP, MIN_OP, CMP_GT) | Yes (the same modes; up to 5 dimensions, no pass-by-value operands) |
+| Pointwise Ternary | Yes (BINARY_SELECT) | Yes (BINARY_SELECT; up to 5 dimensions) |
 
 ## Operations Required of the GPU Reference in Bundle Verification
 
 Support above is what the executor *can* run. The bundle harness additionally keeps a required-op set per
 reference (`gpuSupportedOps()` in `src/harness/reference-validation/ReferenceOpCoverage.cpp`). A bundle
 is verified against the GPU reference only when every node type in its graph is in that set;
-otherwise the GPU lane reports `OUTSIDE_OP_SET` for it. The set is currently **Convolution Forward** and
-**SDPA** (forward and backward), so it is narrower than the table above. The CPU reference set is documented in
+otherwise the GPU lane reports `OUTSIDE_OP_SET` for it. The set is currently **Convolution Forward**,
+**Pointwise** and **SDPA** (forward and backward), so it is narrower than the table above. The CPU reference set is
+documented in
 [CPU Reference Implementation - Operation Support](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#use-in-the-integration-tests).
 
-Pointwise is not in the set because the GPU reference still lacks pointwise graphs the CPU reference takes (see
-[Pointwise Modes](#pointwise-modes)), which is why a Convolution Forward + Pointwise bundle reports
-`OUTSIDE_OP_SET` for the GPU lane. `TestPointwiseReferenceParity` requires adding `PointwiseAttributes` to the
-set as soon as the last of those gaps closes, and fails if it is added before.
+Pointwise is in the set because the GPU reference implements every pointwise mode the CPU reference does, so a
+Convolution Forward + Pointwise bundle is verified by the GPU lane instead of reporting `OUTSIDE_OP_SET`.
+`TestPointwiseReferenceParity` keeps the entry in step with the modes: it requires `PointwiseAttributes` in the set
+exactly while the GPU reference lacks none of the CPU reference's pointwise modes. A pointwise node the GPU still
+declines (an output of rank above 5, a pass-by-value operand) is a capability miss, not an `OUTSIDE_OP_SET`; see
+[Pointwise Modes](#pointwise-modes).
 
 ## Legend
 
@@ -430,8 +446,8 @@ set as soon as the last of those gaps closes, and fails if it is added before.
 - **FP8 (E4M3, E5M2, E4M3_FNUZ, E5M2_FNUZ)**: 8-bit floating point storage types; `FP8_E8M0` is the exponent-only block scale type
 - **FP6 (E2M3, E3M2), FP4 (E2M1)**: Micro-scaling (MX) narrow floating point types, used by block-scale operations only
 - **INT8, UINT8**: Integer datatypes, validators only
-- **INT32**: Resample index tensors, SDPA `seq_len` and page tables, the pointwise INT32 data, `CMP_GT` and `BINARY_SELECT` operands; also a validator type
-- **BOOLEAN**: The `CMP_GT` output and `BINARY_SELECT` masks
+- **INT32**: Resample index tensors, SDPA `seq_len` and page tables, the pointwise INT32 data, `CMP_*` and `BINARY_SELECT` operands, and `GEN_INDEX` outputs; also a validator type
+- **BOOLEAN**: Comparison and logical operands and outputs, and `BINARY_SELECT` masks
 
 ### Layouts
 - **Stride-based**: Tensors are addressed through their dims and strides; the reference checks that the tensors of a node use consistent layouts

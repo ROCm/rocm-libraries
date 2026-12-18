@@ -179,15 +179,20 @@ Evidence: conv ops route the parameter attributes to `setConvolutionAttribute`
 | `CUDNN_ATTR_POINTWISE_MODE` (PW.h:231) | `=`, on the op | translated by name; `COS`, `MOD`, `POW` have no hipDNN mode and fail closed |
 | `CUDNN_ATTR_POINTWISE_MATH_PREC` (PW.h:253) | `=`, on the op | forwarded |
 | `CUDNN_ATTR_POINTWISE_NAN_PROPAGATION` (PW.h:267) | **MISSING** | stored and ignored (divergence) |
-| `CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP` / `RELU_UPPER_CLIP` / `RELU_LOWER_CLIP_SLOPE` / `ELU_ALPHA` / `SOFTPLUS_BETA` / `SWISH_BETA` (PW.h:280-362, double) | `=`, T! (hipDNN requires float) | value equal to cuDNN's default for the mode → not set, except `SWISH_BETA`, which is always set on the Swish modes (hipBLASLt's Swish epilogue requires it); otherwise narrowed to float; clips saturate at ±`FLT_MAX` (an infinite clip included), except an upper clip at or above `FLT_MAX`, which is not set (it clips no float); a NaN clip or a non-finite slope, alpha or beta → `BAD_PARAM` |
-| `CUDNN_ATTR_POINTWISE_AXIS` (PW.h:372) | `=` | default (−1) not set; otherwise forwarded |
+| `CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP` / `RELU_UPPER_CLIP` / `RELU_LOWER_CLIP_SLOPE` / `ELU_ALPHA` / `SOFTPLUS_BETA` / `SWISH_BETA` (PW.h:280-362, double) | `=`, T! (hipDNN requires float) | sent only for the modes that use them (ReLU, ELU, softplus, Swish), as cudnn-frontend's mode-gated chain does; a value equal to cuDNN's default for the mode → not set, except `SWISH_BETA`, which is always set on the Swish modes (hipBLASLt's Swish epilogue requires it); otherwise narrowed to float; clips saturate at ±`FLT_MAX` (an infinite clip included), except an upper clip at or above `FLT_MAX`, which is not set (it clips no float); a NaN clip or a non-finite slope, alpha or beta → `BAD_PARAM` |
+| `CUDNN_ATTR_POINTWISE_AXIS` (PW.h:372) | `=` | sent on `GEN_INDEX` only, as cudnn-frontend v1.24.0 does: the axis, or −1 (the default) when none was set. The hipDNN backend rejects −1 and any axis outside `[0, out0_rank - 1]` when `PointwiseOperationDescriptor` is finalized (`HIPDNN_STATUS_BAD_PARAM`); cuDNN's `CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR` documents `[0, input_dim_size - 1]` (`CUDNN_STATUS_BAD_PARAM`) |
+
 | `CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR` (:455) | **MISSING** | consumed by the compatibility layer |
 | `CUDNN_ATTR_OPERATION_POINTWISE_XDESC` / `BDESC` / `TDESC` / `YDESC` (:468, :552, :567, :482) | `≈` `HIPDNN_ATTR_OPERATION_POINTWISE_IN_0_EXT` / `IN_1_EXT` / `IN_2_EXT` / `OUT_0_EXT` | X→IN_0, B→IN_1, T→IN_2, Y→OUT_0 |
 | `CUDNN_ATTR_OPERATION_POINTWISE_DXDESC` / `DYDESC` (:508, :495) | **MISSING** | backward activations: DY→IN_0, X→IN_1, DX→OUT_0 |
 | `CUDNN_ATTR_OPERATION_POINTWISE_ALPHA1` / `ALPHA2` (:526, :538) | **MISSING** | `ALPHA1` ≠ 1 → `NOT_SUPPORTED` at `OperationBuilder::build()`; `ALPHA2` ≠ 1 → `NOT_SUPPORTED` on modes with a B input and on backward activations, ignored on one-input forward modes (as cuDNN) |
 
 Evidence: float-typed parameter setters at
-`projects/hipdnn/backend/src/descriptors/PointwiseOperationDescriptor.cpp:94-141`.
+`projects/hipdnn/backend/src/descriptors/PointwiseOperationDescriptor.cpp:109-156`; the `GEN_INDEX` axis check
+at `:32-43`; the frontend's mode-gated parameters and −1 axis in
+`projects/hipdnn/frontend/include/hipdnn_frontend/detail/PointwisePacker.hpp`; the cuDNN side in
+cudnn-frontend v1.24.0 `include/cudnn_frontend/node/pointwise.h:108-171` (`create_cudnn_operations`, the
+`GEN_INDEX` branch sending `get_axis().value_or(-1)` at :166-170).
 
 **Matmul.** Caption: `upstream:include/cudnn_frontend_Operation.h` unless prefixed `MM.h`
 (= `upstream:include/cudnn_frontend_MatMulDesc.h`).

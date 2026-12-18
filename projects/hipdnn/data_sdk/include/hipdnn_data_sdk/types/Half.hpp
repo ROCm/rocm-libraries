@@ -311,6 +311,14 @@ struct half
         return static_cast<double>(detail::half_bits_to_float(data));
     }
 
+    // EXPLICIT conversion to integral types
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
+    explicit operator T() const noexcept
+    {
+        return static_cast<T>(detail::half_bits_to_float(data));
+    }
+
     // Unary negation - XOR sign bit
     half operator-() const noexcept
     {

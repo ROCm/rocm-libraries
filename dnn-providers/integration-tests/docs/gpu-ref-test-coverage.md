@@ -29,7 +29,7 @@ Parameters that are compile-time defines (each value is a new compile):
 | Batchnorm | dtypes, launch geometry (`LOCAL_SIZE_X/Y`), channel-last flag |
 | Reduction | dtypes, `MODE`, rank |
 | Resample | dtypes, `RESAMPLE_MODE`, `PADDING_MODE`, `HAS_INDEX`, spatial rank |
-| Pointwise | dtypes (including `bool` and `int32`), op; `elu_alpha` and `softplus_beta` are runtime arguments; BINARY_SELECT is a separate ternary kernel |
+| Pointwise | dtypes (including `bool`, `int32`, `double` and the fp8 types), op; the ReLU clips and slope, `swish_beta`, `elu_alpha`, `softplus_beta` and the GEN_INDEX axis are runtime arguments; unary, binary, BINARY_SELECT (ternary) and GEN_INDEX are separate kernels |
 | Matmul | dtypes, rank |
 | Conv | dtypes, spatial rank |
 
@@ -106,7 +106,7 @@ binary.
 
 | Tier | Contents |
 |---|---|
-| quick | One fp32 case per GPU reference kernel family (every kernel entry point is compiled and launched once and compared with the CPU reference): the `Quick/*` instantiations (the first case of a small catalog, `QuickCases.hpp`) plus the 13 plain tests named in `test_categories_gpu_ref.yaml`. About 30 tests and 40 kernel variants |
+| quick | One fp32 case per covered GPU reference kernel family (`Quick/*` instantiations — the first case of a small catalog, `QuickCases.hpp` — plus the 13 plain tests named in `test_categories_gpu_ref.yaml`; pointwise Quick covers unary and binary kernels, while ternary `BINARY_SELECT` and `GEN_INDEX` are covered in standard). About 30 tests and 40 kernel variants |
 | standard | Everything else except `Comprehensive*` and `Full*`: the fp32 small and medium catalogs (prefix `Standard*`, `StandardSmall*`), every reduced-precision and mixed-type case, and the host-only validation tests |
 | comprehensive | `Comprehensive*` instantiations: large edge-case shapes, fp32 only (plus batchnorm bwd `ComprehensiveDouble`). Nightly runs `ctest -L comprehensive` |
 | full | `Full*` instantiations: large stress shapes, fp32 only. Prerelease runs `ctest -L full` |

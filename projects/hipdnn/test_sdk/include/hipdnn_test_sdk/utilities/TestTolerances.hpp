@@ -12,6 +12,8 @@ namespace hipdnn_test_sdk::utilities
 
 // Import types for convenience
 using hipdnn_data_sdk::types::bfloat16;
+using hipdnn_data_sdk::types::fp8_e4m3;
+using hipdnn_data_sdk::types::fp8_e5m2;
 using hipdnn_data_sdk::types::half;
 
 namespace batchnorm
@@ -20,6 +22,8 @@ namespace batchnorm
 // Note: All tolerance functions return float since tolerances are comparison thresholds
 // and don't need to match the data type being tested.
 
+/// Returns the batchnorm inference comparison tolerance for type T.
+/// `fp8_e4m3` and `fp8_e5m2` support introduced in hipdnn_test_sdk 0.6.0.
 template <typename T>
 constexpr float getToleranceInference()
 {
@@ -42,6 +46,14 @@ constexpr float getToleranceInference()
         // (< 1 ULP) was sub-format-precision and caused spurious failures
         // with semantically correct input ranges.
         return 8e-3f;
+    }
+    else if constexpr(std::is_same_v<T, fp8_e4m3>)
+    {
+        return 1.25e-1;
+    }
+    else if constexpr(std::is_same_v<T, fp8_e5m2>)
+    {
+        return 2.5e-1;
     }
     else
     {
@@ -349,6 +361,8 @@ constexpr float getTolerance()
 namespace pointwise
 {
 
+/// Returns the pointwise comparison tolerance for type T.
+/// `fp8_e4m3`, `fp8_e5m2`, and `int` support introduced in hipdnn_test_sdk 0.6.0.
 template <typename T>
 constexpr float getTolerance()
 {
@@ -368,7 +382,15 @@ constexpr float getTolerance()
     {
         return 1e-2f;
     }
-    else if constexpr(std::is_same_v<T, int8_t>)
+    else if constexpr(std::is_same_v<T, fp8_e4m3>)
+    {
+        return 1.25e-1;
+    }
+    else if constexpr(std::is_same_v<T, fp8_e5m2>)
+    {
+        return 2.5e-1;
+    }
+    else if constexpr(std::is_same_v<T, int> || std::is_same_v<T, int8_t>)
     {
         return 0.0f;
     }

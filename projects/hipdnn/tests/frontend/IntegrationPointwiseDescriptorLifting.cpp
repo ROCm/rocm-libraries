@@ -4,7 +4,6 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <memory>
-#include <vector>
 
 #include <hipdnn_frontend.hpp>
 #include <hipdnn_frontend/node/PointwiseNode.hpp>

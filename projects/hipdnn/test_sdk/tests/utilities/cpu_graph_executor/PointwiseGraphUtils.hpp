@@ -253,7 +253,7 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
 }
 
 inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
-                  hipdnn_test_sdk::utilities::GraphTensorBundle,
+                  PointwiseTernaryTensorBundle,
                   std::unordered_map<int64_t, void*>>
     buildPointwiseTernaryGraph(const std::vector<int64_t>& input0Dims,
                                const std::vector<int64_t>& input1Dims,
@@ -265,6 +265,7 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
                                hipdnn_flatbuffers_sdk::data_objects::DataType accumulatorDataType,
                                hipdnn_flatbuffers_sdk::data_objects::DataType outputDataType,
                                hipdnn_frontend::PointwiseMode operation,
+                               unsigned int seed = hipdnn_test_sdk::utilities::getGlobalTestSeed(),
                                const hipdnn_data_sdk::utilities::TensorLayout& layout
                                = hipdnn_data_sdk::utilities::TensorLayout::NCHW,
                                std::optional<float> reluLowerClip = std::nullopt,
@@ -336,6 +337,80 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
         throw std::runtime_error("Graph validation failed: " + validateResult.get_message());
     }
 
+    auto [serializedGraph, serErr] = graph->to_binary();
+    if(serErr.is_bad())
+    {
+        throw std::runtime_error("Graph serialization failed: " + serErr.get_message());
+    }
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        serializedGraph.data(), serializedGraph.size());
+    const auto nodeWrap
+        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::NodeWrapper(&graphWrap.getNode(0));
+
+    PointwiseTernaryTensorBundle tensorBundle(nodeWrap, graphWrap.getTensorMap(), seed);
+    const auto variantPack = tensorBundle.toHostVariantPack();
+
+    return std::make_tuple(graph, std::move(tensorBundle), variantPack);
+}
+
+inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
+                  hipdnn_test_sdk::utilities::GraphTensorBundle,
+                  std::unordered_map<int64_t, void*>>
+    buildPointwiseGenIndexGraph(const std::vector<int64_t>& outputDims,
+                                hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType,
+                                hipdnn_flatbuffers_sdk::data_objects::DataType outputDataType,
+                                hipdnn_frontend::PointwiseMode operation,
+                                const hipdnn_data_sdk::utilities::TensorLayout& layout
+                                = hipdnn_data_sdk::utilities::TensorLayout::NCHW,
+                                std::optional<int64_t> axis = std::nullopt)
+{
+    const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
+    graph->set_name("PointwiseGenIndexTest");
+    graph->set_compute_data_type(hipdnn_test_sdk::utilities::sdkToFrontendDataType(computeDataType))
+        .set_io_data_type(hipdnn_test_sdk::utilities::sdkToFrontendDataType(outputDataType));
+
+    int64_t uid = 1;
+
+    const auto inputStrides
+        = hipdnn_data_sdk::utilities::generateStrides(outputDims, layout.strideOrder);
+    auto inputAttr = hipdnn_frontend::graph::makeTensorAttributes(
+        "Input",
+        hipdnn_test_sdk::utilities::sdkToFrontendDataType(computeDataType),
+        outputDims,
+        inputStrides);
+    inputAttr.set_uid(uid++);
+    const auto inputTensorAttr
+        = std::make_shared<hipdnn_frontend::graph::TensorAttributes>(std::move(inputAttr));
+
+    hipdnn_frontend::graph::PointwiseAttributes pointwiseAttrs;
+    pointwiseAttrs.set_name("PointwiseGenIndex");
+    pointwiseAttrs.set_mode(operation);
+    if(axis.has_value())
+    {
+        pointwiseAttrs.set_axis(axis.value());
+    }
+
+    const auto outputTensorAttr = graph->pointwise(inputTensorAttr, pointwiseAttrs);
+
+    if(!outputTensorAttr->has_uid())
+    {
+        outputTensorAttr->set_uid(uid++);
+    }
+    outputTensorAttr->set_data_type(
+        hipdnn_test_sdk::utilities::sdkToFrontendDataType(outputDataType));
+    outputTensorAttr->set_dim(outputDims);
+    outputTensorAttr->set_stride(
+        hipdnn_data_sdk::utilities::generateStrides(outputDims, layout.strideOrder));
+    outputTensorAttr->set_output(true);
+
+    // Ensure properties are inferred
+    const auto validateResult = graph->validate();
+    if(validateResult.is_bad())
+    {
+        throw std::runtime_error("Graph validation failed: " + validateResult.get_message());
+    }
+
+    // Serialize graph and create tensor bundle
     auto [serializedGraph, serErr] = graph->to_binary();
     if(serErr.is_bad())
     {

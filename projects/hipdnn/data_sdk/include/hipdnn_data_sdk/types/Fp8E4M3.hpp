@@ -260,18 +260,16 @@ inline float fp8_e4m3_bits_to_float(uint8_t bits) noexcept
 } // namespace detail
 
 /**
- * @brief Custom storage-only FP8 E4M3 type for hipDNN
+ * @brief Custom FP8 E4M3 type for hipDNN
  *
  * This type provides a portable FP8 E4M3 (1 sign, 4 exponent, 3 mantissa) implementation
  * that does not require the __HIPCC__ macro. Uses OCP E4M3 format.
  *
- * This is a STORAGE-ONLY type intended for data representation and conversion,
- * not direct computation. Arithmetic operations and comparisons are
- * intentionally not provided. For computation, explicitly convert to float.
- *
  * Binary layout: 1 sign bit, 4 exponent bits, 3 mantissa bits
  * Range: +/- 448 (max normal value)
- * No infinity representation (uses NaN for overflow without saturation)
+ * OCP E4M3 has no infinity representation; float conversions and arithmetic/float-routed
+ * math operations round to nearest-even and saturate finite overflow to +/- 448
+ * (preserving NaN only for NaN inputs).
  */
 // NOLINTNEXTLINE(readability-identifier-naming) - lowercase for consistency
 struct fp8_e4m3
@@ -339,6 +337,14 @@ struct fp8_e4m3
         return static_cast<double>(detail::fp8_e4m3_bits_to_float(data));
     }
 
+    // EXPLICIT conversion to integral types
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
+    explicit operator T() const noexcept
+    {
+        return static_cast<T>(detail::fp8_e4m3_bits_to_float(data));
+    }
+
     // Unary negation - XOR sign bit
     fp8_e4m3 operator-() const noexcept
     {
@@ -349,6 +355,98 @@ struct fp8_e4m3
     fp8_e4m3 operator+() const noexcept
     {
         return *this;
+    }
+
+    // Arithmetic operators (compute in float, round to nearest-even,
+    // saturate finite overflow to +/- 448)
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend fp8_e4m3 operator+(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return fp8_e4m3(static_cast<float>(a) + static_cast<float>(b));
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend fp8_e4m3 operator-(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return fp8_e4m3(static_cast<float>(a) - static_cast<float>(b));
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend fp8_e4m3 operator*(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return fp8_e4m3(static_cast<float>(a) * static_cast<float>(b));
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend fp8_e4m3 operator/(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return fp8_e4m3(static_cast<float>(a) / static_cast<float>(b));
+    }
+
+    // Compound assignment operators
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    fp8_e4m3& operator+=(fp8_e4m3 other) noexcept
+    {
+        *this = *this + other;
+        return *this;
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    fp8_e4m3& operator-=(fp8_e4m3 other) noexcept
+    {
+        *this = *this - other;
+        return *this;
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    fp8_e4m3& operator*=(fp8_e4m3 other) noexcept
+    {
+        *this = *this * other;
+        return *this;
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    fp8_e4m3& operator/=(fp8_e4m3 other) noexcept
+    {
+        *this = *this / other;
+        return *this;
+    }
+
+    // Comparison operators (compare via float conversion)
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend bool operator==(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return static_cast<float>(a) == static_cast<float>(b);
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend bool operator!=(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return static_cast<float>(a) != static_cast<float>(b);
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend bool operator<(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return static_cast<float>(a) < static_cast<float>(b);
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend bool operator>(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return static_cast<float>(a) > static_cast<float>(b);
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend bool operator<=(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return static_cast<float>(a) <= static_cast<float>(b);
+    }
+
+    /// Introduced in hipdnn_data_sdk 0.3.0.
+    friend bool operator>=(fp8_e4m3 a, fp8_e4m3 b) noexcept
+    {
+        return static_cast<float>(a) >= static_cast<float>(b);
     }
 
     // Stream output
@@ -380,6 +478,19 @@ inline fp8_e4m3 operator""_e4m3(long double val)
 // Use unqualified calls like: isnan(x), isinf(x), etc.
 // ============================================================================
 
+// Basic math functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 abs(fp8_e4m3 x)
+{
+    return fp8_e4m3::from_bits(x.data & detail::FP8_E4M3_ABS_MASK);
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 fabs(fp8_e4m3 x)
+{
+    return fp8_e4m3::from_bits(x.data & detail::FP8_E4M3_ABS_MASK);
+}
+
 inline bool isnan(fp8_e4m3 x)
 {
     // E4M3 NaN: all exponent and mantissa bits set (0x7F or 0xFF)
@@ -400,6 +511,210 @@ inline bool signbit(fp8_e4m3 x)
 inline bool isfinite(fp8_e4m3 x)
 {
     return !isnan(x);
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 copysign(fp8_e4m3 x, fp8_e4m3 y)
+{
+    const uint8_t xBits = x.data & detail::FP8_E4M3_ABS_MASK;
+    const uint8_t ySign = y.data & detail::FP8_E4M3_SIGN_MASK;
+    return fp8_e4m3::from_bits(xBits | ySign);
+}
+
+// Equivalent to std::fmax/std::fmin
+// If one input is NaN and the other is not, returns the non-NaN value.
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 fmax(fp8_e4m3 a, fp8_e4m3 b)
+{
+    if(isnan(a))
+    {
+        return isnan(b) ? fp8_e4m3::from_bits(detail::FP8_E4M3_NAN) : b;
+    }
+    if(isnan(b))
+    {
+        return a;
+    }
+    return a > b ? a : b;
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 fmin(fp8_e4m3 a, fp8_e4m3 b)
+{
+    if(isnan(a))
+    {
+        return isnan(b) ? fp8_e4m3::from_bits(detail::FP8_E4M3_NAN) : b;
+    }
+    if(isnan(b))
+    {
+        return a;
+    }
+    return a < b ? a : b;
+}
+
+// Equivalent to std::max/std::min
+// No NaN handling
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 max(fp8_e4m3 a, fp8_e4m3 b)
+{
+    return a < b ? b : a;
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 min(fp8_e4m3 a, fp8_e4m3 b)
+{
+    return b < a ? b : a;
+}
+
+// Rounding functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 floor(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::floor(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 ceil(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::ceil(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 round(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::round(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 trunc(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::trunc(static_cast<float>(x)));
+}
+
+// Exponential and logarithmic functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 exp(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::exp(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 exp2(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::exp2(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 log(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::log(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 log2(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::log2(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 log10(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::log10(static_cast<float>(x)));
+}
+
+// Power functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 sqrt(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::sqrt(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 rsqrt(fp8_e4m3 x)
+{
+    return fp8_e4m3(1.0f / std::sqrt(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 pow(fp8_e4m3 x, fp8_e4m3 y)
+{
+    return fp8_e4m3(std::pow(static_cast<float>(x), static_cast<float>(y)));
+}
+
+// Trigonometric functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 sin(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::sin(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 cos(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::cos(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 tan(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::tan(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 asin(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::asin(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 acos(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::acos(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 atan(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::atan(static_cast<float>(x)));
+}
+
+// Hyperbolic functions
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 sinh(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::sinh(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 cosh(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::cosh(static_cast<float>(x)));
+}
+
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 tanh(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::tanh(static_cast<float>(x)));
+}
+
+// Error function
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 erf(fp8_e4m3 x)
+{
+    return fp8_e4m3(std::erf(static_cast<float>(x)));
+}
+
+// Floating-point manipulation
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 fmod(fp8_e4m3 x, fp8_e4m3 y)
+{
+    return fp8_e4m3(std::fmod(static_cast<float>(x), static_cast<float>(y)));
+}
+
+// Fused multiply-add
+/// Introduced in hipdnn_data_sdk 0.3.0.
+inline fp8_e4m3 fma(fp8_e4m3 x, fp8_e4m3 y, fp8_e4m3 z)
+{
+    return fp8_e4m3(std::fma(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)));
 }
 
 } // namespace hipdnn_data_sdk::types

@@ -31,11 +31,11 @@ namespace gpu_ref
 // --- FP8 E4M3 (OCP) device decode ---
 // Bit-exact with hipdnn_data_sdk::types::fp8_e4m3 (bias 7, no infinity, NaN at abs 0x7F).
 // A lookup table avoids <hip/hip_fp8.h>, which HipRTC's preinclude does not provide.
-__device__ inline float fp8OcpE4m3ToFloat(unsigned char bits)
+__device__ constexpr inline float fp8OcpE4m3ToFloat(unsigned char bits)
 {
     // Magnitude by abs bits. Slot 0x7F is NaN and handled below, so its value is unused.
     // NOLINTNEXTLINE(modernize-avoid-c-arrays)
-    static constexpr float MAG[128]
+    constexpr float MAG[128]
         = {0.0f,        0.001953125f, 0.00390625f, 0.005859375f, 0.0078125f,  0.009765625f,
            0.01171875f, 0.013671875f, 0.015625f,   0.017578125f, 0.01953125f, 0.021484375f,
            0.0234375f,  0.025390625f, 0.02734375f, 0.029296875f, 0.03125f,    0.03515625f,
@@ -71,7 +71,7 @@ __device__ inline float fp8OcpE4m3ToFloat(unsigned char bits)
 // --- FP8 E4M3 FNUZ device decode ---
 // Bit-exact with hipdnn_data_sdk::types::fp8_e4m3_fnuz: bias 8, no infinity, no negative zero,
 // the single NaN at 0x80. Normals are (8 + m) * 2^(e - 11), subnormals m * 2^-10.
-__device__ inline float fp8FnuzE4m3ToFloat(unsigned char bits)
+__device__ constexpr inline float fp8FnuzE4m3ToFloat(unsigned char bits)
 {
     if(bits == 0x80u)
     {
@@ -90,7 +90,7 @@ __device__ inline float fp8FnuzE4m3ToFloat(unsigned char bits)
 // Bit-exact with hipdnn_data_sdk::types::fp8_e5m2 (OCP: bias 15, infinity at exponent 31 with a
 // zero mantissa, NaN otherwise) and fp8_e5m2_fnuz (bias 16, no infinity or negative zero, the
 // single NaN at 0x80). Normals are (4 + m) * 2^(e - bias - 2), subnormals m * 2^(-bias - 1).
-__device__ inline float fp8OcpE5m2ToFloat(unsigned char bits)
+__device__ constexpr inline float fp8OcpE5m2ToFloat(unsigned char bits)
 {
     const unsigned exponent = (bits >> 2) & 0x1Fu;
     const unsigned mantissa = bits & 0x3u;
@@ -106,7 +106,7 @@ __device__ inline float fp8OcpE5m2ToFloat(unsigned char bits)
     return negative ? -mag : mag;
 }
 
-__device__ inline float fp8FnuzE5m2ToFloat(unsigned char bits)
+__device__ constexpr inline float fp8FnuzE5m2ToFloat(unsigned char bits)
 {
     if(bits == 0x80u)
     {
@@ -126,7 +126,7 @@ __device__ inline float fp8FnuzE5m2ToFloat(unsigned char bits)
 #define GPU_REF_FP8_E5M2 3
 #define GPU_REF_FP8_E5M2_FNUZ 4
 
-__device__ inline float fp8ToFloat(unsigned char bits, int format)
+__device__ constexpr inline float fp8ToFloat(unsigned char bits, int format)
 {
     switch(format)
     {
@@ -147,13 +147,11 @@ __device__ inline float fp8ToFloat(unsigned char bits, int format)
 // the code up to the format's largest finite code, so this searches the decoded values; a tie goes
 // to the even code, which is round-half-to-even.
 template <int FORMAT>
-__device__ inline unsigned char fp8FromFloat(float x)
+__device__ constexpr inline unsigned char fp8FromFloat(float x)
 {
     constexpr bool FNUZ = FORMAT == GPU_REF_FP8_E4M3_FNUZ || FORMAT == GPU_REF_FP8_E5M2_FNUZ;
     // Largest finite code: E4M3 0x7E (0x7F is NaN), E5M2 0x7B (0x7C up are inf / NaN).
     constexpr unsigned MAX_CODE = FNUZ ? 0x7Fu : (FORMAT == GPU_REF_FP8_E5M2 ? 0x7Bu : 0x7Eu);
-    const auto decode
-        = [](unsigned code) { return fp8ToFloat(static_cast<unsigned char>(code), FORMAT); };
     const bool negative = __builtin_signbit(x) != 0;
     if(__builtin_isnan(x))
     {
@@ -161,14 +159,15 @@ __device__ inline unsigned char fp8FromFloat(float x)
     }
     const float a = __builtin_fabsf(x);
     unsigned code = MAX_CODE;
-    if(a < decode(MAX_CODE))
+    if(a < fp8ToFloat(static_cast<unsigned char>(MAX_CODE), FORMAT))
     {
         unsigned lo = 0;
-        unsigned hi = MAX_CODE; // decode(lo) <= a < decode(hi)
+        unsigned hi
+            = MAX_CODE; // fp8ToFloat(static_cast<unsigned char>(lo), FORMAT) <= a < fp8ToFloat(static_cast<unsigned char>(hi), FORMAT)
         while(hi - lo > 1)
         {
             const unsigned mid = (lo + hi) / 2;
-            if(decode(mid) <= a)
+            if(fp8ToFloat(static_cast<unsigned char>(mid), FORMAT) <= a)
             {
                 lo = mid;
             }
@@ -177,8 +176,8 @@ __device__ inline unsigned char fp8FromFloat(float x)
                 hi = mid;
             }
         }
-        const float below = a - decode(lo);
-        const float above = decode(hi) - a;
+        const float below = a - fp8ToFloat(static_cast<unsigned char>(lo), FORMAT);
+        const float above = fp8ToFloat(static_cast<unsigned char>(hi), FORMAT) - a;
         code = below < above ? lo : (above < below ? hi : ((lo & 1u) == 0 ? lo : hi));
     }
     if(FNUZ && code == 0)
@@ -188,20 +187,136 @@ __device__ inline unsigned char fp8FromFloat(float x)
     return static_cast<unsigned char>(code | (negative ? 0x80u : 0u));
 }
 
-// One-byte fp8 storage that decodes to float on read and encodes on construction. HipRtcTypeName
-// maps hipdnn_data_sdk's fp8 types to these, so SDPA kernels load and store fp8 tensors.
+// One-byte fp8. HipRtcTypeName maps hipdnn_data_sdk's fp8 types to these, so SDPA kernels load and store fp8 tensors.
 template <int FORMAT>
 struct GpuRefFp8 // NOLINT(readability-identifier-naming)
 {
     unsigned char data;
     GpuRefFp8() = default;
-    __device__ explicit GpuRefFp8(float f)
+    GpuRefFp8& operator=(const GpuRefFp8&) = default;
+    __device__ constexpr explicit GpuRefFp8(unsigned char _data)
+        : data(_data)
+    {
+    }
+    __device__ constexpr explicit GpuRefFp8(float f)
         : data(fp8FromFloat<FORMAT>(f))
     {
     }
-    __device__ operator float() const // NOLINT(google-explicit-constructor)
+    __device__ constexpr explicit GpuRefFp8(double d)
+        : data(fp8FromFloat<FORMAT>(static_cast<float>(d)))
+    {
+    }
+    __device__ constexpr explicit GpuRefFp8(int i)
+        : data(fp8FromFloat<FORMAT>(static_cast<float>(i)))
+    {
+    }
+    __device__ constexpr explicit GpuRefFp8(long long i)
+        : data(fp8FromFloat<FORMAT>(static_cast<float>(i)))
+    {
+    }
+    __device__ constexpr explicit GpuRefFp8(bool b)
+        : data(b ? fp8FromFloat<FORMAT>(1.0f) : 0x00u)
+    {
+    }
+    __device__ explicit operator float() const // NOLINT(google-explicit-constructor)
     {
         return fp8ToFloat(data, FORMAT);
+    }
+    __device__ explicit operator double() const // NOLINT(google-explicit-constructor)
+    {
+        return static_cast<double>(fp8ToFloat(data, FORMAT));
+    }
+    __device__ explicit operator int() const // NOLINT(google-explicit-constructor)
+    {
+        return static_cast<int>(fp8ToFloat(data, FORMAT));
+    }
+    __device__ explicit operator long long() const // NOLINT(google-explicit-constructor)
+    {
+        return static_cast<long long>(fp8ToFloat(data, FORMAT));
+    }
+    __device__ explicit operator bool() const // NOLINT(google-explicit-constructor)
+    {
+        // Zero is false whatever its sign; without a negative zero (FNUZ), 0x80 is the NaN, so true
+        constexpr bool FNUZ = FORMAT == GPU_REF_FP8_E4M3_FNUZ || FORMAT == GPU_REF_FP8_E5M2_FNUZ;
+        return FNUZ ? data != 0x00u : (data & 0x7fu) != 0x00u;
+    }
+    __device__ GpuRefFp8& operator+=(const GpuRefFp8& rhs)
+    {
+        data = fp8FromFloat<FORMAT>(fp8ToFloat(data, FORMAT) + static_cast<float>(rhs));
+        return *this;
+    }
+    __device__ friend GpuRefFp8 operator+(GpuRefFp8 lhs, const GpuRefFp8& rhs)
+    {
+        lhs += rhs;
+        return lhs;
+    }
+    __device__ GpuRefFp8& operator-=(const GpuRefFp8& rhs)
+    {
+        data = fp8FromFloat<FORMAT>(fp8ToFloat(data, FORMAT) - static_cast<float>(rhs));
+        return *this;
+    }
+    __device__ friend GpuRefFp8 operator-(GpuRefFp8 lhs, const GpuRefFp8& rhs)
+    {
+        lhs -= rhs;
+        return lhs;
+    }
+    __device__ GpuRefFp8 operator-() const
+    {
+        constexpr bool FNUZ = FORMAT == GPU_REF_FP8_E4M3_FNUZ || FORMAT == GPU_REF_FP8_E5M2_FNUZ;
+        if constexpr(FNUZ)
+        {
+            if(data == 0x00u || data == 0x80u)
+            {
+                return GpuRefFp8{data};
+            }
+        }
+        constexpr unsigned char SIGN_BIT = 0x80u;
+        const unsigned char newData = data ^ SIGN_BIT;
+        return GpuRefFp8{newData};
+    }
+    __device__ GpuRefFp8& operator*=(const GpuRefFp8& rhs)
+    {
+        data = fp8FromFloat<FORMAT>(fp8ToFloat(data, FORMAT) * static_cast<float>(rhs));
+        return *this;
+    }
+    __device__ friend GpuRefFp8 operator*(GpuRefFp8 lhs, const GpuRefFp8& rhs)
+    {
+        lhs *= rhs;
+        return lhs;
+    }
+    __device__ GpuRefFp8& operator/=(const GpuRefFp8& rhs)
+    {
+        data = fp8FromFloat<FORMAT>(fp8ToFloat(data, FORMAT) / static_cast<float>(rhs));
+        return *this;
+    }
+    __device__ friend GpuRefFp8 operator/(GpuRefFp8 lhs, const GpuRefFp8& rhs)
+    {
+        lhs /= rhs;
+        return lhs;
+    }
+    __device__ friend bool operator==(const GpuRefFp8& lhs, const GpuRefFp8& rhs)
+    {
+        return fp8ToFloat(lhs.data, FORMAT) == fp8ToFloat(rhs.data, FORMAT);
+    }
+    __device__ friend bool operator!=(const GpuRefFp8& lhs, const GpuRefFp8& rhs)
+    {
+        return !(lhs == rhs);
+    }
+    __device__ friend bool operator<(const GpuRefFp8& lhs, const GpuRefFp8& rhs)
+    {
+        return fp8ToFloat(lhs.data, FORMAT) < fp8ToFloat(rhs.data, FORMAT);
+    }
+    __device__ friend bool operator<=(const GpuRefFp8& lhs, const GpuRefFp8& rhs)
+    {
+        return lhs < rhs || lhs == rhs;
+    }
+    __device__ friend bool operator>(const GpuRefFp8& lhs, const GpuRefFp8& rhs)
+    {
+        return rhs < lhs;
+    }
+    __device__ friend bool operator>=(const GpuRefFp8& lhs, const GpuRefFp8& rhs)
+    {
+        return lhs > rhs || lhs == rhs;
     }
 };
 // NOLINTBEGIN(readability-identifier-naming)
@@ -261,7 +376,9 @@ __device__ inline __hip_fp8_e8m0 roundScaleUp<__hip_fp8_e8m0>(double value)
 template <typename TargetType, typename SourceType>
 __device__ inline TargetType safeConvert(SourceType value)
 {
-    if constexpr(__is_same(TargetType, __bf16) || __is_same(TargetType, _Float16))
+    if constexpr(__is_same(TargetType, GpuRefFp8E4M3) || __is_same(TargetType, GpuRefFp8E4M3Fnuz)
+                 || __is_same(TargetType, GpuRefFp8E5M2) || __is_same(TargetType, GpuRefFp8E5M2Fnuz)
+                 || __is_same(TargetType, __bf16) || __is_same(TargetType, _Float16))
     {
         return static_cast<TargetType>(static_cast<float>(value));
     }
@@ -295,7 +412,7 @@ __device__ inline T fromAccum(COMPUTE_TYPE x, T* /*tag*/)
 
 // --- fabs overloads ---
 // float and double overloads are provided by hiprtc_runtime.h;
-// only _Float16 and __bf16 need custom overloads.
+// only _Float16, __bf16, gpu_ref::GpuRefFp8E4M3 and gpu_ref::GpuRefFp8E5M2 need custom overloads.
 
 __device__ inline _Float16 fabs(_Float16 x)
 {
@@ -307,28 +424,14 @@ __device__ inline __bf16 fabs(__bf16 x)
     return static_cast<__bf16>(__builtin_fabsf(static_cast<float>(x)));
 }
 
-// --- exp and tanh overloads ---
-// Without these, a call with a _Float16 or __bf16 argument is ambiguous between the float and
-// double overloads, so a pointwise node with fp16 or bf16 compute would fail to compile.
-
-__device__ inline _Float16 exp(_Float16 x)
+__device__ inline gpu_ref::GpuRefFp8E4M3 fabs(gpu_ref::GpuRefFp8E4M3 x)
 {
-    return static_cast<_Float16>(expf(static_cast<float>(x)));
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(__builtin_fabsf(static_cast<float>(x)));
 }
 
-__device__ inline __bf16 exp(__bf16 x)
+__device__ inline gpu_ref::GpuRefFp8E5M2 fabs(gpu_ref::GpuRefFp8E5M2 x)
 {
-    return static_cast<__bf16>(expf(static_cast<float>(x)));
-}
-
-__device__ inline _Float16 tanh(_Float16 x)
-{
-    return static_cast<_Float16>(tanhf(static_cast<float>(x)));
-}
-
-__device__ inline __bf16 tanh(__bf16 x)
-{
-    return static_cast<__bf16>(tanhf(static_cast<float>(x)));
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(__builtin_fabsf(static_cast<float>(x)));
 }
 
 // --- isnan overloads ---
@@ -343,6 +446,16 @@ __device__ inline bool isnan(__bf16 x)
     return __builtin_isnan(static_cast<float>(x));
 }
 
+__device__ inline bool isnan(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return __builtin_isnan(static_cast<float>(x));
+}
+
+__device__ inline bool isnan(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return __builtin_isnan(static_cast<float>(x));
+}
+
 // --- isinf overloads ---
 
 __device__ inline bool isinf(_Float16 x)
@@ -351,6 +464,16 @@ __device__ inline bool isinf(_Float16 x)
 }
 
 __device__ inline bool isinf(__bf16 x)
+{
+    return __builtin_isinf(static_cast<float>(x));
+}
+
+__device__ inline bool isinf(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return __builtin_isinf(static_cast<float>(x));
+}
+
+__device__ inline bool isinf(gpu_ref::GpuRefFp8E5M2 x)
 {
     return __builtin_isinf(static_cast<float>(x));
 }

@@ -219,19 +219,22 @@ whose compute type the rule does not accept is declined.
 `GEN_INDEX` outputs must be set to `INT32`; generic pointwise output inference otherwise uses the
 graph's intermediate data type.
 
-`GEN_INDEX` requires `axis_tensor_uid` in the range `0..rank-1` of the output tensor. A node with no
-axis, or an axis outside that range, is declined by `isApplicable`. cuDNN documents the same valid
-range for its pointwise axis attribute.
+`GEN_INDEX` requires `axis_tensor_uid` (an axis index, not a tensor UID, despite the name) in the range
+`0..rank-1` of the output tensor. The frontend sends an unset axis as `-1`, and the backend rejects a
+missing or out-of-range axis when it finalizes the pointwise operation (`HIPDNN_STATUS_BAD_PARAM`), so a
+graph built through the frontend never reaches an engine or a reference with one. A serialized graph that
+bypasses the backend can, and this reference declines it in `isApplicable`, with the same range.
 
 Scalar attributes (`relu_*`, `swish_beta`, `elu_alpha`, `softplus_beta`) that a mode does not use are
-ignored, as in cuDNN.
+ignored. The frontend sends only the attributes of the node's mode, so a graph built through it carries no
+other; see **API parity with cuDNN** under [Pointwise Restrictions](#pointwise-restrictions).
 
 A pointwise node is declined, rather than failing at execution, when an input does not broadcast to
 the output shape.
 
 Input operands may be scalars: a baked compile-time constant, a runtime scalar with a default, or a
 pure runtime scalar read from the variant pack. A scalar is treated as a one-element tensor that
-broadcasts to the output shape.
+broadcasts to the output shape. The GPU reference declines a node with such an operand.
 
 The data types a pointwise node may carry, by mode class, are in
 [Pointwise Restrictions](#pointwise-restrictions).
@@ -251,7 +254,7 @@ is FP32 or FP64.
 | Arithmetic | Every unary mode except `LOGICAL_NOT` and `GEN_INDEX`; every binary mode except `CMP_*` and `LOGICAL_*` (the backward modes are binary) | `in0`, `in1` (binary) and the output each any pointwise float storage type, in any combination. Or, for `RELU_FWD`, `ADD`, `SUB`, `MUL`, `MAX_OP` and `MIN_OP` only, all INT32 | Wide. FP16 or BFP16 only for every binary mode and for the unary modes `IDENTITY`, `ABS`, `NEG`, `RELU_FWD`, `SIGMOID_FWD`, `TANH_FWD`, `SWISH_FWD`, `EXP`, `RECIPROCAL`, `GELU_APPROX_TANH_FWD`, `ELU_FWD` and `SOFTPLUS_FWD`. INT32 data: wide only |
 | Comparison | `CMP_EQ`, `CMP_NEQ`, `CMP_GT`, `CMP_GE`, `CMP_LT`, `CMP_LE` | Two inputs of any pointwise float storage type, in any combination (FP32 with FP16, FP16 with BFP16, FP64 with FP32, ...), or two INT32 inputs, which compare exactly as integers. The output is BOOLEAN. An INT32 input beside a float one is declined | FP32, FP64, FP16 or BFP16 for float inputs; wide for INT32 inputs |
 | Logical | `LOGICAL_AND`, `LOGICAL_OR`, `LOGICAL_NOT` | BOOLEAN in and out | Not used, but the rule still requires one of FP32, FP64, FP16, BFP16 |
-| Index | `GEN_INDEX` | A pointwise float storage input (only its shape is read) and an INT32 output | Not used, but as for the logical modes |
+| Index | `GEN_INDEX` | An INT32 output. `IN_0` is never read and may be any pointwise float storage type or INT32 | Not used, but one of FP32, FP64, FP16, BFP16 or INT32 |
 | Select | `BINARY_SELECT` | `in0`, `in1` and the output one type (a pointwise float storage type, INT32 or BOOLEAN); BOOLEAN mask in `in2` | Not used, but as for the logical modes |
 
 Notes on the arithmetic class:
@@ -260,15 +263,17 @@ Notes on the arithmetic class:
   comparisons of integer inputs are exact. `ABS` and `NEG` are declined for INT32 because their result
   overflows `int32` for `INT32_MIN`, and every other mode has no integer meaning.
 - The unary modes `GELU_FWD`, `LOG`, `SQRT`, `RSQRT`, `SIN`, `TAN`, `ERF`, `CEIL` and `FLOOR` compute in FP32
-  or FP64 only. The limit comes from the GPU kernels, which only have FP16 and BFP16 overloads of `fabs`,
-  `exp` and `tanh`; the shared rule applies it to both references.
+  or FP64 only (`acceptsNarrowCompute` in `PointwiseRules.hpp`). The shared rule applies the limit to both
+  references: a node that names FP16 or BFP16 compute for one is declined under the `GRAPH` policy and runs in
+  FP32 under the default one.
 - FP8 operands load exactly and results are stored as the output's FP8 format with round-to-nearest-even,
   saturating.
 
-**Where the references differ.** Data types are not a difference: both executors call the same rule. The
-differences are builder-level mode and feature limits. The CPU reference implements every mode in the tables
-above and has no rank limit. The GPU reference lacks sixteen modes, addresses at most 5 dimensions and
-declines ragged tensors and runtime pass-by-value operands; see
+**Where the references differ.** Neither the modes nor the data types are a difference: both executors
+implement every mode in the tables above and call the same rule. The differences are builder-level feature
+limits. The CPU reference has no rank limit and runs scalar operands. The GPU reference addresses at most 5
+dimensions and declines a node with a pass-by-value operand (a baked or runtime scalar). Both decline ragged
+tensors. See
 [GPU Reference Implementation - Operation Support](../../../dnn-providers/integration-tests/docs/OperationSupport-GpuReferenceImpl.md#pointwise-modes).
 
 **Parameters.**
@@ -281,9 +286,21 @@ declines ragged tensors and runtime pass-by-value operands; see
 | `swish_beta` | `SWISH_FWD`, `SWISH_BWD` | 1 |
 | `elu_alpha` | `ELU_FWD`, `ELU_BWD` | 1 |
 | `softplus_beta` | `SOFTPLUS_FWD`, `SOFTPLUS_BWD` | 1 |
+| `axis_tensor_uid` (the axis) | `GEN_INDEX` | None: required, in `0..rank-1` |
 
-A parameter a mode does not use is ignored. The GPU reference ignores one too; it has no `SWISH_BWD`,
-`ELU_BWD` or `SOFTPLUS_BWD`, the only backward modes that use `swish_beta`, `elu_alpha` and `softplus_beta`.
+A parameter a mode does not use is ignored by both references: neither declines the node nor throws at
+execution. The frontend never sends one, so only a serialized graph or a caller of the backend API can carry one.
+
+**API parity with cuDNN.** The `GEN_INDEX` axis and the mode parameters follow cudnn-frontend v1.24.0
+(`include/cudnn_frontend/node/pointwise.h`, the mode-specific chain in `create_cudnn_operations`) and the cuDNN
+backend reference (`CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR` / `CUDNN_BACKEND_POINTWISE_DESCRIPTOR`):
+
+| Item | cuDNN | hipDNN |
+|------|-------|--------|
+| `GEN_INDEX` axis not set | cudnn-frontend v1.24.0 sends `get_axis().value_or(-1)` as `CUDNN_ATTR_POINTWISE_AXIS`. `CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR` documents `CUDNN_STATUS_BAD_PARAM` when an axis is outside the valid range `[0, input_dim_size - 1]` (`CUDNN_BACKEND_POINTWISE_DESCRIPTOR` sets the attribute's default to `-1`) | The frontend sends `-1` as well. The backend rejects it, and any axis outside `[0, out0_rank - 1]`, when `PointwiseOperationDescriptor` is finalized (`finalize()` / `fromNode()`) with `HIPDNN_STATUS_BAD_PARAM`, so building the operation graph (`Graph::build_operation_graph`) fails; the frontend's `validate()` does not check the axis |
+| `GEN_INDEX` axis range | `[0, input_dim_size - 1]` (`CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR`) | `[0, out0_rank - 1]` of `OUT_0` (a documented divergence; see [KNOWN_DIVERGENCES.md](KNOWN_DIVERGENCES.md)). `IN_0` is required by the API (supplies `OUT_0` shape when `OUT_0` dims are inferred) and is never read |
+| A parameter of another mode | cudnn-frontend v1.24.0 sets the parameters in a chain gated by the node's mode (ReLU, ELU, softplus, swish, `GEN_INDEX`), so another mode's parameter is never sent | The frontend gates the same way. Stray C-API attributes on `PointwiseOperationDescriptor` are not rejected at finalize, and the reference implementations ignore them |
+
 
 **Shapes and layouts.** Every tensor is addressed through its own strides, so channels-last (NHWC), mixed
 layouts across the operands and the output, and padded (non-packed) strides all work. Every input broadcasts
@@ -390,9 +407,11 @@ for the verification modes.
 A graph is covered only when every one of its nodes is in the set, so a fused graph such as Convolution
 Forward + Pointwise is outside it. Convolution Forward and Matmul are not in the CPU set on purpose: no
 golden-bearing bundle uses them, and the CPU lane has a cost gate only for SDPA. The GPU lane is the fast route
-for them. It covers Convolution Forward, and covers Convolution Forward + Pointwise once Pointwise joins its
-set, which `TestPointwiseReferenceParity` requires as soon as the GPU reference accepts every pointwise graph
-this one does.
+for them. Its set holds Convolution Forward, Pointwise and SDPA, so it covers Convolution Forward + Pointwise
+too. Pointwise is in it because the GPU reference implements every pointwise mode this one does, which
+`TestPointwiseReferenceParity` requires of the entry. A pointwise node the GPU reference still declines (an output
+of rank above 5, a pass-by-value operand) is a capability miss, as for any operation the GPU cannot run; see the
+[GPU document](../../../dnn-providers/integration-tests/docs/OperationSupport-GpuReferenceImpl.md#pointwise-modes).
 
 ## Legend
 
@@ -438,8 +457,8 @@ this one does.
   adds a rule test, `test_sdk/tests/utilities/reference_rules/Test<Op>Rules.cpp`, and a parity test,
   `dnn-providers/integration-tests/tests/TestGpu<Op>DataTypeParity.cpp`, which checks that both executors
   accept a node exactly when the rule does.
-- A mode or feature limit that is not a data-type question (a pointwise mode with no GPU kernel, a layout, a
-  required optional tensor) lives in the plan builder, not in the rule.
+- A mode or feature limit that is not a data-type question (a pointwise rank the GPU kernels cannot address, a
+  layout, a required optional tensor) lives in the plan builder, not in the rule.
 
 ## Related Documentation
 

@@ -201,8 +201,9 @@ private:
         return _params.in1Tensor.value();
     }
 
-    // Parameters a mode does not consume are ignored, as cuDNN does: only the arithmetic modes
-    // read them, and only when the node sets one.
+    // Parameters a mode does not consume are ignored; the frontend does not send them, as
+    // cudnn-frontend does not. Only the arithmetic modes read them, and only when the node sets
+    // one.
     void executeArithmetic(const std::unordered_map<int64_t, void*>& variantPack)
     {
         const bool binary = hipdnn_flatbuffers_sdk::utilities::isBinaryPointwiseMode(_params.mode);
@@ -396,12 +397,6 @@ public:
             return false;
         }
 
-        if(mode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX
-           && !nodeAttributes->axis_tensor_uid().has_value())
-        {
-            return false;
-        }
-
         // Check required tensors exist
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->in_0_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->out_0_tensor_uid());
@@ -434,7 +429,13 @@ public:
 
         if(mode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
         {
-            const auto axis = nodeAttributes->axis_tensor_uid().value();
+            if(!nodeAttributes->axis_tensor_uid().has_value())
+            {
+                return false;
+            }
+
+            // axis_tensor_uid was misnamed and cannot be renamed again due to breaking changes. It is the value of axis itself, not a tensor UID.
+            const int64_t axis = nodeAttributes->axis_tensor_uid().value();
             const auto* dims = tensorMap.at(nodeAttributes->out_0_tensor_uid())->dims();
             if(axis < 0 || dims == nullptr || static_cast<size_t>(axis) >= dims->size())
             {
@@ -500,6 +501,7 @@ public:
                             in1Tensor,
                             in2Tensor,
                             *out0Tensor,
+
                             nodeAttributes->relu_lower_clip(),
                             nodeAttributes->relu_upper_clip(),
                             nodeAttributes->relu_lower_clip_slope(),
