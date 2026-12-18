@@ -149,26 +149,66 @@ std::vector<NdWithParams<NormalizeParams>> normalize_grid() {
     return grid;
 }
 
+// Which axes the ROI leaves at full extent. The fold decision is per axis pair: axes 0,1 fold only
+// when axis 1 is full, axes 1,2 only when axis 2 is. This selects the folded or strided reduction.
+enum class RoiAxes {
+    All,        // every axis cropped: neither pair folds
+    InnerFull,  // innermost axis full: axes 1,2 fold, axes 0,1 do not
+    MidFull,    // middle axis full: axes 0,1 fold, axes 1,2 do not
+    OuterOnly,  // only the outermost axis cropped: both pairs fold, begin still applies
+};
+
+const char* roi_axes_name(RoiAxes variant) {
+    switch (variant) {
+        case RoiAxes::All:
+            return "_CropAll";
+        case RoiAxes::InnerFull:
+            return "_InnerFull";
+        case RoiAxes::MidFull:
+            return "_MidFull";
+        case RoiAxes::OuterOnly:
+            return "_OuterOnly";
+    }
+    return "";
+}
+
+bool axis_is_full(Rpp32u axis, Rpp32u nDim, RoiAxes variant) {
+    switch (variant) {
+        case RoiAxes::All:
+            return false;
+        case RoiAxes::InnerFull:
+            return axis == nDim - 1;
+        case RoiAxes::MidFull:
+            return axis == 1;
+        case RoiAxes::OuterOnly:
+            return axis >= 1;
+    }
+    return false;
+}
+
 struct NormalizeRoiParams {
     Rpp32u axisMask;
     RpptLayout layout;
     bool offset;  // ROI starts inside the tensor rather than at the origin
+    RoiAxes variant;
     std::string name() const {
         return "axis" + std::to_string(axisMask) +
                (layout == RpptLayout::NHWC ? "_NHWC" : "_NCHW") +
-               (offset ? "_OffsetRoi" : "_OriginRoi");
+               (offset ? "_OffsetRoi" : "_OriginRoi") + roi_axes_name(variant);
     }
 };
 
-// A ROI smaller than the tensor on every axis, so no reduced axes can be merged into one run.
-void partial_roi(const NdDims& dims, bool offset, std::vector<Rpp32u>& begin,
+// A ROI smaller than the tensor on the axes the variant crops. An axis left at full extent makes
+// its pair foldable and starts at 0, so begin + length stays in bounds.
+void partial_roi(const NdDims& dims, bool offset, RoiAxes variant, std::vector<Rpp32u>& begin,
                  std::vector<Rpp32u>& length) {
     const Rpp32u nDim = nd_rank(dims);
     begin.assign(nDim, 0);
     length.assign(nDim, 0);
     for (Rpp32u a = 0; a < nDim; ++a) {
-        begin[a] = offset ? 1 : 0;
-        length[a] = dims[a + 1] - 2;
+        const bool full = axis_is_full(a, nDim, variant);
+        begin[a] = (full || !offset) ? 0 : 1;
+        length[a] = full ? dims[a + 1] : dims[a + 1] - 2;
     }
 }
 
@@ -179,7 +219,7 @@ void run_normalize_partial_roi(const NdConfig& cfg, const NormalizeRoiParams& p)
     const NdDims dims = nd_extents(cfg);
     const Rpp32u nDim = nd_rank(dims);
     std::vector<Rpp32u> begin, length;
-    partial_roi(dims, p.offset, begin, length);
+    partial_roi(dims, p.offset, p.variant, begin, length);
     NdDims roiDims{dims[0]};
     roiDims.insert(roiDims.end(), length.begin(), length.end());
 
@@ -232,8 +272,9 @@ void run_normalize_partial_roi(const NdConfig& cfg, const NormalizeRoiParams& p)
                                    normalize_tolerance(DType::F32)));
 }
 
-// HOST F32 2D and 3D, every reduction mask. 2D ROIs start at the origin: the 2D path does not
-// apply the ROI begin.
+// HOST F32 2D and 3D. Every reduction mask runs with every axis cropped; the variants that leave an
+// axis at full extent run only for the masks that read the fold flags (2D: 3, 3D: 3, 6 and 7). 2D
+// ROIs start at the origin: the 2D path does not apply the ROI begin.
 std::vector<NdWithParams<NormalizeRoiParams>> normalize_partial_roi_grid() {
     std::vector<NdWithParams<NormalizeRoiParams>> grid;
     for (Rpp32u nDim : {2u, 3u})
@@ -241,10 +282,21 @@ std::vector<NdWithParams<NormalizeRoiParams>> normalize_partial_roi_grid() {
             const NdConfig cfg{RPP_HOST_BACKEND, DType::F32, DType::F32, nDim, shape};
             for (Rpp32u axisMask = 1; axisMask < (1u << nDim); ++axisMask)
                 for (RpptLayout layout : {RpptLayout::NCHW, RpptLayout::NHWC})
-                    for (bool offset : {false, true}) {
-                        if (nDim == 2 && (offset || layout == RpptLayout::NHWC)) continue;
-                        grid.push_back({cfg, NormalizeRoiParams{axisMask, layout, offset}});
-                    }
+                    for (bool offset : {false, true})
+                        for (RoiAxes variant : {RoiAxes::All, RoiAxes::InnerFull, RoiAxes::MidFull,
+                                                RoiAxes::OuterOnly}) {
+                            if (nDim == 2 && (offset || layout == RpptLayout::NHWC)) continue;
+                            if (variant != RoiAxes::All && axisMask != 3 && axisMask != 6 &&
+                                axisMask != 7)
+                                continue;
+                            // At rank 2 only axis 1 drives the fold, so MidFull and OuterOnly are
+                            // the same ROI as InnerFull.
+                            if (nDim == 2 &&
+                                (variant == RoiAxes::MidFull || variant == RoiAxes::OuterOnly))
+                                continue;
+                            grid.push_back(
+                                {cfg, NormalizeRoiParams{axisMask, layout, offset, variant}});
+                        }
         }
     return grid;
 }
