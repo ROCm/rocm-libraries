@@ -289,8 +289,8 @@ TEST(PersistentArgumentLayout, CustomDescriptorPacksDataParallelPayloadAndReject
     auto problem = persistentProblem();
     auto device = persistentDevice();
     auto launch = solution->resolvePersistentSettings(problem, device);
-    auto invocation = solution->generateCustomCall<true>(
-        problem, persistentInputs(), device, launch, resolvedGSU(*solution, problem, device));
+    auto invocation = solution->generateCustomCall(
+        problem, persistentInputs(), device, launch, resolvedGSU(*solution, problem, device), true);
     EXPECT_EQ(invocation.kernelName, "prebuilt_data_parallel_v1");
     EXPECT_EQ(invocation.numWorkGroups.x, 7u);
     ASSERT_EQ(invocation.args.size(), 8u);
@@ -453,8 +453,8 @@ TEST(PersistentArgumentLayout, DataParallelCustomDescriptorMatchesCompleteNormal
             problem, inputs, device, launch, resolvedGSU(*generated, problem, device));
         // DP keeps the launch-header count in X workgroups, not physical peers.
         EXPECT_EQ(value<uint32_t>(normal.args, "numWorkGroups"), launch.grid / cluster.y);
-        auto custom = handwritten->generateCustomCall<true>(
-            problem, inputs, device, launch, resolvedGSU(*handwritten, problem, device));
+        auto custom = handwritten->generateCustomCall(
+            problem, inputs, device, launch, resolvedGSU(*handwritten, problem, device), true);
         ASSERT_EQ(custom.args.size(), normal.args.size());
         EXPECT_EQ(bytes(custom.args, 0, custom.args.size()), bytes(normal.args, 0, normal.args.size()));
         auto dimensions = [](auto const& value) {

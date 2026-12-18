@@ -1285,8 +1285,8 @@ TEST(PersistentLaunchSummaryTest, ClusterDataParallelInvocationsUseWholeClusterR
         inputs.beta = 0.0f;
         auto generated = generatedSolution.generateSingleCall<true>(
             problem, inputs, device, launch, resolvedGSU(generatedSolution, problem, device));
-        auto custom = handwritten->generateCustomCall<true>(
-            problem, inputs, device, launch, resolvedGSU(*handwritten, problem, device));
+        auto custom = handwritten->generateCustomCall(
+            problem, inputs, device, launch, resolvedGSU(*handwritten, problem, device), true);
         for(auto const* invocation : {&generated, &custom})
         {
             EXPECT_EQ(invocation->numWorkGroups.x, clusters * cluster.x);

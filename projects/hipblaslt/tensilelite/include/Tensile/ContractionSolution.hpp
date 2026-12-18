@@ -909,12 +909,12 @@ namespace TensileLite
                                                       KA&                         h_args,
                                                       uint32_t                    gsu) const;
 
-        template <bool T_Debug>
         KernelInvocation generateCustomCall(Problem const&                  problem,
                                             ContractionInputs const&        inputs,
                                             Hardware const&                 hardware,
                                             PersistentLaunchSettings const& launch,
-                                            GSUSettings const&              gsuSettings) const;
+                                            GSUSettings const&              gsuSettings,
+                                            bool                            debug) const;
 
         // Temporary: the proven per-feature argument-packing path, restored from
         // develop and used for all Tensile-generated kernels while the generic

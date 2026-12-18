@@ -2836,18 +2836,18 @@ namespace TensileLite
         return packCustomCall(request, attributes, state);
     }
 
-    template <bool T_Debug>
     KernelInvocation ContractionSolution::generateCustomCall(Problem const&                  problem,
                                                              ContractionInputs const&        inputs,
                                                              Hardware const&                 hardware,
                                                              PersistentLaunchSettings const& launch,
-                                                             GSUSettings const&              gsuSettings) const
+                                                             GSUSettings const&              gsuSettings,
+                                                             bool                            debug) const
     {
         validatePersistentLoopArgsVersion();
         if(usesStreamKSpatialCluster())
             throw std::runtime_error("StreamK scheduling ABI 2 requires generated argument packing");
 
-        return buildCustomInvocation({problem, inputs, hardware, launch, gsuSettings, T_Debug});
+        return buildCustomInvocation({problem, inputs, hardware, launch, gsuSettings, debug});
     }
 
     KernelInvocation
@@ -5417,10 +5417,7 @@ namespace TensileLite
         // arguments stay byte-identical to develop.
         if(isHandwrittenCustomKernel())
         {
-            if(debug)
-                rv.push_back(generateCustomCall<true>(problem, inputs, hardware, launch, gsuSettings));
-            else
-                rv.push_back(generateCustomCall<false>(problem, inputs, hardware, launch, gsuSettings));
+            rv.push_back(generateCustomCall(problem, inputs, hardware, launch, gsuSettings, debug));
         }
         else
         {
