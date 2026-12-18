@@ -13,6 +13,11 @@
 3. Latency: process A times library load + context creation, the first compile (one-time init,
    L3), then every job cold (first time in the process) and warm (again, same process, no cache).
 
+Fails, besides a difference: a job whose compile fails for any reason but a decline (JITKC_STATUS_UNSUPPORTED,
+the generator's jitkc.require: jitkcCheck has already passed), even when it fails the same way in every
+process; a descriptor jitkcCheck accepts on none of the targets at its default knobs, or whose default-knob
+jobs all decline; no job compiled; and files left in the alternate working directory, HOME or TMPDIR.
+
 <build-or-prefix> is a jitkc build directory or an install prefix. Any kernel tree can run it;
 tests/robust/determinism.py runs it on jitkc's own test kernels and adds the key checks.
 """
@@ -29,6 +34,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+UNSUPPORTED = 3  # JITKC_STATUS_UNSUPPORTED: a decline, never a failure
 
 
 def descriptors(roots):
@@ -172,6 +178,20 @@ def run(build, paths, targets, nvar, first=None, tag="jitkc-det-"):
         "%d jobs (%d descriptors x targets %s x default + up to %d variants)"
         % (len(jobs), len(paths), ",".join(targets), nvar)
     )
+    bad = 0
+    # a descriptor with no default-knob job: jitkcCheck declines it on every target (a constraint or
+    # target-fact regression would otherwise drop it from the run without a word)
+    accepted = {path for label, path, knobs, t in jobs if knobs == "{}"}
+    for path in paths:
+        if path not in accepted:
+            bad += 1
+            print(
+                "  FAIL %s: jitkcCheck accepts its default knobs on none of %s"
+                % (path, ",".join(targets))
+            )
+    if not jobs:
+        print("A5 determinism: no jobs: FAIL")
+        return bad + 1, api, ctx, tmp
 
     env = dict(os.environ)
     alt_cwd = tempfile.mkdtemp(prefix="jitkc-det-cwd-")
@@ -196,8 +216,22 @@ def run(build, paths, targets, nvar, first=None, tag="jitkc-det-"):
     # Process D: a fourth process (the code generator keeps no disk cache of its own; jitkc's
     # own cache is off in these jobs), so every compile is cold.
     r4 = run_child(build, jf, os.path.join(tmp, "d.json"), home, env, False)
-    bad = 0
     compiled = sum(1 for r in r1["results"].values() if r["status"] == 0)
+    declined = sum(1 for r in r1["results"].values() if r["status"] == UNSUPPORTED)
+    for label, path, knobs, t in jobs:
+        r = r1["results"][label]
+        if r["status"] not in (0, UNSUPPORTED, -1):
+            bad += 1
+            print("  FAILED %s: status %s: %s" % (label, r["status"], r.get("diag")))
+    for path in paths:
+        mine = [
+            r1["results"][label]
+            for label, p, knobs, t in jobs
+            if p == path and knobs == "{}"
+        ]
+        if mine and all(r["status"] == UNSUPPORTED for r in mine):
+            bad += 1
+            print("  FAIL %s: every default-knob job declines" % path)
     for label in r1["results"]:
         x, y, z, w = (
             r1["results"][label],
@@ -208,23 +242,29 @@ def run(build, paths, targets, nvar, first=None, tag="jitkc-det-"):
         if not (x == y == z == w) or x["status"] == -1:
             bad += 1
             print("  DIFFERS %s\n    A %s\n    B %s\n    C %s" % (label, x, y, z))
-    stray = [f for f in os.listdir(alt_cwd)]
+    if compiled == 0:
+        bad += 1
+        print("  FAIL: no job compiled")
     print(
-        "A5 determinism: %d jobs (%d compiled, %d refused by design) identical across 2 processes + 1 process with "
-        "another cwd/env/job order + 1 more process: %s"
+        "A5 determinism: %d jobs (%d compiled, %d declined by the generator, %d failed) identical across 2 "
+        "processes + 1 process with another cwd/env/job order + 1 more process: %s"
         % (
             len(jobs),
             compiled,
-            len(jobs) - compiled,
+            declined,
+            len(jobs) - compiled - declined,
             "PASS" if not bad else "FAIL (%d)" % bad,
         )
     )
+    stray = [f for f in os.listdir(alt_cwd)]
+    bad += bool(stray)
     print(
-        "A8 no temp files: files left in the alternate cwd/HOME/TMPDIR: %s"
-        % (stray or "none")
+        "A8 no temp files: files left in the alternate cwd/HOME/TMPDIR: %s%s"
+        % (stray or "none", ": FAIL" if stray else "")
     )
-    for t, r in (("A", r1), ("D", r4)):
-        latency(t, r, targets)
+    if compiled:
+        for t, r in (("A", r1), ("D", r4)):
+            latency(t, r, targets)
     json.dump(
         {"a": r1, "b": r2, "c": r3, "d": r4},
         open(os.path.join(tmp, "all.json"), "w", newline="\n"),
