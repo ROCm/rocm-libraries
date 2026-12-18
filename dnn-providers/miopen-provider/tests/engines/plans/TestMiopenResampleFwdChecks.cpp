@@ -1313,6 +1313,41 @@ TEST(TestMiopenResampleFwdChecks, AcceptsElementSizeAlignment)
     }
 }
 
+// MIOpen pools channels-last tensors by transposing X and Y around its channels-first kernels, and
+// the transposes access the caller's buffers with up to 16-byte vector loads (a 4x4 element pack).
+// Element-size and 8-byte alignment are therefore not enough for that layout, even though they are
+// for the scalar channels-first kernels.
+TEST(TestMiopenResampleFwdChecks, ChannelsLastRequiresSixteenByteAlignment)
+{
+    for(const auto dataType : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
+    {
+        auto spec = specWith(dataType);
+        spec.makeChannelsLast();
+        const auto elementSize = dataType == DataType::FLOAT ? 4 : 2;
+
+        SCOPED_TRACE(hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(dataType));
+        // Element size and 8 bytes are enough for the channels-first kernels, not for the
+        // transpose.
+        for(const int64_t alignment : {elementSize, 8})
+        {
+            SCOPED_TRACE("alignment " + std::to_string(alignment));
+            const auto fbb = withAlignment(
+                createResampleFwdGraph(spec), ResampleFwdGraphSpec::X_UID, alignment);
+            expectDeclined(fbb,
+                           "Tensor uid " + std::to_string(ResampleFwdGraphSpec::X_UID)
+                               + " byte alignment " + std::to_string(alignment));
+        }
+        expectAlignmentsAccepted(spec, {16, 32});
+    }
+}
+
+// The same graph channels-first keeps the element-size floor: the layout, not the dtype, decides.
+TEST(TestMiopenResampleFwdChecks, ChannelsFirstKeepsElementSizeAlignment)
+{
+    expectAlignmentsAccepted(specWith(DataType::FLOAT), {4, 8});
+    expectAlignmentsAccepted(specWith(DataType::HALF), {2});
+}
+
 TEST(TestMiopenResampleFwdChecks, DeclinesAlignmentBelowElementSize)
 {
     expectAlignmentsDeclined(specWith(DataType::FLOAT), {2, 1});

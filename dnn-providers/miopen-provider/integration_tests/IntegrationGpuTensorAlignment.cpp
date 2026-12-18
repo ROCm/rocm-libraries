@@ -107,8 +107,42 @@ ConvFwdGraph makeConvFwdGraph(int64_t alignment)
 
 } // namespace
 
-// Tensors that start 4 bytes past a 16-byte boundary must be served: the provider reports plugin
-// API 1.3.0 and MiopenConvPlanBuilder accepts a 4-byte alignment for fp32.
+// MIOpen pools channels-last tensors by transposing them to channels-first, and those transposes
+// access the caller's buffers with vector loads of up to 16 bytes. A channels-last graph at
+// element-size alignment therefore must not reach a plan even though the channels-first path serves
+// the same alignment.
+TEST_F(IntegrationGpuTensorAlignmentFp32, ChannelsLastPoolingAtElementSizeIsDeclined)
+{
+    Graph graph;
+    graph.set_name("IntegrationGpuTensorAlignmentChannelsLast")
+        .set_compute_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_io_data_type(DataType::FLOAT);
+
+    const std::vector<int64_t> xDims = {2, 4, 8, 8};
+    const std::vector<int64_t> xStrides = generateStrides(xDims, strideOrderNhwc(xDims.size()));
+    const auto x = std::make_shared<TensorAttributes>(
+        makeTensorAttributes("x", DataType::FLOAT, xDims, xStrides));
+    x->set_alignment(4);
+
+    ResampleFwdAttributes poolAttrs;
+    poolAttrs.set_resample_mode(ResampleMode::MAXPOOL)
+        .set_padding_mode(PaddingMode::NEG_INF_PAD)
+        .set_window({3, 3})
+        .set_stride({2, 2})
+        .set_pre_padding({0, 0})
+        .set_post_padding({0, 0});
+    const auto y = graph.resample_fwd(x, poolAttrs);
+    y->set_output(true).set_data_type(DataType::FLOAT).set_alignment(4);
+
+    ASSERT_EQ(graph.validate().code, ErrorCode::OK);
+    ASSERT_EQ(graph.build_operation_graph(_handle).code, ErrorCode::OK);
+    std::vector<int64_t> engineIds;
+    EXPECT_EQ(graph.get_ranked_engine_ids(engineIds).code, ErrorCode::GRAPH_NOT_SUPPORTED);
+    EXPECT_TRUE(engineIds.empty());
+    EXPECT_EQ(graph.build(_handle).code, ErrorCode::GRAPH_NOT_SUPPORTED);
+}
+
 TEST_F(IntegrationGpuTensorAlignmentFp32, ConvFwdOffsetFourMatchesCpuReference)
 {
     constexpr size_t OFFSET_BYTES = 4;

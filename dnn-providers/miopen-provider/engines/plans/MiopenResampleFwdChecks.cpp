@@ -45,6 +45,26 @@ enum class Layout
     CHANNELS_LAST, // NHWC / NDHWC
 };
 
+// Minimum device-pointer alignment of X and Y for the layout `resolve` selected.
+//
+// Channels-first kernels read single elements, so the element size is the whole requirement and
+// the shared validator's "element size" floor (1) expresses it.
+//
+// Channels-last tensors are pooled by transposing them to NCHW and back (TransposedPoolingFwd2d/Nd,
+// the only channels-last path MIOpen has), and those transposes read and write the caller's buffers
+// directly with packed vector accesses. MIOpen picks the transpose kernel per dtype, size and device
+// from lists in src/hip/batched_transpose_sol.cpp; the widest pack in every list that can serve 2 or
+// 4 byte data is 4x4 elements, i.e. 16 bytes: the generic fp16 kernel 64x64_pack_4x4_ediv_4x4 and
+// 64x64_pack_4x4_ediv_2x2 (both in the default half list) and the gfx1250 fitted kernels. A caller
+// pointer that satisfies only the element size can therefore fault inside the transpose. 16 bytes is
+// the floor that holds for every kernel any device can select, without duplicating MIOpen's
+// per-architecture kernel choice here; the gfx942 half shortlist uses 2-byte accesses only, but a
+// per-device floor cannot be decided in this handle-free applicability check.
+int64_t minimumDevicePointerAlignment(Layout layout)
+{
+    return layout == Layout::CHANNELS_LAST ? 16 : 1;
+}
+
 struct TensorInfo
 {
     const TensorAttributes* attr;
@@ -500,7 +520,8 @@ ResampleFwdConfig resolve(const IGraph& opGraph)
     }
 
     tensor_applicability::validateNoRaggedTensors(opGraph.getTensorMap());
-    tensor_applicability::validateTensorAlignments(opGraph.getTensorMap(), 1);
+    tensor_applicability::validateTensorAlignments(opGraph.getTensorMap(),
+                                                   minimumDevicePointerAlignment(layout));
 
     return config;
 }

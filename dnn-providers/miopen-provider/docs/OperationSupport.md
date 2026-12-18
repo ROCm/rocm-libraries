@@ -169,7 +169,7 @@ The following table lists all operations currently supported in hipDNN:
 > [!NOTE]
 > **Tensor Byte Alignment and Ragged Tensors:** Ragged tensors (`ragged_offset_tensor_uid`) are not supported by any operation and are declined by every plan builder. Non-virtual, non-pass-by-value device tensors must declare a positive byte alignment that is a multiple of the operation's minimum alignment:
 > - **Convolution (Forward, Dgrad, Wgrad) and Fused Convolution Forward + (Bias) + Activation:** 4 bytes (multiples of 4).
-> - **Standalone Reduction** (4 bytes for FP32, 2 bytes for FP16) and **Standalone Resample Forward (Pooling)** (4 bytes for FP32 or INT32 index, 2 bytes for FP16/BFP16, 1 byte for INT8 index): the tensor's element size in bytes.
+> - **Standalone Reduction** (4 bytes for FP32, 2 bytes for FP16) and **Standalone Resample Forward (Pooling)** (4 bytes for FP32 or INT32 index, 2 bytes for FP16/BFP16, 1 byte for INT8 index): the tensor's element size in bytes. Channels-last (NHWC/NDHWC) pooling instead requires 16 bytes, because MIOpen serves that layout by transposing X and Y to channels-first with vector accesses on the caller's buffers.
 > - **Batchnorm (all variants), Standalone Activation, Standalone Unary Elementwise, and Standalone Binary Elementwise:** 16 bytes (multiples of 16).
 >
 > Virtual intermediate tensors and pass-by-value scalar tensors are exempt from device-pointer alignment checks.
