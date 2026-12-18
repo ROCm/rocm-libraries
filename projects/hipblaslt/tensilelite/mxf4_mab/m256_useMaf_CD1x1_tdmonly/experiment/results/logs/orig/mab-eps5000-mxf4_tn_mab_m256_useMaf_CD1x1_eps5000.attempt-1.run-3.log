@@ -1,0 +1,37 @@
+OpenMP: KMP_VERSION_MAJOR=5, blocktime=0, max_threads=256, KMP_BLOCKTIME=<unset>
+loading config file /home/briannwu/st-bench/benchmark-results/20261217-cd1x1-tdmonly/ini/orig_noval.ini
+
+srand seed is set to 1797483614
+
+Loading /home/briannwu/rocm-libraries/projects/hipblaslt/tensilelite/mxf4_mab/m256_useMaf_CD1x1_eps5000/1_BenchmarkProblems/Cijk_Alik_Bljk_F4F8S_MXAE8B32_MXBE8B32_BH_UserArgs_00_00/00_Final/caches/ec3755479d31/source/library/gfx1250/TensileLibrary_gfx1250.co
+Tensor name a init mode TrigSin
+Tensor name b init mode TrigCos
+Tensor name c init mode Random
+Tensor name d init mode Two
+Tensor name e init mode Zero
+Tensor name bias init mode Random
+Tensor name scaleA init mode Two
+Tensor name scaleB init mode Two
+Tensor name scaleC init mode Two
+Tensor name scaleD init mode Two
+Tensor name scaleAlphaVec init mode Random
+Tensor name metadata init mode Zero
+Tensor name Synchronizer init mode Zero
+Tensor name  init mode Zero
+Tensor name compressed init mode Zero
+Tensor name mx-a init mode Random
+Tensor name mx-b init mode Random
+Tensor name  init mode Zero
+Tensor name  init mode Zero
+Tensor name  init mode Zero
+constant name alpha init mode One
+constant name beta init mode Zero
+constant name activation-alpha init mode Free
+constant name activation-beta init mode Free
+MX data generator: off, A/B use init-a/init-b as non-MX inputs, MX scales use init-mx-a/init-mx-b
+Log level: Debug
+run,problem-progress,solution-progress,operation,problem-sizes,bias-type,factor-dim,activation-type,solution,validation,time-us,gflops,gbps-bandwidth,empty,total-gran,tiles-per-cu,num-cus,tile0-gran,tile1-gran,cu-gran,wave-gran,mem-read-bytes,mem-write-bytes,temp-edge,clock-sys,clock-soc,clock-mem,fan-rpm,hardware-samples,enqueue-time
+0,0/0,0/0,Contraction_l_Alik_Bljk_Cijk_Dijk,"(256,65536,1,65536)",None,,None,Cijk_Alik_Bljk_F4F8S_MXAE8B32_MXBE8B32_BH_UserArgs_MT256x256x512_MI32x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM2_AFEM2_ASEM32_BL1_BS1_CAIDMn2_CD1_1_CLR0_CLS0_CADS0_DTLA0_DTLB0_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI1_GRPM1_GRVWA2_GRVWB2_GSU1_GSUAMB_GSUC0_GSUWGMRR0_GLS1_HPLR1_ISA1250_ICIW1_IU1_IA2_K1_LDSSI1_LDSTI0_LBSPPA2048_LBSPPB1024_LBSPPMXSA256_LBSPPMXSB0_LBSPPM0_LPA32_LPB32_LPMXSA16_LPMXSB0_LPMn1_LRVWn1_LWPMn1_MIAV1_MIWT8_4_MXLITDM_MXSFIMS_MO64_MGRIPM1_NTn1_NTA0_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS16_NLCA1_NLCB1_ONLL1_PAP0_PGL2_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA4_SS1_SU0_SUM0_SUS0_SPO0_SRVW0_SSO0_SVW8_SNLL1_SIP1_SGRO0_TDMI3_TDMIM1_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSN_TLDS1_TLDSMn1_ULSGRO0_USL1_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGRO0_USI0_VSn1_VWA8_VWB4_WSGRA0_WSGRB0_WS32_WG64_2_1_WGM1_WGMXCC1_WGMXCCGn1,NO_CHECK,228.447,9.62598e+06,10100.3,,1,1,256,1,1,1,1,2164260864,16777216,,,,,,,2026-12-17 05:01:15.917661
+########################## 
+TIMING:flush_timing_buffer:0.00146
+++++++++++++++++++++++++
