@@ -254,7 +254,7 @@ is FP32 or FP64.
 | Arithmetic | Every unary mode except `LOGICAL_NOT` and `GEN_INDEX`; every binary mode except `CMP_*` and `LOGICAL_*` (the backward modes are binary) | `in0`, `in1` (binary) and the output each any pointwise float storage type, in any combination. Or, for `RELU_FWD`, `ADD`, `SUB`, `MUL`, `MAX_OP` and `MIN_OP` only, all INT32 | Wide. FP16 or BFP16 only for every binary mode and for the unary modes `IDENTITY`, `ABS`, `NEG`, `RELU_FWD`, `SIGMOID_FWD`, `TANH_FWD`, `SWISH_FWD`, `EXP`, `RECIPROCAL`, `GELU_APPROX_TANH_FWD`, `ELU_FWD` and `SOFTPLUS_FWD`. INT32 data: wide only |
 | Comparison | `CMP_EQ`, `CMP_NEQ`, `CMP_GT`, `CMP_GE`, `CMP_LT`, `CMP_LE` | Two inputs of any pointwise float storage type, in any combination (FP32 with FP16, FP16 with BFP16, FP64 with FP32, ...), or two INT32 inputs, which compare exactly as integers. The output is BOOLEAN. An INT32 input beside a float one is declined | FP32, FP64, FP16 or BFP16 for float inputs; wide for INT32 inputs |
 | Logical | `LOGICAL_AND`, `LOGICAL_OR`, `LOGICAL_NOT` | BOOLEAN in and out | Not used, but the rule still requires one of FP32, FP64, FP16, BFP16 |
-| Index | `GEN_INDEX` | An INT32 output. The input is never read; it may be a pointwise float storage type, INT32 or UNSET (the frontend's placeholder input has no data type) | Not used, but one of FP32, FP64, FP16, BFP16 or INT32 |
+| Index | `GEN_INDEX` | An INT32 output. `IN_0` is never read and may be any pointwise float storage type or INT32 | Not used, but one of FP32, FP64, FP16, BFP16 or INT32 |
 | Select | `BINARY_SELECT` | `in0`, `in1` and the output one type (a pointwise float storage type, INT32 or BOOLEAN); BOOLEAN mask in `in2` | Not used, but as for the logical modes |
 
 Notes on the arithmetic class:
@@ -293,13 +293,14 @@ execution. The frontend never sends one, so only a serialized graph or a caller 
 
 **API parity with cuDNN.** The `GEN_INDEX` axis and the mode parameters follow cudnn-frontend v1.24.0
 (`include/cudnn_frontend/node/pointwise.h`, the mode-specific chain in `create_cudnn_operations`) and the cuDNN
-backend reference (`CUDNN_BACKEND_POINTWISE_DESCRIPTOR`):
+backend reference (`CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR` / `CUDNN_BACKEND_POINTWISE_DESCRIPTOR`):
 
 | Item | cuDNN | hipDNN |
 |------|-------|--------|
-| `GEN_INDEX` axis not set | cudnn-frontend sends `get_axis().value_or(-1)` as `CUDNN_ATTR_POINTWISE_AXIS`. The backend reference gives the attribute the default `-1` and the valid range `[0, input_dim_size-1]`, and lists no finalize status other than success. What cuDNN does with `-1` is therefore not documented, although `-1` is outside the range | The frontend sends `-1` as well. The backend rejects it, and any axis outside `[0, rank-1]`, when the pointwise operation is finalized (`HIPDNN_STATUS_BAD_PARAM`), so building the operation graph (`Graph::build_operation_graph`) fails; the frontend's `validate()` does not check the axis |
-| `GEN_INDEX` axis range | `[0, input_dim_size-1]` | `[0, rank-1]` of the output tensor: a hipDNN `GEN_INDEX` node reads no input (the frontend adds a placeholder input of dims `[1]` when none is passed) |
-| A parameter of another mode | cudnn-frontend sets the parameters in a chain gated by the node's mode (ReLU, ELU, softplus, swish, `GEN_INDEX`), so another mode's parameter is never sent. The backend reference does not say what a stray one would do: the frontend source is the only evidence | The frontend gates the same way. A stray parameter that reaches a reference through the backend API or a serialized graph is ignored |
+| `GEN_INDEX` axis not set | cudnn-frontend v1.24.0 sends `get_axis().value_or(-1)` as `CUDNN_ATTR_POINTWISE_AXIS`. `CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR` documents `CUDNN_STATUS_BAD_PARAM` when an axis is outside the valid range `[0, input_dim_size - 1]` (`CUDNN_BACKEND_POINTWISE_DESCRIPTOR` sets the attribute's default to `-1`) | The frontend sends `-1` as well. The backend rejects it, and any axis outside `[0, out0_rank - 1]`, when `PointwiseOperationDescriptor` is finalized (`finalize()` / `fromNode()`) with `HIPDNN_STATUS_BAD_PARAM`, so building the operation graph (`Graph::build_operation_graph`) fails; the frontend's `validate()` does not check the axis |
+| `GEN_INDEX` axis range | `[0, input_dim_size - 1]` (`CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR`) | `[0, out0_rank - 1]` of `OUT_0` (a documented divergence; see [KNOWN_DIVERGENCES.md](KNOWN_DIVERGENCES.md)). `IN_0` is required by the API (supplies `OUT_0` shape when `OUT_0` dims are inferred) and is never read |
+| A parameter of another mode | cudnn-frontend v1.24.0 sets the parameters in a chain gated by the node's mode (ReLU, ELU, softplus, swish, `GEN_INDEX`), so another mode's parameter is never sent | The frontend gates the same way. Stray C-API attributes on `PointwiseOperationDescriptor` are not rejected at finalize, and the reference implementations ignore them |
+
 
 **Shapes and layouts.** Every tensor is addressed through its own strides, so channels-last (NHWC), mixed
 layouts across the operands and the output, and padded (non-packed) strides all work. Every input broadcasts

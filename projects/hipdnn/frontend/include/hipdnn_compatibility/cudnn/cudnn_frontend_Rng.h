@@ -59,7 +59,7 @@ public:
         return ss.str();
     }
 
-    RngDesc_v8(RngDesc_v8&& from) noexcept = default;
+    RngDesc_v8(RngDesc_v8&& from) = default;
     RngDesc_v8& operator=(RngDesc_v8&&) = default;
 
     ~RngDesc_v8() = default;

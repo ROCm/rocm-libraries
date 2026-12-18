@@ -155,7 +155,7 @@ public:
         return getDimCount();
     }
 
-    Tensor_v8(Tensor_v8&& from) noexcept = default;
+    Tensor_v8(Tensor_v8&& from) = default;
     Tensor_v8& operator=(Tensor_v8&&) = default;
 
     ~Tensor_v8() = default;

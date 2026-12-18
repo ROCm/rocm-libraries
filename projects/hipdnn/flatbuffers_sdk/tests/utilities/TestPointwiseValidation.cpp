@@ -30,8 +30,9 @@ TEST(TestPointwiseValidation, UnaryModesClassifiedCorrectly)
     EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::SOFTPLUS_FWD));
     EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::IDENTITY));
     EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::LOGICAL_NOT));
+    EXPECT_TRUE(isUnaryPointwiseMode(PointwiseMode::GEN_INDEX));
 
-    // Test that binary, ternary and gen index operations are NOT unary
+    // Test that binary and ternary operations are NOT unary
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::ADD));
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::SUB));
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::MUL));
@@ -41,7 +42,6 @@ TEST(TestPointwiseValidation, UnaryModesClassifiedCorrectly)
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::LOGICAL_AND));
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::GELU_BWD));
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::BINARY_SELECT));
-    EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::GEN_INDEX));
 }
 
 TEST(TestPointwiseValidation, BinaryModesClassifiedCorrectly)
@@ -71,7 +71,7 @@ TEST(TestPointwiseValidation, BinaryModesClassifiedCorrectly)
     EXPECT_TRUE(isBinaryPointwiseMode(PointwiseMode::ELU_BWD));
     EXPECT_TRUE(isBinaryPointwiseMode(PointwiseMode::SOFTPLUS_BWD));
 
-    // Test that unary, ternary and gen index operations are NOT binary
+    // Test that unary and ternary operations are NOT binary
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::RELU_FWD));
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::SIGMOID_FWD));
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::TANH_FWD));
@@ -79,7 +79,6 @@ TEST(TestPointwiseValidation, BinaryModesClassifiedCorrectly)
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::LOGICAL_NOT));
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::GEN_INDEX));
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::BINARY_SELECT));
-    EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::GEN_INDEX));
 }
 
 TEST(TestPointwiseValidation, TernaryModesClassifiedCorrectly)
@@ -87,25 +86,12 @@ TEST(TestPointwiseValidation, TernaryModesClassifiedCorrectly)
     // Test known ternary operations
     EXPECT_TRUE(isTernaryPointwiseMode(PointwiseMode::BINARY_SELECT));
 
-    // Test that unary, binary and gen index operations are NOT ternary
+    // Test that unary and binary operations are NOT ternary
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::RELU_FWD));
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::ADD));
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::CMP_EQ));
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::LOGICAL_NOT));
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::GEN_INDEX));
-}
-
-TEST(TestPointwiseValidation, GenIndexModesClassifiedCorrectly)
-{
-    // Test known gen index operations
-    EXPECT_TRUE(isGenIndexPointwiseMode(PointwiseMode::GEN_INDEX));
-
-    // Test that unary, binary and ternary operations are NOT gen index
-    EXPECT_FALSE(isGenIndexPointwiseMode(PointwiseMode::RELU_FWD));
-    EXPECT_FALSE(isGenIndexPointwiseMode(PointwiseMode::ADD));
-    EXPECT_FALSE(isGenIndexPointwiseMode(PointwiseMode::CMP_EQ));
-    EXPECT_FALSE(isGenIndexPointwiseMode(PointwiseMode::LOGICAL_NOT));
-    EXPECT_FALSE(isGenIndexPointwiseMode(PointwiseMode::BINARY_SELECT));
 }
 
 TEST(TestPointwiseValidation, MutualExclusivityOfCategories)
@@ -119,13 +105,11 @@ TEST(TestPointwiseValidation, MutualExclusivityOfCategories)
         const bool isUnary = isUnaryPointwiseMode(mode);
         const bool isBinary = isBinaryPointwiseMode(mode);
         const bool isTernary = isTernaryPointwiseMode(mode);
-        const bool isGenIndex = isGenIndexPointwiseMode(mode);
 
         // Count how many categories this mode belongs to
-        const int categoryCount
-            = (isUnary ? 1 : 0) + (isBinary ? 1 : 0) + (isTernary ? 1 : 0) + (isGenIndex ? 1 : 0);
+        const int categoryCount = (isUnary ? 1 : 0) + (isBinary ? 1 : 0) + (isTernary ? 1 : 0);
 
-        // Each mode should belong to exactly one category
+        // Each mode should belong to at most one category
         EXPECT_LE(categoryCount, 1)
             << "Mode " << static_cast<int>(mode) << " belongs to multiple categories";
     }
@@ -182,23 +166,6 @@ TEST(TestPointwiseValidation, ImplementedTernaryModesAreSubset)
     }
 }
 
-TEST(TestPointwiseValidation, ImplementedGenIndexModesAreSubset)
-{
-    // All implemented gen index modes must be classified as gen index
-    for(int i = static_cast<int>(PointwiseMode::UNSET); i <= static_cast<int>(PointwiseMode::MAX);
-        ++i)
-    {
-        const auto mode = static_cast<PointwiseMode>(i);
-
-        if(isImplementedGenIndexPointwiseMode(mode))
-        {
-            EXPECT_TRUE(isGenIndexPointwiseMode(mode))
-                << "Implemented gen index mode " << static_cast<int>(mode)
-                << " should be classified as gen index";
-        }
-    }
-}
-
 TEST(TestPointwiseValidation, KnownImplementedUnaryOperations)
 {
     // Define which unary operations are currently implemented
@@ -214,7 +181,7 @@ TEST(TestPointwiseValidation, KnownImplementedUnaryOperations)
            PointwiseMode::TAN,         PointwiseMode::ERF,
            PointwiseMode::CEIL,        PointwiseMode::FLOOR,
            PointwiseMode::ELU_FWD,     PointwiseMode::SOFTPLUS_FWD,
-           PointwiseMode::LOGICAL_NOT};
+           PointwiseMode::LOGICAL_NOT, PointwiseMode::GEN_INDEX};
 
     // Check all unary modes
     for(size_t i = 0; i < POINTWISE_MODE_COUNT; ++i)
@@ -278,17 +245,6 @@ TEST(TestPointwiseValidation, KnownImplementedTernaryOperations)
     }
 }
 
-TEST(TestPointwiseValidation, KnownImplementedGenIndexOperations)
-{
-    for(size_t i = 0; i < POINTWISE_MODE_COUNT; ++i)
-    {
-        const auto mode = static_cast<PointwiseMode>(i);
-        const bool isExpectedImplemented = mode == PointwiseMode::GEN_INDEX;
-        EXPECT_EQ(isImplementedGenIndexPointwiseMode(mode), isExpectedImplemented)
-            << "Mode " << static_cast<int>(mode) << " implementation status mismatch";
-    }
-}
-
 TEST(TestPointwiseValidation, BitsetConsistencyUnary)
 {
     // Verify bitset-based helpers match individual function results
@@ -296,16 +252,12 @@ TEST(TestPointwiseValidation, BitsetConsistencyUnary)
         ++i)
     {
         const auto mode = static_cast<PointwiseMode>(i);
+        const auto pos = toBitPosition(mode);
 
-        const bool isUnaryFromFunction = isUnaryPointwiseMode(mode);
-        const bool isImplementedFromFunction = isImplementedUnaryPointwiseMode(mode);
-
-        // If implemented, must be classified as unary
-        if(isImplementedFromFunction)
-        {
-            EXPECT_TRUE(isUnaryFromFunction) << "Mode " << static_cast<int>(mode)
-                                             << " is implemented but not classified as unary";
-        }
+        EXPECT_EQ(isUnaryPointwiseMode(mode), getUnaryModesBitset().test(pos))
+            << "Mode " << static_cast<int>(mode);
+        EXPECT_EQ(isImplementedUnaryPointwiseMode(mode), getImplementedUnaryModesBitset().test(pos))
+            << "Mode " << static_cast<int>(mode);
     }
 }
 
@@ -316,16 +268,13 @@ TEST(TestPointwiseValidation, BitsetConsistencyBinary)
         ++i)
     {
         const auto mode = static_cast<PointwiseMode>(i);
+        const auto pos = toBitPosition(mode);
 
-        const bool isBinaryFromFunction = isBinaryPointwiseMode(mode);
-        const bool isImplementedFromFunction = isImplementedBinaryPointwiseMode(mode);
-
-        // If implemented, must be classified as binary
-        if(isImplementedFromFunction)
-        {
-            EXPECT_TRUE(isBinaryFromFunction) << "Mode " << static_cast<int>(mode)
-                                              << " is implemented but not classified as binary";
-        }
+        EXPECT_EQ(isBinaryPointwiseMode(mode), getBinaryModesBitset().test(pos))
+            << "Mode " << static_cast<int>(mode);
+        EXPECT_EQ(isImplementedBinaryPointwiseMode(mode),
+                  getImplementedBinaryModesBitset().test(pos))
+            << "Mode " << static_cast<int>(mode);
     }
 }
 
@@ -336,37 +285,13 @@ TEST(TestPointwiseValidation, BitsetConsistencyTernary)
         ++i)
     {
         const auto mode = static_cast<PointwiseMode>(i);
+        const auto pos = toBitPosition(mode);
 
-        const bool isTernaryFromFunction = isTernaryPointwiseMode(mode);
-        const bool isImplementedFromFunction = isImplementedTernaryPointwiseMode(mode);
-
-        // If implemented, must be classified as binary
-        if(isImplementedFromFunction)
-        {
-            EXPECT_TRUE(isTernaryFromFunction) << "Mode " << static_cast<int>(mode)
-                                               << " is implemented but not classified as ternary";
-        }
-    }
-}
-
-TEST(TestPointwiseValidation, BitsetConsistencyGenIndex)
-{
-    // Verify bitset-based helpers match individual function results
-    for(int i = static_cast<int>(PointwiseMode::UNSET); i <= static_cast<int>(PointwiseMode::MAX);
-        ++i)
-    {
-        const auto mode = static_cast<PointwiseMode>(i);
-
-        const bool isGenIndexFromFunction = isGenIndexPointwiseMode(mode);
-        const bool isImplementedFromFunction = isImplementedGenIndexPointwiseMode(mode);
-
-        // If implemented, must be classified as binary
-        if(isImplementedFromFunction)
-        {
-            EXPECT_TRUE(isGenIndexFromFunction)
-                << "Mode " << static_cast<int>(mode)
-                << " is implemented but not classified as gen index";
-        }
+        EXPECT_EQ(isTernaryPointwiseMode(mode), getTernaryModesBitset().test(pos))
+            << "Mode " << static_cast<int>(mode);
+        EXPECT_EQ(isImplementedTernaryPointwiseMode(mode),
+                  getImplementedTernaryModesBitset().test(pos))
+            << "Mode " << static_cast<int>(mode);
     }
 }
 
@@ -376,17 +301,16 @@ TEST(TestPointwiseValidation, AllModesAccountedFor)
     EXPECT_FALSE(isUnaryPointwiseMode(PointwiseMode::UNSET));
     EXPECT_FALSE(isBinaryPointwiseMode(PointwiseMode::UNSET));
     EXPECT_FALSE(isTernaryPointwiseMode(PointwiseMode::UNSET));
-    EXPECT_FALSE(isGenIndexPointwiseMode(PointwiseMode::UNSET));
 
-    // All other modes MUST be classified as unary, binary, ternary, or gen index
+    // All other modes MUST be classified as unary, binary, or ternary
     for(size_t i = 1; i < POINTWISE_MODE_COUNT; ++i) // Start from 1 to skip UNSET
     {
         const auto mode = static_cast<PointwiseMode>(i);
 
         const bool isClassified = isUnaryPointwiseMode(mode) || isBinaryPointwiseMode(mode)
-                                  || isTernaryPointwiseMode(mode) || isGenIndexPointwiseMode(mode);
+                                  || isTernaryPointwiseMode(mode);
 
         EXPECT_TRUE(isClassified) << "Mode " << static_cast<int>(mode)
-                                  << " must be classified as unary, binary, ternary, or gen index";
+                                  << " must be classified as unary, binary, or ternary";
     }
 }

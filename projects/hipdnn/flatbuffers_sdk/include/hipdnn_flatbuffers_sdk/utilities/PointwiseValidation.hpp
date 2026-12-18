@@ -49,6 +49,7 @@ inline const PointwiseModeBitset& getImplementedUnaryModesBitset()
         bitset.set(toBitPosition(data_objects::PointwiseMode::ELU_FWD));
         bitset.set(toBitPosition(data_objects::PointwiseMode::SOFTPLUS_FWD));
         bitset.set(toBitPosition(data_objects::PointwiseMode::LOGICAL_NOT));
+        bitset.set(toBitPosition(data_objects::PointwiseMode::GEN_INDEX));
         return bitset;
     }();
     return s_implementedUnaryModes;
@@ -99,17 +100,6 @@ inline const PointwiseModeBitset& getImplementedTernaryModesBitset()
     return s_implementedTernaryModes;
 }
 
-// Get operations that have implemented functors for gen index operations
-inline const PointwiseModeBitset& getImplementedGenIndexModesBitset()
-{
-    static const PointwiseModeBitset s_implementedGenIndexModes = []() {
-        PointwiseModeBitset bitset;
-        bitset.set(toBitPosition(data_objects::PointwiseMode::GEN_INDEX));
-        return bitset;
-    }();
-    return s_implementedGenIndexModes;
-}
-
 // Get all unary operations (for frontend compatibility)
 inline const PointwiseModeBitset& getUnaryModesBitset()
 {
@@ -123,6 +113,7 @@ inline const PointwiseModeBitset& getUnaryModesBitset()
         bitset.set(toBitPosition(data_objects::PointwiseMode::FLOOR));
         bitset.set(toBitPosition(data_objects::PointwiseMode::GELU_APPROX_TANH_FWD));
         bitset.set(toBitPosition(data_objects::PointwiseMode::GELU_FWD));
+        bitset.set(toBitPosition(data_objects::PointwiseMode::GEN_INDEX));
         bitset.set(toBitPosition(data_objects::PointwiseMode::IDENTITY));
         bitset.set(toBitPosition(data_objects::PointwiseMode::LOG));
         bitset.set(toBitPosition(data_objects::PointwiseMode::LOGICAL_NOT));
@@ -186,17 +177,6 @@ inline const PointwiseModeBitset& getTernaryModesBitset()
     return s_ternaryModes;
 }
 
-// Get all gen index operations (for frontend compatibility)
-inline const PointwiseModeBitset& getGenIndexModesBitset()
-{
-    static const PointwiseModeBitset s_genIndexModes = []() {
-        PointwiseModeBitset bitset;
-        bitset.set(toBitPosition(data_objects::PointwiseMode::GEN_INDEX));
-        return bitset;
-    }();
-    return s_genIndexModes;
-}
-
 inline bool isUnaryPointwiseMode(data_objects::PointwiseMode mode)
 {
     const auto position = toBitPosition(mode);
@@ -213,12 +193,6 @@ inline bool isTernaryPointwiseMode(data_objects::PointwiseMode mode)
 {
     const auto position = toBitPosition(mode);
     return position < POINTWISE_MODE_COUNT && getTernaryModesBitset().test(position);
-}
-
-inline bool isGenIndexPointwiseMode(data_objects::PointwiseMode mode)
-{
-    const auto position = toBitPosition(mode);
-    return position < POINTWISE_MODE_COUNT && getGenIndexModesBitset().test(position);
 }
 
 // Check if operations have implemented functors (for ReferencePointwiseBase usage)
@@ -238,12 +212,6 @@ inline bool isImplementedTernaryPointwiseMode(data_objects::PointwiseMode mode)
 {
     const auto position = toBitPosition(mode);
     return position < POINTWISE_MODE_COUNT && getImplementedTernaryModesBitset().test(position);
-}
-
-inline bool isImplementedGenIndexPointwiseMode(data_objects::PointwiseMode mode)
-{
-    const auto position = toBitPosition(mode);
-    return position < POINTWISE_MODE_COUNT && getImplementedGenIndexModesBitset().test(position);
 }
 
 } // namespace hipdnn_flatbuffers_sdk::utilities

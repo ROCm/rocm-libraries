@@ -50,8 +50,8 @@ public:
         return ss.str();
     }
 
-    VariantPack_v8(VariantPack_v8&& from) noexcept = default;
-    VariantPack_v8& operator=(VariantPack_v8&& from) noexcept = default;
+    VariantPack_v8(VariantPack_v8&& from) = default;
+    VariantPack_v8& operator=(VariantPack_v8&& from) = default;
 
     ~VariantPack_v8() = default;
 

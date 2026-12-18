@@ -71,11 +71,6 @@ std::vector<PointwiseMode> getTernaryPointwiseModes()
 {
     return getPointwiseModesByChecker(isTernaryPointwiseMode);
 }
-
-std::vector<PointwiseMode> getGenIndexPointwiseModes()
-{
-    return getPointwiseModesByChecker(isGenIndexPointwiseMode);
-}
 }
 }
 
@@ -379,8 +374,7 @@ PointwiseNode makeNodeWithModeOperands(PointwiseMode mode)
     {
         attributes.set_axis(0);
     }
-    const size_t inputCount
-        = static_cast<size_t>(std::max<int>(PointwiseNode::modeInputCount(mode), 1));
+    const size_t inputCount = std::max<size_t>(PointwiseNode::modeInputCount(mode), 1);
     for(size_t slot = 0; slot < inputCount; ++slot)
     {
         const auto input = std::make_shared<TensorAttributes>();
@@ -433,109 +427,48 @@ TEST(TestPointwiseNode, PreValidateRejectsModesWithoutBackendMapping)
     }
 }
 
-// Parameterized test for gen index operations
-class TestPointwiseNodeGenIndexOps : public ::testing::TestWithParam<PointwiseMode>
+TEST(TestPointwiseNode, ZeroInputsError)
 {
-protected:
-    void SetUp() override
+    PointwiseAttributes attributes;
+    attributes.set_output_0(std::make_shared<TensorAttributes>());
+    attributes.set_mode(PointwiseMode::RELU_FWD);
+
+    const GraphAttributes graphAttributes;
+    const PointwiseNode node(std::move(attributes), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
+}
+
+TEST(TestPointwiseNode, GenIndexFailsPreValidationWithZeroOrNullInput)
+{
     {
-        _mode = GetParam();
+        PointwiseAttributes attributes;
+        attributes.set_output_0(std::make_shared<TensorAttributes>());
+        attributes.set_mode(PointwiseMode::GEN_INDEX);
+        attributes.set_axis(0);
+
+        const GraphAttributes graphAttributes;
+        const PointwiseNode node(std::move(attributes), graphAttributes);
+
+        const auto error = node.pre_validate_node();
+        EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
     }
 
-    PointwiseMode _mode;
-};
+    {
+        PointwiseAttributes attributes;
+        attributes.inputs[PointwiseAttributes::InputNames::IN_0] = nullptr;
+        attributes.set_output_0(std::make_shared<TensorAttributes>());
+        attributes.set_mode(PointwiseMode::GEN_INDEX);
+        attributes.set_axis(0);
 
-TEST_P(TestPointwiseNodeGenIndexOps, ValidWithZeroInputs)
-{
-    PointwiseAttributes attributes;
-    attributes.set_output_0(std::make_shared<TensorAttributes>());
-    attributes.set_mode(_mode);
-    attributes.set_axis(1);
+        const GraphAttributes graphAttributes;
+        const PointwiseNode node(std::move(attributes), graphAttributes);
 
-    const auto outputTensor = attributes.get_output_0();
-    outputTensor->set_uid(1).set_name("OutputTensor").set_dim({2, 3, 4});
-
-    const GraphAttributes graphAttributes;
-    const PointwiseNode node(std::move(attributes), graphAttributes);
-
-    const auto error = node.pre_validate_node();
-    EXPECT_EQ(error.code, ErrorCode::OK)
-        << "Gen index operation " << static_cast<int>(_mode) << " should be valid with zero inputs";
+        const auto error = node.pre_validate_node();
+        EXPECT_EQ(error.code, ErrorCode::ATTRIBUTE_NOT_SET);
+    }
 }
-
-TEST_P(TestPointwiseNodeGenIndexOps, ValidWithoutAxis)
-{
-    PointwiseAttributes attributes;
-    attributes.set_output_0(std::make_shared<TensorAttributes>());
-    attributes.set_mode(_mode);
-
-    const auto outputTensor = attributes.get_output_0();
-    outputTensor->set_uid(1).set_name("OutputTensor").set_dim({2, 3, 4});
-
-    const GraphAttributes graphAttributes;
-    const PointwiseNode node(std::move(attributes), graphAttributes);
-
-    // As in cudnn-frontend, the axis is left to the backend, which rejects an unset one
-    const auto error = node.pre_validate_node();
-    EXPECT_EQ(error.code, ErrorCode::OK)
-        << "Gen index operation " << static_cast<int>(_mode) << " should be valid without an axis";
-}
-
-TEST_P(TestPointwiseNodeGenIndexOps, ValidWithSurplusFirstInput)
-{
-    PointwiseAttributes attributes;
-    attributes.set_input_0(std::make_shared<TensorAttributes>());
-    attributes.set_output_0(std::make_shared<TensorAttributes>());
-    attributes.set_mode(_mode);
-    attributes.set_axis(0);
-
-    const GraphAttributes graphAttributes;
-    const PointwiseNode node(std::move(attributes), graphAttributes);
-
-    const auto error = node.pre_validate_node();
-    EXPECT_EQ(error.code, ErrorCode::OK) << "Gen index operation " << static_cast<int>(_mode)
-                                         << " should accept a surplus first input";
-}
-
-TEST_P(TestPointwiseNodeGenIndexOps, ValidWithSurplusFirstAndSecondInput)
-{
-    PointwiseAttributes attributes;
-    attributes.set_input_0(std::make_shared<TensorAttributes>());
-    attributes.set_input_1(std::make_shared<TensorAttributes>());
-    attributes.set_output_0(std::make_shared<TensorAttributes>());
-    attributes.set_mode(_mode);
-    attributes.set_axis(0);
-
-    const GraphAttributes graphAttributes;
-    const PointwiseNode node(std::move(attributes), graphAttributes);
-
-    const auto error = node.pre_validate_node();
-    EXPECT_EQ(error.code, ErrorCode::OK) << "Gen index operation " << static_cast<int>(_mode)
-                                         << " should accept a surplus first and second input";
-}
-
-TEST_P(TestPointwiseNodeGenIndexOps, ValidWithSurplusFirstSecondAndThirdInputs)
-{
-    PointwiseAttributes attributes;
-    attributes.set_input_0(std::make_shared<TensorAttributes>());
-    attributes.set_input_1(std::make_shared<TensorAttributes>());
-    attributes.set_input_2(std::make_shared<TensorAttributes>());
-    attributes.set_output_0(std::make_shared<TensorAttributes>());
-    attributes.set_mode(_mode);
-    attributes.set_axis(0);
-
-    const GraphAttributes graphAttributes;
-    const PointwiseNode node(std::move(attributes), graphAttributes);
-
-    const auto error = node.pre_validate_node();
-    EXPECT_EQ(error.code, ErrorCode::OK) << "Gen index operation " << static_cast<int>(_mode)
-                                         << " should accept surplus first, second and third inputs";
-}
-
-// Instantiate test suite with all gen index operations from Types.hpp
-INSTANTIATE_TEST_SUITE_P(,
-                         TestPointwiseNodeGenIndexOps,
-                         ::testing::ValuesIn(getGenIndexPointwiseModes()));
 
 TEST(TestPointwiseNode, MoreThanThreeInputsError)
 {

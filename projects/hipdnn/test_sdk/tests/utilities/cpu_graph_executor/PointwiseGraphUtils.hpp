@@ -35,7 +35,8 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
                              std::optional<float> reluLowerClipSlope = std::nullopt,
                              std::optional<float> swishBeta = std::nullopt,
                              std::optional<float> eluAlpha = std::nullopt,
-                             std::optional<float> softplusBeta = std::nullopt)
+                             std::optional<float> softplusBeta = std::nullopt,
+                             std::optional<int64_t> axis = std::nullopt)
 {
     const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name("PointwiseUnaryTest");
@@ -86,6 +87,10 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
     if(softplusBeta.has_value())
     {
         pointwiseAttrs.set_softplus_beta(softplusBeta.value());
+    }
+    if(axis.has_value())
+    {
+        pointwiseAttrs.set_axis(axis.value());
     }
 
     const auto outputTensorAttr = graph->pointwise(inputTensorAttr, pointwiseAttrs);
@@ -366,6 +371,17 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
 
     int64_t uid = 1;
 
+    const auto inputStrides
+        = hipdnn_data_sdk::utilities::generateStrides(outputDims, layout.strideOrder);
+    auto inputAttr = hipdnn_frontend::graph::makeTensorAttributes(
+        "Input",
+        hipdnn_test_sdk::utilities::sdkToFrontendDataType(computeDataType),
+        outputDims,
+        inputStrides);
+    inputAttr.set_uid(uid++);
+    const auto inputTensorAttr
+        = std::make_shared<hipdnn_frontend::graph::TensorAttributes>(std::move(inputAttr));
+
     hipdnn_frontend::graph::PointwiseAttributes pointwiseAttrs;
     pointwiseAttrs.set_name("PointwiseGenIndex");
     pointwiseAttrs.set_mode(operation);
@@ -374,7 +390,7 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
         pointwiseAttrs.set_axis(axis.value());
     }
 
-    const auto outputTensorAttr = graph->pointwise(pointwiseAttrs);
+    const auto outputTensorAttr = graph->pointwise(inputTensorAttr, pointwiseAttrs);
 
     if(!outputTensorAttr->has_uid())
     {

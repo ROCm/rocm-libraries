@@ -91,7 +91,7 @@ public:
         return ss.str();
     }
 
-    ResampleDesc_v8(ResampleDesc_v8&& from) noexcept = default;
+    ResampleDesc_v8(ResampleDesc_v8&& from) = default;
     ResampleDesc_v8& operator=(ResampleDesc_v8&&) = default;
 
     ~ResampleDesc_v8() = default;

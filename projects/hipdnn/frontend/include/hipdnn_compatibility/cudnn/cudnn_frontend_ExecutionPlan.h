@@ -48,8 +48,8 @@ class ExecutionPlan_v8 : public BackendDescriptor
 public:
     friend class ExecutionPlanBuilder_v8;
 
-    ExecutionPlan_v8(ExecutionPlan_v8&& from) noexcept = default;
-    ExecutionPlan_v8& operator=(ExecutionPlan_v8&&) noexcept = default;
+    ExecutionPlan_v8(ExecutionPlan_v8&& from) = default;
+    ExecutionPlan_v8& operator=(ExecutionPlan_v8&&) = default;
 
     ~ExecutionPlan_v8() = default;
 

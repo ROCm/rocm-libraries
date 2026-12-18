@@ -4,10 +4,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <memory>
-#include <optional>
-#include <string>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
@@ -348,6 +345,10 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AxisAttributePreservedInRoundTrip
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
+    const auto in0 = std::make_shared<TensorAttributes>();
+    in0->set_uid(K_PW_TENSOR_IN0_UID).set_name("IN0").set_data_type(DataType::FLOAT);
+    in0->set_dim(toVec(K_PW_TENSOR_DIMS)).set_stride(toVec(K_PW_TENSOR_STRIDES));
+
     constexpr int64_t K_AXIS = 2;
 
     PointwiseAttributes pwAttrs;
@@ -355,12 +356,8 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AxisAttributePreservedInRoundTrip
     pwAttrs.set_mode(PointwiseMode::GEN_INDEX);
     pwAttrs.set_axis(K_AXIS);
 
-    const auto out0 = graph->pointwise(pwAttrs);
-    out0->set_uid(K_PW_TENSOR_OUT0_UID)
-        .set_dim(toVec(K_PW_TENSOR_DIMS))
-        .set_stride(toVec(K_PW_TENSOR_STRIDES))
-        .set_output(true)
-        .set_name("OUT0");
+    const auto out0 = graph->pointwise(in0, pwAttrs);
+    out0->set_uid(K_PW_TENSOR_OUT0_UID).set_output(true).set_name("OUT0");
 
     auto graphT = lowerAndDeserialize(*graph, _handle);
 
@@ -372,42 +369,6 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AxisAttributePreservedInRoundTrip
 
     ASSERT_TRUE(pwNode->axis_tensor_uid.has_value());
     EXPECT_EQ(pwNode->axis_tensor_uid.value(), K_AXIS);
-}
-
-// The backend rejects a GEN_INDEX axis that is unset (sent as -1) or outside 0 to rank - 1
-TEST_F(IntegrationPointwiseDescriptorLowering, GenIndexAxisMustBeWithinOutputRank)
-{
-    constexpr auto K_RANK = static_cast<int64_t>(K_PW_TENSOR_DIMS.size());
-    using OptionalAxis = std::optional<int64_t>;
-    const std::vector<std::pair<OptionalAxis, bool>> cases
-        = {{0, true}, {K_RANK - 1, true}, {OptionalAxis{}, false}, {-1, false}, {K_RANK, false}};
-
-    for(const auto& [axis, valid] : cases)
-    {
-        SCOPED_TRACE(axis ? "axis " + std::to_string(*axis) : "unset axis");
-        const auto graph = std::make_shared<TestableGraphLowering>();
-        graph->set_name("TestGenIndexAxisRangeGraph")
-            .set_io_data_type(DataType::FLOAT)
-            .set_intermediate_data_type(DataType::FLOAT)
-            .set_compute_data_type(DataType::FLOAT);
-
-        PointwiseAttributes pwAttrs;
-        pwAttrs.set_mode(PointwiseMode::GEN_INDEX);
-        if(axis)
-        {
-            pwAttrs.set_axis(*axis);
-        }
-
-        const auto out0 = graph->pointwise(pwAttrs);
-        out0->set_uid(K_PW_TENSOR_OUT0_UID)
-            .set_dim(toVec(K_PW_TENSOR_DIMS))
-            .set_stride(toVec(K_PW_TENSOR_STRIDES))
-            .set_output(true)
-            .set_name("OUT0");
-
-        ASSERT_TRUE(graph->validate().is_good());
-        EXPECT_EQ(graph->build_operation_graph_via_descriptors(_handle).is_good(), valid);
-    }
 }
 
 } // namespace

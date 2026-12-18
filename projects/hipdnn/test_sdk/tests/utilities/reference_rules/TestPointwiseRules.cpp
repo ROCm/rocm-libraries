@@ -40,9 +40,11 @@ const std::vector<DataType>& floatStorage()
 
 const std::vector<DataType>& genIndexStorage()
 {
-    static std::vector<DataType> s_types = floatStorage();
-    s_types.push_back(DataType::INT32);
-    s_types.push_back(NONE);
+    static const std::vector<DataType> s_types = []() {
+        auto types = floatStorage();
+        types.push_back(DataType::INT32);
+        return types;
+    }();
     return s_types;
 }
 
@@ -55,8 +57,11 @@ const std::vector<DataType>& allComputeTypes()
 
 const std::vector<DataType>& genIndexComputeTypes()
 {
-    static std::vector<DataType> s_types = allComputeTypes();
-    s_types.push_back(DataType::INT32);
+    static const std::vector<DataType> s_types = []() {
+        auto types = allComputeTypes();
+        types.push_back(DataType::INT32);
+        return types;
+    }();
     return s_types;
 }
 
@@ -356,12 +361,12 @@ TEST(TestPointwiseRules, EveryModeHasAClass)
     {
         if(mode == PointwiseMode::UNSET)
         {
-            EXPECT_EQ(pointwiseArity(mode), -1);
+            EXPECT_EQ(pointwiseArity(mode), 0);
             EXPECT_EQ(pointwiseModeClass(mode), PointwiseModeClass::UNSUPPORTED);
             EXPECT_TRUE(acceptedTuples(mode).empty());
             continue;
         }
-        EXPECT_NE(pointwiseArity(mode), -1) << EnumNamePointwiseMode(mode);
+        EXPECT_NE(pointwiseArity(mode), 0) << EnumNamePointwiseMode(mode);
         EXPECT_NE(pointwiseModeClass(mode), PointwiseModeClass::UNSUPPORTED)
             << EnumNamePointwiseMode(mode);
     }
@@ -372,7 +377,7 @@ TEST(TestPointwiseRules, EveryModeHasAClass)
     EXPECT_EQ(pointwiseModeClass(PointwiseMode::BINARY_SELECT), PointwiseModeClass::SELECT);
     EXPECT_EQ(pointwiseModeClass(PointwiseMode::ADD), PointwiseModeClass::ARITHMETIC);
     EXPECT_EQ(pointwiseModeClass(PointwiseMode::RELU_FWD), PointwiseModeClass::ARITHMETIC);
-    EXPECT_EQ(pointwiseArity(PointwiseMode::GEN_INDEX), 0);
+    EXPECT_EQ(pointwiseArity(PointwiseMode::GEN_INDEX), 1);
     EXPECT_EQ(pointwiseArity(PointwiseMode::ABS), 1);
     EXPECT_EQ(pointwiseArity(PointwiseMode::ADD), 2);
     EXPECT_EQ(pointwiseArity(PointwiseMode::BINARY_SELECT), 3);

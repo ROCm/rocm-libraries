@@ -56,7 +56,7 @@ public:
         return ss.str();
     }
 
-    ReductionDesc_v8(ReductionDesc_v8&& from) noexcept = default;
+    ReductionDesc_v8(ReductionDesc_v8&& from) = default;
     ReductionDesc_v8& operator=(ReductionDesc_v8&& from) = default;
 
     ~ReductionDesc_v8() = default;

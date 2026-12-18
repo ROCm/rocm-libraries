@@ -86,10 +86,9 @@ typedef ConvolutionMode ConvolutionMode_t; ///< @brief Type alias for Convolutio
  * @brief Specifies the type of element-wise (pointwise) operation
  *
  * Pointwise operations are applied element-by-element to tensors.
- * They can be unary (1 input), binary (2 inputs), ternary (3 inputs), or gen index (no input).
+ * They can be unary (1 input), binary (2 inputs), or ternary (3 inputs).
  *
- * @see isUnaryPointwiseMode(), isBinaryPointwiseMode(), isTernaryPointwiseMode(),
- *      isGenIndexPointwiseMode()
+ * @see isUnaryPointwiseMode(), isBinaryPointwiseMode(), isTernaryPointwiseMode()
  */
 enum class PointwiseMode
 {
@@ -117,7 +116,7 @@ enum class PointwiseMode
     IDENTITY = 21, ///< Identity: y = x
     GELU_APPROX_TANH_BWD = 22, ///< GELU (tanh approximation) backward
     GELU_APPROX_TANH_FWD = 23, ///< GELU (tanh approximation) forward
-    GEN_INDEX = 24, ///< Index of each element along an axis (no input is read; INT32 output)
+    GEN_INDEX = 24, ///< Generate index tensor along an axis (IN_0 is not read; INT32 output)
     BINARY_SELECT = 25, ///< Ternary select based on condition
     EXP = 26, ///< Exponential: e^x
     LOG = 27, ///< Natural logarithm
@@ -1676,6 +1675,7 @@ inline bool isUnaryPointwiseMode(PointwiseMode mode)
     case PointwiseMode::FLOOR:
     case PointwiseMode::GELU_APPROX_TANH_FWD:
     case PointwiseMode::GELU_FWD:
+    case PointwiseMode::GEN_INDEX:
     case PointwiseMode::IDENTITY:
     case PointwiseMode::LOG:
     case PointwiseMode::LOGICAL_NOT:
@@ -1745,16 +1745,6 @@ inline bool isBinaryPointwiseMode(PointwiseMode mode)
 inline bool isTernaryPointwiseMode(PointwiseMode mode)
 {
     return mode == PointwiseMode::BINARY_SELECT;
-}
-
-/**
- * @brief Check if a pointwise mode is a gen index operation (0 inputs)
- * @param mode The pointwise mode to check
- * @return true if the mode is gen index, false otherwise
- */
-inline bool isGenIndexPointwiseMode(PointwiseMode mode)
-{
-    return mode == PointwiseMode::GEN_INDEX;
 }
 
 /**

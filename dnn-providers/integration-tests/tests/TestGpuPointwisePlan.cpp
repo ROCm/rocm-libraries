@@ -220,11 +220,8 @@ TEST(TestGpuPointwisePlanBuilder, IsNotApplicableWithAMissingTensor)
         const auto* nodeAttributes = graph.getNode(0).attributes_as_PointwiseAttributes();
         ASSERT_NE(nodeAttributes, nullptr);
 
-        std::vector<int64_t> uids = {nodeAttributes->out_0_tensor_uid()};
-        if(!hipdnn_flatbuffers_sdk::utilities::isGenIndexPointwiseMode(nodeAttributes->operation()))
-        {
-            uids.push_back(nodeAttributes->in_0_tensor_uid());
-        }
+        std::vector<int64_t> uids
+            = {nodeAttributes->in_0_tensor_uid(), nodeAttributes->out_0_tensor_uid()};
         if(nodeAttributes->in_1_tensor_uid().has_value())
         {
             uids.push_back(nodeAttributes->in_1_tensor_uid().value());
@@ -361,7 +358,7 @@ TEST(TestGpuPointwisePlanBuilder, GenIndexRequiresAnAxis)
 
     // A GEN_INDEX graph without an axis_tensor_uid (i.e. the axis; the parameter is misnamed and
     // not actually a tensor UID) must be inapplicable
-    spec.axis = std::nullopt;
+    spec.axisTensorUid = std::nullopt;
     EXPECT_FALSE(isApplicable(patient, createPointwiseGraph(spec)));
 }
 

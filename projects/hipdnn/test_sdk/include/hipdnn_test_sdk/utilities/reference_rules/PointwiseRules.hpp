@@ -48,14 +48,10 @@ inline PointwiseDataTypes pointwiseDataTypes(const hipdnn_flatbuffers_sdk::data_
             node.compute_data_type()};
 }
 
-/// How many tensor inputs a mode takes (0 gen index, 1 unary, 2 binary, 3 ternary), -1 for a mode no reference
+/// How many tensor inputs a mode takes (1 unary, 2 binary, 3 ternary), 0 for a mode no reference
 /// implements.
 inline int pointwiseArity(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
 {
-    if(hipdnn_flatbuffers_sdk::utilities::isImplementedGenIndexPointwiseMode(mode))
-    {
-        return 0;
-    }
     if(hipdnn_flatbuffers_sdk::utilities::isImplementedUnaryPointwiseMode(mode))
     {
         return 1;
@@ -68,7 +64,7 @@ inline int pointwiseArity(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mo
     {
         return 3;
     }
-    return -1;
+    return 0;
 }
 
 /// The modes group by how their data types relate, which is what a rule and a reference plan
@@ -111,8 +107,8 @@ inline PointwiseModeClass
     case PointwiseMode::BINARY_SELECT:
         return PointwiseModeClass::SELECT;
     default:
-        return pointwiseArity(mode) > 0 ? PointwiseModeClass::ARITHMETIC
-                                        : PointwiseModeClass::UNSUPPORTED;
+        return pointwiseArity(mode) != 0 ? PointwiseModeClass::ARITHMETIC
+                                         : PointwiseModeClass::UNSUPPORTED;
     }
 }
 
@@ -173,9 +169,8 @@ inline bool acceptsNarrowCompute(hipdnn_flatbuffers_sdk::data_objects::Pointwise
 ///    compute stands in); the output is BOOLEAN.
 ///  - LOGICAL: BOOLEAN in, BOOLEAN out. The values are not converted, but the node still needs
 ///    one of the four reference compute types.
-///  - GEN_INDEX: an INT32 output and an input that is floating-point, INT32 or UNSET (the
-///    frontend's placeholder has no data type; it is not read), with a reference compute type or
-///    INT32 (not used by the computation).
+///  - GEN_INDEX: an INT32 output and an input that is floating-point or INT32 (only its shape is
+///    read), with a reference compute type or INT32 (not used by the computation).
 ///  - SELECT: in0, in1 and out one type (floating-point storage, INT32 or BOOLEAN), a BOOLEAN
 ///    mask, with one of the four reference compute types (not used by the computation).
 ///
@@ -219,10 +214,10 @@ inline bool acceptsPointwise(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode
                && (mode == PointwiseMode::LOGICAL_NOT || types.in1 == DataType::BOOLEAN)
                && types.out == DataType::BOOLEAN && isReferenceComputeType(types.compute);
     case PointwiseModeClass::GEN_INDEX:
-        return (isPointwiseFloatStorageType(types.in0) || types.in0 == DataType::INT32
-                || types.in0 == DataType::UNSET)
+        return (isPointwiseFloatStorageType(types.in0) || types.in0 == DataType::INT32)
                && types.out == DataType::INT32
                && (isReferenceComputeType(types.compute) || types.compute == DataType::INT32);
+
     case PointwiseModeClass::SELECT:
         return (isPointwiseFloatStorageType(types.out) || types.out == DataType::INT32
                 || types.out == DataType::BOOLEAN)

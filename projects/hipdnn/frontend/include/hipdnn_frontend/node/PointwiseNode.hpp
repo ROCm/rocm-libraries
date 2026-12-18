@@ -68,8 +68,7 @@ public:
         HIPDNN_CHECK_ERROR(attributes.fill_from_context(graph_attributes));
 
         // Every set input, including any the mode does not use, takes part in shape inference.
-        const size_t usedInputCount
-            = static_cast<size_t>(std::max<int>(modeInputCount(attributes.get_mode()), 0));
+        const size_t usedInputCount = std::max<size_t>(modeInputCount(attributes.get_mode()), 1);
         std::vector<std::shared_ptr<TensorAttributes>> inputs;
         for(size_t slot = 0; slot < K_MAX_INPUT_COUNT; ++slot)
         {
@@ -89,7 +88,7 @@ public:
             }
         }
 
-        if(out->get_dim().empty() && !attributes.inputs.empty())
+        if(out->get_dim().empty())
         {
             std::vector<std::vector<int64_t>> inputShapes;
             inputShapes.reserve(inputs.size());
@@ -136,15 +135,14 @@ public:
         std::unordered_map<int64_t, detail::ScopedHipdnnBackendDescriptor>& tensorDescs,
         std::vector<detail::ScopedHipdnnBackendDescriptor>& operations) const override
     {
-        const int usedInputCount = modeInputCount(attributes.get_mode());
-        if(static_cast<int>(attributes.inputs.size()) <= usedInputCount)
+        const size_t usedInputCount = modeInputCount(attributes.get_mode());
+        if(attributes.inputs.size() <= usedInputCount)
         {
             return detail::createPointwiseOperation(attributes, tensorDescs, operations);
         }
 
         // Inputs beyond the mode's operand count are not part of the operation.
         auto usedAttributes = attributes;
-        // GEN_INDEX does not use IN_0, but it is still needed as it was registered as required in the FlatBuffers file and cannot be changed without breaking changes.
         if(usedInputCount < 2)
         {
             usedAttributes.inputs.erase(PointwiseAttributes::InputNames::IN_1);
@@ -167,8 +165,8 @@ public:
     }
 
     // Number of inputs the mode reads: IN_0 for unary, IN_0 and IN_1 for binary, all three for
-    // ternary, none for gen index. Returns -1 for a mode in none of these classes.
-    static int modeInputCount(PointwiseMode mode)
+    // ternary. Returns 0 for a mode in none of these classes.
+    static size_t modeInputCount(PointwiseMode mode)
     {
         if(isTernaryPointwiseMode(mode))
         {
@@ -182,11 +180,7 @@ public:
         {
             return 1;
         }
-        if(isGenIndexPointwiseMode(mode))
-        {
-            return 0;
-        }
-        return -1;
+        return 0;
     }
 
 private:
@@ -202,14 +196,18 @@ private:
     // Inputs beyond the mode's operand count are accepted and left out of the operation.
     Error checkInputsMatchOperationType() const
     {
+        if(attributes.inputs.empty())
+        {
+            return {ErrorCode::INVALID_VALUE, "PointwiseNode must have at least one input"};
+        }
         if(attributes.inputs.size() > K_MAX_INPUT_COUNT)
         {
             return {ErrorCode::INVALID_VALUE,
-                    "PointwiseNode can only have zero, one, two, or three inputs"};
+                    "PointwiseNode can only have one, two, or three inputs"};
         }
 
-        const int usedInputCount = modeInputCount(attributes.get_mode());
-        if(usedInputCount < 0)
+        const size_t usedInputCount = modeInputCount(attributes.get_mode());
+        if(usedInputCount == 0)
         {
             return {ErrorCode::INVALID_VALUE,
                     "PointwiseNode " + attributes.get_name() + " mode "
@@ -217,7 +215,7 @@ private:
                         + " has no known operand count"};
         }
 
-        for(size_t slot = 0; slot < static_cast<size_t>(usedInputCount); ++slot)
+        for(size_t slot = 0; slot < usedInputCount; ++slot)
         {
             const auto it
                 = attributes.inputs.find(static_cast<PointwiseAttributes::InputNames>(slot));

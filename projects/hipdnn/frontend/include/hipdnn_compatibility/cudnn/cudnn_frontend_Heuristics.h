@@ -56,7 +56,7 @@ public:
         return ss.str();
     }
 
-    EngineHeuristics_v8(EngineHeuristics_v8&& from) noexcept = default;
+    EngineHeuristics_v8(EngineHeuristics_v8&& from) = default;
     EngineHeuristics_v8& operator=(EngineHeuristics_v8&& from) = default;
 
     ~EngineHeuristics_v8() = default;

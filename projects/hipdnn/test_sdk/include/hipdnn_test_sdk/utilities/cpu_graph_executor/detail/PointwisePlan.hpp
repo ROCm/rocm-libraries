@@ -32,7 +32,7 @@ struct PointwiseParams
     PointwiseParams() = default;
     PointwiseParams(
         const hipdnn_flatbuffers_sdk::data_objects::PointwiseMode pointwiseMode,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* optionalIn0Attributes,
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& in0Attributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* optionalIn1Attributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* optionalIn2Attributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& out0Attributes,
@@ -45,7 +45,8 @@ struct PointwiseParams
         std::optional<int64_t> axisLocal = std::nullopt,
         const hipdnn_flatbuffers_sdk::data_objects::DataType computeLocal
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
-        : out0Tensor(unpackTensorAttributes(out0Attributes))
+        : in0Tensor(unpackTensorAttributes(in0Attributes))
+        , out0Tensor(unpackTensorAttributes(out0Attributes))
         , mode(pointwiseMode)
         , reluLowerClip(reluLowerClipLocal)
         , reluUpperClip(reluUpperClipLocal)
@@ -56,10 +57,6 @@ struct PointwiseParams
         , axis(axisLocal)
         , computeType(computeLocal)
     {
-        if(optionalIn0Attributes != nullptr)
-        {
-            in0Tensor = unpackTensorAttributes(*optionalIn0Attributes);
-        }
         if(optionalIn1Attributes != nullptr)
         {
             in1Tensor = unpackTensorAttributes(*optionalIn1Attributes);
@@ -70,7 +67,7 @@ struct PointwiseParams
         }
     }
 
-    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> in0Tensor;
+    hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT in0Tensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> in1Tensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> in2Tensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT out0Tensor;
@@ -215,7 +212,7 @@ private:
         visitComputeType(_params.computeType, [&](auto computeTag) {
             using ComputeType = decltype(computeTag);
 
-            PointwiseOperand<ComputeType> in0(_params.in0Tensor.value(), variantPack);
+            PointwiseOperand<ComputeType> in0(_params.in0Tensor, variantPack);
             auto out = ComputeTypeTensor<ComputeType>::output(_params.out0Tensor, outData);
 
             if(!binary)
@@ -276,11 +273,11 @@ private:
         const auto& in1Attributes = requireIn1();
         void* const outData = variantPack.at(_params.out0Tensor.uid);
 
-        if(_params.in0Tensor->data_type == DataType::INT32
+        if(_params.in0Tensor.data_type == DataType::INT32
            && in1Attributes.data_type == DataType::INT32)
         {
             // The compute type is not used: two integral inputs compare exactly as int64.
-            const auto in0 = bindOperandOrScalar<int32_t>(_params.in0Tensor.value(), variantPack);
+            const auto in0 = bindOperandOrScalar<int32_t>(_params.in0Tensor, variantPack);
             const auto in1 = bindOperandOrScalar<int32_t>(in1Attributes, variantPack);
             const auto out = createShallowTensor<bool>(_params.out0Tensor, outData);
             utilities::CpuReferencePointwiseImpl<bool, float, int32_t, int32_t>::pointwiseCompute(
@@ -291,7 +288,7 @@ private:
         visitComputeType(_params.computeType, [&](auto computeTag) {
             using ComputeType = decltype(computeTag);
 
-            PointwiseOperand<ComputeType> in0(_params.in0Tensor.value(), variantPack);
+            PointwiseOperand<ComputeType> in0(_params.in0Tensor, variantPack);
             PointwiseOperand<ComputeType> in1(in1Attributes, variantPack);
             auto out = ComputeTypeTensor<ComputeType>::output(_params.out0Tensor, outData);
 
@@ -310,7 +307,7 @@ private:
     void executeLogical(const std::unordered_map<int64_t, void*>& variantPack)
     {
         void* const outData = variantPack.at(_params.out0Tensor.uid);
-        const auto in0 = bindOperandOrScalar<bool>(_params.in0Tensor.value(), variantPack);
+        const auto in0 = bindOperandOrScalar<bool>(_params.in0Tensor, variantPack);
         const auto out = createShallowTensor<bool>(_params.out0Tensor, outData);
 
         // A logical op does not compute; FLOAT only names the type the functors are written for.
@@ -352,7 +349,7 @@ private:
         {
             throw std::runtime_error("Ternary pointwise masks must have BOOLEAN data type");
         }
-        if(_params.in0Tensor->data_type != _params.out0Tensor.data_type
+        if(_params.in0Tensor.data_type != _params.out0Tensor.data_type
            || in1Attributes.data_type != _params.out0Tensor.data_type)
         {
             throw utilities::CpuReferenceNotApplicableError(
@@ -364,8 +361,7 @@ private:
         visitStorageType(_params.out0Tensor.data_type, [&](auto tag) {
             using StorageType = decltype(tag);
 
-            const auto in0
-                = bindOperandOrScalar<StorageType>(_params.in0Tensor.value(), variantPack);
+            const auto in0 = bindOperandOrScalar<StorageType>(_params.in0Tensor, variantPack);
             const auto in1 = bindOperandOrScalar<StorageType>(in1Attributes, variantPack);
             const auto mask = bindOperandOrScalar<bool>(maskAttributes, variantPack);
             const auto out = createShallowTensor<StorageType>(_params.out0Tensor, outData);
@@ -396,25 +392,22 @@ public:
         // Check that the operation is implemented
         const auto mode = nodeAttributes->operation();
         const int arity = utilities::reference_rules::pointwiseArity(mode);
-        if(arity < 0)
+        if(arity == 0)
         {
             return false;
         }
 
         // Check required tensors exist
+        CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->in_0_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->out_0_tensor_uid());
 
-        // A unary mode needs in0, a binary mode needs in1 and a ternary one in1 and in2; a tensor the node names must exist
+        // A binary mode needs in1 and a ternary one in1 and in2; a tensor the node names must exist
         // whatever the mode.
-        if(arity >= 1)
-        {
-            CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->in_0_tensor_uid());
-        }
         if(arity >= 2)
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->in_1_tensor_uid());
         }
-        if(arity == 3)
+        if(arity >= 3)
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->in_2_tensor_uid());
         }
@@ -434,7 +427,7 @@ public:
             return false;
         }
 
-        if(hipdnn_flatbuffers_sdk::utilities::isGenIndexPointwiseMode(mode))
+        if(mode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
         {
             if(!nodeAttributes->axis_tensor_uid().has_value())
             {
@@ -491,10 +484,10 @@ public:
         const auto& tensorMap = graph.getTensorMap();
 
         // Get required tensors
+        const auto* in0Tensor = tensorMap.at(nodeAttributes->in_0_tensor_uid());
         const auto* out0Tensor = tensorMap.at(nodeAttributes->out_0_tensor_uid());
 
         // Get optional tensors
-        const auto* in0Tensor = tensorMap.at(nodeAttributes->in_0_tensor_uid());
         const auto* in1Tensor = (nodeAttributes->in_1_tensor_uid().has_value()
                                      ? tensorMap.at(*nodeAttributes->in_1_tensor_uid())
                                      : nullptr);
@@ -504,10 +497,11 @@ public:
 
         return std::make_unique<PointwisePlan>(
             PointwiseParams(nodeAttributes->operation(),
-                            in0Tensor,
+                            *in0Tensor,
                             in1Tensor,
                             in2Tensor,
                             *out0Tensor,
+
                             nodeAttributes->relu_lower_clip(),
                             nodeAttributes->relu_upper_clip(),
                             nodeAttributes->relu_lower_clip_slope(),

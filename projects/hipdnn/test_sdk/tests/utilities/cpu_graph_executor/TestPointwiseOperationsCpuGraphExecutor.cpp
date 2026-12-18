@@ -237,7 +237,7 @@ private:
                     params.eluAlpha.value_or(1.0f),
                     params.softplusBeta.value_or(1.0f));
             }
-            else if(hipdnn_flatbuffers_sdk::utilities::isGenIndexPointwiseMode(mode))
+            else if(mode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
             {
                 CpuReferencePointwiseImpl<OutputType, double>::pointwiseCompute(
                     mode, output, params.axis.value_or(-1));

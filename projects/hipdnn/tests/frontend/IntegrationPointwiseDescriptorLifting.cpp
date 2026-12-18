@@ -424,17 +424,17 @@ TEST_F(IntegrationPointwiseDescriptorLifting, PointwiseGenIndexAxisPreserved)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_io_data_type(DataType::FLOAT);
 
+    const auto in0 = std::make_shared<TensorAttributes>();
+    in0->set_uid(K_PW_TENSOR_IN0_UID).set_name("IN0").set_data_type(DataType::FLOAT);
+    in0->set_dim(toVec(K_PW_TENSOR_DIMS)).set_stride(toVec(K_PW_TENSOR_STRIDES));
+
     PointwiseAttributes pwAttrs;
     pwAttrs.set_name("gen_index_op");
     pwAttrs.set_mode(PointwiseMode::GEN_INDEX);
     pwAttrs.set_axis(2);
 
-    const auto out0 = graph->pointwise(pwAttrs);
-    out0->set_uid(K_PW_TENSOR_OUT0_UID)
-        .set_dim(toVec(K_PW_TENSOR_DIMS))
-        .set_stride(toVec(K_PW_TENSOR_STRIDES))
-        .set_output(true)
-        .set_name("OUT0");
+    const auto out0 = graph->pointwise(in0, pwAttrs);
+    out0->set_uid(K_PW_TENSOR_OUT0_UID).set_output(true).set_name("OUT0");
 
     const auto liftedGraph = liftGraph(*graph, _handle);
     ASSERT_NE(liftedGraph, nullptr);

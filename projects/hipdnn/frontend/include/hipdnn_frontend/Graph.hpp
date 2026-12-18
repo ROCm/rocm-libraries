@@ -6763,49 +6763,6 @@ public:
         return out0;
     }
 
-    /** @brief Gen index element-wise operation
-     *
-     * Fills the output with each element's index along an axis. The operation
-     * reads no input tensor, so only the attributes are passed: set the mode to
-     * PointwiseMode::GEN_INDEX with PointwiseAttributes::set_mode() and the axis
-     * with PointwiseAttributes::set_axis().
-     *
-     * The axis is required and must lie in [0, rank - 1] of the output tensor. An
-     * unset axis is sent as -1, as in cudnn-frontend, and the backend rejects it,
-     * like any axis outside that range, when the operation graph is built.
-     * There is no input to infer the output from, so set its dims and its data
-     * type (INT32) on the returned tensor, and its strides unless it is virtual.
-     *
-     * @param attributes Configuration specifying the mode and the axis
-     * @return out0: Output tensor
-     *
-     * @see hipdnn_frontend::graph::PointwiseAttributes, hipdnn_frontend::PointwiseMode
-     */
-    std::shared_ptr<TensorAttributes> pointwise(PointwiseAttributes attributes)
-
-    {
-        if(attributes.get_name().empty())
-        {
-            attributes.set_name("Pointwise_" + std::to_string(_sub_nodes.size()));
-        }
-        auto out0 = outputTensor(attributes.get_name() + "::OUT_0");
-
-        attributes.set_output_0(out0);
-
-        // In_0 was set as required before and cannot be set to optional as that would be a breaking change. This dummy tensor fulfills that requirement, but is not used.
-        const auto in0 = std::make_shared<TensorAttributes>();
-        in0->set_name(attributes.get_name() + "::DUMMY_IN_0");
-        const std::vector<int64_t> dims = {1};
-        in0->set_dim(dims);
-        in0->set_stride(dims);
-        attributes.set_input_0(in0);
-
-        _sub_nodes.emplace_back(
-            std::make_shared<PointwiseNode>(std::move(attributes), graph_attributes));
-
-        return out0;
-    }
-
     /** @brief Reduction operation
      *
      * Reduces an input tensor along one or more dimensions using the specified

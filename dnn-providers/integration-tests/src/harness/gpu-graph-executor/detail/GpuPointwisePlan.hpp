@@ -152,8 +152,8 @@ struct GpuPointwiseParams
 
 // The tensor data types are read at run time and passed to HipRTC as kernel defines; the kernel
 // for a type combination is compiled the first time it is launched. A unary mode takes input 0,
-// a binary one inputs 0 and 1, BINARY_SELECT inputs 0 and 1 and the mask, and GEN_INDEX none: it
-// writes each element's index along the axis.
+// a binary one inputs 0 and 1, BINARY_SELECT inputs 0 and 1 and the mask, and GEN_INDEX does not
+// read input 0: it writes each element's index along the axis.
 class GpuPointwisePlan : public IGpuGraphNodePlanExecutor
 {
 public:
@@ -167,9 +167,8 @@ public:
         const auto& input0 = _params.input0Tensor;
         const auto& output = _params.outputTensor;
 
-        switch(hipdnn_test_sdk::utilities::reference_rules::pointwiseArity(_params.pointwiseMode))
+        if(_params.pointwiseMode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
         {
-        case 0:
             hipdnn_gpu_ref::GpuReferencePointwise::computeGenIndex(_params.pointwiseMode,
                                                                    output.data_type,
                                                                    variantPack.at(output.uid),
@@ -177,6 +176,10 @@ public:
                                                                    output.strides,
                                                                    _params.axis.value_or(-1));
             return;
+        }
+
+        switch(hipdnn_test_sdk::utilities::reference_rules::pointwiseArity(_params.pointwiseMode))
+        {
         case 1:
             hipdnn_gpu_ref::GpuReferencePointwise::computeUnary(
                 _params.pointwiseMode,
@@ -293,16 +296,13 @@ public:
         }
         const int arity = rules::pointwiseArity(mode);
 
+        CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->in_0_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->out_0_tensor_uid());
-        std::vector<int64_t> operandUids = {nodeAttributes->out_0_tensor_uid()};
+        std::vector<int64_t> operandUids
+            = {nodeAttributes->in_0_tensor_uid(), nodeAttributes->out_0_tensor_uid()};
 
-        // A unary mode needs in0, a binary mode needs in1 and a ternary one in1 and in2; a tensor the node names must exist
+        // A binary mode needs in1 and a ternary one in1 and in2; a tensor the node names must exist
         // whatever the mode.
-        if(arity >= 1)
-        {
-            CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->in_0_tensor_uid());
-            operandUids.push_back(nodeAttributes->in_0_tensor_uid());
-        }
         if(arity >= 2)
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->in_1_tensor_uid());
@@ -336,9 +336,10 @@ public:
 
         // GEN_INDEX needs its axis, and one inside the output's rank, as in the CPU reference.
         // axis_tensor_uid is misnamed and not a tensor UID, it is the axis itself.
-        if(arity == 0)
+        if(mode == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX)
         {
             const auto axis = nodeAttributes->axis_tensor_uid();
+
             const auto* outDims = tensorMap.at(nodeAttributes->out_0_tensor_uid())->dims();
             if(!axis.has_value() || outDims == nullptr || *axis < 0
                || static_cast<size_t>(*axis) >= outDims->size())

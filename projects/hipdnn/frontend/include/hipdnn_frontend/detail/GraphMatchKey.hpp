@@ -406,7 +406,7 @@ inline std::optional<PrioritizedAutotuneConfigMatchKey>
         }
         // Inputs beyond the mode's operand count are left out of the lowered operation, so the
         // key leaves them out too.
-        const int usedInputCount
+        const size_t usedInputCount
             = graph::PointwiseNode::modeInputCount(pointwise.attributes.get_mode());
         if(usedInputCount >= 2)
         {

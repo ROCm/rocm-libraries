@@ -59,8 +59,8 @@ public:
         return ss.str();
     }
 
-    OperationGraph_v8(OperationGraph_v8&& from) noexcept = default;
-    OperationGraph_v8& operator=(OperationGraph_v8&& from) noexcept = default;
+    OperationGraph_v8(OperationGraph_v8&& from) = default;
+    OperationGraph_v8& operator=(OperationGraph_v8&& from) = default;
 
     ~OperationGraph_v8() = default;
 

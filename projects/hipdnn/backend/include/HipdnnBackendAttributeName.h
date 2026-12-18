@@ -797,8 +797,9 @@ typedef enum
      * Attributes shared across pointwise operation descriptors.
      * These are set directly on the operation descriptor.
      * Each parameter belongs to the modes it names (ReLU, Swish, ELU, Softplus) or, for the axis,
-     * to GEN_INDEX. The frontend sets only those of the node's mode, as cudnn-frontend does; one
-     * set on another mode is not rejected, and an engine ignores it.
+     * to GEN_INDEX. The frontend sets only the parameters of the node's mode, as cudnn-frontend
+     * does; stray attributes set directly through the C API are not rejected at descriptor
+     * finalize, and the reference implementations ignore them.
      * @{
      */
 

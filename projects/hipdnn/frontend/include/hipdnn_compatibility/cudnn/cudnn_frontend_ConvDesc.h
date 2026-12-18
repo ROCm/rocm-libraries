@@ -82,7 +82,7 @@ public:
         return ss.str();
     }
 
-    ConvDesc_v8(ConvDesc_v8&& from) noexcept = default;
+    ConvDesc_v8(ConvDesc_v8&& from) = default;
     ConvDesc_v8& operator=(ConvDesc_v8&&) = default;
 
     ~ConvDesc_v8() = default;

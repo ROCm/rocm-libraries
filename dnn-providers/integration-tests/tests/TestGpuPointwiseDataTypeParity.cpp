@@ -137,8 +137,6 @@ PointwiseDataTypes typesOf(PointwiseMode mode, const ref_types::TypeCombo& combo
 {
     switch(pointwiseArity(mode))
     {
-    case 0:
-        return {NONE, NONE, NONE, combo[0], combo[1]};
     case 1:
         return {combo[0], NONE, NONE, combo[1], combo[2]};
     case 2:
@@ -309,7 +307,7 @@ TEST(TestPointwiseReferenceParity, RequiredOpSetIncludesPointwiseExactlyWhenNoth
     {
         // The CPU reference runs every implemented mode.
         gpuLacksSomething = gpuLacksSomething
-                            || (mode != PointwiseMode::UNSET && pointwiseArity(mode) >= 0
+                            || (mode != PointwiseMode::UNSET && pointwiseArity(mode) != 0
                                 && !isGpuPointwiseMode(mode));
     }
     const auto& gpuRequiredOps = referenceSupportedOps(ReferenceExecutorType::GPU);
@@ -344,7 +342,8 @@ TEST(TestPointwiseReferenceParity, FiveDimensionCapDeclinesDeeperGraphsWhileTheC
         {PointwiseMode::ABS, {f, NONE, NONE, f, f}},
         {PointwiseMode::ADD, {f, f, NONE, f, f}},
         {PointwiseMode::BINARY_SELECT, {f, f, DataType::BOOLEAN, f, f}},
-        {PointwiseMode::GEN_INDEX, {NONE, NONE, NONE, DataType::INT32, f}},
+        {PointwiseMode::GEN_INDEX, {f, NONE, NONE, DataType::INT32, f}},
+
     };
     const std::vector<int64_t> dimsAtCap = {2, 3, 2, 2, 2};
     const std::vector<int64_t> broadcastAtCap = {1, 3, 1, 1, 1};

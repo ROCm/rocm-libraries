@@ -1559,7 +1559,7 @@ struct PointwiseGraphSpec
         return spec;
     }
 
-    // Unary pointwise graph: a single input/output, no second or third operand.
+    // GEN_INDEX pointwise graph: single input (shape only, not read) and INT32 output, with axis.
     static PointwiseGraphSpec
         genIndex(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
                  = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX,
@@ -1574,11 +1574,11 @@ struct PointwiseGraphSpec
     {
         PointwiseGraphSpec spec;
         spec.mode = mode;
-        spec.inputDims = std::nullopt;
-        spec.inputStrides = std::nullopt;
+        spec.inputDims = outputDims;
+        spec.inputStrides = outputStrides;
         spec.outputDims = outputDims;
         spec.outputStrides = std::move(outputStrides);
-        spec.axis = axis;
+        spec.axisTensorUid = axis;
         spec.ioDataType = ioDataType;
         spec.virtualOutput = virtualOutput;
         spec.overrideShapeEnabled = overrideShapeEnabled;
@@ -1593,13 +1593,13 @@ struct PointwiseGraphSpec
         spec.mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::DIV;
         spec.inputDims = {1, 2, 3, 4};
         spec.inputStrides = std::vector<int64_t>{5, 6, 7, 8};
-        spec.outputDims = spec.inputDims.value();
+        spec.outputDims = spec.inputDims;
         spec.outputStrides = spec.inputStrides;
         spec.secondInputDims = spec.inputDims;
         spec.secondInputStrides = spec.inputStrides;
         spec.thirdInputDims = spec.inputDims;
         spec.thirdInputStrides = spec.inputStrides;
-        spec.axis = 0;
+        spec.axisTensorUid = 0;
         spec.ioDataType = hipdnn_flatbuffers_sdk::data_objects::DataType::UINT8;
         spec.reluLowerClip = 1.f;
         spec.reluUpperClip = 2.f;
@@ -1613,8 +1613,7 @@ struct PointwiseGraphSpec
     hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
         = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
 
-    std::optional<std::vector<int64_t>> inputDims{
-        std::make_optional<std::vector<int64_t>>({1, 3, 4, 4})};
+    std::vector<int64_t> inputDims{1, 3, 4, 4};
     std::optional<std::vector<int64_t>> inputStrides{std::vector<int64_t>{48, 16, 4, 1}};
     std::vector<int64_t> outputDims{1, 3, 4, 4};
     std::optional<std::vector<int64_t>> outputStrides{std::vector<int64_t>{48, 16, 4, 1}};
@@ -1624,7 +1623,7 @@ struct PointwiseGraphSpec
     std::optional<std::vector<int64_t>> thirdInputDims;
     std::optional<std::vector<int64_t>> thirdInputStrides{std::vector<int64_t>{48, 16, 4, 1}};
     // Emitted as the node's axis_tensor_uid; no tensor is created for it.
-    std::optional<int64_t> axis;
+    std::optional<int64_t> axisTensorUid;
 
     hipdnn_flatbuffers_sdk::data_objects::DataType ioDataType
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
@@ -1663,13 +1662,7 @@ inline flatbuffers::FlatBufferBuilder createPointwiseGraph(const PointwiseGraphS
         = spec.outputStrides ? &spec.outputStrides.value() : nullptr;
 
     tensorAttributes.push_back(data_objects::CreateTensorAttributesDirect(
-        builder,
-        1,
-        "input",
-        spec.ioDataType,
-        inputStridesPtr,
-        spec.inputDims.has_value() ? &spec.inputDims.value() : nullptr,
-        spec.virtualInput));
+        builder, 1, "input", spec.ioDataType, inputStridesPtr, &spec.inputDims, spec.virtualInput));
 
     tensorAttributes.push_back(data_objects::CreateTensorAttributesDirect(builder,
                                                                           2,
@@ -1716,8 +1709,9 @@ inline flatbuffers::FlatBufferBuilder createPointwiseGraph(const PointwiseGraphS
                                                                 spec.reluLowerClip,
                                                                 spec.reluUpperClip,
                                                                 spec.reluLowerClipSlope,
-                                                                spec.axis,
+                                                                spec.axisTensorUid,
                                                                 1,
+
                                                                 in1Uid,
                                                                 in2Uid,
                                                                 2,

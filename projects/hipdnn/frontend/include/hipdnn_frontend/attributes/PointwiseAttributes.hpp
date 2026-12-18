@@ -62,11 +62,11 @@ namespace hipdnn_frontend::graph
  * dropped when the graph is lowered.
  *
  * **GEN_INDEX:**
- * Fills the output with each element's index along axis. The axis is required and
- * must lie in [0, rank - 1] of the output tensor. An unset axis is sent as -1, as
+ * Fills the output with each element's index along axis. IN_0 is required
+ * (it supplies the output's shape when output dims are inferred and is never read),
+ * and axis is required in [0, rank - 1] of OUT_0. An unset axis is sent as -1, as
  * in cudnn-frontend, and the backend rejects it, like any axis outside that range,
- * when the operation graph is built; validate() does not check it. A tensor passed
- * as input only supplies the output's shape and is never read.
+ * when the operation graph is built; validate() does not check the axis.
  *
  * **Tensor Shapes:**
  * Pointwise operations are dimension-agnostic — input tensors can have any shape.
@@ -257,7 +257,7 @@ public:
     /// Input tensor identifiers
     enum class InputNames
     {
-        IN_0 = 0, ///< First input tensor (for unary ops)
+        IN_0 = 0, ///< First input tensor (required)
         IN_1 = 1, ///< Second input tensor (for binary ops)
         IN_2 = 2, ///< Third input tensor (for ternary ops)
     };
