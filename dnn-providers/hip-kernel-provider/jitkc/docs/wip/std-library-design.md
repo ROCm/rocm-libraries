@@ -110,9 +110,9 @@ object as the equivalent hand-written code.
   choices (for example, reduction order or exchange mechanism), the library exposes each as a named
   option with a documented default, rather than one hidden "best" form.
 - **Changes that would alter binaries are listed and deferred,** not applied as part of a reuse step.
-- `tests/std/check_std.py` runs the library's CPU gate: a compile matrix over all targets, negative
-  tests, and the drift check of the knowledge-base index. Module self-tests run on hardware at both wave
-  sizes.
+- `tests/std/check_std.py` (ctest `jitkc_check_std`, `nogpu`) runs the library's CPU gate: a compile matrix over
+  all targets against the recorded declines (`tests/std/support.json`), negative tests, and the drift check of
+  the knowledge-base index. Module self-tests run on hardware at both wave sizes.
 
 ## Compiler features std depends on
 

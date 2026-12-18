@@ -73,6 +73,11 @@ if(Python3_FOUND)
   add_test(NAME jitkc_std_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_B}/tests/std
                                           --exclude negative)
   set_tests_properties(jitkc_std_budgets PROPERTIES LABELS "nogpu" TIMEOUT 900)
+  # The jitkc-std CPU gate: the std compile matrix against tests/std/support.json, the tests/std/negative suite and
+  # kb/tools/std_index.py (run from the jitkc root).
+  add_test(NAME jitkc_check_std COMMAND ${_py} ${_B}/tests/std/check_std.py $<TARGET_FILE:jitkc_cli>
+           WORKING_DIRECTORY ${_B})
+  set_tests_properties(jitkc_check_std PROPERTIES LABELS "nogpu" TIMEOUT 1800)
 
   add_test(NAME jitkc_run_unit COMMAND ${_py} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_run_unit PROPERTIES LABELS "nogpu" TIMEOUT 600)
