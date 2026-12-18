@@ -215,32 +215,46 @@ def _check(name, got, want, dtype, max_kv) -> list[str]:
     return probs
 
 
-def unified_request(cell, num_blocks, mbps, scale):
-    from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
+def cell_spec(cell, scale, *, paged: bool):
+    """The cell as an attention spec: its varlen lengths, heads and mask, on a
+    paged cache of the cell's page (``paged``) or contiguous K / V."""
+    from dispatch.attention_spec import load_spec
 
-    return AttnBwdUnifiedRequest(
-        num_seqs=len(cell.q_lens), h_q=cell.h_q, h_kv=cell.h_kv, d_qk=cell.d,
-        d_v=cell.d, total_q=sum(cell.q_lens), max_seqlen_q=max(cell.q_lens),
-        max_seqlen_kv=max(cell.kv_lens), page=cell.page, num_blocks=num_blocks,
-        max_blocks_per_seq=mbps, dtype=cell.dtype,
-        right_bound=0 if cell.mask == "br" else -1,
-        block_table_injective=cell.shared_prefix == 0, scale=scale,
-    )  # fmt: skip
+    body = {
+        "schema_version": 1,
+        "dtype": cell.dtype,
+        "heads": {"q": cell.h_q, "kv": cell.h_kv},
+        "head_dim": cell.d,
+        "varlen": {"seq_lens_q": list(cell.q_lens), "seq_lens_kv": list(cell.kv_lens)},
+        "mask": "causal" if cell.mask == "br" else "none",
+        "scale": scale,
+        "bwd": {},
+    }
+    if paged:
+        body["kv_cache"] = {"paged": True, "page_size": cell.page}
+    return load_spec(body)
+
+
+def unified_request(cell, num_blocks, mbps, scale):
+    """The tailored unified request, with the pool the bench allocates and its
+    table's injectivity (the spec describes neither)."""
+    import dataclasses
+
+    from dispatch.attention_spec.tailor_bwd import unified_request as tailored
+
+    return dataclasses.replace(
+        tailored(cell_spec(cell, scale, paged=True)),
+        num_blocks=num_blocks,
+        max_blocks_per_seq=mbps,
+        block_table_injective=cell.shared_prefix == 0,
+    )
 
 
 def general_request(cell, scale):
-    from kernels.common.attention_bwd_plan import AttnBwdRequest
+    """The tailored general (THD, contiguous K / V) request."""
+    from dispatch.attention_spec.tailor_bwd import general_request as tailored
 
-    d = cell.d
-    st = {n: (0, d, cell.h_q * d, 1) for n in ("q", "o", "do", "dq")}
-    st.update({n: (0, d, cell.h_kv * d, 1) for n in ("k", "v", "dk", "dv")})
-    return AttnBwdRequest(
-        b=len(cell.q_lens), h_q=cell.h_q, h_k=cell.h_kv, h_v=cell.h_kv,
-        s_q=max(cell.q_lens), s_kv=max(cell.kv_lens), d_qk=d, d_v=d,
-        dtype=cell.dtype, strides=st, layout="thd",
-        right_bound=0 if cell.mask == "br" else -1, bottom_right=True,
-        max_total_q=sum(cell.q_lens), max_total_kv=sum(cell.kv_lens), scale=scale,
-    )  # fmt: skip
+    return tailored(cell_spec(cell, scale, paged=False))
 
 
 def unified_tile_arms(cell, arch) -> list[str]:

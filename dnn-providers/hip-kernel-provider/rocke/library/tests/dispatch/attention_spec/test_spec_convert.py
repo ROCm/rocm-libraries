@@ -586,3 +586,27 @@ def test_cli(tmp_path, capsys):
     empty = tmp_path / "empty.json"
     empty.write_text("")
     assert C.main(["ua", str(empty)]) == 2
+
+
+def test_distribute_lens_matches_the_ua_shape_utils_copy():
+    """The converter's query split is a copy of ``_ua_shape_utils``'s (that one
+    imports torch and lives in the platform tree, which may not import the
+    library), so pin the two to the same lengths."""
+    import ast
+
+    from rocke.assets import shape_utils_dir
+
+    tree = ast.parse((shape_utils_dir() / "_ua_shape_utils.py").read_text())
+    (fn,) = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_distribute_lens"
+    ]
+    namespace: dict = {}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "<copy>", "exec"), namespace)
+    theirs = namespace["_distribute_lens"]
+    for total in (0, 1, 5, 17, 100, 1023, 4096):
+        for num_seqs in (1, 2, 3, 7, 16):
+            for cap in (0, 1, 9, 64, 512, 5000):
+                args = (total, num_seqs, cap)
+                assert C._distribute_lens(*args) == theirs(*args), args
