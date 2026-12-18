@@ -129,6 +129,17 @@ public:
             return false;
         }
 
+        if(!gpuBatchnormFwdInfAcceptsShapes(tensorMap,
+                                            nodeAttributes->x_tensor_uid(),
+                                            nodeAttributes->scale_tensor_uid(),
+                                            nodeAttributes->bias_tensor_uid(),
+                                            nodeAttributes->mean_tensor_uid(),
+                                            nodeAttributes->variance_tensor_uid(),
+                                            nodeAttributes->y_tensor_uid()))
+        {
+            return false;
+        }
+
         return !anyNonScalarOperandIsPassByValue(tensorMap,
                                                  {nodeAttributes->x_tensor_uid(),
                                                   nodeAttributes->scale_tensor_uid(),

@@ -32,10 +32,10 @@ The following table lists all operations currently supported in the CPU Referenc
 
 | Operation | Datatypes | Layouts | Implementation | Notes |
 |-----------|-----------|---------|----------------|-------|
-| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `BatchnormRules.hpp` |
-| BatchNorm Forward Inference with Variance | Same as inference | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `BatchnormRules.hpp` |
-| BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `BatchnormRules.hpp`; `peer_stats` & partial saved/running stats declined; Welford `double` stability; statistics, momentum & running stats optional |
-| BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `BatchnormRules.hpp`; `peer_stats` declined; Welford `double` stability; saved statistics optional, as a pair |
+| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; scale, bias and statistics channel-only (rank >= 2), read at `(0, c)` |
+| BatchNorm Forward Inference with Variance | Same as inference | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; scale, bias and statistics channel-only (rank >= 2), read at `(0, c)` |
+| BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; `peer_stats` & partial saved/running stats declined; Welford `double` stability; statistics, momentum & running stats optional; scale, bias, statistics and running statistics channel-only (rank >= 2), indexed at `(0, c)` |
+| BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; `peer_stats` declined; Welford `double` stability; saved statistics optional, as a pair; scale, its gradients and saved statistics channel-only (rank >= 2), indexed at `(0, c)` |
 | Convolution Backward Data | Float storage + FP64, or INT8/UINT8 inputs with INT32/INT8/FLOAT output (INT32 compute), each tensor independent | NCHW, NHWC, NCDHW, NDHWC (stride-based) | CPU Reference | Rule: `ConvolutionRules.hpp`; `CROSS_CORRELATION` and `CONVOLUTION` (filter flip; `UNSET` declined); channel/group divisibility checks |
 | Convolution Forward | Same as Convolution Backward Data | NCHW, NHWC, NCDHW, NDHWC (stride-based) | CPU Reference | Rule: `ConvolutionRules.hpp`; `CROSS_CORRELATION` and `CONVOLUTION` (filter flip; `UNSET` declined); channel/group divisibility checks |
 | Convolution Backward Weights | Same as Convolution Backward Data | NCHW, NHWC, NCDHW, NDHWC (stride-based) | CPU Reference | Rule: `ConvolutionRules.hpp`; `CROSS_CORRELATION` and `CONVOLUTION` (filter flip; `UNSET` declined); channel/group divisibility checks |
@@ -422,12 +422,13 @@ remaining pointwise modes and dimension caps close (`TestPointwiseReferenceParit
 - **NCDHW**: Batch, Channels, Depth, Height, Width (3D, channel-first)
 - **NDHWC**: Batch, Depth, Height, Width, Channels (3D, channel-last)
 - **All**: Any stride layout; the operation does not constrain dimension ordering
-- **Any rank >= 2**: Matmul `(...batch, M, K)` x `(...batch, K, N)`
+- **Any rank >= 2**: Matmul `(...batch, M, K)` x `(...batch, K, N)`; batch normalization `(N, C, ...spatial)`
 - **Op-defined**: Dimension ordering is fixed by the operation's definition, not by a layout name
 
 > **Note:** The layout names (NCHW, NHWC, etc.) describe the **memory layout** controlled by
-> strides. Dimension ordering is operation-specific: convolution and batch normalization use
-> `(N, C, H, W)` / `(N, C, D, H, W)` ordering, matmul uses `(...batch, M, K)` ordering,
+> strides. Dimension ordering is operation-specific: convolution uses `(N, C, H, W)` /
+> `(N, C, D, H, W)` ordering, batch normalization uses `(N, C, ...spatial)` with any number of
+> spatial dims, matmul uses `(...batch, M, K)` ordering,
 > and pointwise operations are dimension-agnostic. See the
 > [Porting Guide](./PortingGuide.md#tensor-dimensions-and-layouts) for details.
 

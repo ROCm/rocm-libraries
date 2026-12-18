@@ -58,8 +58,8 @@ The following table lists the operations currently executable through the GPU gr
 | Matmul | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `MatmulRules.hpp`; arbitrary rank >= 2, batch dims broadcast, grid-stride batch loop; stride/PBV validation |
 | MoE Grouped Matmul Forward | Float storage, each tensor independent; INT32 routing tensors | Stride-based | GPU Reference | Rule: `MatmulRules.hpp`; `NONE`, `GATHER`, `SCATTER`, `top_k`, multi-batch (`G = B * E`), arbitrary weight strides |
 | MoE Grouped Matmul Backward | Float storage, each tensor independent; INT32 `first_token_offset` | Stride-based | GPU Reference | Rule: `MatmulRules.hpp`; `dweight` gradient with arbitrary `dweight` strides |
-| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; mean and variance are required inputs; ragged guards and `W == 1` non-canonical stride handling |
-| BatchNorm Forward Inference with Variance | Same as inference | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; runtime/baked PBV `epsilon`, ragged guards, `W == 1` non-canonical stride handling, `1/sqrt` rounding parity |
+| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Packed channel-first or channel-last, rank 3 to 5, y in the layout of x | GPU Reference | Rule: `BatchnormRules.hpp`; mean and variance are required inputs; ragged guards and `W == 1` non-canonical stride handling |
+| BatchNorm Forward Inference with Variance | Same as inference | Packed channel-first or channel-last, rank 3 to 5, y in the layout of x | GPU Reference | Rule: `BatchnormRules.hpp`; runtime/baked PBV `epsilon`, ragged guards, `W == 1` non-canonical stride handling, `1/sqrt` rounding parity |
 | BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; runtime/baked PBV `epsilon`/`momentum`, ragged guards, Welford `double` accumulation, `±inf` running mean handling; see [BatchNormalization Operations](#batchnormalization-operations) |
 | BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | Packed channel-first or channel-last | GPU Reference | Rule: `BatchnormRules.hpp`; saved mean/inv-variance optional as a pair; Welford `double` accumulation |
 | BlockScale Quantize / Dequantize | FP32, FP16, BFP16, FP8, FP6 E2M3/E3M2, FP4 E2M1; FP8 E8M0 scales | Stride-based | GPU Reference | Rule: `BlockScaleRules.hpp`; arbitrary rank >= 1; padded scale tensors (`scaleDims >= ceil(xDims / block)`); packed FP4/FP6 device ABI; `transpose` frontend stride-inference contract; self-contained MX codecs; FP32 compute |
@@ -218,15 +218,20 @@ decline pass-by-value operands.
 | BatchNorm Backward | `GpuBatchnormBwdPlanBuilder` | `BatchnormRules.hpp` (`acceptsBatchnormBackward`) | Input, scale and bias gradients, with optional saved statistics |
 
 Builder-level limits, which are not data-type questions: all four plans decline ragged tensors and
-non-scalar pass-by-value operands. Inference-with-variance accepts runtime and baked pass-by-value
-`epsilon`, and uses `1 / sqrt(var + epsilon)` to match CPU rounding parity; forward inference and
-inference-with-variance handle `W == 1` with non-canonical spatial strides. The training and backward
-plans decline a node with peer statistics tensors; the training plan requires `momentum` (runtime or
-baked pass-by-value `epsilon`/`momentum`), takes `mean` and `inv_variance` together or not at all, takes
-the four running-statistics tensors together or not at all, preserves `±inf` in running-mean updates,
-and accumulates batch statistics via Welford in `double` for `float`/`double` compute. The backward plan
-takes saved `mean` and `inv_variance` together or not at all, computes statistics via Welford in `double`
-when absent, and reduces channel gradients in `double` for `float`/`double` compute.
+non-scalar pass-by-value operands. The two forward inference plans decline in their applicability check
+any shape the operation would reject: a rank other than 3 to 5, a zero dimension, strides that are not
+packed channel-first or channel-last, a y whose stride order differs from x's (unless at most one of
+y's dimensions is above 1), or statistics that are not channel-only; within those shapes they handle
+`W == 1` with non-canonical spatial strides. Inference-with-variance accepts runtime and baked
+pass-by-value `epsilon`, and uses `1 / sqrt(var + epsilon)` to match CPU rounding parity. The training
+and backward plans decline a node with peer statistics tensors and validate tensor dimensions and
+layouts at execution time, not in the graph plan's applicability check; the training plan requires
+`momentum` (runtime or baked pass-by-value `epsilon`/`momentum`), takes `mean` and `inv_variance`
+together or not at all, takes the four running-statistics tensors together or not at all, preserves
+`±inf` in running-mean updates, and accumulates batch statistics via Welford in `double` for
+`float`/`double` compute. The backward plan takes saved `mean` and `inv_variance` together or not at
+all, computes statistics via Welford in `double` when absent, and reduces channel gradients in `double`
+for `float`/`double` compute.
 
 The direct `GpuFpReferenceBatchnorm` API has run-time typed entry points that take the same data types as the
 rule and compile the kernel for the combination on first use. Its static type checks accept `double`, `float`,

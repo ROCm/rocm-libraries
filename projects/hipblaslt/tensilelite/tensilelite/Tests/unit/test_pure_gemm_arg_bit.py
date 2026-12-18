@@ -165,6 +165,9 @@ def test_bit_only_adds_code(tmp_path, monkeypatch):
     bit = _code(_emit(tmp_path, config, "pgab_on.yaml"))
     _capability(monkeypatch, False)
     base = _code(_emit(tmp_path, config, "pgab_off.yaml"))
+    # The instruction-prefetch hints are sized from the kernel length, which the bit's code adds to:
+    # the last one can cover one more cache line. Compare the code without them.
+    bit, base = ([l for l in code if not l.startswith("s_prefetch_inst")] for code in (bit, base))
     removed, added = [], []
     for line in difflib.ndiff(base, bit):
         if line.startswith("- "):
