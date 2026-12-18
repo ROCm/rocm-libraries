@@ -97,6 +97,8 @@ __global__ void __launch_bounds__(Threads, 1) kernel(const Bf16* __restrict__ a,
                 *dst = uint4{0, 0, 0, 0};
         }
     };
+    // The LDS can arrive with DS writes of its last owner still queued (see lds_flush).
+    lds_flush(lds);
     if(rows == BM)
         load_a_tile(bool_constant<false>{});
     else

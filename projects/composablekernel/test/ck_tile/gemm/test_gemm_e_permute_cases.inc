@@ -128,7 +128,11 @@ std::vector<uint16_t> run_and_check(const ck_tile::GemmEPermuteDesc& p, index_t 
                                       K,
                                       N,
                                       p));
-    EXPECT_TRUE(Kernel::IsSupportedArgument(kargs));
+    if(!Kernel::IsSupportedArgument(kargs))
+    {
+        ADD_FAILURE() << "IsSupportedArgument rejected the case; not launching it";
+        return c_bits;
+    }
     ck_tile::launch_kernel(ck_tile::stream_config{},
                            ck_tile::make_kernel<1>(
                                Kernel{}, Kernel::GridSize(M, N, 1), Kernel::BlockSize(), 0, kargs));
