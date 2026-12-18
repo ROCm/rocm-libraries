@@ -219,7 +219,7 @@ A sketch of the rest of (b) for an RMSNorm kernel (`tensor` and `let` are valid 
  "fusion": {"epilogues": [{"name": "y", "param": "y", "coords": ["row", "col"],
                            "slots": {"ops": "pointwise", "max_nodes": 8}}]},
  "catalog": {"file": "rmsnorm.catalog.json", "preference": ["vec desc", "block asc"]},
- "consumers": {"hipdnn": {"engine": "jitkc:rmsnorm", "match": {"pattern": "RmsNorm"}}}}
+ "consumers": {"hipdnn": {"engine": "jitkc:<engine>", "match": {"pattern": "RmsNorm"}}}}
 ```
 
 As a whole, this is a proposal, not a valid input today.

@@ -7,7 +7,7 @@ The oracle taxonomy is derived from rocKE `TESTING.md` §2, applied to jitkc's a
 
 | Oracle | Proves | jitkc mechanism |
 |---|---|---|
-| **Reference** | the math is right, on the inputs tried | GPU run compared with an independent f64 reference. The kernel tests (`B/kernels/<family>/tests/test_*.cpp`) carry CPU references; `jitkc-tools run --check cpu` uses the operation's `reference`; `jitkc-tools run --check torch` uses its `torch_reference` (torch float64 on the CPU). Both come from the operation library (`B/ops/`, functions in `B/tools/jitkc_run/refs.py`) |
+| **Reference** | the math is right, on the inputs tried | GPU run compared with an independent f64 reference. The kernel tests (`B/tests/test_*.cpp`, and a kernel tree's `<family>/tests/test_*.cpp`) carry CPU references; `jitkc-tools run --check cpu` uses the operation's `reference`; `jitkc-tools run --check torch` uses its `torch_reference` (torch float64 on the CPU). Both come from the operation library (`B/ops/`, functions in `B/tools/jitkc_run/refs.py`) |
 | **Oracle-free (closed form)** | the math is right on constructed inputs, with no reference to share a bug | none yet |
 | **Differential (pseudo-oracle)** | two objects agree | `jitkc-tools run --check variant:'{knobs}'` (another variant, same inputs) or `--check artifact:PREFIX` (an earlier code object, e.g. before a compiler change). It certifies the tolerance only with `--baseline-bound B` (ErrorBudget, `tolerances.md`); otherwise the record says `agreement (pseudo-oracle …)`. `--exact` requires bit-identical outputs. A port's "matches the shipped object" check is this oracle |
 | **Regression / characterization** | the compiled object did not change, or kept a stated property | resource budgets and ISA rules (`B/tools/golden.py`, below; the recorded statistics are a report, not a check), `B/tools/check_determinism.py` (byte-identical code objects across processes); `jitkc_jkl_semantics` against `B/tests/jkl/cases/semantics.expected`, the maintained record of jkl's semantics (a commit that changes a recorded output explains it; `kb/language/jkl.md`) |
@@ -19,11 +19,11 @@ Agreement is not correctness: only the reference and oracle-free rows establish 
 
 ```bash
 export JITKC_BUILD=<build dir>
-B/tools/jitkc-tools run B/ported/hipdnn/conv_fwd_igemm_wmma/conv_fwd_igemm_wmma.jitkcd.json --target gfx1151 \
+B/tools/jitkc-tools run B/tests/kernels/stencil2d/stencil2d.jitkcd.json --target gfx1151 \
     --problem '{"N": 2, "C": 64, "H": 14, "W": 14, "K": 96}'                                    # check vs CPU reference
-B/tools/jitkc-tools run …/rmsnorm.jitkcd.json --fusion @req.json                                 # fused: the reference applies the chain
-B/tools/jitkc-tools run …/rmsnorm.jitkcd.json --check 'variant:{"vec":2}' --time                # differential + interleaved timing
-B/tools/jitkc-tools run …/conv_fwd_igemm_wmma.jitkcd.json --dry-run                             # validate + compile only, no GPU
+B/tools/jitkc-tools run …/rownorm.jitkcd.json --fusion @req.json                                 # fused: the reference applies the chain
+B/tools/jitkc-tools run …/rownorm.jitkcd.json --check 'variant:{"vec":2}' --time                # differential + interleaved timing
+B/tools/jitkc-tools run …/stencil2d.jitkcd.json --dry-run                                        # validate + compile only, no GPU
 ```
 
 - **Before the GPU lock.** In this order, every failure is caught before the lock is taken:
@@ -72,7 +72,7 @@ Every `test_<name>.cpp` in jitkc's `B/tests/` and in a kernel family's `tests/` 
 glob (`jitkc_add_kernel_tests`, `B/cmake/JitkcTesting.cmake`) as the `gpu` test `jitkc_test_<name>`, run on the test
 kernels or on its family directory. A `// jitkc-ctest:` line in the test source adjusts it (`labels=slow`, `dir=<path>`,
 `link=compiler`, `linux-only(<why>)`, or `off (<why>)`); no shared list names the kernel tests. A kernel tree's tests
-also carry the label `kernels` or `ported`.
+carry the tree's own label; the kernel tree example (`B/tests/kernel_tree`) uses `kernel_tree`.
 
 | label | what | command |
 |---|---|---|
@@ -81,6 +81,7 @@ also carry the label `kernels` or `ported`.
 | `slow` | over ~30 s | `ctest -L nogpu -LE slow` is the quick loop |
 | `worker` | the compile-worker suite (`tests/worker`) | `ctest -L worker` |
 | `kb` | KB drift checks | also `ninja jitkc_check_kb` |
+| `kernel_tree` | the kernel tree example (`tests/kernel_tree`: the package interface and the tree tools, on the test kernels) | `ctest -L kernel_tree` |
 
 ### The GPU lock
 
@@ -105,8 +106,8 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
 
 ## Resource budgets, ISA rules and the codegen change report (`B/tools/golden.py`)
 
-`golden.py check BUILD ROOT...` (ctest `jitkc_kernels_budgets` and `jitkc_ported_budgets` for the kernel trees,
-`jitkc_resource_budgets` for the test kernels, `golden.py budgets` in `jitkc_std_budgets` for the std self-tests; all
+`golden.py check BUILD ROOT...` (ctest `jitkc_resource_budgets` for the test kernels, and a kernel tree's own budgets
+test for its kernels, `golden.py budgets` in `jitkc_std_budgets` for the std self-tests; all
 `nogpu`) does three things: budgets and ISA rules (gates) and a change report (information only). None needs a GPU.
 
 - **What else fails.** A compile is either measured or a decline: the CLI's status `unsupported`, from the

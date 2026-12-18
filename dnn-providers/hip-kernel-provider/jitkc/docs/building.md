@@ -57,22 +57,21 @@ ctest --test-dir build -L '^gpu$'           # GPU tests on your GPU
 
 ## Kernel trees
 
-`kernels/` (native kernels by family) and `ported/` (kernels brought in from the hip kernel provider) are kernel trees, each
-its own CMake project built through the jitkc CMake package. With `JITKC_BUILD_TESTS` on, the jitkc build
-adds both (`-DJITKC_BUILD_KERNEL_TREES=OFF` leaves them out), so one build and one `ctest` run everything. Their tests
-carry the labels `kernels` and `ported`:
+jitkc holds no kernel tree: kernels live with the libraries that ship them, each in a kernel tree built through the
+jitkc CMake package. `tests/kernel_tree/` is the example: its own CMake project on the package interface alone, built
+from jitkc's test kernels. With `JITKC_BUILD_TESTS` on, the jitkc build adds it; its tests carry the label
+`kernel_tree`:
 
 ```bash
-ctest --test-dir build -L nogpu -LE 'kernels|ported'    # jitkc's own CPU suites
-ctest --test-dir build -L kernels                       # the native kernel tree
+ctest --test-dir build -L kernel_tree                    # the kernel tree example
 ```
 
-A kernel tree also builds on its own against an installed jitkc, as a tree in another repository would:
+A kernel tree also builds on its own against an installed jitkc, as a tree in another library does:
 
 ```bash
 cmake --install build --prefix /path/to/jitkc-install
-cmake -S kernels -B build-kernels -G Ninja -DCMAKE_PREFIX_PATH=/path/to/jitkc-install
-ninja -C build-kernels && ctest --test-dir build-kernels
+cmake -S tests/kernel_tree -B build-tree -G Ninja -DCMAKE_PREFIX_PATH=/path/to/jitkc-install
+ninja -C build-tree && ctest --test-dir build-tree
 ```
 
 `find_package(jitkc)` provides the imported targets `jitkc::jitkc`, `jitkc::jitkc-worker`,

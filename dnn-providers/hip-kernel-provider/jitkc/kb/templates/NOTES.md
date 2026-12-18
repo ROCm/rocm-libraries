@@ -1,13 +1,13 @@
 # <Family> notes
 
-<!-- Copy to kernels/<family>/NOTES.md (one file per family, covering every algorithm). Policy: kb/policy/notes.md.
+<!-- Copy to <tree>/<family>/NOTES.md (one file per family, covering every algorithm). Policy: kb/policy/notes.md.
      Keep the four section headings exactly; tools/check_kb.py looks for them. No customer shapes: use shape
      classes. No machine-local paths, hostnames or internal study numbers. -->
 
 ## Scope and members
 
 - Operation: <math, layouts, dtypes>
-- Member kernels: <`kernels/<family>/<algorithm>` and `ported/...` paths, with one line each on what they are>
+- Member kernels: <`<tree>/<family>/<algorithm>` paths, with one line each on what they are>
 - Targets: <gfx IDs the family claims>
 - KB pages relied on: <`kb/playbooks/<family>.md`, `kb/gpu/<target>.md`, ...>
 

@@ -24,7 +24,7 @@ optional `jitkcDiag_t**` whose `jitkcDiagMessage(d)` is the same text `jitkc` pr
 ## Reusable harness: `tests/common/rowwise_test_util.h`
 
 There are two helper headers. `tests/common/test_util.h` is the older one (HIP error checks, f16/bf16 host conversion,
-device buffers), used by the kernel trees' conv, norm and attention tests. `tests/common/rowwise_test_util.h` adds compile, launch and
+device buffers), used by kernel tests (`tests/kernel_tree/tests/test_rownorm.cpp`, and kernel trees' own tests). `tests/common/rowwise_test_util.h` adds compile, launch and
 timing wrappers on top of the C API. Merging the two is still open.
 
 Use it instead of re-writing the boilerplate (the compiler tests `tests/test_launch.cpp` and `tests/test_mm.cpp` use it):

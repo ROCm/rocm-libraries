@@ -21,7 +21,7 @@ A constant computed with them can differ between Linux and Windows, and so can t
 - `2 ^ n` or `2.0 ^ n` with an integer literal `n` (exact on every C library), or `1 << n` for integers.
 
 Device math (`std.math` and the other operations on device values) is unaffected: it runs on the GPU.
-`tools/check_kernel_tree.py` (rule 6, ctest `jitkc_kernels_tree`) and `tests/portability/check_portable.py`
+`tools/check_kernel_tree.py` (rule 6, run by each kernel tree's tests; `jitkc_kernel_tree_layout` on the test kernels) and `tests/portability/check_portable.py`
 (rule `gen-math`, ctest `jitkc_portable`, for `std/`) reject the functions above and any other `^`.
 
 ## Numbers as text

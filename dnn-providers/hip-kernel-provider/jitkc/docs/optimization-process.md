@@ -267,7 +267,7 @@ findings from earlier rounds make each new round shorter.
 
 | What | Where |
 |---|---|
-| Family notes (findings, techniques, journal) | `kernels/<family>/NOTES.md`, e.g. [convolution](../kernels/conv/NOTES.md) |
+| Family notes (findings, techniques, journal) | `<tree>/<family>/NOTES.md`, in the kernel tree that holds the family |
 | Notes policy and template | [`kb/policy/notes.md`](../kb/policy/notes.md), [`kb/templates/NOTES.md`](../kb/templates/NOTES.md) |
 | The loop, in detail | [`kb/playbooks/optimization-loop.md`](../kb/playbooks/optimization-loop.md) |
 | Family playbooks and algorithm catalogues | [`kb/playbooks/`](../kb/playbooks/) |

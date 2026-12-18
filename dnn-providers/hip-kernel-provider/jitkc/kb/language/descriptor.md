@@ -170,7 +170,7 @@ Cartesian product; a catalog variant that fails the constraints is an error.
 ## `hipdnn`
 
 ```json
-"hipdnn": {"engine": "jitkc:rmsnorm",
+"hipdnn": {"engine": "jitkc:<engine>",
            "symbols": {"graph_match": "...", "kernel_match": "...", "score": "...", "dispatch": "..."}}
 ```
 

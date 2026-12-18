@@ -9,7 +9,7 @@ The human-level description of the same process, including how expertise in a fa
 
 ## Start from what the family already knows
 
-Before §1, read the family's `NOTES.md` (`kernels/<family>/NOTES.md`, one file for every algorithm in the
+Before §1, read the family's `NOTES.md` (`<tree>/<family>/NOTES.md`, one file for every algorithm in the
 family; `policy/notes.md`). Its findings, technique catalogue and journal
 say what was tried, what bound it, and what was dropped and why. Do not re-test a dropped hypothesis without
 new evidence that changes its premise. Every round of this loop writes a journal entry there (§14).
@@ -66,8 +66,8 @@ Missing any of these keeps the work in baseline reproduction.
 
 > **How to do it with jitkc.** The proxy pattern is a `probe` knob. To add one, copy the kernel's directory to
 > `/tmp`, add a `probe` knob to the copy's descriptor and branch on it in the copy's `.jitkc`; time the copy next to
-> the original with `jitkc-tools run --time`, or for a convolution with
-> `kernels/tools/bench_vs_torch.py conv --cand TAG@/tmp/.../X.jitkcd.json:probe=1 --nocheck TAG`.
+> the original with `jitkc-tools run --time`, or for a convolution with the conv timing harness against PyTorch,
+> naming the copy as a candidate.
 
 ## 4. Step 0: sweep what already exists
 
@@ -283,7 +283,7 @@ when all of these hold:
 
 Then: estimate each candidate algorithm's data movement and compute for the shape class before building it
 (bytes per output, L2 and LDS traffic per MFMA, arithmetic per output, workspace), using the family's technique
-catalogue (`kernels/<family>/NOTES.md` and the family playbook, e.g. `playbooks/conv.md` "Algorithm
+catalogue (`<tree>/<family>/NOTES.md` and the family playbook, e.g. `playbooks/conv.md` "Algorithm
 catalogue"). Build the one whose estimate removes the binding mechanism. Explore structurally different
 candidates, not only neighbours of the current one; "three structurally different designs within noise"
 (§11) is the stop reason, not three tile sizes.

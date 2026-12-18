@@ -6,7 +6,7 @@ Citation: `LP` = Loom KB `device/rdna3/prefill.md`. Lessons measured on CDNA onl
 
 ## Where jitkc stood (2026-11-17, gfx1151)
 
-The jitkc GEMM kernels measured here are no longer in the kernel trees; the numbers remain the reference for a WMMA
+The jitkc GEMM kernels measured here are not in jitkc (it ships no production kernel); the numbers remain the reference for a WMMA
 GEMM. Baseline: PyTorch `a @ b.t()` (rocBLAS/Tensile `MT128x128x32`, 4 waves of 64x64, double-buffered LDS, buffer
 loads) timed in the same process, interleaved, random data.
 

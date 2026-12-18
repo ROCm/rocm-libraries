@@ -3,7 +3,7 @@
 - **Defaults:** `kb/policy/tolerances.json`. This page's table and `tests/common/tolerances.inc` are
   generated from it by `kb/tools/gen_tolerances.py`; `jitkc_check_kb` fails when they are stale. The defaults
   name no kernels or tests.
-- **A kernel's own rows** live beside its descriptor, in `kernels/<dir>/<name>.test.json`:
+- **A kernel's own rows** live beside its descriptor, in `<dir>/<name>.test.json`:
   `"tolerances": [{"class", "dtype", "acc", "tol", "n_ref" (optional), "why"}]`. A row there replaces the
   default with the same (class, dtype, acc) for that kernel only, or adds a row the defaults lack. Adding or
   changing a kernel's tolerance never edits a shared file. `kb/tools/kernel_policy.py` validates these files.
@@ -109,8 +109,5 @@ It certifies the tolerance `T` against the truth only through an error budget, d
 
 ## Tolerances still outside the table
 
-These tests keep a local value, for the reason given. Each value is at or below the table row unless noted.
-
-| where | value | why it stays |
-|---|---|---|
-| `kernels/tools/bench_vs_torch.py` | per-shape relative-error checks against torch | a timing harness, not a gate. Its torch comparison is against a torch f16/bf16 result that carries its own rounding, which is B > 0. Use `jitkc-tools run` for the gate |
+None: every test takes its tolerance from the table or from its kernel's own rows. A timing harness that compares
+against torch is not a gate; use `jitkc-tools run` for the gate.

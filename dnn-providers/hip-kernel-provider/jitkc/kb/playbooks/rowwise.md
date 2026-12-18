@@ -1,8 +1,9 @@
 # Row-wise reductions: norms and softmax (memory-bound)
 
-Kernels: `kernels/norm/rmsnorm`, and the test kernels `tests/kernels/rownorm` and `tests/kernels/rowsoftmax` (shared
-harness `tests/common/rowwise_test_util.h`). Evidence below is from gfx1151, 2026-11-16, under the GPU lock, measured
-on jitkc's native LayerNorm and softmax kernels of that time (not in the kernel trees now).
+Kernels: the test kernels `tests/kernels/rownorm` (an RMSNorm) and `tests/kernels/rowsoftmax` (shared harness
+`tests/common/rowwise_test_util.h`). Production norm kernels live with the library that ships them. Evidence below is
+from gfx1151, 2026-11-16, under the GPU lock, measured on LayerNorm and softmax kernels written for jitkc at that
+time.
 
 ## Regime first
 

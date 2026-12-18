@@ -9,12 +9,14 @@ description: Write a new jitkc kernel - a descriptor (.jitkcd.json) with params,
 
 ## Read first
 
-The family's notes, `B/kernels/<family>/NOTES.md` (one file for every algorithm in the family): findings,
+The family's notes, `<tree>/<family>/NOTES.md` (one file for every algorithm in the family): findings,
 technique catalogue and journal. Create the file from `kb/templates/NOTES.md` if the family has none
 (`kb/policy/notes.md`). Then `kb/language/descriptor.md`, `kb/language/kernel-file.md`, `kb/language/pitfalls.md`; `kb/language/reference.md`
 while writing code; `kb/language/c-api.md` for the test; `kb/gpu/<target>.md` for any hardware fact the kernel
 depends on; the operation's playbook if one exists (`kb/playbooks/`). The KB is sufficient on its own; existing
-kernels in `B/kernels/` are optional extra examples.
+test kernels in `B/tests/kernels/` are optional extra examples. jitkc holds no kernel tree: write the kernel in the
+kernel tree of the library that ships it (`<tree>/<family>/<algorithm>/`, `B/docs/design.md` "Kernel directory
+convention"); `B/tests/kernel_tree/` shows such a tree's build.
 
 ## Process
 
@@ -27,7 +29,7 @@ kernels in `B/kernels/` are optional extra examples.
 1. **Pin the operation.** Write down the math, layouts and strides, dtypes (fp32, fp16 and bf16 are all
    expected), which sizes are runtime params and which are baked (`bucket` knobs), index width (i32 needs an
    applicability bound), and what the output must equal (reference semantics, including NaN/inf behavior).
-2. **Descriptor** `B/kernels/<family>/<algorithm>/<name>.jitkcd.json`:
+2. **Descriptor** `<tree>/<family>/<algorithm>/<name>.jitkcd.json`:
    - params in kernarg order, pointer types templated on `${dtype}`, `noalias/readonly/writeonly/align` only
      where they are true, `facts` for runtime assumptions, `doc` for every pointer (layout).
    - knobs with small explicit domains and defaults; `role` semantic/bucket/tuning set correctly.
@@ -40,9 +42,9 @@ kernels in `B/kernels/` are optional extra examples.
    `jitkc.var`; comparisons as methods.
 4. **Compile and read it** (no GPU):
    ```
-   $BUILD/jitkc check  B/kernels/<family>/<algorithm>/<name>.jitkcd.json --target gfx1151
-   $BUILD/jitkc enumerate B/kernels/<family>/<algorithm>/<name>.jitkcd.json --target gfx1151 --limit 5
-   $BUILD/jitkc compile B/kernels/<family>/<algorithm>/<name>.jitkcd.json --target gfx1151 --emit bir,isa -o /tmp/jitkc-<you>-k
+   $BUILD/jitkc check  <tree>/<family>/<algorithm>/<name>.jitkcd.json --target gfx1151
+   $BUILD/jitkc enumerate <tree>/<family>/<algorithm>/<name>.jitkcd.json --target gfx1151 --limit 5
+   $BUILD/jitkc compile <tree>/<family>/<algorithm>/<name>.jitkcd.json --target gfx1151 --emit bir,isa -o /tmp/jitkc-<you>-k
    python3 B/kb/tools/isa_stats.py /tmp/jitkc-<you>-k.s --text
    ```
    Check: no spills, expected load/store widths, expected WMMA count, sane VGPRs. The resource budget default is
@@ -51,8 +53,8 @@ kernels in `B/kernels/` are optional extra examples.
    property of the instructions the kernel relies on (wide loads, the MFMA / WMMA count per K loop, no scratch
    traffic) becomes an ISA rule in the same file ("isa"; `kb/policy/testing.md`). Compile every dtype and the
    knob extremes (`--knob`), plus `--target gfx11-generic` (and gfx942/gfx950 when the kernel claims CDNA).
-5. **Test** `B/kernels/<family>/tests/test_<name>.cpp` (call sequence and the reusable harness `tests/common/rowwise_test_util.h`:
-   `kb/language/c-api.md`; `kernels/norm/tests/test_rmsnorm.cpp` is a complete example): load the descriptor through the C API,
+5. **Test** `<tree>/<family>/tests/test_<name>.cpp` (call sequence and the reusable harness `tests/common/rowwise_test_util.h`:
+   `kb/language/c-api.md`; `tests/kernel_tree/tests/test_rownorm.cpp` is a complete example): load the descriptor through the C API,
    compile per case, `jitkcArtifactCheckArgs`, pack kernargs, `jitkcArtifactLaunchDims`, `hipModuleLaunchKernel`,
    compare to a CPU reference in double. Cases:
    - every dtype; several knob vectors including the defaults and extremes;
@@ -74,7 +76,7 @@ kernels in `B/kernels/` are optional extra examples.
    library lacks it (format: header of `B/tools/jitkc_run/ops.py`). Then
    `nice -n 10 ninja -C $BUILD -j1 jitkc_test_<name>`. Give the test an env-driven timing mode (sizes, knob JSON) so the
    optimize skill can reuse it as the timing harness.
-6. **Run**: `flock /tmp/jitkc-gpu.lock $BUILD/jitkc_test_<name> B/kernels gfx1151` (small correctness runs < 2 s may skip the lock).
+6. **Run**: `flock /tmp/jitkc-gpu.lock $BUILD/jitkc_test_<name> <tree> gfx1151` (small correctness runs < 2 s may skip the lock).
 7. If the language blocked you, prefer a small additive `jitkc.*` function in `src/front/jkl_front.cpp` (then update
    `kb/language/reference.md` and run `python3 B/kb/tools/check_reference.py`); one-off instructions go through
    `jitkc.intrinsic`.

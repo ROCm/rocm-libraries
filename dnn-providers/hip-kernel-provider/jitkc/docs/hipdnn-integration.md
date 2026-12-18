@@ -3,7 +3,8 @@
 hipDNN describes work as graphs and chooses an engine for each graph. jitkc kernels become hipDNN engines
 through hipDNN's kernel provider (the hip kernel provider) and its descriptor-driven kernel ingestor. This page
 explains what each side does today, and what is planned. The code on the hipDNN side lives in hipDNN's plugin
-SDK and in the hip kernel provider, outside this directory.
+SDK and in the hip kernel provider, outside this directory. jitkc itself ships no engine and no production kernel:
+each engine, with its kernels, lands in the provider on its own.
 
 ## The division of work
 
@@ -20,8 +21,8 @@ hipDNN's plugin SDK knows several kinds of kernel source for a kernel descriptor
 names a jitkc descriptor, relative to the descriptor pack (KDP) that lists the UKD:
 
 ```json
-{"name": "rmsnorm.dtype=f16_block=64_vec=1",
- "kernel_source": {"kind": "jitkc", "descriptor": "rmsnorm.jitkcd.json"},
+{"name": "rownorm.dtype=f16_block=64_vec=1",
+ "kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json"},
  "metadata": {"block": 64, "dtype": "f16", "vec": 1}}
 ```
 
@@ -29,7 +30,7 @@ By default the UKD's metadata **is** the knob vector. A `jitkc` source may also 
 `knobs` (`jitkc hipdnn --emit-knobs` writes it; it is off by default):
 
 ```json
-"kernel_source": {"kind": "jitkc", "descriptor": "rmsnorm.jitkcd.json",
+"kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json",
                   "knobs": {"block": 64, "dtype": "f16", "vec": 1}}
 ```
 
@@ -129,22 +130,25 @@ warnings per engine are expected.
 
 The same descriptor serves both modes, and both produce the same bytes.
 
-## Engines today
+## The generic adapter
 
-The provider serves these jitkc engines when jitkc is enabled:
+With jitkc enabled, the provider carries the parts every jitkc engine uses and no engine of its own: the adapter
+that matches, loads and launches `jitkc` and prebuilt UKDs (`JitkcKernelCode`), the discovery of `jitkc-worker`
+beside the plugin, the JIT, AOT and prebuilt paths described on this page, and `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`.
+They are tested with jitkc's test kernel `rownorm` (`tests/kernels/rownorm`), which no engine ships: host cases read
+its descriptor from jitkc's source tree; device cases run its AOT objects from a test descriptor root of their own
+(`jitkc_fixtures`, packed with `-DHIPKERNELPROVIDER_JITKC_TESTS=ON`), which no engine list loads.
 
-| Engine | Kernel | Fusion |
-|---|---|---|
-| RMSNorm (`jitkc:rmsnorm`) | `rmsnorm` | One pointwise operation applied to the output |
-| Convolution forward, implicit GEMM (`jitkc:conv_fwd_igemm_wmma`) | `conv_fwd_igemm_wmma` | Pointwise epilogue chains: the arithmetic, min/max and activation modes, with scalar, per-channel or full-tensor operands |
-| Convolution forward, depthwise (`jitkc:conv_fwd_dw_rowtile`) | `conv_fwd_dw_rowtile` | Pointwise epilogue chains, as above |
+## Adding an engine
 
-Each engine declines graphs outside its kernel's scope (for example, a data type or layout it does not serve)
-and logs the reason.
+An engine is its kernels, its descriptors and its native adapter, in the provider; the mechanism that registers
+it (its build-time catalog, its pack, its order rules and its integration lanes) is described in the hip kernel
+provider's documentation. Each engine declines graphs outside its kernel's scope (for example, a data type or
+layout it does not serve) and logs the reason.
 
-## How applicability works today
+## How applicability works
 
-Today each engine has a small native C++ adapter in the provider (a "pack"), registered under the symbols the
+Each engine has a small native C++ adapter in the provider (a "pack"), registered under the symbols the
 descriptor's `hipdnn.symbols` names:
 
 - **graph match:** recognizes the graph pattern (for example, a convolution followed by pointwise operations),
@@ -169,7 +173,7 @@ jitkc is optional in the hip kernel provider and off by default:
 
 | Flag | Effect |
 |---|---|
-| `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` | Builds jitkc and its engines. Requires `-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` |
+| `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` | Builds jitkc, the generic adapter and the engines registered with it. Requires `-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` |
 
 When it is on:
 
@@ -188,7 +192,7 @@ hipDNN loads extra descriptor trees from directories named in the environment. T
 installing them, write them into a directory and point `HIPDNN_DESCRIPTOR_RUNTIME_DIR` at it:
 
 ```bash
-build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o /opt/site/jitkc-descriptors/rmsnorm --arch gfx1151
+build/jitkc hipdnn <tree>/<family>/<kernel>/<kernel>.jitkcd.json -o /opt/site/jitkc-descriptors/<kernel> --arch gfx1151
 export HIPDNN_DESCRIPTOR_RUNTIME_DIR=/opt/site/jitkc-descriptors
 ```
 

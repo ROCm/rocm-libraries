@@ -73,7 +73,7 @@ docs, tools and tests that go with them. Kernels are not part of jitkc; they are
 - **Changing the standard library means updating kernels, never the compiler.**
 - **The knowledge base sits beside the compiler, not inside it.** It is checked against the source, so it
   cannot silently drift.
-- **Kernels live outside the compiler.** A kernel tree, in this repository or any other, uses an
+- **Kernels live outside the compiler.** A kernel tree, in the library that ships its kernels, uses an
   installed jitkc through its command line, C API and CMake package (`find_package(jitkc)`: the
   library, the worker, `jitkc`, the standard library's location, `jitkc_add_aot_catalog`, test registration and
   the kernel-tree tools). Nothing in the compiler, the standard library, the tests or the tools depends on
@@ -82,22 +82,20 @@ docs, tools and tests that go with them. Kernels are not part of jitkc; they are
   their own small test kernels. What was learned about particular kernels lives with those kernels, not in
   the knowledge base.
 
-This repository keeps two kernel trees beside jitkc. Each is its own CMake project that uses only the
-package interface; the jitkc build can add both, so one build runs every test, and each also builds on its
-own against an installed jitkc.
+jitkc is a core library: it provides the tools to create kernels and ships no production kernel and no engine.
+Production kernels live with the library that ships them (in this repository, the hip kernel provider's
+engines), each landing on its own. jitkc holds only its own test and example kernels:
 
 ```text
 src/ include/ std/ kb/ cmake/ tools/   jitkc: compiler, standard library, knowledge base, tools
-tests/                                  compiler and standard-library tests, with their test kernels (tests/kernels/)
+tests/                                  compiler and standard-library tests, with their test kernels (tests/kernels/),
+                                        and tests/kernel_tree/, the kernel tree example
 examples/                               example kernels and C API programs
-kernels/                                native kernels by family: conv/, norm/, each with NOTES.md,
-                                        one directory per algorithm, tests/
-ported/                                 kernels from other projects: hipdnn/ (temporary)
 ```
 
-`kernels/` would eventually move out to the libraries that ship its kernels. `ported/` shows that jitkc
-matches existing implementations; each port moves to its family under `kernels/`, with clean tests and an
-independent reference, or is removed.
+`tests/kernel_tree/` is the smallest kernel tree: its own CMake project on the package interface alone, built from
+the test kernels. It proves the contract every kernel tree builds on; the jitkc build adds it with the tests, and it
+also builds on its own against an installed jitkc.
 
 *Why:* each part changes at a different pace and is owned by different people. Keeping them apart lets the
 library grow, and new kernels appear, without compiler releases.
@@ -109,13 +107,12 @@ library grow, and new kernels appear, without compiler releases.
 
 | Boundary | Rule |
 |---|---|
-| jitkc and kernel trees | Kernel trees (`kernels/`, `ported/`, and any tree outside this repository) depend on jitkc through its package; nothing in jitkc (`src/`, `include/`, `std/`, `cmake/`, `tests/`, `examples/`, `tools/`) refers to them, by path or by naming one of their kernels as a file. jitkc's test suites pass with no kernel tree present. |
+| jitkc and kernel trees | jitkc holds no kernel tree (no top-level `kernels/` or `ported/`). Kernel trees live with the libraries that ship them and depend on jitkc through its package; nothing in jitkc (`src/`, `include/`, `std/`, `cmake/`, `tests/`, `examples/`, `tools/`) refers to one. |
 | Test and example kernels | jitkc keeps its own small kernels: test kernels beside the tests that use them (`tests/kernels/` and the suites' own directories), and example kernels under `examples/` for documentation and tutorials. Tests may use test kernels and check that every example builds and runs; nothing else depends on the examples. |
-| Standard library and kernels | Standard-library modules import only standard-library modules. Standard-library tests use their own test kernels. |
-| Kernel families | A kernel under `kernels/<family>` imports only the standard library and its own family's shared code. There is no code shared across families outside the standard library. |
-| Ported kernels | Code under `ported/` may share modules inside `ported/`; nothing outside `ported/` imports from it. |
+| Standard library and kernels | Standard-library modules import only standard-library modules. Standard-library tests use their own test kernels. No descriptor's `module_paths` leave jitkc. |
+| Kernel families | In a kernel tree, a kernel under `<family>/` imports only the standard library and its own family's shared code. There is no code shared across families outside the standard library. |
 | Tools | Developer tools may read any part; nothing in the compile path imports a developer tool. Tools a kernel tree uses take the tree as an argument. |
-| Tests | Each test lives with the part it tests: the compiler's under `tests/`, a kernel's in its family's `tests/`. |
+| Tests | Each test lives with the part it tests: the compiler's under `tests/`, a kernel's in its family's `tests/` in its kernel tree. |
 
 *Why:* layers that reach across each other make every change risk breaking someone else's work, and the cost grows
 as the project grows, even where it does not show up as a test failure. Checking the rules mechanically keeps them
@@ -124,10 +121,10 @@ from eroding one exception at a time.
 ### Kernel directory convention
 
 Nothing in the compiler, the standard library, the tests or the tools depends on how kernels are laid out.
-The native kernel tree (`kernels/`) follows this convention, and other trees may use it too:
+Kernel trees are expected to follow this convention (the kernel-tree tools assume it):
 
 ```text
-kernels/
+<tree>/
   conv/              family: NOTES.md, tests/, tools/
     implicit_gemm/   algorithm: one directory per kernel, or per group of kernels that share code
     depthwise/
@@ -139,8 +136,7 @@ kernels/
   really differs by hardware, the split is by instruction family (`wmma`, `mfma`), as a kernel or a knob
   inside the algorithm directory, never a per-GPU tree.
 - **Origin is metadata, not a directory.** A kernel ported from another project records its origin in its
-  descriptor or README, and lives with its family. `ported/` is the one exception: ports stay grouped by origin
-  there until each moves to its family or is removed.
+  descriptor or README, and lives with its family.
 - **Shared code goes to the standard library or stays inside one family.** There are no cross-family `lib/`
   directories.
 - **Knowledge lives with the family.** Each family keeps one `NOTES.md` covering every algorithm in it, so a

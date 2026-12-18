@@ -1,7 +1,7 @@
 # Fusion: hook points and fusion requests
 
 Source: `src/core/fusion.{h,cpp}`, `src/core/compiler.cpp` (`gc.hook`, fusion params), `tests/lang/check_lang.py`,
-`ported/hipdnn/tests/test_conv_fusion_ops.cpp`, `kernels/conv/tests/test_conv_fusion.cpp`.
+`tests/run/test_jitkc_run.py` (`FUSION_CASES`), `tests/kernel_tree/tests/test_rownorm.cpp`.
 
 ## Model
 
@@ -78,13 +78,15 @@ the output-bounds predicate).
 
 - CLI: `jitkc compile D.jitkcd.json --fusion req.json ...`
 - C API: `jitkcCompileOptions_t.fusionJson`. Bind the extra params by name with `jitkcArgsSet*`.
-- Tests: `ported/hipdnn/tests/test_conv_fusion_ops.cpp` (every op and operand form on both conv kernels), `kernels/conv/tests/test_conv_fusion.cpp`, `tests/lang/check_lang.py`.
+- Tests: `tests/run/test_jitkc_run.py` (`FUSION_CASES`: every op, attribute and operand form, and prologues, on the
+  test kernel `tests/kernels/stencil2d` on the GPU against `jitkc-tools run`'s reference; dry runs of each on the CPU),
+  `tests/kernel_tree/tests/test_rownorm.cpp` (an epilogue chain through the C API), `tests/lang/check_lang.py`.
 - Test: compare against a CPU reference that applies the same chain in the compute precision, including a case
   with padding / partial tiles where `f(0) != 0` (e.g. `add 1.0`), which proves the `valid` handling. A prologue
   result goes back to the type of the value the kernel passed in, so the reference rounds it the same way:
   `jitkc_test::prologueRef` (`tests/common/host_dtype.h`) rounds once to f16 / bf16 when the kernel hooks its
-  loaded 16-bit values (the WMMA convs) and not at all when it widens them to f32 first (the direct and
-  depthwise convs). The conv tests' `convRef` takes that operand type; `jitkc-tools run` rounds a prologue to the
+  loaded 16-bit values (a WMMA kernel feeding the matrix unit) and not at all when it widens them to f32 first (a
+  VALU kernel); a kernel test's CPU reference takes that operand type. `jitkc-tools run` rounds a prologue to the
   hook's compute type, then to the tensor's storage type.
 
 ## Adding a hook to a kernel

@@ -102,12 +102,14 @@ describe the HIP MLops engines, not the kernel ingestor's other descriptor engin
 
 ### jitkc kernel compiler (optional)
 
-[jitkc](jitkc/README.md) is a GPU kernel compiler for AMD GPUs. It compiles the kernels of the provider's `jitkc:` engines from
-source, ahead of time during the build and on demand when a plan is built. It is off by default; configure with
-`-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (which needs the kernel ingestor) to build it, its compile worker
-`jitkc-worker` beside the plugin, and the engines `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma` and
-`jitkc:conv_fwd_dw_rowtile`, whose prebuilt catalogs are compiled at build time for the
-selected architectures. Each ranks after the existing engines it overlaps. See the
+[jitkc](jitkc/README.md) is a GPU kernel compiler for AMD GPUs: a core library that provides the tools to create
+kernels, and ships no production kernel and no engine. It compiles the kernels of the provider's `jitkc:` engines
+from source, ahead of time during the build and on demand when a plan is built. It is off by default; configure
+with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (which needs the kernel ingestor) to build it, its compile worker
+`jitkc-worker` beside the plugin, and the generic adapter that matches, loads and launches jitkc kernels, with the
+prebuilt catalogs of the jitkc engines registered with the provider compiled at build time for the selected
+architectures. No jitkc engine ships with it yet: the convolution and normalization engines arrive in separate
+pull requests. See the
 [jitkc README](jitkc/README.md#using-jitkc) and [hipDNN integration](jitkc/docs/hipdnn-integration.md).
 
 ## Building

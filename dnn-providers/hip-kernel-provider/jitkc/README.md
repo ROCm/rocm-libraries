@@ -28,15 +28,17 @@ Every compile takes the same inputs:
 It produces a code object and launch metadata: the symbol, the kernel-argument layout, the workgroup size,
 launch-grid formulas, resource usage, and a content key. The same inputs always produce the same bytes.
 
-jitkc has three parts, kept separate so that each can change without the others. Kernels are built
-with them but are not part of them:
+jitkc is a core library: it provides the tools to create kernels and ships no production kernel and no engine.
+Production kernels live with the library that ships them and land on their own (in this repository, the hip kernel
+provider's convolution and normalization engines arrive in separate pull requests). jitkc has three parts, kept
+separate so that each can change without the others:
 
 | Part | Directory | Role |
 |---|---|---|
 | Compiler | `src/`, `include/`, `tools/` | Turns descriptor, source, knobs and target into a code object |
 | Standard library | `std/` | Reusable building blocks that kernels are built from |
 | Knowledge base | `kb/` | Language reference, playbooks, GPU facts and tools |
-| Kernels (not part of jitkc) | `kernels/` and `ported/`: separate kernel trees | Descriptor and source pairs built with the three parts above |
+| Test and example kernels | `tests/kernels/`, `tests/std/selftest/`, `examples/` | jitkc's own kernels, for its tests and documentation; `tests/kernel_tree/` is the kernel tree example, built through the package interface alone |
 
 ## Entry points
 
@@ -146,19 +148,21 @@ jitkc is part of the hip kernel provider, and off by default. Configure the prov
 default). The provider build then:
 
 - builds jitkc and stages its compile worker, `jitkc-worker`, beside the provider plugin (and installs it there);
-- adds the engines `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma` and `jitkc:conv_fwd_dw_rowtile`;
-- compiles each engine's prebuilt (AOT) catalog for the selected GPU architectures, through
-  `cmake/HkpJitkcAot.cmake`, and packs it with the provider's other kernels. Graphs the catalog covers run the
-  prebuilt object; fused graphs and other knob vectors compile at plan build.
+- builds the generic adapter that matches, loads and launches jitkc kernels (JIT, AOT and prebuilt);
+- compiles the prebuilt (AOT) catalog of each jitkc engine registered with the provider for the selected GPU
+  architectures, and packs it with the provider's other kernels. Graphs the catalog covers run the prebuilt
+  object; fused graphs and other knob vectors compile at plan build.
+
+jitkc itself adds no engine: each engine lands in the provider with its kernels.
 
 An engine's hipDNN descriptor files are generated from its jitkc descriptor, never written by hand:
 
 ```bash
-build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/hipdnn --arch gfx942
+build/jitkc hipdnn tests/kernels/rownorm/rownorm.jitkcd.json -o out/hipdnn --arch gfx942
 ```
 
 writes the engine, knob, matcher, heuristic and dispatch descriptors, a descriptor pack with one entry per valid
-variant (55 for RMSNorm on gfx942), and the kernel sources the provider compiles from. Add `--aot` to compile the
+variant (55 for the `rownorm` test kernel on gfx942), and the kernel sources the provider compiles from. Add `--aot` to compile the
 variants into prebuilt objects. See [hipDNN integration](docs/hipdnn-integration.md) and
 [`hipdnn`](docs/cli.md#hipdnn-hipdnn-descriptor-files) in the command-line guide.
 

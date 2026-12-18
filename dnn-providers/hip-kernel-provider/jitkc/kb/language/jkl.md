@@ -169,7 +169,7 @@ removes one hazard outright, the varying `pairs` order (pitfall 25), without cha
 ## Evidence
 
 jkl's output matches Lua 5.4.7's for every kernel source in the tree. The comparison corpus held every descriptor
-under `kernels/`, `ported/`, `tests/`, `examples/` and `kb/gpu/probes` on all 26 targets in the target table, with
+under the kernel trees of that time, `tests/`, `examples/` and `kb/gpu/probes` on all 26 targets in the target table, with
 its defaults, its catalog vectors, its fusion requests and up to 2,000 enumerated or sampled knob vectors per
 target, plus the cases in `tests/robust/regressions`: 324,807 front-end runs. For all of them the BIR text with
 every op's location, the exact float constants and the artifact notes, or the diagnostic with its traceback, is

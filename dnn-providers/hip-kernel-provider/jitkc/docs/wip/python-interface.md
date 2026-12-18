@@ -30,7 +30,7 @@ selection, partitioning and heuristics; making a framework compiler generate jit
 import torch
 import jitkc
 
-k = jitkc.load("kernels/norm/rmsnorm/rmsnorm.jitkcd.json")   # parses the descriptor; no compile
+k = jitkc.load("tests/kernels/rownorm/rownorm.jitkcd.json")   # parses the descriptor; no compile
 k.params        # name, type, role (input / output / in-place / scalar), dims, strides
 k.knobs         # domains, defaults, roles (semantic / bucket / tuning)
 k.variants(target="gfx942")                          # valid knob vectors, no compile
@@ -67,7 +67,7 @@ best = k.autotune(x, gamma, eps=1e-6, budget="30s")   # bounded variant space, c
 
 **Errors** are a small hierarchy (`jitkc.Error` with `DescriptorError`, `KernelSourceError`, `CompileError`,
 `Unsupported`, `BindError`, `FusionError`, `CaptureError`, `LaunchError`), and print in compiler format,
-`rmsnorm.jitkc:23:5: error: ...`, so editors and agents can parse them.
+`rownorm.jitkc:23:5: error: ...`, so editors and agents can parse them.
 
 **Binding** happens by descriptor name. Tensor dimensions named in the descriptor are unified across tensors, so a
 mismatch is a clear `BindError` (`param 'gamma': dim 'cols' = 9 but already bound to 8`). The stream is the

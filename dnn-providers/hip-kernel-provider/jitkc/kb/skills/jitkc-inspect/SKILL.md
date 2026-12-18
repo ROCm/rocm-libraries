@@ -10,7 +10,7 @@ description: Read what jitkc built for a kernel - BIR, optimized LLVM IR, gfx IS
 ## 1. Build all views
 
 ```
-$BUILD/jitkc compile B/kernels/<family>/<algorithm>/<k>.jitkcd.json --target gfx1151 [--knob k=v ...] [--fusion req.json] \
+$BUILD/jitkc compile <tree>/<family>/<algorithm>/<k>.jitkcd.json --target gfx1151 [--knob k=v ...] [--fusion req.json] \
     --emit bir,llvm,isa -o /tmp/jitkc-<you>-<k>
 ```
 

@@ -105,12 +105,12 @@ Its tests live in `tests/std/`, with self-test kernels there and the block-level
 What it must prove: each kernel computes the right answer for every variant and problem it accepts, never
 claims a problem it cannot run, and stays within its resource budget.
 
-Kernel tests live in the kernel trees, never in jitkc: a native family's in `kernels/<family>/tests/`, a
-port's in `ported/<origin>/tests/`. Each tree also runs the shared tools on its own kernels
-(resource budgets, determinism, `jitkc-tools run` dry runs and reference runs, its layout check), labelled `kernels` or
-`ported`.
+Kernel tests live in the kernel trees, with the libraries that ship the kernels, never in jitkc: a family's in
+`<tree>/<family>/tests/`. Each tree also runs the shared tools on its own kernels (resource budgets, determinism,
+`jitkc-tools run` dry runs and reference runs, its layout check) under a label of its own. jitkc's kernel tree
+example, `tests/kernel_tree` (label `kernel_tree`), shows the registration on jitkc's test kernels.
 
-Each kernel family directory (for example `kernels/conv/`) holds what its kernels share:
+Each kernel family directory (for example `<tree>/conv/`) holds what its kernels share:
 
 - the binding to the family's reference;
 - problem sets for each tier;
@@ -216,8 +216,8 @@ is no Python in the compile path. The rules below address the rest.
 
 ## Today
 
-- **Labels.** CTest separates `nogpu` from `gpu` and marks `slow`, `worker`, `kb` and `jitkc` tests; a kernel
-  tree's tests also carry `kernels` or `ported`. There are no tier labels.
+- **Labels.** CTest separates `nogpu` from `gpu` and marks `slow`, `worker`, `kb`, `kernel_tree` and `jitkc` tests.
+  There are no tier labels.
 - **Compiler.** Tested end to end through `jitkc` and the C API:
   - language checks, diagnostics, fuzzing and regression inputs;
   - an intrinsic matrix, determinism, and a worker fault suite;
@@ -229,21 +229,22 @@ is no Python in the compile path. The rules below address the rest.
   - GPU self-tests exist for a subset of modules, at both wave sizes.
   - Byte identity of kernel code objects is checked when modules change.
   - There is no compile matrix of module × target × data type.
-- **Kernels.**
-  - The kernel trees have hand-written C++ GPU tests with CPU references, in each family's `tests/`
-    directory. Problem sizes and references live in the test code, not the kernel directory.
-  - Kernels that name their operation (`op`) are also checked by `jitkc-tools run` against the operation
-    library's references (`ops/`).
-  - Every kernel, including the test kernels, has resource budgets; changes in its recorded resources and
-    instruction counts (`<kernel>.golden.json`) are reported, not failed.
+- **Kernels.** jitkc ships no production kernel; its test kernels (`tests/kernels/`) stand in for them.
+  - Test kernels that name their operation (`op`) are checked by `jitkc-tools run` against the operation
+    library's references (`ops/`), on the GPU and as CPU dry runs; the fusion vocabulary runs on `stencil2d`.
+  - The kernel tree example (`tests/kernel_tree`) has a hand-written C++ GPU test with a CPU reference, on
+    `rownorm`.
+  - Every test kernel has resource budgets; changes in its recorded resources and instruction counts
+    (`<kernel>.golden.json`) are reported, not failed.
 - **CI.** The hipDNN superbuild CI builds jitkc in its Linux and Windows jobs and runs its `nogpu` tests and
-  the `jitkc_aot_verify_<engine>` checks, with slow tests nightly. Every TheRock build has jitkc off; a
+  any `jitkc_aot_verify_*` checks, with slow tests nightly. Every TheRock build has jitkc off; a
   dispatch of TheRock Multi-Arch CI with `enable_jitkc` set turns it on for that run. No CI lane runs jitkc's GPU tests. There is no
   mapping from the tiers to the repository's CI tiers.
-- **Integrations.** The hip kernel provider registers integration lanes for the jitkc engines. There is no
-  Python layer. A clean-install test covers the prebuilt-catalog CMake flow.
-- **Hardware.** GPU tests run on one local GPU (`JITKC_TEST_TARGET`). Validation of the branch tip on gfx950,
-  gfx942 and gfx1151 is an MVP gate in the [plan](plan.md).
+- **Integrations.** The hip kernel provider's generic jitkc adapter is tested with the test kernel `rownorm`
+  (host cases, and device cases on AOT objects packed into a test descriptor root); it registers an integration
+  lane per jitkc engine and architecture, and no engine ships with jitkc. There is no Python layer. A clean-install test covers the prebuilt-catalog CMake flow.
+- **Hardware.** GPU tests run on one local GPU (`JITKC_TEST_TARGET`). A scheduled GPU run of the test kernels on
+  each supported family is an MVP gate in the [plan](plan.md).
 - **Windows.** The client library (the C API, compiled into the hip kernel provider) uses no GCC or Clang
   extension, and the public header compiles as C and C++ under MSVC. The test suite is portable: the worker
   suite, the shared-library and AOT CMake checks, the GPU lock and every Python test are registered on
