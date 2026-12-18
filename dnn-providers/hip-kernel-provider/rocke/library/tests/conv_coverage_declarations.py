@@ -337,50 +337,16 @@ DECLARATIONS = (
     C("test_conv_coverage.py", 0, "-", "-", "*", "tooling"),
     C("test_aot_launch_zeroing.py", 0, "-", "-", "*", "tooling"),
     C("test_fwd_merge_window.py", 0, "-", "-", "*", "tooling"),
-    # The per-instance numeric check, once it lands:
-    # C("test_conv_instance_numeric.py", 3, "*", "catalog", _950, "numpy"),
+    C("test_conv_check.py", 0, "-", "-", "*", "tooling"),
+    C("test_conv_health_measured.py", 0, "-", "-", "*", "tooling"),
+    C("test_conv_blocks_tooling.py", 0, "-", "-", "*", "tooling"),
+    # ----- every catalog instance, one at a time -----
+    C("test_conv_instance_health.py", 1, "*", "catalog", _ALL, "compile"),
+    C("test_conv_instance_numeric.py", 3, "*", "catalog", _ALL, "numpy"),
 )
 # fmt: on
 
 # Catalog families with no numeric evidence declared on their arch. Closing
 # one: declare the test that launches it, delete the hole, lower HOLE_FLOOR.
-HOLES = (
-    Hole(
-        _1250,
-        "fwd",
-        "direct_depthwise_col",
-        "the wave32 depthwise forward tests launch direct_depthwise only",
-    ),
-    Hole(
-        _1250,
-        "fwd",
-        "direct_depthwise_spatial",
-        "the wave32 depthwise forward tests launch direct_depthwise only",
-    ),
-    Hole(
-        _1250,
-        "fwd",
-        "direct_depthwise_tiled",
-        "the wave32 depthwise forward tests launch direct_depthwise only",
-    ),
-    Hole(
-        _942,
-        "dgrad",
-        "direct_dgrad_mfma_rtc",
-        "the MFMA dgrad tests launch the compile-time-channel variants, not rtc",
-    ),
-    Hole(
-        _950,
-        "dgrad",
-        "direct_dgrad_mfma_rtc",
-        "the MFMA dgrad tests launch the compile-time-channel variants, not rtc",
-    ),
-    Hole(
-        _942,
-        "wgrad",
-        "direct_wgrad_dw_cols",
-        "direct wgrad numerics run on gfx950 and gfx1250 only; gfx942 has "
-        "packaging checks",
-    ),
-)
-HOLE_FLOOR = 6
+HOLES = ()
+HOLE_FLOOR = 0
