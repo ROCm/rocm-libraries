@@ -225,6 +225,9 @@ constexpr std::array<SlotField, generated::MAIN_TOKENS.size()> MAIN_FIELDS = {{
     {"num_query_heads", FieldKind::INT},
     {"num_kv_heads", FieldKind::INT},
     {"layout", FieldKind::LAYOUT},
+    {"dense_band_left", FieldKind::INT},
+    {"dense_band_right", FieldKind::INT},
+    {"dense_band_br", FieldKind::INT},
 }};
 
 template <std::size_t N>
@@ -472,6 +475,9 @@ constexpr SlotField SEQLEN_KV_FIELD{"seqlen_kv", FieldKind::INT};
 constexpr SlotField NUM_QUERY_HEADS_FIELD{"num_query_heads", FieldKind::INT};
 constexpr SlotField NUM_KV_HEADS_FIELD{"num_kv_heads", FieldKind::INT};
 constexpr SlotField LAYOUT_FIELD{"layout", FieldKind::LAYOUT};
+constexpr SlotField DENSE_BAND_LEFT_FIELD{"dense_band_left", FieldKind::INT};
+constexpr SlotField DENSE_BAND_RIGHT_FIELD{"dense_band_right", FieldKind::INT};
+constexpr SlotField DENSE_BAND_BR_FIELD{"dense_band_br", FieldKind::INT};
 
 /// The catalog row @p kernel names by its tuning key and head pack, or nullopt when either
 /// is not a value this engine encodes.
@@ -494,16 +500,20 @@ std::optional<general_bwd::Selection> selectionOf(const KernelDefinition& kernel
             return std::nullopt;
         }
     }
-    // The family and, for a dense kernel, the shape its code object was built for. A general
-    // kernel states the wildcard, which is what its catalog row carries.
+    // The family and, for a dense kernel, the shape and band its code object was built for. A
+    // general kernel states the wildcard, which is what its catalog row carries.
     const auto family = encodeField(kernel, FAMILY_FIELD, arch);
     const auto sQ = encodeField(kernel, SEQLEN_Q_FIELD, arch);
     const auto sKv = encodeField(kernel, SEQLEN_KV_FIELD, arch);
     const auto hQ = encodeField(kernel, NUM_QUERY_HEADS_FIELD, arch);
     const auto hK = encodeField(kernel, NUM_KV_HEADS_FIELD, arch);
     const auto layout = encodeField(kernel, LAYOUT_FIELD, arch);
+    const auto bandLeft = encodeField(kernel, DENSE_BAND_LEFT_FIELD, arch);
+    const auto bandRight = encodeField(kernel, DENSE_BAND_RIGHT_FIELD, arch);
+    const auto bandBr = encodeField(kernel, DENSE_BAND_BR_FIELD, arch);
     if(!family.has_value() || !sQ.has_value() || !sKv.has_value() || !hQ.has_value()
-       || !hK.has_value() || !layout.has_value())
+       || !hK.has_value() || !layout.has_value() || !bandLeft.has_value()
+       || !bandRight.has_value() || !bandBr.has_value())
     {
         return std::nullopt;
     }
@@ -513,6 +523,9 @@ std::optional<general_bwd::Selection> selectionOf(const KernelDefinition& kernel
     selection.numQueryHeads = *hQ;
     selection.numKvHeads = *hK;
     selection.layout = static_cast<generated::Layout>(*layout);
+    selection.denseBandLeft = *bandLeft;
+    selection.denseBandRight = *bandRight;
+    selection.denseBandBr = *bandBr;
     return selection;
 }
 
@@ -727,7 +740,7 @@ GraphPlan graphPlanOf(const MatchContext& context)
 
 /// The plan of the main kernel @p kernel on the graph of @p graphPlan: its catalog row
 /// standing in for the engine's own pick, or why it cannot. The row is the one the kernel's
-/// tuning key and head pack name; the 14 fields MAIN_FIELDS encodes must be that row's (the
+/// tuning key and head pack name; every field MAIN_FIELDS encodes must be that row's (the
 /// int knob restatements the descriptors also carry are not read here).
 std::variant<general_bwd::Plan, std::string> mainCandidatePlanOf(const GraphPlan& graphPlan,
                                                                  std::string_view arch,

@@ -72,6 +72,7 @@ from .dense_tuning import DENSE_BWD_TUNED
 from .routing import ARCH_TUNING, arch_tuned_policy
 
 __all__ = [
+    "DENSE_BAND_FIELDS",
     "DENSE_FAMILY",
     "DENSE_SHAPE_FIELDS",
     "ENCODINGS",
@@ -195,17 +196,46 @@ def engine_policy() -> AttnBwdPolicy:
 GENERAL_FAMILY = "general"
 DENSE_FAMILY = "dense"
 FAMILIES = (GENERAL_FAMILY, DENSE_FAMILY)
+# The band a dense kernel was compiled for. The band is compile-time in the dense
+# family (it folds into the edge and interior loop bounds, and the kernel name spells
+# it), so two bands over one shape are two kernels and the matcher has to tell them
+# apart: mask_class only says "band", which causal_tl, causal_br and every window
+# share. The general family takes the band as kernargs and reports the wildcard.
+#
+# Each field is an int because every main token is encoded as one (:func:`_encode`),
+# and 0 is the wildcard, as it is for the other shape fields. A bound is therefore
+# offset: 0 any, 1 the unbounded -1, n + 2 the bound n. The diagonal has no natural
+# third value, so it is 0 any, 1 top-left, 2 bottom-right.
+DENSE_BAND_FIELDS = (
+    "dense_band_left",
+    "dense_band_right",
+    "dense_band_br",
+)
 # The pinned problem shape of a dense kernel (AttentionDenseBwdSpec.SHAPE_FIELDS
-# without the batch, which stays a run-time kernarg). A general kernel reports
-# the wildcard (0 / "") in each, which is what the kernel matcher reads.
+# without the batch, which stays a run-time kernarg) and the band it baked in. A
+# general kernel reports the wildcard (0 / "") in each, which is what the kernel
+# matcher reads.
 DENSE_SHAPE_FIELDS = (
     "seqlen_q",
     "seqlen_kv",
     "num_query_heads",
     "num_kv_heads",
     "layout",
-)
+) + DENSE_BAND_FIELDS
 DENSE_SHAPE_WILDCARD = {f: ("" if f == "layout" else 0) for f in DENSE_SHAPE_FIELDS}
+
+
+def dense_band_fields(band) -> dict:
+    """The band fields of a dense kernel's compiled band ``(left, right, br)``."""
+    left, right, br = band
+    if int(left) < -1 or int(right) < -1:
+        raise ValueError(f"band {band!r} has a bound below -1")
+    return {
+        "dense_band_left": int(left) + 2,
+        "dense_band_right": int(right) + 2,
+        "dense_band_br": 2 if br else 1,
+    }
+
 
 # Why no dense candidate is offered, after the general predicate's codes.
 DENSE_INELIGIBLE = "DENSE_INELIGIBLE"  # dense_bwd_eligibility says no
@@ -1130,12 +1160,16 @@ def prep_fields(plan: AttnBwdPlan) -> dict:
 
 
 def dense_shape_fields(plan: AttnBwdPlan) -> dict:
-    """The pinned shape a dense plan's main kernel was compiled for, or the
-    wildcard for a general plan (whose lengths and heads are kernargs)."""
+    """The pinned shape and band a dense plan's main kernel was compiled for, or
+    the wildcard for a general plan (whose lengths, heads and band are kernargs)."""
     if plan.route != "dense":
         return dict(DENSE_SHAPE_WILDCARD)
     spec = plan.specs["dense"]
-    return {f: getattr(spec, f) for f in DENSE_SHAPE_FIELDS}
+    out = {
+        f: getattr(spec, f) for f in DENSE_SHAPE_FIELDS if f not in DENSE_BAND_FIELDS
+    }
+    out.update(dense_band_fields(spec.band()))
+    return out
 
 
 def main_fields(plan: AttnBwdPlan) -> dict:

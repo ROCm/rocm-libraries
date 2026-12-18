@@ -90,6 +90,21 @@
       "default_value": ""
     },
     {
+      "name": "dense_band_left",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dense_band_right",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "dense_band_br",
+      "type": "int",
+      "default_value": 0
+    },
+    {
       "name": "tuning_key_id",
       "type": "int"
     },
