@@ -2953,22 +2953,22 @@ namespace TensileLite
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideA0:
-                    rv.args.appendCustomType("StrideA0", state.descriptorA.strides()[state.descriptorStrideAB], arg.type);
+                    rv.args.appendCustomType("StrideA0", state.descriptorA->strides()[state.descriptorStrideAB], arg.type);
                     break;
                 case CustomArgSemantic::StrideA1:
-                    rv.args.appendCustomType("StrideA1", state.descriptorA.strides()[state.descriptorStrideAB + 1], arg.type);
+                    rv.args.appendCustomType("StrideA1", state.descriptorA->strides()[state.descriptorStrideAB + 1], arg.type);
                     break;
                 case CustomArgSemantic::StrideA2:
-                    rv.args.appendCustomType("StrideA2", state.descriptorA.strides()[state.descriptorStrideAB + 2], arg.type);
+                    rv.args.appendCustomType("StrideA2", state.descriptorA->strides()[state.descriptorStrideAB + 2], arg.type);
                     break;
                 case CustomArgSemantic::StrideB0:
-                    rv.args.appendCustomType("StrideB0", state.descriptorB.strides()[state.descriptorStrideAB], arg.type);
+                    rv.args.appendCustomType("StrideB0", state.descriptorB->strides()[state.descriptorStrideAB], arg.type);
                     break;
                 case CustomArgSemantic::StrideB1:
-                    rv.args.appendCustomType("StrideB1", state.descriptorB.strides()[state.descriptorStrideAB + 1], arg.type);
+                    rv.args.appendCustomType("StrideB1", state.descriptorB->strides()[state.descriptorStrideAB + 1], arg.type);
                     break;
                 case CustomArgSemantic::StrideB2:
-                    rv.args.appendCustomType("StrideB2", state.descriptorB.strides()[state.descriptorStrideAB + 2], arg.type);
+                    rv.args.appendCustomType("StrideB2", state.descriptorB->strides()[state.descriptorStrideAB + 2], arg.type);
                     break;
                 case CustomArgSemantic::StrideC0:
                     rv.args.appendCustomType("StrideC0",
@@ -3072,14 +3072,14 @@ namespace TensileLite
                 // Computed in integers: a float product rounds to 24 bits and corrupts large strides.
                 case CustomArgSemantic::StrideA0Bytes:
                     rv.args.appendCustomType("StrideA0Bytes",
-                        checkedByteStride(multiplyElementSize(state.descriptorA.strides()[1], state.descriptorA.elementBytes()),
+                        checkedByteStride(multiplyElementSize(state.descriptorA->strides()[1], state.descriptorA->elementBytes()),
                                           arg.type,
                                           "StrideA0Bytes"),
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideB0Bytes:
                     rv.args.appendCustomType("StrideB0Bytes",
-                        checkedByteStride(multiplyElementSize(state.descriptorB.strides()[1], state.descriptorB.elementBytes()),
+                        checkedByteStride(multiplyElementSize(state.descriptorB->strides()[1], state.descriptorB->elementBytes()),
                                           arg.type,
                                           "StrideB0Bytes"),
                         arg.type);
@@ -3164,8 +3164,7 @@ namespace TensileLite
                     rv.args.appendCustomType("ConstantOne", 1, arg.type);
                     break;
                 case CustomArgSemantic::DebugPattern:
-                    rv.args.template append<uint32_t>("DebugPattern", state.debugPattern);
-                    ++state.debugPattern;
+                    rv.args.template append<uint32_t>("DebugPattern", state.nextDebugPattern());
                     break;
 
                 // ---- Pointer args ----

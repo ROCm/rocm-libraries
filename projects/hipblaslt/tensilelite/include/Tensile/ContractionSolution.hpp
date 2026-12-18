@@ -1245,8 +1245,9 @@ namespace TensileLite
 
         // The shared generator state for one launch. A generator with semantics of
         // its own extends it with the state they need and overrides append.
-        struct LaunchState
+        class LaunchState
         {
+        public:
             LaunchState(ContractionSolution const&          solution,
                         CustomCallRequest const&            request,
                         CustomKernelLaunchAttributes const& attributes)
@@ -1256,17 +1257,17 @@ namespace TensileLite
                 , descriptorStrideAB(
                       usesDataParallelArgsV1 && solution.problemType.useInitialStridesAB ? 0 : 1)
                 , descriptorStrideCD(usesDataParallelArgsV1 ? startStrideCD : 1)
-                , descriptorA(solution.problemType.sparse == 1 ? request.problem.compressed()
-                                                               : request.problem.a())
-                , descriptorB(solution.problemType.sparse == 2 ? request.problem.compressed()
-                                                               : request.problem.b())
+                , descriptorA(solution.problemType.sparse == 1 ? &request.problem.compressed()
+                                                               : &request.problem.a())
+                , descriptorB(solution.problemType.sparse == 2 ? &request.problem.compressed()
+                                                               : &request.problem.b())
                 , aAddress(solution.problemType.sparse == 1 ? request.inputs.compressed
                                                             : request.inputs.a)
                 , bAddress(solution.problemType.sparse == 2 ? request.inputs.compressed
                                                             : request.inputs.b)
                 , pointerArrayBatch(request.problem.batchMode()
                                     == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
-                , m_d(request.problem.d())
+                , m_d(&request.problem.d())
             {
                 auto const& problem  = request.problem;
                 auto const* hardware = &request.hardware;
@@ -1311,9 +1312,9 @@ namespace TensileLite
 
             size_t wsStride(size_t idx) const
             {
-                size_t s = startStrideCD ? m_d.sizes()[0] : 1;
+                size_t s = startStrideCD ? m_d->sizes()[0] : 1;
                 for(size_t i = startStrideCD; i < idx; ++i)
-                    s *= m_d.sizes()[i];
+                    s *= m_d->sizes()[i];
                 return s;
             }
 
@@ -1340,18 +1341,24 @@ namespace TensileLite
             size_t                  startStrideCD;
             size_t                  descriptorStrideAB;
             size_t                  descriptorStrideCD;
-            TensorDescriptor const& descriptorA;
-            TensorDescriptor const& descriptorB;
+            TensorDescriptor const* descriptorA;
+            TensorDescriptor const* descriptorB;
             void const*             aAddress;
             void const*             bAddress;
             bool                    pointerArrayBatch;
 
             uint32_t internalArg0 = 0;
             uint32_t internalArg1 = 0;
-            uint32_t debugPattern = 0xDB000001;
+
+            // The value the next DebugPattern argument takes. Each call advances it.
+            uint32_t nextDebugPattern()
+            {
+                return m_debugPattern++;
+            }
 
         private:
-            TensorDescriptor const& m_d;
+            TensorDescriptor const* m_d;
+            uint32_t                m_debugPattern = 0xDB000001;
         };
 
         virtual KernelInvocation buildCustomInvocation(CustomCallRequest const& request) const;
