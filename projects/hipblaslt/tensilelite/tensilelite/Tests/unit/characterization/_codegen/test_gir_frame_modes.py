@@ -68,18 +68,27 @@ def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_ag
 
 
 def test_owning_tdm3_changes_the_tdm3_kernels_alone():
-    # The corpus's tdm3 entries emit in Observe; owning tdm3 overrides it.
+    # The corpus's tdm3 entries emit in Observe; owning tdm3 overrides it. Observe keeps the third
+    # buffer of every legacy kernel that asks for one, Own only of a kernel GIR can order
+    # (Mode.ownable): a tdm3 kernel of Observe that Own does not take falls back to two buffers,
+    # under the name of a two-buffer kernel.
     entries = tuple(entry for entry in corpus.MANIFEST
                     if any(family == Families.TDM3 for family, _ in entry.expect)) \
         + (corpus.MANIFEST[0],)
     observed = corpus.digestManifest(entries, tokens=False, overrides=_mode("observe"))
     owned = corpus.digestManifest(entries, tokens=False, overrides=_OWN_TDM3)
     assert not observed["failures"] and not owned["failures"]
-    families = {(kernel["entry"], kernel["kernel"]): kernel["family"] for kernel in owned["kernels"]}
-    changed = {(entry, kernel) for _what, entry, kernel
-               in corpus.compareDigests(observed, owned, asmOnly=True)}
-    tdm3 = {key for key, family in families.items() if family == Families.TDM3}
-    assert tdm3 and changed == tdm3
+
+    def tdm3(digest):
+        return {(kernel["entry"], kernel["kernel"]) for kernel in digest["kernels"]
+                if kernel["family"] == Families.TDM3}
+
+    changes = corpus.compareDigests(observed, owned, asmOnly=True)
+    assert tdm3(owned) and tdm3(owned) <= tdm3(observed)
+    assert {(entry, kernel) for what, entry, kernel in changes if what != "new"} == tdm3(observed)
+    fallbacks = {(entry, kernel) for what, entry, kernel in changes if what == "new"}
+    assert not fallbacks & tdm3(owned)
+    assert len(fallbacks) == len(tdm3(observed) - tdm3(owned))
 
 
 def test_an_owned_tdm3_kernel_takes_gir_s_fences_in_place_of_the_writer_s():

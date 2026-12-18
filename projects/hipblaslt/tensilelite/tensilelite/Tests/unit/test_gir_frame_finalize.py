@@ -52,8 +52,9 @@ def _writer(records, ring=2):
 class _Recording:
     """Stamps and records, as the recorder makes them, for a hand-written body."""
 
-    def __init__(self):
+    def __init__(self, ring=2):
         self.records = {}
+        self.ring = ring
 
     def _new(self, record):
         self.records[len(self.records)] = record
@@ -61,14 +62,14 @@ class _Recording:
 
     def read(self, token, inst=None):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, True))
-        access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+        access = {"is_write": False, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(inst or _read(), [token],
                                      Recorder.Stamp(action, "Ds", (access,)))
 
     def fill(self, token):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.TENSOR_STREAM, True))
-        access = {"is_write": True, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+        access = {"is_write": True, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
         return Recorder._attachTokens(_load(), [token], Recorder.Stamp(action, "Tensor", (access,)))
 
@@ -87,7 +88,7 @@ class _Recording:
 
     def epilogueRead(self):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False))
-        access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+        access = {"is_write": False, "operand": A, "ring": self.ring, "gen": -1, "gdelta": 0,
                   "absolute": 0, "cross_agent": True}
         return Recorder._stamp(_read(), Recorder.Stamp(action, "Ds", (access,)))
 
@@ -208,6 +209,42 @@ def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_blo
     assert frame.edges == [(0, 3, False), (3, 3, True), (3, 7, False)]
     assert frame.incomings == [(3, 0, readGen, 0), (3, 0, tensorGen, 1), (3, 3, readGen, 1),
                                (3, 3, tensorGen, 1), (7, 3, readGen, 1), (7, 3, tensorGen, 1)]
+
+
+def test_three_buffers_turn_once_a_trip_and_a_skipped_loop_arrives_behind():
+    """tdm3's ring: two fills before the loop, a trip reading the oldest buffer and filling the
+    third, and a branch past the loop into the no-load loop. The tokens name the buffers of the
+    path that runs the loop once. The skip reaches the no-load loop's read without the trip's read
+    swap, so there the frame names the buffer the first fill wrote, one behind its token."""
+    rec = _Recording(ring=3)
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    fill0, swap0, fill1, swap1 = rec.fill(0), rec.swap(tensor), rec.fill(1), rec.swap(tensor)
+    read0, swap2, fill2, swap3 = rec.read(0), rec.swap(read), rec.fill(2), rec.swap(tensor)
+    drain, swap4 = rec.read(1), rec.swap(read)
+    body = _module("body",
+                   _module("setupNewTile", fill0, swap0, fill1, swap1,
+                           SCBranchSCC1(labelName="label_LoopEnd", comment="")),
+                   _module("loopBody", Label("LoopBeginL", ""), read0, swap2, fill2, swap3,
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop",
+                           _module("noLoadLoopBody", Label("LoopEnd", ""), drain, swap4)))
+    frame = Finalize.nameActions(_writer(rec.records, ring=3), body)
+    readGen, tensorGen = 0, 1
+    assert [_named(inst) for inst in (fill0, fill1, read0, fill2, drain)] == [
+        (0, 0, [{"gen": tensorGen, "gdelta": 0, "absolute": -1}]),
+        (2, 0, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
+        (4, 4, [{"gen": readGen, "gdelta": 0, "absolute": -1}]),
+        (6, 4, [{"gen": tensorGen, "gdelta": 0, "absolute": -1}]),
+        (8, 8, [{"gen": readGen, "gdelta": 0, "absolute": -1}])]
+    assert frame.generations == {
+        ("A", read): Finalize.StreamGeneration(readGen, "A", read, 3, 0),
+        ("A", tensor): Finalize.StreamGeneration(tensorGen, "A", tensor, 3, 2)}
+    assert frame.edges == [(0, 4, False), (0, 8, False), (4, 4, True), (4, 8, False)]
+    assert frame.incomings == [(4, 0, readGen, 0), (4, 0, tensorGen, 2), (4, 4, readGen, 1),
+                               (4, 4, tensorGen, 1), (8, 0, tensorGen, 2), (8, 4, readGen, 1),
+                               (8, 4, tensorGen, 1)]
+    # (read, tensor) phases on entering the no-load loop: skipped, after one trip, after two.
+    assert LegacyDump.reachableFrames(frame)[2] == {(0, 2), (1, 0), (2, 1)}
 
 
 def test_the_frontend_dump_states_the_frames_the_swaps_reach_and_the_tokens():

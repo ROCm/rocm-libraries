@@ -6,13 +6,11 @@ Off imports no contract. Observe imports the contract, dumps it and checks its e
 it before anything could read it, so the kernel comes out exactly as with Off; only a forced
 Observe keeps TDMPlusLdsBuf's third LDS buffer (`keepsLegacyTripleBuffer`). Own hands LDS ordering
 to GIR: its hazards order the schedule, and it places the fences and waits.
-
-A legacy kernel with three LDS buffers that `GirContract.py` orders is owned too: KernelWriter sets
-Own for it once that contract exists, and a forced mode turns the contract off (`forced`).
 """
 
 from ...Common.GlobalParameters import globalParameters
 from ...Common.Utilities import printWarning
+from ..DecouplePGR import pgrLevelsForTensors
 from . import Families
 
 OFF, OBSERVE, OWN = 0, 1, 2
@@ -49,6 +47,28 @@ def ownedFamilies():
     return frozenset(families)
 
 
+def ownable(state):
+    """Whether GIR can own the LDS ordering of `state`, a solution or kernel written without the
+    loop model, as far as its family does not already say.
+
+    GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) at PGR2 on gfx1250,
+    and they order more than one wave. The frame analysis counts only the waves of MIWaveGroup, so
+    the waves LocalSplitU and WaveSplitK add along K would get no cross-wave fence. The ring turns
+    once per trip only with one loop body, which HalfPLR, ExpandPointerSwap,
+    UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or triple, and decoupled PGR,
+    TDMSplit and PrefetchAcrossPersistent rotate their buffers otherwise."""
+    return tuple(state["ISA"]) == (12, 5, 0) \
+        and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
+        and state["PrefetchGlobalRead"] == 2 \
+        and state["NumThreads"] > state["WavefrontSize"] \
+        and state["LocalSplitU"] == 1 and not state.get("WaveSplitK") \
+        and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
+        and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
+        and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
+        and not pgrLevelsForTensors(state)[0] and not state["TDMSplit"] \
+        and not state["PrefetchAcrossPersistent"]
+
+
 def ownsLegacyLds(kernel):
     """Whether GIR owns the LDS ordering of `kernel` although it is written without the loop model:
     between its first and last action GIR places the fences and the storage waits, and the
@@ -60,26 +80,26 @@ def keepsLegacyTripleBuffer(state):
     """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
     LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
     no tensor fill, and a wave reads a buffer before the fill lands. GIR's waits can, so the buffer
-    stays when `StinkyTofuGirFrameOwnFamilies` owns tdm3 and `state` would be a tdm3 kernel, and
-    under a forced Observe, so that the recorder can describe a tdm3 kernel; that kernel serves
-    analysis only."""
+    stays when GIR would own `state` as a tdm3 kernel (`ownedFamilies`, `ownable`), and under a
+    forced Observe, so that the recorder can describe a tdm3 kernel; that kernel serves analysis
+    only."""
     forced = forcedMode()
     if forced is not None:
         return forced == OBSERVE
     return Families.TDM3 in ownedFamilies() \
-        and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3
+        and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 and ownable(state)
 
 
 def girFrameMode(kernel):
     """The mode of `kernel`. `StinkyTofuGirFrameMode` forces "off" or "observe"; left empty, GIR owns
-    a UseLoopModel kernel and a legacy kernel of a family in `StinkyTofuGirFrameOwnFamilies`, and
-    every other kernel is off."""
+    a UseLoopModel kernel and a legacy kernel of a family in `StinkyTofuGirFrameOwnFamilies` that
+    it can own (`ownable`), and every other kernel is off."""
     forced = forcedMode()
     if forced is not None:
         return forced
     if kernel.get("UseLoopModel"):
         return OWN
-    return OWN if Families.classify(kernel) in ownedFamilies() else OFF
+    return OWN if Families.classify(kernel) in ownedFamilies() and ownable(kernel) else OFF
 
 
 _warnedForcedLoopModel = False
@@ -100,8 +120,3 @@ def warnForcedLoopModel(kernel):
                  "their writer leaves to GIR: such a kernel races on hardware. It serves codegen "
                  "comparison only; leave StinkyTofuGirFrameMode empty for a kernel that runs."
                  % ("off" if mode == OFF else "observe"))
-
-
-def forced():
-    """Whether `StinkyTofuGirFrameMode` forces a mode on every kernel."""
-    return forcedMode() is not None
