@@ -104,11 +104,28 @@ TEST(ClusterDimRuntime, CompileTimeSolutionIgnoresRequest)
 
 TEST(ClusterDimRuntime, DefaultLaunchIsRepresentative)
 {
+    // Without hardware, AutoClusterDim does not run: request/env empty → representative.
     auto solution = makeSolution(2);
     auto problem  = makeProblem();
     auto cd       = solution->clusterDimFor(problem);
     EXPECT_EQ(cd.x, 1u);
     EXPECT_EQ(cd.y, 8u);
+}
+
+TEST(ClusterDimRuntime, ModeAllCoversOrigamiNonUnitCandidates)
+{
+    // origami::select_cluster_dim ranks sides in GFX1250_CLUSTER_DIM_SIDES = {1, 2, 4}.
+    // Every non-1x1 candidate must be launchable on a ClusterDim=[-1,-1] (mode 2) kernel.
+    for(size_t cs : {1u, 2u, 4u})
+        for(size_t ck : {1u, 2u, 4u})
+        {
+            if(cs == 1 && ck == 1)
+                continue;
+            EXPECT_TRUE(ClusterDimRuntime::supports(ClusterDimRuntime::ModeAll, dim3{cs, ck, 1}))
+                << cs << "x" << ck;
+        }
+    // 1x1 is never in a runtime set (caller falls back to the representative).
+    EXPECT_FALSE(ClusterDimRuntime::supports(ClusterDimRuntime::ModeAll, dim3{1, 1, 1}));
 }
 
 TEST(ClusterDimRuntime, RequestSelectsShape)

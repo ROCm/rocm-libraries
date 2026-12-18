@@ -213,7 +213,8 @@ namespace TensileLite
         }
 
         // Launch cluster shape request for a runtime-ClusterDim solution (SizeMapping::clusterDimRuntime).
-        // {0, 0} (default) lets the solution choose (TENSILE_CLUSTER_DIM, else its representative shape).
+        // {0, 0} (default) lets the solution choose: TENSILE_CLUSTER_DIM, else origami::select_cluster_dim
+        // when hardware is available, else the representative shape.
         // Like smCountTarget it is a request, not a tuning override: resetInternalArgs() keeps it.
         // Ignored by solutions with a compile-time ClusterDim.
         void setClusterDimRequest(uint32_t cs, uint32_t ck)

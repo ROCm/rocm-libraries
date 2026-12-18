@@ -8,8 +8,11 @@
 // Authoring uses ClusterDim = [-1, -1], which derivation rewrites to the representative of mode 2
 // (ModeAll) and sets SizeMapping::clusterDimRuntime. A solution with clusterDimRuntime != 0 reads
 // its cluster shape from the launch (ttmp6) instead of from its compile-time ClusterDim. The shapes
-// it supports are the set below; SizeMapping::clusterDim keeps the representative, which is also
-// the default launch shape.
+// it supports are the set below; SizeMapping::clusterDim keeps the representative.
+// Launch shape resolution (ContractionSolution::clusterDimFor): problem request, else
+// TENSILE_CLUSTER_DIM, else origami::select_cluster_dim (gfx1250; sides 1/2/4, including 1x1 which
+// falls back to the representative), else the representative. ModeAll covers every non-1x1
+// candidate select_cluster_dim can return.
 //
 // The sets mirror CLUSTER_DIM_RUNTIME_SETS in tensilelite/Common/Utilities.py: keep them in sync.
 // Every shape is [Cs, Ck] with both axes powers of two, Cs * Ck <= 16, and 1x1 is never in a set.
@@ -114,6 +117,8 @@ namespace TensileLite
 
         // The launch shape of a runtime-ClusterDim solution of ``mode``: the request when there is one
         // (``requested`` nonzero), else the environment override, else the representative.
+        // ContractionSolution::clusterDimFor fills ``requested`` from origami::select_cluster_dim
+        // when neither request nor TENSILE_CLUSTER_DIM is set (and hardware is available).
         // Throws when the shape is not in the solution's set.
         inline dim3 resolve(int mode, dim3 const& requested, std::string const& kernelName)
         {
