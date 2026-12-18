@@ -4,7 +4,8 @@
 // and the worker's own process setup. All of it lives in process.cpp, with a POSIX branch
 // (posix_spawn, a socketpair as the protocol channel, RLIMIT_AS) and a _WIN32 branch (CreateProcessW,
 // an overlapped duplex named pipe as the channel, a Job Object with a memory limit and kill-on-close,
-// DLLs loaded from computed directories only). The Windows branch is not run on Windows in CI.
+// DLLs loaded from computed directories only). In CI, the Windows branch runs in the hipDNN superbuild's
+// Windows job (the `nogpu` worker tests).
 #pragma once
 
 #include <chrono>

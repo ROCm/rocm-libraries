@@ -46,8 +46,9 @@ is under [Before default on](#before-default-on).
 3. **TheRock multi-arch dry run, jitkc off.** TheRock's multi-arch CI builds the branch.
    - **Gate:** the dry run is green and its packages match `develop`.
    - **State:** to be confirmed at the tip.
-4. **CI.** The Linux superbuild lane builds jitkc and runs its `nogpu` tests and the AOT verify checks (slow
-   tests nightly). The Windows lane builds with jitkc off and guards that build.
+4. **CI.** The hipDNN superbuild CI builds jitkc in its Linux and Windows jobs and runs its `nogpu` tests and
+   the AOT verify checks (slow tests nightly). Every TheRock build has jitkc off; a dispatch of TheRock
+   Multi-Arch CI with `enable_jitkc` set builds it on for one run.
    - **Gate:** both lanes are green on the landing PR.
    - **State:** to be confirmed at the tip.
 5. **GPU validation on gfx950, gfx942 and gfx1151.**
@@ -98,11 +99,11 @@ is under [Before default on](#before-default-on).
 
 These follow the MVP. Each matters once jitkc is built on.
 
-1. **TheRock multi-arch build with jitkc on.**
+1. **TheRock multi-arch build with jitkc on**, through a dispatch with `enable_jitkc` set.
    - **Gate:** the multi-arch build passes and each architecture's AOT catalog builds.
 2. **Packages with jitkc on.** The Linux and Windows wheels, and the tar.gz, deb and rpm packages.
    - **Gate:** each installs and runs a jitkc engine from the installed tree.
-3. **Windows build and install in TheRock** with jitkc on. Today the Windows lane builds with it off.
+3. **Windows build and install in TheRock** with jitkc on. Every TheRock build, Windows included, has it off.
    - **Gate:** TheRock's Windows build installs hipDNN with jitkc on; the full suite on Windows is phase 10 of
      the longer term.
 4. **Install layout.** jitkc's parts sit beside the hip kernel provider and are found as its peers, never

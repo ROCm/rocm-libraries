@@ -82,9 +82,10 @@ ninja -C build-kernels && ctest --test-dir build-kernels
 
 ## Windows
 
-> **Status: validated by hand, no CI lane yet.** With MSVC 14.44, against the TheRock 10.3 Windows Python wheels
-> (`rocm-sdk-devel`, nothing else) on a gfx1151 machine, the build is clean and `-L nogpu` and `-L "^gpu$"` pass,
-> except the tests that report themselves Linux-only.
+> **Status.** The hipDNN superbuild CI's Windows job builds jitkc and runs its `nogpu` tests. The `gpu` tests run
+> by hand only: with MSVC 14.44, against the TheRock 10.3 Windows Python wheels (`rocm-sdk-devel`, nothing else)
+> on a gfx1151 machine, the build is clean and `-L nogpu` and `-L "^gpu$"` pass, except the tests that report
+> themselves Linux-only.
 
 ### What you need on Windows
 
@@ -223,6 +224,10 @@ C and C++ and the standard library's jkl; a use that is right for its file is li
 The hip kernel provider builds jitkc when configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`
 (which needs `-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON`), with `JITKC_BUILD_TESTS` off, so neither kernel tree is built.
 The provider ships `jitkc-worker` beside its plugin. See [hipDNN integration](hipdnn-integration.md).
+
+In CI, the hipDNN superbuild's Linux and Windows jobs build the provider with jitkc on and run jitkc's `nogpu`
+tests. Every TheRock build has it off; a dispatch of TheRock Multi-Arch CI with the `enable_jitkc` input set
+turns it on for that run.
 
 ## Build id
 

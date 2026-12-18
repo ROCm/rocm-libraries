@@ -236,8 +236,9 @@ is no Python in the compile path. The rules below address the rest.
     library's references (`ops/`).
   - Every kernel, including the test kernels, has resource budgets; changes in its recorded resources and
     instruction counts (`<kernel>.golden.json`) are reported, not failed.
-- **CI.** The Linux hipDNN superbuild lane builds jitkc and runs its `nogpu` tests and the
-  `jitkc_aot_verify_<engine>` checks, with slow tests nightly. No CI lane runs jitkc's GPU tests. There is no
+- **CI.** The hipDNN superbuild CI builds jitkc in its Linux and Windows jobs and runs its `nogpu` tests and
+  the `jitkc_aot_verify_<engine>` checks, with slow tests nightly. Every TheRock build has jitkc off; a
+  dispatch of TheRock Multi-Arch CI with `enable_jitkc` set turns it on for that run. No CI lane runs jitkc's GPU tests. There is no
   mapping from the tiers to the repository's CI tiers.
 - **Integrations.** The hip kernel provider registers integration lanes for the jitkc engines. There is no
   Python layer. A clean-install test covers the prebuilt-catalog CMake flow.
@@ -246,8 +247,8 @@ is no Python in the compile path. The rules below address the rest.
 - **Windows.** The client library (the C API, compiled into the hip kernel provider) uses no GCC or Clang
   extension, and the public header compiles as C and C++ under MSVC. The test suite is portable: the worker
   suite, the shared-library and AOT CMake checks, the GPU lock and every Python test are registered on
-  Windows, and the few checks that need Linux report `skipped: Linux-only (<reason>)`. None of it has run on
-  Windows yet; the Windows CI lane builds with jitkc off.
+  Windows, and the few checks that need Linux report `skipped: Linux-only (<reason>)`. The hipDNN superbuild
+  CI's Windows job runs the `nogpu` tests; TheRock's Windows build has jitkc off.
 
 ## Work needed
 
@@ -288,7 +289,7 @@ Each item has a size (S, M or L). The [plan](plan.md) schedules them in its long
 13. **Test value review (S, then ongoing).** Record runtime and failure history per test. Cut tests that
     duplicate others' coverage, and collapse variant × shape products to the distinct code paths they
     reach.
-14. **jitkc in CI (M).** Done: the Linux hipDNN superbuild lane runs the `nogpu` tests and the AOT verify
+14. **jitkc in CI (M).** Done: the hipDNN superbuild CI's Linux and Windows jobs run the `nogpu` tests and the AOT verify
     checks, with slow tests nightly. Still to do: GPU tests in CI lanes, and mapping smoke, wide and full to
     the repository's quick, standard and nightly tiers.
 15. **Codegen report in review (S).** Publish the codegen change report on each change, and take the
@@ -315,8 +316,9 @@ Each item has a size (S, M or L). The [plan](plan.md) schedules them in its long
       pass both: the SDK's clang++ and MSVC against the TheRock 10.3 Windows tarball, and MSVC against the 10.3
       Python wheels alone (LLVM-C.dll).
     - Linux-only: `jitkc_robust_regressions` and `jitkc_intrinsic_matrix` (`RLIMIT_AS`, `select()` on pipes).
-    - Still to do: a CI lane (MSVC or clang-cl, Ninja, a TheRock 10.x Windows SDK or its Python wheels, with
-      `LLVM-C.dll` and `amd_comgr`); a smoke subset that fits the tier budget once tier labels exist; paths over
+    - CI: the hipDNN superbuild CI's Windows job (a TheRock 10.x Windows SDK, Ninja) builds jitkc and runs the
+      `nogpu` tests.
+    - Still to do: a smoke subset that fits the tier budget once tier labels exist; paths over
       260 characters and text encoding outside Python.
 19. **Python tests (when the Python layer exists).** API unit tests, and operator tests against the
     framework's reference.

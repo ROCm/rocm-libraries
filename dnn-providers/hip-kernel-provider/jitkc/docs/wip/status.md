@@ -111,8 +111,14 @@ behind it are in the [design](../design.md).
   that each own a GPU on one node can use their own lock).
 - `JITKC_TEST_EMULATOR=<profile>` runs the `gpu` tests on TheRock's rocjitsu emulator through `tools/emu_run.py`,
   which proves each run is emulated and never reaches a real GPU; tests can select a smaller case set there.
-- The Linux hipDNN superbuild lane builds jitkc and runs its `nogpu` tests and the AOT verify checks, with slow
-  tests nightly. The Windows lane builds with jitkc off.
+- **CI flag.** The hipDNN superbuild CI builds jitkc (`-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`) in its Linux and
+  Windows jobs and runs its `nogpu` tests and the AOT verify checks, with slow tests nightly. Every TheRock build
+  has jitkc off: pull requests, pushes, the nightly, and a default dispatch of TheRock Multi-Arch CI, on Linux and
+  Windows. A dispatch of TheRock Multi-Arch CI with the `enable_jitkc` input set turns it on for that run, and the
+  run's hipkernelprovider GPU test jobs then run the jitkc integration lanes.
+- **Known gap:** no CI job runs jitkc's `gpu`-labelled tests (the kernel tests, `jitkc_kernels_run_gpu`,
+  `jitkc_ported_run_gpu` and the rest). The superbuild runners have no GPU, and TheRock does not install jitkc's
+  tests. They run on a local GPU (`JITKC_TEST_TARGET`) only.
 - **Not yet validated at the branch tip:** the GPU tests and the provider's jitkc lanes on gfx950, gfx942 and
   gfx1151 (an MVP gate in the [plan](plan.md)), and anything on native Windows.
 
