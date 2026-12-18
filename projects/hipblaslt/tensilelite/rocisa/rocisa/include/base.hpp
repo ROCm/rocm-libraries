@@ -369,6 +369,11 @@ namespace rocisa
             return name;
         }
 
+        virtual void appendTo(std::string& out) const
+        {
+            out += toString();
+        }
+
         virtual std::string prettyPrint(const std::string& indent = "") const
         {
             nb::object  self = nb::cast(*this);

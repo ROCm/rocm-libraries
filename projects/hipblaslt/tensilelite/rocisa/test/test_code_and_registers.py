@@ -8,14 +8,43 @@ import copy
 
 import pytest
 
-from rocisa import instruction as I
-from rocisa.code import Macro, Module, RegSet, SrdUpperValue, StructuredModule, TextBlock, ValueSet
+from rocisa import instruction as I, rocIsa
+from rocisa.base import Item, OutputOptions
+from rocisa.code import (
+    KernelBody,
+    Label,
+    Macro,
+    Module,
+    RegSet,
+    SignatureBase,
+    SrdUpperValue,
+    StructuredModule,
+    TextBlock,
+    ValueSet,
+)
 from rocisa.container import (GLOBALModifiers, Holder, RegName, accvgpr, mgpr, replaceHolder,
                               sgpr, vgpr)
 from rocisa.enum import HighBitSel, InstType
 from rocisa.functions import ArgumentLoader
 
 pytestmark = pytest.mark.usefixtures("use_isa")
+
+BEGIN_KERNEL = (
+    "\n/******************************************/\n"
+    "/* Begin Kernel                           */\n"
+    "/******************************************/\n"
+)
+
+
+@pytest.fixture(params=[False, True], ids=["comments", "no-comments"])
+def output_no_comment(request):
+    ti = rocIsa.getInstance()
+    previous = ti.getOutputOptions()
+    options = OutputOptions()
+    options.outputNoComment = request.param
+    ti.setOutputOptions(options)
+    yield request.param
+    ti.setOutputOptions(previous)
 
 
 @pytest.mark.parametrize("isa,value", [((9, 4, 2), 0x20000), ((10, 3, 0), 0x31004000),
@@ -49,6 +78,143 @@ def test_macro_and_module_copy():
     assert mod.itemsSize() == 2
     mod.setItems([I.SNop(waitState=2)])
     assert str(mod) == "s_nop 2\n"
+
+
+def test_render_deep_modules_with_a_shared_submodule(output_no_comment):
+    shared = Module("shared")
+    shared.addItems([TextBlock("// shared\n"), I.SNop(waitState=1)])
+
+    body = Module("body")
+    nested = body
+    for depth in range(32):
+        nested = nested.add(Module(f"level {depth}"))
+    nested.add(shared)
+    sibling = Module("sibling")
+    sibling.add(shared)
+    body.addItems([I.SNop(waitState=2), sibling])
+
+    shared_text = ("" if output_no_comment else "// shared\n") + "s_nop 1\n"
+    expected_body = shared_text + "s_nop 2\n" + shared_text
+    assert str(body) == expected_body
+
+    signature = SignatureBase(
+        kernelName="render",
+        kernArgsVersion=1,
+        codeObjectVersion="5",
+        groupSegmentSize=0,
+        sgprWorkGroup=(1, 0, 0),
+        vgprWorkItem=0,
+        flatWorkGroupSize=64,
+    )
+    signature.addDescription("signature description")
+    signature_text = str(signature)
+    assert ("// signature description\n" in signature_text) == (not output_no_comment)
+
+    kernel = KernelBody("render")
+    kernel.addSignature(signature)
+    kernel.addBody(body)
+    header = "" if output_no_comment else BEGIN_KERNEL
+    expected_kernel = header + signature_text + expected_body
+    assert str(kernel) == expected_kernel
+
+    outer = Module("outer")
+    outer.addItems([I.SNop(waitState=3), kernel, I.SNop(waitState=4)])
+    assert str(outer) == "s_nop 3\n" + expected_kernel + "s_nop 4\n"
+    assert nested.getItem(0) is sibling.getItem(0) is shared
+    assert shared.parent is sibling
+
+
+def test_render_nested_label_resets_vgpr_msb(use_isa, output_no_comment):
+    isa = (12, 5, 0)
+    ti = use_isa(isa, wave=32)
+    label = Label("reset", "boundary", alignment=4)
+    assert label.asmCaps["HasVgprMSB"]
+    inner = Module("inner")
+    inner.add(label)
+    nested = Module("nested")
+    nested.add(inner)
+    body = Module("body")
+    body.addItems([
+        I.VMovB32(dst=vgpr(0), src=1),
+        nested,
+        I.VMovB32(dst=vgpr(257), src=2),
+        I.VMovB32(dst=vgpr(258), src=3),
+    ])
+    label_comment = "" if output_no_comment else "  /// boundary"
+    expected = (
+        "v_mov_b32 v0, 1\n"
+        f".align 4\nlabel_reset:{label_comment}\n"
+        "s_nop 0\n"
+        f"{'s_set_vgpr_msb 64':50} // src0: 0, src1: 0, src2: 0, dst: 1\n"
+        "v_mov_b32 v[257-256], 2\n"
+        "v_mov_b32 v[258-256], 3\n"
+    )
+    assert str(body) == expected
+    assert ti.getVgprMsb() == 64
+
+    ti.setKernel(isa, 32)
+    kernel = KernelBody("render")
+    kernel.addBody(body)
+    assert str(kernel) == ("" if output_no_comment else BEGIN_KERNEL) + expected
+    assert ti.getVgprMsb() == 64
+
+
+def test_render_python_item_subclass(output_no_comment):
+    class CustomItem(Item):
+        def toString(self):
+            return "Python rendering\n"
+
+    item = CustomItem("native Item name\n")
+    body = Module("body")
+    body.add(item)
+    kernel = KernelBody("render")
+    kernel.addBody(body)
+
+    # Item has no Nanobind trampoline, so its inherited __str__ uses the native name.
+    item_text = str(item)
+    assert item_text == "native Item name\n"
+    assert str(body) == item_text
+    assert str(kernel) == ("" if output_no_comment else BEGIN_KERNEL) + item_text
+    assert item.parent is body
+
+
+def test_render_kernel_with_empty_module(output_no_comment):
+    kernel = KernelBody("empty")
+    kernel.addBody(Module("body"))
+
+    assert str(kernel) == ("" if output_no_comment else BEGIN_KERNEL)
+
+
+def test_render_kernel_without_body():
+    kernel = KernelBody("missing")
+    with pytest.raises(RuntimeError, match="^Kernel body is empty$"):
+        str(kernel)
+
+    outer = Module("outer")
+    outer.add(kernel)
+    with pytest.raises(RuntimeError, match="^Kernel body is empty$"):
+        str(outer)
+
+
+def test_render_invalid_signature_before_missing_body():
+    kernel = KernelBody("missing")
+    kernel.addSignature(
+        SignatureBase(
+            kernelName="missing",
+            kernArgsVersion=1,
+            codeObjectVersion="invalid",
+            groupSegmentSize=0,
+            sgprWorkGroup=(1, 0, 0),
+            vgprWorkItem=0,
+            flatWorkGroupSize=64,
+        )
+    )
+    outer = Module("outer")
+    outer.add(kernel)
+
+    for item in (kernel, outer):
+        with pytest.raises(RuntimeError, match="^Unknown code object version: invalid$"):
+            str(item)
 
 
 @pytest.mark.parametrize("dst,src", [(0, 8), ("Out", 8), (0, "Args"), ("Out", "Args")])

@@ -157,6 +157,12 @@ namespace rocisa
                 return text;
             return "";
         }
+
+        void appendTo(std::string& out) const override
+        {
+            if(!rocIsa::getInstance().getOutputOptions().outputNoComment)
+                out += text;
+        }
     };
 
     std::vector<std::shared_ptr<Item>>
@@ -246,11 +252,16 @@ namespace rocisa
         std::string toString() const override
         {
             std::string s;
+            appendTo(s);
+            return s;
+        }
+
+        void appendTo(std::string& out) const override
+        {
             for(const auto& item : itemList)
             {
-                s += item->toString();
+                item->appendTo(out);
             }
-            return s;
         }
 
         void addSpaceLine()
@@ -1742,20 +1753,25 @@ namespace rocisa
 
         std::string toString() const override
         {
-            std::string kStr = TextBlock(block3Line("Begin Kernel")).toString();
-            if(signature)
-            {
-                kStr += signature->toString();
-            }
-            if(body)
-            {
-                kStr += body->toString();
-            }
-            else
-            {
-                throw std::runtime_error("Kernel body is empty");
-            }
+            std::string kStr;
+            if(body && !body->items().empty())
+                kStr.reserve(4096);
+            appendTo(kStr);
             return kStr;
+        }
+
+        void appendTo(std::string& out) const override
+        {
+            if(!rocIsa::getInstance().getOutputOptions().outputNoComment)
+            {
+                static const std::string header = block3Line("Begin Kernel");
+                out += header;
+            }
+            if(signature)
+                signature->appendTo(out);
+            if(!body)
+                throw std::runtime_error("Kernel body is empty");
+            body->appendTo(out);
         }
     };
 } // namespace rocisa
