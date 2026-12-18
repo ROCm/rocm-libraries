@@ -33,6 +33,9 @@ Documentation for rocFFT is available at
 ### Resolved issues
 
 * Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+### Removed
+
+* Removed the explicit gfx90c compilation target. gfx90c now uses the generic `amdgcnspirv` target.
 
 ## rocFFT 1.0.42 for ROCm 10.3
 
